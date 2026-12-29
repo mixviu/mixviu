@@ -59,16 +59,15 @@ pub fn expand(schedule: &Schedule, after: i64, before: i64, limit: usize) -> Exp
     }
     let zones = &schedule.zones;
     let Some(first) = zones.instant(start, false) else { return result };
-    let key = |time: &WrittenTime| {
-        if start.at(time.local()) == *time {
-            return Some(time.key());
+    let key = |time: &WrittenTime| zones.original_key(time, start);
+    let mut excluded = HashSet::new();
+    for time in &schedule.excluded {
+        if Instant::now() >= deadline {
+            result.status = ExpansionStatus::Limit;
+            return result;
         }
-        if matches!(time, WrittenTime::Date(_) | WrittenTime::Floating(_)) {
-            return Some(start.at(time.local()).key());
-        }
-        zones.local_at(zones.instant(time, false)?, start).map(|time| time.key())
-    };
-    let excluded: HashSet<_> = schedule.excluded.iter().filter_map(key).collect();
+        excluded.extend(key(time));
+    }
     let mut seen = HashSet::new();
     let mut occurrences = BTreeMap::new();
     let mut add = |original: String, time: Option<&WrittenTime>, duration: Option<&str>, generated: bool, exclude: bool| {
@@ -90,6 +89,10 @@ pub fn expand(schedule: &Schedule, after: i64, before: i64, limit: usize) -> Exp
         add(start.key(), Some(start), schedule.duration.as_deref(), false, true);
     } else {
         for change in &schedule.changes {
+            if Instant::now() >= deadline {
+                result.status = ExpansionStatus::Limit;
+                break;
+            }
             let Some(original) = key(&change.original) else { continue };
             let time = change.start.as_ref().unwrap_or(&change.original);
             // Cancellations reserve the original identity so that the rule
@@ -99,6 +102,10 @@ pub fn expand(schedule: &Schedule, after: i64, before: i64, limit: usize) -> Exp
         }
         add(start.key(), Some(start), schedule.duration.as_deref(), false, true);
         for time in &schedule.added {
+            if Instant::now() >= deadline {
+                result.status = ExpansionStatus::Limit;
+                break;
+            }
             if let Some(original) = key(time) {
                 add(original, Some(time), schedule.duration.as_deref(), false, true);
             }

@@ -110,6 +110,14 @@ impl Zones {
             .map_or_else(|| known_zone(self.name(time)), Option::is_some)
     }
 
+    pub fn original_key(&self, time: &WrittenTime, series_start: &WrittenTime) -> Option<String> {
+        let in_series = series_start.at(time.local());
+        if in_series == *time || matches!(time, WrittenTime::Date(_) | WrittenTime::Floating(_)) {
+            return Some(in_series.key());
+        }
+        self.local_at(self.instant(time, false)?, series_start).map(|time| time.key())
+    }
+
     pub fn end_after(&self, time: &WrittenTime, duration: &str, generated: bool) -> Option<i64> {
         let span: jiff::Span = duration.parse().ok()?;
         if span.is_negative() || span.get_years() != 0 || span.get_months() != 0 {

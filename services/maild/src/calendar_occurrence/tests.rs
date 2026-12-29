@@ -80,3 +80,11 @@ fn calendar_reports_unexpanded_rules_and_truncation() {
     assert_eq!(result.occurrences.len(), 2);
     assert_eq!(result.status, ExpansionStatus::Limit);
 }
+
+#[test]
+fn calendar_expansion_bounds_a_far_window_with_count() {
+    let schedule = event("DTSTART:20260101T100000Z\r\nRRULE:FREQ=DAILY;COUNT=1000000\r\n", "");
+    let result = expand(&schedule, sec("6000-01-01T00:00:00Z"), sec("6000-02-01T00:00:00Z"), 100);
+    assert_eq!(result.status, ExpansionStatus::Limit);
+    assert!(result.occurrences.is_empty());
+}

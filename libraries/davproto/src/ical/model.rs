@@ -5,7 +5,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Map, Value, json};
 
 use super::document::{Component, Document, Property};
-use super::{WrittenTime, Zones, esc_text, unescape_text};
+use super::{ItemLimit, MAX_COMPONENTS, MAX_RECURRENCE_DATES, WrittenTime, Zones, esc_text, unescape_text};
 
 const TEXT: [(&str, &str); 4] = [
     ("title", "SUMMARY"), ("text", "DESCRIPTION"), ("place", "LOCATION"), ("status", "STATUS"),
@@ -47,7 +47,7 @@ impl Schedule {
             for property in master.properties.iter().filter(|p| p.name == name) {
                 for value in property.value.split(',') {
                     match WrittenTime::from_ical(value, property.parameter("TZID")) {
-                        Some(time) if dates.len() < 1024 => dates.push(time),
+                        Some(time) if dates.len() < MAX_RECURRENCE_DATES => dates.push(time),
                         _ => unsupported = true,
                     }
                 }
@@ -147,6 +147,12 @@ pub fn item_model_in(raw: &str, calendar_zone: Option<&str>) -> Result<Value> {
     item["uid"] = json!(master.value("UID").map(unescape_text));
     item["sequence"] = json!(master.value("SEQUENCE").and_then(|v| v.parse::<u32>().ok()).unwrap_or(0));
     let mut changes = Map::new();
+    let master_start = time_property(master, "DTSTART");
+    if document.components[0].properties.iter().any(|p| !matches!(p.name.as_str(), "VERSION" | "PRODID" | "CALSCALE"))
+        || document.components.iter().any(|c| c.parent == Some(0) && component_kind(&c.kind).is_none())
+    {
+        item["more"] = json!(true);
+    }
     for component in document.items() {
         let Some(original) = component.property("RECURRENCE-ID").and_then(WrittenTime::property) else {
             continue;
@@ -154,12 +160,18 @@ pub fn item_model_in(raw: &str, calendar_zone: Option<&str>) -> Result<Value> {
         if component.property("RECURRENCE-ID").and_then(|p| p.parameter("RANGE")).is_some() {
             item["more"] = json!(true);
         }
-        let change = if component.value("STATUS").is_some_and(|s| s.eq_ignore_ascii_case("CANCELLED")) {
+        let fields = fields(&document, component, &zones);
+        if fields["more"] == true {
+            item["more"] = json!(true);
+        }
+        let change = if cancelled(component) {
             json!({"cancelled": true})
         } else {
-            json!({"patch": fields(&document, component, &zones)})
+            json!({"patch": fields})
         };
-        changes.insert(original.key(), change);
+        let key = master_start.as_ref().and_then(|start| zones.original_key(&original, start))
+            .unwrap_or_else(|| original.key());
+        changes.insert(key, change);
     }
     item["changes"] = json!(changes);
     Ok(item)
@@ -310,7 +322,7 @@ fn edit_fields(patch: &Value) -> Result<Vec<(&'static str, Vec<String>)>> {
             "added" => "RDATE",
             "organiser" => "ORGANIZER",
             "guests" => "ATTENDEE",
-            "kind" | "uid" | "more" | "changes" | "alarms" => continue,
+            "kind" | "uid" | "more" | "changes" | "alarms" | "recurrenceStatus" => continue,
             key => TEXT.iter().chain(TIMES.iter())
                 .find(|(field, _)| *field == key).map(|(_, property)| *property)
                 .with_context(|| format!("unknown calendar item property {key}"))?,
@@ -351,6 +363,10 @@ fn edit_fields(patch: &Value) -> Result<Vec<(&'static str, Vec<String>)>> {
 }
 
 pub fn patch_item(raw: &str, patch: &Value) -> Result<String> {
+    patch_item_in(raw, patch, None)
+}
+
+pub fn patch_item_in(raw: &str, patch: &Value, zone: Option<&str>) -> Result<String> {
     let doc = Document::parse(raw)?;
     let master = doc.master()?;
     if let Some(value) = patch.get("kind") {
@@ -390,9 +406,9 @@ pub fn patch_item(raw: &str, patch: &Value) -> Result<String> {
     }
     if let Some(changes) = patch.get("changes") {
         let changes = changes.as_object().context("expected calendar changes")?;
-        ensure!(changes.len() <= 128, "too many calendar changes");
+        ensure!(changes.len() < MAX_COMPONENTS, ItemLimit("component"));
         for (key, change) in changes {
-            result = patch_change(&result, key, change)?;
+            result = patch_change(&result, key, change, zone)?;
         }
     }
     Document::parse(&result)?.master()?;
@@ -408,7 +424,7 @@ pub fn create_item(uid: &str, item: &Value, now: datetime::DateTime<datetime::Ut
     patch_item(&blank, item)
 }
 
-fn patch_change(raw: &str, key: &str, change: &Value) -> Result<String> {
+fn patch_change(raw: &str, key: &str, change: &Value, zone: Option<&str>) -> Result<String> {
     let doc = Document::parse(raw)?;
     let master = doc.master()?;
     let original = master.property("DTSTART").and_then(WrittenTime::property).context("recurrence requires a start")?;
@@ -418,8 +434,11 @@ fn patch_change(raw: &str, key: &str, change: &Value) -> Result<String> {
     } else {
         original.at(key.parse()?)
     };
+    let zones = Zones::from_document(&doc, zone);
     let existing = doc.items().find(|item| item.property("RECURRENCE-ID")
-        .and_then(WrittenTime::property).is_some_and(|id| id.key() == original.key()));
+        .and_then(WrittenTime::property)
+        .and_then(|id| zones.original_key(&id, &original))
+        .is_some_and(|id| id == original.key()));
     if change.is_null() {
         return Ok(existing.map_or_else(|| raw.to_owned(), |component| doc.remove(component)));
     }

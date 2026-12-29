@@ -7,6 +7,8 @@ use std::ops::Range;
 
 use anyhow::{Context, Result, ensure};
 
+use super::{ItemLimit, MAX_ALARMS, MAX_COMPONENTS, MAX_GUESTS, MAX_LINES, MAX_RECURRENCE_DATES, check_size};
+
 pub(super) struct Property {
     pub name: String,
     pub head: String,
@@ -62,10 +64,12 @@ pub(super) struct Document<'a> {
 
 impl<'a> Document<'a> {
     pub fn parse(raw: &'a str) -> Result<Self> {
-        ensure!(raw.len() <= 1024 * 1024, "calendar document exceeds 1 MiB");
+        check_size(raw.len())?;
+        ensure!(raw.bytes().all(|byte| byte >= 32 || matches!(byte, b'\r' | b'\n' | b'\t')), "invalid calendar control character");
         let mut groups: Vec<(Range<usize>, String)> = Vec::new();
         let mut offset = 0;
-        for physical in raw.split_inclusive('\n') {
+        for (line_number, physical) in raw.split_inclusive('\n').enumerate() {
+            ensure!(line_number < MAX_LINES, ItemLimit("content line"));
             let start = offset;
             offset += physical.len();
             let line = physical.trim_end_matches(['\r', '\n']);
@@ -85,6 +89,7 @@ impl<'a> Document<'a> {
 
         let mut components: Vec<Component> = Vec::new();
         let mut stack = Vec::new();
+        let (mut alarms, mut guests, mut dates) = (0, 0, 0);
         for (span, line) in groups {
             let colon = value_separator(&line).context("missing property value")?;
             let head = &line[..colon];
@@ -92,7 +97,11 @@ impl<'a> Document<'a> {
             let name = head.split(';').next().unwrap_or_default().to_ascii_uppercase();
             match name.as_str() {
                 "BEGIN" => {
-                    ensure!(stack.len() < 8 && components.len() < 256, "too many calendar components");
+                    ensure!(stack.len() < 8 && components.len() < MAX_COMPONENTS, ItemLimit("component"));
+                    if value.eq_ignore_ascii_case("VALARM") {
+                        alarms += 1;
+                        ensure!(alarms <= MAX_ALARMS, ItemLimit("alarm"));
+                    }
                     ensure!(!stack.is_empty() || (components.is_empty() && value.eq_ignore_ascii_case("VCALENDAR")), "expected one VCALENDAR");
                     let index = components.len();
                     components.push(Component {
@@ -112,6 +121,14 @@ impl<'a> Document<'a> {
                     components[index].after_end = span.end;
                 }
                 _ => {
+                    if name == "ATTENDEE" {
+                        guests += 1;
+                        ensure!(guests <= MAX_GUESTS, ItemLimit("guest"));
+                    }
+                    if matches!(name.as_str(), "RDATE" | "EXDATE") {
+                        dates += value.bytes().filter(|b| *b == b',').count() + 1;
+                        ensure!(dates <= MAX_RECURRENCE_DATES, ItemLimit("recurrence date"));
+                    }
                     let index = *stack.last().context("property outside VCALENDAR")?;
                     components[index].properties.push(Property {
                         name,

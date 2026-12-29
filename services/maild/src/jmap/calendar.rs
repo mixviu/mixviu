@@ -335,10 +335,16 @@ pub async fn event_set(
     let mut created_map = std::collections::HashMap::new();
     let mut updated_map = std::collections::HashMap::new();
     let mut destroyed_list = Vec::new();
+    let mut not_created = std::collections::HashMap::new();
+    let mut not_updated = std::collections::HashMap::new();
 
     if let Some(create) = args.get("create").and_then(|v| v.as_object()) {
         for (client_id, obj) in create {
             davproto::validate_raw_keys(obj)?;
+            if let Err(error) = check_item_size(obj) {
+                not_created.insert(client_id.clone(), event_set_error(&error));
+                continue;
+            }
             let calendar_id = obj
                 .get("calendarId")
                 .and_then(|v| v.as_str())
@@ -357,7 +363,6 @@ pub async fn event_set(
             let start_dt = event_date(obj.get("start"));
             let end_dt = event_date(obj.get("end"));
 
-            // The full JSCalendar object is the data
             match db::calendar::create_event(
                 &db.conn,
                 account_id,
@@ -378,7 +383,9 @@ pub async fn event_set(
                         serde_json::json!({ "id": id.to_string(), "uid": uid }),
                     );
                 }
-                Err(e) => tracing::warn!(error = %e, "CalendarEvent create failed"),
+                Err(error) => {
+                    not_created.insert(client_id.clone(), event_set_error(&error));
+                }
             }
         }
     }
@@ -386,16 +393,20 @@ pub async fn event_set(
     if let Some(update) = args.get("update").and_then(|v| v.as_object()) {
         for (id_str, patch) in update {
             davproto::validate_raw_keys(patch)?;
+            if let Err(error) = check_item_size(patch) {
+                not_updated.insert(id_str.clone(), event_set_error(&error));
+                continue;
+            }
             let Ok(id) = id_str.parse::<Uuid>() else {
                 continue;
             };
             let patch = patch.clone();
-            if db::calendar::update_event(&db.conn, account_id, id, move |event, zone| {
+            let result = db::calendar::update_event(&db.conn, account_id, id, move |event, zone| {
                 let start = event_date(patch.get("start"));
                 let end = event_date(patch.get("end"));
                 let raw = event.document()?;
                 let patched = if let Some(item) = patch.get("item") {
-                    ical::patch_item(&raw, item)?
+                    ical::patch_item_in(&raw, item, zone)?
                 } else {
                     let raw = ical::patch_ics_in(&raw, None, start, end, zone)?;
                     ical::patch_item(&raw, &ical::legacy_text_patch(&patch))?
@@ -411,8 +422,20 @@ pub async fn event_set(
                 event.end_dt = parsed.end.map(|date| date.to_rfc3339());
                 event.data[ical::RAW_ICAL_KEY] = serde_json::json!(patched);
                 Ok(())
-            }).await? {
-                updated_map.insert(id_str.clone(), serde_json::Value::Null);
+            }).await;
+            match result {
+                Ok(true) => {
+                    updated_map.insert(id_str.clone(), serde_json::Value::Null);
+                }
+                Ok(false) => {
+                    not_updated.insert(id_str.clone(), SetError {
+                        error_type: "notFound".to_owned(),
+                        description: None,
+                    });
+                }
+                Err(error) => {
+                    not_updated.insert(id_str.clone(), event_set_error(&error));
+                }
             }
         }
     }
@@ -451,11 +474,31 @@ pub async fn event_set(
         } else {
             Some(destroyed_list)
         },
-        not_created: None,
-        not_updated: None,
+        not_created: (!not_created.is_empty()).then_some(not_created),
+        not_updated: (!not_updated.is_empty()).then_some(not_updated),
         not_destroyed: None,
     };
     Ok(serde_json::to_value(resp)?)
+}
+
+fn check_item_size(value: &serde_json::Value) -> Result<()> {
+    if let Some(raw) = ical::raw_ical(value)? {
+        ical::check_size(raw.len())?;
+    } else {
+        ical::check_size(serde_json::to_vec(value)?.len())?;
+    }
+    Ok(())
+}
+
+fn event_set_error(error: &anyhow::Error) -> SetError {
+    if error.is::<rusqlite::Error>() {
+        tracing::warn!(%error, "CalendarEvent write failed");
+        return SetError { error_type: "serverFail".into(), description: None };
+    }
+    SetError {
+        error_type: if error.is::<ical::ItemLimit>() { "tooLarge" } else { "invalidProperties" }.into(),
+        description: Some(error.to_string()),
+    }
 }
 
 /// CalendarEvent/changes

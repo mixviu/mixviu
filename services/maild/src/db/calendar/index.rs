@@ -216,6 +216,9 @@ fn scan_batch(tx: &Connection, account: i32, range: &Window) -> Result<()> {
 pub async fn query_index(
     conn: &Arc<Mutex<Connection>>, account: i32, filter: Filter, cursor: Option<Cursor>, limit: usize,
 ) -> Result<Page> {
+    if let (Some(after), Some(before)) = (filter.after, filter.before) {
+        ensure!(after < before && before.saturating_sub(after) <= MAX_WINDOW, "calendar window must be within 732 days");
+    }
     let conn = Arc::clone(conn);
     tokio::task::spawn_blocking(move || {
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -314,7 +317,9 @@ fn read_page(
 #[cfg(all(test, not(debug_assertions)))]
 #[tokio::test]
 async fn calendar_index_ten_thousand_repeating_events_under_20_ms() {
-    let conn = Connection::open_in_memory().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let conn = Connection::open(dir.path().join("accounts.sqlite")).unwrap();
+    conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;").unwrap();
     conn.execute_batch(super::super::SCHEMA).unwrap();
     conn.execute("INSERT INTO accounts(id,email,password) VALUES(1,'a@example.org','unused')", []).unwrap();
     conn.execute("INSERT INTO calendars(id,account_id,name) VALUES('test',1,'Test')", []).unwrap();

@@ -17,9 +17,32 @@ mod model;
 mod time;
 mod zones;
 
-pub use model::{create_item, item_model, item_model_in, patch_item};
+pub use model::{create_item, item_model, item_model_in, patch_item, patch_item_in};
 pub use time::{CivilDate, CivilDateTime, Span, Weekday, WrittenTime};
 pub use zones::{Zones, utc_time, validate_calendar_zone, weekday, zone_data_version};
+
+pub const MAX_ITEM_BYTES: usize = 1024 * 1024;
+pub const MAX_COMPONENTS: usize = 256;
+pub const MAX_GUESTS: usize = 128;
+pub const MAX_ALARMS: usize = 32;
+pub const MAX_RECURRENCE_DATES: usize = 1024;
+const MAX_LINES: usize = 16_384;
+
+#[derive(Debug)]
+pub struct ItemLimit(pub &'static str);
+
+impl std::fmt::Display for ItemLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "calendar item exceeds the {} limit", self.0)
+    }
+}
+
+impl std::error::Error for ItemLimit {}
+
+pub fn check_size(bytes: usize) -> anyhow::Result<()> {
+    anyhow::ensure!(bytes <= MAX_ITEM_BYTES, ItemLimit("size"));
+    Ok(())
+}
 pub use model::{Change, Schedule, component_kind, dav_component, item_addresses, read_kind};
 
 /// Key under which a DAV PUT stashes the client's **verbatim** iCalendar
@@ -141,6 +164,36 @@ pub fn parse_ics_in(ics: &str, calendar_zone: Option<&str>) -> anyhow::Result<Pa
         data["description"] = serde_json::json!(unescape_text(d));
     }
     Ok(ParsedEvent { kind, uid, title, start, end, data })
+}
+
+pub fn new_legacy_document(
+    raw: &str, data: &serde_json::Value, calendar_zone: Option<&str>,
+) -> anyhow::Result<String> {
+    let timezone = data.get("timeZone").and_then(|value| value.as_str());
+    let all_day = data.get("showWithoutTime").and_then(|value| value.as_bool()) == Some(true);
+    if timezone.is_none() && !all_day {
+        return Ok(raw.to_owned());
+    }
+    let doc = document::Document::parse(raw)?;
+    let component = doc.master()?;
+    let zones = Zones::from_document(&doc, timezone.or(calendar_zone));
+    let mut edits = Vec::new();
+    for name in ["DTSTART", "DTEND"] {
+        let Some(time) = component.property(name).and_then(WrittenTime::property) else { continue };
+        let local = time.local();
+        let template = if all_day {
+            WrittenTime::Date(local.date())
+        } else if let Some(timezone) = timezone {
+            WrittenTime::Local(local, timezone.to_owned())
+        } else {
+            continue;
+        };
+        let time = zones.instant(&time, false).and_then(|instant| zones.local_at(instant, &template))
+            .unwrap_or(template);
+        let time = WrittenTime::from_json(&time.json()).ok_or_else(|| anyhow::anyhow!("invalid calendar zone"))?;
+        edits.push((name, vec![time.line(name)]));
+    }
+    Ok(doc.patch(component, &edits))
 }
 
 fn unescape_text(value: &str) -> String {

@@ -84,11 +84,15 @@ async fn put_event(
     let Ok(cal_uuid) = calendar_id.parse::<Uuid>() else {
         return super::not_found();
     };
+    if davproto::ical::check_size(body.len()).is_err() {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    }
     let Ok(body_str) = std::str::from_utf8(body) else {
         return unprocessable();
     };
     let parsed = match davproto::ical::parse_ics(body_str) {
         Ok(p) => p,
+        Err(e) if e.is::<davproto::ical::ItemLimit>() => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
         Err(e) => {
             tracing::debug!(target: "maild::dav", error = %e, "PUT: invalid iCalendar");
             return unprocessable();

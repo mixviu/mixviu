@@ -746,17 +746,13 @@ pub async fn create_event(
     let calendar_id_str = calendar_id.to_string();
     let uid = uid.to_string();
     let now = datetime::Utc::now();
+    let legacy = data.get("item").is_none() && davproto::ical::raw_ical(data)?.is_none();
     let raw = if let Some(item) = data.get("item") {
         davproto::ical::create_item(&uid, item, now)?
     } else {
         davproto::ical::event_to_ics(&uid, title, start_dt, end_dt, Some(now), data)?
     };
     let mut data = data.clone();
-    let object = data.as_object_mut().context("expected calendar object")?;
-    object.remove("item");
-    object.remove("@type");
-    object.insert(davproto::ical::RAW_ICAL_KEY.to_owned(), serde_json::json!(raw));
-    let data_json = serde_json::to_string(&data)?;
     tokio::task::spawn_blocking(move || {
         let conn = conn.lock().map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
         // The FK only checks the calendar id exists globally, not that it
@@ -767,8 +763,17 @@ pub async fn create_event(
                 "calendar {calendar_id_str} does not belong to account {account_id}"
             ));
         };
+        let raw = if legacy {
+            davproto::ical::new_legacy_document(&raw, &data, zone.as_deref())?
+        } else { raw };
         let parsed = davproto::ical::parse_ics_in(&raw, zone.as_deref())?;
+        anyhow::ensure!(parsed.uid.as_deref() == Some(uid.as_str()), "calendar item UID differs from the supplied UID");
         check_kind(&conn, &calendar_id_str, parsed.kind)?;
+        let object = data.as_object_mut().context("expected calendar object")?;
+        object.remove("item");
+        object.remove("@type");
+        object.insert(davproto::ical::RAW_ICAL_KEY.to_owned(), serde_json::json!(raw));
+        let data_json = serde_json::to_string(&data)?;
         let title = parsed.title;
         let start_str = parsed.start.map(|d| d.to_rfc3339());
         let end_str = parsed.end.map(|d| d.to_rfc3339());

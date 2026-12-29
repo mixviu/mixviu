@@ -230,6 +230,12 @@ fn session_document(account_id: i32, username: String, base_url: &str) -> Sessio
         serde_json::json!({
             "maxSizeContactCard": db::contact::MAX_CARD_BYTES,
             "maxSizeContactMedia": contact_card::MAX_MEDIA_BYTES,
+            "maxSizeCalendarItem": davproto::ical::MAX_ITEM_BYTES,
+            "maxCalendarComponents": davproto::ical::MAX_COMPONENTS,
+            "maxCalendarGuests": davproto::ical::MAX_GUESTS,
+            "maxCalendarAlarms": davproto::ical::MAX_ALARMS,
+            "maxCalendarRecurrenceDates": davproto::ical::MAX_RECURRENCE_DATES,
+            "maxCalendarOccurrences": crate::calendar_occurrence::MAX_OCCURRENCES,
         }),
     );
     account_caps.insert(

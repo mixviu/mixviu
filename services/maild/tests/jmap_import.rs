@@ -172,6 +172,36 @@ async fn calendar_allowed_kinds_sync_and_read_over_jmap() {
 }
 
 #[tokio::test]
+async fn calendar_limits_apply_to_dav_and_jmap() {
+    use davproto::ical::{MAX_ALARMS, MAX_COMPONENTS, MAX_GUESTS, MAX_ITEM_BYTES, MAX_RECURRENCE_DATES, RAW_ICAL_KEY};
+
+    let f = Fixture::new().await;
+    let calendars = f.call("Calendar/set", json!({"create":{"limit":{"name":"Limits"}}})).await;
+    let id = calendars["created"]["limit"]["id"].as_str().unwrap();
+    let url = format!("{}/dav/calendars/1/{id}/limits.ics", f.url);
+    let valid = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:limits\r\nDTSTART:20270101T100000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    let put = |raw: String| f.client.put(&url).basic_auth("alice@example.com", Some("password")).body(raw).send();
+    assert_eq!(put(valid.to_owned()).await.unwrap().status(), 201);
+    for (name, property) in [
+        ("size", format!("DESCRIPTION:{}\r\n", "x".repeat(MAX_ITEM_BYTES))),
+        ("guest", "ATTENDEE:mailto:guest@example.org\r\n".repeat(MAX_GUESTS + 1)),
+        ("alarm", "BEGIN:VALARM\r\nACTION:DISPLAY\r\nEND:VALARM\r\n".repeat(MAX_ALARMS + 1)),
+        ("component", "BEGIN:X-OTHER\r\nEND:X-OTHER\r\n".repeat(MAX_COMPONENTS)),
+        ("recurrence date", format!("RDATE:{}20270102T100000Z\r\n", "20270102T100000Z,".repeat(MAX_RECURRENCE_DATES))),
+    ] {
+        let raw = valid.replace("END:VEVENT", &format!("{property}END:VEVENT"));
+        assert_eq!(put(raw.clone()).await.unwrap().status(), 413, "{name}");
+        let result = f.call("CalendarEvent/set", json!({"create":{"bad":{
+            "calendarId":id, "uid":"limits", RAW_ICAL_KEY:raw,
+        }}})).await;
+        assert_eq!(result["notCreated"]["bad"]["type"], "tooLarge", "{result}");
+        assert!(result["notCreated"]["bad"]["description"].as_str().unwrap().contains(name));
+    }
+    let get = f.client.get(&url).basic_auth("alice@example.com", Some("password")).send().await.unwrap();
+    assert_eq!(get.text().await.unwrap(), valid);
+}
+
+#[tokio::test]
 async fn eventsource_ninth_stream_returns_jmap_limit_problem() {
     let f = Fixture::new().await;
     let mut streams = Vec::new();
