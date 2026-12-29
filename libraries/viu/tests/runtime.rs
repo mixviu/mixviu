@@ -112,7 +112,10 @@ fn flat_build_fields_preserve_the_shared_provenance_record() {
     let done = next(&runtime, &wakes);
     assert!(done.error.is_none(), "{:?}", done.error);
     let context = done.model.unwrap();
-    assert_ne!(context["build"]["git_sha"], "unknown");
+    assert_eq!(
+        context["build"]["git_sha"],
+        buildinfo::build_info!().git_sha
+    );
     assert_eq!(context["git_sha"], context["build"]["git_sha"]);
     assert_eq!(context["build_time"], context["build"]["build_time"]);
 }

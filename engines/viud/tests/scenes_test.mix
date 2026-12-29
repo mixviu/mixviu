@@ -76,7 +76,7 @@ fn rpc($host, $command, $body)
     return {generation:to_string($host_state.generation ?? 99),owners:{top:"scenes", bottom:"settings"}}
   end
   if $command == "noded.list" then
-    return [{name:"test-shell", binary:"viu", version:"1", git_dirty:false, git_sha:"abcd1234", build_time:$host_state.build_time ?? "one"}]
+    return [{name:"test-shell", binary:"viu", version:"1", git_dirty:false, git_sha:$host_state.git_sha ?? "abcd1234", build_time:$host_state.build_time ?? "one"}]
   end
   if $command == "shell.info" and $host_state.info_commands != nil then return {commands:$host_state.info_commands} end
   if $command == "shell.scene.unload" and $body.scene == $host_state.unload_error then raise("SCENES_UPSTREAM", "unload refused", {}) end
@@ -946,6 +946,10 @@ print("PASS panel toast task exhaustion preserves registry and repaint")
       check(contains($staged, "changed"), "a new desk theme invalidates write admission")
     end
   end
+  check($l.boot_context($boot) != nil, "a stamped host build has a validation context")
+  $host_state.git_sha = repeat("0", 12)
+  check($l.boot_context($boot) == nil, "an unstamped host build never reuses validation")
+  $host_state.git_sha = nil
   -- A warm, unmodified boot does not write or recheck the cache a third
   -- time. A valid proof reached through a link is still a cache miss.
   $cache = se_fresh("proof-count", $catalogue)

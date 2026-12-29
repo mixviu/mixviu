@@ -28,6 +28,7 @@ pub const APPS_RUNTIME_DIR: &str = "MIX_APPS_RUNTIME_DIR";
 pub const AV_CONFIG: &str = "MIX_AV_CONFIG";
 pub const BIN: &str = "MIX_BIN";
 pub const BROKER_ACCOUNT: &str = "MIX_BROKER_ACCOUNT";
+pub const BUILD_STAMP: &str = "MIX_BUILD_STAMP";
 pub const BUS_SOCKET: &str = "MIX_BUS_SOCKET";
 pub const CACHE: &str = "MIX_CACHE";
 pub const COMP_SERVICE: &str = "MIX_COMP_SERVICE";

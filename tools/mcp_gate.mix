@@ -75,7 +75,8 @@ if $stage == "focused" then
   end
 end
 if $stage == "all" then checked(["mix", "tools/ci.mix", "all"]) end
-checked(["cargo", "build", "--locked", "-p", "mix"])
+-- Debug and release programs share one env.mx here, so all carry HEAD.
+checked(["cargo", "build", "--locked", "-p", "mix"], {MIX_BUILD_STAMP: "1"})
 $prefix = realpath(trim(run_argv_must(["mktemp", "-d", "target/mcp-ci-XXXXXXXX"])))
 try
   mkdir($prefix .. "/bin")
@@ -85,7 +86,7 @@ try
     if has_key($v, "default") then $defaults[$v.name] = $v.default end
   end
   write_file($prefix .. "/env.mx", data_encode($defaults))
-  $env = {MIX_PREFIX: $prefix, MIX_TEST_MIX_EXE: realpath("target/debug/mix")}
+  $env = {MIX_BUILD_STAMP: "1", MIX_PREFIX: $prefix, MIX_TEST_MIX_EXE: realpath("target/debug/mix")}
   checked(["cargo", "tree", "--locked", "-i", "rmcp"])
   checked(["target/debug/mix", "tools/ci.mix", "foreign"], $env)
   $base_sha = trim(run_argv_must(["git", "merge-base", "HEAD", "origin/main"]))
