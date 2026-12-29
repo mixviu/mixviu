@@ -269,7 +269,7 @@ impl Home {
                 heard(&mut *self.conn()?, g, at, n)?;
             }
             let db = self.conn()?;
-            for (id, s) in owned.range((std::ops::Bound::Excluded(&after), std::ops::Bound::Unbounded)) {
+            for (id, s) in owned.range::<String, _>((std::ops::Bound::Excluded(&after), std::ops::Bound::Unbounded)) {
                 if next.is_some_and(|end| id.as_str() > end) {
                     break;
                 }
