@@ -538,13 +538,17 @@ impl<'a> DataTable<'a> {
         };
         // The column set is part of the id: hiding one starts its widths over.
         let shape: Vec<&str> = columns.iter().map(|c| c.id).collect();
-        let salt = egui::IdSalt::new(("toolkit.datatable.columns", self.id, shape));
-        // Whether somebody drags a column's edge, by the ID egui gives it.
-        let edges = ui.scope_id().with(salt).with("resize_column");
+        let salt = ("toolkit.datatable.columns", self.id, shape);
+        // Whether somebody holds a column's edge, by the ID egui gives it:
+        // the builder salts with the `IdSalt` it makes of `salt`.
+        let edges = ui
+            .scope_id()
+            .with(egui::IdSalt::new(&salt))
+            .with("resize_column");
         let dragged = (0..columns.len()).any(|i| {
             ui.ctx()
                 .read_response(edges.with(i))
-                .is_some_and(|r| r.dragged() || r.drag_stopped())
+                .is_some_and(|r| r.is_pointer_button_down_on() || r.drag_stopped())
         });
         // egui keeps a resizable column's width in points. Place the shared
         // columns again when the table's width or a dragged width changes,

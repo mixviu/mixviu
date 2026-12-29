@@ -536,7 +536,12 @@ fn a_slow_drag_of_a_column_edge_counts_while_the_window_changes() {
     h.set_size(vec2(1200.0, 260.0));
     h.run();
     let before = heads(&h)[0].width();
-    let edge = egui::pos2(heads(&h)[1].left(), 100.0);
+    // egui has the edge halfway between the columns.
+    let middle = |h: &Harness<'static, Sample>| {
+        let [from, subject, _] = heads(h);
+        f32::midpoint(from.right(), subject.left())
+    };
+    let edge = egui::pos2(middle(&h), 100.0);
     let press = |pos, pressed| egui::Event::PointerButton {
         pos,
         button: egui::PointerButton::Primary,
@@ -544,7 +549,9 @@ fn a_slow_drag_of_a_column_edge_counts_while_the_window_changes() {
         modifiers: egui::Modifiers::NONE,
     };
     h.hover_at(edge);
-    h.step();
+    h.run();
+    let cursor = h.output().platform_output.cursor_icon;
+    assert_eq!(cursor, egui::CursorIcon::ResizeColumn, "{:?}", heads(&h));
     h.event(press(edge, true));
     h.step();
     let mut at = edge;
@@ -555,7 +562,7 @@ fn a_slow_drag_of_a_column_edge_counts_while_the_window_changes() {
             h.set_size(vec2(1150.0, 260.0));
         }
         h.step();
-        let moved = heads(&h)[1].left() - edge.x;
+        let moved = middle(&h) - edge.x;
         // egui calls it a drag after six points.
         assert!((moved - 0.4 * step as f32).abs() < 8.0, "{step}: {moved}");
     }
