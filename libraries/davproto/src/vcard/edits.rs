@@ -428,18 +428,22 @@ fn unmapped(line: &ContentLine<'_>) -> bool {
 fn replace_unmapped(stored: &str, incoming: &str) -> String {
     let view = unfold(incoming);
     let source = unfold(stored);
+    let version = Version::of(stored).unwrap_or_default();
+    let view_version = Version::of(incoming).unwrap_or_default();
     let mut by_name: HashMap<_, VecDeque<_>> = HashMap::new();
     let mut replacements = Vec::new();
     for raw in view.lines() {
         if let Some(line) = ContentLine::parse(raw).filter(unmapped) {
+            let projected = project_property(&line, version);
             by_name
                 .entry(line.name)
                 .or_default()
                 .push_back(replacements.len());
-            replacements.push(Some(raw));
+            replacements.push(Some(projected));
         }
     }
     let mut out = String::with_capacity(stored.len());
+    let mut changed = false;
     for raw in source.lines() {
         if let Some(line) = ContentLine::parse(raw) {
             if let Some(queue) = by_name.get_mut(&line.name) {
@@ -447,20 +451,32 @@ fn replace_unmapped(stored: &str, incoming: &str) -> String {
                     .and_then(|index| replacements.get_mut(index))
                     .and_then(Option::take)
                 {
-                    out.push_str(replacement);
-                    out.push_str("\r\n");
+                    if replacement == project_property(&line, version)
+                        || ContentLine::parse(&replacement).is_some_and(|sent| {
+                            project_property(&sent, view_version) == project_property(&line, view_version)
+                        })
+                    {
+                        append_lines(&mut out, [raw]);
+                    } else {
+                        changed = true;
+                        append_lines(&mut out, [replacement]);
+                    }
+                } else {
+                    changed = true;
                 }
                 continue;
             }
             if line.name == "END" {
+                changed |= replacements.iter().any(Option::is_some);
                 append_lines(&mut out, replacements.iter_mut().filter_map(Option::take));
             }
         }
         out.push_str(raw);
         out.push_str("\r\n");
     }
+    changed |= replacements.iter().any(Option::is_some);
     append_lines(&mut out, replacements.into_iter().flatten());
-    if out == source { stored.into() } else { out }
+    if changed { out } else { stored.into() }
 }
 
 /// Patch an edited DAV view into the stored version. Some properties only
@@ -510,13 +526,9 @@ fn apply_dav_types(stored: &str, incoming: &str) -> String {
             } else {
                 parse_item(&line, field)
             };
-            let types = if projected {
-                line_types(&line)
-            } else {
-                let converted = project_property(&line, version);
-                let Some(converted) = ContentLine::parse(&converted) else { continue };
-                line_types(&converted)
-            };
+            let converted = project_property(&line, version);
+            let Some(converted) = ContentLine::parse(&converted) else { continue };
+            let types = line_types(&converted);
             properties
                 .entry((key, field))
                 .or_default()
@@ -601,13 +613,6 @@ fn replace_view_lines(
         .filter(&select)
         .skip(skip)
         .collect();
-    let render = |line: &ContentLine<'_>, version| {
-        if unmapped(line) {
-            format!("{}:{}", line.header, line.value)
-        } else {
-            project_property(line, version)
-        }
-    };
     let mut claimed = vec![false; prior.len()];
     let mut matches = vec![None; next.len()];
     let mut counts = HashMap::new();
@@ -619,7 +624,7 @@ fn replace_view_lines(
     // alternate names in wire order when they may have hidden fields.
     for stage in 0..3 {
         let key = |line: &ContentLine<'_>| match stage {
-            0 => Some(render(line, view_version)),
+            0 => Some(project_property(line, view_version)),
             1 => Some(line.header.to_owned()),
             _ if complete
                 || counts.get(line.name.as_str()) == Some(&1)
@@ -651,21 +656,26 @@ fn replace_view_lines(
     let mut changes = HashMap::new();
     let mut append = Vec::new();
     for (line, slot) in next.into_iter().zip(matches) {
-        let projected = render(&line, version);
+        let projected = project_property(&line, version);
         if let Some((i, previous)) = slot.and_then(|slot| prior.get(slot)) {
-            if render(&line, view_version) == render(previous, view_version) {
+            if project_property(&line, view_version) == project_property(previous, view_version)
+            {
                 continue;
             }
-            let replacement = if has_hidden_name_fields && previous.name == "N" {
+            let replacement = if has_hidden_name_fields && previous.name == "N"
+                && let Some(converted) = ContentLine::parse(&projected)
+            {
                 let fields = super::split_escaped(previous.value, ';');
                 let mut visible = super::split_escaped(line.value, ';');
                 visible.resize(5, "");
                 visible.extend(fields.into_iter().skip(5));
-                format!("{}:{}", line.header, visible.join(";"))
+                format!("{}:{}", converted.header, visible.join(";"))
             } else {
                 projected
             };
-            changes.insert(*i, Some(replacement));
+            if replacement != project_property(previous, version) {
+                changes.insert(*i, Some(replacement));
+            }
         } else {
             append.push(projected);
         }
@@ -952,6 +962,22 @@ pub fn patch_card(raw: &str, old: &Value, new: &Value) -> anyhow::Result<String>
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn cross_version_raw_edits_keep_stored_forms_and_noop_bytes() {
+        let raw = "BEGIN:VCARD\nVERSION:3.0\nUID:test\nFN:Example\nN:Example;;;;\nN;TYPE=PREF:Alt;;;;\nX-FOO;TYPE=PREF:1\nEND:VCARD\n";
+        let view = crate::vcard::convert_version(raw, Version::V4);
+        let old = parse_vcf(raw).unwrap().data;
+        for complete in [true, false] {
+            let no_op = patch_dav_card(raw, &old, &old, &view, complete).unwrap();
+            assert_eq!(no_op, raw);
+            let edit = view.replace("PREF=1:1", "PREF=1:2").replace("PREF=1:Alt", "PREF=1:Other");
+            let patched = patch_dav_card(raw, &old, &old, &edit, complete).unwrap();
+            assert!(patched.contains("X-FOO;TYPE=PREF:2\r\n"), "{patched}");
+            assert!(patched.contains("N;TYPE=PREF:Other;;;;\r\n"), "{patched}");
+            assert!(!patched.contains(";PREF=1"), "{patched}");
+        }
+    }
 
     #[test]
     fn additions_survive_an_odd_or_missing_end() {
