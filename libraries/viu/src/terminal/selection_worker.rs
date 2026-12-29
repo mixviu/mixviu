@@ -421,7 +421,11 @@ fn set_non_blocking(fd: std::os::fd::RawFd) -> std::io::Result<()> {
 
 /// The first of our text types `offered` has.
 fn decode_image(bytes: &[u8]) -> Result<egui::Event, ReadError> {
-    let decoded = crate::raster_decode::decode_original(bytes, "clipboard")
+    use image::ImageFormat::{Gif, Jpeg, Png, WebP};
+    if !matches!(image::guess_format(bytes), Ok(Png | Jpeg | WebP | Gif)) {
+        return Err(ReadError::Failed("invalid clipboard image".into()));
+    }
+    let decoded = crate::raster_decode::decode_original_with_path(bytes, "clipboard", None)
         .map_err(ReadError::Failed)?;
     Ok(egui::Event::PasteImage(Arc::new(
         egui::ColorImage::from_rgba_unmultiplied(
@@ -431,8 +435,14 @@ fn decode_image(bytes: &[u8]) -> Result<egui::Event, ReadError> {
     )))
 }
 
-pub(crate) fn paste_type(offered: &[String], _images: bool) -> Option<(&'static str, bool)> {
-    text_type(offered).map(|mime| (mime, false))
+pub(crate) fn paste_type(offered: &[String], images: bool) -> Option<(&'static str, bool)> {
+    if let Some(mime) = text_type(offered) {
+        return Some((mime, false));
+    }
+    ["image/png", "image/jpeg", "image/webp", "image/gif"]
+        .into_iter()
+        .find(|mime| images && offered.iter().any(|s| s == mime))
+        .map(|mime| (mime, true))
 }
 
 fn text_type(offered: &[String]) -> Option<&'static str> {

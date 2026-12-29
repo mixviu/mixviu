@@ -116,7 +116,9 @@ fn transfer(w: &mut Window, mime: &str, data: Option<&[u8]>) {
         Reads::start(&events.handle(), &mut state, id, ReadPipe::from(OwnedFd::from(read)), Duration::from_millis(150), image);
         assert!(state.0.busy());
         started.send(()).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
         while state.0.busy() {
+            assert!(std::time::Instant::now() < deadline, "read never timed out");
             events.dispatch(Some(Duration::from_secs(1)), &mut state).unwrap();
         }
     });
@@ -198,7 +200,7 @@ fn late_answer_cannot_follow_window() {
 #[test]
 fn paste_before_typing_even_in_one_batch() {
     let mut w = Window::new();
-    w.frame(vec![paste(), Event::Text("a".into())]);
+    w.frame(vec![paste(), key(Key::A, Modifiers::NONE), Event::Text("a".into())]);
     w.frame(vec![Event::Text("b".into())]);
     assert_eq!(w.fields[0], "");
     w.answer(w.read(), Ok("first"));

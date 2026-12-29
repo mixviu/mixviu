@@ -1022,7 +1022,13 @@ impl Host {
                 }
             }
         }
-        for (sequence, result) in self.selection.take() {
+        // Only native selection owners can get unsolicited write errors.
+        let answers = if self.native_selection || !self.selection_waits.is_empty() {
+            self.selection.take()
+        } else {
+            Vec::new()
+        };
+        for (sequence, result) in answers {
             if let Some(owner) = self.selection_waits.remove(&sequence) {
                 match owner {
                     SelectionWait::Platform(id) => self.platform_results.push_back(match result {

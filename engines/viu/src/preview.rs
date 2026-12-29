@@ -36,6 +36,7 @@ impl Tools {
 }
 
 struct Preview {
+    selection: viu::clipboard::NativeInput,
     theme: Arc<toolkit::Theme>,
     tools: Tools,
     dir: PathBuf,
@@ -108,6 +109,10 @@ impl Preview {
     }
 }
 impl eframe::App for Preview {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        self.selection.input(ctx, raw);
+    }
+
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
         viu::appearance::clear_color(visuals.panel_fill, false)
     }
@@ -144,11 +149,15 @@ pub fn run(args: &[String]) -> eframe::Result {
         });
     eframe::run_native(
         "Scene Preview",
-        eframe::NativeOptions::default(),
+        eframe::NativeOptions {
+            clipboard_shortcuts: false,
+            ..Default::default()
+        },
         Box::new(move |cc| {
             let theme = Arc::new(toolkit::Theme::load());
             crate::appearance::install(&cc.egui_ctx, &theme, 1.0, false);
             Ok(Box::new(Preview {
+                selection: viu::clipboard::NativeInput::new(cc),
                 theme,
                 tools,
                 dir,

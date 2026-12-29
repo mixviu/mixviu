@@ -2,10 +2,9 @@
 //! Native events only. Driver events already contain the caller's text and
 //! are appended after this hook, never interpreted as requests to the OS.
 use super::{Clipboard, ReadError, Request};
-use crate::terminal::selection_worker::READ_TIMEOUT;
 use egui::{Context, Event, Id, Key, Pos2, RawInput, ViewportId};
 use raw_window_handle::HasDisplayHandle;
-use std::{sync::Arc, time::Instant};
+use std::sync::Arc;
 
 pub(super) struct Pending {
     pub id: u64,
@@ -15,11 +14,16 @@ pub(super) struct Pending {
     primary: Option<Pos2>,
     cancelled: bool,
     held: Vec<Event>,
-    deadline: Instant,
 }
 
 fn focus_key(viewport: ViewportId) -> Id {
     Id::unique(("viu.paste.focus", viewport))
+}
+
+fn changes_target(event: &Event) -> bool {
+    matches!(event,
+        Event::WindowFocused(false) | Event::PointerButton { pressed: true, .. } |
+        Event::Key { key: Key::Tab | Key::Escape, pressed: true, .. })
 }
 
 fn focus(ctx: &Context, viewport: ViewportId) -> Option<Id> {
@@ -66,9 +70,7 @@ impl Clipboard {
         self.paste = Some(Pending {
             id, viewport, focus: focus(ctx, viewport), primary,
             answer: None, cancelled: false, held: Vec::new(),
-            deadline: Instant::now() + READ_TIMEOUT,
         });
-        ctx.request_repaint_after_for(READ_TIMEOUT, viewport);
     }
 
     // Take a ready answer before accepting another key. An outstanding read
@@ -83,9 +85,7 @@ impl Clipboard {
             p.held.clear();
         }
         if p.answer.is_none() {
-            if Instant::now() < p.deadline { return; }
-            eprintln!("viu: clipboard read timed out");
-            p.answer = Some(Err(ReadError::TimedOut));
+            return;
         }
         if p.cancelled {
             self.paste = None;
@@ -95,8 +95,11 @@ impl Clipboard {
             ctx.request_repaint_of(p.viewport);
             return;
         }
-        let mut p = self.paste.take().unwrap();
+        let p = self.paste.take().unwrap();
+        // Pointer presses and Tab may transfer focus inside this very pass,
+        // before a TextEdit processes any of the frame's text events.
         let event = match (p.primary, p.answer) {
+            _ if raw.events.iter().any(changes_target) => None,
             (_, Some(Ok(Event::Paste(text)))) if text.is_empty() => None,
             (Some(pos), Some(Ok(Event::Paste(text)))) => Some(Event::MiddleClickPaste { pos, text }),
             (None, Some(Ok(event))) => Some(event),
@@ -104,44 +107,38 @@ impl Clipboard {
         };
         // On failure replay just the typing. Keep its order with respect to
         // this frame's fresh keys, including IME commits and modifier changes.
-        raw.events.splice(0..0, event.into_iter().chain(p.held.drain(..)));
+        raw.events.splice(0..0, event.into_iter().chain(p.held));
     }
 
     pub fn input(&mut self, ctx: &Context, raw: &mut RawInput, terminal: bool) {
         if self.paste.is_some() {
             self.complete(ctx, raw);
         }
-        if raw.events.is_empty() { return; }
-        let mut events = std::mem::take(&mut raw.events);
-        for mut event in events.drain(..) {
+        if self.paste.is_none() && !raw.events.iter().any(|e| matches!(e,
+            Event::Key { pressed: true, key: Key::Copy | Key::Cut | Key::Paste | Key::C | Key::V | Key::X | Key::Insert, .. }
+            | Event::PointerButton { button: egui::PointerButton::Middle, pressed: true, .. }
+        )) { return; }
+        for mut event in std::mem::take(&mut raw.events) {
             if let Event::Key { key, pressed: true, modifiers, .. } = event {
-                match key {
-                    Key::V if modifiers.command_only() => {
-                        self.start(ctx, raw, None);
-                        continue;
-                    }
-                    Key::Insert if modifiers.shift_only() => {
-                        self.start(ctx, raw, None);
-                        continue;
-                    }
-                    Key::Paste => {
-                        self.start(ctx, raw, None);
-                        continue;
-                    }
-                    Key::C if modifiers.command_only() => event = Event::Copy,
-                    Key::X if modifiers.command_only() => event = Event::Cut,
-                    Key::Copy => event = Event::Copy,
-                    Key::Cut => event = Event::Cut,
-                    _ => {}
+                let command = modifiers.command_only() || modifiers == egui::Modifiers::CTRL;
+                if key == Key::Paste || (key == Key::V && command)
+                    || (key == Key::Insert && modifiers.shift_only()) {
+                    self.start(ctx, raw, None);
+                    continue;
+                }
+                if key == Key::Copy || (key == Key::C && command) {
+                    event = Event::Copy;
+                } else if key == Key::Cut || (key == Key::X && command) {
+                    event = Event::Cut;
                 }
             }
+            // Term issues its own PRIMARY request for pane presses.
             if let Event::PointerButton { button: egui::PointerButton::Middle, pressed: true, pos, .. } = event
-                && !terminal {
+                && (!terminal || ctx.text_edit_focused()) {
                 self.start(ctx, raw, Some(pos));
             } else if let Some(p) = &mut self.paste && p.viewport == raw.viewport_id && !p.cancelled {
                 match event {
-                    Event::WindowFocused(false) | Event::PointerButton { pressed: true, .. } |
-                    Event::Key { key: Key::Tab | Key::Escape, pressed: true, .. } => {
+                    _ if changes_target(&event) => {
                         p.cancelled = true;
                         raw.events.append(&mut p.held);
                     }

@@ -26,8 +26,8 @@ pub struct Clipboard {
     pending: Option<(u64, u64)>,
     next: u64,
     paste: Option<paste::Pending>,
-    /// Reads answered here, without the worker.
-    refused: Vec<Pasted>,
+    /// Completed platform and OSC 52 reads, including local refusals.
+    completed: Vec<Pasted>,
 }
 
 impl Clipboard {
@@ -61,7 +61,7 @@ impl Clipboard {
             pending: None,
             next: 0,
             paste: None,
-            refused: Vec::new(),
+            completed: Vec::new(),
         }
     }
 
@@ -122,14 +122,14 @@ impl Clipboard {
 
     /// Answer a read for `pane` here, without the worker.
     fn refuse(&mut self, pane: u64, result: Result<String, ReadError>) {
-        self.refused.push((pane, result));
+        self.completed.push((pane, result));
         (self.wake)();
     }
 
     /// The reads that have finished, oldest first.
     pub fn take(&mut self) -> Vec<Pasted> {
         self.collect();
-        std::mem::take(&mut self.refused)
+        std::mem::take(&mut self.completed)
     }
 
     fn collect(&mut self) {
@@ -144,13 +144,13 @@ impl Clipboard {
             });
             // A refused copy: not a read, so it ends no pending one.
             if answer.id == WRITE_ANSWER {
-                self.refused.push((WRITE_ANSWER, result));
+                self.completed.push((WRITE_ANSWER, result));
                 continue;
             }
             match self.pending {
                 Some((id, pane)) if id == answer.id => {
                     self.pending = None;
-                    self.refused.push((pane, result));
+                    self.completed.push((pane, result));
                 }
                 // A stray answer (the worker refused a read the window
                 // never counted): nothing to paste.
