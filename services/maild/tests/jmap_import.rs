@@ -122,34 +122,63 @@ struct Events {
 #[tokio::test]
 async fn calendar_allowed_kinds_sync_and_read_over_jmap() {
     let f = Fixture::new().await;
-    let calendars = f.call("Calendar/set", json!({"create":{
-        "legacy":{"name":"Existing events"},
-        "mixed":{"name":"Items","allowedKinds":["event","todo","note"]}
-    }})).await;
+    let calendars = f
+        .call(
+            "Calendar/set",
+            json!({"create":{
+                "legacy":{"name":"Existing events"},
+                "mixed":{"name":"Items","allowedKinds":["event","todo","note"]}
+            }}),
+        )
+        .await;
     let legacy = calendars["created"]["legacy"]["id"].as_str().unwrap();
     let mixed = calendars["created"]["mixed"]["id"].as_str().unwrap();
     let request = |method: &str, calendar: &str, path: &str| {
-        f.client.request(reqwest::Method::from_bytes(method.as_bytes()).unwrap(),
-            format!("{}/dav/calendars/1/{calendar}/{path}", f.url))
+        f.client
+            .request(
+                reqwest::Method::from_bytes(method.as_bytes()).unwrap(),
+                format!("{}/dav/calendars/1/{calendar}/{path}", f.url),
+            )
             .basic_auth("alice@example.com", Some("password"))
     };
     for (calendar, accepts_todos) in [(legacy, false), (mixed, true)] {
-        let props = request("PROPFIND", calendar, "").header("Depth", "0").send().await.unwrap();
+        let props = request("PROPFIND", calendar, "")
+            .header("Depth", "0")
+            .send()
+            .await
+            .unwrap();
         assert_eq!(props.status(), 207);
         let props = props.text().await.unwrap();
         assert!(props.contains(r#"<C:comp name="VEVENT"/>"#));
         assert_eq!(props.contains(r#"<C:comp name="VTODO"/>"#), accepts_todos);
-        assert_eq!(props.contains(r#"<C:comp name="VJOURNAL"/>"#), accepts_todos);
+        assert_eq!(
+            props.contains(r#"<C:comp name="VJOURNAL"/>"#),
+            accepts_todos
+        );
     }
     for (component, kind, extra) in [
-        ("VTODO", "todo", "DUE;VALUE=DATE:20270104\r\nCOMPLETED:20270104T100000Z\r\n"),
+        (
+            "VTODO",
+            "todo",
+            "DUE;VALUE=DATE:20270104\r\nCOMPLETED:20270104T100000Z\r\n",
+        ),
         ("VJOURNAL", "note", "DTSTART;VALUE=DATE:20270104\r\n"),
     ] {
         let path = format!("{kind}.ics");
-        let raw = format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:{component}\r\nUID:{kind}\r\nDTSTAMP:20261229T100000Z\r\nSUMMARY:Test\r\n{extra}END:{component}\r\nEND:VCALENDAR\r\n");
-        let denied = request("PUT", legacy, &path).body(raw.clone()).send().await.unwrap();
+        let raw = format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:{component}\r\nUID:{kind}\r\nDTSTAMP:20261229T100000Z\r\nSUMMARY:Test\r\n{extra}END:{component}\r\nEND:VCALENDAR\r\n"
+        );
+        let denied = request("PUT", legacy, &path)
+            .body(raw.clone())
+            .send()
+            .await
+            .unwrap();
         assert_eq!(denied.status(), 403);
-        let put = request("PUT", mixed, &path).body(raw.clone()).send().await.unwrap();
+        let put = request("PUT", mixed, &path)
+            .body(raw.clone())
+            .send()
+            .await
+            .unwrap();
         assert_eq!(put.status(), 201);
         let get = request("GET", mixed, &path).send().await.unwrap();
         assert_eq!(get.status(), 200);
@@ -173,31 +202,78 @@ async fn calendar_allowed_kinds_sync_and_read_over_jmap() {
 
 #[tokio::test]
 async fn calendar_limits_apply_to_dav_and_jmap() {
-    use davproto::ical::{MAX_ALARMS, MAX_COMPONENTS, MAX_GUESTS, MAX_ITEM_BYTES, MAX_RECURRENCE_DATES, RAW_ICAL_KEY};
+    use davproto::ical::{
+        MAX_ALARMS, MAX_COMPONENTS, MAX_GUESTS, MAX_ITEM_BYTES, MAX_RECURRENCE_DATES, RAW_ICAL_KEY,
+    };
 
     let f = Fixture::new().await;
-    let calendars = f.call("Calendar/set", json!({"create":{"limit":{"name":"Limits"}}})).await;
+    let calendars = f
+        .call(
+            "Calendar/set",
+            json!({"create":{"limit":{"name":"Limits"}}}),
+        )
+        .await;
     let id = calendars["created"]["limit"]["id"].as_str().unwrap();
     let url = format!("{}/dav/calendars/1/{id}/limits.ics", f.url);
     let valid = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:limits\r\nDTSTART:20270101T100000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
-    let put = |raw: String| f.client.put(&url).basic_auth("alice@example.com", Some("password")).body(raw).send();
+    let put = |raw: String| {
+        f.client
+            .put(&url)
+            .basic_auth("alice@example.com", Some("password"))
+            .body(raw)
+            .send()
+    };
     assert_eq!(put(valid.to_owned()).await.unwrap().status(), 201);
     for (name, property) in [
-        ("size", format!("DESCRIPTION:{}\r\n", "x".repeat(MAX_ITEM_BYTES))),
-        ("guest", "ATTENDEE:mailto:guest@example.org\r\n".repeat(MAX_GUESTS + 1)),
-        ("alarm", "BEGIN:VALARM\r\nACTION:DISPLAY\r\nEND:VALARM\r\n".repeat(MAX_ALARMS + 1)),
-        ("component", "BEGIN:X-OTHER\r\nEND:X-OTHER\r\n".repeat(MAX_COMPONENTS)),
-        ("recurrence date", format!("RDATE:{}20270102T100000Z\r\n", "20270102T100000Z,".repeat(MAX_RECURRENCE_DATES))),
+        (
+            "size",
+            format!("DESCRIPTION:{}\r\n", "x".repeat(MAX_ITEM_BYTES)),
+        ),
+        (
+            "guest",
+            "ATTENDEE:mailto:guest@example.org\r\n".repeat(MAX_GUESTS + 1),
+        ),
+        (
+            "alarm",
+            "BEGIN:VALARM\r\nACTION:DISPLAY\r\nEND:VALARM\r\n".repeat(MAX_ALARMS + 1),
+        ),
+        (
+            "component",
+            "BEGIN:X-OTHER\r\nEND:X-OTHER\r\n".repeat(MAX_COMPONENTS),
+        ),
+        (
+            "recurrence date",
+            format!(
+                "RDATE:{}20270102T100000Z\r\n",
+                "20270102T100000Z,".repeat(MAX_RECURRENCE_DATES)
+            ),
+        ),
     ] {
         let raw = valid.replace("END:VEVENT", &format!("{property}END:VEVENT"));
         assert_eq!(put(raw.clone()).await.unwrap().status(), 413, "{name}");
-        let result = f.call("CalendarEvent/set", json!({"create":{"bad":{
-            "calendarId":id, "uid":"limits", RAW_ICAL_KEY:raw,
-        }}})).await;
+        let result = f
+            .call(
+                "CalendarEvent/set",
+                json!({"create":{"bad":{
+                    "calendarId":id, "uid":"limits", RAW_ICAL_KEY:raw,
+                }}}),
+            )
+            .await;
         assert_eq!(result["notCreated"]["bad"]["type"], "tooLarge", "{result}");
-        assert!(result["notCreated"]["bad"]["description"].as_str().unwrap().contains(name));
+        assert!(
+            result["notCreated"]["bad"]["description"]
+                .as_str()
+                .unwrap()
+                .contains(name)
+        );
     }
-    let get = f.client.get(&url).basic_auth("alice@example.com", Some("password")).send().await.unwrap();
+    let get = f
+        .client
+        .get(&url)
+        .basic_auth("alice@example.com", Some("password"))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(get.text().await.unwrap(), valid);
 }
 

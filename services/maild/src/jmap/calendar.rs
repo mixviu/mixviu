@@ -99,7 +99,14 @@ pub async fn set(db: &Db, account_id: i32, args: serde_json::Value) -> Result<se
             let description = obj.get("description").and_then(|v| v.as_str());
             let timezone = obj.get("timezone").and_then(|v| v.as_str());
             let allowed_kinds = if let Some(kinds) = obj.get("allowedKinds") {
-                kinds.as_array().and_then(|values| values.iter().map(|value| value.as_str()).collect::<Option<Vec<_>>>())
+                kinds
+                    .as_array()
+                    .and_then(|values| {
+                        values
+                            .iter()
+                            .map(|value| value.as_str())
+                            .collect::<Option<Vec<_>>>()
+                    })
                     .ok_or_else(|| anyhow::anyhow!("expected an array of calendar kinds"))?
             } else {
                 vec!["event"]
@@ -232,14 +239,26 @@ pub async fn event_get(
 
     let state = db::changelog::current_state(&db.conn, account_id, "CalendarEvent").await?;
     let calendars = db::calendar::get_all(&db.conn, account_id).await?;
-    let zones: std::collections::HashMap<_, _> = calendars.iter()
-        .map(|calendar| (calendar.id.as_str(), calendar.timezone.as_deref())).collect();
+    let zones: std::collections::HashMap<_, _> = calendars
+        .iter()
+        .map(|calendar| (calendar.id.as_str(), calendar.timezone.as_deref()))
+        .collect();
     let statuses = db::calendar::recurrence_statuses(
-        &db.conn, account_id, events.iter().map(|event| event.id.clone()).collect(),
-    ).await?;
-    let events = events.iter().map(|event| {
-        event_response(event, zones.get(event.calendar_id.as_str()).copied().flatten(), statuses.get(&event.id).map(String::as_str))
-    }).collect::<Result<Vec<_>>>()?;
+        &db.conn,
+        account_id,
+        events.iter().map(|event| event.id.clone()).collect(),
+    )
+    .await?;
+    let events = events
+        .iter()
+        .map(|event| {
+            event_response(
+                event,
+                zones.get(event.calendar_id.as_str()).copied().flatten(),
+                statuses.get(&event.id).map(String::as_str),
+            )
+        })
+        .collect::<Result<Vec<_>>>()?;
     let resp = GetResponse {
         account_id: acct,
         state,
@@ -249,7 +268,11 @@ pub async fn event_get(
     Ok(serde_json::to_value(resp)?)
 }
 
-fn event_response(event: &db::calendar::CalendarEvent, zone: Option<&str>, status: Option<&str>) -> Result<serde_json::Value> {
+fn event_response(
+    event: &db::calendar::CalendarEvent,
+    zone: Option<&str>,
+    status: Option<&str>,
+) -> Result<serde_json::Value> {
     let mut value = serde_json::to_value(event)?;
     if let Some(data) = value["data"].as_object_mut() {
         data.remove("@type");
@@ -260,7 +283,8 @@ fn event_response(event: &db::calendar::CalendarEvent, zone: Option<&str>, statu
     if let Some(status) = status {
         item["recurrenceStatus"] = serde_json::json!(status);
     } else if let Ok(schedule) = ical::Schedule::read(&raw, zone) {
-        item["recurrenceStatus"] = serde_json::to_value(crate::calendar_occurrence::status(&schedule))?;
+        item["recurrenceStatus"] =
+            serde_json::to_value(crate::calendar_occurrence::status(&schedule))?;
     }
     if item["uid"].is_null() {
         item["uid"] = serde_json::json!(event.uid);
@@ -284,8 +308,14 @@ pub async fn event_query(
         .and_then(|s| s.parse::<Uuid>().ok());
     let after = event_date(filter.and_then(|f| f.get("after")));
     let before = event_date(filter.and_then(|f| f.get("before")));
-    let person = filter.and_then(|f| f.get("person")).and_then(|p| p.as_str()).map(str::to_owned);
-    let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(50)
+    let person = filter
+        .and_then(|f| f.get("person"))
+        .and_then(|p| p.as_str())
+        .map(str::to_owned);
+    let limit = args
+        .get("limit")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(50)
         .min(crate::calendar_occurrence::MAX_OCCURRENCES as u64) as usize;
     let filter = db::calendar::Filter {
         after: after.map(|time| time.timestamp()),
@@ -293,16 +323,24 @@ pub async fn event_query(
         person,
         calendar: calendar_id.map(|id| id.to_string()),
     };
-    let cursor = args.get("cursor").filter(|value| !value.is_null())
-        .map(|v| serde_json::from_value(v.clone())).transpose()?;
-    let page = db::calendar::query_index(&db.conn, account_id, filter, cursor, limit).await.map_err(|error| {
-        if error.is::<db::calendar::StaleCursor>() {
-            JmapMethodError {
-                error_type: "invalidArguments".into(),
-                description: Some(error.to_string()),
-            }.into()
-        } else { error }
-    })?;
+    let cursor = args
+        .get("cursor")
+        .filter(|value| !value.is_null())
+        .map(|v| serde_json::from_value(v.clone()))
+        .transpose()?;
+    let page = db::calendar::query_index(&db.conn, account_id, filter, cursor, limit)
+        .await
+        .map_err(|error| {
+            if error.is::<db::calendar::StaleCursor>() {
+                JmapMethodError {
+                    error_type: "invalidArguments".into(),
+                    description: Some(error.to_string()),
+                }
+                .into()
+            } else {
+                error
+            }
+        })?;
     Ok(serde_json::json!({
         "accountId": acct, "queryState": page.state, "canCalculateChanges": false,
         "position": 0, "ids": page.ids, "total": page.total, "cursor": page.next,
@@ -390,47 +428,63 @@ pub async fn event_set(
                 continue;
             };
             let patch = patch.clone();
-            let result = db::calendar::update_event(&db.conn, account_id, id, move |event, zone| {
-                let start = event_date(patch.get("start"));
-                let end = event_date(patch.get("end"));
-                let raw = event.document()?;
-                let patched = if let Some(item) = patch.get("item") {
-                    ical::patch_item_in(&raw, item, zone)?
-                } else {
-                    let mut fields = ical::legacy_text_patch(&patch);
-                    if let Some(duration) = patch.get("duration") {
-                        ical::validate_duration(duration)?;
-                        if end.is_none() {
-                            fields["duration"] = duration.clone();
+            let result =
+                db::calendar::update_event(&db.conn, account_id, id, move |event, zone| {
+                    let start = event_date(patch.get("start"));
+                    let end = event_date(patch.get("end"));
+                    let raw = event.document()?;
+                    let patched = if let Some(item) = patch.get("item") {
+                        ical::patch_item_in(&raw, item, zone)?
+                    } else {
+                        let mut fields = ical::legacy_text_patch(&patch);
+                        if let Some(duration) = patch.get("duration") {
+                            ical::validate_duration(duration)?;
+                            if end.is_none() {
+                                fields["duration"] = duration.clone();
+                            }
+                        }
+                        let raw = if fields.get("duration").is_some()
+                            && ical::validate_item(&raw).is_ok()
+                        {
+                            ical::patch_item_in(&raw, &fields, zone)?
+                        } else {
+                            raw
+                        };
+                        let raw = ical::patch_ics_in(&raw, None, start, end, zone)?;
+                        ical::patch_item_in(&raw, &fields, zone)?
+                    };
+                    let parsed = ical::parse_ics_in(&patched, zone)?;
+                    for key in [
+                        "title",
+                        "description",
+                        "locations",
+                        "showWithoutTime",
+                        "timeZone",
+                        "duration",
+                    ] {
+                        if let Some(value) = patch.get(key) {
+                            event.data[key] = value.clone();
                         }
                     }
-                    let raw = if fields.get("duration").is_some() && ical::validate_item(&raw).is_ok() {
-                        ical::patch_item_in(&raw, &fields, zone)?
-                    } else { raw };
-                    let raw = ical::patch_ics_in(&raw, None, start, end, zone)?;
-                    ical::patch_item_in(&raw, &fields, zone)?
-                };
-                let parsed = ical::parse_ics_in(&patched, zone)?;
-                for key in ["title", "description", "locations", "showWithoutTime", "timeZone", "duration"] {
-                    if let Some(value) = patch.get(key) {
-                        event.data[key] = value.clone();
-                    }
-                }
-                event.title = parsed.title;
-                event.start_dt = parsed.start.map(|date| date.to_rfc3339());
-                event.end_dt = parsed.end.map(|date| date.to_rfc3339());
-                event.data[ical::RAW_ICAL_KEY] = serde_json::json!(patched);
-                Ok(())
-            }).await;
+                    event.title = parsed.title;
+                    event.start_dt = parsed.start.map(|date| date.to_rfc3339());
+                    event.end_dt = parsed.end.map(|date| date.to_rfc3339());
+                    event.data[ical::RAW_ICAL_KEY] = serde_json::json!(patched);
+                    Ok(())
+                })
+                .await;
             match result {
                 Ok(true) => {
                     updated_map.insert(id_str.clone(), serde_json::Value::Null);
                 }
                 Ok(false) => {
-                    not_updated.insert(id_str.clone(), SetError {
-                        error_type: "notFound".to_owned(),
-                        description: None,
-                    });
+                    not_updated.insert(
+                        id_str.clone(),
+                        SetError {
+                            error_type: "notFound".to_owned(),
+                            description: None,
+                        },
+                    );
                 }
                 Err(error) => {
                     not_updated.insert(id_str.clone(), event_set_error(&error));
@@ -487,10 +541,18 @@ fn check_item_size(value: &serde_json::Value) -> Result<()> {
 fn event_set_error(error: &anyhow::Error) -> SetError {
     if error.is::<rusqlite::Error>() {
         tracing::warn!(%error, "CalendarEvent write failed");
-        return SetError { error_type: "serverFail".into(), description: None };
+        return SetError {
+            error_type: "serverFail".into(),
+            description: None,
+        };
     }
     SetError {
-        error_type: if error.is::<ical::ItemLimit>() { "tooLarge" } else { "invalidProperties" }.into(),
+        error_type: if error.is::<ical::ItemLimit>() {
+            "tooLarge"
+        } else {
+            "invalidProperties"
+        }
+        .into(),
         description: Some(error.to_string()),
     }
 }

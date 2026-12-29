@@ -7,7 +7,9 @@ use std::ops::Range;
 
 use anyhow::{Context, Result, ensure};
 
-use super::{ItemLimit, MAX_ALARMS, MAX_COMPONENTS, MAX_GUESTS, MAX_LINES, MAX_RECURRENCE_DATES, check_size};
+use super::{
+    ItemLimit, MAX_ALARMS, MAX_COMPONENTS, MAX_GUESTS, MAX_LINES, MAX_RECURRENCE_DATES, check_size,
+};
 
 pub(super) struct Property {
     pub name: String,
@@ -18,20 +20,25 @@ pub(super) struct Property {
 
 impl Property {
     pub fn parameter(&self, name: &str) -> Option<&str> {
-        self.parameters().find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value)
+        self.parameters()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value)
     }
 
     pub fn parameters(&self) -> impl Iterator<Item = (&str, &str)> {
         let mut quoted = false;
-        self.head.split(move |ch| {
-            if ch == '"' {
-                quoted = !quoted;
-            }
-            ch == ';' && !quoted
-        }).skip(1).map(|part| {
-            let (key, value) = part.split_once('=').unwrap_or((part, ""));
-            (key, value.trim_matches('"'))
-        })
+        self.head
+            .split(move |ch| {
+                if ch == '"' {
+                    quoted = !quoted;
+                }
+                ch == ';' && !quoted
+            })
+            .skip(1)
+            .map(|part| {
+                let (key, value) = part.split_once('=').unwrap_or((part, ""));
+                (key, value.trim_matches('"'))
+            })
     }
 }
 
@@ -62,7 +69,11 @@ pub(super) struct Document<'a> {
 impl<'a> Document<'a> {
     pub fn parse(raw: &'a str) -> Result<Self> {
         check_size(raw.len())?;
-        ensure!(raw.bytes().all(|byte| byte >= 32 || matches!(byte, b'\r' | b'\n' | b'\t')), "invalid calendar control character");
+        ensure!(
+            raw.bytes()
+                .all(|byte| byte >= 32 || matches!(byte, b'\r' | b'\n' | b'\t')),
+            "invalid calendar control character"
+        );
         let mut groups: Vec<(Range<usize>, String)> = Vec::new();
         let mut offset = 0;
         for (line_number, physical) in raw.split_inclusive('\n').enumerate() {
@@ -91,15 +102,26 @@ impl<'a> Document<'a> {
             let colon = value_separator(&line).context("missing property value")?;
             let head = &line[..colon];
             let value = &line[colon + 1..];
-            let name = head.split(';').next().unwrap_or_default().to_ascii_uppercase();
+            let name = head
+                .split(';')
+                .next()
+                .unwrap_or_default()
+                .to_ascii_uppercase();
             match name.as_str() {
                 "BEGIN" => {
-                    ensure!(stack.len() < 8 && components.len() < MAX_COMPONENTS, ItemLimit("component"));
+                    ensure!(
+                        stack.len() < 8 && components.len() < MAX_COMPONENTS,
+                        ItemLimit("component")
+                    );
                     if value.eq_ignore_ascii_case("VALARM") {
                         alarms += 1;
                         ensure!(alarms <= MAX_ALARMS, ItemLimit("alarm"));
                     }
-                    ensure!(!stack.is_empty() || (components.is_empty() && value.eq_ignore_ascii_case("VCALENDAR")), "expected one VCALENDAR");
+                    ensure!(
+                        !stack.is_empty()
+                            || (components.is_empty() && value.eq_ignore_ascii_case("VCALENDAR")),
+                        "expected one VCALENDAR"
+                    );
                     let index = components.len();
                     components.push(Component {
                         kind: value.to_ascii_uppercase(),
@@ -113,7 +135,10 @@ impl<'a> Document<'a> {
                 }
                 "END" => {
                     let index = stack.pop().context("unexpected END")?;
-                    ensure!(components[index].kind.eq_ignore_ascii_case(value), "unbalanced calendar component");
+                    ensure!(
+                        components[index].kind.eq_ignore_ascii_case(value),
+                        "unbalanced calendar component"
+                    );
                     components[index].end = span.start;
                     components[index].after_end = span.end;
                 }
@@ -136,7 +161,10 @@ impl<'a> Document<'a> {
                 }
             }
         }
-        ensure!(stack.is_empty() && !components.is_empty(), "incomplete VCALENDAR");
+        ensure!(
+            stack.is_empty() && !components.is_empty(),
+            "incomplete VCALENDAR"
+        );
         Ok(Self { raw, components })
     }
 
@@ -147,11 +175,19 @@ impl<'a> Document<'a> {
     }
 
     pub fn master(&self) -> Result<&Component> {
-        let mut masters = self.items().filter(|c| c.property("RECURRENCE-ID").is_none());
-        let master = masters.next().context("calendar item has no master component")?;
-        ensure!(masters.next().is_none(), "calendar item has more than one master component");
+        let mut masters = self
+            .items()
+            .filter(|c| c.property("RECURRENCE-ID").is_none());
+        let master = masters
+            .next()
+            .context("calendar item has no master component")?;
         ensure!(
-            self.items().all(|c| c.kind == master.kind && c.value("UID") == master.value("UID")),
+            masters.next().is_none(),
+            "calendar item has more than one master component"
+        );
+        ensure!(
+            self.items()
+                .all(|c| c.kind == master.kind && c.value("UID") == master.value("UID")),
             "calendar item has multiple kinds or UIDs"
         );
         Ok(master)
@@ -183,8 +219,13 @@ impl<'a> Document<'a> {
 
     pub fn replace_children(&self, parent: &Component, kind: &str, lines: &[String]) -> String {
         let index = self.components.iter().position(|c| std::ptr::eq(c, parent));
-        let mut children = self.components.iter().filter(|c| c.parent == index && c.kind == kind);
-        let Some(first) = children.next() else { return self.append(parent, lines) };
+        let mut children = self
+            .components
+            .iter()
+            .filter(|c| c.parent == index && c.kind == kind);
+        let Some(first) = children.next() else {
+            return self.append(parent, lines);
+        };
         let mut spans = vec![(first.start..first.after_end, lines)];
         spans.extend(children.map(|c| (c.start..c.after_end, &[][..])));
         self.splice(spans)

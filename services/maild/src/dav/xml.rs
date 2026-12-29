@@ -115,8 +115,12 @@ pub fn calendar_home_self(account: i32) -> String {
 /// REPORT support is deferred to M4, so no `<D:sync-token>` is advertised
 /// here yet (advertising it would invite a REPORT we don't serve).
 pub fn calendar_collection(account: i32, cal: &Calendar, ctag: &str, sync_token: &str) -> String {
-    let components: String = cal.allowed_kinds.iter().filter_map(|kind| davproto::ical::dav_component(kind))
-        .map(|name| format!("<C:comp name=\"{name}\"/>")).collect();
+    let components: String = cal
+        .allowed_kinds
+        .iter()
+        .filter_map(|kind| davproto::ical::dav_component(kind))
+        .map(|name| format!("<C:comp name=\"{name}\"/>"))
+        .collect();
     let color = cal
         .color
         .as_deref()

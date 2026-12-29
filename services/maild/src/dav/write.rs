@@ -91,7 +91,9 @@ async fn put_event(
     };
     let parsed = match davproto::ical::parse_ics(body_str) {
         Ok(p) => p,
-        Err(e) if e.is::<davproto::ical::ItemLimit>() => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+        Err(e) if e.is::<davproto::ical::ItemLimit>() => {
+            return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+        }
         Err(e) => {
             tracing::debug!(target: "maild::dav", error = %e, "PUT: invalid iCalendar");
             return unprocessable();

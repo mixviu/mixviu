@@ -47,17 +47,28 @@ impl std::fmt::Display for KindNotAllowed {
 impl std::error::Error for KindNotAllowed {}
 
 fn kind_mask(kinds: &[&str]) -> Result<i64> {
-    anyhow::ensure!(!kinds.is_empty(), "calendar must allow at least one item kind");
+    anyhow::ensure!(
+        !kinds.is_empty(),
+        "calendar must allow at least one item kind"
+    );
     kinds.iter().try_fold(0, |mask, kind| {
-        let bit = ITEM_KINDS.iter().position(|candidate| candidate == kind).context("unknown calendar item kind")?;
+        let bit = ITEM_KINDS
+            .iter()
+            .position(|candidate| candidate == kind)
+            .context("unknown calendar item kind")?;
         Ok(mask | (1 << bit))
     })
 }
 
 fn check_kind(conn: &Connection, calendar: &str, kind: &str) -> Result<()> {
-    let mask: i64 = conn.query_row(
-        "SELECT kinds FROM calendar_item_kind_set WHERE calendar_id = ?1", [calendar], |row| row.get(0),
-    ).optional()?.unwrap_or(1);
+    let mask: i64 = conn
+        .query_row(
+            "SELECT kinds FROM calendar_item_kind_set WHERE calendar_id = ?1",
+            [calendar],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or(1);
     if mask & kind_mask(&[kind])? == 0 {
         return Err(KindNotAllowed.into());
     }
@@ -122,8 +133,11 @@ fn row_to_calendar(row: &rusqlite::Row<'_>) -> rusqlite::Result<Calendar> {
         default_alerts,
         timezone: row.get(7)?,
         sort_order: row.get(8)?,
-        allowed_kinds: ITEM_KINDS.into_iter().enumerate()
-            .filter_map(|(bit, kind)| (mask & (1 << bit) != 0).then_some(kind)).collect(),
+        allowed_kinds: ITEM_KINDS
+            .into_iter()
+            .enumerate()
+            .filter_map(|(bit, kind)| (mask & (1 << bit) != 0).then_some(kind))
+            .collect(),
     })
 }
 
@@ -243,7 +257,10 @@ pub async fn create_calendar(
             params![id_str, account_id, name, color, description, timezone],
         )?;
         if kinds != 1 {
-            tx.execute("INSERT INTO calendar_item_kind_set(calendar_id, kinds) VALUES (?1, ?2)", params![id_str, kinds])?;
+            tx.execute(
+                "INSERT INTO calendar_item_kind_set(calendar_id, kinds) VALUES (?1, ?2)",
+                params![id_str, kinds],
+            )?;
         }
         tx.commit()?;
         Ok(id)
@@ -275,7 +292,9 @@ pub async fn update_calendar(
                 values.push(Box::new(v.to_string()));
             }
         }
-        let zone = patch.get("timezone").filter(|value| value.is_null() || value.is_string());
+        let zone = patch
+            .get("timezone")
+            .filter(|value| value.is_null() || value.is_string());
         if let Some(zone) = zone {
             sets.push(format!("timezone = ?{}", values.len() + 1));
             values.push(Box::new(zone.as_str().map(str::to_owned)));
@@ -300,7 +319,8 @@ pub async fn update_calendar(
         let refs: Vec<&dyn rusqlite::types::ToSql> = values.iter().map(|b| b.as_ref()).collect();
         let tx = conn.unchecked_transaction()?;
         let reindex = if let Some(zone) = zone {
-            collection_zone(&tx, account_id, &id_str)?.is_some_and(|old| old.as_deref() != zone.as_str())
+            collection_zone(&tx, account_id, &id_str)?
+                .is_some_and(|old| old.as_deref() != zone.as_str())
         } else {
             false
         };
@@ -444,7 +464,9 @@ pub async fn conditional_upsert_event_by_uid(
     let uid = uid.to_string();
     davproto::validate_raw_keys(data)?;
     let data_json = serde_json::to_string(data)?;
-    let raw = davproto::ical::raw_ical(data)?.context("missing iCalendar document")?.to_owned();
+    let raw = davproto::ical::raw_ical(data)?
+        .context("missing iCalendar document")?
+        .to_owned();
     let now = datetime::Utc::now().to_rfc3339();
     let precond = precond.clone();
     tokio::task::spawn_blocking(move || {
@@ -471,7 +493,10 @@ pub async fn conditional_upsert_event_by_uid(
         davproto::ical::validate_item(&raw)?;
         let parsed = davproto::ical::parse_ics_in(&raw, zone.as_deref())?;
         check_kind(&conn, &cal, parsed.kind)?;
-        if existing.as_ref().is_some_and(|(_, _, kind)| *kind != parsed.kind) {
+        if existing
+            .as_ref()
+            .is_some_and(|(_, _, kind)| *kind != parsed.kind)
+        {
             return Err(KindNotAllowed.into());
         }
         let title = parsed.title;
@@ -514,7 +539,14 @@ pub async fn conditional_upsert_event_by_uid(
                 (id, UpsertOutcome::Created(id))
             }
         };
-        index::write(&tx, account_id, &cal, &outcome.0.to_string(), &raw, zone.as_deref())?;
+        index::write(
+            &tx,
+            account_id,
+            &cal,
+            &outcome.0.to_string(),
+            &raw,
+            zone.as_deref(),
+        )?;
         tx.commit()?;
         Ok(outcome.1)
     })
@@ -676,7 +708,6 @@ pub async fn get_all_events(
     }).await?
 }
 
-
 /// Indexed event metadata (extracted from JSCalendar payload).
 pub struct EventMetadata<'a> {
     pub title: Option<&'a str>,
@@ -684,12 +715,18 @@ pub struct EventMetadata<'a> {
     pub end_dt: Option<datetime::DateTime<datetime::Utc>>,
 }
 
-fn collection_zone(conn: &Connection, account_id: i32, calendar_id: &str) -> Result<Option<Option<String>>> {
-    Ok(conn.query_row(
-        "SELECT timezone FROM calendars WHERE id = ?1 AND account_id = ?2",
-        params![calendar_id, account_id],
-        |row| row.get(0),
-    ).optional()?)
+fn collection_zone(
+    conn: &Connection,
+    account_id: i32,
+    calendar_id: &str,
+) -> Result<Option<Option<String>>> {
+    Ok(conn
+        .query_row(
+            "SELECT timezone FROM calendars WHERE id = ?1 AND account_id = ?2",
+            params![calendar_id, account_id],
+            |row| row.get(0),
+        )
+        .optional()?)
 }
 
 pub async fn create_event(
@@ -770,23 +807,41 @@ pub async fn update_event(
             .lock()
             .map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
         let tx = conn.unchecked_transaction()?;
-        let current = tx.query_row(
-            &format!("SELECT {EVENT_COLUMNS} FROM calendar_events WHERE account_id = ?1 AND id = ?2"),
-            params![account_id, id_str],
-            row_to_event,
-        ).optional()?;
-        let Some(mut event) = current else { return Ok(false) };
+        let current = tx
+            .query_row(
+                &format!(
+                    "SELECT {EVENT_COLUMNS} FROM calendar_events WHERE account_id = ?1 AND id = ?2"
+                ),
+                params![account_id, id_str],
+                row_to_event,
+            )
+            .optional()?;
+        let Some(mut event) = current else {
+            return Ok(false);
+        };
         let zone = collection_zone(&tx, account_id, &event.calendar_id)?.flatten();
         edit(&mut event, zone.as_deref())?;
         tx.execute(
             "UPDATE calendar_events SET data = ?3, title = ?4, start_dt = ?5, end_dt = ?6, \
              updated_at = ?7 WHERE account_id = ?1 AND id = ?2",
             params![
-                account_id, id_str, serde_json::to_string(&event.data)?, event.title,
-                event.start_dt, event.end_dt, now
+                account_id,
+                id_str,
+                serde_json::to_string(&event.data)?,
+                event.title,
+                event.start_dt,
+                event.end_dt,
+                now
             ],
         )?;
-        index::write(&tx, account_id, &event.calendar_id, &id_str, &event.document()?, zone.as_deref())?;
+        index::write(
+            &tx,
+            account_id,
+            &event.calendar_id,
+            &id_str,
+            &event.document()?,
+            zone.as_deref(),
+        )?;
         crate::db::changelog::record_tx(&tx, account_id, "CalendarEvent", id, "updated")?;
         tx.commit()?;
         Ok(true)

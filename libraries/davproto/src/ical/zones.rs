@@ -7,8 +7,8 @@ use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use anyhow::{Context, Result};
-use jiff::{SignedDuration, Timestamp};
 use jiff::tz::{Offset, TimeZoneDatabase};
+use jiff::{SignedDuration, Timestamp};
 
 use super::document::{Component, Document};
 use super::{CivilDate, CivilDateTime, Weekday, WrittenTime};
@@ -45,7 +45,9 @@ impl Zones {
                 continue;
             }
             if let Some(name) = component.value("TZID") {
-                let parts: Option<Vec<_>> = doc.components.iter()
+                let parts: Option<Vec<_>> = doc
+                    .components
+                    .iter()
                     .filter(|c| c.parent == Some(index))
                     .map(Part::parse)
                     .collect();
@@ -54,7 +56,10 @@ impl Zones {
                 }
             }
         }
-        Self { calendar: calendar.map(str::to_owned), file }
+        Self {
+            calendar: calendar.map(str::to_owned),
+            file,
+        }
     }
 
     fn name<'a>(&'a self, time: &'a WrittenTime) -> &'a str {
@@ -109,7 +114,9 @@ impl Zones {
 
     pub fn zone_known(&self, time: &WrittenTime) -> bool {
         matches!(time, WrittenTime::Utc(_))
-            || self.file.contains_key(&self.name(time).to_ascii_lowercase())
+            || self
+                .file
+                .contains_key(&self.name(time).to_ascii_lowercase())
             || known_zone(self.name(time))
     }
 
@@ -120,7 +127,9 @@ impl Zones {
         }
         let instant = self.instant(time, false)?;
         let local = self.local_at(instant, series_start)?;
-        if !matches!(series_start, WrittenTime::Date(_)) && self.instant(&local, false) != Some(instant) {
+        if !matches!(series_start, WrittenTime::Date(_))
+            && self.instant(&local, false) != Some(instant)
+        {
             return Some(format!("{}Z", utc_time(instant).ok()?.key()));
         }
         Some(local.key())
@@ -129,11 +138,15 @@ impl Zones {
     pub fn end_after(&self, time: &WrittenTime, duration: &str, generated: bool) -> Option<i64> {
         let span = super::model::duration_span(duration).ok()?;
         let days = i64::from(span.get_weeks()) * 7 + i64::from(span.get_days());
-        let local = time.local().checked_add(SignedDuration::from_secs(days * 86_400)).ok()?;
+        let local = time
+            .local()
+            .checked_add(SignedDuration::from_secs(days * 86_400))
+            .ok()?;
         let start = self.instant(&time.at(local), generated && days == 0)?;
         start.checked_add(
             i64::from(span.get_hours()) * 3600
-                + i64::from(span.get_minutes()) * 60 + i64::from(span.get_seconds()),
+                + i64::from(span.get_minutes()) * 60
+                + i64::from(span.get_seconds()),
         )
     }
 }
@@ -171,7 +184,13 @@ impl Part {
             Some(rule) => Some(Yearly::parse(rule, start)?),
             None => None,
         };
-        Some(Self { start, from, to, dates, yearly })
+        Some(Self {
+            start,
+            from,
+            to,
+            dates,
+            yearly,
+        })
     }
 }
 
@@ -189,7 +208,13 @@ impl Yearly {
             return None;
         }
         let mut yearly = false;
-        let mut result = Self { month: start.month(), day: start.day(), weekday: None, until: None, count: None };
+        let mut result = Self {
+            month: start.month(),
+            day: start.day(),
+            weekday: None,
+            until: None,
+            count: None,
+        };
         for part in rule.split(';') {
             let (key, value) = part.split_once('=')?;
             match key.to_ascii_uppercase().as_str() {
@@ -199,7 +224,10 @@ impl Yearly {
                 "BYMONTHDAY" => result.day = value.parse().ok()?,
                 "BYDAY" => {
                     let split = value.len().checked_sub(2)?;
-                    result.weekday = Some((value.get(..split)?.parse().ok()?, weekday(value.get(split..)?)?));
+                    result.weekday = Some((
+                        value.get(..split)?.parse().ok()?,
+                        weekday(value.get(split..)?)?,
+                    ));
                 }
                 "UNTIL" => result.until = epoch(WrittenTime::from_ical(value, None)?.local()),
                 "COUNT" => result.count = Some(value.parse().ok()?),
@@ -207,8 +235,13 @@ impl Yearly {
                 _ => return None,
             }
         }
-        (yearly && (1..=12).contains(&result.month) && (1..=31).contains(&result.day)
-            && result.weekday.is_none_or(|(n, _)| n != 0 && (-5..=5).contains(&n))).then_some(result)
+        (yearly
+            && (1..=12).contains(&result.month)
+            && (1..=31).contains(&result.day)
+            && result
+                .weekday
+                .is_none_or(|(n, _)| n != 0 && (-5..=5).contains(&n)))
+        .then_some(result)
     }
 
     fn at(&self, part: &Part, year: i16) -> Option<CivilDateTime> {
@@ -217,14 +250,18 @@ impl Yearly {
             return None;
         }
         let date = match self.weekday {
-            Some((n, weekday)) => CivilDate::new(year, self.month, 1).ok()?
-                .nth_weekday_of_month(n, weekday).ok()?,
+            Some((n, weekday)) => CivilDate::new(year, self.month, 1)
+                .ok()?
+                .nth_weekday_of_month(n, weekday)
+                .ok()?,
             None => CivilDate::new(year, self.month, self.day).ok()?,
         };
         let at = date.to_datetime(part.start.time());
-        (at >= part.start && self.until.is_none_or(|end| {
-            epoch(at).is_some_and(|instant| instant - i64::from(part.from) <= end)
-        })).then_some(at)
+        (at >= part.start
+            && self.until.is_none_or(|end| {
+                epoch(at).is_some_and(|instant| instant - i64::from(part.from) <= end)
+            }))
+        .then_some(at)
     }
 }
 
@@ -234,7 +271,13 @@ fn part_offset(parts: &[Part], limit: i64, year: i16, wall: bool) -> Option<i32>
     for part in parts {
         let key = |at| {
             let base = epoch(at)?;
-            Some(base + if wall { i64::from((part.to - part.from).max(0)) } else { -i64::from(part.from) })
+            Some(
+                base + if wall {
+                    i64::from((part.to - part.from).max(0))
+                } else {
+                    -i64::from(part.from)
+                },
+            )
         };
         let mut take = |at| {
             if let Some(at) = key(at) {
@@ -249,13 +292,25 @@ fn part_offset(parts: &[Part], limit: i64, year: i16, wall: bool) -> Option<i32>
         take(part.start);
         part.dates.iter().copied().for_each(&mut take);
         if let Some(rule) = &part.yearly {
-            let last = rule.until.and_then(|end| Timestamp::from_second(end).ok())
+            let last = rule
+                .until
+                .and_then(|end| Timestamp::from_second(end).ok())
                 .map(|end| Offset::UTC.to_datetime(end).year());
-            let counted = rule.count.and_then(|n| i16::try_from(n).ok())
+            let counted = rule
+                .count
+                .and_then(|n| i16::try_from(n).ok())
                 .map(|n| part.start.year().saturating_add(n.saturating_sub(1)));
-            for year in [Some(year), Some(year.saturating_sub(1)), Some(year.saturating_add(1)), last,
-                last.map(|y| y.saturating_sub(1)), counted, counted.map(|y| y.saturating_sub(1))]
-                .into_iter().flatten()
+            for year in [
+                Some(year),
+                Some(year.saturating_sub(1)),
+                Some(year.saturating_add(1)),
+                last,
+                last.map(|y| y.saturating_sub(1)),
+                counted,
+                counted.map(|y| y.saturating_sub(1)),
+            ]
+            .into_iter()
+            .flatten()
             {
                 if let Some(at) = rule.at(part, year) {
                     take(at);
@@ -267,22 +322,35 @@ fn part_offset(parts: &[Part], limit: i64, year: i16, wall: bool) -> Option<i32>
 }
 
 fn offset(text: &str) -> Option<i32> {
-    let sign = match text.as_bytes().first()? { b'+' => 1, b'-' => -1, _ => return None };
+    let sign = match text.as_bytes().first()? {
+        b'+' => 1,
+        b'-' => -1,
+        _ => return None,
+    };
     let digits = text.get(1..)?;
     if !matches!(digits.len(), 4 | 6) || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
     let part = |at| digits.get(at..at + 2)?.parse::<i32>().ok();
-    let (hour, minute, second) = (part(0)?, part(2)?, if digits.len() == 6 { part(4)? } else { 0 });
+    let (hour, minute, second) = (
+        part(0)?,
+        part(2)?,
+        if digits.len() == 6 { part(4)? } else { 0 },
+    );
     let total = hour * 3600 + minute * 60 + second;
     (minute < 60 && second < 60 && total <= 18 * 3600).then_some(sign * total)
 }
 
 pub fn weekday(value: &str) -> Option<Weekday> {
     Some(match value.to_ascii_uppercase().as_str() {
-        "MO" => Weekday::Monday, "TU" => Weekday::Tuesday, "WE" => Weekday::Wednesday,
-        "TH" => Weekday::Thursday, "FR" => Weekday::Friday, "SA" => Weekday::Saturday,
-        "SU" => Weekday::Sunday, _ => return None,
+        "MO" => Weekday::Monday,
+        "TU" => Weekday::Tuesday,
+        "WE" => Weekday::Wednesday,
+        "TH" => Weekday::Thursday,
+        "FR" => Weekday::Friday,
+        "SA" => Weekday::Saturday,
+        "SU" => Weekday::Sunday,
+        _ => return None,
     })
 }
 

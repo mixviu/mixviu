@@ -25,7 +25,9 @@ impl WrittenTime {
             return CivilDate::strptime("%Y%m%d", value).ok().map(Self::Date);
         }
         let utc = value.ends_with('Z');
-        let local = CivilDateTime::strptime("%Y%m%dT%H%M%S", value.strip_suffix('Z').unwrap_or(value)).ok()?;
+        let local =
+            CivilDateTime::strptime("%Y%m%dT%H%M%S", value.strip_suffix('Z').unwrap_or(value))
+                .ok()?;
         Some(match (utc, zone) {
             (true, _) => Self::Utc(local),
             (_, Some(zone)) => Self::Local(local, zone.to_owned()),
@@ -37,7 +39,11 @@ impl WrittenTime {
         if let Some(date) = value.get("date") {
             return date.as_str()?.parse().ok().map(Self::Date);
         }
-        let local = value.get("local")?.as_str()?.parse::<CivilDateTime>().ok()?;
+        let local = value
+            .get("local")?
+            .as_str()?
+            .parse::<CivilDateTime>()
+            .ok()?;
         if local.subsec_nanosecond() != 0 {
             return None;
         }

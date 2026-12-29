@@ -157,7 +157,10 @@ pub fn parse_ics_in(ics: &str, calendar_zone: Option<&str>) -> anyhow::Result<Pa
     } else {
         let duration_end = || {
             let written = WrittenTime::property(master.property("DTSTART")?)?;
-            DateTime::from_timestamp(zones.end_after(&written, master.value("DURATION")?, false)?, 0)
+            DateTime::from_timestamp(
+                zones.end_after(&written, master.value("DURATION")?, false)?,
+                0,
+            )
         };
         duration_end()
     };
@@ -171,14 +174,26 @@ pub fn parse_ics_in(ics: &str, calendar_zone: Option<&str>) -> anyhow::Result<Pa
     if let Some(d) = master.value("DESCRIPTION") {
         data["description"] = serde_json::json!(unescape_text(d));
     }
-    Ok(ParsedEvent { kind, uid, title, start, end, data })
+    Ok(ParsedEvent {
+        kind,
+        uid,
+        title,
+        start,
+        end,
+        data,
+    })
 }
 
 pub fn new_legacy_document(
-    raw: &str, data: &serde_json::Value, calendar_zone: Option<&str>,
+    raw: &str,
+    data: &serde_json::Value,
+    calendar_zone: Option<&str>,
 ) -> anyhow::Result<String> {
     let timezone = data.get("timeZone").and_then(|value| value.as_str());
-    let all_day = data.get("showWithoutTime").and_then(|value| value.as_bool()) == Some(true);
+    let all_day = data
+        .get("showWithoutTime")
+        .and_then(|value| value.as_bool())
+        == Some(true);
     let duration = data.get("duration").filter(|value| !value.is_null());
     if duration.is_none() && timezone.is_none() && !all_day {
         return Ok(raw.to_owned());
@@ -190,11 +205,19 @@ pub fn new_legacy_document(
     if let Some(duration) = duration {
         validate_duration(duration)?;
         if component.property("DTEND").is_none() {
-            edits.push(("DURATION", vec![format!("DURATION:{}", duration.as_str().unwrap_or_default())]));
+            edits.push((
+                "DURATION",
+                vec![format!(
+                    "DURATION:{}",
+                    duration.as_str().unwrap_or_default()
+                )],
+            ));
         }
     }
     for name in ["DTSTART", "DTEND"] {
-        let Some(time) = component.property(name).and_then(WrittenTime::property) else { continue };
+        let Some(time) = component.property(name).and_then(WrittenTime::property) else {
+            continue;
+        };
         let local = time.local();
         let template = if all_day {
             WrittenTime::Date(local.date())
@@ -203,9 +226,12 @@ pub fn new_legacy_document(
         } else {
             continue;
         };
-        let time = zones.instant(&time, false).and_then(|instant| zones.local_at(instant, &template))
+        let time = zones
+            .instant(&time, false)
+            .and_then(|instant| zones.local_at(instant, &template))
             .unwrap_or(template);
-        let time = WrittenTime::from_json(&time.json()).ok_or_else(|| anyhow::anyhow!("invalid calendar zone"))?;
+        let time = WrittenTime::from_json(&time.json())
+            .ok_or_else(|| anyhow::anyhow!("invalid calendar zone"))?;
         edits.push((name, vec![time.line(name)]));
     }
     Ok(doc.patch(component, &edits))
@@ -260,7 +286,8 @@ pub fn patch_ics_in(
         let Some(instant) = instant else { continue };
         let template = master.property(name).or_else(|| master.property("DTSTART"));
         let value = if let Some(written) = template.and_then(WrittenTime::property) {
-            zones.local_at(instant.timestamp(), &written)
+            zones
+                .local_at(instant.timestamp(), &written)
                 .ok_or_else(|| anyhow::anyhow!("cannot edit a time in an unknown calendar zone"))?
         } else {
             utc_time(instant.timestamp())?
@@ -282,7 +309,11 @@ pub fn patch_ics_in(
 
 pub fn legacy_text_patch(data: &serde_json::Value) -> serde_json::Value {
     let mut patch = serde_json::json!({});
-    for (legacy, field) in [("title", "title"), ("description", "text"), ("locations", "place")] {
+    for (legacy, field) in [
+        ("title", "title"),
+        ("description", "text"),
+        ("locations", "place"),
+    ] {
         if let Some(value) = data.get(legacy) {
             patch[field] = if legacy == "locations" {
                 serde_json::json!(first_location(data))
@@ -426,9 +457,14 @@ mod tests {
             ),
             ("DTSTART;VALUE=DATE:20260101", "DTSTART;VALUE=DATE:20260701"),
         ] {
-            let raw = format!("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:x\r\n{old}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n");
+            let raw = format!(
+                "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:x\r\n{old}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            );
             let start = Utc.with_ymd_and_hms(2026, 7, 1, 9, 0, 0).unwrap();
-            assert_eq!(patch_ics(&raw, None, Some(start), None).unwrap(), raw.replace(old, new));
+            assert_eq!(
+                patch_ics(&raw, None, Some(start), None).unwrap(),
+                raw.replace(old, new)
+            );
         }
     }
 

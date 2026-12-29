@@ -93,9 +93,15 @@ fn time_range_attrs(e: &quick_xml::events::BytesStart<'_>) -> TimeRange {
 }
 
 fn calendar_kind_filter(e: &quick_xml::events::BytesStart<'_>, kinds: &mut Vec<&'static str>) {
-    if let Some(kind) = e.attributes().flatten()
+    if let Some(kind) = e
+        .attributes()
+        .flatten()
         .find(|attr| attr.key.as_ref() == b"name")
-        .and_then(|attr| std::str::from_utf8(attr.value.as_ref()).ok().and_then(ical::component_kind))
+        .and_then(|attr| {
+            std::str::from_utf8(attr.value.as_ref())
+                .ok()
+                .and_then(ical::component_kind)
+        })
         && !kinds.contains(&kind)
     {
         kinds.push(kind);
@@ -166,13 +172,13 @@ fn parse(body: &[u8]) -> Parsed {
                 }
             }
             // `<C:time-range start=… end=…/>` is self-closing in practice.
-            Ok(Event::Empty(e)) => {
-                match local_name(e.name().as_ref()).as_str() {
-                    "time-range" if time_range.is_none() => time_range = Some(time_range_attrs(&e)),
-                    "comp-filter" if kind == Kind::CalendarQuery => calendar_kind_filter(&e, &mut calendar_kinds),
-                    _ => {}
+            Ok(Event::Empty(e)) => match local_name(e.name().as_ref()).as_str() {
+                "time-range" if time_range.is_none() => time_range = Some(time_range_attrs(&e)),
+                "comp-filter" if kind == Kind::CalendarQuery => {
+                    calendar_kind_filter(&e, &mut calendar_kinds)
                 }
-            }
+                _ => {}
+            },
             Ok(Event::Text(t)) => {
                 if let Ok(s) = t.decode() {
                     if in_href {
@@ -766,7 +772,9 @@ async fn calendar_report(
                 super::warn_if_capped(events.len(), "calendar-query REPORT");
                 for ev in &events {
                     if !parsed.calendar_kinds.is_empty() {
-                        let kind = ical::raw_ical(&ev.data)?.and_then(|raw| ical::read_kind(raw).ok()).unwrap_or("event");
+                        let kind = ical::raw_ical(&ev.data)?
+                            .and_then(|raw| ical::read_kind(raw).ok())
+                            .unwrap_or("event");
                         if !parsed.calendar_kinds.contains(&kind) {
                             continue;
                         }
