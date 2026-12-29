@@ -42,9 +42,11 @@ pub(super) async fn person(
         return Ok(None);
     };
     // A target must be a mailbox on this maild. This path has no remote delivery.
-    Ok(mailbox(db, crate::smtp::envelope::mailbox_addresses(&target))
-        .await?
-        .map(|mailbox| Person { address, mailbox }))
+    Ok(
+        mailbox(db, crate::smtp::envelope::mailbox_addresses(&target))
+            .await?
+            .map(|mailbox| Person { address, mailbox }),
+    )
 }
 
 async fn mailbox(db: &Db, addresses: Vec<String>) -> Result<Option<Member>> {
