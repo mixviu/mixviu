@@ -668,10 +668,11 @@ carries that connection's count. The supervised receiver outlives a drop, so
 a delivery that was queued before one and drained after the reconnect carries
 the count of the connection that is gone: compare the two and read again
 rather than apply what it says, where an old notice could undo a fresh read.
-An event that came over no connection, such as a native event or a local
-notice, carries `0`, as does a delivery on an unsupervised connection. Mix
-throws nothing away: every delivery still reaches its handler, and the
-handler decides what an old one is worth.
+The connection events carry the count they report. An event that came over no
+connection, such as a native event or a local notice, carries `0`, as does a
+delivery on an unsupervised connection. Mix throws nothing away: every
+delivery still reaches its handler, and the handler decides what an old one is
+worth.
 
 ```mix
 $connection = 0

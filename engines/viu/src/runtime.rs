@@ -2494,6 +2494,11 @@ async fn worker_connected(
     let mut checkpoints: Vec<bus::IncomingCommand> = Vec::new();
     #[cfg(test)]
     let mut outgoing_checkpoints: Vec<tokio::sync::oneshot::Sender<()>> = Vec::new();
+    // The first delivery of a new connection can be taken before the loop has
+    // seen that connection. It is newer than all the shell knows, so it waits
+    // for the sync above it and is not dropped as an old one. Nothing behind
+    // it is taken in the meantime.
+    let mut early: Option<bus::IncomingCommand> = None;
     loop {
         panel_publish
             .attempt(&state, &service, |notice| {
@@ -2796,10 +2801,19 @@ async fn worker_connected(
                     }
                 }
             }
-            command=incoming.recv()=>{
+            command=async {
+                match early.take() {
+                    Some(command)=>Some(command),
+                    None=>incoming.recv().await,
+                }
+            }, if early.as_ref().is_none_or(|command| generation.is_some_and(|live| live>=command.generation))=>{
                 let Some(command)=command else {break;};
                 #[cfg(test)]
                 if command.command == "test.checkpoint" { checkpoints.push(command); continue; }
+                if command.is_topic_delivery() && generation.is_none_or(|live| command.generation>live) {
+                    early=Some(command);
+                    continue;
+                }
                 if command.is_topic_delivery() {
                     // The receiver outlives a drop, so a delivery queued on the
                     // connection before can be drained after the reconnect's
@@ -4476,6 +4490,32 @@ mod idle_tests {
             state.lock().unwrap().outputs["example"]["scale"],
             json!(3.0)
         );
+        // One of the next connection, taken while the shell is still without
+        // it, waits for that connection: a hover that ended meanwhile must
+        // not stay on the screen.
+        let hover = |generation, hover: Value| {
+            delivery(
+                "comp.chrome.action.hover",
+                "comp",
+                generation,
+                json!({"hover": hover}),
+            )
+        };
+        inject.send(hover(live, json!({"id": 1}))).unwrap();
+        comp.checkpoint("shell").await;
+        assert_eq!(state.lock().unwrap().hover, json!({"id": 1}));
+        broker.stop();
+        state_ready(&state, "shell disconnected again", |state| {
+            state.bus_connected == Some(false)
+        })
+        .await;
+        inject.send(hover(live + 1, Value::Null)).unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        broker.bounce();
+        comp.wait("comp.props.watch", 3).await;
+        comp.checkpoint("shell").await;
+        assert_eq!(state.lock().unwrap().hover, Value::Null);
+        let live = live + 1;
         inject
             .send(delivery(
                 REGISTRY,
@@ -4484,9 +4524,9 @@ mod idle_tests {
                 registry_notice(Some(json!(["comp"])), false),
             ))
             .unwrap();
-        comp.wait("comp.props.watch", 3).await;
+        comp.wait("comp.props.watch", 4).await;
         comp.checkpoint("shell").await;
-        assert_eq!(comp.count("comp.props.watch"), 3);
+        assert_eq!(comp.count("comp.props.watch"), 4);
         let roster = BTreeSet::from(["comp".to_string(), "shell".to_string()]);
         assert_eq!(state.lock().unwrap().roster, Some(roster));
         task.abort();

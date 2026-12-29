@@ -209,10 +209,13 @@ fn registry_cases($props, $refresh, $notice, $connected, $embedded)
   check(deep_eq($state.services, $all) and len($state.tray) == 1, "the live roster has the tray")
   -- A departure of the tray, queued on the connection before the drop and
   -- delivered after that read, must not put the old roster back: the tray
-  -- stays, and the roster is read once more.
+  -- stays, and nothing is read for it.
   $notice({path: "services.registered", old: $all, new: filter($all, fn($name) = $name != $TRAY), reregistered: []}, {}, 1)
   check(len($state.tray) == 1 and contains($state.services, $TRAY), "a notice from the connection before is not believed")
-  expect("it reads the roster once more instead", 3, 2, 1, $cold)
+  expect("and it costs no read", 0, 0, 0, 0)
+  $notice({path: "services.registered", old: $all, new: filter($all, fn($name) = $name != $TRAY), reregistered: []}, {}, 3)
+  check(len($state.tray) == 1, "nor is one of a connection still to be named")
+  expect("bus.connected reads for that one", 0, 0, 0, 0)
   -- An event without the field, from an older engine, reads the roster too.
   $notice({path: "services.registered", old: $all, new: $all, reregistered: ["comp"]}, {}, nil)
   expect("a notice without the field reads the roster", 3, 2, 1, $cold)
