@@ -44212,18 +44212,20 @@ mod run_argv_thread_start_tests {
 
         let wait_path = grandchild_pid_file.clone();
         let wait_slot = std::sync::Arc::clone(&grandchild_pid_slot);
+        let after_hook = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let hook_done = std::sync::Arc::clone(&after_hook);
         let _fail = FailProcessThreadGuard::fail_nth_with_hook(
             3,
             Some(Box::new(move || {
-                let gpid = wait_for_pid_file(&wait_path, Duration::from_secs(2));
+                let gpid = wait_for_pid_file(&wait_path, Duration::from_secs(10));
                 *wait_slot.lock().unwrap() = Some(gpid);
+                *hook_done.lock().unwrap() = Some(Instant::now());
             })),
         );
 
         let mut opts = indexmap::IndexMap::new();
         opts.insert("stdin".into(), Value::String("payload".into()));
 
-        let started = Instant::now();
         let result = builtin_run_argv(vec![
             str_list(&[
                 "sh",
@@ -44236,7 +44238,11 @@ mod run_argv_thread_start_tests {
         ])
         .expect("run_argv returns structured result value")
         .expect("run_argv returns Some");
-        let elapsed = started.elapsed();
+        let elapsed = after_hook
+            .lock()
+            .unwrap()
+            .expect("before_fail hook should have run")
+            .elapsed();
 
         let Value::Map(ref map) = result else {
             panic!("expected process result map");
@@ -44265,6 +44271,11 @@ mod run_argv_thread_start_tests {
             .lock()
             .unwrap()
             .expect("grandchild pid should have been observed before fail");
+        // The process group received SIGKILL before `run_argv` returned, so the
+        // grandchild (`sleep 10`) is already dying, but unlike the direct child
+        // we cannot `waitpid` a grandchild: once its parent `sh` is killed,
+        // init/subreaper adopts and reaps it asynchronously. Poll briefly for
+        // that reap to finish (well under the 10 s sleep).
         wait_until_pid_gone(gpid, Duration::from_secs(2));
         *grandchild_pid_slot.lock().unwrap() = None;
         assert!(
@@ -44287,17 +44298,19 @@ mod run_argv_thread_start_tests {
 
         let wait_path = escaped_pid_file.clone();
         let wait_slot = std::sync::Arc::clone(&escaped_pid_slot);
+        let after_hook = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let hook_done = std::sync::Arc::clone(&after_hook);
         // Start 1 is stdout drain (starts); start 2 is stderr drain (fails after
         // the setsid descendant is holding stdout open for 5 seconds).
         let _fail = FailProcessThreadGuard::fail_nth_with_hook(
             2,
             Some(Box::new(move || {
-                let epid = wait_for_pid_file(&wait_path, Duration::from_secs(2));
+                let epid = wait_for_pid_file(&wait_path, Duration::from_secs(10));
                 *wait_slot.lock().unwrap() = Some(epid);
+                *hook_done.lock().unwrap() = Some(Instant::now());
             })),
         );
 
-        let started = Instant::now();
         let result = builtin_run_argv(vec![str_list(&[
             "sh",
             "-c",
@@ -44307,7 +44320,11 @@ mod run_argv_thread_start_tests {
         ])])
         .expect("run_argv returns structured result value")
         .expect("run_argv returns Some");
-        let elapsed = started.elapsed();
+        let elapsed = after_hook
+            .lock()
+            .unwrap()
+            .expect("before_fail hook should have run")
+            .elapsed();
 
         let Value::Map(ref map) = result else {
             panic!("expected process result map");
@@ -44324,6 +44341,187 @@ mod run_argv_thread_start_tests {
             elapsed < Duration::from_secs(2),
             "started stdout reader blocked return for {elapsed:?}"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn run_argv_stuck_live_write_still_kills_and_reaps_child_first() {
+        use std::io::Read;
+        use std::os::fd::AsRawFd;
+        use std::process::{Command, Stdio};
+
+        struct HelperGuard {
+            helper: Option<std::process::Child>,
+            inner_pid: Option<i32>,
+        }
+
+        impl Drop for HelperGuard {
+            fn drop(&mut self) {
+                if let Some(pid) = self.inner_pid {
+                    // SAFETY: test cleanup of the inner child if the test failed early.
+                    unsafe {
+                        libc::kill(pid, libc::SIGKILL);
+                    }
+                }
+                if let Some(mut helper) = self.helper.take() {
+                    let _ = helper.kill();
+                    let _ = helper.wait();
+                }
+            }
+        }
+
+        let dir = TempDir::new("stuck-live-write");
+        let child_pid_file = dir.path("inner.pid");
+
+        let mut cmd = Command::new(std::env::current_exe().expect("current_exe"));
+        cmd.args([
+            "--exact",
+            "builtins::run_argv_thread_start_tests::stuck_live_write_child_helper",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("MIX_STUCK_LIVE_PID_FILE", &child_pid_file)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+        let mut helper = cmd.spawn().expect("spawn helper test subprocess");
+        let mut helper_stdout = helper.stdout.take().expect("helper stdout piped");
+        let mut helper_stderr = helper.stderr.take().expect("helper stderr piped");
+        let mut guard = HelperGuard {
+            helper: Some(helper),
+            inner_pid: None,
+        };
+
+        let inner_pid = wait_for_pid_file(&child_pid_file, Duration::from_secs(10));
+        guard.inner_pid = Some(inner_pid);
+
+        // Without reading from `helper_stdout`, the inner child (`sleep 10`)
+        // must still be killed and reaped by the helper's abort path before
+        // `stop_live_tee()` tries to take the mutex held by the stuck write.
+        wait_until_pid_gone(inner_pid, Duration::from_secs(3));
+        guard.inner_pid = None;
+
+        // Confirm the helper's stdout pipe was indeed full (live write stuck)
+        // when the inner child was already gone.
+        // SAFETY: `helper_stdout` is a live owned pipe descriptor.
+        let pipe_sz = unsafe { libc::fcntl(helper_stdout.as_raw_fd(), libc::F_GETPIPE_SZ) };
+        assert!(pipe_sz > 0, "F_GETPIPE_SZ failed");
+        let mut unread: libc::c_int = 0;
+        // SAFETY: FIONREAD writes into `unread` for this live pipe fd.
+        assert_eq!(
+            unsafe { libc::ioctl(helper_stdout.as_raw_fd(), libc::FIONREAD, &mut unread) },
+            0
+        );
+        assert!(
+            unread >= pipe_sz,
+            "expected helper stdout pipe to be full (>= {pipe_sz}), got {unread}"
+        );
+
+        // Now drain helper stdout to unblock the stuck live write so
+        // `stop_live_tee()` and the helper subprocess can finish cleanly.
+        let mut out_bytes = Vec::new();
+        helper_stdout
+            .read_to_end(&mut out_bytes)
+            .expect("drain helper stdout");
+        let mut err_bytes = Vec::new();
+        helper_stderr
+            .read_to_end(&mut err_bytes)
+            .expect("drain helper stderr");
+
+        let status = guard
+            .helper
+            .take()
+            .expect("helper still owned")
+            .wait()
+            .expect("wait helper");
+        assert!(
+            status.success(),
+            "helper failed ({status}): stderr={}",
+            String::from_utf8_lossy(&err_bytes)
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "helper subprocess for stuck live-write abort ordering test"]
+    fn stuck_live_write_child_helper() {
+        let _lock = crate::interrupt::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::interrupt::_test_clear();
+
+        let pid_file = PathBuf::from(
+            std::env::var_os("MIX_STUCK_LIVE_PID_FILE")
+                .expect("MIX_STUCK_LIVE_PID_FILE must be set"),
+        );
+        // Shrink this dedicated subprocess's stdout pipe to one page so the
+        // `stream: true` drain thread blocks inside `write(1, ...)` while
+        // holding `live_enabled`'s mutex, without touching the test runner's
+        // own stdout.
+        // SAFETY: fd 1 is the piped stdout owned by this dedicated subprocess.
+        let pipe_sz = unsafe { libc::fcntl(libc::STDOUT_FILENO, libc::F_SETPIPE_SZ, 4096) };
+        assert!(
+            pipe_sz > 0,
+            "F_SETPIPE_SZ failed: {}",
+            std::io::Error::last_os_error()
+        );
+        let payload_len = (pipe_sz as usize) + 16384;
+
+        let wait_path = pid_file.clone();
+        // Start 1 is stdout drain (`stream: true`); start 2 is stderr drain,
+        // which fails only after the stdout drain thread has filled fd 1 and
+        // blocked inside `write_chunk` while holding `live_enabled`'s mutex.
+        let _fail = FailProcessThreadGuard::fail_nth_with_hook(
+            2,
+            Some(Box::new(move || {
+                let _ = wait_for_pid_file(&wait_path, Duration::from_secs(10));
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while Instant::now() < deadline {
+                    let mut queued: libc::c_int = 0;
+                    // SAFETY: FIONREAD reads the pending byte count on fd 1.
+                    if unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::FIONREAD, &mut queued) } == 0
+                        && queued >= pipe_sz
+                    {
+                        // Give the drain thread a moment to park in `write(1)`
+                        // after filling the pipe buffer.
+                        std::thread::sleep(Duration::from_millis(25));
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                panic!("timed out waiting for helper stdout pipe to fill");
+            })),
+        );
+
+        let mut opts = indexmap::IndexMap::new();
+        opts.insert("stream".into(), Value::Bool(true));
+
+        let result = builtin_run_argv(vec![
+            str_list(&[
+                "sh",
+                "-c",
+                "printf '%d\\n' $$ > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"; head -c \"$2\" /dev/zero; exec sleep 10",
+                "_",
+                &pid_file.display().to_string(),
+                &payload_len.to_string(),
+            ]),
+            Value::map(opts),
+        ])
+        .expect("run_argv returns structured result value")
+        .expect("run_argv returns Some");
+
+        let Value::Map(ref map) = result else {
+            panic!("expected process result map");
+        };
+        assert_eq!(map.get("ok"), Some(&Value::Bool(false)));
+        assert_eq!(
+            map.get("error_code"),
+            Some(&Value::String("PROCESS_INTERNAL".into()))
+        );
+        let pids = take_spawned_pids();
+        assert_eq!(pids.len(), 1);
+        assert_pid_gone_and_reaped(pids[0]);
     }
 
     #[test]
