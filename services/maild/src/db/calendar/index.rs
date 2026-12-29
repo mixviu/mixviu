@@ -475,7 +475,7 @@ pub async fn query_index(
         );
     }
     let worker_conn = Arc::clone(conn);
-    let page = tokio::task::spawn_blocking(move || {
+    let (page, rebuild) = tokio::task::spawn_blocking(move || {
         let conn = worker_conn
             .lock()
             .map_err(|error| anyhow::anyhow!("lock error: {error}"))?;
@@ -491,11 +491,13 @@ pub async fn query_index(
             limit,
             deadline,
         )?;
+        let rebuild = !range.ready
+            && (page.pending || page.after < range.after || page.before > range.before);
         tx.commit()?;
-        Ok::<_, anyhow::Error>(page)
+        Ok::<_, anyhow::Error>((page, rebuild))
     })
     .await??;
-    if page.pending {
+    if rebuild {
         refresh(Arc::clone(conn), account);
     }
     Ok(page)
@@ -531,16 +533,17 @@ fn read_page(
         recurrence_statuses: HashMap::new(),
         recurrence_limited: false,
     };
+    let limit = limit.min(MAX_OCCURRENCES);
+    if after < range.after || before > range.before {
+        page.pending = false;
+        return read_outside_window(conn, account, filter, cursor, limit, deadline, page);
+    }
     if page.pending && indexed {
         return Ok(page);
     }
-    let limit = limit.min(MAX_OCCURRENCES);
     let sql_limit = limit as i64 + 1;
     let calendar = filter.calendar.as_deref();
     let person = filter.person.as_deref().map(address);
-    if after < range.after || before > range.before {
-        return read_outside_window(conn, account, filter, cursor, limit, deadline, page);
-    }
     page.recurrence_limited = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM calendar_item_index i JOIN calendar_events e ON e.id = i.event_id
          WHERE i.generation = ?1 AND i.expansion = 'limit' AND e.account_id = ?2
@@ -956,6 +959,52 @@ async fn calendar_zone_write_returns_while_the_account_rebuild_is_pending() {
     assert!(Refresh::claim(&conn, 1).is_none());
     drop(active);
     assert!(Refresh::claim(&conn, 1).is_some());
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn calendar_outside_window_reads_documents_while_zone_rebuild_is_pending() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(super::super::SCHEMA).unwrap();
+    conn.execute(
+        "INSERT INTO accounts(id,email,password) VALUES(1,'a@example.org','unused')",
+        [],
+    )
+    .unwrap();
+    let calendar = uuid::Uuid::new_v4();
+    conn.execute(
+        "INSERT INTO calendars(id,account_id,name) VALUES(?1,1,'Test')",
+        [calendar.to_string()],
+    )
+    .unwrap();
+    let range = window(&conn, 1).unwrap();
+    let day = range.before + 30 * DAY;
+    let local = datetime::DateTime::<datetime::Utc>::from_timestamp(day, 0).unwrap();
+    let raw = format!(
+        "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:a\r\nDTSTART:{}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+        local.format("%Y%m%dT%H%M%S")
+    );
+    conn.execute(
+        "INSERT INTO calendar_events(id,calendar_id,account_id,uid,data) VALUES('a',?1,1,'a',?2)",
+        params![calendar.to_string(), serde_json::json!({davproto::ical::RAW_ICAL_KEY: raw}).to_string()],
+    )
+    .unwrap();
+    let conn = Arc::new(Mutex::new(conn));
+    let _active = Refresh::claim(&conn, 1).unwrap();
+    super::update_calendar(&conn, 1, calendar, &serde_json::json!({"timezone":"Asia/Tokyo"}))
+        .await
+        .unwrap();
+
+    let filter = Filter { after: Some(day - DAY), before: Some(day + DAY), ..Filter::default() };
+    let page = query_index(&conn, 1, filter, None, 10).await.unwrap();
+    assert!(!page.pending);
+    assert_eq!(page.ids, ["a"]);
+    assert_eq!(page.occurrences[0].instant, day - 9 * 3600);
+
+    let filter = Filter { after: Some(range.after), before: Some(range.after + DAY), ..Filter::default() };
+    let page = query_index(&conn, 1, filter, None, 10).await.unwrap();
+    assert!(page.pending);
+    assert!(page.ids.is_empty());
 }
 
 #[cfg(all(test, not(debug_assertions)))]
