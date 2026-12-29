@@ -388,6 +388,31 @@ async fn type_parameters_keep_required_quotes_across_versions() {
 }
 
 #[tokio::test]
+async fn guarded_cross_version_delete_removes_all_n_properties() {
+    use davproto::vcard::{Version, convert_version};
+    let f = Fixture::new().await;
+    let b = book(&f).await;
+    let endpoint = url(&f, &b, "delete-n");
+    let raw = "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:delete-n\r\nFN:Example\r\nFN;LANGUAGE=fr:Exemple\r\nN:Example;Main;;;;Other;\r\nN;LANGUAGE=fr:Exemple;Alt;;;;Hidden;\r\nEND:VCARD\r\n";
+    let created = put(&f, &endpoint, raw).await;
+    assert_eq!(created.status(), 201);
+    let view = convert_version(raw, Version::V3);
+    let without_n = view.lines().filter(|line| !line.starts_with("N:") && !line.starts_with("N;"))
+        .collect::<Vec<_>>().join("\r\n") + "\r\n";
+    let no_fn = without_n.lines().filter(|line| !line.starts_with("FN"))
+        .collect::<Vec<_>>().join("\r\n") + "\r\n";
+    let previous = &created.headers()["etag"];
+    assert_eq!(put_matched(&f, &endpoint, previous, no_fn).await.status(), 422);
+    let edited = put_matched(&f, &endpoint, previous, without_n).await;
+    assert_eq!(edited.status(), 204);
+    assert_ne!(&edited.headers()["etag"], previous);
+    let saved = get(&f, &endpoint).await;
+    assert!(saved.lines().all(|line| !line.starts_with("N:") && !line.starts_with("N;")), "{saved}");
+    assert!(saved.contains("FN;LANGUAGE=fr:Exemple"));
+    assert!(card(&f, "delete-n").await["name"]["components"].is_null());
+}
+
+#[tokio::test]
 async fn alternate_name_keeps_hidden_fields_after_a_parameter_edit() {
     use davproto::vcard::{Version, convert_version};
     let f = Fixture::new().await;

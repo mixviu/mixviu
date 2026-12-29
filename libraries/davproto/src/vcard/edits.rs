@@ -332,6 +332,17 @@ pub fn merge_dav_edit(
         }
     }
     let incoming = incoming[RAW_VCARD_KEY].as_str().unwrap_or_default();
+    if complete
+        && !incoming.is_empty()
+        && let Some(name) = target.get_mut("name").and_then(Value::as_object_mut)
+        && name.contains_key("components")
+    {
+        let has_n = |card: &str| unfold(card).lines().filter_map(ContentLine::parse)
+            .any(|line| line.name == "N");
+        if has_n(previous) && !has_n(incoming) {
+            name.remove("components");
+        }
+    }
     let rewritten = if complete {
         preserve_unmapped(previous, incoming)
     } else {
@@ -600,18 +611,15 @@ fn replace_view_lines(
     let has_hidden_name_fields = version == Version::V4 && view_version == Version::V3;
     let source = unfold(stored);
     let view = unfold(incoming);
+    let mut next = view.lines().filter_map(ContentLine::parse).filter(&select).peekable();
+    let skip_prior = if complete && next.peek().is_none() { 0 } else { skip };
+    let next: Vec<_> = next.skip(skip).collect();
     let prior: Vec<_> = source
         .lines()
         .enumerate()
         .filter_map(|(i, raw)| Some((i, ContentLine::parse(raw)?)))
         .filter(|(_, line)| select(line))
-        .skip(skip)
-        .collect();
-    let next: Vec<_> = view
-        .lines()
-        .filter_map(ContentLine::parse)
-        .filter(&select)
-        .skip(skip)
+        .skip(skip_prior)
         .collect();
     let mut claimed = vec![false; prior.len()];
     let mut matches = vec![None; next.len()];
