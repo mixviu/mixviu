@@ -29,6 +29,14 @@ fn surface($ctx)
   $t.check($page.oldest_seq == 1 and len($page.rows) == 1 and $r.seq == 3 and $r.source == "scout" and
     deep_eq($r.data, {scout: "mail", error_code: "TEST"}), "filtered history page contains only public metadata")
 
+  $local = $t.serve($ctx, "helper", "../../agentd/tests/fixtures/impostor.mix")
+  try
+    $answer = $t.call("helper", "impostor.call", {service: "scout", command: "scout.execute", body: {id: "scout.list"}})
+    $t.check($answer.rc == 0, "a registered local service is answered")
+  finally
+    kill($local, 9)
+  end
+
   -- A registered TCP client on the private broker is stamped as mesh.
   $peer = $t.serve($ctx, "remote", "../../agentd/tests/fixtures/impostor.mix", true)
   try

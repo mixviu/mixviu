@@ -35,15 +35,17 @@ $db = open_store(env("MIX_SCOUTD_DB", mix_path("var", "scoutd/scout.db")))
 fn local_delivery($e)
   $c = $e.caller
   $h = $e.headers
-  -- Local callers may be anonymous. Only the broker supplies the principal.
+  -- Local callers may be anonymous. Only the broker supplies the principal;
+  -- the sender writes `from`, so it decides nothing.
   return (type($c) == "map" and type($c.version) == "number" and $c.version == 1 and
     $c.assurance == "local-unix" and type($c.node) == "string" and $c.node == $node and
     $h.broker_origin == "local" and $h.broker_peer == nil and
-    $c.service == $h.broker_service and ($c.service == nil or $h.from == nil or $h.from == $c.service))
+    $c.service == $h.broker_service)
 end
 
 fn valid_prefix($body)
-  return (type($body) == "map" and json_encode($body.binding) == json_encode($binding) and type($body.values) == "map" and
+  return (type($body) == "map" and type($body.binding) == "map" and type($body.values) == "map" and
+    $body.binding.instance == $binding.instance and $body.binding.profile == $binding.profile and
     type($body.incarnation) == "string" and $body.incarnation != "" and type($body.revision) == "string" and
     re_match($body.revision, '^(0|[1-9][0-9]{0,19})$'))
 end

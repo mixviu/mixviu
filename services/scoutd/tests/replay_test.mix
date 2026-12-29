@@ -34,6 +34,9 @@ fn replay($ctx)
     -- Positive control on the very same publisher and transport.
     $t.call("settingsd", "fixture.replay", $late)
     $t.check(title() == "mail", "accept a newer body from this publisher")
+    $swapped = merge($latest, {revision: "101", binding: {profile: "default", instance: "fixture"}})
+    $t.call("settingsd", "fixture.replay", $swapped)
+    $t.check(title() == "Current", "the order of the binding fields means nothing")
   finally
     kill($pid, 9)
   end
