@@ -599,6 +599,19 @@ fn line_types(line: &ContentLine<'_>) -> Vec<String> {
         .collect()
 }
 
+fn property_group<'a>(line: &ContentLine<'a>) -> &'a str {
+    line.header.split(';').next().and_then(|base| base.rsplit_once('.'))
+        .map_or("", |(group, _)| group)
+}
+
+fn comparable_header(line: &ContentLine<'_>) -> String {
+    let mut header = line.header.split(';').next().unwrap_or_default().to_ascii_lowercase();
+    for (name, value) in line.parameters() {
+        header.push_str(&format!(";{}={value}", name.to_ascii_lowercase()));
+    }
+    header
+}
+
 fn replace_view_lines(
     stored: &str,
     incoming: &str,
@@ -624,23 +637,36 @@ fn replace_view_lines(
     let mut claimed = vec![false; prior.len()];
     let mut matches = vec![None; next.len()];
     let mut counts = HashMap::new();
+    let identity = |line: &ContentLine<'_>| (property_group(line).to_ascii_lowercase(), line.name.clone());
     for (_, line) in &prior {
-        *counts.entry(line.name.as_str()).or_insert(0) += 1;
+        *counts.entry(identity(line)).or_insert(0) += 1;
     }
+    let comparable = |rendered: &str| {
+        ContentLine::parse(rendered).map_or_else(
+            || rendered.to_owned(),
+            |line| format!("{}:{}", comparable_header(&line), line.value),
+        )
+    };
 
     // Claim unchanged lines first, then matching headers. Pair remaining
     // alternate names in wire order when they may have hidden fields.
-    for stage in 0..3 {
-        let key = |line: &ContentLine<'_>| match stage {
-            0 => Some(project_property(line, view_version)),
-            1 => Some(line.header.to_owned()),
-            _ if complete
-                || counts.get(line.name.as_str()) == Some(&1)
-                || (has_hidden_name_fields && line.name == "N") =>
-            {
-                Some(line.name.clone())
+    for stage in 0..4 {
+        let key = |line: &ContentLine<'_>| {
+            let allow_order = complete || (has_hidden_name_fields && line.name == "N");
+            match stage {
+                0 => Some(comparable(&project_property(line, view_version))),
+                1 => {
+                    let projected = project_property(line, view_version);
+                    ContentLine::parse(&projected).map(|line| comparable_header(&line))
+                }
+                2 => {
+                    let key = identity(line);
+                    (allow_order || counts.get(&key) == Some(&1))
+                        .then(|| format!("{}.{}", key.0, key.1))
+                }
+                _ if allow_order => Some(line.name.clone()),
+                _ => None,
             }
-            _ => None,
         };
         let mut candidates: HashMap<_, VecDeque<_>> = HashMap::new();
         for (i, (_, line)) in prior.iter().enumerate() {
@@ -666,7 +692,8 @@ fn replace_view_lines(
     for (line, slot) in next.into_iter().zip(matches) {
         let projected = project_property(&line, version);
         if let Some((i, previous)) = slot.and_then(|slot| prior.get(slot)) {
-            if project_property(&line, view_version) == project_property(previous, view_version)
+            if comparable(&project_property(&line, view_version))
+                == comparable(&project_property(previous, view_version))
             {
                 continue;
             }
@@ -971,6 +998,19 @@ pub fn patch_card(raw: &str, old: &Value, new: &Value) -> anyhow::Result<String>
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn unguarded_grouped_edits_match_case_insensitive_names() {
+        let raw = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:test\r\nFN:Example\r\nitem1.X-ABLabel;X-ROLE=old:replace\r\nitem1.X-ABLabel;X-ROLE=other:stay\r\nitem2.X-ABLabel;X-ROLE=old:other-old\r\nitem3.X-ABLabel;X-ROLE=old:not-sent\r\nEND:VCARD\r\n";
+        let incoming = "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:test\r\nFN:Example\r\nITEM1.x-ablabel;x-role=old:edited\r\nITEM2.x-ablabel;x-role=new:other-new\r\nEND:VCARD\r\n";
+        let old = parse_vcf(raw).unwrap().data;
+        let patched = patch_dav_card(raw, &old, &old, incoming, false).unwrap().to_ascii_lowercase();
+        for line in ["item1.x-ablabel;x-role=old:edited", "item1.x-ablabel;x-role=other:stay",
+            "item2.x-ablabel;x-role=new:other-new", "item3.x-ablabel;x-role=old:not-sent"] {
+            assert_eq!(patched.lines().filter(|raw| *raw == line).count(), 1, "{patched}");
+        }
+        assert!(!patched.contains(":replace\r\n") && !patched.contains(":other-old\r\n"), "{patched}");
+    }
 
     #[test]
     fn jmap_edits_keep_each_quoted_type_value() {
