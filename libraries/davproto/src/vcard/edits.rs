@@ -558,6 +558,7 @@ fn replace_view_lines(
 ) -> String {
     let version = Version::of(stored).unwrap_or_default();
     let view_version = Version::of(incoming).unwrap_or_default();
+    let has_hidden_name_fields = version == Version::V4 && view_version == Version::V3;
     let source = unfold(stored);
     let view = unfold(incoming);
     let prior: Vec<_> = source.lines().enumerate().filter_map(|(i, raw)| {
@@ -578,13 +579,14 @@ fn replace_view_lines(
         *counts.entry(line.name.as_str()).or_insert(0) += 1;
     }
 
-    // Claim unchanged lines first, then matching headers. Only a complete
-    // view can pair several remaining lines of the same name by position.
+    // Claim unchanged lines first, then matching headers. Pair remaining
+    // alternate names in wire order when they may have hidden fields.
     for stage in 0..3 {
         let key = |line: &ContentLine<'_>| match stage {
             0 => Some(render(line, view_version)),
             1 => Some(line.header.to_owned()),
-            _ if complete || counts.get(line.name.as_str()) == Some(&1) => Some(line.name.clone()),
+            _ if complete || counts.get(line.name.as_str()) == Some(&1)
+                || (has_hidden_name_fields && line.name == "N") => Some(line.name.clone()),
             _ => None,
         };
         let mut candidates: HashMap<_, VecDeque<_>> = HashMap::new();
@@ -612,9 +614,7 @@ fn replace_view_lines(
             if render(&line, view_version) == render(previous, view_version) {
                 continue;
             }
-            let replacement = if previous.header == line.header
-                && previous.name == "N" && version == Version::V4 && view_version == Version::V3
-            {
+            let replacement = if has_hidden_name_fields && previous.name == "N" {
                 let fields = super::split_escaped(previous.value, ';');
                 let mut visible = super::split_escaped(line.value, ';');
                 visible.resize(5, "");

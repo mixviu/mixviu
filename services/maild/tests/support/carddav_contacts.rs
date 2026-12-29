@@ -357,6 +357,30 @@ async fn carddav_type_edits_use_the_clients_values() {
 }
 
 #[tokio::test]
+async fn alternate_name_keeps_hidden_fields_after_a_parameter_edit() {
+    use davproto::vcard::{Version, convert_version};
+    let f = Fixture::new().await;
+    let b = book(&f).await;
+    for (uid, guarded) in [("guarded-name", true), ("unguarded-name", false)] {
+        let endpoint = url(&f, &b, uid);
+        let raw = format!("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:{uid}\r\nFN:Example\r\nN:Example;Main;;;\r\nN;LANGUAGE=fr:Exemple;Second;;;;Cache;\r\nN;LANGUAGE=de:Beispiel;Dritte;;;;Versteckt;\r\nEND:VCARD\r\n");
+        let created = put(&f, &endpoint, raw.clone()).await;
+        assert_eq!(created.status(), 201);
+        let view = convert_version(&raw, Version::V3).replace("LANGUAGE=fr:Exemple;Second", "LANGUAGE=it:Esempio;Altro");
+        let response = if guarded {
+            put_matched(&f, &endpoint, &created.headers()["etag"], view).await
+        } else {
+            put(&f, &endpoint, view).await
+        };
+        assert_eq!(response.status(), 204);
+        let saved = get(&f, &endpoint).await;
+        assert!(saved.contains("N;LANGUAGE=it:Esempio;Altro;;;;Cache;\r\n"), "{saved}");
+        assert!(saved.contains("N;LANGUAGE=de:Beispiel;Dritte;;;;Versteckt;\r\n"), "{saved}");
+        assert!(!saved.contains("LANGUAGE=fr"), "{saved}");
+    }
+}
+
+#[tokio::test]
 async fn unguarded_cross_version_edits_replace_only_their_counterparts() {
     let f = Fixture::new().await;
     let b = book(&f).await;
