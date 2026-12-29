@@ -1116,6 +1116,8 @@ mod tests {
         }
         /// A worker whose queue holds `deliveries`.
         async fn with_queue(deliveries: usize) -> Self {
+            // A loss the test before did not live to make up for.
+            let _ = tokio::time::timeout(std::time::Duration::ZERO, LOST.notified()).await;
             let broker = test_broker::Broker::start();
             let settings = idle_bus::Service::start(&broker, "settingsd").await;
             let app = idle_bus::Service::start(&broker, "example-app").await;
@@ -1539,13 +1541,13 @@ mod tests {
         let unrelated = json!({"path":"services.registered","old":[],"new":DESK,"reregistered":[]});
         let start = std::time::Instant::now();
         let hints = desk.hints.clone();
-        let feeder = tokio::spawn(async move {
-            loop {
-                while hints.capacity() > 0 {
-                    deliver(&hints, hint(unrelated.clone(), false));
-                }
+        // A thread: on the worker's own it would get its turn only after the
+        // worker had emptied the queue.
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = done.clone();
+        let feeder = std::thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
                 deliver(&hints, hint(unrelated.clone(), false));
-                tokio::task::yield_now().await;
             }
         });
         let third = desk.noded.wait("noded.list", 3);
@@ -1557,7 +1559,8 @@ mod tests {
                 () = tokio::time::sleep(std::time::Duration::from_millis(10)) => {}
             }
         }
-        feeder.abort();
+        done.store(true, Ordering::Relaxed);
+        feeder.join().unwrap();
         assert!(start.elapsed() >= std::time::Duration::from_secs(1));
         let lists = desk.noded.count("noded.list");
         let most = 2 + start.elapsed().as_secs() as usize;
