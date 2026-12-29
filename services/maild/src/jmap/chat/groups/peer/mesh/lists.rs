@@ -238,13 +238,14 @@ impl Update {
         Ok(())
     }
 }
-pub(super) fn install(
+fn install(
     db: &mut Connection,
     g: &Group,
     local: &str,
     u: Update,
     seen: &At,
     requested: Option<&At>,
+    staging: Option<&str>,
 ) -> Result<At> {
     u.validate(g, local)?;
     let id = g.id();
@@ -269,7 +270,8 @@ pub(super) fn install(
         Some(s)
             if s.at.revision < old.at.revision
                 || s.at.revision == old.at.revision
-                    && !(answer && closed && old.includes(local)) =>
+                    && !(staging.is_some() && s.at == old.at
+                        || answer && closed && old.includes(local)) =>
         {
             if answer && closed && !old.includes(local) {
                 old.save(&tx, g)?;
@@ -279,11 +281,43 @@ pub(super) fn install(
         }
         Some(s) => {
             anyhow::ensure!(u.since.revision == 0 || known(&tx, &id, &u.since)?);
+            if let Some(fetch) = staging {
+                let count = tx.query_row(
+                    "SELECT count(*) FROM chat_mesh_list_entries WHERE fetch_id=?1",
+                    [fetch],
+                    |r| r.get::<_, usize>(0),
+                )?;
+                if count + u.log.len() > LIST_HISTORY {
+                    return Err(Refusal::Peer("bounds".into(), g.node().into()).into());
+                }
+            }
+            if u.next.is_some() {
+                let fetch = staging.ok_or_else(|| anyhow!("bounds"))?;
+                for e in u.log {
+                    tx.execute(
+                        "INSERT INTO chat_mesh_list_entries(fetch_id,record) VALUES(?1,?2)",
+                        params![fetch, serde_json::to_string(&e)?],
+                    )?;
+                }
+                tx.commit()?;
+                return Ok(old.at);
+            }
+            if let Some(fetch) = staging {
+                let mut stmt = tx.prepare(
+                    "SELECT record FROM chat_mesh_list_entries WHERE fetch_id=?1 ORDER BY position",
+                )?;
+                let mut entries = stmt.query([fetch])?;
+                while let Some(row) = entries.next()? {
+                    let entry: Entry = serde_json::from_str(&row.get::<_, String>(0)?)?;
+                    entry.write(&tx, g, local)?;
+                }
+                tx.execute("DELETE FROM chat_mesh_list_entries WHERE fetch_id=?1", [fetch])?;
+            }
             for e in u.log {
                 e.write(&tx, g, local)?;
             }
             prune_history(&tx, &id)?;
-            if u.next.is_some() {
+            if s.at == old.at && !(answer && closed && old.includes(local)) {
                 tx.commit()?;
                 return Ok(old.at);
             }
@@ -411,11 +445,27 @@ impl Drop for FetchSlot {
 
 type Divider = (i64, String, String, String);
 
+// The account connection owns this temporary history until the final page.
+// An interrupted fetch cannot publish or leave behind any of its entries.
+struct StagedList {
+    db: Arc<Mutex<Connection>>,
+    id: String,
+}
+impl Drop for StagedList {
+    fn drop(&mut self) {
+        let db = self.db.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Err(error) = db.execute("DELETE FROM chat_mesh_list_entries WHERE fetch_id=?1", [&self.id]) {
+            tracing::warn!(%error, "could not discard partial group list");
+        }
+    }
+}
+
 struct ListFetch {
     at: At,
     body: Value,
     pages: usize,
     cursors: HashSet<String>,
+    snapshot: Option<blake3::Hash>,
 }
 
 impl ListFetch {
@@ -427,12 +477,18 @@ impl ListFetch {
             body,
             pages: 0,
             cursors: HashSet::new(),
+            snapshot: None,
         }
     }
 
     fn accept(&mut self, page: &Update, home: &str) -> Result<bool> {
         let tip = json!(page.snapshot.as_ref().map(|s| &s.at));
         anyhow::ensure!(self.pages == 0 || tip == self.body["tip"], "later");
+        let snapshot = blake3::hash(&serde_json::to_vec(&(&page.since, &page.snapshot))?);
+        if self.snapshot.is_some_and(|prior| prior != snapshot) {
+            return Err(Refusal::Peer("bounds".into(), home.into()).into());
+        }
+        self.snapshot = Some(snapshot);
         self.pages += 1;
         let Some(next) = &page.next else {
             return Ok(true);
@@ -552,7 +608,7 @@ impl Home {
             }
             return Ok(json!({"at":mine}));
         }
-        let at = install(&mut *self.conn()?, g, local, u, &a, None)?;
+        let at = install(&mut *self.conn()?, g, local, u, &a, None, None)?;
         checkpoint("mesh-installed");
         self.sync_work();
         Ok(json!({"at":at}))
@@ -650,10 +706,14 @@ impl Home {
     fn fetch_list(&self, g: &Group, seen: &At, local: &str) -> Result<Snapshot> {
         let body = json!({"kind":"group","group":g,"seen":seen});
         let mut fetch = self.start_fetch(g, body)?;
+        let mut staging = None;
         loop {
             let page = self.read_page(g, &fetch)?;
             let done = fetch.accept(&page, g.node())?;
-            install(&mut *self.conn()?, g, local, page, seen, Some(&fetch.at))?;
+            if !done && staging.is_none() {
+                staging = Some(StagedList { db: self.db.clone(), id: Uuid::new_v4().to_string() });
+            }
+            install(&mut *self.conn()?, g, local, page, seen, Some(&fetch.at), staging.as_ref().map(|rows| rows.id.as_str()))?;
             if done {
                 break;
             }
@@ -966,7 +1026,7 @@ impl Home {
                 return Ok(false);
             }
             if page.next.is_none()
-                && let Ok(installed) = install(&mut *self.conn()?, g, local, page, &list.at, Some(&list.at))
+                && let Ok(installed) = install(&mut *self.conn()?, g, local, page, &list.at, Some(&list.at), None)
             {
                 reported = Some(installed);
                 self.sync_work();
@@ -1114,6 +1174,7 @@ fn mesh_install_once_by_tag() -> Result<()> {
             },
             &at,
             Some(&at),
+            None,
         )?;
     }
     assert_eq!(
@@ -1182,7 +1243,8 @@ fn mesh_list_checks_every_entry_and_seat_before_writing() -> Result<()> {
                 "beta",
                 Update::parse(bad)?,
                 &s.at,
-                Some(&At::default())
+                Some(&At::default()),
+                None,
             )
             .is_err(),
             "{field}"
@@ -1255,7 +1317,7 @@ fn mesh_list_pages_a_long_history_without_advancing_the_snapshot_early() -> Resu
         assert_eq!(page.log.len(), LIST_ENTRIES);
         assert_eq!(page.since, At::default());
         after = page.next.clone();
-        let at = install(&mut peer, &g, "beta", page, &since, Some(&since))?;
+        let at = install(&mut peer, &g, "beta", page, &since, Some(&since), Some("history"))?;
         assert_eq!(
             ready_dividers(&peer)?.len(),
             if after.is_some() { 0 } else { LIST_HISTORY }
@@ -1309,19 +1371,73 @@ fn mesh_new_lists_need_a_local_mailbox_and_a_home_allowance() -> Result<()> {
     let group = |home: &str| Group { home: home.into(), nonce: Uuid::new_v4() };
     let missing = group("alpha.example.com");
     for requested in [None, Some(&At::default())] {
-        assert_eq!(install(&mut db, &missing, "beta", update(), &at, requested)?, at);
+        assert_eq!(install(&mut db, &missing, "beta", update(), &at, requested, None)?, at);
     }
     assert!(Snapshot::read(&db, &missing.id())?.is_none());
     assert_eq!(db.query_row("SELECT count(*) FROM chat_mesh_log", [], |r| r.get::<_, i64>(0))?, 0);
     list_test_mailbox(&db, &p)?;
     for _ in 0..NEW_GROUPS_PER_MINUTE {
-        install(&mut db, &group("alpha.example.com"), "beta", update(), &at, None)?;
+        install(&mut db, &group("alpha.example.com"), "beta", update(), &at, None, None)?;
     }
-    assert!(matches!(install(&mut db, &missing, "beta", update(), &at, None), Err(e) if e.to_string()=="later"));
+    assert!(matches!(install(&mut db, &missing, "beta", update(), &at, None, None), Err(e) if e.to_string()=="later"));
     assert!(Snapshot::read(&db, &missing.id())?.is_none());
-    install(&mut db, &group("gamma.example.com"), "beta", update(), &at, None)?;
+    install(&mut db, &group("gamma.example.com"), "beta", update(), &at, None, None)?;
     db.execute("UPDATE chat_mesh_admissions SET admitted_at=admitted_at-60000", [])?;
-    assert_eq!(install(&mut db, &missing, "beta", update(), &at, None)?, at);
+    assert_eq!(install(&mut db, &missing, "beta", update(), &at, None, None)?, at);
+    Ok(())
+}
+
+#[test]
+fn mesh_restored_history_dividers_wait_for_their_own_fetch() -> Result<()> {
+    let mut db = list_test_db()?;
+    let group = Group { home: "alpha.example.com".into(), nonce: Uuid::new_v4() };
+    let person = Person {
+        key: format!("{}@beta.example.com", Uuid::new_v4()),
+        email: "b@beta.example.com".into(),
+        name: None,
+    };
+    let stamp = |revision| At { revision, tag: Uuid::new_v4().to_string() };
+    let mut snapshot = Snapshot {
+        at: stamp(30),
+        seats: vec![SeatInfo { who: person.clone(), joined: 1, left: None }],
+        ..Default::default()
+    };
+    snapshot.save(&db, &group)?;
+    let requested = snapshot.at.clone();
+    snapshot.at = stamp(31);
+    let entry = |at: At| Entry {
+        at,
+        actor: restore::system(&group),
+        line: Uuid::new_v4().to_string(),
+        event: None,
+        who: vec![person.clone()],
+    };
+    let prior = entry(stamp(2));
+    let different = entry(stamp(3));
+    let last = entry(snapshot.at.clone());
+    for (stage, first) in [("abandoned", &different), ("finishing", &prior)] {
+        let page = Update {
+            since: At::default(),
+            snapshot: Some(snapshot.clone()),
+            log: vec![first.clone()],
+            next: Some(first.at.tag.clone()),
+        };
+        assert_eq!(install(&mut db, &group, "beta", page, &snapshot.at, Some(&requested), Some(stage))?, requested);
+        assert!(ready_dividers(&db)?.is_empty());
+        assert!(!known(&db, &group.id(), &first.at)?);
+    }
+    let page = Update {
+        since: At::default(),
+        snapshot: Some(snapshot.clone()),
+        log: vec![last.clone()],
+        next: None,
+    };
+    assert_eq!(install(&mut db, &group, "beta", page, &snapshot.at, Some(&requested), Some("finishing"))?, snapshot.at);
+    let dividers = ready_dividers(&db)?.into_iter().map(|(_,_,_,record)| {
+        Ok(serde_json::from_str::<Entry>(&record)?.at)
+    }).collect::<Result<Vec<_>>>()?;
+    assert_eq!(dividers, [prior.at, last.at]);
+    assert!(!known(&db, &group.id(), &different.at)?);
     Ok(())
 }
 

@@ -76,6 +76,11 @@ pub(crate) fn migrate_chat_keys(conn: &mut Connection) -> Result<()> {
          CREATE TEMP TABLE IF NOT EXISTS chat_mesh_admissions (
              chat_id TEXT PRIMARY KEY, home TEXT NOT NULL, admitted_at INTEGER NOT NULL
          );
+         CREATE TEMP TABLE IF NOT EXISTS chat_mesh_list_entries (
+             position INTEGER PRIMARY KEY, fetch_id TEXT NOT NULL, record TEXT NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS temp.chat_mesh_list_entries_fetch
+             ON chat_mesh_list_entries(fetch_id,position);
          CREATE TABLE IF NOT EXISTS chat_mesh_rate (
              sender TEXT NOT NULL, line_id TEXT NOT NULL, received INTEGER NOT NULL,
              PRIMARY KEY(sender,line_id)
