@@ -341,9 +341,9 @@ fn intent($state,$input,$line_id=nil)
       $text=if type($value)=="map" then $value.text else $value end
       if type($text)!="string" then return nil end
       if byte_length($p.draft)>65536 then $text=$p.draft end
-      $event={kind:"submit",slot:$slot,text:$text,lineId:$line_id}
-      if type($value)=="map" and type($value.submit_id)=="string" then $event.submit_id=$value.submit_id end
-      return $event
+      $submit={kind:"submit",slot:$slot,text:$text,lineId:$line_id}
+      if type($value)=="map" and type($value.submit_id)=="string" then $submit.submit_id=$value.submit_id end
+      return $submit
     end
   elif $id=="chat-chooser" and $state.files_enabled and $state.picking!=nil then
     if $action=="cancel" then return {kind:"pick_cancel",slot:$slot} end

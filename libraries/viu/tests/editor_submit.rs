@@ -110,7 +110,7 @@ fn shift_submit() -> Value {
 }
 
 fn tracked_submit() -> Value {
-    json!({"rows":2,"plain":true,"submit_chord":"Shift+Enter","refused_submits":[]})
+    json!({"rows":2,"plain":true,"submit_chord":"Shift+Enter","refused_submits":[],"context":"first chat"})
 }
 
 impl Editor {
@@ -190,6 +190,19 @@ fn editor_refuses_first_and_accepts_second_across_frames() {
 #[test]
 fn editor_refuses_first_and_accepts_second_in_one_frame() {
     refused_then_accepted(true);
+}
+
+#[test]
+fn editor_restores_coalesced_refusals_before_the_current_draft() {
+    let (mut editor, first, second) = two_submits();
+    editor.tick(vec![Event::Text("three".into())]);
+    editor.owner = "three".into();
+    editor.widget.properties["refused_submits"] = json!([second, first]);
+    assert_eq!(
+        values(&editor.expect_draft("onetwothree"), "set"),
+        [json!("onetwothree")]
+    );
+    assert!(editor.expect_draft("onetwothree").is_empty());
 }
 
 #[test]

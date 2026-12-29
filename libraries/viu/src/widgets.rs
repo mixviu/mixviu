@@ -5,6 +5,7 @@ use egui::text::{CCursor, CCursorRange};
 use egui::{Color32, Id, Rect, Sense, Vec2};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
 use toolkit::tooltip::TooltipResponse;
 
 pub(crate) fn multiline_page_keys(
@@ -1311,7 +1312,7 @@ struct TextEdits {
     next_draft: Option<String>,
     // Value echoes can be clears or edits, so only an explicit refusal
     // consumes its record. A context change discards the rest.
-    submits: VecDeque<EditorSubmit>,
+    submits: VecDeque<Arc<EditorSubmit>>,
 }
 
 impl TextEdits {
@@ -1370,9 +1371,14 @@ impl TextEdits {
     }
 
     fn restore(&mut self, refused: &[Value]) -> Option<(EditorSubmit, bool)> {
-        let matches = |submit: &EditorSubmit| refused.iter().any(|id| *id == submit.id);
+        if refused.is_empty() {
+            return None;
+        }
+        let matches = |submit: &Arc<EditorSubmit>| {
+            refused.iter().any(|id| id.as_str() == Some(submit.id.as_str()))
+        };
         let first = self.submits.iter().position(matches)?;
-        let oldest = self.submits.remove(first).expect("refused submit exists");
+        let oldest = Arc::unwrap_or_clone(self.submits.remove(first)?);
         let mut restored = oldest.text.clone();
         self.submits.retain(|submit| {
             if matches(submit) {
@@ -1384,6 +1390,7 @@ impl TextEdits {
         });
         restored.push_str(self.text());
         let publish = restored != self.owner;
+        // A later submit can still clear the owner's value after this reply.
         self.next_draft = (first < self.submits.len()).then(|| restored.clone());
         if publish {
             self.push(&restored);
@@ -1393,18 +1400,18 @@ impl TextEdits {
         Some((oldest, publish))
     }
 
-    fn submit(&mut self, text: &str, state: Option<&egui::TextEditState>, tracked: bool) -> Value {
+    fn submit(&mut self, text: &str, state: Option<&egui::text_edit::TextEditState>, tracked: bool) -> Value {
         self.next_draft = Some(String::new());
         if !tracked {
             return json!(text);
         }
         let id = uuid::Uuid::now_v7().to_string();
         let value = json!({"text":text,"submit_id":id});
-        self.submits.push_back(EditorSubmit {
+        self.submits.push_back(Arc::new(EditorSubmit {
             id,
             text: text.into(),
-            undoer: state.map(egui::TextEditState::undoer),
-        });
+            undoer: state.map(|state| state.undoer()),
+        }));
         value
     }
 
