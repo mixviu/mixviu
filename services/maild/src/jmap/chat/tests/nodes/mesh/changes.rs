@@ -216,20 +216,28 @@ async fn a_notice_refused_by_the_neighbour_is_owed_again_after_a_greeting() -> R
     // Only the greeting can restore the owed notice. A retry of the
     // membership line could otherwise fetch the list itself.
     fs::write(a.root.join(format!("lose-beta-{LINE}")), "")?;
-    until(async || Ok(a.db().query_row(
-        "SELECT NOT EXISTS(SELECT 1 FROM chat_mesh_owed WHERE node='beta')",
-        [], |r| r.get(0),
-    )?)).await?;
+    until(async || {
+        Ok(a.db().query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM chat_mesh_owed WHERE node='beta')",
+            [],
+            |r| r.get(0),
+        )?)
+    })
+    .await?;
     b.neighbours(json!(["gamma"])).await?;
     fs::write(a.root.join("before-group-notice-beta"), "")?;
     remove(&a, "a", &ids[0], C).await?;
     let held = a.root.join("before-group-notice-beta.held");
     until(async || Ok(held.exists())).await?;
     remove(&a, "a", &ids[1], C).await?;
-    assert_eq!(a.db().query_row(
-        "SELECT count(*) FROM chat_mesh_owed WHERE node='beta'",
-        [], |r| r.get::<_, i64>(0)
-    )?, 2);
+    assert_eq!(
+        a.db().query_row(
+            "SELECT count(*) FROM chat_mesh_owed WHERE node='beta'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )?,
+        2
+    );
     fs::remove_file(held)?;
     let refused = || -> Result<bool> {
         Ok(a.db().query_row(

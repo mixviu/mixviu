@@ -190,12 +190,16 @@ fn list_bounds(home: &str) -> anyhow::Error {
 
 impl Update {
     fn parse(value: Value, home: &str) -> Result<Self> {
-        anyhow::ensure!(serde_json::to_vec(&value)?.len() <= LIST_BYTES, list_bounds(home));
+        anyhow::ensure!(
+            value.is_object() && serde_json::to_vec(&value)?.len() <= LIST_BYTES,
+            list_bounds(home)
+        );
         serde_json::from_value(value).map_err(|_| list_bounds(home))
     }
 
     fn validate(&self, g: &Group, local: &str) -> Result<()> {
-        self.validate_content(g, local).map_err(|_| list_bounds(g.node()))
+        self.validate_content(g, local)
+            .map_err(|_| list_bounds(g.node()))
     }
 
     fn validate_content(&self, g: &Group, local: &str) -> Result<()> {
@@ -299,7 +303,8 @@ fn install(
     }
     if old.as_ref().is_none_or(|s| s.ended)
         && u.snapshot.as_ref().is_some_and(|s| {
-            old.as_ref().is_none_or(|old| s.at.revision > old.at.revision)
+            old.as_ref()
+                .is_none_or(|old| s.at.revision > old.at.revision)
         })
     {
         live_group_slot(&tx, g)?;
@@ -327,8 +332,8 @@ fn install(
             return Ok(old.at);
         }
         Some(s) => {
-            if u.since.revision != 0 && !known(&tx, &id, &u.since)? {
-                if requested == Some(&u.since) && old.at != u.since {
+            if u.since.revision != 0 && old.at != u.since && !known(&tx, &id, &u.since)? {
+                if requested == Some(&u.since) {
                     anyhow::bail!("later");
                 }
                 return Err(list_bounds(g.node()));
@@ -667,7 +672,10 @@ impl Home {
         let sure = self.process().peers.get(caller).is_some_and(|n| {
             !n.unsure && n.known.as_deref() == b["mine"].as_str() && n.known.is_some()
         });
-        if confirm || !sure || u.since.revision > mine.revision {
+        let missing_base = u.since.revision != 0
+            && &u.since != mine
+            && !known(&*self.conn()?, &g.id(), &u.since)?;
+        if confirm || !sure || u.since.revision > mine.revision || missing_base {
             u.validate(g, local)?;
             self.queue_list(g, &a, caller, None, false)
                 .map_err(|_| anyhow!("later"))?;
@@ -803,7 +811,13 @@ impl Home {
         let mut staging = None;
         loop {
             let page = self.read_page(g, &fetch)?;
-            let done = fetch.accept(&page, g.node())?;
+            let done = match fetch.accept(&page, g.node()) {
+                Ok(done) => done,
+                Err(error) => {
+                    page.validate(g, local)?;
+                    return Err(error);
+                }
+            };
             if !done && staging.is_none() {
                 staging = Some(StagedList {
                     db: self.db.clone(),
@@ -851,7 +865,12 @@ impl Home {
         if reply["error"] == "session" {
             anyhow::bail!("later");
         }
-        Update::parse(reply, g.node())
+        let page = Update::parse(reply, g.node())?;
+        anyhow::ensure!(
+            page.since == At::default() || page.since == fetch.at,
+            list_bounds(g.node())
+        );
+        Ok(page)
     }
     fn divider(&self, id: &str, key: &str, e: &Entry) -> Result<()> {
         let (s, m) = {
@@ -1362,15 +1381,19 @@ fn mesh_list_checks_every_entry_and_seat_before_writing() -> Result<()> {
         bad["log"][1]["at"] = json!(s.at);
         *bad.pointer_mut(field).unwrap() = invalid;
         let error = install(
-                &mut db,
-                &g,
-                "beta",
-                Update::parse(bad, "alpha")?,
-                &s.at,
-                Some(&At::default()),
-                None,
-            ).unwrap_err();
-        assert!(matches!(error.downcast_ref::<Refusal>(), Some(Refusal::Peer(code, home)) if code=="bounds" && home=="alpha"), "{field}");
+            &mut db,
+            &g,
+            "beta",
+            Update::parse(bad, "alpha")?,
+            &s.at,
+            Some(&At::default()),
+            None,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error.downcast_ref::<Refusal>(), Some(Refusal::Peer(code, home)) if code=="bounds" && home=="alpha"),
+            "{field}"
+        );
         assert!(Snapshot::read(&db, &g.id())?.is_none());
         assert_eq!(
             db.query_row("SELECT count(*) FROM chat_mesh_log", [], |r| r
@@ -1380,15 +1403,19 @@ fn mesh_list_checks_every_entry_and_seat_before_writing() -> Result<()> {
     }
     let mut oversized = input;
     oversized["extra"] = json!("x".repeat(LIST_BYTES));
-    for reply in [oversized, json!({"log":"unreadable"})] {
+    for reply in [oversized, json!({"log":"unreadable"}), json!([])] {
         let error = Update::parse(reply, "alpha").err().unwrap();
-        assert!(matches!(error.downcast_ref::<Refusal>(), Some(Refusal::Peer(code, home)) if code=="bounds" && home=="alpha"));
+        assert!(
+            matches!(error.downcast_ref::<Refusal>(), Some(Refusal::Peer(code, home)) if code=="bounds" && home=="alpha")
+        );
     }
     list_test_mailbox(&db, &e.actor)?;
     let mut page = input_page(&s);
     page.since = e.at;
     let error = install(&mut db, &g, "beta", page, &s.at, Some(&At::default()), None).unwrap_err();
-    assert!(matches!(error.downcast_ref::<Refusal>(), Some(Refusal::Peer(code, _)) if code=="bounds"));
+    assert!(
+        matches!(error.downcast_ref::<Refusal>(), Some(Refusal::Peer(code, _)) if code=="bounds")
+    );
     db.execute_batch("DROP TABLE chat_mesh")?;
     let error = install(&mut db, &g, "beta", input_page(&s), &s.at, None, None).unwrap_err();
     assert!(error.downcast_ref::<rusqlite::Error>().is_some());
@@ -1692,56 +1719,136 @@ fn mesh_restored_history_dividers_wait_for_their_own_fetch() -> Result<()> {
 #[test]
 fn mesh_live_group_limit_is_per_home_and_leaves_existing_groups_usable() -> Result<()> {
     let mut db = list_test_db()?;
-    let g = Group { home: "alpha.example.com".into(), nonce: Uuid::new_v4() };
+    let g = Group {
+        home: "alpha.example.com".into(),
+        nonce: Uuid::new_v4(),
+    };
     let p = Person {
         key: format!("{}@beta.example.com", Uuid::new_v4()),
-        email: "b@beta.example.com".into(), name: None,
+        email: "b@beta.example.com".into(),
+        name: None,
     };
     list_test_mailbox(&db, &p)?;
     let mut snapshot = Snapshot {
-        at: At { revision: 1, tag: Uuid::new_v4().to_string() },
-        seats: vec![SeatInfo { who: p, joined: 1, left: None }],
+        at: At {
+            revision: 1,
+            tag: Uuid::new_v4().to_string(),
+        },
+        seats: vec![SeatInfo {
+            who: p,
+            joined: 1,
+            left: None,
+        }],
         ..Default::default()
     };
     db.execute(
         "INSERT INTO chat_mesh
          WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?3)
          SELECT 'existing-'||i, ?1, '', 1, '', ?2 FROM n",
-        params![g.home, serde_json::to_string(&snapshot)?, LIVE_GROUPS_PER_HOME],
+        params![
+            g.home,
+            serde_json::to_string(&snapshot)?,
+            LIVE_GROUPS_PER_HOME
+        ],
     )?;
-    let error = install(&mut db, &g, "beta", input_page(&snapshot), &snapshot.at, None, None).unwrap_err();
+    let error = install(
+        &mut db,
+        &g,
+        "beta",
+        input_page(&snapshot),
+        &snapshot.at,
+        None,
+        None,
+    )
+    .unwrap_err();
     assert_eq!(error.to_string(), "later");
     assert!(Snapshot::read(&db, &g.id())?.is_none());
-    assert_eq!(db.query_row("SELECT count(*) FROM chat_mesh_admissions", [], |r| r.get::<_, i64>(0))?, 0);
-    let other = Group { home: "gamma.example.com".into(), nonce: g.nonce };
-    install(&mut db, &other, "beta", input_page(&snapshot), &snapshot.at, None, None)?;
-    db.execute("UPDATE chat_mesh SET chat_id=?1,home=?2 WHERE chat_id='existing-1'", params![g.id(), g.home])?;
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM chat_mesh_admissions", [], |r| r
+            .get::<_, i64>(0))?,
+        0
+    );
+    let other = Group {
+        home: "gamma.example.com".into(),
+        nonce: g.nonce,
+    };
+    install(
+        &mut db,
+        &other,
+        "beta",
+        input_page(&snapshot),
+        &snapshot.at,
+        None,
+        None,
+    )?;
+    db.execute(
+        "UPDATE chat_mesh SET chat_id=?1,home=?2 WHERE chat_id='existing-1'",
+        params![g.id(), g.home],
+    )?;
     snapshot.at.revision += 1;
-    assert_eq!(install(&mut db, &g, "beta", input_page(&snapshot), &snapshot.at, None, None)?, snapshot.at);
-    db.execute("UPDATE chat_mesh SET snapshot=json_set(snapshot,'$.ended',1) WHERE chat_id='existing-2'", [])?;
-    let next = Group { home: g.home, nonce: Uuid::new_v4() };
-    install(&mut db, &next, "beta", input_page(&snapshot), &snapshot.at, None, None)?;
+    assert_eq!(
+        install(
+            &mut db,
+            &g,
+            "beta",
+            input_page(&snapshot),
+            &snapshot.at,
+            None,
+            None
+        )?,
+        snapshot.at
+    );
+    db.execute(
+        "UPDATE chat_mesh SET snapshot=json_set(snapshot,'$.ended',1) WHERE chat_id='existing-2'",
+        [],
+    )?;
+    let next = Group {
+        home: g.home,
+        nonce: Uuid::new_v4(),
+    };
+    install(
+        &mut db,
+        &next,
+        "beta",
+        input_page(&snapshot),
+        &snapshot.at,
+        None,
+        None,
+    )?;
     assert!(Snapshot::read(&db, &next.id())?.is_some());
     Ok(())
 }
 
 #[test]
 fn mesh_local_dividers_respect_the_seats_departure() -> Result<()> {
-    let g = Group { home: "alpha.example.com".into(), nonce: Uuid::new_v4() };
+    let g = Group {
+        home: "alpha.example.com".into(),
+        nonce: Uuid::new_v4(),
+    };
     let p = Person {
         key: format!("{}@beta.example.com", Uuid::new_v4()),
         email: "b@beta.example.com".into(),
         name: None,
     };
-    let stamp = |revision| At { revision, tag: Uuid::new_v4().to_string() };
+    let stamp = |revision| At {
+        revision,
+        tag: Uuid::new_v4().to_string(),
+    };
     let mut page = input_page(&Snapshot {
         at: stamp(3),
-        seats: vec![SeatInfo { who: p.clone(), joined: 1, left: Some(2) }],
+        seats: vec![SeatInfo {
+            who: p.clone(),
+            joined: 1,
+            left: Some(2),
+        }],
         ..Default::default()
     });
     page.log.push(Entry {
-        at: stamp(1), actor: restore::system(&g), line: Uuid::new_v4().to_string(),
-        event: None, who: vec![p.clone()],
+        at: stamp(1),
+        actor: restore::system(&g),
+        line: Uuid::new_v4().to_string(),
+        event: None,
+        who: vec![p.clone()],
     });
     page.validate(&g, "beta")?;
     page.log[0].at = stamp(2);
@@ -1760,7 +1867,9 @@ fn mesh_staged_list_byte_limit_is_terminal() -> Result<()> {
     let mut page = input_page(&Snapshot::default());
     page.next = Some(Uuid::new_v4().to_string());
     let error = fetch.accept(&page, "alpha").unwrap_err();
-    assert!(matches!(error.downcast_ref::<Refusal>(), Some(Refusal::Peer(code, home)) if code=="bounds" && home=="alpha"));
+    assert!(
+        matches!(error.downcast_ref::<Refusal>(), Some(Refusal::Peer(code, home)) if code=="bounds" && home=="alpha")
+    );
     Ok(())
 }
 
