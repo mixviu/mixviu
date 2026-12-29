@@ -53,7 +53,12 @@ fn clean_contact_metadata(card: &mut serde_json::Map<String, Value>) {
     use davproto::{etag, vcard};
     let valid_raw = |value: &Value| {
         value.as_str().is_some_and(|raw| {
-            let mut lines = raw.lines().filter(|line| !line.is_empty());
+            // Imported cards may carry a BOM or stray blanks; dropping one loses data.
+            let mut lines = raw
+                .trim_start_matches('\u{feff}')
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty());
             lines
                 .next()
                 .is_some_and(|line| line.eq_ignore_ascii_case("BEGIN:VCARD"))
@@ -431,6 +436,17 @@ mod recovery_tests {
         assert_eq!(saved()?, broken.to_string());
         assert_eq!(changes()?, 1);
         Ok(())
+    }
+
+    #[test]
+    fn metadata_repair_keeps_a_card_with_stray_blanks() {
+        let raw = "\u{feff}BEGIN:VCARD \r\nVERSION:3.0\r\nFN:Example\r\nEND:VCARD \r\n \r\n";
+        for key in ["mix:rawVCard", "cosmix:rawVCard"] {
+            let card = json!({ key: raw });
+            let mut cleaned = card.as_object().unwrap().clone();
+            clean_contact_metadata(&mut cleaned);
+            assert_eq!(Value::Object(cleaned), card);
+        }
     }
 
     #[test]
