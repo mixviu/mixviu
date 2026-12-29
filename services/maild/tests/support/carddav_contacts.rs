@@ -904,6 +904,29 @@ async fn inline_photo_fits_in_the_raw_card_alone() {
 }
 
 #[tokio::test]
+async fn jmap_refuses_internal_keys_on_every_contact_write() {
+    let f = Fixture::new().await;
+    let b = book(&f).await;
+    let created = f.call("ContactCard/set", json!({"create":{"c":{"addressBookIds":{(&b):true}}}})).await;
+    let id = created["created"]["c"]["id"].as_str().unwrap();
+    for key in ["mix:rawVCard", "mixos:rawVCard", "cosmix:rawVCard",
+        "mix:davPendingMembers","mix:davPreviousETag","mix:davColumnOrder"] {
+        let bad = "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Injected\r\nEND:VCARD\r\n";
+        for (method, args, error) in [
+            ("ContactCard/set", json!({"create":{"c":{"addressBookIds":{(&b):true},(key):bad}}}), "notCreated"),
+            ("ContactCard/set", json!({"update":{(id):{(key):null}}}), "notUpdated"),
+            ("ContactCard/copy", json!({"fromAccountId":"1","create":{"c":{"id":id,"uid":"copy",(key):bad}}}), "notCreated"),
+            ("Contact/set", json!({"create":{"c":{"addressBookId":b,(key):bad}}}), "notCreated"),
+            ("Contact/set", json!({"update":{(id):{(key):bad}}}), "notUpdated"),
+        ] {
+            let response = f.call(method, args).await;
+            let target = if error == "notCreated" { "c" } else { id };
+            assert_eq!(response[error][target]["type"], "invalidProperties", "{method} {key}: {response}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn legacy_edit_repairs_malformed_indexed_maps() {
     let f = Fixture::new().await;
     let b = book(&f).await;

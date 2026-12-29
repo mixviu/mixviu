@@ -58,12 +58,22 @@ pub fn for_contact(
 pub fn for_vcard(vcf: &str, data: &serde_json::Value) -> String {
     let etag = strong(vcf.as_bytes());
     let previous = &data[PREVIOUS_CONTACT_ETAG];
-    if previous["fingerprint"] == etag
+    if valid_contact_etag(previous) && previous["fingerprint"] == etag
         && let Some(tag) = previous["tag"].as_str()
     {
         return tag.to_owned();
     }
     etag
+}
+
+pub fn valid_contact_etag(previous: &serde_json::Value) -> bool {
+    ["tag", "fingerprint"].iter().all(|key| {
+        previous[*key].as_str().is_some_and(|tag| {
+            let bytes = tag.as_bytes();
+            bytes.len() == 66 && bytes[0] == b'"' && bytes[65] == b'"'
+                && bytes[1..65].iter().all(u8::is_ascii_hexdigit)
+        })
+    })
 }
 
 pub fn legacy_for_contact(
@@ -79,6 +89,16 @@ pub fn legacy_for_contact(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ignores_malformed_remembered_contact_etags() {
+        let card = "BEGIN:VCARD\r\nEND:VCARD\r\n";
+        let expected = strong(card.as_bytes());
+        for tag in ["injected", "\"xyz\"", "W/\"0000000000000000000000000000000000000000000000000000000000000000\""] {
+            let data = serde_json::json!({(PREVIOUS_CONTACT_ETAG):{"tag":tag,"fingerprint":expected}});
+            assert_eq!(for_vcard(card, &data), expected);
+        }
+    }
 
     #[test]
     fn stable_and_quoted() {

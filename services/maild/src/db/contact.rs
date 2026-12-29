@@ -15,6 +15,57 @@ pub(crate) const MAX_CARD_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const PENDING_MEMBERS: &str = "mix:davPendingMembers";
 // Migration markers use non-positive IDs, outside the changelog range.
 const LEGACY_CARD_PROJECTION: i64 = -1;
+const CONTACT_METADATA_REPAIRED: i64 = -2;
+pub(crate) const INTERNAL_CARD_KEYS: [&str; 6] = [
+    davproto::vcard::RAW_VCARD_KEY,
+    davproto::vcard::LEGACY_VCARD_KEY,
+    davproto::vcard::RETIRED_VCARD_KEY,
+    PENDING_MEMBERS,
+    davproto::etag::PREVIOUS_CONTACT_ETAG,
+    davproto::vcard::COLUMN_ORDER_KEY,
+];
+
+pub(crate) fn internal_card_key(path: &str) -> bool {
+    INTERNAL_CARD_KEYS.contains(&path.split('/').next().unwrap_or(path))
+}
+
+fn clean_contact_metadata(card: &mut serde_json::Map<String, Value>) {
+    use davproto::{etag, vcard};
+    let valid_raw = |value: &Value| {
+        value.as_str().is_some_and(|raw| {
+            let mut lines = raw.lines().filter(|line| !line.is_empty());
+            lines.next().is_some_and(|line| line.eq_ignore_ascii_case("BEGIN:VCARD"))
+                && lines.next_back().is_some_and(|line| line.eq_ignore_ascii_case("END:VCARD"))
+        })
+    };
+    for key in [vcard::RAW_VCARD_KEY, vcard::LEGACY_VCARD_KEY] {
+        if card.get(key).is_some_and(|value| !valid_raw(value)) {
+            card.remove(key);
+        }
+    }
+    if let Some(retired) = card.remove(vcard::RETIRED_VCARD_KEY)
+        && !card.contains_key(vcard::LEGACY_VCARD_KEY) && valid_raw(&retired)
+    {
+        card.entry(vcard::RAW_VCARD_KEY).or_insert(retired);
+    }
+    for key in [PENDING_MEMBERS, vcard::COLUMN_ORDER_KEY] {
+        if let Some(Value::Object(values)) = card.get_mut(key) {
+            values.retain(|name, value| {
+                if key == PENDING_MEMBERS {
+                    vcard::local_member_uid(name).is_some_and(|uid| value.as_str() == Some(&uid))
+                } else {
+                    matches!(name.as_str(), "emails" | "organizations") && *value == true
+                }
+            });
+        }
+        if card.get(key).is_some_and(|value| value.as_object().is_none_or(|map| map.is_empty())) {
+            card.remove(key);
+        }
+    }
+    if card.get(etag::PREVIOUS_CONTACT_ETAG).is_some_and(|value| !etag::valid_contact_etag(value)) {
+        card.remove(etag::PREVIOUS_CONTACT_ETAG);
+    }
+}
 
 /// ContactCard change IDs that leave the CardDAV resource unchanged. Row 0
 /// marks the original projection upgrade and is outside the changelog range.
@@ -23,6 +74,7 @@ pub(super) fn migrate_carddav(c: &Connection) -> Result<()> {
     c.execute_batch(
         "CREATE TABLE IF NOT EXISTS dav_contact_jmap_only(change_id INTEGER PRIMARY KEY)",
     )?;
+    repair_contact_metadata(c)?;
     if c.query_row(
         "SELECT EXISTS(SELECT 1 FROM dav_contact_jmap_only WHERE change_id=0)",
         [],
@@ -101,6 +153,40 @@ pub(super) fn migrate_carddav(c: &Connection) -> Result<()> {
         }
     }
     c.execute("INSERT INTO dav_contact_jmap_only(change_id) VALUES(0)", [])?;
+    Ok(())
+}
+
+fn repair_contact_metadata(c: &Connection) -> Result<()> {
+    if c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM dav_contact_jmap_only WHERE change_id=?1)",
+        [CONTACT_METADATA_REPAIRED],
+        |row| row.get::<_, bool>(0),
+    )? {
+        return Ok(());
+    }
+    let mut last = None;
+    let mut query = c.prepare(
+        "SELECT rowid,id,data FROM contacts WHERE rowid >= COALESCE(?1+1, -9223372036854775808)
+         ORDER BY rowid LIMIT 256",
+    )?;
+    loop {
+        let rows = query.query_map([last], |row| Ok((
+            row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?,
+        )))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        if rows.is_empty() { break; }
+        for (rowid, id, raw) in rows {
+            last = Some(rowid);
+            let Ok(mut data) = serde_json::from_str::<Value>(&raw) else { continue };
+            let Some(card) = data.as_object_mut() else { continue };
+            if !INTERNAL_CARD_KEYS.iter().any(|key| card.contains_key(*key)) { continue; }
+            let before = card.clone();
+            clean_contact_metadata(card);
+            if *card != before {
+                c.execute("UPDATE contacts SET data=?2 WHERE id=?1", params![id, data.to_string()])?;
+            }
+        }
+    }
+    c.execute("INSERT INTO dav_contact_jmap_only(change_id) VALUES(?1)", [CONTACT_METADATA_REPAIRED])?;
     Ok(())
 }
 
@@ -225,6 +311,28 @@ fn recover_from_columns(
 #[cfg(test)]
 mod recovery_tests {
     use super::*;
+
+    #[test]
+    fn metadata_repair_keeps_valid_rows_and_only_runs_once() -> Result<()> {
+        let c = Connection::open_in_memory()?;
+        c.execute_batch("CREATE TABLE contacts(id TEXT, data TEXT);
+                         CREATE TABLE dav_contact_jmap_only(change_id INTEGER PRIMARY KEY);")?;
+        let raw = "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Example\r\nEND:VCARD\r\n";
+        let broken = json!({
+            "mix:rawVCard":{}, "cosmix:rawVCard":false, "mixos:rawVCard":raw,
+            "mix:davColumnOrder":"old", "mix:davPendingMembers":{"urn:uuid:a":"a","bad":0},
+            "mix:davPreviousETag":{"tag":"old", "fingerprint":"old"}
+        });
+        c.execute("INSERT INTO contacts VALUES('a',?1)", [broken.to_string()])?;
+        repair_contact_metadata(&c)?;
+        let saved = || c.query_row("SELECT data FROM contacts WHERE id='a'", [], |r| r.get::<_, String>(0));
+        assert_eq!(serde_json::from_str::<Value>(&saved()?)?,
+            json!({"mixos:rawVCard":raw,"mix:davPendingMembers":{"urn:uuid:a":"a"}}));
+        c.execute("UPDATE contacts SET data=?1", [broken.to_string()])?;
+        repair_contact_metadata(&c)?;
+        assert_eq!(saved()?, broken.to_string());
+        Ok(())
+    }
 
     #[test]
     fn column_recovery_replaces_non_object_metadata() {

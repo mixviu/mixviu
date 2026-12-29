@@ -280,11 +280,15 @@ pub async fn contact_set(
     let mut created_map = std::collections::HashMap::new();
     let mut not_created = serde_json::Map::new();
     let mut updated_map = std::collections::HashMap::new();
+    let mut not_updated = serde_json::Map::new();
     let mut destroyed_list = Vec::new();
 
     if let Some(create) = args.get("create").and_then(|v| v.as_object()) {
         for (client_id, obj) in create {
-            davproto::validate_raw_keys(obj)?;
+            if let Some(field) = obj.as_object().and_then(|card| card.keys().find(|k| db::contact::internal_card_key(k))) {
+                not_created.insert(client_id.clone(), serde_json::json!({"type":"invalidProperties","properties":[field]}));
+                continue;
+            }
             let addressbook_id = obj
                 .get("addressBookId")
                 .and_then(|v| v.as_str())
@@ -370,7 +374,10 @@ pub async fn contact_set(
 
     if let Some(update) = args.get("update").and_then(|v| v.as_object()) {
         for (id_str, patch) in update {
-            davproto::validate_raw_keys(patch)?;
+            if let Some(field) = patch.as_object().and_then(|card| card.keys().find(|k| db::contact::internal_card_key(k))) {
+                not_updated.insert(id_str.clone(), serde_json::json!({"type":"invalidProperties","properties":[field]}));
+                continue;
+            }
             let Ok(id) = id_str.parse::<Uuid>() else {
                 continue;
             };
@@ -535,6 +542,9 @@ pub async fn contact_set(
     let mut response = serde_json::to_value(resp)?;
     if !not_created.is_empty() {
         response["notCreated"] = serde_json::Value::Object(not_created);
+    }
+    if !not_updated.is_empty() {
+        response["notUpdated"] = serde_json::Value::Object(not_updated);
     }
     Ok(response)
 }

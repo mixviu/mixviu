@@ -561,16 +561,6 @@ fn validate(v: &Value, books: bool) -> std::result::Result<(), String> {
     let allowed = if books { BOOK } else { CARD };
     let m = v.as_object().ok_or("object")?;
     for k in m.keys() {
-        if !books
-            && matches!(
-                k.as_str(),
-                db::contact::PENDING_MEMBERS
-                    | davproto::etag::PREVIOUS_CONTACT_ETAG
-                    | davproto::vcard::COLUMN_ORDER_KEY
-            )
-        {
-            return Err(k.clone());
-        }
         if !allowed.contains(&k.as_str()) && !(!books && k.contains(':')) {
             return Err(k.clone());
         }
@@ -601,7 +591,6 @@ fn validate(v: &Value, books: bool) -> std::result::Result<(), String> {
         {
             return Err("addressBookIds".into());
         }
-        davproto::validate_raw_keys(v).map_err(|_| "vCard".to_owned())?;
     }
     Ok(())
 }
@@ -869,7 +858,8 @@ fn set(
                 };
                 if let Some(k) = properties
                     .keys()
-                    .find(|k| readonly.contains(&k.split('/').next().unwrap()))
+                    .find(|k| readonly.contains(&k.split('/').next().unwrap())
+                        || (!books && db::contact::internal_card_key(k)))
                 {
                     fail(
                         &mut r,
@@ -1318,6 +1308,10 @@ fn copy(
             .collect::<Vec<_>>();
         let all = selected_rows(c, a, false, true, Some(&ids))?;
         for (key, p) in entries {
+            if let Some(field) = p.as_object().and_then(|patch| patch.keys().find(|k| db::contact::internal_card_key(k))) {
+                errors[key] = json!({"type":"invalidProperties","properties":[field]});
+                continue;
+            }
             if let Some(v) = all.iter().find(|v| v["id"] == p["id"]) {
                 if p.get("uid").is_none() || p["uid"] == v["uid"] {
                     errors[key] = json!({"type":"alreadyExists","existingId":v["id"]});
