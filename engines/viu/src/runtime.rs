@@ -4457,7 +4457,7 @@ mod idle_tests {
         comp.checkpoint("shell").await;
         let after = state.lock().unwrap().roster.clone();
         assert!(
-            after.is_none_or(|names| names.contains("comp")),
+            after.as_ref().is_none_or(|names| names.contains("comp")),
             "a notice from the connection before is not believed: {after:?}"
         );
         comp.assert_idle(Duration::from_millis(1200)).await;
