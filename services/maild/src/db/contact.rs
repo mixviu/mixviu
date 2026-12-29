@@ -49,7 +49,7 @@ pub(crate) fn internal_card_key(path: &str) -> bool {
     INTERNAL_CARD_KEYS.contains(&path.split('/').next().unwrap_or(path))
 }
 
-fn clean_contact_metadata(card: &mut serde_json::Map<String, Value>) {
+fn clean_contact_metadata(card: &mut serde_json::Map<String, Value>, projection_done: bool) {
     use davproto::{etag, vcard};
     // Any text may be the only copy of a card, however oddly it is written.
     let valid_raw = |value: &Value| value.as_str().is_some_and(|raw| !raw.trim().is_empty());
@@ -83,7 +83,7 @@ fn clean_contact_metadata(card: &mut serde_json::Map<String, Value>) {
     }
     if card
         .get(etag::PREVIOUS_CONTACT_ETAG)
-        .is_some_and(|value| !etag::valid_contact_etag(value))
+        .is_some_and(|value| !projection_done || !etag::valid_contact_etag(value))
     {
         card.remove(etag::PREVIOUS_CONTACT_ETAG);
     }
@@ -96,12 +96,13 @@ pub(super) fn migrate_carddav(c: &Connection) -> Result<()> {
     c.execute_batch(
         "CREATE TABLE IF NOT EXISTS dav_contact_jmap_only(change_id INTEGER PRIMARY KEY)",
     )?;
-    repair_contact_metadata(c)?;
-    if c.query_row(
+    let projection_done = c.query_row(
         "SELECT EXISTS(SELECT 1 FROM dav_contact_jmap_only WHERE change_id=0)",
         [],
         |row| row.get::<_, bool>(0),
-    )? {
+    )?;
+    repair_contact_metadata(c, projection_done)?;
+    if projection_done {
         return Ok(());
     }
     let mut last = 0;
@@ -178,8 +179,9 @@ pub(super) fn migrate_carddav(c: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn repair_contact_metadata(c: &Connection) -> Result<()> {
-    if c.query_row(
+fn repair_contact_metadata(c: &Connection, projection_done: bool) -> Result<()> {
+    // Before row 0, clients could have supplied a correctly shaped tag.
+    if projection_done && c.query_row(
         "SELECT EXISTS(SELECT 1 FROM dav_contact_jmap_only WHERE change_id=?1)",
         [CONTACT_METADATA_REPAIRED],
         |row| row.get::<_, bool>(0),
@@ -222,7 +224,7 @@ fn repair_contact_metadata(c: &Connection) -> Result<()> {
                 continue;
             }
             let before = card.clone();
-            clean_contact_metadata(card);
+            clean_contact_metadata(card, projection_done);
             if *card != before {
                 let render = |data: &Value| {
                     davproto::vcard::contact_to_vcf(
@@ -246,7 +248,7 @@ fn repair_contact_metadata(c: &Connection) -> Result<()> {
         }
     }
     c.execute(
-        "INSERT INTO dav_contact_jmap_only(change_id) VALUES(?1)",
+        "INSERT OR IGNORE INTO dav_contact_jmap_only(change_id) VALUES(?1)",
         [CONTACT_METADATA_REPAIRED],
     )?;
     Ok(())
@@ -403,7 +405,7 @@ mod recovery_tests {
             ],
         )?;
         let changes = || c.query_row("SELECT count(*) FROM changelog", [], |r| r.get::<_, i64>(0));
-        repair_contact_metadata(&c)?;
+        repair_contact_metadata(&c, true)?;
         let saved = || {
             c.query_row("SELECT data FROM contacts WHERE uid='a'", [], |r| {
                 r.get::<_, String>(0)
@@ -418,7 +420,7 @@ mod recovery_tests {
             "UPDATE contacts SET data=?1 WHERE uid='a'",
             [broken.to_string()],
         )?;
-        repair_contact_metadata(&c)?;
+        repair_contact_metadata(&c, true)?;
         assert_eq!(saved()?, broken.to_string());
         assert_eq!(changes()?, 1);
         Ok(())

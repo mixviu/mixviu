@@ -625,6 +625,39 @@ async fn sync(f: &Fixture, b: &str, state: &str) -> String {
 }
 
 #[tokio::test]
+async fn projection_upgrade_discards_preexisting_remembered_etags() {
+    use davproto::{etag, vcard};
+    let f = Fixture::new().await;
+    let b = book(&f).await;
+    let db = &f.built.app_state.db;
+    let simple = json!({"name":{"full":"Example"}});
+    let rich = json!({"name":{"full":"Example"},"notes":{"n":{"note":"Rich note"}}});
+    let supplied = etag::strong(b"client-supplied tag");
+    {
+        let c = db.conn.lock().unwrap();
+        c.execute("DELETE FROM dav_contact_jmap_only WHERE change_id=0", []).unwrap();
+        for (uid, original) in [("tag-plain", &simple), ("tag-rich", &rich)] {
+            let rendered = vcard::contact_to_vcf(uid, Some("Example"), None, None, original).unwrap();
+            let mut data = original.clone();
+            data[etag::PREVIOUS_CONTACT_ETAG] = json!({
+                "tag":supplied, "fingerprint":etag::strong(rendered.as_bytes())
+            });
+            c.execute("INSERT INTO contacts(id,account_id,addressbook_id,uid,data,full_name) VALUES (?1,1,?2,?3,?4,'Example')",
+                rusqlite::params![uuid::Uuid::new_v4().to_string(), b, uid, data.to_string()]).unwrap();
+        }
+    }
+    let tag = |uid| f.client.get(url(&f, &b, uid)).basic_auth("alice@example.com", Some("password")).send();
+    assert_eq!(tag("tag-rich").await.unwrap().headers()["etag"], supplied);
+    let legacy = etag::legacy_for_contact("tag-plain", Some("Example"), None, None, &simple);
+    let rendered = vcard::contact_to_vcf("tag-rich", Some("Example"), None, None, &rich).unwrap();
+    for _ in 0..2 {
+        db.migrate().await.unwrap();
+        assert_eq!(tag("tag-plain").await.unwrap().headers()["etag"], legacy);
+        assert_eq!(tag("tag-rich").await.unwrap().headers()["etag"], etag::strong(rendered.as_bytes()));
+    }
+}
+
+#[tokio::test]
 async fn projection_upgrade_and_noop_put_keep_state_and_etags_in_step() {
     let f = Fixture::new().await;
     let b = book(&f).await;
