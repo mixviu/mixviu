@@ -1,0 +1,42 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+include "people-fixture.mix"
+include "items-fixture.mix"
+
+$result={emails:[{id:"same",subject:"Email",from:[$ann]}],total:5,offset:0,items:blended_fixture("same",$group)}
+$page={mailbox:"in"}
+for $state in ["connecting","failed","old-server","no-chat","no-contacts","ready"]
+  $wire_views.one={state:if contains(["connecting","failed"],$state) then $state else "ready" end}
+  $wire_sessions.one=if contains(["connecting","failed"],$state) then nil
+    elif contains(["old-server","no-chat"],$state) then {account:"server",raw:{}} else $session end
+  $out=wire_start("email.list",$page,nil,"list")
+  if $wire_sessions.one==nil then
+    equal($out.body.error_code,"NOT_CONNECTED")
+    continue
+  end
+  equal($out.rc,0)
+  $body=if contains(["old-server","no-chat"],$state) then delete($result,"items") else $result end
+  finish_job(last_job(),$body)
+  if $body.items==nil then
+    equal(map($rows,fn($r)=$surface_key.read($r.key).kind),["mail"])
+    continue
+  end
+  equal(map($rows,fn($r)=$surface_key.read($r.key).kind),["event","event","event","mail","chat"])
+  $first=$rows[0].key;$second=$rows[1].key
+  equal([$rows[0].cells,$rows[0].strong,$rows[0].markers[0]],[["Planning day","","2027-02-08"],false,["calendar","repeat"]])
+  equal($rows[2].cells[2]!="",true)
+  equal([$surface_key.read($first).id,$surface_key.read($second).id],["same","same"])
+  equal($first!=$second,true)
+  $waiting=$wire_waiting
+  table_event({event:"select",key:$first})
+  equal([item_open_key(),$mail_focus,$mail_selection,$wire_waiting],[$first,$first,[$first],$waiting])
+  equal($wire_data.one.open_item.description,"Bring notes.")
+  table_event({event:"activate",key:$second})
+  equal(item_open_key(),$second)
+  surface_account("two")
+  equal(item_open_key(),nil)
+  equal(table_event({event:"activate",key:$first}).body.error_code,"STALE")
+  surface_account("one")
+  equal([item_open_key(),$mail_focus,$mail_selection],[$second,$second,[$second]])
+end

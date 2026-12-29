@@ -16,3 +16,7 @@ equal($kinds.affected("chat",{account:"two",chatId:"same"}),{rows:[$key.make("tw
 for $kind in ["mail","chat"]
   equal(all($kinds.catalogue($kind),fn($a)=$a.label!="" and $a.icon!="" and type($a.undo)=="bool"),true)
 end
+$event=$key.make("one","event","same","2027-01-08")
+$next=$key.make("one","event","same","2027-01-15")
+equal($kinds.affected("event",{account:"one",kind:"event",id:"same",occurrence:"2027-01-08",visible:[$event,$next,$mail],open:$next}),{rows:[$event],open:nil})
+equal($kinds.affected("event",{account:"one",kind:"event",id:"same",visible:[$event,$next,$mail],open:$next}),{rows:[$event,$next],open:$next})

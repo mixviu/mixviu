@@ -1,0 +1,10 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+fn blended_fixture($mail,$chat)
+  return [
+    {kind:"event",id:$mail,occurrence:"2027-02-08",title:"Planning day",start:"2027-02-08",all_day:true,rule:"FREQ=WEEKLY",description:"Bring notes."},
+    {kind:"event",id:$mail,occurrence:"2027-02-01",title:"Planning day",start:"2027-02-01",all_day:true,rule:"FREQ=WEEKLY"},
+    {kind:"event",id:"timed",title:"Afternoon meeting",start:"2027-01-29T14:00:00Z"},
+    {kind:"mail",id:$mail},
+    {kind:"chat",id:$chat.id,data:$chat}
+  ]
+end

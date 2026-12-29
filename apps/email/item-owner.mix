@@ -1,23 +1,43 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- host: viu
 -- lint: globals active wire_data wire_start wire_refuse chat_owner_open chat_owner_pane wire_chat_owner message
+-- lint: globals wire_open_targets selected chat_owner_close mail_everything selection_cancel
 $owner_kinds=require("item-kinds.mix")
 $owner_key=require("item-key.mix")
 $owner_chat_view=require("chat-view.mix")
+$owner_list=require("item-list.mix")
 fn item_open($key)
   $route=$owner_kinds.open($key)
   if $route==nil or $route.args.account!=$active then return wire_refuse("STALE","Select an item on this account.") end
   if $route.command=="email.chat.open" then
-    $row=$owner_chat_view.selected_chat(($wire_data[$active] ?? {}).mixed,$active,$key)
+    $data=$wire_data[$active] ?? {}
+    $summary=$owner_list.summary($active,$data.items,$key)
+    $row=($summary ?? {}).data ?? $owner_chat_view.selected_chat($data.mixed,$active,$key)
     return chat_owner_open($route.args.id,($row ?? {}).matchSeq)
   end
+  if $route.command==nil then return item_open_local($key) end
   return wire_start($route.command,$route.args,nil,"open")
+end
+fn item_open_local($key)
+  global $wire_data,$wire_open_targets,$message,$selected,$mail_everything
+  $data=$wire_data[$active] ?? {}
+  $summary=$owner_list.summary($active,$data.items,$key)
+  if $summary==nil then return wire_refuse("STALE","Select an item on this page.") end
+  if $wire_chat_owner then chat_owner_close() end
+  selection_cancel($active)
+  $mail_everything=false
+  $wire_open_targets=delete($wire_open_targets,$active)
+  $wire_data[$active]=merge($data,{message:nil,open_ticket:nil,open_key:$key,open_item:$summary})
+  $message=nil;$selected=nil
+  return {rc:0,body:{key:$key,kind:$summary.kind,id:$summary.id}}
 end
 fn item_open_key()
   $chat=if $wire_chat_owner then chat_owner_pane() else nil end
   if ($chat ?? {}).id!=nil then return $owner_key.make($chat.account,"chat",$chat.id) end
+  $data=$wire_data[$active] ?? {}
+  if $data.open_item!=nil then return $data.open_key end
   if $message==nil then return nil end
-  return ($wire_data[$active] ?? {}).open_key ?? $owner_key.make($active,"mail",$message.id)
+  return $data.open_key ?? $owner_key.make($active,"mail",$message.id)
 end
 fn mail_reader_actions($enabled)
   $by={}

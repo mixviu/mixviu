@@ -270,7 +270,7 @@ fn surface_account($id,$restore=true)
   if $switching and $wire_chat_owner then chat_owner_close() end
   $active=$id;$d=$wire_data[$id] ?? {};$boxes=$d.boxes ?? [];$box=$d.box ?? "";$mail_emails=$d.emails ?? [];$rows=gold_rows($mail_emails);$total=$d.total ?? 0;$offset=$d.offset ?? 0;$message=$d.message;$mail_selection=[];$mail_focus=nil;$connected=($wire_views[$id] ?? {}).state=="ready";$revision=$revision+1
   $mixed=if $chat_view.availability($wire_sessions[$id]).read then $d.mixed else nil end
-  $rows=$item_list.rows($id,$mixed,$rows,fn($stamp)=compact_date($stamp))
+  $rows=$item_list.rows($id,$mixed,$rows,fn($stamp)=compact_date($stamp),$d.items)
   $mail_selection=$table.selection ?? [];$mail_focus=$table.focus
   if $switching and $wire_chat_owner and (len($d.people ?? [])>0 or contacts_available($id)) then contacts_open_once($id) end
   if $switching and $restore and $wire_chat_owner and $d.person==nil then message_restore($id) end
@@ -331,7 +331,7 @@ fn surface_mailbox($account,$id)
     $mail_emails=[]
   end
   $box=$id;$rows=[];$message=nil;$mail_selection=[];$mail_focus=nil;$mail_everything=false;selection_cancel($active);$revision=$revision+1;$mode="mail";$total=0;$offset=0
-  $wire_data[$account]=$wire_data[$account] ?? {};$wire_data[$account].box=$id;$wire_data[$account].message=nil;$wire_data[$account].open_key=nil;$wire_data[$account].emails=[];$wire_data[$account].total=0;$wire_data[$account].offset=0;$wire_data[$account].list_args={};$wire_data[$account].mixed=nil
+  $wire_data[$account]=merge($wire_data[$account] ?? {},{box:$id,message:nil,open_key:nil,open_item:nil,emails:[],total:0,offset:0,list_args:{},mixed:nil,items:nil})
   wire_start("email.list",{account:$account,mailbox:$id,limit:$mail_settings.page_size},nil,"list")
   return {rc:0,body:{account:$account,id:$id}}
 end

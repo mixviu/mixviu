@@ -10,6 +10,7 @@ include "previews.mix"
 include "composer.mix"
 include "forms.mix"
 include "chat-owner.mix"
+include "items-fixture.mix"
 $c=require("core.mix")
 $frame=require("frame.mix")
 $actions=require("actions.mix")
@@ -348,3 +349,15 @@ check(deep_eq(with_files(["a.txt"],true),[["who",["Open a.txt","Save a.txt"],[0,
 check(deep_eq(with_files(["a.txt","b.txt"],true),[["file",["Open a.txt","Save a.txt"],[0,0]],["file",["Open b.txt","Save b.txt"],[1,1]]]),"two files have their own tools")
 check(len(with_files(["a.txt"],false))==0,"no tools while files are off")
 print("chat scene: file tools and full times pass")
+
+chat_owner_close()
+$active="a";$mode="mail"
+$wire_data.a.items=blended_fixture("mail",{id:"chat-a",peer:{},unread:0})
+$event_key=$surface_key.make("a","event","mail","2027-02-08")
+$rows=[$surface_kinds.row("a","event",$wire_data.a.items[0])]
+check(surface_intent({id:"emails",value:{event:"activate",key:$event_key}}).rc==0,"mixed event opens from the email table")
+$scene=email_scene_model()
+check($scene.reader_kind=="event" and $scene.mail_mode and $scene.pim_open,"event uses the existing event reader")
+check(deep_eq([$scene.values["pim-title"],$scene.values["pim-line-0"],$scene.values["pim-line-1"],$scene.values["pim-body"]],
+  ["Planning day","When: 2027-02-08","Repeats: FREQ=WEEKLY","Bring notes."]),"event detail shows all-day date and repeat")
+verify_scene("mixed event reader")

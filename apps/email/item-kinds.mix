@@ -1,6 +1,10 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $key=require("item-key.mix")
-$kinds={mail:require("kind-mail.mix"),chat:require("kind-chat.mix")}
+$kinds={mail:require("kind-mail.mix"),chat:require("kind-chat.mix"),event:require("kind-event.mix")}
+
+fn supported($kind)
+  return type($kind)=="string" and $kinds[$kind]!=nil
+end
 
 fn row($account,$kind,$summary)
   $item=$key.make($account,$kind,$summary.id,$summary.occurrence)

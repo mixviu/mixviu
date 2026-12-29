@@ -4,7 +4,8 @@ $key=require("item-key.mix")
 
 -- The current query orders Email IDs, some of which have a Chat summary.
 -- This adapter translates that wire format into explicit kinds.
-fn rows($account,$mixed,$mail,$date)
+fn rows($account,$mixed,$mail,$date,$items=nil)
+  if $items!=nil then return blended_rows($account,$items,$mail,$date) end
   if $mixed==nil then return $mail end
   $by_key={}
   for $row in $mail $by_key[$row.key]=$row end
@@ -19,6 +20,25 @@ fn rows($account,$mixed,$mail,$date)
     end
   end
   return $out
+end
+fn blended_rows($account,$items,$mail,$date)
+  $mail_by_key={}
+  for $row in $mail $mail_by_key[$row.key]=$row end
+  $out=[]
+  for $summary in $items
+    if not $kinds.supported($summary.kind) then continue end
+    if $summary.kind=="mail" then
+      $row=$mail_by_key[$key.make($account,"mail",$summary.id)]
+      if $row!=nil then push($out,$row) end
+    else
+      if $summary.kind=="chat" then $summary.date=$date($summary.data.startedAt ?? $summary.data.newestAt) end
+      push($out,$kinds.row($account,$summary.kind,$summary))
+    end
+  end
+  return $out
+end
+fn summary($account,$items,$item_key)
+  return filter($items ?? [],fn($item)=$key.make($account,$item.kind,$item.id,$item.occurrence)==$item_key)[0]
 end
 fn focus_index($rows,$key)
   if $key==nil then return nil end
