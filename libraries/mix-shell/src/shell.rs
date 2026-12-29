@@ -527,13 +527,8 @@ fn is_unfound_bareword_command(work: &str, functions: &HashSet<String>) -> bool 
             // escape here: it lands in the bare run (outside quotes) or is
             // ignored (inside), and the character classes below reject it —
             // an escaped shape keeps today's classification.
-            Some('\'') => {
-                if c == '\'' {
-                    quote = None;
-                }
-            }
-            Some('"') => {
-                if c == '"' {
+            Some(q) => {
+                if c == q {
                     quote = None;
                 }
             }
@@ -1517,7 +1512,7 @@ mod function_dispatch_tests {
 
 #[cfg(test)]
 mod unfound_bareword_tests {
-    use super::{classify_input, classify_input_fns, InputKind};
+    use super::{InputKind, classify_input, classify_input_fns};
     use std::collections::{HashMap, HashSet};
 
     fn classify(line: &str) -> InputKind {

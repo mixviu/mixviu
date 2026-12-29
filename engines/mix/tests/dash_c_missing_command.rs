@@ -81,7 +81,11 @@ fn run_c_with_system_path(dir: &Path, line: &str) -> Output {
 
 fn missing(out: &Output, line: &str, name: &str) {
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(127), "line: {line}\nstderr:\n{stderr}");
+    assert_eq!(
+        out.status.code(),
+        Some(127),
+        "line: {line}\nstderr:\n{stderr}"
+    );
     assert!(
         out.stdout.is_empty(),
         "line: {line}\nstdout must be empty, got: {:?}",
@@ -207,7 +211,11 @@ fn mix_code_still_runs() {
     ] {
         let out = run_c(dir.path(), line);
         assert_eq!(out.status.code(), Some(0), "line: {line}");
-        assert_eq!(String::from_utf8_lossy(&out.stdout), expected, "line: {line}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            expected,
+            "line: {line}"
+        );
     }
 }
 
