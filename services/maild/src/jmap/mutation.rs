@@ -145,7 +145,10 @@ pub(super) async fn call(
             }
             let mut resolved = Map::new();
             for (key, patch) in std::mem::take(&mut updates) {
-                if let Some(id) = resolve_id(&key, ids) {
+                let refers_to_new_hold = key
+                    .strip_prefix('#')
+                    .is_some_and(|creation_key| held.contains_key(creation_key));
+                if !refers_to_new_hold && let Some(id) = resolve_id(&key, ids) {
                     resolved.insert(id, patch);
                 } else {
                     // The update may name a submission created in this call.
@@ -254,6 +257,20 @@ pub(super) async fn call(
     }
     let mut resolved = Map::new();
     for (key, mut patch) in updates {
+        if method == "EmailSubmission/set"
+            && patch == json!({"undoStatus":"canceled"})
+            && let Some(creation_key) = key.strip_prefix('#')
+            && let Some(created) = response["created"].get(creation_key)
+            && created["undoStatus"] == "pending"
+            && let Some(id) = created["id"].as_str()
+        {
+            let id = id.to_owned();
+            failure(&mut response, "notUpdated", &id, "forbidden", None);
+            response["notUpdated"][&id]["description"] =
+                "Cancel a hold created in this call with a separate EmailSubmission/set request."
+                    .into();
+            continue;
+        }
         let Some(id) = resolve_id(&key, ids) else {
             failure(&mut response, "notUpdated", &key, "notFound", None);
             continue;

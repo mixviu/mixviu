@@ -2282,6 +2282,28 @@ async fn move_prefers_pending_and_ignores_previously_canceled_submissions() {
 }
 
 #[tokio::test]
+async fn cannot_stop_a_hold_using_its_creation_reference_in_the_same_call() {
+    let f = Fixture::new().await;
+    let blob = f.upload("stop-new-hold").await;
+    let imported = f.call("Email/import", json!({"emails":{"a":{"blobId":blob,
+        "mailboxIds":{&f.inbox:true}}}})).await;
+    let email = &imported["created"]["a"]["id"];
+    let result = f.call("EmailSubmission/set", json!({
+        "create":{"hold":{"emailId":email,"identityId":"1","envelope":{
+            "mailFrom":{"email":"alice@example.com","parameters":{"HOLDFOR":"600"}},
+            "rcptTo":[{"email":"remote@example.net"}]}}},
+        "update":{"#hold":{"undoStatus":"canceled"}}
+    })).await;
+    let id = result["created"]["hold"]["id"].as_str().unwrap();
+    assert_eq!(result["notUpdated"][id]["type"], "forbidden");
+    assert!(result["notUpdated"][id]["description"].as_str().unwrap().contains("separate"));
+    let fetched = f.call("EmailSubmission/get", json!({"ids":[id]})).await;
+    assert_eq!(fetched["list"][0]["undoStatus"], "pending");
+    let stopped = f.call("EmailSubmission/set", json!({"update":{id:{"undoStatus":"canceled"}}})).await;
+    assert_eq!(stopped["updated"][id]["undoStatus"], "canceled");
+}
+
+#[tokio::test]
 async fn email_import_quota_is_atomic_and_does_not_count_upload_staging() {
     let f = Fixture::new().await;
     let a = f.upload("quota-a").await;
