@@ -59,6 +59,7 @@ impl Window {
 
     fn frame(&mut self, events: Vec<Event>) {
         let mut input = RawInput {
+            focused: !events.contains(&Event::WindowFocused(false)),
             events,
             ..Default::default()
         };
@@ -259,4 +260,151 @@ fn live_answers_in_order_even_when_second_key_arrives_with_first_answer() {
     w.answer(w.read(), Ok("two"));
     w.frame(vec![]);
     assert_eq!(w.fields, ["onetwo", ""]);
+}
+
+fn release(key: Key) -> Event {
+    Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE }
+}
+
+#[test]
+fn blur_replays_typing_before_clearing_keys() {
+    let mut w = Window::new();
+    w.frame(vec![paste(), Event::Text("ab".into())]);
+    let id = w.read();
+    w.frame(vec![Event::Text("c".into()), key(Key::K, Modifiers::NONE), Event::ModifiersChanged(Modifiers::CTRL)]);
+    w.frame(vec![Event::WindowFocused(false)]);
+    assert_eq!(w.fields, ["abc", ""]);
+    assert!(w.ctx.input(|i| !i.key_down(Key::K) && i.modifiers.is_none()));
+    w.answer(id, Ok("late"));
+    w.frame(vec![Event::WindowFocused(true)]);
+    assert_eq!(w.fields, ["abc", ""]);
+}
+
+#[test]
+fn programmatic_focus_change_keeps_typing_and_key_release_with_original_field() {
+    let mut w = Window::new();
+    w.frame(vec![key(Key::K, Modifiers::NONE), Event::ModifiersChanged(Modifiers::CTRL)]);
+    w.frame(vec![paste(), release(Key::K), Event::ModifiersChanged(Modifiers::NONE), Event::Text("abc".into())]);
+    let id = w.read();
+    w.focus(1);
+    w.frame(vec![Event::Text("d".into())]);
+    w.answer(id, Ok("late"));
+    w.frame(vec![]);
+    assert_eq!(w.fields, ["abc", "d"]);
+    assert!(w.ctx.input(|i| !i.key_down(Key::K) && i.modifiers.is_none()));
+}
+
+fn press(pos: egui::Pos2, button: egui::PointerButton) -> Event {
+    Event::PointerButton { pos, button, pressed: true, modifiers: Modifiers::NONE }
+}
+
+#[test]
+fn typing_precedes_click_tab_or_escape() {
+    for key_event in [None, Some(Key::Tab), Some(Key::Escape)] {
+        let mut w = Window::new();
+        let pos = w.ctx.read_response(Id::unique(1usize)).unwrap().rect.center();
+        let mut events = vec![paste(), Event::Text("x".into())];
+        if let Some(k) = key_event {
+            events.push(key(k, Modifiers::NONE));
+        } else {
+            events.extend([Event::PointerMoved(pos), press(pos, egui::PointerButton::Primary)]);
+        }
+        w.frame(events);
+        w.answer(w.read(), Ok("late"));
+        w.frame(vec![]);
+        assert_eq!(w.fields, ["x", ""], "{key_event:?}");
+    }
+}
+
+#[test]
+fn middle_click_matches_immediate_primary_in_either_field() {
+    for target in [1usize, 0] {
+        let mut w = Window::new();
+        let mut baseline = Window::new();
+        let pos = w.ctx.read_response(Id::unique(target)).unwrap().rect.center();
+        let click = vec![Event::PointerMoved(pos), press(pos, egui::PointerButton::Middle)];
+        // Main's egui-winit supplies the press and text in the same batch.
+        baseline.ctx.run_ui(RawInput {
+            events: [click.clone(), vec![Event::MiddleClickPaste {pos, text:"primary".into()}]].concat(),
+            ..Default::default()
+        }, |ui| {
+            for (i, field) in baseline.fields.iter_mut().enumerate() {
+                ui.add(egui::TextEdit::singleline(field).id(Id::unique(i)));
+            }
+        }).drop_without_applying_deltas();
+        assert_eq!(baseline.fields[target], "primary");
+        w.frame(click);
+        let Ok(Request::Read { id, primary:true, images:false }) = w.requests.try_recv() else { panic!("no primary read") };
+        w.answer(id, Ok("primary"));
+        w.frame(vec![]);
+        assert_eq!(w.fields, baseline.fields, "target {target}");
+    }
+}
+
+#[test]
+fn no_focus_shortcut_needs_no_owner() {
+    let mut w = Window::new();
+    w.ctx.memory_mut(|m| m.surrender_focus(Id::unique(0usize)));
+    let keys = vec![paste(), key(Key::S, Modifiers::COMMAND)];
+    w.frame(keys.clone());
+    assert!(w.requests.try_recv().is_err());
+    assert_eq!(w.ctx.input(|i| i.events.clone()), keys);
+}
+
+#[test]
+fn dead_worker_releases_text_and_platform_requests() {
+    let mut w = Window::new();
+    w.frame(vec![paste(), Event::Text("typed".into())]);
+    w.read();
+    let (tx, _) = mpsc::channel();
+    drop(std::mem::replace(&mut w.answers, tx));
+    w.frame(vec![]);
+    assert_eq!(w.fields[0], "typed");
+    let (worker, _requests) = channel::channel();
+    let (mut clipboard, answers) = Clipboard::with_worker(worker);
+    clipboard.read(42, false);
+    drop(answers);
+    assert!(matches!(clipboard.take().as_slice(), [(42, Err(ReadError::Failed(_)))]));
+}
+
+#[test]
+fn deadline_frees_silent_read_and_ignores_its_late_reply() {
+    use std::time::Duration;
+    let timeout = crate::terminal::selection_worker::READ_TIMEOUT;
+    assert_eq!(timeout, Duration::from_secs(5));
+    let mut w = Window::new();
+    let (tx, rx) = mpsc::channel();
+    w.ctx.set_repaint_observer(move |info| {
+        if info.delay > timeout && info.delay < timeout + Duration::from_secs(1) {
+            tx.send(()).unwrap();
+        }
+    });
+    w.frame(vec![paste(), Event::Text("typed".into())]);
+    let first = w.read();
+    assert!(rx.try_recv().is_ok(), "missing window deadline");
+    std::thread::sleep(timeout + Duration::from_secs(1));
+    w.frame(vec![paste()]);
+    let second = w.read();
+    w.answer(first, Ok("late"));
+    w.answer(second, Ok("live"));
+    w.frame(vec![]);
+    assert_eq!(w.fields[0], "typedlive");
+}
+
+#[test]
+fn unanswered_child_repaint_cannot_block_root() {
+    let mut w = Window::new();
+    let child = egui::ViewportId::from_hash_of("child");
+    let mut raw = RawInput { viewport_id:child, events:vec![key(Key::Paste, Modifiers::NONE)], ..Default::default() };
+    raw.viewports.insert(child, Default::default());
+    eframe::App::raw_input_hook(&mut w.host, &w.ctx, &mut raw);
+    w.answer(w.read(), Ok("child"));
+    raw.viewport_id = egui::ViewportId::ROOT;
+    raw.viewports.get_mut(&child).unwrap().minimized = Some(true);
+    raw.events = vec![key(Key::Paste, Modifiers::NONE)];
+    eframe::App::raw_input_hook(&mut w.host, &w.ctx, &mut raw);
+    assert!(raw.events.is_empty());
+    w.answer(w.read(), Ok("root"));
+    w.frame(vec![]);
+    assert_eq!(w.fields[0], "root");
 }

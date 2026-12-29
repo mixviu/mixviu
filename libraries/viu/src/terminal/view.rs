@@ -1514,6 +1514,45 @@ mod pointer_order_tests {
     }
 
     #[test]
+    fn paste_control_v_skips_clipboard_in_a_pane_but_reads_in_find() {
+        use crate::terminal::{clipboard::Clipboard, selection_worker::{Request, Answer}};
+        use egui::{Event, Modifiers};
+        let mut term = FocusFixture::new();
+        term.frame(true, vec![]);
+        term.frame(true, vec![]);
+        let (worker, requests) = smithay_client_toolkit::reexports::calloop::channel::channel();
+        let (mut clipboard, answers) = Clipboard::with_worker(worker);
+        let ctrl_v = |term: &mut FocusFixture, clipboard: &mut Clipboard| {
+            let mut raw = egui::RawInput::default();
+            raw.events.push(Event::Key {
+                key: egui::Key::V, physical_key: None, pressed: true, repeat: false,
+                modifiers: Modifiers::CTRL | Modifiers::COMMAND,
+            });
+            clipboard.input(&term.ctx, &mut raw, true);
+            term.frame(true, raw.events);
+        };
+        clipboard.read(1, false);
+        let Ok(Request::Read {id, ..}) = requests.try_recv() else { panic!() };
+        ctrl_v(&mut term, &mut clipboard);
+        assert_eq!(read(&term.receiver), [22]);
+        answers.send(Answer { id, result: Err(crate::terminal::selection_worker::ReadError::Empty) }).unwrap();
+        clipboard.take();
+        ctrl_v(&mut term, &mut clipboard);
+        assert_eq!(read(&term.receiver), [22]);
+        assert!(requests.try_recv().is_err());
+        term.ctx.memory_mut(|m| m.request_focus(egui::Id::unique("find")));
+        term.frame(true, vec![]);
+        ctrl_v(&mut term, &mut clipboard);
+        let Ok(Request::Read {id, ..}) = requests.try_recv() else { panic!() };
+        answers.send(Answer { id, result: Ok(Event::Paste("find me".into())) }).unwrap();
+        let mut raw = egui::RawInput::default();
+        clipboard.input(&term.ctx, &mut raw, true);
+        term.frame(true, raw.events);
+        assert_eq!(term.query, "find me");
+        assert!(read(&term.receiver).is_empty());
+    }
+
+    #[test]
     fn focused_find_field_keeps_focus_and_receives_text() {
         let mut term = FocusFixture::new();
         term.frame(true, vec![]);
