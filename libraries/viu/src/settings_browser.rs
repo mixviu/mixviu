@@ -635,10 +635,55 @@ fn record(geometry: &mut BTreeMap<String, Rect>, id: &str, suffix: &str, respons
         .is_some_and(|row| suffix == format!("row.{row}"))
     {
         response.scroll_to_me(Some(Align::Center));
-        response.ctx.data_mut(|d| {
+        let asked = response.ctx.data_mut(|d| {
             d.remove_temp::<String>(key);
             d.insert_temp(key.with("done"), true);
+            d.get_temp::<String>(key.with("asked"))
         });
+        if asked.is_some_and(|asked| first_time(&response.ctx, key.with("served"), asked)) {
+            focus_first_control(response, key);
+        }
+    }
+}
+/// Call it before a row is drawn: what is registered from here on may be the
+/// controls of that row. A page header can lie over a row that is scrolled up.
+fn begin_row(ui: &Ui, id: &str, row: &str) {
+    let key = egui::Id::unique((id, "browser-focus"));
+    if ui.data(|d| d.get_temp::<String>(key)).as_deref() == Some(row) {
+        let drawn = ui
+            .ctx()
+            .viewport(|v| v.this_pass.widgets.get_layer(ui.layer_id()).count());
+        ui.data_mut(|d| d.insert_temp(key.with("drawn"), drawn));
+    }
+}
+/// True once for each new `asked`. The model keeps a request for the keyboard
+/// for many frames; granting it again would undo a Tab pressed meanwhile.
+fn first_time(ctx: &egui::Context, key: egui::Id, asked: String) -> bool {
+    ctx.data_mut(|d| {
+        let first = d.get_temp::<String>(key).as_ref() != Some(&asked);
+        if first {
+            d.insert_temp(key, asked);
+        }
+        first
+    })
+}
+/// Give the keyboard to the first control drawn inside this row, the one that
+/// Tab would reach first. A row whose controls are all disabled takes nothing.
+fn focus_first_control(row: &Response, key: egui::Id) {
+    let drawn = row
+        .ctx
+        .data_mut(|d| d.remove_temp::<usize>(key.with("drawn")));
+    let first = row.ctx.viewport(|v| {
+        v.this_pass
+            .widgets
+            .get_layer(row.layer_id)
+            .skip(drawn.unwrap_or(0))
+            .find(|w| w.enabled && w.sense.is_focusable() && row.rect.contains(w.rect.center()))
+            .map(|w| w.id)
+    });
+    if let Some(control) = first {
+        row.ctx.memory_mut(|m| m.request_focus(control));
+        row.ctx.request_repaint();
     }
 }
 pub(crate) fn draw(
@@ -653,6 +698,12 @@ pub(crate) fn draw(
     ui.ctx().data_mut(|d| {
         if let Some(row) = value["focus_row"].as_str() {
             d.insert_temp(focus_key, row.to_owned());
+            // The row stays in the model until its owner has heard
+            // `focus.done`; the keyboard moves once for each opening.
+            d.insert_temp(
+                focus_key.with("asked"),
+                format!("{} {row}", value["query_epoch"]),
+            );
         } else {
             d.remove_temp::<String>(focus_key);
         }
@@ -712,7 +763,10 @@ pub(crate) fn draw(
             })
             .inner;
         record(geometry, id, "search", &r);
-        if value["search_focus"] == true {
+        let search_key = egui::Id::unique((id, "search-focus"));
+        if value["search_focus"] != true {
+            ui.ctx().data_mut(|d| d.remove_temp::<String>(search_key));
+        } else if first_time(ui.ctx(), search_key, value["search_serial"].to_string()) {
             r.request_focus();
         }
         if r.changed() && side.is_enabled() {
@@ -1308,6 +1362,7 @@ fn cards(
         }
         if section["standalone"] == true {
             for row in array(&section["rows"]).filter(|r| r["shown"] != false) {
+                begin_row(ui, id, text(row, "id"));
                 let response = ui
                     .add_enabled_ui(row["blocked"].is_null(), |ui| {
                         standard_button(ui, text(row, "title"), look)
@@ -1669,6 +1724,7 @@ fn draw_row(
             });
         return;
     }
+    begin_row(ui, id, text(row, "id"));
     if row["kind"] == "choice" && row["presentation"] == "radio" {
         radio_rows(ui, id, row, look, geometry, events);
         return;
@@ -1757,9 +1813,12 @@ fn draw_row(
             }
         })
         .response;
-    record(geometry, id, &format!("row.{key}"), &response);
     if kind == "link" || kind == "pick" {
-        let click = ui.interact(response.rect, response.id.with("go"), Sense::click());
+        let click = ui
+            .add_enabled_ui(row["blocked"].is_null(), |ui| {
+                ui.interact(response.rect, response.id.with("go"), Sense::click())
+            })
+            .inner;
         click.widget_info(|| {
             egui::WidgetInfo::labeled(
                 egui::Role::Link,
@@ -1772,6 +1831,8 @@ fn draw_row(
         }
         focus_ring(ui, &click, response.rect, look.r_s, look);
     }
+    // After the click of the row itself, so that a link can take the keyboard too.
+    record(geometry, id, &format!("row.{key}"), &response);
     if let Some(value) = edited {
         emit(events, id, "edit", json!({"row":key,"value":value}));
     }
@@ -2650,6 +2711,7 @@ fn draw_inline_row(
         return;
     }
     let key = text(row, "id");
+    begin_row(ui, id, key);
     let mut edit = None;
     let response = ui
         .push_id((id, key), |ui| {
@@ -4740,6 +4802,163 @@ mod search_input_tests {
                 );
             }
         });
+    }
+
+    /// A row opened by name (`page.open`, a search result) has the keyboard,
+    /// whatever its control is, and gets it once for each opening.
+    #[test]
+    fn an_opened_row_has_the_keyboard_once() {
+        let ctx = egui::Context::default();
+        crate::appearance::install(&ctx);
+        crate::icons::install(&ctx);
+        let choices = json!([{"value":"a","label":"A"},{"value":"b","label":"B"}]);
+        let mut value = json!({"query":"","query_epoch":0,"pages":[],"title":"Settings","sections":[
+            {"title":"One","rows":[
+                {"id":"toggle","title":"Toggle","kind":"toggle","value":true,"blocked":null},
+                {"id":"slider","title":"Slider","kind":"slider","value":2,"min":0,"max":9,"blocked":null},
+                {"id":"number","title":"Number","kind":"number","value":2,"min":0,"max":9,"blocked":null},
+                {"id":"text","title":"Text","kind":"text","value":"x","blocked":null},
+                {"id":"list","title":"List","kind":"choice","presentation":"dropdown","value":"a","choices":choices,"blocked":null},
+                {"id":"link","title":"Link","kind":"link","blocked":null},
+                {"id":"off","title":"Off","kind":"toggle","value":true,"blocked":"Not here"},
+                {"id":"no-link","title":"No link","kind":"link","blocked":"Not here"}]},
+            {"title":"Two","rows":[
+                {"id":"radio","title":"","kind":"choice","presentation":"radio","value":"b","choices":choices,"blocked":null}]}]});
+        let frame = |value: &Value| {
+            let mut geometry = BTreeMap::new();
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1040.0, 900.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    draw(ui, "browser", value, &mut geometry, &mut Vec::new());
+                },
+            )
+            .drop_without_applying_deltas();
+            let held = ctx.memory(|m| m.focused()).map(|id| {
+                ctx.viewport(|v| v.prev_pass.widgets.get(id).copied())
+                    .expect("the control with the keyboard is drawn")
+                    .rect
+            });
+            (geometry, held)
+        };
+        let release = || {
+            ctx.memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            })
+        };
+        assert_eq!(frame(&value).1, None);
+        let opened = [
+            "toggle", "slider", "number", "text", "list", "link", "radio",
+        ];
+        for (epoch, row) in opened.into_iter().enumerate() {
+            value["query_epoch"] = json!(epoch + 1);
+            value["focus_row"] = json!(row);
+            frame(&value);
+            let (geometry, held) = frame(&value);
+            let held = held.unwrap_or_else(|| panic!("{row}: nothing has the keyboard"));
+            let whole = geometry[&format!("browser.row.{row}")];
+            assert!(whole.contains(held.center()), "{row}: {held} in {whole}");
+        }
+        // The same opening, still in the model: the keyboard may leave.
+        release();
+        frame(&value);
+        assert_eq!(frame(&value).1, None);
+        // The same row, opened again.
+        value["query_epoch"] = json!(20);
+        frame(&value);
+        assert!(frame(&value).1.is_some());
+        // A row that cannot be used takes nothing.
+        for (epoch, row) in [(21, "off"), (22, "no-link")] {
+            release();
+            value["query_epoch"] = json!(epoch);
+            value["focus_row"] = json!(row);
+            frame(&value);
+            assert_eq!(frame(&value).1, None, "{row}");
+        }
+        // The way back to the parent page is drawn before the rows, and a row
+        // that is scrolled up lies under it.
+        let row = |n: usize| json!({"id":format!("r{n}"),"title":"Row","kind":"toggle","value":true,"blocked":null});
+        value["parent"] = json!("up");
+        value["parent_title"] = json!("Up");
+        value["scroll_content"] = json!(true);
+        value["sections"] = json!([{"title":"Many","rows":(0..60).map(row).collect::<Vec<_>>()}]);
+        value["query_epoch"] = json!(30);
+        value["focus_row"] = json!("r59");
+        for _ in 0..90 {
+            frame(&value);
+        }
+        let (geometry, _) = frame(&value);
+        let back = geometry["browser.back"].center();
+        let under = (0..60)
+            .find(|n| {
+                geometry[&format!("browser.row.r{n}")]
+                    .y_range()
+                    .contains(back.y)
+            })
+            .expect("a row lies under the way back");
+        value["query_epoch"] = json!(31);
+        value["focus_row"] = json!(format!("r{under}"));
+        for _ in 0..90 {
+            frame(&value);
+        }
+        let (geometry, held) = frame(&value);
+        let whole = geometry[&format!("browser.row.r{under}")];
+        assert!(
+            whole.contains(held.unwrap().center()),
+            "{held:?} in {whole}"
+        );
+    }
+
+    /// The search command gives the box the keyboard once: Tab leaves it, and
+    /// the command brings it back.
+    #[test]
+    fn tab_leaves_the_search_box_after_the_search_command() {
+        let ctx = egui::Context::default();
+        crate::appearance::install(&ctx);
+        crate::icons::install(&ctx);
+        let mut value = json!({"query":"","search_focus":true,"search_serial":1,"sections":[],
+            "pages":[{"id":"one","title":"One","parent":null}],"title":"Settings"});
+        let frame = |value: &Value, tab: bool| {
+            let mut geometry = BTreeMap::new();
+            let events = [true, false].into_iter().filter(|_| tab);
+            ctx.run_ui(
+                egui::RawInput {
+                    events: events
+                        .map(|pressed| egui::Event::Key {
+                            key: egui::Key::Tab,
+                            physical_key: None,
+                            pressed,
+                            repeat: false,
+                            modifiers: egui::Modifiers::NONE,
+                        })
+                        .collect(),
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1040.0, 680.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    draw(ui, "browser", value, &mut geometry, &mut Vec::new());
+                },
+            )
+            .drop_without_applying_deltas();
+            ctx.memory(|m| m.focused()).is_some_and(|id| {
+                ctx.viewport(|v| v.prev_pass.widgets.get(id).copied())
+                    .is_some_and(|w| w.rect.intersects(geometry["browser.search"]))
+            })
+        };
+        frame(&value, false);
+        assert!(
+            frame(&value, false),
+            "the command gives the box the keyboard"
+        );
+        frame(&value, true);
+        assert!(!frame(&value, false), "Tab leaves the box");
+        value["search_serial"] = json!(2);
+        frame(&value, false);
+        assert!(frame(&value, false), "the command, given again");
     }
 
     #[test]

@@ -107,6 +107,12 @@ if not any($groups,fn($g)=$g.page=="appearance" and any($g.sections,fn($sec)=any
 for $query in ["contrast","Reduce motion"]
   if not any($n.search_view($state,$query).hits,fn($h)=$h.page=="appearance" and contains(["contrast","reduced_motion"],$h.row)) then raise("SEARCH","Working Advanced controls must be searchable") end
 end
+-- A row asks for the keyboard on its own page only, and each search command is a new request.
+$opened=$pages.open_page($state,"panel","enabled");$opened.ui.search_serial=2
+$view=$pages.browser($opened)
+if $view.focus_row!="enabled" or $view.search_serial!=2 then raise("FOCUS","An opened row and the search request must reach the widget") end
+$opened.nav.page="dock"
+if $pages.browser($opened).focus_row!=nil then raise("FOCUS","A row must not ask for the keyboard on another page") end
 for $p in $n.pages
   for $sec in $n.row_sections($look.page($state,$p))
     for $r in $sec.rows
