@@ -402,6 +402,7 @@ where
                             .await
                 {
                     let reply = match error.downcast_ref::<crate::submission_guard::Refusal>() {
+                        Some(crate::submission_guard::Refusal::Locked) => "550 5.7.1 Account is locked",
                         Some(crate::submission_guard::Refusal::Recipient) => {
                             "550 5.7.1 recipientNotAllowed"
                         }

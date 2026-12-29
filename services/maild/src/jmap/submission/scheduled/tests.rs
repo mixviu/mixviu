@@ -53,7 +53,7 @@ pub(super) async fn fixture() -> (tempfile::TempDir, BuiltMaild) {
     (dir, built)
 }
 
-fn draft(state: &AppState) -> ItemId {
+pub(super) fn draft(state: &AppState) -> ItemId {
     let store = &state.mailstore;
     let drafts = store
         .mailbox_by_role(1, MailboxRole::Drafts)
@@ -77,7 +77,7 @@ fn draft(state: &AppState) -> ItemId {
         .0
 }
 
-fn request(source: ItemId, delay: &str, to: &[&str]) -> Value {
+pub(super) fn request(source: ItemId, delay: &str, to: &[&str]) -> Value {
     let recipients: Vec<_> = to.iter().map(|addr| json!({"email":addr})).collect();
     json!({"create":{"a":{"emailId":source.0.to_string(),"identityId":"1","envelope":{
         "mailFrom":{"email":"alice@example.com","parameters":{"HOLDFOR":delay}},
@@ -97,7 +97,7 @@ async fn apply(state: &AppState, args: Value) -> Value {
     .unwrap()
 }
 
-async fn hold(state: &AppState, args: Value) -> (String, i64) {
+pub(super) async fn hold(state: &AppState, args: Value) -> (String, i64) {
     let res = apply(state, args).await;
     let created = &res["created"]["a"];
     let id = created["id"]
@@ -380,6 +380,43 @@ async fn reopened_holds_catch_up_at_24_hours_and_expire_after_it() {
     let status = operator_status(&state.db, 0, 20).await.unwrap();
     assert_eq!(status["held"], 1);
     assert!(status["nextSendAt"].is_null());
+}
+
+#[tokio::test]
+async fn locked_account_refuses_an_authenticated_send_and_keeps_its_hold() {
+    let (_dir, built) = fixture().await;
+    let state = &built.app_state;
+    let args = request(draft(state), "300", &["bob@example.com"]);
+    let (id, due) = hold(state, args.clone()).await;
+    state.db.conn.lock().unwrap().execute(
+        "UPDATE accounts SET password=?1||password WHERE id=1",
+        [crate::bus::accounts::LOCK_PREFIX],
+    ).unwrap();
+
+    let error = crate::jmap::submission::create_submission_strict(
+        &state.db,
+        &state.mailstore,
+        &state.aliases_runtime,
+        1,
+        &args["create"]["a"],
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(error.downcast_ref(), Some(Refusal::Locked)));
+    assert_eq!(release_due(state, move || due).await.unwrap(), Outcome::Locked);
+    assert_eq!(count(state, "SELECT count(*) FROM smtp_queue"), 0);
+    assert_eq!(count(state, "SELECT count(*) FROM smtp_ndr_intent"), 0);
+    assert!(items(state, 2, MailboxRole::Inbox).is_empty());
+
+    execute(state, "UPDATE accounts SET password=substr(password,2) WHERE id=1");
+    assert_eq!(release_due(state, move || due + 1).await.unwrap(), Outcome::Skipped);
+    let fetched = crate::jmap::submission::get(&state.db, 1, json!({"ids":[id]}))
+        .await
+        .unwrap();
+    assert_eq!(fetched["list"][0]["undoStatus"], "pending");
+    assert!(fetched["list"][0]["holdReason"].as_str().unwrap().contains("locked"));
+    let moved = apply(state, json!({"create":args["create"],"update":{id:{"undoStatus":"canceled"}}})).await;
+    assert_eq!(moved["created"]["a"]["undoStatus"], "pending");
 }
 
 #[tokio::test]

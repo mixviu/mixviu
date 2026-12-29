@@ -7,11 +7,13 @@ use std::{collections::BTreeMap, time::Duration};
 
 const LATE_MS: i64 = 24 * 3600 * 1000;
 const MISSED: &str = "Release time missed by more than 24 hours. Cancel or choose another time.";
+const LOCKED: &str = "Account was locked at release time. Cancel or choose another time after unlocking.";
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Outcome {
     Released,
     Missed,
+    Locked,
     Refused,
     Skipped,
 }
@@ -117,6 +119,7 @@ async fn routes(state: &AppState, pending: &Pending, owner: &str) -> Result<Rout
 
 fn refusal(error: anyhow::Error) -> Result<String> {
     let reason = match error.downcast_ref::<Refusal>() {
+        Some(Refusal::Locked) => return Err(error),
         Some(Refusal::Recipient) => "An envelope recipient is no longer allowed",
         Some(Refusal::Rate) => "Send rate exceeded at release",
         None => match error.downcast_ref::<Rejected>() {
@@ -147,6 +150,17 @@ pub(super) async fn release_due(
     } else {
         None
     };
+    commit_release(state, pending, owner.email, routes, clock).await
+}
+
+async fn commit_release(
+    state: &AppState,
+    pending: Pending,
+    owner: String,
+    routes: Option<Result<Routes>>,
+    clock: impl Fn() -> i64 + Send + 'static,
+) -> Result<Outcome> {
+    let account = pending.account;
     let (outcome, state_token) = queue::enqueue_transaction(&state.db, move |tx| {
         let now = clock();
         let id = pending.id.to_string();
@@ -161,7 +175,14 @@ pub(super) async fn release_due(
         if claimed == 0 {
             return Ok(((Outcome::Skipped, None), false));
         }
-        let (outcome, queued) = if now - due > LATE_MS {
+        let (outcome, queued) = if submission_guard::locked_on(tx, account)? {
+            tx.execute(
+                "UPDATE scheduled_submissions SET phase='held',hold_reason=?2 WHERE id=?1",
+                params![id, LOCKED],
+            )?;
+            history(tx, &id, "refused", now, due, Some("account locked"))?;
+            (Outcome::Locked, false)
+        } else if now - due > LATE_MS {
             tx.execute(
                 "UPDATE scheduled_submissions SET phase='held',hold_reason=?2 WHERE id=?1",
                 params![id, MISSED],
@@ -178,7 +199,7 @@ pub(super) async fn release_due(
             let checked = routes.and_then(|routes| {
                 let still_owner: bool = tx.query_row(
                     "SELECT email=?2 FROM accounts WHERE id=?1",
-                    params![account, owner.email], |r| r.get(0),
+                    params![account, owner], |r| r.get(0),
                 )?;
                 if !still_owner {
                     return Err(reject("forbiddenToSend", "Submitting account identity changed").into());
@@ -210,7 +231,7 @@ pub(super) async fn release_due(
                         queue::record_local(tx, pending.id, &recipient, "", None, "bounced", &reply)?;
                         tx.execute(
                             "INSERT INTO smtp_ndr_intent(queue_id,recipient,from_addr,error) VALUES(?1,?2,?3,?4)",
-                            params![notice_id,recipient,owner.email,reply],
+                            params![notice_id,recipient,owner,reply],
                         )?;
                     }
                     (Outcome::Refused, true)
@@ -487,6 +508,36 @@ impl RealtimeTimer {
             })
             .await
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn account_locked_after_routing_stays_held() {
+    use super::tests::{draft, fixture, hold, request};
+
+    let (_dir, built) = fixture().await;
+    let state = &built.app_state;
+    let (_, due) = hold(state, request(draft(state), "300", &["bob@example.com"])).await;
+    let pending = due_submission(&state.db, due).await.unwrap().unwrap();
+    let owner = "alice@example.com";
+    let routed = routes(state, &pending, owner).await.unwrap();
+    assert!(!routed.local.is_empty());
+    state.db.conn.lock().unwrap().execute(
+        "UPDATE accounts SET password=?1||password WHERE id=1",
+        [crate::bus::accounts::LOCK_PREFIX],
+    ).unwrap();
+    assert_eq!(
+        commit_release(state, pending, owner.into(), Some(Ok(routed)), move || due)
+            .await
+            .unwrap(),
+        Outcome::Locked
+    );
+    assert!(due_submission(&state.db, due).await.unwrap().is_none());
+    let conn = state.db.conn.lock().unwrap();
+    assert_eq!(conn.query_row("SELECT phase,hold_reason FROM scheduled_submissions", [], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    }).unwrap(), ("held".into(), LOCKED.into()));
+    assert_eq!(conn.query_row("SELECT count(*) FROM smtp_queue", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
 }
 
 #[cfg(test)]

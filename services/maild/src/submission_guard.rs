@@ -1,16 +1,18 @@
 //! Shared, durable submission admission. Reservations are deliberately not
 //! refunded: failures and retries consume quota, so crashes cannot reopen it.
-use crate::db::Db;
+use crate::{bus::accounts::LOCK_PREFIX, db::Db};
 use anyhow::Result;
 
 #[derive(Debug)]
 pub enum Refusal {
+    Locked,
     Recipient,
     Rate,
 }
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
+            Self::Locked => "Account is locked",
             Self::Recipient => "recipientNotAllowed",
             Self::Rate => "sendRateExceeded",
         })
@@ -103,11 +105,14 @@ pub(crate) fn check_on(
         messages > 0,
         "reservation must contain at least one message"
     );
-    let (allowed, rate): (Option<String>, Option<i64>) = tx.query_row(
-        "SELECT allowed_recipients, send_rate FROM accounts WHERE id=?1",
-        [account],
-        |r| Ok((r.get(0)?, r.get(1)?)),
+    let (locked, allowed, rate): (bool, Option<String>, Option<i64>) = tx.query_row(
+        "SELECT instr(password,?2)=1, allowed_recipients, send_rate FROM accounts WHERE id=?1",
+        rusqlite::params![account, LOCK_PREFIX],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
+    if locked {
+        return Err(Refusal::Locked.into());
+    }
     if let Some(allowed) = allowed {
         let patterns: Vec<String> = serde_json::from_str(&allowed)?;
         if recipients
@@ -135,10 +140,19 @@ pub async fn admit(db: &Db, account: i32, recipients: &[String]) -> Result<()> {
     admit_messages(db, account, recipients, 1).await
 }
 
+pub(crate) fn locked_on(conn: &rusqlite::Connection, account: i32) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT instr(password,?2)=1 FROM accounts WHERE id=?1",
+        rusqlite::params![account, LOCK_PREFIX],
+        |r| r.get(0),
+    )?)
+}
+
 pub(crate) fn guarded_on(conn: &rusqlite::Connection, account: i32) -> Result<bool> {
     Ok(conn.query_row(
-        "SELECT allowed_recipients IS NOT NULL OR send_rate IS NOT NULL FROM accounts WHERE id=?1",
-        [account],
+        "SELECT instr(password,?2)=1 OR allowed_recipients IS NOT NULL OR send_rate IS NOT NULL
+         FROM accounts WHERE id=?1",
+        rusqlite::params![account, LOCK_PREFIX],
         |r| r.get(0),
     )?)
 }

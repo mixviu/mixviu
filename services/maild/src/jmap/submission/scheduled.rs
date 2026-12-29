@@ -593,6 +593,7 @@ fn set_error(error: anyhow::Error) -> Value {
         return value.clone();
     }
     match error.downcast_ref::<Refusal>() {
+        Some(Refusal::Locked) => json!({"type":"forbiddenToSend","description":"Account is locked"}),
         Some(Refusal::Recipient) => {
             json!({"type":"forbiddenToSend","description":"An envelope recipient is not allowed"})
         }
