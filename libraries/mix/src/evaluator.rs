@@ -2419,12 +2419,11 @@ pub trait ServeRuntime {
     ///   `props.describe` read `path` from it (falling back to
     ///   `req_body`), mirroring the indexd reference dispatch.
     /// - `req_body` — the inbound request body.
-    /// - `handler_commands` — the citizen's registered `on` command set as
-    ///   `(command, doc)` pairs; `doc` is the handler's doc-string
-    ///   (`on <cmd> desc "…"`) when the author wrote one. **Populated only
-    ///   when `command == "HELP"`** (its sole consumer); every other call
-    ///   receives an empty slice — the doc scan stays off the hot path. An
-    ///   implementation must not read it for any other command.
+    /// - `handler_commands` — the citizen's registered `on` command set, one
+    ///   [`HelpCommand`] per command (name, doc-string, `read_only`).
+    ///   **Populated only when `command == "HELP"`** (its sole consumer);
+    ///   every other call receives an empty slice — the scan stays off the
+    ///   hot path. An implementation must not read it for any other command.
     /// - `correlated` — whether this delivery is a `type=request` (a reply
     ///   is possible). An implementation may skip expensive work for an
     ///   uncorrelated delivery that will be consumed-and-dropped anyway
@@ -2436,7 +2435,7 @@ pub trait ServeRuntime {
         command: &str,
         args_header: Option<&str>,
         req_body: &str,
-        handler_commands: &[(&str, Option<&str>)],
+        handler_commands: &[HelpCommand],
         correlated: bool,
     ) -> Option<ReservedOutcome>;
 
@@ -2477,6 +2476,26 @@ pub struct ReservedOutcome {
     /// script, swap on success, resume THIS evaluator on failure. Like
     /// `quit`, honored only for a correlated request.
     pub reload: bool,
+}
+
+/// One author command of a serve citizen, handed to
+/// [`ServeRuntime::handle_reserved`] with `HELP` (and with nothing else).
+///
+/// Borrows from the handler registry, so the pump builds the list without
+/// allocating. Another mark will join it later.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HelpCommand<'a> {
+    /// The command name as dispatch sees it (`@` already resolved).
+    pub name: &'a str,
+    /// The handler's doc-string (`on <cmd> desc "…"`) when the author wrote
+    /// one; with several handlers on one command, the first documented one
+    /// wins. `None` when none declares one.
+    pub doc: Option<&'a str>,
+    /// The HELP descriptor's `read_only`: `true` exactly when every handler
+    /// for the command declares `kind "query"`; `kind "intent"`, no
+    /// declaration or a mixed set give `false`. The same reading feeds the
+    /// broker manifest's kind, so the two cannot disagree.
+    pub read_only: bool,
 }
 
 /// Shared buffer for capturing evaluator output.
@@ -7345,14 +7364,15 @@ impl Evaluator {
                             // must match, or HELP replies silently lose every
                             // author command. Locked by the integration test
                             // event_pump_passes_handler_docs_to_reserved_help_only.
-                            let handler_cmds: Vec<(&str, Option<&str>)> = if ev.command == "HELP" {
+                            let handler_cmds: Vec<HelpCommand> = if ev.command == "HELP" {
                                 g.handlers
                                     .iter()
                                     .filter(|(cmd, _)| cmd.as_str() != TOPIC_FALLBACK)
-                                    .map(|(cmd, entries)| {
+                                    .map(|(cmd, entries)| HelpCommand {
                                         // First documented handler wins.
-                                        let doc = entries.iter().find_map(|e| e.doc.as_deref());
-                                        (cmd.as_str(), doc)
+                                        name: cmd.as_str(),
+                                        doc: entries.iter().find_map(|e| e.doc.as_deref()),
+                                        read_only: false,
                                     })
                                     .collect()
                             } else {

@@ -316,7 +316,7 @@ impl ServeRuntime for RecordingRuntime {
         _command: &str,
         _args_header: Option<&str>,
         _req_body: &str,
-        _handler_commands: &[(&str, Option<&str>)],
+        _handler_commands: &[mix::evaluator::HelpCommand],
         _correlated: bool,
     ) -> Option<ReservedOutcome> {
         None

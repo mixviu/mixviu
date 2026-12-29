@@ -30,7 +30,7 @@
 
 use std::time::Instant;
 
-use mix::evaluator::{ReservedOutcome, ServeRuntime};
+use mix::evaluator::{HelpCommand, ReservedOutcome, ServeRuntime};
 use props::{PropDescribe, PropPath, PropTree, PropType, PropValue, tree::build_snapshot};
 use serde_json::{Value as Json, json};
 
@@ -260,7 +260,7 @@ impl MixServeRuntime {
     /// order) followed by the citizen's author commands (sorted, so the
     /// payload is byte-deterministic for a given handler set). SPEC 02
     /// §3 shape: `[{name, description, args}]`.
-    fn help_body(&self, handler_commands: &[(&str, Option<&str>)]) -> String {
+    fn help_body(&self, handler_commands: &[HelpCommand]) -> String {
         let svc = &self.service_name;
         let mut cmds = vec![
             json!({
@@ -303,25 +303,25 @@ impl MixServeRuntime {
         // it is intercepted pre-dispatch and unreachable, so advertising
         // it would publish a duplicate name with a misleading
         // "author-defined" description for a handler that never fires.
-        let mut authored: Vec<(&str, Option<&str>)> = handler_commands
+        let mut authored: Vec<HelpCommand> = handler_commands
             .iter()
             .copied()
-            .filter(|(c, _)| !self.is_reserved(c))
+            .filter(|c| !self.is_reserved(c.name))
             .collect();
         // Sort by command, documented entries first (doc included in the key
         // so even two differently-documented duplicates order
         // deterministically under the unstable sort), then dedup: a
         // documented entry wins over an undocumented duplicate. (The
         // evaluator already passes one entry per command; belt-and-braces.)
-        authored.sort_unstable_by_key(|(c, doc)| (*c, doc.is_none(), *doc));
-        authored.dedup_by_key(|(c, _)| *c);
-        for (c, doc) in authored {
+        authored.sort_unstable_by_key(|c| (c.name, c.doc.is_none(), c.doc));
+        authored.dedup_by_key(|c| c.name);
+        for c in authored {
             cmds.push(json!({
-                "name": c,
+                "name": c.name,
                 // The handler's own doc-string (`on <cmd> desc "…"`) when
                 // the author wrote one — a citizen self-describes at the
                 // handler site; GUIs and agents read the same text.
-                "description": doc.unwrap_or("Author-defined handler"),
+                "description": c.doc.unwrap_or("Author-defined handler"),
                 "args": [],
             }));
         }
@@ -517,7 +517,11 @@ impl ServeRuntime for MixServeRuntime {
             if let Some(bus) = &self.bus {
                 let help_handlers = handlers
                     .iter()
-                    .map(|(name, _)| (name.as_str(), None))
+                    .map(|(name, _)| HelpCommand {
+                        name: name.as_str(),
+                        doc: None,
+                        read_only: false,
+                    })
                     .collect::<Vec<_>>();
                 let descriptors: Vec<::bus::CommandDescriptor> =
                     match serde_json::from_str(&self.help_body(&help_handlers)) {
@@ -601,7 +605,7 @@ impl ServeRuntime for MixServeRuntime {
         command: &str,
         args_header: Option<&str>,
         req_body: &str,
-        handler_commands: &[(&str, Option<&str>)],
+        handler_commands: &[HelpCommand],
         correlated: bool,
     ) -> Option<ReservedOutcome> {
         // L0 — bare Ch02 universals (routed by `to:`, never prefixed).
@@ -709,6 +713,13 @@ impl ServeRuntime for MixServeRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mix::error::MixResult;
+    use mix::evaluator::{BusFuture, BusHandler, Evaluator, IncomingEvent};
+    use mix::value::Value;
+    use std::cell::RefCell;
+    use std::collections::BTreeMap;
+    use std::rc::Rc;
+    use tokio::sync::mpsc;
 
     #[tokio::test]
     async fn each_generation_publishes_its_handlers_and_reserved_commands() {
@@ -817,6 +828,16 @@ mod tests {
         MixServeRuntime::new("statecache")
     }
 
+    /// An authored command with a doc-string and no `kind`, as the pump
+    /// hands it to HELP.
+    fn cmd(name: &str, doc: Option<&str>) -> HelpCommand<'_> {
+        HelpCommand {
+            name,
+            doc,
+            read_only: false,
+        }
+    }
+
     #[test]
     fn help_lists_reserved_commands_then_sorted_author_commands() {
         let r = rt();
@@ -826,8 +847,8 @@ mod tests {
                 None,
                 "",
                 &[
-                    ("statecache.get", Some("Fetch a cached value")),
-                    ("alpha.cmd", None),
+                    cmd("statecache.get", Some("Fetch a cached value")),
+                    cmd("alpha.cmd", None),
                 ],
                 true,
             )
@@ -1081,12 +1102,12 @@ mod tests {
                 None,
                 "",
                 &[
-                    ("HELP", None),
-                    ("QUIT", None),
-                    ("RELOAD", None),
-                    ("statecache.props.get", None),
-                    ("statecache.props.watch", None),
-                    ("alpha.cmd", None),
+                    cmd("HELP", None),
+                    cmd("QUIT", None),
+                    cmd("RELOAD", None),
+                    cmd("statecache.props.get", None),
+                    cmd("statecache.props.watch", None),
+                    cmd("alpha.cmd", None),
                 ],
                 true,
             )
@@ -1125,6 +1146,183 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    /// A channel-driven Bus handler: the test queues the inbound events and
+    /// keeps the bodies the pump replies to reserved commands.
+    struct ChannelBus {
+        rx: RefCell<Option<mpsc::UnboundedReceiver<IncomingEvent>>,
+        replies: RefCell<Vec<String>>,
+    }
+
+    impl BusHandler for ChannelBus {
+        fn send<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a str,
+            _: &'a Value,
+        ) -> BusFuture<'a, MixResult<(i32, Value)>> {
+            Box::pin(async move { Ok((0, Value::Nil)) })
+        }
+        fn emit<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a str,
+            _: &'a Value,
+        ) -> BusFuture<'a, MixResult<()>> {
+            Box::pin(async move { Ok(()) })
+        }
+        fn port_exists<'a>(&'a self, _: &'a str) -> BusFuture<'a, MixResult<bool>> {
+            Box::pin(async move { Ok(false) })
+        }
+        fn next_incoming<'a>(&'a self) -> BusFuture<'a, Option<IncomingEvent>> {
+            Box::pin(async move {
+                let mut rx = self.rx.borrow_mut().take()?;
+                let result = rx.recv().await;
+                *self.rx.borrow_mut() = Some(rx);
+                result
+            })
+        }
+        fn reply_at<'a>(
+            &'a self,
+            _: u64,
+            _: &'a str,
+            _: &'a str,
+            _: Option<&'a str>,
+            _: u8,
+            body: &'a str,
+        ) -> BusFuture<'a, MixResult<()>> {
+            self.replies.borrow_mut().push(body.to_string());
+            Box::pin(async move { Ok(()) })
+        }
+    }
+
+    /// Run `source` as the citizen `svc` through the real pump, send it one
+    /// `HELP` request and return the replied HELP body.
+    async fn help_for(svc: &str, source: &str) -> Json {
+        let mut eval = Evaluator::new();
+        let (tx, rx) = mpsc::unbounded_channel::<IncomingEvent>();
+        let bus = Rc::new(ChannelBus {
+            rx: RefCell::new(Some(rx)),
+            replies: RefCell::new(Vec::new()),
+        });
+        eval.set_bus_handler(bus.clone());
+        eval.set_serve_runtime(Rc::new(MixServeRuntime::new(svc)));
+        eval.execute_script_source(source).await.unwrap();
+        tx.send(IncomingEvent {
+            caller: None,
+            generation: 0,
+            command: "HELP".to_string(),
+            headers: BTreeMap::from([
+                ("from".to_string(), "caller".to_string()),
+                ("id".to_string(), "1".to_string()),
+                ("type".to_string(), "request".to_string()),
+            ]),
+            body: String::new(),
+        })
+        .unwrap();
+        drop(tx);
+        eval.run_event_pump().await.unwrap();
+        let replies = bus.replies.borrow();
+        assert_eq!(replies.len(), 1, "one HELP, one reply");
+        serde_json::from_str(&replies[0]).unwrap()
+    }
+
+    /// `read_only` of the HELP descriptor named `name`; `Null` when the
+    /// descriptor or the mark is missing.
+    fn read_only_of(help: &Json, name: &str) -> Json {
+        help.as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["name"] == name)
+            .map(|e| e["read_only"].clone())
+            .unwrap()
+    }
+
+    #[test]
+    fn help_marks_the_reserved_commands_read_only_or_not() {
+        // docs/bus-contract.md §2: HELP, INFO and the props reads change
+        // nothing; QUIT and RELOAD change the citizen.
+        let r = rt();
+        let out = r
+            .handle_reserved("HELP", None, "", &[], true)
+            .expect("HELP is reserved");
+        let help: Json = serde_json::from_str(&out.body).unwrap();
+        assert_eq!(help.as_array().unwrap().len(), 7);
+        for query in [
+            "HELP",
+            "INFO",
+            "statecache.props.get",
+            "statecache.props.list",
+            "statecache.props.describe",
+        ] {
+            assert_eq!(read_only_of(&help, query), json!(true), "{query}");
+        }
+        for intent in ["QUIT", "RELOAD"] {
+            assert_eq!(read_only_of(&help, intent), json!(false), "{intent}");
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn help_marks_an_authored_command_read_only_only_when_declared_a_query() {
+        let help = help_for(
+            "statecache",
+            r#"
+on statecache.get kind "query" desc "Read the cached value back"
+  reply("value")
+end
+on statecache.put kind "intent" desc "Store a value"
+  reply("ok")
+end
+on statecache.plain
+  reply("ok")
+end
+"#,
+        )
+        .await;
+        // Every descriptor carries a boolean `read_only`, never left out.
+        for entry in help.as_array().unwrap() {
+            assert!(entry["read_only"].is_boolean(), "{entry}");
+        }
+        assert_eq!(read_only_of(&help, "statecache.get"), json!(true));
+        assert_eq!(read_only_of(&help, "statecache.put"), json!(false));
+        assert_eq!(read_only_of(&help, "statecache.plain"), json!(false));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_authored_handler_with_a_reserved_name_stays_out_of_help() {
+        // The runtime wins over a same-named author handler, so that handler
+        // is not advertised, and its `kind` changes the runtime's mark not
+        // at all — in either direction.
+        let help = help_for(
+            "statecache",
+            r#"
+on HELP kind "intent" desc "A shadow that never fires"
+  reply("shadow")
+end
+on QUIT kind "query"
+  reply("shadow")
+end
+on statecache.get kind "query"
+  reply("value")
+end
+"#,
+        )
+        .await;
+        let entries = help.as_array().unwrap();
+        let help_entries: Vec<&Json> = entries.iter().filter(|e| e["name"] == "HELP").collect();
+        assert_eq!(help_entries.len(), 1, "one HELP entry: the runtime's");
+        assert_eq!(
+            help_entries[0]["description"],
+            "List all commands this service accepts"
+        );
+        assert_eq!(
+            help_entries[0]["read_only"],
+            json!(true),
+            "the authored kind changes nothing"
+        );
+        assert_eq!(read_only_of(&help, "QUIT"), json!(false));
+        assert_eq!(read_only_of(&help, "statecache.get"), json!(true));
     }
 
     #[test]
@@ -1277,7 +1475,10 @@ mod tests {
                 "HELP",
                 None,
                 "",
-                &[("lifecycle.commit", None), ("statecache.get", None)],
+                &[
+                    cmd("lifecycle.commit", None),
+                    cmd("statecache.get", None),
+                ],
                 true,
             )
             .unwrap();

@@ -29,7 +29,7 @@ impl ServeRuntime for Runtime {
         _: &str,
         _: Option<&str>,
         _: &str,
-        _: &[(&str, Option<&str>)],
+        _: &[mix::evaluator::HelpCommand],
         _: bool,
     ) -> Option<ReservedOutcome> {
         None
