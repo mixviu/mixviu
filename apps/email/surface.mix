@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Account navigation and table policy. Native widgets only report intent.+-- lint: globals entries active boxes box rows total offset selected message revision connected wire_views wire_sessions wire_data mail_settings c
 $mail_emails=[];$mail_selection=[];$mail_focus=nil;$mail_sort={column:"date",order:"descending"};$mail_widths={};$mail_hidden_columns=[];$mail_density="compact"
-$pane="list";$places_ratio=0.18;$list_ratio=0.58;$tree_open=[];$search_text="";$reader_markdown=false;$attachments_inline=true;$attachments_expanded=false
+$pane="list";$places_ratio=0.2;$list_ratio=0.375;$tree_open=[];$search_text="";$reader_markdown=false;$attachments_inline=true;$attachments_expanded=false
 $mode="mail";$attachment_policy=require("attachments.mix");$email_dates=require("dates.mix")
 $reader_detected=false;$reader_auto=true
 $chat_view=require("chat-view.mix")
@@ -156,7 +156,7 @@ fn surface_model($m)
   -- A chat can be open via the Bus or have moved off this page.
   $row_keys=map($rows,fn($row)=$row.key)
   $selected_keys=unique(filter($mail_selection,fn($key)=contains($row_keys,$key)))
-  $m.native_table={id:"emails",kind:"tree-table",label:"emails",initial:{key:"emails",revision:$revision,rows:$rows,columns:[{id:"subject",label:"Subject",fraction:0.55,min_width:120},{id:"from",label:"From",remainder:true,min_width:80},{id:"date",label:"Date",samples:["23:58","Wed 23:58","28 May","28/05/2025"],align:"right"}],state:{sort:$mail_sort,page:floor($offset/$mail_settings.page_size),page_size:$mail_settings.page_size,selection:$selected_keys,focus:$focus,widths:$mail_widths,hidden:$mail_hidden_columns,density:$mail_density},total:$total,empty:if any(values($wire_pending),fn($p)=$p.purpose=="list") then "Loading…" else "No emails" end,select_everything:"Select all "..grouped($total).." in folder",everything_done:if $mail_everything then "All "..grouped($total).." selected" else nil end,selected_count:if $mail_everything then selection_count() else nil end,cancel_pending:$bulk_fetches[$active]!=nil,selected_keys:$selected_keys,focused_key:if $focus!=nil then $mail_focus else nil end},properties:{style:"gold"}}
+  $m.native_table={id:"emails",kind:"tree-table",label:"emails",initial:{key:"emails",revision:$revision,rows:$rows,columns:[{id:"subject",label:"Subject",fraction:0.55,min_width:60},{id:"from",label:"From",remainder:true,min_width:60},{id:"date",label:"Date",samples:["23:58","Wed 23:58","28 May","28/05/2025"],align:"right"}],state:{sort:$mail_sort,page:floor($offset/$mail_settings.page_size),page_size:$mail_settings.page_size,selection:$selected_keys,focus:$focus,widths:$mail_widths,hidden:$mail_hidden_columns,density:$mail_density},total:$total,empty:if any(values($wire_pending),fn($p)=$p.purpose=="list") then "Loading…" else "No emails" end,select_everything:"Select all "..grouped($total).." in folder",everything_done:if $mail_everything then "All "..grouped($total).." selected" else nil end,selected_count:if $mail_everything then selection_count() else nil end,cancel_pending:$bulk_fetches[$active]!=nil,selected_keys:$selected_keys,focused_key:if $focus!=nil then $mail_focus else nil end},properties:{style:"gold"}}
   if len($mail_selection)==0 and $opened.id!=nil and any($rows,fn($r)=$r.key==$opened.id) then
     $m.native_table.initial.state.selection=[$opened.id];$m.native_table.initial.state.focus=index_of(map($rows,fn($r)=$r.key),$opened.id)
   end

@@ -780,9 +780,20 @@ end
         panes <= status + 1.0,
         "the compact pane ends at {panes}, the status line starts at {status}"
     );
-    assert!(view.geometry["places-pane"].width() > 150.0);
-    assert!(view.geometry["message-list"].width() > 400.0);
-    assert!(view.geometry["reader-pane"].width() > 300.0);
+    // Folders, list and reader start at 20, 30 and 50 percent of the window.
+    // Each part measured here is a little narrower than its pane.
+    let whole = view.geometry["workspace"].width();
+    for (id, share) in [
+        ("places-pane", 0.2),
+        ("message-list", 0.3),
+        ("reader-pane", 0.5),
+    ] {
+        let got = view.geometry[id].width() / whole;
+        assert!(
+            (share - 0.05..share + 0.01).contains(&got),
+            "{id} has {got} of {whole} points, not {share}"
+        );
+    }
     assert!(view.geometry.contains_key("emails"));
     assert!(
         view.geometry
@@ -1123,6 +1134,52 @@ fn email_empty_frame_draws_and_primary_button_keeps_native_intent() {
         overlays.geometry["email-help"].height() > 400.0,
         "shortcut rows were not drawn"
     );
+}
+
+#[test]
+fn email_keeps_pane_shares_and_leaves_the_old_ones_alone() {
+    // `places` and `reader` beside `panes` changed by themselves once.
+    for (ui, places, reader) in [
+        ("{}", 0.2, 0.625),
+        ("{places: 0.11, reader: 0.3}", 0.2, 0.625),
+        (
+            "{places: 0.11, reader: 0.3, panes: {places: 0.25, reader: 0.5}}",
+            0.25,
+            0.5,
+        ),
+    ] {
+        let (root, mut runtime, rx) = isolated_runtime();
+        let dir = root.path().join("email/config");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("config.conf.mix"),
+            format!("schema_version: 2\nui: {ui}\n"),
+        )
+        .unwrap();
+        let mut program = Bundle::load(
+            &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/email"),
+            &[],
+        )
+        .unwrap()
+        .program;
+        program.source.push_str(
+            "\non test.panes\n  reply(0,json_encode({allowed:$config_save_allowed,ui:config_value().ui}))\nend\n",
+        );
+        runtime.load(program).unwrap();
+        complete(&runtime, &rx);
+        runtime.event("test.panes".into(), json!({})).unwrap();
+        let body = complete(&runtime, &rx).reply.unwrap().body;
+        assert_eq!(body["allowed"], true, "{ui}");
+        let saved = &body["ui"]["panes"];
+        for (name, want) in [("places", places), ("reader", reader)] {
+            let got = saved[name].as_f64().unwrap();
+            assert!((got - want).abs() < 1e-9, "{ui}: {name} is {got}");
+            assert!(
+                body["ui"].get(name).is_none(),
+                "{ui}: {name} is saved twice"
+            );
+        }
+    }
 }
 
 #[test]

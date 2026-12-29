@@ -294,3 +294,17 @@ check(deep_eq($times,[date_format($old,"%H:%M"),"12:00","12:01","12:00","12:01",
 $ids=map($rows,fn($row)=$row.id)
 check(len(unique($ids))==len($ids),"row IDs are unique")
 print("chat scene: times and days pass")
+$tips=map(filter($rows,fn($row)=starts_with($row.id,"who:")),fn($row)=$row.aside_tip)
+check($tips[0]==date_format($old,"%A %-d %B 2024, %H:%M:%S"),"the time tells the full date and time: "..to_string($tips[0]))
+check($tips[5]==nil,"a time that can't be told has no tooltip")
+
+-- One file: Open and Save beside the time. More: each beside its own file.
+fn with_files($names,$enabled,$transfers={})
+  $line=merge(stamped("f",$noon),{files:map($names,fn($n)={name:$n,size:53,blob:$n})})
+  return map(filter($chat_scene.message_rows($line,"Sam",$enabled,nil,$transfers,"12:00"),fn($r)=len($r.choices ?? [])>0),
+    fn($r)=[split($r.id,":")[0],map($r.choices,fn($c)=$c.label),map($r.choices,fn($c)=$c.value.index)])
+end
+check(deep_eq(with_files(["a.txt"],true),[["who",["Open a.txt","Save a.txt"],[0,0]]]),"one file has its tools beside the time")
+check(deep_eq(with_files(["a.txt","b.txt"],true),[["file",["Open a.txt","Save a.txt"],[0,0]],["file",["Open b.txt","Save b.txt"],[1,1]]]),"two files have their own tools")
+check(len(with_files(["a.txt"],false))==0,"no tools while files are off")
+print("chat scene: file tools and full times pass")

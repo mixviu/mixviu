@@ -61,6 +61,12 @@ end
 fn choice($id,$label,$value)
   return {id:$id,label:$label,value:$value}
 end
+fn tool($id,$label,$icon,$value)
+  return merge(choice($id,$label,$value),{icon:$icon})
+end
+fn full_time($at)
+  return date_format($at,"%A %-d %B %Y, %H:%M:%S")
+end
 -- When a line was sent, in this desk’s time zone; nil when it can’t be told.
 fn sent_at($line)
   if type($line.at)=="string" then
@@ -87,12 +93,19 @@ fn line_rows($lines,$name,$enabled,$match,$transfers,$now,$members=[])
       push($rows,{id:"day:"..$chat.line_key($line),kind:"text",text:day_name($at,$now),strong:true,small:true,space:10})
       $day=$new
     end
-    $rows=concat($rows,message_rows($line,$name,$enabled,$match,$transfers,if $at==nil then "" else date_format($at,"%H:%M") end,$members))
+    $rows=concat($rows,message_rows($line,$name,$enabled,$match,$transfers,if $at==nil then "" else date_format($at,"%H:%M") end,$members,if $at==nil then nil else full_time($at) end))
   end
   return $rows
 end
-fn message_rows($line,$name,$enabled,$match,$transfers,$time,$members=[])
-  $id=$line.lineId
+-- Open and Save, or Stop: what can be done with one file of a line.
+fn file_tools($line,$i,$file,$enabled,$transfer)
+  $value={lineId:$line.lineId,mine:$line.mine,index:$i}
+  $name=file_name($file.name)
+  if contains(["saving","opening"],($transfer ?? {}).state) then return [tool("file_stop","Stop "..$name,"x",$value)] end
+  if not $enabled then return [] end
+  return [tool("file_open","Open "..$name,"external-link",$value),tool("file_save","Save "..$name,"download",$value)]
+end
+fn message_rows($line,$name,$enabled,$match,$transfers,$time,$members=[],$when=nil)
   $row=$chat.line_key($line)
   $status={waiting:"Waiting",delivered:"Delivered",failed:"Failed",unknown:"Delivery unconfirmed"}
   $title=if $line.mine then "You · "..$groups.delivery($line,$members,$reasons.state_text($line,$status[$line.state]))
@@ -101,22 +114,19 @@ fn message_rows($line,$name,$enabled,$match,$transfers,$time,$members=[])
   if $line.event!=nil then
     -- The time goes on the last heading: this one if nothing more is drawn.
     $alone=$line.text=="" and len($line.files ?? [])==0 and (not $line.mine or $title=="You · Delivered")
-    push($rows,{id:"change:"..$row,kind:"text",text:$groups.change_text($line,$members),strong:true,small:true,space:10,aside:if $alone then $time else nil end})
+    push($rows,{id:"change:"..$row,kind:"text",text:$groups.change_text($line,$members),strong:true,small:true,space:10,aside:if $alone then $time else nil end,aside_tip:$when})
     if $alone then return $rows end
   end
-  push($rows,{id:"who:"..$row,kind:"text",text:$title,strong:$match!=nil and $line.seq==$match,weak:true,space:6,aside:$time})
+  $files=$line.files ?? []
+  -- One file: its tools stand beside the time. More: each file has its own.
+  $one=if len($files)==1 then file_tools($line,0,$files[0],$enabled,$transfers[$chat.transfer_key($line,0)]) else [] end
+  push($rows,{id:"who:"..$row,kind:"text",text:$title,strong:$match!=nil and $line.seq==$match,weak:true,space:6,aside:$time,aside_tip:$when,choices:$one})
   if $line.text!="" then push($rows,{id:"text:"..$row,kind:"text",text:$line.text}) end
   $i=0
-  for $file in $line.files ?? []
-    $key=to_string($i)..":"..$row
+  for $file in $files
     $transfer=$transfers[$chat.transfer_key($line,$i)]
-    push($rows,{id:"file:"..$key,kind:"text",text:file_label($file)..transfer_text($transfer)})
-    $value={lineId:$id,mine:$line.mine,index:$i}
-    if contains(["saving","opening"],($transfer ?? {}).state) then
-      push($rows,{id:"actions:"..$key,kind:"choices",choices:[choice("file_stop","Stop",$value)]})
-    elif $enabled then
-      push($rows,{id:"actions:"..$key,kind:"choices",choices:[choice("file_open","Open",$value),choice("file_save","Save",$value)]})
-    end
+    push($rows,{id:"file:"..to_string($i)..":"..$row,kind:"text",text:file_label($file)..transfer_text($transfer),
+      choices:if len($files)==1 then [] else file_tools($line,$i,$file,$enabled,$transfer) end})
     $i=$i+1
   end
   return $rows
@@ -237,7 +247,7 @@ fn model($state)
   $unreachable=$f.unreachable==true and ($f.note ?? "")!=""
   $email=$notice=="This line is too long for chat." or ($reason!="" and $p.sendable!=false) or $unreachable
   if $p.left or $people then $email=false end
-  $scroll={document:$generation..":"..to_string($p.document ?? 0),report_scroll:true,anchor:true,
+  $scroll={document:$generation..":"..to_string($p.document ?? 0),report_scroll:true,anchor:true,scroll_room:true,
     stick_to_bottom:not ($p.detached==true)}
   if ($p.jump ?? 0)>0 then $scroll.jump_bottom=$p.jump end
   if $people then $scroll={document:$generation..":people:"..(($p.question ?? {}).id ?? "")} end

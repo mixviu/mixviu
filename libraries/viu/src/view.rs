@@ -113,6 +113,18 @@ pub struct SceneView {
     scroll_layouts: Vec<(String, egui::Rect, egui::Vec2, f32)>,
 }
 
+/// What `panes` last drew: the window's width, the shares in the scene, the
+/// shares in use, and those reported since the scene last had them.
+#[derive(Clone)]
+struct PaneShares {
+    width: f32,
+    narrow: bool,
+    right_visible: bool,
+    ports: [f32; 2],
+    shares: [f32; 2],
+    told: Vec<[f32; 2]>,
+}
+
 impl SceneView {
     /// Capture geometry during the next pass only. Ordinary frames do no
     /// rectangle-table construction or readback.
@@ -2575,14 +2587,62 @@ impl SceneView {
             return;
         }
         let narrow = width < num(node, "narrow_below").unwrap_or(0.0);
-        let mut left_panel = egui::Panel::left(egui::Id::unique((
-            ui.ctx().viewport_id(),
-            key,
-            if narrow { "left-narrow" } else { "left" },
-        )))
-        .resizable(true)
-        .default_size(width * num(node, "left_fraction").unwrap_or(0.18))
-        .frame(left_frame);
+        // A panel keeps its width in points. The scene gives shares of the window,
+        // so place the panels again when its width, or a share, has changed.
+        let ports = [
+            num(node, "left_fraction").unwrap_or(0.18),
+            num(node, "right_fraction").unwrap_or(0.42),
+        ];
+        let right_visible = node.ports.get("right_visible") != Some(&Value::Bool(false));
+        let viewport = ui.ctx().viewport_id();
+        let panel_ids = if narrow {
+            ["left-narrow", "right-narrow"]
+        } else {
+            ["left", "right"]
+        }
+        .map(|side| egui::Id::unique((viewport, key, side)));
+        // Whether somebody moves each of these dividers, by pointer or
+        // through accessibility. The ID is the one egui gives a panel's edge.
+        let resized = panel_ids.map(|panel| {
+            use egui::accesskit::Action;
+            let edge = ui
+                .scope_id()
+                .with_salt(egui::IdSalt::new(panel))
+                .with("__resize");
+            ui.ctx()
+                .read_response(edge)
+                .is_some_and(|r| r.dragged() || r.drag_stopped())
+                || ui.input(|i| {
+                    [Action::Increment, Action::Decrement, Action::SetValue]
+                        .into_iter()
+                        .any(|action| i.has_accesskit_action_request(edge, action))
+                })
+        });
+        let shares_id = egui::Id::unique((viewport, key, "pane-shares"));
+        let last = ui.data(|d| d.get_temp::<PaneShares>(shares_id));
+        let near = |a: [f32; 2], b: [f32; 2]| (0..2).all(|i| (a[i] - b[i]).abs() <= 0.005);
+        let mut shares = match &last {
+            // The scene says what it said before, or repeats a report.
+            Some(last)
+                if resized != [false, false]
+                    || last.ports == ports
+                    || near(last.shares, ports)
+                    || last.told.iter().any(|told| near(*told, ports)) =>
+            {
+                last.shares
+            }
+            _ => ports,
+        };
+        let place = last.as_ref().is_none_or(|last| {
+            (last.width - width).abs() > 0.1
+                || last.narrow != narrow
+                || last.right_visible != right_visible
+                || last.shares != shares
+        });
+        let mut left_panel = egui::Panel::left(panel_ids[0])
+            .resizable(true)
+            .default_size(width * shares[0])
+            .frame(left_frame);
         if narrow {
             let range = node
                 .ports
@@ -2592,22 +2652,22 @@ impl SceneView {
             let low = range[0].as_f64().unwrap_or(0.0).clamp(0.0, 1.0) as f32;
             let high = range[1].as_f64().unwrap_or(1.0).clamp(low as f64, 1.0) as f32;
             left_panel = left_panel.size_range(width * low..=width * high);
+            if place {
+                left_panel = left_panel.exact_size(width * shares[0].clamp(low, high));
+            }
+        } else if place {
+            left_panel = left_panel.exact_size(width * shares[0]);
         }
         let left = left_panel.show(ui, |ui| {
             self.pane(ui, children[0], nodes, route, depth, events)
         });
-        let left_fraction = left.response.rect.width() / width.max(1.0);
-        let mut right_fraction = num(node, "right_fraction").unwrap_or(0.42);
-        if node.ports.get("right_visible") != Some(&Value::Bool(false)) {
+        let mut measured = [left.response.rect.width() / width.max(1.0), shares[1]];
+        if right_visible {
             let remaining = ui.available_width();
-            let mut right_panel = egui::Panel::right(egui::Id::unique((
-                ui.ctx().viewport_id(),
-                key,
-                if narrow { "right-narrow" } else { "right" },
-            )))
-            .resizable(true)
-            .default_size(remaining * right_fraction)
-            .frame(right_frame);
+            let mut right_panel = egui::Panel::right(panel_ids[1])
+                .resizable(true)
+                .default_size(remaining * shares[1])
+                .frame(right_frame);
             if narrow {
                 let range = node
                     .ports
@@ -2617,20 +2677,58 @@ impl SceneView {
                 let low = range[0].as_f64().unwrap_or(0.0).clamp(0.0, 1.0) as f32;
                 let high = range[1].as_f64().unwrap_or(1.0).clamp(low as f64, 1.0) as f32;
                 right_panel = right_panel.size_range(remaining * low..=remaining * high);
+                if place {
+                    right_panel = right_panel.exact_size(remaining * shares[1].clamp(low, high));
+                }
+            } else if place {
+                right_panel = right_panel.exact_size(remaining * shares[1]);
             }
             let right = right_panel.show(ui, |ui| {
                 self.pane(ui, children[2], nodes, route, depth, events)
             });
-            right_fraction = right.response.rect.width() / remaining.max(1.0);
+            measured[1] = right.response.rect.width() / remaining.max(1.0);
         }
         egui::CentralPanel::default()
             .frame(center_frame)
             .show(ui, |ui| {
                 self.pane(ui, children[1], nodes, route, depth, events)
             });
+        // Only a drag changes a share. A width that content or a small window
+        // forced on a panel is nobody's choice.
+        // The left divider also changes what the right share is a share of. In a
+        // narrow window the other panel may be held at its limit: leave it.
+        if !place {
+            for i in 0..2 {
+                if resized[i] || (resized[0] && !narrow) {
+                    shares[i] = measured[i];
+                }
+            }
+        }
+        // The scene answers a report some frames later, when a drag has gone on.
+        let moved = !narrow && !near(shares, ports);
+        let mut told = last.map(|last| last.told).unwrap_or_default();
+        if !moved {
+            told.clear();
+        } else if told.last() != Some(&shares) {
+            if told.len() == 256 {
+                told.remove(0);
+            }
+            told.push(shares);
+        }
+        ui.data_mut(|d| {
+            d.insert_temp(
+                shares_id,
+                PaneShares {
+                    width,
+                    narrow,
+                    right_visible,
+                    ports,
+                    shares,
+                    told,
+                },
+            );
+        });
         if !narrow {
-            let moved = (left_fraction - num(node, "left_fraction").unwrap_or(0.18)).abs() > 0.005
-                || (right_fraction - num(node, "right_fraction").unwrap_or(0.42)).abs() > 0.005;
             self.layout_measured(
                 ui,
                 node,
@@ -2640,7 +2738,7 @@ impl SceneView {
                     node.ports.get("left_fraction"),
                     node.ports.get("right_fraction")
                 ]),
-                moved.then(|| json!({"left":left_fraction,"right":right_fraction})),
+                moved.then(|| json!({"left":shares[0],"right":shares[1]})),
                 events,
             );
         }
