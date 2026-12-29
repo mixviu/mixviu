@@ -65,20 +65,45 @@ pub fn build_props_changed_message(
     new: &PropValue,
     cause: &str,
 ) -> BusMessage {
-    let body = serde_json::json!({
+    build_props_changed_message_with(path, old, new, cause, &[])
+}
+
+/// [`build_props_changed_message`] with further top-level body fields.
+///
+/// noded's `services.registered` notice adds `reregistered` this way: the
+/// sorted names in `new` that registered since the previous notice, whether
+/// it held them or not, always present and `[]` when none. The ids stay
+/// off the wire. A reader re-reads a present service only if it
+/// arrived (in `new`, and not in the roster the reader remembers: never
+/// judged from the notice's `old`, which a subscriber that read mid-burst
+/// never saw) or is listed. A name absent from `new` has left: the reader
+/// drops its state and sends nothing. Without the field (an older noded),
+/// or after a gap, every present service is read again, as before.
+pub fn build_props_changed_message_with(
+    path: &PropPath,
+    old: &PropValue,
+    new: &PropValue,
+    cause: &str,
+    fields: &[(&str, Json)],
+) -> BusMessage {
+    let mut body = serde_json::json!({
         "path": path.as_str(),
         "old": Json::from(old),
         "new": Json::from(new),
         "ts": datetime::Utc::now().to_rfc3339_opts(datetime::SecondsFormat::Millis, true),
         "cause": cause,
-    })
-    .to_string();
+    });
+    if let Some(object) = body.as_object_mut() {
+        for (key, value) in fields {
+            object.insert((*key).to_string(), value.clone());
+        }
+    }
 
     let mut m = BusMessage::new();
     m.set("command", "props.changed");
     m.set("path", path.as_str());
     m.set("cause", cause);
-    m.body = body;
+    m.body = body.to_string();
     m
 }
 
@@ -129,5 +154,24 @@ mod tests {
         assert_eq!(body["new"], false);
         assert_eq!(body["cause"], "snapshot");
         assert!(body["ts"].as_str().unwrap().contains('T'));
+    }
+
+    #[test]
+    fn extra_fields_sit_beside_the_notice_shape() {
+        let p = PropPath::new("services.registered").unwrap();
+        let names = PropValue::List(vec![PropValue::from("comp")]);
+        let m = build_props_changed_message_with(
+            &p,
+            &names,
+            &names,
+            "register:comp",
+            &[("reregistered", serde_json::json!(["comp"]))],
+        );
+        assert_eq!(m.get("cause"), Some("register:comp"));
+        let body: Json = serde_json::from_str(&m.body).unwrap();
+        let keys: Vec<String> = body.as_object().unwrap().keys().cloned().collect();
+        assert_eq!(keys.join(","), "cause,new,old,path,reregistered,ts");
+        assert_eq!(body["old"], body["new"]);
+        assert_eq!(body["reregistered"], serde_json::json!(["comp"]));
     }
 }

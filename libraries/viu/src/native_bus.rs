@@ -25,6 +25,8 @@ pub struct Request {
     pub body: String,
     pub headers: BTreeMap<String, String>,
     pub caller: Option<Value>,
+    /// The connection the request came over, for `$event.generation`.
+    pub generation: u64,
     pub reply: oneshot::Sender<(u8, Value)>,
     /// An application can request close for this reply. The owner acts only
     /// after the successful response has actually crossed the native transport.
@@ -68,6 +70,10 @@ pub struct Notice {
     pub command: String,
     pub args: Value,
     pub headers: BTreeMap<String, String>,
+    /// The connection this notice belongs to, as `bus.connected` counts
+    /// them, or 0 for a local notice, which came over none. Reaches the
+    /// behaviour as `$event.generation`.
+    pub generation: u64,
 }
 type SharedClient = tokio::sync::watch::Sender<Option<Arc<SupervisedClient>>>;
 fn passive_frame_stats(
@@ -459,7 +465,7 @@ impl Endpoint {
                 shared.send_replace(Some(native.clone()));
                 let mut state=native.subscribe_state();
                 let post=|notice:Notice|{if notice_tx.try_send(notice).is_err(){dropped.fetch_add(1,Ordering::Relaxed);}wake();};
-                post(Notice{command:"bus.connected".into(),args:json!({"service":registered}),headers:BTreeMap::new()});
+                post(Notice{command:"bus.connected".into(),args:json!({"service":registered,"generation":native.connection_generation()}),headers:BTreeMap::new(),generation:native.connection_generation()});
                 let mut responses=tokio::task::JoinSet::new();
                 if !startup_calls.is_empty(){
                     // Through the broker like any caller, so the behaviour
@@ -482,12 +488,12 @@ impl Endpoint {
                         _=&mut stopped=>break,
                         _=responses.join_next(),if !responses.is_empty()=>continue,
                         hint=hint_rx.recv(),if publishing.is_none()=>{if let Some(hint)=hint {publishing=Some(Box::pin(send_hint(native.clone(),hint)));}continue;},
-                        (id,topic,ok,probe_ok)=async{publishing.as_mut().expect("guarded hint future").await},if publishing.is_some()=>{publishing=None;post(Notice{command:"bus.hint.completed".into(),args:json!({"id":id,"topic":topic,"ok":ok,"probe_ok":probe_ok}),headers:BTreeMap::new()});continue;},
-                        changed=state.changed()=>{if changed.is_err(){break;}let connected=native.is_connected();if !connected {responses.abort_all();}post(Notice{command:if connected{"bus.connected"}else{"bus.disconnected"}.into(),args:json!({"generation":native.connection_generation(),"service":registered}),headers:BTreeMap::new()});continue;},
+                        (id,topic,ok,probe_ok)=async{publishing.as_mut().expect("guarded hint future").await},if publishing.is_some()=>{publishing=None;post(Notice{command:"bus.hint.completed".into(),args:json!({"id":id,"topic":topic,"ok":ok,"probe_ok":probe_ok}),headers:BTreeMap::new(),generation:0});continue;},
+                        changed=state.changed()=>{if changed.is_err(){break;}let connected=native.is_connected();if !connected {responses.abort_all();}post(Notice{command:if connected{"bus.connected"}else{"bus.disconnected"}.into(),args:json!({"generation":native.connection_generation(),"service":registered}),headers:BTreeMap::new(),generation:native.connection_generation()});continue;},
                         event=incoming.recv()=>match event{Some(event)=>event,None=>break}
                     };
                     let command=match event{
-                        BoundedIncomingEvent::Overflow{dropped:count}=>{dropped.fetch_add(count,Ordering::Relaxed);post(Notice{command:"bus.overflow".into(),args:json!({"dropped":count}),headers:BTreeMap::new()});continue;},
+                        BoundedIncomingEvent::Overflow{dropped:count}=>{dropped.fetch_add(count,Ordering::Relaxed);post(Notice{command:"bus.overflow".into(),args:json!({"dropped":count}),headers:BTreeMap::new(),generation:0});continue;},
                         BoundedIncomingEvent::Command(command)=>command
                     };
                     if command.id.is_none() || command.headers.get("type").is_some_and(|kind| kind == "event") {
@@ -496,7 +502,10 @@ impl Endpoint {
                         headers.insert("type".into(), "event".into());
                         headers.remove("id");
                         headers.insert("from".into(), command.from);
-                        post(Notice { command: notice, args: command.args, headers });
+                        // The connection that delivered it, as `bus.connected`
+                        // counts them: an older one for a delivery queued
+                        // before a drop and drained after the reconnect.
+                        post(Notice { command: notice, args: command.args, headers, generation: command.generation });
                         continue;
                     }
                     toolkit::debug::received(&name,&command.command);
@@ -520,7 +529,7 @@ impl Endpoint {
                     let deferred=Arc::new(AtomicBool::new(false));
                     let dispatch=Arc::new(Dispatch::default());
                     let reads=read_commands.contains(&routed);
-                    let request=Request{dispatch:dispatch.clone(),from:command.from.clone(),command:routed,args:if command.body.is_empty(){json!({})}else{command.args.clone()},body:command.body.clone(),headers:command.headers.clone(),caller,reply,close_after_reply:close_after_reply.clone(),delivery:delivery.clone(),deferred:deferred.clone()};
+                    let request=Request{dispatch:dispatch.clone(),from:command.from.clone(),command:routed,args:if command.body.is_empty(){json!({})}else{command.args.clone()},body:command.body.clone(),headers:command.headers.clone(),caller,generation:command.generation,reply,close_after_reply:close_after_reply.clone(),delivery:delivery.clone(),deferred:deferred.clone()};
                     let admitted=tx.try_send(request).is_ok();
                     if admitted{wake();}
                     let native=native.clone();let wake=wake.clone();let close=close.clone();let quit=command.command==quit_command;let service=name.clone();
@@ -1115,6 +1124,83 @@ mod tests {
             assert!(endpoint.requests.try_recv().is_err());
         }
         caller.close().await;
+    }
+
+    #[tokio::test]
+    async fn notices_say_which_connection_they_came_over() {
+        use ::bus::native_client::NodedClient;
+
+        // Every `bus.connected` counts its connection, the first one too, and
+        // a delivery carries the count of the connection it came over: the
+        // same count, so a behaviour can tell a delivery queued before a drop
+        // from one of the connection it last heard of.
+        let mut broker = test_broker::Broker::bounce_stable();
+        let endpoint = Endpoint::start(
+            "reader".into(),
+            broker.url.clone(),
+            Vec::new(),
+            "app.quit".into(),
+            Arc::new(|| {}),
+        );
+        for generation in 1..=2u64 {
+            if generation == 2 {
+                broker.stop();
+                broker.bounce();
+            }
+            tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    match endpoint.notices.try_recv() {
+                        Ok(notice) if notice.command == "bus.connected" => {
+                            assert_eq!(notice.generation, generation);
+                            assert_eq!(notice.args["generation"], json!(generation));
+                            break;
+                        }
+                        _ => tokio::time::sleep(Duration::from_millis(5)).await,
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            let caller = NodedClient::connect_anonymous(&broker.url).await.unwrap();
+            let event = ::bus::BusMessage::new()
+                .with_header("type", "event")
+                .with_header("to", "reader")
+                .with_header("command", "article.changed")
+                .with_body(r#"{"id":42}"#);
+            caller.send_raw(&event).await.unwrap();
+            let notice = tokio::time::timeout(Duration::from_secs(3), async {
+                loop {
+                    match endpoint.notices.try_recv() {
+                        Ok(notice) if notice.command == "article.changed" => break notice,
+                        _ => tokio::time::sleep(Duration::from_millis(5)).await,
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(notice.generation, generation);
+            // A directed request says it too.
+            let request = ::bus::BusMessage::new()
+                .with_header("type", "request")
+                .with_header("to", "reader")
+                .with_header("command", "article.read")
+                .with_header("id", "read-1")
+                .with_body("{}");
+            caller.send_raw(&request).await.unwrap();
+            let request = tokio::time::timeout(Duration::from_secs(3), async {
+                loop {
+                    match endpoint.requests.try_recv() {
+                        Ok(request) => break request,
+                        _ => tokio::time::sleep(Duration::from_millis(5)).await,
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(request.command, "article.read");
+            assert_eq!(request.generation, generation);
+            caller.close().await;
+        }
     }
 
     #[test]

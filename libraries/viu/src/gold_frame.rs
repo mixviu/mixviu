@@ -5,6 +5,12 @@ pub fn mount(source: &str, model: serde_json::Value) -> Result<crate::view::Scen
     crate::view::SceneView::with_frame(source, model, SOURCE)
 }
 
+/// The room of the standard action tail in the embedded design: one icon button
+/// and its spacing each. Compiling that design to ask for two lengths would
+/// delay the first frame of every app that gives no `toolbar_minimum`; the test
+/// below keeps them equal.
+const STANDARD_ROOM: f32 = icons::TAIL.len() as f32 * (28.0 + 6.0);
+
 /// Budget the fixed groups before the band solver shrinks the title and
 /// actions. The standard action tail can give up more room once the captions
 /// are down to icon-button width.
@@ -34,12 +40,7 @@ pub(crate) fn fit_band(
     if let Some((_, actions)) = groups.iter_mut().find(|(id, _)| *id == "gold-toolbar") {
         if prefer_standard_room {
             // Keep the established wide-window spacing even for sparse rows.
-            static STANDARD_ROOM: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-            let standard_room = STANDARD_ROOM.get_or_init(|| {
-                let style = toolkit::Theme::embedded().style();
-                icons::TAIL.len() as f32 * (style.icon_button + style.title_control_spacing) as f32
-            });
-            actions.preferred = actions.preferred.max(*standard_room);
+            actions.preferred = actions.preferred.max(STANDARD_ROOM);
         }
         actions.minimum = actions.minimum.min((caption_room - caption_floor).max(0.0));
         caption_room -= actions.minimum;
@@ -49,5 +50,15 @@ pub(crate) fn fit_band(
         let width = caption_width.min(caption_room.max(0.0));
         captions.preferred = width;
         captions.minimum = width;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_standard_room_follows_the_embedded_design() {
+        let style = toolkit::Theme::embedded().style();
+        let each = (style.icon_button + style.title_control_spacing) as f32;
+        assert_eq!(super::STANDARD_ROOM, icons::TAIL.len() as f32 * each);
     }
 }

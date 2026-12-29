@@ -52,6 +52,7 @@ pub(crate) fn concrete(pattern: &str) -> String {
             "<action>" => "nav.back",
             "<name>" => "browser",
             "<group>" => "fixture",
+            "<id>" => "disk-low",
             "<category>" => "web",
             "<desktop_id>" => "org.example.Clock.desktop",
             "<token>" => token,
@@ -64,6 +65,10 @@ pub(crate) fn concrete(pattern: &str) -> String {
 
 fn sample_string(grammar: Grammar) -> Value {
     match grammar {
+        Grammar::Text => "Disk nearly full".into(),
+        Grammar::ScoutId => "remote".into(),
+        Grammar::Command => "example.disk".into(),
+        Grammar::Topic => "example.mail.arrived".into(),
         Grammar::Plain => "Noto Sans".into(),
         Grammar::DirName => "Adwaita".into(),
         Grammar::Connector => "DP-2".into(),
@@ -89,6 +94,7 @@ fn sample(kind: &Kind, default: Option<&Value>) -> Value {
             .unwrap_or_else(|| candidates[0].clone())
     };
     match *kind {
+        Kind::ScoutCheck => json!({"kind":"match","when":[{"path":"used_pct","op":"changed"}]}),
         Kind::Bool => (default != Some(&json!(true))).into(),
         Kind::Int { min, step, .. } => differs(vec![min.into(), (min + step).into()]),
         Kind::OneOf(set) => differs(set.iter().map(|n| json!(n)).collect()),
@@ -174,6 +180,34 @@ fn domain_sample(path: &str) -> Vec<(String, Value)> {
 /// the constraints need.
 pub(crate) fn sample_batch(def: &KeyDef) -> Vec<(String, Value)> {
     let path = concrete(def.path);
+    if path.starts_with("scouts.") {
+        let mut batch = vec![
+            ("scouts.disk-low.title".into(), json!("Disk nearly full")),
+            (
+                "scouts.disk-low.subscriptions".into(),
+                json!(["example.disk.changed"]),
+            ),
+            (
+                "scouts.disk-low.check".into(),
+                sample(&Kind::ScoutCheck, None),
+            ),
+        ];
+        match path.as_str() {
+            "scouts.disk-low.schedule.every_s" | "scouts.disk-low.subscriptions" => {
+                batch[2].1["read"] = json!({"verb":"example.disk"});
+                batch.push((
+                    "scouts.disk-low.actions.read".into(),
+                    json!(["example.disk"]),
+                ));
+                batch.push(("scouts.disk-low.schedule.every_s".into(), json!(60)));
+            }
+            _ if !batch.iter().any(|(key, _)| key == &path) => {
+                batch.push((path, sample(&def.kind, def.default_value(&[]).as_ref())));
+            }
+            _ => {}
+        }
+        return batch;
+    }
     let mut batch = match def.kind {
         Kind::AppDomain => return domain_sample(&path),
         Kind::Tunable => vec![(path.clone(), tunable_sample(&path))],
@@ -212,6 +246,15 @@ fn every_stored_registry_path_is_settable_and_resettable() {
             assert!(written.contains_key(&path), "{path}: stored");
         }
         validate(&written).unwrap();
+        if matches!(def.path, "scouts.<id>.title" | "scouts.<id>.check") {
+            // Required leaves can only be reset with their companions.
+            assert!(apply(&written, &Values::new(), std::slice::from_ref(&path)).is_err());
+            let reset: Vec<_> = written.keys().cloned().collect();
+            let nulls = reset.iter().map(|k| (k.clone(), Value::Null)).collect();
+            assert!(apply(&written, &Values::new(), &reset).unwrap().is_empty());
+            assert!(apply(&written, &nulls, &[]).unwrap().is_empty());
+            continue;
+        }
         let companions: Values = written
             .iter()
             .filter(|(k, _)| **k != path)
@@ -236,6 +279,16 @@ fn a_value_equal_to_its_default_is_not_stored() {
         let path = concrete(def.path);
         let m = lookup(&path).unwrap();
         if let Some(default) = m.default_value().filter(|d| !d.is_null()) {
+            if path.starts_with("scouts.") {
+                let mut changes: Values = sample_batch(def).into_iter().collect();
+                changes.insert(path.clone(), default);
+                assert!(
+                    !apply(&Values::new(), &changes, &[])
+                        .unwrap()
+                        .contains_key(&path)
+                );
+                continue;
+            }
             assert_eq!(
                 set(&[(path.as_str(), default)]).unwrap(),
                 Values::new(),
@@ -336,6 +389,7 @@ fn the_counts_match_the_design() {
         ("menu", (1, 0)),
         ("network+", (2, 2)),
         ("power", (6, 2)),
+        ("scouts", (10, 0)),
         ("shell", (17, 0)),
         ("sound", (13, 7)),
         ("state", (3, 0)),
@@ -352,7 +406,7 @@ fn the_counts_match_the_design() {
     let desktop: Vec<_> = keys()
         .iter()
         .filter(|d| {
-            !["terminal.", "email.", "ced.", "apps.", "tune."]
+            !["terminal.", "email.", "ced.", "apps.", "tune.", "scouts."]
                 .iter()
                 .any(|p| d.path.starts_with(p))
         })
@@ -360,7 +414,7 @@ fn the_counts_match_the_design() {
     assert_eq!(desktop.len(), 177);
     assert_eq!(desktop.iter().filter(|d| d.is_live()).count(), 15);
     assert_eq!(desktop.iter().filter(|d| !d.is_live()).count(), 162);
-    assert_eq!(keys().len(), 216);
+    assert_eq!(keys().len(), 226);
 }
 
 #[test]

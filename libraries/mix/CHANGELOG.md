@@ -12,9 +12,13 @@
 
 ### Fixed
 
-- `mix --serve` answers reserved Bus commands during sleeps in start-up
-  and reload initialisation. Accepted `QUIT` and `RELOAD` requests take
-  effect when control returns to the event pump.
+- `mix --serve` answers reserved Bus commands during sleeps in start-up and
+  in handlers. Accepted `QUIT` and `RELOAD` requests take effect when control
+  returns to the event pump.
+
+- A web call that waits for long looks for an interrupt ten times a second
+  instead of a hundred. An idle event stream used 0.7% of a core for it.
+
 - A relative `require` or `include` in an `on` handler goes by the file that
   registered the handler. It looked in the working directory.
 - Bare hyphenated commands in `send`, `emit` and implicit `address` sends
@@ -25,13 +29,9 @@
 
 ### Added
 
-- Every `HELP` descriptor of a `mix --serve` citizen carries `read_only`:
-  `true` for `HELP`, `INFO` and `<svc>.props.{get,list,describe}`, `false`
-  for `QUIT` and `RELOAD`, and for an authored command `true` exactly when
-  every handler for it declares `kind "query"` — the same reading the broker
-  manifest gets for the names it takes. `kind "intent"`, no declaration or a mixed set give
-  `false`. A caller that only reads can pick a citizen's commands from `HELP`
-  alone; the mark used to be left out. `mix man serve` documents `kind`.
+- `http_stream` takes `on_open` in opts: a function called once when the
+  response headers are in, before any line, with `{status, headers,
+  final_url}`. A listener can catch up at that moment without a gap.
 
 - MIX-E1514: `"${$name}"` is a lint error. Interpolation takes the bare name,
   so the line raised when it ran, or silently gave the default in
@@ -40,6 +40,22 @@
 - `on bus.gap` takes every marker a broker sends for topic records it had to
   drop, ahead of the handler for the marker's command and `topic.*`. One chain
   runs for each marker. Scripts without it are unchanged.
+
+- Every `HELP` descriptor of a `mix --serve` citizen carries `read_only`:
+  `true` for `HELP`, `INFO` and `<svc>.props.{get,list,describe}`, `false`
+  for `QUIT` and `RELOAD`, and for an authored command `true` exactly when
+  every handler for it declares `kind "query"` — the same reading the broker
+  manifest gets for the names it takes. `kind "intent"`, no declaration or a mixed set give
+  `false`. A caller that only reads can pick a citizen's commands from `HELP`
+  alone; the mark used to be left out. `mix man serve` documents `kind`.
+
+- `$event.generation` on every event: a number naming the connection it came
+  over, the same count `bus.connected` reports in `$event.args.generation`.
+  A delivery queued before a drop and drained after the reconnect names the
+  connection that is gone, so a handler can read again instead of believing
+  it; one of the live connection names that. Native events and local notices
+  come over no connection and carry `0`; an unsupervised connection counts
+  as `0` too. Mix drops nothing: an old delivery still reaches its handler.
 
 - Generation-owned monotonic `timer_once`, `interval` and `cancel_timer`, with
   coalesced `timer.tick` delivery, absolute deadlines and timer lint checks.

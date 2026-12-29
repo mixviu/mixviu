@@ -1,0 +1,280 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- Files in a chat, as a background job. The bytes go straight between disk and
+-- the mail server; this side holds names, sizes and answers only.
+$protocol=require("protocol.mix")
+$shape=require("chat-shape.mix")
+$attachments=require("attachments.mix")
+
+fn capability()
+  return "https://mixviu.ai/jmap/files"
+end
+fn support($session)
+  $raw=($session ?? {}).raw ?? {}
+  $member=($raw.accounts ?? {})[($session ?? {}).account ?? ""] ?? {}
+  $cap=($member.accountCapabilities ?? {})[capability()]
+  if type($cap)!="map" or type($cap.uploadUrl)!="string" or type($cap.downloadUrl)!="string" then return nil end
+  return $cap
+end
+fn needed($session)
+  $cap=support($session)
+  if $cap==nil then raise("DISABLED","This account can’t use files in chats.") end
+  return $cap
+end
+
+-- The person's own words for a refusal, or ours. Never the server's URL or a trace.
+fn trouble($answer,$words)
+  $said=""
+  if $answer.status>=400 then
+    try $said=json_parse($answer.body).description ?? "" catch $unreadable $said="" end
+  end
+  if type($said)!="string" then $said="" end
+  $said=trim(re_replace($said,"[\\p{Cc}\\p{Bidi_Control}]"," "))
+  if $said!="" and len($said)<=300 then return $said end
+  if $answer.status==404 then return "This file is no longer available." end
+  if $answer.status==413 then return "There’s no room for this file." end
+  if $answer.status==503 then return "Files are unavailable just now." end
+  if $answer.error_code=="NO_ROOM" then return "There isn’t enough room on the disk for this file." end
+  if $answer.error_code=="HTTP_HASH_MISMATCH" then return "The file arrived damaged. Try again." end
+  return $words
+end
+
+-- How far a running transfer is, for the window: the job writes it here. Nil for
+-- a part that isn't a UUID, so that nothing else is ever written or removed.
+fn progress_path($part)
+  if type($part)!="string" or not re_match($part,"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$") then return nil end
+  return path_join(env("XDG_RUNTIME_DIR") ?? "","email-transfer/"..$part..".at")
+end
+fn progress($part)
+  try
+    $seen=json_parse(read_file(progress_path($part)))
+    if type($seen.at)=="number" and type($seen.size)=="number" and $seen.size>0 then
+      return {percent:max(0,min(100,floor($seen.at*100/$seen.size))),size:$seen.size}
+    end
+  catch $none
+    -- Not begun, or just ended.
+  end
+  return nil
+end
+fn forget_progress($part)
+  $note=progress_path($part)
+  if $note==nil then return end
+  for $path in [$note,$note..".part"]
+    try
+      if exists($path) then remove($path) end
+    catch $gone
+    end
+  end
+end
+-- The child answers only at its end, but the system knows its place in the file:
+-- the one it reads, or the only one it writes in our folder. Nil when it has none open.
+fn place($pid,$request)
+  $proc=path_join("/proc",to_string($pid))
+  try
+    $want=if $request.kind=="put" then realpath($request.path) else realpath(dirname($request.path)).."/" end
+    for $fd in ls(path_join($proc,"fd"))
+      try
+        $link=read_link(path_join($proc,"fd/"..$fd))
+        if $link==$want or ($request.kind=="get" and starts_with($link,$want)) then
+          return to_number(trim(split(split(read_file(path_join($proc,"fdinfo/"..$fd)),"\n")[0],":")[1]))
+        end
+      catch $closed
+      end
+    end
+  catch $ended
+  end
+  return nil
+end
+
+-- One child for each transfer; it ends with its job. Its request holds the
+-- sign-in, so it goes in the child’s environment and never to disk.
+fn move($request)
+  $runtime=env("XDG_RUNTIME_DIR") ?? ""
+  if $runtime=="" then raise("UNAVAILABLE","No runtime directory for the file") end
+  $dir=path_join($runtime,"email-transfer")
+  viu_private_directory($dir)
+  -- A job stopped between two steps leaves its answer behind.
+  for $old in ls($dir)
+    $path=path_join($dir,$old)
+    -- Another transfer may drop it first.
+    try
+      if re_match($old,"^[0-9a-f-]{36}\\.(told|at)(\\.part)?$") and time()-stat($path).mtime>172800 then remove($path) end
+    catch $gone
+    end
+  end
+  $id=uuid()
+  $told=path_join($dir,$id..".told")
+  $mix=path_join(dirname(viu_context().executable),"mix")
+  if not is_file($mix) then $mix=which("mix") end
+  if $mix==nil then raise("UNAVAILABLE","The mix program is missing") end
+  try
+    $pid=spawn([$mix,path_join(dirname(script_path()),"transfer.mix"),$told],{exit_event:true,env:{EMAIL_TRANSFER:json_encode(delete($request,"part"))}})
+    $turn=0
+    $at=-1
+    $note=progress_path($request.part)
+    while process_alive($pid) and not is_file($told)
+      sleep(0.1)
+      $turn=$turn+1
+      if $note!=nil and $turn%10==0 then
+        $now=place($pid,$request)
+        if $now!=nil and $now>$at then
+          $at=$now
+          -- Only to look at: a transfer never fails for it.
+          try
+            write_file($note..".part",json_encode({at:$at,size:$request.size}))
+            rename($note..".part",$note)
+          catch $unseen
+          end
+        end
+      end
+      -- Other downloads and programs use the disk too, so keep looking.
+      if $request.kind=="get" and $turn%10==0 and (room(dirname($request.path)) ?? 268435456)<134217728 and process_alive($pid) then
+        -- One that has just ended has its answer.
+        if kill($pid,9) and not is_file($told) then return {status:0,error_code:"NO_ROOM",body:""} end
+      end
+    end
+    if not is_file($told) then return {status:0,error_code:"STOPPED",body:""} end
+    return json_parse(read_file($told))
+  finally
+    for $path in [$told,$told..".part"]
+      if exists($path) then remove($path) end
+    end
+    forget_progress($request.part)
+  end
+end
+fn request($e,$s,$url,$fields)
+  $r=$protocol.request($e,$url,"GET","",$s.token)
+  $headers=$r.headers
+  if $r.basic!=nil then $headers.Authorization="Basic "..base64_encode($r.basic.username..":"..$r.basic.password) end
+  return merge({url:$r.url,headers:$headers,ca_pem:$r.ca_pem},$fields)
+end
+
+fn add($e,$s,$path,$part=nil)
+  $cap=needed($s)
+  if type($path)!="string" or not starts_with($path,"/") then raise("INVALID_ARGUMENT","The path must be absolute.") end
+  try $stat=viu_files("stat",{path:$path}) catch $gone raise("NOT_FOUND","This file is no longer there.") end
+  if not $stat.is_file then raise("REFUSED","Only files can be added, not folders.") end
+  try $seen=viu_files("inspect",{path:$path}) catch $closed raise("REFUSED","This file can’t be read.") end
+  $name=$attachments.cap(re_replace(basename($path),"[\\p{Cc}\\p{Bidi_Control}/]",""),255)
+  if $name=="" then $name="File" end
+  $url=$protocol.expand_url($cap.uploadUrl,{accountId:$s.account,name:$name})
+  -- After the last byte the server still has to store the file.
+  $r=request($e,$s,$url,{kind:"put",path:$path,size:$seen.size,part:$part,idle_timeout:60+ceil($seen.size/50000000)})
+  $r.headers["Content-Type"]=$seen.type ?? "application/octet-stream"
+  $answer=move($r)
+  if $answer.status!=201 and $answer.status!=200 then raise("UNAVAILABLE",trouble($answer,"Couldn’t add this file.")) end
+  try $file=json_parse($answer.body) catch $unreadable $file=nil end
+  -- What the server stored must be what was read here.
+  if not $shape.file_ok($file) or $file.size!=$seen.size or lower($file.blob)!="b3:"..($answer.blake3 ?? "") then raise("CHAT_REPLY","Couldn’t add this file.") end
+  return merge($shape.file_fields($file),{name:$name})
+end
+
+-- Where opened files are kept, each in a folder named by its hash.
+fn cache_root()
+  return path_join(viu_app_dirs("email").cache,"chat-files")
+end
+fn hash_of($file)
+  return lower(slice($file.blob,3))
+end
+fn part_folder($dir,$part)
+  return path_join($dir,".email-file-"..to_string(pid()).."-"..$part)
+end
+-- The window calls this once it has stopped a Save or an Open.
+fn tidy($effect)
+  $dir=if $effect.kind=="file_open" then path_join(cache_root(),hash_of($effect.file)) else $effect.dir ?? $attachments.folder(nil) end
+  $own=part_folder($dir,$effect.part)
+  if exists($own) then viu_files("remove-dir",{path:$own}) end
+end
+-- Free bytes where a folder is, or nil if they can’t be told.
+fn room($dir)
+  $df=run_argv(["df","--output=avail","-B1",$dir],{timeout:5})
+  $lines=split(trim($df.stdout),"\n")
+  $free=trim($lines[len($lines)-1])
+  return if $df.exit_code==0 and re_match($free,"^[0-9]+$") then to_number($free) else nil end
+end
+-- A closed Email leaves its downloads’ folders behind: drop those.
+fn sweep($dir)
+  for $name in ls($dir)
+    if re_match($name,"^\\.email-file-[0-9]+-") then
+      $owner=to_number(split($name,"-")[2])
+      -- Another transfer may drop it first.
+      try
+        if $owner!=pid() and not process_alive($owner) then viu_files("remove-dir",{path:path_join($dir,$name)}) end
+      catch $gone
+      end
+    end
+  end
+end
+fn fetch($e,$s,$file,$dir,$name,$id)
+  $cap=needed($s)
+  $hash=hash_of($file)
+  sweep($dir)
+  -- The desk needs some of the disk too.
+  $free=room($dir)
+  if $free!=nil and $free<$file.size+268435456 then raise("UNAVAILABLE","There isn’t enough room on the disk for this file.") end
+  $own=part_folder($dir,$id)
+  $part=path_join($own,"data")
+  viu_private_directory($own)
+  try
+    $url=$protocol.expand_url($cap.downloadUrl,{accountId:$s.account,blob:$file.blob,name:$name})
+    $answer=move(request($e,$s,$url,{kind:"get",path:$part,part:$id,size:$file.size,blake3:$hash,idle_timeout:60}))
+    if $answer.status!=200 or not is_file($part) then raise("UNAVAILABLE",trouble($answer,"Couldn’t get this file.")) end
+    if stat($part).size!=$file.size then raise("UNAVAILABLE","The file arrived damaged. Try again.") end
+    return $attachments.place($part,$dir,$name)
+  finally
+    if exists($own) then viu_files("remove-dir",{path:$own}) end
+  end
+end
+fn save($e,$s,$a)
+  $name=$attachments.file_name($a.file.name,1,$a.file.type)
+  return {path:fetch($e,$s,$a.file,$attachments.folder($a.dir),$name,$a.part ?? uuid())}
+end
+-- An opened file stays in the cache for a week, or a day when the disk is short,
+-- and is fetched once.
+fn open($e,$s,$a)
+  $name=$attachments.file_name($a.file.name,1,$a.file.type)
+  if $attachments.refuses_open($name,$a.file.type) then
+    raise("REFUSED","Programs and scripts are never opened from a chat: save it and check it first")
+  end
+  $root=cache_root()
+  mkdir(dirname($root),{parents:true})
+  viu_private_directory($root)
+  $hash=hash_of($a.file)
+  $free=room($root)
+  $keep=if $free!=nil and $free<$a.file.size+2147483648 then 86400 else 604800 end
+  for $old in ls($root)
+    $dir=path_join($root,$old)
+    -- Another Open may drop it first.
+    try
+      if $old!=$hash and re_match($old,"^[0-9a-f]{64}$") and time()-stat($dir).mtime>$keep then viu_files("remove-dir",{path:$dir}) end
+    catch $gone
+    end
+  end
+  $dir=path_join($root,$hash)
+  viu_private_directory($dir)
+  $path=path_join($dir,$name)
+  if not is_file($path) or hash_file($path,"blake3")!=$hash then
+    -- A damaged copy would keep its name, and every Open would fetch again.
+    if is_file($path) then viu_files("remove",{path:$path}) end
+    $path=fetch($e,$s,$a.file,$dir,$name,$a.part ?? uuid())
+  end
+  $opened=$attachments.open_saved($path)
+  -- The copy is in the cache, where nobody would look for it.
+  if $opened.open_error!=nil then raise("UNAVAILABLE",$opened.open_error.." You can save it instead.") end
+  return {path:$path}
+end
+
+fn execute($e,$s,$command,$a)
+  try
+    if $command=="chat.file.add" then return {rc:0,body:add($e,$s,$a.path,$a.part)} end
+    if not $shape.file_ok($a.file) then raise("INVALID_ARGUMENT","This isn’t a file from a chat.") end
+    return {rc:0,body:if $command=="chat.file.open" then open($e,$s,$a) else save($e,$s,$a) end}
+  catch $message,$error
+    -- Only our own words reach the person; anything else is a fault of ours.
+    if contains(["DISABLED","INVALID_ARGUMENT","NOT_FOUND","REFUSED","UNAVAILABLE","CHAT_REPLY"],$error.code) then
+      return {rc:10,body:{error_code:$error.code,message:$protocol.redact($message,$e,$s)}}
+    end
+    return {rc:10,body:{error_code:"SERVER",message:if $command=="chat.file.add" then "Couldn’t add this file." else "Couldn’t get this file." end,
+      detail:$protocol.redact($message,$e,$s)}}
+  end
+end

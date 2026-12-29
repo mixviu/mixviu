@@ -1468,6 +1468,211 @@ fn window_menu_shell(f: &mut Fixture) -> (TitlebarApp, std::path::PathBuf) {
     (shell, log)
 }
 
+/// A window menu that the keyboard opened on window `a`, with its shell.
+struct KeyMenu {
+    f: Fixture,
+    window: Value,
+    events: usize,
+    _observer: bus::Observer,
+    _shell: TitlebarApp,
+}
+
+impl KeyMenu {
+    fn new(label: &str) -> Self {
+        let mut f = Fixture::new(label, false, 0, "titlebar");
+        let observer = f.bus.observe();
+        let (shell, _) = window_menu_shell(&mut f);
+        f.focus("a", true);
+        f.pump_for(60);
+        let window = target(&f.row("a"));
+        Self {
+            f,
+            window,
+            events: 0,
+            _observer: observer,
+            _shell: shell,
+        }
+    }
+    fn key(&self, key: &str, action: &str) {
+        self.f.bus.call(
+            COMP,
+            "comp.input.key",
+            json!({"seat":"human","key":key,"action":action}),
+        );
+    }
+    /// The next menu record says `open`, and it is the only new one.
+    fn expect(&mut self, open: bool) {
+        self.events += 1;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let events = self.records();
+            if events.len() >= self.events {
+                assert_eq!(events.len(), self.events, "{events:?}");
+                assert_eq!(events[self.events - 1]["body"]["open"], open, "{events:?}");
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "waiting for the menu to say open={open}: {events:?}"
+            );
+            self.f.pump_for(15);
+        }
+    }
+    fn records(&self) -> Vec<Value> {
+        self.f
+            .bus
+            .call("headless-observer", "observer.menu", json!({}))["events"]
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+    fn open(&mut self) {
+        self.key("Alt_L", "press");
+        self.key("space", "tap");
+        self.key("Alt_L", "release");
+        self.expect(true);
+        self.f.pump_for(40);
+        assert!(self.f.a.state.keyboard_focus.is_none());
+    }
+    fn focused(&self) -> Value {
+        self.f.human_pointer()["keyboard_focus"]["id"].clone()
+    }
+}
+
+#[test]
+#[ignore = "CBC render-node proof; requires built viud, viu, mix and mixd"]
+fn window_menu_key_lets_the_agent_stop_through() {
+    if skip_or_reexec("window_menu_key_lets_the_agent_stop_through") {
+        return;
+    }
+    let mut m = KeyMenu::new("window-menu-agent-stop");
+    let agent = |m: &KeyMenu| {
+        m.f.bus
+            .call(COMP, "comp.props.get", json!({"path":"input.seats"}))["agent"]["pointer"]
+            .clone()
+    };
+    m.f.motion("agent", "a", 40, 90);
+    assert!(!agent(&m).is_null());
+    m.open();
+    assert!(
+        !agent(&m).is_null(),
+        "the menu alone does not stop the agent"
+    );
+    let codes = m.f.a.state.key_codes.len();
+    m.key("Super_L", "press");
+    m.key("Control_L", "press");
+    m.key("Escape", "press");
+    m.expect(false);
+    m.f.pump_for(60);
+    assert!(agent(&m).is_null(), "the stop chord must stop the agent");
+    assert_eq!(m.focused(), m.window["id"]);
+    // Its keys go up after the menu is gone, and are still not the client's.
+    for key in ["Escape", "Control_L", "Super_L"] {
+        m.key(key, "release");
+    }
+    m.f.pump_for(60);
+    assert_eq!(m.f.a.state.key_codes.len(), codes);
+    const CTRL_OR_SUPER: u32 = 4 | 64;
+    assert_eq!(
+        m.f.a.state.keyboard_mods & CTRL_OR_SUPER,
+        0,
+        "the client must hear that the modifiers went up"
+    );
+    m.key("9", "tap");
+    m.f.pump_for(60);
+    assert_eq!(m.f.a.state.key_codes[codes..], [10, 10]);
+}
+
+#[test]
+#[ignore = "CBC render-node proof; requires built viud, viu, mix and mixd"]
+fn window_menu_key_keeps_other_chords_and_the_agents_keys_apart() {
+    if skip_or_reexec("window_menu_key_keeps_other_chords_and_the_agents_keys_apart") {
+        return;
+    }
+    let mut m = KeyMenu::new("window-menu-other-chords");
+    m.open();
+    let codes = m.f.a.state.key_codes.len();
+    let other = m.f.b.state.key_codes.len();
+    m.key("9", "press");
+    m.f.bus.call(
+        COMP,
+        "comp.input.key",
+        json!({"seat":"agent","window":target(&m.f.row("b")),"key":"9"}),
+    );
+    m.f.pump_for(60);
+    assert_eq!(m.f.b.state.key_codes[other..], [10, 10]);
+    m.key("Escape", "tap");
+    m.expect(false);
+    // The agent's 9 went up; the person's is still the menu's.
+    m.key("9", "release");
+    m.f.pump_for(60);
+    assert_eq!(m.focused(), m.window["id"]);
+    assert_eq!(m.f.a.state.key_codes.len(), codes);
+
+    // Super+Shift+M brings the last minimised window back, but not from under a menu.
+    m.f.bus
+        .call(COMP, "comp.window.minimize", target(&m.f.row("b")));
+    m.f.focus("a", true);
+    m.f.pump_for(60);
+    assert_eq!(m.f.row("b")["minimized"], true);
+    m.open();
+    let restore = |m: &mut KeyMenu| {
+        for (key, action) in [
+            ("Super_L", "press"),
+            ("Shift_L", "press"),
+            ("m", "tap"),
+            ("Shift_L", "release"),
+            ("Super_L", "release"),
+        ] {
+            m.key(key, action);
+        }
+        m.f.pump_for(60);
+    };
+    restore(&mut m);
+    assert_eq!(m.f.row("b")["minimized"], true, "the menu has this chord");
+    assert_eq!(m.records().len(), m.events, "the menu stays open");
+    m.key("Escape", "tap");
+    m.expect(false);
+    restore(&mut m);
+    assert_eq!(m.f.row("b")["minimized"], false);
+}
+
+#[test]
+#[ignore = "CBC render-node proof; requires built viud, viu, mix and mixd"]
+fn window_menu_key_gives_the_focus_back_after_a_lock() {
+    if skip_or_reexec("window_menu_key_gives_the_focus_back_after_a_lock") {
+        return;
+    }
+    let mut m = KeyMenu::new("window-menu-lock");
+    m.open();
+    let codes = m.f.a.state.key_codes.len();
+    m.key("9", "press");
+    let lock = m.f.b.lock_session();
+    m.f.pump_for(60);
+    assert!(m.f.a.state.keyboard_focus.is_none());
+    lock.unlock_and_destroy();
+    m.f.b.pump();
+    m.expect(false);
+    m.f.pump_for(60);
+    assert_eq!(m.focused(), m.window["id"]);
+    assert!(m.f.a.state.keyboard_focus.is_some());
+    assert_eq!(m.f.a.state.key_codes.len(), codes);
+    m.key("8", "tap");
+    m.f.pump_for(60);
+    assert_eq!(m.f.a.state.key_codes[codes..], [9, 9]);
+
+    // The same when the lock is given up before anybody saw it.
+    m.open();
+    let codes = m.f.a.state.key_codes.len();
+    m.f.b.give_up_lock();
+    m.expect(false);
+    m.f.pump_for(60);
+    assert_eq!(m.focused(), m.window["id"]);
+    m.key("8", "tap");
+    m.f.pump_for(60);
+    assert_eq!(m.f.a.state.key_codes[codes..], [9, 9]);
+}
+
 #[test]
 #[ignore = "CBC render-node proof; requires built viud, viu, mix and mixd"]
 fn window_menu_key_holds_keyboard_and_restores_focus() {
@@ -2238,17 +2443,37 @@ fn window_menu_key_hands_off_xwayland_focus() {
     wait_focus(&mut f, false);
     key(&f, "Escape", vec![]);
     wait_focus(&mut f, true);
-    key(&f, "a", vec![]);
-    conn.get_input_focus().unwrap().reply().unwrap();
-    let mut presses = Vec::new();
-    while let Some(event) = conn.poll_for_event().unwrap() {
-        match event {
-            Event::KeyPress(event) => presses.push(event.detail),
-            Event::KeyRelease(event) => assert_ne!(event.detail, 65, "Space release leaked"),
-            _ => {}
+    // Xwayland gets the keys on its Wayland socket and answers this client on
+    // another, so wait for the last key instead of asking once.
+    let pressed_until = |f: &mut Fixture, last: u8| {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut presses = Vec::new();
+        while presses.last() != Some(&last) {
+            assert!(
+                Instant::now() < deadline,
+                "key {last} did not arrive: {presses:?}"
+            );
+            f.pump_for(15);
+            while let Some(event) = conn.poll_for_event().unwrap() {
+                match event {
+                    Event::KeyPress(event) => presses.push(event.detail),
+                    Event::KeyRelease(event) => {
+                        assert_ne!(event.detail, 65, "Space release leaked")
+                    }
+                    _ => {}
+                }
+            }
         }
-    }
-    assert_eq!(presses, [64, 38]);
+        presses
+    };
+    key(&f, "a", vec![]);
+    let presses = pressed_until(&mut f, 38);
+    // The change of the focus takes the window manager's X11 socket. When it is
+    // served before the press of Alt (64), no window is there to get that press.
+    assert!(matches!(presses[..], [38] | [64, 38]), "{presses:?}");
+    // With the focus at rest nothing overtakes a modifier.
+    key(&f, "b", vec!["ctrl"]);
+    assert_eq!(pressed_until(&mut f, 56), [37, 56]);
 }
 
 #[test]

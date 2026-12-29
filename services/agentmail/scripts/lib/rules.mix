@@ -1,0 +1,127 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
+-- version: 0.1.0
+-- rules: the pure half of agentmail. It has no Bus, clock or network, so every
+-- rule here is tested offline:
+--   - the settings file;
+--   - which chat lines wake an agent;
+--   - what one wake carries, and when an agent has had enough of them.
+
+$MAX_LINES = 20
+$MAX_CHARS = 16384
+
+fn _usage($message)
+  raise("USAGE", $message)
+end
+
+-- {mailboxes: {ADDRESS: {url, password_file, ca_file?, agent?, cwd?}}, persons: [ADDRESS..],
+--  wakes?, day?}
+fn check_conf($c)
+  if type($c) != "map" or type($c.mailboxes) != "map" then _usage("the settings need a mailboxes map") end
+  $out = {mailboxes: {}, persons: [], wakes: $c.wakes ?? 12, day: $c.day ?? 200}
+  for each $n in ["wakes", "day"]
+    if type($out[$n]) != "number" or $out[$n] < 1 or $out[$n] > 10000 or $out[$n] != floor($out[$n]) then _usage($n .. " must be a whole number from 1 to 10000") end
+  end
+  if type($c.persons ?? []) != "list" then _usage("persons must be a list of addresses") end
+  for each $p in $c.persons ?? []
+    if not _address($p) then _usage("persons must be a list of addresses") end
+    $out.persons = unique(concat($out.persons, [lower($p)]))
+  end
+  for each $address in keys($c.mailboxes)
+    $m = $c.mailboxes[$address]
+    -- Only what a line can name (names()).
+    if not re_match($address, "^[a-z0-9]([a-z0-9._-]*[a-z0-9])?@[a-z0-9.-]*[a-z0-9]$") then _usage("mailbox " .. $address .. " must be an address in small letters, digits and . _ -") end
+    if type($m) != "map" or type($m.url) != "string" or not starts_with($m.url, "https://") then _usage("mailbox " .. $address .. " needs an https url") end
+    for each $k in ["password_file", "ca_file", "cwd"]
+      if ($m[$k] != nil or $k == "password_file") and (type($m[$k]) != "string" or not starts_with($m[$k], "/")) then _usage("mailbox " .. $address .. " " .. $k .. " must be an absolute path") end
+    end
+    if $m.agent != nil and (type($m.agent) != "string" or $m.cwd == nil) then _usage("mailbox " .. $address .. " agent must be a name, with a cwd") end
+    $out.mailboxes[$address] = {url: re_replace($m.url, "/+$", ""), password_file: $m.password_file, ca_file: $m.ca_file, agent: $m.agent, cwd: $m.cwd}
+  end
+  return $out
+end
+
+fn _address($a) = type($a) == "string" and re_match($a, "^[^@# ]+@[^@# ]+$")
+
+-- The full address, or the first part of it, as a word.
+fn names($text, $address)
+  $words = map(split(re_replace(lower($text), "[^a-z0-9._@-]+", " "), " "), fn($w) = re_replace($w, "^[._@-]+|[._@-]+$", ""))
+  return contains($words, lower($address)) or contains($words, lower(split($address, "@")[0]))
+end
+
+fn is_person($persons, $address) = contains($persons, lower($address ?? ""))
+
+-- Between two, every line. In a group, a line wakes whom it names; a person's
+-- line that names nobody wakes all, and anybody else's wakes none.
+fn wakes($persons, $address, $line)
+  if ($line.text ?? "") == "" then return false end
+  if not $line.group or names($line.text, $address) then return true end
+  if not is_person($persons, $line.from) then return false end
+  return not any($line.members ?? [], fn($m) = lower($m) != lower($line.from) and names($line.text, $m))
+end
+
+-- $fresh: unread lines that the agent doesn't have yet, oldest first in each chat.
+-- $left: {wakes, today} it may still have without a person. nil: nothing wakes it;
+-- {hold: "wakes" | "day"}: something would, but it has had enough; else
+-- {lines, left, person}.
+fn next_wake($persons, $address, $fresh, $left)
+  $waking = filter($fresh, fn($l) = wakes($persons, $address, $l))
+  if len($waking) == 0 then return nil end
+  $person = any($waking, fn($l) = is_person($persons, $l.from))
+  if not $person and $left.wakes <= 0 then return {hold: "wakes"} end
+  if not $person and $left.today <= 0 then return {hold: "day"} end
+  -- Chats with a person's line first, so that a backlog can't hide it.
+  $chats = unique(map(concat(filter($fresh, fn($l) = is_person($persons, $l.from)), $fresh), fn($l) = $l.chat))
+  $lines = []
+  $size = 0
+  $full = false
+  for each $chat in $chats
+    for each $l in $fresh
+      if $full or $l.chat != $chat then continue end
+      $n = min(len($l.text ?? ""), $MAX_CHARS)
+      if len($lines) >= $MAX_LINES or ($size > 0 and $size + $n > $MAX_CHARS) then
+        -- A later line of this chat must not go before this one.
+        $full = true
+        continue
+      end
+      $one = {chat: $l.chat, topic: $l.topic, group: $l.group, from: $l.from, person: is_person($persons, $l.from), seq: $l.seq, at: $l.at, text: slice($l.text ?? "", 0, $MAX_CHARS)}
+      if $n < len($l.text ?? "") then $one.shortened = true end
+      $size = $size + $n
+      push($lines, $one)
+    end
+  end
+  return {lines: $lines, left: len($fresh) - len($lines), person: $person}
+end
+
+-- A paused mailbox goes on when none of its turns is still running. A turn that ends well
+-- marks its chats read, and with them the lines that a failed turn left there or that
+-- the agent could not answer during the pause.
+fn may_resume($a) = $a.paused == nil or len(keys($a.sent)) == 0
+
+-- What an agent hears when an earlier try of its turn wrote to them. Without the mail
+-- server's word that try may have sent nothing.
+fn already($was)
+  if $was.sent == false then return "An earlier try of this turn may have sent them your_line. Look with read whether it is there. Send again if it is not, or if something in these lines is not answered by it." end
+  return "An earlier try of this turn has sent them your_line. Send again if something in these lines is not answered by it."
+end
+
+-- What a turn that ended well marks read. Not past lines that a failed turn left unread,
+-- nor lines the agent could not answer because it was paused: resume offers those again.
+-- A line that the mail server never confirmed is no answer.
+fn read_after($turn, $a)
+  $out = {}
+  for each $chat in keys($turn.marks)
+    $by = $turn.by[$chat]
+    if $a.failed[$chat] != true and ($a.paused != "asked" or ($by != nil and $by.sent != false)) then $out[$chat] = $turn.marks[$chat] end
+  end
+  return $out
+end
+
+-- The highest line of each chat.
+fn marks($lines)
+  $out = {}
+  for each $l in $lines ?? []
+    $out[$l.chat] = max($out[$l.chat] ?? 0, $l.seq)
+  end
+  return $out
+end

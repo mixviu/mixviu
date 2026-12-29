@@ -537,6 +537,7 @@ mod publication_tests {
             command: "bus.hint.completed".into(),
             args: json!({"id":id,"ok":ok}),
             headers: BTreeMap::new(),
+            generation: 1,
         }
     }
 

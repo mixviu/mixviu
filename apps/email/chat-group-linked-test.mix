@@ -1,0 +1,44 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+include "chat-group-owner-fixture.mix"
+$pair={kind:"pair",id:"p",topic:"Two",peer:$ann,lastSeq:0,newestSeq:0,unread:0,muted:false,archived:false,starred:false,lines:0}
+for $row in [$pair,$group]
+  load_chat($row)
+  click_chat("editor","Private","set")
+  click_chat("people")
+  $choice=show_chat().lines.initial[0].choices[0]
+  equal($choice.label,if $row.kind=="pair" then "Add somebody" else "Reply to fewer" end)
+  click_chat("lines",{choice:$choice.id,value:$choice.value},"choose")
+  equal(show_chat().new_topic.initial,$row.topic)
+  equal(show_chat().address.initial,if $row.kind=="pair" then $ann.email else "a@example.com, b@example.com" end)
+  click_chat("address",$bob.email,"set")
+  click_chat("start")
+  equal(latest().args.to,[$bob.email])
+  respond({available:true,chatId:"standing"})
+  equal(show_chat().editor.initial,"")
+  click_chat("editor","Hello","set")
+  click_chat("send")
+  equal(latest().args,{to:[$bob.email],topic:$row.topic,lineId:latest().args.lineId,text:"Hello",parentId:$row.id})
+  equal($chat_state.panes[$owned_chat.key("local",$row.id)].draft,"Private")
+end
+$child=merge($group,{id:"child",parentId:"p"})
+$wire_data.local.mixed={ids:["e"],chats:{e:$child}}
+chat_owner_open("child")
+equal(latest().args.ids,["child","p"])
+respond({list:[$pair,$child]})
+equal(show_chat().parent.properties.text,"from Two")
+respond({chatId:"child",lines:[],more:false,lastSeq:0})
+click_chat("parent")
+equal(chat_owner_pane().id,"p")
+equal($owned_chat_scene.link_text(merge($pair,{topic:""})),"from the chat with Ann")
+equal($owned_chat_scene.link_text(merge($group,{topic:""})),"from the chat with Ann, Bob")
+chat_owner_open("child")
+respond({list:[$child],notFound:["p"]})
+equal(show_chat().has_parent,false)
+chat_owner_open("direct")
+respond({list:[merge($child,{id:"direct"})]})
+equal(latest().args.parent,"p")
+respond({chatId:"direct",lines:[],more:false,lastSeq:0,parent:$pair})
+equal(show_chat().has_parent,true)
+print("Add somebody and Reply to fewer start separate, linked chats")

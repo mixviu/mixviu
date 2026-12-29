@@ -1,0 +1,25 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+include "chat-group-owner-fixture.mix"
+load_chat($group,[$theirs,merge($theirs,{seq:2,id:"take",lineId:"out",event:{remove:[$me]},text:""})])
+click_chat("people")
+click_chat("lines",{choice:"linked",value:{}},"choose")
+click_chat("start")
+$lookup=latest()
+chat_owner_update({kind:"event",account:"local",chatId:"g",what:"chat"})
+$out=merge($group,{left:true,members:[$ann,$bob]})
+respond({chatId:"g",pages:[],meta:{list:[$out]}})
+equal(show_chat().pane,true)
+equal(show_chat().editor.properties.enabled,false)
+equal(show_chat().notice.initial,"You were taken out of this chat.")
+equal(chat_owner_command("email.chat.send",{text:"Late"}).rc,10)
+$before=$chat_state
+chat_owner_answer($lookup,{rc:0,body:{available:true}})
+equal($chat_state,$before)
+equal(any(show_chat().lines.initial,fn($row)=$row.text=="Yes"),true)
+$cold=merge($out,{id:"cold",members:[],peer:{available:false}})
+load_chat($cold,[$theirs,merge($theirs,{seq:2,id:"take",lineId:"out",event:{remove:[$me]},text:""})])
+equal(show_chat().notice.initial,"You were taken out of this chat.")
+equal(any(show_chat().lines.initial,fn($row)=$row.text=="Ann took you out"),true)
+print("A departed group stays readable and a late linked lookup is ignored")

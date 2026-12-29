@@ -358,19 +358,34 @@ async fn reserved_help_during_sleep_at_startup() {
 }
 
 #[tokio::test]
-async fn reserved_help_during_sleep_in_reload_init() {
+async fn help_queued_during_candidate_sleep_is_answered_after_commit() {
     let _g = lock().await;
     let dir = Dir::new("sleep-reload");
     let broker = Broker::start();
     let _citizen = boot_sleep(&dir, &broker, "");
     let c = connect(&broker).await;
     wait_service(&c, &dir, HARD).await;
-    dir.write("svc.mix", &format!("{SLEEP_HANDLERS}wait_asleep()\n"));
+    dir.write(
+        "svc.mix",
+        &format!(
+            "{SLEEP_HANDLERS}{TRACE_SLEEP_COMMIT}on rel.reloaded kind \"query\"\nend\nwait_asleep()\n"
+        ),
+    );
     assert_eq!(call_during_sleep(&c, "RELOAD").await["reloading"], true);
     wait_trace(&dir, "asleep", HARD);
-    assert_sleep_help(&c).await;
+
+    let mut help = std::pin::pin!(call_during_sleep(&c, "HELP"));
+    let early = tokio::time::timeout(Duration::from_secs(1), help.as_mut()).await;
+    assert!(early.is_err(), "HELP replied before release: {early:?}");
     dir.write("state", "");
-    wait_trace(&dir, "awake", HARD);
+    let help = help.await;
+    assert!(
+        help.as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["name"] == "rel.reloaded" && item["read_only"] == true)
+    );
+    assert_eq!(trace(&dir), "asleep\nawake\ncommitted 1\n");
 }
 
 #[tokio::test]
@@ -425,7 +440,7 @@ async fn reload_during_sleep_waits_for_the_pump() {
 }
 
 #[tokio::test]
-async fn quit_during_sleep_survives_a_failed_reload() {
+async fn quit_queued_during_candidate_sleep_is_answered_after_revert() {
     let _g = lock().await;
     let dir = Dir::new("sleep-quit-action");
     let broker = Broker::start();
@@ -438,9 +453,11 @@ async fn quit_during_sleep_survives_a_failed_reload() {
     );
     assert_eq!(call_during_sleep(&c, "RELOAD").await["reloading"], true);
     wait_trace(&dir, "asleep", HARD);
-    assert_eq!(call_during_sleep(&c, "QUIT").await, json!({}));
-    assert!(citizen.child.try_wait().unwrap().is_none());
+    let mut quit = std::pin::pin!(call_during_sleep(&c, "QUIT"));
+    let early = tokio::time::timeout(Duration::from_secs(1), quit.as_mut()).await;
+    assert!(early.is_err(), "QUIT replied before release: {early:?}");
     dir.write("state", "");
+    assert_eq!(quit.await, json!({}));
     wait_stderr(&dir, "reload reverted", HARD);
     assert!(citizen.wait_exit(HARD).success());
     assert_eq!(trace(&dir), "asleep\nawake\n");
@@ -464,6 +481,7 @@ async fn quit_queued_during_sleep_waits_for_reloaded_generation() {
     assert_eq!(call_during_sleep(&c, "RELOAD").await["reloading"], true);
 
     // Keep the same call alive after checking that it has no early reply.
+    // call_during_sleep sends on first poll and allows HARD for the reply.
     let mut quit = std::pin::pin!(call_during_sleep(&c, "QUIT"));
     let early = tokio::time::timeout(Duration::from_secs(1), quit.as_mut()).await;
     assert!(early.is_err(), "QUIT replied before release: {early:?}");
@@ -471,28 +489,6 @@ async fn quit_queued_during_sleep_waits_for_reloaded_generation() {
 
     dir.write("state", "");
     assert_eq!(quit.await, json!({}));
-    assert!(citizen.wait_exit(HARD).success());
-    assert_eq!(trace(&dir), "asleep\nawake\ncommitted 1\n");
-}
-
-#[tokio::test]
-async fn successful_reload_commits_before_quit_accepted_during_sleep() {
-    let _g = lock().await;
-    let dir = Dir::new("sleep-commit-before-quit");
-    let broker = Broker::start();
-    let mut citizen = boot_sleep(&dir, &broker, "");
-    let c = connect(&broker).await;
-    wait_service(&c, &dir, HARD).await;
-    dir.write(
-        "svc.mix",
-        &format!("{SLEEP_HANDLERS}{TRACE_SLEEP_COMMIT}wait_asleep()\n"),
-    );
-    assert_eq!(call_during_sleep(&c, "RELOAD").await["reloading"], true);
-    wait_trace(&dir, "asleep", HARD);
-    assert_eq!(call_during_sleep(&c, "QUIT").await, json!({}));
-    assert_eq!(trace(&dir), "asleep\n");
-
-    dir.write("state", "");
     assert!(citizen.wait_exit(HARD).success());
     assert_eq!(trace(&dir), "asleep\nawake\ncommitted 1\n");
 }

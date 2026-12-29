@@ -75,7 +75,7 @@ fn changed_lint($mix, $base, $files)
         push($old_files, $before .. "/" .. $file)
       end
     end
-    $old = counts($context.report($mix, $old_files).diagnostics, $before .. "/", $skew)
+    $old = counts($context.report($mix, $old_files, $before).diagnostics, $before .. "/", $skew)
     $now = counts($context.report($mix, $files).diagnostics, "", $skew)
     $bad = false
     for $file in $files
