@@ -181,12 +181,13 @@ fn merge_components(before: &[Value], after: &[Value], existing: &mut Vec<Value>
     }
     let before = by_kind(before);
     let after_kinds = by_kind(after);
-    let changed = |kind: &str| before.get(kind) != after_kinds.get(kind);
+    let changed: HashSet<_> = before.keys().chain(after_kinds.keys()).copied().collect::<HashSet<_>>()
+        .into_iter().filter(|kind| before.get(kind) != after_kinds.get(kind)).collect();
     let mut replaced = HashSet::new();
     let mut result = Vec::new();
     for part in std::mem::take(existing) {
         if let Some(kind) = part["kind"].as_str()
-            && changed(kind)
+            && changed.contains(kind)
         {
             if replaced.insert(kind.to_owned())
                 && let Some(parts) = after_kinds.get(kind)
@@ -200,7 +201,7 @@ fn merge_components(before: &[Value], after: &[Value], existing: &mut Vec<Value>
     for part in after {
         if part["kind"]
             .as_str()
-            .is_some_and(|kind| changed(kind) && !replaced.contains(kind))
+            .is_some_and(|kind| changed.contains(kind) && !replaced.contains(kind))
         {
             result.push(part.clone());
         }
@@ -701,18 +702,25 @@ pub fn patch_card(raw: &str, old: &Value, new: &Value) -> anyhow::Result<String>
         None,
         new,
     )?;
-    let changed = |name: &str| match name {
-        "FN" => old["name"]["full"] != new["name"]["full"],
-        "N" => old["name"]["components"] != new["name"]["components"],
-        "KIND" | "X-ADDRESSBOOKSERVER-KIND" => old["kind"] != new["kind"],
-        "MEMBER" | "X-ADDRESSBOOKSERVER-MEMBER" => old["members"] != new["members"],
-        "PRODID" => old["prodId"] != new["prodId"],
-        "LANGUAGE" => old["language"] != new["language"],
-        "CREATED" => old["created"] != new["created"],
-        "REV" => old["updated"] != new["updated"],
-        "CATEGORIES" => old["keywords"] != new["keywords"],
-        _ => false,
-    };
+    let changed_properties: HashSet<_> = [
+        ("FN", &old["name"]["full"], &new["name"]["full"]),
+        ("N", &old["name"]["components"], &new["name"]["components"]),
+        ("KIND", &old["kind"], &new["kind"]),
+        ("MEMBER", &old["members"], &new["members"]),
+        ("PRODID", &old["prodId"], &new["prodId"]),
+        ("LANGUAGE", &old["language"], &new["language"]),
+        ("CREATED", &old["created"], &new["created"]),
+        ("REV", &old["updated"], &new["updated"]),
+        ("CATEGORIES", &old["keywords"], &new["keywords"]),
+    ].into_iter().filter_map(|(name, before, after)| (before != after).then_some(name)).collect();
+    fn standard_name(name: &str) -> &str {
+        match name {
+            "X-ADDRESSBOOKSERVER-KIND" => "KIND",
+            "X-ADDRESSBOOKSERVER-MEMBER" => "MEMBER",
+            _ => name,
+        }
+    }
+    let changed = |name: &str| changed_properties.contains(standard_name(name));
     let mut scalar: Vec<_> = generated
         .lines()
         .filter_map(|line| {
@@ -725,9 +733,17 @@ pub fn patch_card(raw: &str, old: &Value, new: &Value) -> anyhow::Result<String>
             } else {
                 line.to_owned()
             };
-            Some((parsed.name, rendered))
+            Some((parsed.name, Some(rendered)))
         })
         .collect();
+    let mut slots: HashMap<_, VecDeque<_>> = HashMap::new();
+    for (i, (name, rendered)) in scalar.iter().enumerate() {
+        let value = if name == "MEMBER" {
+            ContentLine::parse(rendered.as_deref().expect("generated property"))
+                .expect("generated member").value.to_owned()
+        } else { String::new() };
+        slots.entry((name.clone(), value)).or_default().push_back(i);
+    }
     let mut edited_names = HashSet::new();
     for (index, raw_line) in unfolded.lines().enumerate() {
         let Some(line) = ContentLine::parse(raw_line) else {
@@ -736,23 +752,14 @@ pub fn patch_card(raw: &str, old: &Value, new: &Value) -> anyhow::Result<String>
         if !changed(&line.name) {
             continue;
         }
-        let name = line
-            .name
-            .strip_prefix("X-ADDRESSBOOKSERVER-")
-            .unwrap_or(&line.name);
+        let name = standard_name(&line.name);
         let name_property = matches!(name, "FN" | "N");
         if name_property && !edited_names.insert(name.to_owned()) {
             continue;
         }
-        let replacement = scalar
-            .iter()
-            .position(|(prop, rendered)| {
-                prop == name
-                    && (name != "MEMBER"
-                        || ContentLine::parse(rendered)
-                            .is_some_and(|next| next.value == line.value))
-            })
-            .map(|slot| scalar.remove(slot).1);
+        let value = if name == "MEMBER" { line.value } else { "" };
+        let replacement = slots.get_mut(&(name.to_owned(), value.to_owned()))
+            .and_then(VecDeque::pop_front).and_then(|slot| scalar[slot].1.take());
         changes.insert(
             index.to_string(),
             replacement
@@ -769,7 +776,7 @@ pub fn patch_card(raw: &str, old: &Value, new: &Value) -> anyhow::Result<String>
                 .into(),
         );
     }
-    append.extend(scalar.into_iter().map(|(_, rendered)| rendered));
+    append.extend(scalar.into_iter().filter_map(|(_, rendered)| rendered));
     if changes.is_empty() && append.is_empty() {
         return Ok(raw.into());
     }
@@ -803,6 +810,39 @@ pub fn patch_card(raw: &str, old: &Value, new: &Value) -> anyhow::Result<String>
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn large_group_and_component_edits_scale_with_input() {
+        use std::time::{Duration, Instant};
+
+        fn edit(size: usize) -> Duration {
+            use std::fmt::Write;
+            let mut raw = String::from("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Group\r\nUID:g\r\nKIND:group\r\n");
+            for i in 0..size {
+                writeln!(raw, "MEMBER:urn:uuid:member-{i:05}\r").unwrap();
+            }
+            raw.push_str("END:VCARD\r\n");
+            let old = parse_vcf(&raw).unwrap().data;
+            let mut new = old.clone();
+            new.as_object_mut().unwrap().remove(RAW_VCARD_KEY);
+            new["members"].as_object_mut().unwrap().remove(&format!("urn:uuid:member-{:05}", size-1));
+            let components: Vec<_> = (0..size).map(|i| json!({"kind":"given","value":i.to_string()})).collect();
+            let mut after = components.clone();
+            after.last_mut().unwrap()["value"] = json!("edited");
+            let mut existing = components.clone();
+            let start = Instant::now();
+            let patched = patch_card(&raw, &old, &new).unwrap();
+            merge_components(&components, &after, &mut existing);
+            let elapsed = start.elapsed();
+            assert_eq!(existing, after);
+            assert_eq!(patched.matches("MEMBER:").count(), size-1);
+            elapsed
+        }
+
+        let small = (0..3).map(|_| edit(600)).max().unwrap();
+        let large = (0..2).map(|_| edit(12_000)).min().unwrap();
+        assert!(large < 90 * small.max(Duration::from_millis(2)), "600 entries: {small:?}, 12000 entries: {large:?}");
+    }
 
     #[test]
     fn changing_a_combined_street_drops_the_old_visible_number() {

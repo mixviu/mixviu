@@ -3,6 +3,7 @@
 
 //! Contact and addressbook storage operations.
 
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
@@ -410,24 +411,26 @@ fn resolve_dav_members(c: &Connection, account: i32, data: &mut serde_json::Valu
     else {
         return Ok(());
     };
+    let wrapped: std::collections::HashMap<_, _> = members.keys().filter_map(|uri| {
+        davproto::vcard::local_member_uid(uri).map(|local| (uri.clone(), local))
+    }).collect();
+    if wrapped.is_empty() { return Ok(()); }
+    let candidates: HashSet<_> = wrapped.iter().flat_map(|(uri, local)| [uri, local]).collect();
+    let mut query = c.prepare_cached(
+        "SELECT uid FROM contacts WHERE account_id=?1 AND uid IN (SELECT value FROM json_each(?2))"
+    )?;
+    let found = query.query_map(params![account, serde_json::to_string(&candidates)?], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<HashSet<_>>>()?;
     let mut pending = serde_json::Map::new();
-    let mut query = c.prepare_cached("SELECT uid FROM contacts WHERE account_id=?1 AND uid IN (?2,?3) ORDER BY uid=?2 DESC LIMIT 1")?;
     for (uri, value) in std::mem::take(members) {
-        let Some(local) = davproto::vcard::local_member_uid(&uri) else {
-            members.insert(uri, value);
-            continue;
-        };
-        let mut rows = query.query(params![account, local, uri])?;
-        if let Some(found) = rows.next()? {
-            let found: String = found.get(0)?;
-            if found == uri {
-                pending.insert(uri, local.into());
+        if let Some(local) = wrapped.get(&uri) {
+            if found.contains(local) {
+                members.insert(local.clone(), value);
+                continue;
             }
-            members.insert(found, value);
-        } else {
-            pending.insert(uri.clone(), local.into());
-            members.insert(uri, value);
+            pending.insert(uri.clone(), local.clone().into());
         }
+        members.insert(uri, value);
     }
     if !pending.is_empty() {
         data[PENDING_MEMBERS] = pending.into();
@@ -970,6 +973,9 @@ pub async fn conditional_upsert_contact_by_uid(
             }
         }
 
+        if data.to_string().len() > MAX_CARD_BYTES {
+            return Ok(UpsertOutcome::PayloadTooLarge);
+        }
         let tx = conn.unchecked_transaction()?;
         resolve_dav_members(&tx, account_id, &mut data)?;
         let outcome = match existing {
