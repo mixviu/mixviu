@@ -185,7 +185,10 @@ fn tab_and_shift_tab_cycle_only_through_content() {
             for _ in 0..8 {
                 h.key_press_modifiers(modifiers, egui::Key::Tab);
                 h.run();
-                assert!(!h.get_by_label(row).is_focused(), "{style:?}, {modifiers:?}");
+                assert!(
+                    !h.get_by_label(row).is_focused(),
+                    "{style:?}, {modifiers:?}"
+                );
             }
         }
     }
