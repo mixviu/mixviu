@@ -197,7 +197,8 @@ fn repair_contact_metadata(c: &Connection) -> Result<()> {
     }
     let mut last = None;
     let mut query = c.prepare(
-        "SELECT rowid,id,data FROM contacts WHERE rowid >= COALESCE(?1+1, -9223372036854775808)
+        "SELECT rowid,id,account_id,uid,full_name,email,company,data FROM contacts
+         WHERE rowid >= COALESCE(?1+1, -9223372036854775808)
          ORDER BY rowid LIMIT 256",
     )?;
     loop {
@@ -206,14 +207,19 @@ fn repair_contact_metadata(c: &Connection) -> Result<()> {
                 Ok((
                     row.get::<_, i64>(0)?,
                     row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
+                    row.get::<_, i32>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, Option<String>>(6)?,
+                    row.get::<_, String>(7)?,
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         if rows.is_empty() {
             break;
         }
-        for (rowid, id, raw) in rows {
+        for (rowid, id, account, uid, name, email, company, raw) in rows {
             last = Some(rowid);
             let Ok(mut data) = serde_json::from_str::<Value>(&raw) else {
                 continue;
@@ -227,6 +233,20 @@ fn repair_contact_metadata(c: &Connection) -> Result<()> {
             let before = card.clone();
             clean_contact_metadata(card);
             if *card != before {
+                let render = |data: &Value| {
+                    davproto::vcard::contact_to_vcf(
+                        &uid,
+                        name.as_deref(),
+                        email.as_deref(),
+                        company.as_deref(),
+                        data,
+                    )
+                };
+                if let Ok(id) = id.parse()
+                    && render(&Value::Object(before)).ok() != render(&data).ok()
+                {
+                    record_card_change(c, account, id, "updated", true)?;
+                }
                 c.execute(
                     "UPDATE contacts SET data=?2 WHERE id=?1",
                     params![id, data.to_string()],
@@ -367,8 +387,11 @@ mod recovery_tests {
     fn metadata_repair_keeps_valid_rows_and_only_runs_once() -> Result<()> {
         let c = Connection::open_in_memory()?;
         c.execute_batch(
-            "CREATE TABLE contacts(id TEXT, data TEXT);
-                         CREATE TABLE dav_contact_jmap_only(change_id INTEGER PRIMARY KEY);",
+            "CREATE TABLE contacts(id TEXT, account_id INTEGER, uid TEXT, full_name TEXT,
+                                   email TEXT, company TEXT, data TEXT);
+             CREATE TABLE changelog(id INTEGER PRIMARY KEY, account_id INTEGER, object_type TEXT,
+                                    object_id TEXT, change_type TEXT);
+             CREATE TABLE dav_contact_jmap_only(change_id INTEGER PRIMARY KEY);",
         )?;
         let raw = "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Example\r\nEND:VCARD\r\n";
         let broken = json!({
@@ -376,10 +399,19 @@ mod recovery_tests {
             "mix:davColumnOrder":"old", "mix:davPendingMembers":{"urn:uuid:a":"a","bad":0},
             "mix:davPreviousETag":{"tag":"old", "fingerprint":"old"}
         });
-        c.execute("INSERT INTO contacts VALUES('a',?1)", [broken.to_string()])?;
+        let id = Uuid::new_v4().to_string();
+        c.execute(
+            "INSERT INTO contacts(id,account_id,uid,data) VALUES(?1,1,'a',?2)",
+            params![id, broken.to_string()],
+        )?;
+        c.execute(
+            "INSERT INTO contacts(id,account_id,uid,data) VALUES(?1,1,'b',?2)",
+            params![Uuid::new_v4().to_string(), json!({"mix:davPendingMembers":"old"}).to_string()],
+        )?;
+        let changes = || c.query_row("SELECT count(*) FROM changelog", [], |r| r.get::<_, i64>(0));
         repair_contact_metadata(&c)?;
         let saved = || {
-            c.query_row("SELECT data FROM contacts WHERE id='a'", [], |r| {
+            c.query_row("SELECT data FROM contacts WHERE uid='a'", [], |r| {
                 r.get::<_, String>(0)
             })
         };
@@ -387,9 +419,11 @@ mod recovery_tests {
             serde_json::from_str::<Value>(&saved()?)?,
             json!({"mixos:rawVCard":raw,"mix:davPendingMembers":{"urn:uuid:a":"a"}})
         );
-        c.execute("UPDATE contacts SET data=?1", [broken.to_string()])?;
+        assert_eq!(changes()?, 1);
+        c.execute("UPDATE contacts SET data=?1 WHERE uid='a'", [broken.to_string()])?;
         repair_contact_metadata(&c)?;
         assert_eq!(saved()?, broken.to_string());
+        assert_eq!(changes()?, 1);
         Ok(())
     }
 
