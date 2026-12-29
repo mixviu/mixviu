@@ -164,6 +164,10 @@ $object = $s.evaluate($mail_check, {folder: "inbox", counts: {unread: {deep: 1}}
 same("an object is not kept", $object, {matched: false, dirty: true, stored: {"topic:one": {}}})
 same("a plain value after an object is first sight", $s.evaluate($mail_check, {folder: "inbox", counts: {unread: 2}}, "one", $object.stored), {matched: false, dirty: true, stored: {"topic:one": {"counts.unread": 2}}})
 same("input untouched", $first.stored["topic:one"]["counts.unread"], 1)
+$list = {kind: "match", when: [{path: "items", op: "changed"}]}
+$seen = $s.evaluate($list, {items: [1]}, "one", {})
+same("a list is no scalar: never changed, never kept", [$seen, $s.evaluate($list, {items: [2]}, "one", $seen.stored)],
+  [{matched: false, stored: {}, dirty: false}, {matched: false, stored: {}, dirty: false}])
 $twice = {when: [$mail_check.when[1], $mail_check.when[1]]}
 same("same snapshot for duplicate paths", $s.evaluate($twice, $event, "one", $typed.stored).matched, true)
 same("no list index", $s.evaluate({when: [{path: "a.0", op: "eq", value: 1}]}, {a: [1]}, nil, {}).matched, false)
@@ -239,6 +243,10 @@ same("new incarnation", $s.freshness($body, merge($body, {incarnation: "two"})),
 $reordered = {revision: "10", incarnation: "one", values: merge({"scouts.new-mail.title": "New mail"}, $body.values)}
 $reordered.values["scouts.new-mail.check"] = {when: $mail_check.when, kind: "match"}
 same("reordered body", $s.difference($body, $reordered), {added: [], changed: [], removed: []})
+$spelled = $body
+$spelled.values["scouts.disk-low.enabled"] = true
+$spelled.values["scouts.disk-low.goal"] = ""
+same("a default written out is no change", $s.difference($body, $spelled), {added: [], changed: [], removed: []})
 $reordered.values["scouts.disk-low.schedule.every_s"] = "300"
 same("one leaf changes one Scout", $s.difference($body, $reordered), {added: [], changed: ["disk-low"], removed: []})
 same("added and removed", $s.difference($body, {values: {"scouts.other.title": "Other"}}),
@@ -266,6 +274,13 @@ same("model history excludes content", $s.history_row($ts, "example", 4, "model_
   {profile: "local", model: "m", bytes: 12, sources: ["example.disk", {reply: "private"}],
     result: {text: "private"}, prompt: "private"}).data,
   {profile: "local", model: "m", bytes: 12, sources: ["example.disk"]})
+same("history takes no written text", $s.history_row($ts, "example", 5, "finding", "event", "r1",
+  {scout: "disk-low", finding: "The disk is nearly full", result: "line\nline", verb: repeat("a", 129),
+    error_code: "", sources: ["example.disk", "a private reply"]}).data,
+  {scout: "disk-low", sources: ["example.disk"]})
+same("history takes ids, times and model names", $s.history_row($ts, "example", 6, "proposed", "event", "r1",
+  {finding: "f-12", expires_at: $ts, model: "vendor/model-1.5:latest", verb: "example.disk"}).data,
+  {finding: "f-12", expires_at: $ts, model: "vendor/model-1.5:latest", verb: "example.disk"})
 
 $failed = filter($results, fn($r) = not $r.ok)
 print(to_string(len($results) - len($failed)) .. "/" .. to_string(len($results)) .. " passed")
