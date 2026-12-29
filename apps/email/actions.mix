@@ -41,6 +41,9 @@ fn registry($s)
   $allowed=$s.composable==true and $s.dialog==nil and $s.form==nil
   push($out,{id:"email.message.new",label:"New Email",enabled:$allowed,shortcut:nil,palette:true,class:"intent",menu:"File"})
   $chat=$s.chat ?? {}
+  if $chat.send then
+    push($out,{id:"mail.chat",label:"Chat",enabled:$s.reading==true and $s.dialog==nil and $s.form==nil,palette:false,class:"intent"})
+  end
   if $chat.read or $chat.offered then
     for $command in [
       ["email.chat.open","Open Chat","read"],["email.chat.new","New Chat","send"],

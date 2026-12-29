@@ -172,6 +172,8 @@ verify_scene("ordinary mail")
 $cap="https://mixviu.ai/jmap/chat"
 $wire_sessions.a.raw.capabilities[$cap]={version:1}
 $wire_sessions.a.raw.accounts.a.accountCapabilities[$cap]={maySend:true}
+check(email_scene_model().reader_actions[2].id=="mail.chat","Chat beside Reply")
+check(len(keys($wire_pending))==0,"drawing the reader must not look up the sender")
 $slot=$chat.key("a","chat-a")
 $chat_state.active=$slot
 $chat_state.panes[$slot]=merge($chat.pane("a","chat-a","person@example.com"),{available:true,loaded:true,draft:"A draft",jump:1})

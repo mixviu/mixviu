@@ -164,6 +164,10 @@ fn surface_model($m)
   $can_read=action_context().reading and $mail_form==nil and $chrome.dialog==nil
   $m.reader_actions=map([{id:"mail.reply",label:"Reply",icon:"reply"},{id:"mail.reply_all",label:"Reply All",icon:"reply-all"},{id:"mail.forward",label:"Forward",icon:"forward"},{id:"mail.delete",label:"Delete",icon:"trash"}],fn($a)=merge($a,{enabled:$can_read}))
   $m.reader_actions=concat(slice($m.reader_actions,0,1),[{id:"reply-options",label:"",icon:"chevron-down",enabled:$can_read,children:map([{id:"mail.reply_quoted",label:"Reply with quote"},{id:"mail.reply_unquoted",label:"Reply without quote"},{id:"mail.reply_all_quoted",label:"Reply All with quote"},{id:"mail.reply_all_unquoted",label:"Reply All without quote"}],fn($a)=merge($a,{enabled:$can_read}))}],slice($m.reader_actions,1,3),[{separator:true}],slice($m.reader_actions,3))
+  if $chat_view.availability($wire_sessions[$active]).send then
+    $across={id:"mail.chat",label:"Chat",icon:"message-square",enabled:$can_read and message_peer(wire_entry($active),$opened)!=""}
+    $m.reader_actions=concat(slice($m.reader_actions,0,2),[$across],slice($m.reader_actions,2))
+  end
   $m.selection_toolbar=selection_count()>1;$m.values["selection-line"]=if $bulk_fetches[$active]!=nil then "Fetching "..grouped($bulk_fetches[$active].expected).."…" else "Applies to "..grouped(selection_count()).." selected" end
   $m.no_message=$message==nil;$m.message_subject=$opened.subject ?? "";$m.message_from="From: "..address_display(($opened.from ?? [])[0]);$m.message_to="To: "..join(map($opened.to ?? [],fn($a)=$a.email),", ")
   $m.values["message-body"]=reader_shown($opened.text ?? $opened.html ?? $opened.unshown ?? "This email has no body.");$m.values["message-markdown"]=reader_shown($opened.text ?? "")
