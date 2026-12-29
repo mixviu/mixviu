@@ -368,9 +368,8 @@ pub fn preserve_unmapped(previous: &str, incoming: &str) -> String {
     let extra: Vec<_> = old
         .lines()
         .filter(|line| {
-            ContentLine::parse(line).is_some_and(|line| {
-                unmapped(&line) && !names.contains(&line.name)
-            })
+            ContentLine::parse(line)
+                .is_some_and(|line| unmapped(&line) && !names.contains(&line.name))
         })
         .collect();
     if extra.is_empty() {
@@ -394,9 +393,21 @@ fn unmapped(line: &ContentLine<'_>) -> bool {
     map_property(&line.name).is_none()
         && !matches!(
             line.name.as_str(),
-            "BEGIN" | "END" | "VERSION" | "UID" | "FN" | "N" | "KIND" | "MEMBER"
-                | "X-ADDRESSBOOKSERVER-KIND" | "X-ADDRESSBOOKSERVER-MEMBER" | "CATEGORIES"
-                | "LANGUAGE" | "PRODID" | "CREATED" | "REV"
+            "BEGIN"
+                | "END"
+                | "VERSION"
+                | "UID"
+                | "FN"
+                | "N"
+                | "KIND"
+                | "MEMBER"
+                | "X-ADDRESSBOOKSERVER-KIND"
+                | "X-ADDRESSBOOKSERVER-MEMBER"
+                | "CATEGORIES"
+                | "LANGUAGE"
+                | "PRODID"
+                | "CREATED"
+                | "REV"
         )
 }
 
@@ -407,7 +418,10 @@ fn replace_unmapped(stored: &str, incoming: &str) -> String {
     let mut replacements = Vec::new();
     for raw in view.lines() {
         if let Some(line) = ContentLine::parse(raw).filter(unmapped) {
-            by_name.entry(line.name).or_default().push_back(replacements.len());
+            by_name
+                .entry(line.name)
+                .or_default()
+                .push_back(replacements.len());
             replacements.push(Some(raw));
         }
     }
@@ -561,10 +575,19 @@ fn replace_view_lines(
     let has_hidden_name_fields = version == Version::V4 && view_version == Version::V3;
     let source = unfold(stored);
     let view = unfold(incoming);
-    let prior: Vec<_> = source.lines().enumerate().filter_map(|(i, raw)| {
-        Some((i, ContentLine::parse(raw)?))
-    }).filter(|(_, line)| select(line)).skip(skip).collect();
-    let next: Vec<_> = view.lines().filter_map(ContentLine::parse).filter(&select).skip(skip).collect();
+    let prior: Vec<_> = source
+        .lines()
+        .enumerate()
+        .filter_map(|(i, raw)| Some((i, ContentLine::parse(raw)?)))
+        .filter(|(_, line)| select(line))
+        .skip(skip)
+        .collect();
+    let next: Vec<_> = view
+        .lines()
+        .filter_map(ContentLine::parse)
+        .filter(&select)
+        .skip(skip)
+        .collect();
     let render = |line: &ContentLine<'_>, version| {
         if unmapped(line) {
             format!("{}:{}", line.header, line.value)
@@ -585,13 +608,19 @@ fn replace_view_lines(
         let key = |line: &ContentLine<'_>| match stage {
             0 => Some(render(line, view_version)),
             1 => Some(line.header.to_owned()),
-            _ if complete || counts.get(line.name.as_str()) == Some(&1)
-                || (has_hidden_name_fields && line.name == "N") => Some(line.name.clone()),
+            _ if complete
+                || counts.get(line.name.as_str()) == Some(&1)
+                || (has_hidden_name_fields && line.name == "N") =>
+            {
+                Some(line.name.clone())
+            }
             _ => None,
         };
         let mut candidates: HashMap<_, VecDeque<_>> = HashMap::new();
         for (i, (_, line)) in prior.iter().enumerate() {
-            if !claimed[i] && let Some(key) = key(line) {
+            if !claimed[i]
+                && let Some(key) = key(line)
+            {
                 candidates.entry(key).or_default().push_back(i);
             }
         }

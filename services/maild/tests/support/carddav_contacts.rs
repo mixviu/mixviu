@@ -370,12 +370,21 @@ async fn type_parameters_keep_required_quotes_across_versions() {
     let view = convert_version(&raw, Version::V4);
     assert!(view.lines().any(|line| line == old), "{view}");
     let edit = "EMAIL;TYPE=\"c;d\",\"e,f\",home:x@example.com";
-    let response = put_matched(&f, &endpoint, &created.headers()["etag"], view.replace(old, edit)).await;
+    let response = put_matched(
+        &f,
+        &endpoint,
+        &created.headers()["etag"],
+        view.replace(old, edit),
+    )
+    .await;
     assert_eq!(response.status(), 204);
     assert_ne!(response.headers()["etag"], created.headers()["etag"]);
     let saved = get(&f, &endpoint).await;
     assert!(saved.lines().any(|line| line == edit), "{saved}");
-    assert_eq!(card(&f, "quoted-type").await["emails"]["default"]["address"], "x@example.com");
+    assert_eq!(
+        card(&f, "quoted-type").await["emails"]["default"]["address"],
+        "x@example.com"
+    );
 }
 
 #[tokio::test]
@@ -385,10 +394,13 @@ async fn alternate_name_keeps_hidden_fields_after_a_parameter_edit() {
     let b = book(&f).await;
     for (uid, guarded) in [("guarded-name", true), ("unguarded-name", false)] {
         let endpoint = url(&f, &b, uid);
-        let raw = format!("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:{uid}\r\nFN:Example\r\nN:Example;Main;;;\r\nN;LANGUAGE=fr:Exemple;Second;;;;Cache;\r\nN;LANGUAGE=de:Beispiel;Dritte;;;;Versteckt;\r\nEND:VCARD\r\n");
+        let raw = format!(
+            "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:{uid}\r\nFN:Example\r\nN:Example;Main;;;\r\nN;LANGUAGE=fr:Exemple;Second;;;;Cache;\r\nN;LANGUAGE=de:Beispiel;Dritte;;;;Versteckt;\r\nEND:VCARD\r\n"
+        );
         let created = put(&f, &endpoint, raw.clone()).await;
         assert_eq!(created.status(), 201);
-        let view = convert_version(&raw, Version::V3).replace("LANGUAGE=fr:Exemple;Second", "LANGUAGE=it:Esempio;Altro");
+        let view = convert_version(&raw, Version::V3)
+            .replace("LANGUAGE=fr:Exemple;Second", "LANGUAGE=it:Esempio;Altro");
         let response = if guarded {
             put_matched(&f, &endpoint, &created.headers()["etag"], view).await
         } else {
@@ -396,8 +408,14 @@ async fn alternate_name_keeps_hidden_fields_after_a_parameter_edit() {
         };
         assert_eq!(response.status(), 204);
         let saved = get(&f, &endpoint).await;
-        assert!(saved.contains("N;LANGUAGE=it:Esempio;Altro;;;;Cache;\r\n"), "{saved}");
-        assert!(saved.contains("N;LANGUAGE=de:Beispiel;Dritte;;;;Versteckt;\r\n"), "{saved}");
+        assert!(
+            saved.contains("N;LANGUAGE=it:Esempio;Altro;;;;Cache;\r\n"),
+            "{saved}"
+        );
+        assert!(
+            saved.contains("N;LANGUAGE=de:Beispiel;Dritte;;;;Versteckt;\r\n"),
+            "{saved}"
+        );
         assert!(!saved.contains("LANGUAGE=fr"), "{saved}");
     }
 }
@@ -408,15 +426,30 @@ async fn unguarded_cross_version_edits_replace_only_their_counterparts() {
     let b = book(&f).await;
     let endpoint = url(&f, &b, "raw-edit");
     let prefix = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:raw-edit\r\nFN:Example\r\nN:Example;;;;\r\n";
-    let original = format!("{prefix}PHOTO;ENCODING=b:AAAA\r\nFN;LANGUAGE=fr:Ancien\r\nFN;LANGUAGE=de:Beispiel\r\nN;LANGUAGE=fr:Ancien;;;;\r\nX-FOO;P=1:old\r\nX-KEEP:yes\r\nEND:VCARD\r\n");
+    let original = format!(
+        "{prefix}PHOTO;ENCODING=b:AAAA\r\nFN;LANGUAGE=fr:Ancien\r\nFN;LANGUAGE=de:Beispiel\r\nN;LANGUAGE=fr:Ancien;;;;\r\nX-FOO;P=1:old\r\nX-KEEP:yes\r\nEND:VCARD\r\n"
+    );
     assert_eq!(put(&f, &endpoint, original).await.status(), 201);
     let view = prefix.replace("3.0", "4.0");
-    let incoming = format!("{view}PHOTO;ENCODING=b:BBBB\r\nFN;LANGUAGE=fr:Nouveau\r\nN;LANGUAGE=fr:Nouveau;;;;\r\nX-FOO;P=2:new\r\nX-NEW:here\r\nEND:VCARD\r\n");
+    let incoming = format!(
+        "{view}PHOTO;ENCODING=b:BBBB\r\nFN;LANGUAGE=fr:Nouveau\r\nN;LANGUAGE=fr:Nouveau;;;;\r\nX-FOO;P=2:new\r\nX-NEW:here\r\nEND:VCARD\r\n"
+    );
     assert_eq!(put(&f, &endpoint, incoming).await.status(), 204);
     let saved = get(&f, &endpoint).await;
-    for value in ["PHOTO;ENCODING=b:BBBB", "FN;LANGUAGE=fr:Nouveau", "FN;LANGUAGE=de:Beispiel",
-        "N;LANGUAGE=fr:Nouveau;;;;", "X-FOO;P=2:new", "X-KEEP:yes", "X-NEW:here"] {
-        assert_eq!(saved.lines().filter(|line| *line == value).count(), 1, "{saved}");
+    for value in [
+        "PHOTO;ENCODING=b:BBBB",
+        "FN;LANGUAGE=fr:Nouveau",
+        "FN;LANGUAGE=de:Beispiel",
+        "N;LANGUAGE=fr:Nouveau;;;;",
+        "X-FOO;P=2:new",
+        "X-KEEP:yes",
+        "X-NEW:here",
+    ] {
+        assert_eq!(
+            saved.lines().filter(|line| *line == value).count(),
+            1,
+            "{saved}"
+        );
     }
     for value in ["AAAA", "Ancien", "X-FOO;P=1"] {
         assert!(!saved.contains(value), "{saved}");
@@ -429,14 +462,31 @@ async fn exact_etag_replaces_sent_unknown_properties_across_versions() {
     let b = book(&f).await;
     let endpoint = url(&f, &b, "extensions");
     let start = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:extensions\r\nFN:Example\r\nN:;;;;\r\n";
-    let created = put(&f, &endpoint, format!("{start}X-FOO:old\r\nX-FOO:other\r\nX-KEEP:present\r\nEND:VCARD\r\n")).await;
+    let created = put(
+        &f,
+        &endpoint,
+        format!("{start}X-FOO:old\r\nX-FOO:other\r\nX-KEEP:present\r\nEND:VCARD\r\n"),
+    )
+    .await;
     assert_eq!(created.status(), 201);
     let view = start.replace("3.0", "4.0");
-    let changed = put_matched(&f, &endpoint, &created.headers()["etag"], format!("{view}X-FOO:new\r\nEND:VCARD\r\n")).await;
+    let changed = put_matched(
+        &f,
+        &endpoint,
+        &created.headers()["etag"],
+        format!("{view}X-FOO:new\r\nEND:VCARD\r\n"),
+    )
+    .await;
     assert_eq!(changed.status(), 204);
     assert_ne!(changed.headers()["etag"], created.headers()["etag"]);
     let saved = get(&f, &endpoint).await;
-    assert_eq!(saved.lines().filter(|line| line.starts_with("X-FOO")).collect::<Vec<_>>(), ["X-FOO:new"]);
+    assert_eq!(
+        saved
+            .lines()
+            .filter(|line| line.starts_with("X-FOO"))
+            .collect::<Vec<_>>(),
+        ["X-FOO:new"]
+    );
     assert!(saved.contains("X-KEEP:present\r\n"));
 }
 
@@ -635,9 +685,11 @@ async fn projection_upgrade_discards_preexisting_remembered_etags() {
     let supplied = etag::strong(b"client-supplied tag");
     {
         let c = db.conn.lock().unwrap();
-        c.execute("DELETE FROM dav_contact_jmap_only WHERE change_id=0", []).unwrap();
+        c.execute("DELETE FROM dav_contact_jmap_only WHERE change_id=0", [])
+            .unwrap();
         for (uid, original) in [("tag-plain", &simple), ("tag-rich", &rich)] {
-            let rendered = vcard::contact_to_vcf(uid, Some("Example"), None, None, original).unwrap();
+            let rendered =
+                vcard::contact_to_vcf(uid, Some("Example"), None, None, original).unwrap();
             let mut data = original.clone();
             data[etag::PREVIOUS_CONTACT_ETAG] = json!({
                 "tag":supplied, "fingerprint":etag::strong(rendered.as_bytes())
@@ -646,14 +698,22 @@ async fn projection_upgrade_discards_preexisting_remembered_etags() {
                 rusqlite::params![uuid::Uuid::new_v4().to_string(), b, uid, data.to_string()]).unwrap();
         }
     }
-    let tag = |uid| f.client.get(url(&f, &b, uid)).basic_auth("alice@example.com", Some("password")).send();
+    let tag = |uid| {
+        f.client
+            .get(url(&f, &b, uid))
+            .basic_auth("alice@example.com", Some("password"))
+            .send()
+    };
     assert_eq!(tag("tag-rich").await.unwrap().headers()["etag"], supplied);
     let legacy = etag::legacy_for_contact("tag-plain", Some("Example"), None, None, &simple);
     let rendered = vcard::contact_to_vcf("tag-rich", Some("Example"), None, None, &rich).unwrap();
     for _ in 0..2 {
         db.migrate().await.unwrap();
         assert_eq!(tag("tag-plain").await.unwrap().headers()["etag"], legacy);
-        assert_eq!(tag("tag-rich").await.unwrap().headers()["etag"], etag::strong(rendered.as_bytes()));
+        assert_eq!(
+            tag("tag-rich").await.unwrap().headers()["etag"],
+            etag::strong(rendered.as_bytes())
+        );
     }
 }
 

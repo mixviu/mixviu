@@ -181,11 +181,13 @@ pub(super) fn migrate_carddav(c: &Connection) -> Result<()> {
 
 fn repair_contact_metadata(c: &Connection, projection_done: bool) -> Result<()> {
     // Before row 0, clients could have supplied a correctly shaped tag.
-    if projection_done && c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM dav_contact_jmap_only WHERE change_id=?1)",
-        [CONTACT_METADATA_REPAIRED],
-        |row| row.get::<_, bool>(0),
-    )? {
+    if projection_done
+        && c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM dav_contact_jmap_only WHERE change_id=?1)",
+            [CONTACT_METADATA_REPAIRED],
+            |row| row.get::<_, bool>(0),
+        )?
+    {
         return Ok(());
     }
     let mut last = None;

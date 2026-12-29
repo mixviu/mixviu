@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use super::{ContentLine, split_escaped, unfold};
 use super::properties::outside_quotes;
+use super::{ContentLine, split_escaped, unfold};
 use std::borrow::Cow;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -104,7 +104,11 @@ pub(super) fn project_property(line: &ContentLine<'_>, version: Version) -> Stri
                 if version == Version::V4 && value.eq_ignore_ascii_case("pref") {
                     preference = true;
                 } else {
-                    types.push(if value.contains([':', ';', ',']) { part } else { value });
+                    types.push(if value.contains([':', ';', ',']) {
+                        part
+                    } else {
+                        value
+                    });
                 }
             }
             if !types.is_empty() {
