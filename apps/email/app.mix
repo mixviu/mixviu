@@ -216,6 +216,9 @@ fn apply_email($id,$origin,$args={})
     if starts_with($id,"email.chat.") or $id=="email.list.show" then return wire_refuse("DISABLED",$found[0].reason) end
     return {rc:10,body:{error_code:"DISABLED",message:"That command cannot run now"}}
   end
+  if $id=="email.message.new" then return message_new(merge({way:"email"},$args)) end
+  if $id=="email.chat.new" and $args.to==nil then return message_new({way:"chat"}) end
+  if $id=="mail.compose" and not $fixture then return message_new({}) end
   if starts_with($id,"email.chat.") or $id=="email.list.show" then return chat_owner_command($id,$args) end
   if $id=="file.quit" or $id=="compose.close" then return composer_quit()
   elif $id=="file.accounts" then
@@ -347,6 +350,7 @@ end
 on viu.timer
   $a=$event.args.value
   if starts_with($a.kind ?? "","push-") then push_dispatch("timer",$a,time());return end
+  if $a.kind=="message-check" then message_timer($a);publish_email();return end
   if $a.kind=="chat-wait" then chat_owner_update(merge($a,{kind:"timer"}));publish_email();return end
   if $a.kind=="chat-events" then chat_live_timer($a);return end
   if $a.kind=="chat-files" then chat_moves_pump();publish_email();return end
@@ -388,7 +392,7 @@ on viu.window.focused
 end
 on chat.intent
   $chat_intent_receipt=chat_owner_intent($event.args)
-  if $chat_intent_receipt.rc==0 then publish_email() end
+  if $chat_intent_receipt.rc==0 or $chat_state.form!=nil then publish_email() end
   reply($chat_intent_receipt.rc,json_encode($chat_intent_receipt.body))
 end
 on viu.files.dropped
@@ -614,6 +618,9 @@ fn chat_bus($command,$args)
   $out=chat_owner_command($command,$args)
   publish_email()
   reply($out.rc,json_encode($out.body))
+end
+on email.message.new
+  chat_bus("email.message.new",$event.args)
 end
 on email.chat.open
   chat_bus("email.chat.open",$event.args)

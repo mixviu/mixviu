@@ -510,6 +510,7 @@ fn sent($p,$body)
   $made=type($body.reason)!="string"
   $leaving=$p.pending.leaving==true and $made
   $change=$p.pending.membership==true
+  $p.message_form=nil
   $p=adopt($p,$body.chatId)
   $p.sent_files=nil
   $p.mutation=nil
@@ -585,7 +586,10 @@ fn refused($p,$q,$code)
     $p.pending.state=if $p.pending.uncertain then "unknown" else "failed" end
     $p.pending.local_only=$p.pending.seq==nil and not $p.pending.uncertain
     $p.mutation=nil
-    if $p.group and $p.id==nil and $p.pending.local_only then
+    if $p.message_form!=nil and $p.pending.local_only then
+      $p.start_note=$groups.lookup_note($code)
+      $p.pending=nil
+    elif $p.group and $p.id==nil and $p.pending.local_only then
       -- A definite refusal returns to the addresses. A lost answer must
       -- keep its exact request instead, including the original line ID.
       $p.start_note=$groups.lookup_note($code)
@@ -951,6 +955,29 @@ fn update_pane($s,$e,$now)
       $s=$next.state
       $effects=$next.effects
     end
+  elif $kind=="message_chat" and $s.form!=nil then
+    -- Reuse the standing chat or the existing provisional slot. A draft
+    -- already there (including its files) belongs to the chat box alone.
+    $form=$s.form
+    $s.serial=$s.serial+1
+    $s.form.ticket=$s.serial
+    $s.form.to=join($form.choice.emails,", ")
+    $opened=form_step($s,{kind:"answer",ticket:$s.serial,result:{rc:0,body:$form.route}},[])
+    $slot=$opened.state.active
+    $p=$opened.state.panes[$slot ?? ""]
+    if $opened.state.form!=nil or $p==nil or $p.pending!=nil or $p.mutation!=nil or $p.left or $p.group and type($form.choice.to)!="list" then
+      $s.form=merge($form,{note:"Finish the previous line or check the chat."})
+      return {state:$s,effects:[{kind:"publish"}]}
+    end
+    $s=$opened.state
+    $line=submit(merge($p,{available:true,draft:"",files:[]}),false,{text:$form.text,lineId:$e.lineId},$now)
+    if $line.pending==nil then
+      $s.form=merge($form,{note:"Can’t send this line."})
+    else
+      $s.panes[$slot].pending=$line.pending
+      $s.panes[$slot].mutation="send"
+      $s.panes[$slot].message_form=$form
+    end
   elif $kind=="write_email" and $s.form!=nil then
     push($effects,{kind:"request",op:"write-email",account:$s.form.account,to:trim($s.form.to),topic:$s.form.topic,text:""})
   elif contains(["new","new_input","new_submit"],$kind) or ($kind=="answer" and $e.slot==nil) then
@@ -991,10 +1018,16 @@ fn update_pane($s,$e,$now)
       if $p.start_note!=nil then
         if $slot==$s.active and $s.form==nil then
           $s.serial=$s.serial+1
-          $s.form={account:$p.account,instance:$s.serial,to:$p.to,topic:$p.topic,parentId:$p.parentId,ticket:nil,note:$p.start_note,refused:$slot}
+          if $p.message_form!=nil then
+            $s.form=merge($p.message_form,{instance:$s.serial,note:$p.start_note})
+          else
+            $s.form={account:$p.account,instance:$s.serial,to:$p.to,topic:$p.topic,parentId:$p.parentId,ticket:nil,note:$p.start_note,refused:$slot}
+          end
         else
+          if $p.message_form!=nil then $p.draft=join(filter([$p.message_form.text,$p.draft],fn($v)=$v!=""),"\n") end
           $p.note=$p.start_note
         end
+        $p.message_form=nil
         $p.start_note=nil
       end
       if $p.left and $p.self==nil and $s.address!=nil then $p.self={me:true,email:$s.address} end

@@ -8,6 +8,7 @@
 -- lint: globals chat_owner_close chat_owner_session chat_owner_answer chat_owner_forget preview_completed config_migrate_start config_migrate_finish composer_reconcile
 -- lint: globals composer_sent composer_suggest_completed reader_transfer_completed composer_open gold_rows compact_date reader_text
 -- lint: globals selection_targets selection_notice selection_mail_id selection_rows selection_folder chat_owner_read_current
+-- lint: globals message_sent message_suggested
 -- lint: globals chat_live_finished chat_live_ready push_sync push_eligible
 $account_policy=require("accounts.mix")
 $argument_policy=require("arguments.mix")
@@ -50,8 +51,8 @@ fn wire_schedule($command,$args,$event,$purpose)
   $settings=contains(["email.account.set","email.account.remove","email.account.default","email.account.password.set","email.account.migrate"],$command)
   if $settings then $purpose="settings" end
   if $command=="email.send" then
-    $args._compose_owner=$purpose=="compose-send"
-    if $purpose!="compose-send" then $args=delete($args,"attempt") end
+    $args._compose_owner=contains(["compose-send","message-send"],$purpose)
+    if not $args._compose_owner then $args=delete($args,"attempt") end
   end
   $id=$argument_policy.text($args,"account") ?? $active;$entry=wire_entry($id)
   if $command=="email.account.connect" then $id=$argument_policy.required($args,"id");$entry=wire_entry($id) end
@@ -109,7 +110,7 @@ fn wire_schedule($command,$args,$event,$purpose)
   if contains(["events","contacts"],$purpose) then $wire_pim_targets[$id.."/"..$purpose]=$job end
   if $command=="email.open" then
     if $id!=$active then surface_account($id) end
-    if $wire_chat_view.availability($wire_sessions[$id]).read then chat_owner_close() end
+    if $wire_chat_owner or $wire_chat_view.availability($wire_sessions[$id]).read then chat_owner_close() end
     $owner.mailbox=$box;$wire_open_targets[$id]=$job
   end
   $owner.session=if $command=="email.account.connect" then nil else $wire_sessions[$id] end
@@ -329,6 +330,7 @@ fn wire_pump()
       if $job.args._push_epoch!=nil then push_finished($job.args._push_epoch) end
       wire_boxes_lost($job,"The account reconnected")
       if $job.purpose=="bulk-ids" then wire_stop_selecting($job.account) end
+      if $job.purpose=="message-send" then message_sent($job.args,{rc:10,body:{message:"The account changed."}}) end
       if $job.purpose=="preview" then preview_completed($job,{rc:10,body:{message:"The account changed"}}) end
       if $job.purpose=="chat-pane" then chat_owner_answer($job.args.request,nil) end
       if $job.purpose=="chat-live" then chat_live_finished($job.args,nil,$job.sequence) end
@@ -364,6 +366,7 @@ fn wire_pump()
       if $job.command=="email.account.connect" then wire_retry_later($job.account) end
       if $job.args._push_epoch!=nil then push_finished($job.args._push_epoch) end
       wire_boxes_lost($job,"Mail worker unavailable")
+      if $job.purpose=="message-send" then message_sent($job.args,{rc:10,body:{message:"Couldn’t start sending."}}) end
       if $job.command=="email.account.connect" then $wire_views[$job.account]={state:"failed",error:"Mail worker unavailable",has_password:true} end
       if $job.purpose=="chat-pane" then chat_owner_answer($job.args.request,nil) end
       if $job.purpose=="chat-live" then chat_live_finished($job.args,nil,$job.sequence) end
@@ -463,6 +466,8 @@ fn wire_apply_completed($d)
     chat_owner_answer($job.args.request,if wire_current($job) and $d.rc==0 then $answer else nil end)
     return
   end
+  if $job.purpose=="message-send" then message_sent($job.args,$answer) end
+  if $job.purpose=="message-suggest" and wire_current($job) then message_suggested($job.args,$answer) end
   if $job.purpose=="preview" then preview_completed($job,$answer);return end
   if not wire_current($job) then
     wire_boxes_lost($job,"The account reconnected")

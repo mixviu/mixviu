@@ -9,6 +9,8 @@ $owned_chat_scene=require("chat-scene.mix")
 $owned_chat_view=require("chat-view.mix")
 $owned_chat_live=require("chat-live.mix")
 $owned_chat_files=require("chat-files.mix")
+-- lint: ignore MIX-W2401
+include "message.mix"
 $chat_state=$owned_chat.new()
 $wire_chat_owner=true
 $chat_live={account:nil,epoch:nil,queued:{},armed:false,running:nil,refresh:false}
@@ -16,6 +18,7 @@ $chat_shown=false
 $chat_moves={waiting:[],running:{}}
 
 fn chat_owner_visible()
+  if ($chat_state.form ?? {}).key!=nil then return $chat_state.form.account==$active and $mode=="mail" end
   $slot=$chat_state.active ?? ""
   $account=($chat_state.panes[$slot] ?? {}).account ?? ($chat_state.form ?? {}).account
   if $chat_state.form==nil and ($chat_state.panes[$slot] ?? {}).group and not $owned_chat_view.availability($wire_sessions[$active]).groups then return false end
@@ -322,16 +325,25 @@ fn chat_live_finished($request,$answer,$sequence)
   chat_live_ready()
 end
 fn chat_owner_answer($request,$result)
+  if $request.purpose=="message" then
+    if ($chat_state.form ?? {}).ticket==$request.ticket then message_route($result) end
+    return
+  end
   chat_owner_update({kind:"answer",slot:$request.slot,ticket:$request.ticket,result:$result})
 end
 fn chat_owner_close()
+  message_keep()
   if $chat_state.active!=nil or $chat_state.form!=nil then chat_owner_update({kind:"close"}) end
 end
 fn chat_owner_forget($account)
   global $chat_state
+  global $message_drafts
   chat_moves_forget($account)
   if (($chat_state.panes[$chat_state.active ?? ""] ?? {}).account==$account or ($chat_state.form ?? {}).account==$account) then
     chat_owner_close()
+  end
+  for $key in keys($message_drafts)
+    if $message_drafts[$key].account==$account then $message_drafts=delete($message_drafts,$key) end
   end
   for $slot in keys($chat_state.panes)
     if $chat_state.panes[$slot].account==$account then $chat_state.panes=delete($chat_state.panes,$slot) end
@@ -355,6 +367,7 @@ fn chat_owner_open($id,$match=nil)
   if (($cached ?? {}).group or ($row ?? {}).kind=="group") and not $owned_chat_view.availability($wire_sessions[$active]).groups then
     return wire_refuse("DISABLED","This account can’t open a group chat.")
   end
+  message_keep()
   chat_owner_update({kind:"open",account:$active,chatId:$id,matchSeq:$match,parentId:($row ?? {}).parentId})
   chat_owner_session($active)
   chat_owner_update({kind:"focus",focused:true})
@@ -365,6 +378,7 @@ fn chat_owner_intent($input)
   -- $event belongs to the host inside a handler, and is read-only there.
   $act=$owned_chat_scene.intent($chat_state,$input)
   if $act==nil then return wire_refuse("INVALID_ARGUMENT","Unknown chat action.") end
+  if ($chat_state.form ?? {}).key!=nil then return message_intent($act) end
   if $act.kind=="parent" then return chat_owner_command("email.chat.open",{id:$act.id,account:$active}) end
   if contains(["submit","member_add","confirm_change"],$act.kind) then $act.lineId=uuid() end
   chat_owner_update($act)
@@ -434,6 +448,7 @@ fn chat_owner_new($args)
   $mode="mail"
   $mail_selection=[];$mail_focus=nil;$mail_everything=false
   selection_cancel($active)
+  message_keep()
   chat_owner_update({kind:"new",account:$active,parentId:$args.parentId})
   chat_owner_session($active)
   if $to!="" or $topic!="" then chat_owner_update({kind:"new_input",to:$to,topic:$topic}) end
@@ -478,6 +493,7 @@ fn chat_owner_command($command,$args)
   global $mail_selection,$mail_focus,$mode
   if type($args)!="map" then return wire_refuse("INVALID_ARGUMENT","Arguments must be an object.") end
   if $args.account!=nil and (type($args.account)!="string" or $args.account!=$active) then return wire_refuse("INVALID_ARGUMENT","Select that account first.") end
+  if $command=="email.message.new" then return message_new($args) end
   if $command=="email.list.show" then return surface_list_show($args.show) end
   if $command=="email.chat.new" then return chat_owner_new($args) end
   if $command=="email.chat.open" then
