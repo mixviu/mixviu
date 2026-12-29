@@ -578,9 +578,11 @@ impl Outgoing {
                 let (account, key) = (self.sender.account, &self.peer.key);
                 let addresses = &self.addresses;
                 let to = addresses.theirs.as_deref().unwrap_or(&self.peer.address);
+                // The key finds a chat with the mailbox itself. For an alias that
+                // would tell the sender which mailbox is behind it.
                 let retry = self.store.chat_for_first_line(
                     account,
-                    Some(key),
+                    addresses.theirs.is_none().then_some(key.as_str()),
                     &args.topic,
                     &self.line_id,
                     to,

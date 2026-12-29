@@ -116,6 +116,30 @@ async fn chat_first_line_replays_a_receipt_before_the_sender_state_commits() {
 }
 
 #[tokio::test]
+async fn chat_used_line_id_does_not_show_the_mailbox_behind_an_alias() {
+    let f = Fixture::new().await;
+    both_aliases(&f).await;
+    let carol_alias = "carol@example.net";
+    create_account(&f.db, "carol@example.com");
+    alias(&f, carol_alias, &["carol@example.com"], true).await;
+    for topic in ["", "Topic"] {
+        let mut request = start(BOB, "to the mailbox");
+        request["topic"] = json!(topic);
+        let original = f.send(f.alice, request.clone()).await;
+        // Bob's own alias answers as an alias of anybody else does.
+        for address in [BOB_ALIAS, carol_alias] {
+            request["to"] = json!(address);
+            let line = f.send(f.alice, request.clone()).await;
+            assert_eq!(line["state"], "delivered");
+            assert_ne!(line["chatId"], original["chatId"]);
+            assert_eq!(f.send(f.alice, request.clone()).await, line);
+        }
+        request["to"] = json!(BOB);
+        assert_eq!(f.send(f.alice, request).await, original);
+    }
+}
+
+#[tokio::test]
 async fn chat_get_checks_mailboxes_before_stored_alias_targets() {
     let f = Fixture::new().await;
     both_aliases(&f).await;
