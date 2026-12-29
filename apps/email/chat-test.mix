@@ -38,6 +38,9 @@ end
 fn running()
   return current().running
 end
+fn chat_last()
+  return $chat.last(current())
+end
 fn answer_to($q,$result)
   go({kind:"answer",slot:$q.slot,ticket:$q.ticket,result:$result})
 end
@@ -781,6 +784,75 @@ for $bad in [false,true]
   answer_ok(page("c",[line(1001),line(1002)],1002,false))
   equal([map(current().lines,fn($line)=$line.seq),current().upper,current().detached,current().note],[[1001,1002],nil,false,""])
 end
+-- Somebody sends far more than anybody reads. Scrolled up, the pane keeps its place and a limited list.
+fn rows($from,$to)
+  $out=[]
+  for $i=$from to $to push($out,line($i)) end
+  return $out
+end
+fn arrive($from,$to)
+  for $i=$from to $to notice($i) end
+  equal(running().args.seqs,[$from])
+  answer_ok({chatId:"c",pages:[page("c",[line($from)],$to)]})
+  if $from==$to then return nil end
+  equal(len(running().args.seqs),$to-$from)
+  answer_ok({chatId:"c",pages:map(running().args.seqs,fn($seq)=page("c",[line($seq)],$to))})
+  return nil
+end
+start()
+open_chat(rows(1,100),100)
+go({kind:"scroll",at_bottom:false,at_top:false})
+for $batch=0 to 9 arrive(101+$batch*50,150+$batch*50) end
+equal([len(current().lines),chat_last(),current().upper,current().detached],[301,301,301,true])
+equal([len(keys(current().arrivals)),shown().newer.properties.text,shown().has_newer],[100,"New lines (99+)",true])
+go({kind:"newer"})
+equal(running().args,{chatId:"c",limit:100})
+answer_ok(page("c",rows(501,600),600,true))
+equal([len(current().lines),chat_last(),current().detached,shown().has_newer],[100,600,false,false])
+
+-- At the end of the chat the list stays short and live, however many arrive.
+go({kind:"scroll",at_bottom:true,at_top:false})
+for $batch=0 to 9 arrive(601+$batch*50,650+$batch*50) end
+equal([len(current().lines),chat_last(),current().detached,len(keys(current().arrivals))],[100,1100,false,0])
+
+-- More changes than fit one request during an answer: one refresh, not a request for each.
+start()
+open_chat(rows(1,2),2)
+go({kind:"scroll",at_bottom:false,at_top:false})
+notice(3)
+for $i=4 to 67 notice($i) end
+equal([len(keys(current().events)),current().reload],[64,false])
+notice(68)
+equal([len(keys(current().events)),current().reload],[0,true])
+answer_ok({chatId:"c",pages:[page("c",[line(3)],68)]})
+answer_ok({list:[row("c",68,68)]})
+equal([running().purpose,running().args.after],["sync",0])
+answer_ok(page("c",rows(1,68),68))
+equal([len(current().lines),running()],[68,nil])
+
+-- A refresh that finds hundreds of lines stops once it has what the pane shows. My line that waits past that
+-- point was not in the pages, but it is not gone.
+fn refresh($bottom)
+  start()
+  open_chat(rows(1,100),1000)
+  go({kind:"scroll",at_bottom:$bottom,at_top:false})
+  $s.panes[$s.active].pending={lineId:"mine",seq:900,mine:true,text:"Mine",files:[],state:"failed",at_ms:$epoch}
+  notice(1000,"lines")
+  answer_ok({list:[row("c",1000,1000)]})
+  for $i=0 to 3
+    equal([running().purpose,running().args.after],["sync",$i*100])
+    answer_ok(page("c",rows($i*100+1,$i*100+100),1000,true))
+  end
+end
+refresh(false)
+equal([len(current().lines),current().upper,current().detached,current().scan,current().pending.lineId],[400,400,true,nil,"mine"])
+equal([shown().has_newer,running()],[true,nil])
+-- At the end of the chat it asks for the end instead.
+refresh(true)
+equal([running().args,current().scan,current().pending.lineId],[{chatId:"c",limit:100},nil,"mine"])
+answer_ok(page("c",rows(901,1000),1000,true))
+equal([len(current().lines),chat_last(),current().detached,running().args.seqs],[100,1000,false,[900]])
+
 -- A read mark that failed goes again once many lines changed.
 start()
 open_chat([line(1)],1)
