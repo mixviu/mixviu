@@ -48,6 +48,9 @@ pub(in crate::jmap) async fn people(
             let conn = conn
                 .lock()
                 .map_err(|_| anyhow!("account DB lock poisoned"))?;
+            if key.contains('@') {
+                return Ok(remote_person(&conn, key)?);
+            }
             Ok(member(&conn, "chat_key", key)?.map(|p| (p.address, p.name)))
         })?;
         let more = people.len() > limit;
@@ -55,6 +58,19 @@ pub(in crate::jmap) async fn people(
         Ok(json!({"accountId":account.to_string(),"people":people,"more":more}))
     })
     .await?
+}
+
+/// The address and name that a person of another server last gave.
+fn remote_person(
+    conn: &rusqlite::Connection,
+    key: &str,
+) -> rusqlite::Result<Option<(String, Option<String>)>> {
+    conn.query_row(
+        "SELECT address,name FROM chat_people WHERE full_key=?1",
+        [key],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
 }
 
 pub(super) fn error(kind: &str, description: &str) -> anyhow::Error {
@@ -108,6 +124,7 @@ async fn get(
     {
         return Err(error("requestTooLarge", "Too many chat IDs."));
     }
+    let rule = store.groups.settings.0.borrow().clone();
     let store = store.clone();
     let view = tokio::task::spawn_blocking(move || store.chat_rows(account, ids)).await??;
     let distinct_aliases: BTreeSet<_> = view
@@ -143,7 +160,9 @@ async fn get(
                 "SELECT id,email,chat_key,COALESCE(quota,0),allowed_recipients,name,
                     substr(password,1,1)='!' FROM accounts
                  WHERE chat_key IN (SELECT value FROM json_each(?1))
-                    OR email IN (SELECT value FROM json_each(?2)) OR id=?3",
+                    OR email IN (SELECT value FROM json_each(?2)) OR id=?3
+                 UNION ALL SELECT 0,address,full_key,0,NULL,name,last_answer IS 'gone'
+                 FROM chat_people WHERE full_key IN (SELECT value FROM json_each(?1))",
             )?
             .query_map(
                 params![
@@ -156,6 +175,7 @@ async fn get(
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let by_email: HashMap<_, _> = accounts
             .iter()
+            .filter(|member| !member.key.contains('@'))
             .map(|member| (member.address.as_str(), &member.key))
             .collect();
         let owner = |address: &str| {
@@ -220,7 +240,13 @@ async fn get(
             continue;
         }
         let peer = peers.get(key);
-        let can_chat = if let Some(peer) = peer {
+        let can_chat = if key.contains('@') {
+            peer.is_some_and(|p| !p.locked)
+                && !rule.unreadable
+                && rule
+                    .node(domain(key))
+                    .is_some_and(|node| rule.neighbours.contains(node))
+        } else if let Some(peer) = peer {
             let peer_domain = group_domain(domain(&peer.address));
             admitted_for_groups(
                 &viewer,
@@ -340,6 +366,8 @@ async fn lines(db: &Db, store: &Arc<SqliteMailStore>, account: i32, args: Value)
             |db, seq, row| {
                 if let Some(map) = &addresses {
                     groups::decorate(db, &id, seq, row, map)?
+                } else {
+                    groups::peer::reason(db, &id, seq, row)?;
                 }
                 Ok(())
             },
@@ -486,6 +514,9 @@ pub(super) fn apply_patch_locked(
                 .unwrap_or_else(PoisonError::into_inner);
             return groups::discard(db, store, account, id, patch, &line_id.to_string());
         };
+        if chat.peer_key.contains('@') {
+            return store.patch_chat(account, id, patch, None, Some(&[]));
+        }
         let (sender, peer) = {
             let conn = db.lock().map_err(|_| anyhow!("account DB lock poisoned"))?;
             (
@@ -598,6 +629,11 @@ async fn lookup(
         return Ok(json!({"chatId":id}));
     }
     let conn = db.conn.clone();
+    let remote = {
+        let rule = store.groups.settings.0.borrow();
+        rule.node(domain(&address))
+            .is_some_and(|n| rule.neighbours.contains(n))
+    };
     let sender = tokio::task::spawn_blocking(move || {
         let mut conn = conn
             .lock()
@@ -607,6 +643,19 @@ async fn lookup(
     })
     .await??;
     let sender = sender.ok_or(Refusal::Recipient)?;
+    if remote {
+        // Chat between machines takes mailbox addresses only, on both sides.
+        let answer = if from
+            .as_deref()
+            .is_none_or(|from| address_spellings(from).contains(&sender.address))
+        {
+            groups::peer::lookup(db, store, domains, sender, address).await?
+        } else {
+            json!({"available":false,"chatId":null})
+        };
+        tokio::time::sleep_until(deadline).await;
+        return Ok(answer);
+    }
     let peer = person(db, domains, &address).await?;
     let address = peer.as_ref().map_or(address.as_str(), |peer| &peer.address);
     let from = match from_address(db, domains, &sender, from.as_deref()).await {
@@ -772,6 +821,21 @@ pub(in crate::jmap) async fn mixed_query(
                                 group: Some(group),
                             },
                         );
+                        continue;
+                    }
+                    if key.contains('@') {
+                        if let Some((email, name)) = remote_person(&conn, key)
+                            .map_err(|e| mds::Error::Other(e.to_string()))?
+                        {
+                            peers.insert(
+                                key.clone(),
+                                PeerSummary {
+                                    email,
+                                    name,
+                                    group: None,
+                                },
+                            );
+                        }
                         continue;
                     }
                     if let Some(peer) = member(&conn, "chat_key", key)

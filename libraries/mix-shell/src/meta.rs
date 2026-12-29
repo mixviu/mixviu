@@ -869,8 +869,15 @@ pub fn dispatch(args: &[&str], eval: &Evaluator, version: &str) -> Option<String
         "what" => {
             if args.len() < 2 {
                 eprintln!("mix what: requires a name argument");
-            } else {
+            } else if args.len() == 2 {
                 cmd_what(args[1]);
+            } else {
+                let joined = args[1..].join(" ");
+                if is_exact_what_name(args[1]) && !apropos_phrase_has_hits(&joined) {
+                    cmd_what(args[1]);
+                } else {
+                    cmd_what(&joined);
+                }
             }
         }
         "apropos" => {
@@ -3072,12 +3079,31 @@ pub fn cmd_builtins(args: &[&str], version: &str) {
     }
 }
 
+/// Related builtins shown under `See also:` when an exact `mix what NAME`
+/// lookup has a common false-friend counterpart in another category.
+const WHAT_SEE_ALSO: &[(&str, &[&str])] = &[("delete", &["remove", "remove_dir"])];
+
+fn is_exact_what_name(name: &str) -> bool {
+    all_builtin_entries().any(|(n, _, _)| n == name)
+        || KEYWORD_DESCRIPTIONS.iter().any(|(n, _)| *n == name)
+}
+
 /// `mix what NAME`: one-line description of a builtin or keyword
 fn cmd_what(name: &str) {
     // Check builtins (pure + HOF + extras) via the unified iterator.
     for (n, _, desc) in all_builtin_entries() {
         if n == name {
             println!("{}: {}", name, desc);
+            if let Some((_, related)) = WHAT_SEE_ALSO.iter().find(|(k, _)| *k == name) {
+                println!("\nSee also:");
+                for &rel in *related {
+                    if let Some((_, cat, rel_desc)) =
+                        all_builtin_entries().find(|(rn, _, _)| *rn == rel)
+                    {
+                        println!("  {rel}  ({cat})  — {}", first_line(rel_desc));
+                    }
+                }
+            }
             return;
         }
     }
@@ -3135,54 +3161,52 @@ fn cmd_explain_code(code: &str) {
     }
 }
 
-/// `mix apropos TERM` — one case-folding substring search across builtins
-/// (name OR description), keywords, and the manual's section headings. The
-/// discovery win the backlog framed as "the lpad lesson made structural":
-/// finding a capability no longer requires already knowing its exact name or
-/// the right file to grep. Prints where to read more for each hit.
-fn cmd_apropos(term: &str) {
-    let needle = term.trim().to_lowercase();
-    if needle.is_empty() {
-        eprintln!("mix apropos: empty search term");
-        return;
+fn apropos_terms(needle: &str) -> Vec<&str> {
+    const STOP_WORDS: &[&str] = &["a", "an", "the", "of", "to", "in", "on", "for", "with"];
+    let words: Vec<&str> = needle.split_whitespace().collect();
+    if words.len() <= 1 {
+        return words;
     }
-    let mut hits = 0;
-
-    // 1. Builtins — name or description.
-    let mut builtin_matches: Vec<(&str, &str, &str)> = all_builtin_entries()
-        .filter(|(name, _cat, desc)| {
-            name.to_lowercase().contains(&needle) || desc.to_lowercase().contains(&needle)
-        })
-        .collect();
-    builtin_matches.sort_by_key(|(name, _, _)| *name);
-    if !builtin_matches.is_empty() {
-        println!("BUILTINS");
-        for (name, cat, desc) in &builtin_matches {
-            println!("  {name}  ({cat})  — {}", first_line(desc));
-            hits += 1;
-        }
-    }
-
-    // 2. Keywords — name or description.
-    let kw_matches: Vec<&(&str, &str)> = KEYWORD_DESCRIPTIONS
+    let significant: Vec<&str> = words
         .iter()
-        .filter(|(name, desc)| {
-            name.to_lowercase().contains(&needle) || desc.to_lowercase().contains(&needle)
-        })
+        .copied()
+        .filter(|w| !STOP_WORDS.contains(w))
         .collect();
-    if !kw_matches.is_empty() {
-        println!("\nKEYWORDS");
-        for (name, desc) in kw_matches {
-            println!("  {name}  — {}", first_line(desc));
-            hits += 1;
-        }
+    if significant.is_empty() {
+        words
+    } else {
+        significant
     }
+}
 
-    // 3. Manual section headings — match each page's `#` headings, taking
-    //    each topic from where `mix man` would: the manual built into the
-    //    binary, then the checkout docs dir, then the `mix man` cache
-    //    (`~/.cache/mix/man`, default-URL layout). With
-    //    MIX_MAN_SOURCE=local the checkout comes first, as for `mix man`.
+fn matches_apropos_terms(terms: &[&str], primary: &str, secondary: &str) -> bool {
+    if terms.is_empty() {
+        return false;
+    }
+    let primary_lc = primary.to_lowercase();
+    let secondary_lc = secondary.to_lowercase();
+    terms
+        .iter()
+        .all(|t| primary_lc.contains(t) || secondary_lc.contains(t))
+}
+
+struct AproposMatches<'a> {
+    builtins: Vec<(&'a str, &'a str, &'a str)>,
+    keywords: Vec<(&'a str, &'a str)>,
+    sections: Vec<(String, String)>,
+}
+
+impl AproposMatches<'_> {
+    fn is_empty(&self) -> bool {
+        self.builtins.is_empty() && self.keywords.is_empty() && self.sections.is_empty()
+    }
+}
+
+fn apropos_manual_pages() -> Vec<(String, String)> {
+    // Manual section headings — take each topic from where `mix man` would:
+    // the manual built into the binary, then the checkout docs dir, then the
+    // `mix man` cache (`~/.cache/mix/man`, default-URL layout). With
+    // MIX_MAN_SOURCE=local the checkout comes first, as for `mix man`.
     let local = env::var("MIX_MAN_SOURCE")
         .ok()
         .is_some_and(|value| parse_man_source(Some(&value)) == Ok(ManSource::Local));
@@ -3215,13 +3239,27 @@ fn cmd_apropos(term: &str) {
         [built_in, checkout, cached]
     };
     let mut seen_topics = std::collections::HashSet::new();
-    let pages: Vec<(String, String)> = sources
+    sources
         .into_iter()
         .flatten()
         .filter(|(topic, _)| seen_topics.insert(topic.clone()))
+        .collect()
+}
+
+fn collect_apropos_matches<'a>(terms: &[&str], pages: &[(String, String)]) -> AproposMatches<'a> {
+    let mut builtins: Vec<(&'a str, &'a str, &'a str)> = all_builtin_entries()
+        .filter(|(name, _cat, desc)| matches_apropos_terms(terms, name, desc))
         .collect();
-    let mut section_hits: Vec<(String, String)> = Vec::new();
-    for (topic, content) in &pages {
+    builtins.sort_by_key(|(name, _, _)| *name);
+
+    let keywords: Vec<(&'a str, &'a str)> = KEYWORD_DESCRIPTIONS
+        .iter()
+        .copied()
+        .filter(|(name, desc)| matches_apropos_terms(terms, name, desc))
+        .collect();
+
+    let mut sections: Vec<(String, String)> = Vec::new();
+    for (topic, content) in pages {
         let mut in_fence = false;
         for line in content.lines() {
             let trimmed = line.trim_start();
@@ -3242,14 +3280,74 @@ fn cmd_apropos(term: &str) {
                 continue;
             }
             let heading = trimmed[hashes..].trim();
-            if !heading.is_empty() && heading.to_lowercase().contains(&needle) {
-                section_hits.push((topic.clone(), heading.to_string()));
+            if !heading.is_empty() && matches_apropos_terms(terms, heading, "") {
+                sections.push((topic.clone(), heading.to_string()));
             }
         }
     }
-    if !section_hits.is_empty() {
+
+    AproposMatches {
+        builtins,
+        keywords,
+        sections,
+    }
+}
+
+fn apropos_phrase_has_hits(term: &str) -> bool {
+    let needle = term.trim().to_lowercase();
+    if needle.is_empty() {
+        return false;
+    }
+    let pages = apropos_manual_pages();
+    !collect_apropos_matches(&[needle.as_str()], &pages).is_empty()
+}
+
+/// `mix apropos TERM` — one case-folding substring search across builtins
+/// (name OR description), keywords, and the manual's section headings. The
+/// discovery win the backlog framed as "the lpad lesson made structural":
+/// finding a capability no longer requires already knowing its exact name or
+/// the right file to grep. Prints where to read more for each hit.
+///
+/// Tries the whole phrase first (preserving exact phrase queries such as
+/// `"in place"`), and splits into significant words only when the whole
+/// phrase finds nothing.
+fn cmd_apropos(term: &str) {
+    let needle = term.trim().to_lowercase();
+    if needle.is_empty() {
+        eprintln!("mix apropos: empty search term");
+        return;
+    }
+    let pages = apropos_manual_pages();
+    let mut matches = collect_apropos_matches(&[needle.as_str()], &pages);
+    if matches.is_empty() && needle.split_whitespace().count() > 1 {
+        let terms = apropos_terms(&needle);
+        matches = collect_apropos_matches(&terms, &pages);
+    }
+
+    let mut hits = 0;
+
+    // 1. Builtins — name or description.
+    if !matches.builtins.is_empty() {
+        println!("BUILTINS");
+        for (name, cat, desc) in &matches.builtins {
+            println!("  {name}  ({cat})  — {}", first_line(desc));
+            hits += 1;
+        }
+    }
+
+    // 2. Keywords — name or description.
+    if !matches.keywords.is_empty() {
+        println!("\nKEYWORDS");
+        for (name, desc) in &matches.keywords {
+            println!("  {name}  — {}", first_line(desc));
+            hits += 1;
+        }
+    }
+
+    // 3. Manual section headings.
+    if !matches.sections.is_empty() {
         println!("\nMANUAL SECTIONS");
-        for (topic, heading) in &section_hits {
+        for (topic, heading) in &matches.sections {
             println!("  mix man {topic}  § {heading}");
             hits += 1;
         }

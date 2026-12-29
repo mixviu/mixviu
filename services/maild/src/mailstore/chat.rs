@@ -31,6 +31,15 @@ CREATE TABLE IF NOT EXISTS mail_chat_copies (
     chat_id TEXT NOT NULL, seq INTEGER NOT NULL, member_key TEXT NOT NULL,
     state TEXT NOT NULL, PRIMARY KEY(chat_id,member_key,seq)
 );
+-- Older versions insert four unnamed values into mail_chat_copies.
+CREATE TABLE IF NOT EXISTS mail_chat_attempts (
+    chat_id TEXT NOT NULL, seq INTEGER NOT NULL, member_key TEXT NOT NULL,
+    flight INTEGER, tries INTEGER NOT NULL DEFAULT 0, reason TEXT,
+    PRIMARY KEY(chat_id,member_key,seq)
+);
+CREATE TABLE IF NOT EXISTS mail_chat_peer_notifications (
+    chat_id TEXT PRIMARY KEY, seq INTEGER NOT NULL
+);
 CREATE INDEX IF NOT EXISTS mail_group_waiting
     ON mail_chat_copies(chat_id,member_key,seq) WHERE state='waiting';";
 
@@ -313,6 +322,8 @@ pub(super) fn finish_mutations(
 
 #[derive(Debug)]
 pub(crate) enum Refusal {
+    RemoteFiles,
+    Peer(String, String),
     Recipient,
     Discarded,
     OlderLine,
@@ -334,6 +345,8 @@ pub(crate) enum Refusal {
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
+            Self::RemoteFiles => "remoteFiles",
+            Self::Peer(code, _) => code,
             Self::Recipient => "Chat is unavailable for this recipient. Write an email instead.",
             Self::Discarded => "This line was discarded.",
             Self::OlderLine => "Only your newest line can be retried.",
@@ -624,8 +637,8 @@ impl SqliteMailStore {
                 || !recovery::indexed(db)?
                 || !db
                     .query_row(
-                        "SELECT count(*)=3 FROM sqlite_schema WHERE type='table' AND name IN
-                 ('mail_chat_links','mail_chat_line_info','mail_chat_copies')",
+                        "SELECT count(*)=5 FROM sqlite_schema WHERE type='table' AND name IN
+                 ('mail_chat_links','mail_chat_line_info','mail_chat_copies','mail_chat_attempts','mail_chat_peer_notifications')",
                         [],
                         |r| r.get::<_, bool>(0),
                     )
@@ -916,7 +929,7 @@ impl SqliteMailStore {
             ).map_err(sql)? {
                 return Ok(Ok(None));
             }
-            if mine && !group && blocked(tx.tx(), &chat.id)? {
+            if mine && !group && !chat.peer_key.contains('@') && blocked(tx.tx(), &chat.id)? {
                 return Ok(Err(Refusal::Blocked));
             }
             let size = self.mds.blob_size(&message.blob)?;

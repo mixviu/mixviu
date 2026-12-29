@@ -170,7 +170,48 @@ fn tab_and_shift_tab_cycle_only_through_content() {
                 "header entered traversal: {style:?}, {modifiers:?}: {seen:?}"
             );
         }
+        h.get_by_label("Content 0").click();
+        h.run();
+        h.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+        h.run_steps(1);
+        h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+        h.run();
+        let row = if style == design::MenuStyle::Bar {
+            "Quit"
+        } else {
+            "File"
+        };
+        for modifiers in [egui::Modifiers::NONE, egui::Modifiers::SHIFT] {
+            for _ in 0..8 {
+                h.key_press_modifiers(modifiers, egui::Key::Tab);
+                h.run();
+                assert!(toolkit::menu::is_open(&h.ctx));
+                assert!(
+                    h.query_all_by_label(row).all(|node| !node.is_focused()),
+                    "{style:?}, {modifiers:?}"
+                );
+            }
+        }
     }
+}
+
+#[test]
+fn showing_the_titlebar_restores_the_enclosing_pointer_scope() {
+    let registry = registry();
+    let strings = Strings::new(FTL);
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(640.0, 240.0))
+        .build_ui(move |ui| {
+            let ctx = ui.ctx().clone();
+            titlebar::pointer_only(&ctx, true, || {
+                titlebar::show(ui, "Demo", None, &registry, &(), &strings);
+                let response = ui.add(toolkit::button::IconButton::new(Icon::X));
+                assert!(!response.sense.is_focusable());
+            });
+            let response = ui.add(toolkit::button::IconButton::new(Icon::X));
+            assert!(response.sense.is_focusable());
+        });
+    h.run();
 }
 
 fn harness() -> Harness<'static> {

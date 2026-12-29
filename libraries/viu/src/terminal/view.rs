@@ -15,6 +15,34 @@ use std::{
 };
 use toolkit::scrollbar;
 
+/// The raw input hook runs before the addressed viewport's next pass.
+#[derive(Clone, Default)]
+struct PaneTargets {
+    pass: u64,
+    panes: Vec<(egui::Id, Rect, egui::LayerId)>,
+}
+
+fn targets_id(viewport: egui::ViewportId) -> egui::Id {
+    egui::Id::unique(("terminal.panes", viewport))
+}
+
+pub(crate) fn pane_target(
+    ctx: &egui::Context,
+    viewport: egui::ViewportId,
+    focus: Option<egui::Id>,
+    pointer: Option<egui::Pos2>,
+) -> bool {
+    let Some(targets) = ctx.data(|d| d.get_temp::<PaneTargets>(targets_id(viewport))) else {
+        return false;
+    };
+    targets.pass == ctx.cumulative_pass_nr_for(viewport)
+        && targets.panes.iter().any(|(id, rect, layer)| {
+            pointer.map_or(Some(*id) == focus, |pos| {
+                rect.contains(pos) && ctx.layer_id_at(pos) == Some(*layer)
+            })
+        })
+}
+
 struct Surface {
     blink: super::blink::Blink,
     raster: Arc<Mutex<Raster>>,
@@ -1334,6 +1362,7 @@ mod pointer_order_tests {
         widget: Widget,
         receiver: channel::Receiver<Msg>,
         query: String,
+        popup: Option<String>,
     }
 
     impl FocusFixture {
@@ -1358,6 +1387,7 @@ mod pointer_order_tests {
                 widget,
                 receiver,
                 query: String::new(),
+                popup: None,
             }
         }
 
@@ -1393,6 +1423,17 @@ mod pointer_order_tests {
                             &self.sessions,
                             &mut self.intents,
                         );
+                        if let Some(text) = &mut self.popup {
+                            egui::Area::new(egui::Id::unique("popup"))
+                                .order(egui::Order::Foreground)
+                                .fixed_pos(egui::pos2(100.0, 150.0))
+                                .show(ui.ctx(), |ui| {
+                                    ui.add(
+                                        egui::TextEdit::singleline(text)
+                                            .id(egui::Id::unique("overlay")),
+                                    );
+                                });
+                        }
                     },
                 )
                 .drop_without_applying_deltas();
@@ -1510,6 +1551,147 @@ mod pointer_order_tests {
         term.frame(false, vec![]);
         term.frame(false, vec![egui::Event::Text("b".into())]);
         assert_eq!(term.ctx.memory(|m| m.focused()), None);
+        assert!(read(&term.receiver).is_empty());
+    }
+
+    #[test]
+    fn paste_primary_in_popup_over_pane() {
+        use crate::terminal::{
+            clipboard::Clipboard,
+            selection_worker::{Answer, Request},
+        };
+        use egui::Event;
+        let mut term = FocusFixture::new();
+        term.popup = Some(String::new());
+        term.frame(true, vec![]);
+        term.frame(true, vec![]);
+        let field = term.ctx.read_response(egui::Id::unique("overlay")).unwrap();
+        let pos = field.rect.center();
+        assert!(term.views.placements[0].area.contains(pos));
+        assert_eq!(term.ctx.layer_id_at(pos), Some(field.layer_id));
+        let (worker, requests) = smithay_client_toolkit::reexports::calloop::channel::channel();
+        let (mut clipboard, answers) = Clipboard::with_worker(worker);
+        let mut raw = egui::RawInput::default();
+        raw.events.extend([
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                button: PointerButton::Middle,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+        clipboard.input(&term.ctx, &mut raw);
+        term.frame(true, raw.events);
+        let Ok(Request::Read {
+            id, primary: true, ..
+        }) = requests.try_recv()
+        else {
+            panic!("missing PRIMARY request")
+        };
+        answers
+            .send(Answer {
+                id,
+                result: Ok(Event::Paste("primary".into())),
+            })
+            .unwrap();
+        let mut raw = egui::RawInput::default();
+        clipboard.input(&term.ctx, &mut raw);
+        term.frame(true, raw.events);
+        assert_eq!(term.popup.as_deref(), Some("primary"));
+    }
+
+    #[test]
+    fn paste_control_v_skips_clipboard_in_a_pane_but_reads_in_find() {
+        use crate::terminal::{
+            clipboard::Clipboard,
+            selection_worker::{Answer, Request},
+        };
+        use egui::{Event, Modifiers};
+        let mut term = FocusFixture::new();
+        term.frame(true, vec![]);
+        term.frame(true, vec![]);
+        let (worker, requests) = smithay_client_toolkit::reexports::calloop::channel::channel();
+        let (mut clipboard, answers) = Clipboard::with_worker(worker);
+        let ctrl_v = |term: &mut FocusFixture, clipboard: &mut Clipboard| {
+            let mut raw = egui::RawInput::default();
+            raw.events.push(Event::Key {
+                key: egui::Key::V,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::CTRL | Modifiers::COMMAND,
+            });
+            clipboard.input(&term.ctx, &mut raw);
+            term.frame(true, raw.events);
+        };
+        clipboard.read(1, false);
+        let Ok(Request::Read { id, .. }) = requests.try_recv() else {
+            panic!()
+        };
+        ctrl_v(&mut term, &mut clipboard);
+        assert_eq!(read(&term.receiver), [22]);
+        answers
+            .send(Answer {
+                id,
+                result: Err(crate::terminal::selection_worker::ReadError::Empty),
+            })
+            .unwrap();
+        clipboard.take(&term.ctx);
+        ctrl_v(&mut term, &mut clipboard);
+        assert_eq!(read(&term.receiver), [22]);
+        assert!(requests.try_recv().is_err());
+
+        // Shift+Insert is a paste in the very same pane.
+        let mut raw = egui::RawInput::default();
+        raw.events.extend([
+            Event::ModifiersChanged(Modifiers::SHIFT),
+            Event::Key {
+                key: egui::Key::Insert,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::SHIFT,
+            },
+        ]);
+        clipboard.input(&term.ctx, &mut raw);
+        term.frame(true, raw.events);
+        let Ok(Request::Read { id, .. }) = requests.try_recv() else {
+            panic!("missing Shift+Insert read")
+        };
+        answers
+            .send(Answer {
+                id,
+                result: Ok(Event::Paste("pane".into())),
+            })
+            .unwrap();
+        let mut raw = egui::RawInput::default();
+        raw.events.push(Event::ModifiersChanged(Modifiers::NONE));
+        clipboard.input(&term.ctx, &mut raw);
+        term.frame(true, raw.events);
+        assert!(
+            term.intents
+                .iter()
+                .any(|i| i.action == "clipboard" && i.value["text"] == "pane")
+        );
+
+        term.ctx
+            .memory_mut(|m| m.request_focus(egui::Id::unique("find")));
+        term.frame(true, vec![]);
+        ctrl_v(&mut term, &mut clipboard);
+        let Ok(Request::Read { id, .. }) = requests.try_recv() else {
+            panic!()
+        };
+        answers
+            .send(Answer {
+                id,
+                result: Ok(Event::Paste("find me".into())),
+            })
+            .unwrap();
+        let mut raw = egui::RawInput::default();
+        clipboard.input(&term.ctx, &mut raw);
+        term.frame(true, raw.events);
+        assert_eq!(term.query, "find me");
         assert!(read(&term.receiver).is_empty());
     }
 
@@ -2172,6 +2354,18 @@ impl Views {
             previous
         });
         let response = ui.interact(area, id, Sense::focusable_noninteractive());
+        let key = targets_id(ui.ctx().viewport_id());
+        let pass = ui.ctx().cumulative_pass_nr() + 1;
+        ui.data_mut(|d| {
+            let targets = d.get_temp_mut_or_default::<PaneTargets>(key);
+            if targets.pass != pass {
+                targets.pass = pass;
+                targets.panes.clear();
+            }
+            targets
+                .panes
+                .push((id, response.interact_rect, response.layer_id));
+        });
         ui.memory_mut(|m| m.options.input_options.surrender_focus_on = surrender);
         let tokens = toolkit::chrome::Chrome::of(ui.ctx()).style;
         let roles = crate::appearance::roles(ui.ctx());

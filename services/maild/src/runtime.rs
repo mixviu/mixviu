@@ -487,6 +487,8 @@ pub async fn build_runtime_with_sockets(
     // Phase 2; consumers (RCPT TO gate, HELO selection, DKIM signer,
     // TLS resolver) plumb in over Phases 3–5.
     let domains_runtime = props::domains::register(&mut props_router, &props_store)?;
+    props::chat_neighbours::register(&mut props_router, &props_store, &mailstore.groups.settings)
+        .await?;
     // the props contract `maild.aliases` (Phase 1 local-target aliases). Reads
     // accounts for the key-not-account / target-is-account guards. The
     // `aliases_store_lock` created above is populated here so accounts'

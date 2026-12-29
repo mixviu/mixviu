@@ -6,6 +6,31 @@ $root = realpath(dirname(realpath($0)) .. "/../../..")
 $pb = require("../../../tests/lib/private_bus.mix")
 $mix = $test_bins.binary("mix")
 $noded = $test_bins.binary("noded")
+-- With no argument every case runs, four at a time, each with its own Bus. A
+-- case that only runs by hand can stay red unseen. `legacy-clock` is not here:
+-- it needs the old behaviour file that tools/panel_registry_check.mix passes.
+$cases = ["idle", "registry", "registry-burst", "registry-rejected", "registry-arrival",
+  "registry-task-start", "tray-retry", "slow-tray", "coalesced", "notify", "notify-retry", "comp", "clock"]
+for $source in ["windows", "tray", "notes", "registry"]
+  for $mode in ["start", "reset"] push($cases, "retry-" .. $mode .. "-" .. $source) end
+end
+for $kind in ["watch", "watch-throw", "workspace", "windows"] push($cases, "comp-failure-" .. $kind) end
+if len(args()) > 0 and args()[0] != "legacy-clock" and not contains($cases, args()[0]) then
+  -- Without this a wrong name would run `idle` and pass.
+  raise("PANEL_IDLE_TEST", "no such case: " .. args()[0] .. "; one of: " .. join($cases, ", "))
+end
+if len(args()) == 0 then
+  $runs = run_parallel(map($cases, fn($name) = [$mix, realpath($0), $name]), {max: 4, timeout: 40})
+  $red = []
+  for $i = 0 to len($cases) - 1
+    $run = $runs[$i]
+    print("CASE " .. $cases[$i] .. " rc=" .. to_string($run.exit_code) .. " ms=" .. to_string($run.duration_ms))
+    print($run.stdout .. $run.stderr)
+    if not $run.ok then push($red, $cases[$i]) end
+  end
+  if len($red) > 0 then raise("PANEL_IDLE_TEST", "red cases: " .. join($red, ", ")) end
+  exit(0)
+end
 $tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/panel-idle.XXXXXXXX"]))
 $bus = nil
 $pids = []
@@ -67,6 +92,17 @@ fn wait_state($field, $expected)
   if is_file($tmp .. "/scene-panel.log") then eprint(read_file($tmp .. "/scene-panel.log")) end
   raise("PANEL_IDLE_TEST", "state did not reach " .. $field .. "=" .. json_encode($expected))
 end
+-- The count beside the bell in the model the panel published last.
+fn wait_bell($expected)
+  $seen = nil
+  for $i = 1 to 400
+    -- The stub may be writing the file.
+    try $seen = json_parse(read_file($tmp .. "/model")).notes.count catch $_ $seen = nil end
+    if $seen == $expected then return end
+    sleep(0.05)
+  end
+  check(false, "published bell count is " .. to_string($seen) .. ", not " .. $expected)
+end
 -- Restart the quiescence window on every call or state transition. A call
 -- count alone does not mean its response/rebuild/retry has finished.
 fn recorded_calls()
@@ -82,7 +118,7 @@ fn quiet()
     if not deep_eq($now,$last) then $since=monotonic(); $last=$now end
     $started=len(filter(split(read_file($tmp .. "/calls"),"\n"),fn($line) = $line!=""))
     $completed=len(filter(split(read_file($tmp .. "/completed"),"\n"),fn($line) = $line!=""))
-    if $started==$completed and not $s.rebuilding and not $s.dirty and not $s.tray_dirty and not $s.notes_dirty and not $s.windows_dirty and monotonic()-$since>=0.3 then return end
+    if $started==$completed and not $s.rebuilding and not $s.dirty and $s.registry_queued != true and not $s.tray_dirty and not $s.notes_dirty and not $s.windows_dirty and monotonic()-$since>=0.3 then return end
     sleep(0.05)
   end
   raise("PANEL_IDLE_TEST","panel did not become quiescent: " .. json_encode($s))
@@ -289,6 +325,12 @@ end
     -- below exercise conservative same-name/coalesced hints exactly once.
     $behaviour=replace_must($behaviour,"      queue_registry()\n","      fixture_registry($a)\n")
   end
+  -- A notice that says which names registered again gives the roster itself.
+  -- Hold that way in closed for the same cases. A panel that has no such way
+  -- in yet stays as it is.
+  if contains(["registry","registry-burst","registry-rejected","registry-arrival","registry-task-start","clock"],$case) then
+    $behaviour=replace($behaviour,"      services_noticed($a)\n","      return\n")
+  end
   write_file($tmp .. "/panel.mix", $behaviour .. '
 fn fixture_registry($change)
   for $name in [$COMP,$APPS,$TRAY,$NOTIFY]
@@ -313,10 +355,10 @@ on panel.test.retry
   $source=$event.args.source
   if $source=="windows" then fetch_windows()
   elif $source=="tray" then fetch_tray()
-  elif $source=="notes" then fetch_notes()
+  elif $source=="notes" then $state.notify=$notifications.invalidate($state.notify); fetch_notes()
   elif $source=="registry" then refresh_registry()
   end
-  reply(0,json_encode({retrying:$state[$source .. "_retrying"],dirty:$state[$source .. "_dirty"],delay:$state[$source .. "_delay"]}))
+  reply(0,json_encode({retrying:$state[$source .. "_retrying"],dirty:$source=="notes" ? $state.notify.dirty : $state[$source .. "_dirty"],delay:$state[$source .. "_delay"]}))
 end
 -- Local fixture observation does not register another Bus client on each
 -- sample. Atomic files are already the harness model/call observation path.
@@ -327,11 +369,13 @@ on panel.test.observe async
       $retry[$source .. "_retrying"]=$state[$source .. "_retrying"]
       $retry[$source .. "_delay"]=$state[$source .. "_delay"]
     end
-    write_atomic(env("FIXTURE_DIR") .. "/state",json_encode(merge($retry,{services:$state.services,tray_live:contains($state.services,$TRAY),notify_live:contains($state.services,$NOTIFY),registry_dirty:$state.registry_dirty,tray_dirty:$state.tray_dirty,notes_dirty:$state.notes_dirty ?? false,windows_dirty:$state.windows_dirty,dirty:$state.dirty,rebuilding:$state.rebuilding,windows:$state.windows,ws_count:$state.ws_count})))
+    write_atomic(env("FIXTURE_DIR") .. "/state",json_encode(merge($retry,{services:$state.services,tray_live:contains($state.services,$TRAY),notify_live:contains($state.services,$NOTIFY),registry_dirty:$state.registry_dirty,registry_queued:$state.registry_queued,tray_dirty:$state.tray_dirty,notes_dirty:$state.notify.dirty and contains($state.services,$NOTIFY),windows_dirty:$state.windows_dirty,dirty:$state.dirty,rebuilding:$state.rebuilding,windows:$state.windows,ws_count:$state.ws_count})))
     sleep(0.02)
   end
 end
 on panel.test.registry
+  -- `lost` is a gap in the notices: notifyd may have come back unseen.
+  if $event.args.lost == true then notification_service_back({}, true) end
   if $event.args.refresh == true then refresh_registry() else services_changed($event.args.new) end
   reply(0,"{}")
 end
@@ -479,10 +523,12 @@ print(json_encode({rc:$rc,value:$body}))
       $result=json_parse(run_argv_must([$mix,$tmp .. "/retry.mix"],{clear_env:true,env:$vars,timeout:10}))
       check($result.rc==0 and not $result.value.dirty,"concurrent read did not succeed")
     end
+    $reads=calls_for($command)
     if $mode=="reset" then remove($tmp .. "/retry-hold") end
     wait_state($source .. "_retrying",false)
     wait_state($source .. "_delay",0.25)
     idle(1.2)
+    if $mode=="reset" then check(calls_for($command)==$reads,"a retry read again after another read had succeeded") end
     print("PASS " .. $case .. " preserves retry liveness and base delay")
     exit(0)
   elif starts_with($case,"comp-failure-") then
@@ -523,14 +569,22 @@ print(json_encode({rc:$rc,value:$body}))
     $workspaces=calls_for("comp.workspaces.list")
     $models=len(split(read_file($tmp .. "/models"),"\n"))
     write_file($tmp .. "/clock-release","1")
+    -- The panel's clock removes the file when it goes on.
+    for $i=1 to 400
+      if not is_file($tmp .. "/clock-release") then break end
+      sleep(0.05)
+    end
+    check(not is_file($tmp .. "/clock-release"),"the clock did not take the release")
     quiet()
     check(len(split(read_file($tmp .. "/models"),"\n")) == $models,"unchanged display republished")
     write_file($tmp .. "/clock-time","1798279260")
     write_file($tmp .. "/clock-release","1")
-    for $i=1 to 30
+    for $i=1 to 400
       if len(split(read_file($tmp .. "/models"),"\n")) > $models then break end
       sleep(0.05)
     end
+    -- A second publish would come after the first, so wait until nothing moves.
+    quiet()
     check(len(split(read_file($tmp .. "/models"),"\n")) == $models+1,"minute change did not publish exactly once")
     check(ends_with(read_file($tmp .. "/models"),"patch\n"),"clock must use negotiated patch verb")
     check(calls_for("comp.windows.list")==$windows and calls_for("comp.workspaces.list")==$workspaces,"clock repaint re-read comp")
@@ -550,8 +604,14 @@ print(json_encode({rc:$rc,value:$body}))
   end
   reply(0,"[]")
 end
+-- A gap is the one event after which the panel reads the list again; a
+-- notification itself is added to the rows it has.
 on change
-  $_=publish("notify-stub.changed","{}",{command:"notification.created"})
+  $_=publish("notify-stub.changed",json_encode({gap:true}),{command:"notification.created"})
+  reply(0,"{}")
+end
+on record
+  $_=publish("notify-stub.changed",json_encode({id:7}),{command:"notification.created"})
   reply(0,"{}")
 end
 ')
@@ -563,7 +623,8 @@ end
     if $case == "notify-retry" then
       $registry=calls_for("noded.props.get")
       write_file($tmp .. "/notify-throw","1")
-      write_file($tmp .. "/registry.mix", 'send scene-panel panel.test.registry body={refresh:true}
+      write_file($tmp .. "/registry.mix", 'send scene-panel panel.test.registry body={refresh:true,lost:true}
+exit($rc)
 ')
       check(run_argv([$mix,$tmp .. "/registry.mix"],{clear_env:true,env:$vars,timeout:10}).exit_code==0,"notify exception escaped registration handler")
       quiet()
@@ -586,14 +647,21 @@ end
       print("PASS thrown/refused notify reads retry once without registry recovery")
       exit(0)
     end
+    call("notify-stub","record")
+    wait_bell("1")
+    quiet()
+    check(calls_for("notify.list")==1,"a notification asked for the whole list")
     call("notify-stub","change")
     for $i=1 to 100
       if calls_for("notify.list")==2 then break end
       sleep(0.05)
     end
+    -- Before the refresh, which would read an owed list by itself.
+    check(calls_for("notify.list")==2,"a gap did not read the list")
     call("scene-panel","panel.refresh")
     idle(1.2)
     check(calls_for("notify.list")==2,"notify event/rebuild read count")
+    wait_bell("")
     stop($notify_pid)
     wait_state("notify_live",false)
     call("scene-panel","panel.refresh")
