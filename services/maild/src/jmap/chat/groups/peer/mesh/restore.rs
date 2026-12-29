@@ -285,9 +285,12 @@ fn mesh_restore_bounds_and_hello() -> Result<()> {
         ..Default::default()
     };
     assert!(p.report("new"));
+    // Simulate the completed hello, including the transition to sure.
     p.asked = p.known.clone();
+    p.unsure = false;
     assert!(!p.report("new"));
     assert!(p.report("old") && p.unsure);
+    assert!(p.report("new"));
     assert_eq!(p.known.as_deref(), Some("new"));
     Ok(())
 }

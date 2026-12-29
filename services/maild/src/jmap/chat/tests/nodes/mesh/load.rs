@@ -153,6 +153,13 @@ async fn random_three_nodes_and_restores() -> Result<()> {
             sent.push((text, n.name));
         }
         if i == 4 {
+            // An ordinary line can queue before the broker reconnects. An
+            // add requires the new member's node to answer for that member.
+            until(async || {
+                let reply = a.api("a", "Chat/lookup", json!({"to":[B,C,D]})).await?;
+                Ok(reply["available"] == true)
+            })
+            .await?;
             a.send("a", &add(&id)).await?;
             count(&b, "d", &id, 1).await?
         }

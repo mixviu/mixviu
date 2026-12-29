@@ -116,6 +116,9 @@ async fn backup(n: &mut Node) -> Result<tempfile::TempDir> {
         }
     }
     n.start("").await?;
+    // The broker can briefly still list the service that was killed.
+    // A backup returns a live service ready for the next consent request.
+    until(async || Ok(n.nodes().await.is_ok())).await?;
     Ok(dir)
 }
 async fn restore(n: &mut Node, dir: &tempfile::TempDir) -> Result<()> {
@@ -185,6 +188,8 @@ async fn trio() -> Result<(Node, Node, Node, tempfile::TempDir)> {
     "commands":["maild.peer.line","maild.peer.hello","maild.peer.person","maild.peer.withdraw","maild.peer.change","maild.peer.consent","maild.peer.group","maild.peer.list"],"seconds":3600})).await?;
         }
     }
+    // Exercise every schedule with independent clocks, including restarts.
+    fs::write(b.root.join("clock"), "3600000")?;
     tokio::try_join!(a.start(""), b.start(""), c.start(""))?;
     tokio::try_join!(
         a.neighbours(json!(["beta", "gamma"])),
