@@ -621,6 +621,15 @@ end
 on email.chat.new
   chat_bus("email.chat.new",$event.args)
 end
+on email.chat.add
+  chat_bus("email.chat.add",$event.args)
+end
+on email.chat.remove
+  chat_bus("email.chat.remove",$event.args)
+end
+on email.chat.leave
+  chat_bus("email.chat.leave",$event.args)
+end
 on email.chat.send
   chat_bus("email.chat.send",$event.args)
 end

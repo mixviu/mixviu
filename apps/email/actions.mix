@@ -42,11 +42,14 @@ fn registry($s)
   if $chat.read or $chat.offered then
     for $command in [
       ["email.chat.open","Open Chat","read"],["email.chat.new","New Chat","send"],
+      ["email.chat.add","Add somebody","add"],["email.chat.remove","Take somebody out","change"],
+      ["email.chat.leave","Leave chat","change"],
       ["email.chat.send","Send Chat Line","compose"],["email.chat.retry","Retry Chat Line","retry"],
       ["email.chat.discard","Discard Chat Line","discard"],["email.chat.attach","Add Files to a Chat Line","files"],
       ["email.chat.detach","Remove a File from a Chat Line","detach"],["email.chat.file.open","Open a File from a Chat","files"],
       ["email.chat.file.save","Save a File from a Chat","files"],["email.list.show","Choose Inbox View","list"]
     ]
+      if contains(["add","change"],$command[2]) and not $chat.groups then continue end
       $allowed=$chat[$command[2]]==true and $s.dialog==nil and $s.form==nil
       $new=$command[0]=="email.chat.new"
       push($out,{id:$command[0],label:$command[1],enabled:$allowed,shortcut:nil,palette:$new,class:"intent",menu:if $new then "File" else nil end,

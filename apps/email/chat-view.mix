@@ -3,6 +3,7 @@
 $chat_wire=require("chat-wire.mix")
 $protocol=require("protocol.mix")
 $chat=require("chat.mix")
+$groups=require("chat-groups.mix")
 $shape=require("chat-shape.mix")
 
 fn availability($session)
@@ -102,14 +103,27 @@ fn selected_chat($mixed,$account,$key)
   if $mixed==nil then return nil end
   return filter(values($mixed.chats),fn($row)=$chat.key($account,$row.id)==$key)[0]
 end
+fn visible_page($mixed,$session)
+  if $mixed==nil or availability($session).groups then return $mixed end
+  $hidden=filter(keys($mixed.chats),fn($id)=$mixed.chats[$id].kind=="group")
+  if len($hidden)==0 then return $mixed end
+  $mixed.ids=filter($mixed.ids,fn($id)=not contains($hidden,$id))
+  for $id in $hidden
+    $mixed.chats=delete($mixed.chats,$id)
+  end
+  $mixed.total=max(0,$mixed.total-len($hidden))
+  return $mixed
+end
 fn public_rows($account,$mixed)
   if $mixed==nil then return [] end
   $rows=[]
   for $id in $mixed.ids
     $r=$mixed.chats[$id]
     if $r!=nil then
-      push($rows,{key:$chat.key($account,$r.id),id:$r.id,topic:$r.topic,peer:$r.peer,
-        newestAt:$r.newestAt,startedAt:$r.startedAt,unread:$r.unread,stuck:$r.stuck!=nil,matchSeq:$r.matchSeq})
+      $public={key:$chat.key($account,$r.id),id:$r.id,topic:$r.topic,peer:$r.peer,
+        newestAt:$r.newestAt,startedAt:$r.startedAt,unread:$r.unread,stuck:$r.stuck!=nil,matchSeq:$r.matchSeq}
+      if $r.kind=="group" then $public=merge($public,{members:$r.members,left:$r.left,parentId:$r.parentId}) end
+      push($rows,$public)
     end
   end
   return $rows
@@ -122,12 +136,15 @@ fn fetch_list($entry,$session,$args)
   $query[$chat_wire.capability()]={show:$args.chat_show}
   $result=$chat_wire.execute($entry,$session,"query",$query)
   if $result.rc!=0 then return $result end
-  $r=$result.body
+  $r=visible_page($result.body,$session)
   return {rc:0,body:{emails:$protocol.list_emails($entry,$session,mail_ids($r)),total:$r.total,offset:$r.position,mixed:$r}}
 end
 fn chat_row($account,$r,$date)
-  $topic=if trim($r.topic)=="" then "Chat" else $r.topic end
+  $topic=$groups.clean($r.topic)
+  if $topic=="" then $topic="Chat" end
   $peer=if trim($r.peer.name ?? "")!="" then $r.peer.name else $r.peer.email ?? "" end
+  -- maild names nobody to a person who has left.
+  $peer=if $r.left==true then "You’re out" elif $r.kind=="group" then $groups.names($r.members) else $groups.clean($peer) end
   $markers=["message-square"]
   if $r.stuck!=nil then push($markers,"circle-alert") end
   return {key:$chat.key($account,$r.id),depth:0,branch:false,expanded:false,selected:false,focused:false,

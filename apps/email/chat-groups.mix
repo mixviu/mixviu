@@ -1,0 +1,197 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$addresses=require("addresses.mix")
+fn recipients($value,$enabled,$linked=false,$self=nil)
+  $list=if type($value)=="string" then split($value,",") else $value end
+  $invalid="Check each address. Separate addresses with commas."
+  if type($list)!="list" or len($list)==0 then return {note:$invalid} end
+  if (len($list)>1 or $linked) and not $enabled then
+    return {note:"This account can’t start a group chat. Write an email."}
+  end
+  if len($list)>5 then return {note:"A group can have six people. Choose up to five others or write an email."} end
+  $emails=[]
+  for $item in $list
+    if type($item)!="string" or byte_length($item)>4096 then return {note:$invalid} end
+    $email=trim($item)
+    try
+      $parsed=$addresses.decode($email)
+      if len($parsed)!=1 or $parsed[0].email!=$email or byte_length($email)>255 then return {note:$invalid} end
+    catch $bad
+      return {note:$invalid}
+    end
+    push($emails,$email)
+  end
+  if (len($emails)>1 or $linked) and $self!=nil and any($emails,fn($email)=lower($email)==lower($self)) then
+    return {note:"You’re already in the chat. Remove your own address."}
+  end
+  if len(unique(map($emails,fn($email)=lower($email))))!=len($emails) then
+    return {note:"An address appears twice. Remove the extra address."}
+  end
+  return {emails:$emails,to:if len($emails)==1 and not $linked then $emails[0] else $emails end}
+end
+fn lookup_note($code)
+  if $code=="FULL" then return "Six people are already here. Start a new chat or reply to fewer people." end
+  if $code=="LEFT" then return "You’re no longer in this chat. Start a new chat." end
+  if $code=="QUOTA" then return "Your mailbox is full. Make room and try again." end
+  if $code=="RATE" then return "Too many chat requests. Try again shortly." end
+  if $code=="CAPABILITY_CHANGED" then return "Chat is unavailable. Reconnect or write an email." end
+  if contains(["REFUSED","ROUTE","NOT_FOUND"],$code) then return "These addresses can’t chat together. Check them or write an email." end
+  return "Couldn’t check the addresses. Try again."
+end
+fn clean($text)
+  return trim(re_replace($text ?? "","[\\p{Cc}\\p{Bidi_Control}\\p{Zl}\\p{Zp}]",""))
+end
+fn short_name($m)
+  $name=clean($m.name)
+  if grapheme_count($name)>40 then return grapheme_substr($name,0,39).."…" end
+  return $name
+end
+-- For comparing only: joiners belong in many names, so they stay on screen.
+fn looks_like($name)
+  return lower(re_replace($name,"[\\p{Cf}\\p{Default_Ignorable_Code_Point}]",""))
+end
+fn person($m,$members)
+  $name=short_name($m)
+  $email=clean($m.email)
+  if $name=="" then return $email end
+  -- Not to be taken for one of my own rows, "You · Delivered".
+  if re_match(looks_like($name),"^you\\b") or contains($name,"·") or any($members,fn($other)=$other.email!=$m.email and looks_like(short_name($other))==looks_like($name)) then
+    return $name.." ("..$email..")"
+  end
+  return $name
+end
+fn member_addresses($row)
+  if $row.kind=="pair" then return $row.peer.email ?? "" end
+  return join(map(others($row.members),fn($m)=$m.email),", ")
+end
+fn member($p,$id)
+  return filter(($p.meta ?? {}).members ?? [],fn($m)=$m.id==$id)[0]
+end
+-- Text and files that aren’t known to have arrived go back into the box.
+fn take_back($p)
+  $line=$p.pending
+  if $line!=nil and not any($p.lines,fn($old)=$old.mine and $old.lineId==$line.lineId) then
+    $p.draft=join(filter([$line.text,$p.draft],fn($part)=($part ?? "")!=""),"\n")
+    if not $line.membership then $p.files=concat($p.sent_files ?? [],$p.files) end
+  end
+  $p.sent_files=nil
+  $p.pending=nil
+  return $p
+end
+-- The list of people has its own note, seen only while it is open.
+fn tell($p,$note)
+  if $p.people==true then $p.people_note=$note else $p.note=$note end
+  return $p
+end
+-- Who a change is about, kept with the request: the list may be newer than the answer.
+fn asked($p,$target)
+  if $target.add!=nil then return {add:map($target.add,fn($email)={id:$email,email:$email,name:nil})} end
+  return {remove:map(filter($p.meta.members,fn($m)=contains($target.remove,$m.id)),fn($m)={id:$m.id,email:$m.email,name:$m.name})}
+end
+fn departed($p,$own)
+  $p.left=true
+  $p.left_self=$own
+  $p.available=false
+  $p.people=false
+  $p.question=nil
+  $p.mutation=nil
+  $p=take_back($p)
+  $p.recoveries=[]
+  return $p
+end
+fn is_self($m,$viewer)
+  if $viewer==nil then return false end
+  if $viewer.id!=nil then return $m.id==$viewer.id end
+  return lower($viewer.email)==lower($m.email)
+end
+fn left_note($p)
+  for $line in reverse($p.lines)
+    $removed=($line.event ?? {}).remove ?? []
+    if any($removed,fn($m)=is_self($m,$p.self)) then
+      return if $line.mine then "You left this chat." else "You were taken out of this chat." end
+    end
+  end
+  return if $p.left_self then "You left this chat." else "You’re no longer in this chat." end
+end
+fn can_change($p)
+  return $p.group==true and $p.meta!=nil and not $p.left and not $p.meta.left and $p.capable and $p.sendable!=false and $p.pending==nil
+end
+-- The question retains the original person. Only that ID can be confirmed.
+fn change($p,$e,$now)
+  if $e.kind=="people" then
+    $p.people=not ($p.people==true)
+    $p.question=nil
+    $p.people_note=""
+    return $p
+  end
+  if $e.kind=="cancel_change" then $p.question=nil;return $p end
+  if not can_change($p) then return $p end
+  $p.people_note=""
+  if $e.kind=="member_input" then $p.add_text=$e.text;return $p end
+  if $e.kind=="ask" then
+    $who=member($p,$e.memberId)
+    if $who!=nil then $p.question=merge($who,{display:person($who,$p.meta.members)}) end
+    return $p
+  end
+  $who=nil
+  $target={id:$p.id}
+  if $e.kind=="member_add" then
+    $email=$e.email ?? $p.add_text ?? ""
+    $choice=recipients([$email],true)
+    if $choice.note!=nil then $p.people_note="Enter one email address.";return $p end
+    if by_email($p.meta.members,$choice.to)!=nil then $p.people_note="That person is already here. Choose somebody else.";return $p end
+    if len($p.meta.members)>=6 then
+      $p.people_note="Six people are already here. Start a new chat or reply to fewer people."
+      return $p
+    end
+    $target.add=[$choice.to]
+  elif $e.kind=="confirm_change" and $p.question!=nil and $p.question.id==$e.memberId then
+    $p.question=nil
+    $who=member($p,$e.memberId)
+    if $who==nil then $p.people_note="That person has already left. Check the list.";return $p end
+    $target.remove=[$who.id]
+  else return $p end
+  $p.pending={lineId:$e.lineId,mine:true,text:"",files:[],state:"waiting",target:$target,at_ms:$now,
+    membership:true,change:asked($p,$target),leaving:($who ?? {}).me==true}
+  $p.mutation="send"
+  $p.note=""
+  return $p
+end
+fn by_email($members,$email)
+  return filter($members,fn($m)=lower($m.email)==lower($email))[0]
+end
+fn change_text($line,$members)
+  $change=$line.event
+  $targets=$change.add ?? $change.remove
+  $people=concat($members,$targets,[$line.from])
+  $actor=if $line.mine then "You" else person($line.from,$people) end
+  if $change.remove!=nil and len($targets)==1 and $targets[0].email==$line.from.email then
+    return $actor.." left"
+  end
+  $names=[]
+  for $target in $targets
+    $you=any($members,fn($m)=$m.me and is_self($target,$m))
+    push($names,if $you then "you" else person($target,$people) end)
+  end
+  $who=join($names,", ")
+  return if $change.add!=nil then $actor.." added "..$who else $actor.." took "..$who.." out" end
+end
+fn delivery($line,$members,$fallback)
+  if $line.reason!=nil then return "The change wasn’t made" end
+  $c=$line.copies
+  if $line.event!=nil and ($c ?? {}).of==0 then return "Nobody else is here" end
+  if $c==nil or $c.of==0 then return $fallback end
+  if $c.delivered==$c.of then return "Delivered" end
+  $parts=["Delivered to "..to_string($c.delivered).." of "..to_string($c.of)]
+  for $m in $c.missing
+    $name=person(by_email($members,$m.email) ?? $m,$members)
+    push($parts,if $m.state=="waiting" then "waiting for "..$name
+      elif $m.state=="gone" then $name.."’s account is gone" else "couldn’t deliver to "..$name end)
+  end
+  return join($parts," · ")
+end
+fn others($members)
+  return filter($members,fn($m)=not $m.me)
+end
+fn names($members)
+  return join(map(others($members),fn($m)=person($m,$members)),", ")
+end

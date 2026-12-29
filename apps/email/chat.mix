@@ -1,4 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
+$groups=require("chat-groups.mix")
 $shape=require("chat-shape.mix")
 
 fn new($files_enabled=false)
@@ -23,6 +24,7 @@ fn open_pane($s,$e)
   $address=key($e.account,$e.chatId)
   $slot=$s.routes[$address] ?? $address
   $p=$s.panes[$slot] ?? pane($e.account,$e.chatId)
+  if $e.parentId!=nil then $p.parentId=$e.parentId end
   $again=$s.active!=$slot or not $p.capable
   if $again then
     $p.capable=true
@@ -96,8 +98,21 @@ fn meta($p,$row)
     $p.note="This chat is no longer available."
     return $p
   end
+  $p.parentId=$row.parentId
+  if ($p.parent ?? {}).id!=$row.parentId then $p.parent=nil end
+  $p.group=$row.kind=="group"
   $p.meta=$row
   $p.available=$row.peer.available
+  if $p.group then
+    $p.self=filter($row.members,fn($m)=$m.me)[0] ?? $p.self
+    if $row.left then
+      $p=$groups.departed($p,$p.left_self==true)
+    else
+      $p.left=false
+      $p.left_self=false
+    end
+    $p.to=$groups.member_addresses($row)
+  end
   $p.to=$row.peer.email ?? $p.to
   $p.topic=$row.topic
   return $p
@@ -113,7 +128,9 @@ fn observe($p,$line)
   if not $line.mine then return $p end
   if $p.pending!=nil and $p.pending.lineId!=$line.lineId then return $p end
   if $p.pending!=nil then $shape.need(same_message($p.pending,$line)) end
-  if $line.state=="delivered" then
+  -- maild owns each group's delivery queue. Once filed, the line and its
+  -- copies live in the document. Only unacknowledged writes need Retry.
+  if $line.state=="delivered" or $p.group==true then
     $p.pending=nil
     $p.mutation=nil
   else
@@ -185,6 +202,8 @@ fn blocked($p,$enabled,$text)
   if byte_length($text)>65536 then return "This line is too long for chat." end
   if not $p.capable then return "Chat is unavailable." end
   if $p.sendable==false then return "This account can’t send chats." end
+  if $p.left then return $groups.left_note($p) end
+  if $p.group and not $p.available then return "There’s nobody else here. Add somebody to chat." end
   if not $p.available then return "You can’t reach this person by chat." end
   if $p.pending!=nil then return "Wait for the previous line." end
   if not $enabled and len($p.files)>0 then return "This account can’t use files in chats. Remove them first." end
@@ -199,6 +218,11 @@ fn submit($p,$enabled,$e,$now)
   $files=if $enabled then map($p.files,fn($f)=$f.file) else [] end
   if trim($text)=="" and len($files)==0 then return $p end
   $target=if $p.id==nil then {to:$p.to,topic:$p.topic} else {id:$p.id} end
+  if $p.group then $p.sent_files=$p.files end
+  if $p.id==nil and $p.group then
+    $target.to=$p.recipients
+    if $p.parentId!=nil then $target.parentId=$p.parentId end
+  end
   $p.pending={lineId:$e.lineId,mine:true,text:$text,files:$files,state:"waiting",target:$target,at_ms:$now}
   if $text==$p.draft then $p.draft="" end
   if $enabled then $p.files=[] end
@@ -213,13 +237,17 @@ fn plan($p,$active,$focused)
   if $p.running!=nil or not $p.capable then return nil end
   if $p.mutation=="send" then return {op:"send",purpose:"send",args:send_args($p)} end
   if contains(["discard","discard-found"],$p.mutation) then
-    if $p.mutation=="discard" and ($p.id==nil or ($p.pending.state=="unknown" and $p.pending.seq==nil and $p.to!="")) then
-      return {op:"lookup",purpose:"find-discard",args:{to:$p.to,topic:$p.topic,lineId:$p.pending.lineId}}
+    if $p.mutation=="discard" and ($p.id==nil or ($p.pending.state=="unknown" and $p.pending.seq==nil and $p.to!="" and not $p.group)) then
+      return {op:"lookup",purpose:"find-discard",args:{to:$p.recipients ?? $p.to,topic:$p.topic,lineId:$p.pending.lineId}}
     end
     return {op:"set",purpose:"discard",args:{chatId:$p.id,patch:{discard:$p.pending.lineId}}}
   end
   if $p.id==nil then return nil end
-  if $p.meta_due then return {op:"get",purpose:"meta",args:{ids:[$p.id]}} end
+  if $p.meta_due then
+    $ids=[$p.id]
+    if $p.parentId!=nil then push($ids,$p.parentId) end
+    return {op:"get",purpose:"meta",args:{ids:$ids}}
+  end
   if $p.window!=nil then return $p.window end
   -- Without a first page there is nothing to refresh: ask for that page again.
   if $p.reload and not $p.loaded then
@@ -234,7 +262,7 @@ fn plan($p,$active,$focused)
       seqs:sort(map(filter(keys($p.events),fn($k)=$k!="meta"),fn($k)=to_number($k)))}}
   end
   $tail=last($p)
-  if $active and $focused and $p.loaded and $p.bottom and not $p.detached and $tail>max($p.last_read,$p.read_tried) then
+  if $active and $focused and not $p.people and $p.loaded and $p.bottom and not $p.detached and $tail>max($p.last_read,$p.read_tried) then
     return {op:"set",purpose:"read",args:{chatId:$p.id,patch:{readTo:$tail}}}
   end
   return nil
@@ -243,6 +271,11 @@ fn schedule($s,$slot,$effects,$now)
   $p=$s.panes[$slot]
   $request=plan($p,$slot==$s.active and $s.form==nil,$s.focused)
   if $request!=nil then
+    -- A direct open by ID can be the first place we learn the parent.
+    if $request.op=="lines" and not $p.loaded and $p.parentId!=nil and $p.parent_checked!=$p.parentId then
+      $request.args.parent=$p.parentId
+      $p.parent_checked=$p.parentId
+    end
     $s.serial=$s.serial+1
     $request=merge($request,{kind:"request",slot:$slot,ticket:$s.serial,account:$p.account,document:$p.document})
     $p.running=$request
@@ -281,7 +314,11 @@ fn schedule($s,$slot,$effects,$now)
 end
 
 fn apply_page($p,$r,$q)
-  $shape.page($r,$q.args)
+  if $r.parent!=nil then
+    $shape.need($r.parent.id==$p.parentId)
+    $p.parent=$shape.row($r.parent,true)
+  end
+  $shape.page($r,$q.args,($p.meta ?? {}).kind=="group")
   if $q.purpose=="sync" then
     $scan=$p.scan
     $upper=$scan.upper
@@ -350,14 +387,23 @@ fn apply_page($p,$r,$q)
   return $p
 end
 
-fn apply_meta($p,$body)
-  $shape.need(type($body.list)=="list" and len($body.list)<=1)
-  $row=$body.list[0]
+fn apply_meta($p,$body,$ids=nil)
+  $ids=$ids ?? [$p.id]
+  $shape.need(type($body.list)=="list" and len($body.list)<=len($ids))
+  for $entry in $body.list
+    $shape.need(contains($ids,$entry.id))
+  end
+  if len($ids)==2 then
+    $p.parent_checked=$ids[1]
+    $p.parent=filter($body.list,fn($entry)=$entry.id==$ids[1])[0]
+    if $p.parent!=nil then $shape.row($p.parent,true) end
+  end
+  $row=filter($body.list,fn($entry)=$entry.id==$p.id)[0]
   if $row!=nil then
     $shape.row($row,true)
     $shape.need($row.id==$p.id)
     $pending=$p.pending ?? {}
-    if $row.stuck!=nil and $pending.lineId!=$row.stuck.lineId then
+    if $row.stuck!=nil and $row.kind!="group" and $pending.lineId!=$row.stuck.lineId then
       $p.events[to_string($row.stuck.seq)]=true
     end
     if $pending.seq!=nil and ($pending.seq<=$p.lower or ($p.upper!=nil and $pending.seq>$p.upper)) then
@@ -371,7 +417,7 @@ fn apply_events($p,$body,$q)
   $shape.need($body.chatId==$p.id and type($body.pages)=="list" and len($body.pages)==len($q.args.seqs))
   $i=0
   for $seq in $q.args.seqs
-    $page=$shape.page($body.pages[$i],{chatId:$p.id,after:$seq-1,limit:1})
+    $page=$shape.page($body.pages[$i],{chatId:$p.id,after:$seq-1,limit:1},($p.meta ?? {}).kind=="group")
     $line=$page.lines[0]
     $p=exact($p,$seq,if $line!=nil and $line.seq==$seq then $line else nil end)
     $i=$i+1
@@ -392,11 +438,31 @@ fn sent($p,$body)
   $shape.need(type($body)=="map" and $body.lineId==$p.pending.lineId and $shape.id_ok($body.chatId) and
     $shape.id_ok($body.id) and $shape.seq_ok($body.seq) and $body.seq>0 and $shape.state_ok($body.state))
   $shape.need($p.id==nil or $p.id==$body.chatId)
+  -- A reason means the change wasn’t made. Without one, a failed line only
+  -- means there was nobody to tell, as when the last person leaves.
+  $made=$body.reason==nil
+  $leaving=$p.pending.leaving==true and $made
+  $change=$p.pending.membership==true
   $p=adopt($p,$body.chatId)
+  $p.sent_files=nil
   $p.mutation=nil
   $line={seq:$body.seq,id:$body.id,lineId:$body.lineId,mine:true,state:$body.state,
     text:$p.pending.text,files:$p.pending.files,at_ms:$p.pending.at_ms}
+  if $p.group and ($body.copies!=nil or $body.from!=nil or $body.event!=nil) then
+    $line=merge($line,{copies:$body.copies,from:$body.from,event:$body.event})
+    $shape.group_fields($line,true)
+  end
+  -- maild’s receipt doesn’t say who came or went, but the request does.
+  if not $made then $line.reason=$body.reason end
+  if $change and $line.event==nil and $made then
+    $line=merge($line,{from:$p.self,event:$p.pending.change})
+  end
+  if $change then
+    if not $made then $p=$groups.tell($p,"The change didn’t go through. Check the list and try again.")
+    elif $p.pending.target.add!=nil then $p.add_text="" end
+  end
   $p=exact($p,$line.seq,$line)
+  if $leaving then $p=$groups.departed($p,true) end
   return $p
 end
 fn discarded($p,$body)
@@ -422,7 +488,7 @@ fn discarded($p,$body)
 end
 fn succeeded($p,$r,$q)
   if $q.op=="lines" then return apply_page($p,$r,$q) end
-  if $q.purpose=="meta" then return apply_meta($p,$r) end
+  if $q.purpose=="meta" then return apply_meta($p,$r,$q.args.ids) end
   if $q.purpose=="events" then return apply_events($p,$r,$q) end
   if $q.purpose=="send" then return sent($p,$r) end
   if $q.purpose=="discard" then return discarded($p,$r) end
@@ -445,11 +511,20 @@ fn succeeded($p,$r,$q)
 end
 fn refused($p,$q,$code)
   if $q.purpose=="send" then
-    $definite=contains(["REFUSED","CAPABILITY_CHANGED","ROUTE","RATE","QUOTA","TOO_LONG","NOT_FOUND"],$code)
+    $definite=contains(["REFUSED","CAPABILITY_CHANGED","ROUTE","RATE","QUOTA","TOO_LONG","NOT_FOUND","LEFT","FULL"],$code)
     $p.pending.uncertain=not $definite or $p.pending.uncertain==true
     $p.pending.state=if $p.pending.uncertain then "unknown" else "failed" end
     $p.pending.local_only=$p.pending.seq==nil and not $p.pending.uncertain
     $p.mutation=nil
+    if $p.group and $p.id==nil and $p.pending.local_only then
+      -- A definite refusal returns to the addresses. A lost answer must
+      -- keep its exact request instead, including the original line ID.
+      $p.start_note=$groups.lookup_note($code)
+      $p=$groups.take_back($p)
+    elif $p.pending.membership and $p.pending.local_only then
+      $p=$groups.tell($p,$groups.lookup_note($code))
+      $p.pending=nil
+    end
   elif contains(["discard","find-discard"],$q.purpose) then
     $p.mutation=nil
     $p.note="Couldn’t discard the line. Try again."
@@ -459,7 +534,8 @@ fn refused($p,$q,$code)
   elif $q.purpose!="read" then
     $p.note="Couldn’t load the chat."
   end
-  if $code=="ROUTE" then $p.available=false end
+  if $code=="LEFT" and $p.group then $p=$groups.departed($p,false) end
+  if $code=="ROUTE" and not $p.group then $p.available=false end
   if $code=="CAPABILITY_CHANGED" then
     $p.capable=false
     $p.refusals=($p.refusals ?? 0)+1
@@ -492,11 +568,26 @@ fn answer($p,$e)
   end
 end
 
+-- A refused first line goes with the person to the addresses they chose instead.
+fn carry($s,$from)
+  $old=$s.panes[$from ?? ""]
+  $slot=$s.active
+  if $old==nil or $from==$slot or $old.id!=nil or $old.pending!=nil then return $s end
+  $s.panes[$slot].draft=join(filter([$old.draft,$s.panes[$slot].draft],fn($part)=$part!=""),"\n")
+  $s.panes[$slot].files=concat($old.files,$s.panes[$slot].files)
+  $s.panes=delete($s.panes,$from)
+  $s.redirects[$from]=$slot
+  for $name in keys($s.provisional)
+    if $s.provisional[$name]==$from then $s.provisional=delete($s.provisional,$name) end
+  end
+  return $s
+end
 fn form_step($s,$e,$effects)
   $form=$s.form
   if $e.kind=="new" then
     $s.serial=$s.serial+1
-    $s.form={account:$e.account,instance:$s.serial,to:"",topic:"",ticket:nil,note:""}
+    if $s.active!=nil then $s.panes[$s.active].people=false;$s.panes[$s.active].question=nil end
+    $s.form={account:$e.account,instance:$s.serial,to:$e.to ?? "",topic:$e.topic ?? "",ticket:nil,note:"",parentId:$e.parentId}
   elif $form!=nil then
     if $e.kind=="new_input" then
       $to=$e.to ?? $form.to
@@ -506,20 +597,41 @@ fn form_step($s,$e,$effects)
       end
       $s.form=$form
     elif $e.kind=="new_submit" and $form.ticket==nil and trim($form.to)!="" then
-      if len($form.topic)>200 then
+      $choice=$groups.recipients($form.to,$s.groups==true,$form.parentId!=nil,$s.address)
+      if $choice.note!=nil then
+        $s.form.note=$choice.note
+      elif len($form.topic)>200 then
         $s.form.note="The topic is too long. Use up to 200 characters."
       else
         $s.serial=$s.serial+1
+        $s.form.choice=$choice
         $s.form.ticket=$s.serial
         $s.form.note=""
-        push($effects,{kind:"request",op:"lookup",purpose:"new",ticket:$s.serial,account:$form.account,args:{to:trim($form.to)}})
+        push($effects,{kind:"request",op:"lookup",purpose:"new",ticket:$s.serial,account:$form.account,args:{to:$choice.to}})
       end
     elif $e.kind=="answer" and $e.ticket==$form.ticket and $form.ticket!=nil then
       $s.form.ticket=nil
       $result=$e.result ?? {}
       $r=$result.body ?? {}
       if $result.rc!=0 or type($r.available)!="bool" or ($r.chatId!=nil and not $shape.id_ok($r.chatId)) then
-        $s.form.note="Couldn’t check this address. Try again."
+        $s.form.note=$groups.lookup_note($r.error_code)
+      elif type($form.choice.to)=="list" then
+        if not $r.available or not $s.groups then
+          $s.form.note=$groups.lookup_note("ROUTE")
+        else
+          $to=join($form.choice.emails,", ")
+          $topic=if trim($form.topic)=="" then "" else $form.topic end
+          $draft_key=json_encode([$form.account,lower($to),$topic,"group",$form.parentId])
+          $slot=$s.provisional[$draft_key] ?? ""
+          if $s.panes[$slot]==nil or $s.panes[$slot].id!=nil then
+            $slot=json_encode([$form.account,"new",$form.ticket])
+            $s.provisional[$draft_key]=$slot
+            $s.panes[$slot]=merge(pane($form.account,nil,$to,$topic),{group:true,recipients:$form.choice.emails,parentId:$form.parentId})
+          end
+          $s.active=$slot
+          $s.form=nil
+          $s=carry($s,$form.refused)
+        end
       elif not $r.available then
         $s.form.note="You can’t reach this person by chat."
       elif trim($form.topic)=="" and $r.chatId!=nil then
@@ -532,6 +644,7 @@ fn form_step($s,$e,$effects)
           $prior.id=$r.chatId
           $s=bind_pane($s,$early,$prior).state
         end
+        $s=carry($s,$form.refused)
       else
         $to=trim($form.to)
         $topic=if trim($form.topic)=="" then "" else $form.topic end
@@ -545,6 +658,7 @@ fn form_step($s,$e,$effects)
         end
         $s.active=$slot
         $s.form=nil
+        $s=carry($s,$form.refused)
       end
     end
   end
@@ -669,11 +783,11 @@ fn message($p,$id,$mine=nil)
   return filter($p.lines,fn($line)=$line.lineId==$id and ($mine==nil or $line.mine==$mine))[0]
 end
 fn interact($p,$e,$enabled,$now)
-  if $e.kind=="draft" and type($e.text)=="string" then
+  if $e.kind=="draft" and not $p.left and type($e.text)=="string" then
     $p.draft=$e.text
   elif $e.kind=="submit" then
     $p=submit($p,$enabled,$e,$now)
-  elif $e.kind=="retry" and ready($p.pending) and $p.available and $p.mutation==nil then
+  elif $e.kind=="retry" and ready($p.pending) and ($p.available or $p.pending.membership==true) and $p.mutation==nil then
     $p.pending=merge($p.pending,{state:"waiting",expired:false,at_ms:$now,deadline:nil,local_only:false})
     $p.mutation="send"
     $p.note=""
@@ -704,16 +818,43 @@ end
 
 -- Owner supplies an opaque local account key, tickets from effects, and UTC ms.
 -- The slot is stable across the first send, so widget identity and late answers survive.
+fn close_group($s)
+  $slot=$s.active ?? ""
+  $p=$s.panes[$slot]
+  if $p==nil then return $s end
+  $p.people=false
+  $p.question=nil
+  if not $p.group and not ($s.groups and $p.meta==nil and $p.id!=nil) then
+    $s.panes[$slot]=$p
+    return $s
+  end
+  if $p.running!=nil then
+    if $p.running.purpose=="send" then $p=refused($p,$p.running,"OUTCOME_UNKNOWN") end
+    $p.running=nil
+    $p.scan=nil
+    $p.meta_due=$p.id!=nil
+  end
+  $s.panes[$slot]=$p
+  return $s
+end
 fn update_pane($s,$e,$now)
   $before=[$s.active,$s.form,$s.panes[$s.active ?? ""],$s.files_enabled]
   $effects=[]
   $slot=$e.slot ?? $s.active
   if $slot!=nil then $slot=$s.redirects[$slot] ?? $slot end
   $kind=$e.kind
+  if $kind=="answer" and $e.slot!=nil and ((($s.panes[$slot] ?? {}).running ?? {}).ticket!=$e.ticket or $e.ticket==nil) then
+    return {state:$s,effects:[]}
+  end
+  if ($s.panes[$slot ?? ""] ?? {}).left and contains(["add_files","add_file","pick_files","retry_file"],$kind) then
+    return {state:$s,effects:[]}
+  end
   if $kind=="open" then
+    if ($s.panes[$s.active ?? ""] ?? {}).id!=$e.chatId then $s=close_group($s) end
     $s=open_pane($s,$e)
     $slot=$s.active
   elif $kind=="close" then
+    $s=close_group($s)
     $s.active=nil
     $s.form=nil
     $slot=nil
@@ -774,6 +915,16 @@ fn update_pane($s,$e,$now)
     $p=$s.panes[$slot]
     if $kind=="answer" and $p.running!=nil and $p.running.ticket==$e.ticket then
       $p=answer($p,$e)
+      if $p.start_note!=nil then
+        if $slot==$s.active and $s.form==nil then
+          $s.serial=$s.serial+1
+          $s.form={account:$p.account,instance:$s.serial,to:$p.to,topic:$p.topic,parentId:$p.parentId,ticket:nil,note:$p.start_note,refused:$slot}
+        else
+          $p.note=$p.start_note
+        end
+        $p.start_note=nil
+      end
+      if $p.left and $p.self==nil and $s.address!=nil then $p.self={me:true,email:$s.address} end
       if not $p.capable then push($effects,{kind:"request",op:"refresh-session",account:$p.account}) end
     elif $kind=="capability" then
       -- A server that offers chat and still refuses it gets three tries.
@@ -824,6 +975,8 @@ fn update_pane($s,$e,$now)
           end
         end
       end
+    elif $slot==$s.active and $s.groups and contains(["people","member_input","member_add","ask","confirm_change","cancel_change"],$kind) then
+      $p=$groups.change($p,$e,$now)
     elif $slot==$s.active or $kind=="timer" then
       $p=interact($p,$e,$s.files_enabled,$now)
     end
@@ -847,6 +1000,9 @@ fn update_pane($s,$e,$now)
   if $s.picking!=nil and $s.picking.slot!=$s.active then $s.picking=nil end
   if $s.active!=$before[0] and $s.panes[$s.active ?? ""]!=nil then
     $s.panes[$s.active].visit=($s.panes[$s.active].visit ?? 0)+1
+  end
+  if ($s.form ?? {}).parentId!=nil and $slot!=nil and ($s.panes[$slot] ?? {}).left and $s.form.parentId==$s.panes[$slot].id then
+    $s.form=nil
   end
   $after=[$s.active,$s.form,$s.panes[$s.active ?? ""],$s.files_enabled]
   if not deep_eq($before,$after) then push($effects,{kind:"publish"}) end

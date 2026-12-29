@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $chat=require("chat.mix")
+$groups=require("chat-groups.mix")
 $dates=require("dates.mix")
 -- Three files, the most that don't scroll, measured 173 on a desk (2026-12-27).
 $draft_max=200
@@ -75,7 +76,7 @@ fn day_name($at,$now)
   return date_format($at,if date_format($at,"%Y")==date_format($now,"%Y") then "%A %-d %B" else "%A %-d %B %Y" end)
 end
 -- Every line with its time at the right, and a row that names each new day.
-fn line_rows($lines,$name,$enabled,$match,$transfers,$now)
+fn line_rows($lines,$name,$enabled,$match,$transfers,$now,$members=[])
   $rows=[]
   $day=""
   for $line in $lines
@@ -85,16 +86,24 @@ fn line_rows($lines,$name,$enabled,$match,$transfers,$now)
       push($rows,{id:"day:"..$chat.line_key($line),kind:"text",text:day_name($at,$now),strong:true,small:true,space:10})
       $day=$new
     end
-    $rows=concat($rows,message_rows($line,$name,$enabled,$match,$transfers,if $at==nil then "" else date_format($at,"%H:%M") end))
+    $rows=concat($rows,message_rows($line,$name,$enabled,$match,$transfers,if $at==nil then "" else date_format($at,"%H:%M") end,$members))
   end
   return $rows
 end
-fn message_rows($line,$name,$enabled,$match,$transfers,$time)
+fn message_rows($line,$name,$enabled,$match,$transfers,$time,$members=[])
   $id=$line.lineId
   $row=$chat.line_key($line)
   $status={waiting:"Waiting",delivered:"Delivered",failed:"Failed",unknown:"Delivery unconfirmed"}
-  $title=if $line.mine then "You · "..$status[$line.state] else $name end
-  $rows=[{id:"who:"..$row,kind:"text",text:$title,strong:$match!=nil and $line.seq==$match,weak:true,space:6,aside:$time}]
+  $title=if $line.mine then "You · "..$groups.delivery($line,$members,$status[$line.state])
+    elif $line.from!=nil then $groups.person($line.from,$members) else $name end
+  $rows=[]
+  if $line.event!=nil then
+    -- The time goes on the last heading: this one if nothing more is drawn.
+    $alone=$line.text=="" and len($line.files ?? [])==0 and (not $line.mine or $title=="You · Delivered")
+    push($rows,{id:"change:"..$row,kind:"text",text:$groups.change_text($line,$members),strong:true,small:true,space:10,aside:if $alone then $time else nil end})
+    if $alone then return $rows end
+  end
+  push($rows,{id:"who:"..$row,kind:"text",text:$title,strong:$match!=nil and $line.seq==$match,weak:true,space:6,aside:$time})
   if $line.text!="" then push($rows,{id:"text:"..$row,kind:"text",text:$line.text}) end
   $i=0
   for $file in $line.files ?? []
@@ -137,21 +146,63 @@ fn editor_text($text)
   -- Leave room for a replacement character if the prefix ends inside UTF-8.
   return bytes_to_string(slice(string_to_bytes($text),0,65533),{lossy:true})
 end
+fn link_text($row)
+  if $row==nil then return "" end
+  if trim($row.topic)!="" then return "from "..brief($groups.clean($row.topic)) end
+  $who=if $row.kind=="group" then $groups.names($row.members) else $groups.person($row.peer,[]) end
+  return "from the chat with "..brief($who)
+end
+fn people_rows($p)
+  $rows=[]
+  $q=$p.question
+  if $q!=nil then
+    $name=$q.display
+    $question=if $q.me then "Leave this chat? You keep what you already have."
+      else "Take "..$name.." out? They keep what they already have." end
+    push($rows,{id:"question",kind:"text",strong:true,text:$question})
+    push($rows,{id:"answer",kind:"choices",choices:[
+      choice("confirm_change",if $q.me then "Leave" else "Take out" end,{memberId:$q.id}),
+      choice("cancel_change","Cancel",{})]})
+  end
+  if $q==nil and $p.sendable!=false and $p.capable and not $p.meta.left then
+    push($rows,{id:"linked",kind:"choices",choices:[choice("linked",if $p.group then "Reply to fewer" else "Add somebody" end,{})]})
+  end
+  if not $p.group then
+    push($rows,{id:"peer",kind:"text",text:$groups.person($p.meta.peer,[])})
+  end
+  for $m in $p.meta.members ?? []
+    $who=if $m.me then "You" else $groups.person($m,$p.meta.members) end
+    if not $m.available then $who=$who.." · Unavailable" end
+    push($rows,{id:"member:"..$m.id,kind:"text",text:$who})
+    if $q==nil and $groups.can_change($p) then
+      push($rows,{id:"ask:"..$m.id,kind:"choices",choices:[
+        choice("ask",if $m.me then "Leave" else "Take out" end,{memberId:$m.id})]})
+    end
+  end
+  return $rows
+end
 fn model($state)
   $has_pane=$state.panes[$state.active ?? ""]!=nil
   $p=$state.panes[$state.active ?? ""] ?? {}
   $has_form=$state.form!=nil
   $f=$state.form ?? {}
+  $has_people=$state.groups==true and $p.meta!=nil
+  if $p.left then $has_people=false end
+  $people=$has_people and $p.people==true
   $enabled=$state.files_enabled
   $address=$p.to ?? ""
-  $name=(($p.meta ?? {}).peer ?? {}).name ?? $address
+  $topic=$groups.clean($p.topic)
+  $name=$groups.clean((($p.meta ?? {}).peer ?? {}).name ?? $address)
   if $name=="" then $name="Other person" end
+  $members=($p.meta ?? {}).members ?? []
+  if len($members)>0 then $address=$groups.names($members) end
+  if $p.left and $p.self!=nil and not any($members,fn($m)=$m.me) then push($members,$p.self) end
   $route=if $address=="" then "Chat, on your mesh" else $address.." · Chat, on your mesh" end
   $text=$p.draft ?? ""
   $pending=$p.pending ?? {}
   $lines=map($p.lines ?? [],fn($line)=if $line.mine and $pending.lineId==$line.lineId then merge({at:$line.at},$pending) else $line end)
   if $p.pending!=nil and not any($lines,fn($line)=$line.mine and $line.lineId==$pending.lineId) then push($lines,$pending) end
-  $rows=line_rows($lines,$name,$enabled,$p.match,$p.transfers ?? {},time())
+  $rows=if $people then people_rows($p) else line_rows($lines,$name,$enabled,$p.match,$p.transfers ?? {},time(),$members) end
   $waiting=$pending.state=="waiting" and not $pending.expired
   $waiting_note=if $pending.state=="unknown" then "We couldn’t tell if the line arrived."
     elif $pending.state=="failed" then "The line couldn’t be sent."
@@ -160,9 +211,14 @@ fn model($state)
   $trouble=$chat.ready($p.pending)
   $why=if $has_pane then $chat.blocked($p,$enabled,$text) else "" end
   $reason=if not $has_pane or $p.available or not $p.loaded then "" else "You can’t reach this person by chat." end
+  if $p.group and $p.loaded and not $p.available then $reason=$why end
   if $p.sendable==false then $reason="This account can’t send chats." end
   if $p.capable==false then $reason="Chat is unavailable." end
-  $notice=if $why=="This line is too long for chat." then $why elif $reason!="" then $reason else $p.note ?? "" end
+  if $p.left then $reason=$groups.left_note($p) end
+  $notice=if $p.left then $reason elif $why=="This line is too long for chat." then $why elif $reason!="" then $reason else $p.note ?? "" end
+  if $people then
+    $notice=$p.people_note ?? ""
+  end
   $file_count=len($p.files ?? [])
   -- A few files take the room they need; more than that scroll.
   $draft_view=if $file_count>$draft_natural then {max_height:$draft_max} else {scroll:false} end
@@ -173,37 +229,46 @@ fn model($state)
   $generation=pane_context($state)
   $draft_blocks=draft_rows($p.files ?? [],$enabled)
   $email=$notice=="This line is too long for chat." or ($reason!="" and $p.sendable!=false) or $f.note=="You can’t reach this person by chat."
+  if $p.left or $people then $email=false end
   $scroll={document:$generation..":"..to_string($p.document ?? 0),report_scroll:true,anchor:true,
     stick_to_bottom:not ($p.detached==true)}
   if ($p.jump ?? 0)>0 then $scroll.jump_bottom=$p.jump end
+  if $people then $scroll={document:$generation..":people:"..(($p.question ?? {}).id ?? "")} end
+  $hint=if $state.groups then "Addresses, separated by commas" else "Address" end
   $model={
-    pane:$has_pane and not $has_form,form:$has_form,attach_enabled:$enabled,drop_enabled:$enabled and $has_pane and not $has_form,
-    route:heading("chat-route",$route),topic:heading("chat-topic",$p.topic ?? ""),has_topic:($p.topic ?? "")!="",
-    lines:control("chat-lines","block-list","Chat lines",$rows,$scroll),
-    newer:button("chat-newer",if $n>0 then "New lines ("..to_string($n)..")" else "New lines" end),has_newer:$newer,
+    parent:button("chat-parent",link_text($p.parent)),has_parent:$state.groups==true and $p.parent!=nil,
+    people:icon_button("chat-people",if $people then "Back to chat" else "People" end,"users"),has_people:$has_people,
+    show_add_person:$people and $groups.can_change($p) and $p.question==nil,
+    member:control("chat-member","field","Address",$p.add_text ?? "",{placeholder:"Email address"}),
+    member_add:button("chat-member-add","Add somebody"),
+    writing:not $people,
+    pane:$has_pane and not $has_form,form:$has_form,attach_enabled:$enabled and not $people and not $p.left,drop_enabled:$enabled and not $people and not $p.left and $has_pane and not $has_form,
+    route:heading("chat-route",$route),topic:heading("chat-topic",$topic),has_topic:$topic!="",
+    lines:control("chat-lines","block-list",if $people then "People" else "Chat lines" end,$rows,$scroll),
+    newer:button("chat-newer",if $n>0 then "New lines ("..to_string($n)..")" else "New lines" end),has_newer:$newer and not $people,
     editor:control("chat-editor","editor","Message",editor_text($text),{
       enabled:$p.available==true and $p.capable==true and $p.sendable!=false,plain:true,rows:2,max_rows:8,submit_chord:"Shift+Enter",
       placeholder:"Message · Shift+Enter sends"}),
     send:icon_button("chat-send",$send_text,"send",$send),blocked:heading("chat-blocked",$why),
-    show_blocked:$why!="" and $why!=$notice and $send_text=="Send" and ($waiting or not $trouble) and ($p.loaded or $p.id==nil),
+    show_blocked:not $people and $why!="" and $why!=$notice and $send_text=="Send" and ($waiting or not $trouble) and ($p.loaded or $p.id==nil),
     notice:heading("chat-note",$notice),show_notice:$notice!="",
     trouble:heading("chat-trouble",$waiting_note),show_trouble:$waiting_note!="",
-    retry:button("chat-retry","Retry",$p.available==true and $p.mutation==nil),
+    retry:button("chat-retry","Retry",($p.available==true or $pending.membership==true) and $p.mutation==nil),
     discard:button("chat-discard","Discard",$p.mutation==nil),trouble_actions:$trouble,
     email:button("chat-email","Write an email"),show_email:$email,show_actions:$trouble or $email,
-    add:icon_button("chat-add","Add files","paperclip",$file_count<10),has_draft_files:len($draft_blocks)>0,
+    add:icon_button("chat-add","Add files","paperclip",$file_count<10),has_draft_files:not $people and len($draft_blocks)>0,
     choosing:$state.picking!=nil and $has_pane and not $has_form,
     chooser:control("chat-chooser","header-form","Add files",{enabled:true,chooser_only:true,identity:"chat-files",fields:[],attachments:[],
       attachment_label:"Files",attach_label:"Add",remove_label:"Remove",
       chooser:{open:$state.picking!=nil,title:"Add files",confirm:"Add",directory:env("HOME") ?? "/",instance:($state.picking ?? {}).instance ?? 0}}),
     draft_files:control("chat-draft-files","block-list","Draft files",$draft_blocks,$draft_view),
-    address:control("chat-address","field","Address",$f.to ?? "",{placeholder:"Address"}),
+    address:control("chat-address","field",$hint,$f.to ?? "",{placeholder:$hint}),
     new_topic:control("chat-new-topic","field","Topic (optional)",$f.topic ?? "",{placeholder:"Topic (optional)"}),
     start:button("chat-start","Start chat",$f.ticket==nil and trim($f.to ?? "")!=""),
     new_note:heading("chat-new-note",$f.note ?? ""),show_new_note:($f.note ?? "")!="",
-    new_email:button("chat-new-email","Write an email"),show_new_email:$f.note=="You can’t reach this person by chat."
+    new_email:button("chat-new-email","Write an email"),show_new_email:$f.note=="You can’t reach this person by chat." or contains(lower($f.note ?? ""),"write an email")
   }
-  for $item in ["route","topic","lines","newer","editor","send","blocked","notice","trouble","retry","discard","email","add","draft_files","chooser"]
+  for $item in ["parent","people","member","member_add","route","topic","lines","newer","editor","send","blocked","notice","trouble","retry","discard","email","add","draft_files","chooser"]
     $model[$item].properties.context=$generation
   end
   $context=form_context($f)
@@ -234,6 +299,24 @@ fn intent($state,$input,$line_id=nil)
   end
   $p=$state.panes[$slot ?? ""]
   if $p==nil or $input.context!=pane_context($state) then return nil end
+  if $state.groups and $p.meta!=nil then
+    if $id=="chat-parent" and $action=="activate" and $p.parent!=nil then return {kind:"parent",id:$p.parent.id} end
+    if $p.left and contains(["chat-people","chat-member-add","chat-member"],$id) then return nil end
+    if $id=="chat-people" and $action=="activate" then return {kind:"people"} end
+    if $p.people and not contains(["chat-retry","chat-discard"],$id) then
+      if $id=="chat-member" and $action=="set" and type($value)=="string" then return {kind:"member_input",text:$value} end
+      if $id=="chat-member-add" and $action=="activate" then return {kind:"member_add",lineId:$line_id} end
+      if ($id=="chat-lines" and $action=="choose" and type($value)=="map" and type($value.value)=="map" and
+          contains(["ask","confirm_change","cancel_change","linked"],$value.choice)) then
+        if $value.choice=="linked" then
+          if $p.sendable==false or not $p.capable or $p.meta.left then return nil end
+          return {kind:"new",account:$p.account,to:$groups.member_addresses($p.meta),topic:$groups.clean($p.topic),parentId:$p.id}
+        end
+        return {kind:$value.choice,memberId:$value.value.memberId,lineId:$line_id}
+      end
+      return nil
+    end
+  end
   if $id=="chat-editor" and type($value)=="string" then
     if $action=="set" then return {kind:"draft",slot:$slot,text:$value} end
     -- The editor can show only a prefix of an oversized draft.
@@ -273,17 +356,20 @@ fn nodes()
       placements:{"chat-head":{edge:"top",size:"content",native_spacing:true},"chat-foot":{edge:"bottom",size:"content",measure:true,max_fraction:0.6,separator:false},"chat-lines":{edge:"fill"}}},
     "chat-head":{widget:"row",gap:"design.spacing_xs",children:["chat-title","chat-tools"]},
     -- The requester is not in the foot: that part is measured, which draws it twice.
-    "chat-title":{widget:"column",grow:1,gap:"design.spacing_xxxs",children:["chat-route","chat-topic","chat-chooser"]},
-    "chat-tools":{widget:"row",gap:"design.panel_inline_gap",children:["chat-add","chat-send"]},
-    "chat-foot":{widget:"column",gap:"design.spacing_xxxs",children:["chat-newer","chat-note","chat-trouble","chat-actions","chat-draft-files","chat-blocked","chat-editor"]},
+    "chat-title":{widget:"column",grow:1,gap:"design.spacing_xxxs",children:["chat-route","chat-topic","chat-parent","chat-chooser"]},
+    "chat-tools":{widget:"row",gap:"design.panel_inline_gap",children:["chat-people","chat-add","chat-send"]},
+    "chat-foot":{widget:"column",gap:"design.spacing_xxxs",children:["chat-newer","chat-note","chat-trouble","chat-actions","chat-draft-files","chat-blocked","chat-editor","chat-member","chat-member-add"]},
     "chat-new":{widget:"column",gap:"design.spacing_xxxs",hidden:"= !$model.chat.form",
       children:["chat-address","chat-new-topic","chat-start","chat-new-note","chat-new-email"]},
     "chat-actions":{widget:"row",gap:"design.panel_inline_gap",hidden:"= !$model.chat.show_actions",children:["chat-retry","chat-discard","chat-email"]},
+    "chat-parent":node("parent",true,"has_parent"),
     "chat-topic":node("topic",false,"has_topic"),
     "chat-lines":node("lines",true),"chat-newer":node("newer",true,"has_newer"),
     "chat-route":node("route"),"chat-note":node("notice",false,"show_notice"),"chat-trouble":node("trouble",false,"show_trouble"),
-    "chat-draft-files":node("draft_files",true,"has_draft_files"),"chat-editor":node("editor",true),"chat-blocked":node("blocked",false,"show_blocked"),
-    "chat-send":node("send",true),"chat-add":node("add",true,"attach_enabled"),"chat-chooser":node("chooser",true,"choosing"),
+    "chat-draft-files":node("draft_files",true,"has_draft_files"),"chat-editor":node("editor",true,"writing"),"chat-blocked":node("blocked",false,"show_blocked"),
+    "chat-people":node("people",true,"has_people"),"chat-member":node("member",true,"show_add_person"),
+    "chat-member-add":node("member_add",true,"show_add_person"),
+    "chat-send":node("send",true,"writing"),"chat-add":node("add",true,"attach_enabled"),"chat-chooser":node("chooser",true,"choosing"),
     "chat-retry":node("retry",true,"trouble_actions"),"chat-discard":node("discard",true,"trouble_actions"),"chat-email":node("email",true,"show_email"),
     "chat-address":node("address",true),"chat-new-topic":node("new_topic",true),"chat-start":node("start",true),
     "chat-new-note":node("new_note",false,"show_new_note"),"chat-new-email":node("new_email",true,"show_new_email")

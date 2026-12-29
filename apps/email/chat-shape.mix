@@ -29,6 +29,43 @@ end
 fn line_key($line)
   return (if $line.mine then "mine:" else "theirs:" end)..$line.lineId
 end
+fn person_ok($who)
+  return type($who)=="map" and id_ok($who.email) and ($who.name==nil or string_ok($who.name,1024))
+end
+fn members_ok($r)
+  need(type($r.members)=="list" and len($r.members)<=6 and type($r.left)=="bool")
+  need($r.parentId==nil or (id_ok($r.parentId) and $r.parentId!=$r.id))
+  need($r.peer.email==nil and $r.peer.name==nil)
+  for $m in $r.members
+    need(person_ok($m) and id_ok($m.id) and type($m.me)=="bool" and type($m.available)=="bool")
+  end
+  need(len(unique(map($r.members,fn($m)=$m.id)))==len($r.members))
+  $mine=len(filter($r.members,fn($m)=$m.me))
+  need($mine==1 or ($r.left and $mine==0))
+end
+fn group_fields($line,$group=nil)
+  $present=$line.from!=nil or $line.event!=nil or $line.copies!=nil
+  if $group!=nil then need($group==$present) end
+  if not $present then return end
+  need(person_ok($line.from))
+  -- A change that wasn’t made is no change.
+  need($line.reason==nil or (string_ok($line.reason,4096) and $line.event==nil))
+  if $line.event!=nil then
+    $change=$line.event
+    need(type($change)=="map" and (($change.add!=nil)!=($change.remove!=nil)))
+    $people=$change.add ?? $change.remove
+    need(type($people)=="list" and len($people)>0 and len($people)<=6 and all($people,fn($m)=person_ok($m) and id_ok($m.id)))
+  end
+  $c=$line.copies
+  if not $line.mine then need($c==nil);return end
+  -- maild files a change first and makes it second. Until then it has no copies.
+  if $c==nil then need($line.event!=nil and $line.state=="waiting");return end
+  need(type($c)=="map" and seq_ok($c.of) and $c.of<=5 and seq_ok($c.delivered) and $c.delivered<=$c.of)
+  need(type($c.missing)=="list" and len($c.missing)==$c.of-$c.delivered)
+  for $m in $c.missing
+    need(type($m)=="map" and id_ok($m.email) and contains(["waiting","gone","dropped"],$m.state))
+  end
+end
 fn row($r,$detail)
   need(type($r)=="map" and id_ok($r.id) and id_ok($r.kind) and string_ok($r.topic,65536))
   need(seq_ok($r.lastSeq) and seq_ok($r.newestSeq) and $r.newestSeq<=$r.lastSeq and seq_ok($r.unread))
@@ -38,6 +75,8 @@ fn row($r,$detail)
   need(type($r.muted)=="bool" and type($r.archived)=="bool" and type($r.starred)=="bool")
   need(type($r.peer)=="map" and ($r.peer.email==nil or id_ok($r.peer.email)) and ($r.peer.name==nil or string_ok($r.peer.name,1024)))
   need($r.preview==nil or (string_ok($r.preview,65536) and not contains($r.preview,"\n")))
+  if $r.kind=="group" then members_ok($r)
+  else need($r.kind=="pair" and $r.members==nil and $r.parentId==nil and $r.left==nil) end
   if $detail then need(seq_ok($r.lines) and type($r.peer.available)=="bool") end
   $stuck=$r.stuck
   if $stuck!=nil then
@@ -46,7 +85,7 @@ fn row($r,$detail)
   end
   return $r
 end
-fn page($r,$args)
+fn page($r,$args,$group=nil)
   need(type($r)=="map" and $r.chatId==$args.chatId and id_ok($r.chatId))
   need(type($r.lines)=="list" and len($r.lines)<=$args.limit and seq_ok($r.lastSeq) and type($r.more)=="bool")
   need(byte_length(json_encode($r))<=1048576)
@@ -57,6 +96,7 @@ fn page($r,$args)
     need($args.before==nil or $line.seq<$args.before)
     need(id_ok($line.lineId) and id_ok($line.id) and type($line.mine)=="bool" and state_ok($line.state))
     need(string_ok($line.text,65536) and id_ok($line.at) and byte_length($line.at)<=64)
+    group_fields($line,$group)
     need(files_ok($line.files ?? []))
     need($ids[line_key($line)]==nil)
     $ids[line_key($line)]=true
