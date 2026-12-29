@@ -12,6 +12,9 @@
 
 ### Fixed
 
+- `mix --serve` answers reserved Bus commands during sleeps in start-up
+  and reload initialisation. Accepted `QUIT` and `RELOAD` requests take
+  effect when control returns to the event pump.
 - A relative `require` or `include` in an `on` handler goes by the file that
   registered the handler. It looked in the working directory.
 - Bare hyphenated commands in `send`, `emit` and implicit `address` sends

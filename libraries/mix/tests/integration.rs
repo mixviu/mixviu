@@ -2583,9 +2583,8 @@ async fn unknown_command_request_is_refused_immediately() {
     );
 }
 
-/// dispatch_event is also reached from the `sleep()` yield loop, which does
-/// not run the pump's reserved-command interception first: a command the serve
-/// runtime reserves must not be refused there as UNKNOWN_COMMAND.
+/// Direct Bus dispatch uses the runtime's reply before trying authored
+/// handlers or refusing an unknown command.
 #[tokio::test]
 async fn reserved_commands_are_not_refused_as_unknown() {
     use mix::evaluator::{ReservedOutcome, ServeRuntime};
@@ -2622,20 +2621,17 @@ async fn reserved_commands_are_not_refused_as_unknown() {
             .await
             .expect("dispatch is soft");
     }
-    assert!(
-        log.borrow().is_empty(),
-        "reserved commands must not get UNKNOWN_COMMAND: {:?}",
-        log.borrow()
-    );
+    assert_eq!(log.borrow().len(), 2, "both reserved commands get replies");
+    assert!(log.borrow().iter().all(|reply| reply.3 == 0));
     eval.dispatch_event(mk_event("nosuch", "", &[("id", "2"), ("type", "request")]))
         .await
         .expect("dispatch is soft");
     assert_eq!(
         log.borrow().len(),
-        1,
+        3,
         "a genuinely unknown command is still refused"
     );
-    assert_eq!(log.borrow()[0].3, 10);
+    assert_eq!(log.borrow()[2].3, 10);
 }
 
 /// A topic delivery (no `type=request`) for an unhandled command has no

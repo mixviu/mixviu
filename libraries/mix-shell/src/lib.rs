@@ -2279,6 +2279,7 @@ fn run_serve(script_path: &str, service_name: &str, no_prelude: bool) -> i32 {
                     );
                 }
                 Err(e) => {
+                    eval.carry_deferred_serve_action(&mut new_eval);
                     // Cancel any Class C tasks the failed init admitted, so
                     // the discarded evaluator leaves nothing replying behind
                     // the resumed old one.
