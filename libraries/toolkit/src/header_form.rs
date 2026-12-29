@@ -26,10 +26,16 @@ pub fn text(
     id: egui::Id,
     label: egui::Id,
     buffer: &mut String,
+    hint: &str,
     width: f32,
 ) -> egui::Response {
-    ui.add(field::text_edit(buffer, "", width).id(id))
-        .labelled_by(label)
+    let response = ui.add(field::text_edit(buffer, hint, width).id(id));
+    // A hint already names the field; an empty caption must not take that away.
+    if hint.is_empty() {
+        response.labelled_by(label)
+    } else {
+        response
+    }
 }
 
 /// One form row as Thunderbird lays it out: the label outside the field,
