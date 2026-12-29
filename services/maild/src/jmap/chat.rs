@@ -16,9 +16,11 @@ use uuid::Uuid;
 use super::{email, types::SetError};
 use crate::{
     db::Db,
+    files::{self, FileError},
     mailstore::{
-        EmailImport, MailStore, SqliteMailStore,
-        chat::{Chat, Line, LineState, Refusal},
+        EmailImport, MailStore, SqliteMailStore, account_id_to_setid,
+        chat::{Chat, Line, LineState, Refusal, StoredLine},
+        files::{ChatFile, RECORD_TYPE, record},
     },
     props::domains,
 };
@@ -48,6 +50,8 @@ struct Existing {
     id: Uuid,
     line_id: Uuid,
     text: String,
+    #[serde(default)]
+    files: Value,
 }
 
 #[derive(Deserialize)]
@@ -58,6 +62,8 @@ struct Start {
     topic: String,
     line_id: Uuid,
     text: String,
+    #[serde(default)]
+    files: Value,
 }
 
 struct Member {
@@ -164,7 +170,47 @@ fn invalid(description: &str) -> SetError {
     }
 }
 
+/// A refused line. Only a fault in `files` names its property.
+#[derive(Debug, serde::Serialize)]
+pub(super) struct Refused {
+    #[serde(flatten)]
+    error: SetError,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    properties: Option<[&'static str; 1]>,
+}
+
+impl From<SetError> for Refused {
+    fn from(error: SetError) -> Self {
+        Self {
+            error,
+            properties: None,
+        }
+    }
+}
+
+fn refused(err: anyhow::Error) -> Refused {
+    let files = matches!(
+        err.downcast_ref(),
+        Some(Refusal::Files | Refusal::DifferentFiles)
+    );
+    Refused {
+        error: classify(err),
+        properties: files.then_some(["files"]),
+    }
+}
+
 fn classify(err: anyhow::Error) -> SetError {
+    let file_error = match err.downcast_ref::<FileError>() {
+        Some(FileError::Unavailable) => Some("serverUnavailable"),
+        Some(FileError::Share | FileError::Space) => Some("overQuota"),
+        _ => None,
+    };
+    if let Some(kind) = file_error {
+        return SetError {
+            error_type: kind.into(),
+            description: Some(err.to_string()),
+        };
+    }
     let Some(refusal) = err.downcast_ref::<Refusal>() else {
         tracing::warn!(error = %err, "chat create failed");
         return SetError {
@@ -190,42 +236,152 @@ pub(super) async fn create(
     domains: &::props::Runtime,
     account: i32,
     entry: &Value,
-) -> std::result::Result<Value, SetError> {
+) -> std::result::Result<Value, Refused> {
     if !entry.as_object().is_some_and(|object| object.len() == 1) {
-        return Err(invalid("Chat create accepts only the chat property."));
+        return Err(invalid("Chat create accepts only the chat property.").into());
     }
     let request: Request = serde_json::from_value(entry[PROPERTY].clone()).map_err(|_| {
         invalid("Supply a chat id or a recipient and optional topic, a UUID lineId, and text.")
     })?;
-    let (line_id, text) = match &request {
-        Request::Existing(args) => (args.line_id, &args.text),
+    let (line_id, text, named) = match &request {
+        Request::Existing(args) => (args.line_id, &args.text, &args.files),
         Request::Start(args) => {
             if args.topic.chars().take(MAX_TOPIC_CHARS + 1).count() > MAX_TOPIC_CHARS {
-                return Err(invalid("A chat topic can have up to 200 characters."));
+                return Err(invalid("A chat topic can have up to 200 characters.").into());
             }
             email::header_value(&args.topic).map_err(|_| invalid("Invalid chat topic."))?;
-            (args.line_id, &args.text)
+            (args.line_id, &args.text, &args.files)
         }
     };
-    if text.is_empty() {
-        return Err(invalid("A chat line must contain text."));
+    let named = named_files(named).ok_or_else(|| refused(Refusal::Files.into()))?;
+    if text.is_empty() && named.is_empty() {
+        return Err(invalid("A chat line must contain text.").into());
     }
     if text.len() > MAX_TEXT_BYTES {
-        return Err(classify(Refusal::TooLarge.into()));
+        return Err(refused(Refusal::TooLarge.into()));
     }
 
     let deadline = tokio::time::Instant::now() + REFUSAL_FLOOR;
-    match send(db, store, domains, account, request, line_id.to_string()).await {
-        Ok(line) => serde_json::to_value(line).map_err(|err| classify(err.into())),
+    let sent = send(
+        db,
+        store,
+        domains,
+        account,
+        request,
+        line_id.to_string(),
+        named,
+    );
+    match sent.await {
+        Ok(line) => serde_json::to_value(line).map_err(|err| refused(err.into())),
         Err(err) => {
             if matches!(err.downcast_ref::<Refusal>(), Some(Refusal::Recipient)) {
                 // Make a refused address's lookup and policy costs unobservable
                 // in the normal request path, including in a batch of creates.
                 tokio::time::sleep_until(deadline).await;
             }
-            Err(classify(err))
+            Err(refused(err))
         }
     }
+}
+
+/// What a client may send as `files`. It is checked strictly, and every fault
+/// has the same answer.
+fn named_files(value: &Value) -> Option<Vec<files::Named>> {
+    if value.is_null() {
+        return Some(Vec::new());
+    }
+    let entries = value.as_array().filter(|list| list.len() <= files::MAX)?;
+    let named = entries.iter().map(|entry| {
+        let known = ["blob", "name", "type", "size"];
+        let fields = entry.as_object()?;
+        if !fields.keys().all(|key| known.contains(&key.as_str())) {
+            return None;
+        }
+        let name = fields.get("name")?.as_str()?;
+        Some(files::Named {
+            hash: crate::blob_lane::blob_hex(fields.get("blob")?).ok()?.into(),
+            name: files::http::name_ok(name).then(|| name.into())?,
+        })
+    });
+    named.collect()
+}
+
+/// The files of a line on its way, and the pins that keep them meanwhile.
+struct Attached {
+    files: Vec<ChatFile>,
+    pins: Vec<files::Taken>,
+    /// The other person's pins are held too.
+    ready: bool,
+    service: Option<Arc<files::Files>>,
+}
+
+fn files_of(attached: Option<&Attached>) -> &[ChatFile] {
+    attached.map_or(&[], |attached| &attached.files)
+}
+
+/// Pin the files for both people. This comes before the send lock, because
+/// blobd may take its time.
+async fn attach(
+    store: &Arc<SqliteMailStore>,
+    sender: &Member,
+    peer: &Member,
+    stored: Option<StoredLine>,
+    named: Vec<files::Named>,
+) -> Result<Attached> {
+    if let Some(stored) = &stored {
+        if !same_files(
+            &stored.files,
+            named.iter().map(|file| (&file.hash, &file.name)),
+        ) {
+            return Err(Refusal::DifferentFiles.into());
+        }
+        if stored.line.state == LineState::Delivered {
+            return Ok(Attached {
+                files: stored.files.clone(),
+                pins: Vec::new(),
+                ready: true,
+                service: None,
+            });
+        }
+    }
+    let service = store.files().ok_or(FileError::Unavailable)?;
+    let set = account_id_to_setid(sender.account);
+    let owner = files::owner(&sender.key);
+    let (mine, files) = match stored {
+        // The caller's own line is their right to its files.
+        Some(stored) => (service.take(set, owner, &stored.files).await?, stored.files),
+        None => service
+            .claim(set, owner, named)
+            .await?
+            .ok_or(Refusal::Files)?,
+    };
+    let (ms, account) = (store.clone(), peer.account);
+    let set = tokio::task::spawn_blocking(move || ms.account_set(account)).await??;
+    let mut pins = vec![mine];
+    let theirs = service.take(set, files::owner(&peer.key), &files).await;
+    let ready = match theirs {
+        Ok(theirs) => {
+            pins.push(theirs);
+            true
+        }
+        Err(error) => {
+            tracing::warn!(account = peer.account, %error, "chat peer pins failed");
+            false
+        }
+    };
+    Ok(Attached {
+        files,
+        pins,
+        ready,
+        service: Some(service),
+    })
+}
+
+fn same_files<'a>(
+    files: &'a [ChatFile],
+    named: impl Iterator<Item = (&'a String, &'a String)>,
+) -> bool {
+    files.iter().map(|file| (&file.hash, &file.name)).eq(named)
 }
 
 async fn send(
@@ -235,6 +391,7 @@ async fn send(
     account: i32,
     request: Request,
     line_id: String,
+    named: Vec<files::Named>,
 ) -> Result<Line> {
     let conn = db.conn.clone();
     let ms = store.clone();
@@ -273,38 +430,98 @@ async fn send(
     }
     let peer = peer.ok_or(Refusal::Recipient)?;
 
-    let conn = db.conn.clone();
-    let store = store.clone();
-    tokio::task::spawn_blocking(move || {
-        let _lane = send_lane(account);
-        let (chat, text) = match request {
-            Request::Existing(args) => (existing.ok_or(Refusal::Recipient)?, args.text),
+    let mut outgoing = Outgoing {
+        conn: db.conn.clone(),
+        store: store.clone(),
+        sender,
+        peer,
+        request,
+        existing,
+        line_id,
+        attached: None,
+    };
+    if !named.is_empty() {
+        let stored;
+        (outgoing, stored) = tokio::task::spawn_blocking(move || {
+            let chat = outgoing.chat()?;
+            let stored =
+                outgoing
+                    .store
+                    .chat_retry(outgoing.sender.account, &chat, &outgoing.line_id)?;
+            Ok::<_, anyhow::Error>((outgoing, stored))
+        })
+        .await??;
+        let (sender, peer) = (&outgoing.sender, &outgoing.peer);
+        outgoing.attached = Some(attach(store, sender, peer, stored, named).await?);
+    }
+
+    // The pins go along: they must last until both copies are filed, also
+    // when the client has gone and nobody waits here any more.
+    let (line, attached) = tokio::task::spawn_blocking(move || {
+        let line = outgoing.file();
+        (line, outgoing.attached)
+    })
+    .await?;
+    for pins in attached.into_iter().flat_map(|attached| attached.pins) {
+        pins.finish().await;
+    }
+    line
+}
+
+/// One line between its checks and its two copies.
+struct Outgoing {
+    conn: Arc<Mutex<Connection>>,
+    store: Arc<SqliteMailStore>,
+    sender: Member,
+    peer: Member,
+    request: Request,
+    existing: Option<Chat>,
+    line_id: String,
+    attached: Option<Attached>,
+}
+
+impl Outgoing {
+    fn chat(&self) -> Result<Chat> {
+        match &self.request {
+            Request::Existing(_) => Ok(self.existing.clone().ok_or(Refusal::Recipient)?),
             Request::Start(args) => {
+                let (account, key) = (self.sender.account, &self.peer.key);
                 let id = if args.topic.is_empty() {
-                    standing_id(&sender.key, &peer.key)
+                    standing_id(&self.sender.key, key)
                 } else {
-                    store
-                        .chat_for_first_line(account, Some(&peer.key), &args.topic, &line_id, None)?
+                    self.store
+                        .chat_for_first_line(account, Some(key), &args.topic, &self.line_id, None)?
                         .unwrap_or_else(|| Uuid::new_v4().to_string())
                 };
-                (
-                    Chat {
-                        id,
-                        peer_key: peer.key.clone(),
-                        topic: args.topic,
-                    },
-                    args.text,
-                )
+                Ok(Chat {
+                    id,
+                    peer_key: key.clone(),
+                    topic: args.topic.clone(),
+                })
             }
-        };
+        }
+    }
+
+    fn file(&self) -> Result<Line> {
+        let _lane = send_lane(self.sender.account);
+        let chat = self.chat()?;
+        let (Request::Existing(Existing { text, .. }) | Request::Start(Start { text, .. })) =
+            &self.request;
+        let (conn, store, sender, peer) = (&self.conn, &self.store, &self.sender, &self.peer);
+        let attached = self.attached.as_ref();
+        let files = files_of(attached);
         let (mut line, message) =
-            store_sender(&conn, &store, &sender, &peer, &chat, &line_id, &text)?;
+            store_sender(conn, store, sender, peer, &chat, &self.line_id, text, files)?;
+        if let Some(service) = attached.and_then(|attached| attached.service.as_ref()) {
+            service.filed("sender filed");
+        }
         if let Some(message) = message {
-            deliver(&conn, &store, &sender, &peer, chat, &mut line, message)?;
+            deliver(
+                conn, store, sender, peer, chat, &mut line, message, attached,
+            )?;
         }
         Ok(line)
-    })
-    .await?
+    }
 }
 
 fn standing_id(a: &str, b: &str) -> String {
@@ -339,6 +556,7 @@ fn reserve(conn: &Mutex<Connection>, account: i32, now: i64) -> Result<i64> {
     Ok(reservation)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn store_sender(
     conn: &Mutex<Connection>,
     store: &SqliteMailStore,
@@ -347,6 +565,7 @@ fn store_sender(
     chat: &Chat,
     line_id: &str,
     text: &str,
+    files: &[ChatFile],
 ) -> Result<(Line, Option<EmailImport>)> {
     let now = datetime::Utc::now();
     if let Some(stored) = store.chat_retry(sender.account, chat, line_id)? {
@@ -358,6 +577,12 @@ fn store_sender(
         if original != text {
             return Err(Refusal::DifferentText.into());
         }
+        if !same_files(
+            &stored.files,
+            files.iter().map(|file| (&file.hash, &file.name)),
+        ) {
+            return Err(Refusal::DifferentFiles.into());
+        }
         if stored.line.state == LineState::Delivered {
             return Ok((stored.line, None));
         }
@@ -366,7 +591,7 @@ fn store_sender(
         return Ok((stored.line, Some(message)));
     }
 
-    let raw = compose(sender, peer, &chat.topic, text)?;
+    let raw = compose(sender, peer, &chat.topic, text, files)?;
     if raw.len() > store.max_message_size {
         return Err(Refusal::TooLarge.into());
     }
@@ -378,7 +603,15 @@ fn store_sender(
         let mut message = import(blob, &parsed, now.timestamp_millis());
         message.flags = Flags(Flags::SEEN);
         let line = store
-            .file_chat_copy(sender.account, sender.quota, chat, line_id, &message, true)?
+            .file_chat_copy(
+                sender.account,
+                sender.quota,
+                chat,
+                line_id,
+                &message,
+                files,
+                true,
+            )?
             .ok_or_else(|| anyhow!("missing sender copy"))?;
         message.flags = Flags(0);
         Ok((line, Some(message)))
@@ -414,6 +647,7 @@ fn peer_exists(conn: &Mutex<Connection>, peer: &Member) -> Result<bool> {
     )?)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn deliver(
     conn: &Mutex<Connection>,
     store: &SqliteMailStore,
@@ -422,20 +656,31 @@ fn deliver(
     mut chat: Chat,
     line: &mut Line,
     message: EmailImport,
+    attached: Option<&Attached>,
 ) -> Result<()> {
     if !peer_exists(conn, peer)? {
         return store.finish_chat_line(sender.account, line, LineState::Failed);
     }
     chat.peer_key.clone_from(&sender.key);
+    // Without their pins they get no copy, unless an earlier try gave them one.
+    if attached.is_some_and(|attached| !attached.ready)
+        && !store.chat_receipt(peer.account, &chat, &sender.key, &line.line_id)?
+    {
+        return store.finish_chat_line(sender.account, line, LineState::Failed);
+    }
     let state = match store.file_chat_copy(
         peer.account,
         peer.quota,
         &chat,
         &line.line_id,
         &message,
+        files_of(attached),
         false,
     ) {
         Ok(_) => {
+            if let Some(service) = attached.and_then(|attached| attached.service.as_ref()) {
+                service.filed("peer filed");
+            }
             #[cfg(test)]
             tests::after_peer_filed(conn, peer.account);
             // AUTOINCREMENT account IDs are never reused. A matching row
@@ -454,15 +699,28 @@ fn deliver(
     store.finish_chat_line(sender.account, line, state)
 }
 
-fn compose(sender: &Member, peer: &Member, topic: &str, text: &str) -> Result<Vec<u8>> {
+fn encoded_part(kind: ContentType<'static>, text: &str) -> Result<MimePart<'static>> {
     // Keep the exact bytes for retries, including whitespace and line endings.
     let mut encoded = Vec::new();
     mail_builder::encoders::base64::base64_encode_mime(text.as_bytes(), &mut encoded, false)?;
-    let body = MimePart::new(
+    Ok(MimePart::new(kind, String::from_utf8(encoded)?).transfer_encoding("base64"))
+}
+
+fn compose(
+    sender: &Member,
+    peer: &Member,
+    topic: &str,
+    text: &str,
+    files: &[ChatFile],
+) -> Result<Vec<u8>> {
+    let mut body = encoded_part(
         ContentType::new("text/plain").attribute("charset", "utf-8"),
-        String::from_utf8(encoded)?,
-    )
-    .transfer_encoding("base64");
+        text,
+    )?;
+    if !files.is_empty() {
+        let record = encoded_part(ContentType::new(RECORD_TYPE), &record(files))?;
+        body = MimePart::new("multipart/mixed", vec![body, record]);
+    }
     for address in [&sender.address, &peer.address] {
         email::header_value(address).map_err(|_| Refusal::Recipient)?;
         if address.contains(['<', '>', ',', ':', ';', '(', ')']) {

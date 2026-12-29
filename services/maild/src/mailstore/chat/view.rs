@@ -116,9 +116,20 @@ pub(super) fn chat_row(
     match_seq: Option<i64>,
     count: bool,
 ) -> mds::Result<Option<ChatRow>> {
-    let Some((kind, peer_key, topic, last, stored_newest, unread, muted, archived, starred)) = db
+    let Some((
+        kind,
+        peer_key,
+        topic,
+        last,
+        stored_newest,
+        unread,
+        muted,
+        archived,
+        starred,
+        started,
+    )) = db
         .prepare_cached(
-            "SELECT kind,peer_key,topic,last_seq,newest_seq,unread,muted,archived_seq,starred
+            "SELECT kind,peer_key,topic,last_seq,newest_seq,unread,muted,archived_seq,starred,started_at
              FROM mail_chats WHERE chat_id=?1",
         )
         .map_err(sql)?
@@ -133,6 +144,7 @@ pub(super) fn chat_row(
                 r.get::<_, bool>(6)?,
                 r.get::<_, i64>(7)?,
                 r.get::<_, bool>(8)?,
+                r.get::<_, i64>(9)?,
             ))
         })
         .optional()
@@ -167,6 +179,7 @@ pub(super) fn chat_row(
         "id": id, "kind": kind, "topic": topic, "lastSeq": last,
         "newestSeq": newest_seq,
         "newestAt": newest.map(|(_,at)| utc_date(at)),
+        "startedAt": utc_date(started),
         "unread": counts.map_or(unread, |(_,unread)| unread), "muted": muted,
         "archived": archived > 0 && archived >= last,
         "starred": starred, "stuck": stuck, "matchSeq": match_seq
@@ -181,7 +194,7 @@ pub(super) fn chat_row(
     }))
 }
 
-fn utc_date(millis: i64) -> Option<String> {
+pub(crate) fn utc_date(millis: i64) -> Option<String> {
     datetime::DateTime::<datetime::Utc>::from_timestamp_millis(millis)
         .map(|dt| dt.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string())
 }
@@ -318,13 +331,17 @@ impl SqliteMailStore {
                     .body_text(0)
                     .ok_or_else(|| mds::Error::Other("missing chat text".into()))?;
                 let seq: i64 = row.get(0).map_err(sql)?;
-                let line = json!({
+                let mut line = json!({
                     "seq": seq, "lineId": row.get::<_, String>(1).map_err(sql)?,
                     "id": row.get::<_, String>(2).map_err(sql)?,
                     "mine": row.get::<_, bool>(3).map_err(sql)?,
                     "state": row.get::<_, LineState>(4).map_err(sql)?,
                     "at": utc_date(row.get(5).map_err(sql)?), "text": body,
                 });
+                let files = files::of_line(db, id, seq)?;
+                if !files.is_empty() {
+                    line["files"] = files::entries(&files);
+                }
                 bytes += serde_json::to_vec(&line)
                     .map_err(|err| mds::Error::Other(err.to_string()))?
                     .len()

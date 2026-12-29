@@ -2,6 +2,7 @@
 
 //! Local chat sidecars. A receipt remains after its message is expunged.
 
+use super::files::ChatFile;
 use super::*;
 use serde::Serialize;
 
@@ -10,7 +11,7 @@ mod view;
 pub(crate) use mixed::{MixedMode, MixedQuery, PeerSummary};
 #[cfg(test)]
 pub(crate) use mixed::{MixedPage, PEER_LOOKUPS};
-pub(crate) use view::{ChatPatch, LineWindow, PatchError};
+pub(crate) use view::{ChatPatch, LineWindow, PatchError, utc_date};
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS mail_chats (
@@ -23,7 +24,8 @@ CREATE TABLE IF NOT EXISTS mail_chats (
     archived_seq INTEGER NOT NULL DEFAULT 0,
     newest_seq INTEGER NOT NULL DEFAULT 0,
     unread INTEGER NOT NULL DEFAULT 0,
-    starred INTEGER NOT NULL DEFAULT 0
+    starred INTEGER NOT NULL DEFAULT 0,
+    started_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE UNIQUE INDEX IF NOT EXISTS mail_chats_standing
     ON mail_chats(peer_key) WHERE kind = 'pair' AND topic = '';
@@ -48,8 +50,7 @@ CREATE TABLE IF NOT EXISTS mail_chat_state (
     revision INTEGER NOT NULL
 );";
 
-#[cfg(test)]
-pub(crate) fn create_benchmark_schema(db: &rusqlite::Connection) -> mds::Result<()> {
+pub(crate) fn create_schema(db: &rusqlite::Connection) -> mds::Result<()> {
     db.execute_batch(SCHEMA).map_err(sql)
 }
 
@@ -58,7 +59,7 @@ std::thread_local! {
     pub(crate) static LAST_CHAT_COMMIT: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
 }
 
-pub(super) const VISIBLE: &str = "
+pub(crate) const VISIBLE: &str = "
     EXISTS(SELECT 1 FROM membership WHERE item_id=l.item_id)
     AND NOT EXISTS(
         SELECT 1 FROM membership m JOIN container c ON c.id=m.container_id
@@ -79,6 +80,8 @@ pub struct ChatEvent {
 pub(super) struct ChatChanges {
     pub events: Vec<ChatEvent>,
     pub only_chat: bool,
+    /// A line lost its message, and files went with it.
+    pub released: bool,
 }
 
 pub(crate) const CHAT_EVENT_LIMIT: i64 = 32;
@@ -262,9 +265,14 @@ pub(super) fn finish_mutations(
         } else {
             false
         };
+    let released = files::drop_dead_lines(db, true)?;
     db.execute("DELETE FROM mail_chat_pending", [])
         .map_err(sql)?;
-    Ok(ChatChanges { events, only_chat })
+    Ok(ChatChanges {
+        events,
+        only_chat,
+        released,
+    })
 }
 
 #[derive(Debug)]
@@ -273,6 +281,8 @@ pub(crate) enum Refusal {
     Discarded,
     OlderLine,
     DifferentText,
+    DifferentFiles,
+    Files,
     Blocked,
     TooLarge,
     OverQuota,
@@ -287,6 +297,10 @@ impl std::fmt::Display for Refusal {
             Self::Discarded => "This line was discarded.",
             Self::OlderLine => "Only your newest line can be retried.",
             Self::DifferentText => "This lineId is already used with different text.",
+            Self::DifferentFiles => "This lineId is already used with different files.",
+            // One answer for every fault, so that it says nothing about a
+            // file that somebody else has.
+            Self::Files => "Name up to 10 files that you uploaded or can see in a chat.",
             Self::Blocked => "Retry the previous line first.",
             Self::TooLarge => "Chat line is too large. Write an email instead.",
             Self::OverQuota => "Account mail quota exceeded.",
@@ -329,7 +343,7 @@ impl rusqlite::types::FromSql for LineState {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Chat {
     pub id: String,
     pub peer_key: String,
@@ -349,6 +363,7 @@ pub(crate) struct Line {
 pub(crate) struct StoredLine {
     pub line: Line,
     pub blob: BlobHash,
+    pub files: Vec<ChatFile>,
 }
 
 fn sql(error: rusqlite::Error) -> mds::Error {
@@ -358,6 +373,15 @@ fn sql(error: rusqlite::Error) -> mds::Error {
 fn has_schema(db: &rusqlite::Connection) -> mds::Result<bool> {
     db.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='mail_chats')",
+        [],
+        |row| row.get(0),
+    )
+    .map_err(sql)
+}
+
+fn has_start_date(db: &rusqlite::Connection) -> mds::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('mail_chats') WHERE name='started_at')",
         [],
         |row| row.get(0),
     )
@@ -434,6 +458,69 @@ fn blocked(db: &rusqlite::Connection, chat_id: &str) -> mds::Result<bool> {
 }
 
 impl SqliteMailStore {
+    /// Run once before serving. A store filed by a maild without
+    /// `started_at` gets the column, and each chat without a date gets that
+    /// of its first line. A store that fails is left for its own account to
+    /// meet; everyone else's mail goes on.
+    pub(crate) fn upgrade_chats(&self) -> Result<()> {
+        for set in self.mds.list_sets()? {
+            if let Err(err) = self.upgrade_chats_of(&set) {
+                tracing::error!(%err, set = %set.0, "the chats of a mail store were not upgraded");
+            }
+        }
+        Ok(())
+    }
+
+    fn upgrade_chats_of(&self, set: &SetId) -> mds::Result<()> {
+        let current = self.mds.with_set_read(set, |db| {
+            if !has_schema(db)? {
+                return Ok(Some(true));
+            }
+            if !has_start_date(db)? {
+                return Ok(None);
+            }
+            db.query_row(
+                "SELECT NOT EXISTS(SELECT 1 FROM mail_chats WHERE started_at=0)",
+                [],
+                |row| row.get(0),
+            )
+            .map(Some)
+            .map_err(sql)
+        })?;
+        if current == Some(true) {
+            return Ok(());
+        }
+        self.mds.with_set_tx(set, |tx| {
+            if !has_start_date(tx.tx())? {
+                tx.tx()
+                    .execute(
+                        "ALTER TABLE mail_chats ADD COLUMN started_at INTEGER NOT NULL DEFAULT 0",
+                        [],
+                    )
+                    .map_err(sql)?;
+            }
+            tx.tx()
+                .execute(
+                    "UPDATE mail_chats SET started_at=COALESCE((
+                         SELECT i.received_at FROM mail_chat_lines l JOIN item i ON i.id=l.item_id
+                         WHERE l.chat_id=mail_chats.chat_id ORDER BY l.seq LIMIT 1
+                     ),?1) WHERE started_at=0",
+                    [datetime::Utc::now().timestamp_millis()],
+                )
+                .map_err(sql)?;
+            Ok(())
+        })
+    }
+
+    /// The account's set, also when another request makes it just now.
+    pub(crate) fn account_set(&self, account: AccountId) -> Result<SetId> {
+        self.ensure_account_set(account)
+            .or_else(|err| match err.downcast_ref::<mds::Error>() {
+                Some(mds::Error::SetAlreadyExists { set }) => Ok(*set),
+                _ => Err(err),
+            })
+    }
+
     fn read_chat<T: Default>(
         &self,
         account: AccountId,
@@ -530,9 +617,11 @@ impl SqliteMailStore {
                 },
             )
             .optional()
-            .map_err(sql)
+            .map_err(sql)?
+            .map(|row| Ok((files::of_line(db, &chat.id, row.0)?, row)))
+            .transpose()
         })?;
-        let Some((seq, id, state, hash, newest)) = row else {
+        let Some((files, (seq, id, state, hash, newest))) = row else {
             return Ok(None);
         };
         let id = id.ok_or(Refusal::Discarded)?;
@@ -552,6 +641,7 @@ impl SqliteMailStore {
                 state,
             },
             blob,
+            files,
         }))
     }
 
@@ -594,6 +684,7 @@ impl SqliteMailStore {
 
     /// File one copy. For a peer receipt, a tombstone is sufficient proof
     /// of delivery and deliberately carries no item id.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn file_chat_copy(
         &self,
         account: AccountId,
@@ -601,18 +692,13 @@ impl SqliteMailStore {
         chat: &Chat,
         line_id: &str,
         message: &EmailImport,
+        files: &[ChatFile],
         mine: bool,
     ) -> Result<Option<Line>> {
-        let set = match self.ensure_account_set(account) {
-            Ok(set) => set,
-            Err(err) => match err.downcast_ref::<mds::Error>() {
-                Some(mds::Error::SetAlreadyExists { set }) => *set,
-                _ => return Err(err),
-            },
-        };
+        let set = self.account_set(account)?;
         let result = self.with_mail_tx(account, !mine, &set, |tx| {
             if !has_schema(tx.tx())? {
-                tx.tx().execute_batch(SCHEMA).map_err(sql)?;
+                create_schema(tx.tx())?;
                 watch_mutations(tx.tx())?;
             }
             let owner: Option<bool> = tx.tx().query_row(
@@ -642,8 +728,8 @@ impl SqliteMailStore {
             }
             if owner.is_none() {
                 tx.tx().execute(
-                    "INSERT INTO mail_chats(chat_id,peer_key,topic) VALUES (?1,?2,?3)",
-                    params![chat.id, chat.peer_key, chat.topic],
+                    "INSERT INTO mail_chats(chat_id,peer_key,topic,started_at) VALUES (?1,?2,?3,?4)",
+                    params![chat.id, chat.peer_key, chat.topic, message.received_at],
                 ).map_err(sql)?;
             }
             let mailbox = mailbox(tx)?;
@@ -659,6 +745,7 @@ impl SqliteMailStore {
                 "INSERT INTO mail_chat_lines(chat_id,seq,line_id,item_id,mine,state) VALUES (?1,?2,?3,?4,?5,?6)",
                 params![chat.id, seq, line_id, id, mine, state.as_str()],
             ).map_err(sql)?;
+            files::add_line_files(tx.tx(), &chat.id, seq, files)?;
             Ok(Ok(Some(Line { id, chat_id: chat.id.clone(), seq, line_id: line_id.into(), state })))
         })?;
         Ok(result?)

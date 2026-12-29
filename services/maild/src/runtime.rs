@@ -295,6 +295,7 @@ pub async fn build_runtime_with_sockets(
     let mut mailstore = mailstore::SqliteMailStore::new(mds.clone(), &cfg.hostname);
     mailstore.max_message_size = cfg.max_message_size.unwrap_or(mailstore.max_message_size);
     let mailstore = Arc::new(mailstore);
+    mailstore.upgrade_chats()?;
     tracing::info!(mds_dir = %cfg.mds_dir, "MailStore opened");
 
     let _expiry_handle = mailstore::expiry::ExpiryWorker::new(mds.clone()).spawn();
@@ -545,6 +546,35 @@ pub async fn build_runtime_with_sockets(
         Arc::clone(&subscribe_granter) as Arc<dyn ::props::subscribe_granter::SubscribeGranter>
     );
     let props_router = Arc::new(props_router);
+    {
+        let stage: PathBuf = match std::env::var_os("MAILD_STAGE_DIRECTORY") {
+            Some(directory) => directory.into(),
+            None => std::path::Path::new(&cfg.database_path).with_file_name("stage"),
+        };
+        // An upload that a stop left goes also when files are off by now.
+        let used = cfg.files || stage.is_dir();
+        let (files, worker) = crate::files::Files::new(
+            mailstore.mds().clone(),
+            database.conn.clone(),
+            Arc::new(subscribe_granter.broker_handle()),
+            stage,
+        );
+        // The rest of maild works without files.
+        let cleared = if used { files.clear_stage() } else { Ok(()) };
+        if let Err(err) = &cleared {
+            tracing::error!(%err, "files in chats are off: the staging directory can't be used");
+        }
+        if cfg.files && cleared.is_ok() {
+            worker.spawn();
+            mailstore.set_files(Some(files));
+            tracing::info!("files in chats are on");
+        } else if files.any_pins().await {
+            files.switch_off();
+            worker.spawn();
+            mailstore.set_files(Some(files));
+            tracing::info!("files in chats are off; pins from before are given back in time");
+        }
+    }
     tracing::info!(
         "property substrate ready: maild.accounts + maild.account_overrides + \
          maild.engine_config + maild.tls_identities + maild.domains registered"
@@ -836,6 +866,7 @@ pub async fn build_runtime_with_sockets(
             "/auth/tokens/revoke",
             axum::routing::post(auth::tokens::revoke),
         )
+        .merge(crate::files::http::router())
         .merge(crate::dav::router())
         .with_state(app_state.clone());
 

@@ -158,6 +158,7 @@ impl Fixture {
             &chat,
             &Uuid::new_v4().to_string(),
             "waiting",
+            &[],
         )
         .unwrap();
         assert_eq!(line.state, LineState::Waiting);
@@ -214,7 +215,26 @@ fn item(value: &Value) -> ItemId {
     ItemId(value.as_str().unwrap().parse().unwrap())
 }
 
+mod attached;
+
 impl Fixture {
+    /// The emails there are now, where copies() has all there ever were.
+    fn store_items(&self, account: i32) -> Vec<ItemId> {
+        let set = self.store.account_set(account).unwrap();
+        let read = self.store.mds().with_set_read(&set, |db| {
+            let mut statement = db
+                .prepare("SELECT id FROM item ORDER BY received_at,id")
+                .unwrap();
+            let rows = statement
+                .query_map([], |row| row.get::<_, String>(0))
+                .unwrap();
+            Ok(rows
+                .map(|id| ItemId(id.unwrap().parse().unwrap()))
+                .collect())
+        });
+        read.unwrap()
+    }
+
     async fn chat_call(&self, account: i32, method: &str, args: Value) -> Result<Value> {
         call(&self.db, &self.store, &self.domains, account, method, args).await
     }
@@ -363,6 +383,7 @@ async fn chat_additions_lookup_waits_for_a_send_to_finish() {
             &chat,
             &send_id,
             "in progress",
+            &[],
         )
         .unwrap();
         filed.send(chat.id.clone()).unwrap();
@@ -375,6 +396,7 @@ async fn chat_additions_lookup_waits_for_a_send_to_finish() {
             chat,
             &mut line,
             message.unwrap(),
+            None,
         )
         .unwrap();
         assert_eq!(line.state, LineState::Delivered);
@@ -414,7 +436,7 @@ async fn chat_additions_mail_only_excludes_marked_inbox_lines_from_ids_and_searc
     let bob = f.account(f.bob);
     let mut ordinary = Vec::new();
     for (at, text) in ["lunch", "other", "other"].into_iter().enumerate() {
-        let raw = compose(&bob, &alice, "Ordinary", text).unwrap();
+        let raw = compose(&bob, &alice, "Ordinary", text, &[]).unwrap();
         let blob = f.store.put_blob(&raw).unwrap();
         let (id, _) = f
             .store
@@ -499,7 +521,7 @@ async fn chat_line_windows_skip_holes_and_bound_serialized_bytes() {
 
     let (_line, chat, mut message) = f.waiting();
     let text = "\"".repeat(64 * 1024);
-    let raw = compose(&f.account(f.alice), &f.account(f.bob), "", &text).unwrap();
+    let raw = compose(&f.account(f.alice), &f.account(f.bob), "", &text, &[]).unwrap();
     message.blob = f.store.put_blob(&raw).unwrap();
     for _ in 0..200 {
         f.store
@@ -509,6 +531,7 @@ async fn chat_line_windows_skip_holes_and_bound_serialized_bytes() {
                 &chat,
                 &Uuid::new_v4().to_string(),
                 &message,
+                &[],
                 false,
             )
             .unwrap();
@@ -814,7 +837,7 @@ async fn mixed_list_paginates_sorts_searches_and_follows_visible_lines() {
     let f = Fixture::new().await;
     let inbox = f.mailbox(f.alice, "Inbox", Some("\\Inbox"));
     let from = f.account(create_account(&f.db, "zoe@example.com"));
-    let raw = compose(&from, &f.account(f.alice), "Zoo", "ordinary").unwrap();
+    let raw = compose(&from, &f.account(f.alice), "Zoo", "ordinary", &[]).unwrap();
     let blob = f.store.put_blob(&raw).unwrap();
     let ordinary = f
         .store
@@ -926,6 +949,119 @@ async fn mixed_list_paginates_sorts_searches_and_follows_visible_lines() {
     );
     update(json!({"trashTo":3})).await.unwrap();
     assert_eq!(query(args).await.unwrap()["total"], 1);
+}
+
+#[tokio::test]
+async fn started_at_stays_when_lines_come_and_go_and_an_older_store_gets_one() {
+    let f = Fixture::new().await;
+    f.mailbox(f.alice, "Inbox", Some("\\Inbox"));
+    let first = f.send(f.alice, start(BOB, "first")).await;
+    let id = first["chatId"].as_str().unwrap();
+    let carol = create_account(&f.db, "carol@example.com");
+    let sql = |account: i32, statement: &str| {
+        f.store
+            .mds()
+            .with_set_tx(&account_id_to_setid(account), |tx| {
+                tx.tx()
+                    .execute_batch(statement)
+                    .map_err(|err| mds::Error::Other(err.to_string()))
+            })
+            .unwrap();
+    };
+    // Move the past back, so that the dates differ without waiting.
+    sql(
+        f.alice,
+        "UPDATE mail_chats SET started_at=1000; UPDATE item SET received_at=1000;",
+    );
+    f.send(f.alice, start("carol@example.com", "between")).await;
+    let list = || async {
+        email::query(
+            &f.db,
+            &f.store,
+            f.alice,
+            json!({"calculateTotal":true,(PROPERTY):{"show":"chats"}}),
+        )
+        .await
+        .unwrap()
+    };
+    let row = |page: &Value, at: usize| {
+        page[PROPERTY]["chats"][page["ids"][at].as_str().unwrap()].clone()
+    };
+    let page = list().await;
+    assert_eq!(row(&page, 1)["id"], id);
+    assert_eq!(row(&page, 1)["startedAt"], "1970-01-01T00:00:01.000Z");
+    assert_eq!(row(&page, 1)["newestAt"], "1970-01-01T00:00:01.000Z");
+
+    // A new line moves the row up. Its start stays.
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    f.send(f.alice, start(BOB, "second")).await;
+    let page = list().await;
+    assert_eq!(row(&page, 0)["id"], id);
+    assert_eq!(row(&page, 0)["startedAt"], "1970-01-01T00:00:01.000Z");
+    assert_ne!(row(&page, 0)["newestAt"], "1970-01-01T00:00:01.000Z");
+    f.store.delete_email(f.alice, item(&first["id"])).unwrap();
+    let got = |account| {
+        let f = &f;
+        async move {
+            f.chat_call(account, "Chat/get", json!({"ids":[id]}))
+                .await
+                .unwrap()["list"][0]
+                .clone()
+        }
+    };
+    let row = got(f.alice).await;
+    assert_eq!((&row["lines"], &row["newestSeq"]), (&json!(1), &json!(2)));
+    assert_eq!(row["startedAt"], "1970-01-01T00:00:01.000Z");
+
+    // Stores of the first builds have no such column.
+    for account in [f.alice, f.bob, carol] {
+        sql(account, "ALTER TABLE mail_chats DROP COLUMN started_at;");
+    }
+    sql(f.bob, "UPDATE item SET received_at=2000;");
+    sql(carol, "DELETE FROM membership; DELETE FROM item;");
+    let before = datetime::Utc::now().timestamp_millis();
+    f.store.upgrade_chats().unwrap();
+    f.store.upgrade_chats().unwrap();
+    assert_eq!(got(f.bob).await["startedAt"], "1970-01-01T00:00:02.000Z");
+    let row = got(f.alice).await;
+    assert_eq!(row["startedAt"], row["newestAt"]);
+    let started: i64 = f
+        .store
+        .mds()
+        .with_set_read(&account_id_to_setid(carol), |db| {
+            db.query_row("SELECT started_at FROM mail_chats", [], |r| r.get(0))
+                .map_err(|err| mds::Error::Other(err.to_string()))
+        })
+        .unwrap();
+    assert!(started >= before);
+}
+
+#[tokio::test]
+async fn one_unreadable_store_does_not_stop_the_others_upgrade() {
+    let f = Fixture::new().await;
+    create_account(&f.db, "carol@example.com");
+    f.send(f.alice, start(BOB, "one")).await;
+    f.send(f.alice, start("carol@example.com", "two")).await;
+    // In the order of the upgrade, so the first one is broken.
+    let sets = f.store.mds().list_sets().unwrap();
+    assert_eq!(sets.len(), 3);
+    let run = |set, statement: &str| {
+        f.store.mds().with_set_tx(set, |tx| {
+            tx.tx()
+                .execute_batch(statement)
+                .map_err(|err| mds::Error::Other(err.to_string()))
+        })
+    };
+    for set in &sets {
+        run(set, "ALTER TABLE mail_chats DROP COLUMN started_at;").unwrap();
+    }
+    run(&sets[0], "DROP TABLE mail_chat_lines;").unwrap();
+    f.store.upgrade_chats().unwrap();
+    let read = "UPDATE mail_chats SET started_at=started_at;";
+    assert!(run(&sets[0], read).is_err());
+    for set in &sets[1..] {
+        run(set, read).unwrap();
+    }
 }
 
 #[tokio::test]
@@ -1568,7 +1704,14 @@ async fn discard_and_retry_serialize_in_both_orders() {
                 let sender = f.account(f.alice);
                 let peer = f.account(f.bob);
                 let (mut line, message) = store_sender(
-                    &f.db.conn, &f.store, &sender, &peer, &chat, &line_id, "waiting",
+                    &f.db.conn,
+                    &f.store,
+                    &sender,
+                    &peer,
+                    &chat,
+                    &line_id,
+                    "waiting",
+                    &[],
                 )
                 .unwrap();
                 deliver(
@@ -1579,6 +1722,7 @@ async fn discard_and_retry_serialize_in_both_orders() {
                     chat,
                     &mut line,
                     message.unwrap(),
+                    None,
                 )
                 .unwrap();
                 assert_eq!(line.state, LineState::Delivered);
@@ -1766,7 +1910,7 @@ async fn late_retry_respects_receiver_tombstone() {
     chat.peer_key = f.account(f.alice).key;
     let received = f
         .store
-        .file_chat_copy(f.bob, 0, &chat, &line.line_id, &message, false)
+        .file_chat_copy(f.bob, 0, &chat, &line.line_id, &message, &[], false)
         .unwrap()
         .unwrap();
     f.store
@@ -2261,6 +2405,17 @@ fn old_accounts_get_unique_v4_keys_and_reopening_preserves_them() {
     );
     crate::db::account::migrate_chat_keys(&mut db).unwrap();
     assert_eq!(keys(&db), original);
+
+    // Only a deleted row counts as removed.
+    db.execute("DELETE FROM accounts WHERE id=2", []).unwrap();
+    let removed: Vec<String> = db
+        .prepare("SELECT chat_key FROM removed_chat_keys")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(removed, original[1..2]);
 }
 
 std::thread_local! {
@@ -2291,7 +2446,7 @@ async fn peer_removed_after_lookup_is_not_filed_even_if_recreated() {
         let replacement = recreate.then(|| create_account(&f.db, BOB));
 
         deliver(
-            &f.db.conn, &f.store, &sender, &peer, chat, &mut line, message,
+            &f.db.conn, &f.store, &sender, &peer, chat, &mut line, message, None,
         )
         .unwrap();
         assert_eq!(line.state, LineState::Failed);
@@ -2317,7 +2472,7 @@ async fn peer_removed_after_filing_leaves_sender_failed() {
     let (mut line, chat, message) = f.waiting();
     REMOVE_PEER_AFTER_FILING.set(true);
     deliver(
-        &f.db.conn, &f.store, &sender, &peer, chat, &mut line, message,
+        &f.db.conn, &f.store, &sender, &peer, chat, &mut line, message, None,
     )
     .unwrap();
 
@@ -2445,6 +2600,7 @@ async fn failing_rate_refund_preserves_the_filing_error() {
         &chat,
         &Uuid::new_v4().to_string(),
         "second",
+        &[],
     )
     .err()
     .expect("filing should fail");

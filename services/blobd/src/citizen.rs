@@ -2579,6 +2579,62 @@ mod tests {
         assert!(takes_command_permit("blob.upload.abort"));
     }
 
+    /// maild's own tests answer for blobd with a stand-in. These are the
+    /// calls it makes and the fields it reads.
+    #[test]
+    fn maild_gets_the_answers_it_reads_for_a_file() {
+        let (dir, mut c) = citizen();
+        c.lane_bind = None;
+        let owner = "file:person";
+        let ask = |name: &str, body: Value| {
+            let (rc, body, _) = c.dispatch(&command(name, "maild", body));
+            (rc, serde_json::from_str::<Value>(&body).unwrap())
+        };
+        assert_eq!(ask("blob.props.get", json!({"path": "lane"})).1["bind"], "");
+        let quota = || ask("blob.quota", json!({"owner": owner})).1;
+        let before = quota();
+        assert!(before["owners"][owner]["limit"].is_u64());
+
+        let staged = dir.path().join("staged");
+        std::fs::write(&staged, b"a file").unwrap();
+        let hash = mds::blob::hash_bytes(b"a file");
+        let id = reference::blob_id(&hash);
+        let put = json!({"path": staged, "mode": "reflink", "owner": owner});
+        let (rc, answer) = ask("blob.put", put);
+        assert_eq!(
+            (rc, &answer["blob"], &answer["size"]),
+            (0, &json!(id), &json!(6))
+        );
+        let after = quota();
+        for of in [&after["owners"][owner], &after["total"]] {
+            assert_eq!((&of["used"], &of["reserved"]), (&json!(6), &json!(0)));
+            assert!(of["limit"].is_u64());
+        }
+        let named = json!({"blob": id, "owner": owner});
+        let blob = json!({"blob": id});
+        let stat = ask("blob.stat", blob.clone()).1;
+        assert_eq!(
+            (&stat["present"], &stat["pins"]),
+            (&json!(true), &json!([owner]))
+        );
+        let path = ask("blob.path", blob.clone()).1["path"].clone();
+        let path = std::path::Path::new(path.as_str().unwrap()).to_owned();
+        assert_eq!(path.file_name().unwrap().to_str(), Some(&id[3..]));
+        assert_eq!(std::fs::read(&path).unwrap(), b"a file");
+
+        assert_eq!(
+            ask("blob.pin", named.clone()),
+            (0, json!({"blob": id, "owner": owner, "pinned": false}))
+        );
+        assert_eq!(ask("blob.unpin", named.clone()).1["pinned"], true);
+        assert_eq!(ask("blob.unpin", named).1["pinned"], false);
+        assert_eq!(ask("blob.gc", json!({})).1["skipped"]["young"], 1);
+        // A refusal has a JSON body, which is how maild tells it from no answer.
+        let never = json!({"blob": reference::blob_id(&mds::blob::hash_bytes(b"no"))});
+        let (rc, answer) = ask("blob.path", never);
+        assert!(rc != 0 && answer["error"].is_string(), "{answer}");
+    }
+
     #[test]
     fn put_stat_has_and_quota_dispatch() {
         let (dir, c) = citizen();

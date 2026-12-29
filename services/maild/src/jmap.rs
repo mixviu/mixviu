@@ -227,13 +227,18 @@ pub async fn session(State(state): State<Arc<AppState>>, headers: HeaderMap) -> 
         _ => return (StatusCode::INTERNAL_SERVER_ERROR, "account lookup failed").into_response(),
     };
     let may_send_chat = session_chat_permission(&state, &account).await;
-    Json(session_document(
-        account_id,
-        account.email,
-        session_base_url(&state, &headers),
-        may_send_chat,
-    ))
-    .into_response()
+    let base_url = session_base_url(&state, &headers);
+    let mut session = session_document(account_id, account.email, base_url, may_send_chat);
+    // Live advice like the sending policy, so not in the state token either.
+    if let Some(files) = state.mailstore.files()
+        && files.offered().await
+        && let Some(own) = session.accounts.get_mut(&account_id.to_string())
+    {
+        let files = crate::files::http::capability(base_url);
+        own.account_capabilities
+            .insert(crate::files::http::CAPABILITY.into(), files);
+    }
+    Json(session).into_response()
 }
 
 async fn session_chat_permission(state: &AppState, account: &db::account::Account) -> bool {
@@ -710,20 +715,27 @@ fn download_headers(
     if response.status() != StatusCode::OK {
         return response;
     }
+    attachment_headers(
+        response.headers_mut(),
+        params.name.as_deref().unwrap_or("download"),
+        params.accept.as_deref(),
+    );
+    response
+}
+
+/// Nothing that people sent each other may open as a page of this server.
+pub(crate) fn attachment_headers(headers: &mut HeaderMap, name: &str, mime: Option<&str>) {
     let mut disposition = String::from("attachment; filename*=UTF-8''");
-    for byte in params.name.as_deref().unwrap_or("download").bytes() {
+    for byte in name.bytes() {
         if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
             disposition.push(char::from(byte));
         } else {
             disposition.push_str(&format!("%{byte:02X}"));
         }
     }
-    let mime = params
-        .accept
-        .as_deref()
+    let mime = mime
         .and_then(parse_media_type)
         .unwrap_or_else(|| HeaderValue::from_static("application/octet-stream"));
-    let headers = response.headers_mut();
     headers.insert("content-type", mime);
     headers.insert(
         "content-disposition",
@@ -737,10 +749,9 @@ fn download_headers(
         "content-security-policy",
         axum::http::HeaderValue::from_static("sandbox"),
     );
-    response
 }
 
-fn parse_media_type(value: &str) -> Option<HeaderValue> {
+pub(crate) fn parse_media_type(value: &str) -> Option<HeaderValue> {
     fn token(b: u8) -> bool {
         b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
     }
@@ -2032,7 +2043,7 @@ mod push_tests {
     #[tokio::test]
     #[ignore = "optimised mixed-list and live delivery timing fixture"]
     async fn chat_list_lines_search_and_commit_event_timings() {
-        use crate::mailstore::chat::{Chat, LAST_CHAT_COMMIT, create_benchmark_schema};
+        use crate::mailstore::chat::{Chat, LAST_CHAT_COMMIT, create_schema};
         use crate::mailstore::{EmailImport, account_id_to_setid};
         use mds::{ContainerAttrs, Flags, Tags};
         use serde_json::json;
@@ -2086,7 +2097,7 @@ mod push_tests {
         let set = account_id_to_setid(account);
         store.mds().with_set_tx(&set, |tx| {
             let db = tx.tx();
-            create_benchmark_schema(db)?;
+            create_schema(db)?;
             db.execute("INSERT INTO mail_chat_box VALUES (1,?1)",[box_id.0.to_string()]).unwrap();
             for (n,key) in keys.iter().enumerate() {
                 db.execute("INSERT INTO mail_chats(chat_id,peer_key,last_seq,newest_seq,unread) VALUES(?1,?2,500,500,500)",
@@ -2225,6 +2236,7 @@ mod push_tests {
                         tags: Tags::new(),
                         received_at: 130_000 + n as i64,
                     },
+                    &[],
                     false,
                 )
                 .unwrap();

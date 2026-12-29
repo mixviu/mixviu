@@ -22,6 +22,7 @@ mod blobs;
 pub(crate) use blobs::parse_hash;
 pub(crate) mod chat;
 pub mod expiry;
+pub(crate) mod files;
 pub mod retrain;
 mod search;
 mod setid;
@@ -1673,6 +1674,7 @@ pub struct SqliteMailStore {
     delivery_results: Option<String>,
     pub(crate) max_message_size: usize,
     push: Arc<std::sync::RwLock<Option<crate::jmap::StateChannels>>>,
+    files: Arc<arc_swap::ArcSwapOption<crate::files::Files>>,
 }
 
 #[cfg(test)]
@@ -1734,6 +1736,20 @@ impl SqliteMailStore {
             self.push.clear_poison();
             crate::jmap::recover_push_lock("SqliteMailStore::push", error)
         }) = Some(sender);
+    }
+
+    /// Absent while files are off.
+    pub(crate) fn files(&self) -> Option<Arc<crate::files::Files>> {
+        self.file_pins().filter(|files| files.on())
+    }
+
+    /// For giving pins back, which goes on while files are off.
+    pub(crate) fn file_pins(&self) -> Option<Arc<crate::files::Files>> {
+        self.files.load_full()
+    }
+
+    pub(crate) fn set_files(&self, files: Option<Arc<crate::files::Files>>) {
+        self.files.store(files);
     }
 
     fn push_states(
@@ -1830,6 +1846,11 @@ impl SqliteMailStore {
             )?;
             Ok((result, before, after, chat))
         })?;
+        if chat.released
+            && let Some(files) = self.file_pins()
+        {
+            files.look(*set);
+        }
         #[cfg(test)]
         if !chat.events.is_empty() {
             chat::LAST_CHAT_COMMIT.set(Some(std::time::Instant::now()));
@@ -1919,6 +1940,7 @@ impl SqliteMailStore {
             delivery_results: None,
             max_message_size: 25 * 1024 * 1024,
             push: Arc::default(),
+            files: Arc::default(),
         }
     }
 
@@ -1935,6 +1957,7 @@ impl SqliteMailStore {
             delivery_results: Some(results),
             max_message_size: self.max_message_size,
             push: Arc::clone(&self.push),
+            files: Arc::clone(&self.files),
         }
     }
 
