@@ -4384,14 +4384,7 @@ mod idle_tests {
         let _settings = idle_bus::Service::start(&broker, "settingsd").await;
         let comp = idle_bus::Service::start(&broker, "comp").await;
         let scaled = |scale: f64| json!({"example": {"name": "example", "scale": scale}});
-        {
-            let mut responses = comp.responses.lock().unwrap();
-            responses.insert("comp.props.get".into(), scaled(2.0));
-            responses.insert(
-                "comp.info".into(),
-                json!({"capture_window_max":{"width":512,"height":512,"in_flight":1,"interval_ms":250}}),
-            );
-        }
+        comp.responses.lock().unwrap().insert("comp.props.get".into(), scaled(2.0));
         let state = Arc::new(Mutex::new(State::new()));
         state.lock().unwrap().panel("example", "bottom");
         let (client, mut incoming, native_forward) = idle_bus::native(&broker, "shell").await;
@@ -4432,7 +4425,8 @@ mod idle_tests {
         comp.checkpoint("shell").await;
         let live = before + 1;
         assert_eq!(state.lock().unwrap().outputs, scaled(2.0));
-        assert!(state.lock().unwrap().window_previews);
+        // The reconnect forgot the shell's roster: no notice has named one yet.
+        assert_eq!(state.lock().unwrap().roster, None);
         // A scale change queued on the connection before is delivered now.
         inject
             .send(delivery(
@@ -4448,8 +4442,8 @@ mod idle_tests {
             scaled(2.0),
             "the scale of the connection before must not win"
         );
-        // Nor may a registry notice of that connection: the compositor is
-        // still there, with its previews, and nothing is read again.
+        // Nor may a registry notice of that connection say the compositor
+        // left: the roster stays the shell's own, and nothing is read again.
         inject
             .send(delivery(
                 REGISTRY,
@@ -4459,7 +4453,7 @@ mod idle_tests {
             ))
             .unwrap();
         comp.checkpoint("shell").await;
-        assert!(state.lock().unwrap().window_previews);
+        assert_eq!(state.lock().unwrap().roster, None);
         comp.assert_idle(Duration::from_millis(1200)).await;
         assert_eq!(comp.count("comp.props.watch"), 2);
         // The same deliveries of the live connection apply.
@@ -4487,6 +4481,8 @@ mod idle_tests {
         comp.wait("comp.props.watch", 3).await;
         comp.checkpoint("shell").await;
         assert_eq!(comp.count("comp.props.watch"), 3);
+        let roster = BTreeSet::from(["comp".to_string(), "shell".to_string()]);
+        assert_eq!(state.lock().unwrap().roster, Some(roster));
         task.abort();
         bridge.abort();
         native_forward.abort();
