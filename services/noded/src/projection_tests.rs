@@ -578,6 +578,7 @@ async fn fixture() -> (AppState, mpsc::Receiver<String>) {
             protected_responses: Default::default(),
             traffic_class: super::super::TrafficClass::Legacy,
             info: Default::default(),
+            attachment: None,
         },
     );
     state.observe.set_projector(Projector {

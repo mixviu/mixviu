@@ -3,7 +3,7 @@
 // since the previous one. See `props::ChangeBus`.
 
 use super::*;
-use serde_json::Value as Json;
+use serde_json::{Value as Json, json};
 
 const REGISTERED: &str = "services.registered";
 const IDS: [&str; 3] = ["id-1", "id-2", "id-3"];
@@ -43,7 +43,18 @@ async fn wired() -> Option<(
     bus::native_client::NodedClient,
 )> {
     let url = super::spawn_broker().await?;
-    let watcher = bus::native_client::NodedClient::connect_anonymous(&url)
+    let (changes, comp) = wired_at(&url).await;
+    Some((url, changes, comp))
+}
+
+/// [`wired`] against a broker already running at `url`.
+async fn wired_at(
+    url: &str,
+) -> (
+    mpsc::UnboundedReceiver<bus::IncomingCommand>,
+    bus::native_client::NodedClient,
+) {
+    let watcher = bus::native_client::NodedClient::connect_anonymous(url)
         .await
         .unwrap();
     watcher
@@ -51,14 +62,38 @@ async fn wired() -> Option<(
         .await
         .unwrap();
     let changes = watcher.incoming_async().await.unwrap();
-    let comp = bus::native_client::NodedClient::connect("comp", &url)
+    let comp = bus::native_client::NodedClient::connect("comp", url)
         .await
         .unwrap();
-    Some((url, changes, comp))
+    (changes, comp)
 }
 
 async fn settle() {
     tokio::time::sleep(Duration::from_millis(150)).await;
+}
+
+/// `services.registered` as noded reads it right now.
+async fn roster(probe: &bus::native_client::NodedClient) -> Json {
+    probe
+        .call("noded", "noded.props.get", serde_json::json!({}))
+        .await
+        .unwrap()["services"]["registered"]
+        .clone()
+}
+
+/// Drain the watcher: no `services.registered` notice is waiting.
+fn no_notice(changes: &mut mpsc::UnboundedReceiver<bus::IncomingCommand>) {
+    while let Ok(event) = changes.try_recv() {
+        if event.command == "props.changed" {
+            let body: Json = serde_json::from_str(&event.body).unwrap();
+            assert_ne!(body["path"], REGISTERED, "nothing published: {body}");
+        }
+    }
+}
+
+fn sorted(mut names: Vec<&str>) -> Json {
+    names.sort_unstable();
+    serde_json::json!(names)
 }
 
 #[tokio::test]
@@ -111,6 +146,132 @@ async fn notice_names_what_registered_again_and_nothing_else() {
     names_only(&gone);
     comp.close().await;
     other.close().await;
+}
+
+/// A session holds its name without registering, so no registration id told
+/// two attachments of one name apart: a resume inside the window between two
+/// notices was never listed, and a reader that read while it was suspended
+/// kept it gone. The attachment is the identity now. A session's registry
+/// changes publish nothing of their own, so the next notice, here from an
+/// unrelated registration, lists the name once; the one after does not.
+/// Nothing of the attachment reaches `noded.list` or the wire.
+#[tokio::test]
+async fn a_session_that_attaches_again_is_listed_once() {
+    use bus::native_client::session::ExpectedScope;
+    use bus::native_session::*;
+    use ed25519_dalek::SigningKey;
+    use sha2::{Digest, Sha256};
+    let broker = super::super::native_session_tests::Broker::start().await;
+    let (mut changes, comp) = wired_at(&broker.url).await;
+    let first = registered(&mut changes).await;
+    names_only(&first);
+    assert_eq!(first["new"], serde_json::json!(["comp"]));
+    settle().await;
+    let probe = bus::native_client::NodedClient::connect_anonymous(&broker.url)
+        .await
+        .unwrap();
+
+    // A term allocates on a verified connection: installed under its name.
+    let term = super::super::native_session_tests::verified(&broker).await;
+    let key = SigningKey::from_bytes(&rand::random());
+    let public_key = HexBytes(key.verifying_key().to_bytes());
+    let record = term
+        .session_allocate(&key, Policy::DefaultOpen)
+        .await
+        .unwrap()
+        .record;
+    let name = record.name.clone();
+    let record_id = serde_json::to_value(record.record_id).unwrap();
+    let incarnation = serde_json::to_value(record.incarnation).unwrap();
+    assert!(super::super::reserved_session_name(&name));
+    assert_eq!(record.binding_generation, DecimalU64(1));
+    no_notice(&mut changes);
+    // An unrelated registration publishes the roster with the name in it.
+    let other = bus::native_client::NodedClient::connect("other", &broker.url)
+        .await
+        .unwrap();
+    let shown = registered(&mut changes).await;
+    assert_eq!(shown["new"], sorted(vec!["comp", &name, "other"]));
+    assert_eq!(shown["reregistered"], sorted(vec![&name, "other"]));
+    settle().await;
+
+    // The connection drops: the broker suspends the record and the name
+    // leaves the roster. Nothing publishes that.
+    term.client().close().await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while roster(&probe).await.as_array().is_some_and(|live| live.contains(&json!(name))) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the suspended name leaves the roster");
+    no_notice(&mut changes);
+    // Another connection attaches again under the same name.
+    let again = super::super::native_session_tests::verified(&broker).await;
+    let challenge = again.session_challenge_key(public_key).await.unwrap();
+    let scope = ExpectedScope {
+        broker_epoch: again.session_hello().await.unwrap().broker_epoch,
+        purpose: Purpose::Resume,
+        unix_uid: record.owner_uid,
+        parent_key_hash: None,
+        pane_id: None,
+        pane_high_water: None,
+        role: Role::Term,
+        public_key_hash: HexBytes(Sha256::digest(public_key.0).into()),
+        capabilities_hash: HexBytes(
+            Sha256::digest(encode_capabilities(&record.capabilities).unwrap()).into(),
+        ),
+    };
+    let resumed = again
+        .session_prove(&challenge.sign(&key, &scope).unwrap())
+        .await
+        .unwrap()
+        .record;
+    assert_eq!(
+        (resumed.name.as_str(), resumed.binding_generation),
+        (name.as_str(), DecimalU64(2))
+    );
+    assert!(roster(&probe).await.as_array().is_some_and(|live| live.contains(&json!(name))));
+    no_notice(&mut changes);
+    settle().await;
+
+    // The next notice lists the session once, beside what published it.
+    let third = bus::native_client::NodedClient::connect("third", &broker.url)
+        .await
+        .unwrap();
+    let listed = registered(&mut changes).await;
+    assert_eq!(listed["new"], sorted(vec!["comp", &name, "other", "third"]));
+    assert_eq!(listed["reregistered"], sorted(vec![&name, "third"]));
+    names_only(&listed);
+    let wire = listed.to_string();
+    assert!(!wire.contains(record_id.as_str().unwrap()), "{wire}");
+    assert!(!wire.contains(incarnation.as_str().unwrap()), "{wire}");
+    settle().await;
+
+    // The notice after it does not repeat the name.
+    let fourth = bus::native_client::NodedClient::connect("fourth", &broker.url)
+        .await
+        .unwrap();
+    let quiet = registered(&mut changes).await;
+    assert_eq!(quiet["new"], sorted(vec!["comp", "fourth", &name, "other", "third"]));
+    assert_eq!(quiet["reregistered"], serde_json::json!(["fourth"]));
+    names_only(&quiet);
+
+    // `noded.list` shows a session's name as little as ever.
+    let list: Json = probe
+        .call("noded", "noded.list", serde_json::Value::Null)
+        .await
+        .unwrap();
+    assert!(list.as_array().is_some_and(|rows| rows.contains(&json!(name))));
+    let list = list.to_string();
+    assert!(!list.contains(record_id.as_str().unwrap()), "{list}");
+    assert!(!list.contains(incarnation.as_str().unwrap()), "{list}");
+    comp.close().await;
+    other.close().await;
+    third.close().await;
+    fourth.close().await;
+    probe.close().await;
+    again.client().close().await;
 }
 
 // ── the change bus alone, with paused time ───────────────────────────────
@@ -170,6 +331,7 @@ impl Fixture {
                 traffic_class: Default::default(),
                 tx,
                 info,
+                attachment: None,
             },
         );
     }

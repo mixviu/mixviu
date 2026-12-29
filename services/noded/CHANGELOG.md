@@ -9,7 +9,9 @@ again under its own name, used to leave both lists alike, so the shell and
 the scene panel read every service again on each notice; they now read only
 what arrived or is listed. A name that registers again under an unchanged
 roster publishes such a notice as well. The ids stay off the wire, and a
-reader that sees no field, from an older noded, reads as before.
+reader that sees no field, from an older noded, reads as before. A native
+session that attaches again under its name, as after a resume, is listed the
+same way: its attachment stands in for the registration id it never has.
 
 An operator can allow another node's maild for good, for chat between nodes:
 `maild.peer.hello`, `.line`, `.person` and `.withdraw`, for the service `maild`

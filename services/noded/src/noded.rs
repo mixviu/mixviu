@@ -291,6 +291,12 @@ pub(crate) struct ServiceEntry {
     traffic_class: TrafficClass,
     tx: mpsc::Sender<String>,
     info: bus::ServiceInfo,
+    /// A session's name has no registration: what changes when it attaches
+    /// again is the attachment, its record id, incarnation and binding
+    /// generation as `session::Sessions::install` wrote them. `None` for
+    /// every other entry, whose incarnation is `noded.registration_id`.
+    /// Never published: a `services.registered` notice names, never shows it.
+    attachment: Option<String>,
 }
 
 impl ServiceEntry {
@@ -301,13 +307,17 @@ impl ServiceEntry {
         self.tx.same_channel(other)
     }
 
-    /// The broker-owned incarnation, set at `noded.register`. Entries that
-    /// never registered (a session's name) have none.
-    pub(crate) fn registration_id(&self) -> Option<&str> {
+    /// What makes this entry a new arrival under an unchanged name: the
+    /// broker-owned incarnation set at `noded.register`, else the attachment
+    /// a session's name was installed under. Empty for an entry that never
+    /// registered nor attached.
+    pub(crate) fn registration_id(&self) -> &str {
         self.info
             .meta
             .get("noded.registration_id")
             .and_then(|id| id.as_str())
+            .or(self.attachment.as_deref())
+            .unwrap_or_default()
     }
 }
 
@@ -6698,6 +6708,7 @@ async fn handle_noded_command(
                         },
                         tx: tx.clone(),
                         info,
+                        attachment: None,
                     },
                 );
             }
@@ -10981,6 +10992,7 @@ pub(crate) mod tests {
                 traffic_class: super::TrafficClass::NativeSession,
                 protected_responses: Default::default(),
                 info: Default::default(),
+                attachment: None,
             },
         );
         let mut request = BusMessage::new().with_header("id", "oversized");
@@ -11092,6 +11104,7 @@ pub(crate) mod tests {
                 traffic_class: super::TrafficClass::NativeSession,
                 tx: target,
                 info: Default::default(),
+                attachment: None,
             },
         );
         let (caller, mut replies) = mpsc::channel(8);
@@ -11274,6 +11287,7 @@ pub(crate) mod tests {
                     commands: Default::default(),
                     tx,
                     info: Default::default(),
+                    attachment: None,
                     traffic_class: Default::default(),
                     protected_responses: Default::default(),
                 },
@@ -11596,6 +11610,7 @@ pub(crate) mod tests {
                 traffic_class: super::TrafficClass::Legacy,
                 tx: target.clone(),
                 info: Default::default(),
+                attachment: None,
             },
         );
         let (caller, _caller_rx) = mpsc::channel(8);
@@ -11711,6 +11726,7 @@ pub(crate) mod tests {
                             caller.clone()
                         },
                         info: Default::default(),
+                        attachment: None,
                     },
                 );
                 registry.insert(
@@ -11722,6 +11738,7 @@ pub(crate) mod tests {
                         traffic_class: super::TrafficClass::Legacy,
                         tx: target,
                         info: Default::default(),
+                        attachment: None,
                     },
                 );
             }
@@ -11812,6 +11829,7 @@ pub(crate) mod tests {
                             protected_responses: Default::default(),
                             traffic_class: super::TrafficClass::Legacy,
                             info: Default::default(),
+                            attachment: None,
                         },
                     );
                 }
@@ -11864,6 +11882,7 @@ pub(crate) mod tests {
                     traffic_class: super::TrafficClass::Legacy,
                     tx: caller.clone(),
                     info: Default::default(),
+                    attachment: None,
                 },
             );
             registry.insert(
@@ -11875,6 +11894,7 @@ pub(crate) mod tests {
                     traffic_class: super::TrafficClass::Legacy,
                     tx: target,
                     info: Default::default(),
+                    attachment: None,
                 },
             );
         }
@@ -12794,6 +12814,7 @@ pub(crate) mod tests {
                     traffic_class: super::TrafficClass::Legacy,
                     tx,
                     info: Default::default(),
+                    attachment: None,
                 },
             );
         }

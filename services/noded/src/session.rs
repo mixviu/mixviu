@@ -711,6 +711,15 @@ impl Sessions {
                 traffic_class: TrafficClass::NativeSession,
                 tx: c.tx.clone(),
                 info: bus::ServiceInfo::from_name(&r.view.name),
+                // Two attachments of one name differ here and nowhere the
+                // roster shows: a resume inside noded's change cap leaves the
+                // name in both lists, as a same-name registration does.
+                attachment: Some(format!(
+                    "{:032x}{:032x}{}",
+                    u128::from_be_bytes(r.view.record_id.0),
+                    u128::from_be_bytes(r.view.incarnation.0),
+                    r.view.binding_generation.0,
+                )),
             },
         );
         Ok(())
@@ -1878,6 +1887,7 @@ pub(super) mod queue_tests {
                     traffic_class,
                     tx,
                     info,
+                    attachment,
                 } = entry;
                 assert_eq!(*origin, old.origin);
                 let commands::Manifest {
@@ -1899,6 +1909,7 @@ pub(super) mod queue_tests {
                     serde_json::to_value(info).unwrap(),
                     serde_json::to_value(&old.info).unwrap()
                 );
+                assert_eq!(attachment, &old.attachment);
             }
         }
     }

@@ -49,10 +49,11 @@ pub struct NodedPropsSnapshot {
     pub started_at: String,
     pub uptime_s: u64,
     pub services_registered: Vec<String>,
-    /// Each registered name's `noded.registration_id` (empty for an entry
-    /// that never registered, a session's name), read under the same
-    /// registry lock as `services_registered`. Never part of the property
-    /// tree: a `services.registered` notice says which names changed id
+    /// Each registered name's `noded.registration_id`, else the attachment a
+    /// session's name was installed under (empty for an entry that neither
+    /// registered nor attached), read under the same registry lock as
+    /// `services_registered`. Never part of the property tree: a
+    /// `services.registered` notice says which names changed id
     /// (`reregistered`) and never the ids themselves.
     pub(crate) registration_ids: BTreeMap<String, String>,
     pub topics_active: u64,
@@ -255,7 +256,7 @@ pub async fn collect(
             names
                 .iter()
                 .map(|name| {
-                    let id = r[*name].registration_id().unwrap_or_default();
+                    let id = r[*name].registration_id();
                     ((*name).clone(), id.to_owned())
                 })
                 .collect(),

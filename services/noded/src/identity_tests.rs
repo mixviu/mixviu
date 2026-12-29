@@ -403,6 +403,7 @@ async fn unauthenticated_dialled_frame_cannot_supply_connection_stamp() {
             commands: Default::default(),
             tx: target,
             info: Default::default(),
+            attachment: None,
             traffic_class: Default::default(),
             protected_responses: Default::default(),
         },
