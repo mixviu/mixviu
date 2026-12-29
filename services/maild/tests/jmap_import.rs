@@ -2304,6 +2304,27 @@ async fn cannot_stop_a_hold_using_its_creation_reference_in_the_same_call() {
 }
 
 #[tokio::test]
+async fn submission_query_caps_sort_fields_and_total_filter_terms() {
+    let f = Fixture::new().await;
+    let condition = json!({"undoStatus":"pending"});
+    let terms = |n| vec![condition.clone(); n];
+    let sort = |n| vec![json!({"property":"sendAt"}); n];
+    let valid = f.call("EmailSubmission/query", json!({
+        "sort":sort(3),"filter":{"operator":"OR","conditions":terms(63)}
+    })).await;
+    assert_eq!(valid["ids"], json!([]));
+    let too_many_sorts = f.call("EmailSubmission/query", json!({"sort":sort(4)})).await;
+    assert_eq!(too_many_sorts["type"], "unsupportedSort");
+    let too_many_terms = f.call("EmailSubmission/query", json!({
+        "filter":{"operator":"AND","conditions":[
+            {"operator":"OR","conditions":terms(32)},
+            {"operator":"OR","conditions":terms(32)}
+        ]}
+    })).await;
+    assert_eq!(too_many_terms["type"], "unsupportedFilter");
+}
+
+#[tokio::test]
 async fn email_import_quota_is_atomic_and_does_not_count_upload_staging() {
     let f = Fixture::new().await;
     let a = f.upload("quota-a").await;

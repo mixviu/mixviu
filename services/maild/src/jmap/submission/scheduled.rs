@@ -25,6 +25,8 @@ const KIND: &str = "EmailSubmission";
 pub(crate) const MAX_DELAY: i64 = 365 * 24 * 3600;
 const MAX_HELD: i64 = 200;
 const MAX_RECIPIENTS: usize = 1000;
+const MAX_FILTER_TERMS: usize = 64;
+const MAX_SORT_FIELDS: usize = 3;
 
 pub(crate) async fn operator_status(db: &Db, after: i64, limit: i64) -> Result<Value> {
     let conn = db.conn.clone();
@@ -369,8 +371,16 @@ fn filter_sql(
     filter: &Value,
     binds: &mut Vec<rusqlite::types::Value>,
     depth: usize,
+    remaining: &mut usize,
 ) -> Result<String> {
     let invalid = || query_error("invalidArguments", "Malformed EmailSubmission filter");
+    let terms = filter
+        .as_object()
+        .filter(|fields| !fields.contains_key("operator"))
+        .map_or(1, |fields| fields.len().max(1));
+    *remaining = remaining.checked_sub(terms).ok_or_else(|| {
+        query_error("unsupportedFilter", "EmailSubmission filter is limited to 64 terms")
+    })?;
     if filter.is_null() {
         return Ok("1".into());
     }
@@ -383,7 +393,7 @@ fn filter_sql(
             .ok_or_else(invalid)?;
         let children = children
             .iter()
-            .map(|child| filter_sql(child, binds, depth + 1))
+            .map(|child| filter_sql(child, binds, depth + 1, remaining))
             .collect::<Result<Vec<_>>>()?;
         let predicate = match operator.as_str() {
             Some("AND") => children.join(" AND "),
@@ -437,12 +447,16 @@ fn filter_sql(
 
 pub(crate) async fn query(db: &Db, account: i32, args: Value) -> Result<Value> {
     let mut binds = vec![i64::from(account).into()];
-    let predicate = filter_sql(&args["filter"], &mut binds, 0)?;
+    let mut remaining = MAX_FILTER_TERMS;
+    let predicate = filter_sql(&args["filter"], &mut binds, 0, &mut remaining)?;
     let mut sort = Vec::new();
     if !args["sort"].is_null() {
         let comparators = args["sort"]
             .as_array()
             .ok_or_else(|| query_error("invalidArguments", "sort must be an array"))?;
+        if comparators.len() > MAX_SORT_FIELDS {
+            return Err(query_error("unsupportedSort", "EmailSubmission sort is limited to three fields"));
+        }
         for comparator in comparators {
             let column = match comparator["property"].as_str() {
                 Some("emailId") => "s.email_id",
