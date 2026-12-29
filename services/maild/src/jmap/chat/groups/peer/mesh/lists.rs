@@ -1091,6 +1091,7 @@ impl Home {
             if page.validate(g, local).is_err() {
                 return Ok(false);
             }
+            let received = page.snapshot.as_ref().map(|snapshot| snapshot.at.clone());
             if page.next.is_none()
                 && let Ok(installed) = install(
                     &mut *self.conn()?,
@@ -1102,7 +1103,7 @@ impl Home {
                     None,
                 )
             {
-                reported = Some(installed);
+                reported = received.filter(|at| at == &installed);
                 self.sync_work();
                 None
             } else {
