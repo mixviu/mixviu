@@ -75,6 +75,11 @@ fn last($p)
   return if len($p.lines)==0 then 0 else $p.lines[len($p.lines)-1].seq end
 end
 fn trim_tail($p)
+  -- Also when an answer lands: the reader may have come down while it was on its way.
+  if $p.bottom and caught_up($p) then
+    $p.detached=false
+    $p.upper=nil
+  end
   if $p.bottom and not $p.detached then
     $p.arrivals={}
     $p.new_edge=last($p)
@@ -234,6 +239,8 @@ fn exact($p,$seq,$line)
     $p.meta.stuck=if $line==nil or $line.state=="delivered" then nil else merge($p.meta.stuck,{state:$line.state,reason:$line.reason}) end
   end
   if $line==nil then
+    -- Gone, so it is no longer the newest one.
+    if $p.seen==$seq then $p.seen=$seq-1 end
     $p.arrivals=delete($p.arrivals,to_string($seq))
     return replace_pending($p,$seq)
   end
@@ -931,10 +938,6 @@ fn interact($p,$e,$enabled,$now)
     if $e.at_bottom and not $p.bottom then $p.hold_history=false end
     $p.bottom=$e.at_bottom
     $p.at_top=$e.at_top
-    if $p.bottom and caught_up($p) then
-      $p.detached=false
-      $p.upper=nil
-    end
     $p=trim_tail($p)
     -- Reaching the top asks for the page before it; the list keeps its place.
     if $p.at_top and $p.loaded and $p.more and first($p)>1 and $p.window==nil and ($p.running ?? {}).purpose!="before" then

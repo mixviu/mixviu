@@ -131,6 +131,35 @@ for $i=0 to 3 answer_ok(page("c",rows($i*100+1,$i*100+100),400,$i<3)) end
 equal([current().detached,shown().has_newer,running()],[true,false,nil])
 go({kind:"scroll",at_bottom:true,at_top:false})
 equal([current().detached,current().upper,len(current().lines),chat_last()],[false,nil,100,400])
+-- The same when the reader comes down while the refresh is still running.
+scrolled_up(400)
+notice(400,"lines")
+answer_ok({list:[row("c",400,400)]})
+answer_ok(page("c",rows(1,100),400,true))
+answer_ok(page("c",rows(101,200),400,true))
+answer_ok(page("c",rows(201,300),400,true))
+go({kind:"scroll",at_bottom:true,at_top:false})
+answer_ok(page("c",rows(301,400),400))
+equal([current().detached,chat_last(),shown().has_newer],[false,400,false])
+scrolled_up(400)
+$s.panes[$s.active].detached=true
+$s.panes[$s.active].upper=400
+notice(400,"lines")
+go({kind:"scroll",at_bottom:true,at_top:false})
+equal(current().detached,true)
+answer_ok({list:[row("c",400,400)]})
+answer_sync(400)
+equal([current().detached,len(current().lines),chat_last()],[false,100,400])
+-- A newer line that is deleted again is no longer newer.
+scrolled_up(400)
+$s.panes[$s.active].detached=true
+$s.panes[$s.active].upper=400
+arrive(401,401)
+equal(shown().has_newer,true)
+$s.panes[$s.active].meta.newestSeq=400
+notice(401)
+answer_ok({chatId:"c",pages:[page("c",[],401)]})
+equal([shown().has_newer,current().seen],[false,400])
 -- With something newer it stays held, and New lines leads there.
 scrolled_up(298)
 arrive(299,303)
