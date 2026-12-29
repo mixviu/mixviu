@@ -18,6 +18,36 @@ async fn reject(peer: &VerifiedConnection, cmd: &str, data: Value, why: &str) {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "three loopback brokers"]
+async fn a_line_denied_by_policy_does_not_fetch_from_another_node() -> Result<()> {
+    let (_a, b, mut c, _tmp) = trio().await?;
+    let headers = [
+        ("namespace".into(), "chat_neighbours".into()),
+        ("merge".into(), "replace".into()),
+    ]
+    .into();
+    b.client().call_with_headers(
+        "maild", "maild.props.set", &headers,
+        &json!({"suffix":"example.com","chat_group":"other","neighbours":["alpha","gamma"]}).to_string(),
+    ).await?;
+    trace(&b)?;
+    c.mail.stop();
+    let peer = c.connect("maild").await?;
+    let nonce = Uuid::new_v4();
+    let chat = Uuid::new_v5(&Uuid::NAMESPACE_OID, format!("alpha.example.com:{nonce}").as_bytes());
+    let for_session = greet(&peer, BETA).await?;
+    let packet = json!({"v":1,"kind":"group","chat":chat,"for":for_session,
+        "group":{"home":"alpha.example.com","nonce":nonce},
+        "at":{"revision":1,"tag":Uuid::new_v4()},"to":[who(&b,B)["key"]],
+        "line":{"id":Uuid::new_v4(),"from":who(&c,C),"text":"unknown group","topic":"","time":1000}});
+    let answer = peer.client().call(BETA, LINE, packet).await?;
+    assert_eq!(answer["state"], "later");
+    assert_eq!(answer["reason"], "notAllowed");
+    assert_eq!(calls(&b, LIST), 0);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "three loopback brokers"]
 async fn rule_03_bounds_and_group_refusals() -> Result<()> {
     let (a, mut b, c, _tmp) = trio().await?;
     let id = open(&a, &b, &c).await?;

@@ -183,7 +183,7 @@ impl Home {
         if body.get("kind").is_none() {
             body["kind"] = json!("pair");
         }
-        tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::time::timeout(PEER_TIMEOUT, async {
             let _permit = if command == "maild.peer.person" {
                 Some(self.peer_slot(node).await)
             } else {

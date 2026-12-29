@@ -15,6 +15,8 @@ mod retry;
 mod send;
 mod status;
 
+const PEER_TIMEOUT: Duration = Duration::from_secs(2);
+
 fn now_ms() -> i64 {
     let now = datetime::Utc::now().timestamp_millis();
     #[cfg(test)]

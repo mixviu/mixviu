@@ -389,7 +389,8 @@ impl Home {
        WHERE j.value->>'$.left' IS NULL AND NOT EXISTS(
           SELECT 1 FROM chat_mesh_removed x WHERE x.chat_id=chat_mesh.chat_id AND x.member_key=j.value->>'$.who.key')",[])?;
             db.prepare(
-                "SELECT home,nonce,member_key FROM chat_mesh_removed JOIN chat_mesh USING(chat_id)",
+                "SELECT home,nonce,member_key FROM chat_mesh_removed JOIN chat_mesh USING(chat_id)
+                 ORDER BY chat_id,member_key",
             )?
             .query_map([], |r| {
                 Ok((
@@ -412,25 +413,6 @@ impl Home {
                 ))
             })
             .collect()
-    }
-    pub(super) fn report_removal(&self, g: &Group, k: String, local: &str) -> Result<bool> {
-        if local == g.node() {
-            self.remove_keys(g, local, std::slice::from_ref(&k))?
-        } else {
-            let seen = Snapshot::read(&*self.conn()?, &g.id())?
-                .unwrap_or_default()
-                .at;
-            let body = json!({"group":g,"kind":"group","removed":[k]});
-            let mut fetch = self.start_fetch(g, body)?;
-            if self.fetch_pages(g, local, &seen, &mut fetch).is_err() {
-                return Ok(false);
-            }
-        }
-        self.conn()?.execute(
-            "DELETE FROM chat_mesh_removed WHERE chat_id=?1 AND member_key=?2",
-            params![g.id(), k],
-        )?;
-        Ok(true)
     }
 }
 #[test]

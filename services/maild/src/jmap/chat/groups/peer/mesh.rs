@@ -10,7 +10,7 @@ pub(super) use delivery::budget;
 mod restore;
 use lists::*;
 use restore::heard;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 const LIST_CALLS_PER_ROUND: usize = 32;
 const LIST_SEATS: usize = 1024;
@@ -586,6 +586,9 @@ pub(super) struct Process {
     busy: HashSet<String>,
     sync_ready: Arc<tokio::sync::Notify>,
     versions: HashMap<(String, String), At>,
+    list_positions: HashMap<String, (String, String)>,
+    removal_fetches: HashMap<String, RemovalFetch>,
+    unknown_fetches: HashMap<String, UnknownFetches>,
 }
 impl Default for Process {
     fn default() -> Self {
@@ -596,6 +599,9 @@ impl Default for Process {
             busy: HashSet::new(),
             sync_ready: Default::default(),
             versions: HashMap::new(),
+            list_positions: HashMap::new(),
+            removal_fetches: HashMap::new(),
+            unknown_fetches: HashMap::new(),
         }
     }
 }

@@ -219,8 +219,14 @@ impl Home {
             && !s.covers.contains(&at)
             && (s.at.revision < at.revision || s.at.revision == at.revision && s.at.tag != at.tag)
         {
-            self.request_list(g, &at, caller, Some((account, key, b["for"].clone())));
-            return Ok(answer("later", "list", &s.at));
+            if !allowed || target.locked {
+                return Ok(answer("later", "notAllowed", &s.at));
+            }
+            let reason = self
+                .request_list(g, &at, caller, (account, key, b["for"].clone()), s.at.revision == 0)
+                .err()
+                .unwrap_or("list");
+            return Ok(answer("later", reason, &s.at));
         }
         let record = if changed {
             self.conn()?

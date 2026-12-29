@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use super::*;
 use crate::jmap::chat::groups::send::message;
+use std::time::Instant;
 
 const LIST_ENTRIES: usize = 128;
 const LIST_BYTES: usize = 3 * 1024 * 1024;
@@ -9,6 +10,10 @@ const LIST_BYTES: usize = 3 * 1024 * 1024;
 const LIST_HISTORY: usize = 2048;
 const LIST_PAGES: usize = 64;
 const PAGE_PAUSE: Duration = Duration::from_millis(150);
+const LIST_WORK_BUDGET: Duration = Duration::from_secs(3);
+const UNKNOWN_FETCH_OPEN: usize = 2;
+const UNKNOWN_FETCH_PER_MINUTE: usize = 16;
+const UNKNOWN_FETCH_WINDOW: Duration = Duration::from_secs(60);
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Update {
@@ -267,6 +272,79 @@ enum ListWork {
     Notice(Group, At),
     Removal(Group, String),
 }
+impl ListWork {
+    fn key(&self) -> (String, String) {
+        match self {
+            Self::Notice(g, _) => (g.id(), String::new()),
+            Self::Removal(g, key) => (g.id(), key.clone()),
+        }
+    }
+}
+
+#[derive(Default)]
+struct ListPass {
+    retry: bool,
+    progress: bool,
+    deferred: bool,
+}
+
+struct ListTurn {
+    deadline: Instant,
+    calls: usize,
+}
+impl ListTurn {
+    fn call(&mut self, now: Instant) -> bool {
+        // Leave time for one full call and the pause before a continuation.
+        if self.calls == LIST_CALLS_PER_ROUND || now + PEER_TIMEOUT + PAGE_PAUSE > self.deadline {
+            return false;
+        }
+        self.calls += 1;
+        true
+    }
+}
+
+pub(super) struct RemovalFetch {
+    key: (String, String),
+    list: ListFetch,
+}
+
+#[derive(Default)]
+pub(super) struct UnknownFetches {
+    open: usize,
+    starts: VecDeque<Instant>,
+}
+
+struct UnknownFetch {
+    process: Arc<Mutex<Process>>,
+    caller: String,
+}
+impl UnknownFetch {
+    fn start(process: &Arc<Mutex<Process>>, caller: &str, now: Instant) -> Option<Self> {
+        let mut p = process.lock().unwrap_or_else(PoisonError::into_inner);
+        p.unknown_fetches.retain(|_, fetches| {
+            while fetches.starts.front().is_some_and(|t| now.duration_since(*t) >= UNKNOWN_FETCH_WINDOW) {
+                fetches.starts.pop_front();
+            }
+            fetches.open > 0 || !fetches.starts.is_empty()
+        });
+        let fetches = p.unknown_fetches.entry(caller.into()).or_default();
+        if fetches.open == UNKNOWN_FETCH_OPEN || fetches.starts.len() == UNKNOWN_FETCH_PER_MINUTE {
+            return None;
+        }
+        fetches.open += 1;
+        fetches.starts.push_back(now);
+        Some(Self { process: process.clone(), caller: caller.into() })
+    }
+}
+impl Drop for UnknownFetch {
+    fn drop(&mut self) {
+        let mut p = self.process.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(fetches) = p.unknown_fetches.get_mut(&self.caller) {
+            fetches.open -= 1;
+        }
+    }
+}
+
 type Divider = (i64, String, String, String);
 
 pub(super) struct ListFetch {
@@ -390,7 +468,7 @@ impl Home {
             if &a != mine {
                 #[cfg(test)]
                 hold_once("before-paged-fetch");
-                if let Some(installed) = self.queue_list(g, &a, caller, None, true) {
+                if let Ok(Some(installed)) = self.queue_list(g, &a, caller, None, true, false) {
                     return Ok(json!({"at":installed}));
                 }
             }
@@ -402,16 +480,18 @@ impl Home {
         Ok(json!({"at":at}))
     }
     pub(super) fn want(&self, g: &Group, seen: &At, caller: &str) {
-        self.request_list(g, seen, caller, None)
+        let _ = self.queue_list(g, seen, caller, None, false, false);
     }
     pub(super) fn request_list(
         &self,
         g: &Group,
         seen: &At,
         caller: &str,
-        waiting: Option<(i32, delivery::Note, Value)>,
-    ) {
-        let _ = self.queue_list(g, seen, caller, waiting, false);
+        waiting: (i32, delivery::Note, Value),
+        unknown: bool,
+    ) -> Result<(), &'static str> {
+        self.queue_list(g, seen, caller, Some(waiting), false, unknown)?;
+        Ok(())
     }
     fn queue_list(
         &self,
@@ -420,8 +500,11 @@ impl Home {
         caller: &str,
         waiting: Option<(i32, delivery::Note, Value)>,
         check_tip: bool,
-    ) -> Option<At> {
-        let reservation = self.reserve_work(format!("fetch:{}", g.id()), false)?;
+        unknown: bool,
+    ) -> Result<Option<At>, &'static str> {
+        let Some(reservation) = self.reserve_work(format!("fetch:{}", g.id()), false) else {
+            return Ok(None);
+        };
         if check_tip {
             // The previous fetch can finish after the notice reads the list
             // and before this reservation. Read the installed tip again.
@@ -429,11 +512,15 @@ impl Home {
             if let Ok(Some(snapshot)) = current
                 && &snapshot.at == seen
             {
-                return Some(snapshot.at);
+                return Ok(Some(snapshot.at));
             }
         }
+        let unknown_fetch = unknown.then(|| {
+            UnknownFetch::start(&self.store.groups.peers.process, caller, Instant::now()).ok_or("rate")
+        }).transpose()?;
         let (home, g, seen, caller) = (self.clone(), g.clone(), seen.clone(), caller.to_owned());
         tokio::task::spawn_blocking(move || {
+            let _unknown_fetch = unknown_fetch;
             let fetched = home.fetch(&g, &seen);
             if let Some((account, key, sid)) = waiting
                 && matches!(fetched.as_ref().err().and_then(|e|e.downcast_ref::<Refusal>()),Some(Refusal::Peer(code,_)) if code=="bounds")
@@ -447,7 +534,7 @@ impl Home {
                 home.hello(&caller)
             }
         });
-        None
+        Ok(None)
     }
     pub(super) fn local_node(&self) -> Result<String> {
         let session = self
@@ -474,13 +561,13 @@ impl Home {
         self.fetch_pages(g, &local, seen, &mut fetch)?;
         Snapshot::read(&*self.conn()?, &g.id())?.ok_or_else(|| anyhow!("list"))
     }
-    pub(super) fn start_fetch(&self, g: &Group, body: Value) -> Result<ListFetch> {
+    fn start_fetch(&self, g: &Group, body: Value) -> Result<ListFetch> {
         let at = Snapshot::read(&*self.conn()?, &g.id())?
             .unwrap_or_default()
             .at;
         Ok(ListFetch::new(at, body))
     }
-    pub(super) fn fetch_page(
+    fn fetch_page(
         &self,
         g: &Group,
         local: &str,
@@ -503,7 +590,7 @@ impl Home {
         }
         Ok(done)
     }
-    pub(super) fn fetch_pages(
+    fn fetch_pages(
         &self,
         g: &Group,
         local: &str,
@@ -571,7 +658,7 @@ impl Home {
         self.store.group_changed(account, id);
         Ok(())
     }
-    fn sync_pass(&self) -> Result<bool> {
+    fn sync_pass(&self) -> Result<ListPass> {
         let (tasks, owed) = {
             let db = self.conn()?;
             let tasks = ready_dividers(&db)?;
@@ -579,10 +666,10 @@ impl Home {
                 "DELETE FROM chat_mesh_owed WHERE closed_at<?1",
                 [now_ms() - 604800000],
             )?;
-            let owed=db.prepare("SELECT home,nonce,node,o.revision,o.tag FROM chat_mesh_owed o JOIN chat_mesh USING(chat_id)")?.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,At{revision:r.get(3)?,tag:r.get(4)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            let owed=db.prepare("SELECT home,nonce,node,o.revision,o.tag FROM chat_mesh_owed o JOIN chat_mesh USING(chat_id) ORDER BY node,chat_id")?.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,At{revision:r.get(3)?,tag:r.get(4)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
             (tasks, owed)
         };
-        let mut retry = false;
+        let mut pass = ListPass::default();
         let mut blocked = HashSet::new();
         for (pos, k, id, data) in tasks {
             if blocked.contains(&k)
@@ -591,7 +678,7 @@ impl Home {
                     .is_err()
             {
                 blocked.insert(k);
-                retry = true;
+                pass.retry = true;
                 continue;
             }
             self.conn()?.execute(
@@ -624,43 +711,75 @@ impl Home {
                 }));
             }
             for worker in workers {
-                retry |= worker.join().expect("list worker")?;
+                let turn = worker.join().expect("list worker")?;
+                pass.retry |= turn.retry;
+                pass.progress |= turn.progress;
+                pass.deferred |= turn.deferred;
             }
             Ok(())
         })?;
-        Ok(retry)
+        Ok(pass)
     }
-    fn sync_node(&self, n: String, rows: Vec<ListWork>) -> Result<bool> {
-        let mut retry = false;
-        let mut calls = 0;
+    fn sync_node(&self, n: String, mut rows: Vec<ListWork>) -> Result<ListPass> {
+        let (position, mut removal) = {
+            let mut proc = self.process();
+            (proc.list_positions.remove(&n), proc.removal_fetches.remove(&n))
+        };
+        if let Some(index) = position.and_then(|key| rows.iter().position(|row| row.key() == key)) {
+            rows.rotate_left(index);
+        }
+        if removal.as_ref().is_some_and(|r| {
+            !rows.iter().any(|row| matches!(row, ListWork::Removal(..)) && row.key() == r.key)
+        }) {
+            removal = None;
+        }
+        let mut pass = ListPass::default();
+        let mut turn = ListTurn {
+            deadline: Instant::now() + LIST_WORK_BUDGET,
+            calls: 0,
+        };
         let mut asked = false;
         for row in rows {
+            let key = row.key();
+            if Instant::now() >= turn.deadline {
+                self.process().list_positions.insert(n.clone(), key);
+                pass.deferred = true;
+                break;
+            }
             let (g, at) = match row {
-                ListWork::Removal(g, key) => {
+                ListWork::Removal(g, member_key) => {
                     let local = self.local_node()?;
                     if n != local {
                         if !self.rule().neighbours.contains(&n) || self.legacy(&n) {
+                            removal = None;
                             continue;
                         }
                         if self.park_lists(&n) {
                             break;
                         }
-                        if calls == LIST_CALLS_PER_ROUND {
-                            return Ok(true);
+                        if removal.as_ref().is_some_and(|r| r.key != key) {
+                            pass.retry = true;
+                            continue;
                         }
-                        calls += 1;
+                        if !turn.call(Instant::now()) {
+                            self.process().list_positions.insert(n.clone(), key);
+                            pass.deferred = true;
+                            break;
+                        }
                     }
-                    if !self.report_removal(&g, key, &local)? {
-                        retry |= !self.park_lists(&n);
+                    if !self.report_removal(&g, member_key, &local, &mut removal)? {
+                        pass.retry |= !self.park_lists(&n);
                         break;
                     }
+                    pass.progress = true;
+                    pass.deferred |= removal.is_some();
                     continue;
                 }
                 ListWork::Notice(g, at) => (g, at),
             };
             let rule = self.rule();
             if !rule.unreadable && !rule.neighbours.contains(&n) {
-                self.conn()?.execute("DELETE FROM chat_mesh_owed WHERE chat_id=?1 AND node=?2 AND revision=?3 AND tag=?4",params![g.id(),n,at.revision,at.tag])?;
+                pass.progress |= self.clear_owed(&g, &n, &at)?;
                 continue;
             }
             if self.legacy(&n) || self.park_lists(&n) {
@@ -688,27 +807,28 @@ impl Home {
                     self.hello(&n);
                     asked = true;
                 }
-                retry = true;
+                pass.retry = true;
                 continue;
             };
             let mine = self.sid();
             let u = update(&*self.conn()?, &g, &n, since.clone(), &since, None)?;
             let sent = u.snapshot.as_ref().map(|s| &s.at).unwrap_or(&at);
-            if calls == LIST_CALLS_PER_ROUND {
-                return Ok(true);
+            if !turn.call(Instant::now()) {
+                self.process().list_positions.insert(n.clone(), key);
+                pass.deferred = true;
+                break;
             }
-            calls += 1;
             let reply = self.call_peer(
                 &n,
                 "maild.peer.group",
                 json!({"kind":"group","group":g,"at":sent,"mine":mine,"update":u}),
             );
             if reply == Err("notNeighbour") {
-                self.conn()?.execute("DELETE FROM chat_mesh_owed WHERE chat_id=?1 AND node=?2 AND revision=?3 AND tag=?4",params![g.id(),n,at.revision,at.tag])?;
+                pass.progress |= self.clear_owed(&g, &n, &at)?;
                 continue;
             }
             if reply.is_err() {
-                retry |= !self.park_lists(&n);
+                pass.retry |= !self.park_lists(&n);
                 break;
             }
             if let Ok(v) = &reply
@@ -716,18 +836,62 @@ impl Home {
             {
                 if heard(&mut *self.conn()?, &g, &answer, &n).is_err() {
                     self.history(&n, "maild.peer.group", "bounds");
-                    retry = true;
+                    pass.retry = true;
                     continue;
                 }
                 self.process().versions.insert((g.id(), n.clone()), answer);
             }
             if reply.is_ok_and(|v| v["at"] == json!(sent)) {
-                self.conn()?.execute("DELETE FROM chat_mesh_owed WHERE chat_id=?1 AND node=?2 AND revision<=?3 AND (revision<=?4 OR (revision=?3 AND tag=?5))",params![g.id(),n,sent.revision,at.revision,sent.tag])?;
+                pass.progress |= self.conn()?.execute("DELETE FROM chat_mesh_owed WHERE chat_id=?1 AND node=?2 AND revision<=?3 AND (revision<=?4 OR (revision=?3 AND tag=?5))",params![g.id(),n,sent.revision,at.revision,sent.tag])? > 0;
             } else {
-                retry = true
+                pass.retry = true
             }
         }
-        Ok(retry)
+        if let Some(removal) = removal {
+            self.process().removal_fetches.insert(n, removal);
+        }
+        Ok(pass)
+    }
+    fn clear_owed(&self, g: &Group, node: &str, at: &At) -> Result<bool> {
+        Ok(self.conn()?.execute(
+            "DELETE FROM chat_mesh_owed WHERE chat_id=?1 AND node=?2 AND revision=?3 AND tag=?4",
+            params![g.id(), node, at.revision, at.tag],
+        )? > 0)
+    }
+    fn report_removal(
+        &self,
+        g: &Group,
+        key: String,
+        local: &str,
+        pending: &mut Option<RemovalFetch>,
+    ) -> Result<bool> {
+        if local == g.node() {
+            self.remove_keys(g, local, std::slice::from_ref(&key))?;
+        } else {
+            // Keep one continuation per node. Each pass releases the worker
+            // between pages so fresh notices can go out to the other nodes.
+            let mut list = match pending.take() {
+                Some(fetch) => {
+                    std::thread::sleep(PAGE_PAUSE);
+                    fetch.list
+                }
+                None => self.start_fetch(g, json!({"group":g,"kind":"group","removed":[key]}))?,
+            };
+            let seen = list.at.clone();
+            match self.fetch_page(g, local, &seen, &mut list) {
+                Ok(true) => {}
+                Ok(false) => {
+                    *pending = Some(RemovalFetch { key: (g.id(), key), list });
+                    return Ok(true);
+                }
+                Err(_) => return Ok(false),
+            }
+        }
+        self.conn()?.execute(
+            "DELETE FROM chat_mesh_removed WHERE chat_id=?1 AND member_key=?2",
+            params![g.id(), key],
+        )?;
+        Ok(true)
     }
     pub(in crate::jmap::chat::groups) fn sync_work(&self) {
         let ready = {
@@ -744,11 +908,11 @@ impl Home {
             let mut delay = 1;
             loop {
                 let task = home.clone();
-                let retry = match tokio::task::spawn_blocking(move || task.sync_pass()).await {
-                    Ok(Ok(retry)) => retry,
+                let pass = match tokio::task::spawn_blocking(move || task.sync_pass()).await {
+                    Ok(Ok(pass)) => pass,
                     error => {
                         tracing::warn!(?error, "group lists will be retried");
-                        true
+                        ListPass { retry: true, ..Default::default() }
                     }
                 };
                 {
@@ -757,7 +921,10 @@ impl Home {
                         delay = 1;
                         continue;
                     }
-                    if !retry {
+                    if pass.deferred && pass.progress {
+                        continue;
+                    }
+                    if !pass.retry && !pass.deferred {
                         proc.busy.remove("sync");
                         break;
                     }
@@ -993,4 +1160,35 @@ fn mesh_list_fetch_refuses_an_endless_continuation() -> Result<()> {
     page.next = Some(Uuid::new_v4().to_string());
     assert!(matches!(fetch.accept(&page), Err(e) if e.to_string() == "bounds"));
     Ok(())
+}
+
+#[test]
+fn mesh_list_turn_leaves_time_for_an_unanswered_call() {
+    let start = Instant::now();
+    let mut turn = ListTurn {
+        deadline: start + LIST_WORK_BUDGET,
+        calls: 0,
+    };
+    assert!(turn.call(start));
+    assert!(turn.call(start + Duration::from_millis(800)));
+    assert!(!turn.call(start + Duration::from_millis(851)));
+    assert!(!turn.call(start + PEER_TIMEOUT));
+}
+
+#[test]
+fn mesh_unknown_fetch_limits_are_per_caller() {
+    let process = Arc::new(Mutex::new(Process::default()));
+    let now = Instant::now();
+    let open: Vec<_> = (0..UNKNOWN_FETCH_OPEN)
+        .map(|_| UnknownFetch::start(&process, "alpha", now).unwrap())
+        .collect();
+    assert!(UnknownFetch::start(&process, "alpha", now).is_none());
+    assert!(UnknownFetch::start(&process, "beta", now).is_some());
+    drop(open);
+    for _ in UNKNOWN_FETCH_OPEN..UNKNOWN_FETCH_PER_MINUTE {
+        assert!(UnknownFetch::start(&process, "alpha", now).is_some());
+    }
+    assert!(UnknownFetch::start(&process, "alpha", now).is_none());
+    assert!(UnknownFetch::start(&process, "beta", now).is_some());
+    assert!(UnknownFetch::start(&process, "alpha", now + UNKNOWN_FETCH_WINDOW).is_some());
 }
