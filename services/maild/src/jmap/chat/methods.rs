@@ -167,8 +167,7 @@ async fn get(
         let alias_owners: HashMap<_, _> = targets
             .into_iter()
             .filter_map(|(alias, target)| {
-                let target = target?;
-                let key = owner(&alias).or_else(|| owner(&target))?;
+                let key = owner(&alias).or_else(|| target.as_deref().and_then(owner))?;
                 Some((alias, key))
             })
             .collect();

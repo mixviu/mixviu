@@ -87,3 +87,24 @@ async fn chat_first_line_replays_a_receipt_before_the_sender_state_commits() {
     assert_eq!(f.send(f.alice, request).await, json!(line));
     assert_eq!(f.copies(f.bob).len(), 1);
 }
+
+#[tokio::test]
+async fn chat_get_checks_mailboxes_before_stored_alias_targets() {
+    let f = Fixture::new().await;
+    both_aliases(&f).await;
+    let first = f.send(f.alice, start(BOB_ALIAS, "alias")).await;
+    remove_alias(&f, BOB_ALIAS).await;
+    f.db
+        .conn
+        .lock()
+        .unwrap()
+        .execute("UPDATE accounts SET email=?2 WHERE id=?1", params![f.bob, BOB_ALIAS])
+        .unwrap();
+    let id = &first["chatId"];
+    for account in [f.alice, f.bob] {
+        let get = f.chat_call(account, "Chat/get", json!({"ids":[id]})).await.unwrap();
+        assert_eq!(get["list"][0]["peer"]["available"], true);
+    }
+    let next = json!({"id":id,"lineId":Uuid::new_v4(),"text":"same mailbox"});
+    assert_eq!(f.send(f.alice, next).await["state"], "delivered");
+}
