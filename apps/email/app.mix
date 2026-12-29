@@ -137,7 +137,7 @@ on email.read
   if wire_chat_denied("email.open",$active,{id:$event.args.id}) then
     $blocked_read=$wire_chat_view.refusal();reply($blocked_read.rc,json_encode($blocked_read.body));return
   end
-  if not $connected or not any($rows,fn($r)=$r.key==$event.args.id) then raise("MESSAGE","Choose a listed message on a connected account") end
+  if not $connected or not any($rows,fn($r)=$r.key==$wire_item_key.make($active,"mail",$event.args.id)) then raise("MESSAGE","Choose a listed message on a connected account") end
   begin_mail("read",{id:$event.args.id});$serial=$serial+1;$busy=true;$pending={op:"read"};$status="Reading message";publish_email();reply(0,"{}")
 end
 on email.send

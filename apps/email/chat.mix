@@ -2,12 +2,13 @@
 $groups=require("chat-groups.mix")
 $reasons=require("chat-reason.mix")
 $shape=require("chat-shape.mix")
+$item_key=require("item-key.mix")
 
 fn new($files_enabled=false)
   return {active:nil,focused:false,files_enabled:$files_enabled,picking:nil,panes:{},routes:{},provisional:{},redirects:{},serial:0,form:nil}
 end
 fn key($account,$id)
-  return json_encode([$account,$id])
+  return $item_key.make($account,"chat",$id)
 end
 fn pane($account,$id,$to="",$topic="")
   return {account:$account,id:$id,to:$to,topic:$topic,available:$id==nil,capable:true,

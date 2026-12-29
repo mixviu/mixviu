@@ -45,7 +45,7 @@ for $name in $names
 end
 equal(chat_owner_command("email.chat.send",{text:"No chat"}).body.error_code,"DISABLED")
 equal(chat_owner_command("email.chat.open",{id:"chat-1",matchSeq:4}).rc,0)
-equal($mail_selection,['["local","chat-1"]'])
+equal($mail_selection,['["local","chat","chat-1"]'])
 equal(newest().args.ids,["chat-1"])
 $row={id:"chat-1",kind:"pair",topic:"Lunch",peer:{email:"person@example.com",available:true},newestAt:"2026-12-27T00:00:00Z",
   muted:false,archived:false,starred:false,unread:0,lastSeq:4,newestSeq:4,lines:1,stuck:nil,matchSeq:nil}

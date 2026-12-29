@@ -6,6 +6,7 @@ $chat=require("chat.mix")
 $groups=require("chat-groups.mix")
 $message_view=require("message-view.mix")
 $shape=require("chat-shape.mix")
+$item_key=require("item-key.mix")
 
 fn availability($session)
   return $chat_wire.support($session)
@@ -29,6 +30,7 @@ fn remember($known,$account,$mixed)
   for $id in keys(($mixed ?? {}).chats ?? {})
     $known[$id]=true
     $known[$chat.key($account,$mixed.chats[$id].id)]=true
+    $known[$item_key.legacy_chat($account,$mixed.chats[$id].id)]=true
   end
   return $known
 end
@@ -158,10 +160,10 @@ fn chat_row($account,$r,$date)
 end
 -- A chat’s date is when it started, though its newest line decides its place.
 fn rows($account,$mixed,$mail_rows,$date)
-  if $mixed==nil then return $mail_rows end
+  if $mixed==nil then return map($mail_rows,fn($r)=merge($r,{key:$item_key.make($account,"mail",$r.key)})) end
   $by={}
   for $r in $mail_rows
-    $by[$r.key]=$r
+    $by[$r.key]=merge($r,{key:$item_key.make($account,"mail",$r.key)})
   end
   return map($mixed.ids,fn($id)=if $mixed.chats[$id]==nil then $by[$id] else chat_row($account,$mixed.chats[$id],$date($mixed.chats[$id].startedAt ?? $mixed.chats[$id].newestAt)) end)
 end

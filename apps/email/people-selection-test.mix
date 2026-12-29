@@ -13,7 +13,7 @@ equal($mail_everything,false)
 equal(wire_start("email.ids",{mailbox:"in"}).rc,10)
 equal(selection_folder("delete",nil,{},nil).rc,10)
 equal($wire_waiting,[])
-table_event({event:"selection",keys:["mine","gone",$rows[1].key],focus:0})
+table_event({event:"selection",keys:[$rows[0].key,$surface_key.make("one","mail","gone"),$rows[1].key],focus:0})
 equal(selection_targets("one"),{ids:["mine"],skipped:1})
 for $case in [["email.mark",{read:true}],["email.move",{mailbox:"archive",from:"in"}],["email.delete",{}]]
   $cmd=$case[0]

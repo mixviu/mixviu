@@ -14,7 +14,8 @@ finish_job($old,list_body(["wrong","line"]))
 equal([$wire_data,$rows,$chat_state,$revision],$before)
 message_intent({kind:"new_input",text:"Keep this"})
 $draft=$chat_state.form
-$mail_focus="mine";$mail_selection=["mine"]
+$mine=$surface_key.make("one","mail","mine")
+$mail_focus=$mine;$mail_selection=[$mine]
 fn push_session()=$wire_sessions.one
 $push.id="stream"
 push_event({kind:"event",event:"state",id:"stream",data:json_encode({changed:{server:{Email:"v2"}}})},time())
@@ -22,8 +23,8 @@ equal(len(filter($timers,fn($a)=$a.kind=="people")),1)
 $list=$wire_pending[$wire_list_targets.one]
 equal([$list.purpose,$list.args.person],["refresh-list",$ann.email])
 finish_job($list,list_body(["new","mine","line","other"]))
-equal([$rows[0].key,$chat_state.form,$mail_selection,$mail_focus],["new",$draft,["mine"],"mine"])
-table_event({event:"select",key:"mine"})
+equal([$rows[0].key,$chat_state.form,$mail_selection,$mail_focus],[$surface_key.make("one","mail","new"),$draft,[$mine],$mine])
+table_event({event:"select",key:$mine})
 finish_job(last_job(),{id:"mine",text:"Keep the reader",textBody:[{type:"text/html"}],keywords:{"$seen":true}})
 push_chat_event("one",1,{chatId:"g",what:"line",seq:5})
 push_chat_event("one",1,{chatId:"g",what:"line",seq:6})
@@ -31,7 +32,7 @@ chat_live_timer(filter($timers,fn($a)=$a.kind=="chat-events")[0])
 $list=$wire_pending[$wire_list_targets.one]
 equal([$list.purpose,$list.args.person],["refresh-list",$ann.email])
 finish_job($list,list_body(["line","new","mine","other"]))
-equal([$rows[0].key,$message.text,$mail_selection,$mail_focus],[$owned_chat.key("one","g"),"Keep the reader",["mine"],"mine"])
+equal([$rows[0].key,$message.text,$mail_selection,$mail_focus],[$owned_chat.key("one","g"),"Keep the reader",[$mine],$mine])
 equal(message_new({}).rc,0)
 equal($chat_state.form.text,"Keep this")
 $due=filter($timers,fn($a)=$a.kind=="people")

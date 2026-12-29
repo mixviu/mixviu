@@ -44,7 +44,7 @@ end
 $w=$chat_view.fetch_list($entries[0],$wire_sessions.one,$j.args,$transport)
 equal($w.rc,0)
 finish_job($j,$w.body)
-equal(map($rows,fn($row)=$row.key),["both"])
+equal(map($rows,fn($row)=$row.key),[$surface_key.make("one","mail","both")])
 equal(contact_reader({chat:{form:true}}).person_addresses.initial,"a@example.com, b@example.com, c@example.com")
 equal(contact_reader_intent({id:"person-edit"}).rc,0)
 equal([$mail_form.account,$mail_form.contact],["two",$contact_cache.card_key("two","contact")])

@@ -6,6 +6,7 @@
 -- connection generation and mailbox fence every page; Escape drops the ticket.
 $mail_everything=false;$bulk_fetches={};$bulk_serial=0
 $selection_chat=require("chat-view.mix")
+$selection_key=require("item-key.mix")
 fn grouped($n)
   $s=to_string($n);$out=""
   while len($s)>3 $out=","..substr($s,len($s)-3)..$out;$s=substr($s,0,len($s)-3) end
@@ -28,31 +29,36 @@ fn selection_receipt($f,$result)
 end
 fn selection_targets($account)
   $d=$wire_data[$account] ?? {}
-  $ids=if $account==$active then $mail_selection else ($d.table ?? {}).selection ?? [] end
+  $keys=if $account==$active then $mail_selection else ($d.table ?? {}).selection ?? [] end
+  $ids=$selection_key.ids($account,"mail",$keys)
   if $d.person!=nil then
     $visible=map($d.emails ?? [],fn($m)=$m.id)
     $wanted=filter($ids,fn($id)=contains($visible,$id))
-    return {ids:$wanted,skipped:len($ids)-len($wanted)}
+    return {ids:$wanted,skipped:len($keys)-len($wanted)}
   end
-  if len($ids)==0 then
+  if len($keys)==0 then
     if $account==$active and $selection_chat.availability($wire_sessions[$account]).read and chat_owner_visible() then
       return {ids:[],skipped:1}
     end
     $opened=if $account==$active then $message else $d.message end
-    if $opened!=nil then $ids=[$opened.id] end
+    if $opened!=nil then return {ids:[$opened.id],skipped:0} end
   end
-  return $selection_chat.mail_targets($d.chat_ids ?? {},$ids)
+  return {ids:$ids,skipped:len($keys)-len($ids)}
 end
 fn selection_notice($count)
   global $status
   if $count>0 then $status="Chats were left alone." end
 end
 fn selection_mail_id($account,$targets)
-  $opened=(($wire_data[$account] ?? {}).message ?? {}).id
+  $opened=($selection_key.read(($wire_data[$account] ?? {}).open_key) ?? {}).id
   return if contains($targets.ids,$opened) then $opened else $targets.ids[0] end
 end
 fn selection_rows($account,$rows)
-  return $selection_chat.mail_targets(($wire_data[$account] ?? {}).chat_ids ?? {},map($rows,fn($r)=$r.key)).ids
+  return filter(map($rows,fn($r)=$r.key),fn($key)=selection_mail_row($account,$key))
+end
+fn selection_mail_row($account,$key)
+  $item=$selection_key.read($key) ?? {}
+  return $item.account==$account and $item.kind=="mail"
 end
 fn selection_act($action)
   if $bulk_fetches[$active]!=nil then return {rc:0,body:{}} end
