@@ -506,6 +506,37 @@ async fn held_admission_reserves_rate_only_on_release_and_refusals_have_receipts
 }
 
 #[tokio::test]
+async fn release_refusal_sends_one_notice_with_count_and_keeps_recipient_results() {
+    let (_dir, built) = fixture().await;
+    let state = &built.app_state;
+    let recipients = ["bob@example.com", "other@example.net", "third@example.net"];
+    let (id, due) = hold(state, request(draft(state), "300", &recipients)).await;
+    execute(state, "UPDATE accounts SET send_rate=0 WHERE id=1");
+    assert_eq!(release_due(state, move || due).await.unwrap(), Outcome::Refused);
+    assert_eq!(count(state, "SELECT count(*) FROM smtp_ndr_intent"), 1);
+    queue::retry_ndrs(&state.db.conn, |intent| async move {
+        let notice = crate::smtp::bounce::generate_ndr(
+            "example.com",
+            &intent.from,
+            intent.recipients(),
+            &intent.error,
+        )?;
+        let notice = std::str::from_utf8(&notice)?;
+        assert!(notice.contains("Send rate exceeded at release (3 recipients)"));
+        assert!(!notice.contains("other@example.net"));
+        Ok(())
+    }).await.unwrap();
+    let fetched = crate::jmap::submission::get(&state.db, 1, json!({"ids":[id]}))
+        .await
+        .unwrap();
+    for recipient in recipients {
+        let status = &fetched["list"][0]["deliveryStatus"][recipient];
+        assert_eq!(status["delivered"], "no");
+        assert_eq!(status["smtpReply"], "550 5.7.1 Send rate exceeded at release");
+    }
+}
+
+#[tokio::test]
 async fn held_limit_is_per_account_and_stopping_reopens_a_slot() {
     let (_dir, built) = fixture().await;
     let state = &built.app_state;

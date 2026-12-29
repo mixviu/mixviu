@@ -227,13 +227,14 @@ async fn commit_release(
                     history(tx, &id, "refused", now, due, Some(&reason))?;
                     let notice_id = -tx.last_insert_rowid();
                     let reply = format!("550 5.7.1 {reason}");
-                    for recipient in pending.recipients {
-                        queue::record_local(tx, pending.id, &recipient, "", None, "bounced", &reply)?;
-                        tx.execute(
-                            "INSERT INTO smtp_ndr_intent(queue_id,recipient,from_addr,error) VALUES(?1,?2,?3,?4)",
-                            params![notice_id,recipient,owner,reply],
-                        )?;
+                    for recipient in &pending.recipients {
+                        queue::record_local(tx, pending.id, recipient, "", None, "bounced", &reply)?;
                     }
+                    let notice = format!("{reply} ({} recipients)", pending.recipients.len());
+                    tx.execute(
+                        "INSERT INTO smtp_ndr_intent(queue_id,recipient,from_addr,error) VALUES(?1,'',?2,?3)",
+                        params![notice_id,owner,notice],
+                    )?;
                     (Outcome::Refused, true)
                 }
             }

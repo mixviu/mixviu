@@ -1050,6 +1050,17 @@ pub(crate) struct NdrIntent {
     pub error: String,
 }
 
+impl NdrIntent {
+    pub(crate) fn recipients(&self) -> &[String] {
+        // An empty recipient identifies a refusal of the whole submission.
+        if self.recipient.is_empty() {
+            &[]
+        } else {
+            std::slice::from_ref(&self.recipient)
+        }
+    }
+}
+
 /// Terminal result and notification ownership commit together, before any NDR
 /// work. No foreign key to the queue: retirement cannot erase notification work.
 pub(crate) async fn fail_with_ndr(

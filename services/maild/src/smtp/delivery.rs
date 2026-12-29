@@ -517,7 +517,7 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<(u
         tracing::error!(%error, "Cancelled payload cleanup pending; continuing delivery");
     }
     if let Err(error) = queue::retry_ndrs(&state.db.conn, |ndr| async move {
-        generate_bounce(state, &ndr.from, &[ndr.recipient], &ndr.error).await
+        generate_bounce(state, &ndr.from, ndr.recipients(), &ndr.error).await
     })
     .await
     {
@@ -908,7 +908,7 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<(u
     }
 
     if let Err(error) = queue::retry_ndrs(&state.db.conn, |ndr| async move {
-        generate_bounce(state, &ndr.from, &[ndr.recipient], &ndr.error).await
+        generate_bounce(state, &ndr.from, ndr.recipients(), &ndr.error).await
     })
     .await
     {
