@@ -600,7 +600,6 @@ pub(super) struct Process {
     sync_ready: Arc<tokio::sync::Notify>,
     versions: HashMap<(String, String), At>,
     list_positions: HashMap<String, (String, String)>,
-    removal_fetches: HashMap<String, RemovalFetch>,
     fetches: HashMap<String, FetchCounts>,
     fetches_open: usize,
 }
@@ -614,7 +613,6 @@ impl Default for Process {
             sync_ready: Default::default(),
             versions: HashMap::new(),
             list_positions: HashMap::new(),
-            removal_fetches: HashMap::new(),
             fetches: HashMap::new(),
             fetches_open: 0,
         }

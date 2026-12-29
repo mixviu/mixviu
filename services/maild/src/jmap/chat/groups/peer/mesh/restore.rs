@@ -405,6 +405,8 @@ impl Home {
        SELECT chat_id,j.value->>'$.who.key' FROM chat_mesh,json_each(snapshot,'$.seats') j
        JOIN removed_chat_keys k ON j.value->>'$.who.key'=k.chat_key||'@'||k.domain
        WHERE j.value->>'$.left' IS NULL AND NOT EXISTS(
+          SELECT 1 FROM json_each(snapshot,'$.reportedRemovals') WHERE value=j.value->>'$.who.key')
+       AND NOT EXISTS(
           SELECT 1 FROM chat_mesh_removed x WHERE x.chat_id=chat_mesh.chat_id AND x.member_key=j.value->>'$.who.key')",[])?;
             db.prepare(
                 "SELECT home,nonce,member_key FROM chat_mesh_removed JOIN chat_mesh USING(chat_id)

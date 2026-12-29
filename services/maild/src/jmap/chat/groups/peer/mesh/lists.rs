@@ -343,18 +343,13 @@ struct ListTurn {
 }
 impl ListTurn {
     fn call(&mut self, now: Instant) -> bool {
-        // Leave time for one full call and the pause before a continuation.
+        // Leave time for one full call and work on its answer.
         if self.calls == LIST_CALLS_PER_ROUND || now + PEER_TIMEOUT + PAGE_PAUSE > self.deadline {
             return false;
         }
         self.calls += 1;
         true
     }
-}
-
-pub(super) struct RemovalFetch {
-    key: (String, String),
-    list: ListFetch,
 }
 
 #[derive(Default)]
@@ -416,7 +411,7 @@ impl Drop for FetchSlot {
 
 type Divider = (i64, String, String, String);
 
-pub(super) struct ListFetch {
+struct ListFetch {
     at: At,
     body: Value,
     pages: usize,
@@ -596,9 +591,20 @@ impl Home {
             return Ok(Some(snapshot.at.clone()));
         }
         let slot = self.fetch_slot(caller, current.is_none()).ok_or("rate")?;
+        self.spawn_list(g, seen, caller, waiting, (reservation, slot));
+        Ok(None)
+    }
+    fn spawn_list(
+        &self,
+        g: &Group,
+        seen: &At,
+        caller: &str,
+        waiting: Option<(i32, delivery::Note, Value)>,
+        work: (Reservation, FetchSlot),
+    ) {
         let (home, g, seen, caller) = (self.clone(), g.clone(), seen.clone(), caller.to_owned());
         tokio::task::spawn_blocking(move || {
-            let _slot = slot;
+            let (reservation, _slot) = work;
             #[cfg(test)]
             hold_once(&format!("before-fetch-{}", g.id()));
             let fetched = home.local_node().and_then(|local| home.fetch_list(&g, &seen, &local));
@@ -615,7 +621,6 @@ impl Home {
                 home.hello(&caller)
             }
         });
-        Ok(None)
     }
     pub(super) fn local_node(&self) -> Result<String> {
         let session = self
@@ -646,7 +651,16 @@ impl Home {
     fn fetch_list(&self, g: &Group, seen: &At, local: &str) -> Result<Snapshot> {
         let body = json!({"kind":"group","group":g,"seen":seen});
         let mut fetch = self.start_fetch(g, body)?;
-        self.fetch_pages(g, local, seen, &mut fetch)?;
+        loop {
+            let page = self.read_page(g, &fetch)?;
+            let done = fetch.accept(&page)?;
+            install(&mut *self.conn()?, g, local, page, seen, Some(&fetch.at))?;
+            if done {
+                break;
+            }
+            std::thread::sleep(PAGE_PAUSE);
+        }
+        self.sync_work();
         Snapshot::read(&*self.conn()?, &g.id())?
             .ok_or_else(|| Refusal::Peer("ended".into(), g.node().into()).into())
     }
@@ -656,7 +670,7 @@ impl Home {
             .at;
         Ok(ListFetch::new(at, body))
     }
-    fn fetch_page(&self, g: &Group, local: &str, seen: &At, fetch: &mut ListFetch) -> Result<bool> {
+    fn read_page(&self, g: &Group, fetch: &ListFetch) -> Result<Update> {
         let reply = self
             .call_peer(g.node(), "maild.peer.list", fetch.body.clone())
             .map_err(|code| {
@@ -670,19 +684,7 @@ impl Home {
                     g.node().into(),
                 )
             })?;
-        let page = Update::parse(reply)?;
-        let done = fetch.accept(&page)?;
-        install(&mut *self.conn()?, g, local, page, seen, Some(&fetch.at))?;
-        if done {
-            self.sync_work();
-        }
-        Ok(done)
-    }
-    fn fetch_pages(&self, g: &Group, local: &str, seen: &At, fetch: &mut ListFetch) -> Result<()> {
-        while !self.fetch_page(g, local, seen, fetch)? {
-            std::thread::sleep(PAGE_PAUSE);
-        }
-        Ok(())
+        Update::parse(reply)
     }
     fn divider(&self, id: &str, key: &str, e: &Entry) -> Result<()> {
         let (s, m) = {
@@ -815,22 +817,9 @@ impl Home {
         Ok(pass)
     }
     fn sync_node(&self, n: String, mut rows: Vec<ListWork>) -> Result<ListPass> {
-        let (position, mut removal) = {
-            let mut proc = self.process();
-            (
-                proc.list_positions.remove(&n),
-                proc.removal_fetches.remove(&n),
-            )
-        };
+        let position = self.process().list_positions.remove(&n);
         if let Some(index) = position.and_then(|key| rows.iter().position(|row| row.key() == key)) {
             rows.rotate_left(index);
-        }
-        if removal.as_ref().is_some_and(|r| {
-            !rows
-                .iter()
-                .any(|row| matches!(row, ListWork::Removal(..)) && row.key() == r.key)
-        }) {
-            removal = None;
         }
         let mut pass = ListPass::default();
         let mut turn = ListTurn {
@@ -850,15 +839,10 @@ impl Home {
                     let local = self.local_node()?;
                     if n != local {
                         if !self.rule().neighbours.contains(&n) || self.legacy(&n) {
-                            removal = None;
                             continue;
                         }
                         if self.park_lists(&n) {
                             break;
-                        }
-                        if removal.as_ref().is_some_and(|r| r.key != key) {
-                            pass.retry = true;
-                            continue;
                         }
                         if !turn.call(Instant::now()) {
                             self.process().list_positions.insert(n.clone(), key);
@@ -866,12 +850,11 @@ impl Home {
                             break;
                         }
                     }
-                    if !self.report_removal(&g, member_key, &local, &mut removal)? {
+                    if !self.report_removal(&g, member_key, &local)? {
                         pass.retry |= !self.park_lists(&n);
                         break;
                     }
                     pass.progress = true;
-                    pass.deferred |= removal.is_some();
                     continue;
                 }
                 ListWork::Notice(g, at) => (g, at),
@@ -946,9 +929,6 @@ impl Home {
                 pass.retry = true
             }
         }
-        if let Some(removal) = removal {
-            self.process().removal_fetches.insert(n, removal);
-        }
         Ok(pass)
     }
     fn clear_owed(&self, g: &Group, node: &str, at: &At) -> Result<bool> {
@@ -957,45 +937,61 @@ impl Home {
             params![g.id(), node, at.revision, at.tag],
         )? > 0)
     }
-    fn report_removal(
-        &self,
-        g: &Group,
-        key: String,
-        local: &str,
-        pending: &mut Option<RemovalFetch>,
-    ) -> Result<bool> {
-        if local == g.node() {
+    fn report_removal(&self, g: &Group, key: String, local: &str) -> Result<bool> {
+        let id = g.id();
+        let mut reported = None;
+        let more = if local == g.node() {
             self.remove_keys(g, local, std::slice::from_ref(&key))?;
+            None
         } else {
-            let Some(_slot) = self.fetch_slot(local, false) else {
+            let Some(reservation) = self.reserve_work(format!("fetch:{id}"), false) else {
                 return Ok(false);
             };
-            // Keep one continuation per node. Each pass releases the worker
-            // between pages so fresh notices can go out to the other nodes.
-            let mut list = match pending.take() {
-                Some(fetch) => {
-                    std::thread::sleep(PAGE_PAUSE);
-                    fetch.list
-                }
-                None => self.start_fetch(g, json!({"group":g,"kind":"group","removed":[key]}))?,
+            let Some(slot) = self.fetch_slot(local, false) else {
+                return Ok(false);
             };
-            let seen = list.at.clone();
-            match self.fetch_page(g, local, &seen, &mut list) {
-                Ok(true) => {}
-                Ok(false) => {
-                    *pending = Some(RemovalFetch {
-                        key: (g.id(), key),
-                        list,
-                    });
-                    return Ok(true);
-                }
-                Err(_) => return Ok(false),
+            let list = self.start_fetch(g, json!({"group":g,"kind":"group","removed":[key]}))?;
+            let Ok(page) = self.read_page(g, &list) else {
+                return Ok(false);
+            };
+            if page.validate(g, local).is_err() {
+                return Ok(false);
             }
+            if page.next.is_none()
+                && let Ok(installed) = install(&mut *self.conn()?, g, local, page, &list.at, Some(&list.at))
+            {
+                reported = Some(installed);
+                self.sync_work();
+                None
+            } else {
+                reported = Some(list.at.clone());
+                Some((list.at, (reservation, slot)))
+            }
+        };
+        let mut db = self.conn()?;
+        let tx = db.transaction()?;
+        if let Some(previous) = reported {
+            // Until the ordinary fetch installs a new list, discovery still
+            // sees the removed seat in this one.
+            tx.execute(
+                "UPDATE chat_mesh SET snapshot=json_set(snapshot,'$.reportedRemovals',
+                    json_insert(COALESCE(snapshot->'$.reportedRemovals','[]'),'$[#]',?4))
+                 WHERE chat_id=?1 AND revision=?2 AND tag=?3
+                     AND EXISTS(SELECT 1 FROM json_each(snapshot,'$.seats')
+                         WHERE value->>'$.who.key'=?4 AND value->>'$.left' IS NULL)
+                     AND NOT EXISTS(SELECT 1 FROM json_each(snapshot,'$.reportedRemovals') WHERE value=?4)",
+                params![id, previous.revision, previous.tag, key],
+            )?;
         }
-        self.conn()?.execute(
+        tx.execute(
             "DELETE FROM chat_mesh_removed WHERE chat_id=?1 AND member_key=?2",
-            params![g.id(), key],
+            params![id, key],
         )?;
+        tx.commit()?;
+        drop(db);
+        if let Some((previous, work)) = more {
+            self.spawn_list(g, &previous, g.node(), None, work);
+        }
         Ok(true)
     }
     pub(in crate::jmap::chat::groups) fn sync_work(&self) {

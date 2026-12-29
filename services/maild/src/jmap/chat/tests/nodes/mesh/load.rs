@@ -25,14 +25,11 @@ async fn a_divider_with_no_recipient_is_finished() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "three loopback brokers"]
-async fn long_group_history_is_installed_across_list_pages() -> Result<()> {
-    let (mut a, b, c, _tmp) = trio().await?;
-    let id = open(&a, &b, &c).await?;
-    a.mail.stop();
+fn seed_long_history(a: &Node, id: &Value) -> Result<Value> {
     let chat = id.as_str().unwrap();
-    let original: String = a.db().query_row(
+    let mut db = a.db();
+    let tx = db.transaction()?;
+    let original: String = tx.query_row(
         "SELECT record FROM chat_mesh_log WHERE chat_id=?1",
         [chat],
         |r| r.get(0),
@@ -44,21 +41,65 @@ async fn long_group_history_is_installed_across_list_pages() -> Result<()> {
         let tag = Uuid::new_v4().to_string();
         record["at"] = json!({"revision":rev,"tag":tag});
         record["line"] = json!(Uuid::new_v4());
-        a.db().execute(
+        tx.execute(
             "INSERT INTO chat_mesh_log(chat_id,tag,revision,record) VALUES(?1,?2,?3,?4)",
             rusqlite::params![chat, tag, rev, record.to_string()],
         )?;
     }
-    a.db().execute(
+    tx.execute(
         "UPDATE chat_mesh SET revision=135,tag=?2,snapshot=json_set(snapshot,'$.at',json(?3))
          WHERE chat_id=?1",
         rusqlite::params![chat, record["at"]["tag"].as_str(), record["at"].to_string()],
     )?;
+    tx.commit()?;
+    Ok(record["at"].clone())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "three loopback brokers"]
+async fn long_group_history_is_installed_across_list_pages() -> Result<()> {
+    let (mut a, b, c, _tmp) = trio().await?;
+    let id = open(&a, &b, &c).await?;
+    a.mail.stop();
+    let at = seed_long_history(&a, &id)?;
     trace(&b)?;
     a.start("").await?;
     count(&b, "b", &id, 135).await?;
-    assert_eq!(snapshot(&b, &id)["at"], record["at"]);
+    assert_eq!(snapshot(&b, &id)["at"], at);
     assert_eq!(calls(&b, LIST), 2);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "three loopback brokers"]
+async fn a_removal_report_ends_before_its_list_fetch() -> Result<()> {
+    let (a, b, c, _tmp) = trio().await?;
+    let id = open(&a, &b, &c).await?;
+    let chat = id.as_str().unwrap();
+    let person = who(&b, B);
+    let key = person["key"].as_str().unwrap();
+    seed_long_history(&a, &id)?;
+    fs::write(b.root.join("capture"), "")?;
+    let point = b.root.join(format!("before-fetch-{chat}"));
+    fs::write(&point, "")?;
+    b.db().execute_batch("PRAGMA foreign_keys=ON; DELETE FROM account_tokens WHERE account_id IN (SELECT id FROM accounts WHERE email='b@beta.example.com'); DELETE FROM accounts WHERE email='b@beta.example.com'")?;
+    let held = point.with_extension("held");
+    until(async || Ok(held.exists())).await?;
+    let report: Value = serde_json::from_slice(&fs::read(b.root.join(format!("alpha-{LIST}")))?)?;
+    assert_eq!(report["removed"], json!([key]));
+    assert_eq!(snapshot(&a, &id)["at"]["revision"], 136);
+    assert_eq!(snapshot(&b, &id)["at"]["revision"], 1);
+    assert!(b.db().query_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM chat_mesh_removed WHERE chat_id=?1) AND EXISTS(
+         SELECT 1 FROM chat_mesh,json_each(snapshot,'$.reportedRemovals')
+         WHERE chat_id=?1 AND value=?2)",
+        [chat,key],
+        |r| r.get::<_,bool>(0)
+    )?);
+    fs::remove_file(held)?;
+    until(async || Ok(snapshot(&b, &id)["at"]["revision"] == 136)).await?;
+    let pull: Value = serde_json::from_slice(&fs::read(b.root.join(format!("alpha-{LIST}")))?)?;
+    assert!(pull.get("removed").is_none());
     Ok(())
 }
 
