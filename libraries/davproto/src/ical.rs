@@ -10,7 +10,7 @@
 //! authority and is preserved verbatim in storage regardless.
 
 use datetime::{DateTime, Utc};
-use icalendar::{Calendar, Component, Event};
+use icalendar::{Calendar, Component, Event, EventLike};
 
 mod document;
 
