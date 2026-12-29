@@ -321,7 +321,11 @@ async fn prepare(
     if let Filing::Update(patch) = &filing
         && serde_json::to_vec(patch)?.len() > MAX_FILING_PATCH_BYTES
     {
-        return Err(reject("invalidProperties", "Scheduled onSuccessUpdateEmail patch exceeds 64 KiB").into());
+        return Err(reject(
+            "invalidProperties",
+            "Scheduled onSuccessUpdateEmail patch exceeds 64 KiB",
+        )
+        .into());
     }
     let from = envelope.from.email;
     let mut seen = BTreeSet::new();
@@ -434,7 +438,10 @@ fn filter_sql(
                     .filter(|ids| ids.iter().all(Value::is_string))
                     .ok_or_else(invalid)?;
                 *remaining_ids = remaining_ids.checked_sub(ids.len()).ok_or_else(|| {
-                    query_error("unsupportedFilter", "EmailSubmission filter has too many IDs")
+                    query_error(
+                        "unsupportedFilter",
+                        "EmailSubmission filter has too many IDs",
+                    )
                 })?;
                 binds.push(serde_json::to_string(ids)?.into());
                 let column = match key.as_str() {
@@ -464,7 +471,13 @@ pub(crate) async fn query(db: &Db, account: i32, args: Value) -> Result<Value> {
     let mut binds = vec![i64::from(account).into()];
     let mut remaining = MAX_FILTER_TERMS;
     let mut remaining_ids = crate::jmap::MAX_OBJECTS_PER_CALL;
-    let predicate = filter_sql(&args["filter"], &mut binds, 0, &mut remaining, &mut remaining_ids)?;
+    let predicate = filter_sql(
+        &args["filter"],
+        &mut binds,
+        0,
+        &mut remaining,
+        &mut remaining_ids,
+    )?;
     let mut sort = Vec::new();
     if !args["sort"].is_null() {
         let comparators = args["sort"]
@@ -580,7 +593,13 @@ fn cancel(tx: &Connection, account: i32, id: Uuid, now: i64) -> Result<i64> {
     change(tx, account, id, "updated")
 }
 
-fn insert(tx: &Connection, account: i32, hold: Hold, now: i64, byte_limit: i64) -> Result<(Value, i64)> {
+fn insert(
+    tx: &Connection,
+    account: i32,
+    hold: Hold,
+    now: i64,
+    byte_limit: i64,
+) -> Result<(Value, i64)> {
     if hold.due <= now {
         return Err(invalid_time().into());
     }
@@ -632,7 +651,10 @@ fn insert(tx: &Connection, account: i32, hold: Hold, now: i64, byte_limit: i64) 
     )?;
     history(tx, &id, "held", now, hold.due, None)?;
     let state = change(tx, account, hold.id, "created")?;
-    Ok((json!({"id":id,"sendAt":send_at,"undoStatus":"pending","threadId":hold.thread}), state))
+    Ok((
+        json!({"id":id,"sendAt":send_at,"undoStatus":"pending","threadId":hold.thread}),
+        state,
+    ))
 }
 
 fn set_error(error: anyhow::Error) -> Value {
@@ -684,42 +706,43 @@ pub(in crate::jmap) async fn set(
         plans.push((key, replacement, obj));
     }
     let expected = args["ifInState"].as_str().map(str::to_owned);
-    let (old, mut last_write, mut updated, mut not_updated) = queue::enqueue_transaction(db, move |tx| {
-        let old = changelog::current_state_conn(tx, account, KIND)?;
-        if expected.is_some_and(|expected| expected != old) {
-            return Err(super::JmapMethodError {
-                error_type: "stateMismatch".into(),
-                description: None,
-            }
-            .into());
-        }
-        let now = Utc::now().timestamp_millis();
-        let mut updated = Map::new();
-        let mut not_updated = Map::new();
-        let mut last_write = None;
-        for (id, patch) in updates {
-            let status = cancel_status(tx, account, &id)?;
-            let failure = if patch != json!({"undoStatus":"canceled"}) {
-                Some(json!({"type":"invalidProperties","properties":["undoStatus"]}))
-            } else {
-                match status.as_deref() {
-                    Some("pending" | "canceled") => None,
-                    Some(state) => Some(json!({"type":"cannotUnsend","undoStatus":state})),
-                    None => Some(json!({"type":"notFound"})),
+    let (old, mut last_write, mut updated, mut not_updated) =
+        queue::enqueue_transaction(db, move |tx| {
+            let old = changelog::current_state_conn(tx, account, KIND)?;
+            if expected.is_some_and(|expected| expected != old) {
+                return Err(super::JmapMethodError {
+                    error_type: "stateMismatch".into(),
+                    description: None,
                 }
-            };
-            if let Some(failure) = failure {
-                not_updated.insert(id, failure);
-            } else {
-                if status.as_deref() == Some("pending") {
-                    last_write = Some(cancel(tx, account, id.parse()?, now)?);
-                }
-                updated.insert(id, json!({"undoStatus":"canceled"}));
+                .into());
             }
-        }
-        Ok(((old, last_write, updated, not_updated), false))
-    })
-    .await?;
+            let now = Utc::now().timestamp_millis();
+            let mut updated = Map::new();
+            let mut not_updated = Map::new();
+            let mut last_write = None;
+            for (id, patch) in updates {
+                let status = cancel_status(tx, account, &id)?;
+                let failure = if patch != json!({"undoStatus":"canceled"}) {
+                    Some(json!({"type":"invalidProperties","properties":["undoStatus"]}))
+                } else {
+                    match status.as_deref() {
+                        Some("pending" | "canceled") => None,
+                        Some(state) => Some(json!({"type":"cannotUnsend","undoStatus":state})),
+                        None => Some(json!({"type":"notFound"})),
+                    }
+                };
+                if let Some(failure) = failure {
+                    not_updated.insert(id, failure);
+                } else {
+                    if status.as_deref() == Some("pending") {
+                        last_write = Some(cancel(tx, account, id.parse()?, now)?);
+                    }
+                    updated.insert(id, json!({"undoStatus":"canceled"}));
+                }
+            }
+            Ok(((old, last_write, updated, not_updated), false))
+        })
+        .await?;
     if last_write.is_some() {
         db.scheduled_wake.notify_one();
     }
@@ -769,7 +792,9 @@ pub(in crate::jmap) async fn set(
         .filter_map(Value::as_str)
         .map(|id| (id.to_owned(), json!({"type":"forbidden"})))
         .collect();
-    let new = last_write.map(|id| id.to_string()).unwrap_or_else(|| old.clone());
+    let new = last_write
+        .map(|id| id.to_string())
+        .unwrap_or_else(|| old.clone());
     let mut response = json!({"accountId":account.to_string(),"oldState":old,"newState":new});
     for (key, values) in [
         ("created", created),

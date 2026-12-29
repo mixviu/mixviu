@@ -883,7 +883,10 @@ mod cleanup_regressions {
         let recent = "00000000-0000-0000-0000-000000000003";
         {
             let conn = db.conn.lock().unwrap();
-            conn.execute("INSERT INTO accounts(id,email,password) VALUES(1,'alice@example.com','x')", [])?;
+            conn.execute(
+                "INSERT INTO accounts(id,email,password) VALUES(1,'alice@example.com','x')",
+                [],
+            )?;
             for (id, status, phase, pending) in [
                 (stopped, "canceled", "stopped", 0),
                 (filing, "final", "released", 1),
@@ -909,11 +912,17 @@ mod cleanup_regressions {
         assert_eq!(sweep_receipts(&db.conn, 0).await?, 0);
         assert_eq!(sweep_receipts(&db.conn, 7).await?, 3);
         let conn = db.conn.lock().unwrap();
-        let ids = conn.prepare("SELECT id FROM email_submissions ORDER BY id")?
+        let ids = conn
+            .prepare("SELECT id FROM email_submissions ORDER BY id")?
             .query_map([], |row| row.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         assert_eq!(ids, [filing, recent]);
-        assert_eq!(conn.query_row("SELECT id FROM scheduled_submission_history", [], |r| r.get::<_, String>(0))?, recent);
+        assert_eq!(
+            conn.query_row("SELECT id FROM scheduled_submission_history", [], |r| {
+                r.get::<_, String>(0)
+            })?,
+            recent
+        );
         Ok(())
     }
 

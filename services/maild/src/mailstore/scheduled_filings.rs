@@ -78,7 +78,8 @@ fn sweep_set(mds: &SqliteCasMds, db: &crate::db::Db, set: &SetId, cutoff: i64) -
             "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='mail_scheduled_filings')",
             [],
             |row| row.get::<_, bool>(0),
-        ).map_err(sqlite_error)
+        )
+        .map_err(sqlite_error)
     })?;
     if !exists {
         return Ok(());
@@ -87,20 +88,28 @@ fn sweep_set(mds: &SqliteCasMds, db: &crate::db::Db, set: &SetId, cutoff: i64) -
     let mut key = String::new();
     loop {
         let receipts = mds.with_set_read(set, |conn| {
-            let mut stmt = conn.prepare(
-                "SELECT key,filed_at,queue_id,submission_id FROM mail_scheduled_filings
+            let mut stmt = conn
+                .prepare(
+                    "SELECT key,filed_at,queue_id,submission_id FROM mail_scheduled_filings
                  WHERE filed_at<?1 AND (filed_at,key)>(?2,?3)
                  ORDER BY filed_at,key LIMIT ?4",
-            ).map_err(sqlite_error)?;
-            let rows = stmt.query_map(params![cutoff, filed_at, key, RECEIPTS_PER_PAGE as i64], |row| {
-                Ok(Receipt {
-                    key: row.get(0)?,
-                    filed_at: row.get(1)?,
-                    queue_id: row.get(2)?,
-                    submission_id: row.get(3)?,
-                })
-            }).map_err(sqlite_error)?;
-            rows.collect::<rusqlite::Result<Vec<_>>>().map_err(sqlite_error)
+                )
+                .map_err(sqlite_error)?;
+            let rows = stmt
+                .query_map(
+                    params![cutoff, filed_at, key, RECEIPTS_PER_PAGE as i64],
+                    |row| {
+                        Ok(Receipt {
+                            key: row.get(0)?,
+                            filed_at: row.get(1)?,
+                            queue_id: row.get(2)?,
+                            submission_id: row.get(3)?,
+                        })
+                    },
+                )
+                .map_err(sqlite_error)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(sqlite_error)
         })?;
         let Some(last) = receipts.last() else {
             return Ok(());
@@ -116,7 +125,9 @@ fn sweep_set(mds: &SqliteCasMds, db: &crate::db::Db, set: &SetId, cutoff: i64) -
             )?;
             let mut retired = Vec::new();
             for receipt in &receipts {
-                if !active.query_row(params![receipt.queue_id, receipt.submission_id], |row| row.get::<_, bool>(0))? {
+                if !active.query_row(params![receipt.queue_id, receipt.submission_id], |row| {
+                    row.get::<_, bool>(0)
+                })? {
                     retired.push(&receipt.key);
                 }
             }
@@ -126,11 +137,13 @@ fn sweep_set(mds: &SqliteCasMds, db: &crate::db::Db, set: &SetId, cutoff: i64) -
             // A retired queue ID or completed Sent filing cannot become active again.
             let keys = serde_json::to_string(&retired)?;
             mds.with_set_tx(set, |tx| {
-                tx.tx().execute(
-                    "DELETE FROM mail_scheduled_filings
+                tx.tx()
+                    .execute(
+                        "DELETE FROM mail_scheduled_filings
                      WHERE key IN (SELECT value FROM json_each(?1)) AND filed_at<?2",
-                    params![keys, cutoff],
-                ).map_err(sqlite_error)?;
+                        params![keys, cutoff],
+                    )
+                    .map_err(sqlite_error)?;
                 Ok(())
             })?;
         }
@@ -145,7 +158,8 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn scheduled_filing_sweep_preserves_live_and_recent_receipts_in_bounded_batches() -> Result<()> {
+    async fn scheduled_filing_sweep_preserves_live_and_recent_receipts_in_bounded_batches()
+    -> Result<()> {
         let dir = tempfile::tempdir()?;
         let db = crate::db::Db::connect(":memory:", dir.path().to_str().unwrap()).await?;
         db.migrate().await?;
@@ -174,12 +188,18 @@ mod tests {
                 Ok(())
             })?;
         }
-        let keys = |set: &SetId| mds.with_set_read(set, |conn| {
-            let mut stmt = conn.prepare("SELECT key FROM mail_scheduled_filings ORDER BY key")
-                .map_err(sqlite_error)?;
-            let rows = stmt.query_map([], |row| row.get::<_, String>(0)).map_err(sqlite_error)?;
-            rows.collect::<rusqlite::Result<Vec<_>>>().map_err(sqlite_error)
-        });
+        let keys = |set: &SetId| {
+            mds.with_set_read(set, |conn| {
+                let mut stmt = conn
+                    .prepare("SELECT key FROM mail_scheduled_filings ORDER BY key")
+                    .map_err(sqlite_error)?;
+                let rows = stmt
+                    .query_map([], |row| row.get::<_, String>(0))
+                    .map_err(sqlite_error)?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()
+                    .map_err(sqlite_error)
+            })
+        };
         let now = GRACE_SECONDS + 1;
         let cursor = sweep_batch(&mds, &db, None, now)?;
         assert_eq!(cursor, Some(Uuid::from_u128(SETS_PER_PASS as u128)));

@@ -79,10 +79,13 @@ impl ExpiryWorker {
                 let db = db.clone();
                 let result = tokio::task::spawn_blocking(move || {
                     super::scheduled_filings::sweep_batch(&mds, &db, filing_cursor, now_secs())
-                }).await;
+                })
+                .await;
                 match result {
                     Ok(Ok(next)) => filing_cursor = next,
-                    other => warn!(target: "maild::expiry", ?other, "scheduled filing sweep failed"),
+                    other => {
+                        warn!(target: "maild::expiry", ?other, "scheduled filing sweep failed")
+                    }
                 }
                 next_filing_sweep = tokio::time::Instant::now() + filing_interval;
             }

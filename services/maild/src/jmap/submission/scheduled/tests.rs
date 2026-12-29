@@ -738,7 +738,10 @@ async fn stopping_an_already_stopped_hold_does_not_wake_the_timer() {
 #[tokio::test]
 async fn scheduled_set_returns_the_write_state_without_a_second_state_query() {
     use rusqlite::ffi;
-    use std::{ffi::{CStr, c_void}, sync::atomic::{AtomicUsize, Ordering}};
+    use std::{
+        ffi::{CStr, c_void},
+        sync::atomic::{AtomicUsize, Ordering},
+    };
 
     struct Trace<'a> {
         db: &'a Db,
@@ -760,7 +763,9 @@ async fn scheduled_set_returns_the_write_state_without_a_second_state_query() {
         // SAFETY: SQLite supplies a live statement and the guard owns context.
         let sql = unsafe { ffi::sqlite3_sql(statement.cast()) };
         if !sql.is_null()
-            && unsafe { CStr::from_ptr(sql) }.to_bytes().starts_with(b"SELECT COALESCE(MAX(id), 0) FROM changelog")
+            && unsafe { CStr::from_ptr(sql) }
+                .to_bytes()
+                .starts_with(b"SELECT COALESCE(MAX(id), 0) FROM changelog")
         {
             unsafe { &*context.cast::<AtomicUsize>() }.fetch_add(1, Ordering::Relaxed);
         }
@@ -770,13 +775,20 @@ async fn scheduled_set_returns_the_write_state_without_a_second_state_query() {
     let state = &built.app_state;
     let mut args = request(draft(state), "300", &["bob@example.com"]);
     args["create"]["b"] = args["create"]["a"].clone();
-    let mut trace = Trace { db: &state.db, reads: Box::new(AtomicUsize::new(0)) };
+    let mut trace = Trace {
+        db: &state.db,
+        reads: Box::new(AtomicUsize::new(0)),
+    };
     {
         let conn = state.db.conn.lock().unwrap();
         // SAFETY: the guard owns the stable callback pointer until deregistration.
         let rc = unsafe {
-            ffi::sqlite3_trace_v2(conn.handle(), ffi::SQLITE_TRACE_STMT, Some(record),
-                std::ptr::from_mut(&mut *trace.reads).cast())
+            ffi::sqlite3_trace_v2(
+                conn.handle(),
+                ffi::SQLITE_TRACE_STMT,
+                Some(record),
+                std::ptr::from_mut(&mut *trace.reads).cast(),
+            )
         };
         assert_eq!(rc, ffi::SQLITE_OK);
     }
@@ -788,7 +800,9 @@ async fn scheduled_set_returns_the_write_state_without_a_second_state_query() {
     assert_eq!(response["created"].as_object().unwrap().len(), 2);
     assert_eq!(
         response["newState"],
-        changelog::current_state(&state.db.conn, 1, KIND).await.unwrap()
+        changelog::current_state(&state.db.conn, 1, KIND)
+            .await
+            .unwrap()
     );
 }
 
@@ -797,13 +811,24 @@ async fn submission_query_limits_ids_across_fields_and_filter_branches() {
     let (_dir, built) = fixture().await;
     let state = &built.app_state;
     let max = crate::jmap::MAX_OBJECTS_PER_CALL;
-    let args = |n| json!({"filter":{"operator":"OR","conditions":[
-        {"emailIds":vec!["email";200],"identityIds":vec!["identity";200]},
-        {"threadIds":vec!["thread";n]}
-    ]}});
-    assert_eq!(query(&state.db, 1, args(max - 400)).await.unwrap()["ids"], json!([]));
+    let args = |n| {
+        json!({"filter":{"operator":"OR","conditions":[
+            {"emailIds":vec!["email";200],"identityIds":vec!["identity";200]},
+            {"threadIds":vec!["thread";n]}
+        ]}})
+    };
+    assert_eq!(
+        query(&state.db, 1, args(max - 400)).await.unwrap()["ids"],
+        json!([])
+    );
     let error = query(&state.db, 1, args(max - 399)).await.unwrap_err();
-    assert_eq!(error.downcast_ref::<crate::jmap::types::JmapMethodError>().unwrap().error_type, "unsupportedFilter");
+    assert_eq!(
+        error
+            .downcast_ref::<crate::jmap::types::JmapMethodError>()
+            .unwrap()
+            .error_type,
+        "unsupportedFilter"
+    );
 }
 
 #[tokio::test]
@@ -815,20 +840,40 @@ async fn filing_patch_is_bounded_and_cleared_on_terminal_paths() {
     args["onSuccessUpdateEmail"] = json!({"#a":{"keywords/test":"x".repeat(64 * 1024)}});
     let refused = apply(state, args.clone()).await;
     assert_eq!(refused["notCreated"]["a"]["type"], "invalidProperties");
-    assert!(refused["notCreated"]["a"]["description"].as_str().unwrap().contains("64 KiB"));
+    assert!(
+        refused["notCreated"]["a"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("64 KiB")
+    );
 
     args["onSuccessUpdateEmail"] = json!({"#a":{"keywords/$seen":true}});
     let (stopped, _) = hold(state, args.clone()).await;
     apply(state, json!({"update":{stopped:{"undoStatus":"canceled"}}})).await;
     let (_, due) = hold(state, args.clone()).await;
     execute(state, "UPDATE accounts SET send_rate=0 WHERE id=1");
-    assert_eq!(release_due(state, move || due).await.unwrap(), Outcome::Refused);
+    assert_eq!(
+        release_due(state, move || due).await.unwrap(),
+        Outcome::Refused
+    );
     execute(state, "UPDATE accounts SET send_rate=NULL WHERE id=1");
     let (_, due) = hold(state, args).await;
-    assert_eq!(release_due(state, move || due).await.unwrap(), Outcome::Released);
+    assert_eq!(
+        release_due(state, move || due).await.unwrap(),
+        Outcome::Released
+    );
     finish_filing(state).await.unwrap();
-    assert_eq!(count(state, "SELECT count(*) FROM scheduled_submissions"), 3);
-    assert_eq!(count(state, "SELECT count(*) FROM scheduled_submissions WHERE filing<>''"), 0);
+    assert_eq!(
+        count(state, "SELECT count(*) FROM scheduled_submissions"),
+        3
+    );
+    assert_eq!(
+        count(
+            state,
+            "SELECT count(*) FROM scheduled_submissions WHERE filing<>''"
+        ),
+        0
+    );
 }
 
 #[tokio::test]

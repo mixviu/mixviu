@@ -1014,7 +1014,10 @@ async fn scheduled_queue(cmd: &IncomingCommand, db: &crate::db::Db) -> (u8, Stri
         } else {
             serde_json::from_value(args)?
         };
-        anyhow::ensure!(request.after.is_none_or(|seq| seq >= 0), "after must be non-negative");
+        anyhow::ensure!(
+            request.after.is_none_or(|seq| seq >= 0),
+            "after must be non-negative"
+        );
         crate::jmap::submission::scheduled::operator_status(
             db,
             request.after,
@@ -1323,13 +1326,22 @@ mod tests {
         cmd.args = serde_json::json!({"after":2,"limit":1});
         let (rc, body) = scheduled_queue(&cmd, &db).await;
         assert_eq!(rc, 0, "{body}");
-        assert_eq!(serde_json::from_str::<serde_json::Value>(&body)?["history"][0]["id"], "third");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&body)?["history"][0]["id"],
+            "third"
+        );
         cmd.args = serde_json::json!({"limit":1});
         let (_, body) = scheduled_queue(&cmd, &db).await;
-        assert_eq!(serde_json::from_str::<serde_json::Value>(&body)?["history"][0]["id"], "third");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&body)?["history"][0]["id"],
+            "third"
+        );
         cmd.args = serde_json::json!({"after":0,"limit":1});
         let (_, body) = scheduled_queue(&cmd, &db).await;
-        assert_eq!(serde_json::from_str::<serde_json::Value>(&body)?["history"][0]["id"], "first");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&body)?["history"][0]["id"],
+            "first"
+        );
         cmd.from = "peer".into();
         assert_eq!(scheduled_queue(&cmd, &db).await.0, 10);
         Ok(())
