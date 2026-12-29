@@ -76,7 +76,7 @@ fn rpc($host, $command, $body)
     return {generation:to_string($host_state.generation ?? 99),owners:{top:"scenes", bottom:"settings"}}
   end
   if $command == "noded.list" then
-    return [{name:"test-shell", binary:"viu", version:"1", git_dirty:false, git_sha:"abcd1234", build_time:$host_state.build_time ?? "one"}]
+    return [{name:"test-shell", binary:"viu", version:"1", git_dirty:false, git_sha:$host_state.git_sha ?? "abcd1234", build_time:$host_state.build_time ?? "one"}]
   end
   if $command == "shell.info" and $host_state.info_commands != nil then return {commands:$host_state.info_commands} end
   if $command == "shell.scene.unload" and $body.scene == $host_state.unload_error then raise("SCENES_UPSTREAM", "unload refused", {}) end
@@ -499,16 +499,30 @@ fn edge_mode_cases()
   mkdir($mode_root)
   mkdir($mode_root .. "/topbar")
   write_file($mode_root .. "/topbar/scene.mix", read_file($shipped .. "/topbar/scene.mix"))
+  write_file($mode_root .. "/topbar/template.conf.mix", read_file($shipped .. "/topbar/template.conf.mix"))
+  $mode_path = $mode_root .. "/state.conf.mix"
+  $mode_io = {rpc:fn($a,$b,$c)=rpc($a,$b,$c),write_state:fn($a,$b,$c)=counted_write($a,$b,$c)}
+  for each $saved, $expected in {none:"docked", pinned:"pinned", hidden:"hidden"}
+    $installed = {schema_version:1, enabled:["topbar"], origins:{topbar:"topbar"}}
+    if $saved != "none" then $installed.modes = {top:$saved} end
+    $before = data_encode($installed)
+    write_file($mode_path, $before)
+    $mark = log_mark()
+    $boot = $l.load_state($l.initial($mode_root, $shipped, "test-shell", "test-scenes", $mode_io))
+    $boot.host_live = true
+    $boot = $l.adopt_edge_modes($boot, true)
+    $adopts = since($mark, "shell.panel.modes.adopt")
+    check(len($adopts) == 1 and $adopts[0].body.modes.top == $expected, "topbar starts " .. $expected .. " with saved mode " .. $saved)
+    check(len(since($mark, "write_atomic")) == 0 and read_file($mode_path) == $before, "adopting the topbar mode does not write state")
+  end
   write_file($mode_root .. "/topbar/template.conf.mix", 'schema: 1
 name: "topbar"
 title: "Locally edited bar"
 ')
-  $mode_path = $mode_root .. "/state.conf.mix"
   write_file($mode_path, data_encode({schema_version:1, enabled:["topbar"], origins:{topbar:"topbar"},
     modes:{future:{workspace:"example"}}, extension:{keep:true}}))
-  $mode_io = {rpc:fn($a,$b,$c)=rpc($a,$b,$c),write_state:fn($a,$b,$c)=counted_write($a,$b,$c)}
   $m = $l.load_state($l.initial($mode_root, $shipped, "test-shell", "test-scenes", $mode_io))
-  check($l.edge_mode_table($m).top == "pinned", "edited topbar gets shipped default")
+  check($l.edge_mode_table($m).top == "docked", "edited topbar gets shipped default")
   $m.host_live = true
   $mark = log_mark()
   $first = $l.accept_panel_snapshot($m, fixture_snapshot())
@@ -737,7 +751,7 @@ title: "Locally edited bar"
   check($host_state.panels.top.mode == "docked" and len(since($mark,"shell.panel.mode")) == 3, "only the refused output needs a later restore")
   -- A bar that was saved hidden stays hidden through the same failure, and one
   -- with no saved mode gets its default.
-  for each $saved, $shown in {hidden:"hidden", none:"pinned"}
+  for each $saved, $shown in {hidden:"hidden", none:"docked"}
     $case = $m
     $case.mode_fallback_outputs = {}
     if $saved == "none" then $case.desired.modes = {} else $case.desired.modes.top = $saved end
@@ -815,7 +829,7 @@ try
   $transition=replace($transition,'eprint(', 'toast_log(')
   $transition=replace($transition,"fn services_changed($live)","fn services_changed($live)\n  global $state")
   write_file($tmp.."/panel-transition.mix", '$notifications=require('..json_encode(realpath(dirname(script_path()).."/../../../share/scenes/lib/notify-cache.mix"))..')
-$state={services:[],ready:true,registry_dirty:true,registry_delay:30,notify:$notifications.empty()}
+$state={services:[],ready:true,registry_dirty:true,registry_delay:30,notify:$notifications.empty(),tray_read_no:0}
 $TRAY="tray";$NOTIFY="notify";$APPS="apps";$COMP="comp"
 $probe={fail:true,started:0,scheduled:0,messages:[]}
 fn fetch_notes() end
@@ -932,6 +946,10 @@ print("PASS panel toast task exhaustion preserves registry and repaint")
       check(contains($staged, "changed"), "a new desk theme invalidates write admission")
     end
   end
+  check($l.boot_context($boot) != nil, "a stamped host build has a validation context")
+  $host_state.git_sha = repeat("0", 12)
+  check($l.boot_context($boot) == nil, "an unstamped host build never reuses validation")
+  $host_state.git_sha = nil
   -- A warm, unmodified boot does not write or recheck the cache a third
   -- time. A valid proof reached through a link is still a cache miss.
   $cache = se_fresh("proof-count", $catalogue)

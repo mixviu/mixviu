@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
-use smithay::utils::{Logical, Point, Size};
+use smithay::utils::{Logical, Point, Rectangle, Size};
 use uuid::Uuid;
 
 pub struct WindowData {
@@ -20,4 +20,7 @@ pub struct DiscardPlaceholder;
 pub struct WindowFullscreen {
     pub restore_loc: Point<i32, Logical>,
     pub restore_size: Size<i32, Logical>,
+    /// The usable area of the output the window went full screen on: what
+    /// `restore_loc` was placed against. `None` when that was never known.
+    pub usable: Option<Rectangle<i32, Logical>>,
 }

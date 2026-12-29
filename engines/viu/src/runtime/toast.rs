@@ -679,6 +679,17 @@ pub(super) mod tests {
         SOURCE.replace(old, &format!("model: {model}"))
     }
 
+    /// The Notifications scene with its model line replaced, whatever fields
+    /// that line has.
+    fn notes_source(model: &Value) -> String {
+        let source = include_str!("../../../../share/scenes/notes/scene.mix");
+        let old = source
+            .lines()
+            .find(|line| line.starts_with("model:"))
+            .unwrap();
+        source.replace(old, &format!("model: {model}"))
+    }
+
     pub(super) fn load(state: &mut State, source: &str) {
         let result = state.store.dispatch(
             SceneCommand::Load,
@@ -715,10 +726,7 @@ pub(super) mod tests {
     }
 
     pub(in crate::runtime) fn load_handover(state: &mut State, row_id: Value) {
-        let notes = include_str!("../../../../share/scenes/notes/scene.mix").replace(
-            "model: {\"count\":0,\"empty\":true,\"rows\":[],\"older\":false,\"newer\":false}",
-            &format!("model: {}", json!({"rows":[{"id":row_id}]})),
-        );
+        let notes = notes_source(&json!({"rows":[{"id":row_id}],"place":""}));
         load(state, &notes);
         show_question(state, 7);
     }
@@ -1187,14 +1195,11 @@ pub(super) mod tests {
         let look = Arc::new(look);
         state.look = Some(look.clone());
         let model = json!({
-            "count":1, "empty":false, "older":false, "newer":false,
+            "count":1, "empty":false, "older":false, "newer":false, "place":"",
             "rows":[{"id":"1","cells":["Dev ship","Restart?",body],
                      "labels":["Restart now","Cancel","",""],"shown":[true,true,false,false]}],
         });
-        let source = include_str!("../../../../share/scenes/notes/scene.mix").replace(
-            "model: {\"count\":0,\"empty\":true,\"rows\":[],\"older\":false,\"newer\":false}",
-            &format!("model: {model}"),
-        );
+        let source = notes_source(&model);
         load(&mut state, &source);
         load(&mut state, &self::source(body, true));
         state

@@ -2,6 +2,20 @@
 //! One bounded in-process request to the owning window's native clipboard.
 use serde_json::{Value, json};
 use std::{rc::Rc, sync::mpsc};
+/// Internal adapter for standalone eframe windows in the viu engine.
+#[doc(hidden)]
+pub struct NativeInput(crate::terminal::clipboard::Clipboard);
+
+impl NativeInput {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        Self(crate::terminal::clipboard::Clipboard::window(cc))
+    }
+
+    pub fn input(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        self.0.input(ctx, raw);
+    }
+}
+
 pub struct Request {
     pub path: String,
     pub reply: tokio::sync::oneshot::Sender<(u8, Value)>,

@@ -53,7 +53,12 @@ impl world::comp::fullscreen::FullscreenService for TestHost {
             .and_then(|output| space.output_geometry(&output))
             .map(|geo| (geo.loc, geo.size));
         world::window::interface::draw::fullscreen::fullscreen_set_in_space(
-            &self.comp, space, &window, true, target, false,
+            &mut self.comp,
+            space,
+            &window,
+            true,
+            target,
+            false,
         );
     }
 }
@@ -227,7 +232,7 @@ impl TestHost {
                             &mut self.other_space
                         };
                         world::window::interface::draw::fullscreen::fullscreen_set_in_space(
-                            &self.comp,
+                            &mut self.comp,
                             &mut space.state,
                             &window,
                             fullscreen,

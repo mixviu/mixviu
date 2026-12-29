@@ -1,0 +1,70 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+include "chat-group-owner-fixture.mix"
+$actions=require("actions.mix")
+$contract=json_parse(read_file(path_join(dirname(script_path()),"contract.json")))
+$app=read_file(path_join(dirname(script_path()),"app.mix"))
+fn command_chat($name,$args={})
+  return chat_owner_command("email.chat."..$name,merge({account:"local",id:"g"},$args))
+end
+load_chat($group,[$theirs,$mine])
+$info=chat_owner_info()
+equal($info.members,$group.members)
+equal($info.copies[0].copies,$mine.copies)
+equal(contains(json_encode($info),"Yes"),false)
+equal($owned_chat_view.public_rows("local",{ids:["e"],chats:{e:$group}})[0].members,$group.members)
+$advertised=$actions.registry({bindings:{},theme_choice:{},theme_effective:{},chat:chat_owner_actions()})
+for $action in ["add","remove","leave"]
+  $name="email.chat."..$action
+  equal(contains($contract.host.commands,$name),true)
+  equal(any($contract.host.bus_surface.commands,fn($cmd)=$cmd.name==$name),true)
+  equal(contains($app,"on "..$name.."\n"),true)
+  equal(any($advertised,fn($a)=$a.id==$name and $a.enabled),true)
+  equal(command_chat($action,{account:"other",confirm:true}).rc,10)
+  equal(command_chat($action,{id:"other",confirm:true}).rc,10)
+end
+equal(command_chat("send",{text:"More"}).rc,0)
+respond({chatId:"g",lineId:latest().args.lineId,id:"next",seq:3,state:"waiting"})
+equal(command_chat("add",{email:$bob.email}).rc,10)
+equal(command_chat("add",{email:"d@example.com"}).rc,0)
+equal(latest().args.add,["d@example.com"])
+chat_owner_answer(latest(),nil)
+$lost=latest()
+equal(command_chat("retry").rc,0)
+equal(latest().args,$lost.args)
+respond({chatId:"g",lineId:latest().args.lineId,id:"add",seq:4,state:"delivered"})
+equal(command_chat("remove",{memberId:"mine",confirm:true}).rc,10)
+equal(command_chat("remove",{memberId:$bob.email,confirm:true}).rc,10)
+equal(command_chat("remove",{memberId:"b"}).body.error_code,"CONFIRM")
+equal(command_chat("remove",{memberId:"b",confirm:true}).rc,0)
+equal(latest().args.remove,["b"])
+respond({chatId:"g",lineId:latest().args.lineId,id:"remove",seq:5,state:"delivered"})
+equal(command_chat("leave").body.error_code,"CONFIRM")
+equal(command_chat("leave",{confirm:true}).rc,0)
+equal(latest().args.remove,["mine"])
+respond({chatId:"g",lineId:latest().args.lineId,id:"leave",seq:6,state:"delivered"})
+equal(chat_owner_info().left,true)
+equal(command_chat("add",{email:"d@example.com"}).rc,10)
+equal(command_chat("new",{to:[$ann.email,$bob.email],parentId:"parent",topic:"Trip"}).rc,0)
+equal(latest().args.to,[$ann.email,$bob.email])
+respond({available:true})
+equal(command_chat("send",{text:"Yes"}).rc,0)
+equal(latest().args.parentId,"parent")
+equal(latest().args.topic,"Trip")
+respond({chatId:"child",lineId:latest().args.lineId,id:"first",seq:1,state:"delivered"})
+respond({list:[merge($group,{id:"parent"}),merge($group,{id:"child",parentId:"parent"})]})
+equal(chat_owner_info().parentId,"parent")
+$pair={kind:"pair",id:"p",topic:"Two",peer:$ann,lastSeq:0,newestSeq:0,unread:0,muted:false,archived:false,starred:false,lines:0}
+load_chat($pair)
+equal(command_chat("add",{id:"p"}).body.form,true)
+equal(show_chat().address.initial,$ann.email)
+equal($chat_state.form.parentId,"p")
+-- Mix keeps this name for itself inside a handler, where all of this runs. A
+-- script may set it, so no other test notices.
+for $path in glob(path_join(dirname(script_path()),"*.mix"))
+  if not ends_with($path,"-test.mix") and re_match(read_file($path),"(?m)(^|;|then|else|do)\\s*\\$event\\s*=[^=]") then
+    raise("TEST",basename($path).." sets $event")
+  end
+end
+print("Group commands, discovery, acting account, links and text-free delivery info pass")

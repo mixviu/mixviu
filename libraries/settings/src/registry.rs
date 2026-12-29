@@ -34,6 +34,7 @@ mod keymaps;
 mod kind;
 mod network;
 mod power;
+mod scouts;
 mod shell;
 mod sound;
 mod state;
@@ -53,7 +54,7 @@ pub use shell::{PANEL_THICKNESS_STEPS, snap_panel_thickness};
 pub type Values = BTreeMap<String, Value>;
 
 /// The registry's own version, reported by [`describe`].
-pub const REGISTRY_VERSION: u32 = 12;
+pub const REGISTRY_VERSION: u32 = 13;
 pub mod theming;
 pub mod transitions;
 /// The contract version a key first shipped in, for every v2 key.
@@ -153,6 +154,10 @@ pub enum Alpha {
 /// The shape of a string value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Grammar {
+    Text,
+    ScoutId,
+    Command,
+    Topic,
     /// A display name: no control characters, no surrounding space.
     Plain,
     /// A theme directory name: ASCII letters, digits, `.`, `_`, `-`, `+`.
@@ -182,6 +187,10 @@ pub enum Grammar {
 impl Grammar {
     pub const fn name(self) -> &'static str {
         match self {
+            Self::Text => "text",
+            Self::ScoutId => "scout_id",
+            Self::Command => "command",
+            Self::Topic => "exact_topic",
             Self::Plain => "plain",
             Self::DirName => "directory_name",
             Self::Connector => "connector",
@@ -201,6 +210,7 @@ impl Grammar {
 /// A key's value type. [`kind::check`] validates and normalises each.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind {
+    ScoutCheck,
     Bool,
     /// A whole number in `min..=max` on the `step` grid from `min`.
     Int {
@@ -273,7 +283,7 @@ pub enum DefaultValue {
     Owner(&'static str),
     /// The app domain module's own default.
     Domain,
-    /// Live entries have none.
+    /// Live entries and required record fields have none.
     None,
 }
 
@@ -463,6 +473,7 @@ pub fn keys() -> &'static [KeyDef] {
             network::KEYS,
             state::KEYS,
             app_domains::KEYS,
+            scouts::KEYS,
         ]
         .concat()
     })
@@ -489,6 +500,10 @@ pub const CATEGORIES: &[&str] = &[
 
 /// The placeholders a path may use, each with what it accepts.
 pub const PLACEHOLDERS: &[(&str, &str)] = &[
+    (
+        "<id>",
+        "a Scout id matching [a-z][a-z0-9-]{0,31}, e.g. disk-low",
+    ),
     (
         "<connector>",
         "a DRM connector: 1-32 ASCII letters, digits or -",
@@ -546,6 +561,7 @@ pub fn connector(value: &str) -> bool {
 /// Whether `value` fills `placeholder`.
 pub fn placeholder_ok(placeholder: &str, value: &str) -> bool {
     match placeholder {
+        "<id>" => scouts::id(value),
         "<connector>" => connector(value),
         "<panel>" => PANELS.contains(&value),
         "<edge>" => EDGES.contains(&value),
@@ -647,6 +663,9 @@ fn fit(parts: &[&'static str], segments: &[&str]) -> Fit {
     // Every capture, the ones before a rest capture included.
     for (part, value) in &captures {
         if !placeholder_ok(part, value) {
+            if *part == "<id>" {
+                return Fit::Bad(scouts::ID_HINT.into());
+            }
             if *part == "<edge>" {
                 let choices = EDGES.join(", ");
                 return Fit::Bad(format!("Invalid edge {value:?}. Choose from {choices}"));
@@ -685,7 +704,13 @@ pub fn lookup(path: &str) -> Result<Matched, Diagnostic> {
         Diagnostic::new(
             code,
             path,
-            reason.unwrap_or_else(|| "Unknown setting".into()),
+            reason.unwrap_or_else(|| {
+                if path.starts_with("scouts.") {
+                    format!("Unknown Scout field or id. {}", scouts::ID_HINT)
+                } else {
+                    "Unknown setting".into()
+                }
+            }),
         )
     })
 }
@@ -728,7 +753,15 @@ pub fn check_value(path: &str, value: &Value) -> Result<Value, Diagnostic> {
     } else {
         value.clone()
     };
-    kind::check(&m.def.kind, path, &value)
+    check_leaf(&m, path, &value)
+}
+
+fn check_leaf(m: &Matched, path: &str, value: &Value) -> Result<Value, Diagnostic> {
+    let checked = kind::check(&m.def.kind, path, value);
+    if path.starts_with("scouts.") {
+        return scouts::leaf(m.def.path, path, checked);
+    }
+    checked
 }
 
 /// The value of a key: authored, else the registry default. None for live
@@ -774,7 +807,11 @@ pub fn apply(
                 errors.push(Diagnostic::new(
                     "validation_failed",
                     path,
-                    "Unknown settings prefix",
+                    if prefix.starts_with("scouts.") {
+                        scouts::ID_HINT
+                    } else {
+                        "Unknown settings prefix"
+                    },
                 ));
                 continue;
             }
@@ -824,7 +861,7 @@ pub fn apply(
     if !errors.is_empty() {
         return Err(errors);
     }
-    validate(&next)?;
+    validate_after(&next, changes)?;
     // Write-only constraints refuse only what this batch introduces, so a
     // stored conflict never blocks an unrelated write.
     let before = constraint::conflicts(current);
@@ -870,6 +907,10 @@ fn under_prefix(prefix: &str) -> Vec<&'static KeyDef> {
 /// the constraints except the write-only ones, which [`apply`] checks and
 /// [`constraint::conflicts`] reports.
 pub fn validate(values: &Values) -> Result<(), Vec<Diagnostic>> {
+    validate_after(values, &Values::new())
+}
+
+fn validate_after(values: &Values, changes: &Values) -> Result<(), Vec<Diagnostic>> {
     let mut errors = Vec::new();
     for (path, value) in values {
         let m = match lookup(path) {
@@ -883,7 +924,7 @@ pub fn validate(values: &Values) -> Result<(), Vec<Diagnostic>> {
             errors.push(live_refusal(m.def, path));
             continue;
         }
-        match kind::check(&m.def.kind, path, value) {
+        match check_leaf(&m, path, value) {
             Ok(normal) if normal != *value => errors.push(Diagnostic::new(
                 "validation_failed",
                 path,
@@ -900,6 +941,7 @@ pub fn validate(values: &Values) -> Result<(), Vec<Diagnostic>> {
         return Err(errors);
     }
     errors.extend(limits(values));
+    errors.extend(scouts::validate(values, changes));
     errors.extend(app_domains::check(values));
     errors.extend(constraint::check(values));
     if errors.is_empty() {
@@ -911,6 +953,7 @@ pub fn validate(values: &Values) -> Result<(), Vec<Diagnostic>> {
 
 /// The bounded pattern families: (family, placeholder segment index, limit).
 const FAMILIES: &[(&str, usize, usize)] = &[
+    ("scouts", 1, 32),
     ("displays", 1, 16),
     ("wallpaper.outputs", 2, 16),
     ("input.tablet", 2, 16),
@@ -932,7 +975,11 @@ fn limits(values: &Values) -> Vec<Diagnostic> {
             errors.push(Diagnostic::new(
                 "validation_failed",
                 family,
-                format!("At most {limit} entries"),
+                if *family == "scouts" {
+                    format!("At most {limit} Scouts. Reset one first, e.g. scouts.disk-low.*")
+                } else {
+                    format!("At most {limit} entries")
+                },
             ));
         }
     }

@@ -481,11 +481,13 @@ impl SessionLockHandler for Dispatch {
         lock.presented.borrow_mut().clear();
         // From here no client but the lock's gets input: release the seats
         // now, not at the policy's next pass.
-        self.session_lock.prior_focus = self
-            .seat
-            .seat
-            .get_keyboard()
-            .and_then(|keyboard| keyboard.current_focus());
+        // A grab that holds the keyboard away from every client (the window
+        // menu) names the surface it goes back to.
+        self.session_lock.prior_focus = self.seat.seat.get_keyboard().and_then(|keyboard| {
+            keyboard
+                .current_focus()
+                .or_else(|| keyboard.grab_start_data()?.focus)
+        });
         self.session_lock.before_entry = true;
         self.session_lock.retarget_owed = false;
         self.suspend_input_methods(true);

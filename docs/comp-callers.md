@@ -491,3 +491,10 @@ pointer-off call, including a sequence step or repeated off, returns a fresh
 idle window after releasing a long-held button.
 For off, `completed_events` is always zero: cleanup releases and leave events
 are not counted as requested input events.
+
+For keys, `completed_events` counts the presses and releases that viud
+processed, not those that a window received. A refusal with
+`no_keyboard_target` has counted the press that found no window, and that
+press can still have changed the keyboard's state, as a lock key does. Do not
+resend from this count. `target` names the window that received the keys, and
+is null when none did.

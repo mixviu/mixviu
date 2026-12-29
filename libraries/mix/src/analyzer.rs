@@ -2197,7 +2197,7 @@ fn check_expr(
                 // a known reflex shape gets the Mix form named — the
                 // reflex-call table, so a Python/JS/bash hand learns the
                 // Mix spelling at the exact site it guessed wrong.
-                let reflex = builtins::range_arity_hint(name, args.len()).or_else(|| {
+                let reflex = builtins::arity_hint(name, args.len()).or_else(|| {
                     REFLEX_SURPLUS_HINTS
                         .iter()
                         .find(|(n, count, _)| *n == name.as_str() && args.len() == *count)
@@ -6235,6 +6235,7 @@ pub(crate) fn edit_distance(left: &str, right: &str) -> usize {
 }
 
 const INT_CAVEAT: &str = " (then trunc() or floor() for a whole number: to_number(\"3.7\") is 3.7)";
+const REMOVE_DIR_CAVEAT: &str = " (recursive — removes the directory and its contents)";
 pub(crate) const ARGUMENTS_HINT: &str = "did you mean `args()` or `$1`? (see: mix man from-bash)";
 
 pub(crate) fn value_method_example(name: &str) -> Option<&'static str> {
@@ -6301,6 +6302,13 @@ pub(crate) const FOREIGN_FUNCTION_SYNONYMS: &[(&str, &str, &str)] = &[
     ("uppercase", "upper", ""),
     ("getenv", "env", ""),
     ("file_exists", "exists", ""),
+    ("remove_file", "remove", ""),
+    ("delete_file", "remove", ""),
+    ("unlink", "remove", ""),
+    ("rm", "remove", ""),
+    ("rmdir", "remove_dir", REMOVE_DIR_CAVEAT),
+    ("rmtree", "remove_dir", REMOVE_DIR_CAVEAT),
+    ("remove_tree", "remove_dir", REMOVE_DIR_CAVEAT),
     // Host-injected scoped DB is db_query only (db_open/db_close are NOT
     // builtins); db_open/db_close point at the SQLite-file API — the
     // 09-25 SHA512-CRYPT session called db_open for a secrets.db file.
@@ -8523,6 +8531,75 @@ mod instructional_error_tests {
             undefined_variable_hint("greetng", &["greeting".to_string()]),
             Some(" — did you mean '$greeting'?".to_string())
         );
+    }
+
+    #[test]
+    fn file_delete_synonyms_suggest_remove_and_remove_dir() {
+        for name in ["remove_file", "delete_file", "unlink", "rm"] {
+            let suggestion =
+                function_suggestion(name, std::iter::empty()).expect("file-delete suggests");
+            assert_eq!(suggestion, "did you mean 'remove'?", "{name}");
+            let runtime = undefined_function_hint(name, &fns(&[])).expect("runtime suggests");
+            let hint = e1102_hint(&format!("{name}(\"/tmp/x\")\n")).expect("E1102 hint");
+            let answer = runtime.trim_start_matches(" — ");
+            assert!(
+                hint.starts_with(answer),
+                "{name}: lint {hint:?} vs runtime {runtime:?}"
+            );
+        }
+        for name in ["rmdir", "rmtree", "remove_tree"] {
+            let suggestion =
+                function_suggestion(name, std::iter::empty()).expect("dir-delete suggests");
+            assert!(
+                suggestion.starts_with("did you mean 'remove_dir'?")
+                    && suggestion.contains("recursive"),
+                "{name}: {suggestion}"
+            );
+            let runtime = undefined_function_hint(name, &fns(&[])).expect("runtime suggests");
+            let hint = e1102_hint(&format!("{name}(\"/tmp/x\")\n")).expect("E1102 hint");
+            let answer = runtime.trim_start_matches(" — ");
+            assert!(
+                hint.starts_with(answer),
+                "{name}: lint {hint:?} vs runtime {runtime:?}"
+            );
+        }
+        let user_src = "fn remove_file($p)\n  return $p\nend\nfn delete_file($p)\n  return $p\nend\nfn unlink($p)\n  return $p\nend\nfn rm($p)\n  return $p\nend\nfn rmdir($p)\n  return $p\nend\nfn rmtree($p)\n  return $p\nend\nfn remove_tree($p)\n  return $p\nend\nprint(remove_file(\"a\"))\nprint(delete_file(\"b\"))\nprint(unlink(\"c\"))\nprint(rm(\"d\"))\nprint(rmdir(\"e\"))\nprint(rmtree(\"f\"))\nprint(remove_tree(\"g\"))\n";
+        let tokens = crate::lexer::Lexer::new(user_src).tokenize().unwrap();
+        let stmts = crate::parser::Parser::new(tokens, user_src)
+            .parse_program()
+            .unwrap();
+        let diags = analyze(&stmts, None, &AnalyzerConfig::default()).diagnostics;
+        assert!(!diags.iter().any(|d| d.code == "MIX-E1102"), "{diags:?}");
+    }
+
+    #[test]
+    fn delete_with_one_argument_hints_at_remove() {
+        for src in ["delete(\"/tmp/x\")\n", "$p = \"/tmp/x\"\ndelete($p)\n"] {
+            let tokens = crate::lexer::Lexer::new(src).tokenize().unwrap();
+            let stmts = crate::parser::Parser::new(tokens, src)
+                .parse_program()
+                .unwrap();
+            let e1201 = analyze(&stmts, None, &AnalyzerConfig::default())
+                .diagnostics
+                .into_iter()
+                .find(|d| d.code == "MIX-E1201")
+                .expect("MIX-E1201 fires for 1-arg delete");
+            let hint = e1201.hint.expect("MIX-E1201 carries a hint");
+            assert!(
+                hint.contains("remove(path)")
+                    && hint.contains("remove_dir(path)")
+                    && hint.contains("recursively")
+                    && hint.contains("contents"),
+                "{src}: {hint}"
+            );
+        }
+        let ok_src = "print(delete({a: 1}, \"a\"))\n";
+        let tokens = crate::lexer::Lexer::new(ok_src).tokenize().unwrap();
+        let stmts = crate::parser::Parser::new(tokens, ok_src)
+            .parse_program()
+            .unwrap();
+        let diags = analyze(&stmts, None, &AnalyzerConfig::default()).diagnostics;
+        assert!(!diags.iter().any(|d| d.code == "MIX-E1201"), "{diags:?}");
     }
 }
 

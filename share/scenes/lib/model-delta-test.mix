@@ -181,3 +181,22 @@ $_ = post({x:1})
 $_ = post({x:2})
 expect_calls("scope and encoded cost", [$full,$full,$full,$full])
 print("PASS publication compatibility, recovery and overlapping replies")
+
+-- A delivery says that a service has just registered when it is in `new`
+-- and was not in `old`, or when noded lists it in `reregistered`: it then
+-- registered again inside noded's cap and both lists hold it. Without the
+-- field (an older noded), or when it is not a list, the delivery reads as
+-- before, so no new traffic goes to an old noded.
+fn registered($old, $new, $again = nil)
+  $a = {path: "services.registered", old: $old, new: $new}
+  if $again != nil then $a.reregistered = $again end
+  return $a
+end
+check($r.arrived(registered(["prefs"], ["notify", "prefs"]), "notify"), "a name new since old arrived")
+check(not $r.arrived(registered(["notify"], ["notify", "prefs"]), "notify"), "without the field a name in both lists did not arrive")
+check($r.arrived(registered(["notify"], ["notify", "prefs"], ["notify"]), "notify"), "a listed name registered again")
+check(not $r.arrived(registered(["notify"], ["notify", "prefs"], ["prefs"]), "notify"), "an unlisted name in both lists did not arrive")
+check(not $r.arrived(registered(["notify"], ["notify", "prefs"], "notify"), "notify"), "a field that is not a list reads as absent")
+check(not $r.arrived(registered(["notify"], ["prefs"], ["notify"]), "notify"), "a name absent from new has left")
+check(not $r.arrived({path: "services.count", old: 1, new: 2, reregistered: ["notify"]}, "notify"), "another path says nothing")
+print("PASS arrived honours reregistered and reads an older noded as before")
