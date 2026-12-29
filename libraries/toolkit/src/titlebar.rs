@@ -23,8 +23,8 @@ use design::{CaptionSide, Decorations};
 use egui::emath::GuiRounding;
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{
-    Align, CursorIcon, Frame, Id, Layout, Pos2, Rect, ResizeDirection, Role, Sense, Stroke, StrokeKind,
-    Ui, UiBuilder, ViewportBuilder, ViewportCommand, WidgetInfo, pos2, vec2,
+    Align, CursorIcon, Frame, Id, Layout, Pos2, Rect, ResizeDirection, Role, Sense, Stroke,
+    StrokeKind, Ui, UiBuilder, ViewportBuilder, ViewportCommand, WidgetInfo, pos2, vec2,
 };
 
 fn label(key: &str) -> String {
