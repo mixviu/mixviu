@@ -95,10 +95,13 @@ fn hold_place($p)
   end
   return $p
 end
+-- Whether the chat goes on after a held place. The count of new lines has a limit, so it can't tell.
+fn behind($p)
+  return $p.detached==true and max(($p.meta ?? {}).newestSeq ?? 0,$p.seen ?? 0)>last($p)
+end
 -- At the end of a held place, with nothing after it: that is the end of the chat, so the pane is live again.
 fn caught_up($p)
-  return ($p.detached and $p.match==nil and $p.loaded and $p.scan==nil and not $p.reload and
-    max(($p.meta ?? {}).newestSeq ?? 0,$p.seen ?? 0)<=last($p))
+  return $p.detached and $p.match==nil and $p.loaded and $p.scan==nil and not $p.reload and not behind($p)
 end
 fn merge_lines($old,$fresh)
   $rows={}
@@ -233,7 +236,6 @@ fn exact($p,$seq,$line)
     $p.arrivals=delete($p.arrivals,to_string($seq))
     return replace_pending($p,$seq)
   end
-  -- The count of new lines has a limit, so it can't tell whether one is missing. This can.
   $p.seen=max($p.seen ?? 0,$seq)
   if $line.mine then $p=same_reason($p,$line) end
   $sending=$line.mine and $p.pending!=nil and $p.pending.lineId==$line.lineId
@@ -246,8 +248,7 @@ fn exact($p,$seq,$line)
   if $seq>$p.new_edge and (not $p.bottom or $p.detached) and (not $p.detached or len(keys($p.arrivals))<$COUNTED) then
     $p.arrivals[to_string($seq)]=true
   end
-  -- The line sent from here takes the pane to the end, so it does not hold the place.
-  return if $sending then $p else hold_place($p) end
+  return hold_place($p)
 end
 fn send_args($p)
   $line=$p.pending
@@ -448,8 +449,9 @@ fn apply_page($p,$r,$q)
         if ($p.pending ?? {}).seq!=nil then $p.events[to_string($p.pending.seq)]=true end
         return $p
       end
-      -- Nobody has asked about the lines after this one yet.
+      -- Nobody has asked about the lines after this one yet, but there are some.
       $upper=$scan.after
+      $p.seen=max($p.seen ?? 0,$upper+1)
     end
     $p.lines=filter($p.lines,fn($line)=$line.seq<=$scan.lower or ($upper!=nil and $line.seq>$upper))
     $p.lines=merge_lines($p.lines,$scan.lines)
@@ -547,6 +549,8 @@ fn apply_events($p,$body,$q)
     $i=$i+1
   end
   if $q.args.metadata then $p=apply_meta($p,$body.meta) end
+  -- The read of the end failed before this, and nothing else would ask for it again.
+  if not $p.loaded and $p.window==nil then $p.reload=true end
   return $p
 end
 

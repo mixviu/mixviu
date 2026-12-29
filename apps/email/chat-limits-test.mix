@@ -137,4 +137,31 @@ equal([current().detached,shown().has_newer],[true,true])
 go({kind:"newer"})
 answer_ok(page("c",rows(211,310),310,true))
 equal([current().detached,current().seen,chat_last()],[false,310,310])
+-- A refresh that stops early knows there is more, also when the details don't say so.
+scrolled_up(400)
+$s.panes[$s.active].lower=0
+notice(500,"lines")
+fail()
+for $i=0 to 3 answer_ok(page("c",rows($i*100+1,$i*100+100),500,true)) end
+equal([current().detached,current().upper,len(keys(current().arrivals)),shown().has_newer],[true,400,0,true])
+go({kind:"scroll",at_bottom:true,at_top:false})
+equal([current().detached,shown().has_newer],[true,true])
+
+-- Lines I send while scrolled up count towards the limit as well. The jump to the end makes the pane live.
+scrolled_up(300)
+$s.panes[$s.active].pending={lineId:"line-301",seq:301,mine:true,text:"Line 301",files:[],state:"waiting",at_ms:$epoch}
+notice(301)
+answer_ok({chatId:"c",pages:[page("c",[line(301,"delivered",true)],301)]})
+equal([current().pending,len(current().lines),current().detached],[nil,301,true])
+go({kind:"scroll",at_bottom:true,at_top:false})
+equal([current().detached,len(current().lines),chat_last(),shown().has_newer],[false,100,301,false])
+
+-- The end failed to load and my line was found: the end is asked for again, once.
+refresh(true)
+fail()
+equal([current().loaded,running().args.seqs],[false,[900]])
+answer_ok({chatId:"c",pages:[page("c",[merge(line(900,"delivered",true),{lineId:"mine",text:"Mine"})],1000)]})
+equal([current().pending,running().args],[nil,{chatId:"c",limit:100}])
+fail()
+equal([current().loaded,running()],[false,nil])
 print("chat limits: held place, long refresh, many changes and a lost receipt pass")
