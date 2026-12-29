@@ -143,7 +143,9 @@ fn row_to_calendar(row: &rusqlite::Row<'_>) -> rusqlite::Result<Calendar> {
 
 fn row_to_event(row: &rusqlite::Row<'_>) -> rusqlite::Result<CalendarEvent> {
     let data_json: String = row.get(4)?;
-    let data: serde_json::Value = serde_json::from_str(&data_json).unwrap_or(serde_json::json!({}));
+    let data: serde_json::Value = serde_json::from_str(&data_json).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(4, rusqlite::types::Type::Text, error.into())
+    })?;
 
     davproto::validate_raw_keys(&data).map_err(|error| {
         rusqlite::Error::FromSqlConversionFailure(4, rusqlite::types::Type::Text, error.into())
@@ -659,60 +661,55 @@ pub async fn get_events_by_ids(
     account_id: i32,
     ids: &[Uuid],
 ) -> Result<Vec<CalendarEvent>> {
+    read_events(conn, account_id, Some(ids), false).await
+}
+
+pub async fn get_readable_events(
+    conn: &Arc<Mutex<Connection>>,
+    account_id: i32,
+    ids: Option<&[Uuid]>,
+) -> Result<Vec<CalendarEvent>> {
+    read_events(conn, account_id, ids, true).await
+}
+
+async fn read_events(
+    conn: &Arc<Mutex<Connection>>,
+    account_id: i32,
+    ids: Option<&[Uuid]>,
+    skip_unreadable: bool,
+) -> Result<Vec<CalendarEvent>> {
     let conn = conn.clone();
-    let ids: Vec<String> = ids.iter().map(|u| u.to_string()).collect();
+    let ids = ids.map(|ids| ids.iter().map(Uuid::to_string).collect::<Vec<_>>());
     tokio::task::spawn_blocking(move || {
         let conn = conn
             .lock()
             .map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
-        if ids.is_empty() {
-            return Ok(Vec::new());
-        }
-        let placeholders: Vec<String> = ids
-            .iter()
-            .enumerate()
-            .map(|(i, _)| format!("?{}", i + 2))
-            .collect();
-        let sql = format!(
-            "SELECT {EVENT_COLUMNS} FROM calendar_events WHERE account_id = ?1 AND id IN ({})",
-            placeholders.join(", ")
-        );
+        let mut parameters: Vec<&dyn rusqlite::types::ToSql> = vec![&account_id];
+        let read_limit = 100_i64;
+        let filter = if let Some(ids) = &ids {
+            if ids.is_empty() {
+                return Ok(Vec::new());
+            }
+            parameters.extend(ids.iter().map(|id| id as &dyn rusqlite::types::ToSql));
+            format!("AND id IN ({})", vec!["?"; ids.len()].join(", "))
+        } else {
+            parameters.push(&read_limit);
+            "ORDER BY start_dt LIMIT ?2".to_owned()
+        };
+        let sql = format!("SELECT {EVENT_COLUMNS} FROM calendar_events WHERE account_id = ?1 {filter}");
         let mut stmt = conn.prepare(&sql)?;
-        let mut param_values: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
-        param_values.push(Box::new(account_id));
-        for id in &ids {
-            param_values.push(Box::new(id.clone()));
-        }
-        let refs: Vec<&dyn rusqlite::types::ToSql> =
-            param_values.iter().map(|b| b.as_ref()).collect();
-        let rows = stmt.query_map(refs.as_slice(), row_to_event)?;
+        let mut rows = stmt.query(parameters.as_slice())?;
         let mut events = Vec::new();
-        for row in rows {
-            events.push(row?);
+        while let Some(row) = rows.next()? {
+            match row_to_event(row) {
+                Ok(event) => events.push(event),
+                Err(_) if skip_unreadable => {}
+                Err(error) => return Err(error.into()),
+            }
         }
         Ok(events)
     })
     .await?
-}
-
-pub async fn get_all_events(
-    conn: &Arc<Mutex<Connection>>,
-    account_id: i32,
-    limit: i64,
-) -> Result<Vec<CalendarEvent>> {
-    let conn = conn.clone();
-    tokio::task::spawn_blocking(move || {
-        let conn = conn.lock().map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
-        let mut stmt = conn.prepare(&format!(
-            "SELECT {EVENT_COLUMNS} FROM calendar_events WHERE account_id = ?1 ORDER BY start_dt LIMIT ?2"
-        ))?;
-        let rows = stmt.query_map(params![account_id, limit], row_to_event)?;
-        let mut events = Vec::new();
-        for row in rows {
-            events.push(row?);
-        }
-        Ok(events)
-    }).await?
 }
 
 /// Indexed event metadata (extracted from JSCalendar payload).

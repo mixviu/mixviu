@@ -270,15 +270,12 @@ pub async fn event_get(
         })
         .transpose()?;
 
-    let events = if let Some(ids) = ids {
-        let uuids: Vec<Uuid> = ids
-            .iter()
-            .filter_map(|s| s.as_str()?.parse().ok())
-            .collect();
-        db::calendar::get_events_by_ids(&db.conn, account_id, &uuids).await?
-    } else {
-        db::calendar::get_all_events(&db.conn, account_id, 100).await?
-    };
+    let uuids = ids.map(|ids| {
+        ids.iter()
+            .filter_map(|id| id.as_str()?.parse::<Uuid>().ok())
+            .collect::<Vec<_>>()
+    });
+    let events = db::calendar::get_readable_events(&db.conn, account_id, uuids.as_deref()).await?;
 
     let state = db::changelog::current_state(&db.conn, account_id, "CalendarEvent").await?;
     let calendars = db::calendar::get_all(&db.conn, account_id).await?;
@@ -292,21 +289,33 @@ pub async fn event_get(
         events.iter().map(|event| event.id.clone()).collect(),
     )
     .await?;
-    let events = events
+    let list: Vec<_> = events
         .iter()
-        .map(|event| {
+        .filter_map(|event| {
             event_response(
                 event,
                 zones.get(event.calendar_id.as_str()).copied().flatten(),
                 statuses.get(&event.id).map(String::as_str),
             )
+            .ok()
         })
-        .collect::<Result<Vec<_>>>()?;
+        .collect();
+    let not_found = ids
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .filter(|id| {
+            !list.iter().any(|event| {
+                event["id"].as_str().is_some_and(|found| found.eq_ignore_ascii_case(id))
+            })
+        })
+        .map(str::to_owned)
+        .collect();
     let resp = GetResponse {
         account_id: acct,
         state,
-        list: events,
-        not_found: vec![],
+        list,
+        not_found,
     };
     Ok(serde_json::to_value(resp)?)
 }

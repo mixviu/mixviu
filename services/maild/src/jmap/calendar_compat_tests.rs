@@ -40,6 +40,56 @@ async fn setup() -> (tempfile::TempDir, Db, Uuid) {
 }
 
 #[tokio::test]
+async fn calendar_unreadable_rows_do_not_block_rebuild_query_or_get() {
+    let (_dir, db, calendar) = setup().await;
+    let retired = "00000000-0000-4000-8000-000000000001";
+    let bad_type = "00000000-0000-4000-8000-000000000002";
+    let valid = "00000000-0000-4000-8000-000000000003";
+    let start = datetime::Utc::now() + datetime::Duration::days(750);
+    {
+        let conn = db.conn.lock().unwrap();
+        let sql = "INSERT INTO calendar_events(id, calendar_id, account_id, uid, data, start_dt)
+                   VALUES (?1, ?2, 1, ?1, ?3, ?4)";
+        conn.execute(
+            sql,
+            rusqlite::params![retired, calendar.to_string(), json!({(ical::RETIRED_ICAL_KEY): "retired"}).to_string(), start.to_rfc3339()],
+        )
+        .unwrap();
+        conn.execute(
+            sql,
+            rusqlite::params![bad_type, calendar.to_string(), [0xff_u8].as_slice(), start.to_rfc3339()],
+        )
+        .unwrap();
+        conn.execute(
+            sql,
+            rusqlite::params![valid, calendar.to_string(), "{}", start.to_rfc3339()],
+        )
+        .unwrap();
+    }
+    let indexed = query_ready(&db, json!({"filter":{"after":datetime::Utc::now().to_rfc3339()}})).await;
+    assert_eq!(indexed["ids"], json!([]));
+    let indexed = event_query(&db, 1, json!({})).await.unwrap();
+    assert_eq!(indexed["recurrenceStatuses"][retired], "unsupportedRule");
+    assert_eq!(indexed["recurrenceStatuses"][bad_type], "unsupportedRule");
+    assert_eq!(indexed["recurrenceStatuses"][valid], "complete");
+
+    let outside = event_query(&db, 1, json!({"filter":{
+        "after": (start - datetime::Duration::hours(1)).to_rfc3339(),
+        "before": (start + datetime::Duration::hours(1)).to_rfc3339(),
+    }})).await.unwrap();
+    assert_eq!(outside["ids"], json!([valid]));
+    assert_eq!(outside["recurrenceLimited"], true);
+
+    let found = event_get(&db, 1, json!({"ids":[retired,bad_type,valid]})).await.unwrap();
+    assert_eq!(found["list"].as_array().unwrap().len(), 1);
+    assert_eq!(found["list"][0]["id"], valid);
+    assert_eq!(found["notFound"], json!([retired,bad_type]));
+    let found = event_get(&db, 1, json!({})).await.unwrap();
+    assert_eq!(found["list"].as_array().unwrap().len(), 1);
+    assert_eq!(found["list"][0]["id"], valid);
+}
+
+#[tokio::test]
 async fn calendar_refuses_writes_without_start_or_with_invalid_fields() {
     let (_dir, db, calendar) = setup().await;
     for (item, reason) in [

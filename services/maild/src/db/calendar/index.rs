@@ -293,6 +293,27 @@ fn query_bounds(range: &Window, filter: &Filter) -> (i64, i64) {
     (after, before)
 }
 
+struct RebuildRow {
+    event: super::CalendarEvent,
+    parsed: davproto::ical::ParsedEvent,
+    built: Prepared,
+    needs_document: bool,
+}
+
+fn prepare_rebuild_row(
+    row: &rusqlite::Row<'_>,
+    range: &Window,
+    deadline: Option<Instant>,
+) -> Result<RebuildRow> {
+    let event = super::row_to_event(row)?;
+    let zone: Option<String> = row.get(9)?;
+    let needs_document = davproto::ical::raw_ical(&event.data)?.is_none();
+    let raw = event.document()?;
+    let parsed = davproto::ical::parse_ics_in(&raw, zone.as_deref())?;
+    let built = prepare(&raw, zone.as_deref(), range, deadline);
+    Ok(RebuildRow { event, parsed, built, needs_document })
+}
+
 fn scan_batch(
     tx: &Connection,
     account: i32,
@@ -301,8 +322,8 @@ fn scan_batch(
     mut expired: impl FnMut() -> bool,
 ) -> Result<()> {
     let mut stmt = tx.prepare_cached(
-        "SELECT e.id, e.calendar_id, c.timezone, i.generation, e.uid, e.title,
-                    e.start_dt, e.end_dt, e.updated_at, e.data
+        "SELECT e.id, e.calendar_id, e.account_id, e.uid, e.data, e.title,
+                    e.start_dt, e.end_dt, e.updated_at, c.timezone, i.generation, i.expansion
              FROM calendar_events e JOIN calendars c ON c.id = e.calendar_id
              LEFT JOIN calendar_item_index i ON i.event_id = e.id
              WHERE e.account_id = ?1 AND e.id > ?2 ORDER BY e.id LIMIT ?3",
@@ -318,66 +339,56 @@ fn scan_batch(
             break;
         };
         let id: String = row.get(0)?;
-        let generation: Option<i64> = row.get(3)?;
+        let generation: Option<i64> = row.get(10).ok();
         processed += 1;
         if generation == Some(range.generation) {
             last = id;
             continue;
         }
-        let calendar: String = row.get(1)?;
-        let zone: Option<String> = row.get(2)?;
-        let uid: String = row.get(4)?;
-        let title: Option<String> = row.get(5)?;
-        let data_json: String = row.get(9)?;
-        let mut data: serde_json::Value = serde_json::from_str(&data_json).unwrap_or_default();
-        let parse_date = |column: usize| -> rusqlite::Result<_> {
-            Ok(row
-                .get::<_, Option<String>>(column)?
-                .as_deref()
-                .and_then(super::parse_stored_dt))
-        };
-        let raw = davproto::ical::event_to_ics(
-            &uid,
-            title.as_deref(),
-            parse_date(6)?,
-            parse_date(7)?,
-            parse_date(8)?,
-            &data,
-        )
-        .unwrap_or_default();
-        let parsed = davproto::ical::parse_ics_in(&raw, zone.as_deref()).ok();
-        let built = prepare(
-            &raw,
-            zone.as_deref(),
-            range,
-            (last != range.scanned).then_some(deadline),
-        );
+        let rebuilt = prepare_rebuild_row(row, range, (last != range.scanned).then_some(deadline));
         // Finish one item even if its own expansion hits the budget. A later
         // item that reaches the deadline gets a fresh budget on the next pass.
         if expired() && last != range.scanned {
             break;
         }
-        if !raw.is_empty() && davproto::ical::raw_ical(&data)?.is_none() {
-            if !data.is_object() {
-                data = serde_json::json!({});
+        let RebuildRow { mut event, parsed, built, needs_document } = match rebuilt {
+            Ok(rebuilt) => rebuilt,
+            Err(error) => {
+                if row.get_ref(11)?.as_str().ok() != Some("unsupportedRule") {
+                    tracing::warn!(account, event_id = %id, %error, "unreadable calendar item");
+                }
+                write_prepared(
+                    tx,
+                    account,
+                    "",
+                    &id,
+                    range,
+                    Prepared { expanded: None, people: Vec::new() },
+                )?;
+                last = id;
+                continue;
             }
-            data[davproto::ical::RAW_ICAL_KEY] = serde_json::json!(raw);
+        };
+        if needs_document {
+            if !event.data.is_object() {
+                event.data = serde_json::json!({});
+            }
+            let key = davproto::ical::RAW_ICAL_KEY;
+            event.data[key] = parsed.data[key].clone();
             tx.execute(
                 "UPDATE calendar_events SET data = ?2 WHERE id = ?1",
-                params![id, serde_json::to_string(&data)?],
+                params![id, serde_json::to_string(&event.data)?],
             )?;
         }
-        if let Some(parsed) = parsed {
-            tx.execute(
-                "UPDATE calendar_events SET start_dt = ?2, end_dt = ?3 WHERE id = ?1",
-                params![
-                    id,
-                    parsed.start.map(|time| time.to_rfc3339()),
-                    parsed.end.map(|time| time.to_rfc3339())
-                ],
-            )?;
-        }
-        write_prepared(tx, account, &calendar, &id, range, built)?;
+        tx.execute(
+            "UPDATE calendar_events SET start_dt = ?2, end_dt = ?3 WHERE id = ?1",
+            params![
+                id,
+                parsed.start.map(|time| time.to_rfc3339()),
+                parsed.end.map(|time| time.to_rfc3339())
+            ],
+        )?;
+        write_prepared(tx, account, &event.calendar_id, &id, range, built)?;
         last = id;
     }
     tx.execute(
@@ -653,6 +664,21 @@ fn read_page(
     Ok(page)
 }
 
+fn read_outside_row(
+    row: &rusqlite::Row<'_>,
+    person: Option<&str>,
+) -> Result<Option<(String, Schedule)>> {
+    let event = super::row_to_event(row)?;
+    let zone: Option<String> = row.get(9)?;
+    let raw = event.document()?;
+    if let Some(person) = person
+        && !item_addresses(&raw)?.iter().any(|value| address(value) == person)
+    {
+        return Ok(None);
+    }
+    Ok(Some((event.id, Schedule::read(&raw, zone.as_deref())?)))
+}
+
 fn read_outside_window(
     conn: &Connection,
     account: i32,
@@ -685,19 +711,13 @@ fn read_outside_window(
             break;
         }
         let Some(row) = rows.next()? else { break };
-        let event = super::row_to_event(row)?;
-        let zone: Option<String> = row.get(9)?;
-        let raw = event.document()?;
-        if let Some(person) = &person
-            && !item_addresses(&raw)
-                .unwrap_or_default()
-                .iter()
-                .any(|value| address(value) == *person)
-        {
-            continue;
-        }
-        let Ok(schedule) = Schedule::read(&raw, zone.as_deref()) else {
-            continue;
+        let (id, schedule) = match read_outside_row(row, person.as_deref()) {
+            Ok(Some(found)) => found,
+            Ok(None) => continue,
+            Err(_) => {
+                limited = true;
+                continue;
+            }
         };
         let found = expand_until(
             &schedule,
@@ -712,15 +732,15 @@ fn read_outside_window(
         }
         for occurrence in found.occurrences {
             let original = occurrence.original_local_start;
-            let key = (occurrence.instant, event.id.as_str(), original.as_str());
+            let key = (occurrence.instant, id.as_str(), original.as_str());
             if anchor.is_some_and(|anchor| key <= anchor) {
                 continue;
             }
             occurrences.insert(
-                (occurrence.instant, event.id.clone(), original.clone()),
+                (occurrence.instant, id.clone(), original.clone()),
                 (
                     IndexedOccurrence {
-                        id: event.id.clone(),
+                        id: id.clone(),
                         original_local_start: original,
                         instant: occurrence.instant,
                         end: occurrence.end,
