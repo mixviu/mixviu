@@ -31,18 +31,20 @@ fn display_name($name,$fallback="")
   return if $name=="" then $fallback else grapheme_substr($name,0,120) end
 end
 -- A contact that came in over CardDAV can keep its address and name outside the
--- JSContact fields. Without a list of properties the server gives those too.
+-- JSContact fields, where only maild's own Contact/get shows them. A server
+-- without it leaves the contact as it is.
 fn older_addresses($entry,$session,$cards,$batch,$transport)
   $bare=map(filter($cards,fn($card)=$card.kind!="group" and len(keys($card.emails ?? {}))==0),fn($card)=$card.id)
   $found={};$at=0
-  while $at<min(len($bare),1000)
-    $ids=slice($bare,$at,$at+$batch)
-    $page=$protocol.call($entry,$session,"ContactCard/get",{ids:$ids},$transport)
-    if $page.accountId!=$session.account or type($page.list)!="list" then raise("SERVER","Invalid contacts list.") end
-    for $card in $page.list
-      if contains($ids,$card.id) then $found[$card.id]={email:$card.email,name:$card.full_name} end
+  try
+    while $at<min(len($bare),1000)
+      $ids=slice($bare,$at,$at+$batch)
+      for $card in $protocol.call($entry,$session,"Contact/get",{ids:$ids},$transport).list ?? []
+        if contains($ids,$card.id) then $found[$card.id]={email:$card.email,name:$card.fullName ?? $card.full_name} end
+      end
+      $at=$at+$batch
     end
-    $at=$at+$batch
+  catch $unknown
   end
   return map($cards,fn($card)=with_older($card,$found[$card.id]))
 end

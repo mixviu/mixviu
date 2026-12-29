@@ -63,19 +63,22 @@ composer_suggest_typed("test","bcc")
 composer_suggest_completed({window:"test",ticket:$first.ticket},[{name:"Wrong",emails:["ni@example.com"]}])
 equal(map($composers.test.suggest.items,fn($r)=$r.name),["Nina"])
 -- Contacts from a phone: the address and name stand outside the JSContact fields.
-$asked=[]
+$asked=[];$no_older=false
 $server_cards=fn($packet)
   $call=$packet.methodCalls[0];$args=$call[1]
-  push($asked,$args.properties!=nil)
+  push($asked,$call[0])
   $plain=[{id:"new",uid:"new",name:{full:"New Card"},emails:{a:{address:"new@example.com"}}},{id:"old",uid:"old"},{id:"g",uid:"g",kind:"group",name:{full:"Team"},members:{new:true}}]
   $body=if $call[0]=="ContactCard/query" then {accountId:"server",ids:["new","old","g"],total:3}
-    elif $args.properties!=nil then {accountId:"server",state:"1",list:$plain}
-    else {accountId:"server",state:"1",list:[{id:"old",uid:"old",email:"old@example.com",full_name:"Old Card"}]} end
+    elif $call[0]=="ContactCard/get" then {accountId:"server",state:"1",list:$plain}
+    else {accountId:"server",state:"1",list:[{id:"old",uid:"old",email:"old@example.com",fullName:"Old Card"}]} end
+  if $no_older and $call[0]=="Contact/get" then return {status:200,body:json_encode({methodResponses:[["error",{type:"unknownMethod"},$call[2]]]})} end
   return {status:200,body:json_encode({methodResponses:[[$call[0],$body,$call[2]]]})}
 end
 $read=require("contact-cache.mix").read_cards({},$session,{},$server_cards).cards
 equal(map($read,fn($c)=[$c.name.full,map(values($c.emails ?? {}),fn($e)=$e.address)]),[["New Card",["new@example.com"]],["Old Card",["old@example.com"]],["Team",[]]])
-equal($asked,[false,true,false])
+equal($asked,["ContactCard/query","ContactCard/get","Contact/get"])
+$no_older=true
+equal(len(require("contact-cache.mix").read_cards({},$session,{},$server_cards).cards),3)
 -- Before an account has connected it has no session.
 equal(require("contact-cache.mix").supported(nil),false)
 $wire_sessions={}
