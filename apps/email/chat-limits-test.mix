@@ -150,6 +150,39 @@ equal(current().detached,true)
 answer_ok({list:[row("c",400,400)]})
 answer_sync(400)
 equal([current().detached,len(current().lines),chat_last()],[false,100,400])
+-- Not while an answer is on its way, for it can name a newer line; nor after a read of one failed.
+fn held($last)
+  scrolled_up($last)
+  $s.panes[$s.active].detached=true
+  $s.panes[$s.active].upper=$last
+end
+held(400)
+notice(0,"chat")
+go({kind:"scroll",at_bottom:true,at_top:false})
+equal(current().detached,true)
+answer_ok({chatId:"c",pages:[],meta:{list:[row("c",401,401)]}})
+equal([current().detached,shown().has_newer],[true,true])
+held(400)
+notice(0,"chat")
+go({kind:"scroll",at_bottom:true,at_top:false})
+answer_ok({chatId:"c",pages:[],meta:{list:[row("c",400,400)]}})
+equal([current().detached,shown().has_newer],[false,false])
+held(400)
+$s.panes[$s.active].meta.newestSeq=400
+notice(401)
+fail()
+equal([running(),shown().has_newer],[nil,true])
+go({kind:"scroll",at_bottom:true,at_top:false})
+equal(current().detached,true)
+answer_details(400)
+equal([current().detached,shown().has_newer],[false,false])
+-- A chat that is gone has nothing newer either.
+held(400)
+notice(0,"chat")
+fail()
+notice(0,"chat")
+answer_ok({chatId:"c",pages:[],meta:{list:[]}})
+equal([current().gone,current().unsure],[true,false])
 -- A newer line that is deleted again is no longer newer.
 scrolled_up(400)
 $s.panes[$s.active].detached=true

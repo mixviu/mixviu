@@ -106,8 +106,10 @@ fn behind($p)
   return $p.detached==true and ($p.unsure==true or max(($p.meta ?? {}).newestSeq ?? 0,$p.seen ?? 0)>last($p))
 end
 -- At the end of a held place, with nothing after it: that is the end of the chat, so the pane is live again.
+-- Only when nothing is asked or waits to be asked: any answer can name a newer line.
 fn caught_up($p)
-  return $p.detached and $p.match==nil and $p.loaded and $p.scan==nil and not $p.reload and not behind($p)
+  $quiet=$p.running==nil and $p.scan==nil and not $p.reload and $p.meta_due!=true and len(keys($p.events))==0
+  return $p.detached and $p.match==nil and $p.loaded and $quiet and not behind($p)
 end
 fn merge_lines($old,$fresh)
   $rows={}
@@ -135,6 +137,7 @@ fn came($p,$what)
   return $p
 end
 fn meta($p,$row)
+  $p.unsure=false
   $p.gone=$row==nil
   if $p.gone then
     $p.available=false
@@ -528,7 +531,6 @@ fn apply_meta($p,$body,$ids=nil)
   if $row!=nil then
     $shape.row($row,true)
     $shape.need($row.id==$p.id)
-    $p.unsure=false
     $pending=$p.pending ?? {}
     if $row.stuck!=nil and $row.kind!="group" and not $shape.waits($row.stuck) and $pending.lineId!=$row.stuck.lineId then
       $p.events[to_string($row.stuck.seq)]=true
@@ -664,7 +666,7 @@ fn refused($p,$q,$code)
     $p=missed($p,"page","Couldn’t refresh the chat.")
   elif $q.purpose!="read" then
     -- Scrolling asks for an older page again. News that got lost takes a whole new page.
-    if $q.purpose=="meta" and $p.detached then $p.unsure=true end
+    if contains(["meta","events"],$q.purpose) and $p.detached then $p.unsure=true end
     $what=if $q.purpose=="meta" then "details" elif contains(["before","fill"],$q.purpose) then "older" else "page" end
     $p=missed($p,$what,"Couldn’t load the chat.")
   end
