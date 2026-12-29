@@ -295,6 +295,156 @@ async fn props_generation(c: &VerifiedConnection) -> i64 {
         .expect("numeric lifecycle.generation")
 }
 
+const SLEEP_HANDLERS: &str = r#"
+$TRACE = env("REL_TRACE")
+$RELEASE = env("REL_STATE")
+on HELP kind "intent"
+  reply(0, json_encode({shadow: "HELP"}))
+end
+on QUIT
+  reply(0, json_encode({shadow: "QUIT"}))
+end
+on RELOAD
+  reply(0, json_encode({shadow: "RELOAD"}))
+end
+on rel.state kind "query"
+  reply(0, json_encode({ordinary: true}))
+end
+fn wait_asleep()
+  append_file($TRACE, "asleep\n")
+  while not exists($RELEASE)
+    sleep(0.05)
+  end
+  append_file($TRACE, "awake\n")
+end
+"#;
+
+fn boot_sleep(dir: &Dir, broker: &Broker, body: &str) -> Citizen {
+    let node_conf = dir.write("node.conf.mix", &node_conf_text(broker));
+    let script = dir.write("svc.mix", &format!("{SLEEP_HANDLERS}{body}"));
+    Citizen::spawn(
+        Path::new(env!("CARGO_BIN_EXE_mix")),
+        dir,
+        &node_conf,
+        &script,
+    )
+}
+
+async fn call_during_sleep(c: &VerifiedConnection, command: &str) -> Value {
+    tokio::time::timeout(HARD, call(c, command, json!({})))
+        .await
+        .expect("reply while sleep is held")
+        .unwrap_or_else(|err| panic!("{command}: {err}"))
+}
+
+async fn assert_sleep_help(c: &VerifiedConnection) {
+    let help = call_during_sleep(c, "HELP").await;
+    let commands = help.as_array().unwrap_or_else(|| panic!("HELP: {help}"));
+    let descriptor = |name| commands.iter().find(|item| item["name"] == name).unwrap();
+    assert_eq!(descriptor("HELP")["read_only"], true);
+    assert_eq!(descriptor("rel.state")["read_only"], true);
+}
+
+#[tokio::test]
+async fn reserved_help_during_sleep_at_startup() {
+    let _g = lock().await;
+    let dir = Dir::new("sleep-startup");
+    let broker = Broker::start();
+    let _citizen = boot_sleep(&dir, &broker, "wait_asleep()\n");
+    let c = connect(&broker).await;
+    wait_trace(&dir, "asleep", HARD);
+    assert_sleep_help(&c).await;
+}
+
+#[tokio::test]
+async fn reserved_help_during_sleep_in_reload_init() {
+    let _g = lock().await;
+    let dir = Dir::new("sleep-reload");
+    let broker = Broker::start();
+    let _citizen = boot_sleep(&dir, &broker, "");
+    let c = connect(&broker).await;
+    wait_service(&c, &dir, HARD).await;
+    dir.write("svc.mix", &format!("{SLEEP_HANDLERS}wait_asleep()\n"));
+    assert_eq!(call_during_sleep(&c, "RELOAD").await["reloading"], true);
+    wait_trace(&dir, "asleep", HARD);
+    assert_sleep_help(&c).await;
+    dir.write("state", "");
+    wait_trace(&dir, "awake", HARD);
+}
+
+#[tokio::test]
+async fn reserved_help_during_sleep_in_async_handler() {
+    let _g = lock().await;
+    let dir = Dir::new("sleep-handler");
+    let broker = Broker::start();
+    let _citizen = boot_sleep(
+        &dir,
+        &broker,
+        "on rel.hold async\n  reply(0, json_encode({started: true}))\n  wait_asleep()\nend\n",
+    );
+    let c = connect(&broker).await;
+    wait_service(&c, &dir, HARD).await;
+    assert_eq!(call_during_sleep(&c, "rel.hold").await["started"], true);
+    wait_trace(&dir, "asleep", HARD);
+    assert_sleep_help(&c).await;
+    dir.write("state", "");
+    wait_trace(&dir, "awake", HARD);
+}
+
+#[tokio::test]
+async fn ordinary_command_during_sleep_at_startup() {
+    let _g = lock().await;
+    let dir = Dir::new("sleep-ordinary");
+    let broker = Broker::start();
+    let _citizen = boot_sleep(&dir, &broker, "wait_asleep()\n");
+    let c = connect(&broker).await;
+    wait_trace(&dir, "asleep", HARD);
+    assert_eq!(call_during_sleep(&c, "rel.state").await["ordinary"], true);
+}
+
+#[tokio::test]
+async fn reload_during_sleep_waits_for_the_pump() {
+    let _g = lock().await;
+    let dir = Dir::new("sleep-reload-action");
+    let broker = Broker::start();
+    let _citizen = boot_sleep(&dir, &broker, "wait_asleep()\n");
+    let c = connect(&broker).await;
+    wait_trace(&dir, "asleep", HARD);
+    dir.write(
+        "svc.mix",
+        &format!(
+            "{SLEEP_HANDLERS}on lifecycle.commit\n  append_file($TRACE, \"committed\\n\")\nend\n"
+        ),
+    );
+    assert_eq!(call_during_sleep(&c, "RELOAD").await["reloading"], true);
+    assert_eq!(trace(&dir), "asleep\n");
+    dir.write("state", "");
+    wait_trace(&dir, "committed", HARD);
+    assert_eq!(trace(&dir), "asleep\nawake\ncommitted\n");
+}
+
+#[tokio::test]
+async fn quit_during_sleep_survives_a_failed_reload() {
+    let _g = lock().await;
+    let dir = Dir::new("sleep-quit-action");
+    let broker = Broker::start();
+    let mut citizen = boot_sleep(&dir, &broker, "");
+    let c = connect(&broker).await;
+    wait_service(&c, &dir, HARD).await;
+    dir.write(
+        "svc.mix",
+        &format!("{SLEEP_HANDLERS}wait_asleep()\nraise(\"FAIL\", \"failed init\")\n"),
+    );
+    assert_eq!(call_during_sleep(&c, "RELOAD").await["reloading"], true);
+    wait_trace(&dir, "asleep", HARD);
+    assert_eq!(call_during_sleep(&c, "QUIT").await, json!({}));
+    assert!(citizen.child.try_wait().unwrap().is_none());
+    dir.write("state", "");
+    wait_stderr(&dir, "reload reverted", HARD);
+    assert!(citizen.wait_exit(HARD).success());
+    assert_eq!(trace(&dir), "asleep\nawake\n");
+}
+
 // ── the citizen under test ───────────────────────────────────────────────
 
 const NORMAL_LEGACY: &str = r#"["sleep", "600"]"#;
