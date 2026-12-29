@@ -346,7 +346,7 @@ fn long_option_shapes_report_command_not_found() {
 /// same line — and the spawn failure still reports 127 with the command
 /// named. An empty file carries no result; the exit code tells the truth.
 #[test]
-fn long_option_redirect_leaves_no_result_file() {
+fn long_option_redirect_file_stays_empty() {
     let dir = temp_dir("longopt-redirect");
     let line = "nosuchcmd --x > out.txt";
     let out = Command::new(env!("CARGO_BIN_EXE_mix"))
@@ -392,21 +392,20 @@ fn spaced_dash_dash_stays_mix_trailing_is_a_command() {
     missing(&run_c(dir.path(), "nosuchcmd --"), "nosuchcmd --", "nosuchcmd");
 }
 
-/// Retention: a newline ends the comment's physical line — real Mix code
-/// may follow — so the glued-`--option` rule does not reach across it. A
-/// multi-line `-c` program whose first line is the option shape still runs
-/// its Mix code (the first line stays a discarded String + comment).
+/// Retention: an unquoted newline is a `;` in the shell parser, so a
+/// multi-line `-c` line over a bareword head is a shell command LIST —
+/// the semicolon-list guard routes it before the glued-`--option` rule
+/// is consulted, and round 2 changes nothing here. Every piece is
+/// attempted and fails at spawn: the first names the command, `print(1)`
+/// is never run as Mix, and stdout stays empty.
 #[test]
-fn multiline_program_with_option_first_line_still_runs() {
+fn multiline_program_with_option_first_line_is_a_shell_list() {
     let dir = temp_dir("multiline");
     let out = run_c(dir.path(), "nosuchcmd --x\nprint(1)");
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "stderr:\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "1\n");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(127), "stderr:\n{stderr}");
+    assert!(stderr.contains("nosuchcmd: No such file or directory"), "stderr:\n{stderr}");
+    assert!(out.stdout.is_empty(), "stdout must be empty, got: {:?}", out.stdout);
 }
 
 /// Retention: the shapes that already answered 127 before round 2 keep
@@ -429,11 +428,7 @@ fn round_two_retained_shapes_keep_reporting_127() {
     let out = run_c_with_system_path(dir.path(), line);
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(
-        out.status.code(),
-        Some(127),
-        "line: {line}\nstdout:\n{stdout}\nstderr:\n{stderr}"
-    );
+    assert_eq!(out.status.code(), Some(127), "line: {line}\nstdout:\n{stdout}\nstderr:\n{stderr}");
     assert_eq!(stdout, "a\n", "line: {line}\nstdout:\n{stdout}");
     assert!(
         stderr.contains("nosuchcmd: No such file or directory"),
