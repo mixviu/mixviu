@@ -63,7 +63,7 @@ pub(super) fn leaf(pattern: &str, path: &str, checked: Result<Value, Diagnostic>
             "scouts.<id>.goal" => "\"Summarise the mail\"",
             "scouts.<id>.model" => "\"local\" matching [a-z][a-z0-9-]{0,31}",
             "scouts.<id>.check" => return e,
-            _ => "[\"example.disk\"]",
+            _ => "[\"example.disk\"] with each segment matching [a-z][a-z0-9_-]*",
         };
         e.message.push_str(&format!(". Try {example}"));
         e
@@ -84,9 +84,16 @@ pub(super) fn leaf(pattern: &str, path: &str, checked: Result<Value, Diagnostic>
                 }
             }
         }
-        "scouts.<id>.actions.read" => {
-            if strings(&value).any(|name| name.ends_with(".execute")) {
-                return Err(error(path, "Reads cannot use *.execute. Name a query, e.g. example.disk"));
+        "scouts.<id>.actions.read" | "scouts.<id>.actions.approve" => {
+            for name in strings(&value) {
+                if name == "notify.action" || ["scout.", "agent.", "settings.", "comp.input.", "comp.confirm."]
+                    .iter().any(|prefix| name.starts_with(prefix))
+                {
+                    return Err(error(path, &format!("Scouts cannot name {name}. Use an allowed command, e.g. example.disk")));
+                }
+                if pattern.ends_with(".read") && name.ends_with(".execute") {
+                    return Err(error(path, "Reads cannot use *.execute. Name a query, e.g. example.disk"));
+                }
             }
         }
         _ => {}

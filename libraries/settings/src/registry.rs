@@ -950,6 +950,7 @@ fn validate_after(values: &Values, changes: &Values) -> Result<(), Vec<Diagnosti
 
 /// The bounded pattern families: (family, placeholder segment index, limit).
 const FAMILIES: &[(&str, usize, usize)] = &[
+    ("scouts", 1, 32),
     ("displays", 1, 16),
     ("wallpaper.outputs", 2, 16),
     ("input.tablet", 2, 16),

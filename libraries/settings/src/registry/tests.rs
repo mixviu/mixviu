@@ -187,10 +187,10 @@ pub(crate) fn sample_batch(def: &KeyDef) -> Vec<(String, Value)> {
             ("scouts.disk-low.check".into(), sample(&Kind::ScoutCheck, None)),
         ];
         match path.as_str() {
-            "scouts.disk-low.schedule.every_s" => {
+            "scouts.disk-low.schedule.every_s" | "scouts.disk-low.subscriptions" => {
                 batch[2].1["read"] = json!({"verb":"example.disk"});
                 batch.push(("scouts.disk-low.actions.read".into(), json!(["example.disk"])));
-                batch.push((path, json!(60)));
+                batch.push(("scouts.disk-low.schedule.every_s".into(), json!(60)));
             }
             _ if !batch.iter().any(|(key, _)| key == &path) => {
                 batch.push((path, sample(&def.kind, def.default_value(&[]).as_ref())));
@@ -237,9 +237,8 @@ fn every_stored_registry_path_is_settable_and_resettable() {
             assert!(written.contains_key(&path), "{path}: stored");
         }
         validate(&written).unwrap();
-        if matches!(def.path, "scouts.<id>.title" | "scouts.<id>.check" | "scouts.<id>.subscriptions") {
-            // This sample has no timer. Removing a required leaf alone
-            // would leave a partial definition.
+        if matches!(def.path, "scouts.<id>.title" | "scouts.<id>.check") {
+            // Required leaves can only be reset with their companions.
             assert!(apply(&written, &Values::new(), std::slice::from_ref(&path)).is_err());
             let reset: Vec<_> = written.keys().cloned().collect();
             let nulls = reset.iter().map(|k| (k.clone(), Value::Null)).collect();
@@ -273,9 +272,6 @@ fn a_value_equal_to_its_default_is_not_stored() {
         if let Some(default) = m.default_value().filter(|d| !d.is_null()) {
             if path.starts_with("scouts.") {
                 let mut changes: Values = sample_batch(def).into_iter().collect();
-                if path.ends_with(".subscriptions") {
-                    changes.extend(sample_batch(lookup("scouts.disk-low.schedule.every_s").unwrap().def));
-                }
                 changes.insert(path.clone(), default);
                 assert!(!apply(&Values::new(), &changes, &[]).unwrap().contains_key(&path));
                 continue;
