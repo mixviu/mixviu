@@ -563,9 +563,11 @@ fn read_page(
     let person = filter.person.as_deref().map(address);
     page.recurrence_limited = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM calendar_item_index i JOIN calendar_events e ON e.id = i.event_id
-         WHERE i.generation = ?1 AND i.expansion = 'limit' AND e.account_id = ?2
+         WHERE i.generation = ?1 AND i.expansion IN ('limit', 'unsupportedRule') AND e.account_id = ?2
          AND (?3 IS NULL OR e.calendar_id = ?3)
-         AND (?4 IS NULL OR EXISTS (SELECT 1 FROM calendar_item_person p WHERE p.event_id = e.id AND p.account_id = e.account_id AND p.address = ?4)))",
+         AND (?4 IS NULL OR EXISTS (SELECT 1 FROM calendar_item_person p WHERE p.event_id = e.id AND p.account_id = e.account_id AND p.address = ?4)
+              OR (i.expansion = 'unsupportedRule' AND NOT EXISTS (
+                  SELECT 1 FROM calendar_item_person p WHERE p.event_id = e.id AND p.account_id = e.account_id))))",
         params![range.generation, account, calendar, person], |row| row.get(0),
     )?;
     if filter.after.is_none() && filter.before.is_none() {

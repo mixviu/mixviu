@@ -166,6 +166,30 @@ async fn calendar_unreadable_rows_do_not_block_rebuild_query_or_get() {
 }
 
 #[tokio::test]
+async fn calendar_indexed_window_reports_unreadable_items() {
+    let (_dir, db, calendar) = setup().await;
+    let now = datetime::Utc::now();
+    let start = (now + datetime::Duration::hours(1)).to_rfc3339();
+    let id = Uuid::new_v4();
+    let broken = json!({(ical::RAW_ICAL_KEY):"BEGIN:VCALENDAR\r\nBROKEN\r\nEND:VCALENDAR\r\n"});
+    db.conn.lock().unwrap().execute(
+        "INSERT INTO calendar_events(id,calendar_id,account_id,uid,data,start_dt)
+         VALUES(?1,?2,1,'broken',?3,?4)",
+        rusqlite::params![id.to_string(),calendar.to_string(),broken.to_string(),start],
+    ).unwrap();
+    let created = event_set(&db, 1, json!({"create":{"good":{"calendarId":calendar,"start":start}}})).await.unwrap();
+    let good = &created["created"]["good"]["id"];
+    let query = json!({"filter":{"after":now.to_rfc3339(),"before":(now + datetime::Duration::days(1)).to_rfc3339()}});
+    let page = query_ready(&db, query.clone()).await;
+    assert_eq!(page["recurrenceLimited"], true);
+    assert_eq!(page["ids"], json!([good]));
+    let mut person = query;
+    person["filter"]["person"] = json!("guest@example.org");
+    let page = query_ready(&db, person).await;
+    assert_eq!(page["recurrenceLimited"], true);
+}
+
+#[tokio::test]
 async fn calendar_refuses_writes_without_start_or_with_invalid_fields() {
     let (_dir, db, calendar) = setup().await;
     for (item, reason) in [
