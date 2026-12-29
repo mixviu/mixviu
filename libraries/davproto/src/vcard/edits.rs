@@ -131,8 +131,17 @@ fn apply_delta(old: &Value, new: &Value, target: &mut Value, complete: bool) {
     match (old.as_object(), new.as_object(), target.as_object_mut()) {
         (Some(old), Some(new), Some(target)) => {
             if complete {
-                for key in old.keys() {
+                for (key, value) in old {
                     if !new.contains_key(key) {
+                        if key == "components"
+                            && let (Some(before), Some(existing)) =
+                                (value.as_array(), target.get_mut(key).and_then(Value::as_array_mut))
+                        {
+                            merge_components(before, &[], existing);
+                            if !existing.is_empty() {
+                                continue;
+                            }
+                        }
                         target.remove(key);
                     }
                 }
@@ -208,6 +217,7 @@ pub fn merge_dav_edit(
     complete: bool,
 ) -> anyhow::Result<()> {
     let old = parse_vcf(previous)?.data;
+    let legacy_view = Version::of(previous) == Some(Version::V3);
     let target = stored
         .as_object_mut()
         .ok_or_else(|| anyhow::anyhow!("invalid stored card"))?;
@@ -278,6 +288,12 @@ pub fn merge_dav_edit(
                 let key = originals[i].0;
                 let mut value = original[key].clone();
                 apply_delta(prior, item, &mut value, complete);
+                if prop == "ADR" && legacy_view
+                    && replaced_numbered_street(prior, item, &original[key])
+                    && let Some(parts) = value["components"].as_array_mut()
+                {
+                    parts.retain(|part| part["kind"] != "number");
+                }
                 items.insert(key.clone(), value);
             } else {
                 let key = loop {
@@ -308,6 +324,19 @@ pub fn merge_dav_edit(
     };
     target.insert(RAW_VCARD_KEY.into(), rewritten.into());
     Ok(())
+}
+
+fn replaced_numbered_street(before: &Value, after: &Value, stored: &Value) -> bool {
+    fn streets(address: &Value) -> impl Iterator<Item = &Value> {
+        address["components"].as_array().into_iter().flatten().filter(|part| part["kind"] == "name")
+    }
+    if streets(before).eq(streets(after)) || !stored["components"].as_array().is_some_and(|parts| parts.iter().any(|part| part["kind"] == "number")) {
+        return false;
+    }
+    property_lines("ADR", stored)
+        .and_then(|line| Some(project_property(&ContentLine::parse(&line)?, Version::V3)))
+        .and_then(|line| Some(parse_item(&ContentLine::parse(&line)?, "full")))
+        .is_some_and(|projected| streets(before).eq(streets(&projected)))
 }
 
 pub fn preserve_unmapped(previous: &str, incoming: &str) -> String {
@@ -706,6 +735,18 @@ pub fn patch_card(raw: &str, old: &Value, new: &Value) -> anyhow::Result<String>
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn changing_a_combined_street_drops_the_old_visible_number() {
+        let raw = "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:a\r\nFN:Test\r\nN:;;;;\r\nADR:;;123 Main St;Town;;;;;;;Main St;123;;;;;;\r\nEND:VCARD\r\n";
+        let view = crate::vcard::convert_version(raw, Version::V3);
+        let mut data = parse_vcf(raw).unwrap().data;
+        let incoming = parse_vcf(&view.replace("123 Main St", "456 New St")).unwrap();
+        merge_dav_edit(&mut data, &view, &incoming.data, true).unwrap();
+        assert_eq!(data["addresses"]["default"]["components"], json!([
+            {"kind":"locality","value":"Town"}, {"kind":"name","value":"456 New St"}
+        ]));
+    }
 
     #[test]
     fn name_edits_keep_the_selected_headers_and_other_variants() {
