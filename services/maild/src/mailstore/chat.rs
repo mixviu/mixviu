@@ -549,7 +549,7 @@ impl SqliteMailStore {
                         .prepare(
                             "SELECT DISTINCT json_extract(i.sender,'$.account'),i.chat_id
                     FROM mail_chat_line_info i JOIN mail_chat_lines l USING(chat_id,seq)
-                    WHERE l.mine=1 AND l.state='waiting'",
+                    WHERE l.mine=1 AND (l.state='waiting' OR EXISTS(SELECT 1 FROM mail_chat_withdrawals w WHERE w.chat_id=i.chat_id AND w.seq=i.seq))",
                         )
                         .map_err(sql)?;
                     for row in stmt

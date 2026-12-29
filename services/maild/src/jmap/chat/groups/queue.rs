@@ -359,6 +359,8 @@ impl Home {
         };
         let mut waiting = false;
         for id in chats {
+            self.finish_proposals(account,&id);
+            let _=self.withdraw_pending(account,&id);
             let lane = self.store.groups.lane(account);
             let result = self.routes_in_lane(account, &id);
             drop(lane);
@@ -529,7 +531,9 @@ impl Home {
                 if self.park(route) {
                     return Ok((false, quiet));
                 }
-                let (waiting, filed) = self.forward(
+                let (waiting, filed) = if p.chat.peer_key.is_empty(){
+                    self.forward_group(*account,key,id,p.seq,&p.actor,&p.sent,p.hash.as_deref(),p.revision,p.event.is_some())?
+                }else{self.forward(
                     *account,
                     key,
                     &p.chat,
@@ -538,7 +542,7 @@ impl Home {
                     &p.sent,
                     p.hash.as_deref(),
                     quiet,
-                )?;
+                )?};
                 if waiting {
                     return Ok((!self.park(route), quiet));
                 }

@@ -59,6 +59,7 @@ impl Home{
      state.greeting=false;
      let Some(v)=v else{return Ok(())};
      state.known=v["session"].as_str().map(String::from);
+     state.legacy=state.known.is_none();
      state.asked=state.known.clone();
      state.unsure=false;
    }

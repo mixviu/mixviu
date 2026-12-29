@@ -409,6 +409,7 @@ impl Session {
             home.online(&node);
             // Whatever it asks, the node is back.
             let body = body?;
+            if body["v"]==1 && command=="maild.peer.withdraw" && body.get("line").is_some(){return home.withdraw(&node,&local,&body).map_err(|_|"invalid")}
             if body["v"]==1 && body["kind"]=="group" {
                 return home.mesh_handle(&command,body,&node,&local).map_err(|e|match e.to_string().as_str(){"bounds"=>"bounds","differentRequest"=>"differentRequest",_=>"invalid"});
             }
@@ -623,22 +624,7 @@ impl Home {
         }
         let (target, full, _claim) = {
             let db = self.conn()?;
-            db.execute(
-                "DELETE FROM chat_peer_rate WHERE received<=?1",
-                [now - 60_000],
-            )?;
-            if db.query_row(
-                "SELECT count(*) FROM chat_peer_rate WHERE sender=?1 AND received>?2",
-                params![wire.from.key, now - 60_000],
-                |r| r.get::<_, i64>(0),
-            )? >= 60
-            {
-                return Ok(too_many());
-            }
-            db.execute(
-                "INSERT INTO chat_peer_rate(sender,received) VALUES(?1,?2)",
-                params![wire.from.key, now],
-            )?;
+            if !mesh::budget(&db,&wire,now)?{return Ok(too_many())}
             // Before the target is looked at, so the time taken tells nothing.
             if !allowed {
                 return Ok(result("later", "notAllowed"));
@@ -704,6 +690,10 @@ impl Home {
         #[cfg(test)]
         hold_once("size");
         let _lane = self.store.groups.lane(target.account);
+        let binding=body.get("for").is_some();
+        let note=(chat.id.clone(),chat.peer_key.clone(),line.clone(),to.to_string());
+        if let Some(reply)=self.stale("maild.peer.line",&body){return Ok(reply)}
+        if binding && let Some(code)=self.noted(&note){return Ok(result("dropped",&code))}
         if self
             .store
             .chat_receipt(target.account, &chat, &chat.peer_key, &line)?
@@ -722,6 +712,7 @@ impl Home {
         if raw.len() > self.store.max_message_size
             || (target.quota > 0 && raw.len() as u64 > target.quota)
         {
+            if binding{self.note(note,"tooLarge")}
             return Ok(result("dropped", "tooLarge"));
         }
         checkpoint("peer-before-file");

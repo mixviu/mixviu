@@ -27,6 +27,7 @@ mod failures;
 mod random;
 mod review;
 mod timing;
+mod mesh;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "child process of the node tests"]
@@ -321,7 +322,7 @@ fn login() -> String {
         .into()
 }
 
-async fn pair() -> Result<(Node, Node, tempfile::TempDir)> {
+async fn fixture(three:bool) -> Result<(Vec<Node>,tempfile::TempDir)> {
     let root = tempfile::tempdir_in("/tmp")?;
     fs::set_permissions(root.path(), fs::Permissions::from_mode(0o711))?;
     let mut signer = Command::new("mix");
@@ -332,10 +333,12 @@ async fn pair() -> Result<(Node, Node, tempfile::TempDir)> {
         ))
         .arg(root.path());
     let mut nodes = Vec::new();
-    for (name, other, ip) in [
+    let mut hosts=vec![
         ("alpha", "beta", "127.0.0.2"),
         ("beta", "alpha", "127.0.0.3"),
-    ] {
+    ];
+    if three {hosts.push(("gamma","alpha","127.0.0.4"))}
+    for (name,other,ip) in hosts {
         let port = TcpListener::bind((ip, 0))?.local_addr()?.port();
         signer.arg(port.to_string());
         nodes.push(Node {
@@ -351,6 +354,10 @@ async fn pair() -> Result<(Node, Node, tempfile::TempDir)> {
         });
     }
     anyhow::ensure!(signer.status()?.success(), "fixture signing failed");
+    Ok((nodes,root))
+}
+async fn pair() -> Result<(Node, Node, tempfile::TempDir)> {
+    let (mut nodes,root)=fixture(false).await?;
     let mut b = nodes.pop().unwrap();
     let mut a = nodes.pop().unwrap();
     tokio::try_join!(a.broker(), b.broker())?;

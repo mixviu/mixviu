@@ -53,12 +53,15 @@ impl Home {
         command: &str,
         body: Value,
     ) -> Result<Value, &'static str> {
+        let mesh=body["kind"]=="group";
         let key = body["to"][0].as_str().unwrap_or_default().to_owned();
         let person_address = body["address"].as_str().unwrap_or_default().to_owned();
         let answer = tokio::runtime::Handle::current()
             .block_on(self.exchange(node, command, body))
             .and_then(|value| {
-                let valid = match command {
+                let valid = value["error"]=="session" || match command {
+                    "maild.peer.withdraw"=>matches!(value["state"].as_str(),Some("filed"|"noted")),
+                    "maild.peer.line" if mesh=>value["state"].is_string(),
                     "maild.peer.line" => line_answer(&value, &key).is_some(),
                     "maild.peer.person" => serde_json::from_value::<Person>(json!({
                         "key":value["key"], "email":person_address, "name":value["name"]
@@ -187,7 +190,7 @@ impl Home {
         .unwrap_or(Err("away"))
     }
 
-    pub(in crate::jmap::chat) fn find_person(
+    pub(in crate::jmap::chat::groups) fn find_person(
         &self,
         sender: &Member,
         address: &str,
@@ -511,7 +514,7 @@ impl Home {
         checkpoint("flight");
         let reply = match blocked {
             Some((_, code)) => Err(code),
-            None => self.call_peer(node.unwrap_or_default(), "maild.peer.line", body),
+            None => self.bound(node.unwrap_or_default(),"maild.peer.line",body,||Ok(self.store.read_chat(account,|db|db.query_row("SELECT EXISTS(SELECT 1 FROM mail_chat_attempts WHERE chat_id=?1 AND member_key=?2 AND seq=?3 AND flight=?4)",params![id,key,seq,flight],|r|r.get(0)).map_err(sql))?)).map_err(|e|match e.to_string().as_str(){"removed"=>"removed","away"=>"away","update"=>"update","notAllowed"=>"notAllowed","rate"=>"rate",_=>"later"}),
         };
         checkpoint("receipt");
         let (state, reason) = if let Some(outcome) = blocked {

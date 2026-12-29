@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! A home owns the snapshot. Only committed records can make dividers.
 use super::*;
+mod author;
+mod delivery;
+mod withdraw;
 mod lists;
+pub(super) use delivery::budget;
 mod restore;
 use lists::*;
 use restore::heard;
@@ -197,7 +201,7 @@ impl Home {
  }
 }
 #[derive(Default)]
-struct Neighbour { known:Option<String>, asked:Option<String>, unsure:bool, greeting:bool }
+struct Neighbour { legacy:bool, known:Option<String>, asked:Option<String>, unsure:bool, greeting:bool }
 pub(super) struct Process {
  id:String,
  peers:HashMap<String,Neighbour>,
@@ -218,6 +222,7 @@ impl Home{
  pub(super) fn mesh_handle(&self,cmd:&str,b:Value,caller:&str,local:&str)->Result<Value>{
     let g:Group=serde_json::from_value(b["group"].clone())?;
     match cmd{
+     "maild.peer.line"=>self.receive_group(&g,b,caller,local),
      "maild.peer.change"=>{
        let p:Proposal=serde_json::from_value(b["request"].clone())?;
        if g.id()!=p.group.id()|| !p.valid(&self.rule(),caller,local){return Ok(json!({"error":"actor"}))}

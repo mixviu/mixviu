@@ -448,7 +448,7 @@ impl SqliteMailStore {
                          WHERE chat_id=?1 AND seq=?2 AND tries>0
                          -- An earlier try can still arrive after a final refusal.
                          AND NOT (tries=1 AND (reason IS 'tooLarge' OR reason IS 'gone'))",params![id,seq]).map_err(sql)?!=0;
-                    if uncertain {Some("mayHaveArrived")}else if delivered || changed {Some("delivered")}else{
+                    if uncertain {tx.tx().execute("INSERT OR IGNORE INTO mail_chat_withdrawals SELECT chat_id,seq,member_key FROM mail_chat_attempts WHERE chat_id=?1 AND seq=?2 AND reason='mayHaveArrived'",params![id,seq]).map_err(sql)?;Some("mayHaveArrived")}else if delivered || changed {Some("delivered")}else{
                         if let Some(item)=item {
                             let item=item_id(&item)?;
                             for (mailbox,_,_) in tx.item_memberships(&item)?{tx.remove_membership(&item,&mailbox)?;}
