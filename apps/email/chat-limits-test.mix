@@ -26,6 +26,16 @@ fn scrolled_up($last)
   $s.panes[$s.active].lines=rows(1,$last)
   $s.panes[$s.active].new_edge=$last
 end
+fn answer_sync($last)
+  while running()!=nil and running().purpose=="sync"
+    $from=running().args.after
+    answer_ok(page("c",rows($from+1,min($last,$from+100)),$last,$from+100<$last))
+  end
+end
+fn answer_details($newest)
+  notice(0,"chat")
+  answer_ok({chatId:"c",pages:[],meta:{list:[row("c",$newest,$newest)]}})
+end
 scrolled_up(290)
 arrive(291,340)
 equal([len(current().lines),chat_last(),current().upper,current().detached],[301,301,301,true])
@@ -146,6 +156,25 @@ for $i=0 to 3 answer_ok(page("c",rows($i*100+1,$i*100+100),500,true)) end
 equal([current().detached,current().upper,len(keys(current().arrivals)),shown().has_newer],[true,400,0,true])
 go({kind:"scroll",at_bottom:true,at_top:false})
 equal([current().detached,shown().has_newer],[true,true])
+
+-- A flood behind a held place, and the details can't be read: nobody knows what follows, so it isn't the end.
+scrolled_up(400)
+$s.panes[$s.active].detached=true
+$s.panes[$s.active].upper=400
+answer_details(400)
+equal(shown().has_newer,false)
+notice(500,"lines")
+fail()
+answer_sync(400)
+equal([current().detached,running(),shown().has_newer],[true,nil,true])
+go({kind:"scroll",at_bottom:true,at_top:false})
+equal([current().detached,shown().has_newer],[true,true])
+-- Details that do arrive settle it.
+go({kind:"scroll",at_bottom:false,at_top:false})
+answer_details(400)
+equal(shown().has_newer,false)
+go({kind:"scroll",at_bottom:true,at_top:false})
+equal([current().detached,chat_last()],[false,400])
 
 -- Lines I send while scrolled up count towards the limit as well. The jump to the end makes the pane live.
 scrolled_up(300)

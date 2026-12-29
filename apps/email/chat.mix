@@ -95,9 +95,10 @@ fn hold_place($p)
   end
   return $p
 end
--- Whether the chat goes on after a held place. The count of new lines has a limit, so it can't tell.
+-- Whether the chat goes on after a held place. The count of new lines has a limit, so it can't tell. When the
+-- details could not be read nobody knows, and the reader is told so rather than shown an end that may not be one.
 fn behind($p)
-  return $p.detached==true and max(($p.meta ?? {}).newestSeq ?? 0,$p.seen ?? 0)>last($p)
+  return $p.detached==true and ($p.unsure==true or max(($p.meta ?? {}).newestSeq ?? 0,$p.seen ?? 0)>last($p))
 end
 -- At the end of a held place, with nothing after it: that is the end of the chat, so the pane is live again.
 fn caught_up($p)
@@ -492,6 +493,7 @@ fn apply_page($p,$r,$q)
       $p=drop_arrivals($p,$p.new_edge)
     elif $q.purpose=="tail" then
       $p.detached=false
+      $p.unsure=false
       $p.seen=last($p)
       $p.jump=$p.jump+1
       $p.arrivals={}
@@ -528,6 +530,7 @@ fn apply_meta($p,$body,$ids=nil)
   if $row!=nil then
     $shape.row($row,true)
     $shape.need($row.id==$p.id)
+    $p.unsure=false
     $pending=$p.pending ?? {}
     if $row.stuck!=nil and $row.kind!="group" and not $shape.waits($row.stuck) and $pending.lineId!=$row.stuck.lineId then
       $p.events[to_string($row.stuck.seq)]=true
@@ -663,6 +666,7 @@ fn refused($p,$q,$code)
     $p=missed($p,"page","Couldn’t refresh the chat.")
   elif $q.purpose!="read" then
     -- Scrolling asks for an older page again. News that got lost takes a whole new page.
+    if $q.purpose=="meta" and $p.detached then $p.unsure=true end
     $what=if $q.purpose=="meta" then "details" elif contains(["before","fill"],$q.purpose) then "older" else "page" end
     $p=missed($p,$what,"Couldn’t load the chat.")
   end
