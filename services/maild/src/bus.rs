@@ -327,6 +327,12 @@ pub fn command_manifest() -> Vec<::bus::CommandDescriptor> {
             false,
         ),
         CommandDescriptor::new(
+            "maild.queue.scheduled",
+            &["after", "limit"],
+            "Read the scheduled mail count, next release and audit history",
+            true,
+        ),
+        CommandDescriptor::new(
             "maild.sieve.list",
             &["account"],
             "List account Sieve scripts",
@@ -871,6 +877,8 @@ async fn dispatch_loop(
             } else {
                 caller_required()
             }
+        } else if cmd.command == "maild.queue.scheduled" {
+            scheduled_queue(cmd, &db).await
         } else if cmd.command == "maild.submit" {
             if let Some(actor) = submission_actor(cmd, caller) {
                 submission::dispatch(
@@ -983,6 +991,28 @@ async fn dispatch_attachment(
 #[derive(serde::Deserialize)]
 pub struct QueueCancelRequest {
     pub id: i64,
+}
+
+async fn scheduled_queue(cmd: &IncomingCommand, db: &crate::db::Db) -> (u8, String) {
+    #[derive(serde::Deserialize)]
+    struct Request {
+        #[serde(default)]
+        after: i64,
+        limit: Option<i64>,
+    }
+    let result = async {
+        anyhow::ensure!(cmd.from.is_empty(), "Scheduled mail audit requires an operator session");
+        let args = try_resolve_args(cmd).map_err(anyhow::Error::msg)?;
+        let request: Request = serde_json::from_value(args)?;
+        anyhow::ensure!(request.after >= 0, "after must be non-negative");
+        crate::jmap::submission::scheduled::operator_status(
+            db, request.after, request.limit.unwrap_or(50).clamp(1, 200),
+        ).await
+    }.await;
+    match result {
+        Ok(value) => (0, value.to_string()),
+        Err(error) => (10, serde_json::json!({"error":error.to_string()}).to_string()),
+    }
 }
 
 async fn cancel_queue(

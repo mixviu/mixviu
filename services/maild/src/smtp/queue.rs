@@ -327,7 +327,7 @@ pub(crate) async fn enqueue_transaction<T: Send + 'static>(
         let mut conn = conn
             .lock()
             .map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let (result, queued) = insert(&tx)?;
         tx.commit()?;
         if queued {
@@ -347,7 +347,6 @@ pub(crate) fn enqueue_entry(
     local: Option<(i32, &str)>,
     error: Option<&str>,
 ) -> Result<i64> {
-    let to_addrs_json = serde_json::to_string(to_addrs)?;
     let blob_hash_hex = mds::blob::hex(&blob_hash);
     let retired_path: Option<String> = tx.query_row(
             "SELECT cas_path FROM smtp_cancel_payload WHERE blob_hash=?1 AND cas_path IS NOT NULL ORDER BY audit_id DESC LIMIT 1",
@@ -356,6 +355,59 @@ pub(crate) fn enqueue_entry(
         retired_path.is_none_or(|p| std::path::Path::new(&p).is_file()),
         "payload cancelled before enqueue; store it again"
     );
+    insert_entry(tx, from_addr, to_addrs, Some(&blob_hash_hex), submission, local, error)
+}
+
+pub(crate) fn enqueue_scheduled(
+    tx: &rusqlite::Transaction<'_>,
+    from: &str,
+    recipients: &[String],
+    submission: Uuid,
+    local: Option<(i32, &str)>,
+) -> Result<i64> {
+    let id = insert_entry(tx, from, recipients, None, Some(submission), local, None)?;
+    tx.execute("INSERT INTO scheduled_queue_links(queue_id,payload_id) VALUES(?1,?2)",
+        params![id, submission.to_string()])?;
+    Ok(id)
+}
+
+pub(crate) async fn scheduled_payload(db: &Db, queue_id: i64) -> Result<Option<Vec<u8>>> {
+    let conn = db.conn.clone();
+    tokio::task::spawn_blocking(move || -> Result<_> {
+        let conn = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        Ok(conn.query_row(
+            "SELECT p.data FROM scheduled_queue_links l JOIN scheduled_queue_payloads p ON p.id=l.payload_id
+             WHERE l.queue_id=?1", [queue_id], |r| r.get(0),
+        ).optional()?)
+    }).await?
+}
+
+pub(crate) async fn enqueue_scheduled_redirect(
+    db: &Db, key: Uuid, from: &str, to: &str, bytes: Vec<u8>,
+) -> Result<()> {
+    let from = from.to_owned();
+    let to = [to.to_owned()];
+    enqueue_transaction(db, move |tx| {
+        if tx.execute("INSERT OR IGNORE INTO scheduled_redirects(id) VALUES(?1)", [key.to_string()])? == 0 {
+            return Ok(((), false));
+        }
+        tx.execute("INSERT INTO scheduled_queue_payloads(id,data) VALUES(?1,?2)", params![key.to_string(),bytes])?;
+        let id = insert_entry(tx, &from, &to, None, None, None, None)?;
+        tx.execute("INSERT INTO scheduled_queue_links(queue_id,payload_id) VALUES(?1,?2)", params![id,key.to_string()])?;
+        Ok(((), true))
+    }).await
+}
+
+fn insert_entry(
+    tx: &rusqlite::Transaction<'_>,
+    from_addr: &str,
+    to_addrs: &[String],
+    blob_hash_hex: Option<&str>,
+    submission: Option<Uuid>,
+    local: Option<(i32, &str)>,
+    error: Option<&str>,
+) -> Result<i64> {
+    let to_addrs_json = serde_json::to_string(to_addrs)?;
     tx.execute(
             "INSERT INTO smtp_queue (from_addr,to_addrs,blob_hash,local_account_id,next_retry,last_error,attempts) VALUES (?1,?2,?3,?4,CASE WHEN ?5 IS NULL THEN datetime('now') ELSE datetime('now','+1 minute') END,?5,CASE WHEN ?5 IS NULL THEN 0 ELSE 1 END)",
             params![from_addr, to_addrs_json, blob_hash_hex,local.as_ref().map(|l| l.0),error],
@@ -672,20 +724,33 @@ pub(crate) async fn deliver_local(
     from: &str,
     to: &str,
 ) -> Result<&'static str> {
-    use mds::{Mds, Tags};
+    use mds::Mds;
     let account = crate::db::account::get_by_id(&db.conn, account_id)
         .await?
         .ok_or_else(|| anyhow::anyhow!("recipient {account_id} no longer exists"))?;
     let ms = store.clone();
     let data = tokio::task::spawn_blocking(move || ms.mds().get_blob(&blob_hash)).await??;
-    let data = crate::sieve::delivery::stamp_spam(&data, "UNKNOWN", 0.0);
+    deliver_local_bytes(db, store, &account, &data, from, to, None).await
+}
+
+pub(crate) async fn deliver_local_bytes(
+    db: &Db,
+    store: &Arc<crate::mailstore::SqliteMailStore>,
+    account: &crate::db::account::Account,
+    data: &[u8],
+    from: &str,
+    to: &str,
+    key: Option<Uuid>,
+) -> Result<&'static str> {
+    use mds::Tags;
+    let data = crate::sieve::delivery::stamp_spam(data, "UNKNOWN", 0.0);
     let target =
-        super::inbound::local_filter_target(db, store, account_id, from, to, &data).await?;
-    crate::sieve::delivery::deliver(
+        super::inbound::local_filter_target(db, store, account.id, from, to, &data).await?;
+    crate::sieve::delivery::deliver_with_key(
         db,
         store,
         crate::sieve::delivery::Delivery {
-            account: &account,
+            account,
             from,
             to,
             data: &data,
@@ -697,6 +762,7 @@ pub(crate) async fn deliver_local(
             smtp_reject: false,
             routing: None,
         },
+        key,
     )
     .await?;
     Ok(LOCAL_DELIVERED_REPLY)

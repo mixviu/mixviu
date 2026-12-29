@@ -16,10 +16,36 @@ use crate::mailstore::{MailStore, SqliteMailStore};
 use crate::smtp::{envelope::valid_address, queue};
 use crate::submission_guard::{self, Refusal};
 
+mod release;
+pub(crate) use release::run;
+#[cfg(test)]
+mod tests;
+
 const KIND: &str = "EmailSubmission";
 pub(crate) const MAX_DELAY: i64 = 365 * 24 * 3600;
 const MAX_HELD: i64 = 200;
 const MAX_RECIPIENTS: usize = 1000;
+
+pub(crate) async fn operator_status(db: &Db, after: i64, limit: i64) -> Result<Value> {
+    let conn = db.conn.clone();
+    tokio::task::spawn_blocking(move || -> Result<_> {
+        let conn = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let tx = conn.unchecked_transaction()?;
+        let (held, next): (i64, Option<i64>) = tx.query_row(
+            "SELECT count(*), MIN(CASE WHEN hold_reason IS NULL THEN due_ms END)
+             FROM scheduled_submissions WHERE phase='held'",
+            [], |r| Ok((r.get(0)?,r.get(1)?)),
+        )?;
+        let history = tx.prepare(
+            "SELECT seq,id,action,at_ms,due_ms,reason FROM scheduled_submission_history
+             WHERE seq>?1 ORDER BY seq DESC LIMIT ?2",
+        )?.query_map(params![after,limit], |r| {
+            Ok(json!({"seq":r.get::<_,i64>(0)?,"id":r.get::<_,String>(1)?,"action":r.get::<_,String>(2)?,
+                "at":utc_date(r.get(3)?),"sendAt":utc_date(r.get(4)?),"reason":r.get::<_,Option<String>>(5)?}))
+        })?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(json!({"held":held,"nextSendAt":next.map(utc_date),"history":history}))
+    }).await?
+}
 
 pub(crate) fn utc_date(ms: i64) -> String {
     DateTime::from_timestamp_millis(ms)

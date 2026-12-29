@@ -883,6 +883,7 @@ mod tests {
             overrides_rt.clone(),
             Arc::new(OnceLock::new()),
             crate::vtoken::VtokenStore::for_tests(),
+            Default::default(),
         )
         .unwrap();
         accounts_lock
@@ -1133,6 +1134,7 @@ mod tests {
             overrides_rt.clone(),
             Arc::new(OnceLock::new()),
             crate::vtoken::VtokenStore::for_tests(),
+            Default::default(),
         )
         .unwrap();
         accounts_lock

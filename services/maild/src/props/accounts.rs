@@ -532,6 +532,7 @@ pub struct AccountsHooks {
     aliases_store: Arc<OnceLock<Arc<dyn PropertyStore>>>,
     /// Read on create: a mailbox must not take over a token address.
     vtokens: Arc<VtokenStore>,
+    scheduled_wake: Arc<tokio::sync::Notify>,
 }
 
 impl AccountsHooks {
@@ -541,6 +542,7 @@ impl AccountsHooks {
         overrides_runtime: Arc<Runtime>,
         aliases_store: Arc<OnceLock<Arc<dyn PropertyStore>>>,
         vtokens: Arc<VtokenStore>,
+        scheduled_wake: Arc<tokio::sync::Notify>,
     ) -> Self {
         Self {
             db_conn,
@@ -548,6 +550,7 @@ impl AccountsHooks {
             overrides_runtime,
             aliases_store,
             vtokens,
+            scheduled_wake,
         }
     }
 
@@ -680,6 +683,7 @@ impl HookHandler for AccountsHooks {
             // credential stops authenticating on Basic surfaces at once (rather than
             // lingering up to the 30s cache TTL). Cheap; account deletes are rare.
             crate::auth::basic::clear_verify_cache();
+            self.scheduled_wake.notify_one();
             let email = ctx.key.key.clone();
             let overrides_ns = crate::props::account_overrides::namespace_name();
             let key = RecordKey::collection(overrides_ns, email.clone());
@@ -965,6 +969,7 @@ pub fn register(
     overrides_runtime: Arc<Runtime>,
     aliases_store: Arc<OnceLock<Arc<dyn PropertyStore>>>,
     vtokens: Arc<VtokenStore>,
+    scheduled_wake: Arc<tokio::sync::Notify>,
 ) -> Result<Arc<Runtime>> {
     let hooks = Hooks::new(AccountsHooks::new(
         db_conn,
@@ -972,6 +977,7 @@ pub fn register(
         overrides_runtime,
         aliases_store,
         vtokens,
+        scheduled_wake,
     ));
     let spec = spec(hooks);
     store
@@ -1201,6 +1207,7 @@ mod tests {
             overrides_rt.clone(),
             Arc::new(OnceLock::new()),
             VtokenStore::for_tests(),
+            Default::default(),
         )
         .unwrap();
         accounts_lock

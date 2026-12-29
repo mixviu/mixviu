@@ -1,0 +1,384 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+use super::*;
+use crate::jmap::{AppState, StateChange};
+use crate::mailstore::{EmailImport, MailboxRole};
+use std::{collections::BTreeMap, time::Duration};
+
+const LATE_MS: i64 = 24 * 3600 * 1000;
+const MISSED: &str = "Release time missed by more than 24 hours. Cancel or choose another time.";
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Outcome {
+    Released,
+    Missed,
+    Refused,
+    Skipped,
+}
+
+struct Pending {
+    id: Uuid,
+    account: i32,
+    due: i64,
+    from: String,
+    recipients: Vec<String>,
+    snapshot: Vec<u8>,
+}
+
+async fn due_submission(db: &Db, now: i64) -> Result<Option<Pending>> {
+    let conn = db.conn.clone();
+    tokio::task::spawn_blocking(move || -> Result<_> {
+        let conn = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let row = conn.query_row(
+            "SELECT h.id,h.account_id,h.due_ms,s.envelope_from,s.envelope_to,h.snapshot
+             FROM scheduled_submissions h JOIN email_submissions s USING(id)
+             WHERE h.phase='held' AND h.hold_reason IS NULL AND h.due_ms<=?1
+             ORDER BY h.due_ms,h.id LIMIT 1",
+            [now], |r| Ok((r.get::<_, String>(0)?, r.get(1)?, r.get(2)?, r.get(3)?,
+                r.get::<_, String>(4)?, r.get(5)?)),
+        ).optional()?;
+        row.map(|(id, account, due, from, recipients, snapshot)| Ok(Pending {
+            id:id.parse()?, account, due, from, recipients:serde_json::from_str(&recipients)?, snapshot,
+        })).transpose()
+    }).await?
+}
+
+struct Routes {
+    local: BTreeMap<i32, (String, Vec<String>)>,
+    remote: Vec<String>,
+    bytes: Vec<u8>,
+}
+
+async fn routes(state: &AppState, pending: &Pending, owner: &str) -> Result<Routes> {
+    validate_message(&pending.from, &pending.recipients, pending.snapshot.len(), state.db.scheduled_max_size)?;
+    authorize(&state.aliases_runtime, &pending.from, &pending.snapshot, owner).await?;
+    let mut local = BTreeMap::<_, (_, Vec<_>)>::new();
+    let mut remote = Vec::new();
+    for recipient in &pending.recipients {
+        let targets = crate::props::aliases::recipient_accounts(&state.aliases_runtime, &state.db.conn, recipient).await?;
+        if targets.is_empty() {
+            remote.push(recipient.clone());
+        }
+        for account in targets {
+            local.entry(account.id).or_insert_with(|| (account.email, Vec::new())).1.push(recipient.clone());
+        }
+    }
+    let (clean, _) = crate::smtp::headers::strip_own_results(&pending.snapshot, state.mailstore.authserv_id());
+    let bytes = crate::sieve::delivery::strip_headers(&clean, |name| {
+        name.eq_ignore_ascii_case("Bcc") || name.eq_ignore_ascii_case("Resent-Bcc")
+    });
+    Ok(Routes {local, remote, bytes})
+}
+
+fn refusal(error: anyhow::Error) -> Result<String> {
+    let reason = match error.downcast_ref::<Refusal>() {
+        Some(Refusal::Recipient) => "An envelope recipient is no longer allowed",
+        Some(Refusal::Rate) => "Send rate exceeded at release",
+        None => match error.downcast_ref::<Rejected>() {
+            Some(Rejected(value)) => value["description"].as_str().unwrap_or("Submission refused"),
+            None => return Err(error),
+        }
+    };
+    Ok(reason.into())
+}
+
+pub(super) async fn release_due(
+    state: &AppState,
+    clock: impl Fn() -> i64 + Send + 'static,
+) -> Result<Outcome> {
+    let now = clock();
+    let Some(pending) = due_submission(&state.db, now).await? else {
+        return Ok(Outcome::Skipped);
+    };
+    let account = pending.account;
+    let owner = crate::db::account::get_by_id(&state.db.conn, account).await?;
+    let Some(owner) = owner else { return Ok(Outcome::Skipped) };
+    let routes = if now - pending.due <= LATE_MS {
+        Some(routes(state, &pending, &owner.email).await)
+    } else {
+        None
+    };
+    let (outcome, state_token) = queue::enqueue_transaction(&state.db, move |tx| {
+        let now = clock();
+        let id = pending.id.to_string();
+        let due = pending.due;
+        // The write acquires SQLite's writer lock before reading admission
+        // state. Stop, account deletion and release contend on the same row.
+        let claimed = tx.execute(
+            "UPDATE scheduled_submissions SET phase='released'
+             WHERE id=?1 AND phase='held' AND hold_reason IS NULL AND due_ms<=?2",
+            params![id, now],
+        )?;
+        if claimed == 0 {
+            return Ok(((Outcome::Skipped, None), false));
+        }
+        let (outcome, queued) = if now - due > LATE_MS {
+            tx.execute(
+                "UPDATE scheduled_submissions SET phase='held',hold_reason=?2 WHERE id=?1",
+                params![id, MISSED],
+            )?;
+            history(tx, &id, "refused", now, due, Some("missed release time"))?;
+            (Outcome::Missed, false)
+        } else {
+            let Some(routes) = routes else {
+                // Wall time moved back into the delivery window while we
+                // were checking it. Roll the claim back and route afresh.
+                tx.execute("UPDATE scheduled_submissions SET phase='held' WHERE id=?1", [&id])?;
+                return Ok(((Outcome::Skipped, None), false));
+            };
+            let checked = routes.and_then(|routes| {
+                let still_owner: bool = tx.query_row(
+                    "SELECT email=?2 FROM accounts WHERE id=?1",
+                    params![account, owner.email], |r| r.get(0),
+                )?;
+                if !still_owner {
+                    return Err(reject("forbiddenToSend", "Submitting account identity changed").into());
+                }
+                submission_guard::reserve_on(tx, account, &pending.recipients, now / 1000, 1)?;
+                Ok(routes)
+            });
+            tx.execute("UPDATE email_submissions SET undo_status='final' WHERE id=?1", [&id])?;
+            match checked {
+                Ok(routes) => {
+                    tx.execute("INSERT INTO scheduled_queue_payloads(id,data) VALUES(?1,?2)", params![id,routes.bytes])?;
+                    for (target, (email, recipients)) in routes.local {
+                        queue::enqueue_scheduled(tx, &pending.from, &recipients, pending.id, Some((target, &email)))?;
+                    }
+                    if !routes.remote.is_empty() {
+                        queue::enqueue_scheduled(tx, &pending.from, &routes.remote, pending.id, None)?;
+                    }
+                    history(tx, &id, "released", now, due, None)?;
+                    (Outcome::Released, true)
+                }
+                Err(error) => {
+                    let reason = refusal(error)?;
+                    tx.execute("UPDATE scheduled_submissions SET phase='refused',snapshot=NULL,hold_reason=?2 WHERE id=?1",
+                        params![id,reason])?;
+                    history(tx, &id, "refused", now, due, Some(&reason))?;
+                    let notice_id = -tx.last_insert_rowid();
+                    let reply = format!("550 5.7.1 {reason}");
+                    for recipient in pending.recipients {
+                        queue::record_local(tx, pending.id, &recipient, "", None, "bounced", &reply)?;
+                        tx.execute(
+                            "INSERT INTO smtp_ndr_intent(queue_id,recipient,from_addr,error) VALUES(?1,?2,?3,?4)",
+                            params![notice_id,recipient,owner.email,reply],
+                        )?;
+                    }
+                    (Outcome::Refused, true)
+                }
+            }
+        };
+        let token = changelog::record_tx(tx, account, KIND, pending.id, "updated")?;
+        Ok(((outcome, Some(token)), queued))
+    }).await?;
+    if let Some(token) = state_token {
+        let _ = state.state_tx.send(StateChange::single(account, KIND.into(), token.to_string()));
+    }
+    Ok(outcome)
+}
+
+struct SentWork {
+    id: Uuid,
+    account: i32,
+    source: ItemId,
+    snapshot: Vec<u8>,
+    filing: Filing,
+}
+
+pub(super) async fn finish_filing(state: &AppState) -> Result<()> {
+    let conn = state.db.conn.clone();
+    let work = tokio::task::spawn_blocking(move || -> Result<_> {
+        let conn = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let row = conn.query_row(
+            "SELECT h.id,h.account_id,s.email_id,h.snapshot,h.filing
+             FROM scheduled_submissions h JOIN email_submissions s USING(id)
+             WHERE h.phase='released' AND h.snapshot IS NOT NULL ORDER BY h.id LIMIT 1",
+            [], |r| Ok((r.get::<_,String>(0)?,r.get(1)?,r.get::<_,String>(2)?,r.get(3)?,r.get::<_,String>(4)?)),
+        ).optional()?;
+        row.map(|(id,account,source,snapshot,filing)| Ok(SentWork {
+            id:id.parse()?,account,source:ItemId(source.parse()?),snapshot,filing:serde_json::from_str(&filing)?,
+        })).transpose()
+    }).await??;
+    let Some(work) = work else { return Ok(()) };
+    let id = work.id;
+    file_sent(state, work).await?;
+    queue::enqueue_transaction(&state.db, move |tx| {
+        tx.execute("UPDATE scheduled_submissions SET snapshot=NULL WHERE id=?1", [id.to_string()])?;
+        Ok(((),false))
+    }).await
+}
+
+async fn file_sent(state: &AppState, work: SentWork) -> Result<()> {
+    if matches!(work.filing, Filing::None) {
+        return Ok(());
+    }
+    let SentWork {id, account, source, snapshot, filing} = work;
+    let store = state.mailstore.clone();
+    let destroy = matches!(filing, Filing::Destroy);
+    let legacy = matches!(filing, Filing::Sent);
+    let email = tokio::task::spawn_blocking(move || -> Result<_> {
+        let hash = store.put_blob(&snapshot)?;
+        let existing = match store.get_email(account, source) {
+            Ok(record) if record.blob_hash == hash => Some(record),
+            Ok(_) => None,
+            Err(error) if error.to_string().starts_with("email not found") => None,
+            Err(error) => return Err(error),
+        };
+        if destroy || (!legacy && existing.is_some()) {
+            return Ok(existing.map(|record| record.id));
+        }
+        let Some(sent) = store.mailbox_by_role(account, MailboxRole::Sent)? else {
+            return Ok(None);
+        };
+        if let Some(record) = existing {
+            if record.mailbox_ids == [sent] {
+                return Ok(Some(source));
+            }
+            if record.mailbox_ids.len() == 1 {
+                store.move_email(account, source, sent)?;
+                return Ok(Some(source));
+            }
+        }
+        let message = mail_parser::MessageParser::default().parse(&snapshot)
+            .ok_or_else(|| anyhow::anyhow!("Scheduled message snapshot could not be parsed"))?;
+        let (item, _) = store.append_delivery(account, sent, EmailImport {
+            blob:hash,
+            envelope: crate::jmap::email::build_envelope(&message),
+            in_reply_to: crate::jmap::email::extract_in_reply_to(&message),
+            flags: mds::Flags(0),
+            tags: mds::Tags::new(),
+            received_at: Utc::now().timestamp_millis(),
+        }, Some(id))?;
+        Ok(Some(item))
+    }).await??;
+    let Some(item) = email else { return Ok(()) };
+    let args = match filing {
+        Filing::Update(patch) => json!({"update":{item.0.to_string():patch}}),
+        Filing::Destroy => json!({"destroy":[item.0.to_string()]}),
+        Filing::Sent | Filing::None => return Ok(()),
+    };
+    let result = crate::jmap::email::set(&state.db, &state.mailstore, account, args, &state.classifier).await?;
+    if !result["notUpdated"].is_null() || !result["notDestroyed"].is_null() {
+        tracing::warn!(submission=%id, "Scheduled submission's Email/set action was refused");
+    }
+    Ok(())
+}
+
+async fn next_work(db: &Db) -> Result<(Option<i64>, bool)> {
+    let conn = db.conn.clone();
+    tokio::task::spawn_blocking(move || -> Result<_> {
+        let conn = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        Ok(conn.query_row(
+            "SELECT (SELECT MIN(due_ms) FROM scheduled_submissions WHERE phase='held' AND hold_reason IS NULL),
+                    EXISTS(SELECT 1 FROM scheduled_submissions WHERE phase='released' AND snapshot IS NOT NULL)",
+            [], |r| Ok((r.get(0)?,r.get(1)?)),
+        )?)
+    }).await?
+}
+
+pub(crate) async fn run(state: Arc<AppState>) {
+    let timer = match RealtimeTimer::new() {
+        Ok(timer) => timer,
+        Err(error) => {
+            tracing::error!(%error,"Cannot start scheduled mail timer");
+            return;
+        }
+    };
+    loop {
+        if let Err(error) = run_step(&state, &timer).await {
+            tracing::error!(%error,"Scheduled submission work will retry");
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
+}
+
+async fn run_step(state: &AppState, timer: &RealtimeTimer) -> Result<()> {
+    let (next, filing) = next_work(&state.db).await?;
+    let now = Utc::now().timestamp_millis();
+    // A failing filing cannot prevent a due release.
+    if next.is_some_and(|due| due <= now) {
+        release_due(state, || Utc::now().timestamp_millis()).await?;
+        return Ok(());
+    }
+    if filing {
+        return finish_filing(state).await;
+    }
+    timer.arm(next)?;
+    match next {
+        Some(due) => tokio::select! {
+            result = timer.wait(due) => result?,
+            _ = state.db.scheduled_wake.notified() => {},
+        },
+        None => state.db.scheduled_wake.notified().await,
+    }
+    Ok(())
+}
+
+// Linux absolute realtime timers wake on clock steps and include suspended
+// time. Re-read UTC before committing a claim even after a timer wake.
+#[cfg(target_os = "linux")]
+struct RealtimeTimer(tokio::io::unix::AsyncFd<std::os::fd::OwnedFd>);
+
+#[cfg(target_os = "linux")]
+impl RealtimeTimer {
+    fn new() -> std::io::Result<Self> {
+        use std::os::fd::FromRawFd;
+        // SAFETY: on success timerfd_create returns a new owned descriptor.
+        let fd = unsafe { libc::timerfd_create(libc::CLOCK_REALTIME, libc::TFD_CLOEXEC | libc::TFD_NONBLOCK) };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(Self(tokio::io::unix::AsyncFd::new(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) })?))
+    }
+
+    fn arm(&self, due: Option<i64>) -> std::io::Result<()> {
+        use std::os::fd::AsRawFd;
+        let due = due.unwrap_or(0);
+        let time = libc::itimerspec {
+            it_interval: libc::timespec { tv_sec:0, tv_nsec:0 },
+            it_value: libc::timespec {tv_sec:due / 1000, tv_nsec:(due % 1000) * 1_000_000},
+        };
+        // SAFETY: time is initialised and the descriptor belongs to self.
+        let rc = unsafe { libc::timerfd_settime(
+            self.0.get_ref().as_raw_fd(), libc::TFD_TIMER_ABSTIME | libc::TFD_TIMER_CANCEL_ON_SET,
+            &time, std::ptr::null_mut(),
+        ) };
+        if rc < 0 {
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() != Some(libc::ECANCELED) {
+                return Err(error);
+            }
+            // The new deadline is armed even if the prior timer was canceled.
+        }
+        Ok(())
+    }
+
+    async fn wait(&self, _due: i64) -> std::io::Result<()> {
+        use std::os::fd::AsRawFd;
+        self.0.async_io(tokio::io::Interest::READABLE, |fd| {
+            let mut expirations = 0u64;
+            // SAFETY: owned fd, writable buffer of the required eight bytes.
+            let rc = unsafe { libc::read(fd.as_raw_fd(), (&mut expirations as *mut u64).cast(), 8) };
+            if rc < 0 {
+                let error = std::io::Error::last_os_error();
+                if error.raw_os_error() != Some(libc::ECANCELED) {
+                    return Err(error);
+                }
+            }
+            Ok(())
+        }).await
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+struct RealtimeTimer;
+
+#[cfg(not(target_os = "linux"))]
+impl RealtimeTimer {
+    fn new() -> std::io::Result<Self> { Ok(Self) }
+    fn arm(&self, _due: Option<i64>) -> std::io::Result<()> { Ok(()) }
+    async fn wait(&self, due: i64) -> std::io::Result<()> {
+        tokio::time::sleep(Duration::from_millis(due.saturating_sub(Utc::now().timestamp_millis()).max(0) as u64)).await;
+        Ok(())
+    }
+}

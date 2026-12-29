@@ -563,8 +563,20 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<(u
             continue;
         }
         let local_pending = queue::pending_local(&state.db.conn, entry.id).await?;
+        let scheduled = queue::scheduled_payload(&state.db, entry.id).await?;
         if let Some(account_id) = entry.local_account_id.filter(|_| !local_pending.is_empty()) {
-            let result = match entry.blob_hash {
+            let result = if let Some(data) = &scheduled {
+                match db::account::get_by_id(&state.db.conn, account_id).await? {
+                    Some(account) => queue::deliver_local_bytes(
+                        &state.db, &state.mailstore, &account, data,
+                        &entry.from_addr, &local_pending[0],
+                        Some(uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, &entry.id.to_be_bytes())),
+                    ).await,
+                    None => Err(PermanentFailure(
+                        "550 5.1.1 Local target account no longer exists".into(),
+                    ).into()),
+                }
+            } else { match entry.blob_hash {
                 Some(hash) => match db::account::get_by_id(&state.db.conn, account_id).await? {
                     Some(_) => {
                         queue::deliver_local(
@@ -583,7 +595,7 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<(u
                     .into()),
                 },
                 None => Err(anyhow::anyhow!("local retry has no blob hash")),
-            };
+            }};
             match result {
                 Ok(reply) => {
                     queue::local_result(&state.db.conn, entry.id, "delivered", reply).await?;
@@ -664,7 +676,7 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<(u
         // pre-migration in-flight rows that still carry only `blob_id`.
         // After Phase 6 retires `db::blob`, the fallback arm goes away
         // along with the `blob_id` column.
-        let data = match (&entry.blob_hash, entry.blob_id) {
+        let data = if scheduled.is_some() { scheduled } else { match (&entry.blob_hash, entry.blob_id) {
             (Some(hash), _) => {
                 let mds = state.mailstore.mds().clone();
                 let hash_owned = *hash;
@@ -730,7 +742,7 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<(u
                 .await?;
                 continue;
             }
-        };
+        }};
         let Some(data) = data else {
             tracing::error!(queue_id = entry.id, "Blob not found for queue entry");
             queue::mark_permanent_failure(&state.db.conn, entry.id, "blob not found").await?;

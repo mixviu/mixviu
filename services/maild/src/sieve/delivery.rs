@@ -224,9 +224,18 @@ pub async fn deliver(
     ms: &Arc<SqliteMailStore>,
     delivery: Delivery<'_>,
 ) -> Result<Option<ItemId>> {
+    deliver_with_key(db, ms, delivery, None).await
+}
+
+pub(crate) async fn deliver_with_key(
+    db: &Db,
+    ms: &Arc<SqliteMailStore>,
+    delivery: Delivery<'_>,
+    key: Option<uuid::Uuid>,
+) -> Result<Option<ItemId>> {
     let mut remaining = super::MAX_REDIRECTS;
     let hops = own_received(delivery.data, &db.sieve_hostname);
-    deliver_inner(db, ms, delivery, &mut remaining, hops).await
+    deliver_inner(db, ms, delivery, &mut remaining, hops, key).await
 }
 
 async fn deliver_inner(
@@ -235,6 +244,7 @@ async fn deliver_inner(
     delivery: Delivery<'_>,
     remaining: &mut usize,
     hops: usize,
+    key: Option<uuid::Uuid>,
 ) -> Result<Option<ItemId>> {
     let selected = plan(db, ms, &delivery).await;
     let mut plan = match selected {
@@ -416,7 +426,7 @@ async fn deliver_inner(
         }
     };
     let mut first = None;
-    for (target, flags, mut tags) in resolved {
+    for (index, (target, flags, mut tags)) in resolved.into_iter().enumerate() {
         // Content publishing tags may only survive a keep in the global
         // filter's original destination, never a user-selected fileinto.
         if target == delivery.default_mailbox {
@@ -431,18 +441,14 @@ async fn deliver_inner(
                 .parse(&data)
                 .ok_or_else(|| anyhow::anyhow!("parse message"))?;
             let hash = ms.mds().put_blob(&data)?;
-            Ok(ms
-                .create_email(
-                    id,
-                    target,
-                    hash,
-                    crate::jmap::email::build_envelope(&message),
-                    &crate::jmap::email::extract_in_reply_to(&message),
-                    flags,
-                    tags,
-                    datetime::Utc::now().timestamp_millis(),
-                )?
-                .0)
+            let message = crate::mailstore::EmailImport {
+                blob: hash,
+                envelope: crate::jmap::email::build_envelope(&message),
+                in_reply_to: crate::jmap::email::extract_in_reply_to(&message),
+                flags, tags, received_at: datetime::Utc::now().timestamp_millis(),
+            };
+            let key = key.map(|key| uuid::Uuid::new_v5(&key, format!("file:{index}").as_bytes()));
+            Ok(ms.append_delivery(id, target, message, key)?.0)
         })
         .await?;
         match item {
@@ -459,6 +465,7 @@ async fn deliver_inner(
         *remaining -= plan.redirects.len();
         let mut handled = first.is_some() || plan.discarded;
         for (destination, local) in redirects {
+            let redirect_key = key.map(|key| uuid::Uuid::new_v5(&key, destination.as_bytes()));
             let bytes = delivery.data;
             let result = async {
                 if let Some(account) = local {
@@ -501,6 +508,7 @@ async fn deliver_inner(
                         },
                         remaining,
                         hops + 1,
+                        redirect_key,
                     ))
                     .await?;
                 } else {
@@ -516,7 +524,7 @@ async fn deliver_inner(
                             || name.to_ascii_lowercase().starts_with("x-mix-spam-")
                             || name.to_ascii_lowercase().starts_with("x-mixos-spam-")
                     }));
-                    enqueue(db, ms, delivery.from, &destination, &outgoing).await?;
+                    enqueue(db, ms, delivery.from, &destination, &outgoing, redirect_key).await?;
                 }
                 Ok::<(), anyhow::Error>(())
             }
@@ -769,9 +777,14 @@ async fn enqueue(
     from: &str,
     to: &str,
     bytes: &[u8],
+    key: Option<uuid::Uuid>,
 ) -> Result<()> {
     let ms = ms.clone();
     let bytes = crate::smtp::headers::strip_own_results(bytes, ms.authserv_id()).0;
+    if let Some(key) = key {
+        crate::smtp::queue::enqueue_scheduled_redirect(db, key, from, to, bytes).await?;
+        return Ok(());
+    }
     let hash = tokio::task::spawn_blocking(move || ms.mds().put_blob(&bytes)).await??;
     // The existing queue worker performs normal per-domain DKIM signing.
     crate::smtp::queue::enqueue(db, from, &[to.to_string()], hash).await?;
