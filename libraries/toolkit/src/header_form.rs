@@ -55,6 +55,11 @@ pub fn row_of<R>(
     add: impl FnOnce(&mut Ui, egui::Id) -> R,
 ) -> R {
     ui.horizontal(|ui| {
+        // Without captions the fields start where everything else does.
+        if text.is_empty() && column == 0.0 {
+            let id = ui.id();
+            return add(ui, id);
+        }
         ui.spacing_mut().item_spacing.x = GAP;
         let label = ui
             .allocate_ui_with_layout(
