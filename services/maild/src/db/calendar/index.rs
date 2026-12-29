@@ -311,7 +311,12 @@ fn prepare_rebuild_row(
     let raw = event.document()?;
     let parsed = davproto::ical::parse_ics_in(&raw, zone.as_deref())?;
     let built = prepare(&raw, zone.as_deref(), range, deadline);
-    Ok(RebuildRow { event, parsed, built, needs_document })
+    Ok(RebuildRow {
+        event,
+        parsed,
+        built,
+        needs_document,
+    })
 }
 
 fn scan_batch(
@@ -351,7 +356,12 @@ fn scan_batch(
         if expired() && last != range.scanned {
             break;
         }
-        let RebuildRow { mut event, parsed, built, needs_document } = match rebuilt {
+        let RebuildRow {
+            mut event,
+            parsed,
+            built,
+            needs_document,
+        } = match rebuilt {
             Ok(rebuilt) => rebuilt,
             Err(error) => {
                 if row.get_ref(11)?.as_str().ok() != Some("unsupportedRule") {
@@ -363,7 +373,10 @@ fn scan_batch(
                     "",
                     &id,
                     range,
-                    Prepared { expanded: None, people: Vec::new() },
+                    Prepared {
+                        expanded: None,
+                        people: Vec::new(),
+                    },
                 )?;
                 last = id;
                 continue;
@@ -675,7 +688,9 @@ fn read_outside_row(
     let zone: Option<String> = row.get(9)?;
     let raw = event.document()?;
     if let Some(person) = person
-        && !item_addresses(&raw)?.iter().any(|value| address(value) == person)
+        && !item_addresses(&raw)?
+            .iter()
+            .any(|value| address(value) == person)
     {
         return Ok(None);
     }
@@ -986,22 +1001,38 @@ async fn calendar_outside_window_reads_documents_while_zone_rebuild_is_pending()
     );
     conn.execute(
         "INSERT INTO calendar_events(id,calendar_id,account_id,uid,data) VALUES('a',?1,1,'a',?2)",
-        params![calendar.to_string(), serde_json::json!({davproto::ical::RAW_ICAL_KEY: raw}).to_string()],
+        params![
+            calendar.to_string(),
+            serde_json::json!({davproto::ical::RAW_ICAL_KEY: raw}).to_string()
+        ],
     )
     .unwrap();
     let conn = Arc::new(Mutex::new(conn));
     let _active = Refresh::claim(&conn, 1).unwrap();
-    super::update_calendar(&conn, 1, calendar, &serde_json::json!({"timezone":"Asia/Tokyo"}))
-        .await
-        .unwrap();
+    super::update_calendar(
+        &conn,
+        1,
+        calendar,
+        &serde_json::json!({"timezone":"Asia/Tokyo"}),
+    )
+    .await
+    .unwrap();
 
-    let filter = Filter { after: Some(day - DAY), before: Some(day + DAY), ..Filter::default() };
+    let filter = Filter {
+        after: Some(day - DAY),
+        before: Some(day + DAY),
+        ..Filter::default()
+    };
     let page = query_index(&conn, 1, filter, None, 10).await.unwrap();
     assert!(!page.pending);
     assert_eq!(page.ids, ["a"]);
     assert_eq!(page.occurrences[0].instant, day - 9 * 3600);
 
-    let filter = Filter { after: Some(range.after), before: Some(range.after + DAY), ..Filter::default() };
+    let filter = Filter {
+        after: Some(range.after),
+        before: Some(range.after + DAY),
+        ..Filter::default()
+    };
     let page = query_index(&conn, 1, filter, None, 10).await.unwrap();
     assert!(page.pending);
     assert!(page.ids.is_empty());
@@ -1021,7 +1052,11 @@ fn calendar_query_joins_are_scoped_to_the_account() {
     range.ready = true;
     let day = range.before + 30 * DAY;
     let start = datetime::DateTime::<datetime::Utc>::from_timestamp(day, 0).unwrap();
-    for (id, account, calendar) in [("mine", 1, "ours"), ("other", 2, "theirs"), ("wrong-calendar", 1, "theirs")] {
+    for (id, account, calendar) in [
+        ("mine", 1, "ours"),
+        ("other", 2, "theirs"),
+        ("wrong-calendar", 1, "theirs"),
+    ] {
         let raw = format!(
             "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:{id}\r\nDTSTART:{}\r\nATTENDEE:mailto:a@example.org\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
             start.format("%Y%m%dT%H%M%SZ")
@@ -1034,14 +1069,22 @@ fn calendar_query_joins_are_scoped_to_the_account() {
     conn.execute_batch(
         "INSERT INTO calendar_item_person(event_id,address,account_id) VALUES
              ('mine','a@example.org',1), ('other','a@example.org',1);",
-    ).unwrap();
+    )
+    .unwrap();
     let deadline = Instant::now() + Duration::from_secs(1);
-    let person = Filter { person: Some("a@example.org".into()), ..Filter::default() };
+    let person = Filter {
+        person: Some("a@example.org".into()),
+        ..Filter::default()
+    };
     let page = read_page(&conn, 1, &range, &person, None, 10, deadline).unwrap();
     assert_eq!(page.ids, ["mine"]);
     assert_eq!(page.total, 1);
 
-    let outside = Filter { after: Some(day), before: Some(day + DAY), ..person };
+    let outside = Filter {
+        after: Some(day),
+        before: Some(day + DAY),
+        ..person
+    };
     let page = read_page(&conn, 1, &range, &outside, None, 10, deadline).unwrap();
     assert_eq!(page.ids, ["mine"]);
     assert_eq!(page.total, 1);
@@ -1050,7 +1093,9 @@ fn calendar_query_joins_are_scoped_to_the_account() {
 #[cfg(all(test, not(debug_assertions)))]
 #[test]
 fn calendar_outside_window_measures_one_item_at_all_document_limits() {
-    use davproto::ical::{MAX_ALARMS, MAX_COMPONENTS, MAX_GUESTS, MAX_ITEM_BYTES, MAX_RECURRENCE_DATES};
+    use davproto::ical::{
+        MAX_ALARMS, MAX_COMPONENTS, MAX_GUESTS, MAX_ITEM_BYTES, MAX_RECURRENCE_DATES,
+    };
     use std::fmt::Write;
 
     let dir = tempfile::tempdir().unwrap();
@@ -1059,7 +1104,8 @@ fn calendar_outside_window_measures_one_item_at_all_document_limits() {
     conn.execute_batch(
         "INSERT INTO accounts(id,email,password) VALUES(1,'a@example.org','unused');
          INSERT INTO calendars(id,account_id,name) VALUES('test',1,'Test');",
-    ).unwrap();
+    )
+    .unwrap();
     let range = window(&conn, 1).unwrap();
     let first = range.before + 30 * DAY;
     let stamp = |instant| {
@@ -1076,16 +1122,30 @@ fn calendar_outside_window_measures_one_item_at_all_document_limits() {
     for part in 0..zone_parts {
         writeln!(raw, "BEGIN:STANDARD\r\nDTSTART:{}\r\nTZOFFSETFROM:+0000\r\nTZOFFSETTO:+0000\r\nRRULE:FREQ=YEARLY\r", stamp(946_684_800 + part as i64 * 3600)).unwrap();
         for date in (part..zone_dates).step_by(zone_parts) {
-            writeln!(raw, "RDATE:{}\r", stamp(946_684_800 + (date + zone_parts) as i64 * 3600)).unwrap();
+            writeln!(
+                raw,
+                "RDATE:{}\r",
+                stamp(946_684_800 + (date + zone_parts) as i64 * 3600)
+            )
+            .unwrap();
         }
         raw.push_str("END:STANDARD\r\n");
     }
     writeln!(raw, "END:VTIMEZONE\r\nBEGIN:VEVENT\r\nUID:max\r\nDTSTAMP:20000101T000000Z\r\nDTSTART;TZID=Test/Custom:{}\r\nDURATION:PT1H\r", stamp(first)).unwrap();
     for date in 0..MAX_RECURRENCE_DATES - zone_dates {
-        writeln!(raw, "RDATE;TZID=Test/Custom:{}\r", stamp(first + 10 * DAY + date as i64 * 3600)).unwrap();
+        writeln!(
+            raw,
+            "RDATE;TZID=Test/Custom:{}\r",
+            stamp(first + 10 * DAY + date as i64 * 3600)
+        )
+        .unwrap();
     }
     for guest in 0..MAX_GUESTS {
-        writeln!(raw, "ATTENDEE;CN=Guest {guest}:mailto:person{guest}@example.org\r").unwrap();
+        writeln!(
+            raw,
+            "ATTENDEE;CN=Guest {guest}:mailto:person{guest}@example.org\r"
+        )
+        .unwrap();
     }
     for _ in 0..MAX_ALARMS {
         raw.push_str("BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT5M\r\nDESCRIPTION:Reminder\r\nEND:VALARM\r\n");
@@ -1123,7 +1183,11 @@ fn calendar_outside_window_measures_one_item_at_all_document_limits() {
     let conn = conn.lock().unwrap();
     let started = Instant::now();
     let page = read_page(&conn, 1, &range, &filter, None, 10, started + BATCH_TIME).unwrap();
-    eprintln!("maximum item under the accounts lock: {:?}, recurrenceLimited={}", started.elapsed(), page.recurrence_limited);
+    eprintln!(
+        "maximum item under the accounts lock: {:?}, recurrenceLimited={}",
+        started.elapsed(),
+        page.recurrence_limited
+    );
     assert!(!page.pending);
     assert!(page.recurrence_limited || page.ids == ["max"]);
 }

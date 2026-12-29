@@ -696,7 +696,8 @@ async fn read_events(
             parameters.push(&read_limit);
             "ORDER BY start_dt LIMIT ?2".to_owned()
         };
-        let sql = format!("SELECT {EVENT_COLUMNS} FROM calendar_events WHERE account_id = ?1 {filter}");
+        let sql =
+            format!("SELECT {EVENT_COLUMNS} FROM calendar_events WHERE account_id = ?1 {filter}");
         let mut stmt = conn.prepare(&sql)?;
         let mut rows = stmt.query(parameters.as_slice())?;
         let mut events = Vec::new();

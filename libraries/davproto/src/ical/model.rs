@@ -246,7 +246,10 @@ fn date_length(
 ) -> Result<()> {
     if kind != "VEVENT"
         || !matches!(
-            patch.get("start").and_then(WrittenTime::from_json).or(start),
+            patch
+                .get("start")
+                .and_then(WrittenTime::from_json)
+                .or(start),
             Some(WrittenTime::Date(_))
         )
     {
@@ -704,25 +707,38 @@ fn check_start_form_change(doc: &Document<'_>, master: &Component, patch: &Value
                 .is_some_and(|(name, _)| name.eq_ignore_ascii_case("UNTIL"))
         })
     };
-    let has_dates = master.properties.iter().any(|property| match property.name.as_str() {
-        "RRULE" => has_until(&property.value),
-        "RDATE" | "EXDATE" => true,
-        _ => false,
-    }) || patch.get("rule").and_then(Value::as_str).is_some_and(has_until)
+    let has_dates = master
+        .properties
+        .iter()
+        .any(|property| match property.name.as_str() {
+            "RRULE" => has_until(&property.value),
+            "RDATE" | "EXDATE" => true,
+            _ => false,
+        })
+        || patch
+            .get("rule")
+            .and_then(Value::as_str)
+            .is_some_and(has_until)
         || ["added", "excluded"].into_iter().any(|field| {
-            patch.get(field).and_then(Value::as_array).is_some_and(|dates| !dates.is_empty())
+            patch
+                .get(field)
+                .and_then(Value::as_array)
+                .is_some_and(|dates| !dates.is_empty())
         });
     let incompatible = |time| matches!(time, WrittenTime::Date(_)) != new_is_date;
     let has_exceptions = doc.items().any(|component| {
         component.property("RECURRENCE-ID").is_some()
-            && ["RECURRENCE-ID", "DTSTART"].into_iter().any(|name| {
-                time_property(component, name).is_some_and(incompatible)
-            })
-    }) || patch.get("changes").and_then(Value::as_object).is_some_and(|changes| {
-        changes.values().filter_map(|change| {
-            WrittenTime::from_json(change.get("patch")?.get("start")?)
-        }).any(incompatible)
-    });
+            && ["RECURRENCE-ID", "DTSTART"]
+                .into_iter()
+                .any(|name| time_property(component, name).is_some_and(incompatible))
+    }) || patch.get("changes").and_then(Value::as_object).is_some_and(
+        |changes| {
+            changes
+                .values()
+                .filter_map(|change| WrittenTime::from_json(change.get("patch")?.get("start")?))
+                .any(incompatible)
+        },
+    );
     ensure!(
         !has_dates && !has_exceptions,
         "cannot switch a series between timed and all-day with recurrence dates, UNTIL or incompatible exceptions. End the series and make a new one"
@@ -949,7 +965,13 @@ fn patch_changes(
 
         let uid = master.value("UID").context("recurrence requires UID")?;
         if !cancel && let Some(patch) = patch {
-            date_length(&master.kind, patch, Some(original.clone()), || duration.clone(), &mut edits)?;
+            date_length(
+                &master.kind,
+                patch,
+                Some(original.clone()),
+                || duration.clone(),
+                &mut edits,
+            )?;
         }
         appended.extend([
             format!("BEGIN:{}", master.kind),
@@ -1164,11 +1186,18 @@ mod tests {
         let edited = patch_item(&edited, &patch).unwrap();
         assert_eq!(item_model(&edited).unwrap(), item);
 
-        let timed_override = patch_item(&raw, &json!({"changes":{"2026-01-02":{"patch":{
-            "start":{"local":"2026-01-02T10:00:00"},"duration":"PT1H"
-        }}}})).unwrap();
+        let timed_override = patch_item(
+            &raw,
+            &json!({"changes":{"2026-01-02":{"patch":{
+                "start":{"local":"2026-01-02T10:00:00"},"duration":"PT1H"
+            }}}}),
+        )
+        .unwrap();
         let edited = patch_item(&timed_override, &patch).unwrap();
-        assert_eq!(item_model(&edited).unwrap()["changes"]["2026-01-02"]["patch"]["duration"], "PT1H");
+        assert_eq!(
+            item_model(&edited).unwrap()["changes"]["2026-01-02"]["patch"]["duration"],
+            "PT1H"
+        );
     }
 
     #[test]

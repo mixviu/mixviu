@@ -306,7 +306,9 @@ pub async fn event_get(
         .filter_map(serde_json::Value::as_str)
         .filter(|id| {
             !list.iter().any(|event| {
-                event["id"].as_str().is_some_and(|found| found.eq_ignore_ascii_case(id))
+                event["id"]
+                    .as_str()
+                    .is_some_and(|found| found.eq_ignore_ascii_case(id))
             })
         })
         .map(str::to_owned)
