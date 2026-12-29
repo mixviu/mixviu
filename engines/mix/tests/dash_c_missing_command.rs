@@ -386,10 +386,22 @@ fn spaced_dash_dash_stays_mix_trailing_is_a_command() {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(out.stdout.is_empty(), "line: {line}\nstdout: {:?}", out.stdout);
-    assert!(out.stderr.is_empty(), "line: {line}\nstderr: {:?}", out.stderr);
+    assert!(
+        out.stdout.is_empty(),
+        "line: {line}\nstdout: {:?}",
+        out.stdout
+    );
+    assert!(
+        out.stderr.is_empty(),
+        "line: {line}\nstderr: {:?}",
+        out.stderr
+    );
 
-    missing(&run_c(dir.path(), "nosuchcmd --"), "nosuchcmd --", "nosuchcmd");
+    missing(
+        &run_c(dir.path(), "nosuchcmd --"),
+        "nosuchcmd --",
+        "nosuchcmd",
+    );
 }
 
 /// Retention: an unquoted newline is a `;` in the shell parser, so a
@@ -404,8 +416,15 @@ fn multiline_program_with_option_first_line_is_a_shell_list() {
     let out = run_c(dir.path(), "nosuchcmd --x\nprint(1)");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(127), "stderr:\n{stderr}");
-    assert!(stderr.contains("nosuchcmd: No such file or directory"), "stderr:\n{stderr}");
-    assert!(out.stdout.is_empty(), "stdout must be empty, got: {:?}", out.stdout);
+    assert!(
+        stderr.contains("nosuchcmd: No such file or directory"),
+        "stderr:\n{stderr}"
+    );
+    assert!(
+        out.stdout.is_empty(),
+        "stdout must be empty, got: {:?}",
+        out.stdout
+    );
 }
 
 /// Retention: the shapes that already answered 127 before round 2 keep
@@ -428,7 +447,11 @@ fn round_two_retained_shapes_keep_reporting_127() {
     let out = run_c_with_system_path(dir.path(), line);
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(127), "line: {line}\nstdout:\n{stdout}\nstderr:\n{stderr}");
+    assert_eq!(
+        out.status.code(),
+        Some(127),
+        "line: {line}\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
     assert_eq!(stdout, "a\n", "line: {line}\nstdout:\n{stdout}");
     assert!(
         stderr.contains("nosuchcmd: No such file or directory"),
