@@ -131,6 +131,15 @@ pub fn validate_item(ics: &str) -> anyhow::Result<()> {
     model::validate_item(&document, document.master()?)
 }
 
+pub fn validate_duration(duration: &serde_json::Value) -> anyhow::Result<()> {
+    if let Some(duration) = duration.as_str() {
+        model::duration_span(duration)?;
+    } else {
+        anyhow::ensure!(duration.is_null(), "expected calendar duration");
+    }
+    Ok(())
+}
+
 pub fn parse_ics_in(ics: &str, calendar_zone: Option<&str>) -> anyhow::Result<ParsedEvent> {
     let document = document::Document::parse(ics)?;
     let master = document.master()?;
@@ -143,7 +152,15 @@ pub fn parse_ics_in(ics: &str, calendar_zone: Option<&str>) -> anyhow::Result<Pa
         DateTime::from_timestamp(zones.instant(&time, false)?, 0)
     };
     let start = indexed("DTSTART");
-    let end = indexed("DTEND");
+    let end = if master.property("DTEND").is_some() {
+        indexed("DTEND")
+    } else {
+        let duration_end = || {
+            let written = WrittenTime::property(master.property("DTSTART")?)?;
+            DateTime::from_timestamp(zones.end_after(&written, master.value("DURATION")?, false)?, 0)
+        };
+        duration_end()
+    };
     let mut data = serde_json::json!({ RAW_ICAL_KEY: ics });
     if let Some(u) = &uid {
         data["uid"] = serde_json::json!(u);
@@ -162,13 +179,20 @@ pub fn new_legacy_document(
 ) -> anyhow::Result<String> {
     let timezone = data.get("timeZone").and_then(|value| value.as_str());
     let all_day = data.get("showWithoutTime").and_then(|value| value.as_bool()) == Some(true);
-    if timezone.is_none() && !all_day {
+    let duration = data.get("duration").filter(|value| !value.is_null());
+    if duration.is_none() && timezone.is_none() && !all_day {
         return Ok(raw.to_owned());
     }
     let doc = document::Document::parse(raw)?;
     let component = doc.master()?;
     let zones = Zones::from_document(&doc, timezone.or(calendar_zone));
     let mut edits = Vec::new();
+    if let Some(duration) = duration {
+        validate_duration(duration)?;
+        if component.property("DTEND").is_none() {
+            edits.push(("DURATION", vec![format!("DURATION:{}", duration.as_str().unwrap_or_default())]));
+        }
+    }
     for name in ["DTSTART", "DTEND"] {
         let Some(time) = component.property(name).and_then(WrittenTime::property) else { continue };
         let local = time.local();

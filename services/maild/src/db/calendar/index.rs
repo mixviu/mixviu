@@ -1,20 +1,32 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, ensure};
 use davproto::ical::{Schedule, item_addresses, zone_data_version};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-use crate::calendar_occurrence::{ExpansionStatus, MAX_OCCURRENCES, expand};
+use crate::calendar_occurrence::{Expanded, ExpansionStatus, MAX_OCCURRENCES, expand_until};
 
 const DAY: i64 = 86_400;
 const MAX_WINDOW: i64 = 732 * DAY;
 const INDEX_BATCH: i64 = 64;
+const BATCH_TIME: Duration = Duration::from_millis(20);
+
+#[derive(Debug)]
+pub struct StaleCursor;
+
+impl std::fmt::Display for StaleCursor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("calendar query state changed. Start again without a cursor")
+    }
+}
+
+impl std::error::Error for StaleCursor {}
 
 struct Window {
     generation: i64,
@@ -61,6 +73,12 @@ pub struct Page {
     pub pending: bool,
     pub after: i64,
     pub before: i64,
+    pub recurrence_statuses: HashMap<String, String>,
+    pub recurrence_limited: bool,
+}
+
+fn index_version() -> String {
+    format!("2/{}", zone_data_version())
 }
 
 fn standard_window() -> (i64, i64) {
@@ -70,18 +88,19 @@ fn standard_window() -> (i64, i64) {
 
 fn window(conn: &Connection, account: i32) -> Result<Window> {
     let (after, before) = standard_window();
+    let version = index_version();
     conn.execute(
         "INSERT OR IGNORE INTO calendar_item_window(account_id, generation, zone_data, begin_at, end_at)
          VALUES (?1, 1, ?2, ?3, ?4)",
-        params![account, zone_data_version(), after, before],
+        params![account, version, after, before],
     )?;
     let range = read_window(conn, account)?;
-    if range.zone_data == zone_data_version() {
+    if range.zone_data == version {
         return Ok(range);
     }
     invalidate(conn, account)?;
     conn.execute("UPDATE calendar_item_window SET zone_data = ?2 WHERE account_id = ?1",
-        params![account, zone_data_version()])?;
+        params![account, version])?;
     read_window(conn, account)
 }
 
@@ -121,13 +140,30 @@ fn address(value: &str) -> String {
 fn write_window(
     tx: &Connection, account: i32, calendar: &str, id: &str, raw: &str, zone: Option<&str>, window: &Window,
 ) -> Result<()> {
+    let built = prepare(raw, zone, window, Instant::now() + BATCH_TIME);
+    write_prepared(tx, account, calendar, id, window, built)
+}
+
+struct Prepared {
+    expanded: Option<Expanded>,
+    people: Vec<String>,
+}
+
+fn prepare(raw: &str, zone: Option<&str>, window: &Window, deadline: Instant) -> Prepared {
+    let people = item_addresses(raw).unwrap_or_default();
     let expanded = Schedule::read(raw, zone).ok()
-        .map(|schedule| expand(&schedule, window.after, window.before, MAX_OCCURRENCES));
-    let status = expanded.as_ref().map_or(ExpansionStatus::UnsupportedRule, |found| found.status);
+        .map(|schedule| expand_until(&schedule, window.after, window.before, MAX_OCCURRENCES, deadline));
+    Prepared { expanded, people }
+}
+
+fn write_prepared(
+    tx: &Connection, account: i32, calendar: &str, id: &str, window: &Window, built: Prepared,
+) -> Result<()> {
+    let status = built.expanded.as_ref().map_or(ExpansionStatus::UnsupportedRule, |found| found.status);
     tx.execute("DELETE FROM calendar_item_occurrence WHERE event_id = ?1", [id])?;
     tx.execute("DELETE FROM calendar_item_person WHERE event_id = ?1", [id])?;
     let mut duration = 0;
-    if let Some(expanded) = expanded {
+    if let Some(expanded) = built.expanded {
         let mut insert = tx.prepare_cached(
             "INSERT INTO calendar_item_occurrence(event_id, original, account_id, generation, calendar_id, instant, end_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -146,7 +182,7 @@ fn write_window(
     let mut insert = tx.prepare_cached(
         "INSERT OR IGNORE INTO calendar_item_person(event_id, address, account_id) VALUES (?1, ?2, ?3)",
     )?;
-    for person in item_addresses(raw).unwrap_or_default() {
+    for person in built.people {
         let address = address(&person);
         if !address.is_empty() {
             insert.execute(params![id, address, account])?;
@@ -182,45 +218,93 @@ fn ensure_window(tx: &Connection, account: i32, filter: &Filter) -> Result<Windo
         invalidate(tx, account)?;
         tx.execute(
             "UPDATE calendar_item_window SET zone_data = ?2, begin_at = ?3, end_at = ?4 WHERE account_id = ?1",
-            params![account, zone_data_version(), after, before],
+            params![account, range.zone_data, after, before],
         )?;
         range = read_window(tx, account)?;
     }
     Ok(range)
 }
 
-fn scan_batch(tx: &Connection, account: i32, range: &Window) -> Result<()> {
-    let rows = {
-        let mut stmt = tx.prepare_cached(
+fn scan_batch(tx: &Connection, account: i32, range: &Window, deadline: Instant, mut expired: impl FnMut() -> bool) -> Result<()> {
+    let mut stmt = tx.prepare_cached(
             "SELECT e.id, e.calendar_id, c.timezone, i.generation, e.uid, e.title,
                     e.start_dt, e.end_dt, e.updated_at, e.data
              FROM calendar_events e JOIN calendars c ON c.id = e.calendar_id
              LEFT JOIN calendar_item_index i ON i.event_id = e.id
              WHERE e.account_id = ?1 AND e.id > ?2 ORDER BY e.id LIMIT ?3",
-        )?;
-        stmt.query_map(params![account, range.scanned, INDEX_BATCH], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, Option<String>>(2)?,
-                row.get::<_, Option<i64>>(3)?, row.get::<_, String>(4)?, row.get::<_, Option<String>>(5)?,
-                row.get::<_, Option<String>>(6)?, row.get::<_, Option<String>>(7)?,
-                row.get::<_, Option<String>>(8)?, row.get::<_, String>(9)?))
-        })?.collect::<rusqlite::Result<Vec<_>>>()?
-    };
-    for (id, calendar, zone, generation, uid, title, start, end, updated, data) in &rows {
-        if *generation == Some(range.generation) {
+    )?;
+    let mut rows = stmt.query(params![account, range.scanned, INDEX_BATCH])?;
+    let mut last = range.scanned.clone();
+    let mut ready = false;
+    let mut processed = 0;
+    while !expired() {
+        let Some(row) = rows.next()? else {
+            // A batch that reaches LIMIT may have more rows.
+            ready = processed < INDEX_BATCH;
+            break;
+        };
+        let id: String = row.get(0)?;
+        let generation: Option<i64> = row.get(3)?;
+        processed += 1;
+        if generation == Some(range.generation) {
+            last = id;
             continue;
         }
-        let data = serde_json::from_str(data).unwrap_or_default();
-        let parse_date = |value: &Option<String>| value.as_deref().and_then(super::parse_stored_dt);
-        let raw = davproto::ical::event_to_ics(uid, title.as_deref(), parse_date(start), parse_date(end), parse_date(updated), &data)
+        let calendar: String = row.get(1)?;
+        let zone: Option<String> = row.get(2)?;
+        let uid: String = row.get(4)?;
+        let title: Option<String> = row.get(5)?;
+        let data_json: String = row.get(9)?;
+        let mut data: serde_json::Value = serde_json::from_str(&data_json).unwrap_or_default();
+        let parse_date = |column: usize| -> rusqlite::Result<_> {
+            Ok(row.get::<_, Option<String>>(column)?.as_deref().and_then(super::parse_stored_dt))
+        };
+        let raw = davproto::ical::event_to_ics(&uid, title.as_deref(), parse_date(6)?, parse_date(7)?, parse_date(8)?, &data)
             .unwrap_or_default();
-        write_window(tx, account, calendar, id, &raw, zone.as_deref(), range)?;
+        let parsed = davproto::ical::parse_ics_in(&raw, zone.as_deref()).ok();
+        let built = prepare(&raw, zone.as_deref(), range, deadline);
+        // Finish one item even if its own expansion hits the budget. A later
+        // item that reaches the deadline gets a fresh budget on the next pass.
+        if expired() && last != range.scanned {
+            break;
+        }
+        if !raw.is_empty() && davproto::ical::raw_ical(&data)?.is_none() {
+            if !data.is_object() {
+                data = serde_json::json!({});
+            }
+            data[davproto::ical::RAW_ICAL_KEY] = serde_json::json!(raw);
+            tx.execute("UPDATE calendar_events SET data = ?2 WHERE id = ?1", params![id, serde_json::to_string(&data)?])?;
+        }
+        if let Some(parsed) = parsed {
+            tx.execute("UPDATE calendar_events SET start_dt = ?2, end_dt = ?3 WHERE id = ?1",
+                params![id, parsed.start.map(|time| time.to_rfc3339()), parsed.end.map(|time| time.to_rfc3339())])?;
+        }
+        write_prepared(tx, account, &calendar, &id, range, built)?;
+        last = id;
     }
-    let last = rows.last().map_or(range.scanned.as_str(), |row| row.0.as_str());
     tx.execute(
         "UPDATE calendar_item_window SET scan_after = ?2, ready = ?3 WHERE account_id = ?1",
-        params![account, last, (rows.len() as i64) < INDEX_BATCH],
+        params![account, last, ready],
     )?;
     Ok(())
+}
+
+pub(super) async fn refresh(conn: Arc<Mutex<Connection>>, account: i32) -> Result<()> {
+    tokio::task::spawn_blocking(move || loop {
+        {
+            let conn = conn.lock().map_err(|error| anyhow::anyhow!("lock error: {error}"))?;
+            let deadline = Instant::now() + BATCH_TIME;
+            let tx = conn.unchecked_transaction()?;
+            let range = window(&tx, account)?;
+            if range.ready {
+                tx.commit()?;
+                return Ok(());
+            }
+            scan_batch(&tx, account, &range, deadline, || Instant::now() >= deadline)?;
+            tx.commit()?;
+        }
+        std::thread::yield_now();
+    }).await?
 }
 
 pub async fn query_index(
@@ -236,6 +320,7 @@ pub async fn query_index(
         loop {
             {
                 let conn = conn.lock().map_err(|error| anyhow::anyhow!("lock error: {error}"))?;
+                let batch_deadline = Instant::now() + BATCH_TIME;
                 let tx = conn.unchecked_transaction()?;
                 let range = ensure_window(&tx, account, &filter)?;
                 if !needs_index || range.ready || Instant::now() >= deadline {
@@ -243,7 +328,7 @@ pub async fn query_index(
                     tx.commit()?;
                     return Ok(page);
                 }
-                scan_batch(&tx, account, &range)?;
+                scan_batch(&tx, account, &range, batch_deadline, || Instant::now() >= batch_deadline)?;
                 tx.commit()?;
             }
             std::thread::yield_now();
@@ -259,18 +344,26 @@ fn read_page(
     let events_state = super::super::changelog::current_state_conn(conn, account, "CalendarEvent")?;
     let cal_state = super::super::changelog::current_state_conn(conn, account, "Calendar")?;
     let state = format!("{events_state}/{cal_state}/{}", range.generation);
+    ensure!(cursor.is_none_or(|cursor| cursor.state == state), StaleCursor);
     let indexed = filter.after.is_some() || filter.before.is_some() || filter.person.is_some();
     let mut page = Page {
         ids: Vec::new(), total: 0, occurrences: Vec::new(), next: None, state, pending: indexed && !range.ready, after, before,
+        recurrence_statuses: HashMap::new(), recurrence_limited: false,
     };
     if page.pending {
         return Ok(page);
     }
-    let cursor = cursor.filter(|cursor| cursor.state == page.state);
     let limit = limit.min(MAX_OCCURRENCES);
     let sql_limit = limit as i64 + 1;
     let calendar = filter.calendar.as_deref();
     let person = filter.person.as_deref().map(address);
+    page.recurrence_limited = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM calendar_item_index i JOIN calendar_events e ON e.id = i.event_id
+         WHERE i.generation = ?1 AND i.expansion = 'limit' AND e.account_id = ?2
+         AND (?3 IS NULL OR e.calendar_id = ?3)
+         AND (?4 IS NULL OR EXISTS (SELECT 1 FROM calendar_item_person p WHERE p.event_id = e.id AND p.address = ?4)))",
+        params![range.generation, account, calendar, person], |row| row.get(0),
+    )?;
     if filter.after.is_none() && filter.before.is_none() {
         let source = if person.is_some() {
             "calendar_item_person p JOIN calendar_events e ON e.id = p.event_id
@@ -296,6 +389,7 @@ fn read_page(
             }
         }
         page.ids = rows.into_iter().take(limit).map(|(id, _)| id).collect();
+        page.recurrence_statuses = read_statuses(conn, account, page.ids.iter().map(String::as_str))?;
         return Ok(page);
     }
     ensure!(after < before, "calendar query start must precede end");
@@ -330,7 +424,71 @@ fn read_page(
     }
     let mut seen = HashSet::new();
     page.ids = page.occurrences.iter().filter_map(|o| seen.insert(&o.id).then(|| o.id.clone())).collect();
+    page.recurrence_statuses = read_statuses(conn, account, page.ids.iter().map(String::as_str))?;
     Ok(page)
+}
+
+fn read_statuses<'a>(
+    conn: &Connection, account: i32, ids: impl Iterator<Item = &'a str>,
+) -> Result<HashMap<String, String>> {
+    let mut result = HashMap::new();
+    let mut stmt = conn.prepare_cached(
+        "SELECT i.expansion FROM calendar_item_index i JOIN calendar_item_window w ON w.account_id = ?1
+         JOIN calendar_events e ON e.id = i.event_id AND e.account_id = w.account_id
+         WHERE i.event_id = ?2 AND i.generation = w.generation AND w.zone_data = ?3",
+    )?;
+    let version = index_version();
+    for id in ids {
+        if let Some(status) = stmt.query_row(params![account, id, version], |row| row.get::<_, String>(0)).optional()? {
+            result.insert(id.to_owned(), status);
+        }
+    }
+    Ok(result)
+}
+
+pub async fn statuses(
+    conn: &Arc<Mutex<Connection>>, account: i32, ids: Vec<String>,
+) -> Result<HashMap<String, String>> {
+    let conn = Arc::clone(conn);
+    tokio::task::spawn_blocking(move || {
+        let conn = conn.lock().map_err(|error| anyhow::anyhow!("lock error: {error}"))?;
+        read_statuses(&conn, account, ids.iter().map(String::as_str))
+    }).await?
+}
+
+#[cfg(test)]
+#[test]
+fn calendar_rebuild_stops_and_resumes_at_finished_rows_preserving_legacy_bytes() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(super::super::SCHEMA).unwrap();
+    conn.execute("INSERT INTO accounts(id,email,password) VALUES(1,'a@example.org','unused')", []).unwrap();
+    conn.execute("INSERT INTO calendars(id,account_id,name) VALUES('test',1,'Test')", []).unwrap();
+    for id in ["a", "b"] {
+        conn.execute(
+            "INSERT INTO calendar_events(id,calendar_id,account_id,uid,data,start_dt,updated_at)
+             VALUES(?1,'test',1,?1,'{}','2026-12-24 18:00:00','2026-12-01 12:00:00')", [id],
+        ).unwrap();
+    }
+    let read = |id| conn.query_row("SELECT data FROM calendar_events WHERE id = ?1", [id],
+        |row| row.get::<_, String>(0)).unwrap();
+    let doc = |id| {
+        davproto::ical::event_to_ics(id, None, super::parse_stored_dt("2026-12-24 18:00:00"), None,
+            super::parse_stored_dt("2026-12-01 12:00:00"), &serde_json::json!({})).unwrap()
+    };
+    let mut ticks = 0;
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let range = window(&conn, 1).unwrap();
+    scan_batch(&conn, 1, &range, deadline, || { ticks += 1; ticks > 2 }).unwrap();
+    let range = read_window(&conn, 1).unwrap();
+    assert!(!range.ready);
+    assert_eq!(range.scanned, "a");
+    let data = serde_json::from_str(&read("a")).unwrap();
+    assert_eq!(davproto::ical::raw_ical(&data).unwrap().unwrap(), doc("a"));
+    assert_eq!(read("b"), "{}");
+    scan_batch(&conn, 1, &range, deadline, || false).unwrap();
+    assert!(read_window(&conn, 1).unwrap().ready);
+    let data = serde_json::from_str(&read("b")).unwrap();
+    assert_eq!(davproto::ical::raw_ical(&data).unwrap().unwrap(), doc("b"));
 }
 
 #[cfg(all(test, not(debug_assertions)))]

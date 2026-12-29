@@ -636,6 +636,8 @@ CREATE TABLE IF NOT EXISTS calendar_item_index (
     generation INTEGER NOT NULL,
     expansion TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_calendar_item_expansion
+    ON calendar_item_index(generation, expansion, event_id);
 CREATE TABLE IF NOT EXISTS calendar_item_occurrence (
     event_id TEXT NOT NULL REFERENCES calendar_events(id) ON DELETE CASCADE,
     original TEXT NOT NULL,

@@ -127,10 +127,7 @@ impl Zones {
     }
 
     pub fn end_after(&self, time: &WrittenTime, duration: &str, generated: bool) -> Option<i64> {
-        let span: jiff::Span = duration.parse().ok()?;
-        if span.is_negative() || span.get_years() != 0 || span.get_months() != 0 {
-            return None;
-        }
+        let span = super::model::duration_span(duration).ok()?;
         let days = i64::from(span.get_weeks()) * 7 + i64::from(span.get_days());
         let local = time.local().checked_add(SignedDuration::from_secs(days * 86_400)).ok()?;
         let start = self.instant(&time.at(local), generated && days == 0)?;

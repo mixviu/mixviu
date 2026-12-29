@@ -134,7 +134,6 @@ pub async fn set(db: &Db, account_id: i32, args: serde_json::Value) -> Result<se
                 continue;
             };
             if db::calendar::update_calendar(&db.conn, account_id, id, patch).await? {
-                db::changelog::record(&db.conn, account_id, "Calendar", id, "updated").await?;
                 updated_map.insert(id_str.clone(), serde_json::Value::Null);
             }
         }
@@ -235,8 +234,11 @@ pub async fn event_get(
     let calendars = db::calendar::get_all(&db.conn, account_id).await?;
     let zones: std::collections::HashMap<_, _> = calendars.iter()
         .map(|calendar| (calendar.id.as_str(), calendar.timezone.as_deref())).collect();
+    let statuses = db::calendar::recurrence_statuses(
+        &db.conn, account_id, events.iter().map(|event| event.id.clone()).collect(),
+    ).await?;
     let events = events.iter().map(|event| {
-        event_response(event, zones.get(event.calendar_id.as_str()).copied().flatten())
+        event_response(event, zones.get(event.calendar_id.as_str()).copied().flatten(), statuses.get(&event.id).map(String::as_str))
     }).collect::<Result<Vec<_>>>()?;
     let resp = GetResponse {
         account_id: acct,
@@ -247,7 +249,7 @@ pub async fn event_get(
     Ok(serde_json::to_value(resp)?)
 }
 
-fn event_response(event: &db::calendar::CalendarEvent, zone: Option<&str>) -> Result<serde_json::Value> {
+fn event_response(event: &db::calendar::CalendarEvent, zone: Option<&str>, status: Option<&str>) -> Result<serde_json::Value> {
     let mut value = serde_json::to_value(event)?;
     if let Some(data) = value["data"].as_object_mut() {
         data.remove("@type");
@@ -255,7 +257,9 @@ fn event_response(event: &db::calendar::CalendarEvent, zone: Option<&str>) -> Re
     let raw = event.document()?;
     let mut item = ical::item_model_in(&raw, zone)
         .unwrap_or_else(|_| serde_json::json!({"kind": "event", "more": true}));
-    if let Ok(schedule) = ical::Schedule::read(&raw, zone) {
+    if let Some(status) = status {
+        item["recurrenceStatus"] = serde_json::json!(status);
+    } else if let Ok(schedule) = ical::Schedule::read(&raw, zone) {
         item["recurrenceStatus"] = serde_json::to_value(crate::calendar_occurrence::status(&schedule))?;
     }
     if item["uid"].is_null() {
@@ -291,11 +295,19 @@ pub async fn event_query(
     };
     let cursor = args.get("cursor").filter(|value| !value.is_null())
         .map(|v| serde_json::from_value(v.clone())).transpose()?;
-    let page = db::calendar::query_index(&db.conn, account_id, filter, cursor, limit).await?;
+    let page = db::calendar::query_index(&db.conn, account_id, filter, cursor, limit).await.map_err(|error| {
+        if error.is::<db::calendar::StaleCursor>() {
+            JmapMethodError {
+                error_type: "invalidArguments".into(),
+                description: Some(error.to_string()),
+            }.into()
+        } else { error }
+    })?;
     Ok(serde_json::json!({
         "accountId": acct, "queryState": page.state, "canCalculateChanges": false,
         "position": 0, "ids": page.ids, "total": page.total, "cursor": page.next,
         "occurrences": page.occurrences, "indexPending": page.pending,
+        "recurrenceStatuses": page.recurrence_statuses, "recurrenceLimited": page.recurrence_limited,
         "occurrenceWindow": {"after": page.after, "before": page.before}
     }))
 }
@@ -386,8 +398,11 @@ pub async fn event_set(
                     ical::patch_item_in(&raw, item, zone)?
                 } else {
                     let mut fields = ical::legacy_text_patch(&patch);
-                    if end.is_none() && let Some(duration) = patch.get("duration") {
-                        fields["duration"] = duration.clone();
+                    if let Some(duration) = patch.get("duration") {
+                        ical::validate_duration(duration)?;
+                        if end.is_none() {
+                            fields["duration"] = duration.clone();
+                        }
                     }
                     let raw = if fields.get("duration").is_some() && ical::validate_item(&raw).is_ok() {
                         ical::patch_item_in(&raw, &fields, zone)?
@@ -466,12 +481,7 @@ pub async fn event_set(
 }
 
 fn check_item_size(value: &serde_json::Value) -> Result<()> {
-    if let Some(raw) = ical::raw_ical(value)? {
-        ical::check_size(raw.len())?;
-    } else {
-        ical::check_size(serde_json::to_vec(value)?.len())?;
-    }
-    Ok(())
+    ical::check_size(serde_json::to_vec(value)?.len())
 }
 
 fn event_set_error(error: &anyhow::Error) -> SetError {

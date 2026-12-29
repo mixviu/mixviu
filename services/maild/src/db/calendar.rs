@@ -11,7 +11,7 @@ use serde::Serialize;
 use uuid::Uuid;
 
 mod index;
-pub use index::{Cursor, Filter, Page, query_index};
+pub use index::{Cursor, Filter, Page, StaleCursor, query_index, statuses as recurrence_statuses};
 
 #[derive(Debug, Serialize)]
 pub struct Calendar {
@@ -257,23 +257,28 @@ pub async fn update_calendar(
     id: Uuid,
     patch: &serde_json::Value,
 ) -> Result<bool> {
-    let conn = conn.clone();
+    let update_conn = conn.clone();
     let id_str = id.to_string();
     let patch = patch.clone();
-    tokio::task::spawn_blocking(move || {
-        let conn = conn
+    let (changed, reindex) = tokio::task::spawn_blocking(move || -> Result<(bool, bool)> {
+        let conn = update_conn
             .lock()
             .map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
         let mut sets = Vec::new();
         let mut values: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
         values.push(Box::new(account_id));
-        values.push(Box::new(id_str));
+        values.push(Box::new(id_str.clone()));
 
-        for key in &["name", "color", "description", "timezone"] {
+        for key in &["name", "color", "description"] {
             if let Some(v) = patch.get(key).and_then(|v| v.as_str()) {
                 sets.push(format!("{key} = ?{}", values.len() + 1));
                 values.push(Box::new(v.to_string()));
             }
+        }
+        let zone = patch.get("timezone").filter(|value| value.is_null() || value.is_string());
+        if let Some(zone) = zone {
+            sets.push(format!("timezone = ?{}", values.len() + 1));
+            values.push(Box::new(zone.as_str().map(str::to_owned)));
         }
         if let Some(v) = patch.get("isVisible").and_then(|v| v.as_bool()) {
             sets.push(format!("is_visible = ?{}", values.len() + 1));
@@ -285,7 +290,7 @@ pub async fn update_calendar(
         }
 
         if sets.is_empty() {
-            return Ok(true);
+            return Ok((true, false));
         }
 
         let sql = format!(
@@ -294,14 +299,26 @@ pub async fn update_calendar(
         );
         let refs: Vec<&dyn rusqlite::types::ToSql> = values.iter().map(|b| b.as_ref()).collect();
         let tx = conn.unchecked_transaction()?;
+        let reindex = if let Some(zone) = zone {
+            collection_zone(&tx, account_id, &id_str)?.is_some_and(|old| old.as_deref() != zone.as_str())
+        } else {
+            false
+        };
         let changes = tx.execute(&sql, refs.as_slice())?;
-        if changes > 0 && patch.get("timezone").and_then(|v| v.as_str()).is_some() {
+        if changes > 0 {
+            crate::db::changelog::record_tx(&tx, account_id, "Calendar", id, "updated")?;
+        }
+        if reindex {
             index::invalidate(&tx, account_id)?;
         }
         tx.commit()?;
-        Ok(changes > 0)
+        Ok((changes > 0, reindex))
     })
-    .await?
+    .await??;
+    if reindex {
+        index::refresh(conn.clone(), account_id).await?;
+    }
+    Ok(changed)
 }
 
 pub async fn delete_calendar(

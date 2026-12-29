@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 
+use std::collections::HashSet;
+
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Map, Value, json};
 
 use super::document::{Component, Document, Property};
-use super::{ItemLimit, MAX_COMPONENTS, MAX_RECURRENCE_DATES, WrittenTime, Zones, esc_text, unescape_text};
+use super::{ItemLimit, MAX_ALARMS, MAX_COMPONENTS, MAX_GUESTS, MAX_RECURRENCE_DATES, WrittenTime, Zones, esc_text, unescape_text};
 
 const TEXT: [(&str, &str); 4] = [
     ("title", "SUMMARY"), ("text", "DESCRIPTION"), ("place", "LOCATION"), ("status", "STATUS"),
@@ -286,7 +288,8 @@ fn fields(document: &Document<'_>, component: &Component, zones: &Zones) -> Valu
                 } else {
                     p.value.clone()
                 };
-                alarm.insert(p.name.to_ascii_lowercase(), json!(value));
+                more |= alarm.insert(p.name.to_ascii_lowercase(), json!(value)).is_some();
+                more |= extra_parameters(p, if p.name == "TRIGGER" { &["RELATED"] } else { &[] });
                 if p.name == "TRIGGER" && let Some(related) = p.parameter("RELATED") {
                     alarm.insert("related".to_owned(), json!(related));
                 }
@@ -304,14 +307,29 @@ fn fields(document: &Document<'_>, component: &Component, zones: &Zones) -> Valu
         "STATUS", "DTSTART", "DTEND", "DUE", "COMPLETED", "DURATION", "RRULE", "EXDATE", "RDATE",
         "ORGANIZER", "ATTENDEE", "RECURRENCE-ID",
     ];
+    let mut seen = HashSet::new();
     more |= component.properties.iter().any(|p| {
-        !known.contains(&p.name.as_str()) || p.head.contains(';') && !matches!(
-            p.name.as_str(), "DTSTART" | "DTEND" | "DUE" | "COMPLETED" | "EXDATE" | "RDATE" |
-            "ORGANIZER" | "ATTENDEE" | "RECURRENCE-ID"
-        )
+        let name = p.name.as_str();
+        let allowed: &[&str] = match name {
+            "DTSTART" | "DTEND" | "DUE" | "COMPLETED" | "EXDATE" | "RDATE" | "RECURRENCE-ID" => &["TZID", "VALUE"],
+            "ORGANIZER" | "ATTENDEE" => &["CN", "ROLE", "PARTSTAT"],
+            _ => &[],
+        };
+        !known.contains(&name) || extra_parameters(p, allowed)
+            || !matches!(name, "EXDATE" | "RDATE" | "ATTENDEE") && !seen.insert(name)
     });
     item["more"] = json!(more);
     item
+}
+
+fn extra_parameters(property: &Property, allowed: &[&str]) -> bool {
+    let mut seen = HashSet::new();
+    property.parameters().any(|(key, value)| {
+        let key = key.to_ascii_uppercase();
+        !allowed.contains(&key.as_str())
+            || key == "VALUE" && !matches!(value.to_ascii_uppercase().as_str(), "DATE" | "DATE-TIME")
+            || !seen.insert(key)
+    })
 }
 
 fn derived_duration(component: &Component, zones: &Zones) -> Option<String> {
@@ -356,6 +374,8 @@ fn person_line(name: &str, person: &Value) -> Result<String> {
 
 fn edit_fields(patch: &Value) -> Result<Vec<(&'static str, Vec<String>)>> {
     let fields = patch.as_object().context("expected calendar item object")?;
+    let recurrence_dates = ["excluded", "added"].into_iter().filter_map(|key| patch[key].as_array()).map(Vec::len).sum::<usize>();
+    ensure!(recurrence_dates <= MAX_RECURRENCE_DATES, ItemLimit("recurrence date"));
     let mut edits = Vec::new();
     for (key, value) in fields {
         let property = match key.as_str() {
@@ -391,7 +411,9 @@ fn edit_fields(patch: &Value) -> Result<Vec<(&'static str, Vec<String>)>> {
                 }
                 "organiser" => lines.push(person_line(property, value)?),
                 "guests" => {
-                    for value in value.as_array().context("expected calendar guests")? {
+                    let guests = value.as_array().context("expected calendar guests")?;
+                    ensure!(guests.len() <= MAX_GUESTS, ItemLimit("guest"));
+                    for value in guests {
                         lines.push(person_line(property, value)?);
                     }
                 }
@@ -424,10 +446,12 @@ pub fn patch_item_in(raw: &str, patch: &Value, zone: Option<&str>) -> Result<Str
     preserve_end(master, &zones, &mut edits)?;
     let mut result = doc.patch(master, &edits);
     if let Some(alarms) = patch.get("alarms") {
+        let alarms = alarms.as_array().context("expected calendar alarms")?;
+        ensure!(alarms.len() <= MAX_ALARMS, ItemLimit("alarm"));
         let doc = Document::parse(&result)?;
         let master = doc.master()?;
         let mut blocks = Vec::new();
-        for alarm in alarms.as_array().context("expected calendar alarms")? {
+        for alarm in alarms {
             let fields = alarm.as_object().context("expected calendar alarm")?;
             let mut block = vec!["BEGIN:VALARM".to_owned()];
             for (name, value) in fields {
@@ -593,5 +617,30 @@ mod tests {
         }}}});
         let error = patch_item(&series(""), &patch).unwrap_err();
         assert!(error.to_string().contains("alarms on one occurrence"));
+    }
+
+    #[test]
+    fn calendar_more_flags_hidden_parameters_and_repeated_scalar_properties() {
+        for property in [
+            "ATTENDEE;CN=Guest;RSVP=TRUE:mailto:guest@example.org\r\n",
+            "SUMMARY:First\r\nSUMMARY:Second\r\n",
+        ] {
+            let raw = series("").replacen("END:VEVENT", &format!("{property}END:VEVENT"), 1);
+            let item = item_model(&raw).unwrap();
+            assert_eq!(item["more"], true, "{property}");
+        }
+    }
+
+    #[test]
+    fn calendar_structured_lists_refuse_overflow_before_parsing_entries() {
+        for (field, max, label) in [
+            ("guests", MAX_GUESTS, "guest"),
+            ("added", MAX_RECURRENCE_DATES, "recurrence date"),
+            ("alarms", MAX_ALARMS, "alarm"),
+        ] {
+            let patch = json!({field: vec![Value::Null; max + 1]});
+            let error = patch_item(&series(""), &patch).unwrap_err();
+            assert_eq!(error.downcast_ref::<ItemLimit>().unwrap().0, label);
+        }
     }
 }

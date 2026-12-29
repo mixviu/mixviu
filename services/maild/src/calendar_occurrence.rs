@@ -51,7 +51,10 @@ pub fn status(schedule: &Schedule) -> ExpansionStatus {
 }
 
 pub fn expand(schedule: &Schedule, after: i64, before: i64, limit: usize) -> Expanded {
-    let deadline = Instant::now() + EXPANSION_TIME;
+    expand_until(schedule, after, before, limit, Instant::now() + EXPANSION_TIME)
+}
+
+pub fn expand_until(schedule: &Schedule, after: i64, before: i64, limit: usize, deadline: Instant) -> Expanded {
     let mut result = Expanded { occurrences: Vec::new(), status: status(schedule) };
     let Some(start) = schedule.start.as_ref() else { return result };
     if after >= before || schedule.cancelled || result.status == ExpansionStatus::UnknownZone {

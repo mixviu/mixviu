@@ -18,23 +18,20 @@ pub(super) struct Property {
 
 impl Property {
     pub fn parameter(&self, name: &str) -> Option<&str> {
+        self.parameters().find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value)
+    }
+
+    pub fn parameters(&self) -> impl Iterator<Item = (&str, &str)> {
         let mut quoted = false;
-        let mut start = 0;
-        for (i, ch) in self.head.char_indices().chain([(self.head.len(), ';')]) {
+        self.head.split(move |ch| {
             if ch == '"' {
                 quoted = !quoted;
             }
-            if ch == ';' && !quoted {
-                let text = &self.head[start..i];
-                if let Some((key, value)) = text.split_once('=')
-                    && key.eq_ignore_ascii_case(name)
-                {
-                    return Some(value.trim_matches('"'));
-                }
-                start = i + 1;
-            }
-        }
-        None
+            ch == ';' && !quoted
+        }).skip(1).map(|part| {
+            let (key, value) = part.split_once('=').unwrap_or((part, ""));
+            (key, value.trim_matches('"'))
+        })
     }
 }
 

@@ -208,9 +208,70 @@ async fn calendar_index_finds_people_occurrences_and_rebuilds_without_dav_change
     }
     let page = event_query(&db, 1, query).await.unwrap();
     assert_eq!(page["ids"], json!([id]));
+    let stale = event_query(&db, 1, paged).await.unwrap_err();
+    let stale = stale.downcast_ref::<JmapMethodError>().unwrap();
+    assert_eq!(stale.error_type, "invalidArguments");
+    assert!(stale.description.as_deref().unwrap().contains("Start again"));
     let state = db::changelog::current_state(&db.conn, 1, "CalendarEvent").await.unwrap();
     assert_eq!(state, result["newState"].as_str().unwrap());
     event_set(&db, 1, json!({"destroy":[id]})).await.unwrap();
     let page = event_query(&db, 1, json!({"filter":{"person":"Guest@example.org"}})).await.unwrap();
     assert_eq!(page["total"], 0);
+}
+
+#[tokio::test]
+async fn calendar_timezone_updates_and_removal_rebuild_legacy_instants() {
+    let (_dir, db, calendar) = setup().await;
+    let response = event_set(&db, 1, json!({"create":{"c":{
+        "calendarId":calendar,"uid":"floating",
+        "item":{"start":{"local":"2027-01-01T10:00:00"},"duration":"PT90M"}
+    }}})).await.unwrap();
+    let id = response["created"]["c"]["id"].as_str().unwrap();
+    let check = |start: &'static str, end: &'static str| {
+        let db = &db;
+        async move {
+            let result = event_get(db, 1, json!({"ids":[id]})).await.unwrap();
+            for (field, expected) in [("start", start), ("end", end)] {
+                let value = result["list"][0][field].as_str().unwrap().parse::<datetime::DateTime<datetime::Utc>>().unwrap();
+                assert_eq!(value, expected.parse::<datetime::DateTime<datetime::Utc>>().unwrap());
+            }
+        }
+    };
+    check("2027-01-01T10:00:00Z", "2027-01-01T11:30:00Z").await;
+    set(&db, 1, json!({"update":{calendar.to_string():{"timezone":"Asia/Tokyo"}}})).await.unwrap();
+    check("2027-01-01T01:00:00Z", "2027-01-01T02:30:00Z").await;
+    let page = event_query(&db, 1, json!({"filter":{"after":"2027-01-01T01:15:00Z","before":"2027-01-01T01:45:00Z"}})).await.unwrap();
+    assert_eq!(page["ids"], json!([id]));
+    set(&db, 1, json!({"update":{calendar.to_string():{"timezone":null}}})).await.unwrap();
+    check("2027-01-01T10:00:00Z", "2027-01-01T11:30:00Z").await;
+    let page = event_query(&db, 1, json!({"filter":{"after":"2027-01-01T01:15:00Z","before":"2027-01-01T01:45:00Z"}})).await.unwrap();
+    assert_eq!(page["total"], 0);
+}
+
+#[tokio::test]
+async fn calendar_request_limit_counts_the_object_around_small_raw_data() {
+    let (_dir, db, calendar) = setup().await;
+    let response = event_set(&db, 1, json!({"create":{"c":{
+        "calendarId":calendar,"uid":"small",
+        ical::RAW_ICAL_KEY:"BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:small\r\nDTSTART:20270101T100000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+        "padding":"x".repeat(ical::MAX_ITEM_BYTES)
+    }}})).await.unwrap();
+    assert_eq!(response["notCreated"]["c"]["type"], "tooLarge");
+}
+
+#[tokio::test]
+async fn calendar_expansion_limit_is_read_from_the_index() {
+    let (_dir, db, calendar) = setup().await;
+    let response = event_set(&db, 1, json!({"create":{"c":{
+        "calendarId":calendar,"item":{
+            "start":{"date":"2027-01-01"},"rule":"FREQ=DAILY;COUNT=1000000"
+        }
+    }}})).await.unwrap();
+    let id = response["created"]["c"]["id"].as_str().unwrap();
+    let page = event_query(&db, 1, json!({"filter":{
+        "after":"6000-01-01T00:00:00Z","before":"6000-02-01T00:00:00Z"
+    }})).await.unwrap();
+    assert_eq!(page["recurrenceLimited"], true);
+    let result = event_get(&db, 1, json!({"ids":[id]})).await.unwrap();
+    assert_eq!(result["list"][0]["item"]["recurrenceStatus"], "limit");
 }
