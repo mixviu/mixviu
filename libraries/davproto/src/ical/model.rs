@@ -707,12 +707,15 @@ fn check_start_form_change(doc: &Document<'_>, master: &Component, patch: &Value
                 .is_some_and(|(name, _)| name.eq_ignore_ascii_case("UNTIL"))
         })
     };
+    // What this patch replaces or clears is not left in the result.
+    let kept = |field| patch.get(field).is_none();
     let has_dates = master
         .properties
         .iter()
         .any(|property| match property.name.as_str() {
-            "RRULE" => has_until(&property.value),
-            "RDATE" | "EXDATE" => true,
+            "RRULE" => kept("rule") && has_until(&property.value),
+            "RDATE" => kept("added"),
+            "EXDATE" => kept("excluded"),
             _ => false,
         })
         || patch

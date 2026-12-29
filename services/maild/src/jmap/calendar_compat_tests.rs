@@ -252,6 +252,14 @@ async fn calendar_series_start_form_change_refuses_incompatible_recurrence_dates
                 );
                 let found = event_get(&db, 1, json!({"ids":[id]})).await.unwrap();
                 assert_eq!(found["list"][0]["data"][ical::RAW_ICAL_KEY], raw);
+                // The same change is fine when it clears those dates itself.
+                let cleared = json!({
+                    "start":new_start,"rule":"FREQ=DAILY;COUNT=3","added":[],"excluded":[]
+                });
+                let edited = event_set(&db, 1, json!({"update":{(id):{"item":cleared}}}))
+                    .await
+                    .unwrap();
+                assert_eq!(edited["updated"].get(id).is_some(), !exception, "{edited}");
             }
         }
     }
