@@ -25,6 +25,7 @@ const KIND: &str = "EmailSubmission";
 pub(crate) const MAX_DELAY: i64 = 365 * 24 * 3600;
 const MAX_HELD: i64 = 200;
 const MAX_RECIPIENTS: usize = 1000;
+const MAX_SCHEDULED_BYTES: i64 = 250 * 1024 * 1024;
 const MAX_FILTER_TERMS: usize = 64;
 const MAX_SORT_FIELDS: usize = 3;
 
@@ -562,7 +563,7 @@ fn cancel(tx: &Connection, account: i32, id: Uuid, now: i64) -> Result<()> {
     change(tx, account, id, "updated")
 }
 
-fn insert(tx: &Connection, account: i32, hold: Hold, now: i64) -> Result<Value> {
+fn insert(tx: &Connection, account: i32, hold: Hold, now: i64, byte_limit: i64) -> Result<Value> {
     if hold.due <= now {
         return Err(invalid_time().into());
     }
@@ -575,6 +576,17 @@ fn insert(tx: &Connection, account: i32, hold: Hold, now: i64) -> Result<Value> 
         return Err(reject("forbiddenToSend", "Submitting account identity changed").into());
     }
     submission_guard::check_on(tx, account, &hold.recipients, now / 1000, 1)?;
+    let used: i64 = tx.query_row(
+        "SELECT COALESCE((SELECT SUM(length(snapshot)) FROM scheduled_submissions
+                          WHERE account_id=?1 AND phase='held'),0)
+              + COALESCE((SELECT SUM(length(data)) FROM scheduled_queue_payloads
+                          WHERE owner_account_id=?1),0)",
+        [account],
+        |row| row.get(0),
+    )?;
+    if i64::try_from(hold.snapshot.len())? > byte_limit.saturating_sub(used) {
+        return Err(reject("overQuota", "Scheduled mail exceeds the account's byte limit").into());
+    }
     let count: i64 = tx.query_row(
         "SELECT count(*) FROM scheduled_submissions WHERE account_id=?1 AND phase='held'",
         [account],
@@ -698,7 +710,7 @@ pub(in crate::jmap) async fn set(
             }))
             .into()),
         };
-        match commit_hold(db, account, replacement, hold).await {
+        match commit_hold(db, account, replacement, hold, MAX_SCHEDULED_BYTES).await {
             Ok(Ok(result)) => {
                 created.insert(key, result);
                 if let Some(id) = replacement {
@@ -746,6 +758,7 @@ async fn commit_hold(
     account: i32,
     replacement: Option<Uuid>,
     hold: Result<Hold>,
+    byte_limit: i64,
 ) -> Result<std::result::Result<Value, (Uuid, Value)>> {
     queue::enqueue_transaction(db, move |tx| {
         let now = Utc::now().timestamp_millis();
@@ -760,7 +773,7 @@ async fn commit_hold(
             }
             cancel(tx, account, id, now)?;
         }
-        Ok((Ok(insert(tx, account, hold?, now)?), false))
+        Ok((Ok(insert(tx, account, hold?, now, byte_limit)?), false))
     })
     .await
 }

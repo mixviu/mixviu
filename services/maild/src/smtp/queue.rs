@@ -381,14 +381,35 @@ pub(crate) fn enqueue_scheduled(
     Ok(id)
 }
 
-pub(crate) async fn scheduled_payload(db: &Db, queue_id: i64) -> Result<Option<Vec<u8>>> {
+pub(crate) async fn scheduled_payload(
+    db: &Db,
+    queue_id: i64,
+    authserv_id: &str,
+) -> Result<Option<Vec<u8>>> {
     let conn = db.conn.clone();
+    let authserv_id = authserv_id.to_owned();
     tokio::task::spawn_blocking(move || -> Result<_> {
-        let conn = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
-        Ok(conn.query_row(
-            "SELECT p.data FROM scheduled_queue_links l JOIN scheduled_queue_payloads p ON p.id=l.payload_id
-             WHERE l.queue_id=?1", [queue_id], |r| r.get(0),
-        ).optional()?)
+        let payload = {
+            let conn = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+            conn.query_row(
+                "SELECT p.data,p.owner_account_id IS NOT NULL
+                 FROM scheduled_queue_links l JOIN scheduled_queue_payloads p ON p.id=l.payload_id
+                 WHERE l.queue_id=?1",
+                [queue_id], |r| Ok((r.get::<_, Vec<u8>>(0)?,r.get::<_, bool>(1)?)),
+            ).optional()?
+        };
+        Ok(payload.map(|(bytes, original)| {
+            if original {
+                // Sent and delivery share one snapshot. Strip delivery-only
+                // headers on this copy, after releasing the database lock.
+                let (clean, _) = super::headers::strip_own_results(&bytes, &authserv_id);
+                crate::sieve::delivery::strip_headers(&clean, |name| {
+                    name.eq_ignore_ascii_case("Bcc") || name.eq_ignore_ascii_case("Resent-Bcc")
+                })
+            } else {
+                bytes
+            }
+        }))
     }).await?
 }
 
@@ -864,7 +885,7 @@ mod cleanup_regressions {
             )?;
             if source_first {
                 mark_delivered(&db.conn, source).await?;
-                assert!(scheduled_payload(&db, child).await?.is_some());
+                assert!(scheduled_payload(&db, child, "example.net").await?.is_some());
                 mark_delivered(&db.conn, child).await?;
             } else {
                 mark_delivered(&db.conn, child).await?;

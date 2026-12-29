@@ -564,7 +564,7 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<(u
         }
         let local_pending = queue::pending_local(&state.db.conn, entry.id).await?;
         let scheduled = if entry.blob_hash.is_none() && entry.blob_id.is_none() {
-            queue::scheduled_payload(&state.db, entry.id).await?
+            queue::scheduled_payload(&state.db, entry.id, state.mailstore.authserv_id()).await?
         } else {
             None
         };

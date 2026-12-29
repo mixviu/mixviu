@@ -68,7 +68,6 @@ async fn due_submission(db: &Db, now: i64) -> Result<Option<Pending>> {
 struct Routes {
     local: BTreeMap<i32, (String, Vec<String>)>,
     remote: Vec<String>,
-    bytes: Vec<u8>,
 }
 
 async fn routes(state: &AppState, pending: &Pending, owner: &str) -> Result<Routes> {
@@ -105,16 +104,7 @@ async fn routes(state: &AppState, pending: &Pending, owner: &str) -> Result<Rout
                 .push(recipient.clone());
         }
     }
-    let (clean, _) =
-        crate::smtp::headers::strip_own_results(&pending.snapshot, state.mailstore.authserv_id());
-    let bytes = crate::sieve::delivery::strip_headers(&clean, |name| {
-        name.eq_ignore_ascii_case("Bcc") || name.eq_ignore_ascii_case("Resent-Bcc")
-    });
-    Ok(Routes {
-        local,
-        remote,
-        bytes,
-    })
+    Ok(Routes { local, remote })
 }
 
 fn refusal(error: anyhow::Error) -> Result<String> {
@@ -210,7 +200,14 @@ async fn commit_release(
             tx.execute("UPDATE email_submissions SET undo_status='final' WHERE id=?1", [&id])?;
             match checked {
                 Ok(routes) => {
-                    tx.execute("INSERT INTO scheduled_queue_payloads(id,data) VALUES(?1,?2)", params![id,routes.bytes])?;
+                    tx.execute(
+                        "INSERT INTO scheduled_queue_payloads(id,data,owner_account_id) VALUES(?1,?2,?3)",
+                        params![id,pending.snapshot,account],
+                    )?;
+                    tx.execute(
+                        "UPDATE scheduled_submissions SET snapshot=NULL,filing_pending=1 WHERE id=?1",
+                        [&id],
+                    )?;
                     for (target, (email, recipients)) in routes.local {
                         queue::enqueue_scheduled(tx, &pending.from, &recipients, pending.id, Some((target, &email)))?;
                     }
@@ -264,9 +261,10 @@ pub(super) async fn finish_filing(state: &AppState) -> Result<()> {
         let conn = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
         let row = conn
             .query_row(
-                "SELECT h.id,h.account_id,s.email_id,h.snapshot,h.filing
+            "SELECT h.id,h.account_id,s.email_id,p.data,h.filing
              FROM scheduled_submissions h JOIN email_submissions s USING(id)
-             WHERE h.phase='released' AND h.snapshot IS NOT NULL AND h.filing_retry_ms<=?1
+             JOIN scheduled_queue_payloads p USING(id)
+             WHERE h.filing_pending=1 AND h.filing_retry_ms<=?1
              ORDER BY h.filing_retry_ms,h.id LIMIT 1",
                 [Utc::now().timestamp_millis()],
                 |r| {
@@ -298,7 +296,13 @@ pub(super) async fn finish_filing(state: &AppState) -> Result<()> {
     queue::enqueue_transaction(&state.db, move |tx| {
         match result {
             Ok(()) => {
-                tx.execute("UPDATE scheduled_submissions SET snapshot=NULL WHERE id=?1", [id.to_string()])?;
+                let id = id.to_string();
+                tx.execute("UPDATE scheduled_submissions SET filing_pending=0 WHERE id=?1", [&id])?;
+                tx.execute(
+                    "DELETE FROM scheduled_queue_payloads WHERE id=?1
+                     AND NOT EXISTS(SELECT 1 FROM scheduled_queue_links WHERE payload_id=?1)",
+                    [&id],
+                )?;
             }
             Err(error) => {
                 tracing::warn!(submission=%id,%error,"Scheduled submission's Sent filing will retry");
@@ -394,7 +398,7 @@ async fn next_work(db: &Db) -> Result<(Option<i64>, Option<i64>)> {
         let conn = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
         Ok(conn.query_row(
             "SELECT (SELECT MIN(due_ms) FROM scheduled_submissions WHERE phase='held' AND hold_reason IS NULL),
-                    (SELECT MIN(filing_retry_ms) FROM scheduled_submissions WHERE phase='released' AND snapshot IS NOT NULL)",
+                    (SELECT MIN(filing_retry_ms) FROM scheduled_submissions WHERE filing_pending=1)",
             [], |r| Ok((r.get(0)?,r.get(1)?)),
         )?)
     }).await?

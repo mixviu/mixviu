@@ -715,21 +715,24 @@ CREATE TABLE IF NOT EXISTS scheduled_submissions (
     thread_id TEXT NOT NULL,
     phase TEXT NOT NULL DEFAULT 'held',
     hold_reason TEXT,
+    filing_pending INTEGER NOT NULL DEFAULT 0,
     filing_retry_ms INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_scheduled_due ON scheduled_submissions(due_ms,id)
     WHERE phase='held' AND hold_reason IS NULL;
 CREATE INDEX IF NOT EXISTS idx_scheduled_account ON scheduled_submissions(account_id,phase);
 CREATE INDEX IF NOT EXISTS idx_scheduled_filing ON scheduled_submissions(filing_retry_ms,id)
-    WHERE phase='released' AND snapshot IS NOT NULL;
+    WHERE filing_pending=1;
 
 -- Payload lifetime follows the existing queue, including operator cancellation.
 CREATE TABLE IF NOT EXISTS scheduled_queue_payloads (
     id TEXT PRIMARY KEY,
     data BLOB NOT NULL,
+    owner_account_id INTEGER,
     source_queue_id INTEGER REFERENCES smtp_queue(id) ON DELETE SET NULL
 );
 CREATE INDEX IF NOT EXISTS idx_scheduled_redirect_source ON scheduled_queue_payloads(source_queue_id);
+CREATE INDEX IF NOT EXISTS idx_scheduled_payload_owner ON scheduled_queue_payloads(owner_account_id);
 CREATE TABLE IF NOT EXISTS scheduled_queue_links (
     queue_id INTEGER PRIMARY KEY REFERENCES smtp_queue(id) ON DELETE CASCADE,
     payload_id TEXT NOT NULL REFERENCES scheduled_queue_payloads(id)
@@ -739,7 +742,15 @@ CREATE TRIGGER IF NOT EXISTS scheduled_queue_retired
 AFTER DELETE ON scheduled_queue_links
 BEGIN
     DELETE FROM scheduled_queue_payloads WHERE id=OLD.payload_id AND source_queue_id IS NULL
+        AND NOT EXISTS(SELECT 1 FROM scheduled_submissions WHERE id=OLD.payload_id AND filing_pending=1)
         AND NOT EXISTS(SELECT 1 FROM scheduled_queue_links WHERE payload_id=OLD.payload_id);
+END;
+CREATE TRIGGER IF NOT EXISTS scheduled_filing_owner_deleted
+AFTER DELETE ON scheduled_submissions
+WHEN OLD.filing_pending=1
+BEGIN
+    DELETE FROM scheduled_queue_payloads WHERE id=OLD.id
+        AND NOT EXISTS(SELECT 1 FROM scheduled_queue_links WHERE payload_id=OLD.id);
 END;
 CREATE TRIGGER IF NOT EXISTS scheduled_redirect_source_retired
 AFTER UPDATE OF source_queue_id ON scheduled_queue_payloads

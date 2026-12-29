@@ -173,16 +173,17 @@ async fn held_mail_has_no_recipient_effects_and_strips_blind_headers_on_release(
         Outcome::Released
     );
     assert_eq!(count(state, "SELECT count(*) FROM smtp_queue"), 2);
+    for entry in queue::list(&state.db.conn, 10).await.unwrap() {
+        let bytes = queue::scheduled_payload(&state.db, entry.id, state.mailstore.authserv_id())
+            .await
+            .unwrap()
+            .unwrap();
+        let text = std::str::from_utf8(&bytes).unwrap();
+        assert!(text.contains("Original body."));
+        assert!(!text.contains("Bcc:"));
+        assert!(!text.contains("hidden@example.net"));
+    }
     let conn = state.db.conn.lock().unwrap();
-    let bytes: Vec<u8> = conn
-        .query_row("SELECT data FROM scheduled_queue_payloads", [], |r| {
-            r.get(0)
-        })
-        .unwrap();
-    let text = std::str::from_utf8(&bytes).unwrap();
-    assert!(text.contains("Original body."));
-    assert!(!text.contains("Bcc:"));
-    assert!(!text.contains("hidden@example.net"));
     assert_eq!(
         conn.query_row(
             "SELECT count(*) FROM smtp_delivery WHERE recipient='hidden@example.net'",
@@ -570,6 +571,40 @@ async fn held_limit_is_per_account_and_stopping_reopens_a_slot() {
 }
 
 #[tokio::test]
+async fn held_and_released_mail_share_a_byte_budget_until_the_last_queue_link_retires() {
+    let (_dir, built) = fixture().await;
+    let state = &built.app_state;
+    let args = request(draft(state), "300", &["bob@example.com", "other@example.net"]);
+    let now = Utc::now().timestamp_millis();
+    let limit = 2 * MESSAGE.len() as i64;
+    let accept = || async {
+        let prepared = prepare(
+            &state.db, &state.mailstore, &state.aliases_runtime, 1, &args["create"]["a"],
+            Filing::Sent, None, now,
+        ).await;
+        commit_hold(&state.db, 1, None, prepared, limit).await
+    };
+    accept().await.unwrap().unwrap();
+    accept().await.unwrap().unwrap();
+    assert_eq!(set_error(accept().await.unwrap_err())["type"], "overQuota");
+    assert_eq!(
+        release_due(state, move || now + 300_000).await.unwrap(),
+        Outcome::Released
+    );
+    assert_eq!(count(state, "SELECT count(*) FROM scheduled_submissions WHERE snapshot IS NOT NULL"), 1);
+    assert_eq!(set_error(accept().await.unwrap_err())["type"], "overQuota");
+    let entries = queue::list(&state.db.conn, 10).await.unwrap();
+    assert_eq!(entries.len(), 2);
+    queue::mark_delivered(&state.db.conn, entries[0].id).await.unwrap();
+    assert_eq!(set_error(accept().await.unwrap_err())["type"], "overQuota");
+    finish_filing(state).await.unwrap();
+    assert_eq!(count(state, "SELECT count(*) FROM scheduled_queue_payloads"), 1);
+    queue::mark_delivered(&state.db.conn, entries[1].id).await.unwrap();
+    assert_eq!(count(state, "SELECT count(*) FROM scheduled_queue_payloads"), 0);
+    assert_eq!(accept().await.unwrap().unwrap()["undoStatus"], "pending");
+}
+
+#[tokio::test]
 async fn hold_commits_the_prepared_bytes_after_the_draft_blob_is_collected() {
     let (_dir, built) = fixture().await;
     let state = &built.app_state;
@@ -590,7 +625,10 @@ async fn hold_commits_the_prepared_bytes_after_the_draft_blob_is_collected() {
     state.mailstore.delete_email(1, source).unwrap();
     assert!(state.mailstore.mds().collect_unreferenced_blob(&hash).unwrap());
     assert!(state.mailstore.read_blob(hash).is_err());
-    let result = commit_hold(&state.db, 1, None, Ok(prepared)).await.unwrap().unwrap();
+    let result = commit_hold(&state.db, 1, None, Ok(prepared), MAX_SCHEDULED_BYTES)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(result["undoStatus"], "pending");
     assert_eq!(release_due(state, move || due).await.unwrap(), Outcome::Released);
 }
