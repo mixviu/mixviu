@@ -86,7 +86,7 @@ fn update(
         result.since.revision,
         position,
         closed.then_some(n),
-        LIST_ENTRIES + 1
+        (LIST_ENTRIES + 1) as i64
     ])?;
     while let Some(row) = rows.next()? {
         let record: String = row.get(0)?;
@@ -125,9 +125,9 @@ impl Update {
         };
         let person_ok = |p: &Person| valid_sender(p, node(p), &rule);
         let mut seats = HashMap::new();
+        anyhow::ensure!(valid_topic(&s.topic));
         anyhow::ensure!(
-            valid_topic(&s.topic)
-                && s.parent.as_ref().is_none_or(|p| Uuid::parse_str(p).is_ok())
+            s.parent.as_ref().is_none_or(|p| Uuid::parse_str(p).is_ok())
                 && s.at.well_formed()
                 && s.at.revision > 0
                 && !s.ended
@@ -298,7 +298,15 @@ impl Home {
                 )?
             }
             self.sync_work();
-            return Ok(json!(update(&*self.conn()?, g, caller, a, &seen, after)?));
+            let page = update(&*self.conn()?, g, caller, a, &seen, after)?;
+            if after.is_some() {
+                anyhow::ensure!(
+                    page.snapshot.as_ref().is_some_and(|s| json!(s.at) == b["tip"]),
+                    "later"
+                );
+            }
+            anyhow::ensure!(page.next.is_none() || b["paged"] == true, "bounds");
+            return Ok(json!(page));
         }
         if !g.valid(&self.rule(), caller) {
             return Ok(json!({"error":"home"}));
@@ -388,6 +396,7 @@ impl Home {
             .unwrap_or_default()
             .at;
         body["at"] = json!(at);
+        body["paged"] = json!(true);
         let mut cursors = HashSet::new();
         loop {
             let reply = self.call_peer(g.node(), "maild.peer.list", body.clone()).map_err(|code| {
@@ -405,6 +414,7 @@ impl Home {
             let next = page.next.clone();
             if let Some(next) = &next {
                 anyhow::ensure!(cursors.insert(next.clone()), "bounds");
+                body["tip"] = json!(page.snapshot.as_ref().map(|s| &s.at));
             }
             install(&mut *self.conn()?, g, local, page, seen, Some(&at))?;
             let Some(next) = next else {

@@ -3,6 +3,43 @@ use super::*;
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "three loopback brokers"]
+async fn long_group_history_is_installed_across_list_pages() -> Result<()> {
+    let (mut a, b, c, _tmp) = trio().await?;
+    let id = open(&a, &b, &c).await?;
+    a.mail.stop();
+    let chat = id.as_str().unwrap();
+    let original: String = a.db().query_row(
+        "SELECT record FROM chat_mesh_log WHERE chat_id=?1",
+        [chat],
+        |r| r.get(0),
+    )?;
+    let mut record: Value = serde_json::from_str(&original)?;
+    record["actor"] = json!({"key":"","email":"maild@alpha.example.com","name":null});
+    record["event"] = Value::Null;
+    for rev in 2..=135 {
+        let tag = Uuid::new_v4().to_string();
+        record["at"] = json!({"revision":rev,"tag":tag});
+        record["line"] = json!(Uuid::new_v4());
+        a.db().execute(
+            "INSERT INTO chat_mesh_log(chat_id,tag,revision,record) VALUES(?1,?2,?3,?4)",
+            rusqlite::params![chat, tag, rev, record.to_string()],
+        )?;
+    }
+    a.db().execute(
+        "UPDATE chat_mesh SET revision=135,tag=?2,snapshot=json_set(snapshot,'$.at',json(?3))
+         WHERE chat_id=?1",
+        rusqlite::params![chat, record["at"]["tag"].as_str(), record["at"].to_string()],
+    )?;
+    trace(&b)?;
+    a.start("").await?;
+    count(&b, "b", &id, 135).await?;
+    assert_eq!(snapshot(&b, &id)["at"], record["at"]);
+    assert_eq!(calls(&b, LIST), 2);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "three loopback brokers"]
 async fn six_people_sixty_line_ids_and_cost_of_one_hundred() -> Result<()> {
     let (a, b, c, _tmp) = trio().await?;
     let mut v = first();
