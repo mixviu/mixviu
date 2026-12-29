@@ -860,7 +860,7 @@ impl Home {
             };
             let rule = self.rule();
             if !rule.unreadable && !rule.neighbours.contains(&n) {
-                pass.progress |= self.clear_owed(&g, &n, &at)?;
+                pass.progress |= Self::clear_owed(&*self.conn()?, &g, &n, &at)?;
                 continue;
             }
             if self.legacy(&n) || self.park_lists(&n) {
@@ -905,7 +905,16 @@ impl Home {
                 json!({"kind":"group","group":g,"at":sent,"mine":mine,"update":u}),
             );
             if reply == Err("notNeighbour") {
-                pass.progress |= self.clear_owed(&g, &n, &at)?;
+                let db = self.conn()?;
+                {
+                    let mut proc = self.process();
+                    let peer = proc.peers.entry(n.clone()).or_default();
+                    peer.known = None;
+                    peer.asked = None;
+                    peer.hello_after = None;
+                    peer.unsure = true;
+                }
+                pass.progress |= Self::clear_owed(&db, &g, &n, &at)?;
                 continue;
             }
             if reply.is_err() {
@@ -930,8 +939,8 @@ impl Home {
         }
         Ok(pass)
     }
-    fn clear_owed(&self, g: &Group, node: &str, at: &At) -> Result<bool> {
-        Ok(self.conn()?.execute(
+    fn clear_owed(db: &Connection, g: &Group, node: &str, at: &At) -> Result<bool> {
+        Ok(db.execute(
             "DELETE FROM chat_mesh_owed WHERE chat_id=?1 AND node=?2 AND revision=?3 AND tag=?4",
             params![g.id(), node, at.revision, at.tag],
         )? > 0)

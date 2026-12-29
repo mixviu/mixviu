@@ -203,8 +203,18 @@ async fn pending_change_waits_for_home_clock_and_ends_uncertain_on_removal() -> 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "three loopback brokers"]
 async fn a_notice_refused_by_the_neighbour_is_owed_again_after_a_greeting() -> Result<()> {
-    let (a, b, c, _tmp) = trio().await?;
+    let (mut a, b, c, _tmp) = trio().await?;
     let id = open(&a, &b, &c).await?;
+    a.mail.stop();
+    fs::write(a.root.join("capture"), "")?;
+    a.start("").await?;
+    let answer = format!("{HELLO}.answer");
+    until(async || Ok(captured(&a, "beta", &answer).is_some_and(|v| v["session"].is_string()))).await?;
+    let session = captured(&a, "beta", &answer).unwrap()["session"].clone();
+    fs::remove_file(a.root.join(format!("beta-{answer}")))?;
+    // Only the greeting can restore the owed notice. A retry of the
+    // membership line could otherwise fetch the list itself.
+    fs::write(a.root.join(format!("lose-beta-{LINE}")), "")?;
     b.neighbours(json!(["gamma"])).await?;
     remove(&a, "a", &id, C).await?;
     let refused = || -> Result<bool> {
@@ -219,6 +229,8 @@ async fn a_notice_refused_by_the_neighbour_is_owed_again_after_a_greeting() -> R
     until(async || refused()).await?;
     assert_eq!(snapshot(&b, &id)["at"]["revision"], 1);
     b.neighbours(json!(["alpha", "gamma"])).await?;
+    until(async || Ok(captured(&a, "beta", &answer).is_some())).await?;
+    assert_eq!(captured(&a, "beta", &answer).unwrap()["session"], session);
     until(async || Ok(snapshot(&b, &id)["at"] == snapshot(&a, &id)["at"])).await?;
     Ok(())
 }
