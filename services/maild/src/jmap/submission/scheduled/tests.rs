@@ -230,7 +230,10 @@ async fn a_chat_line_and_a_crowd_of_authors_are_not_scheduled() {
         format!("From: {}\r\nSubject: x\r\n\r\nbody\r\n", list.join(", "))
     };
     for (count, description) in [
-        (MAX_AUTHORS, "From header is no longer authorised for this account"),
+        (
+            MAX_AUTHORS,
+            "From header is no longer authorised for this account",
+        ),
         (MAX_AUTHORS + 1, "Message has too many From addresses"),
     ] {
         let error = authorize(
@@ -244,7 +247,10 @@ async fn a_chat_line_and_a_crowd_of_authors_are_not_scheduled() {
         let rejected = error.downcast_ref::<Rejected>().unwrap();
         assert_eq!(rejected.0["description"], description);
     }
-    assert_eq!(count(state, "SELECT count(*) FROM scheduled_submissions"), 0);
+    assert_eq!(
+        count(state, "SELECT count(*) FROM scheduled_submissions"),
+        0
+    );
 }
 
 #[tokio::test]

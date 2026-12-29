@@ -317,9 +317,7 @@ async fn prepare(
         let store = store.clone();
         let (thread, snapshot) = tokio::task::spawn_blocking(move || -> Result<_> {
             if store.is_chat_item(account, ItemId(email))? {
-                return Err(
-                    reject("forbiddenToSend", &super::ChatSubmission.to_string()).into(),
-                );
+                return Err(reject("forbiddenToSend", &super::ChatSubmission.to_string()).into());
             }
             let record = store
                 .get_email(account, ItemId(email))
