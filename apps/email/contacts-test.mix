@@ -57,4 +57,8 @@ $composers.test.bcc="ni"
 composer_suggest_typed("test","bcc")
 composer_suggest_completed({window:"test",ticket:$first.ticket},[{name:"Wrong",emails:["ni@example.com"]}])
 equal(map($composers.test.suggest.items,fn($r)=$r.name),["Nina"])
+-- Before an account has connected it has no session.
+equal(require("contact-cache.mix").supported(nil),false)
+$wire_sessions={}
+equal(type(contacts_can_suggest()),"bool")
 print("Joined cache, home, ranking, events, one letter and stale completions pass")
