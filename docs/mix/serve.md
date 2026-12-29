@@ -355,8 +355,8 @@ handler trailer: `kind`, `desc` and `async` compose in any order. The value is
 promises the handler changes nothing another caller could observe; `kind
 "intent"` says it does.
 
-`HELP` gives every descriptor a `read_only` mark (new on `main`; a 0.119.0
-binary parses the declaration and leaves the mark out):
+`HELP` gives every descriptor a `read_only` mark. A service on an older mix
+leaves the mark out, so read a missing mark as `false`:
 
 | `read_only` | Commands |
 |---|---|
@@ -395,6 +395,12 @@ is on its sensitive list, when its last segment is `execute`, when it ends in
 `noded.remote.never_free` list. Calls from the local node are not affected.
 So `kind "query"` is a promise to every peer: the handler may be called
 freely, and it must change nothing.
+
+`read_only` is the service's own statement, not a permission, and it does not
+say that a call from another node gets through. The reserved reads go to the
+broker as bare names, and a command name the manifest does not take (too many
+segments, or past the limit on names) is left out of it with a warning; the
+broker reads both as intents, while `HELP` still marks them.
 
 ### `reply()` answers a request
 

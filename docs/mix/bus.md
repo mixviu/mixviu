@@ -859,7 +859,7 @@ before any author handler and is filtered from `HELP`: an external caller
 cannot run a loader's commit behaviour ahead of or behind the real commit.
 
 A live citizen answers the standard commands like any Rust daemon (captured
-before `RELOAD` and the `read_only` mark; every descriptor carries both now):
+before `RELOAD` was added to the list and `read_only` to every descriptor):
 
 ```mix
 send statecache HELP

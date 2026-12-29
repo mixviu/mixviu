@@ -2496,8 +2496,7 @@ pub struct ReservedOutcome {
 /// One author command of a serve citizen, handed to
 /// [`ServeRuntime::handle_reserved`] with `HELP` (and with nothing else).
 ///
-/// Borrows from the handler registry, so the pump builds the list without
-/// allocating. Another mark will join it later.
+/// Borrows the name and the doc-string from the handler registry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HelpCommand<'a> {
     /// The command name as dispatch sees it (`@` already resolved).
