@@ -4394,22 +4394,6 @@ mod idle_tests {
     /// deliveries of the live connection still apply.
     #[tokio::test]
     async fn shell_leaves_the_connection_before_behind_after_a_reconnect() {
-        // The broker's own registry notice follows a reconnect within noded's
-        // cap, and one that names the compositor as new makes the shell read
-        // it once more. Count when that is over.
-        async fn settled(comp: &idle_bus::Service) -> usize {
-            idle_bus::ready("compositor reads settled", async {
-                loop {
-                    let seen = comp.count("comp.props.watch");
-                    tokio::time::sleep(Duration::from_millis(1200)).await;
-                    comp.checkpoint("shell").await;
-                    if comp.count("comp.props.watch") == seen {
-                        break seen;
-                    }
-                }
-            })
-            .await
-        }
         let mut broker = test_broker::Broker::bounce_stable();
         let _settings = idle_bus::Service::start(&broker, "settingsd").await;
         let comp = idle_bus::Service::start(&broker, "comp").await;
@@ -4424,8 +4408,14 @@ mod idle_tests {
         let before = client.connection_generation();
         let (inject, receive) = tokio::sync::mpsc::unbounded_channel();
         let forward = inject.clone();
+        // The broker's own registry notices stay out: one that comes after a
+        // reconnect may name the compositor as new, and the shell then rightly
+        // reads it once more. Only the notices sent below count here.
         let bridge = tokio::spawn(async move {
             while let Some(event) = incoming.recv().await {
+                if event.topic() == Some(REGISTRY) {
+                    continue;
+                }
                 if forward.send(event).is_err() {
                     break;
                 }
@@ -4455,11 +4445,7 @@ mod idle_tests {
         })
         .await;
         comp.wait("comp.props.watch", 2).await;
-        let watches = settled(&comp).await;
-        assert!(
-            (2..=3).contains(&watches),
-            "one read, or two with the notice: {watches}"
-        );
+        comp.checkpoint("shell").await;
         let live = before + 1;
         assert_eq!(state.lock().unwrap().outputs, scaled(2.0));
         // A scale change queued on the connection before is delivered now.
@@ -4478,8 +4464,8 @@ mod idle_tests {
             "the scale of the connection before must not win"
         );
         // Nor may a registry notice of that connection say the compositor
-        // left: the roster the live notices named keeps it (the real broker
-        // publishes those as its services return), and nothing is read again.
+        // left: no notice of this connection has named a roster yet, so none is
+        // kept, and nothing is read again.
         inject
             .send(delivery(
                 REGISTRY,
@@ -4490,12 +4476,12 @@ mod idle_tests {
             .unwrap();
         comp.checkpoint("shell").await;
         let after = state.lock().unwrap().roster.clone();
-        assert!(
-            after.as_ref().is_none_or(|names| names.contains("comp")),
-            "a notice from the connection before is not believed: {after:?}"
+        assert_eq!(
+            after, None,
+            "a notice from the connection before is not believed"
         );
         comp.assert_idle(Duration::from_millis(1200)).await;
-        assert_eq!(comp.count("comp.props.watch"), watches);
+        assert_eq!(comp.count("comp.props.watch"), 2);
         // The same deliveries of the live connection apply.
         inject
             .send(delivery(
@@ -4532,15 +4518,9 @@ mod idle_tests {
         inject.send(hover(live + 1, Value::Null)).unwrap();
         tokio::time::sleep(Duration::from_millis(50)).await;
         broker.bounce();
-        comp.wait("comp.props.watch", watches + 1).await;
+        comp.wait("comp.props.watch", 3).await;
         comp.checkpoint("shell").await;
         assert_eq!(state.lock().unwrap().hover, Value::Null);
-        let again = settled(&comp).await;
-        assert!(
-            (watches + 1..=watches + 2).contains(&again),
-            "one read, or two with the notice: {watches}, then {again}"
-        );
-        let watches = again;
         let live = live + 1;
         inject
             .send(delivery(
@@ -4550,9 +4530,9 @@ mod idle_tests {
                 registry_notice(Some(json!(["comp"])), false),
             ))
             .unwrap();
-        comp.wait("comp.props.watch", watches + 1).await;
+        comp.wait("comp.props.watch", 4).await;
         comp.checkpoint("shell").await;
-        assert_eq!(comp.count("comp.props.watch"), watches + 1);
+        assert_eq!(comp.count("comp.props.watch"), 4);
         let roster = BTreeSet::from(["comp".to_string(), "shell".to_string()]);
         assert_eq!(state.lock().unwrap().roster, Some(roster));
         task.abort();
