@@ -1398,7 +1398,9 @@ impl TextEdits {
         let mut returned = "";
         if answered
             && !owner.is_empty()
-            && refused_last.as_ref().is_none_or(|submit| submit.text != owner)
+            && refused_last
+                .as_ref()
+                .is_none_or(|submit| submit.text != owner)
         {
             if let Some(at) = self.pending.iter().position(|text| text == owner) {
                 self.pending.drain(..=at);
