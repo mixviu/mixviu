@@ -652,19 +652,25 @@ fn read_event_etag_row(
     calendar_id: &str,
     uid: &str,
 ) -> Result<Option<(String, String, &'static str)>> {
-    let event = conn.query_row(
-        &format!("SELECT {EVENT_COLUMNS} FROM calendar_events
-         WHERE account_id = ?1 AND calendar_id = ?2 AND uid = ?3"),
-        params![account_id, calendar_id, uid],
-        row_to_dav_event,
-    ).optional()?;
-    event.map(|event| {
-        let kind = davproto::ical::raw_ical(&event.data)?
-            .and_then(|raw| davproto::ical::read_kind(raw).ok())
-            .unwrap_or("event");
-        let etag = event.etag();
-        Ok((event.id, etag, kind))
-    }).transpose()
+    let event = conn
+        .query_row(
+            &format!(
+                "SELECT {EVENT_COLUMNS} FROM calendar_events
+         WHERE account_id = ?1 AND calendar_id = ?2 AND uid = ?3"
+            ),
+            params![account_id, calendar_id, uid],
+            row_to_dav_event,
+        )
+        .optional()?;
+    event
+        .map(|event| {
+            let kind = davproto::ical::raw_ical(&event.data)?
+                .and_then(|raw| davproto::ical::read_kind(raw).ok())
+                .unwrap_or("event");
+            let etag = event.etag();
+            Ok((event.id, etag, kind))
+        })
+        .transpose()
 }
 
 fn clear_preserved_etag(tx: &Connection, id: &str) -> Result<()> {
@@ -715,7 +721,11 @@ async fn read_events(
         let mut stmt = conn.prepare(&sql)?;
         let mut rows = stmt.query(parameters.as_slice())?;
         let mut events = Vec::new();
-        let read_row = if skip_unreadable { row_to_event } else { row_to_dav_event };
+        let read_row = if skip_unreadable {
+            row_to_event
+        } else {
+            row_to_dav_event
+        };
         while let Some(row) = rows.next()? {
             match read_row(row) {
                 Ok(event) => {

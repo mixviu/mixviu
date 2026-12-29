@@ -300,7 +300,8 @@ pub async fn event_get(
             .ok()
         })
         .collect();
-    let found: std::collections::HashSet<Uuid> = list.iter()
+    let found: std::collections::HashSet<Uuid> = list
+        .iter()
         .filter_map(|event| event["id"].as_str()?.parse().ok())
         .collect();
     let not_found = ids
@@ -329,9 +330,9 @@ fn event_response(
         data.remove("@type");
     }
     let raw = event.document()?;
-    let mut item = ical::item_model_in(&raw, zone).unwrap_or_else(|_| {
-        serde_json::json!({"kind": ical::read_kind(&raw).unwrap_or("event"), "more": true})
-    });
+    let mut item = ical::item_model_in(&raw, zone).unwrap_or_else(
+        |_| serde_json::json!({"kind": ical::read_kind(&raw).unwrap_or("event"), "more": true}),
+    );
     if let Some(status) = status {
         item["recurrenceStatus"] = serde_json::json!(status);
     } else {

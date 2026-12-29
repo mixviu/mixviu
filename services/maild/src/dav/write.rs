@@ -329,30 +329,101 @@ mod tests {
         let db = db::Db::connect(
             dir.path().join("accounts.sqlite").to_str().unwrap(),
             dir.path().join("blobs").to_str().unwrap(),
-        ).await.unwrap();
+        )
+        .await
+        .unwrap();
         db.migrate().await.unwrap();
-        db.conn.lock().unwrap().execute(
-            "INSERT INTO accounts(id,email,password) VALUES(1,'user@example.org','unused')", [],
-        ).unwrap();
-        let calendar = db::calendar::create_calendar(&db.conn, 1, "Phone", None, None, None, &["event"])
-            .await.unwrap();
+        db.conn
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO accounts(id,email,password) VALUES(1,'user@example.org','unused')",
+                [],
+            )
+            .unwrap();
+        let calendar =
+            db::calendar::create_calendar(&db.conn, 1, "Phone", None, None, None, &["event"])
+                .await
+                .unwrap();
         for (name, fields, expected_status, expected_index) in [
-            ("master", "DTSTART:20270102T100000Z\r\n", StatusCode::CREATED, Some("complete")),
-            ("detached", "RECURRENCE-ID;TZID=Australia/Sydney:20270101T100000\r\nDTSTART;TZID=Australia/Sydney:20270102T100000\r\n", StatusCode::CREATED, Some("unsupportedRule")),
-            ("long-duration", "DTSTART:20270102T100000Z\r\nDURATION:P733D\r\n", StatusCode::CREATED, Some("unsupportedRule")),
-            ("long-end", "DTSTART:20270102T100000Z\r\nDTEND:20300102T100000Z\r\n", StatusCode::CREATED, Some("unsupportedRule")),
-            ("reversed", "DTSTART:20270102T100000Z\r\nDTEND:20270102T090000Z\r\n", StatusCode::CREATED, Some("unsupportedRule")),
+            (
+                "master",
+                "DTSTART:20270102T100000Z\r\n",
+                StatusCode::CREATED,
+                Some("complete"),
+            ),
+            (
+                "detached",
+                "RECURRENCE-ID;TZID=Australia/Sydney:20270101T100000\r\nDTSTART;TZID=Australia/Sydney:20270102T100000\r\n",
+                StatusCode::CREATED,
+                Some("unsupportedRule"),
+            ),
+            (
+                "long-duration",
+                "DTSTART:20270102T100000Z\r\nDURATION:P733D\r\n",
+                StatusCode::CREATED,
+                Some("unsupportedRule"),
+            ),
+            (
+                "long-end",
+                "DTSTART:20270102T100000Z\r\nDTEND:20300102T100000Z\r\n",
+                StatusCode::CREATED,
+                Some("unsupportedRule"),
+            ),
+            (
+                "reversed",
+                "DTSTART:20270102T100000Z\r\nDTEND:20270102T090000Z\r\n",
+                StatusCode::CREATED,
+                Some("unsupportedRule"),
+            ),
             ("no-start", "", StatusCode::CREATED, Some("unsupportedRule")),
-            ("event-due", "DTSTART:20270102T100000Z\r\nDUE:20270102T110000Z\r\n", StatusCode::CREATED, Some("unsupportedRule")),
-            ("event-completed", "DTSTART:20270102T100000Z\r\nCOMPLETED:20270102T110000Z\r\n", StatusCode::CREATED, Some("unsupportedRule")),
-            ("no-colon", "DTSTART:20270102T100000Z\r\nBROKEN\r\n", StatusCode::UNPROCESSABLE_ENTITY, None),
-            ("control", "SUMMARY:bad\u{0001}text\r\n", StatusCode::UNPROCESSABLE_ENTITY, None),
-            ("bad-nesting", "BEGIN:VALARM\r\nDTSTART:20270102T100000Z\r\n", StatusCode::UNPROCESSABLE_ENTITY, None),
+            (
+                "event-due",
+                "DTSTART:20270102T100000Z\r\nDUE:20270102T110000Z\r\n",
+                StatusCode::CREATED,
+                Some("unsupportedRule"),
+            ),
+            (
+                "event-completed",
+                "DTSTART:20270102T100000Z\r\nCOMPLETED:20270102T110000Z\r\n",
+                StatusCode::CREATED,
+                Some("unsupportedRule"),
+            ),
+            (
+                "no-colon",
+                "DTSTART:20270102T100000Z\r\nBROKEN\r\n",
+                StatusCode::UNPROCESSABLE_ENTITY,
+                None,
+            ),
+            (
+                "control",
+                "SUMMARY:bad\u{0001}text\r\n",
+                StatusCode::UNPROCESSABLE_ENTITY,
+                None,
+            ),
+            (
+                "bad-nesting",
+                "BEGIN:VALARM\r\nDTSTART:20270102T100000Z\r\n",
+                StatusCode::UNPROCESSABLE_ENTITY,
+                None,
+            ),
         ] {
-            let raw = format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:{name}\r\nSUMMARY:{name}\r\nATTENDEE:mailto:guest@example.org\r\n{fields}END:VEVENT\r\nEND:VCALENDAR\r\n");
-            let response = put_event(&db, 1, &calendar.to_string(), name, &HeaderMap::new(), raw.as_bytes()).await;
+            let raw = format!(
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:{name}\r\nSUMMARY:{name}\r\nATTENDEE:mailto:guest@example.org\r\n{fields}END:VEVENT\r\nEND:VCALENDAR\r\n"
+            );
+            let response = put_event(
+                &db,
+                1,
+                &calendar.to_string(),
+                name,
+                &HeaderMap::new(),
+                raw.as_bytes(),
+            )
+            .await;
             assert_eq!(response.status(), expected_status, "{name}");
-            let event = db::calendar::get_event_by_uid(&db.conn, 1, calendar, name).await.unwrap();
+            let event = db::calendar::get_event_by_uid(&db.conn, 1, calendar, name)
+                .await
+                .unwrap();
             let Some(status) = expected_index else {
                 assert!(event.is_none(), "{name}");
                 continue;
@@ -363,18 +434,31 @@ mod tests {
                 assert_eq!(event.start_dt.as_deref(), Some("2027-01-02T10:00:00+00:00"));
                 assert_eq!(event.title.as_deref(), Some("detached"));
             }
-            let statuses = db::calendar::recurrence_statuses(&db.conn, 1, vec![event.id.clone()]).await.unwrap();
+            let statuses = db::calendar::recurrence_statuses(&db.conn, 1, vec![event.id.clone()])
+                .await
+                .unwrap();
             assert_eq!(statuses[&event.id], status, "{name}");
             assert!(db.conn.lock().unwrap().query_row(
                 "SELECT EXISTS(SELECT 1 FROM calendar_item_person WHERE event_id=?1 AND address='guest@example.org')",
                 [&event.id], |row| row.get::<_, bool>(0),
             ).unwrap());
-            let found = crate::jmap::calendar::event_get(&db, 1, serde_json::json!({"ids":[event.id]})).await.unwrap();
+            let found =
+                crate::jmap::calendar::event_get(&db, 1, serde_json::json!({"ids":[event.id]}))
+                    .await
+                    .unwrap();
             assert_eq!(found["list"][0]["data"][davproto::ical::RAW_ICAL_KEY], raw);
             assert_eq!(found["list"][0]["item"]["recurrenceStatus"], status);
         }
         let over_size = vec![b' '; davproto::ical::MAX_ITEM_BYTES + 1];
-        let response = put_event(&db, 1, &calendar.to_string(), "oversize", &HeaderMap::new(), &over_size).await;
+        let response = put_event(
+            &db,
+            1,
+            &calendar.to_string(),
+            "oversize",
+            &HeaderMap::new(),
+            &over_size,
+        )
+        .await;
         assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
     }
 

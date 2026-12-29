@@ -161,7 +161,8 @@ impl<'a> Document<'a> {
                     components[index].after_end = span.end;
                 }
                 _ => {
-                    let (index, guests, _) = stack.last_mut().context("property outside VCALENDAR")?;
+                    let (index, guests, _) =
+                        stack.last_mut().context("property outside VCALENDAR")?;
                     if name == "ATTENDEE" {
                         *guests += 1;
                         ensure!(*guests <= MAX_GUESTS, ItemLimit("guest"));

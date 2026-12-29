@@ -106,13 +106,13 @@ fn window(conn: &Connection, account: i32) -> Result<Window> {
     invalidate(conn, account)?;
     // Older versions could put the index arbitrarily far from today.
     let (floor, ceiling) = window_ceiling();
-    let (after, before) =
-        if matches!(range.zone_data.split_once('/'), Some(("3" | "4", _)))
-            || (range.after >= floor && range.before <= ceiling) {
-            (range.after, range.before)
-        } else {
-            (after, before)
-        };
+    let (after, before) = if matches!(range.zone_data.split_once('/'), Some(("3" | "4", _)))
+        || (range.after >= floor && range.before <= ceiling)
+    {
+        (range.after, range.before)
+    } else {
+        (after, before)
+    };
     conn.execute(
         "UPDATE calendar_item_window SET zone_data = ?2, begin_at = ?3, end_at = ?4 WHERE account_id = ?1",
         params![account, version, after, before],
@@ -912,7 +912,8 @@ fn calendar_document_support_change_invalidates_existing_index() {
     conn.execute(
         "INSERT INTO accounts(id,email,password) VALUES(1,'a@example.org','unused')",
         [],
-    ).unwrap();
+    )
+    .unwrap();
     let (after, before) = standard_window();
     conn.execute(
         "INSERT INTO calendar_item_window(account_id,generation,zone_data,begin_at,end_at,scan_after,ready)
@@ -1188,7 +1189,11 @@ fn calendar_outside_window_measures_one_item_at_all_document_limits() {
         let guests = if occurrence < 70 { MAX_GUESTS } else { 1 };
         for guest in 0..guests {
             let name = format!("Guest {guest} for occurrence {occurrence} (optional attendee)");
-            writeln!(tail, "ATTENDEE;CN={name}:mailto:person{guest}@example.org\r").unwrap();
+            writeln!(
+                tail,
+                "ATTENDEE;CN={name}:mailto:person{guest}@example.org\r"
+            )
+            .unwrap();
         }
         tail.push_str("END:VEVENT\r\n");
     }

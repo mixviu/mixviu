@@ -183,7 +183,10 @@ pub fn parse_ics_in(ics: &str, calendar_zone: Option<&str>) -> anyhow::Result<Pa
 pub fn parse_dav_ics(ics: &str, calendar_zone: Option<&str>) -> anyhow::Result<ParsedEvent> {
     let document = document::Document::parse(ics)?;
     let component = document.dav_item()?;
-    let zones = document.master().ok().map(|_| Zones::from_document(&document, calendar_zone));
+    let zones = document
+        .master()
+        .ok()
+        .map(|_| Zones::from_document(&document, calendar_zone));
     Ok(extract_event(ics, component, zones.as_ref()))
 }
 
@@ -195,7 +198,10 @@ fn extract_event(ics: &str, master: &document::Component, zones: Option<&Zones>)
         let time = WrittenTime::property(master.property(name)?)?;
         let instant = match zones {
             Some(zones) => zones.instant(&time, false)?,
-            None => jiff::tz::Offset::UTC.to_timestamp(time.local()).ok()?.as_second(),
+            None => jiff::tz::Offset::UTC
+                .to_timestamp(time.local())
+                .ok()?
+                .as_second(),
         };
         DateTime::from_timestamp(instant, 0)
     };

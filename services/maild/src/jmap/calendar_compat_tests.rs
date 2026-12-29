@@ -44,24 +44,50 @@ async fn calendar_main_etags_survive_rebuild_and_zone_change_until_a_phone_write
     let (_dir, db, calendar) = setup().await;
     let mut expected = Vec::new();
     for (uid, fields, start, end) in [
-        ("zoned", "DTSTART;TZID=Australia/Sydney:20270101T100000\r\nDTEND;TZID=Australia/Sydney:20270101T110000\r\n", "2027-01-01T10:00:00+00:00", Some("2027-01-01T11:00:00+00:00")),
-        ("floating", "DTSTART:20270101T100000\r\nDTEND:20270101T110000\r\n", "2027-01-01T10:00:00+00:00", Some("2027-01-01T11:00:00+00:00")),
-        ("day", "DTSTART;VALUE=DATE:20270101\r\nDTEND;VALUE=DATE:20270102\r\n", "2027-01-01T00:00:00+00:00", Some("2027-01-02T00:00:00+00:00")),
-        ("duration", "DTSTART:20270101T100000Z\r\nDURATION:PT1H\r\n", "2027-01-01T10:00:00+00:00", None),
+        (
+            "zoned",
+            "DTSTART;TZID=Australia/Sydney:20270101T100000\r\nDTEND;TZID=Australia/Sydney:20270101T110000\r\n",
+            "2027-01-01T10:00:00+00:00",
+            Some("2027-01-01T11:00:00+00:00"),
+        ),
+        (
+            "floating",
+            "DTSTART:20270101T100000\r\nDTEND:20270101T110000\r\n",
+            "2027-01-01T10:00:00+00:00",
+            Some("2027-01-01T11:00:00+00:00"),
+        ),
+        (
+            "day",
+            "DTSTART;VALUE=DATE:20270101\r\nDTEND;VALUE=DATE:20270102\r\n",
+            "2027-01-01T00:00:00+00:00",
+            Some("2027-01-02T00:00:00+00:00"),
+        ),
+        (
+            "duration",
+            "DTSTART:20270101T100000Z\r\nDURATION:PT1H\r\n",
+            "2027-01-01T10:00:00+00:00",
+            None,
+        ),
         ("legacy", "", "2027-01-01T10:00:00+00:00", None),
     ] {
         let mut data = json!({"@type":"Event","uid":uid,"title":"Original"});
         if !fields.is_empty() {
-            data[ical::RAW_ICAL_KEY] = json!(format!("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:{uid}\r\nSUMMARY:Original\r\n{fields}END:VEVENT\r\nEND:VCALENDAR\r\n"));
+            data[ical::RAW_ICAL_KEY] = json!(format!(
+                "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:{uid}\r\nSUMMARY:Original\r\n{fields}END:VEVENT\r\nEND:VCALENDAR\r\n"
+            ));
         }
         let stamp = "2026-12-29 01:02:03";
-        let tag = davproto::etag::for_event(uid, Some("Original"), Some(start), end, Some(stamp), &data);
+        let tag =
+            davproto::etag::for_event(uid, Some("Original"), Some(start), end, Some(stamp), &data);
         db.conn.lock().unwrap().execute(
             "INSERT INTO calendar_events(id,calendar_id,account_id,uid,data,title,start_dt,end_dt,updated_at)
              VALUES(?1,?2,1,?3,?4,'Original',?5,?6,?7)",
             rusqlite::params![Uuid::new_v4().to_string(),calendar.to_string(),uid,data.to_string(),start,end,stamp],
         ).unwrap();
-        let event = db::calendar::get_event_by_uid(&db.conn, 1, calendar, uid).await.unwrap().unwrap();
+        let event = db::calendar::get_event_by_uid(&db.conn, 1, calendar, uid)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(event.etag(), tag);
         expected.push((uid, tag, event.document().unwrap()));
     }
@@ -69,10 +95,14 @@ async fn calendar_main_etags_survive_rebuild_and_zone_change_until_a_phone_write
     query_ready(&db, search.clone()).await;
     for zone in [None, Some("Asia/Tokyo")] {
         if let Some(zone) = zone {
-            db::calendar::update_calendar(&db.conn,1,calendar,&json!({"timezone":zone})).await.unwrap();
-            query_ready(&db,search.clone()).await;
+            db::calendar::update_calendar(&db.conn, 1, calendar, &json!({"timezone":zone}))
+                .await
+                .unwrap();
+            query_ready(&db, search.clone()).await;
         }
-        let rows = db::calendar::list_events_in_calendar(&db.conn, 1, calendar, 10).await.unwrap();
+        let rows = db::calendar::list_events_in_calendar(&db.conn, 1, calendar, 10)
+            .await
+            .unwrap();
         for (uid, tag, document) in &expected {
             let row = rows.iter().find(|row| row.uid == *uid).unwrap();
             assert_eq!(row.etag(), *tag, "{uid} at {zone:?}");
@@ -81,12 +111,32 @@ async fn calendar_main_etags_survive_rebuild_and_zone_change_until_a_phone_write
     }
     for (uid, tag, document) in expected {
         let edited = document.replace("SUMMARY:Original", "SUMMARY:Phone edit");
-        let precondition = db::DavPrecondition { if_match: Some(db::IfClause::Tags(vec![tag.clone()])), ..Default::default() };
+        let precondition = db::DavPrecondition {
+            if_match: Some(db::IfClause::Tags(vec![tag.clone()])),
+            ..Default::default()
+        };
         let data = json!({(ical::RAW_ICAL_KEY):edited});
-        let db::calendar::EventPutOutcome::Stored { etag, created: false, .. } = db::calendar::conditional_upsert_event_by_uid(&db.conn,1,calendar,uid,&data,&precondition).await.unwrap() else {
+        let db::calendar::EventPutOutcome::Stored {
+            etag,
+            created: false,
+            ..
+        } = db::calendar::conditional_upsert_event_by_uid(
+            &db.conn,
+            1,
+            calendar,
+            uid,
+            &data,
+            &precondition,
+        )
+        .await
+        .unwrap()
+        else {
             panic!("the phone's If-Match was refused for {uid}");
         };
-        let row = db::calendar::get_event_by_uid(&db.conn, 1, calendar, uid).await.unwrap().unwrap();
+        let row = db::calendar::get_event_by_uid(&db.conn, 1, calendar, uid)
+            .await
+            .unwrap()
+            .unwrap();
         assert_ne!(etag, tag);
         assert_eq!(row.etag(), etag);
         assert_eq!(row.document().unwrap(), edited);
@@ -172,12 +222,27 @@ async fn calendar_indexed_window_reports_unreadable_items() {
     let start = (now + datetime::Duration::hours(1)).to_rfc3339();
     let id = Uuid::new_v4();
     let broken = json!({(ical::RAW_ICAL_KEY):"BEGIN:VCALENDAR\r\nBROKEN\r\nEND:VCALENDAR\r\n"});
-    db.conn.lock().unwrap().execute(
-        "INSERT INTO calendar_events(id,calendar_id,account_id,uid,data,start_dt)
+    db.conn
+        .lock()
+        .unwrap()
+        .execute(
+            "INSERT INTO calendar_events(id,calendar_id,account_id,uid,data,start_dt)
          VALUES(?1,?2,1,'broken',?3,?4)",
-        rusqlite::params![id.to_string(),calendar.to_string(),broken.to_string(),start],
-    ).unwrap();
-    let created = event_set(&db, 1, json!({"create":{"good":{"calendarId":calendar,"start":start}}})).await.unwrap();
+            rusqlite::params![
+                id.to_string(),
+                calendar.to_string(),
+                broken.to_string(),
+                start
+            ],
+        )
+        .unwrap();
+    let created = event_set(
+        &db,
+        1,
+        json!({"create":{"good":{"calendarId":calendar,"start":start}}}),
+    )
+    .await
+    .unwrap();
     let good = &created["created"]["good"]["id"];
     let query = json!({"filter":{"after":now.to_rfc3339(),"before":(now + datetime::Duration::days(1)).to_rfc3339()}});
     let page = query_ready(&db, query.clone()).await;
@@ -203,8 +268,14 @@ async fn calendar_get_limits_readable_items_and_matches_canonical_uuids() {
             conn.execute(
                 "INSERT INTO calendar_events(id,calendar_id,account_id,uid,data,start_dt)
                  VALUES(?1,?2,1,?1,?3,?4)",
-                rusqlite::params![Uuid::from_u128(number).to_string(),calendar.to_string(),data,start],
-            ).unwrap();
+                rusqlite::params![
+                    Uuid::from_u128(number).to_string(),
+                    calendar.to_string(),
+                    data,
+                    start
+                ],
+            )
+            .unwrap();
         }
     }
     let all = event_get(&db, 1, json!({})).await.unwrap();
@@ -212,7 +283,9 @@ async fn calendar_get_limits_readable_items_and_matches_canonical_uuids() {
 
     let id = Uuid::from_u128(102);
     let missing = Uuid::from_u128(2).simple().to_string();
-    let get = event_get(&db, 1, json!({"ids":[id.simple().to_string(), missing]})).await.unwrap();
+    let get = event_get(&db, 1, json!({"ids":[id.simple().to_string(), missing]}))
+        .await
+        .unwrap();
     assert_eq!(get["list"].as_array().unwrap().len(), 1);
     assert_eq!(get["list"][0]["id"], id.to_string());
     assert_eq!(get["notFound"], json!([missing]));
