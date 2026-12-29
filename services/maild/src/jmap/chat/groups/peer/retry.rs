@@ -12,6 +12,7 @@ pub(super) struct Clock {
     delay: u64,
     timer: Option<Arc<Notify>>,
     lists: bool,
+    proposals: HashSet<(i32, String)>,
     withdrawals: HashSet<(i32, String)>,
     routes: HashSet<Route>,
     repeat: HashSet<Route>,
@@ -109,6 +110,18 @@ impl Home {
         }
         false
     }
+    pub(super) fn park_proposal(&self, n: &str, account: i32, id: &str) -> bool {
+        let mut clocks = self.store.groups.peers.clocks.lock().unwrap();
+        let rule = self.rule();
+        if !rule.unreadable && !rule.neighbours.contains(n) {
+            return false;
+        }
+        if let Some(clock) = clocks.get_mut(n) {
+            clock.proposals.insert((account, id.into()));
+            return true;
+        }
+        false
+    }
     pub(super) fn online(&self, node: &str) {
         let mut clock = self
             .store
@@ -127,6 +140,13 @@ impl Home {
         }
         if clock.lists {
             self.sync_work()
+        }
+        for (account, id) in clock.proposals {
+            let home = self.clone();
+            tokio::task::spawn_blocking(move || {
+                home.finish_proposals(account, &id);
+                home.wake(account, &id);
+            });
         }
         for (account, id) in clock.withdrawals {
             let home = self.clone();

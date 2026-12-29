@@ -377,6 +377,9 @@ impl Home {
                     .as_str()
                     .map(str::to_owned);
                 loop {
+                    if self.park_proposal(n, account, id) {
+                        return Ok(());
+                    }
                     let cancel = never || stopped.is_some();
                     let body = json!({"kind":"group","group":b.group,"request":b,"orNever":cancel});
                     let result=self.bound(n,"maild.peer.change",body,||Ok((cancel||self.has_item(account,id,seq)?)&&self.store.read_chat(account,|db|db.query_row("SELECT EXISTS(SELECT 1 FROM mail_chat_line_info WHERE chat_id=?1 AND seq=?2 AND revision IS NULL AND reason IS NULL)",params![id,seq],|r|r.get(0)).map_err(sql))?));
@@ -390,6 +393,17 @@ impl Home {
                         }
                         Err(error) => {
                             let code = error.to_string();
+                            if code == "removed" {
+                                break Verdict {
+                                    at: At::default(),
+                                    to: vec![],
+                                    reason: Some("homeRemovedMayHaveChanged".into()),
+                                    node: n.into(),
+                                };
+                            }
+                            if code == "away" && self.park_proposal(n, account, id) {
+                                return Ok(());
+                            }
                             if !matches!(
                                 code.as_str(),
                                 "actor" | "bounds" | "home" | "differentRequest"
@@ -420,7 +434,11 @@ impl Home {
             self.store.with_mail_tx(account,false,&account_id_to_setid(account),|tx|{
        let db=tx.tx();
        if let Some(code)=v.reason{
-         db.execute("UPDATE mail_chat_line_info SET reason=?3,copies=0 WHERE chat_id=?1 AND seq=?2",params![id,seq,json!({"code":code,"node":v.node}).to_string()]).map_err(sql)?;
+         let mut reason = json!({"code":code,"node":v.node});
+         if code == "homeRemovedMayHaveChanged" {
+             reason["message"] = json!(format!("{} is no longer a neighbour. It may already have made the change.", v.node));
+         }
+         db.execute("UPDATE mail_chat_line_info SET reason=?3,copies=0 WHERE chat_id=?1 AND seq=?2",params![id,seq,reason.to_string()]).map_err(sql)?;
          progress(db,id,seq)
        }else{
          db.execute("UPDATE mail_chat_mesh SET tag=?3 WHERE chat_id=?1 AND seq=?2",params![id,seq,v.at.tag]).map_err(sql)?;

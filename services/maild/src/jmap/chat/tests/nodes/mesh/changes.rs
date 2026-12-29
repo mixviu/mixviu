@@ -148,6 +148,37 @@ async fn rule_09_ordinary_passes_undecided_change() -> Result<()> {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "three loopback brokers"]
+async fn pending_change_waits_for_home_clock_and_ends_uncertain_on_removal() -> Result<()> {
+    let (mut a, b, c, _tmp) = trio().await?;
+    let id = open(&a, &b, &c).await?;
+    a.start("mesh-decided").await?;
+    fs::write(b.root.join("trace-calls"), "")?;
+    fs::write(b.root.join("stall-alpha-maild.peer.hello"), "")?;
+    let sent = b.send("b", &add(&id)).await?;
+    pause(&a, "mesh-decided").await?;
+    a.mail.stop();
+    until(async || Ok(b.nodes().await?["awaySince"].is_number())).await?;
+    sleep(Duration::from_millis(1400)).await;
+    let calls = fs::read_to_string(b.root.join("calls"))?;
+    assert_eq!(calls.lines().filter(|cmd| *cmd == CHANGE).count(), 1);
+    b.neighbours(json!(["gamma"])).await?;
+    until(async || {
+        Ok(b.lines("b", &id).await?[1]["reason"]["code"] == "homeRemovedMayHaveChanged")
+    })
+    .await?;
+    let rows = b.lines("b", &id).await?;
+    assert_eq!(rows[1]["lineId"], sent["lineId"]);
+    assert_eq!(rows[1]["reason"]["node"], "alpha");
+    assert_eq!(
+        rows[1]["reason"]["message"],
+        "alpha is no longer a neighbour. It may already have made the change."
+    );
+    assert_eq!(snapshot(&a, &id)["at"]["revision"], 2);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "three loopback brokers"]
 async fn test_12_kill_between_group_transactions() -> Result<()> {
     for point in [
         "mesh-authored",
