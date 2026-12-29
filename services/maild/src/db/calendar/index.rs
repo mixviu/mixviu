@@ -78,7 +78,7 @@ pub struct Page {
 }
 
 fn index_version() -> String {
-    format!("3/{}", zone_data_version())
+    format!("4/{}", zone_data_version())
 }
 
 fn standard_window() -> (i64, i64) {
@@ -107,7 +107,8 @@ fn window(conn: &Connection, account: i32) -> Result<Window> {
     // Older versions could put the index arbitrarily far from today.
     let (floor, ceiling) = window_ceiling();
     let (after, before) =
-        if range.zone_data.starts_with("3/") || (range.after >= floor && range.before <= ceiling) {
+        if matches!(range.zone_data.split_once('/'), Some(("3" | "4", _)))
+            || (range.after >= floor && range.before <= ceiling) {
             (range.after, range.before)
         } else {
             (after, before)
@@ -901,6 +902,28 @@ fn calendar_rebuild_stops_and_resumes_at_finished_rows_preserving_legacy_bytes()
     assert!(read_window(&conn, 1).unwrap().ready);
     let data = serde_json::from_str(&read("b")).unwrap();
     assert_eq!(davproto::ical::raw_ical(&data).unwrap().unwrap(), doc("b"));
+}
+
+#[cfg(test)]
+#[test]
+fn calendar_document_support_change_invalidates_existing_index() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(super::super::SCHEMA).unwrap();
+    conn.execute(
+        "INSERT INTO accounts(id,email,password) VALUES(1,'a@example.org','unused')",
+        [],
+    ).unwrap();
+    let (after, before) = standard_window();
+    conn.execute(
+        "INSERT INTO calendar_item_window(account_id,generation,zone_data,begin_at,end_at,scan_after,ready)
+         VALUES(1,5,?1,?2,?3,'last',1)",
+        params![format!("3/{}", zone_data_version()), after, before],
+    ).unwrap();
+    let updated = window(&conn, 1).unwrap();
+    assert_eq!(updated.generation, 6);
+    assert!(!updated.ready);
+    assert!(updated.scanned.is_empty());
+    assert_eq!((updated.after, updated.before), (after, before));
 }
 
 #[cfg(test)]
