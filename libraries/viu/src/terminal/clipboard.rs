@@ -105,7 +105,7 @@ impl Clipboard {
     /// Read the clipboard or the primary selection for `pane`; the text
     /// arrives through [`Clipboard::take`]. A read while one is in flight is
     /// answered [`ReadError::Busy`] at once.
-    pub fn read(&mut self, ctx: &egui::Context, pane: u64, primary: bool) {
+    pub fn read(&mut self, pane: u64, primary: bool) {
         self.next += 1;
         let id = self.next;
         if self.pending.is_some() || self.paste.is_some() {
@@ -130,7 +130,7 @@ impl Clipboard {
             );
             return;
         }
-        self.pending = Some((id, pane, paste::deadline(ctx)));
+        self.pending = Some((id, pane, paste::deadline()));
     }
 
     /// Answer a read for `pane` here, without the worker.
@@ -141,14 +141,23 @@ impl Clipboard {
 
     /// The reads that have finished, oldest first.
     pub fn take(&mut self, ctx: &egui::Context) -> Vec<Pasted> {
-        self.collect(ctx);
+        self.collect();
+        // Host logic runs even when a hidden root skips the egui pass.
+        if let Some((_, _, deadline)) = self.pending {
+            ctx.request_repaint_after_for(
+                deadline.saturating_duration_since(std::time::Instant::now()),
+                egui::ViewportId::ROOT,
+            );
+        }
         std::mem::take(&mut self.completed)
     }
 
-    fn collect(&mut self, ctx: &egui::Context) {
+    fn collect(&mut self) {
         use std::sync::mpsc::TryRecvError;
-        let waiting = self.pending.is_some();
-        if let Some((_, pane, _)) = self.pending.take_if(|(_, _, deadline)| std::time::Instant::now() >= *deadline) {
+        if let Some((_, pane, _)) = self
+            .pending
+            .take_if(|(_, _, deadline)| std::time::Instant::now() >= *deadline)
+        {
             eprintln!("viu: clipboard read timed out waiting for worker");
             self.completed.push((pane, Err(ReadError::TimedOut)));
         }
@@ -192,9 +201,6 @@ impl Clipboard {
                 _ => {}
             }
         }
-        if waiting && self.pending.is_none() {
-            paste::clear_deadline(ctx);
-        }
     }
 }
 
@@ -217,8 +223,8 @@ mod tests {
         let (worker, requests) = sctk::reexports::calloop::channel::channel();
         let (mut clipboard, answers) = Clipboard::with_worker(worker);
         let ctx = egui::Context::default();
-        clipboard.read(&ctx, 7, true);
-        clipboard.read(&ctx, 8, false);
+        clipboard.read(7, true);
+        clipboard.read(8, false);
         assert_eq!(clipboard.take(&ctx), vec![(8, Err(ReadError::Busy))]);
         clipboard.write(&ctx, "copied".into(), false);
         let sent: Vec<Request> = std::iter::from_fn(|| requests.try_recv().ok()).collect();
@@ -241,7 +247,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(clipboard.take(&ctx), vec![(7, Ok("text".into()))]);
-        clipboard.read(&ctx, 9, false);
+        clipboard.read(9, false);
         assert!(clipboard.take(&ctx).is_empty(), "a new read may start");
     }
 
@@ -252,7 +258,7 @@ mod tests {
         let (worker, _requests) = sctk::reexports::calloop::channel::channel();
         let (mut clipboard, answers) = Clipboard::with_worker(worker);
         let ctx = egui::Context::default();
-        clipboard.read(&ctx, 7, false);
+        clipboard.read(7, false);
         answers
             .send(Answer {
                 id: WRITE_ANSWER,

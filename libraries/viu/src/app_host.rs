@@ -1002,7 +1002,7 @@ impl Host {
                     SelectionWait::Platform(request["id"].as_str().unwrap_or("").into()),
                 );
                 self.selection
-                    .read(ctx, self.selection_sequence, request["body"]["primary"] == true);
+                    .read(self.selection_sequence, request["body"]["primary"] == true);
             }
         }
         for request in self.terminals.take_clipboard_requests() {
@@ -1018,7 +1018,7 @@ impl Host {
                         .expect("selection id exhausted");
                     self.selection_waits
                         .insert(self.selection_sequence, SelectionWait::Osc52(reply));
-                    self.selection.read(ctx, self.selection_sequence, primary);
+                    self.selection.read(self.selection_sequence, primary);
                 }
             }
         }

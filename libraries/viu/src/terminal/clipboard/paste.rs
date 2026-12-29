@@ -33,7 +33,11 @@ impl egui::Plugin for PastePass {
                     let mut index = 0;
                     i.events.retain(|e| {
                         index += 1;
-                        index > count || matches!(e, Event::Key { pressed: false, .. } | Event::ModifiersChanged(_))
+                        index > count
+                            || matches!(
+                                e,
+                                Event::Key { pressed: false, .. } | Event::ModifiersChanged(_)
+                            )
                     });
                 });
                 self.replay = None;
@@ -72,14 +76,8 @@ impl egui::Plugin for PastePass {
     }
 }
 
-pub(super) fn deadline(ctx: &Context) -> Instant {
-    let at = Instant::now() + READ_TIMEOUT + Duration::from_millis(250);
-    ctx.plugin_or_default::<PastePass>().lock().deadline = Some(at);
-    at
-}
-
-pub(super) fn clear_deadline(ctx: &Context) {
-    ctx.plugin_or_default::<PastePass>().lock().deadline = None;
+pub(super) fn deadline() -> Instant {
+    Instant::now() + READ_TIMEOUT + Duration::from_millis(250)
 }
 
 pub(super) struct Pending {
@@ -157,7 +155,8 @@ impl Clipboard {
             eprintln!("viu: clipboard worker stopped");
             return;
         }
-        let deadline = deadline(ctx);
+        let deadline = deadline();
+        ctx.plugin_or_default::<PastePass>().lock().deadline = Some(deadline);
         self.paste = Some(Pending {
             id,
             deadline,
@@ -190,8 +189,12 @@ impl Clipboard {
                 ctx.plugin_or_default::<PastePass>().lock().replay =
                     Some((p.viewport, old, current, p.held.len()));
             }
-        } else if p.cancelled && !p.held.is_empty()
-            && let Some(index) = raw.events.iter().position(|e| changes_target(e) && !matches!(e, Event::WindowFocused(false)))
+        } else if p.cancelled
+            && !p.held.is_empty()
+            && let Some(index) = raw
+                .events
+                .iter()
+                .position(|e| changes_target(e) && !matches!(e, Event::WindowFocused(false)))
         {
             // egui applies Escape and pointer focus before a TextEdit
             // sees the batch. Finish earlier typing in its own pass.
@@ -215,7 +218,9 @@ impl Clipboard {
 
     fn complete(&mut self, ctx: &Context, raw: &mut RawInput) {
         self.ready.retain(|id, result| {
-            let Some(info) = raw.viewports.get(id) else { return false };
+            let Some(info) = raw.viewports.get(id) else {
+                return false;
+            };
             result.cancelled |= info.visible() == Some(false)
                 || info.focused == Some(false)
                 || Instant::now() >= result.deadline
@@ -228,7 +233,7 @@ impl Clipboard {
         if self.paste.is_none() {
             return;
         }
-        self.collect(ctx);
+        self.collect();
         let mut p = self.paste.take().unwrap();
         if Instant::now() >= p.deadline && !matches!(p.answer, Some(Err(_))) {
             eprintln!("viu: clipboard read timed out waiting for worker");
@@ -236,7 +241,7 @@ impl Clipboard {
         }
         let done = p.answer.is_some();
         if done {
-            clear_deadline(ctx);
+            ctx.plugin_or_default::<PastePass>().lock().deadline = None;
         }
         if let Some(info) = raw
             .viewports
@@ -267,7 +272,7 @@ impl Clipboard {
 
     pub fn input(&mut self, ctx: &Context, raw: &mut RawInput) {
         if self.pending.is_some() {
-            self.collect(ctx);
+            self.collect();
         }
         if !self.later.is_empty() {
             self.later.retain(|id, _| raw.viewports.contains_key(id));

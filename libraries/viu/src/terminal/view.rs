@@ -1564,7 +1564,7 @@ mod pointer_order_tests {
             clipboard.input(&term.ctx, &mut raw);
             term.frame(true, raw.events);
         };
-        clipboard.read(&term.ctx, 1, false);
+        clipboard.read(1, false);
         let Ok(Request::Read { id, .. }) = requests.try_recv() else {
             panic!()
         };

@@ -325,7 +325,7 @@ fn relay(mode: &str) {
     let deadline = Instant::now() + Duration::from_secs(3);
     let ctx = egui::Context::default();
     loop {
-        clipboard.read(&ctx, 1, false);
+        clipboard.read(1, false);
         let result = loop {
             if let Some((_, result)) = clipboard.take(&ctx).pop() {
                 break result;

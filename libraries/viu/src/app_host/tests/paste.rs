@@ -155,7 +155,10 @@ fn transfer(w: &mut Window, mime: &str, data: Option<&[u8]>) {
         }
         let reply = rx.try_recv().unwrap();
         if image && let Ok(event) = &reply.result {
-            assert!(matches!(event, Event::PasteImage(_)), "worker must decode the image");
+            assert!(
+                matches!(event, Event::PasteImage(_)),
+                "worker must decode the image"
+            );
         }
         answers.send(reply).unwrap();
     });
@@ -437,7 +440,7 @@ fn dead_worker_releases_text_and_platform_requests() {
     assert_eq!(w.fields[0], "typed");
     let (worker, _requests) = channel::channel();
     let (mut clipboard, answers) = Clipboard::with_worker(worker);
-    clipboard.read(&w.ctx, 42, false);
+    clipboard.read(42, false);
     drop(answers);
     assert!(matches!(
         clipboard.take(&w.ctx).as_slice(),
@@ -463,7 +466,7 @@ fn deadline_frees_silent_read_and_ignores_its_late_reply() {
     let (worker, _requests) = channel::channel();
     let (mut platform, _answers) = Clipboard::with_worker(worker);
     let ctx = Context::default();
-    platform.read(&ctx, 1, false);
+    platform.read(1, false);
     std::thread::sleep(timeout + Duration::from_secs(1));
     assert_eq!(platform.take(&ctx), vec![(1, Err(ReadError::TimedOut))]);
     w.frame(vec![paste()]);
