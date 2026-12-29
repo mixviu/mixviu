@@ -2247,6 +2247,41 @@ async fn submission_batch_pairs_only_matching_emails_and_keeps_item_results() {
 }
 
 #[tokio::test]
+async fn move_prefers_pending_and_ignores_previously_canceled_submissions() {
+    let f = Fixture::new().await;
+    let blob = f.upload("move-priority").await;
+    let imported = f.call("Email/import", json!({"emails":{"a":{"blobId":blob,
+        "mailboxIds":{&f.inbox:true}}}})).await;
+    let email = imported["created"]["a"]["id"].as_str().unwrap();
+    let create = json!({"hold":{"emailId":email,"identityId":"1","envelope":{
+        "mailFrom":{"email":"alice@example.com","parameters":{"HOLDFOR":"600"}},
+        "rcptTo":[{"email":"remote@example.net"}]}}});
+    let result = f.call("EmailSubmission/set", json!({"create":create})).await;
+    let pending = result["created"]["hold"]["id"].as_str().unwrap();
+    let canceled = "00000000-0000-0000-0000-000000000001";
+    let final_id = "00000000-0000-0000-0000-000000000002";
+    for (id, status) in [(canceled, "canceled"), (final_id, "final")] {
+        f.built.app_state.db.conn.lock().unwrap().execute(
+            "INSERT INTO email_submissions(id,account_id,email_id,envelope_from,undo_status)
+             VALUES(?1,1,?2,'alice@example.com',?3)",
+            rusqlite::params![id,email,status],
+        ).unwrap();
+    }
+    let stop = json!({"undoStatus":"canceled"});
+    let moved = f.call("EmailSubmission/set", json!({
+        "update":{final_id:stop,pending:stop,canceled:stop},"create":create
+    })).await;
+    assert_eq!(moved["created"]["hold"]["undoStatus"], "pending");
+    assert_eq!(moved["updated"][pending]["undoStatus"], "canceled");
+    assert_eq!(moved["notUpdated"][final_id]["type"], "cannotUnsend");
+    let unrelated = f.call("EmailSubmission/set", json!({
+        "update":{canceled:stop},"create":create
+    })).await;
+    assert_eq!(unrelated["created"]["hold"]["undoStatus"], "pending");
+    assert_eq!(unrelated["updated"][canceled]["undoStatus"], "canceled");
+}
+
+#[tokio::test]
 async fn email_import_quota_is_atomic_and_does_not_count_upload_staging() {
     let f = Fixture::new().await;
     let a = f.upload("quota-a").await;

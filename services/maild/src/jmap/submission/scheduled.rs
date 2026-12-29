@@ -765,7 +765,8 @@ async fn move_candidates(
         let mut stmt = conn.prepare(
             "SELECT email_id,id FROM email_submissions
              WHERE account_id=?1 AND id IN (SELECT value FROM json_each(?2))
-             ORDER BY id",
+             AND undo_status IN ('pending','final')
+             ORDER BY (undo_status='final'),id",
         )?;
         let mut candidates = HashMap::<String, VecDeque<String>>::new();
         let mut rows = stmt.query(params![account, ids])?;
