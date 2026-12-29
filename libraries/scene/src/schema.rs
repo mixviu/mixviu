@@ -992,7 +992,9 @@ mod schema_tests {
 
     #[test]
     fn a_port_list_is_kept_and_is_the_same_as_a_new_one() {
-        for family in ["window", "column", "row", "text", "drawing", "grid", "field"] {
+        for family in [
+            "window", "column", "row", "text", "drawing", "grid", "field",
+        ] {
             let kept = schema(family).unwrap();
             assert!(std::ptr::eq(kept, schema(family).unwrap()), "{family}");
             let shown = |ports: &[Port]| -> Vec<String> {
