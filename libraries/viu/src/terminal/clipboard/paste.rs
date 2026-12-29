@@ -37,7 +37,8 @@ fn focus(ctx: &Context, raw: &RawInput) -> Option<Id> {
     if raw.viewports.len() == 1 {
         ctx.memory(|m| m.focused())
     } else {
-        ctx.data(|d| d.get_temp(focus_key(raw.viewport_id))).flatten()
+        ctx.data(|d| d.get_temp(focus_key(raw.viewport_id)))
+            .flatten()
     }
 }
 
