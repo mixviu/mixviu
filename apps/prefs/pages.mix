@@ -269,6 +269,9 @@ fn browser_row($s,$p,$r)
     $v.kind=if $kind=="slider" then "slider" else "number" end
     $v.min=$c.min;$v.max=$c.max;$v.step=$c.step;$v.scale=$c.scale ?? 1;$v.show_value=$c.show_value ?? false
     $v.start=if $c.start!=nil then $n.text_for($c.start) else nil end;$v.end=if $c.end!=nil then $n.text_for($c.end) else nil end
+  elif $kind=="number_entry" then
+    -- A slider in steps a person can feel; the registry steps by one.
+    $v.kind="slider";$v.min=$meta.min ?? $c.min;$v.max=$meta.max ?? $c.max;$v.step=50;$v.scale=1;$v.show_value=true
   elif $kind=="steps" then
     $v.kind="steps";$v.steps=$c.steps;$v.start=$n.text_for($c.start);$v.end=$n.text_for($c.end)
   elif $kind=="ordered" then
