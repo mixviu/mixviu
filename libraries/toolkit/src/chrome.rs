@@ -760,6 +760,17 @@ mod tests {
     include!("s7_visual_tests.rs");
 
     #[test]
+    fn a_resting_control_takes_a_fixed_wash_of_the_ink() {
+        let surface = Color32::from_rgb(40, 50, 60);
+        assert_eq!(
+            well(surface, surface, Color32::WHITE),
+            Color32::from_rgba_premultiplied(31, 31, 31, 31)
+        );
+        let own = Color32::from_rgb(41, 50, 60);
+        assert_eq!(well(own, surface, Color32::WHITE), own);
+    }
+
+    #[test]
     fn a_resting_control_shows_without_an_outline_in_every_scheme() {
         let light = |c: Color32| {
             let c = egui::Rgba::from(c);
@@ -807,7 +818,8 @@ mod tests {
                 // A resting control's fill is the well, no longer the role.
                 assert_eq!(
                     colours.insert("inactive.weak_bg_fill".into(), p.field.to_array()),
-                    Some(p.well().to_array())
+                    Some(p.well().to_array()),
+                    "{scheme:?} {mode:?}"
                 );
                 assert_house_colours("toolkit", scheme, mode, colours);
                 let baseline = house_colours("viu", scheme, mode);
