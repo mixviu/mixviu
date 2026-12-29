@@ -15,6 +15,7 @@ fn composer_focus($key)
 end
 $compose_addresses=require("addresses.mix");$compose_sending=require("sending.mix");$compose_ids=require("identity.mix")
 $compose_quoting=require("quoting.mix")
+$composer_view=require("message-view.mix")
 $compose_suggest=require("suggest.mix")
 $compose_frame=require("../../libraries/viu/mix/gold-frame.mix")
 $compose_scene=read_file(path_join(dirname(script_path()),"composer-scene.mix"))
@@ -430,8 +431,9 @@ fn composer_models($m)
       if $e.enabled!=false then for $sender in $compose_sending.senders($e) push($senders,{account:$e.id,sender:$sender,label:$sender.name.." <"..$sender.address..">"}) end end
     end
     for $f in [{id:"from",label:"From",kind:"label",value:if $c.identity=="default" then $c.from else $c.from_name.." <"..$c.from..">" end,read_only:true,visible:true},{id:"to",label:"To",value:$c.to,visible:true},{id:"cc",label:"Cc",value:$c.cc,visible:$c.show_cc},{id:"bcc",label:"Bcc",value:$c.bcc,visible:$c.show_bcc},{id:"reply_to",label:"Reply-To",value:$c.reply_to ?? "",visible:$c.show_reply_to},{id:"subject",label:"Subject",value:$c.subject,visible:true}]
-      if $c.suggest!=nil and $c.suggest.field==$f.id then $f.suggestions=$compose_suggest.display_items($c.suggest.items);$f.query=$c.suggest.query;$f.cursor=$c.suggest.cursor end
-      $f.actions=[]
+      if contains(["to","cc","bcc","reply_to"],$f.id) then
+        $f=$composer_view.recipient_field($f.id,$f.label,$f.value,if ($c.suggest ?? {}).field==$f.id then $c.suggest else nil end,$f.visible)
+      else $f.actions=[] end
       if $f.id=="from" then
         $f.actions=[{id:"identities",label:"Identities…",icon:nil}]
         if len($senders)>1 then $f.kind="choice";$f.read_only=false;$f.choices=map($senders,fn($s)=$s.label);$f.value=(filter($senders,fn($s)=$s.account==$c.account and $s.sender.id==$c.identity)[0] ?? $senders[0]).label end
@@ -455,7 +457,8 @@ fn composer_models($m)
     if $c.pending_document!=nil then $child.native_overlays=push($child.native_overlays,{command:"email.compose.intent",definition:{id:"compose-replace",kind:"dialog-form",label:"",initial:{open:true,instance:$c.draft_id,title:"Replace message?",body:"Replace the message in this composer with the mail document?",choices:[{id:"replace",label:"Replace",enabled:true,default:true},{id:"cancel",label:"Cancel",enabled:true,cancel:true}]},properties:{style:"gold"}}}) end
     $identity_model=composer_identity_model($key,$c)
     if $identity_model!=nil then $child.native_overlays=push($child.native_overlays,$identity_model) end
-    $menus=[{id:"File",label:"File",enabled:true,children:[{id:"compose.new",label:"New",enabled:true,shortcut:"Ctrl+N"},{id:"compose.open",label:"Open…",enabled:not $c.busy,shortcut:"Ctrl+O"},{id:"compose.save_as",label:"Save As…",enabled:not $c.busy,shortcut:"Ctrl+Shift+S"},{id:"mail.send",label:composer_send_label($c),enabled:composer_sendable($c),shortcut:"Ctrl+Enter"},{separator:true},{id:"compose.close",label:"Close",enabled:true,shortcut:"Ctrl+W"},{id:"file.quit",label:"Quit",enabled:true,shortcut:"Ctrl+Q"}]},{id:"Edit",label:"Edit",enabled:true,children:map([["undo","Undo"],["redo","Redo"],["cut","Cut"],["copy","Copy"],["paste","Paste"]],fn($v)={id:"compose."..$v[0],label:$v[1],enabled:not $c.busy})},{id:"Attachments",label:"Attachments",enabled:true,children:[{id:"compose.attach",label:"Attach files…",enabled:not $c.busy,shortcut:"Ctrl+Shift+A"},{separator:true},{id:"compose.attachments.clear",label:"Remove all attachments",enabled:not $c.busy and len($c.attachments)>0}]},{id:"View",label:"View",enabled:true,children:composer_theme()}]
+    $send_row=$composer_view.send_row("mail.send",composer_send_label($c),composer_sendable($c),"send")
+    $menus=[{id:"File",label:"File",enabled:true,children:[{id:"compose.new",label:"New",enabled:true,shortcut:"Ctrl+N"},{id:"compose.open",label:"Open…",enabled:not $c.busy,shortcut:"Ctrl+O"},{id:"compose.save_as",label:"Save As…",enabled:not $c.busy,shortcut:"Ctrl+Shift+S"},merge(delete($send_row.send,"icon"),{shortcut:"Ctrl+Enter"}),{separator:true},{id:"compose.close",label:"Close",enabled:true,shortcut:"Ctrl+W"},{id:"file.quit",label:"Quit",enabled:true,shortcut:"Ctrl+Q"}]},{id:"Edit",label:"Edit",enabled:true,children:map([["undo","Undo"],["redo","Redo"],["cut","Cut"],["copy","Copy"],["paste","Paste"]],fn($v)={id:"compose."..$v[0],label:$v[1],enabled:not $c.busy})},{id:"Attachments",label:"Attachments",enabled:true,children:[{id:"compose.attach",label:"Attach files…",enabled:not $c.busy,shortcut:"Ctrl+Shift+A"},{separator:true},{id:"compose.attachments.clear",label:"Remove all attachments",enabled:not $c.busy and len($c.attachments)>0}]},{id:"View",label:"View",enabled:true,children:composer_theme()}]
     if $child.parked then
       for $i=0 to 2
         for $j=0 to len($menus[$i].children)-1
@@ -464,7 +467,7 @@ fn composer_models($m)
         end
       end
     end
-    $child=$compose_frame.apply($child,{icon:"square-pen",title:"Compose",menus:$menus,toolbar:[{id:"mail.send",label:composer_send_label($c),icon:"send",enabled:composer_sendable($c)},{id:"view.mode",label:"Toggle light/dark",icon:if $chrome.theme_effective.mode=="dark" then "sun" else "moon" end,enabled:true}],status:$c.error ?? "",window:{"window.decorations":"csd"}})
+    $child=$compose_frame.apply($child,{icon:"square-pen",title:"Compose",menus:$menus,toolbar:[$send_row.send,{id:"view.mode",label:"Toggle light/dark",icon:if $chrome.theme_effective.mode=="dark" then "sun" else "moon" end,enabled:true}],status:$c.error ?? "",window:{"window.decorations":"csd"}})
     $child.frame.status_visible=false
     if $c.dialog!=nil then
       $help=$frame.apply({values:{}},merge(action_context(),{dialog:$c.dialog}))

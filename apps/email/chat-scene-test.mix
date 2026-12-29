@@ -38,6 +38,17 @@ end
 fn check($condition,$message)
   if not $condition then raise("TEST",$message) end
 end
+-- Keep the drawing paths shared even when a host lays out a control differently.
+for $path in ["surface.mix","chat-view.mix","chat-scene.mix","composer.mix"]
+  $shared=if $path=="composer.mix" then "composer_view" else "message_view" end
+  $uses=if $path=="surface.mix" then ["row","reader_head"] elif $path=="chat-view.mix" then ["row"]
+    elif $path=="chat-scene.mix" then ["reader_head","recipient_field","send_row"] else ["recipient_field","send_row"] end
+  $drawing=read_file(path_join($dir,$path))
+  check(contains($drawing,'require("message-view.mix")'),$path.." needs the common message view")
+  for $use in $uses
+    check(contains($drawing,"$"..$shared.."."..$use.."("),$path.." needs shared "..$use)
+  end
+end
 fn resolve_definition($value,$model)
   if type($value)=="map" then return $value end
   $parts=split($value," ?? ")
@@ -120,6 +131,7 @@ fn verify_value($control,$value,$where)
   elif $kind=="header-form" then
     -- Only the file requester of this control is used in a chat.
     if $control.id=="chat-address-headers" then
+      check($value.fields[0].label=="" and $value.attach_label=="",$where.." has no outside label or attachment row")
       check($value.fields[0].id=="to" and $value.fields[0].visible and deep_eq($value.attachments,[]),$where.." needs a To field")
     else check($value.chooser_only==true and $value.enabled==true and deep_eq($value.fields,[]) and deep_eq($value.attachments,[]),$where.." may only open the requester") end
     for $key in ["attachment_label","attach_label","remove_label"]
@@ -170,6 +182,14 @@ $message={id:"mail",subject:"An email",text:"Email body",from:[{email:"person@ex
   attachments:[{partId:"part",blobId:"blob",name:"note.txt",type:"text/plain",size:7,undecodable:false}]}
 $rows=[{key:"mail",depth:0,branch:false,expanded:false,selected:false,focused:false,cells:["An email","person@example.com","Today"]}]
 verify_scene("ordinary mail")
+$add=filter(email_scene_model().reader_actions,fn($a)=$a.label=="Add to contacts")[0]
+check(starts_with($add.id,"mail.add_contact."),"an unknown sender has Add to contacts")
+$inbound=$message
+$entries[0].user="me@example.com"
+$message={id:"sent",from:[{email:"me@example.com"}],to:[{name:"Ann",email:"ann@example.com"},{name:"Bob",email:"bob@example.com"}]}
+$add=filter(email_scene_model().reader_actions,fn($a)=$a.label=="Add to contacts")[0]
+check(deep_eq(map($add.children,fn($choice)=$choice.label),["Ann","Bob"]),"each sent recipient has Add to contacts")
+$message=$inbound
 $plain=message_new({})
 check($plain.rc==0 and email_scene_model().chat.has_text and not email_scene_model().chat.has_way,"mail-only New Message")
 verify_scene("mail-only New Message")

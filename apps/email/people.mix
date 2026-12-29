@@ -57,7 +57,7 @@ fn people_rows($id,$data)
   for $group in sort_by(values($contacts_index.groups),fn($g)=lower($g.name))
     push($out,outline_row($id.."/group/"..$group.key,2,group_name($group),"users"))
   end
-  push($out,outline_row($id.."/all-contacts",2,"All contacts","contact"))
+  push($out,outline_row($id.."/all-contacts",2,"All","contact"))
   return $out
 end
 fn people_read($id,$now)
@@ -101,7 +101,7 @@ fn people_answer($q,$result)
 end
 fn contacts_open_once($id)
   global $people_seen,$tree_open
-  if $people_seen[$id]==true then return end
+  if $id!=$active or $people_seen[$id]==true then return end
   $people_seen[$id]=true
   $tree_open=unique(concat($tree_open,[$id,$id.."/contacts"]))
 end

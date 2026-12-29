@@ -1,9 +1,14 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- host: viu
+-- lint: globals contacts_can_add contacts_add_form contact_cache message
 -- lint: globals group_find group_choose group_plan group_privacy group_display_form group_prepare group_shown
+-- lint: globals contacts_can_add contacts_add_form contact_cache message
 -- lint: globals active mode wire_entry wire_sessions wire_data wire_start wire_refuse wire_open_targets
+-- lint: globals contacts_can_add contacts_add_form contact_cache message
 -- lint: globals chat_state owned_chat_view owned_groups owned_chat_scene chat_owner_update chat_owner_session chat_owner_close
+-- lint: globals contacts_can_add contacts_add_form contact_cache message
 -- lint: globals contacts_matches contacts_overflow contacts_have_overflow contacts_can_suggest
+-- lint: globals contacts_can_add contacts_add_form contact_cache message
 -- lint: globals mail_selection mail_focus mail_everything selection_cancel composer_message status pane
 $message_drafts={}
 $message_addresses=require("addresses.mix")
@@ -40,6 +45,23 @@ end
 fn message_peer($entry,$mail)
   $list=if message_mine($entry,$mail) then $mail.to else $mail.from end
   return (($list ?? [])[0] ?? {}).email ?? ""
+end
+fn message_contact_choices($entry,$mail)
+  $people=if message_mine($entry,$mail) then concat($mail.to ?? [],$mail.cc ?? [],$mail.bcc ?? []) else $mail.from ?? [] end
+  $choices=[];$seen={}
+  for $person in $people
+    if not contacts_can_add($person.email) then continue end
+    $email=lower($person.email)
+    if $seen[$email]!=nil then continue end
+    $seen[$email]=true
+    $id="mail.add_contact."..hash_blake3(json_encode([$mail.id,$email]))
+    push($choices,{id:$id,person:$person,label:$contact_cache.display_name($person.name ?? "",$person.email)})
+  end
+  return $choices
+end
+fn message_contact_add($id)
+  $choice=filter(message_contact_choices(wire_entry($active),$message ?? {}),fn($choice)=$choice.id==$id)[0]
+  return contacts_add_form(($choice ?? {}).person)
 end
 fn message_from_mail($mail)
   $to=message_peer(wire_entry($active),$mail)

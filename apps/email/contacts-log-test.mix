@@ -1,0 +1,7 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$result=run_argv(["mix",path_join(dirname(script_path()),"contacts-test.mix")])
+if $result.exit_code!=0 then raise("TEST",$result.stderr) end
+if not contains($result.stderr,"Email: contacts of account one were not read: SERVER Unavailable") then
+  raise("TEST","Missing the account and reason in the contacts read log.")
+end
+print("A failed contacts read logs its account and reason")

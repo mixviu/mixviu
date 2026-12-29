@@ -7,7 +7,7 @@ fn viu_app_dirs($name)={config:"/nonexistent"}
 include "persistence.mix"
 $tree_open=["one"]
 $wire_sessions.one.raw.accounts.server.accountCapabilities[$cap].people=false
-equal(tree_keys(),["one","one/mailbox/in","one/mailbox/archive","two"])
+equal(tree_keys(),["one","one/mailbox/in","one/mailbox/archive","two","connecting"])
 people_read("one",time())
 equal($wire_waiting,[])
 $wire_sessions.one=$session
@@ -15,11 +15,13 @@ $tree_open=[]
 tree_people("one")
 tree_people("two")
 equal(slice(tree_keys(),0,6),["one","one/mailbox/in","one/contacts","one/person/a@example.com","one/person/b@example.com","one/all-contacts"])
-equal(contains(tree_keys(),"two/person/a@example.com"),true)
+equal(contains(tree_keys(),"two/person/a@example.com"),false)
+equal($people_seen.two,nil)
+equal(navigation_rows()[5].cells,["All"])
 equal(navigation_rows()[3].count,3)
 equal(chat_owner_command("email.people",{}).rc,10)
 tree_click("one/contacts","expand")
-equal(config_value().ui.people_seen,{one:true,two:true})
+equal(config_value().ui.people_seen,{one:true})
 equal(config_value().ui.expanded["one/contacts"],nil)
 people_read("one",time()+10)
 equal($wire_waiting,[])
@@ -54,6 +56,8 @@ for $way in ["mail","chats","all"]
   equal(surface_list_show($way).rc,0)
   equal([last_job().args.person,last_job().args.query,last_job().args.chat_show],[$ann.email,"news",$way])
 end
+surface_account("two")
+equal(contains(tree_keys(),"two/person/a@example.com"),true)
 tree_click("two/person/a@example.com")
 equal([last_job().account,last_job().session.account,last_job().args.person],["two","second",$ann.email])
 equal($rows,[])

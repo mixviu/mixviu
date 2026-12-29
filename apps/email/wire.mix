@@ -9,7 +9,7 @@
 -- lint: globals composer_sent composer_suggest_completed reader_transfer_completed composer_open gold_rows compact_date reader_text
 -- lint: globals selection_targets selection_notice selection_mail_id selection_rows selection_folder chat_owner_read_current
 -- lint: globals people_read people_unavailable contacts_available
--- lint: globals group_verified
+-- lint: globals group_verified chat_contacts_saved
 -- lint: globals contacts_disconnect contacts_written
 -- lint: globals message_sent contacts_received contacts_refresh contacts_rebuild contacts_overflow_answer contact_cache
 -- lint: globals chat_live_finished chat_live_ready push_sync push_eligible
@@ -357,6 +357,7 @@ fn wire_pump()
       if $job.purpose=="message-send" then message_sent($job.args,{rc:10,body:{message:"The account changed."}}) end
       if $job.purpose=="contacts-cache" then contacts_received($job,{rc:10},false) end
       if $job.purpose=="group-check" then group_verified($job,{rc:10}) end
+      if $job.purpose=="chat-contact" then chat_contacts_saved($job,{rc:10}) end
       if $job.purpose=="preview" then preview_completed($job,{rc:10,body:{message:"The account changed"}}) end
       if $job.purpose=="chat-pane" then chat_owner_answer($job.args.request,nil) end
       if $job.purpose=="chat-live" then chat_live_finished($job.args,nil,$job.sequence) end
@@ -395,6 +396,7 @@ fn wire_pump()
       if $job.purpose=="message-send" then message_sent($job.args,{rc:10,body:{message:"Couldn’t start sending."}}) end
       if $job.purpose=="contacts-cache" then contacts_received($job,{rc:10},true) end
       if $job.purpose=="group-check" then group_verified($job,{rc:10}) end
+      if $job.purpose=="chat-contact" then chat_contacts_saved($job,{rc:10}) end
       if $job.command=="email.account.connect" then $wire_views[$job.account]={state:"failed",error:"Mail worker unavailable",has_password:true} end
       if $job.purpose=="chat-pane" then chat_owner_answer($job.args.request,nil) end
       if $job.purpose=="chat-live" then chat_live_finished($job.args,nil,$job.sequence) end
@@ -501,6 +503,7 @@ fn wire_apply_completed($d)
   if $job.purpose=="message-send" then message_sent($job.args,$answer) end
   if $job.command=="email.send" and $answer.rc==0 and $wire_chat_owner then contacts_written($job.account,$job.args) end
   if $job.purpose=="contacts-cache" then contacts_received($job,$answer,wire_current($job));return end
+  if $job.purpose=="chat-contact" then chat_contacts_saved($job,$answer);return end
   if $job.purpose=="group-check" then group_verified($job,if wire_current($job) then $answer else {rc:10} end);return end
   if $job.purpose=="contacts-overflow" then
     if wire_current($job) then contacts_overflow_answer($job,$answer) end

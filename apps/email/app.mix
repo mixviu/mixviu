@@ -93,6 +93,7 @@ include "forms.mix"
 include "dialog.mix"
 include "persistence.mix"
 include "chat-owner.mix"
+$chat_contacts_enabled=true
 if not $fixture then config_load() end
 if not $fixture then composer_load_drafts() end
 publish_email()
@@ -493,6 +494,9 @@ on email.mailbox.select
   $r=surface_mailbox($event.args.account ?? $active,$event.args.id);publish_email();reply($r.rc,json_encode($r.body))
 end
 on email.panel.action
+  if starts_with($event.args.id,"mail.add_contact.") then
+    $r=message_contact_add($event.args.id);publish_email();reply($r.rc,json_encode($r.body));return
+  end
   if starts_with($event.args.id,"group.") then
     $r=group_dialog_open(after($event.args.id,"group."));publish_email();reply($r.rc,json_encode($r.body));return
   end

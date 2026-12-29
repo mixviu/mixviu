@@ -69,7 +69,7 @@ fn pim_model($m)
   end
   $m.values["pim-body"]=reader_shown(join($body,"\n"))
   if $mode=="contacts" then
-    $m.pim_titles=["All contacts"]
+    $m.pim_titles=["All"]
     $m.pim_table.initial.rows=contacts_table($d.contact_filter)
     $m.pim_table.initial.selected_keys=[]
   end
