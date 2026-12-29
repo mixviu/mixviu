@@ -913,9 +913,17 @@ end
 // Keep 250 ms below the unchanged one-second call deadline. A candidate must
 // leave this margin for desk scheduling, rather than merely avoiding a timeout.
 const STARTUP_CALL_BOUND_US: u64 = 750_000;
+// GitHub's shared runners are slower than this bound allows, so a hosted run
+// checks liveness only: Workshop answers within this time, and a call may fail
+// only by running into its own deadline. The bound stays on our workers.
+// Owner: the build-flow plan. This exception ends when the gate itself moves
+// to GitHub: a start-up limit that doesn't depend on the machine must exist
+// by then, or nothing checks start-up time any more.
+const HOSTED_FIRST_ANSWER: Duration = Duration::from_secs(30);
 
 #[test]
 fn workshop_calls_from_port_appearance_at_200_peers() {
+    let hosted = std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true");
     let whole = Instant::now();
     let broker = test_broker::Broker::start();
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -970,9 +978,13 @@ fn workshop_calls_from_port_appearance_at_200_peers() {
         let port = Instant::now();
         let mut samples = Vec::new();
         let mut answered = false;
-        while port.elapsed() < Duration::from_millis(1500) {
+        let sampling = |answered: bool| {
+            port.elapsed() < Duration::from_millis(1500)
+                || (hosted && !answered && port.elapsed() < HOSTED_FIRST_ANSWER)
+        };
+        while sampling(answered) {
             for command in ["workshop.ping", "workshop.info"] {
-                if port.elapsed() >= Duration::from_millis(1500) { break; }
+                if !sampling(answered) { break; }
                 let started = Instant::now();
                 let answer = sampler.call_with_headers_raw_within("workshop", command, &BTreeMap::new(), "{}", Duration::from_secs(1)).await;
                 // NOT_READY is the existing bounded pre-load reply, not a
@@ -981,7 +993,8 @@ fn workshop_calls_from_port_appearance_at_200_peers() {
                     *rc == 0 || (!answered && *rc == 10 && serde_json::from_str::<serde_json::Value>(body).ok().is_some_and(|value| value["error_code"] == "NOT_READY"))
                 });
                 answered |= answer.as_ref().is_ok_and(|(rc, _, _)| *rc == 0);
-                samples.push(json!({"command":command,"start_us":started.duration_since(port).as_micros() as u64,"latency_us":started.elapsed().as_micros() as u64,"ok":ok,"reply":answer.as_ref().ok().filter(|(rc,_,_)| *rc != 0).map(|(rc,body,_)|json!({"rc":rc,"body":body})),"error":answer.err().map(|e|e.to_string())}));
+                let timed_out = matches!(answer, Err(bus::SupervisedError::Transport(bus::ClientError::Timeout { .. })));
+                samples.push(json!({"command":command,"start_us":started.duration_since(port).as_micros() as u64,"latency_us":started.elapsed().as_micros() as u64,"ok":ok,"timed_out":timed_out,"reply":answer.as_ref().ok().filter(|(rc,_,_)| *rc != 0).map(|(rc,body,_)|json!({"rc":rc,"body":body})),"error":answer.err().map(|e|e.to_string())}));
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -1022,14 +1035,22 @@ fn workshop_calls_from_port_appearance_at_200_peers() {
         .max()
         .unwrap();
     let failed = samples.iter().filter(|s| s["ok"] != true).count();
+    let timed_out = samples.iter().filter(|s| s["timed_out"] == true).count();
     eprintln!(
         "WORKSHOP_STARTUP_PORT {}",
         json!({"peers":200,"window_us":1500000,"bound_us":STARTUP_CALL_BOUND_US,"worst_call_us":worst,"failed":failed,"whole_us":whole.elapsed().as_micros() as u64,"samples":samples,"first_pump":first_pump,"host":host.discovery_measurements()})
     );
-    assert!(
-        failed == 0 && answered && worst <= STARTUP_CALL_BOUND_US,
-        "startup call regression: worst_us={worst}, bound_us={STARTUP_CALL_BOUND_US}, failed={failed}"
-    );
+    if hosted {
+        assert!(
+            answered && failed == timed_out,
+            "hosted startup: answered={answered}, failed={failed}, of which call deadlines={timed_out}"
+        );
+    } else {
+        assert!(
+            failed == 0 && answered && worst <= STARTUP_CALL_BOUND_US,
+            "startup call regression: worst_us={worst}, bound_us={STARTUP_CALL_BOUND_US}, failed={failed}"
+        );
+    }
     for task in tasks {
         task.abort();
     }
