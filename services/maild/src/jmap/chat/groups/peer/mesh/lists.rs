@@ -672,9 +672,8 @@ impl Home {
         let sure = self.process().peers.get(caller).is_some_and(|n| {
             !n.unsure && n.known.as_deref() == b["mine"].as_str() && n.known.is_some()
         });
-        let missing_base = u.since.revision != 0
-            && &u.since != mine
-            && !known(&*self.conn()?, &g.id(), &u.since)?;
+        let missing_base =
+            u.since.revision != 0 && &u.since != mine && !known(&*self.conn()?, &g.id(), &u.since)?;
         if confirm || !sure || u.since.revision > mine.revision || missing_base {
             u.validate(g, local)?;
             self.queue_list(g, &a, caller, None, false)
