@@ -190,6 +190,35 @@ async fn calendar_indexed_window_reports_unreadable_items() {
 }
 
 #[tokio::test]
+async fn calendar_get_limits_readable_items_and_matches_canonical_uuids() {
+    let (_dir, db, calendar) = setup().await;
+    {
+        let conn = db.conn.lock().unwrap();
+        for number in 1..=202 {
+            let (start, data) = if number <= 101 {
+                ("2027-01-01T10:00:00+00:00", "{unreadable")
+            } else {
+                ("2027-01-02T10:00:00+00:00", "{}")
+            };
+            conn.execute(
+                "INSERT INTO calendar_events(id,calendar_id,account_id,uid,data,start_dt)
+                 VALUES(?1,?2,1,?1,?3,?4)",
+                rusqlite::params![Uuid::from_u128(number).to_string(),calendar.to_string(),data,start],
+            ).unwrap();
+        }
+    }
+    let all = event_get(&db, 1, json!({})).await.unwrap();
+    assert_eq!(all["list"].as_array().unwrap().len(), 100);
+
+    let id = Uuid::from_u128(102);
+    let missing = Uuid::from_u128(2).simple().to_string();
+    let get = event_get(&db, 1, json!({"ids":[id.simple().to_string(), missing]})).await.unwrap();
+    assert_eq!(get["list"].as_array().unwrap().len(), 1);
+    assert_eq!(get["list"][0]["id"], id.to_string());
+    assert_eq!(get["notFound"], json!([missing]));
+}
+
+#[tokio::test]
 async fn calendar_refuses_writes_without_start_or_with_invalid_fields() {
     let (_dir, db, calendar) = setup().await;
     for (item, reason) in [

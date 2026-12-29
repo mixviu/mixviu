@@ -701,7 +701,6 @@ async fn read_events(
             .lock()
             .map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
         let mut parameters: Vec<&dyn rusqlite::types::ToSql> = vec![&account_id];
-        let read_limit = 100_i64;
         let filter = if let Some(ids) = &ids {
             if ids.is_empty() {
                 return Ok(Vec::new());
@@ -709,8 +708,7 @@ async fn read_events(
             parameters.extend(ids.iter().map(|id| id as &dyn rusqlite::types::ToSql));
             format!("AND id IN ({})", vec!["?"; ids.len()].join(", "))
         } else {
-            parameters.push(&read_limit);
-            "ORDER BY start_dt LIMIT ?2".to_owned()
+            "ORDER BY start_dt, id".to_owned()
         };
         let sql =
             format!("SELECT {EVENT_COLUMNS} FROM calendar_events WHERE account_id = ?1 {filter}");
@@ -720,7 +718,12 @@ async fn read_events(
         let read_row = if skip_unreadable { row_to_event } else { row_to_dav_event };
         while let Some(row) = rows.next()? {
             match read_row(row) {
-                Ok(event) => events.push(event),
+                Ok(event) => {
+                    events.push(event);
+                    if ids.is_none() && events.len() == 100 {
+                        break;
+                    }
+                }
                 Err(_) if skip_unreadable => {}
                 Err(error) => return Err(error.into()),
             }

@@ -614,6 +614,7 @@ CREATE TABLE IF NOT EXISTS calendar_events (
 
 CREATE INDEX IF NOT EXISTS idx_events_account ON calendar_events (account_id);
 CREATE INDEX IF NOT EXISTS idx_events_range ON calendar_events (calendar_id, start_dt, end_dt);
+CREATE INDEX IF NOT EXISTS idx_calendar_event_get ON calendar_events (account_id, start_dt, id);
 
 CREATE TABLE IF NOT EXISTS calendar_dav_etag (
     event_id TEXT PRIMARY KEY REFERENCES calendar_events(id) ON DELETE CASCADE,

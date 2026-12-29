@@ -300,17 +300,14 @@ pub async fn event_get(
             .ok()
         })
         .collect();
+    let found: std::collections::HashSet<Uuid> = list.iter()
+        .filter_map(|event| event["id"].as_str()?.parse().ok())
+        .collect();
     let not_found = ids
         .into_iter()
         .flatten()
         .filter_map(serde_json::Value::as_str)
-        .filter(|id| {
-            !list.iter().any(|event| {
-                event["id"]
-                    .as_str()
-                    .is_some_and(|found| found.eq_ignore_ascii_case(id))
-            })
-        })
+        .filter(|id| !id.parse::<Uuid>().is_ok_and(|id| found.contains(&id)))
         .map(str::to_owned)
         .collect();
     let resp = GetResponse {
