@@ -12,9 +12,10 @@
 
 ### Fixed
 
-- `mix --serve` answers reserved Bus commands during sleeps in start-up and
-  in handlers. Accepted `QUIT` and `RELOAD` requests take effect when control
-  returns to the event pump.
+- `mix --serve` answers reserved Bus commands itself during a top-level
+  `sleep` in start-up, once the script has an `on` handler. Before, the
+  script's own handler got them, or nobody answered. Accepted `QUIT` and
+  `RELOAD` requests take effect when control reaches the event pump.
 
 - A web call that waits for long looks for an interrupt ten times a second
   instead of a hundred. An idle event stream used 0.7% of a core for it.
