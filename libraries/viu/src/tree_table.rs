@@ -161,6 +161,10 @@ fn text<'a>(v: &'a Value, key: &str) -> &'a str {
 fn number(v: &Value, key: &str, default: f32) -> f32 {
     v[key].as_f64().unwrap_or(default as f64) as f32
 }
+/// A cell's padding on both sides, at the wider of the two densities: a table
+/// may choose its own density, which is not known here.
+const CELL_ROOM: f32 = 2.0 * design::collection::COMFORTABLE.pad;
+
 fn sample_width(ui: &Ui, id: &str, column: &Value, rows: &[Value], index: usize) -> Option<f32> {
     let samples = column["samples"].as_array()?;
     let body = TextStyle::Body.resolve(ui.style());
@@ -202,7 +206,7 @@ fn sample_width(ui: &Ui, id: &str, column: &Value, rows: &[Value], index: usize)
                     .fold(0.0, f32::max)
             },
         );
-    Some(width + ui.spacing().item_spacing.x + 2.0)
+    Some(width + CELL_ROOM)
 }
 
 #[cfg(test)]
@@ -232,7 +236,7 @@ fn measure_sample_width(
                 .fold(0.0, f32::max)
         })
         .fold(0.0, f32::max);
-    width + ui.spacing().item_spacing.x + 2.0
+    width + CELL_ROOM
 }
 fn native_table_state(value: &Value) -> Result<toolkit::datatable::TableState, String> {
     if value.is_null() {
@@ -869,8 +873,12 @@ mod numeric_state_tests {
                             font.clone(),
                             ui.visuals().text_color(),
                         );
-                        // Native table cells inset half the item gap on each side.
-                        assert!(galley.size().x <= width - ui.spacing().item_spacing.x);
+                        // Table cells inset their padding on each side.
+                        for metrics in
+                            [design::collection::COMPACT, design::collection::COMFORTABLE]
+                        {
+                            assert!(galley.size().x <= width - 2.0 * metrics.pad);
+                        }
                     }
                 }
             })
