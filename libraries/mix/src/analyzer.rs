@@ -6236,7 +6236,7 @@ pub(crate) const FOREIGN_FUNCTION_SYNONYMS: &[(&str, &str, &str)] = &[
     (
         "now_ms",
         "time",
-        " (seconds; use time() * 1000 for milliseconds)",
+        " (seconds; use floor(time() * 1000) for milliseconds)",
     ),
     ("has", "has_key", HAS_KEY_CAVEAT),
     ("contains_key", "has_key", KEY_ORDER_CAVEAT),
