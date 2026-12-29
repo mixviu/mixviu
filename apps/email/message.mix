@@ -1,0 +1,199 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: globals active mode wire_entry wire_sessions wire_data wire_start wire_refuse wire_open_targets
+-- lint: globals chat_state owned_chat_view owned_groups owned_chat_scene chat_owner_update chat_owner_session chat_owner_close
+-- lint: globals mail_selection mail_focus mail_everything selection_cancel composer_message status pane
+$message_drafts={}
+$message_addresses=require("addresses.mix")
+$message_suggest=require("suggest.mix")
+$message_reasons=require("chat-reason.mix")
+
+fn message_key($account)
+  return json_encode([$account,($wire_data[$account] ?? {}).person])
+end
+fn message_keep()
+  global $message_drafts
+  $f=$chat_state.form
+  if $f!=nil and $f.key!=nil then $message_drafts[$f.key]=$f end
+end
+fn message_restore($account)
+  global $chat_state,$message_drafts
+  $key=message_key($account)
+  $f=$message_drafts[$key]
+  if $f==nil then return end
+  $message_drafts=delete($message_drafts,$key)
+  $chat_state.serial=$chat_state.serial+1
+  $f.instance=$chat_state.serial
+  $chat_state.form=$f
+  chat_owner_session($account)
+  if $f.ticket!=nil or $f.checking then message_check() end
+end
+fn message_new($args)
+  global $chat_state,$mode,$wire_open_targets,$mail_selection,$mail_focus,$mail_everything,$pane
+  if wire_entry($active)==nil then return wire_refuse("UNKNOWN_ACCOUNT","Select an account.") end
+  $to=$args.to ?? ($wire_data[$active] ?? {}).person ?? ""
+  if type($to)=="list" and all($to,fn($item)=type($item)=="string") then $to=join($to,", ") end
+  $way=$args.way
+  if $way!=nil and not contains(["chat","email"],$way) then return wire_refuse("INVALID_ARGUMENT","Choose chat or email.") end
+  if type($to)!="string" or byte_length($to)>4096 or type($args.subject ?? "")!="string" or byte_length($args.subject ?? "")>4096 or type($args.text ?? "")!="string" or byte_length($args.text ?? "")>65536 then
+    return wire_refuse("INVALID_ARGUMENT","Check the addresses, subject and text.")
+  end
+  $mode="mail"
+  $pane="reader"
+  $wire_open_targets=delete($wire_open_targets,$active)
+  $mail_selection=[];$mail_focus=nil;$mail_everything=false
+  selection_cancel($active)
+  $key=message_key($active)
+  if ($chat_state.form ?? {}).key!=$key then
+    chat_owner_close()
+    message_restore($active)
+  end
+  $old=$chat_state.form ?? {}
+  if $old.busy then return wire_refuse("BUSY","Sending…") end
+  if $old.key==$key and $args.to==nil and $args.subject==nil and $args.text==nil then
+    if $way!=nil then message_way($way) end
+    return {rc:0,body:{accepted:true}}
+  end
+  if $old.key==$key and (($old.text ?? "")!="" or ($old.topic ?? "")!="" or len(keys($old.attempt ?? {}))>0) then
+    return wire_refuse("BUSY","Finish the open message first.")
+  end
+  chat_owner_update({kind:"new",account:$active,to:$to,topic:$args.subject ?? ""})
+  chat_owner_session($active)
+  $support=$owned_chat_view.availability($wire_sessions[$active])
+  $chat_state.form=merge($chat_state.form,{key:$key,way:if $support.send then $way ?? "email" else "email" end,
+    chosen:$way!=nil,text:$args.text ?? "",chat:$support.send,attempt:{},busy:false})
+  message_check()
+  return {rc:0,body:{accepted:true}}
+end
+fn message_way($way)
+  global $chat_state
+  if $way=="chat" and not $chat_state.form.chat then return end
+  $chat_state.form.way=$way
+  $chat_state.form.chosen=true
+end
+fn message_route($reply)
+  global $chat_state
+  $f=$chat_state.form
+  $body=($reply ?? {}).body ?? {}
+  $ok=($reply ?? {}).rc==0 and type($body.available)=="bool"
+  $can=$ok and $body.available
+  $f.ticket=nil
+  $f.route=if $can then $body else nil end
+  $f.note=if not $ok then $owned_groups.lookup_note($body.error_code)
+    elif $can then "Chat is available."
+    elif type($f.choice.to)=="list" then $owned_groups.lookup_note("ROUTE")
+    else $message_reasons.unreachable($body.reason) end
+  if not $f.chosen and $f.text=="" then $f.way=if $can then "chat" else "email" end end
+  $chat_state.form=$f
+end
+-- Edits share a single trailing timer. A complete address from the tree or
+-- the Bus goes straight to lookup, without a contact search.
+fn message_check($typed=false)
+  global $chat_state
+  $f=merge($chat_state.form,{route:nil,ticket:nil,checking:false,suggest:nil,note:"",choice:nil})
+  $emails=[]
+  try $emails=map($message_addresses.decode($f.to),fn($a)=$a.email) catch $invalid $emails=[] end
+  if $f.chat and len($emails)>0 then
+    $f.choice=$owned_groups.recipients($emails,$chat_state.groups==true,false,$chat_state.address)
+    if $f.choice.note!=nil then
+      $f.note=$f.choice.note
+      if not $f.chosen and $f.text=="" then $f.way="email" end
+    else
+      $f.checking=true
+      $f.note="Checking chat…"
+    end
+  end
+  $token=$message_suggest.token($f.to)
+  if $typed and len($token.query)>=2 and len($emails)==0 then
+    $recent=($wire_data[$active] ?? {}).recent ?? []
+    $f.suggest={query:$token.query,cursor:0,items:$message_suggest.ranked([],$recent,$token.query)}
+  end
+  $chat_state.form=$f
+  $tag={kind:"message-check",instance:$f.instance,to:$f.to}
+  if $typed then viu_timer("email-message",250,$tag)
+  else message_timer($tag) end
+end
+fn message_current($tag)
+  $f=$chat_state.form
+  return $f!=nil and $f.instance==$tag.instance and $f.to==$tag.to
+end
+fn message_timer($tag)
+  global $chat_state
+  if not message_current($tag) then return end
+  $f=$chat_state.form
+  if $f.checking then
+    $chat_state.serial=$chat_state.serial+1
+    $chat_state.form.checking=false
+    $chat_state.form.ticket=$chat_state.serial
+    $q={op:"lookup",purpose:"message",account:$active,ticket:$chat_state.serial,args:{to:$f.choice.to}}
+    $r=wire_start("chat.pane",{account:$active,request:$q},nil,"chat-pane")
+    if $r.rc!=0 then message_route($r) end
+  elif $f.suggest!=nil then
+    wire_start("email.contacts.suggest",merge($tag,{account:$active,text:$f.suggest.query,limit:50}),nil,"message-suggest")
+  end
+end
+fn message_suggested($args,$answer)
+  global $chat_state
+  if not message_current($args) or $chat_state.form.suggest==nil or $answer.rc!=0 then return end
+  $recent=($wire_data[$active] ?? {}).recent ?? []
+  $chat_state.form.suggest.items=$message_suggest.ranked($answer.body.suggestions,$recent,$args.text)
+  $chat_state.form.suggest.cursor=0
+end
+fn message_sent($args,$answer)
+  global $chat_state,$message_drafts,$status
+  $key=$args.message_key
+  $here=($chat_state.form ?? {}).key==$key
+  $f=if $here then $chat_state.form else $message_drafts[$key] end
+  if $f==nil or $f.receipt!=$args.receipt then return end
+  if $answer.rc==0 then
+    $f=nil
+    $status="Email sent."
+  else
+    $f.busy=false
+    $f.note=$answer.body.message
+    $f.attempt=$answer.attempt ?? $f.attempt
+    if $answer.attempt==nil and $answer.body.error_code=="SERVER" then
+      $f.unknown=true
+      $f.note="Check Sent before sending again. We lost the reply."
+    end
+  end
+  if $here then $chat_state.form=$f
+  elif $f==nil then $message_drafts=delete($message_drafts,$key)
+  else $message_drafts[$key]=$f end
+end
+fn message_intent($a)
+  global $chat_state
+  $f=$chat_state.form
+  if $f.busy then return wire_refuse("BUSY","Sending…") end
+  if $a.kind=="new_input" then
+    $chat_state.form.topic=$a.topic ?? $f.topic
+    $chat_state.form.text=$a.text ?? $f.text
+    if $a.to!=nil and $a.to!=$f.to then
+      $chat_state.form.to=$a.to
+      message_check(true)
+    end
+  elif $a.kind=="way" then message_way($a.way)
+  elif $a.kind=="complete" and $f.suggest!=nil then
+    $item=$f.suggest.items[$a.value.index]
+    if $item!=nil and $item.email==$a.value.email then
+      $chat_state.form.to=$message_suggest.token($f.to).head..$item.email
+      message_check()
+    end
+  elif $a.kind=="new_submit" and $f.way=="chat" then
+    if $f.route==nil or not $owned_chat_view.availability($wire_sessions[$active]).send then return wire_refuse("DISABLED","Check the chat address.") end
+    if len($f.topic)>200 then $chat_state.form.note="Use up to 200 characters for a topic."
+    elif trim($f.text)!="" then chat_owner_update({kind:"message_chat",lineId:uuid()}) end
+  elif $a.kind=="new_submit" or $a.kind=="write_email" then
+    if $f.unknown then return wire_refuse("DISABLED",$f.note) end
+    $full=$a.kind=="write_email"
+    if not $full then
+      $f=merge($f,{busy:true,receipt:uuid(),note:"Sending…",ticket:nil,checking:false})
+      $chat_state.form=$f
+    end
+    $r=composer_message($f,$full)
+    if $r.rc!=0 then $chat_state.form.busy=false;$chat_state.form.note=$r.body.message
+    elif $full then $chat_state.form=nil end
+    return $r
+  end
+  return {rc:0,body:{}}
+end

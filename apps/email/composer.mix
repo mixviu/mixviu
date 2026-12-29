@@ -79,7 +79,20 @@ fn composer_target($args)
   end
   return {rc:0,body:{window:$args.window ?? $compose_focused}}
 end
-fn composer_open($a,$raw_to=nil)
+fn composer_message($f,$full)
+  global $composers
+  $sender=$compose_sending.identity(wire_entry($f.account),nil)
+  $body=$f.text..$compose_quoting.signature($sender.signature ?? "")
+  $r=composer_open({account:$f.account,subject:$f.topic,body:$body},$f.to,not $full,uuid())
+  if $r.rc!=0 then return $r end
+  if $full then
+    $composers[$r.body.window].attempt=$f.attempt
+    return $r
+  end
+  $sent=wire_start("email.send",merge($r.body,{attempt:$f.attempt,message_key:$f.key,receipt:$f.receipt}),nil,"message-send")
+  return $sent
+end
+fn composer_open($a,$raw_to=nil,$inline=false,$draft_id=nil)
   global $composers,$compose_serial,$compose_focused
   try
     if type($a)!="map" then raise("INVALID_ARGUMENT","arguments must be an object") end
@@ -99,7 +112,7 @@ fn composer_open($a,$raw_to=nil)
     if $e==nil then return wire_refuse("UNKNOWN_ACCOUNT","No account is selected") end
     $sender=$compose_sending.identity($e,$a.from)
     $compose_serial=$compose_serial+1;$key="compose-"..to_string($compose_serial)
-    $c={account:$id,identity:$sender.id,from:$sender.address,from_name:$sender.name,to:join(map($compose_addresses.field($a,"to"),fn($v)=$compose_addresses.format($v)),", "),cc:join(map($compose_addresses.field($a,"cc"),fn($v)=$compose_addresses.format($v)),", "),bcc:join(map($compose_addresses.field($a,"bcc"),fn($v)=$compose_addresses.format($v)),", "),reply_to:$a.reply_to ?? $sender.reply_to,subject:$a.subject ?? "",body:$a.body ?? (if $sender.signature!="" then "\n\n-- \n"..$sender.signature else "" end),attachments:$a.attachments ?? [],in_reply_to:$a.in_reply_to,references:$a.references ?? [],busy:false,error:nil,attempt:{},confirm:false,show_cc:$a.cc!=nil,show_bcc:$a.bcc!=nil,show_reply_to:$a.reply_to!=nil,chooser:false,revision:0,draft_id:replace($compose_ids.mint(),"-","")}
+    $c={account:$id,identity:$sender.id,from:$sender.address,from_name:$sender.name,to:join(map($compose_addresses.field($a,"to"),fn($v)=$compose_addresses.format($v)),", "),cc:join(map($compose_addresses.field($a,"cc"),fn($v)=$compose_addresses.format($v)),", "),bcc:join(map($compose_addresses.field($a,"bcc"),fn($v)=$compose_addresses.format($v)),", "),reply_to:$a.reply_to ?? $sender.reply_to,subject:$a.subject ?? "",body:$a.body ?? (if $sender.signature!="" then "\n\n-- \n"..$sender.signature else "" end),attachments:$a.attachments ?? [],in_reply_to:$a.in_reply_to,references:$a.references ?? [],busy:false,error:nil,attempt:{},confirm:false,show_cc:$a.cc!=nil,show_bcc:$a.bcc!=nil,show_reply_to:$a.reply_to!=nil,chooser:false,revision:0,draft_id:replace($draft_id ?? $compose_ids.mint(),"-","")}
     if len($e.identities ?? [])==0 then $c.from_name="" end
     if $a.body==nil or $a.body=="" then $c.body=$compose_quoting.signature($sender.signature ?? "") end
     if $raw_to!=nil then $c.to=$raw_to end
@@ -107,6 +120,10 @@ fn composer_open($a,$raw_to=nil)
     $c.stale=nil;$c.send_origin=nil;$c.reply_quote=$a.reply_quote;$c.reply_signature=$a.reply_signature;$c.reply_position=$a.reply_position
     $c.connection={url:$e.url,user:$e.user,ca_file:$e.ca_file,enabled:$e.enabled,identities:$e.identities ?? []}
     $c=composer_files($c,true)
+    if $inline then
+      if not composer_sendable($c) then return wire_refuse("INVALID_ARGUMENT","Enter an address and subject.") end
+      return {rc:0,body:$c}
+    end
     $composers[$key]=$c;composer_focus($key)
     return {rc:0,body:{composing:$id,window:$key,compose:composer_info($c)}}
   catch $message,$error return wire_refuse($error.code,$message) end

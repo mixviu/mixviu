@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Account navigation and table policy. Native widgets only report intent.+-- lint: globals entries active boxes box rows total offset selected message revision connected wire_views wire_sessions wire_data mail_settings c
+$wire_chat_owner=false
 $mail_emails=[];$mail_selection=[];$mail_focus=nil;$mail_sort={column:"date",order:"descending"};$mail_widths={};$mail_hidden_columns=[];$mail_density="compact"
 $pane="list";$places_ratio=0.2;$list_ratio=0.375;$tree_open=[];$search_text="";$reader_markdown=false;$attachments_inline=true;$attachments_expanded=false
 $mode="mail";$attachment_policy=require("attachments.mix");$email_dates=require("dates.mix")
@@ -219,10 +220,12 @@ fn surface_account($id)
   if $active!="" and $wire_data[$active]!=nil then $wire_data[$active].table={selection:$mail_selection,focus:$mail_focus,sort:$mail_sort,widths:$mail_widths,hidden:$mail_hidden_columns,density:$mail_density,everything:$mail_everything} end
   $table=($wire_data[$id] ?? {}).table ?? {};selection_cancel($active);$mail_everything=$table.everything ?? false
   $mail_sort=$table.sort ?? {column:"date",order:"descending"};$mail_widths=$table.widths ?? {};$mail_hidden_columns=$table.hidden ?? [];$mail_density=$table.density ?? "compact"
-  if $id!=$active and $chat_view.availability($wire_sessions[$active]).read then chat_owner_close() end
+  $switching=$id!=$active
+  if $switching and $wire_chat_owner then chat_owner_close() end
   $active=$id;$d=$wire_data[$id] ?? {};$boxes=$d.boxes ?? [];$box=$d.box ?? "";$mail_emails=$d.emails ?? [];$rows=gold_rows($mail_emails);$total=$d.total ?? 0;$offset=$d.offset ?? 0;$message=$d.message;$mail_selection=[];$mail_focus=nil;$connected=($wire_views[$id] ?? {}).state=="ready";$revision=$revision+1
   if $d.mixed!=nil and $chat_view.availability($wire_sessions[$id]).read then $rows=$chat_view.rows($id,$d.mixed,$rows,fn($stamp)=compact_date($stamp)) end
   $mail_selection=$table.selection ?? [];$mail_focus=$table.focus
+  if $switching and $wire_chat_owner then message_restore($id) end
   return {rc:0,body:{id:$id}}
 end
 -- Choosing an address shows its inbox, whatever it showed last. An inbox already
@@ -267,7 +270,7 @@ fn surface_mailbox($account,$id)
   $r=surface_account($account)
   if $r.rc!=0 then return $r end
   if not any($boxes,fn($b)=$b.id==$id) then return wire_refuse("NOT_FOUND","No such mailbox "..to_string($id)) end
-  if $chat_view.availability($wire_sessions[$account]).read then chat_owner_close() end
+  if $wire_chat_owner then chat_owner_close() end
   $box=$id;$rows=[];$message=nil;$mail_selection=[];$mail_focus=nil;$mail_everything=false;selection_cancel($active);$revision=$revision+1;$mode="mail";$total=0;$offset=0
   $wire_data[$account]=$wire_data[$account] ?? {};$wire_data[$account].box=$id;$wire_data[$account].message=nil;$wire_data[$account].emails=[];$wire_data[$account].total=0;$wire_data[$account].offset=0;$wire_data[$account].list_args={};$wire_data[$account].mixed=nil
   wire_start("email.list",{account:$account,mailbox:$id,limit:$mail_settings.page_size},nil,"list")
