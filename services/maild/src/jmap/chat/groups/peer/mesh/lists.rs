@@ -430,17 +430,16 @@ impl ListFetch {
         }
     }
 
-    fn accept(&mut self, page: &Update) -> Result<bool> {
+    fn accept(&mut self, page: &Update, home: &str) -> Result<bool> {
         let tip = json!(page.snapshot.as_ref().map(|s| &s.at));
-        anyhow::ensure!(self.pages == 0 || tip == self.body["tip"], "bounds");
+        anyhow::ensure!(self.pages == 0 || tip == self.body["tip"], "later");
         self.pages += 1;
         let Some(next) = &page.next else {
             return Ok(true);
         };
-        anyhow::ensure!(
-            self.pages < LIST_PAGES && self.cursors.insert(next.clone()),
-            "bounds"
-        );
+        if self.pages >= LIST_PAGES || !self.cursors.insert(next.clone()) {
+            return Err(Refusal::Peer("bounds".into(), home.into()).into());
+        }
         self.body["tip"] = tip;
         self.body["after"] = json!(next);
         Ok(false)
@@ -653,7 +652,7 @@ impl Home {
         let mut fetch = self.start_fetch(g, body)?;
         loop {
             let page = self.read_page(g, &fetch)?;
-            let done = fetch.accept(&page)?;
+            let done = fetch.accept(&page, g.node())?;
             install(&mut *self.conn()?, g, local, page, seen, Some(&fetch.at))?;
             if done {
                 break;
@@ -1328,10 +1327,20 @@ fn mesh_list_fetch_refuses_an_endless_continuation() -> Result<()> {
     };
     for _ in 1..LIST_PAGES {
         page.next = Some(Uuid::new_v4().to_string());
-        assert!(!fetch.accept(&page)?);
+        assert!(!fetch.accept(&page, "alpha")?);
     }
     page.next = Some(Uuid::new_v4().to_string());
-    assert!(matches!(fetch.accept(&page), Err(e) if e.to_string() == "bounds"));
+    let is_bounds = |e: anyhow::Error| {
+        matches!(e.downcast_ref::<Refusal>(), Some(Refusal::Peer(code, home)) if code=="bounds" && home=="alpha")
+    };
+    assert!(is_bounds(fetch.accept(&page, "alpha").unwrap_err()));
+    let mut fetch = ListFetch::new(At::default(), json!({}));
+    assert!(!fetch.accept(&page, "alpha")?);
+    assert!(is_bounds(fetch.accept(&page, "alpha").unwrap_err()));
+    page.snapshot.as_mut().unwrap().at.revision = 2;
+    let error = fetch.accept(&page, "alpha").unwrap_err();
+    assert_eq!(error.to_string(), "later");
+    assert!(!is_bounds(error));
     Ok(())
 }
 
