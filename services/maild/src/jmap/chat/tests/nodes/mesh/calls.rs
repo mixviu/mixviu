@@ -425,3 +425,28 @@ async fn fix_02_ordinary_line_at_departure() -> Result<()> {
     assert_eq!(b.lines("b", &id).await?.as_array().unwrap().len(), 3);
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "three loopback brokers"]
+async fn fix_08_removed_during_identity_gets_no_session() -> Result<()> {
+    let (a, mut b, c, _tmp) = trio().await?;
+    let id = open(&a, &b, &c).await?;
+    let mut v = packet(&a, &b, &id);
+    v["for"] = json!("stale");
+    b.mail.stop();
+    let peer = b.connect("maild").await?;
+    fs::write(a.root.join("before-session"), "")?;
+    let held = a.root.join("before-session.held");
+    let change = async {
+        until(async || Ok(held.exists())).await?;
+        a.neighbours(json!(["gamma"])).await?;
+        until(async || Ok(a.nodes().await?["node"] == "gamma")).await?;
+        fs::remove_file(held)?;
+        Ok::<_, anyhow::Error>(())
+    };
+    let (result, changed) = tokio::join!(peer.client().call(ALPHA, LINE, v), change);
+    changed?;
+    assert_eq!(result.unwrap_err().to_string(), "notNeighbour");
+    reject(&peer, CHANGE, proposal(&a, &b, &id), "notNeighbour").await;
+    Ok(())
+}

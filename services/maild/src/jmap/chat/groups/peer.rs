@@ -433,6 +433,23 @@ impl Session {
         {
             return Err("update");
         }
+        #[cfg(test)]
+        if matches!(
+            cmd.command().command.as_str(),
+            "maild.peer.change" | "maild.peer.line"
+        ) {
+            tokio::task::spawn_blocking(|| hold_once("before-session"))
+                .await
+                .unwrap();
+        }
+        // Identity resolution can yield while the neighbour setting changes.
+        let current = self.home.rule();
+        if current.unreadable {
+            return Err("later");
+        }
+        if !current.neighbours.contains(&peer.node) {
+            return Err("notNeighbour");
+        }
         if let Ok(b) = &body
             && b["v"] == 1
             && let Some(reply) = self.home.stale(&cmd.command().command, b)
