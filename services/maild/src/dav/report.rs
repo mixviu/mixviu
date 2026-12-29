@@ -393,24 +393,7 @@ fn event_in_range(ev: &CalendarEvent, range: &Option<TimeRange>) -> anyhow::Resu
 }
 
 fn event_ics_etag(ev: &CalendarEvent) -> anyhow::Result<(String, String)> {
-    let parse_dt = super::parse_stored_dt;
-    let ics = ical::event_to_ics(
-        &ev.uid,
-        ev.title.as_deref(),
-        ev.start_dt.as_deref().and_then(parse_dt),
-        ev.end_dt.as_deref().and_then(parse_dt),
-        ev.updated_at.as_deref().and_then(parse_dt),
-        &ev.data,
-    )?;
-    let etag = etag::for_event(
-        &ev.uid,
-        ev.title.as_deref(),
-        ev.start_dt.as_deref(),
-        ev.end_dt.as_deref(),
-        ev.updated_at.as_deref(),
-        &ev.data,
-    );
-    Ok((ics, etag))
+    Ok((ev.document()?, ev.etag()))
 }
 
 fn contact_vcf_etag(c: &Contact) -> anyhow::Result<(String, String)> {
@@ -970,6 +953,7 @@ mod tests {
             start_dt: start.map(|s| s.to_string()),
             end_dt: end.map(|s| s.to_string()),
             updated_at: None,
+            preserved_etag: None,
         }
     }
 

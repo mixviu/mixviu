@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use davproto::{etag, ical, vcard};
+use davproto::{etag, vcard};
 
 use axum::body::Body;
 use axum::http::{StatusCode, header};
@@ -16,7 +16,6 @@ use crate::db;
 use crate::jmap::AppState;
 
 use super::href::Resource;
-use super::parse_stored_dt as parse_dt;
 
 /// Dispatch GET for an object resource (collections/discovery resources
 /// have no GET → 405 is handled by the caller). Returns 404 for a missing
@@ -49,19 +48,8 @@ async fn calendar_object(
     };
     match db::calendar::get_event_by_uid(&state.db.conn, account, cal_uuid, uid).await {
         Ok(Some(ev)) => {
-            let start = ev.start_dt.as_deref().and_then(parse_dt);
-            let end = ev.end_dt.as_deref().and_then(parse_dt);
-            let updated = ev.updated_at.as_deref().and_then(parse_dt);
-            let ics =
-                ical::event_to_ics(&ev.uid, ev.title.as_deref(), start, end, updated, &ev.data)?;
-            let etag = etag::for_event(
-                &ev.uid,
-                ev.title.as_deref(),
-                ev.start_dt.as_deref(),
-                ev.end_dt.as_deref(),
-                ev.updated_at.as_deref(),
-                &ev.data,
-            );
+            let ics = ev.document()?;
+            let etag = ev.etag();
             Ok(body_response(
                 ics.into_bytes(),
                 "text/calendar; charset=utf-8",

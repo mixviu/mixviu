@@ -40,6 +40,60 @@ async fn setup() -> (tempfile::TempDir, Db, Uuid) {
 }
 
 #[tokio::test]
+async fn calendar_main_etags_survive_rebuild_and_zone_change_until_a_phone_writes() {
+    let (_dir, db, calendar) = setup().await;
+    let mut expected = Vec::new();
+    for (uid, fields, start, end) in [
+        ("zoned", "DTSTART;TZID=Australia/Sydney:20270101T100000\r\nDTEND;TZID=Australia/Sydney:20270101T110000\r\n", "2027-01-01T10:00:00+00:00", Some("2027-01-01T11:00:00+00:00")),
+        ("floating", "DTSTART:20270101T100000\r\nDTEND:20270101T110000\r\n", "2027-01-01T10:00:00+00:00", Some("2027-01-01T11:00:00+00:00")),
+        ("day", "DTSTART;VALUE=DATE:20270101\r\nDTEND;VALUE=DATE:20270102\r\n", "2027-01-01T00:00:00+00:00", Some("2027-01-02T00:00:00+00:00")),
+        ("duration", "DTSTART:20270101T100000Z\r\nDURATION:PT1H\r\n", "2027-01-01T10:00:00+00:00", None),
+        ("legacy", "", "2027-01-01T10:00:00+00:00", None),
+    ] {
+        let mut data = json!({"@type":"Event","uid":uid,"title":"Original"});
+        if !fields.is_empty() {
+            data[ical::RAW_ICAL_KEY] = json!(format!("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:{uid}\r\nSUMMARY:Original\r\n{fields}END:VEVENT\r\nEND:VCALENDAR\r\n"));
+        }
+        let stamp = "2026-12-29 01:02:03";
+        let tag = davproto::etag::for_event(uid, Some("Original"), Some(start), end, Some(stamp), &data);
+        db.conn.lock().unwrap().execute(
+            "INSERT INTO calendar_events(id,calendar_id,account_id,uid,data,title,start_dt,end_dt,updated_at)
+             VALUES(?1,?2,1,?3,?4,'Original',?5,?6,?7)",
+            rusqlite::params![Uuid::new_v4().to_string(),calendar.to_string(),uid,data.to_string(),start,end,stamp],
+        ).unwrap();
+        let event = db::calendar::get_event_by_uid(&db.conn, 1, calendar, uid).await.unwrap().unwrap();
+        assert_eq!(event.etag(), tag);
+        expected.push((uid, tag, event.document().unwrap()));
+    }
+    let search = json!({"filter":{"after":datetime::Utc::now().to_rfc3339()}});
+    query_ready(&db, search.clone()).await;
+    for zone in [None, Some("Asia/Tokyo")] {
+        if let Some(zone) = zone {
+            db::calendar::update_calendar(&db.conn,1,calendar,&json!({"timezone":zone})).await.unwrap();
+            query_ready(&db,search.clone()).await;
+        }
+        let rows = db::calendar::list_events_in_calendar(&db.conn, 1, calendar, 10).await.unwrap();
+        for (uid, tag, document) in &expected {
+            let row = rows.iter().find(|row| row.uid == *uid).unwrap();
+            assert_eq!(row.etag(), *tag, "{uid} at {zone:?}");
+            assert_eq!(row.document().unwrap(), *document);
+        }
+    }
+    for (uid, tag, document) in expected {
+        let edited = document.replace("SUMMARY:Original", "SUMMARY:Phone edit");
+        let precondition = db::DavPrecondition { if_match: Some(db::IfClause::Tags(vec![tag.clone()])), ..Default::default() };
+        let data = json!({(ical::RAW_ICAL_KEY):edited});
+        let db::calendar::EventPutOutcome::Stored { etag, created: false, .. } = db::calendar::conditional_upsert_event_by_uid(&db.conn,1,calendar,uid,&data,&precondition).await.unwrap() else {
+            panic!("the phone's If-Match was refused for {uid}");
+        };
+        let row = db::calendar::get_event_by_uid(&db.conn, 1, calendar, uid).await.unwrap().unwrap();
+        assert_ne!(etag, tag);
+        assert_eq!(row.etag(), etag);
+        assert_eq!(row.document().unwrap(), edited);
+    }
+}
+
+#[tokio::test]
 async fn calendar_unreadable_rows_do_not_block_rebuild_query_or_get() {
     let (_dir, db, calendar) = setup().await;
     let retired = "00000000-0000-4000-8000-000000000001";

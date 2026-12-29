@@ -93,9 +93,24 @@ pub struct CalendarEvent {
     pub end_dt: Option<String>,
     #[serde(rename = "updated")]
     pub updated_at: Option<String>,
+    #[serde(skip)]
+    pub preserved_etag: Option<String>,
 }
 
 impl CalendarEvent {
+    pub fn etag(&self) -> String {
+        self.preserved_etag.clone().unwrap_or_else(|| {
+            davproto::etag::for_event(
+                &self.uid,
+                self.title.as_deref(),
+                self.start_dt.as_deref(),
+                self.end_dt.as_deref(),
+                self.updated_at.as_deref(),
+                &self.data,
+            )
+        })
+    }
+
     pub fn document(&self) -> Result<String> {
         davproto::ical::event_to_ics(
             &self.uid,
@@ -160,6 +175,7 @@ fn row_to_event(row: &rusqlite::Row<'_>) -> rusqlite::Result<CalendarEvent> {
         start_dt: row.get(6)?,
         end_dt: row.get(7)?,
         updated_at: row.get(8)?,
+        preserved_etag: row.get(9)?,
     })
 }
 
@@ -167,7 +183,8 @@ const CAL_COLUMNS: &str =
     "id, account_id, name, color, description, is_visible, default_alerts, timezone, sort_order,
      COALESCE((SELECT kinds FROM calendar_item_kind_set WHERE calendar_id = calendars.id), 1)";
 const EVENT_COLUMNS: &str =
-    "id, calendar_id, account_id, uid, data, title, start_dt, end_dt, updated_at";
+    "id, calendar_id, account_id, uid, data, title, start_dt, end_dt, updated_at,
+     (SELECT etag FROM calendar_dav_etag WHERE event_id = calendar_events.id)";
 
 // -- Calendar CRUD --
 
@@ -516,6 +533,7 @@ pub async fn conditional_upsert_event_by_uid(
         let (id, created) = match existing {
             Some((id_str, _, _)) => {
                 let id = id_str.parse::<Uuid>()?;
+                clear_preserved_etag(&tx, &id_str)?;
                 tx.execute(
                     "UPDATE calendar_events SET data = ?4, title = ?5, start_dt = ?6, \
                      end_dt = ?7, updated_at = ?8 \
@@ -619,41 +637,24 @@ fn read_event_etag_row(
     calendar_id: &str,
     uid: &str,
 ) -> Result<Option<(String, String, &'static str)>> {
-    let mut stmt = conn.prepare(
-        "SELECT id, title, start_dt, end_dt, updated_at, data FROM calendar_events \
-         WHERE account_id = ?1 AND calendar_id = ?2 AND uid = ?3",
-    )?;
-    let mut rows = stmt.query_map(params![account_id, calendar_id, uid], |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, Option<String>>(1)?,
-            r.get::<_, Option<String>>(2)?,
-            r.get::<_, Option<String>>(3)?,
-            r.get::<_, Option<String>>(4)?,
-            r.get::<_, String>(5)?,
-        ))
-    })?;
-    match rows.next() {
-        Some(row) => {
-            let (id, title, start, end, updated, data_json) = row?;
-            let data: serde_json::Value =
-                serde_json::from_str(&data_json).unwrap_or(serde_json::json!({}));
-            davproto::validate_raw_keys(&data)?;
-            let etag = davproto::etag::for_event(
-                uid,
-                title.as_deref(),
-                start.as_deref(),
-                end.as_deref(),
-                updated.as_deref(),
-                &data,
-            );
-            let kind = davproto::ical::raw_ical(&data)?
-                .and_then(|raw| davproto::ical::read_kind(raw).ok())
-                .unwrap_or("event");
-            Ok(Some((id, etag, kind)))
-        }
-        None => Ok(None),
-    }
+    let event = conn.query_row(
+        &format!("SELECT {EVENT_COLUMNS} FROM calendar_events
+         WHERE account_id = ?1 AND calendar_id = ?2 AND uid = ?3"),
+        params![account_id, calendar_id, uid],
+        row_to_event,
+    ).optional()?;
+    event.map(|event| {
+        let kind = davproto::ical::raw_ical(&event.data)?
+            .and_then(|raw| davproto::ical::read_kind(raw).ok())
+            .unwrap_or("event");
+        let etag = event.etag();
+        Ok((event.id, etag, kind))
+    }).transpose()
+}
+
+fn clear_preserved_etag(tx: &Connection, id: &str) -> Result<()> {
+    tx.execute("DELETE FROM calendar_dav_etag WHERE event_id = ?1", [id])?;
+    Ok(())
 }
 
 pub async fn get_events_by_ids(
@@ -826,6 +827,7 @@ pub async fn update_event(
         };
         let zone = collection_zone(&tx, account_id, &event.calendar_id)?.flatten();
         edit(&mut event, zone.as_deref())?;
+        clear_preserved_etag(&tx, &id_str)?;
         tx.execute(
             "UPDATE calendar_events SET data = ?3, title = ?4, start_dt = ?5, end_dt = ?6, \
              updated_at = ?7 WHERE account_id = ?1 AND id = ?2",

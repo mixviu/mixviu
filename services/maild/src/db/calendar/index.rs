@@ -306,7 +306,7 @@ fn prepare_rebuild_row(
     deadline: Option<Instant>,
 ) -> Result<RebuildRow> {
     let event = super::row_to_event(row)?;
-    let zone: Option<String> = row.get(9)?;
+    let zone: Option<String> = row.get(10)?;
     let needs_document = davproto::ical::raw_ical(&event.data)?.is_none();
     let raw = event.document()?;
     let parsed = davproto::ical::parse_ics_in(&raw, zone.as_deref())?;
@@ -328,7 +328,7 @@ fn scan_batch(
 ) -> Result<()> {
     let mut stmt = tx.prepare_cached(
         "SELECT e.id, e.calendar_id, e.account_id, e.uid, e.data, e.title,
-                    e.start_dt, e.end_dt, e.updated_at, c.timezone, i.generation, i.expansion
+                    e.start_dt, e.end_dt, e.updated_at, NULL, c.timezone, i.generation, i.expansion
              FROM calendar_events e JOIN calendars c ON c.id = e.calendar_id AND c.account_id = e.account_id
              LEFT JOIN calendar_item_index i ON i.event_id = e.id
              WHERE e.account_id = ?1 AND e.id > ?2 ORDER BY e.id LIMIT ?3",
@@ -344,7 +344,7 @@ fn scan_batch(
             break;
         };
         let id: String = row.get(0)?;
-        let generation: Option<i64> = row.get(10).ok();
+        let generation: Option<i64> = row.get(11).ok();
         processed += 1;
         if generation == Some(range.generation) {
             last = id;
@@ -364,7 +364,7 @@ fn scan_batch(
         } = match rebuilt {
             Ok(rebuilt) => rebuilt,
             Err(error) => {
-                if row.get_ref(11)?.as_str().ok() != Some("unsupportedRule") {
+                if row.get_ref(12)?.as_str().ok() != Some("unsupportedRule") {
                     tracing::warn!(account, event_id = %id, %error, "unreadable calendar item");
                 }
                 write_prepared(
@@ -382,6 +382,14 @@ fn scan_batch(
                 continue;
             }
         };
+        let start = parsed.start.map(|time| time.to_rfc3339());
+        let end = parsed.end.map(|time| time.to_rfc3339());
+        if needs_document || start != event.start_dt || end != event.end_dt {
+            tx.execute(
+                "INSERT OR IGNORE INTO calendar_dav_etag(event_id, etag) VALUES (?1, ?2)",
+                params![id, event.etag()],
+            )?;
+        }
         if needs_document {
             if !event.data.is_object() {
                 event.data = serde_json::json!({});
@@ -395,11 +403,7 @@ fn scan_batch(
         }
         tx.execute(
             "UPDATE calendar_events SET start_dt = ?2, end_dt = ?3 WHERE id = ?1",
-            params![
-                id,
-                parsed.start.map(|time| time.to_rfc3339()),
-                parsed.end.map(|time| time.to_rfc3339())
-            ],
+            params![id, start, end],
         )?;
         write_prepared(tx, account, &event.calendar_id, &id, range, built)?;
         last = id;
@@ -685,7 +689,7 @@ fn read_outside_row(
     person: Option<&str>,
 ) -> Result<Option<(String, Schedule)>> {
     let event = super::row_to_event(row)?;
-    let zone: Option<String> = row.get(9)?;
+    let zone: Option<String> = row.get(10)?;
     let raw = event.document()?;
     if let Some(person) = person
         && !item_addresses(&raw)?
@@ -708,7 +712,7 @@ fn read_outside_window(
 ) -> Result<Page> {
     let mut stmt = conn.prepare_cached(
         "SELECT e.id, e.calendar_id, e.account_id, e.uid, e.data, e.title,
-                e.start_dt, e.end_dt, e.updated_at, c.timezone
+                e.start_dt, e.end_dt, e.updated_at, NULL, c.timezone
          FROM calendar_events e JOIN calendars c ON c.id = e.calendar_id AND c.account_id = e.account_id
          WHERE e.account_id = ?1 AND (?2 IS NULL OR e.calendar_id = ?2)",
     )?;
