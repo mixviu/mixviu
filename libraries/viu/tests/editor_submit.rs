@@ -295,6 +295,21 @@ fn editor_keeps_text_added_to_a_refused_line_with_that_line() {
 }
 
 #[test]
+fn editor_keeps_the_order_when_only_the_text_after_a_refused_line_changes() {
+    let (mut editor, first, second) = two_submits();
+    editor.tick(vec![Event::Text("x".into())]);
+    editor.refuse(first);
+    editor.expect_draft("onex");
+    editor.tick(tap("Backspace", Modifiers::NONE));
+    editor.owner = "two".into();
+    editor.refuse(second);
+    assert_eq!(
+        values(&editor.expect_draft("one\ntwo"), "set"),
+        [json!("one\ntwo")]
+    );
+}
+
+#[test]
 fn editor_shows_a_line_returned_with_its_reply_after_later_edits() {
     for (deleted, returned) in [(false, "one\nx"), (true, "one")] {
         let mut editor = Editor::new("one", tracked_submit(), 3);

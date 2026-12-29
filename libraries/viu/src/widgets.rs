@@ -1329,11 +1329,7 @@ impl Restored {
     /// Splits the draft after these lines and what the person added to them.
     fn split<'a>(&self, draft: &'a str) -> Option<(&'a str, &'a str)> {
         let after = draft.strip_prefix(self.front.as_str())?;
-        let added = match after.strip_suffix(self.rest.as_str()) {
-            Some(added) => added.len(),
-            None if after.starts_with(self.rest.as_str()) => 0,
-            None => return None,
-        };
+        let added = after.strip_suffix(self.rest.as_str()).map_or(0, str::len);
         Some(draft.split_at(self.front.len() + added))
     }
 }
