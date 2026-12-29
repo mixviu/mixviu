@@ -43886,7 +43886,7 @@ mod run_argv_thread_start_tests {
         .expect("run_argv returns structured result value")
         .expect("run_argv returns Some");
 
-        let Value::Map(map) = result else {
+        let Value::Map(ref map) = result else {
             panic!("expected process result map");
         };
         assert_eq!(map.get("ok"), Some(&Value::Bool(false)));
@@ -43950,7 +43950,7 @@ mod run_argv_thread_start_tests {
             .expect("run_argv returns Some");
         let elapsed = started.elapsed();
 
-        let Value::Map(map) = result else {
+        let Value::Map(ref map) = result else {
             panic!("expected process result map");
         };
         assert_eq!(map.get("ok"), Some(&Value::Bool(false)));
@@ -44025,7 +44025,7 @@ mod run_argv_thread_start_tests {
         .expect("run_argv returns Some");
         let elapsed = started.elapsed();
 
-        let Value::Map(map) = result else {
+        let Value::Map(ref map) = result else {
             panic!("expected process result map");
         };
         assert_eq!(map.get("ok"), Some(&Value::Bool(false)));
@@ -44093,7 +44093,7 @@ mod run_argv_thread_start_tests {
         .expect("run_argv returns Some");
         let elapsed = started.elapsed();
 
-        let Value::Map(map) = result else {
+        let Value::Map(ref map) = result else {
             panic!("expected process result map");
         };
         assert_eq!(map.get("ok"), Some(&Value::Bool(false)));
@@ -44144,7 +44144,7 @@ mod run_argv_thread_start_tests {
         .expect("run_pipeline returns structured result value")
         .expect("run_pipeline returns Some");
 
-        let Value::Map(map) = result else {
+        let Value::Map(ref map) = result else {
             panic!("expected pipeline result map");
         };
         assert_eq!(map.get("ok"), Some(&Value::Bool(false)));
@@ -44206,7 +44206,7 @@ mod run_argv_thread_start_tests {
             .expect("run_pipeline returns Some");
             let elapsed = started.elapsed();
 
-            let Value::Map(map) = result else {
+            let Value::Map(ref map) = result else {
                 panic!("expected pipeline result map at fail_nth={fail_nth}");
             };
             assert_eq!(
