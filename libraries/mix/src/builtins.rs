@@ -263,7 +263,7 @@ builtin_table! {
     ("values", CapabilityClass::Pure,          "map",     "Return list of map values", contract!((map: map) -> list)),
     ("has_key", CapabilityClass::Pure,         "map",     "Test if map contains a key", contract!((map: map, k: string) -> bool)),
     ("merge", CapabilityClass::Pure,           "map",     "Merge two maps (second wins on conflicts)", contract!((a: map, b: map) -> map)),
-    ("delete", CapabilityClass::Pure,          "map",     "Return map with key removed", contract!((map: map, k: string) -> map)),
+    ("delete", CapabilityClass::Pure,          "map",     "Return map with key removed (for files, use remove(path); remove_dir(path) recursively deletes a directory and its contents)", contract!((map: map, k: string) -> map)),
 
     ("read_file", CapabilityClass::FsRead,       "io",      "Read entire file contents as string", contract!((path: string) -> string; failure[raises])),
     ("timer_once", CapabilityClass::Env, "system", "One-shot CLOCK_MONOTONIC timer owned by this evaluator generation; delivers timer.tick {id,tag,missed,due_at,now}. Candidates may prepare timers; retirement closes them", contract!((seconds: number, tag: string) -> string; failure[raises])),
@@ -300,8 +300,8 @@ builtin_table! {
     ("symlink", CapabilityClass::FsWrite,         "io",      "Create a symbolic link: symlink(target, linkpath) — symlink(2), arguments in symlink(2) order (target first, the link to create second). `target` is stored verbatim and is NOT resolved or validated: a relative target resolves against the link's own directory, and creating a dangling link is legal. Raises EEXIST if linkpath already exists. Read the other way with read_link() (v0.38.0).", contract!((target: string, linkpath: string) -> nil; failure[raises])),
     ("read_link", CapabilityClass::FsRead,         "io",      "Read a symbolic link's target: read_link(path) -> string — readlink(2), returning the target EXACTLY as stored (possibly relative, possibly dangling), which is what distinguishes it from realpath()'s full resolution. Raises EINVAL when path is not a symlink; test first with stat(path, {follow_symlinks: false}).is_symlink (v0.38.0).", contract!((path: string) -> string; failure[raises])),
     ("rename", CapabilityClass::FsWrite,          "io",      "Rename/move a path within one filesystem: rename(src, dst) — rename(2), so replacing an existing dst is ATOMIC (a concurrent reader sees either the old file or the new one, never a partial write). This is the primitive for a safe in-place update: write a temp file beside the target, then rename over it. Raises EXDEV across filesystems (copy + remove instead) and ENOENT when src is missing (v0.37.0).", contract!((src: string, dst: string) -> nil; failure[raises])),
-    ("remove", CapabilityClass::FsWrite,          "io",      "Remove a single file/symlink: remove(path). No-op if already gone (rm -f). Errors if path is a directory — use remove_dir (v0.22.0).", contract!((path: string) -> nil; failure[raises])),
-    ("remove_dir", CapabilityClass::FsWrite,      "io",      "Recursively remove a directory and its contents: remove_dir(path) (rm -rf). No-op if already gone (v0.22.0).", contract!((path: string) -> nil; failure[raises])),
+    ("remove", CapabilityClass::FsWrite,          "io",      "Delete/remove a single file/symlink: remove(path). No-op if already gone (rm -f). Errors if path is a directory — use remove_dir (v0.22.0).", contract!((path: string) -> nil; failure[raises])),
+    ("remove_dir", CapabilityClass::FsWrite,      "io",      "Recursively delete/remove a directory and its contents: remove_dir(path) (rm -rf). No-op if already gone (v0.22.0).", contract!((path: string) -> nil; failure[raises])),
     ("chmod", CapabilityClass::FsWrite,           "io",      "Set file/directory permissions. chmod(path, 0o755) — mode as a VALUE (use an octal literal) or an octal string \"0755\" (v0.11.0: a number is now the value, not its decimal digits read as octal)", contract!((path: string, mode: any_of(number, string)) -> nil; failure[raises])),
     ("fsync", CapabilityClass::FsWrite,           "io",      "Make a file, a directory or a whole tree durable: fsync(path[, {recursive}]) -> number of inodes synced. A file is fsync(2)ed; a directory is opened and fsynced, which persists the entries created, renamed or removed in it; recursive:true syncs every regular file and directory beneath (children first, symlinks never followed, their entries persisted by their directory), then the directory itself. The path itself follows a symlink. Failures raise FSYNC_FAILED with details.path naming what could not be synced (v0.117.0)", contract!((path: string, opts?: any_of(map("fsync_options", {recursive: bool}), nil)) -> number; failure[raises])),
     ("chown", CapabilityClass::FsWrite,           "io",      "Set file owner/group by numeric uid/gid: chown(path, 1000, 1000). Follows symlinks by default; chown(path, uid, gid, {follow_symlinks:false}) changes a symlink itself (lchown, v0.117.0). Numeric only (no name resolution) (v0.17.1)", contract!((path: string, uid: number, gid: number, opts?: any_of(map("chown_options", {follow_symlinks: bool}), nil)) -> nil; failure[raises])),
@@ -1554,11 +1554,18 @@ impl crate::evaluator::CapabilityPolicy for CategoryAllowList {
     }
 }
 
-pub(crate) fn range_arity_hint(name: &str, count: usize) -> Option<&'static str> {
-    (name == "range" && count == 1).then_some(
-        "Mix range takes inclusive bounds. For Python's `range(n)`, \
-         for example, write `range(0, 3)` for four values starting at zero (see: mix man from-bash)",
-    )
+pub(crate) fn arity_hint(name: &str, count: usize) -> Option<&'static str> {
+    match (name, count) {
+        ("range", 1) => Some(
+            "Mix range takes inclusive bounds. For Python's `range(n)`, \
+             for example, write `range(0, 3)` for four values starting at zero (see: mix man from-bash)",
+        ),
+        ("delete", 1) => Some(
+            "delete(map, k) removes a map key; to delete a file, use remove(path) \
+             (remove_dir(path) recursively deletes a directory and its contents)",
+        ),
+        _ => None,
+    }
 }
 
 pub(crate) fn process_list_hint(name: &str, arg: &str, actual: &str) -> Option<&'static str> {
@@ -1577,7 +1584,7 @@ fn expect_args(name: &str, args: &[Value], min: usize) -> MixResult<()> {
             "{name}() expects at least {min} argument(s), got {}",
             args.len()
         );
-        if let Some(hint) = range_arity_hint(name, args.len()) {
+        if let Some(hint) = arity_hint(name, args.len()) {
             msg.push_str(" — ");
             msg.push_str(hint);
         }
