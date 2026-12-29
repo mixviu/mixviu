@@ -67,8 +67,8 @@ mod s7_preflight {
                 let mut snapshot = visual_colours(&current.style.visuals);
                 // A resting control's fill is the well, no longer the role.
                 let role = snapshot["inactive.bg_fill"];
-                let p = &current.colours;
-                let well = toolkit::chrome::well(p["field"], p["chrome"], p["text"]);
+                let get = |name| colour(current.roles.colour(name).unwrap());
+                let well = toolkit::chrome::well(get("control"), get("surface"), get("ink"));
                 assert_eq!(
                     snapshot.insert("inactive.weak_bg_fill".into(), role),
                     Some(well.to_array())
