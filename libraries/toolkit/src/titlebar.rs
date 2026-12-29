@@ -535,9 +535,11 @@ fn header_scope(ctx: &egui::Context, active: bool) {
 /// Draw controls of a client-side title bar that this module does not draw
 /// itself. As here, they are for the pointer only: Tab does not stop on them.
 pub fn pointer_only<R>(ctx: &egui::Context, client: bool, draw: impl FnOnce() -> R) -> R {
-    header_scope(ctx, client);
+    let key = crate::window_id(ctx.viewport_id(), "header-pointer-only");
+    let outer = ctx.data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
+    header_scope(ctx, client || outer);
     let drawn = draw();
-    header_scope(ctx, false);
+    header_scope(ctx, outer);
     drawn
 }
 
