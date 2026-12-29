@@ -2,7 +2,7 @@
 
 use super::{view::*, *};
 use serde_json::{Map, Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
 #[derive(Serialize)]
@@ -17,7 +17,7 @@ pub(crate) struct PeerSummary {
 pub(crate) const PEER_LOOKUPS: usize = 8;
 
 pub(crate) struct MixedQuery {
-    pub person: Option<String>,
+    pub person: Option<BTreeSet<String>>,
     pub inbox: Option<ContainerId>,
     pub text: Option<String>,
     pub sort: EmailSort,
@@ -181,8 +181,8 @@ impl SqliteMailStore {
                             let included = match peer.and_then(|p| p.group.as_ref()) {
                                 Some(group) => group["left"] == false &&
                                     group["members"].as_array().is_some_and(|members| members.iter().any(|m|
-                                        m["me"] == false && m["email"].as_str().is_some_and(|s| s.eq_ignore_ascii_case(person)))),
-                                None => sender.to_lowercase() == *person,
+                                        m["me"] == false && m["email"].as_str().is_some_and(|s| person.contains(&s.to_lowercase())))),
+                                None => person.contains(&sender.to_lowercase()),
                             };
                             if !included { continue; }
                         }
@@ -193,10 +193,23 @@ impl SqliteMailStore {
             }
 
             let (scope,mail_source,mut mail_where) = if let Some(person) = &query.person {
-                let address = addresses::available(&db)?.then_some(person.as_str());
-                (address,"mail_addresses m",String::from("m.email=?1 AND m.visible"))
+                let available = addresses::available(&db)?;
+                if person.len() == 1 {
+                    (person.first().filter(|_| available).cloned(),
+                     "mail_addresses m", String::from("m.email=?1 AND m.visible"))
+                } else {
+                    let scope = if available {
+                        Some(serde_json::to_string(person).map_err(|err| mds::Error::Other(err.to_string()))?)
+                    } else {
+                        None
+                    };
+                    // Both the count and page start from distinct item IDs.
+                    (scope, "(SELECT DISTINCT item_id FROM mail_addresses
+                             WHERE visible AND email IN (SELECT value FROM json_each(?1))) m",
+                     String::from("1"))
+                }
             } else {
-                (inbox.as_deref(),"membership m",String::from("m.container_id=?1"))
+                (inbox,"membership m",String::from("m.container_id=?1"))
             };
             if marked { mail_where.push_str(" AND NOT EXISTS(SELECT 1 FROM mail_chat_lines l WHERE l.item_id=m.item_id)"); }
             match term.as_deref() {
@@ -207,7 +220,7 @@ impl SqliteMailStore {
             let mail_total: i64 = if query.mode == MixedMode::Chats || scope.is_none() { 0 } else {
                 db.prepare_cached(&format!("SELECT COUNT(*) FROM {mail_source} WHERE {mail_where}"))
                     .map_err(sql)?.query_row(
-                        rusqlite::params_from_iter([scope,term.as_deref()].into_iter().take(if term.as_ref().is_some_and(|t| !t.is_empty()) {2} else {1})),
+                        rusqlite::params_from_iter([scope.as_deref(),term.as_deref()].into_iter().take(if term.as_ref().is_some_and(|t| !t.is_empty()) {2} else {1})),
                         |r| r.get(0),
                     ).map_err(sql)?
             };

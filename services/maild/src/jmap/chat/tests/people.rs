@@ -181,6 +181,8 @@ async fn people_timings() {
     }
     let mut mixed = Vec::new();
     let mut people = Vec::new();
+    let mut contact = Vec::new();
+    let mut contact_search = Vec::new();
     for i in 0..23 {
         let now = Instant::now();
         let page = f
@@ -199,9 +201,31 @@ async fn people_timings() {
         if i >= 2 {
             people.push(elapsed);
         }
+        let addresses: Vec<_> = (0..10)
+            .map(|n| format!("peer{}@example.com", i * 7 + n))
+            .collect();
+        for (filter, total, times) in [
+            (json!({}), 210, &mut contact),
+            (
+                json!({"text":format!("message {}", i * 7)}),
+                20,
+                &mut contact_search,
+            ),
+        ] {
+            let args = json!({"filter":filter,(PROPERTY):{"show":"all","person":addresses}});
+            let now = Instant::now();
+            let page = email::query(&f.db, &f.store, f.alice, args).await.unwrap();
+            let elapsed = now.elapsed().as_secs_f64() * 1000.;
+            assert_eq!(page["total"], total);
+            if i >= 2 {
+                times.push(elapsed);
+            }
+        }
     }
     report("person", mixed);
     report("Chat/people", people);
+    report("person (10 addresses)", contact);
+    report("person (10 addresses, search)", contact_search);
     let mut writes = Vec::new();
     for letter in incoming.into_iter().take(1001) {
         let now = Instant::now();
@@ -454,7 +478,6 @@ async fn person_exact_headers_and_folders() {
         json!("a@@b"),
         json!("Ann <ann@example.com>"),
         json!(null),
-        json!([ANN]),
     ] {
         let err = email::query(
             &f.db,
@@ -592,4 +615,144 @@ async fn person_current_group_only() {
     assert_eq!(after["total"], 0);
     assert_eq!(f.person(f.bob, ALICE).await["total"], 0);
     assert_eq!(f.person(f.alice, ANN).await["total"], 1);
+}
+
+#[tokio::test]
+async fn person_addresses_validate_and_collapse_duplicates() {
+    let f = Fixture::new().await;
+    let inbox = f.mailbox(f.alice, "Inbox", Some("\\Inbox"));
+    let ann = f.letter(f.alice, inbox, "From: ann@example.com", 1);
+    let bob = f.letter(f.alice, inbox, "From: bob@example.com", 2);
+    let query = |person| {
+        email::query(
+            &f.db,
+            &f.store,
+            f.alice,
+            json!({(PROPERTY):{"show":"all","person":person}}),
+        )
+    };
+    let single = query(json!(ANN)).await.unwrap();
+    assert_eq!(single["ids"], json!([ann]));
+    assert_eq!(single, query(json!([ANN])).await.unwrap());
+    assert_eq!(
+        single,
+        query(json!([ANN, ANN, "ANN@EXAMPLE.COM"])).await.unwrap()
+    );
+
+    let both = query(json!([ANN, BOB])).await.unwrap();
+    assert_eq!(both["ids"], json!([bob, ann]));
+    assert_eq!(
+        both,
+        query(json!([BOB, ANN, "BOB@example.com"])).await.unwrap()
+    );
+    assert_eq!(single, query(json!(vec![ANN; 10])).await.unwrap());
+    for bad in [
+        json!([]),
+        json!(vec![ANN; 11]),
+        json!([ANN, ""]),
+        json!([ANN, "Bob <bob@example.com>"]),
+        json!([ANN, "a@@b"]),
+        json!([ANN, 7]),
+        json!([ANN, null]),
+        json!([ANN, [BOB]]),
+        json!({"address":ANN}),
+    ] {
+        let err = query(bad).await.unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<crate::jmap::types::JmapMethodError>()
+                .unwrap()
+                .error_type,
+            "invalidArguments"
+        );
+    }
+}
+
+#[tokio::test]
+async fn person_addresses_page_distinct_mail() {
+    let f = Fixture::new().await;
+    let inbox = f.mailbox(f.alice, "Inbox", Some("\\Inbox"));
+    let archive = f.mailbox(f.alice, "Archive", Some("\\Archive"));
+    let both = f.letter(
+        f.alice,
+        inbox,
+        "From: bob@example.com\r\nCc: ann@example.com",
+        1,
+    );
+    f.store
+        .add_memberships(f.alice, item(&json!(both)), &[archive])
+        .unwrap();
+    let ann = f.letter(f.alice, archive, "From: ann@example.com", 3);
+    let bob = f.letter(f.alice, inbox, "From: bob@example.com", 2);
+    f.letter(f.alice, inbox, "From: other@example.com", 4);
+
+    for property in ["receivedAt", "subject", "from"] {
+        for asc in [false, true] {
+            let all = match (property, asc) {
+                ("from", true) => vec![&ann, &bob, &both],
+                ("from", false) => vec![&both, &bob, &ann],
+                (_, true) => vec![&both, &bob, &ann],
+                (_, false) => vec![&ann, &bob, &both],
+            };
+            for (search, total) in [(None, 3), (Some("lunch"), 3), (Some("note 1"), 1)] {
+                let mut filter = json!({"inMailbox":inbox.0.to_string()});
+                if let Some(text) = search {
+                    filter["text"] = json!(text);
+                }
+                let expected = if total == 1 { vec![&both] } else { all.clone() };
+                for position in 0..=total {
+                    let page = email::query(
+                        &f.db,
+                        &f.store,
+                        f.alice,
+                        json!({
+                            "filter":filter,"sort":[{"property":property,"isAscending":asc}],
+                            "position":position,"limit":1,(PROPERTY):{"show":"all","person":[ANN,BOB]}
+                        }),
+                    )
+                    .await
+                    .unwrap();
+                    assert_eq!(page["total"], total);
+                    let ids = expected.get(position).map_or_else(|| json!([]), |id| json!([id]));
+                    assert_eq!(page["ids"], ids);
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn person_addresses_match_each_chat_once() {
+    let f = Fixture::new().await;
+    create_account(&f.db, ANN);
+    let dan = "dan@example.com";
+    create_account(&f.db, dan);
+    let bob = f.send(f.alice, start(BOB, "lunch")).await;
+    let ann = f.send(f.alice, start(ANN, "lunch")).await;
+    let group = f
+        .send(
+            f.alice,
+            json!({"to":[ANN,BOB],"lineId":Uuid::new_v4(),"text":"lunch"}),
+        )
+        .await;
+    f.send(f.alice, start(dan, "lunch")).await;
+
+    for text in [None, Some("lunch")] {
+        let filter = text.map_or_else(|| json!({}), |text| json!({"text":text}));
+        let page = email::query(
+            &f.db,
+            &f.store,
+            f.alice,
+            json!({"filter":filter,(PROPERTY):{"show":"all","person":["ANN@EXAMPLE.COM",BOB]}}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(page["total"], 3);
+        let ids = page["ids"].as_array().unwrap();
+        let rows = page[PROPERTY]["chats"].as_object().unwrap();
+        for line in [&ann, &bob, &group] {
+            let id = line["id"].as_str().unwrap();
+            assert_eq!(ids.iter().filter(|v| v.as_str() == Some(id)).count(), 1);
+            assert_eq!(rows[id]["id"], line["chatId"]);
+        }
+    }
 }

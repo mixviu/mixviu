@@ -485,6 +485,28 @@ async fn lookup(
     Ok(json!({"available":true,"chatId":id}))
 }
 
+fn person_addresses(value: &Value) -> Result<BTreeSet<String>> {
+    let values = match value {
+        Value::String(_) => std::slice::from_ref(value),
+        Value::Array(values) if (1..=10).contains(&values.len()) => values.as_slice(),
+        _ => {
+            return Err(arguments(
+                "person must be an email address or a list of 1 to 10.",
+            ));
+        }
+    };
+    values
+        .iter()
+        .map(|value| {
+            value
+                .as_str()
+                .filter(|s| crate::smtp::envelope::valid_address(s, false))
+                .map(str::to_lowercase)
+                .ok_or_else(|| arguments("Each person address must be a valid email address."))
+        })
+        .collect()
+}
+
 pub(in crate::jmap) async fn mixed_query(
     db: &Db,
     store: &Arc<SqliteMailStore>,
@@ -513,13 +535,7 @@ pub(in crate::jmap) async fn mixed_query(
     let conn = db.conn.clone();
     let person = args[PROPERTY]
         .get("person")
-        .map(|value| {
-            value
-                .as_str()
-                .filter(|s| crate::smtp::envelope::valid_address(s, false))
-                .map(str::to_lowercase)
-                .ok_or_else(|| arguments("person must be one email address."))
-        })
+        .map(person_addresses)
         .transpose()?;
     let position = opts.offset;
     let page = tokio::task::spawn_blocking(move || {
