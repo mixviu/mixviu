@@ -379,6 +379,7 @@ fn filter_sql(
     binds: &mut Vec<rusqlite::types::Value>,
     depth: usize,
     remaining: &mut usize,
+    remaining_ids: &mut usize,
 ) -> Result<String> {
     let invalid = || query_error("invalidArguments", "Malformed EmailSubmission filter");
     let terms = filter
@@ -403,7 +404,7 @@ fn filter_sql(
             .ok_or_else(invalid)?;
         let children = children
             .iter()
-            .map(|child| filter_sql(child, binds, depth + 1, remaining))
+            .map(|child| filter_sql(child, binds, depth + 1, remaining, remaining_ids))
             .collect::<Result<Vec<_>>>()?;
         let predicate = match operator.as_str() {
             Some("AND") => children.join(" AND "),
@@ -431,6 +432,9 @@ fn filter_sql(
                     .as_array()
                     .filter(|ids| ids.iter().all(Value::is_string))
                     .ok_or_else(invalid)?;
+                *remaining_ids = remaining_ids.checked_sub(ids.len()).ok_or_else(|| {
+                    query_error("unsupportedFilter", "EmailSubmission filter has too many IDs")
+                })?;
                 binds.push(serde_json::to_string(ids)?.into());
                 let column = match key.as_str() {
                     "emailIds" => "s.email_id",
@@ -458,7 +462,8 @@ fn filter_sql(
 pub(crate) async fn query(db: &Db, account: i32, args: Value) -> Result<Value> {
     let mut binds = vec![i64::from(account).into()];
     let mut remaining = MAX_FILTER_TERMS;
-    let predicate = filter_sql(&args["filter"], &mut binds, 0, &mut remaining)?;
+    let mut remaining_ids = crate::jmap::MAX_OBJECTS_PER_CALL;
+    let predicate = filter_sql(&args["filter"], &mut binds, 0, &mut remaining, &mut remaining_ids)?;
     let mut sort = Vec::new();
     if !args["sort"].is_null() {
         let comparators = args["sort"]

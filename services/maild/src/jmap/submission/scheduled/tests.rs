@@ -718,6 +718,20 @@ async fn hold_commits_the_prepared_bytes_after_the_draft_blob_is_collected() {
 }
 
 #[tokio::test]
+async fn submission_query_limits_ids_across_fields_and_filter_branches() {
+    let (_dir, built) = fixture().await;
+    let state = &built.app_state;
+    let max = crate::jmap::MAX_OBJECTS_PER_CALL;
+    let args = |n| json!({"filter":{"operator":"OR","conditions":[
+        {"emailIds":vec!["email";200],"identityIds":vec!["identity";200]},
+        {"threadIds":vec!["thread";n]}
+    ]}});
+    assert_eq!(query(&state.db, 1, args(max - 400)).await.unwrap()["ids"], json!([]));
+    let error = query(&state.db, 1, args(max - 399)).await.unwrap_err();
+    assert_eq!(error.downcast_ref::<crate::jmap::types::JmapMethodError>().unwrap().error_type, "unsupportedFilter");
+}
+
+#[tokio::test]
 async fn filing_patch_is_bounded_and_cleared_on_terminal_paths() {
     let (_dir, built) = fixture().await;
     let state = &built.app_state;
