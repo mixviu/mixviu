@@ -109,7 +109,11 @@ impl Home {
             && let Err(e) = self.greeted(node, answer.as_ref().ok())
         {
             tracing::warn!(%e,"chat greeting failed");
-            self.retry_greeting(node);
+            if e.to_string() == "bounds" {
+                self.history(node, command, "bounds");
+            } else {
+                self.retry_greeting(node);
+            }
             return;
         }
         if !matches!(answer, Err("unreadable")) {
