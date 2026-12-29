@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $groups=require("chat-groups.mix")
+$reasons=require("chat-reason.mix")
 $shape=require("chat-shape.mix")
 
 fn new($files_enabled=false)
@@ -92,8 +93,22 @@ fn merge_lines($old,$fresh)
   end
   return sort_by(values($rows),fn($line)=$line.seq)
 end
+fn not_loaded($p)=contains(["Couldn’t load the chat.","Couldn’t refresh the chat."],$p.note)
+-- What a request didn’t bring: the details, a page, or an older one. The note stays until all of it has come.
+fn missed($p,$what,$note)
+  if not not_loaded($p) then $p.missing=[] end
+  $p.missing=unique(concat($p.missing ?? [],[$what]))
+  $p.note=$note
+  return $p
+end
+fn came($p,$what)
+  $p.missing=filter($p.missing ?? [],fn($old)=not contains($what,$old))
+  if len($p.missing)==0 and not_loaded($p) then $p.note="" end
+  return $p
+end
 fn meta($p,$row)
-  if $row==nil then
+  $p.gone=$row==nil
+  if $p.gone then
     $p.available=false
     $p.note="This chat is no longer available."
     return $p
@@ -103,6 +118,7 @@ fn meta($p,$row)
   $p.group=$row.kind=="group"
   $p.meta=$row
   $p.available=$row.peer.available
+  $p=came($p,["details"])
   if $p.group then
     $p.self=filter($row.members,fn($m)=$m.me)[0] ?? $p.self
     if $row.left then
@@ -115,6 +131,7 @@ fn meta($p,$row)
   end
   $p.to=$row.peer.email ?? $p.to
   $p.topic=$row.topic
+  if $row.stuck!=nil then $p=same_reason($p,$row.stuck) end
   return $p
 end
 fn ready($pending)
@@ -128,9 +145,9 @@ fn observe($p,$line)
   if not $line.mine then return $p end
   if $p.pending!=nil and $p.pending.lineId!=$line.lineId then return $p end
   if $p.pending!=nil then $shape.need(same_message($p.pending,$line)) end
-  -- maild owns each group's delivery queue. Once filed, the line and its
-  -- copies live in the document. Only unacknowledged writes need Retry.
-  if $line.state=="delivered" or $p.group==true then
+  -- maild owns the delivery queue of a group and of another machine. Once
+  -- filed, the line lives in the document. Only unacknowledged writes need Retry.
+  if $line.state=="delivered" or $p.group==true or $shape.kept($line) then
     $p.pending=nil
     $p.mutation=nil
   else
@@ -147,15 +164,57 @@ fn replace_pending($p,$seq)
   end
   return $p
 end
+-- maild tries the oldest line only, and the later ones wait for the same reason. It names only the one it tried.
+fn same_reason($p,$first)
+  if $shape.waits($first) then
+    $p.lines=map($p.lines,fn($line)=if $line.mine and $line.state=="waiting" and $line.seq>=$first.seq then merge($line,{reason:$first.reason}) else $line end)
+  end
+  return $p
+end
+-- A page was read after the details, so it knows better about the line they name. If that one is older than the
+-- page, the first later one that waits has its reason.
+fn agree($p)
+  $stuck=($p.meta ?? {}).stuck
+  if $stuck==nil or not $shape.waits($stuck) then return $p end
+  $line=filter($p.lines,fn($old)=$old.seq==$stuck.seq)[0]
+  if $line==nil then $line=filter($p.lines,fn($old)=$old.mine and $old.seq>$stuck.seq and $shape.waits($old))[0] end
+  if $line==nil then return $p end
+  if $shape.waits($line) then
+    $p.meta.stuck.reason=$line.reason
+  else
+    $p.meta.stuck=if $line.state=="delivered" then nil else merge($stuck,{state:$line.state,reason:$line.reason}) end
+  end
+  return $p
+end
+-- The first one waits no more. The next is tried now, and until then nobody knows why it would wait.
+fn first_over($p,$seq)
+  $stuck=($p.meta ?? {}).stuck
+  if $stuck!=nil and $shape.waits($stuck) and $stuck.seq<$seq then return $p end
+  $mine=filter($p.lines,fn($line)=$line.mine and $shape.waits($line))
+  if any($mine,fn($line)=$line.seq<$seq) then return $p end
+  if not any($mine,fn($line)=$line.seq==$seq) and ($stuck==nil or $stuck.seq!=$seq or not $shape.waits($stuck)) then return $p end
+  $p.lines=map($p.lines,fn($line)=if $line.mine and $shape.waits($line) then merge($line,{reason:merge($line.reason,{code:"queued"})}) else $line end)
+  return $p
+end
 fn exact($p,$seq,$line)
   if $line!=nil then
     $shape.need(not any($p.lines,fn($old)=$old.seq==$seq and $shape.line_key($old)!=$shape.line_key($line)))
   end
+  if $line==nil or $line.state!="waiting" then $p=first_over($p,$seq) end
   $p.lines=filter($p.lines,fn($old)=$old.seq!=$seq)
+  -- The details named this line as the stuck one. It may be too old for the page, so its news goes there.
+  $stuck=($p.meta ?? {}).stuck
+  if $stuck!=nil and $stuck.seq==$seq then
+    -- The next one that waits may be outside the page as well, and only the details name it.
+    $over=$line==nil or $line.state=="delivered" or ($stuck.state=="waiting" and $line.state!="waiting")
+    if $over and ($seq<=$p.lower or $p.detached) then $p.meta_due=true end
+    $p.meta.stuck=if $line==nil or $line.state=="delivered" then nil else merge($p.meta.stuck,{state:$line.state,reason:$line.reason}) end
+  end
   if $line==nil then
     $p.arrivals=delete($p.arrivals,to_string($seq))
     return replace_pending($p,$seq)
   end
+  if $line.mine then $p=same_reason($p,$line) end
   $sending=$line.mine and $p.pending!=nil and $p.pending.lineId==$line.lineId
   $p=observe($p,$line)
   -- My line has arrived past the end of an old place: go to it, or it seems lost.
@@ -203,8 +262,16 @@ fn blocked($p,$enabled,$text)
   if not $p.capable then return "Chat is unavailable." end
   if $p.sendable==false then return "This account can’t send chats." end
   if $p.left then return $groups.left_note($p) end
+  if $p.gone==true then return "This chat is no longer available." end
   if $p.group and not $p.available then return "There’s nobody else here. Add somebody to chat." end
-  if not $p.available then return "You can’t reach this person by chat." end
+  if not $p.available then
+    $why=$reasons.note($p)
+    if $why!="" then return $why end
+    $cause=$reasons.cause($p)
+    -- Without a line that waits, only the details say whether the person can be reached.
+    if $cause==nil and $p.id!=nil and $p.meta==nil then return "The chat isn’t loaded yet." end
+    return $reasons.unreachable($cause)
+  end
   if $p.pending!=nil then return "Wait for the previous line." end
   if not $enabled and len($p.files)>0 then return "This account can’t use files in chats. Remove them first." end
   if $enabled and len($p.files)>10 then return "A line can have up to 10 files." end
@@ -403,7 +470,7 @@ fn apply_meta($p,$body,$ids=nil)
     $shape.row($row,true)
     $shape.need($row.id==$p.id)
     $pending=$p.pending ?? {}
-    if $row.stuck!=nil and $row.kind!="group" and $pending.lineId!=$row.stuck.lineId then
+    if $row.stuck!=nil and $row.kind!="group" and not $shape.waits($row.stuck) and $pending.lineId!=$row.stuck.lineId then
       $p.events[to_string($row.stuck.seq)]=true
     end
     if $pending.seq!=nil and ($pending.seq<=$p.lower or ($p.upper!=nil and $pending.seq>$p.upper)) then
@@ -438,9 +505,9 @@ fn sent($p,$body)
   $shape.need(type($body)=="map" and $body.lineId==$p.pending.lineId and $shape.id_ok($body.chatId) and
     $shape.id_ok($body.id) and $shape.seq_ok($body.seq) and $body.seq>0 and $shape.state_ok($body.state))
   $shape.need($p.id==nil or $p.id==$body.chatId)
-  -- A reason means the change wasn’t made. Without one, a failed line only
+  -- Words mean the change wasn’t made. Without them, a failed line only
   -- means there was nobody to tell, as when the last person leaves.
-  $made=$body.reason==nil
+  $made=type($body.reason)!="string"
   $leaving=$p.pending.leaving==true and $made
   $change=$p.pending.membership==true
   $p=adopt($p,$body.chatId)
@@ -453,7 +520,7 @@ fn sent($p,$body)
     $shape.group_fields($line,true)
   end
   -- maild’s receipt doesn’t say who came or went, but the request does.
-  if not $made then $line.reason=$body.reason end
+  if $body.reason!=nil then $line.reason=$body.reason end
   if $change and $line.event==nil and $made then
     $line=merge($line,{from:$p.self,event:$p.pending.change})
   end
@@ -466,13 +533,15 @@ fn sent($p,$body)
   return $p
 end
 fn discarded($p,$body)
-  $shape.need($body.id==$p.id and ($body.discard=="discarded" or $body.discard=="delivered"))
+  $shape.need($body.id==$p.id and contains(["discarded","delivered","mayHaveArrived"],$body.discard))
   $p=meta($p,$shape.row($body,true))
   $line=$p.pending
-  if $body.discard=="delivered" then
-    $p.note="The line had arrived."
+  if $body.discard!="discarded" then
+    $late=$body.discard=="mayHaveArrived"
+    $p.note=if $late then "The line may have arrived." else "The line had arrived." end
     if $line.seq!=nil then
-      $line.state="delivered"
+      $line.state=if $late then "failed" else "delivered" end
+      $line.reason=if $late then {code:"mayHaveArrived"} else nil end
       $p=exact($p,$line.seq,$line)
     elif $p.detached then
       $p=newest($p)
@@ -487,7 +556,7 @@ fn discarded($p,$body)
   return $p
 end
 fn succeeded($p,$r,$q)
-  if $q.op=="lines" then return apply_page($p,$r,$q) end
+  if $q.op=="lines" then return agree(apply_page($p,$r,$q)) end
   if $q.purpose=="meta" then return apply_meta($p,$r,$q.args.ids) end
   if $q.purpose=="events" then return apply_events($p,$r,$q) end
   if $q.purpose=="send" then return sent($p,$r) end
@@ -530,9 +599,11 @@ fn refused($p,$q,$code)
     $p.note="Couldn’t discard the line. Try again."
   elif $q.purpose=="sync" then
     $p.scan=nil
-    $p.note="Couldn’t refresh the chat."
+    $p=missed($p,"page","Couldn’t refresh the chat.")
   elif $q.purpose!="read" then
-    $p.note="Couldn’t load the chat."
+    -- Scrolling asks for an older page again. News that got lost takes a whole new page.
+    $what=if $q.purpose=="meta" then "details" elif contains(["before","fill"],$q.purpose) then "older" else "page" end
+    $p=missed($p,$what,"Couldn’t load the chat.")
   end
   if $code=="LEFT" and $p.group then $p=$groups.departed($p,false) end
   if $code=="ROUTE" and not $p.group then $p.available=false end
@@ -559,8 +630,8 @@ fn answer($p,$e)
     if $q.op=="lines" then
       $p.refusals=0
       -- An older page says nothing about what failed before it.
-      if (contains(["tail","around","sync"],$q.purpose) and $p.scan==nil and $p.meta!=nil and
-          contains(["Couldn’t load the chat.","Couldn’t refresh the chat."],$p.note)) then $p.note="" end
+      if contains(["tail","around","sync"],$q.purpose) and $p.scan==nil then $p=came($p,if $p.meta!=nil then ["page","older","details"] else ["page","older"] end)
+      elif contains(["before","fill"],$q.purpose) then $p=came($p,["older"]) end
     end
     return $p
   catch $invalid
@@ -593,7 +664,7 @@ fn form_step($s,$e,$effects)
       $to=$e.to ?? $form.to
       $topic=$e.topic ?? $form.topic
       if $to!=$form.to or $topic!=$form.topic then
-        $form=merge($form,{to:$to,topic:$topic,ticket:nil,note:""})
+        $form=merge($form,{to:$to,topic:$topic,ticket:nil,note:"",unreachable:false})
       end
       $s.form=$form
     elif $e.kind=="new_submit" and $form.ticket==nil and trim($form.to)!="" then
@@ -607,6 +678,7 @@ fn form_step($s,$e,$effects)
         $s.form.choice=$choice
         $s.form.ticket=$s.serial
         $s.form.note=""
+        $s.form.unreachable=false
         push($effects,{kind:"request",op:"lookup",purpose:"new",ticket:$s.serial,account:$form.account,args:{to:$choice.to}})
       end
     elif $e.kind=="answer" and $e.ticket==$form.ticket and $form.ticket!=nil then
@@ -633,7 +705,8 @@ fn form_step($s,$e,$effects)
           $s=carry($s,$form.refused)
         end
       elif not $r.available then
-        $s.form.note="You can’t reach this person by chat."
+        $s.form.note=$reasons.unreachable($r.reason)
+        $s.form.unreachable=true
       elif trim($form.topic)=="" and $r.chatId!=nil then
         $s=open_pane($s,{account:$form.account,chatId:$r.chatId})
         $draft_key=json_encode([$form.account,lower(trim($form.to)),""])
@@ -788,7 +861,7 @@ fn interact($p,$e,$enabled,$now)
   elif $e.kind=="submit" then
     $p=submit($p,$enabled,$e,$now)
   elif $e.kind=="retry" and ready($p.pending) and ($p.available or $p.pending.membership==true) and $p.mutation==nil then
-    $p.pending=merge($p.pending,{state:"waiting",expired:false,at_ms:$now,deadline:nil,local_only:false})
+    $p.pending=merge($p.pending,{state:"waiting",reason:nil,expired:false,at_ms:$now,deadline:nil,local_only:false})
     $p.mutation="send"
     $p.note=""
   elif $e.kind=="discard" and ready($p.pending) and $p.mutation==nil then

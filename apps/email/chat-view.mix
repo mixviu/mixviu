@@ -146,7 +146,8 @@ fn chat_row($account,$r,$date)
   -- maild names nobody to a person who has left.
   $peer=if $r.left==true then "You’re out" elif $r.kind=="group" then $groups.names($r.members) else $groups.clean($peer) end
   $markers=["message-square"]
-  if $r.stuck!=nil then push($markers,"circle-alert") end
+  -- maild goes on trying a line for another machine. Only an operator can end a refusal.
+  if $r.stuck!=nil and (not $shape.waits($r.stuck) or $r.stuck.reason.code=="notAllowed") then push($markers,"circle-alert") end
   return {key:$chat.key($account,$r.id),depth:0,branch:false,expanded:false,selected:false,focused:false,
     cells:[substr($topic,0,1023),substr($peer,0,1023),$date],strong:$r.unread>0,weak_cells:[false,false,$r.unread==0],markers:[$markers,[],[]]}
 end

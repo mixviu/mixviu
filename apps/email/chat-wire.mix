@@ -98,7 +98,7 @@ fn set_answer($r,$id,$patch)
   $shape.need(deep_eq(keys($updated),[$id]) and len(keys($failed))==0)
   $row=$shape.row($updated[$id],true)
   $shape.need($row.id==$id)
-  if $patch.discard!=nil then $shape.need($row.discard=="delivered" or $row.discard=="discarded") end
+  if $patch.discard!=nil then $shape.need(contains(["delivered","discarded","mayHaveArrived"],$row.discard)) end
   return $row
 end
 
@@ -112,7 +112,7 @@ fn send_answer($r,$args)
   $shape.need(type($line)=="map" and $shape.id_ok($line.id) and $shape.id_ok($line.chatId))
   $shape.need($line.lineId==$args.lineId and $shape.seq_ok($line.seq) and $line.seq>0 and $shape.state_ok($line.state))
   $shape.need($args.id==nil or $args.id==$line.chatId)
-  $shape.need($line.reason==nil or $shape.string_ok($line.reason,4096))
+  $shape.need($shape.reason_ok($line.reason))
   return $line
 end
 
@@ -235,7 +235,7 @@ fn dispatch($entry,$session,$op,$args,$transport)
   if $op=="query" then return query_answer($r,$params) end
   $shape.need((type($args.to)=="list" and $args.lineId==nil or contains(keys($r),"chatId")) and ($r.chatId==nil or $shape.id_ok($r.chatId)))
   if $args.lineId==nil then
-    $shape.need(type($r.available)=="bool" and ($r.available or $r.chatId==nil))
+    $shape.need(type($r.available)=="bool" and ($r.available or $r.chatId==nil) and $shape.reason_ok($r.reason))
   end
   return $r
 end

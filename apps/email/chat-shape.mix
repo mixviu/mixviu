@@ -15,6 +15,20 @@ end
 fn state_ok($value)
   return type($value)=="string" and contains(["waiting","failed","delivered"],$value)
 end
+-- A group gives words for a change that wasn’t made. Between two people on
+-- different machines it is why the line waits or failed: a code and a name.
+fn reason_ok($reason)
+  if type($reason)!="map" then return $reason==nil or string_ok($reason,4096) end
+  return string_ok($reason.code,64) and $reason.code!="" and ($reason.node==nil or string_ok($reason.node,255))
+end
+-- maild keeps trying such a line by itself.
+fn waits($line)
+  return type($line.reason)=="map" and $line.state=="waiting"
+end
+-- There is nothing to retry or discard, now or any more.
+fn kept($line)
+  return waits($line) or (type($line.reason)=="map" and $line.reason.code=="mayHaveArrived")
+end
 fn file_ok($file)
   return (type($file)=="map" and string_ok($file.blob,67) and re_match($file.blob,"^b3:[0-9a-fA-F]{64}$") and
     string_ok($file.name,4096) and string_ok($file.type,255) and seq_ok($file.size))
@@ -81,7 +95,7 @@ fn row($r,$detail)
   $stuck=$r.stuck
   if $stuck!=nil then
     need(type($stuck)=="map" and id_ok($stuck.lineId) and seq_ok($stuck.seq) and $stuck.seq>0 and $stuck.seq<=$r.newestSeq)
-    need($stuck.state=="waiting" or $stuck.state=="failed")
+    need(($stuck.state=="waiting" or $stuck.state=="failed") and reason_ok($stuck.reason))
   end
   return $r
 end
@@ -96,6 +110,7 @@ fn page($r,$args,$group=nil)
     need($args.before==nil or $line.seq<$args.before)
     need(id_ok($line.lineId) and id_ok($line.id) and type($line.mine)=="bool" and state_ok($line.state))
     need(string_ok($line.text,65536) and id_ok($line.at) and byte_length($line.at)<=64)
+    need(reason_ok($line.reason))
     group_fields($line,$group)
     need(files_ok($line.files ?? []))
     need($ids[line_key($line)]==nil)

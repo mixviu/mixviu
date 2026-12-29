@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $chat=require("chat.mix")
 $groups=require("chat-groups.mix")
+$reasons=require("chat-reason.mix")
 $dates=require("dates.mix")
 -- Three files, the most that don't scroll, measured 173 on a desk (2026-12-27).
 $draft_max=200
@@ -94,7 +95,7 @@ fn message_rows($line,$name,$enabled,$match,$transfers,$time,$members=[])
   $id=$line.lineId
   $row=$chat.line_key($line)
   $status={waiting:"Waiting",delivered:"Delivered",failed:"Failed",unknown:"Delivery unconfirmed"}
-  $title=if $line.mine then "You · "..$groups.delivery($line,$members,$status[$line.state])
+  $title=if $line.mine then "You · "..$groups.delivery($line,$members,$reasons.state_text($line,$status[$line.state]))
     elif $line.from!=nil then $groups.person($line.from,$members) else $name end
   $rows=[]
   if $line.event!=nil then
@@ -210,12 +211,17 @@ fn model($state)
     else "" end
   $trouble=$chat.ready($p.pending)
   $why=if $has_pane then $chat.blocked($p,$enabled,$text) else "" end
-  $reason=if not $has_pane or $p.available or not $p.loaded then "" else "You can’t reach this person by chat." end
-  if $p.group and $p.loaded and not $p.available then $reason=$why end
+  $early=$why=="The chat isn’t loaded yet."
+  $reason=if not $has_pane or $p.available or $early then "" else $why end
   if $p.sendable==false then $reason="This account can’t send chats." end
   if $p.capable==false then $reason="Chat is unavailable." end
   if $p.left then $reason=$groups.left_note($p) end
-  $notice=if $p.left then $reason elif $why=="This line is too long for chat." then $why elif $reason!="" then $reason else $p.note ?? "" end
+  -- What came of a Discard, or of the page, is said nowhere else.
+  -- With lines on the screen, what failed is no more than a refresh.
+  $note=if $p.note=="Couldn’t load the chat." and ($p.loaded or len($p.lines ?? [])>0) then "Couldn’t refresh the chat." else $p.note ?? "" end
+  if $reason!="" and $p.gone!=true and not $p.loaded and contains(["Couldn’t load the chat.","Couldn’t refresh the chat."],$note) then $reason=$note.." "..$reason end
+  if $reason!="" and $p.gone!=true and contains(["The line may have arrived.","The line had arrived.","Couldn’t discard the line. Try again."],$p.note) then $reason=$p.note.." "..$reason end
+  $notice=if $p.left then $reason elif $why=="This line is too long for chat." then $why elif $reason!="" then $reason else trim($note.." "..$reasons.note($p)) end
   if $people then
     $notice=$p.people_note ?? ""
   end
@@ -228,7 +234,8 @@ fn model($state)
   $newer=$n>0 or ($p.detached==true and (($p.meta ?? {}).newestSeq ?? 0)>$chat.last($p))
   $generation=pane_context($state)
   $draft_blocks=draft_rows($p.files ?? [],$enabled)
-  $email=$notice=="This line is too long for chat." or ($reason!="" and $p.sendable!=false) or $f.note=="You can’t reach this person by chat."
+  $unreachable=$f.unreachable==true and ($f.note ?? "")!=""
+  $email=$notice=="This line is too long for chat." or ($reason!="" and $p.sendable!=false) or $unreachable
   if $p.left or $people then $email=false end
   $scroll={document:$generation..":"..to_string($p.document ?? 0),report_scroll:true,anchor:true,
     stick_to_bottom:not ($p.detached==true)}
@@ -250,7 +257,7 @@ fn model($state)
       enabled:$p.available==true and $p.capable==true and $p.sendable!=false,plain:true,rows:2,max_rows:8,submit_chord:"Shift+Enter",
       placeholder:"Message · Shift+Enter sends"}),
     send:icon_button("chat-send",$send_text,"send",$send),blocked:heading("chat-blocked",$why),
-    show_blocked:not $people and $why!="" and $why!=$notice and $send_text=="Send" and ($waiting or not $trouble) and ($p.loaded or $p.id==nil),
+    show_blocked:not $people and $why!="" and not $early and not contains($notice,$why) and $send_text=="Send" and ($waiting or not $trouble) and ($p.loaded or $p.id==nil),
     notice:heading("chat-note",$notice),show_notice:$notice!="",
     trouble:heading("chat-trouble",$waiting_note),show_trouble:$waiting_note!="",
     retry:button("chat-retry","Retry",($p.available==true or $pending.membership==true) and $p.mutation==nil),
@@ -266,7 +273,7 @@ fn model($state)
     new_topic:control("chat-new-topic","field","Topic (optional)",$f.topic ?? "",{placeholder:"Topic (optional)"}),
     start:button("chat-start","Start chat",$f.ticket==nil and trim($f.to ?? "")!=""),
     new_note:heading("chat-new-note",$f.note ?? ""),show_new_note:($f.note ?? "")!="",
-    new_email:button("chat-new-email","Write an email"),show_new_email:$f.note=="You can’t reach this person by chat." or contains(lower($f.note ?? ""),"write an email")
+    new_email:button("chat-new-email","Write an email"),show_new_email:$unreachable or contains(lower($f.note ?? ""),"write an email")
   }
   for $item in ["parent","people","member","member_add","route","topic","lines","newer","editor","send","blocked","notice","trouble","retry","discard","email","add","draft_files","chooser"]
     $model[$item].properties.context=$generation
