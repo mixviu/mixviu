@@ -402,7 +402,7 @@ impl Home {
                         }
                         Err(error) => {
                             let code = error.to_string();
-                            if code == "removed" {
+                            if matches!(code.as_str(), "removed" | "notNeighbour") {
                                 break Verdict {
                                     at: At::default(),
                                     to: vec![],
@@ -445,7 +445,7 @@ impl Home {
        if let Some(code)=v.reason{
          let mut reason = json!({"code":code,"node":v.node});
          if code == "homeRemovedMayHaveChanged" {
-             reason["message"] = json!(format!("{} is no longer a neighbour. It may already have made the change.", v.node));
+             reason["message"] = json!(format!("The neighbour connection with {} was removed. That server may already have made the change.", v.node));
          }
          db.execute("UPDATE mail_chat_line_info SET reason=?3,copies=0 WHERE chat_id=?1 AND seq=?2",params![id,seq,reason.to_string()]).map_err(sql)?;
          progress(db,id,seq)

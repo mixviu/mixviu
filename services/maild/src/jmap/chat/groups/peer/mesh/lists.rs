@@ -656,6 +656,10 @@ impl Home {
                 "maild.peer.group",
                 json!({"kind":"group","group":g,"at":sent,"mine":mine,"update":u}),
             );
+            if reply == Err("notNeighbour") {
+                self.conn()?.execute("DELETE FROM chat_mesh_owed WHERE chat_id=?1 AND node=?2 AND revision=?3 AND tag=?4",params![g.id(),n,at.revision,at.tag])?;
+                continue;
+            }
             if reply.is_err() {
                 retry |= !self.park_lists(&n);
                 break;

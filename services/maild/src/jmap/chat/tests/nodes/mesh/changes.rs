@@ -171,8 +171,55 @@ async fn pending_change_waits_for_home_clock_and_ends_uncertain_on_removal() -> 
     assert_eq!(rows[1]["reason"]["node"], "alpha");
     assert_eq!(
         rows[1]["reason"]["message"],
-        "alpha is no longer a neighbour. It may already have made the change."
+        "The neighbour connection with alpha was removed. That server may already have made the change."
     );
+    assert_eq!(snapshot(&a, &id)["at"]["revision"], 2);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "three loopback brokers"]
+async fn a_notice_refused_by_the_neighbour_is_owed_again_after_a_greeting() -> Result<()> {
+    let (a, b, c, _tmp) = trio().await?;
+    let id = open(&a, &b, &c).await?;
+    b.neighbours(json!(["gamma"])).await?;
+    remove(&a, "a", &id, C).await?;
+    let refused = || -> Result<bool> {
+        Ok(a.db().query_row(
+            "SELECT EXISTS(SELECT 1 FROM chat_peer_history WHERE node='beta' AND action=?1
+             AND reason='notNeighbour') AND NOT EXISTS(SELECT 1 FROM chat_mesh_owed
+             WHERE node='beta' AND chat_id=?2)",
+            [GROUP, id.as_str().unwrap()],
+            |r| r.get(0),
+        )?)
+    };
+    until(async || refused()).await?;
+    assert_eq!(snapshot(&b, &id)["at"]["revision"], 1);
+    b.neighbours(json!(["alpha", "gamma"])).await?;
+    until(async || Ok(snapshot(&b, &id)["at"] == snapshot(&a, &id)["at"])).await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "three loopback brokers"]
+async fn a_change_refused_by_the_home_ends_with_its_decision_unknown() -> Result<()> {
+    let (mut a, b, c, _tmp) = trio().await?;
+    let id = open(&a, &b, &c).await?;
+    a.start("mesh-decided").await?;
+    let proposal = add(&id);
+    let (reply, ()) = tokio::try_join!(b.send("b", &proposal), async {
+        pause(&a, "mesh-decided").await?;
+        assert_eq!(snapshot(&a, &id)["at"]["revision"], 2);
+        a.neighbours(json!(["gamma"])).await
+    })?;
+    until(async || {
+        let rows = b.lines("b", &id).await?;
+        Ok(rows.as_array().unwrap().iter().any(|row| {
+            row["lineId"] == reply["lineId"]
+                && row["reason"]["code"] == "homeRemovedMayHaveChanged"
+        }))
+    })
+    .await?;
     assert_eq!(snapshot(&a, &id)["at"]["revision"], 2);
     Ok(())
 }
