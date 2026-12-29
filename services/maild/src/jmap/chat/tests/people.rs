@@ -4,6 +4,69 @@ use super::*;
 
 const ANN: &str = "ann@example.com";
 
+#[tokio::test]
+#[ignore = "release timing on 100,000 messages, 5,000 people and 200 chats"]
+async fn people_timings() {
+    use std::time::Instant;
+    let f=Fixture::new().await;
+    let inbox=f.mailbox(f.alice,"Inbox",Some("\\Inbox"));
+    let sent=f.mailbox(f.alice,"Sent",Some("\\Sent"));
+    let mut outgoing=Vec::new();
+    let mut incoming=Vec::new();
+    for n in 0..5000 {
+        let address=format!("peer{n}@example.com");
+        if n<200 {
+            let peer=create_account(&f.db,&address);
+            f.send(peer,start(ALICE,"hello")).await;
+        }
+        for (source,target,batch) in [(ALICE,address.as_str(),&mut outgoing),(address.as_str(),ALICE,&mut incoming)] {
+            let raw=format!("From: Sender <{source}>\r\nTo: {target}\r\nSubject: subject {n}\r\n\r\nmessage {n}");
+            let blob=f.store.put_blob(raw.as_bytes()).unwrap();
+            batch.push(import(blob,&parse(raw.as_bytes()).unwrap(),n));
+        }
+    }
+    for i in 0..10 {
+        for (folder,letters) in [(sent,&outgoing),(inbox,&incoming)] {
+            for chunk in letters.chunks(500) {
+                let batch=chunk.iter().map(|entry| EmailImport {
+                    blob:entry.blob, envelope:entry.envelope.clone(), received_at:entry.received_at+i*10000,
+                    flags:Flags(0),tags:Tags::new(),in_reply_to:vec![],
+                }).collect();
+                f.store.append_emails(f.alice,folder,batch).unwrap();
+            }
+        }
+    }
+    fn report(label:&str,mut times:Vec<f64>) {
+        times.sort_by(f64::total_cmp);
+        let n=times.len();
+        println!("{label} n={n} median_ms={:.4} p95_ms={:.4}",times[n/2],times[(95*n).div_ceil(100)-1]);
+    }
+    let mut mixed=Vec::new();
+    let mut people=Vec::new();
+    for i in 0..23 {
+        let now=Instant::now();
+        let page=f.person(f.alice,&format!("peer{}@example.com",i*7)).await;
+        let elapsed=now.elapsed().as_secs_f64()*1000.;
+        assert_eq!(page["total"],21);
+        if i>=2 {mixed.push(elapsed);}
+        let now=Instant::now();
+        let list=f.people(f.alice,20).await;
+        let elapsed=now.elapsed().as_secs_f64()*1000.;
+        assert_eq!(list["people"].as_array().unwrap().len(),20);
+        assert_eq!(list["more"],true);
+        if i>=2 {people.push(elapsed);}
+    }
+    report("person",mixed);
+    report("Chat/people",people);
+    let mut writes=Vec::new();
+    for letter in incoming.into_iter().take(1001) {
+        let now=Instant::now();
+        f.store.append_emails(f.alice,inbox,vec![letter]).unwrap();
+        writes.push(now.elapsed().as_secs_f64()*1000.);
+    }
+    report("single append",writes);
+}
+
 impl Fixture {
     async fn people(&self,account:i32,limit:u64)->Value {
         crate::jmap::dispatch(&self.db,&self.store,&self.domains,&self.aliases,account,
