@@ -563,7 +563,11 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<(u
             continue;
         }
         let local_pending = queue::pending_local(&state.db.conn, entry.id).await?;
-        let scheduled = queue::scheduled_payload(&state.db, entry.id).await?;
+        let scheduled = if entry.blob_hash.is_none() && entry.blob_id.is_none() {
+            queue::scheduled_payload(&state.db, entry.id).await?
+        } else {
+            None
+        };
         if let Some(account_id) = entry.local_account_id.filter(|_| !local_pending.is_empty()) {
             let result = if let Some(data) = &scheduled {
                 match db::account::get_by_id(&state.db.conn, account_id).await? {

@@ -217,6 +217,12 @@ async fn held_admission_reserves_rate_only_on_release_and_refusals_have_receipts
     execute(state,"UPDATE accounts SET email='changed@example.com' WHERE id=1");
     assert_eq!(release_due(state,move || fourth).await.unwrap(),Outcome::Refused);
     assert_eq!(count(state,"SELECT count(*) FROM smtp_queue"),1);
+    execute(state,"UPDATE accounts SET email='alice@example.com' WHERE id=1");
+    let (_,fifth) = hold(state,request(email,"1500",&["bob@example.com"])).await;
+    let mut smaller = (**state).clone();
+    smaller.db.scheduled_max_size = 1;
+    assert_eq!(apply(&smaller,request(email,"1800",&["bob@example.com"])).await["notCreated"]["a"]["type"],"tooLarge");
+    assert_eq!(release_due(&smaller,move || fifth).await.unwrap(),Outcome::Refused);
 }
 
 #[tokio::test]

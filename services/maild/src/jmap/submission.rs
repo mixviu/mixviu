@@ -456,7 +456,10 @@ pub async fn get(db: &Db, account_id: i32, args: serde_json::Value) -> Result<se
                 "SELECT s.id, s.email_id, s.envelope_from, s.envelope_to, s.send_at, s.undo_status,
                         s.identity_id,h.thread_id,h.parameters,h.hold_reason
                  FROM email_submissions s LEFT JOIN scheduled_submissions h USING(id)
-                 WHERE s.account_id = ?1 ORDER BY s.created_at DESC",
+                 WHERE s.account_id = ?1 AND (s.undo_status='pending' OR s.id IN (
+                    SELECT id FROM email_submissions WHERE account_id=?1
+                    ORDER BY created_at DESC LIMIT 100
+                 )) ORDER BY s.created_at DESC",
             )?;
             for row in stmt.query_map([account_id], read_row)? {
                 append(row?)?;

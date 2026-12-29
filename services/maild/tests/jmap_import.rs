@@ -2079,11 +2079,25 @@ async fn held_submission_wire_state_and_atomic_move() {
     assert_eq!(failed["notCreated"]["s"]["type"],"invalidProperties");
     assert!(failed["notUpdated"][key].is_object());
     assert_eq!(failed["oldState"],failed["newState"]);
+    let new_due = datetime::DateTime::parse_from_rfc3339(due.as_str().unwrap())
+        .unwrap().with_timezone(&datetime::Utc) + datetime::Duration::seconds(60);
+    let new_due = new_due.to_rfc3339_opts(datetime::SecondsFormat::AutoSi, true);
+    f.built.app_state.db.conn.lock().unwrap().execute(
+        "UPDATE accounts SET allowed_recipients='[]' WHERE id=1", [],
+    ).unwrap();
+    let failed = f.call("EmailSubmission/set",json!({"update":{key:{"undoStatus":"canceled"}},
+        "create":create(json!({"HOLDUNTIL":new_due}))})).await;
+    assert_eq!(failed["notCreated"]["s"]["type"],"forbiddenToSend");
+    assert_eq!(failed["oldState"],failed["newState"]);
+    f.built.app_state.db.conn.lock().unwrap().execute(
+        "UPDATE accounts SET allowed_recipients=NULL WHERE id=1", [],
+    ).unwrap();
     let mut push = f.built.app_state.state_tx.subscribe(1).unwrap();
     let moved = f.call("EmailSubmission/set",json!({"update":{key:{"undoStatus":"canceled"}},
-        "create":create(json!({"HOLDUNTIL":due}))})).await;
+        "create":create(json!({"HOLDUNTIL":new_due}))})).await;
     assert_eq!(moved["updated"][key]["undoStatus"],"canceled","{moved}");
     let new_id = &moved["created"]["s"]["id"];
+    assert_eq!(moved["created"]["s"]["sendAt"],new_due);
     assert!(new_id.is_string());
     assert_ne!(new_id,&id);
     let event = tokio::time::timeout(Duration::from_secs(2),push.recv()).await.unwrap().unwrap();

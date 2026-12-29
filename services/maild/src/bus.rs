@@ -627,7 +627,7 @@ fn command_kind(name: &str) -> RemoteKind {
         // Under enforce, noded promotes maild.* queries to intents. Server
         // stats therefore need a remote allow just like private rule stats.
         "HELP" | "maild.stats.server" => RemoteKind::Query,
-        "maild.rules.stats" => RemoteKind::Private,
+        "maild.rules.stats" | "maild.queue.scheduled" => RemoteKind::Private,
         _ => RemoteKind::Intent,
     }
 }
@@ -878,7 +878,11 @@ async fn dispatch_loop(
                 caller_required()
             }
         } else if cmd.command == "maild.queue.scheduled" {
-            scheduled_queue(cmd, &db).await
+            if matches!(caller, Caller::Local(_)) {
+                scheduled_queue(cmd, &db).await
+            } else {
+                caller_required()
+            }
         } else if cmd.command == "maild.submit" {
             if let Some(actor) = submission_actor(cmd, caller) {
                 submission::dispatch(
@@ -994,7 +998,7 @@ pub struct QueueCancelRequest {
 }
 
 async fn scheduled_queue(cmd: &IncomingCommand, db: &crate::db::Db) -> (u8, String) {
-    #[derive(serde::Deserialize)]
+    #[derive(Default, serde::Deserialize)]
     struct Request {
         #[serde(default)]
         after: i64,
@@ -1003,7 +1007,7 @@ async fn scheduled_queue(cmd: &IncomingCommand, db: &crate::db::Db) -> (u8, Stri
     let result = async {
         anyhow::ensure!(cmd.from.is_empty(), "Scheduled mail audit requires an operator session");
         let args = try_resolve_args(cmd).map_err(anyhow::Error::msg)?;
-        let request: Request = serde_json::from_value(args)?;
+        let request = if args.is_null() { Request::default() } else { serde_json::from_value(args)? };
         anyhow::ensure!(request.after >= 0, "after must be non-negative");
         crate::jmap::submission::scheduled::operator_status(
             db, request.after, request.limit.unwrap_or(50).clamp(1, 200),
@@ -1276,6 +1280,36 @@ mod tests {
             entry,
             ::bus::CommandManifestEntry::Kind { name, kind: RemoteKind::Query } if name == "HELP"
         )));
+    }
+
+    #[tokio::test]
+    async fn scheduled_queue_bus_read_is_bounded_and_local() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let db = crate::db::Db::connect(":memory:", tmp.path().to_str().unwrap()).await?;
+        db.migrate().await?;
+        db.conn.lock().unwrap().execute_batch(
+            "INSERT INTO scheduled_submission_history(id,action,at_ms,due_ms)
+             VALUES ('first','held',0,1000),('second','stopped',1000,2000)",
+        )?;
+        let mut cmd = IncomingCommand {
+            generation: 0,
+            command: "maild.queue.scheduled".into(),
+            from: String::new(),
+            id: None,
+            args: serde_json::json!({"after":1,"limit":1}),
+            body: String::new(),
+            headers: Default::default(),
+        };
+        assert!(!admits(&cmd, Caller::Anonymous));
+        let (rc, body) = scheduled_queue(&cmd,&db).await;
+        assert_eq!(rc,0,"{body}");
+        let body: serde_json::Value = serde_json::from_str(&body)?;
+        assert_eq!(body["held"],0);
+        assert_eq!(body["history"].as_array().unwrap().len(),1);
+        assert_eq!(body["history"][0]["id"],"second");
+        cmd.from = "peer".into();
+        assert_eq!(scheduled_queue(&cmd,&db).await.0,10);
+        Ok(())
     }
 
     #[tokio::test]

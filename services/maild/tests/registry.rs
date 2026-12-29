@@ -53,7 +53,7 @@ fn broker_command_kinds_match_the_registry() {
             .unwrap();
         // A private read still has contract class query.
         let expected = match (class, name.as_str()) {
-            ("query", "maild.rules.stats") => RemoteKind::Private,
+            ("query", "maild.rules.stats" | "maild.queue.scheduled") => RemoteKind::Private,
             ("query", _) => RemoteKind::Query,
             ("intent", _) => RemoteKind::Intent,
             _ => panic!("unexpected class {class} for {name}"),

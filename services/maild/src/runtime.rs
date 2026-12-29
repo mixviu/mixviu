@@ -774,7 +774,7 @@ pub async fn build_runtime_with_sockets(
         aliases_runtime: aliases_runtime.clone(),
         jmap_activity,
     });
-    let _scheduled_task = BackgroundTask(tokio::spawn(jmap::submission::scheduled::run(app_state.clone())));
+    let _scheduled_task = BackgroundTask(jmap::submission::scheduled::spawn(app_state.clone())?);
 
     // `allow_headers(Any)` emits `Access-Control-Allow-Headers: *`, which
     // by the Fetch spec does NOT authorise the `Authorization` header —

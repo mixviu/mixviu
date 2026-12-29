@@ -353,7 +353,7 @@ pub(crate) fn extract_in_reply_to(message: &mail_parser::Message<'_>) -> Vec<Str
 /// Addresses without an `address` field are dropped (display-name-only
 /// entries are not addressable and would produce an empty string in
 /// the array, which neither IMAP nor JMAP clients accept).
-fn collect_envelope_addresses(addr: Option<&mail_parser::Address<'_>>) -> Vec<String> {
+pub(super) fn collect_envelope_addresses(addr: Option<&mail_parser::Address<'_>>) -> Vec<String> {
     let Some(addr) = addr else {
         return Vec::new();
     };

@@ -714,12 +714,13 @@ CREATE TABLE IF NOT EXISTS scheduled_submissions (
     parameters TEXT NOT NULL,
     thread_id TEXT NOT NULL,
     phase TEXT NOT NULL DEFAULT 'held',
-    hold_reason TEXT
+    hold_reason TEXT,
+    filing_retry_ms INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_scheduled_due ON scheduled_submissions(due_ms,id)
     WHERE phase='held' AND hold_reason IS NULL;
 CREATE INDEX IF NOT EXISTS idx_scheduled_account ON scheduled_submissions(account_id,phase);
-CREATE INDEX IF NOT EXISTS idx_scheduled_filing ON scheduled_submissions(id)
+CREATE INDEX IF NOT EXISTS idx_scheduled_filing ON scheduled_submissions(filing_retry_ms,id)
     WHERE phase='released' AND snapshot IS NOT NULL;
 
 -- Payload lifetime follows the existing queue, including operator cancellation.

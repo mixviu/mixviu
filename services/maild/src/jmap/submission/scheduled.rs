@@ -17,7 +17,7 @@ use crate::smtp::{envelope::valid_address, queue};
 use crate::submission_guard::{self, Refusal};
 
 mod release;
-pub(crate) use release::run;
+pub(crate) use release::spawn;
 #[cfg(test)]
 mod tests;
 
@@ -160,6 +160,7 @@ struct Hold {
     identity: String,
     thread: String,
     from: String,
+    owner: String,
     recipients: Vec<String>,
     snapshot: Vec<u8>,
     due: i64,
@@ -219,9 +220,14 @@ async fn authorize(
     }
     let message = mail_parser::MessageParser::default().parse(snapshot)
         .ok_or_else(|| reject("invalidEmail", "Message could not be parsed"))?;
-    let header_from = crate::jmap::email::build_envelope(&message).from;
-    if !crate::props::aliases::sender_authorized(aliases, &header_from, account).await {
-        return Err(reject("forbiddenFrom", "From header is no longer authorised for this account").into());
+    let authors = crate::jmap::email::collect_envelope_addresses(message.from());
+    if authors.is_empty() {
+        return Err(reject("forbiddenFrom", "Message has no From address").into());
+    }
+    for author in authors {
+        if !crate::props::aliases::sender_authorized(aliases, &author, account).await {
+            return Err(reject("forbiddenFrom", "From header is no longer authorised for this account").into());
+        }
     }
     Ok(())
 }
@@ -288,7 +294,7 @@ async fn prepare(
     if identity != primary && identity != alias {
         return Err(reject("invalidProperties", "Identity does not match this account or sender").into());
     }
-    Ok(Hold { id: Uuid::new_v4(), email, identity, thread, from, recipients, snapshot, due, parameters, filing })
+    Ok(Hold { id: Uuid::new_v4(), email, identity, thread, from, owner:owner.email, recipients, snapshot, due, parameters, filing })
 }
 
 fn query_error(kind: &str, message: &str) -> anyhow::Error {
@@ -436,6 +442,13 @@ fn cancel(tx: &Connection, account: i32, id: Uuid, now: i64) -> Result<()> {
 fn insert(tx: &Connection, account: i32, hold: Hold, now: i64) -> Result<Value> {
     if hold.due <= now {
         return Err(invalid_time().into());
+    }
+    let still_owner: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM accounts WHERE id=?1 AND email=?2)",
+        params![account, hold.owner], |r|r.get(0),
+    )?;
+    if !still_owner {
+        return Err(reject("forbiddenToSend", "Submitting account identity changed").into());
     }
     submission_guard::check_on(tx, account, &hold.recipients, now / 1000, 1)?;
     let count: i64 = tx.query_row(

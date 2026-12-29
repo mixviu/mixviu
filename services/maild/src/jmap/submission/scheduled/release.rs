@@ -192,8 +192,9 @@ pub(super) async fn finish_filing(state: &AppState) -> Result<()> {
         let row = conn.query_row(
             "SELECT h.id,h.account_id,s.email_id,h.snapshot,h.filing
              FROM scheduled_submissions h JOIN email_submissions s USING(id)
-             WHERE h.phase='released' AND h.snapshot IS NOT NULL ORDER BY h.id LIMIT 1",
-            [], |r| Ok((r.get::<_,String>(0)?,r.get(1)?,r.get::<_,String>(2)?,r.get(3)?,r.get::<_,String>(4)?)),
+             WHERE h.phase='released' AND h.snapshot IS NOT NULL AND h.filing_retry_ms<=?1
+             ORDER BY h.filing_retry_ms,h.id LIMIT 1",
+            [Utc::now().timestamp_millis()], |r| Ok((r.get::<_,String>(0)?,r.get(1)?,r.get::<_,String>(2)?,r.get(3)?,r.get::<_,String>(4)?)),
         ).optional()?;
         row.map(|(id,account,source,snapshot,filing)| Ok(SentWork {
             id:id.parse()?,account,source:ItemId(source.parse()?),snapshot,filing:serde_json::from_str(&filing)?,
@@ -201,9 +202,20 @@ pub(super) async fn finish_filing(state: &AppState) -> Result<()> {
     }).await??;
     let Some(work) = work else { return Ok(()) };
     let id = work.id;
-    file_sent(state, work).await?;
+    let result = file_sent(state, work).await;
     queue::enqueue_transaction(&state.db, move |tx| {
-        tx.execute("UPDATE scheduled_submissions SET snapshot=NULL WHERE id=?1", [id.to_string()])?;
+        match result {
+            Ok(()) => {
+                tx.execute("UPDATE scheduled_submissions SET snapshot=NULL WHERE id=?1", [id.to_string()])?;
+            }
+            Err(error) => {
+                tracing::warn!(submission=%id,%error,"Scheduled submission's Sent filing will retry");
+                tx.execute(
+                    "UPDATE scheduled_submissions SET filing_retry_ms=?2 WHERE id=?1",
+                    params![id.to_string(),Utc::now().timestamp_millis()+60_000],
+                )?;
+            }
+        }
         Ok(((),false))
     }).await
 }
@@ -264,32 +276,28 @@ async fn file_sent(state: &AppState, work: SentWork) -> Result<()> {
     Ok(())
 }
 
-async fn next_work(db: &Db) -> Result<(Option<i64>, bool)> {
+async fn next_work(db: &Db) -> Result<(Option<i64>, Option<i64>)> {
     let conn = db.conn.clone();
     tokio::task::spawn_blocking(move || -> Result<_> {
         let conn = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
         Ok(conn.query_row(
             "SELECT (SELECT MIN(due_ms) FROM scheduled_submissions WHERE phase='held' AND hold_reason IS NULL),
-                    EXISTS(SELECT 1 FROM scheduled_submissions WHERE phase='released' AND snapshot IS NOT NULL)",
+                    (SELECT MIN(filing_retry_ms) FROM scheduled_submissions WHERE phase='released' AND snapshot IS NOT NULL)",
             [], |r| Ok((r.get(0)?,r.get(1)?)),
         )?)
     }).await?
 }
 
-pub(crate) async fn run(state: Arc<AppState>) {
-    let timer = match RealtimeTimer::new() {
-        Ok(timer) => timer,
-        Err(error) => {
-            tracing::error!(%error,"Cannot start scheduled mail timer");
-            return;
+pub(crate) fn spawn(state: Arc<AppState>) -> Result<tokio::task::JoinHandle<()>> {
+    let timer = RealtimeTimer::new()?;
+    Ok(tokio::spawn(async move {
+        loop {
+            if let Err(error) = run_step(&state, &timer).await {
+                tracing::error!(%error,"Scheduled submission work will retry");
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
         }
-    };
-    loop {
-        if let Err(error) = run_step(&state, &timer).await {
-            tracing::error!(%error,"Scheduled submission work will retry");
-            tokio::time::sleep(Duration::from_secs(1)).await;
-        }
-    }
+    }))
 }
 
 async fn run_step(state: &AppState, timer: &RealtimeTimer) -> Result<()> {
@@ -300,9 +308,10 @@ async fn run_step(state: &AppState, timer: &RealtimeTimer) -> Result<()> {
         release_due(state, || Utc::now().timestamp_millis()).await?;
         return Ok(());
     }
-    if filing {
+    if filing.is_some_and(|due| due <= now) {
         return finish_filing(state).await;
     }
+    let next = next.into_iter().chain(filing).min();
     timer.arm(next)?;
     match next {
         Some(due) => tokio::select! {
