@@ -58,13 +58,14 @@ fn action_context()
   if len($target)==0 and $message!=nil and len($mail_selection)==0 and not $chat_open then $target=[$message] end
   if $mode!="mail" then $target=[] end
   $ordinary=if $chat_view.availability($wire_sessions[$active]).read then selection_targets($active) else nil end
+  $scope=selection_scope($active)
   $open_mail=$reader=="mail" and not $chat_open
   $reading=$mode=="mail" and ($open_mail or ($ordinary!=nil and len($ordinary.ids)>0)) and not any(values($wire_pending),fn($p)=$p.account==$active and $p.command=="email.open")
   if $ordinary!=nil and len($ordinary.ids)==0 then $reading=false end
   $targeted=$mode=="mail" and (if $ordinary!=nil then len($ordinary.ids)>0 or $mail_everything else selection_count()>0 or $message!=nil end) and $bulk_fetches[$active]==nil
   $chat_actions=if $ordinary!=nil then chat_owner_actions() else {} end
   if contacts_branch($active) then $chat_actions.people=true end
-  return merge($chrome,{chat:$chat_actions,connected:$connected,reading:$reading,send_as_new:$open_mail and ($ordinary==nil or contains($ordinary.ids,$message.id)),targeted:$targeted,calendars:len($d.calendars ?? []),books:if $wire_chat_owner and contacts_home()!=nil then len(($wire_data[contacts_home()] ?? {}).books ?? []) else 0 end,form:$mail_form,accounts:len($entries),composable:any($entries,fn($e)=$e.enabled!=false),all_flagged:len($target)>0 and all($target,fn($m)=($m.keywords ?? {})["$flagged"]==true),some_unread:any($target,fn($m)=($m.keywords ?? {})["$seen"]!=true),has_junk:any($boxes,fn($b)=$b.role=="junk"),has_inbox:any($boxes,fn($b)=$b.role=="inbox"),in_junk:(filter($boxes,fn($b)=$b.id==$box)[0] ?? {}).role=="junk",has_text:$open_mail and ($message ?? {}).text!=nil,markdown:$reader_markdown,attachments_inline:$attachments_inline,has_attachments:$open_mail and len(($message ?? {}).attachments ?? [])>0,attachments_expanded:$attachments_expanded,save_attachments:$open_mail and any(($message ?? {}).attachments ?? [],fn($p)=not $p.undecodable and $p.blobId!=nil and $p.blobId!="")})
+  return merge($chrome,{selection:$scope,chat:$chat_actions,connected:$connected,reading:$reading,send_as_new:$open_mail and ($ordinary==nil or contains($ordinary.ids,$message.id)),targeted:$targeted,calendars:len($d.calendars ?? []),books:if $wire_chat_owner and contacts_home()!=nil then len(($wire_data[contacts_home()] ?? {}).books ?? []) else 0 end,form:$mail_form,accounts:len($entries),composable:any($entries,fn($e)=$e.enabled!=false),all_flagged:len($target)>0 and all($target,fn($m)=($m.keywords ?? {})["$flagged"]==true),some_unread:any($target,fn($m)=($m.keywords ?? {})["$seen"]!=true),has_junk:any($boxes,fn($b)=$b.role=="junk"),has_inbox:any($boxes,fn($b)=$b.role=="inbox"),in_junk:(filter($boxes,fn($b)=$b.id==$box)[0] ?? {}).role=="junk",has_text:$open_mail and ($message ?? {}).text!=nil,markdown:$reader_markdown,attachments_inline:$attachments_inline,has_attachments:$open_mail and len(($message ?? {}).attachments ?? [])>0,attachments_expanded:$attachments_expanded,save_attachments:$open_mail and any(($message ?? {}).attachments ?? [],fn($p)=not $p.undecodable and $p.blobId!=nil and $p.blobId!="")})
 end
 fn compact_date($stamp)
   if $stamp==nil or $stamp=="" then return "" end
@@ -186,7 +187,9 @@ fn surface_model($m)
   if len($mail_selection)==0 and $opened_key!=nil and contains($row_keys,$opened_key) then
     $m.native_table.initial.state.selection=[$opened_key];$m.native_table.initial.state.focus=index_of($row_keys,$opened_key)
   end
-  $can_read=action_context().reading and $mail_form==nil and $chrome.dialog==nil
+  $context=action_context()
+  $scope=$context.selection
+  $can_read=$context.reading and $mail_form==nil and $chrome.dialog==nil and (not $scope.mixed or selection_allows($scope,"mail.reply"))
   $m.reader_actions=mail_reader_actions($can_read)
   $across=if $chat_view.availability($wire_sessions[$active]).send then
     $message_view.action("mail.chat","Chat","message-square",$can_read and message_peer(wire_entry($active),$opened)!="")
@@ -205,6 +208,11 @@ fn surface_model($m)
     end
   end
   $m.selection_toolbar=selection_count()>1;$m.values["selection-line"]=if $bulk_fetches[$active]!=nil then "Fetching "..grouped($bulk_fetches[$active].expected).."…" else "Applies to "..grouped(selection_count()).." selected" end
+  if $scope.mixed then
+    $m.values["selection-line"]=grouped($scope.count).." selected"..(if len($scope.actions)==0 then " · No shared actions" else "" end)
+    $m.values["mixed-selection-line"]=$m.values["selection-line"]
+  end
+  $m.mixed_selection=$scope.mixed and $m.reader_kind!="mail"
   $m.no_message=$message==nil
   $m.message_subject=$head.title;$m.message_from=$head.person;$m.message_to=$head.recipients
   $m.values["message-body"]=reader_shown($opened.text ?? $opened.html ?? $opened.unshown ?? "This email has no body.");$m.values["message-markdown"]=reader_shown($opened.text ?? "")
@@ -235,6 +243,7 @@ fn surface_model($m)
     if not people_enabled($active) then $m.native_table.initial.empty="Contact history is unavailable on this account."
     elif len($data.person_addresses ?? [])>10 then $m.native_table.initial.empty="Contact history supports up to 10 addresses." end
   end
+  if $data.items!=nil then $m.native_table.initial.select_everything=nil end
   return $chat_view.projection($m,$wire_sessions[$active])
 end
 fn chat_switch_visible()
@@ -367,7 +376,7 @@ fn surface_intent($a)
     $keys=map($rows,fn($r)=$r.key)
     if contains(["select","activate"],$kind) and not contains($keys,$p.key) then return wire_refuse("STALE","The list changed. Select a row on this page.") end
     if $kind=="selection" then $p.keys=filter($p.keys,fn($key)=contains($keys,$key)) end
-    if ($wire_data[$active] ?? {}).person!=nil then
+    if (($wire_data[$active] ?? {}).person!=nil or ($wire_data[$active] ?? {}).items!=nil) then
       if $kind=="everything" then return wire_refuse("DISABLED","Select rows on this page.") end
     end
     if contains(["select","activate","selection","sort","page"],$kind) then selection_cancel($active);$mail_everything=false end

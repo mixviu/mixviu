@@ -361,3 +361,12 @@ check($scene.reader_kind=="event" and $scene.mail_mode and $scene.pim_open,"even
 check(deep_eq([$scene.values["pim-title"],$scene.values["pim-line-0"],$scene.values["pim-line-1"],$scene.values["pim-body"]],
   ["Planning day","When: 2027-02-08","Repeats: FREQ=WEEKLY","Bring notes."]),"event detail shows all-day date and repeat")
 verify_scene("mixed event reader")
+$mail_key=$surface_key.make("a","mail","mail")
+push($rows,$surface_kinds.row("a","mail",{id:"mail",subject:"Email",sender:"",date:"",unread:false}))
+surface_intent({id:"emails",value:{event:"selection",keys:[$event_key,$mail_key],focus:0}})
+$scene=email_scene_model()
+check($scene.values["mixed-selection-line"]=="2 selected · No shared actions","mixed selection reports its size and shared actions")
+$menu=filter($actions.registry(action_context()),fn($a)=$a.id=="mail.delete" or $a.id=="mail.move")
+check(all($menu,fn($a)=not $a.enabled),"mixed selection hides mail-only actions")
+check(filter($scene.shortcuts,fn($a)=$a.id=="mail.delete")[0].enabled,"Delete still gives a read-only notice")
+verify_scene("mixed selection")

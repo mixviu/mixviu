@@ -7,6 +7,7 @@
 $mail_everything=false;$bulk_fetches={};$bulk_serial=0
 $selection_chat=require("chat-view.mix")
 $selection_key=require("item-key.mix")
+$selection_kinds=require("item-kinds.mix")
 fn grouped($n)
   $s=to_string($n);$out=""
   while len($s)>3 $out=","..substr($s,len($s)-3)..$out;$s=substr($s,0,len($s)-3) end
@@ -27,18 +28,53 @@ end
 fn selection_receipt($f,$result)
   if $f.token!=nil then viu_reply("finish",$f.token,$result) end
 end
-fn selection_targets($account)
+fn selection_keys($account)
   $d=$wire_data[$account] ?? {}
   $keys=if $account==$active then $mail_selection else ($d.table ?? {}).selection ?? [] end
+  if len($keys)>0 or $d.person!=nil then return $keys end
+  $opened=if $account==$active then item_open_key() else $d.open_key end
+  return if $opened==nil then [] else [$opened] end
+end
+fn selection_scope($account,$keys=nil)
+  $keys=unique($keys ?? selection_keys($account))
+  $counts={}
+  for $key in $keys
+    $item=$selection_key.read($key) ?? {}
+    if $item.account==$account then $counts[$item.kind]=($counts[$item.kind] ?? 0)+1 end
+  end
+  return {count:len($keys),counts:$counts,mixed:len(keys($counts))>1,actions:$selection_kinds.actions($keys)}
+end
+fn selection_allows($scope,$id)
+  return any($scope.actions,fn($action)=$action.id==$id)
+end
+fn selection_check($scope,$action)
+  if $action=="mail.delete" and ($scope.counts.event ?? 0)>0 then return {rc:0,body:{notice:selection_read_only_notice($scope)}} end
+  if $scope.mixed and not selection_allows($scope,$action) then
+    return {rc:10,body:{error_code:"MIXED_SELECTION",message:"This action is unavailable for the selected kinds. Select only emails or choose a shared action."}}
+  end
+  if ($scope.counts.event ?? 0)>0 and not selection_allows($scope,$action) then
+    return {rc:10,body:{error_code:"READ_ONLY",message:"Events are read-only here. Select an email for this action."}}
+  end
+  return {rc:0,body:{}}
+end
+fn selection_set_notice($notice)
+  global $status
+  $status=$notice
+end
+fn selection_read_only_notice($scope)
+  $events=$scope.counts.event ?? 0
+  $text=if $events==1 then "1 event was left alone." else grouped($events).." events were left alone." end
+  if ($scope.counts.chat ?? 0)>0 then $text=$text.." Chats were left alone." end
+  return $text
+end
+fn selection_targets($account)
+  $d=$wire_data[$account] ?? {}
+  $keys=selection_keys($account)
   $ids=$selection_key.ids($account,"mail",$keys)
   if $d.person!=nil then
     $visible=map($d.emails ?? [],fn($m)=$m.id)
     $wanted=filter($ids,fn($id)=contains($visible,$id))
     return {ids:$wanted,skipped:len($keys)-len($wanted)}
-  end
-  if len($keys)==0 then
-    $opened=if $account==$active then item_open_key() else $d.open_key end
-    if $opened!=nil then $keys=[$opened];$ids=$selection_key.ids($account,"mail",$keys) end
   end
   return {ids:$ids,skipped:len($keys)-len($ids)}
 end
@@ -58,9 +94,21 @@ fn selection_mail_row($account,$key)
   return $item.account==$account and $item.kind=="mail"
 end
 fn selection_act($action)
+  global $status
   if $bulk_fetches[$active]!=nil then return {rc:0,body:{}} end
   if not $mail_everything then
+    $scope=selection_scope($active)
+    $id=if $action=="read" then "mail.mark_unread" else "mail."..$action end
+    $check=selection_check($scope,$id)
+    if $check.rc!=0 then return $check end
     $target=selection_targets($active)
+    if $check.body.notice!=nil then
+      $status=$check.body.notice
+      if len($target.ids)==0 then return {rc:10,body:{error_code:"READ_ONLY",message:$status.." Select an email to delete."}} end
+      $out=selection_apply($active,$target.ids,$action)
+      if $out.rc==0 then $out.body.notice=$status end
+      return $out
+    end
     selection_notice($target.skipped)
     if len($target.ids)==0 and $target.skipped>0 then return $selection_chat.refusal() end
     return selection_apply($active,$target.ids,$action)

@@ -87,14 +87,21 @@ fn wire_schedule($command,$args,$event,$purpose)
       $data=$wire_data[$id] ?? {}
       $args=$wire_chat_view.list_args(delete($args,"chat_show"),$wire_sessions[$id],$wire_chat_view.inbox($data.boxes ?? []),"mail")
     end
-    if ($wire_chat_view.availability($wire_sessions[$id]).read and $args.id==nil and $args.ids==nil and
+    if (($wire_chat_view.availability($wire_sessions[$id]).read or ($wire_data[$id] ?? {}).items!=nil) and $args.id==nil and $args.ids==nil and
         contains(["email.mark","email.move","email.junk","email.delete","email.reply","email.forward","email.print"],$command)) then
       if $id==$active and $mail_everything and contains(["email.mark","email.move","email.junk","email.delete"],$command) then
         $request_policy.check_request($command,merge($args,{ids:["selection"]}))
         return selection_folder(nil,$command,$args,$event)
       end
+      $scope=selection_scope($id)
+      $action=if $command=="email.mark" then "mail.mark_unread" else "mail."..split($command,".")[1] end
+      $check=selection_check($scope,$action)
+      if $check.rc!=0 then return $check end
       $target=selection_targets($id)
-      selection_notice($target.skipped)
+      if $check.body.notice!=nil then
+        selection_set_notice($check.body.notice)
+        if len($target.ids)==0 then return wire_refuse("READ_ONLY",$check.body.notice.." Select an email to delete.") end
+      else selection_notice($target.skipped) end
       if $target.skipped>0 and len($target.ids)==0 then return $wire_chat_view.refusal() end
       $args._left_chats=$target.skipped>0
       if contains(["email.reply","email.forward","email.print"],$command) then
