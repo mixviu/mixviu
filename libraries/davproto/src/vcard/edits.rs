@@ -577,10 +577,10 @@ fn apply_dav_types(stored: &str, incoming: &str) -> String {
         let next: Vec<_> = sent.iter().map(|(_, value, _)| value).collect();
         let matched = match_items(&prior, &next, field, false);
         for ((_, _, types), index) in sent.into_iter().zip(matched) {
-            if let Some((slot, _, previous)) = index.and_then(|i| saved.get(i)) {
-                if previous != &types {
-                    changes.insert(*slot, types);
-                }
+            if let Some((slot, _, previous)) = index.and_then(|i| saved.get(i))
+                && previous != &types
+            {
+                changes.insert(*slot, types);
             }
         }
     }
