@@ -887,7 +887,7 @@ pub(crate) fn draw(
                         .selected(item["checked"] == true)
                         .tooltip(tip),
                     );
-                    let response = crate::drag_paths::button(response, item);
+                    let response = crate::drag_paths::button(response, id, item);
                     if item["macro_anchor"] == true || item["id"] == "help.macros" {
                         toolkit::macros::anchor(ui.ctx(), response.rect);
                     }
@@ -1022,7 +1022,7 @@ pub(crate) fn draw(
                                     )
                                 }
                             };
-                            let response = crate::drag_paths::button(response, item);
+                            let response = crate::drag_paths::button(response, id, item);
                             if gold && item["id"] == "help.macros" {
                                 let viewport = ui.ctx().viewport_id();
                                 // Match the toolkit titlebar's viewport-scoped popup keys.

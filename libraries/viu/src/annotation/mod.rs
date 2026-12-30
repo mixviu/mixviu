@@ -134,9 +134,15 @@ impl Documents {
                     if std::path::Path::new(path).symlink_metadata().is_ok() {
                         continue;
                     }
-                    match snapshot.export(std::path::Path::new(path), &face) {
+                    let path = std::path::Path::new(path);
+                    let result = if args["private"] == true {
+                        snapshot.export_mode(path, &face, paint::PRIVATE)
+                    } else {
+                        snapshot.export(path, &face)
+                    };
+                    match result {
                         Ok(()) => return Ok(json!({"path":path,"document":snapshot.info()})),
-                        Err(_) if std::path::Path::new(path).symlink_metadata().is_ok() => continue,
+                        Err(_) if path.symlink_metadata().is_ok() => continue,
                         Err(e) => return Err(e),
                     }
                 }

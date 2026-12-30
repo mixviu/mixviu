@@ -151,9 +151,12 @@ list is empty or absent, starts no drag. A button's drag offers files only:
 tables in the same window do not take it as a drop. Items that the title bar
 draws for a hostable command bar cannot be dragged.
 
-An `image-canvas` takes `drag_paths` too, so a picture can be dragged by
-itself. `objects` lists its annotations as shapes and `hit_tolerance` says how
-near one, in screen points, a press still picks it up:
+An `image-canvas` can offer the picture itself. With `navigation:true`,
+drags pan the picture and viu refuses a `drag_paths` list, even an empty
+one. Put the list on a button or set `navigation:false`.
+
+`objects` lists the annotations as shapes. The `hit_tolerance` distance
+in screen points extends the area where a press picks up an annotation.
 
 ```mix
 {canvas:true, drag_paths:["/home/user/picture.png"], hit_tolerance:6,
@@ -161,13 +164,24 @@ near one, in screen points, a press still picks it up:
 ```
 
 A drag that starts on the picture, outside every object's box, offers the
-files. One that starts on an object offers nothing. Until it leaves the window
-it is still an ordinary canvas gesture, and one released inside reports as
-before; one that leaves reports no gesture. Give a canvas `drag_paths` only
-while a drag may leave: a drawing tool's stroke must be free to cross the edge.
+files. One that starts on an object offers nothing. A local `gesture`
+reports the scale used to test the first point, even after zooming. A drag
+handed off outside reports no gesture. Omit `drag_paths` while drawing so
+the stroke can cross the edge.
 
-A target reads a file some time after the drop, so the application must keep
-an offered file in place, even after it has moved on to a newer one or closed.
+Before hand-off, removing or disabling the starting button or canvas,
+withdrawing its files or changing the list cancels the offer for that drag.
+At hand-off these controls send `viu.files.drag_started` with
+`$event.args.paths`. Keep those files available through edits and close.
+Release a cancelled transfer unless another transfer or drop needs the file.
+Table rows keep their existing selection and completion behaviour.
+
+Screenshot creates private previews with mode `0600`. It keeps the newest
+20 distinct dropped previews for up to a week from their last drop, checking
+on startup, preview replacement, drag completion and close. Active transfers
+and the current picture stay available. On close unresolved transfers count
+as drops and unshared previews are removed. Saved files keep their usual
+permissions and stay outside this policy.
 
 When the primary button crosses the main window boundary while held,
 viu offers a copy on the pressing Wayland seat. The target can request

@@ -2454,8 +2454,20 @@ impl Host {
             }
         }
         self.bind_file_drag(ui.ctx());
-        if let Some(source) = &self.file_drag {
-            crate::drag_paths::hand_off(ui, source, self.runtime.generation());
+        // Let pending edits reach the model first and leave room for the
+        // ownership notification ahead of any subsequent edit or close.
+        if let Some(paths) = crate::drag_paths::hand_off(
+            ui,
+            self.file_drag.as_ref(),
+            self.runtime.generation(),
+            self.inflight.is_empty() && self.runtime.has_capacity(),
+        ) {
+            self.dispatch(
+                "viu.files.drag_started".into(),
+                json!({"paths":paths}),
+                Default::default(),
+                None,
+            );
         }
         self.windows.show(ui, &self.app);
         self.ui_state.set(

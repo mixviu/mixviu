@@ -106,6 +106,6 @@ fn render($s)
   $model.macros_open=$s.ui.macros_open;$model.values.macros=false
   $model.width_control.properties.measure_choices=true;$model.size_control.properties.measure_choices=true
   $model.values["gold-actions"]=$registry.describe($s)
-  if $s.close_after and not ($s.action_publishing ?? false) and len($s.action_queue ?? [])==0 then $model.window_close=true end
+  if $s.close_after and not ($s.rendering ?? false) and not ($s.action_publishing ?? false) and len($s.action_queue ?? [])==0 then $model.window_close=true end
   return $model
 end

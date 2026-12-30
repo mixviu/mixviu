@@ -171,7 +171,10 @@ fn screenshot_withdraws_a_held_picture_before_crossing_the_edge() {
         redact(&mut app, 8, 24);
         offers_after(&mut app, Some(&plain));
         app.frame(vec![egui::Event::PointerMoved(egui::pos2(1100., pos.y))]);
-        assert!(!egui::DragAndDrop::has_any_payload(&app.ctx), "canvas={canvas}");
+        assert!(
+            !egui::DragAndDrop::has_any_payload(&app.ctx),
+            "canvas={canvas}"
+        );
     }
 }
 
@@ -431,9 +434,11 @@ fn screenshot_select_drags_the_picture_from_an_empty_part() {
     // left half-drawn.
     assert_eq!(selection(&app), selected);
     let stroke = egui::Id::unique(("canvas-points", "preview"));
-    let left = app.ctx.data(|data| data.get_temp::<Vec<Point>>(stroke));
+    let left = app
+        .ctx
+        .data(|data| data.get_temp::<(Vec<Point>, f32)>(stroke));
     assert!(
-        left.is_none_or(|points| points.is_empty()),
+        left.is_none_or(|(points, _)| points.is_empty()),
         "a stroke is left"
     );
     outside.close(&mut app);

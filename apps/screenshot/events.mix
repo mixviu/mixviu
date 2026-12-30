@@ -12,12 +12,12 @@ fn completed($s,$d,$service)
     if not ($s.rendering ?? false) or $d.tag.owner!=$s.render_revision then return $s end
     $s.rendering=false
     if $d.rc==0 and $d.body.rc==0 then
-      if $s.handle==$s.render_handle and $s.revision==$s.render_revision then
+      if not $s.quitting and $s.handle==$s.render_handle and $s.revision==$s.render_revision then
         $s=$states.retire_preview($s)
         $s.preview=$d.body.path;$s.preview_revision=$s.revision
       else try remove($d.body.path) catch $m end end
     end
-    if $s.handle!=nil and $s.revision!=$s.render_revision then $s=$op.render($s) end
+    if not $s.quitting and $s.handle!=nil and $s.revision!=$s.render_revision then $s=$op.render($s) end
     return $s
   end
   if not $s.busy or $d.tag.owner!=$s.serial then return $s end
@@ -68,7 +68,6 @@ fn canvas($s,$a)
   $v=$a.value
   if $a.action=="pan" then $s.ui.pan.x=$s.ui.pan.x+$v.x;$s.ui.pan.y=$s.ui.pan.y+$v.y;return $s end
   if $a.action=="zoom" then $s.ui.zoom=clamp($s.ui.zoom*$v.factor,0.1,8);return $s end
-  $s.view_scale=$v.scale
   $points=if $a.action=="pick" then [$v.point,$v.point] else $v.points end
   $first=$points[0];$last=$points[len($points)-1];$tool=$s.ui.tool
   if $tool=="select" then
@@ -129,12 +128,25 @@ fn intent($s,$a)
   end
   return $s
 end
+fn drag_started($s,$a)
+  for $path in $a.paths
+    if $path==$s.preview then $s.transfers[$path]=($s.transfers[$path] ?? 0)+1 end
+  end
+  return $s
+end
 fn drag_ended($s,$a)
+  for $path in $a.paths
+    if has_key($s.transfers,$path) then
+      $s.transfers[$path]=$s.transfers[$path]-1
+      if $s.transfers[$path]==0 then $s.transfers=delete($s.transfers,$path) end
+      if $a.result=="dropped" then $s=$states.retain_drop($s,$path)
+      elif $s.quitting or $path!=$s.preview then $states.discard($s,$path) end
+    end
+  end
   if $a.result=="dropped" then
-    for $path in $a.paths $s.dragged=push($s.dragged,$path) end
     $s.status="Picture dropped"
   else $s.status="Drag cancelled" end
-  return $s
+  return $states.prune_drops($s)
 end
 fn key($s,$a)
   $s.origin="shortcut"
