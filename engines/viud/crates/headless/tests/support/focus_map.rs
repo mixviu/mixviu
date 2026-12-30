@@ -1,0 +1,263 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Each proof runs through the session-user fixture, including under root.
+macro_rules! map_test {
+    ($name:ident, $body:block) => {
+        #[test]
+        #[ignore = "CBC render-node proof with the compositor and Bus binaries"]
+        fn $name() {
+            if !skip_or_reexec(stringify!($name)) $body
+        }
+    };
+}
+
+impl Fixture {
+    fn type_key(&mut self) {
+        self.bus.call(COMP, "comp.input.key", json!({"seat":"human","key":"r"}));
+        self.pump_for(30);
+    }
+
+    fn keyboard(&self, seat: &str) -> Value {
+        self.bus.call(COMP, "comp.props.get", json!({"path":"input.seats"}))[seat]
+            ["keyboard_focus"].clone()
+    }
+
+    fn check_map(&mut self, mut child: Pattern, name: &str, grant: bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while self.app_row(name).is_none() {
+            assert!(Instant::now() < deadline, "{name} did not map");
+            self.pump_for(10);
+            child.pump();
+        }
+        self.pump_for(60);
+        child.roundtrip();
+        let row = self.app_row(name).unwrap();
+        assert_eq!(row["activated"], grant, "{name}: {row}");
+        if grant {
+            assert_eq!(self.keyboard("human")["id"], row["id"]);
+            assert_eq!(child.state.keyboard_focus.as_ref(), Some(&child.surface));
+            let before = child.state.keys;
+            self.type_key();
+            child.roundtrip();
+            assert!(child.state.keys > before, "no typing in {name}");
+        } else {
+            assert_ne!(self.keyboard("human")["id"], row["id"]);
+        }
+        child.destroy_window();
+        self.pump_for(60);
+    }
+
+    fn reply(&mut self, grant: bool) {
+        let child = self.a.another_window("example.reply");
+        self.check_map(child, "example.reply", grant);
+    }
+
+    fn after_guard(&mut self) {
+        self.pump_for(100);
+        self.focus("a", true);
+        self.type_key();
+        self.reply(true);
+    }
+
+    fn bottom_press(&mut self) {
+        self.bus.call(COMP, "comp.input.pointer.move",
+            json!({"seat":"human","output":"headless-0","x":900,"y":700}));
+        self.click("human");
+        self.pump_for(50);
+    }
+}
+
+map_test!(placement_focus_15_reply_and_agent_keyboard, {
+    let mut f = Fixture::new("map-reply", true, 30, "titlebar");
+    f.pump_for(550);
+    f.motion("agent", "b", 50, 80);
+    f.click("agent");
+    f.pump_for(50);
+    let agent = f.keyboard("agent");
+    assert_eq!(agent["id"], f.row("b")["id"]);
+    f.type_key();
+    assert!(f.a.state.keys > 0);
+    f.reply(true);
+    assert_eq!(f.keyboard("agent"), agent);
+});
+
+map_test!(placement_focus_16_stale_press, {
+    let mut f = Fixture::new("map-stale", true, 30, "titlebar");
+    f.type_key();
+    f.pump_for(3100);
+    f.motion("human", "a", 50, 80);
+    f.reply(false);
+    f.assert_focus("a");
+});
+
+map_test!(placement_focus_17_agent_only, {
+    let mut f = Fixture::new("map-agent", true, 30, "titlebar");
+    f.pump_for(550);
+    f.bus.call(COMP, "comp.input.key",
+        json!({"seat":"agent","key":"r","window":target(&f.row("a"))}));
+    f.pump_for(30);
+    assert!(f.a.state.keys > 0);
+    f.reply(false);
+    assert_eq!(f.keyboard("human")["id"], f.row("a")["id"]);
+});
+
+map_test!(placement_focus_18_reentered, {
+    let mut f = Fixture::new("map-enter", true, 30, "titlebar");
+    f.type_key();
+    f.focus("b", true);
+    f.focus("a", true);
+    f.reply(false);
+    f.assert_focus("a");
+});
+
+map_test!(placement_focus_19_newer_press_elsewhere, {
+    use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
+    let mut f = Fixture::new("map-elsewhere", true, 30, "titlebar");
+    let _panel = f.b.layer("viu-panel-bottom", Layer::Top, 0xff222222);
+    f.type_key();
+    let enters = f.a.state.keyboard_enters;
+    f.bottom_press();
+    assert!(f.b.state.pointer_buttons > 0);
+    f.assert_focus("a");
+    assert_eq!(f.a.state.keyboard_enters, enters);
+    f.reply(false);
+    f.assert_focus("a");
+});
+
+map_test!(placement_focus_20_background, {
+    let mut f = Fixture::new("map-background", true, 30, "titlebar");
+    f.type_key();
+    let other = f.b.another_window("example.other");
+    f.check_map(other, "example.other", false);
+    f.assert_focus("a");
+});
+
+map_test!(placement_focus_21_parent, {
+    let mut f = Fixture::new("map-parent", true, 30, "titlebar");
+    f.type_key();
+    let _other = f.b.dialog("example.other", 0xff222222);
+    f.pump_for(80);
+    assert_eq!(f.app_row("example.other").unwrap()["activated"], false);
+    f.assert_focus("a");
+    let (dialog, _, _) = f.a.dialog("example.dialog", 0xff222222);
+    f.pump_for(80);
+    assert_eq!(f.a.state.keyboard_focus, Some(dialog));
+    assert_eq!(f.app_row("example.dialog").unwrap()["activated"], true);
+});
+
+map_test!(placement_focus_22_pointer_grab_and_release, {
+    let mut f = Fixture::new("map-grab", true, 30, "titlebar");
+    f.motion("human", "a", 50, 80);
+    f.button("human", "press");
+    f.reply(false);
+    f.button("human", "release");
+    f.reply(true);
+});
+
+map_test!(placement_focus_23_popup, {
+    let mut f = Fixture::new("map-popup", true, 30, "titlebar");
+    f.motion("human", "a", 50, 80);
+    f.button("human", "press");
+    f.pump_for(40);
+    let (surface, popup) = f.a.popup(true);
+    f.button("human", "release");
+    f.pump_for(50);
+    assert_eq!(f.a.state.keyboard_focus.as_ref(), Some(&surface));
+    f.reply(false);
+    assert_eq!(f.a.state.keyboard_focus.as_ref(), Some(&surface));
+    popup.destroy();
+    surface.destroy();
+    f.after_guard();
+});
+
+map_test!(placement_focus_24_layers, {
+    use wayland_protocols_wlr::layer_shell::v1::client::{
+        zwlr_layer_shell_v1::Layer, zwlr_layer_surface_v1::KeyboardInteractivity,
+    };
+    let mut f = Fixture::new("map-layers", true, 30, "titlebar");
+    for mode in [KeyboardInteractivity::Exclusive, KeyboardInteractivity::OnDemand] {
+        let (surface, role) = f.a.layer("viu-panel-bottom", Layer::Overlay, 0xff222222);
+        role.set_keyboard_interactivity(mode);
+        surface.commit();
+        f.pump_for(60);
+        if mode == KeyboardInteractivity::OnDemand {
+            f.bottom_press();
+        }
+        f.type_key();
+        assert_eq!(f.a.state.keyboard_focus.as_ref(), Some(&surface));
+        f.reply(false);
+        assert_eq!(f.a.state.keyboard_focus.as_ref(), Some(&surface));
+        role.destroy();
+        surface.destroy();
+        f.after_guard();
+    }
+});
+
+map_test!(placement_focus_25_lock, {
+    let mut f = Fixture::new("map-locked", true, 30, "titlebar");
+    f.type_key();
+    let lock = f.b.lock_session();
+    f.pump_for(60);
+    let before = f.keyboard("human");
+    f.reply(false);
+    assert_eq!(f.keyboard("human"), before);
+    lock.unlock_and_destroy();
+    f.after_guard();
+});
+
+map_test!(placement_focus_26_other_workspace, {
+    let mut f = Fixture::new("map-away", true, 30, "titlebar");
+    f.bus.call(COMP, "comp.workspaces.set_count", json!({"count":2,"persist":false}));
+    f.bus.call(COMP, "comp.window.expect",
+        json!({"app_id":"example.away","workspace":2,"placement":"floating"}));
+    f.type_key();
+    let away = f.a.another_window("example.away");
+    f.check_map(away, "example.away", false);
+    f.assert_focus("a");
+    f.reply(true);
+});
+
+map_test!(placement_focus_27_follow_off, {
+    let mut f = Fixture::new("map-off", false, 30, "titlebar");
+    let other = f.b.another_window("example.other");
+    f.check_map(other, "example.other", true);
+});
+
+map_test!(placement_focus_28_x11_transient, {
+    use smithay::reexports::x11rb::{
+        connection::Connection,
+        protocol::xproto::{AtomEnum, ConnectionExt, CreateWindowAux, PropMode, WindowClass},
+        wrapper::ConnectionExt as _,
+    };
+    let (mut f, conn, screen) = xwayland_fixture("map-x11");
+    Fixture::write(&f.bus, true, 30, "titlebar");
+    f.wait_policy(true, 30, "titlebar");
+    let map = |f: &mut Fixture, name: &str, parent: Option<u32>| {
+        let wid = conn.generate_id().unwrap();
+        conn.create_window(0, wid, conn.setup().roots[screen].root, 0, 0, 260, 180,
+            0, WindowClass::INPUT_OUTPUT, 0, &CreateWindowAux::new()).unwrap();
+        conn.change_property8(PropMode::REPLACE, wid, AtomEnum::WM_CLASS, AtomEnum::STRING,
+            format!("map\0{name}\0").as_bytes()).unwrap();
+        if let Some(owner) = parent {
+            conn.change_property32(PropMode::REPLACE, wid, AtomEnum::WM_TRANSIENT_FOR,
+                AtomEnum::WINDOW, &[owner]).unwrap();
+        }
+        conn.map_window(wid).unwrap().check().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while f.app_row(name).is_none() {
+            assert!(Instant::now() < deadline, "{name} not mapped");
+            f.pump_for(15);
+        }
+        f.pump_for(100);
+        wid
+    };
+    let parent = map(&mut f, "MapParent", None);
+    f.bus.call(COMP, "comp.window.focus", target(&f.app_row("MapParent").unwrap()));
+    f.pump_for(100);
+    let focus = || conn.get_input_focus().unwrap().reply().unwrap().focus;
+    assert_eq!(focus(), parent);
+    f.type_key();
+    map(&mut f, "Unrelated", None);
+    assert_eq!(focus(), parent);
+    let dialog = map(&mut f, "MapDialog", Some(parent));
+    assert_eq!(focus(), dialog);
+});
