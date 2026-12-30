@@ -1657,7 +1657,8 @@ fn long_toast_keeps_controls_visible_and_clickable() {
                 sink.lock().unwrap().push(handler.to_owned());
             }
         });
-        for id in ["t_close", "b0"] {
+        // The card itself is a target too, and its controls keep their clicks.
+        for id in ["t_close", "b0", "t_sum", "t_app"] {
             let at = rect_of(&rt, id).center();
             rt.queue_input(Input::PointerMoved { x: at.x, y: at.y });
             rt.tick();
@@ -1669,7 +1670,10 @@ fn long_toast_keeps_controls_visible_and_clickable() {
                 rt.tick();
             }
         }
-        assert_eq!(*seen.lock().unwrap(), ["toast.dismiss", "toast.press0"]);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            ["toast.dismiss", "toast.press0", "toast.open", "toast.open"]
+        );
     }
 }
 
