@@ -158,6 +158,7 @@ pub fn parse_ics(ics: &str) -> anyhow::Result<ParsedEvent> {
 
 pub fn validate_item(ics: &str) -> anyhow::Result<()> {
     let document = document::Document::parse(ics)?;
+    document.validate_guest_limits()?;
     let zones = Zones::from_document(&document, None);
     model::validate_item(&document, document.master()?, &zones)
 }

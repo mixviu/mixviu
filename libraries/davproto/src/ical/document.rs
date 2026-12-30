@@ -112,7 +112,7 @@ impl<'a> Document<'a> {
         }
 
         let mut components: Vec<Component> = Vec::new();
-        let mut stack: Vec<(usize, usize, usize)> = Vec::new();
+        let mut stack: Vec<(usize, usize)> = Vec::new();
         let mut dates = 0;
         for (span, line) in groups {
             let colon = value_separator(&line).context("missing property value")?;
@@ -130,7 +130,7 @@ impl<'a> Document<'a> {
                         ItemLimit("component")
                     );
                     if value.eq_ignore_ascii_case("VALARM")
-                        && let Some((_, _, alarms)) = stack.last_mut()
+                        && let Some((_, alarms)) = stack.last_mut()
                     {
                         *alarms += 1;
                         ensure!(*alarms <= MAX_ALARMS, ItemLimit("alarm"));
@@ -143,16 +143,16 @@ impl<'a> Document<'a> {
                     let index = components.len();
                     components.push(Component {
                         kind: value.to_ascii_uppercase(),
-                        parent: stack.last().map(|&(index, _, _)| index),
+                        parent: stack.last().map(|&(index, _)| index),
                         properties: Vec::new(),
                         start: span.start,
                         end: 0,
                         after_end: 0,
                     });
-                    stack.push((index, 0, 0));
+                    stack.push((index, 0));
                 }
                 "END" => {
-                    let (index, _, _) = stack.pop().context("unexpected END")?;
+                    let (index, _) = stack.pop().context("unexpected END")?;
                     ensure!(
                         components[index].kind.eq_ignore_ascii_case(value),
                         "unbalanced calendar component"
@@ -161,12 +161,7 @@ impl<'a> Document<'a> {
                     components[index].after_end = span.end;
                 }
                 _ => {
-                    let (index, guests, _) =
-                        stack.last_mut().context("property outside VCALENDAR")?;
-                    if name == "ATTENDEE" {
-                        *guests += 1;
-                        ensure!(*guests <= MAX_GUESTS, ItemLimit("guest"));
-                    }
+                    let &(index, _) = stack.last().context("property outside VCALENDAR")?;
                     if matches!(name.as_str(), "RDATE" | "EXDATE") {
                         dates += value.bytes().filter(|b| *b == b',').count() + 1;
                         ensure!(dates <= MAX_RECURRENCE_DATES, ItemLimit("recurrence date"));
@@ -185,7 +180,7 @@ impl<'a> Document<'a> {
                                 .all(|(_, zone)| super::time::valid_tzid(zone)),
                         "invalid calendar TZID"
                     );
-                    components[*index].properties.push(property);
+                    components[index].properties.push(property);
                 }
             }
         }
@@ -194,6 +189,14 @@ impl<'a> Document<'a> {
             "incomplete VCALENDAR"
         );
         Ok(Self { raw, components })
+    }
+
+    pub fn validate_guest_limits(&self) -> Result<()> {
+        for component in &self.components {
+            let guests = component.properties.iter().filter(|p| p.name == "ATTENDEE");
+            ensure!(guests.take(MAX_GUESTS + 1).count() <= MAX_GUESTS, ItemLimit("guest"));
+        }
+        Ok(())
     }
 
     pub fn items(&self) -> impl Iterator<Item = &Component> {

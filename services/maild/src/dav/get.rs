@@ -24,7 +24,7 @@ pub async fn handle(state: &Arc<AppState>, account: i32, resource: &Resource) ->
     let result = match resource {
         Resource::CalendarObject {
             calendar_id, uid, ..
-        } => calendar_object(state, account, calendar_id, uid).await,
+        } => calendar_object(&state.db, account, calendar_id, uid).await,
         Resource::AddressbookObject { book_id, uid, .. } => {
             addressbook_object(state, account, book_id, uid).await
         }
@@ -37,8 +37,8 @@ pub async fn handle(state: &Arc<AppState>, account: i32, resource: &Resource) ->
     })
 }
 
-async fn calendar_object(
-    state: &Arc<AppState>,
+pub(super) async fn calendar_object(
+    database: &db::Db,
     account: i32,
     calendar_id: &str,
     uid: &str,
@@ -46,7 +46,7 @@ async fn calendar_object(
     let Ok(cal_uuid) = calendar_id.parse::<Uuid>() else {
         return Ok(super::not_found());
     };
-    match db::calendar::get_event_by_uid(&state.db.conn, account, cal_uuid, uid).await {
+    match db::calendar::get_event_by_uid(&database.conn, account, cal_uuid, uid).await {
         Ok(Some(ev)) => {
             let ics = ev.document()?;
             let etag = ev.etag();

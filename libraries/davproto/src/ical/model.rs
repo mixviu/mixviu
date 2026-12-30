@@ -821,7 +821,9 @@ pub fn patch_item_in(raw: &str, patch: &Value, zone: Option<&str>) -> Result<Str
         patch_changes(&doc, master, &zones, patch, &edits, &mut spans)?;
     }
     let result = doc.splice(spans);
-    Document::parse(&result)?.master()?;
+    let updated = Document::parse(&result)?;
+    updated.master()?;
+    updated.validate_guest_limits()?;
     Ok(result)
 }
 

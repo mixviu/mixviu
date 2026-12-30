@@ -324,6 +324,57 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn calendar_dav_put_indexes_all_guests_and_preserves_the_document() {
+        use std::fmt::Write;
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = db::Db::connect(
+            dir.path().join("accounts.sqlite").to_str().unwrap(),
+            dir.path().join("blobs").to_str().unwrap(),
+        ).await.unwrap();
+        db.migrate().await.unwrap();
+        db.conn.lock().unwrap().execute(
+            "INSERT INTO accounts(id,email,password) VALUES(1,'user@example.org','unused')", [],
+        ).unwrap();
+        let calendar = db::calendar::create_calendar(&db.conn, 1, "Phone", None, None, None, &["event"])
+            .await.unwrap().to_string();
+        let mut raw = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:many\r\nDTSTART:20270102T100000Z\r\nSUMMARY:Before\r\n".to_owned();
+        for guest in 1..=300 {
+            writeln!(raw, "ATTENDEE:mailto:guest{guest}@example.org\r").unwrap();
+        }
+        raw.push_str("END:VEVENT\r\nEND:VCALENDAR\r\n");
+        let created = put_event(&db, 1, &calendar, "many", &HeaderMap::new(), raw.as_bytes()).await;
+        assert_eq!(created.status(), StatusCode::CREATED);
+        let tag = created.headers()[header::ETAG].clone();
+        let read = super::super::get::calendar_object(&db, 1, &calendar, "many").await.unwrap();
+        assert_eq!(read.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(read.into_body(), davproto::ical::MAX_ITEM_BYTES).await.unwrap();
+        assert_eq!(body.as_ref(), raw.as_bytes());
+
+        let args = serde_json::json!({"filter":{"person":"guest300@example.org"}});
+        let found = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                let page = crate::jmap::calendar::event_query(&db, 1, args.clone()).await.unwrap();
+                if page["indexPending"] == false { break page }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        }).await.unwrap();
+        assert_eq!(found["total"], 1);
+        let row = db::calendar::get_event_by_uid(&db.conn, 1, calendar.parse().unwrap(), "many").await.unwrap().unwrap();
+        assert_eq!(found["ids"], serde_json::json!([row.id]));
+
+        let mut headers = HeaderMap::new();
+        headers.insert(header::IF_MATCH, tag);
+        let edited = raw.replace("SUMMARY:Before", "SUMMARY:After");
+        let updated = put_event(&db, 1, &calendar, "many", &headers, edited.as_bytes()).await;
+        assert_eq!(updated.status(), StatusCode::NO_CONTENT);
+        let read = super::super::get::calendar_object(&db, 1, &calendar, "many").await.unwrap();
+        let body = axum::body::to_bytes(read.into_body(), davproto::ical::MAX_ITEM_BYTES).await.unwrap();
+        assert_eq!(body.as_ref(), edited.as_bytes());
+        assert!(davproto::ical::validate_item(&edited).unwrap_err().is::<davproto::ical::ItemLimit>());
+    }
+
+    #[tokio::test]
     async fn calendar_put_preserves_phone_documents_and_reports_index_support() {
         let dir = tempfile::tempdir().unwrap();
         let db = db::Db::connect(

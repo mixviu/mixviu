@@ -78,7 +78,7 @@ pub struct Page {
 }
 
 fn index_version() -> String {
-    format!("4/{}", zone_data_version())
+    format!("5/{}", zone_data_version())
 }
 
 fn standard_window() -> (i64, i64) {
@@ -106,7 +106,7 @@ fn window(conn: &Connection, account: i32) -> Result<Window> {
     invalidate(conn, account)?;
     // Older versions could put the index arbitrarily far from today.
     let (floor, ceiling) = window_ceiling();
-    let (after, before) = if matches!(range.zone_data.split_once('/'), Some(("3" | "4", _)))
+    let (after, before) = if matches!(range.zone_data.split_once('/'), Some(("3" | "4" | "5", _)))
         || (range.after >= floor && range.before <= ceiling)
     {
         (range.after, range.before)
