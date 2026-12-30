@@ -12,18 +12,19 @@ not be blindly retried after dispatch. Check state before repeating an edit.
 An outer caller/transport deadline without these fields proves neither case.
 
 Each app-host process installs one panic hook. It omits the complete panic
-payload, including user text. For a valid app ID, the hook saves a forced
-backtrace under `Var/apps/<app>/crashes` (directory mode 0700, files mode
-0600). The hook also sees panics the app catches. It does no Bus work and
-replaces the default hook, which could print user text.
+payload, including user text. For a valid app ID, the hook saves the place of
+the panic and a forced backtrace under `Var/apps/<app>/crashes` (directory
+mode 0700, files mode 0600). The hook also sees panics the app catches. It
+does no Bus work and replaces the default hook, which could print user text.
 On the next launch, the host publishes each pending record on `<app>.history`
 through its native Bus connection. The row envelope is `ts_utc`, `node`,
 `source`, `seq`, `kind: "crash"`, `class: "operator"`, `ref`, `data`;
 data contains the process id and, in `at`, the file, line and column of the
-panic in the program's source (`libraries/viu/src/run.rs:120:9`). A file of a
-dependency starts at its crate; folders of the build machine are left out.
-Records from older versions have no `at`. No payload, backtrace or document
-text crosses the Bus. Broker acknowledgement marks the local record reported.
+panic in our own source (`libraries/viu/src/run.rs:120:9`) or the standard
+library. Any other path, such as a dependency's, names folders of the machine
+that built the program: it stays in the local record, and the row has no
+`at`. No payload, backtrace or document text crosses the Bus. Broker
+acknowledgement marks the local record reported.
 Failed publications and acknowledgement timeouts leave the record pending
 with a delay before retry. An acknowledgement timeout or a restart before
 marking can repeat a row. Consumers can deduplicate by source, node and seq.

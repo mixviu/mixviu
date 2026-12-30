@@ -19,14 +19,15 @@ const REPEAT: Duration = Duration::from_secs(60);
 /// Places remembered at once. Past this the oldest is forgotten, and recorded
 /// again if it comes back: better than losing a panic at a new place.
 const PLACES: usize = 32;
-/// Longest file path in a record. A longer one loses its front.
+/// Longest file path that a row may name.
 const PATH_MAX: usize = 200;
 
 /// Where a panic happened and how it got there, to compare with the next one.
-/// Only `at` is ever sent. The calls are part of it, so a caught panic does
-/// not hide one at the same line that came another way and ended the app. The
-/// thread is not: a job that starts a new one each time would never repeat,
-/// and a worker already differs from the main thread by its calls.
+/// It stays in the local record; a row holds `public_place` at most. The calls
+/// are part of it, so a caught panic does not hide one at the same line that
+/// came another way and ended the app. The thread is not: a job that starts a
+/// new one each time would never repeat, and a worker already differs from the
+/// main thread by its calls.
 #[derive(PartialEq)]
 struct Place {
     at: Option<String>,
@@ -57,39 +58,33 @@ impl Recent {
     }
 }
 
-/// The path as a record may name it: a file of our own source as the compiler
-/// has it, one of a dependency from its crate on. What stands before that names
-/// folders of the machine that built the program.
-fn source_file(file: &str) -> String {
-    let file = if !file.starts_with('/') {
-        file
-    } else if let Some(src) = file.rfind("/src/") {
-        &file[file[..src].rfind('/').map_or(0, |slash| slash + 1)..]
-    } else {
-        file.rsplit('/').next().unwrap_or(file)
+/// The place as other programs may see it: our own source, which the compiler
+/// names by a relative path, and the standard library from its crate on. Any
+/// other path, such as a dependency's, starts with folders of the machine that
+/// built the program, and nothing in it says for certain where those end. It
+/// has no public place.
+fn public_place(at: &str) -> Option<String> {
+    let at = match at.strip_prefix("/rustc/") {
+        Some(rest) => rest.split_once("/library/")?.1,
+        None => at,
     };
-    let file: String = file
-        .chars()
-        .map(|ch| if source_char(ch) { ch } else { '-' })
-        .collect();
-    file[file.len().saturating_sub(PATH_MAX)..]
-        .trim_start_matches('/')
-        .to_owned()
+    is_public_place(at).then(|| at.to_owned())
 }
 
-fn source_char(ch: char) -> bool {
-    ch.is_ascii_alphanumeric() || "-_.+/".contains(ch)
-}
-
-/// True for `file:line:column` as the hook writes it, so that a changed record
-/// can't carry other text to the Bus.
-fn is_source_place(at: &str) -> bool {
+/// True for `file.rs:line:column` with a plain relative path. Checked again
+/// when the record is read, so that a changed one can't carry other text.
+fn is_public_place(at: &str) -> bool {
     let mut parts = at.rsplitn(3, ':');
     let number = |part: Option<&str>| part.is_some_and(|n| n.parse::<u32>().is_ok());
     number(parts.next())
         && number(parts.next())
         && parts.next().is_some_and(|file| {
-            file.len() <= PATH_MAX && !file.starts_with('/') && file.chars().all(source_char)
+            file.len() <= PATH_MAX
+                && file.ends_with(".rs")
+                && file.split('/').all(|part| !part.is_empty() && part != "..")
+                && file
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.+/".contains(&b))
         })
 }
 
@@ -136,10 +131,10 @@ fn record(app: &str, hostname: &str, place: &Place) -> Value {
     let now = datetime::Utc::now();
     let seq = next_sequence(now.timestamp_micros());
     let mut data = json!({"pid":std::process::id()});
-    if let Some(at) = &place.at {
+    if let Some(at) = place.at.as_deref().and_then(public_place) {
         data["at"] = json!(at);
     }
-    json!({"message":"<redacted>","backtrace":place.trace,
+    json!({"message":"<redacted>","at":place.at,"backtrace":place.trace,
         "row":{"ts_utc":now.to_rfc3339(),
             "node":sanitise_hostname(hostname),
             "source":app,"seq":seq,"kind":"crash",
@@ -165,9 +160,7 @@ pub fn install(app: &str) {
         // Do not chain the default hook: it prints the unredacted panic payload.
         std::panic::set_hook(Box::new(move |info| {
             let place = Place {
-                at: info
-                    .location()
-                    .map(|l| format!("{}:{}:{}", source_file(l.file()), l.line(), l.column())),
+                at: info.location().map(ToString::to_string),
                 trace: std::backtrace::Backtrace::force_capture().to_string(),
             };
             let recent = || RECENT.lock().unwrap_or_else(|e| e.into_inner());
@@ -269,10 +262,10 @@ fn project(app: &str, row: &Value) -> Option<Value> {
         return None;
     }
     let mut data = json!({"pid":pid});
-    // Older records have no place.
+    // Older records have none, nor has a path without a public place.
     let at = &row["data"]["at"];
     if !at.is_null() {
-        data["at"] = json!(at.as_str().filter(|at| is_source_place(at))?);
+        data["at"] = json!(at.as_str().filter(|at| is_public_place(at))?);
     }
     Some(
         json!({"ts_utc":ts,"node":node,"source":app,"seq":seq,"kind":"crash",
@@ -297,38 +290,46 @@ mod tests {
     }
 
     #[test]
-    fn a_place_names_the_source_and_not_the_build_machine() {
-        let long = format!("libraries/{}.rs", "é".repeat(300));
-        let tail = format!("{}.rs", "-".repeat(PATH_MAX - 3));
-        for (file, expected) in [
+    fn a_row_names_known_source_and_the_local_record_the_full_place() {
+        let longest = format!("{}.rs", "a".repeat(PATH_MAX - 3));
+        let too_long = format!("a{longest}");
+        for (file, public) in [
+            ("libraries/viu/src/run.rs", Some("libraries/viu/src/run.rs")),
             (
-                "libraries/viu/src/app_crash.rs",
-                "libraries/viu/src/app_crash.rs",
-            ),
-            (
-                "/home/user/.cargo/registry/src/index.crates.io-1949/taffy-0.15.1/src/compute/mod.rs",
-                "taffy-0.15.1/src/compute/mod.rs",
+                "/home/user/.cargo/registry/src/index.crates.io-1949/taffy-0.15.1/src/compute/src/mod.rs",
+                None,
             ),
             (
                 "/home/user/.cargo/git/checkouts/rio-0db7/932c1a7/corcovado/src/sys/dlsym.rs",
-                "corcovado/src/sys/dlsym.rs",
+                None,
             ),
             (
                 "/rustc/20ddd017/library/core/src/option.rs",
-                "core/src/option.rs",
+                Some("core/src/option.rs"),
             ),
-            ("/home/user/build/generated.rs", "generated.rs"),
-            ("<a macro>", "-a-macro-"),
-            (long.as_str(), tail.as_str()),
+            (
+                "/home/user/.rustup/toolchains/stable/lib/rustlib/src/rust/library/alloc/src/vec/mod.rs",
+                None,
+            ),
+            (longest.as_str(), Some(longest.as_str())),
+            (too_long.as_str(), None),
+            ("/home/user/src/private-client/secret.rs", None),
+            ("/home/user/rustc/1/library/private.rs", None),
+            ("../private/src/lib.rs", None),
+            ("libraries/a private name.rs", None),
+            ("", None),
         ] {
-            assert_eq!(source_file(file), expected);
+            let at = format!("{file}:12:5");
             let place = Place {
-                at: Some(format!("{expected}:12:5")),
+                at: Some(at.clone()),
                 ..unplaced("")
             };
             let value = record("example", "desk.example", &place);
+            assert_eq!(value["at"], at);
             let row = project("example", &value["row"]).unwrap();
-            assert_eq!(row["data"]["at"], format!("{expected}:12:5"));
+            assert_eq!(row, value["row"]);
+            let public = public.map(|file| format!("{file}:12:5"));
+            assert_eq!(row["data"]["at"].as_str(), public.as_deref());
         }
     }
 
@@ -418,10 +419,13 @@ mod tests {
             ("/row/data", json!({"pid":1,"at":"a private note:1:1"})),
             ("/row/data", json!({"pid":1,"at":"/home/user/src/a.rs:1:1"})),
             ("/row/data", json!({"pid":1,"at":"src/a.rs"})),
+            ("/row/data", json!({"pid":1,"at":"src/a.rs:private:1"})),
+            ("/row/data", json!({"pid":1,"at":"src/a.rs:1:4294967296"})),
+            ("/row/data", json!({"pid":1,"at":"notes/private.txt:1:1"})),
             ("/row/data", json!({"pid":1,"at":["src/a.rs:1:1"]})),
             (
                 "/row/data",
-                json!({"pid":1,"at":format!("{}:1:1", "a".repeat(PATH_MAX + 1))}),
+                json!({"pid":1,"at":format!("{}.rs:1:1", "a".repeat(PATH_MAX))}),
             ),
         ];
         for (i, (field, bad)) in invalid.into_iter().enumerate() {
@@ -541,9 +545,18 @@ mod tests {
             if app == "example" {
                 let pending = pending_in(app, &crashes);
                 assert_eq!(pending.len(), 2);
+                // The line and column of `fail` above, found in this file.
+                let (line, column) = include_str!("app_crash.rs")
+                    .lines()
+                    .enumerate()
+                    .find_map(|(i, text)| {
+                        (text.trim() == r#"panic!("{PAYLOAD}")"#)
+                            .then(|| (i + 1, text.find("panic!").unwrap() + 1))
+                    })
+                    .unwrap();
+                let at = format!("libraries/viu/src/app_crash.rs:{line}:{column}");
                 for (_, row) in &pending {
-                    let at = row["data"]["at"].as_str().unwrap();
-                    assert!(at.starts_with("libraries/viu/src/app_crash.rs:"), "{at}");
+                    assert_eq!(row["data"]["at"], at);
                 }
                 let value: Value =
                     serde_json::from_slice(&std::fs::read(&pending[0].0).unwrap()).unwrap();
