@@ -1,4 +1,4 @@
--- version: 0.1.0
+-- version: 0.2.0
 -- The toast: notifyd's notifications in the top right corner, on the host's
 -- toast seat (shell.toast.show/hide), which never takes keyboard focus and
 -- never competes with a dialog. A question (a notification with buttons)
@@ -7,6 +7,7 @@
 -- then the toast hides (it stays on the Notifications page).
 -- A button answers through notify.action; × dismisses a question
 -- (notify.dismiss, never an answer) and only hides a non-critical passive one.
+-- A click anywhere else on the card opens the Notifications panel with it first.
 $LIB = env("SCENES_LIB", env("XDG_DATA_HOME", env("HOME") .. "/.local/share") .. "/mix/scenes/lib")
 $r = require($LIB .. "/runtime.mix")
 $p = require($LIB .. "/plain.mix")
@@ -306,6 +307,21 @@ fn press($index, $now = time(), $input = "bus")
   schedule()
   if $out.rc == 15 then return {ok: true, rc: 0, value: {}} end
   return $out
+end
+
+-- The refresh after the panel's change hands this card over (notes.feature).
+-- open, not toggle: a second click must not close the panel again.
+fn open_notes($output = nil, $now = time())
+  if $state.shown_id < 1 then return $r.failure("not_shown", "no notification is showing") end
+  -- As for a button: the card may have just replaced the one aimed at.
+  if $now < $state.settle_until then return {ok: true, rc: 0, value: {ignored: "settling"}} end
+  $args = {name: "notes"}
+  if $output != nil then $args.output = $output end
+  return $r.call($ctx.loader, "scenes.open", $args)
+end
+
+on toast.open async
+  $r.respond(open_notes($r.event_args($event).output))
 end
 
 on toast.press0 async
