@@ -24,7 +24,9 @@ end
 fn clipboard_picture($folder,$primary,$token)
   if env("WAYLAND_DISPLAY","")=="" or which("wl-paste")==nil then return nil end
   $listed=run_argv(paste_argv($primary,["--list-types"]),{timeout:5,max_output:65536})
-  if not $listed.ok then return nil end
+  -- wl-paste answers 1 when nothing is copied; anything else is a real failure.
+  if $listed.exit_code==1 then return nil end
+  if not $listed.ok then raise("READ","The clipboard did not answer") end
   $types=split($listed.stdout,"\n");$mime=$files.image_type($types)
   if $mime==nil or contains($types,"x-kde-passwordManagerHint") then return nil end
   $path=path_join($folder,"picture-"..$token.."."..$files.IMAGES[$mime])
