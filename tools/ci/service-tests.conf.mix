@@ -8,5 +8,6 @@ selections: [
   {service: "exportd", pattern: "services/exportd/tests/cosmic_export_test.mix"},
   {service: "exportd", pattern: "services/exportd/tests/cosmic_test.mix"},
   {service: "exportd", pattern: "services/exportd/tests/gtkqt_test.mix"},
+  {service: "maild", pattern: "services/maild/tests/neighbour/neighbour_file_test.mix"},
   {service: "notifyd", pattern: "services/notifyd/tests/notify_test.mix"},
 ]

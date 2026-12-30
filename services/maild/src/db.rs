@@ -96,6 +96,7 @@ fn weak_eq(tag: &str, current: &str) -> bool {
 pub enum UpsertOutcome {
     Created(uuid::Uuid),
     Updated(uuid::Uuid),
+    Unchanged,
     /// An `If-Match`/`If-None-Match` guard failed → 412.
     PreconditionFailed,
     /// The target collection doesn't exist for this account → 404.
@@ -119,6 +120,8 @@ pub struct Db {
     pub migration: Arc<tokio::sync::Semaphore>,
     pub conn: Arc<Mutex<Connection>>,
     pub(crate) queue_wake: Arc<tokio::sync::Notify>,
+    pub(crate) scheduled_wake: Arc<tokio::sync::Notify>,
+    pub(crate) scheduled_max_size: usize,
     pub blob_dir: std::path::PathBuf,
     pub sieve_external_domains: Arc<Vec<String>>,
     pub sieve_vacation_external: bool,
@@ -146,6 +149,8 @@ impl Db {
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             queue_wake: Default::default(),
+            scheduled_wake: Default::default(),
+            scheduled_max_size: 25 * 1024 * 1024,
             migration: Arc::new(tokio::sync::Semaphore::new(1)),
             blob_dir,
             sieve_external_domains: Arc::new(Vec::new()),
@@ -377,7 +382,9 @@ impl Db {
                      ALTER TABLE dav_contact_moves_multi RENAME TO dav_contact_moves;",
                 )?;
             }
+            contact::migrate_carddav(&tx)?;
             tx.commit()?;
+            contact::recover_legacy_cards(&mut conn)?;
             // (email-2FA): per-account opt-in second-factor flag. Pre-existing
             // accounts tables lack the column, so the COALESCE(mfa_enabled, 0)
             // SELECTs in props/accounts.rs would fail without it; an additive
@@ -628,6 +635,57 @@ CREATE TABLE IF NOT EXISTS calendar_events (
 
 CREATE INDEX IF NOT EXISTS idx_events_account ON calendar_events (account_id);
 CREATE INDEX IF NOT EXISTS idx_events_range ON calendar_events (calendar_id, start_dt, end_dt);
+CREATE INDEX IF NOT EXISTS idx_calendar_event_get ON calendar_events (account_id, start_dt, id);
+
+CREATE TABLE IF NOT EXISTS calendar_dav_etag (
+    event_id TEXT PRIMARY KEY REFERENCES calendar_events(id) ON DELETE CASCADE,
+    etag TEXT NOT NULL
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS calendar_item_kind_set (
+    calendar_id TEXT PRIMARY KEY REFERENCES calendars(id) ON DELETE CASCADE,
+    kinds INTEGER NOT NULL
+);
+
+-- Rebuildable calendar indexes. The source document and DAV revision stay in calendar_events.
+CREATE TABLE IF NOT EXISTS calendar_item_window (
+    account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+    generation INTEGER NOT NULL,
+    zone_data TEXT NOT NULL,
+    begin_at INTEGER NOT NULL,
+    end_at INTEGER NOT NULL,
+    scan_after TEXT NOT NULL DEFAULT '',
+    ready INTEGER NOT NULL DEFAULT 0,
+    max_duration INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS calendar_item_index (
+    event_id TEXT PRIMARY KEY REFERENCES calendar_events(id) ON DELETE CASCADE,
+    generation INTEGER NOT NULL,
+    expansion TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_calendar_item_expansion
+    ON calendar_item_index(generation, expansion, event_id);
+CREATE TABLE IF NOT EXISTS calendar_item_occurrence (
+    event_id TEXT NOT NULL REFERENCES calendar_events(id) ON DELETE CASCADE,
+    original TEXT NOT NULL,
+    account_id INTEGER NOT NULL,
+    generation INTEGER NOT NULL,
+    calendar_id TEXT NOT NULL,
+    instant INTEGER NOT NULL,
+    end_at INTEGER NOT NULL,
+    PRIMARY KEY(event_id, original)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_calendar_item_instant
+    ON calendar_item_occurrence(account_id, generation, instant, event_id, original, end_at, calendar_id);
+CREATE TABLE IF NOT EXISTS calendar_item_person (
+    event_id TEXT NOT NULL REFERENCES calendar_events(id) ON DELETE CASCADE,
+    address TEXT NOT NULL,
+    account_id INTEGER NOT NULL,
+    PRIMARY KEY(event_id, address)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_calendar_item_person
+    ON calendar_item_person(account_id, address, event_id);
+CREATE INDEX IF NOT EXISTS idx_calendar_item_rebuild ON calendar_events(account_id, id);
 
 -- addressbooks
 CREATE TABLE IF NOT EXISTS addressbooks (
@@ -714,6 +772,80 @@ CREATE TABLE IF NOT EXISTS email_submissions (
 
 CREATE INDEX IF NOT EXISTS idx_submissions_account ON email_submissions (account_id);
 CREATE INDEX IF NOT EXISTS idx_submissions_created ON email_submissions (created_at);
+
+CREATE TABLE IF NOT EXISTS scheduled_submissions (
+    id TEXT PRIMARY KEY REFERENCES email_submissions(id) ON DELETE CASCADE,
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    due_ms INTEGER NOT NULL,
+    snapshot BLOB,
+    filing TEXT NOT NULL,
+    parameters TEXT NOT NULL,
+    thread_id TEXT NOT NULL,
+    phase TEXT NOT NULL DEFAULT 'held',
+    hold_reason TEXT,
+    filing_pending INTEGER NOT NULL DEFAULT 0,
+    filing_retry_ms INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_scheduled_due ON scheduled_submissions(due_ms,id)
+    WHERE phase='held' AND hold_reason IS NULL;
+CREATE INDEX IF NOT EXISTS idx_scheduled_account ON scheduled_submissions(account_id,phase);
+CREATE INDEX IF NOT EXISTS idx_scheduled_filing ON scheduled_submissions(filing_retry_ms,id)
+    WHERE filing_pending=1;
+
+-- Payload lifetime follows the existing queue, including operator cancellation.
+CREATE TABLE IF NOT EXISTS scheduled_queue_payloads (
+    id TEXT PRIMARY KEY,
+    data BLOB NOT NULL,
+    owner_account_id INTEGER,
+    source_queue_id INTEGER REFERENCES smtp_queue(id) ON DELETE SET NULL
+);
+CREATE INDEX IF NOT EXISTS idx_scheduled_redirect_source ON scheduled_queue_payloads(source_queue_id);
+CREATE INDEX IF NOT EXISTS idx_scheduled_payload_owner ON scheduled_queue_payloads(owner_account_id);
+CREATE TABLE IF NOT EXISTS scheduled_queue_links (
+    queue_id INTEGER PRIMARY KEY REFERENCES smtp_queue(id) ON DELETE CASCADE,
+    payload_id TEXT NOT NULL REFERENCES scheduled_queue_payloads(id)
+);
+CREATE INDEX IF NOT EXISTS idx_scheduled_queue_payload ON scheduled_queue_links(payload_id);
+CREATE TRIGGER IF NOT EXISTS scheduled_queue_retired
+AFTER DELETE ON scheduled_queue_links
+BEGIN
+    DELETE FROM scheduled_queue_payloads WHERE id=OLD.payload_id AND source_queue_id IS NULL
+        AND NOT EXISTS(SELECT 1 FROM scheduled_submissions WHERE id=OLD.payload_id AND filing_pending=1)
+        AND NOT EXISTS(SELECT 1 FROM scheduled_queue_links WHERE payload_id=OLD.payload_id);
+END;
+CREATE TRIGGER IF NOT EXISTS scheduled_filing_owner_deleted
+AFTER DELETE ON scheduled_submissions
+WHEN OLD.filing_pending=1
+BEGIN
+    DELETE FROM scheduled_queue_payloads WHERE id=OLD.id
+        AND NOT EXISTS(SELECT 1 FROM scheduled_queue_links WHERE payload_id=OLD.id);
+END;
+CREATE TRIGGER IF NOT EXISTS scheduled_redirect_source_retired
+AFTER UPDATE OF source_queue_id ON scheduled_queue_payloads
+WHEN NEW.source_queue_id IS NULL
+BEGIN
+    DELETE FROM scheduled_queue_payloads WHERE id=NEW.id
+        AND NOT EXISTS(SELECT 1 FROM scheduled_queue_links WHERE payload_id=NEW.id);
+END;
+
+CREATE TABLE IF NOT EXISTS scheduled_submission_history (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL,
+    action TEXT NOT NULL,
+    at_ms INTEGER NOT NULL,
+    due_ms INTEGER NOT NULL,
+    reason TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_scheduled_history_age ON scheduled_submission_history(at_ms);
+CREATE INDEX IF NOT EXISTS idx_scheduled_history_submission ON scheduled_submission_history(id,at_ms);
+
+CREATE TRIGGER IF NOT EXISTS scheduled_account_deleted
+BEFORE DELETE ON accounts
+BEGIN
+    INSERT INTO scheduled_submission_history(id,action,at_ms,due_ms,reason)
+        SELECT id,'stopped',unixepoch()*1000,due_ms,'account deleted'
+        FROM scheduled_submissions WHERE account_id=OLD.id AND phase='held';
+END;
 
 -- vacation_responses — JMAP VacationResponse (RFC 8621 §8)
 CREATE TABLE IF NOT EXISTS vacation_responses (

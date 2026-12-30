@@ -10,6 +10,7 @@ const WAITING_MS: i64 = 10_000;
 pub(crate) struct ChatRow {
     pub peer_key: String,
     pub previous_address: Option<String>,
+    pub addresses: PairAddresses,
     pub row: Value,
 }
 
@@ -18,6 +19,7 @@ pub(crate) struct ChatRows {
     pub rows: Vec<ChatRow>,
     pub missing: Vec<String>,
     pub peer_keys: Vec<String>,
+    pub alias_pairs: Vec<(String, PairAddresses)>,
 }
 
 #[derive(Clone, Copy)]
@@ -127,16 +129,18 @@ pub(super) fn chat_row(
         archived,
         starred,
         started,
+        addresses,
     )) = db
         .prepare_cached(
-            "SELECT kind,peer_key,topic,last_seq,newest_seq,unread,muted,archived_seq,starred,started_at
+            "SELECT kind,peer_key,topic,last_seq,newest_seq,unread,muted,archived_seq,starred,started_at,
+                    my_address,peer_address
              FROM mail_chats WHERE chat_id=?1",
         )
         .map_err(sql)?
         .query_row([id], |r| {
             Ok((
                 r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
+                mailbox_key(r.get(1)?),
                 r.get::<_, String>(2)?,
                 r.get::<_, i64>(3)?,
                 r.get(4)?,
@@ -145,6 +149,10 @@ pub(super) fn chat_row(
                 r.get::<_, i64>(7)?,
                 r.get::<_, bool>(8)?,
                 r.get::<_, i64>(9)?,
+                PairAddresses {
+                    mine: r.get(10)?,
+                    theirs: r.get(11)?,
+                },
             ))
         })
         .optional()
@@ -204,6 +212,7 @@ pub(super) fn chat_row(
     Ok(Some(ChatRow {
         peer_key,
         previous_address,
+        addresses,
         row,
     }))
 }
@@ -242,7 +251,7 @@ impl SqliteMailStore {
         account: AccountId,
         ids: Option<Vec<String>>,
     ) -> Result<ChatRows> {
-        let (revision, rows, missing, peer_keys) = self.read_chat(account, |db| {
+        let (revision, rows, missing, peer_keys, alias_pairs) = self.read_chat(account, |db| {
             let ids = match &ids {
                 Some(ids) => ids.clone(),
                 None => db
@@ -262,13 +271,41 @@ impl SqliteMailStore {
                 }
             }
             let peer_keys = db
-                .prepare_cached("SELECT DISTINCT CASE WHEN kind='group' THEN ':'||chat_id ELSE peer_key END AS k FROM mail_chats ORDER BY k")
+                .prepare_cached(
+                    "SELECT DISTINCT CASE WHEN kind='group' THEN ':'||chat_id ELSE peer_key END AS k
+                     FROM mail_chats WHERE my_address IS NULL AND peer_address IS NULL ORDER BY k",
+                )
                 .map_err(sql)?
                 .query_map([], |r| r.get(0))
                 .map_err(sql)?
                 .collect::<rusqlite::Result<Vec<_>>>()
                 .map_err(sql)?;
-            Ok((Some(chat_revision(db)?), rows, missing, peer_keys))
+            let alias_pairs = db
+                .prepare_cached(
+                    "SELECT DISTINCT peer_key,my_address,peer_address FROM mail_chats
+                     WHERE my_address IS NOT NULL OR peer_address IS NOT NULL
+                     ORDER BY peer_key,my_address,peer_address",
+                )
+                .map_err(sql)?
+                .query_map([], |r| {
+                    Ok((
+                        mailbox_key(r.get(0)?),
+                        PairAddresses {
+                            mine: r.get(1)?,
+                            theirs: r.get(2)?,
+                        },
+                    ))
+                })
+                .map_err(sql)?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(sql)?;
+            Ok((
+                Some(chat_revision(db)?),
+                rows,
+                missing,
+                peer_keys,
+                alias_pairs,
+            ))
         })?;
         let missing = if revision.is_none() {
             ids.unwrap_or_default()
@@ -280,6 +317,7 @@ impl SqliteMailStore {
             rows,
             missing,
             peer_keys,
+            alias_pairs,
         })
     }
 
@@ -287,13 +325,22 @@ impl SqliteMailStore {
         &self,
         account: AccountId,
         peer_key: &str,
+        addresses: &PairAddresses,
     ) -> Result<Option<String>> {
         Ok(self.read_chat(account, |db| {
             db.prepare_cached(
-                "SELECT chat_id FROM mail_chats WHERE kind='pair' AND topic='' AND peer_key=?1",
+                "SELECT chat_id FROM mail_chats WHERE kind='pair' AND topic='' AND peer_key=?1
+                 AND COALESCE(my_address,'')=?2 AND COALESCE(peer_address,'')=?3",
             )
             .map_err(sql)?
-            .query_row([peer_key], |r| r.get(0))
+            .query_row(
+                params![
+                    stored_peer_key(peer_key, addresses).as_ref(),
+                    addresses.mine.as_deref().unwrap_or_default(),
+                    addresses.theirs.as_deref().unwrap_or_default()
+                ],
+                |r| r.get(0),
+            )
             .optional()
             .map_err(sql)
         })?)
@@ -308,7 +355,23 @@ impl SqliteMailStore {
         decorate: impl Fn(&rusqlite::Connection, i64, &mut Value) -> mds::Result<()>,
     ) -> Result<Option<Value>> {
         Ok(self.read_chat(account, |db| {
-            let Some(last) = last_seq(db, id)? else {
+            let Some((last, addresses)) = db
+                .prepare_cached(
+                    "SELECT last_seq,my_address,peer_address FROM mail_chats WHERE chat_id=?1",
+                )
+                .map_err(sql)?
+                .query_row([id], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        PairAddresses {
+                            mine: r.get(1)?,
+                            theirs: r.get(2)?,
+                        },
+                    ))
+                })
+                .optional()
+                .map_err(sql)?
+            else {
                 return Ok(None);
             };
             let (range, order, boundary) = match window {
@@ -346,13 +409,25 @@ impl SqliteMailStore {
                     .body_text(0)
                     .ok_or_else(|| mds::Error::Other("missing chat text".into()))?;
                 let seq: i64 = row.get(0).map_err(sql)?;
+                let mine: bool = row.get(3).map_err(sql)?;
                 let mut line = json!({
                     "seq": seq, "lineId": row.get::<_, String>(1).map_err(sql)?,
                     "id": row.get::<_, String>(2).map_err(sql)?,
-                    "mine": row.get::<_, bool>(3).map_err(sql)?,
+                    "mine": mine,
                     "state": row.get::<_, LineState>(4).map_err(sql)?,
                     "at": utc_date(row.get(5).map_err(sql)?), "text": body,
                 });
+                if addresses != PairAddresses::default() {
+                    let (from, to) = if mine {
+                        (&addresses.mine, &addresses.theirs)
+                    } else {
+                        (&addresses.theirs, &addresses.mine)
+                    };
+                    let envelope = crate::jmap::email::build_envelope(&message);
+                    line["from"] =
+                        json!({"email":from.as_ref().unwrap_or(&envelope.from),"name":null});
+                    line["to"] = json!({"email":to.as_ref().or(envelope.to.first()),"name":null});
+                }
                 let files = files::of_line(db, id, seq)?;
                 if !files.is_empty() {
                     line["files"] = files::entries(&files);
@@ -381,13 +456,14 @@ impl SqliteMailStore {
         &self,
         account: AccountId,
         chat: &Chat,
-        sender_key: &str,
         line_id: &str,
     ) -> Result<bool> {
         Ok(self.read_chat(account, |db| {
             let owner = db.query_row(
-                "SELECT peer_key=?2 AND topic=?3 AND kind='pair' FROM mail_chats WHERE chat_id=?1",
-                params![chat.id,sender_key,chat.topic], |row| row.get::<_, bool>(0),
+                "SELECT peer_key=?2 AND topic=?3 AND kind='pair' AND my_address IS ?4 AND peer_address IS ?5
+                 FROM mail_chats WHERE chat_id=?1",
+                params![chat.id,chat.stored_peer_key().as_ref(),chat.topic,chat.addresses.mine,chat.addresses.theirs],
+                |row| row.get::<_, bool>(0),
             ).optional().map_err(sql)?;
             match owner {
                 None => Ok(false),

@@ -109,6 +109,7 @@ pub struct BuiltMaild {
     _rule_stats_flush_handle: JoinHandle<()>,
     /// The membership-retention sweep loop (Junk/Trash age-trim).
     _retention_handle: JoinHandle<()>,
+    _scheduled_task: BackgroundTask,
     _overrides_runtime: Arc<::props::runtime::Runtime>,
     _engine_config_runtime: Arc<::props::runtime::Runtime>,
     // Held so the `maild.retention` namespace stays registered for the
@@ -129,13 +130,13 @@ pub struct BuiltMaild {
     /// this to `logging::props::attach` so an operator's
     /// `props.set maild.log { level: "debug" }` swaps the live filter.
     log_runtime: logging::props::LogNamespace,
-    _bus_task: Option<BusTask>,
+    _bus_task: Option<BackgroundTask>,
 }
 
 // Cancelling the session drops its transfer JoinSet, aborting lane work. Keep
 // this guard on the private field so public BuiltMaild fields remain movable.
-struct BusTask(JoinHandle<()>);
-impl Drop for BusTask {
+struct BackgroundTask(JoinHandle<()>);
+impl Drop for BackgroundTask {
     fn drop(&mut self) {
         self.0.abort();
     }
@@ -197,6 +198,7 @@ pub async fn build_runtime_with_sockets(
     let started_at = std::time::Instant::now();
 
     let mut database = db::Db::connect(&cfg.database_path, &cfg.blob_dir).await?;
+    database.scheduled_max_size = cfg.max_message_size.unwrap_or(25 * 1024 * 1024);
     database.sieve_external_domains = Arc::new(cfg.sieve_external_domains.clone());
     database.inbound_filter = cfg.inbound_filter.clone();
     database.sieve_vacation_external = cfg.sieve_vacation_external;
@@ -296,9 +298,10 @@ pub async fn build_runtime_with_sockets(
     mailstore.max_message_size = cfg.max_message_size.unwrap_or(mailstore.max_message_size);
     let mailstore = Arc::new(mailstore);
     let pending_groups = mailstore.upgrade_chats()?;
+    mailstore.start_address_index();
     tracing::info!(mds_dir = %cfg.mds_dir, "MailStore opened");
 
-    let _expiry_handle = mailstore::expiry::ExpiryWorker::new(mds.clone()).spawn();
+    let _expiry_handle = mailstore::expiry::ExpiryWorker::new(mds.clone()).spawn(database.clone());
     tracing::info!("upload-staging expiry worker started");
 
     // IMAP junk-boundary retrain drain. `move_message`/`copy_message`
@@ -359,6 +362,7 @@ pub async fn build_runtime_with_sockets(
         overrides_runtime.clone(),
         aliases_store_lock.clone(),
         vtoken_store.clone(),
+        database.scheduled_wake.clone(),
     )?;
     accounts_store_lock
         .set(accounts_runtime.store().clone())
@@ -684,7 +688,7 @@ pub async fn build_runtime_with_sockets(
     // `BuiltMaild::tls_state()` returns.
     let tls_state_for_built = tls_state.clone();
     let _bus_task = if opts.enable_bus {
-        Some(BusTask(tokio::spawn(bus::run(
+        Some(BackgroundTask(tokio::spawn(bus::run(
             rule_engine.clone(),
             rule_stats.clone(),
             classifier.clone(),
@@ -806,6 +810,7 @@ pub async fn build_runtime_with_sockets(
         aliases_runtime: aliases_runtime.clone(),
         jmap_activity,
     });
+    let _scheduled_task = BackgroundTask(jmap::submission::scheduled::spawn(app_state.clone())?);
 
     // `allow_headers(Any)` emits `Access-Control-Allow-Headers: *`, which
     // by the Fetch spec does NOT authorise the `Authorization` header —
@@ -883,6 +888,7 @@ pub async fn build_runtime_with_sockets(
         _retrain_handle,
         _rule_stats_flush_handle,
         _retention_handle,
+        _scheduled_task,
         _overrides_runtime: overrides_runtime,
         _engine_config_runtime: engine_config_runtime,
         _retention_runtime: retention_runtime,

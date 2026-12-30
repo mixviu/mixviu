@@ -228,7 +228,16 @@ pub async fn session(State(state): State<Arc<AppState>>, headers: HeaderMap) -> 
     };
     let may_send_chat = session_chat_permission(&state, &account).await;
     let base_url = session_base_url(&state, &headers);
+    let store = state.mailstore.clone();
+    let people = tokio::task::spawn_blocking(move || store.people_ready(account_id))
+        .await
+        .unwrap_or(false);
     let mut session = session_document(account_id, account.email, base_url, may_send_chat);
+    if people && let Some(own) = session.accounts.get_mut(&account_id.to_string()) {
+        own.account_capabilities
+            .get_mut(chat::PROPERTY)
+            .expect("account chat capability")["people"] = serde_json::json!(true);
+    }
     // Live advice like the sending policy, so not in the state token either.
     if let Some(files) = state.mailstore.files()
         && files.offered().await
@@ -258,6 +267,22 @@ fn session_document(
     username: String,
     base_url: &str,
     may_send_chat: bool,
+) -> Session {
+    session_document_at(
+        account_id,
+        username,
+        base_url,
+        may_send_chat,
+        datetime::Utc::now().timestamp(),
+    )
+}
+
+fn session_document_at(
+    account_id: i32,
+    username: String,
+    base_url: &str,
+    may_send_chat: bool,
+    now: i64,
 ) -> Session {
     let acct = account_id.to_string();
     let mut capabilities = HashMap::new();
@@ -296,8 +321,13 @@ fn session_document(
     account_caps.insert(
         CAPABILITY_SUBMISSION.into(),
         serde_json::json!({
-            "maxDelayedSend": 0,
-            "submissionExtensions": {},
+            "maxDelayedSend": submission::scheduled::MAX_DELAY,
+            "submissionExtensions": {"FUTURERELEASE": [
+                submission::scheduled::MAX_DELAY.to_string(),
+                submission::scheduled::utc_date(
+                    (now + submission::scheduled::MAX_DELAY).div_euclid(86_400) * 86_400_000
+                ),
+            ]},
         }),
     );
     account_caps.insert(
@@ -305,6 +335,12 @@ fn session_document(
         serde_json::json!({
             "maxSizeContactCard": db::contact::MAX_CARD_BYTES,
             "maxSizeContactMedia": contact_card::MAX_MEDIA_BYTES,
+            "maxSizeCalendarItem": davproto::ical::MAX_ITEM_BYTES,
+            "maxCalendarComponents": davproto::ical::MAX_COMPONENTS,
+            "maxCalendarGuests": davproto::ical::MAX_GUESTS,
+            "maxCalendarAlarms": davproto::ical::MAX_ALARMS,
+            "maxCalendarRecurrenceDates": davproto::ical::MAX_RECURRENCE_DATES,
+            "maxCalendarOccurrences": crate::calendar_occurrence::MAX_OCCURRENCES,
         }),
     );
     account_caps.insert(
@@ -361,6 +397,37 @@ fn session_document(
         ),
         state: state_val,
     }
+}
+
+#[cfg(test)]
+#[test]
+fn future_release_session_state_is_stable_within_utc_day() {
+    let now = 1_800_000_001;
+    let first = session_document_at(
+        1,
+        "alice@example.com".into(),
+        "https://example.com",
+        false,
+        now,
+    );
+    let second = session_document_at(
+        1,
+        "alice@example.com".into(),
+        "https://example.com",
+        false,
+        now + 1,
+    );
+    assert_eq!(first.state, second.state);
+    let caps = &first.accounts["1"].account_capabilities[CAPABILITY_SUBMISSION];
+    let advertised = caps["submissionExtensions"]["FUTURERELEASE"][1]
+        .as_str()
+        .unwrap();
+    let limit = datetime::DateTime::parse_from_rfc3339(advertised)
+        .unwrap()
+        .timestamp();
+    assert_eq!(limit % 86_400, 0);
+    let actual = now + submission::scheduled::MAX_DELAY;
+    assert!(limit <= actual && actual - limit < 86_400);
 }
 
 fn session_state(
@@ -589,6 +656,7 @@ async fn dispatch(
     match method {
         "Core/echo" => Ok(args),
 
+        "Chat/people" => chat::people(db, mailstore, aliases_runtime, account_id, args).await,
         method if method.starts_with("Chat/") => {
             chat::call(db, mailstore, domains_runtime, account_id, method, args).await
         }
@@ -610,6 +678,7 @@ async fn dispatch(
         "Thread/changes" => thread::changes(db, account_id, args).await,
 
         "EmailSubmission/get" => submission::get(db, account_id, args).await,
+        "EmailSubmission/query" => submission::scheduled::query(db, account_id, args).await,
         "EmailSubmission/changes" => submission::changes(db, account_id, args).await,
 
         "Identity/get" => {
@@ -1573,7 +1642,7 @@ mod push_tests {
         );
         assert_eq!(
             document["accounts"][account.to_string()]["accountCapabilities"][chat::PROPERTY],
-            json!({"maySend":true,"groupMembers":6})
+            json!({"maySend":true,"groupMembers":6,"people":true})
         );
 
         chat::create(
@@ -1624,7 +1693,7 @@ mod push_tests {
         );
         assert_eq!(
             disabled["accounts"][account.to_string()]["accountCapabilities"][chat::PROPERTY],
-            json!({"maySend":false,"groupMembers":6})
+            json!({"maySend":false,"groupMembers":6,"people":true})
         );
         for using_chat in [false, true] {
             let using = if using_chat {
@@ -2222,6 +2291,7 @@ mod push_tests {
                 id: format!("20000000-0000-4000-8000-{:012x}", n % 200),
                 peer_key: keys[n % 200].clone(),
                 topic: String::new(),
+                addresses: Default::default(),
             };
             store
                 .file_chat_copy(
