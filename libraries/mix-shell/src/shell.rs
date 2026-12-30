@@ -245,8 +245,8 @@ pub fn classify_input_fns(
             // `nosuchcmd --x` (`--x` opens a Mix comment) and
             // `nosuchcmd | head -1` (PipeToExternal feeds the string's text
             // to `head`) all reported success for a command that does not
-            // exist. When the whole line is a pipeline of simple commands
-            // over an unfound bareword head — or the head is glued to a
+            // exist. When the first command is an unfound bareword with
+            // plain arguments, alone or before a `|` — or followed by a
             // `--option`, whatever follows, the Mix reading being a comment
             // — the shell's command-not-found (name on stderr, exit 127,
             // nothing on stdout) must win.
@@ -593,9 +593,10 @@ fn is_unfound_bareword_command(work: &str, functions: &HashSet<String>) -> bool 
     // `--` with anything after it opens a Mix comment — `nosuchcmd -- some
     // words` is how a person writes one, and stays Mix. `--` at the end of
     // the line keeps the command reading.
-    let comment = arguments.iter().enumerate().any(|(i, word)| {
-        word.bare == "--" && !word.quoted && (piped || i + 1 < arguments.len())
-    });
+    let comment = arguments
+        .iter()
+        .enumerate()
+        .any(|(i, word)| word.bare == "--" && !word.quoted && (piped || i + 1 < arguments.len()));
     !head.quoted
         && is_plain_identifier(&head.bare)
         && is_unfound_bareword(&head.bare, functions)
