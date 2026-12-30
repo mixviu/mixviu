@@ -16,7 +16,7 @@ use page::{Row, page, past_rows};
 
 pub(super) const MAX_ROWS: usize = 200;
 pub(super) const MAX_PEOPLE: usize = 50;
-// JSON can double each accepted address or text byte, before base64 encoding.
+// Allow JSON escaping for all 50 addresses and the 1024-byte text, then base64.
 const MAX_CURSOR: usize = 65_536;
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -245,6 +245,16 @@ struct AccountPage {
     held_ids: String,
 }
 
+fn chat_scope(conn: &rusqlite::Connection, query: &Query) -> Result<super::chat::item::ChatScope> {
+    super::chat::item::scope(
+        conn,
+        query.account,
+        &query.filter.person,
+        query.filter.text.as_deref(),
+        query.past && query.filter.shows(Kind::Chat),
+    )
+}
+
 fn read_accounts(conn: &rusqlite::Connection, query: &Query) -> Result<AccountPage> {
     let account = query.account;
     let person = serde_json::to_string(&query.filter.person)?;
@@ -276,13 +286,7 @@ fn read_accounts(conn: &rusqlite::Connection, query: &Query) -> Result<AccountPa
     };
     let ahead = events(ahead_events, true)?;
     let past = events(past_events, false)?;
-    let past_chats = super::chat::item::scope(
-        conn,
-        account,
-        &query.filter.person,
-        query.filter.text.as_deref(),
-        query.past && query.filter.shows(Kind::Chat),
-    )?;
+    let past_chats = chat_scope(conn, query)?;
     let held_ids = if query.past && query.filter.shows(Kind::Mail) {
         store::held_ids(conn, account)?
     } else {
@@ -395,6 +399,7 @@ pub(super) async fn query(
     let conn = db.conn.clone();
     let mailstore = mailstore.clone();
     let (reply, pending) = tokio::task::spawn_blocking(move || {
+        let chat_state_before_scope = mailstore.item_push_states(account).chat_state;
         let accounts = {
             let conn = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
             read_accounts(&conn, &query)?
@@ -406,22 +411,34 @@ pub(super) async fn query(
         let (mut past, past_total) = event_rows(accounts.past, &mut limited);
         let include_mail = query.past && query.filter.shows(Kind::Mail);
         let include_chat = query.past && query.filter.shows(Kind::Chat);
-        let mail = if include_mail || include_chat {
+        let read_past = |scope: &super::chat::item::ChatScope| {
             mailstore.item_past(
                 account,
                 &PastFilter {
                     mail: include_mail,
                     chat: include_chat,
-                    people: &accounts.past_chats.addresses,
-                    peer_keys: &accounts.past_chats.peers,
-                    groups: &accounts.past_chats.groups,
-                    group_text_hits: &accounts.past_chats.group_text_hits,
+                    people: &scope.addresses,
+                    peer_keys: &scope.peers,
+                    groups: &scope.groups,
+                    group_text_hits: &scope.group_text_hits,
                     held: &accounts.held_ids,
                     text: query.filter.text.as_deref(),
                     cursor: query.last.as_ref().map(SortKey::parts),
                     take: query.limit + 1,
                 },
-            )?
+            )
+        };
+        let mail = if include_mail || include_chat {
+            let page = read_past(&accounts.past_chats)?;
+            if include_chat && !query.filter.person.is_empty() && page.chat_state != chat_state_before_scope {
+                let scope = {
+                    let conn = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+                    chat_scope(&conn, &query)?
+                };
+                read_past(&scope)?
+            } else {
+                page
+            }
         } else {
             mailstore.item_push_states(account)
         };

@@ -16,6 +16,8 @@ pub(crate) fn migrate_zone(conn: &mut Connection) -> Result<()> {
         |row| row.get::<_, bool>(0),
     )? {
         tx.execute_batch("ALTER TABLE accounts ADD COLUMN zone TEXT;
+            INSERT INTO changelog(account_id,object_type,object_id,change_type)
+                SELECT account_id,'Calendar',id,'updated' FROM calendars WHERE timezone='UTC';
             UPDATE calendars SET timezone=NULL WHERE timezone='UTC';
             UPDATE calendar_item_window SET generation=generation+1, scan_after='', ready=0, max_duration=0;")?;
     }
@@ -26,6 +28,30 @@ pub(crate) fn migrate_zone(conn: &mut Connection) -> Result<()> {
         END;")?;
     tx.commit()?;
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn zone_migration_records_only_the_calendars_it_clears() {
+    let mut db = Connection::open_in_memory().unwrap();
+    db.execute_batch(crate::db::SCHEMA).unwrap();
+    db.execute_batch(
+        "ALTER TABLE accounts DROP COLUMN zone;
+         INSERT INTO accounts(id,email,password) VALUES(1,'one@example.org','unused');
+         INSERT INTO calendars(id,account_id,name,timezone) VALUES
+             ('utc',1,'UTC','UTC'),('named',1,'Named','Australia/Brisbane'),('absent',1,'Absent',NULL);",
+    ).unwrap();
+    migrate_zone(&mut db).unwrap();
+    migrate_zone(&mut db).unwrap();
+    let object: String = db.query_row(
+        "SELECT group_concat(object_id) FROM changelog WHERE account_id=1 AND object_type='Calendar' AND change_type='updated'",
+        [], |row| row.get(0),
+    ).unwrap();
+    assert_eq!(object, "utc");
+    let count: i64 = db.query_row(
+        "SELECT COUNT(*) FROM calendars WHERE account_id=1 AND timezone IS NULL", [], |row| row.get(0),
+    ).unwrap();
+    assert_eq!(count, 2);
 }
 
 pub(crate) fn zone(conn: &Connection, account: i32) -> Result<Option<String>> {

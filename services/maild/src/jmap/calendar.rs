@@ -165,7 +165,6 @@ pub async fn set(db: &Db, account_id: i32, args: serde_json::Value) -> Result<se
                 continue;
             };
             if db::calendar::delete_calendar(&db.conn, account_id, id).await? {
-                db::changelog::record(&db.conn, account_id, "Calendar", id, "destroyed").await?;
                 destroyed_list.push(id_str.to_string());
             }
         }

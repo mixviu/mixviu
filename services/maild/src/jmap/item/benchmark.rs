@@ -42,7 +42,9 @@ async fn sparse_inbox(db: &Db, root: &std::path::Path, now: i64) {
     let inbox = store.create_mailbox(1, "Inbox", None, ContainerAttrs {
         special_use: Some("\\Inbox".into()), subscribed: false, extra: json!({}),
     }).unwrap();
-    let elsewhere = store.create_mailbox(1, "Elsewhere", None, ContainerAttrs::default()).unwrap();
+    let elsewhere = store.create_mailbox(1, "Elsewhere", None, ContainerAttrs {
+        special_use: None, subscribed: false, extra: json!({}),
+    }).unwrap();
     let blob = store.put_blob(RAW).unwrap();
     store.mds().with_set_tx(&account_id_to_setid(1), |tx| {
         let db = tx.tx();

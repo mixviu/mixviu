@@ -397,10 +397,15 @@ pub async fn delete_calendar(
         let conn = conn
             .lock()
             .map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
-        let changes = conn.execute(
+        let tx = conn.unchecked_transaction()?;
+        let changes = tx.execute(
             "DELETE FROM calendars WHERE account_id = ?1 AND id = ?2",
             params![account_id, id_str],
         )?;
+        if changes != 0 {
+            crate::db::changelog::record_tx(&tx, account_id, "Calendar", id, "destroyed")?;
+        }
+        tx.commit()?;
         Ok(changes > 0)
     })
     .await?

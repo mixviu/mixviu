@@ -104,7 +104,7 @@ pub(crate) fn event_page(
     } else {
         None
     };
-    let next_end = if ahead && people == "[]" {
+    let next_end = if ahead && cursor.is_none() && people == "[]" {
         conn.query_row(
             "SELECT o.end_at FROM calendar_item_occurrence o INDEXED BY idx_calendar_item_end
              JOIN calendar_item_index i ON i.event_id=o.event_id AND i.generation=o.generation
@@ -115,7 +115,7 @@ pub(crate) fn event_page(
         )
         .optional()?
         .map(|end| end * 1000)
-    } else if ahead {
+    } else if ahead && cursor.is_none() {
         conn.query_row(
             &format!(
                 "SELECT MIN((SELECT s.end_at FROM calendar_item_occurrence s INDEXED BY idx_calendar_series_end
