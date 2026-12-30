@@ -77,18 +77,18 @@ end
 on paste.files
   $a=$event.args
   try
-    $token=slice(replace(uuid(),"-",""),0,12);$folder=private_folder()
+    $token=slice(replace(uuid(),"-",""),0,12)
     $own=nil
     if $a.paths!=nil then
       if len($a.paths)>$files.MAX_FILES then raise("COUNT","Drop at most "..to_string($files.MAX_FILES).." files at once") end
       $paths=$a.paths
     else
-      $own=clipboard_picture($folder,$a.primary,$token)
+      $own=clipboard_picture(private_folder(),$a.primary,$token)
       $paths=if $own==nil then [] else [$own] end
     end
     $target=if len($paths)>0 then pane_ssh($a.pid) else nil end
     if $target!=nil then
-      $sent=[];$n=0
+      $folder=private_folder();$sent=[];$n=0
       try
         for $path in $paths
           $n=$n+1;push($sent,send_over($target,$path,$folder,$token.."-"..to_string($n)))
