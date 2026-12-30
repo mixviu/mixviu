@@ -8,6 +8,7 @@ pub mod blob;
 pub mod calendar;
 pub mod changelog;
 pub mod contact;
+pub(crate) mod item;
 pub mod references;
 pub mod token;
 pub mod tombstone;
@@ -170,6 +171,7 @@ impl Db {
             account::migrate_chat_keys(&mut conn)?;
             account::migrate_zone(&mut conn)?;
             calendar::migrate_item_index(&mut conn)?;
+            item::migrate_held_summaries(&mut conn)?;
             conn.execute_batch(crate::sieve::store::SCHEMA)?;
             // : smtp_queue.blob_hash column for CAS BlobHash
             // (hex-encoded). Pre-existing deploys have only blob_id;
@@ -803,6 +805,12 @@ CREATE INDEX IF NOT EXISTS idx_scheduled_due ON scheduled_submissions(due_ms,id)
 CREATE INDEX IF NOT EXISTS idx_scheduled_account ON scheduled_submissions(account_id,phase);
 CREATE INDEX IF NOT EXISTS idx_scheduled_filing ON scheduled_submissions(filing_retry_ms,id)
     WHERE filing_pending=1;
+CREATE TABLE IF NOT EXISTS scheduled_item_summary (
+    submission_id TEXT PRIMARY KEY REFERENCES scheduled_submissions(id) ON DELETE CASCADE,
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    summary TEXT NOT NULL,
+    search_text TEXT NOT NULL
+);
 
 -- Payload lifetime follows the existing queue, including operator cancellation.
 CREATE TABLE IF NOT EXISTS scheduled_queue_payloads (

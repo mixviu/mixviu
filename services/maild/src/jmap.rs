@@ -4,6 +4,7 @@
 //! JMAP server (RFC 8620 + 8621).
 
 mod account_settings;
+mod item;
 pub mod calendar;
 pub(crate) mod chat;
 pub mod contact;
@@ -571,6 +572,10 @@ pub async fn api(
                 }
             }
             Err(e) => {
+                if let Some(error) = e.downcast_ref::<item::InvalidQuery>() {
+                    responses.push(MethodResponse("error".into(), error.json(), call_id.clone()));
+                    continue;
+                }
                 // RFC 8620 §3.6.1: method-level errors emit
                 // `["error", err, callId]` — the method name in the
                 // triple is the literal `"error"`, NOT the requesting
@@ -657,6 +662,7 @@ async fn dispatch(
     match method {
         "Core/echo" => Ok(args),
         "Account/get" | "Account/set" => account_settings::call(db, account_id, method, args).await,
+        "Item/query" => item::query(db, account_id, args).await,
 
         "Chat/people" => chat::people(db, mailstore, aliases_runtime, account_id, args).await,
         method if method.starts_with("Chat/") => {

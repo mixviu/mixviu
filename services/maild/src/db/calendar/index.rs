@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::calendar_occurrence::{Expanded, ExpansionStatus, MAX_OCCURRENCES, expand_until};
 
-mod item;
+pub(crate) mod item;
 
 pub(in crate::db) fn migrate_item_index(conn: &mut Connection) -> Result<()> {
     let tx = conn.transaction()?;

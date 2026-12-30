@@ -173,6 +173,7 @@ struct Hold {
     owner: String,
     recipients: Vec<String>,
     snapshot: Vec<u8>,
+    summary: crate::db::item::MailSummary,
     due: i64,
     parameters: Value,
     filing: Filing,
@@ -230,7 +231,7 @@ async fn authorize(
     from: &str,
     snapshot: &[u8],
     account: &str,
-) -> Result<()> {
+) -> Result<crate::db::item::MailSummary> {
     if !crate::props::aliases::sender_authorized(aliases, from, account).await {
         return Err(reject(
             "forbiddenMailFrom",
@@ -259,7 +260,7 @@ async fn authorize(
             .into());
         }
     }
-    Ok(())
+    Ok(crate::db::item::MailSummary::from_message(&message))
 }
 
 async fn prepare(
@@ -352,7 +353,7 @@ async fn prepare(
     let owner = crate::db::account::get_by_id(&db.conn, account)
         .await?
         .ok_or_else(|| reject("forbiddenToSend", "Submitting account no longer exists"))?;
-    authorize(aliases, &from, &snapshot, &owner.email).await?;
+    let summary = authorize(aliases, &from, &snapshot, &owner.email).await?;
     let identity = obj["identityId"]
         .as_str()
         .map(str::to_owned)
@@ -378,6 +379,7 @@ async fn prepare(
         owner: owner.email,
         recipients,
         snapshot,
+        summary,
         due,
         parameters,
         filing,
@@ -689,6 +691,7 @@ fn insert(
         params![id,account,hold.due,hold.snapshot,serde_json::to_string(&hold.filing)?,
             hold.parameters.to_string(),hold.thread],
     )?;
+    crate::db::item::write_held_summary(tx, account, &id, &hold.summary)?;
     history(tx, &id, "held", now, hold.due, None)?;
     let state = change(tx, account, hold.id, "created")?;
     Ok((

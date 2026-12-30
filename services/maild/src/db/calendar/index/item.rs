@@ -8,7 +8,7 @@ use rusqlite::{Connection, named_params};
 
 use super::{UNKNOWN_GUESTS, window};
 
-pub(in crate::db) struct EventWindow {
+pub(crate) struct EventWindow {
     pub from: i64,
     pub to: i64,
     pub pending: bool,
@@ -16,7 +16,7 @@ pub(in crate::db) struct EventWindow {
     generation: i64,
 }
 
-pub(in crate::db) fn event_window(
+pub(crate) fn event_window(
     conn: &Connection,
     account: i32,
     people: &str,
@@ -40,7 +40,7 @@ pub(in crate::db) fn event_window(
     })
 }
 
-pub(in crate::db) struct EventRow {
+pub(crate) struct EventRow {
     pub id: String,
     pub at: i64,
     pub original: String,
@@ -51,7 +51,7 @@ pub(in crate::db) struct EventRow {
     pub data: String,
 }
 
-pub(in crate::db) struct EventPage {
+pub(crate) struct EventPage {
     pub rows: Vec<EventRow>,
     pub total: Option<i64>,
     pub next_end: Option<i64>,
@@ -67,15 +67,14 @@ const SERIES: &str = "FROM calendar_events e
 const FIRST: &str = "s.instant>=:now-i.span AND s.end_at>:now ORDER BY s.instant, s.original";
 const LAST: &str = "s.instant<=:now AND s.end_at<=:now ORDER BY s.instant DESC, s.original DESC";
 
-pub(in crate::db) fn event_page(
+pub(crate) fn event_page(
     conn: &Connection,
     account: i32,
     window: &EventWindow,
     people: &str,
     now_ms: i64,
     ahead: bool,
-    cursor: Option<(i64, &str, &str)>,
-    take: usize,
+    (cursor, take): (Option<(i64, &str, &str)>, usize),
 ) -> Result<EventPage> {
     if now_ms < window.from || now_ms >= window.to {
         return Ok(EventPage {
@@ -201,15 +200,15 @@ fn combined_list_seeks_each_side_of_a_long_series() {
     let scope = event_window(&conn, 1, "[]").unwrap();
     let same_day = range.before - 24 * 3600;
     let now = (same_day + 1800) * 1000 + 500;
-    let ahead = event_page(&conn, 1, &scope, "[]", now, true, None, 2).unwrap();
+    let ahead = event_page(&conn, 1, &scope, "[]", now, true, (None, 2)).unwrap();
     assert_eq!(ahead.total, Some(1));
     assert_eq!(ahead.next_end, Some((same_day + 3600) * 1000));
     assert_eq!(ahead.rows[0].at, same_day * 1000);
-    let past = event_page(&conn, 1, &scope, "[\"guest@example.org\"]", now, false, None, 2).unwrap();
+    let past = event_page(&conn, 1, &scope, "[\"guest@example.org\"]", now, false, (None, 2)).unwrap();
     assert_eq!(past.total, Some(1));
     assert_eq!(past.rows[0].at, (same_day - 86400) * 1000);
     let after = event_page(&conn, 1, &scope, "[]", now, true,
-        Some((same_day * 1000, "event", "series")), 2).unwrap();
+        (Some((same_day * 1000, "event", "series")), 2)).unwrap();
     assert!(after.rows.is_empty());
     assert_eq!(after.total, None);
     let sql = page_sql(&SERIES.replace("{eligible}", "i.last_end>:now"), FIRST, ">", "ASC");

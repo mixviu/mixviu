@@ -14,6 +14,7 @@ mod index;
 pub use index::{Cursor, Filter, Page, StaleCursor, query_index, statuses as recurrence_statuses};
 pub(crate) use index::refresh;
 pub(super) use index::migrate_item_index;
+pub(crate) use index::item::{EventPage, EventRow, EventWindow, event_page, event_window};
 
 #[derive(Debug, Serialize)]
 pub struct Calendar {
