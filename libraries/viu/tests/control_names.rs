@@ -48,13 +48,7 @@ fn control(
 fn a_pick_list_has_its_label_and_keeps_its_choice() {
     for native in [false, true] {
         let properties = json!({"choices":["This node","Other"],"width":150,"native":native});
-        let [name, value, _] = control(
-            "combo",
-            "Node",
-            "This node",
-            &properties,
-            Role::ComboBox,
-        );
+        let [name, value, _] = control("combo", "Node", "This node", &properties, Role::ComboBox);
         assert_eq!(name.as_deref(), Some("Node"), "native {native}");
         assert_eq!(value.as_deref(), Some("This node"), "native {native}");
     }
