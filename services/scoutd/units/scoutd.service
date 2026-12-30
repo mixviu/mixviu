@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+[Unit]
+Description=MixViu Scout definitions and history
+After=noded.service settingsd.service
+
+[Service]
+Type=simple
+UMask=0077
+ExecStart=@{prefix}/bin/mix --serve @{prefix}/lib/scoutd/scoutd.mix --name scout
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

@@ -82,6 +82,7 @@ pub const REMOTE_BIN: &str = "MIX_REMOTE_BIN";
 pub const REMOTE_EXE: &str = "MIX_REMOTE_EXE";
 pub const ROOT: &str = "MIX_ROOT";
 pub const RUN: &str = "MIX_RUN";
+pub const SCOUTD_DB: &str = "MIX_SCOUTD_DB";
 pub const SCREENSHOTS_DIR: &str = "MIX_SCREENSHOTS_DIR";
 pub const SESSION_FD: &str = "MIX_SESSION_FD";
 pub const SETTINGS_INSTANCE: &str = "MIX_SETTINGS_INSTANCE";
