@@ -107,7 +107,13 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            view.restore("inbox", None, None, &["new".into(), "old".into()], &[0.0, 24.0, 48.0]),
+            view.restore(
+                "inbox",
+                None,
+                None,
+                &["new".into(), "old".into()],
+                &[0.0, 24.0, 48.0]
+            ),
             Some(0.0)
         );
     }

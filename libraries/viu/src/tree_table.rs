@@ -289,15 +289,36 @@ mod focus_ring_tests {
     use super::*;
 
     #[test]
+    fn gold_renderer_samples_with_one_font_per_cell() {
+        let ctx = egui::Context::default();
+        crate::appearance::install(&ctx);
+        let value = json!({
+            "key":"dates",
+            "columns":[{"id":"date","label":"Date","samples":["28/05/2025"]}],
+            "rows":[{"key":"meeting","cells":["Tomorrow 18:57"],"weak_cells":[true]}]
+        });
+        let widget = Widget::new("sampled-dates", "tree-table", "", json!({}));
+        SAMPLE_LAYOUTS.set(0);
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            draw_gold(ui, &widget, &value, &mut Vec::new());
+        })
+        .drop_without_applying_deltas();
+        assert_eq!(SAMPLE_LAYOUTS.get(), 3);
+    }
+
+    #[test]
     fn gold_samples_match_the_painted_cell_and_header_fonts() {
         use toolkit::{collection, datatable};
 
-        for (scale, text_scale) in [1.0, 2.5].into_iter().flat_map(|scale| [1.0, 1.5].map(|text| (scale, text))) {
+        for (scale, text_scale) in [(1.0, 1.0), (1.0, 1.5), (2.5, 1.0), (2.5, 1.5)] {
             let ctx = egui::Context::default();
-            toolkit::install(&ctx, &toolkit::Theme::embedded().with_ui(toolkit::ui_scale::CommonUi {
-                text_scale,
-                ..Default::default()
-            }));
+            toolkit::install(
+                &ctx,
+                &toolkit::Theme::embedded().with_ui(toolkit::ui_scale::CommonUi {
+                    text_scale,
+                    ..Default::default()
+                }),
+            );
             ctx.set_pixels_per_point(scale);
             ctx.run_ui(egui::RawInput::default(), |ui| {
                 for density in [datatable::Density::Compact, datatable::Density::Comfortable] {
@@ -321,7 +342,8 @@ mod focus_ring_tests {
                         }
                     }
                 }
-            }).drop_without_applying_deltas();
+            })
+            .drop_without_applying_deltas();
         }
     }
 
@@ -2017,15 +2039,34 @@ fn gold_sample_width(
         let text = row["cells"][index].as_str()?;
         let weak = row["weak"] == true || row["weak_cells"][index] == true;
         let font = usize::from(weak) + 2 * usize::from(row["strong"] == true);
-        Some((text, SampleStyle { font, markers: gold_markers(row, index).count() }))
+        Some((
+            text,
+            SampleStyle {
+                font,
+                markers: gold_markers(row, index).count(),
+            },
+        ))
     });
-    let variants = cells.clone().fold(0u8, |mask, (_, style)| mask | (1 << style.font)).max(1);
-    let header = (text(column, "label"), SampleStyle { font: 4, markers: 0 });
-    let fixed = std::iter::once(header).chain(
-        (0..4).filter(|font| variants & (1 << font) != 0).flat_map(|font| {
-            samples.iter().filter_map(Value::as_str).map(move |text| (text, SampleStyle { font, markers: 0 }))
-        }),
+    let variants = cells
+        .clone()
+        .fold(0u8, |mask, (_, style)| mask | (1 << style.font))
+        .max(1);
+    let header = (
+        text(column, "label"),
+        SampleStyle {
+            font: 4,
+            markers: 0,
+        },
     );
+    let fixed =
+        std::iter::once(header).chain((0..4).filter(|font| variants & (1 << font) != 0).flat_map(
+            |font| {
+                samples
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(move |text| (text, SampleStyle { font, markers: 0 }))
+            },
+        ));
     let key = MeasurementInputs {
         column,
         fonts: &fonts,
@@ -2037,18 +2078,36 @@ fn gold_sample_width(
     let measure = |text: &str, style: SampleStyle, _| {
         #[cfg(test)]
         SAMPLE_LAYOUTS.set(SAMPLE_LAYOUTS.get() + 1);
-        let width = ui.painter().layout_no_wrap(text.into(), fonts[style.font].clone(), ui.visuals().text_color()).size().x;
-        width + if style.font == 4 {
-            collection::header_insets(metrics, column["sortable"] != false)
-        } else {
-            datatable::cell_insets(metrics, style.markers)
-        }
+        let width = ui
+            .painter()
+            .layout_no_wrap(
+                text.into(),
+                fonts[style.font].clone(),
+                ui.visuals().text_color(),
+            )
+            .size()
+            .x;
+        width
+            + if style.font == 4 {
+                collection::header_insets(metrics, column["sortable"] != false)
+            } else {
+                datatable::cell_insets(metrics, style.markers)
+            }
     };
     #[cfg(test)]
     if UNCACHED_SAMPLES.get() {
-        return Some(fixed.chain(cells).map(|(text, style)| measure(text, style, false)).fold(0.0, f32::max).ceil());
+        return Some(
+            fixed
+                .chain(cells)
+                .map(|(text, style)| measure(text, style, false))
+                .fold(0.0, f32::max)
+                .ceil(),
+        );
     }
-    let cache = column_cache(ui, Id::unique((ui.ctx().viewport_id(), id, index, "gold-sample-width")));
+    let cache = column_cache(
+        ui,
+        Id::unique((ui.ctx().viewport_id(), id, index, "gold-sample-width")),
+    );
     let width = cache
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -2113,9 +2172,14 @@ fn draw_gold(
         .enumerate()
         .map(|(index, column)| {
             let min = number(column, "min_width", 40.0);
-            let width = if let Some(width) =
-                gold_sample_width(ui, &widget.id, column, table_rows(value), index, state.density)
-            {
+            let width = if let Some(width) = gold_sample_width(
+                ui,
+                &widget.id,
+                column,
+                table_rows(value),
+                index,
+                state.density,
+            ) {
                 Width::Fixed(width.max(min))
             } else if column["remainder"] == true {
                 Width::Remainder { min }

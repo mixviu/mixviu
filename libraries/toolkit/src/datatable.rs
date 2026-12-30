@@ -199,7 +199,12 @@ pub fn metrics(density: Density) -> design::collection::Metrics {
     }
 }
 
-pub fn cell_font(ui: &Ui, metrics: design::collection::Metrics, weak: bool, strong: bool) -> FontId {
+pub fn cell_font(
+    ui: &Ui,
+    metrics: design::collection::Metrics,
+    weak: bool,
+    strong: bool,
+) -> FontId {
     let body = collection::font(ui, if weak { metrics.caption } else { metrics.body });
     if strong {
         crate::fonts::bound(ui.ctx(), crate::fonts::medium(body.size))

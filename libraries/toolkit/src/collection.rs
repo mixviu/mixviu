@@ -207,7 +207,12 @@ pub(crate) fn header_with_surface(
 }
 
 pub fn header_insets(metrics: Metrics, sorted: bool) -> f32 {
-    2.0 * metrics.gap + if sorted { metrics.sort_icon + metrics.sort_gap } else { 0.0 }
+    2.0 * metrics.gap
+        + if sorted {
+            metrics.sort_icon + metrics.sort_gap
+        } else {
+            0.0
+        }
 }
 
 pub fn disclosure(ui: &Ui, rect: Rect, expanded: bool, ink: Color32) {
