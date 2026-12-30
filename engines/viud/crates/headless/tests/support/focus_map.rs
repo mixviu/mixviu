@@ -191,6 +191,9 @@ map_test!(placement_focus_23_popup, {
     assert_eq!(f.a.state.keyboard_focus.as_ref(), Some(&surface));
     popup.destroy();
     surface.destroy();
+    f.a.roundtrip();
+    // Smithay drops the ended popup's pointer grab on the next pointer event.
+    f.motion("human", "a", 51, 80);
     f.after_guard();
 });
 
