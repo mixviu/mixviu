@@ -18873,9 +18873,7 @@ fn hostname_is_the_running_name_with_the_file_as_fallback() {
     #[cfg(target_os = "linux")]
     {
         let kernel = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap();
-        let Ok(Some(Value::String(name))) = builtin_hostname(vec![]) else {
-            panic!("hostname() did not answer with a string");
-        };
+        let name = builtin_hostname(vec![]).unwrap().unwrap().to_mix_string();
         assert_eq!(name, kernel.trim());
     }
 }
