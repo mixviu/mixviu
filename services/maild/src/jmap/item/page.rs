@@ -5,6 +5,8 @@ use super::*;
 use crate::mailstore::chat::PastItems;
 use std::io::Read;
 
+const PREVIEW_LIMIT: usize = 1_048_576;
+
 pub(super) struct Row {
     key: SortKey,
     pub(super) value: Value,
@@ -130,7 +132,11 @@ impl Row {
         if let Some(hash) = self.blob {
             let summary = preview_bytes(mailstore, &hash)
                 .ok()
-                .and_then(|bytes| {
+                .and_then(|mut bytes| {
+                    if bytes.len() > PREVIEW_LIMIT {
+                        self.value["attachmentsPartial"] = json!(true);
+                        bytes.truncate(PREVIEW_LIMIT);
+                    }
                     mail_parser::MessageParser::default()
                         .parse(&bytes)
                         .map(|message| store::MailSummary::from_message(&message))
@@ -146,22 +152,22 @@ impl Row {
 fn preview_bytes(mailstore: &SqliteMailStore, hash: &mds::BlobHash) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     mds::blob::open(mailstore.mds().blobs_root().as_path(), hash)?
-        .take(1_048_576)
+        .take(PREVIEW_LIMIT as u64 + 1)
         .read_to_end(&mut bytes)?;
     Ok(bytes)
 }
 
 #[cfg(test)]
 #[test]
-fn page_cuts_before_preview_and_reads_at_most_one_mib() {
+fn page_cuts_before_reading_the_preview_and_one_extra_byte() {
     use crate::mailstore::MailStore;
     let dir = tempfile::tempdir().unwrap();
     let store = SqliteMailStore::new(
         std::sync::Arc::new(mds::SqliteCasMds::open(dir.path()).unwrap()),
         "example.org",
     );
-    let hash = store.put_blob(&vec![b'x'; 1_048_577]).unwrap();
-    assert_eq!(preview_bytes(&store, &hash).unwrap().len(), 1_048_576);
+    let hash = store.put_blob(&vec![b'x'; PREVIEW_LIMIT + 2]).unwrap();
+    assert_eq!(preview_bytes(&store, &hash).unwrap().len(), PREVIEW_LIMIT + 1);
     let query = Query::parse(1, json!({"sides":["past"],"limit":1}), 10).unwrap();
     let rows = (1..=2)
         .map(|at| Row::new(Kind::Mail, at.to_string(), at, json!({})))
@@ -174,4 +180,34 @@ fn page_cuts_before_preview_and_reads_at_most_one_mib() {
     .unwrap();
     assert_eq!(reads, [2]);
     assert!(result["cursor"].is_string());
+}
+
+#[cfg(test)]
+#[test]
+fn capped_mail_preview_marks_partial_attachments() {
+    use crate::mailstore::MailStore;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteMailStore::new(
+        std::sync::Arc::new(mds::SqliteCasMds::open(dir.path()).unwrap()),
+        "example.org",
+    );
+    let head = "Subject: Two files\r\nContent-Type: multipart/mixed; boundary=x\r\n\r\n\
+        --x\r\nContent-Type: text/plain\r\n\r\nSee attached\r\n\
+        --x\r\nContent-Type: image/jpeg\r\nContent-Disposition: attachment; filename=photo.jpg\r\n\r\n";
+    let tail = "--x\r\nContent-Type: application/pdf\r\n\
+        Content-Disposition: attachment; filename=second.pdf\r\n\r\nPDF\r\n--x--\r\n";
+    let render = |lines| {
+        let line = format!("{}\r\n", "x".repeat(76));
+        let raw = [head, &line.repeat(lines), tail].concat();
+        let mut row = Row::new(Kind::Mail, "mail".into(), 1, json!({}));
+        row.blob = Some(store.put_blob(raw.as_bytes()).unwrap());
+        row.with_preview(&store)
+    };
+    let long = render(40_000);
+    assert_eq!(long["attachmentsPartial"], true);
+    assert_eq!(long["attachments"], json!(["photo.jpg"]));
+    let short = render(1);
+    assert!(short.get("attachmentsPartial").is_none());
+    assert_eq!(short["attachments"], json!(["photo.jpg", "second.pdf"]));
 }
