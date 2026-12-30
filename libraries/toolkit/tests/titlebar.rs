@@ -146,6 +146,17 @@ fn tab_and_shift_tab_cycle_only_through_content() {
                 });
             });
         h.run();
+        let combo = h.get_by_role(egui::accesskit::Role::ComboBox);
+        assert_eq!(
+            combo.accesskit_node().label().as_deref(),
+            Some("Workspace"),
+            "the combo keeps its name"
+        );
+        assert_eq!(
+            combo.accesskit_node().value().as_deref(),
+            Some("One"),
+            "the choice is the value"
+        );
         h.get_by_label("Content 0").click();
         h.run();
         for modifiers in [egui::Modifiers::NONE, egui::Modifiers::SHIFT] {
