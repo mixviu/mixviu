@@ -1,0 +1,57 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$file = require("../../scripts/neighbour_file.mix")
+$entry = {node:"beta", account:"maild", service:"maild", commands:["maild.peer.line"], note:"mail-neighbour ws-d2 2026-12-28", agent:"deny", transport:"ws-d2"}
+for $part in ["", "remote: {/*invalid*/}", "remote: {} # preserve\n", "remote: {allow: [ # keep é\n ]}",
+  'remote: {allow: [{node:"alpha", note:"literal [ ] # allow: }"}, # neighbour\n] }']
+  $text = "# example.com\nnode: alpha\nnoded: { # noded\n" .. replace($part, '\n', "\n") .. "\n}\n# tail\n"
+  $edited = nil
+  try
+    $edited = $file.edit_rule($text, $entry, true)
+  catch $error
+    if not contains($part, "invalid") then raise("FILE", $error) end
+  end
+  if contains($part, "invalid") then
+    if $edited != nil then raise("FILE", "Invalid configuration was edited") end
+  else
+    if $edited == $text then raise("FILE", "Missing allow") end
+    $expected = $text
+    if $part == "" then
+      $expected = replace($text, "noded: {", 'noded: {"remote": {"allow": []}, ')
+    elif starts_with($part, "remote: {}") then
+      $expected = replace($text, "remote: {}", 'remote: {"allow": [], }')
+    end
+    if $file.edit_rule($edited, $entry, false) != $expected then raise("FILE", "Round trip changed unrelated bytes") end
+  end
+end
+print("Permanent allow insertion, removal, byte preservation and invalid-file refusal passed.")
+if args()[0] == "write" then
+  $dir = trim(run_argv_must(["mktemp", "-d"]))
+  try
+    $path = $dir .. "/node.conf.mix"
+    $before = "# example.com\nnode: alpha\nnoded: {remote: {allow: []}}\n"
+    write_file($path, $before)
+    chmod($path, 0o640)
+    $meta = stat($path)
+    $after = $file.edit_rule($before, $entry, true)
+    $file.write_rule($path, $before, $after, $meta)
+    $new = stat($path)
+    if $new.uid != $meta.uid or $new.gid != $meta.gid or $new.perm != $meta.perm or $new.ino == $meta.ino then
+      raise("FILE", "Atomic replacement changed the owner or mode, or reused the original inode")
+    end
+    if exists($dir .. "/.mail-neighbour-backups") then raise("FILE", "Created a backup folder") end
+    $file.write_rule($path, $after, $file.edit_rule($after, $entry, false), $new)
+    if read_file($path) != $before then raise("FILE", "On-disk round trip changed unrelated bytes") end
+    write_file($path, "noded: {broken [\n")
+    $bad = stat($path).ino
+    $changed = false
+    try
+      $file.write_rule($path, read_file($path), $after, stat($path))
+      $changed = true
+    catch $ignored
+    end
+    if $changed or stat($path).ino != $bad or read_file($path) != "noded: {broken [\n" then raise("FILE", "Replaced invalid config") end
+    print("The on-disk proof preserved owner, group and mode and refused an invalid file.")
+  finally
+    remove_dir($dir)
+  end
+end

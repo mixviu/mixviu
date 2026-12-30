@@ -43,6 +43,7 @@ editd = ["dep:editd"]
 secret = { path = "../../services/secret", optional = true }
 media-vfl = { path = "../../libraries/media/vfl" }
 mix-shell = { path = "../../libraries/mix-shell", features = ["service-builtins", "serve"] }
+remote = { path = "../../libraries/remote" }
 noded = { path = "../../services/noded", optional = true }
 settingsd = { path = "../../services/settingsd", optional = true }
 editd = { path = "../../services/editd", optional = true }

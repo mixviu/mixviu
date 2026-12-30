@@ -268,8 +268,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // here so the slot exists. wgpu runs on GL over the renderer's own EGL
     // context, which only exists with that context current, so the scene's GLES
     // phase fills this slot on the first frame (`scene.frame` `gpu::ensure_gpu`)
-    // along with the capture registry and every world's UI
-    // registry.
+    // along with every world's UI registry.
     kernel_data.insert(&world::surface::system::base::UI_CONTEXT, None);
     // The effects host. `NullEffects` by default: the scene asks
     // it for elements every output frame and gets none. An effects crate (Bevy, or
@@ -787,7 +786,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             worlds.kernel_mut().dispatch(kernel);
         }
         // Input (or a message) this pass queued for a compositor-owned UI
-        // surface — the Mix Scenes host, the capture dialogs — is applied only
+        // surface — the Mix Scenes host — is applied only
         // when a frame ticks the registry, and nothing else owes one when the
         // cursor is the host's (nested) or simply moves. One frame drains it, but
         // only a frame that runs: while frames are parked (session paused, panel

@@ -935,26 +935,6 @@ dependencies = [
 
 [[package]]
 name = "bindgen"
-version = "0.71.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5f58bf3d7db68cfbac37cfc485a8d711e87e064c3d0fe0435b92f7a407f9d6b3"
-dependencies = [
- "bitflags 2.13.2",
- "cexpr",
- "clang-sys",
- "itertools 0.13.0",
- "log",
- "prettyplease",
- "proc-macro2",
- "quote",
- "regex",
- "rustc-hash 2.1.5",
- "shlex 1.3.0",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "bindgen"
 version = "0.72.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "993776b509cfb49c750f11b8f07a46fa23e0a1386ffc01fb1e7d343efc387895"
@@ -2286,9 +2266,11 @@ name = "davproto"
 version = "0.1.2"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "blake3",
  "datetime",
  "icalendar",
+ "jiff 0.2.38",
  "serde_json",
 ]
 
@@ -3489,7 +3471,6 @@ dependencies = [
  "model",
  "policy",
  "protocols",
- "recorder",
  "render-gles",
  "scenegraph",
  "screencopy",
@@ -3980,24 +3961,16 @@ dependencies = [
 name = "graphics"
 version = "0.1.2"
 dependencies = [
- "bindgen 0.71.1",
- "cc",
- "gbm",
  "glow",
- "image",
- "libc",
  "lz4_flex",
  "media-vfl",
  "model",
- "pkg-config",
  "pollster 1.0.3",
  "render-gles",
  "serde_json",
- "slots",
  "smithay",
  "thiserror 2.0.21",
  "wgpu",
- "zbus",
 ]
 
 [[package]]
@@ -4297,6 +4270,18 @@ name = "hifijson"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "242402749acf71e6f32f5857598b7002c4058a4e3c3b22b4c7d51cab9aea754e"
+
+[[package]]
+name = "history"
+version = "0.1.2"
+dependencies = [
+ "datetime",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "uuid",
+]
 
 [[package]]
 name = "hkdf"
@@ -5563,7 +5548,7 @@ version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3b6e17bdaf63ed0d5e4144022624032b41fd9733112e8c74ac26fc9bf1291924"
 dependencies = [
- "bindgen 0.72.1",
+ "bindgen",
  "cc",
  "system-deps",
 ]
@@ -6513,6 +6498,7 @@ dependencies = [
  "dirs",
  "ed25519-dalek",
  "glob",
+ "history",
  "indexmap",
  "lib-mix",
  "libc",
@@ -6521,6 +6507,7 @@ dependencies = [
  "paths",
  "props",
  "proptest",
+ "remote",
  "rusqlite",
  "rustyline",
  "serde",
@@ -6561,6 +6548,7 @@ dependencies = [
  "monitord",
  "noded",
  "paths",
+ "remote",
  "secret",
  "serde_json",
  "settingsd",
@@ -7921,7 +7909,7 @@ version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9ce653f53e63e5b93853218092ee9a8906a5d082c92f3f1db26316955dd63ce0"
 dependencies = [
- "bindgen 0.72.1",
+ "bindgen",
  "libspa-sys",
  "system-deps",
 ]
@@ -8177,16 +8165,6 @@ name = "presser"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e8cf8e6a8aa66ce33f63993ffc4ea4271eb5b0530a9002db8455ea6050c77bfa"
-
-[[package]]
-name = "prettyplease"
-version = "0.2.37"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "479ca8adacdd7ce8f1fb39ce9ecccbfe93a3f1344b3d0d97f20bc0196208f62b"
-dependencies = [
- "proc-macro2",
- "syn 2.0.119",
-]
 
 [[package]]
 name = "proc-macro-crate"
@@ -8781,11 +8759,8 @@ dependencies = [
  "dispatcher",
  "graphics",
  "libc",
- "model",
  "serde_json",
  "smithay",
- "ui-surface",
- "uuid",
  "world",
 ]
 
@@ -8905,8 +8880,15 @@ version = "0.1.2"
 dependencies = [
  "base64 0.22.1",
  "datetime",
+ "libc",
+ "ring",
+ "rustix 1.1.6",
+ "rustls",
  "serde",
  "serde_json",
+ "socket2",
+ "webpki-roots 1.0.12",
+ "x509-parser",
  "zeroize",
 ]
 
@@ -8914,8 +8896,13 @@ dependencies = [
 name = "remote-ftps-fixture"
 version = "0.1.2"
 dependencies = [
+ "base64 0.22.1",
+ "log",
+ "rcgen 0.13.2",
+ "remote",
  "rustix 1.1.6",
  "rustls",
+ "tempfile",
  "time",
 ]
 
@@ -11453,7 +11440,6 @@ dependencies = [
  "dispatcher",
  "graphics",
  "ledger",
- "serde",
  "smithay",
  "thiserror 2.0.21",
 ]
@@ -13570,7 +13556,9 @@ dependencies = [
 
 [[package]]
 name = "zbus"
-version = "5.19.0"
+version = "5.19.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ab2f4ff70bd33dde7eeb4f4cc8d227d919fdbb45227c26ea72e4e343fb9ffd7b"
 dependencies = [
  "async-broadcast",
  "async-executor",
@@ -13628,9 +13616,9 @@ dependencies = [
 
 [[package]]
 name = "zbus_macros"
-version = "5.19.0"
+version = "5.19.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2990635d09ade6df1868f72f8cac69a876a90981e8bd3c40b1be413f8dc88f40"
+checksum = "c7c03dd632319a517712c52b4839b3ea69b4fe702dc4d695886db808dc5307bd"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -13857,9 +13845,9 @@ dependencies = [
 
 [[package]]
 name = "zvariant"
-version = "5.15.1"
+version = "5.15.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "80bf6d6cd6a4b601acb64cfb8284cdc643fcfa75ef26ae3c46ec8aa4e8a1fbb7"
+checksum = "e00fd8728c81d48b67a05acc60dae50faeefd3e22affd54593d1012f6d766346"
 dependencies = [
  "endi",
  "enumflags2",
@@ -13885,9 +13873,9 @@ dependencies = [
 
 [[package]]
 name = "zvariant_utils"
-version = "4.2.0"
+version = "4.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bad0294361a320b694a328460dc73add56c306150f5cb6bfafc44446120008a3"
+checksum = "4ffb822eb6f6c1e6270fb5b36ed350e44ac6ae864ac333f9e055d72007b507da"
 dependencies = [
  "proc-macro2",
  "quote",

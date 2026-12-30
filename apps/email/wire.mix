@@ -1,6 +1,5 @@
 -- host: viu
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- host: viu
 -- Native jobs own waits; request receipts remain held across callbacks.
 -- lint: globals ctx entries active session boxes box rows total offset selected message reader account mailbox connected revision serial status fixture c
 -- lint: globals push push_reset push_started push_finished
@@ -440,9 +439,22 @@ fn wire_session($update)
   config_migrate_start()
   composer_reconcile()
 end
+-- A session without the notes of protocol.mix about reading it again.
+fn wire_plain($s)=delete(delete($s,"seen_state"),"retry_at")
 fn wire_completed($d)
   $push_job=$wire_pending[$d.tag.owner.id]
+  $account=($push_job ?? {}).account ?? "";$held=$wire_sessions[$account]
+  -- A job may only replace the session it started with. Another one has read it again or
+  -- renewed its token meanwhile: that one stays, and the next answer settles the rest.
+  -- Notes alone are no such change. They must not keep a newer session out.
+  if $held!=nil and $push_job.session!=nil and type($d.body)=="map" and $d.body.session!=nil then
+    $plain=wire_plain($held)
+    if not deep_eq($plain,wire_plain($push_job.session)) then $d.body.session=$held
+    elif deep_eq($plain,wire_plain($d.body.session)) then $d.body.session=merge($held,$d.body.session) end
+  end
   wire_apply_completed($d)
+  $now=$wire_sessions[$account]
+  if $wire_chat_owner and $held!=nil and $now!=nil and not deep_eq($held.raw,$now.raw) then chat_owner_session($account) end
   if $push_job.args._push_epoch!=nil then push_finished($push_job.args._push_epoch) end
   if $wire_chat_owner then chat_live_ready() end
 end

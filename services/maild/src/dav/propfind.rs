@@ -112,14 +112,7 @@ async fn single_calendar(
         super::warn_if_capped(events.len(), "calendar PROPFIND listing");
         for ev in &events {
             let href = format!("/dav/calendars/{account}/{calendar_id}/{}.ics", ev.uid);
-            let etag = davproto::etag::for_event(
-                &ev.uid,
-                ev.title.as_deref(),
-                ev.start_dt.as_deref(),
-                ev.end_dt.as_deref(),
-                ev.updated_at.as_deref(),
-                &ev.data,
-            );
+            let etag = ev.etag();
             out.push_str(&xml::object_listing(
                 &href,
                 &etag,
@@ -134,7 +127,7 @@ async fn addressbook_home(state: &Arc<AppState>, account: i32, depth: Depth) -> 
     let mut out = xml::addressbook_home_self(account);
     if depth == Depth::One {
         let books = db::contact::get_all_books(&state.db.conn, account).await?;
-        let ct = ctag(state, account, "ContactCard").await;
+        let ct = db::contact::dav_state(&state.db.conn, account).await?;
         let st = super::sync_token_string(&ct);
         for b in &books {
             out.push_str(&xml::addressbook_collection(account, b, &ct, &st));
@@ -156,7 +149,7 @@ async fn single_addressbook(
     let Some(book) = books.first() else {
         return Ok(None);
     };
-    let ct = ctag(state, account, "ContactCard").await;
+    let ct = db::contact::dav_state(&state.db.conn, account).await?;
     let st = super::sync_token_string(&ct);
     let mut out = xml::addressbook_collection(account, book, &ct, &st);
     if depth == Depth::One {
@@ -168,8 +161,9 @@ async fn single_addressbook(
         )
         .await?;
         super::warn_if_capped(contacts.len(), "addressbook PROPFIND listing");
+        let legacy = db::contact::legacy_dav_uids(&state.db.conn, account, book_id).await?;
         for c in &contacts {
-            let href = format!("/dav/addressbooks/{account}/{book_id}/{}.vcf", c.uid);
+            let href = super::href::card_href(account, book_id, &c.uid, legacy.contains(&c.uid));
             let etag = davproto::etag::for_contact(
                 &c.uid,
                 c.full_name.as_deref(),

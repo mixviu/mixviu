@@ -147,8 +147,13 @@ pub fn show<T: AsRef<str>>(
             .min_size(size)
             .show(ui)
             .response;
-        response
-            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, ui.is_enabled(), text));
+        // The choice is the value, as in the native combo; the caller gives the name.
+        response.widget_info(|| {
+            let mut info = egui::WidgetInfo::new(egui::Role::ComboBox);
+            info.enabled = ui.is_enabled();
+            info.current_text_value = Some(text.to_owned());
+            info
+        });
         egui::Popup::menu(&response).show(|ui| {
             for (index, option) in options.iter().enumerate() {
                 if ui

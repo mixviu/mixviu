@@ -203,6 +203,7 @@ A guided tour — read in roughly this order, or jump straight to what you need.
 - [collections](collections.md) — lists & maps, indexing (mixed base!), negative indices, `push`/`keys`/`merge`, slicing.
 - [higher-order functions](hof.md) — `map`/`filter`/`reduce`/`sort_by`/ `group_by`/…, the lambda-passing rules.
 - [errors](errors.md) — `try`/`catch`, `die`, `exit`, the uncatchable `panic`, how command failures surface.
+- [provide](provide.md) — swap builtins for fakes in a test.
 
 **Builtins & I/O**
 

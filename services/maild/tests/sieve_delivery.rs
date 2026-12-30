@@ -388,6 +388,30 @@ async fn doorway_redirect_fanout_reserves_every_message_atomically() -> Result<(
 }
 
 #[tokio::test]
+async fn a_locked_mailbox_still_forwards_and_replies() -> Result<()> {
+    let f = Fixture::new().await?;
+    f.db.conn.lock().unwrap().execute(
+        "UPDATE accounts SET password='!'||password WHERE id=?1",
+        [f.account.id],
+    )?;
+    f.script(r#"redirect "alice@example.com";"#).await?;
+    f.deliver(MESSAGE, false, false).await?;
+    let inbox = f.ms.mailbox_by_role(2, MailboxRole::Inbox)?.unwrap();
+    assert_eq!(
+        f.ms.list_emails_in_mailbox(2, inbox, ListOpts::default())?
+            .len(),
+        1
+    );
+    f.script(r#"redirect "remote@example.net";"#).await?;
+    f.deliver(MESSAGE, true, false).await?;
+    assert_eq!(maild::smtp::queue::list(&f.db.conn, 10).await?.len(), 1);
+    f.script(r#"require "vacation"; vacation "Away";"#).await?;
+    f.deliver(MESSAGE, true, false).await?;
+    assert_eq!(maild::smtp::queue::list(&f.db.conn, 10).await?.len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
 async fn doorway_generated_replies_and_remote_redirects_obey_account_guards() -> Result<()> {
     assert!(
         maild::sieve::compile(r#"require "enotify"; notify "mailto:outside@example.org";"#)

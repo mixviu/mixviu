@@ -80,17 +80,6 @@ impl<U: UiProgram> UiInstance<U> {
 use ui_surface::producer::UiProducer;
 
 impl<U: UiProgram> UiProducer for UiInstance<U> {
-    fn capture_setup(&self) -> Option<ui_surface::capture::CaptureSetup> {
-        self.ui().capture_setup()
-    }
-    fn capture_save_choice(&self) -> Option<ui_surface::capture::SaveChoice> {
-        self.ui().capture_save_choice()
-    }
-    fn capture_message(&mut self, message: ui_surface::capture::CaptureMessage) {
-        if let Some(message) = U::capture_message(message) {
-            self.runtime_mut().queue_message(message);
-        }
-    }
     fn handle_id(&self) -> HandleId {
         self.id
     }
@@ -267,7 +256,7 @@ pub struct UiItem {
     /// dialogs, cursor). `Some(tag)` = the surface belongs to exactly that
     /// output; the scene builder draws it only on that monitor and the pointer
     /// path hit-tests it only when the cursor is on that monitor. Lets a screen
-    /// overlay (e.g. a per-monitor capture stop button) be replicated once per
+    /// overlay be replicated once per
     /// output without duplicating/mispositioning on the others.
     output: Option<String>,
     /// True when the surface's UI state has advanced (via `tick`) since it was
@@ -863,17 +852,6 @@ pub(crate) fn build_instance<U: UiProgram>(
 
 pub(crate) struct SharedInstance<U: UiProgram>(pub(crate) UiControl<U>);
 impl<U: UiProgram> UiProducer for SharedInstance<U> {
-    fn capture_setup(&self) -> Option<ui_surface::capture::CaptureSetup> {
-        self.0.ui().capture_setup()
-    }
-    fn capture_save_choice(&self) -> Option<ui_surface::capture::SaveChoice> {
-        self.0.ui().capture_save_choice()
-    }
-    fn capture_message(&mut self, message: ui_surface::capture::CaptureMessage) {
-        if let Some(message) = U::capture_message(message) {
-            self.0.runtime_mut().queue_message(message);
-        }
-    }
     fn handle_id(&self) -> HandleId {
         self.0.inner.borrow().handle_id()
     }

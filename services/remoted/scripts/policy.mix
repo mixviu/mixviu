@@ -1,0 +1,24 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+
+fn local_client($caller, $session_uid)
+  return (type($caller) == "map" and contains(["local-unix", "session-bound"], $caller.assurance)
+    and type($caller.uid) == "number" and $caller.uid == $session_uid
+    and type($caller.service) == "string" and $caller.service != "")
+end
+
+fn agent_client($caller)
+  return starts_with($caller.service, "mcp-") or contains(["agent", "agentd"], $caller.service)
+end
+
+fn trust_service($name)
+  return $name == "dopus"
+end
+
+fn allowed($id, $caller, $session_uid)
+  if not local_client($caller, $session_uid) then return false end
+  if agent_client($caller) then return $id == "providers" or $id == "actions" end
+  if contains(["challenge.get", "trust.answer", "trust.replace", "overwrite.answer"], $id) then
+    return trust_service($caller.service)
+  end
+  return true
+end

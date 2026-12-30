@@ -13,7 +13,7 @@
 --   writes and undoes nothing. A key the user changed by hand is left alone.
 -- Environment: XDG_CONFIG_HOME (required; never the user's ~/.config unless
 -- MIX_EXPORTD_GTKQT_HOME=1), MIX_SETTINGS_INSTANCE (the binding's
--- instance, else the node name), MIX_SETTINGS_PROFILE ("default", the only one served),
+-- instance, else the hostname), MIX_SETTINGS_PROFILE ("default", the only one served),
 -- MIX_EXPORTD_STATE (default $MIX_VAR/exportd/gtkqt or
 -- $XDG_STATE_HOME/mix/exportd/gtkqt), MIX_SETTINGS_SERVICE
 -- (the settings service, default settingsd).
@@ -49,12 +49,9 @@ mkdir($state_dir)
 chmod($state_dir, 0o700)
 $record_path = $state_dir .. "/records.json"
 
-$node_config = env("MIX_NODE_CONFIG", mix_path("etc") .. "/node.conf.mix")
-$node = if is_file($node_config) then load_data($node_config).node else nil end
 $binding = {instance: env("MIX_SETTINGS_INSTANCE", ""), profile: env("MIX_SETTINGS_PROFILE", "default")}
 if $binding.profile != "default" then raise("BINDING", "exportd-gtkqt follows the default profile only") end
-if $binding.instance == "" then $binding.instance = $node end
-if type($binding.instance) != "string" or $binding.instance == "" then raise("BINDING", "set MIX_SETTINGS_INSTANCE or a node name") end
+if $binding.instance == "" then $binding.instance = hostname() end
 $source = env("MIX_SETTINGS_SERVICE", "settingsd")
 
 -- What we wrote, so undo restores originals and a hand edit is noticed:

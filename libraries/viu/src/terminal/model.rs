@@ -2798,6 +2798,24 @@ mod tests {
         assert!(terminal.grid_snapshot().dirty_rows.iter().all(|d| !*d));
     }
 
+    /// RUSTSEC-2026-0430: guards the patch in `vendor/rio-vt`.
+    #[test]
+    fn printed_text_cannot_open_or_remove_files() {
+        use base64::Engine as _;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("tty-graphics-protocol-kept.rgba");
+        std::fs::write(&file, [255, 0, 0, 255]).unwrap();
+        let name = base64::engine::general_purpose::STANDARD.encode(file.to_str().unwrap());
+        for action in ["t", "T", "q"] {
+            for medium in ["t", "f"] {
+                let bytes = format!("\x1b_Ga={action},t={medium},f=32,s=1,v=1,i=7;{name}\x1b\\");
+                let terminal = Terminal::from_test_vt(20, 3, bytes.as_bytes());
+                assert!(file.exists(), "a={action},t={medium} removed the file");
+                assert!(terminal.grid.lock().graphics.kitty_images.is_empty());
+            }
+        }
+    }
+
     #[test]
     fn theme_defaults_recolour_idle_cells_without_replacing_ansi_colours() {
         let terminal =

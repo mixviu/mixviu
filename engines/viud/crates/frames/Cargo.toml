@@ -23,7 +23,6 @@ decor.workspace = true
 comp-model.workspace = true
 screencopy.workspace = true
 ui-surface.workspace = true
-recorder = { workspace = true }
 dispatcher = { workspace = true }
 effects = { workspace = true }
 graphics = { workspace = true }

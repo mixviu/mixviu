@@ -7,14 +7,14 @@ citizen: files
 {
  root:{widget:"dock",children:["form","controls-pane","places-pane","location-row","files"],placements:"= {form:{edge:\"top\",size:0},\"controls-pane\":{edge:\"bottom\",size:\"content\",measure:true,separator:false,max_fraction:0.4},\"location-row\":{edge:\"top\",size:\"content\"},\"places-pane\":{edge:\"left\",size:170,panel:true,max_fraction:0.35},files:{edge:\"fill\"}}"},
  form:{widget:"control",on_intent:"chooser.intent",definition:{id:"form",kind:"dialog-form",label:"",initial:{open:false,title:"",body:"",field:null,choices:[]},properties:{style:"gold"}}},
- "controls-pane":{enabled:"= $model.values.form.open != true",widget:"column",children:["name-row","controls-scroll"],gap:"= $model.__viu_metrics.dialog_field_gap",padding_x:"= 2*$model.__viu_metrics.dialog_field_gap",padding_top:"= $model.__viu_metrics.dialog_field_gap",padding_bottom:"= $model.__viu_metrics.dialog_pad ?? $model.__viu_metrics.dialog_field_gap"},
+ "controls-pane":{enabled:"= $model.values.form.open != true",widget:"column",children:["name-row","controls-scroll"],gap:"= $model.__viu_metrics.dialog_field_gap",padding_x:"= 3*$model.__viu_metrics.dialog_field_gap",padding_top:"design.space_md",padding_bottom:"design.space_md"},
  "controls-scroll":{widget:"column",hidden:"= $model.option_rows == 0",children:["options-row"],scroll:true},
  "options-row":{widget:"row",fill:true,children:["options"]},
- "name-row":{widget:"row",fill:true,cross_align:"center",children:["name-cell","filter","footer"],gap:"= $model.__viu_metrics.dialog_field_gap",padding:0},
+ "name-row":{widget:"row",fill:true,cross_align:"center",children:["name-cell","filter","footer"],gap:"design.space_md",padding:0},
  "name-cell":{widget:"column",fill:true,children:["name"]},
  name:{widget:"control",hidden:"= $model.save_hidden",on_intent:"chooser.intent",definition:{id:"name",kind:"field",label:"",initial:"",properties:{accessible_name:"File name",fill:true,cancel_on_escape:true,elide:"middle"}}},
  filter:{widget:"control",hidden:"= $model.filter == nil",on_intent:"chooser.intent",definition:"= $model.filter ?? {id:'filter',kind:'combo',label:'File type',initial:'none',properties:{choices:['none']}}"},
- footer:{widget:"row",cross_align:"center",children:["cancel","accept"],gap:"= $model.__viu_metrics.dialog_field_gap"},
+ footer:{widget:"row",cross_align:"center",children:["cancel","accept"],gap:"design.space_md"},
  cancel:{widget:"control",on_intent:"chooser.intent",definition:"= $model.footer[0]"},
  accept:{widget:"control",on_intent:"chooser.intent",definition:"= $model.footer[1]"},
  options:{widget:"control",on_intent:"chooser.intent",definition:{id:"options",kind:"form-fields",label:"",initial:[]}},
@@ -23,7 +23,7 @@ citizen: files
  up:{widget:"control",on_intent:"chooser.intent",definition:"= $model.up"},
  "location-cell":{widget:"column",fill:true,children:["location"]},
  location:{widget:"control",on_intent:"chooser.intent",definition:{id:"location",kind:"field",label:"",initial:"",properties:{accessible_name:"Path",fill:true,cancel_on_escape:true,notify_blur:true,elide:"middle"}}},
- "places-pane":{widget:"column",hidden:"= $model.places_hidden",children:["places"],padding:0,background:"= $model.places_background"},
+ "places-pane":{widget:"column",hidden:"= $model.places_hidden",children:["places"],padding:"design.space_sm",radius:"design.radius_s",background:"= $model.places_background"},
  places:{widget:"control",on_intent:"chooser.intent",definition:"= $model.places_control"},
  files:{widget:"control",enabled:"= $model.values.form.open != true",on_intent:"chooser.intent",definition:{id:"files",kind:"tree-table",label:"",initial:{key:"files",columns:[{id:"name",label:"Name",min_width:140},{id:"size",label:"Size",align:"right",min_width:0},{id:"modified",label:"Modified",align:"right",min_width:0}],rows:[]},properties:{compact_below_height:320,metadata_scale:0.92}}}
 }

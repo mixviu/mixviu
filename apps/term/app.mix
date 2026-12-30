@@ -111,8 +111,22 @@ end
 fn request_paste($s,$handle,$primary,$pointer)
   $s.paste_seq=($s.paste_seq ?? 0)+1
   $token="terminal-paste-"..to_string($s.identity.instance).."-"..to_string($s.paste_seq)
-  $s.pastes[$token]={handle:$handle,pointer:$pointer}
+  $s.pastes[$token]={handle:$handle,pointer:$pointer,primary:$primary}
   viu_platform("paste",$token,{primary:$primary})
+  return $s
+end
+-- A copied picture (no paths) or dropped files, for the program in one pane.
+fn paste_files($s,$handle,$paths,$pointer)
+  $s.files_seq=($s.files_seq ?? 0)+1;$id="terminal-files-"..to_string($s.identity.instance).."-"..to_string($s.files_seq)
+  $path=path_join(dirname(script_path()),"paste-job.mix")
+  -- Time for every file of a full drop: each may take a minute to read and two to send.
+  send "viu-local" "jobs.start" id=$id owner={kind:"terminal-files",handle:$handle,pointer:$pointer} path=$path source=read_file($path) timeout_seconds=3000 command="paste.files" args={pid:$native("state",$handle,{}).pid,paths:$paths,primary:false}
+  if $rc!=0 then $s.notice=if ($result.error_code ?? "")=="BUSY" then "Term is busy; paste again in a moment" else "The files could not be pasted" end
+  else
+    $s.files_running=($s.files_running ?? 0)+1
+    if $s.notice!=$clipboard.COPYING then $s.notice=nil end
+    viu_timer("terminal-files-slow",800,{kind:"terminal-files-slow"})
+  end
   return $s
 end
 fn act($s,$id,$args,$origin)
@@ -223,6 +237,10 @@ on viu.job.completed
     end
   end
   if $event.args.tag.owner.kind=="terminal-events" then $state.publishing=false;$state=pump_events($state);if $state.closed then $state=publish_term($state) end end
+  if $event.args.tag.owner.kind=="terminal-files" then
+    $state.files_running=max(0,($state.files_running ?? 1)-1)
+    $state=$clipboard.files_completed($state,$event.args,$native);$state=publish_term($state)
+  end
   if $event.args.tag.owner.kind=="terminal-font" then $state=font_received($state,$event.args);$state=publish_term($state) end
 end
 on term.show
@@ -246,6 +264,7 @@ on viu.timer
   if $event.args.value.kind=="terminal-notify-retry" then $state=pump_notifications($state);$state=publish_term($state) end
   if $event.args.value.kind=="terminal-notify-close" then $state.notifications=$notifications.expire($state.notifications);$state=publish_term($state) end
   if $event.args.value.kind=="terminal-font" then $state=font_event($state,{kind:"timer"});$state=publish_term($state) end
+  if $event.args.value.kind=="terminal-files-slow" and ($state.files_running ?? 0)>0 and $state.notice==nil then $state.notice=$clipboard.COPYING;$state=publish_term($state) end
   if $event.args.value.kind=="terminal-events" then $state=pump_events($state) end
   if $event.args.value.kind=="terminal-events-close" then $state.drain_expired=true;$state.drain_close=false;$state=publish_term($state) end
 end
@@ -326,8 +345,20 @@ on term.overlay
 end
 on viu.platform.completed
   $previous_notice=$state.notice
-  $state=$clipboard.completed($state,$event.args,$native)
+  $pending=$state.pastes[$event.args.id ?? ""]
+  if $clipboard.wants_picture($pending,$event.args) then
+    $state.pastes=delete($state.pastes,$event.args.id)
+    if any(values($state.layout.panes),fn($p)=$p.handle==$pending.handle) then $state=paste_files($state,$pending.handle,nil,$pending.pointer) end
+  else $state=$clipboard.completed($state,$event.args,$native) end
   if $previous_notice!=$state.notice then $state=publish_term($state) end
+end
+on viu.files.dropped
+  if $state.closed or len($event.args.paths)==0 then return end
+  $handle=$bus.target_handle($state,$bus.active($state))
+  -- The last pane can close while the file is still held over the window.
+  if not any(values($state.layout.panes),fn($p)=$p.handle==$handle) then return end
+  $state=paste_files($state,$handle,$event.args.paths,false)
+  $state=publish_term($state)
 end
 on term.tabs
   $state=command($state,"term.tabs",$event.args)

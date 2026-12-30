@@ -8,7 +8,6 @@ license.workspace = true
 dispatcher.workspace = true
 graphics.workspace = true
 smithay.workspace = true
-serde.workspace = true
 thiserror.workspace = true
 ledger.workspace = true
 

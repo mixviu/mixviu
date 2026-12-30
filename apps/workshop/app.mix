@@ -275,6 +275,38 @@ on workshop.agents.answer
   $out=handle($state,$event);$state=$out.state;$state=changed_workshop($state)
   if not $out.deferred then reply($out.rc,$counter.wire($out.body)) end
 end
+on workshop.streams
+  $out=handle($state,$event);$state=$out.state;$state=changed_workshop($state)
+  if not $out.deferred then reply($out.rc,$counter.wire($out.body)) end
+end
+on workshop.streams.select
+  $out=handle($state,$event);$state=$out.state;$state=changed_workshop($state)
+  if not $out.deferred then reply($out.rc,$counter.wire($out.body)) end
+end
+on workshop.streams.refresh
+  $out=handle($state,$event);$state=$out.state;$state=changed_workshop($state)
+  if not $out.deferred then reply($out.rc,$counter.wire($out.body)) end
+end
+on workshop.streams.new
+  $out=handle($state,$event);$state=$out.state;$state=changed_workshop($state)
+  if not $out.deferred then reply($out.rc,$counter.wire($out.body)) end
+end
+on workshop.streams.agent
+  $out=handle($state,$event);$state=$out.state;$state=changed_workshop($state)
+  if not $out.deferred then reply($out.rc,$counter.wire($out.body)) end
+end
+on workshop.streams.prompt
+  $out=handle($state,$event);$state=$out.state;$state=changed_workshop($state)
+  if not $out.deferred then reply($out.rc,$counter.wire($out.body)) end
+end
+on workshop.streams.build
+  $out=handle($state,$event);$state=$out.state;$state=changed_workshop($state)
+  if not $out.deferred then reply($out.rc,$counter.wire($out.body)) end
+end
+on workshop.streams.close
+  $out=handle($state,$event);$state=$out.state;$state=changed_workshop($state)
+  if not $out.deferred then reply($out.rc,$counter.wire($out.body)) end
+end
 on workshop.macros.open
   $out=handle($state,$event);$state=$out.state;$state=changed_workshop($state)
   if not $out.deferred then reply($out.rc,$counter.wire($out.body)) end

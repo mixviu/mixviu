@@ -53,7 +53,7 @@ impl PropertyStore for AccountGuardStore {
                     && let (PropValue::Object(new), PropValue::Object(old)) =
                         (&mut op.new_value, prior.value)
                 {
-                    for field in ["allowed_recipients", "send_rate"] {
+                    for field in ["allowed_recipients", "send_rate", "chat"] {
                         if !new.contains_key(field)
                             && let Some(value) = old.get(field)
                         {

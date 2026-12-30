@@ -18,7 +18,7 @@ pub struct Metrics {
 
 pub const COMPACT: Metrics = Metrics {
     row: 24.0,
-    pad: 6.0,
+    pad: 10.0,
     icon: 16.0,
     gap: 4.0,
     body: 12.0,
@@ -30,7 +30,7 @@ pub const COMPACT: Metrics = Metrics {
 
 pub const COMFORTABLE: Metrics = Metrics {
     row: 30.0,
-    pad: 8.0,
+    pad: 12.0,
     icon: 18.0,
     gap: 6.0,
     body: 13.0,
@@ -40,7 +40,15 @@ pub const COMFORTABLE: Metrics = Metrics {
     sort_gap: 8.0,
 };
 
-pub const ROW_RADIUS: f32 = 0.0;
+/// A row's hover and selection fill: a rounded shape inset from both ends of
+/// the row, so it never touches the pane's edge. `pad` is measured from the
+/// row's own edge and must stay clear of the inset.
+pub const ROW_RADIUS: f32 = 6.0;
+pub const ROW_INSET: f32 = 4.0;
+
+/// What a sidebar list adds to `pad` and to `gap`: its icons sit well inside
+/// the selected row's shape, with a clear space before the label.
+pub const SIDEBAR_SPACE: f32 = 4.0;
 
 // Filled disclosure triangle, measured in fractions of the icon slot.
 // Adapted from craft-libs crates/ui-widgets/src/controls/disclosure.rs @60f7753d93f0093503759d4dd3900073106fa601

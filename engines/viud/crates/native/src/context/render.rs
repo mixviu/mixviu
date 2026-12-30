@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The per-pipe render context (moved from udev.draw/draw.context). Owns OUR
-//! names for the hosted pipe objects via `scanout.surface/surface.output`,
-//! the tap subscriptions the frame executor consults (Law 5: taps fire only
-//! for active subscribers), and the live Law-7 safety-net enablement set
+//! names for the hosted pipe objects via `scanout.surface/surface.output`
+//! and the live Law-7 safety-net enablement set
 //! (seeded from preference, updated through `device.interface`).
 
-use frames::draw::plan::tap::TapSubscriptions;
 use kms::scanout::surface::output::{NativeDrmOutput, NativeDrmOutputManager};
 use render_gles::preference::enable::safety::SafetyEnable;
 use smithay::output::{Mode, Output};
@@ -166,7 +164,6 @@ pub struct NativeRenderContext {
     pub gpu_binding: Rc<RefCell<StateDRMBinding>>,
     pub libinput_context: Libinput,
     pub libinput_dispatch: std::rc::Rc<std::cell::Cell<bool>>,
-    pub tap_subscriptions: TapSubscriptions,
     // No `vulkan_mode` or `VulkanRenderer`: GLES composes and scans out.
     /// Law-7 enablement, live: seeded from
     /// `render_gles::preference::enable::safety::get()` at wiring,

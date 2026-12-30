@@ -1,0 +1,227 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+-- bus-metadata: 2
+$rules = require("lib/scout.mix")
+$node = load_data(env("MIX_NODE_CONFIG", mix_path("etc", "node.conf.mix"))).node
+if type($node) != "string" or $node == "" then raise("SCOUT_NODE", "node.conf.mix names no node") end
+$binding = {instance: env("MIX_SETTINGS_INSTANCE", $node), profile: "default"}
+$topic = "settingsd.desktop.keys.default.scouts"
+$held = nil
+$scouts = {}
+-- Only a read that failed is tried again, less and less often, until one succeeds. A publication
+-- doesn't end it: the broker may have kept that from an earlier settingsd.
+$RETRY_S = 2
+$RETRY_MAX_S = 300
+$retry = nil
+$retry_s = $RETRY_S
+
+fn open_store($path)
+  mkdir(dirname($path))
+  if not is_file($path) then write_new($path, "", 0o600) end
+  $file = stat($path, {follow_symlinks: false})
+  if not $file.is_file or $file.uid != uid() or $file.perm != 0o600 then
+    raise("SCOUT_DB", "Use a regular file owned by this user with mode 0600 for the Scout database")
+  end
+  $db = sqlopen($path, "rw")
+  $version = sqlexec($db, "PRAGMA user_version")[0].user_version
+  if $version == 1 then return $db end
+  if $version != 0 then raise("SCOUT_DB", "Unknown Scout database schema") end
+  -- AUTOINCREMENT keeps the sequence even if the last row goes.
+  sqlexec($db, "BEGIN IMMEDIATE")
+  sqlexec($db, "CREATE TABLE history (seq INTEGER PRIMARY KEY AUTOINCREMENT, ts_utc TEXT NOT NULL, node TEXT NOT NULL, kind TEXT NOT NULL, class TEXT NOT NULL, ref TEXT, scout TEXT, data TEXT NOT NULL)")
+  sqlexec($db, "CREATE INDEX history_scout ON history(scout, seq)")
+  sqlexec($db, "CREATE TABLE runs (run TEXT PRIMARY KEY, scout TEXT NOT NULL, status TEXT NOT NULL)")
+  sqlexec($db, "CREATE TABLE state (scout TEXT PRIMARY KEY, last_trigger REAL, stored TEXT NOT NULL DEFAULT '{}')")
+  sqlexec($db, "PRAGMA user_version=1")
+  sqlexec($db, "COMMIT")
+  return $db
+end
+
+$db = open_store(env("MIX_SCOUTD_DB", mix_path("var", "scoutd/scout.db")))
+
+fn local_delivery($e)
+  $c = $e.caller
+  $h = $e.headers
+  -- Local callers may be anonymous. Only the broker supplies the principal;
+  -- the sender writes `from`, so it decides nothing.
+  return (type($c) == "map" and type($c.version) == "number" and $c.version == 1 and
+    $c.assurance == "local-unix" and type($c.node) == "string" and $c.node == $node and
+    $h.broker_origin == "local" and $h.broker_peer == nil)
+end
+
+fn valid_prefix($body)
+  return (type($body) == "map" and type($body.binding) == "map" and type($body.values) == "map" and
+    $body.binding.instance == $binding.instance and $body.binding.profile == $binding.profile and
+    type($body.incarnation) == "string" and $body.incarnation != "" and type($body.revision) == "string" and
+    re_match($body.revision, '^(0|[1-9][0-9]{0,19})$'))
+end
+
+fn install_prefix($body)
+  global $held, $scouts
+  $delta = $rules.difference($held ?? {values: {}}, $body)
+  $records = $rules.records($body)
+  for $id in $delta.removed
+    $scouts = delete($scouts, $id)
+  end
+  for $id in concat($delta.added, $delta.changed)
+    $scouts[$id] = $rules.definition($id, $records[$id])
+  end
+  $held = $body
+end
+
+fn settled()
+  global $retry, $retry_s
+  if $retry != nil then cancel_timer($retry) end
+  $retry = nil
+  $retry_s = $RETRY_S
+end
+
+fn try_later()
+  global $retry, $retry_s
+  if $retry != nil then return end
+  $retry = timer_once($retry_s, "scouts.read")
+  $retry_s = min($RETRY_MAX_S, $retry_s * 2)
+end
+
+fn read_prefix()
+  -- The directed values reply carries the binding and stamp, without a
+  -- topic schema. Revisions are global to the profile, so skips are normal.
+  send settingsd settings.get body={binding: $binding, prefix: "scouts"} timeout=3
+  if $rc != 0 or not valid_prefix($reply) then
+    eprint("scoutd could not read the scouts prefix from settingsd")
+    try_later()
+    return
+  end
+  if $held == nil or $rules.freshness($held, $reply) != "ignore" then install_prefix($reply) end
+  settled()
+end
+
+on bus.connected
+  if len($event.headers) == 0 then read_prefix() end
+end
+
+on timer.tick
+  global $retry
+  -- A timer of this process has no headers. Anyone on the Bus can send a command of this name.
+  if len(keys($event.headers ?? {})) != 0 then return end
+  if $event.args.tag != "scouts.read" or $event.args.id != $retry then return end
+  $retry = nil
+  read_prefix()
+end
+
+-- The broker removes `gap` from what a sender publishes.
+fn is_gap($h)
+  return $h.topic == $topic and $h.type == "event" and $h.gap == "true" and $h.broker_origin == "local"
+end
+
+on bus.gap
+  if is_gap($event.headers) then read_prefix() end
+end
+
+on settingsd.desktop.keys.default.scouts
+  $h = $event.headers
+  if $h.topic != $topic then return end
+  -- Older Mix hosts dispatch a drop marker to the original command.
+  if is_gap($h) then read_prefix(); return end
+  if not local_delivery($event) or $h.broker_service != "settingsd" then return end
+  $body = $event.args
+  if not valid_prefix($body) or type($body.schema) != "number" or $body.schema != 3 then return end
+  -- With nothing held, this body is as good as a reply: same checks, same stamp.
+  $fresh = if $held == nil then "newer" else $rules.freshness($held, $body) end
+  if $fresh == "read again" then
+    read_prefix()
+  elif $fresh == "newer" then
+    install_prefix($body)
+  end
+end
+
+fn problem($code, $message, $hint)
+  return {error_code: $code, message: $message, hint: $hint}
+end
+
+fn only_fields($args, $names)
+  return type($args) == "map" and not any(keys($args), fn($k) = not contains($names, $k))
+end
+
+fn summary($id)
+  $entry = $scouts[$id]
+  $d = $entry.definition
+  if $d == nil then return {scout: $id, state: "invalid", errors: $entry.errors} end
+  return {scout: $id, title: $d.title, state: $d.enabled ? "watching" : "paused",
+    unconfirmed: $rules.has_grant($d), last_run: nil, reads: 0,
+    next_check: if $d.enabled and $d.schedule.every_s == 0 then "Waiting for an event" else nil end}
+end
+
+$actions = [
+  {id: "scout.list", label: "List Scouts", enabled: true, reason: nil, class: "query", schema: nil, args: {}},
+  {id: "scout.get", label: "Show a Scout", enabled: true, reason: nil, class: "query", args: {scout: "Scout id"},
+   schema: {type: "object", properties: {scout: {type: "string"}}, required: ["scout"], additionalProperties: false}}
+]
+
+fn execute_query($a)
+  if not only_fields($a, ["id", "params"]) or type($a.id) != "string" then
+    return problem("ARGUMENT", "Expected an action id and optional parameters", "See scout.actions")
+  end
+  if not any($actions, fn($row) = $row.id == $a.id) then
+    return problem("UNKNOWN_ACTION", "Unknown Scout action", "See scout.actions for available queries")
+  end
+  $p = if has_key($a, "params") then $a.params else {} end
+  if $held == nil then return problem("UNAVAILABLE", "Scout definitions are unavailable", "Check settingsd and try again") end
+  if $a.id == "scout.list" then
+    if not only_fields($p, []) then return problem("ARGUMENT", "List takes no parameters", "Use empty params") end
+    return {scouts: map(sort(keys($scouts)), fn($id) = summary($id))}
+  end
+  if not only_fields($p, ["scout"]) or type($p.scout) != "string" then
+    return problem("ARGUMENT", "Expected a Scout id", "Set params.scout to an id from scout.list")
+  end
+  if not has_key($scouts, $p.scout) then return problem("NOT_FOUND", "No such Scout", "Choose an id from scout.list") end
+  return merge(summary($p.scout), $scouts[$p.scout])
+end
+
+fn history_page($a)
+  $since = if has_key($a, "since_seq") then $a.since_seq else 0 end
+  $limit = if has_key($a, "limit") then $a.limit else 100 end
+  if (not only_fields($a, ["scout", "since_seq", "limit"]) or
+      (has_key($a, "scout") and type($a.scout) != "string") or
+      type($since) != "number" or floor($since) != $since or $since < 0 or
+      type($limit) != "number" or floor($limit) != $limit or $limit < 1 or $limit > 10000) then
+    return problem("ARGUMENT", "Invalid history filter", "Use a Scout id, a non-negative since_seq and a limit from 1 to 10000")
+  end
+  $oldest = sqlexec($db, "SELECT min(seq) AS oldest FROM history")[0].oldest
+  $page = sqlexec($db, "SELECT * FROM history WHERE seq > ? AND (? IS NULL OR scout = ?) ORDER BY seq LIMIT ?",
+    [$since, $a.scout, $a.scout, $limit])
+  $rows = []
+  for $r in $page
+    push($rows, $rules.history_row($r.ts_utc, $r.node, $r.seq, $r.kind, $r.class, $r.ref, json_parse($r.data)))
+  end
+  return {oldest_seq: $oldest, rows: $rows}
+end
+
+fn answer($e)
+  if $e.headers.topic != nil or $e.headers.type == "event" then return end
+  $a = $e.args ?? {}
+  if not local_delivery($e) then
+    $result_body = problem("LOCAL_ONLY", "Scout queries require a verified local caller", "Use the local node's Unix Bus socket")
+  elif type($a) != "map" then
+    $result_body = problem("ARGUMENT", "Expected an object", "Send a JSON object")
+  elif $e.command == "scout.actions" then
+    $result_body = {actions: $actions}
+  elif $e.command == "scout.execute" then
+    $result_body = execute_query($a)
+  else
+    $result_body = history_page($a)
+  end
+  reply(if $result_body.error_code == nil then 0 else 10 end, json_encode($result_body))
+end
+
+on scout.actions kind "query" desc "List available Scout actions"
+  answer($event)
+end
+on scout.execute kind "query" desc "List Scouts or get a definition"
+  answer($event)
+end
+on scout.history kind "query" desc "Read Scout history in sequence order"
+  answer($event)
+end
+
+subscribe($topic)

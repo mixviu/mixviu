@@ -2388,7 +2388,7 @@ mod emit_tests {
 }
 
 /// Convert a Mix Value to serde_json::Value.
-fn value_to_json(val: &Value) -> serde_json::Value {
+pub(crate) fn value_to_json(val: &Value) -> serde_json::Value {
     match val {
         Value::String(s) => serde_json::Value::String(s.clone()),
         // Mix has a single numeric type (f64). Emit whole numbers as JSON

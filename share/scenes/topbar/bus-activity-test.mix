@@ -507,6 +507,7 @@ fn schedule() $seen.n = $seen.n + 1 end
 fn panel_progress($s) = $s
 fn schedule_editor_diagnostics($s) = $s
 fn drop_icons() end
+fn set_open($open) end
 fn delivered($event)
 ' .. $body .. '
 for $case in [[{}, {}, 0], [{gap:"true"}, {}, 1], [{}, {gap:true}, 1]]

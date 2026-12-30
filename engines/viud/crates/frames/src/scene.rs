@@ -187,8 +187,7 @@ fn update_fractional(state: &mut Loop) {
     // windows receive updates above. Parked worlds' windows get scale 1 so
     // their clients drop hi-res buffers. "full" — the hosted world's invisible
     // spatially off-pane windows get scale 1 too. Policy-hidden on-pane windows
-    // are already in best above. Capture targets are drawn, so they count as
-    // visible in every mode.
+    // are already in best above.
     let mode = state.inner.preference.fractional_invisible.clone();
     let full = mode == "full";
     let optimized = full || mode == "optimized";
@@ -232,17 +231,10 @@ fn update_fractional(state: &mut Loop) {
     }
     if full {
         // Hosted world, mapped but on no pane's screen (or group-hidden).
-        // Capture targets are exempt: a recorded off-screen window keeps its
-        // last real scale instead of degrading the recording to scale 1.
-        let force = &state
-            .inner
-            .kernel
-            .get(&world::driver::capture::base::CAPTURE)
-            .force_set;
         idle.extend(
             uuid_surface
                 .iter()
-                .filter(|(u, s)| !best.contains_key(&s.id()) && !force.contains(u))
+                .filter(|(_, s)| !best.contains_key(&s.id()))
                 .map(|(_, s)| s.clone()),
         );
     }
@@ -504,9 +496,6 @@ fn fill_id(index: usize) -> Id {
 pub struct PreparedGles {
     pub surfaces: Vec<ui_surface::UiRenderElement>,
     pub surfaces_screen: Vec<ui_surface::UiRenderElement>,
-    /// Capture-dim layer elements, composited between windows and the
-    /// world/background layers.
-    pub surfaces_dim: Vec<ui_surface::UiRenderElement>,
     /// The notification pill, above everything (`None` while nothing is queued).
     pub notify: Option<world::notify::present::base::NotifyFrame>,
     /// What the effects host produced for this output (empty with `NullEffects`).
@@ -549,7 +538,7 @@ fn ui_panes(state: &Loop, size: Size<i32, Physical>) -> Vec<ui_surface::PaneView
 ///
 /// viud: also the ONE window in which wgpu touches GL. wgpu runs on the
 /// renderer's own EGL context ([`gpu`](crate::scene::gpu)), so `gpu::begin` makes it current
-/// (and builds the GPU context on the first frame) before any UI or capture
+/// (and builds the GPU context on the first frame) before any UI
 /// work, and `gpu::end` restores the GL state smithay assumes before it draws.
 /// The active KMS path's aggregate UI work. Offscreen capture and nested
 /// rendering use `prepare` directly and do not emit a KMS frame span.
@@ -573,7 +562,7 @@ pub fn prepare(
     prepare_at(state, renderer, size, now)
 }
 
-/// One target presentation timestamp for geometry, visuals and capture pixels.
+/// One target presentation timestamp for geometry and visuals.
 /// Native KMS supplies the next vblank estimate; software presentation uses now.
 fn prepare_at(
     state: &mut Loop,
@@ -601,8 +590,7 @@ fn prepare_at(
         reg.set_dealloc_enabled(dealloc);
     }
 
-    let (surfaces, surfaces_screen, surfaces_dim) =
-        world::surface::draw::scene::scene(state, renderer, size);
+    let (surfaces, surfaces_screen) = world::surface::draw::scene::scene(state, renderer, size);
 
     // UI backing lifecycle: release the dmabuf of any World surface not
     // actually visible in some pane (fully off-screen or fully obstructed), and
@@ -637,7 +625,6 @@ fn prepare_at(
     PreparedGles {
         surfaces,
         surfaces_screen,
-        surfaces_dim,
         notify,
         effects,
     }
@@ -716,7 +703,7 @@ where
     };
     // Per-element gate for screen-space UI. An UNBOUND surface (launcher,
     // dialogs, cursor) belongs to the one active output → `draw_screen`. An
-    // OUTPUT-BOUND surface (per-monitor capture overlays) draws only on ITS
+    // OUTPUT-BOUND surface draws only on ITS
     // output, regardless of which monitor the cursor is on. `render_key == None`
     // (winit / single-output pass) draws everything.
     let draw_ui = |output: &Option<String>| match output {
@@ -947,7 +934,7 @@ where
                         }
                     }
                 }
-                // The window scene culls twice (capture targets exempt from both),
+                // The window scene culls twice,
                 // and the two sets it returns feed different consumers:
                 //
                 // `vis.drawn` — passed the frustum AND was not fully covered by
@@ -961,7 +948,7 @@ where
                 // window over it moves or closes, with no pan to hide a scale
                 // republish behind, so it must keep its real scale.
                 //
-                // A window panned off every pane (and not captured) is in neither
+                // A window panned off every pane is in neither
                 // — it stops re-rendering and receiving scale updates until
                 // revealed.
                 let mut uuids: Vec<uuid::Uuid> =
@@ -1044,14 +1031,6 @@ where
         }
     };
 
-    // Capture-dim backdrop: below the content band, above background. Bound to
-    // the capture's origin output, so it dims only that monitor (correctly
-    // sized) instead of every monitor at the origin's dimensions.
-    for elem in prepared.surfaces_dim {
-        if draw_ui(&elem.output) {
-            plan.push(layer::CAPTURE_DIM, DrawNode::UI(elem));
-        }
-    }
     // Live window thumbnails (a hover tip's preview box), over the screen UI,
     // on the output the tip is on. A previewed window gets paced frame
     // callbacks and is kept out of `suspended` while it shows, so the preview

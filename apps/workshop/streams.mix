@@ -2,13 +2,30 @@
 -- Work streams in Workshop. A stream is one worktree + branch + agent
 -- session + farm builds, owned by streamd (Bus service "stream"). Workshop
 -- only shows and drives streams; every decision stays in streamd.
-$work=require("work.mix");$counter=require("counter.mix")
+$work=require("work.mix");$counter=require("counter.mix");$agents=require("agents.mix")
 fn svc() return "stream" end
 fn initial()
-  return {available:nil,error:nil,rows:[],list_ticket:nil,list_again:false,selected:nil,events:[],seq:0,read_ticket:nil,status:nil,status_ticket:nil,read_again:false,next_ticket:0,new_title:"",draft:"",build_command:"cargo check",build_problem:nil}
+  return {available:nil,error:nil,error_stream:nil,error_ticket:0,acting_ticket:0,list_error:nil,read_error:nil,rows:[],list_ticket:nil,list_again:false,selected:nil,events:[],seq:0,read_ticket:nil,status:nil,status_ticket:nil,read_again:false,next_ticket:0,new_title:"",draft:"",build_command:"cargo check",build_problem:nil}
+end
+-- Three reasons, kept apart: `error` is why an action was refused, and stays until
+-- the next action or another stream is chosen. `list_error` is why the list failed,
+-- and goes with the next good list. `read_error` is why the events of the chosen
+-- stream could not be read, and goes with a good read or list, or another stream.
+-- Every action reads the list again, so with one field a refusal was gone before
+-- anyone could read it.
+-- A refusal that comes after another stream was chosen says which one it is about,
+-- after its code, which callers match on.
+fn problem($s)
+  $t=$s.streams;$error=$t.error
+  if $error!=nil and $t.error_stream!=nil and $t.error_stream!=$t.selected then
+    $r=row($s,$t.error_stream);$error=$error.." ("..(if $r!=nil then $r.title else $t.error_stream end)..")"
+  end
+  $m=filter([$error,$t.list_error,$t.read_error],fn($e)=$e!=nil)
+  return if len($m)>0 then join($m," · ") else nil end
 end
 fn enqueue($s,$command,$body,$reply,$acting)
   $s.streams.next_ticket=$s.streams.next_ticket+1;$ticket=$s.streams.next_ticket
+  if $acting then $s.streams.error=nil;$s.streams.error_stream=nil;$s.streams.acting_ticket=$ticket end
   $s=$work.enqueue($s,{owner:"streams",op:"stream",node:"@local",service:svc(),command:svc().."."..$command,body:$body,timeout:120,ticket:$ticket,reply:$reply,acting:$acting,lane:"streams"})
   return {state:$s,ticket:$ticket}
 end
@@ -23,9 +40,14 @@ fn read_events($s)
   $r=enqueue($s,"status",{stream:$s.streams.selected},nil,false);$s=$r.state;$s.streams.status_ticket=$r.ticket
   return $work.launch($s)
 end
+-- pick is a choice, and takes the reason away; show only turns the page.
 fn pick($s,$id)
+  if $s.streams.selected!=$id then $s.streams.error=nil end
+  return show($s,$id)
+end
+fn show($s,$id)
   if $s.streams.selected==$id then return read_events($s) end
-  $s.streams.selected=$id;$s.streams.events=[];$s.streams.seq=0;$s.streams.status=nil;$s.streams.read_ticket=nil;$s.streams.read_again=false;$s.streams.draft=""
+  $s.streams.read_error=nil;$s.streams.selected=$id;$s.streams.events=[];$s.streams.seq=0;$s.streams.status=nil;$s.streams.read_ticket=nil;$s.streams.read_again=false;$s.streams.draft=""
   return read_events($s)
 end
 fn row($s,$id) $m=filter($s.streams.rows,fn($r)=$r.id==$id);return if len($m)>0 then $m[0] else nil end end
@@ -50,7 +72,8 @@ end
 fn tree($s)
   $leaves=[];$closed=[]
   if $s.streams.available==true then push($leaves,make_row($s,"streams:new","streams_new","New stream…",[])) end
-  if $s.streams.error!=nil then push($leaves,make_row($s,"streams:error","streams_error",svc()..": "..$s.streams.error,[])) end
+  $problem=problem($s)
+  if $problem!=nil then push($leaves,make_row($s,"streams:error","streams_error",svc()..": "..$problem,[])) end
   for $r in $s.streams.rows
     if lower($s.filter)!="" and not contains(lower($r.title.." "..$r.branch),lower($s.filter)) then continue end
     $x=make_row($s,"stream:"..$r.id,"stream",$r.title,[]);$x.stream=$r.id;$x.badge=badge($r)
@@ -72,11 +95,17 @@ fn received($s,$task,$d)
   if $data.message==nil and $transport==nil and $code!=0 then $data.message=$d.body.error ?? to_string($d.body.body ?? "") end
   if $task.acting then
     if $transport!=nil then $data={error_code:"UNAVAILABLE",message:$transport};$code=10 end
-    $s.streams.error=if $code!=0 then ($data.error_code ?? "").. ": "..($data.message ?? to_string($body)) else nil end
+    -- A success clears nothing: starting the action did, and an older one may have been refused since.
+    -- Replies can come in any order: a refusal older than the last one shown is not news,
+    -- even when that one has been cleared since.
+    if $code!=0 and $task.ticket>=$s.streams.error_ticket then
+      $s.streams.error=($data.error_code ?? "")..": "..($data.message ?? to_string($body));$s.streams.error_stream=($task.body ?? {}).stream;$s.streams.error_ticket=$task.ticket
+    end
     $work.answer($task.reply,$code,$data)
-    if $code==0 and $task.command==svc()..".new" and type($data.stream)=="string" then
+    -- The new stream is chosen only if nothing was started after it.
+    if $code==0 and $task.command==svc()..".new" and type($data.stream)=="string" and $task.ticket>=$s.streams.acting_ticket then
       if not contains($s.expanded,"streams") then $s.expanded=push($s.expanded,"streams") end
-      $s.row_key="stream:"..$data.stream;$s.streams.new_title="";$s=pick($s,$data.stream)
+      $s.row_key="stream:"..$data.stream;$s.streams.new_title="";$s=show($s,$data.stream)
     end
     return refresh($s)
   end
@@ -84,17 +113,18 @@ fn received($s,$task,$d)
     if $task.ticket!=$s.streams.list_ticket then return $s end
     $s.streams.list_ticket=nil;$again=$s.streams.list_again;$s.streams.list_again=false
     if $transport!=nil or $code!=0 then
-      $s.streams.error=$transport ?? $data.message
-      if $code==10 and contains(to_string($s.streams.error),"not found") then $s.streams.available=false;$s.streams.error=nil;$s.streams.rows=[] end
+      $s.streams.list_error=$transport ?? $data.message
+      if $code==10 and contains(to_string($s.streams.list_error),"not found") then $s.streams.available=false;$s.streams.list_error=nil;$s.streams.read_error=nil;$s.streams.rows=[] end
     else
-      $s.streams.available=true;$s.streams.error=nil;$s.streams.rows=$data.streams ?? []
+      $s.streams.available=true;$s.streams.list_error=nil;$s.streams.read_error=nil;$s.streams.rows=$data.streams ?? []
       if not contains($s.expanded,"streams") then $s.expanded=push($s.expanded,"streams") end
     end
     return if $again then refresh($s) else $s end
   elif $task.command==svc()..".read" then
     if $task.ticket!=$s.streams.read_ticket then return $s end
     $s.streams.read_ticket=nil
-    if $transport!=nil or $code!=0 then $s.streams.error=$transport ?? $data.message;return $s end
+    if $transport!=nil or $code!=0 then $s.streams.read_error=$transport ?? $data.message;return $s end
+    $s.streams.read_error=nil
     for $e in $data.events ?? []
       if $e.seq>$s.streams.seq then $s.streams.events=push($s.streams.events,$e);$s.streams.seq=$e.seq end
     end
@@ -129,7 +159,7 @@ end
 fn request($s,$event)
   $args=if type($event.args)=="map" then $event.args else {} end
   $op=strip_prefix(strip_prefix($event.command,"workshop.streams"),".")
-  if $op=="" then return {state:$s,rc:0,body:{available:$s.streams.available,error:$s.streams.error,selected:$s.streams.selected,streams:$s.streams.rows},deferred:false} end
+  if $op=="" then return {state:$s,rc:0,body:{available:$s.streams.available,error:problem($s),selected:$s.streams.selected,streams:$s.streams.rows},deferred:false} end
   if $op=="refresh" then return {state:refresh($s),rc:0,body:{refreshing:true},deferred:false} end
   if $op=="select" then
     if type($args.stream)!="string" or row($s,$args.stream)==nil then return {state:$s,rc:14,body:{error_code:"UNKNOWN_STREAM",message:"no such stream"},deferred:false} end
@@ -137,6 +167,10 @@ fn request($s,$event)
     return {state:pick($s,$args.stream),rc:0,body:{stream:$args.stream},deferred:false}
   end
   if not contains(["new","agent","prompt","build","close"],$op) then return {state:$s,rc:10,body:{error_code:"UNKNOWN_COMMAND",message:"unknown Workshop command"},deferred:false} end
+  -- As for workshop.agents: streamd must see an agent itself, not Workshop in its place.
+  if $agents.caller_session($event.headers)!=nil or ($event.headers.broker_origin=="mesh" and ($event.caller ?? {}).agent!=nil) then
+    return {state:$s,rc:17,body:{error_code:"USE_AGENT",message:"call "..svc().."."..$op.." directly, not through Workshop"},deferred:false}
+  end
   $body=$args
   if $op!="new" and $body.stream==nil then $body.stream=$s.streams.selected end
   $id=$work.defer($event)

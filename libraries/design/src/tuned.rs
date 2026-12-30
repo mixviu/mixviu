@@ -316,7 +316,7 @@ impl<'a> Page<'a> {
             surface,
             containers: [
                 ("container.window", derived.background.base.to_linear()),
-                ("container.sidebar", derived.primary.base.to_linear()),
+                ("container.sidebar", derived.sidebar().to_linear()),
                 (
                     "container.card",
                     derived.background.component.base.to_linear(),

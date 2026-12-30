@@ -238,9 +238,6 @@ pub fn drain_lifecycle(_loop: &mut Loop) {
 }
 
 fn lifecycle_changed(_loop: &mut Loop) {
-    // Map/unmap/destroy/fullscreen may have changed the captured window set.
-    recorder::interface::on_window_geometry_changed(_loop);
-
     _loop.schedule_redraw(RedrawReason::WindowState);
 }
 
@@ -820,10 +817,6 @@ fn _reform(state: &mut Loop, window: Window, transform_update: TransformUpdate, 
 
         // force_window_geometry(&window, opt);
     }
-
-    // A window moved/resized — refresh the capture region's tracked bbox +
-    // force-render set (event-driven, mirrors the group bbox invalidation).
-    recorder::interface::on_window_geometry_changed(state);
 }
 
 // fn force_window_geometry(window: &Window, new_geom: Rectangle<i32, Logical>) {
