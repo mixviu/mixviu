@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use super::*;
 
+mod aliases;
 mod calls;
 mod changes;
 mod load;
