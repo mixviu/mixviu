@@ -70,7 +70,6 @@ impl Hover {
         self.last_press.as_ref().is_some_and(|press| {
             press.at.elapsed() <= MAP_PRESS_AGE
                 && press.serial.is_no_older_than(&enter)
-                && press.x11 == x11
                 && focus.client().is_some_and(|c| c.id() == press.client)
         })
     }
