@@ -7864,6 +7864,18 @@ fn parse_run_parallel_opts(caller: &str, value: Option<&Value>) -> MixResult<Run
                 }
                 out.timeout_ms = Some(((t * 1000.0).round() as u64).max(1));
             }
+            // A job's own option on the batch: name the form that works.
+            // `stream` is left out, because a job ignores it.
+            job_option if job_option != "stream" && RUN_ARGV_OPT_KEYS.contains(&job_option) => {
+                return Err(opt_invalid(
+                    caller,
+                    format!(
+                        "'{job_option}' is an option of each job, not of the batch: \
+                         {caller}([{{argv: [...], {job_option}: ...}}]) \
+                         (the batch takes: max, timeout)"
+                    ),
+                ));
+            }
             other => {
                 return Err(opt_invalid(
                     caller,
@@ -43017,6 +43029,37 @@ mod run_parallel_tests {
             }
             other => panic!("expected OPTION_INVALID, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_job_option_on_the_batch_names_the_job_form() {
+        let refusal = |key: &str| {
+            let mut opts = indexmap::IndexMap::new();
+            opts.insert(key.to_string(), Value::String("/".to_string()));
+            let args = vec![Value::list(vec![argv(&["true"])]), Value::map(opts)];
+            match call_builtin("run_parallel", args) {
+                Err(e) => {
+                    assert_eq!(e.info().map(|i| i.code.as_str()), Some("OPTION_INVALID"));
+                    e.to_string()
+                }
+                other => panic!("expected OPTION_INVALID, got {other:?}"),
+            }
+        };
+        for key in ["cwd", "env", "stdin"] {
+            let said = refusal(key);
+            let form = format!("run_parallel([{{argv: [...], {key}: ...}}])");
+            assert!(said.contains(&form), "{said}");
+        }
+        for key in ["cwdd", "stream"] {
+            let said = refusal(key);
+            assert!(said.contains(&format!("unknown option '{key}'")), "{said}");
+        }
+        // The form it names works.
+        let mut job = indexmap::IndexMap::new();
+        job.insert("argv".to_string(), argv(&["pwd"]));
+        job.insert("cwd".to_string(), Value::String("/".to_string()));
+        let r = run(vec![Value::map(job)], None);
+        assert_eq!(field(&r[0], "stdout"), &Value::String("/\n".to_string()));
     }
 
     #[test]
