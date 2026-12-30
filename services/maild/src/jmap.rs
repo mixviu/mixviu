@@ -228,16 +228,8 @@ pub async fn session(State(state): State<Arc<AppState>>, headers: HeaderMap) -> 
     };
     let may_send_chat = session_chat_permission(&state, &account).await;
     let base_url = session_base_url(&state, &headers);
-    let store = state.mailstore.clone();
-    let people = tokio::task::spawn_blocking(move || store.people_ready(account_id))
-        .await
-        .unwrap_or(false);
-    let mut session = session_document(account_id, account.email, base_url, may_send_chat);
-    if people && let Some(own) = session.accounts.get_mut(&account_id.to_string()) {
-        own.account_capabilities
-            .get_mut(chat::PROPERTY)
-            .expect("account chat capability")["people"] = serde_json::json!(true);
-    }
+    let people = session_people(&state, account_id).await;
+    let mut session = session_document(account_id, account.email, base_url, may_send_chat, people);
     // Live advice like the sending policy, so not in the state token either.
     if let Some(files) = state.mailstore.files()
         && files.offered().await
@@ -248,6 +240,14 @@ pub async fn session(State(state): State<Arc<AppState>>, headers: HeaderMap) -> 
             .insert(crate::files::http::CAPABILITY.into(), files);
     }
     Json(session).into_response()
+}
+
+/// Whether `Chat/people` answers for this account: not until its old mail is indexed.
+async fn session_people(state: &AppState, account_id: i32) -> bool {
+    let store = state.mailstore.clone();
+    tokio::task::spawn_blocking(move || store.people_ready(account_id))
+        .await
+        .unwrap_or(false)
 }
 
 async fn session_chat_permission(state: &AppState, account: &db::account::Account) -> bool {
@@ -267,12 +267,14 @@ fn session_document(
     username: String,
     base_url: &str,
     may_send_chat: bool,
+    people: bool,
 ) -> Session {
     session_document_at(
         account_id,
         username,
         base_url,
         may_send_chat,
+        people,
         datetime::Utc::now().timestamp(),
     )
 }
@@ -282,6 +284,7 @@ fn session_document_at(
     username: String,
     base_url: &str,
     may_send_chat: bool,
+    people: bool,
     now: i64,
 ) -> Session {
     let acct = account_id.to_string();
@@ -346,8 +349,15 @@ fn session_document_at(
     );
     account_caps.insert(CAPABILITY_MIME_LIMITS.into(), serde_json::json!({}));
     // `maySend` is always false here, as the state below must not depend on it.
-    let chat_caps =
-        |may_send: bool| serde_json::json!({"maySend":may_send,"groupMembers":chat::GROUP_MEMBERS});
+    // `people` is in the state: a client learns from it that the index of old mail is done.
+    let chat_caps = |may_send: bool| {
+        let mut caps =
+            serde_json::json!({"maySend":may_send,"groupMembers":chat::GROUP_MEMBERS});
+        if people {
+            caps["people"] = serde_json::json!(true);
+        }
+        caps
+    };
     account_caps.insert(chat::PROPERTY.into(), chat_caps(false));
 
     let mut accounts = HashMap::new();
@@ -402,12 +412,14 @@ fn future_release_session_state_is_stable_within_utc_day() {
         "alice@example.com".into(),
         "https://example.com",
         false,
+        false,
         now,
     );
     let second = session_document_at(
         1,
         "alice@example.com".into(),
         "https://example.com",
+        false,
         false,
         now + 1,
     );
@@ -475,7 +487,9 @@ pub async fn api(
         Ok(Some(account)) => account,
         _ => return (StatusCode::INTERNAL_SERVER_ERROR, "account lookup failed").into_response(),
     };
-    let session_state = session_document(account_id, account.email, &state.base_url, false).state;
+    let people = session_people(&state, account_id).await;
+    let session_state =
+        session_document(account_id, account.email, &state.base_url, false, people).state;
 
     let mut responses = Vec::new();
     let report_mime_limits = request
@@ -1742,6 +1756,48 @@ mod push_tests {
             assert!(calls[2][1].get(chat::PROPERTY).is_none());
         }
         assert_eq!(disabled["state"], document["state"]);
+
+        // While old mail is being indexed `people` is not offered. The state says so, in the
+        // session and in every answer, so a client reads the session again when it is done.
+        state
+            .mailstore
+            .mds()
+            .with_set_tx(&crate::mailstore::account_id_to_setid(account), |tx| {
+                tx.tx()
+                    .execute(
+                        "DELETE FROM schema_meta WHERE key='mail_addresses_ready'",
+                        [],
+                    )
+                    .unwrap();
+                Ok(())
+            })
+            .unwrap();
+        let indexing = body(
+            session(State(state.clone()), headers.clone())
+                .await
+                .into_response(),
+        )
+        .await;
+        assert_eq!(
+            indexing["accounts"][account.to_string()]["accountCapabilities"][chat::PROPERTY],
+            json!({"maySend":false,"groupMembers":6})
+        );
+        assert_ne!(indexing["state"], disabled["state"]);
+        let response = body(
+            api(
+                State(state.clone()),
+                headers.clone(),
+                Json(JmapRequest {
+                    using: vec![CAPABILITY_CORE.into()],
+                    method_calls: vec![],
+                    created_ids: None,
+                }),
+            )
+            .await
+            .into_response(),
+        )
+        .await;
+        assert_eq!(response["sessionState"], indexing["state"]);
     }
 
     #[tokio::test]
