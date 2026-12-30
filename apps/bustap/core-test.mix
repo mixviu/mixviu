@@ -261,4 +261,21 @@ $s=$core.tick_rate($s,3);check(len($s.pending)==1 and $core.rests($s),"then rest
 $s=$core.observed($s,frame("response"),40);check($s.rows[1].latency_ms==nil,"an answer after a long rest is too old to pair")
 $s=$core.tick_rate($s,41);$s=$core.tick_rate($s,42);check(len($s.pending)==0 and $core.rests($s),"the next ticks sweep, then rest again")
 $s.retired.b={cursor:0,seq:0,live:true};check(not $core.rests($s),"an old subscription still to stop")
+$s.retired.b.live=false;check($core.rests($s),"a stopped one is no reason to wait")
+$s.error="Observation subscription refused";check(not $core.rests($s),"a tick has to take the error away")
+
+-- The first message after a rest finds room, and a rate of its own.
+$s=$core.initial({pending:4,tombstones:4});$s=$core.tick_rate($s,1)
+for $i=1 to 4 $s=$core.observed($s,frame("request","client","old"..to_string($i)),1.1) end
+$s=$core.tick_rate($s,1.25);$s=$core.tick_rate($s,1.5);check(len($s.pending)==4 and $s.rate==0,"full, and at rest")
+$s=$core.observed($s,frame("request","client","new"),61.249)
+check(len($s.pending)==1,"expired keys make room at once")
+$s=$core.tick_rate($s,61.25);check($s.rate>3 and $s.rate<5,"the rest does not dilute the rate")
+$s=$core.observed($s,frame("response","client","new","2026-11-15T01:02:03.020Z"),61.27)
+check($s.rows[len($s.rows)-1].latency_ms==20,"and its answer has a latency")
+
+-- Loss seen by an old subscription moves nothing but its own total.
+$s=$core.initial();$s.subscription_id="b";$s.retired.a={cursor:0,seq:0,live:true}
+$before=$view.signature($s);$r=frame("request");$r.dropped_count=3;$s=$core.received($s,$r,1,"a")
+check($s.dropped==3 and $s.seen==0 and not deep_eq($view.signature($s),$before),"loss alone shows in the signature")
 print("bustap rows: kept rows match a fresh drawing; ticks rest when nothing waits")

@@ -9,9 +9,14 @@ fn publish_bustap($s)
   if $s.window_close then $s=close_observer($s) end
   $signature=$view.signature($s)
   if not deep_eq($signature,$s.signature) then
-    $s.shown=$view.shown($s.shown,$s)
-    send "viu-local" "scenes.model" body={generation:$ctx.generation,value:$view.project($s,$s.shown.rows)}
-    $s.signature=$signature
+    -- A new filter can leave the same picture. That is rare enough to compare in full.
+    $filtered=$s.shown!=nil and not deep_eq($s.shown.filter,$s.filter)
+    $s.shown=$view.shown($s.shown,$s);$s.signature=$signature
+    $model=$view.project($s,$s.shown.rows)
+    if not $filtered or not deep_eq($model,$s.last_model) then
+      send "viu-local" "scenes.model" body={generation:$ctx.generation,value:$model}
+      $s.last_model=$model
+    end
   end
   return $s
 end
