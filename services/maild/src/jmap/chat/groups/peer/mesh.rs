@@ -567,7 +567,10 @@ impl Home {
                     );
                     let yes = match answer {
                         Ok(v) => v["yes"] == true,
-                        Err(CallError::Local(_)) => anyhow::bail!("later"),
+                        // A removed neighbour is an answer: it stays refused, as in `consent`.
+                        Err(CallError::Local(code)) if code != "removed" => {
+                            anyhow::bail!("later")
+                        }
                         Err(CallError::NoAnswer("away") | CallError::Refused("away")) => {
                             !required.iter().any(|p| node(p) == n)
                         }
