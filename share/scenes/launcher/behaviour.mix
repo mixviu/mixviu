@@ -52,8 +52,10 @@ fn heard($event)
 end
 
 -- `missed` says that the call failed, so asking again can help.
+fn icon_answer($path, $missed = false) = {path: $path, missed: $missed}
+
 fn icon_path($name, $theme = "")
-  if $name == nil or $name == "" then return {path: "", missed: false} end
+  if $name == nil or $name == "" then return icon_answer("") end
   $key = $theme .. ":" .. $name
   if not has_key($state.icons, $key) then
     $run = $state.icon_run
@@ -63,24 +65,24 @@ fn icon_path($name, $theme = "")
     -- No such icon (14 from apps, which `call` wraps) is an answer. It is not
     -- kept: nothing announces a picture that arrives later.
     $why = if not $hit.ok and type($hit.value) == "map" then $hit.value.context else nil end
-    return {path: $path, missed: $path == "" and ($why == nil or $why.rc != 14)}
+    return icon_answer($path, $path == "" and ($why == nil or $why.rc != 14))
   end
-  return {path: $state.icons[$key], missed: false}
+  return icon_answer($state.icons[$key])
 end
 
 fn entry_icon($entry)
   $cached = $p.launcher_cached_icon($share, $entry.app ?? $entry.launch_id)
   -- Bundled PNGs are app artwork. SVGs are our stand-ins until installation
   -- supplies the real icon through the desktop entry and hicolor theme.
-  if ends_with($cached, ".png") then return {path: $cached, missed: false} end
+  if ends_with($cached, ".png") then return icon_answer($cached) end
   $missed = false
   if $entry.installed and not starts_with($entry.icon, "icon:") then
     $found = icon_path($entry.icon, $cached != "" ? "hicolor" : "")
     if $found.path != "" then return $found end
     $missed = $found.missed
   end
-  if $cached != "" then return {path: $cached, missed: $missed} end
-  return {path: starts_with($entry.icon, "icon:") ? $entry.icon : "", missed: $missed}
+  if $cached != "" then return icon_answer($cached, $missed) end
+  return icon_answer(starts_with($entry.icon, "icon:") ? $entry.icon : "", $missed)
 end
 
 fn collect()
