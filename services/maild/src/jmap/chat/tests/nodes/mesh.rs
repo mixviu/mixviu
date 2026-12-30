@@ -94,6 +94,10 @@ fn calls(n: &Node, cmd: &str) -> usize {
         .filter(|s| cmd.is_empty() || *s == cmd)
         .count()
 }
+fn captured(n: &Node, peer: &str, action: &str) -> Option<Value> {
+    let data = fs::read(n.root.join(format!("{peer}-{action}"))).ok()?;
+    serde_json::from_slice(&data).ok()
+}
 async fn pause(n: &Node, point: &str) -> Result<()> {
     until(async || Ok(fs::read_to_string(n.root.join("paused")).ok().as_deref() == Some(point)))
         .await

@@ -1350,7 +1350,8 @@ async fn mesh_finishing_a_divider_preserves_a_reused_position() -> Result<()> {
     let db = crate::db::Db::connect(
         root.path().join("mail.db").to_str().unwrap(),
         root.path().join("blobs").to_str().unwrap(),
-    ).await?;
+    )
+    .await?;
     db.migrate().await?;
     let home = Home {
         db: db.conn,
@@ -1374,14 +1375,24 @@ async fn mesh_finishing_a_divider_preserves_a_reused_position() -> Result<()> {
         params![member.email, bare(&member.key)],
         |r| r.get::<_, i32>(0),
     )?;
-    let group = || Group { home: "alpha.example.com".into(), nonce: Uuid::new_v4() };
+    let group = || Group {
+        home: "alpha.example.com".into(),
+        nonce: Uuid::new_v4(),
+    };
     let first = group();
     let second = group();
     let add = |db: &mut Connection, group: &Group| -> Result<At> {
-        let at = At { revision: 1, tag: Uuid::new_v4().to_string() };
+        let at = At {
+            revision: 1,
+            tag: Uuid::new_v4().to_string(),
+        };
         let s = Snapshot {
             at: at.clone(),
-            seats: vec![SeatInfo { who: member.clone(), joined: 1, left: None }],
+            seats: vec![SeatInfo {
+                who: member.clone(),
+                joined: 1,
+                left: None,
+            }],
             ..Default::default()
         };
         let mut page = input_page(&s);
@@ -1398,7 +1409,12 @@ async fn mesh_finishing_a_divider_preserves_a_reused_position() -> Result<()> {
         let mut db = home.conn()?;
         let at = add(&mut db, &first)?;
         let old = ready_dividers(&db)?.pop().unwrap();
-        let ended = Update { since: At::default(), snapshot: None, log: vec![], next: None };
+        let ended = Update {
+            since: At::default(),
+            snapshot: None,
+            log: vec![],
+            next: None,
+        };
         install(&mut db, &first, "beta", ended, &at, Some(&at), None)?;
         let at = add(&mut db, &second)?;
         let new = ready_dividers(&db)?.pop().unwrap();
@@ -1417,8 +1433,12 @@ async fn mesh_finishing_a_divider_preserves_a_reused_position() -> Result<()> {
     assert_eq!(entry.at, at);
     home.divider(id, key, &entry)?;
     assert!(home.store.read_chat(account, |db| {
-        db.query_row("SELECT EXISTS(SELECT 1 FROM mail_chat_dividers WHERE chat_id=?1 AND tag=?2)",
-            params![id, at.tag], |r| r.get::<_, bool>(0)).map_err(sql)
+        db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM mail_chat_dividers WHERE chat_id=?1 AND tag=?2)",
+            params![id, at.tag],
+            |r| r.get::<_, bool>(0),
+        )
+        .map_err(sql)
     })?);
     clear_divider(&*home.conn()?, *pos, key, id, &at.tag)?;
     assert!(ready_dividers(&*home.conn()?)?.is_empty());

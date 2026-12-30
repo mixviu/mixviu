@@ -538,8 +538,13 @@ async fn late_membership_line(removed: &str, text: &str) -> Result<()> {
     a.send("a", &add(&id)).await?;
     count(&b, "d", &id, 1).await?;
     let list = b.api("d", "Chat/get", json!({"ids":[id]})).await?;
-    let seat = list["list"][0]["members"].as_array().unwrap().iter()
-        .find(|p| p["email"] == removed).unwrap()["id"].clone();
+    let seat = list["list"][0]["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["email"] == removed)
+        .unwrap()["id"]
+        .clone();
     let mut request = line(&id, text);
     request["remove"] = json!([seat]);
     fs::write(b.root.join("capture"), "")?;
@@ -559,13 +564,23 @@ async fn late_membership_line(removed: &str, text: &str) -> Result<()> {
     fs::remove_file(held)?;
     until(async || {
         let lines = b.lines("d", &id).await?;
-        let row = lines.as_array().unwrap().iter()
-            .find(|row| row["lineId"] == sent["lineId"]).unwrap();
+        let row = lines
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["lineId"] == sent["lineId"])
+            .unwrap();
         if let Some(missing) = row["copies"]["missing"].as_array() {
-            assert!(!missing.iter().any(|copy| copy["email"] == C && copy["state"] == "dropped"), "{row}");
+            assert!(
+                !missing
+                    .iter()
+                    .any(|copy| copy["email"] == C && copy["state"] == "dropped"),
+                "{row}"
+            );
         }
         Ok(row["state"] == "delivered")
-    }).await?;
+    })
+    .await?;
     count(&c, "c", &id, 3).await?;
     assert_eq!(c.lines("c", &id).await?[2]["text"], text);
     assert_eq!(snapshot(&a, &id)["at"], at);

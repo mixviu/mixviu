@@ -59,11 +59,6 @@ async fn a_full_group_mailbox_delays_only_its_copy() -> Result<()> {
     Ok(())
 }
 
-fn captured(n: &Node, peer: &str, action: &str) -> Option<Value> {
-    let data = fs::read(n.root.join(format!("{peer}-{action}"))).ok()?;
-    serde_json::from_slice(&data).ok()
-}
-
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "three loopback brokers"]
 async fn rule_08_leaving_text_and_rule_12_last_node_hears_each_change() -> Result<()> {
