@@ -73,6 +73,72 @@ async fn create_item_event(db: &Db, calendar: uuid::Uuid, start: Value) -> Strin
 }
 
 #[tokio::test]
+async fn inbox_text_search_counts_each_mail_once() {
+    use crate::mailstore::{MailStore, account_id_to_setid};
+
+    let (_dir, db, store, _cal) = event_fixture().await;
+    let inbox = store
+        .create_mailbox(
+            1,
+            "Inbox",
+            None,
+            mds::ContainerAttrs {
+                special_use: Some("\\Inbox".into()),
+                subscribed: false,
+                extra: json!({}),
+            },
+        )
+        .unwrap();
+    let raw = b"Subject: needle\r\n\r\nBody\r\n";
+    let hash = store.put_blob(raw).unwrap();
+    store
+        .mds()
+        .with_set_tx(&account_id_to_setid(1), |tx| {
+            tx.tx()
+                .execute_batch(
+                    "INSERT INTO mail_search(item_id,subject) VALUES
+                     ('newer','needle'),('newer','needle'),('older','needle');",
+                )
+                .unwrap();
+            for (id, at) in [("older", 1), ("newer", 2)] {
+                tx.tx()
+                    .execute(
+                        "INSERT INTO item(id,blob_hash,size_bytes,received_at) VALUES(?1,?2,?3,?4)",
+                        rusqlite::params![id, mds::blob::hex(&hash), raw.len(), at],
+                    )
+                    .unwrap();
+                tx.tx()
+                    .execute(
+                        "INSERT INTO membership(item_id,container_id,seq,change_seq,added_at)
+                         VALUES(?1,?2,?3,?3,?3)",
+                        rusqlite::params![id, inbox.0.to_string(), at],
+                    )
+                    .unwrap();
+            }
+            Ok(())
+        })
+        .unwrap();
+    let result = query(
+        &db,
+        &store,
+        1,
+        json!({"sides":["past"],"show":["mail"],"text":"needle","limit":2}),
+    )
+    .await
+    .unwrap();
+    let past = &result["past"];
+    assert_eq!(past["total"], 2);
+    assert!(past["cursor"].is_null());
+    let ids: Vec<_> = past["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["newer", "older"]);
+}
+
+#[tokio::test]
 async fn calendar_deletion_changes_the_combined_list_token() {
     let (_dir, db, store, cal) = event_fixture().await;
     let day = (datetime::Utc::now() + datetime::Duration::days(1))

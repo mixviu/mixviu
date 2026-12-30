@@ -189,8 +189,9 @@ fn read_mail(
             "FROM item i WHERE EXISTS(
                 SELECT 1 FROM membership m WHERE m.container_id=:inbox AND m.item_id=i.id)"
         };
+        let distinct = if term.is_some() { "DISTINCT " } else { "" };
         format!(
-            "SELECT i.received_at AS at,i.id {source}
+            "SELECT {distinct}i.received_at AS at,i.id {source}
              AND :people='[]' AND (i.received_at,i.id)<(:at,:id) {}",
             if term.is_some() { &excludes } else { &matches }.replace("{id}", "i.id")
         )
@@ -206,7 +207,7 @@ fn read_mail(
     if filter.cursor.is_none() {
         let count = if inbox.is_some() && term.is_some() {
             format!(
-                "SELECT i.id {INBOX_HITS} AND :people='[]' {}",
+                "SELECT DISTINCT i.id {INBOX_HITS} AND :people='[]' {}",
                 excludes.replace("{id}", "i.id")
             )
         } else if inbox.is_some() {
