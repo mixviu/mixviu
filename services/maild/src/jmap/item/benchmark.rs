@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::mailstore::{EmailEnvelope, EmailImport, account_id_to_setid};
-use mds::{BlobHash, ContainerAttrs, ContainerId, Flags, Mds, Tags};
+use mds::{BlobHash, ContainerAttrs, ContainerId, Flags, Tags};
 use rusqlite::{Connection, ToSql, params};
 use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 use std::time::{Duration, Instant};
@@ -31,7 +31,8 @@ fn fill_mail(
     }).unwrap();
     let blob = store.put_blob(RAW).unwrap();
     let set = account_id_to_setid(1);
-    store.with_mail_tx(1, false, &set, |tx| {
+    store.with_mail_tx(1, false, &set, |_| Ok(())).unwrap();
+    store.mds().with_set_tx(&set, |tx| {
         let db = tx.tx();
         crate::mailstore::chat::create_schema(db)?;
         let seed = || -> rusqlite::Result<()> {

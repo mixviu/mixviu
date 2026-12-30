@@ -275,12 +275,21 @@ fn event_value(row: calendar::EventRow) -> Result<Row> {
         || item["changes"].as_object().is_some_and(|a| !a.is_empty());
     let mut start: Value = serde_json::from_str(&row.start)?;
     if start.get("zone").is_none()
-        && let Some(zone) = row.zone
+        && let Some(zone) = row.zone.as_deref().or_else(|| davproto::ical::system_zone_name())
     {
         start["zone"] = json!(zone);
     }
     let who: Vec<_> = std::iter::once(field("organiser")).filter(|p| !p.is_null())
-        .chain(field("guests").as_array().into_iter().flatten()).collect();
+        .chain(field("guests").as_array().into_iter().flatten())
+        .filter_map(|p| {
+            let address = p["address"].as_str()?;
+            let email = if address.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("mailto:")) {
+                &address[7..]
+            } else {
+                address
+            };
+            Some(json!({"email":email,"name":p["name"]}))
+        }).collect();
     let mut value = json!({
         "title": field("title").as_str().unwrap_or_default(), "who": who, "unread": false,
         "start": start, "duration": row.duration, "repeats": repeats,
@@ -293,8 +302,9 @@ fn event_value(row: calendar::EventRow) -> Result<Row> {
 }
 
 fn held_value(row: store::HeldRow) -> Row {
+    let who: Vec<_> = row.recipients.into_iter().map(|email| json!({"email":email})).collect();
     Row::new(Kind::Mail, row.id, row.at, json!({
-        "title": row.summary.title, "who": row.recipients, "unread": false,
+        "title": row.summary.title, "who": who, "unread": false,
         "preview": row.summary.preview, "attachments": row.summary.attachments,
         "held": {"sendAt": row.send_at, "reason": row.reason}
     }))

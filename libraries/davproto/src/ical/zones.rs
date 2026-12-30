@@ -30,6 +30,10 @@ pub fn known_zone(name: &str) -> bool {
     ZONES.get(name).is_ok()
 }
 
+pub fn system_zone_name() -> Option<&'static str> {
+    SYSTEM.iana_name()
+}
+
 pub struct Zones {
     calendar: Option<String>,
     file: HashMap<String, Vec<Part>>,

@@ -100,7 +100,7 @@ pub struct Page {
 }
 
 fn index_version() -> String {
-    format!("7/{}", zone_data_version())
+    format!("7/{}/{}", zone_data_version(), davproto::ical::system_zone_name().unwrap_or(""))
 }
 
 fn standard_window() -> (i64, i64) {

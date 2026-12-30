@@ -691,6 +691,8 @@ CREATE INDEX IF NOT EXISTS idx_calendar_series_start
     ON calendar_item_occurrence(account_id, event_id, generation, instant, original);
 CREATE INDEX IF NOT EXISTS idx_calendar_series_end
     ON calendar_item_occurrence(account_id, event_id, generation, end_at);
+CREATE INDEX IF NOT EXISTS idx_calendar_item_end
+    ON calendar_item_occurrence(account_id, generation, end_at, event_id);
 CREATE TABLE IF NOT EXISTS calendar_item_person (
     event_id TEXT NOT NULL REFERENCES calendar_events(id) ON DELETE CASCADE,
     address TEXT NOT NULL,

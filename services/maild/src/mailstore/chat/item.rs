@@ -98,7 +98,7 @@ impl SqliteMailStore {
 }
 
 fn read_mail(
-    db: &rusqlite::Connection,
+    db: &rusqlite::Transaction<'_>,
     page: &mut PastItems,
     filter: &PastFilter<'_>,
     people: &str,

@@ -4,7 +4,7 @@
 //! Series lookups for the combined list. These reads never expand a rule.
 
 use anyhow::Result;
-use rusqlite::{Connection, named_params};
+use rusqlite::{Connection, OptionalExtension, named_params};
 
 use super::{UNKNOWN_GUESTS, window};
 
@@ -99,7 +99,15 @@ pub(crate) fn event_page(
     } else {
         None
     };
-    let next_end = if ahead {
+    let next_end = if ahead && people == "[]" {
+        conn.query_row(
+            "SELECT o.end_at FROM calendar_item_occurrence o INDEXED BY idx_calendar_item_end
+             JOIN calendar_item_index i ON i.event_id=o.event_id AND i.generation=o.generation
+             WHERE o.account_id=?1 AND o.generation=?2 AND o.end_at>?3 AND i.last_end IS NOT NULL
+             ORDER BY o.end_at LIMIT 1",
+            rusqlite::params![account,window.generation,now], |row| row.get::<_,i64>(0),
+        ).optional()?.map(|end| end*1000)
+    } else if ahead {
         conn.query_row(
             &format!(
                 "SELECT MIN((SELECT s.end_at FROM calendar_item_occurrence s INDEXED BY idx_calendar_series_end
