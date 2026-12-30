@@ -128,6 +128,7 @@ fn missing_bareword_commands_report_command_not_found() {
         "nosuchcmd | head -1",
         "nosuchcmd|head -1",
         "nosuchcmd| head -1",
+        "nosuchcmd | \"head\" a/b -",
         "nosuchcmd | head -1 | wc -l",
     ] {
         missing(&run_c(dir.path(), line), line, "nosuchcmd");

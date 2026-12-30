@@ -501,23 +501,22 @@ struct Word {
 /// ([`is_unfound_long_option_command`]). The scanner below owns every
 /// other shape.
 ///
-/// The scanner reads `work` as a pipeline of simple commands: `|`-separated
-/// segments, each a head word plus argument words, quotes grouping. The
-/// FIRST segment's head must be a pure identifier that is not a Mix keyword
-/// (`nil` has no binary and stays Mix), a builtin (`upper` stays a value) or
-/// a defined function. Later segments' heads need only be plain identifiers:
-/// a pipe tail is a process word on every reading — Mix's PipeToExternal
-/// runs it through `sh` — so `head` is a valid tail even though it is also
-/// a Mix builtin. Argument words are bare identifier characters, `-`-led
-/// options, or quoted text.
+/// The scanner reads the first command: a head word plus argument words, quotes
+/// grouping, up to the end of the line or the first `|`. The head must be a
+/// pure identifier that is not a Mix keyword (`nil` has no binary and stays
+/// Mix), a builtin (`upper` stays a value) or a defined function. Argument
+/// words are bare identifier characters, `-`-led options, or quoted text.
+/// What follows a `|` is not read: it goes to a shell on either reading, and a
+/// text to pipe is quoted (`"hello" | wc -c` stays Mix).
 ///
 /// Deliberately conservative — anything else keeps today's classification,
 /// because the guard only ever moves lines whose Mix reading silently
 /// discards them:
-///   - `;`, `&&`, `||`, `&`, newlines, `<`, `>` (chains, lists, redirects —
-///     the semicolon-list guard and the failed-parse tie-break own those;
-///     the glued-`--option` rule above is the one deliberate exception,
-///     and it reads only the head and the word after it);
+///   - `;`, `&&`, `||`, `&`, `<`, `>` in the first command, and a newline
+///     anywhere (chains, lists, redirects — the semicolon-list guard and the
+///     failed-parse tie-break own those; the glued-`--option` rule above is
+///     the one deliberate exception, and it reads only the head and the word
+///     after it);
 ///   - a first head that is not a bare identifier: calls `foo(1)`, field
 ///     access `foo.bar`, arithmetic `1 + 2`, `"quoted"` heads;
 ///   - a lone `-` argument (subtraction: `a - b` stays Mix) and any word
@@ -530,20 +529,18 @@ fn is_unfound_bareword_command(work: &str, functions: &HashSet<String>) -> bool 
         return true;
     }
 
-    let mut segments: Vec<Vec<Word>> = Vec::new();
     let mut words: Vec<Word> = Vec::new();
     let mut cur = Word::default();
     let mut in_word = false;
     let mut quote: Option<char> = None;
-    let mut chars = work.chars().peekable();
 
-    while let Some(c) = chars.next() {
+    for (at, c) in work.char_indices() {
         match quote {
             // Inside quotes everything is literal argument text; only the
             // matching closing quote ends the section. A backslash is NOT an
             // escape here: it lands in the bare run (outside quotes) or is
             // ignored (inside), and the character classes below reject it —
-            // an escaped shape keeps today's classification.
+            // an escaped shape keeps the old classification.
             Some(q) => {
                 if c == q {
                     quote = None;
@@ -563,14 +560,16 @@ fn is_unfound_bareword_command(work: &str, functions: &HashSet<String>) -> bool 
                 }
                 '\n' | '\r' | ';' | '&' | '<' | '>' => return false,
                 '|' => {
-                    if chars.peek() == Some(&'|') {
-                        return false; // `||` is a Mix chain operator
+                    let tail = &work[at + 1..];
+                    // `||` is a Mix chain operator; a pipe into nothing and a
+                    // further line are not one pipeline.
+                    if tail.starts_with('|')
+                        || tail.trim().is_empty()
+                        || tail.contains(['\n', '\r'])
+                    {
+                        return false;
                     }
-                    if in_word {
-                        words.push(std::mem::take(&mut cur));
-                        in_word = false;
-                    }
-                    segments.push(std::mem::take(&mut words));
+                    break;
                 }
                 _ => {
                     cur.bare.push(c);
@@ -585,34 +584,23 @@ fn is_unfound_bareword_command(work: &str, functions: &HashSet<String>) -> bool 
     if in_word {
         words.push(cur);
     }
-    segments.push(words);
 
-    for (idx, segment) in segments.iter().enumerate() {
-        let Some((head, tails)) = segment.split_first() else {
-            return false; // empty segment (`nosuchcmd |`)
-        };
-        if !is_plain_identifier(&head.bare) || head.quoted {
-            return false;
-        }
-        if idx == 0 && !is_unfound_bareword(&head.bare, functions) {
-            return false;
-        }
-        for (i, word) in tails.iter().enumerate() {
-            if !is_plain_argument(word) {
-                return false;
-            }
-            // First segment only: `--` with a word after it opens a Mix
-            // comment — `nosuchcmd -- some words` is how a person writes
-            // one, and stays Mix. A trailing `--` (nothing after it)
-            // keeps the command reading; in a pipe tail the text is
-            // external on every reading, so `--` there keeps its
-            // acceptance.
-            if idx == 0 && word.bare == "--" && !word.quoted && i + 1 < tails.len() {
-                return false;
-            }
-        }
-    }
-    true
+    let Some((head, arguments)) = words.split_first() else {
+        return false;
+    };
+    // `--` with a word after it opens a Mix comment — `nosuchcmd -- some
+    // words` is how a person writes one, and stays Mix. A trailing `--`
+    // keeps the command reading.
+    let comment = arguments
+        .iter()
+        .rev()
+        .skip(1)
+        .any(|word| word.bare == "--" && !word.quoted);
+    !head.quoted
+        && is_plain_identifier(&head.bare)
+        && is_unfound_bareword(&head.bare, functions)
+        && arguments.iter().all(is_plain_argument)
+        && !comment
 }
 
 /// Whether `work` is a missing bareword command because of a glued
@@ -1620,6 +1608,10 @@ mod unfound_bareword_tests {
             "zqxbare |head -1",
             "zqxbare\t|\thead -1",
             "zqxbare | head \"a b\"",
+            "zqxbare | \"head\" -1",
+            "zqxbare | head -n 1 -",
+            "zqxbare | jq .",
+            "zqxbare | cat a/b > c",
             "zqxbare | head -1 | wc -l",
             "zqxbare \"a b\"",
             "zqxbare 'a b' c",
