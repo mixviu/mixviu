@@ -316,9 +316,8 @@ fn session_document(
     );
     account_caps.insert(CAPABILITY_MIME_LIMITS.into(), serde_json::json!({}));
     // `maySend` is always false here, as the state below must not depend on it.
-    let chat_caps = |may_send: bool| {
-        serde_json::json!({"maySend":may_send,"groupMembers":chat::GROUP_MEMBERS})
-    };
+    let chat_caps =
+        |may_send: bool| serde_json::json!({"maySend":may_send,"groupMembers":chat::GROUP_MEMBERS});
     account_caps.insert(chat::PROPERTY.into(), chat_caps(false));
 
     let mut accounts = HashMap::new();
