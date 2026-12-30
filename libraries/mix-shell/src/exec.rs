@@ -2123,17 +2123,17 @@ const BASH_BUILTINS: &[(&str, &str)] = &[
     ),
     (
         "source",
-        "`source FILE` works alone on a line; to only run a script write `mix FILE`",
+        "in Mix it is a statement, not for a list with programs; to run a script write `mix FILE`",
     ),
     (
         ".",
-        "write `source FILE` alone on a line; to only run a script write `mix FILE`",
+        "to run a script write `mix FILE`; `source FILE` is a Mix statement",
     ),
     ("local", "write `$name = value`"),
     ("declare", "write `$name = value`"),
     (
         "readonly",
-        "write `$name = value`; Mix has no read-only variables",
+        "Mix has no read-only variables; write `$name = value`",
     ),
     ("command", "to find a program: `print(which(\"NAME\"))`"),
     ("type", "to find a program: `print(which(\"NAME\"))`"),

@@ -111,8 +111,11 @@ fn a_bash_builtin_that_does_not_start_names_its_mix_form() {
         ),
         ("cd /; set -e", "join the commands with `&&`"),
         ("cd /; unset FOO", "`env -u NAME program`"),
-        ("cd /; . ./x.sh", "write `source FILE` alone on a line"),
-        ("cd /; source ./x.sh", "`source FILE` works alone on a line"),
+        ("cd /; . ./x.sh", "to run a script write `mix FILE`"),
+        (
+            "cd /; source ./x.sh",
+            "in Mix it is a statement, not for a list with programs",
+        ),
         ("local x=1", "write `$name = value`"),
         ("declare -a x", "write `$name = value`"),
         ("readonly x=1", "Mix has no read-only variables"),
