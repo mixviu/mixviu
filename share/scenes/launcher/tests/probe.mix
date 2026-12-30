@@ -18,7 +18,7 @@ fn probe_source($root)
   end
   $body = replace($body, "reply(", "record_reply(")
   $body = replace($body, "task_start(", "record_task(")
-  $body = replace($body, "    sleep(", "    record_sleep(")
+  $body = replace($body, "\n  sleep(", "\n  record_sleep(")
   $body = replace($body, "emit $ctx.citizen check_updates", "$calls.emits = $calls.emits + 1")
   return "$p = require(" .. json_encode($root .. "/share/scenes/lib/data.mix") .. ")\n" .. '
 $ctx = {name:"launcher"}
@@ -42,10 +42,12 @@ $catalogue = [
 fn check($ok, $message)
   if not $ok then raise("APPLICATIONS_TEST", $message) end
 end
+-- The shape that the runtime gives a refused call, with the code of the service inside.
+fn failed_read($target,$command) = {ok:false,rc:21,value:{error_code:"upstream_refused",context:{target:$target,command:$command,rc:$calls.read_rc ?? 5}}}
 fn rpc($target,$command,$args)
   $calls.rows = concat($calls.rows,[{target:$target,command:$command,args:$args}])
   $value = if $command=="apps.list" then $registry elif $command=="releases.list" then $catalogue elif $command=="apps.running" then [{id:"ai.storyteller.photocraft"}] elif $command=="apps.icon" then {path:"/icons/" .. $args.name .. ".svg"} else {} end
-  if $command==($calls.read_fail ?? "") then return {ok:false,rc:$calls.read_rc ?? 21,value:{message:"fixture read failure"}} end
+  if $command==($calls.read_fail ?? "") and ($calls.read_name ?? $args.name)==$args.name then return failed_read($target,$command) end
   if $command=="apps.launch" and $calls.launch_fail==true then return {ok:false,rc:21,value:{message:"fixture launch failure"}} end
   if $command=="apps.reload" and $calls.reload_fail==true then return {ok:false,rc:21,value:{message:"fixture reload failure"}} end
   return {ok:true,rc:0,value:$value}
@@ -62,10 +64,15 @@ fn record_reply($rc,$body)
   $calls.last = {ok:$rc==0,rc:$rc,value:json_parse($body)}
 end
 fn record_task($name,$args)
-  $calls.tasks = concat($calls.tasks,[$name])
+  $calls.tasks = concat($calls.tasks,[{name:$name,args:json_parse($args)}])
 end
 fn record_sleep($seconds)
   $calls.sleeps = concat($calls.sleeps,[$seconds])
+  if $calls.asleep != nil then
+    $meanwhile = $calls.asleep
+    $calls.asleep = nil
+    $meanwhile()
+  end
 end
 fn closed($ctx,$op)
   return rpc("scenes","scenes." .. $op,{name:$ctx.name})

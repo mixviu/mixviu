@@ -12,7 +12,7 @@ $share = env("MIX_SHARE", $prefix .. "/share")
 $state = {query: "", tab: "mixviu", variant: "A", entries: [], icons: {}, icon_run: 0, selected: "", busy: "", phase: "", note: "", result: "",
   open: false, sequence: 0, fresh: -1, queued: false, ready: false, errors: {},
   op: "", batch: nil, catalogue: [], checking: false, check_due: 0, unchecked: [],
-  misses: 0, missed: false, retries: 0, retrying: false}
+  retry: {series: 0, tries: 0, waiting: false}}
 $tabs = ["mixviu", "craft", "other"]
 
 fn running_ids()
@@ -31,43 +31,58 @@ fn drop_icons()
   $state.icon_run = $state.icon_run + 1
 end
 
+-- Whatever still waits belongs to the series before and does nothing.
+fn new_series()
+  $state.retry = {series: $state.retry.series + 1, tries: 0, waiting: false}
+end
+
+fn set_open($open)
+  if $open != $state.open then new_series() end
+  $state.open = $open
+end
+
 -- What was lost before a gap can be a new icon theme, a program or the opening
 -- of the panel, and the mark comes with whichever event is next.
 fn heard($event)
   if $event.headers.gap != "true" then return false end
   drop_icons()
-  if $state.ready then $state.open = $r.popup_snapshot($ctx) ?? $state.open end
+  if $state.ready then set_open($r.popup_snapshot($ctx) ?? $state.open) end
   schedule()
   return true
 end
 
+-- `missed` says that the call failed, so asking again can help.
 fn icon_path($name, $theme = "")
-  if $name == nil or $name == "" then return "" end
+  if $name == nil or $name == "" then return {path: "", missed: false} end
   $key = $theme .. ":" .. $name
   if not has_key($state.icons, $key) then
     $run = $state.icon_run
     $hit = $r.call($APPS, "apps.icon", {name: $name, size: 48, theme: $theme})
     $path = if $hit.ok and type($hit.value) == "map" and type($hit.value.path) == "string" then $hit.value.path else "" end
-    -- No such icon (14) is an answer to keep. A failed call, an answer without
-    -- a path, or one asked for before the icons were dropped is not.
-    if ($path != "" or $hit.rc == 14) and $run == $state.icon_run then $state.icons[$key] = $path end
-    if $path == "" and $hit.rc != 14 then $state.misses = $state.misses + 1 end
-    return $path
+    -- No such icon (14 from apps, which `call` wraps) is an answer to keep. A
+    -- failed call, an answer without a path, or one asked for before the icons
+    -- were dropped is not.
+    $why = if not $hit.ok and type($hit.value) == "map" then $hit.value.context else nil end
+    $answered = $path != "" or ($why != nil and $why.rc == 14)
+    if $answered and $run == $state.icon_run then $state.icons[$key] = $path end
+    return {path: $path, missed: not $answered}
   end
-  return $state.icons[$key]
+  return {path: $state.icons[$key], missed: false}
 end
 
 fn entry_icon($entry)
   $cached = $p.launcher_cached_icon($share, $entry.app ?? $entry.launch_id)
   -- Bundled PNGs are app artwork. SVGs are our stand-ins until installation
   -- supplies the real icon through the desktop entry and hicolor theme.
-  if ends_with($cached, ".png") then return $cached end
+  if ends_with($cached, ".png") then return {path: $cached, missed: false} end
+  $missed = false
   if $entry.installed and not starts_with($entry.icon, "icon:") then
-    $path = icon_path($entry.icon, $cached != "" ? "hicolor" : "")
-    if $path != "" then return $path end
+    $found = icon_path($entry.icon, $cached != "" ? "hicolor" : "")
+    if $found.path != "" then return $found end
+    $missed = $found.missed
   end
-  if $cached != "" then return $cached end
-  return starts_with($entry.icon, "icon:") ? $entry.icon : ""
+  if $cached != "" then return {path: $cached, missed: $missed} end
+  return {path: starts_with($entry.icon, "icon:") ? $entry.icon : "", missed: $missed}
 end
 
 fn collect()
@@ -83,11 +98,14 @@ fn collect()
   $note = $good ? "" : "App catalogue unavailable: releasesd is not answering"
   $entries = $p.application_entries($listed.value, $catalogue, $prefix, running_ids())
   $resolved = []
+  $missed = false
   for $e in $entries
-    $e.icon = entry_icon($e)
+    $icon = entry_icon($e)
+    $e.icon = $icon.path
+    $missed = $missed or $icon.missed
     push($resolved, $e)
   end
-  return {ok: true, rc: 0, value: {entries: $resolved, note: $note}}
+  return {ok: true, rc: 0, value: {entries: $resolved, note: $note, missed: $missed}}
 end
 
 fn matching_entry($id)
@@ -177,7 +195,7 @@ end
 fn ready_now()
   if $state.ready then return true end
   $state.ready = $r.ensure_ready($ctx, false)
-  if $state.ready then $state.open = $r.popup_snapshot($ctx) ?? $state.open end
+  if $state.ready then set_open($r.popup_snapshot($ctx) ?? $state.open) end
   return $state.ready
 end
 
@@ -198,17 +216,18 @@ end
 -- Nothing announces that a read which failed would work now. An open panel asks
 -- again after 1, 2, 4 and 8 seconds, then waits for an event or the next opening.
 fn read_again($missed)
-  $state.missed = $missed
   if not $missed then
-    $state.retries = 0
+    if $state.retry.tries > 0 then new_series() end
     return
   end
-  if not $state.open or $state.retrying or $state.retries >= 4 then return end
-  $state.retrying = true
+  if not $state.open or $state.retry.waiting or $state.retry.tries >= 4 then return end
+  $wait = [1, 2, 4, 8][$state.retry.tries]
+  $state.retry.waiting = true
+  $state.retry.tries = $state.retry.tries + 1
   try
-    task_start("list.retry", "{}")
+    task_start("list.retry", json_encode({series: $state.retry.series, wait: $wait}))
   catch $message
-    $state.retrying = false
+    $state.retry.waiting = false
     eprint("launcher: retry not scheduled: " .. to_string($message))
   end
 end
@@ -216,10 +235,9 @@ end
 fn refresh()
   if not ready_now() then return $r.failure("scene_not_ready", "Waiting for loader readiness") end
   $sequence = $state.sequence
-  $misses = $state.misses
   $got = collect()
   if $sequence != $state.sequence then return $r.failure("superseded", "A newer request replaced this result") end
-  read_again(not $got.ok or $state.misses != $misses)
+  read_again(not $got.ok or $got.value.missed)
   if not $got.ok then return $got end
   $state.entries = $got.value.entries
   -- An app that is gone was not missed, also when it is installed again.
@@ -372,13 +390,11 @@ on refresh async
 end
 on list.retry async
   if len(keys($event.headers)) != 0 then return end
-  try
-    sleep([1, 2, 4, 8][$state.retries])
-    $state.retries = $state.retries + 1
-  finally
-    $state.retrying = false
-  end
-  if $state.missed and $state.open then schedule() end
+  $a = $r.event_args($event)
+  sleep($a.wait)
+  if $a.series != $state.retry.series then return end
+  $state.retry.waiting = false
+  schedule()
 end
 on check_updates async
   $out = check_updates()
@@ -579,11 +595,9 @@ on scenes.changed
   heard($event)
   $open = $r.popup_event($ctx, $event)
   if $open == nil then return end
-  if $open and not $state.open then
-    $state.retries = 0
-    schedule()
-  end
-  $state.open = $open
+  $opened = $open and not $state.open
+  set_open($open)
+  if $opened then schedule() end
 end
 on releases.changed
   heard($event)
@@ -630,7 +644,7 @@ on props.changed
   if $state.ready and not $state.open and $a.path == "services.registered" and not $apps and not $r.arrived($a, $REL) then return end
   if $apps then drop_icons() end
   -- It can also hide that the panel opened or closed.
-  if $gap and $state.ready then $state.open = $r.popup_snapshot($ctx) ?? $state.open end
+  if $gap and $state.ready then set_open($r.popup_snapshot($ctx) ?? $state.open) end
   schedule()
 end
 on bus.connected
