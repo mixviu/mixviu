@@ -65,8 +65,7 @@ end
         })
     };
     let ctx = egui::Context::default();
-    viu::appearance::install(&ctx);
-    viu::icons::install(&ctx);
+    viu::appearance::install_theme(&ctx, &toolkit::Theme::embedded()).unwrap();
     let draw = |view: &mut viu::view::SceneView| {
         let mut output = ctx.run_ui(
             egui::RawInput {
@@ -116,6 +115,7 @@ end
                 size
             );
             view.apply_model(model).unwrap();
+            let page_applied = started.elapsed();
             draw(&mut view);
             let page = started.elapsed();
             let mut changed = view.model().clone();
@@ -128,12 +128,13 @@ end
             timings.push((
                 returned.as_secs_f64() * 1000.0,
                 page.as_secs_f64() * 1000.0,
+                page_applied.as_secs_f64() * 1000.0,
                 applied.as_secs_f64() * 1000.0,
                 started.elapsed().as_secs_f64() * 1000.0,
             ));
         }
         println!(
-            "EMAIL_{size}_MS (email model, page to frame, changed model apply, changed row to frame): {timings:?}"
+            "EMAIL_{size}_MS (email model, page to frame, page applied, changed model apply, changed row to frame): {timings:?}"
         );
     }
 }
