@@ -57,6 +57,7 @@ end
 --   their commit.
 --   stage-smoke (in all, after test): stage into target/stage-smoke, check a
 --   staged binary resolves an installed default, and remove the stage.
+--   bundle (in all): build apps.tar with stamped debug engines and remove it.
 --   capture [--shard I/N] [--engines DIR] (not in all): the same capture
 --   selection as test/all, independently runnable on another worker.
 --   --list prints the sorted selection; --prepare-only builds without running.
@@ -73,7 +74,7 @@ end
 
 $o = getopt(args(), {engines: {arg: true}, base: {arg: true}, changed: {arg: true}, "no-capture": {}, resume: {arg: true}, manifest: {arg: true}, json: {}, mix: {arg: true}, dir: {arg: true}, "quarantine-dir": {arg: true}, "pool-jobs": {arg: true}, "pool-test-threads": {arg: true}, seed: {arg: true}})
 if len($o.errors) > 0 or len($o.rest) != 1 then
-  eprint("usage: mix tools/ci.mix fmt|env-registry|env|remote-fixtures|mix-services|mix-hygiene|clippy|viud|foreign|test|test-inputd-startup|test-noded-root|test-headless-input|stage-smoke|mix-lint|mix-lint-baseline|release-mix|props|stage-install|scenes-smoke|delta|all [--mix PATH] [--seed N] [--changed FILE] [--no-capture] [--dir DIR] [--quarantine-dir DIR]")
+  eprint("usage: mix tools/ci.mix fmt|env-registry|env|remote-fixtures|mix-services|mix-hygiene|clippy|viud|foreign|test|test-inputd-startup|test-noded-root|test-headless-input|stage-smoke|mix-lint|mix-lint-baseline|bundle|release-mix|props|stage-install|scenes-smoke|delta|all [--mix PATH] [--seed N] [--changed FILE] [--no-capture] [--dir DIR] [--quarantine-dir DIR]")
   exit(64)
 end
 $stage = $o.rest[0]
@@ -1251,6 +1252,28 @@ fn stage_prebuilt_install($bin, $dir)
   return {prefix: $prefix, commit: $commit}
 end
 
+-- Warm-worker budget: one minute. Owner: the full gate maintainer.
+-- Review on 7 January 2027 against the measured stage cost.
+fn stage_bundle()
+  $started = monotonic()
+  $dir = nil
+  try
+    -- Cargo reuses current stamped builds. The usual debug builds carry the
+    -- null commit, and the workspace tests can leave a test-support viu.
+    for $engine in ["mix", "viu"]
+      run_step(["cargo", "build", "--locked", "-p", $engine, "--bin", $engine], {MIX_BUILD_STAMP: "1"})
+    end
+    $tree_mix = recipe_path("target/debug/mix")
+    -- Same persistent worker store as cutover_gate's bundle and gold modes.
+    $assets = if is_dir("/build") then "/build/mixviu-assets" else "/tmp/mixviu-assets" end
+    $dir = trim(run_argv_must(["mktemp", "-d", path_join(env("TMPDIR", "/tmp"), "ci-app-bundle.XXXXXXXX")]))
+    run_step([$tree_mix, "tools/apps_bundle.mix", path_join($dir, "apps.tar"), "--mix", $tree_mix, "--assets", $assets], {TMPDIR: $dir})
+  finally
+    if $dir != nil then remove_dir($dir) end
+    print("bundle elapsed seconds: " .. round(monotonic() - $started, 3))
+  end
+end
+
 -- Plan and execution share these calls, including optional tracked Mix tests.
 fn full_recipe()
   global $planning, $recipe, $section, $ordinal, $stage
@@ -1258,7 +1281,7 @@ fn full_recipe()
   $recipe = []
   $saved_stage = $stage
   $stage = "all"
-  for $part in ["scenes-smoke", "fmt", "env", "clippy", "viud", "foreign", "test", "stage-smoke", "mix-lint"]
+  for $part in ["scenes-smoke", "fmt", "env", "clippy", "viud", "foreign", "test", "stage-smoke", "mix-lint", "bundle"]
     $section = $part
     $ordinal = 0
     if $part == "scenes-smoke" then internal_step("scenes-smoke")
@@ -1269,6 +1292,7 @@ fn full_recipe()
     elif $part == "foreign" then stage_foreign($mix)
     elif $part == "test" then stage_test($mix)
     elif $part == "stage-smoke" then internal_step("stage-smoke")
+    elif $part == "bundle" then internal_step("bundle")
     else stage_mix_lint($mix, true)
     end
   end
@@ -1366,6 +1390,8 @@ elif $stage == "stage-install" then
   print(stage_install($o.opts.dir ?? "target/stage-install").prefix)
 elif $stage == "stage-smoke" then
   stage_smoke()
+elif $stage == "bundle" then
+  stage_bundle()
 elif $stage == "fmt" then
   stage_fmt()
 elif $stage == "clippy" then
