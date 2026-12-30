@@ -19,12 +19,14 @@ const REPEAT: Duration = Duration::from_secs(60);
 /// Places remembered at once. Past this the oldest is forgotten, and recorded
 /// again if it comes back: better than losing a panic at a new place.
 const PLACES: usize = 32;
+/// Longest file path in a record. A longer one loses its front.
+const PATH_MAX: usize = 200;
 
-/// Where a panic happened and how it got there. Kept to compare with the next
-/// one, never sent. The calls are part of it, so a caught panic does not hide
-/// one at the same line that came another way and ended the app. The thread is
-/// not: a job that starts a new one each time would never repeat, and a worker
-/// already differs from the main thread by its calls.
+/// Where a panic happened and how it got there, to compare with the next one.
+/// Only `at` is ever sent. The calls are part of it, so a caught panic does
+/// not hide one at the same line that came another way and ended the app. The
+/// thread is not: a job that starts a new one each time would never repeat,
+/// and a worker already differs from the main thread by its calls.
 #[derive(PartialEq)]
 struct Place {
     at: Option<String>,
@@ -53,6 +55,42 @@ impl Recent {
         }
         self.0.push((place, now));
     }
+}
+
+/// The path as a record may name it: a file of our own source as the compiler
+/// has it, one of a dependency from its crate on. What stands before that names
+/// folders of the machine that built the program.
+fn source_file(file: &str) -> String {
+    let file = if !file.starts_with('/') {
+        file
+    } else if let Some(src) = file.rfind("/src/") {
+        &file[file[..src].rfind('/').map_or(0, |slash| slash + 1)..]
+    } else {
+        file.rsplit('/').next().unwrap_or(file)
+    };
+    let file: String = file
+        .chars()
+        .map(|ch| if source_char(ch) { ch } else { '-' })
+        .collect();
+    file[file.len().saturating_sub(PATH_MAX)..]
+        .trim_start_matches('/')
+        .to_owned()
+}
+
+fn source_char(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || "-_.+/".contains(ch)
+}
+
+/// True for `file:line:column` as the hook writes it, so that a changed record
+/// can't carry other text to the Bus.
+fn is_source_place(at: &str) -> bool {
+    let mut parts = at.rsplitn(3, ':');
+    let number = |part: Option<&str>| part.is_some_and(|n| n.parse::<u32>().is_ok());
+    number(parts.next())
+        && number(parts.next())
+        && parts.next().is_some_and(|file| {
+            file.len() <= PATH_MAX && !file.starts_with('/') && file.chars().all(source_char)
+        })
 }
 
 fn directory(app: &str) -> Option<PathBuf> {
@@ -94,14 +132,18 @@ fn sanitise_hostname(hostname: &str) -> String {
     }
 }
 
-fn record(app: &str, hostname: &str, trace: String) -> Value {
+fn record(app: &str, hostname: &str, place: &Place) -> Value {
     let now = datetime::Utc::now();
     let seq = next_sequence(now.timestamp_micros());
-    json!({"message":"<redacted>","backtrace":trace,
+    let mut data = json!({"pid":std::process::id()});
+    if let Some(at) = &place.at {
+        data["at"] = json!(at);
+    }
+    json!({"message":"<redacted>","backtrace":place.trace,
         "row":{"ts_utc":now.to_rfc3339(),
             "node":sanitise_hostname(hostname),
             "source":app,"seq":seq,"kind":"crash",
-            "class":"operator","ref":null,"data":{"pid":std::process::id()}}})
+            "class":"operator","ref":null,"data":data}})
 }
 
 fn next_sequence(now: i64) -> i64 {
@@ -123,7 +165,9 @@ pub fn install(app: &str) {
         // Do not chain the default hook: it prints the unredacted panic payload.
         std::panic::set_hook(Box::new(move |info| {
             let place = Place {
-                at: info.location().map(ToString::to_string),
+                at: info
+                    .location()
+                    .map(|l| format!("{}:{}:{}", source_file(l.file()), l.line(), l.column())),
                 trace: std::backtrace::Backtrace::force_capture().to_string(),
             };
             let recent = || RECENT.lock().unwrap_or_else(|e| e.into_inner());
@@ -132,7 +176,7 @@ pub fn install(app: &str) {
             }
             let saved = dir.as_ref().is_some_and(|dir| {
                 let hostname = std::fs::read_to_string("/etc/hostname").unwrap_or_default();
-                save(dir, &record(&app, &hostname, place.trace.clone())).is_ok()
+                save(dir, &record(&app, &hostname, &place)).is_ok()
             });
             if saved {
                 recent().saved(place, Instant::now());
@@ -224,9 +268,15 @@ fn project(app: &str, row: &Value) -> Option<Value> {
     {
         return None;
     }
+    let mut data = json!({"pid":pid});
+    // Older records have no place.
+    let at = &row["data"]["at"];
+    if !at.is_null() {
+        data["at"] = json!(at.as_str().filter(|at| is_source_place(at))?);
+    }
     Some(
         json!({"ts_utc":ts,"node":node,"source":app,"seq":seq,"kind":"crash",
-        "class":"operator","ref":null,"data":{"pid":pid}}),
+        "class":"operator","ref":null,"data":data}),
     )
 }
 
@@ -238,6 +288,46 @@ pub fn acknowledged(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn unplaced(trace: &str) -> Place {
+        Place {
+            at: None,
+            trace: trace.into(),
+        }
+    }
+
+    #[test]
+    fn a_place_names_the_source_and_not_the_build_machine() {
+        let long = format!("libraries/{}.rs", "é".repeat(300));
+        let tail = format!("{}.rs", "-".repeat(PATH_MAX - 3));
+        for (file, expected) in [
+            ("libraries/viu/src/app_crash.rs", "libraries/viu/src/app_crash.rs"),
+            (
+                "/home/user/.cargo/registry/src/index.crates.io-1949/taffy-0.15.1/src/compute/mod.rs",
+                "taffy-0.15.1/src/compute/mod.rs",
+            ),
+            (
+                "/home/user/.cargo/git/checkouts/rio-0db7/932c1a7/corcovado/src/sys/dlsym.rs",
+                "corcovado/src/sys/dlsym.rs",
+            ),
+            (
+                "/rustc/20ddd017/library/core/src/option.rs",
+                "core/src/option.rs",
+            ),
+            ("/home/user/build/generated.rs", "generated.rs"),
+            ("<a macro>", "-a-macro-"),
+            (long.as_str(), tail.as_str()),
+        ] {
+            assert_eq!(source_file(file), expected);
+            let place = Place {
+                at: Some(format!("{expected}:12:5")),
+                ..unplaced("")
+            };
+            let value = record("example", "desk.example", &place);
+            let row = project("example", &value["row"]).unwrap();
+            assert_eq!(row["data"]["at"], format!("{expected}:12:5"));
+        }
+    }
 
     #[test]
     fn record_sanitises_hostname_before_projection() {
@@ -252,18 +342,18 @@ mod tests {
             (" \t\n", "unknown"),
             (long.as_str(), capped.as_str()),
         ] {
-            let value = record("example", hostname, String::new());
+            let value = record("example", hostname, &unplaced(""));
             assert_eq!(value["row"]["node"], expected);
             assert_eq!(project("example", &value["row"]).unwrap(), value["row"]);
         }
-        let mut legacy = record("example", "", String::new());
+        let mut legacy = record("example", "", &unplaced(""));
         legacy["row"]["node"] = json!("");
         assert_eq!(project("example", &legacy["row"]).unwrap(), legacy["row"]);
     }
 
     #[test]
     fn panic_payload_is_never_recorded_or_disclosed() {
-        let value = record("example", "desk.example", "example::handler\n".into());
+        let value = record("example", "desk.example", &unplaced("example::handler\n"));
         assert_eq!(value["message"], "<redacted>");
         assert_eq!(value["row"]["kind"], "crash");
         assert!(value["row"].get("backtrace").is_none());
@@ -274,7 +364,7 @@ mod tests {
     fn restart_reports_only_metadata_and_ack_retains_local_evidence() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
-        let mut value = record("example", "desk.example", "private backtrace".into());
+        let mut value = record("example", "desk.example", &unplaced("private backtrace"));
         value["row"]["data"]["text"] = json!("private document");
         save(dir.path(), &value).unwrap();
         assert_eq!(
@@ -309,7 +399,7 @@ mod tests {
     #[test]
     fn pending_records_with_invalid_metadata_are_skipped() {
         let dir = tempfile::tempdir().unwrap();
-        let value = record("example", "desk.example", String::new());
+        let value = record("example", "desk.example", &unplaced(""));
         save(dir.path(), &value).unwrap();
         let invalid = [
             ("/row/ts_utc", json!({"text":"user text"})),
@@ -322,6 +412,14 @@ mod tests {
             ("/row/seq", json!(1.5)),
             ("/row/data/pid", json!({"pid":1})),
             ("/row/data/pid", json!(u64::MAX)),
+            ("/row/data", json!({"pid":1,"at":"a private note:1:1"})),
+            ("/row/data", json!({"pid":1,"at":"/home/user/src/a.rs:1:1"})),
+            ("/row/data", json!({"pid":1,"at":"src/a.rs"})),
+            ("/row/data", json!({"pid":1,"at":["src/a.rs:1:1"]})),
+            (
+                "/row/data",
+                json!({"pid":1,"at":format!("{}:1:1", "a".repeat(PATH_MAX + 1))}),
+            ),
         ];
         for (i, (field, bad)) in invalid.into_iter().enumerate() {
             let mut corrupt = value.clone();
@@ -345,7 +443,7 @@ mod tests {
         std::thread::scope(|scope| {
             for _ in 0..8 {
                 scope.spawn(|| {
-                    let mut value = record("example", "desk.example", String::new());
+                    let mut value = record("example", "desk.example", &unplaced(""));
                     barrier.wait();
                     value["row"]["seq"] = json!(next_sequence(timestamp));
                     save(dir.path(), &value).unwrap();
@@ -440,6 +538,10 @@ mod tests {
             if app == "example" {
                 let pending = pending_in(app, &crashes);
                 assert_eq!(pending.len(), 2);
+                for (_, row) in &pending {
+                    let at = row["data"]["at"].as_str().unwrap();
+                    assert!(at.starts_with("libraries/viu/src/app_crash.rs:"), "{at}");
+                }
                 let value: Value =
                     serde_json::from_slice(&std::fs::read(&pending[0].0).unwrap()).unwrap();
                 assert_eq!(value["message"], "<redacted>");
