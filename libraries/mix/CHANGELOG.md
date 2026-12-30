@@ -47,6 +47,14 @@
   drop, ahead of the handler for the marker's command and `topic.*`. One chain
   runs for each marker. Scripts without it are unchanged.
 
+- Every `HELP` descriptor of a `mix --serve` citizen carries `read_only`:
+  `true` for `HELP`, `INFO` and `<svc>.props.{get,list,describe}`, `false`
+  for `QUIT` and `RELOAD`, and for an authored command `true` exactly when
+  every handler for it declares `kind "query"` — the same reading the broker
+  manifest gets for the names it takes. `kind "intent"`, no declaration or a mixed set give
+  `false`. A caller that only reads can pick a citizen's commands from `HELP`
+  alone; the mark used to be left out. `mix man serve` documents `kind`.
+
 - `$event.generation` on every event: a number naming the connection it came
   over, the same count `bus.connected` reports in `$event.args.generation`.
   A delivery queued before a drop and drained after the reconnect names the

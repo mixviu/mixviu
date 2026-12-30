@@ -29,7 +29,8 @@ Every service answers two protocol commands:
 - `HELP` returns a JSON list of command descriptors
   `{name, args, description, read_only}`. `HELP` itself comes first, and
   every served command follows once, in a stable order. `read_only` is true
-  exactly for queries.
+  exactly for commands the service declares as queries; false also covers
+  "not declared".
 - `app.describe` returns the same list, unless the service documents a richer
   describe object.
 

@@ -1877,6 +1877,21 @@ pub(crate) struct HandlerEntry {
     def_file: Option<std::rc::Rc<str>>,
 }
 
+impl HandlerEntry {
+    /// The kind a command is declared as: `Some(kind)` only when EVERY
+    /// handler for it declares that same `kind`. One undeclared handler, or
+    /// two that disagree, gives `None`. The one reading behind both the
+    /// broker manifest's kind and the HELP `read_only` mark, so the two
+    /// cannot disagree.
+    pub(crate) fn declared_kind(entries: &[Self]) -> Option<crate::ast::HandlerKind> {
+        let kind = entries.first()?.kind?;
+        entries
+            .iter()
+            .all(|entry| entry.kind == Some(kind))
+            .then_some(kind)
+    }
+}
+
 /// Boxed future returned by `BusHandler` methods. `!Send` because the
 /// evaluator stores the handler behind `Rc<RefCell<…>>` and runs on a
 /// single-thread runtime.
@@ -2461,12 +2476,11 @@ pub trait ServeRuntime {
     ///   `props.describe` read `path` from it (falling back to
     ///   `req_body`), mirroring the indexd reference dispatch.
     /// - `req_body` — the inbound request body.
-    /// - `handler_commands` — the citizen's registered `on` command set as
-    ///   `(command, doc)` pairs; `doc` is the handler's doc-string
-    ///   (`on <cmd> desc "…"`) when the author wrote one. **Populated only
-    ///   when `command == "HELP"`** (its sole consumer); every other call
-    ///   receives an empty slice — the doc scan stays off the hot path. An
-    ///   implementation must not read it for any other command.
+    /// - `handler_commands` — the citizen's registered `on` command set, one
+    ///   [`HelpCommand`] per command (name, doc-string, `read_only`).
+    ///   **Populated only when `command == "HELP"`** (its sole consumer);
+    ///   every other call receives an empty slice — the scan stays off the
+    ///   hot path. An implementation must not read it for any other command.
     /// - `correlated` — whether this delivery is a `type=request` (a reply
     ///   is possible). An implementation may skip expensive work for an
     ///   uncorrelated delivery that will be consumed-and-dropped anyway
@@ -2478,7 +2492,7 @@ pub trait ServeRuntime {
         command: &str,
         args_header: Option<&str>,
         req_body: &str,
-        handler_commands: &[(&str, Option<&str>)],
+        handler_commands: &[HelpCommand],
         correlated: bool,
     ) -> Option<ReservedOutcome>;
 
@@ -2519,6 +2533,25 @@ pub struct ReservedOutcome {
     /// script, swap on success, resume THIS evaluator on failure. Like
     /// `quit`, honored only for a correlated request.
     pub reload: bool,
+}
+
+/// One author command of a serve citizen, handed to
+/// [`ServeRuntime::handle_reserved`] with `HELP` (and with nothing else).
+///
+/// Borrows the name and the doc-string from the handler registry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HelpCommand<'a> {
+    /// The command name as dispatch sees it (`@` already resolved).
+    pub name: &'a str,
+    /// The handler's doc-string (`on <cmd> desc "…"`) when the author wrote
+    /// one; with several handlers on one command, the first documented one
+    /// wins. `None` when none declares one.
+    pub doc: Option<&'a str>,
+    /// The HELP descriptor's `read_only`: `true` exactly when every handler
+    /// for the command declares `kind "query"`; `kind "intent"`, no
+    /// declaration or a mixed set give `false`. The same reading feeds the
+    /// broker manifest's kind, so the two cannot disagree.
+    pub read_only: bool,
 }
 
 /// Shared buffer for capturing evaluator output.
@@ -7421,14 +7454,9 @@ impl Evaluator {
                         name.as_str() != TOPIC_FALLBACK
                             && !(runtime.supports_native_workers() && is_native_worker_event(name))
                     })
-                    .map(|(name, entries)| {
-                        // A command is free only if every handler explicitly
-                        // declares it a query.
-                        let kind = entries[0]
-                            .kind
-                            .filter(|kind| entries.iter().all(|entry| entry.kind == Some(*kind)));
-                        (name.clone(), kind)
-                    })
+                    // A command is free only if every handler explicitly
+                    // declares it a query.
+                    .map(|(name, entries)| (name.clone(), HandlerEntry::declared_kind(entries)))
                     .collect::<Vec<_>>()
             };
             runtime.publish_commands(&handlers).await;
@@ -7600,7 +7628,7 @@ impl Evaluator {
                             // must match, or HELP replies silently lose every
                             // author command. Locked by the integration test
                             // event_pump_passes_handler_docs_to_reserved_help_only.
-                            let handler_cmds: Vec<(&str, Option<&str>)> = if ev.command == "HELP" {
+                            let handler_cmds: Vec<HelpCommand> = if ev.command == "HELP" {
                                 g.handlers
                                     .iter()
                                     .filter(|(cmd, _)| {
@@ -7608,10 +7636,15 @@ impl Evaluator {
                                             && !(rt.supports_native_workers()
                                                 && is_native_worker_event(cmd))
                                     })
-                                    .map(|(cmd, entries)| {
+                                    .map(|(cmd, entries)| HelpCommand {
                                         // First documented handler wins.
-                                        let doc = entries.iter().find_map(|e| e.doc.as_deref());
-                                        (cmd.as_str(), doc)
+                                        name: cmd.as_str(),
+                                        doc: entries.iter().find_map(|e| e.doc.as_deref()),
+                                        // The same reading the manifest
+                                        // publishes: a query, and only when
+                                        // every handler for it says so.
+                                        read_only: HandlerEntry::declared_kind(entries)
+                                            == Some(crate::ast::HandlerKind::Query),
                                     })
                                     .collect()
                             } else {
