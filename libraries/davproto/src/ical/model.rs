@@ -673,7 +673,11 @@ fn edit_fields(
                     let guests = value.as_array().context("expected calendar guests")?;
                     if guests.len() > MAX_GUESTS {
                         let previous = component.map_or(0, |component| {
-                            component.properties.iter().filter(|p| p.name == "ATTENDEE").count()
+                            component
+                                .properties
+                                .iter()
+                                .filter(|p| p.name == "ATTENDEE")
+                                .count()
                         });
                         ensure!(guests.len() <= previous, ItemLimit("guest"));
                     }
@@ -941,7 +945,10 @@ fn patch_changes(
         let mut edits = if cancel {
             vec![("STATUS", vec!["STATUS:CANCELLED".to_owned()])]
         } else {
-            edit_fields(patch.context("expected recurrence patch or cancellation")?, component)?
+            edit_fields(
+                patch.context("expected recurrence patch or cancellation")?,
+                component,
+            )?
         };
         if let Some(component) = component {
             preserve_end(component, zones, &mut edits)?;
@@ -1037,7 +1044,13 @@ mod tests {
         let edit = |number| json!({"changes":{(key):{"patch":{"guests":vec![json!({"address":"mailto:guest@example.org"}); number]}}}});
         let reduced = patch_item(&raw, &edit(MAX_GUESTS + 1)).unwrap();
         let item = item_model(&reduced).unwrap();
-        assert_eq!(item["changes"][key]["patch"]["guests"].as_array().unwrap().len(), MAX_GUESTS + 1);
+        assert_eq!(
+            item["changes"][key]["patch"]["guests"]
+                .as_array()
+                .unwrap()
+                .len(),
+            MAX_GUESTS + 1
+        );
         let error = patch_item(&reduced, &edit(MAX_GUESTS + 2)).unwrap_err();
         assert_eq!(error.downcast_ref::<ItemLimit>().unwrap().0, "guest");
     }

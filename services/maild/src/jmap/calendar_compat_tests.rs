@@ -43,9 +43,12 @@ async fn setup() -> (tempfile::TempDir, Db, Uuid) {
 async fn calendar_query_total_paginates_every_matching_occurrence() {
     for days_ahead in [0, 800] {
         let (_dir, db, calendar) = setup().await;
-        let start = datetime::Utc::now() + datetime::Duration::days(days_ahead) + datetime::Duration::hours(1);
+        let start = datetime::Utc::now()
+            + datetime::Duration::days(days_ahead)
+            + datetime::Duration::hours(1);
         let later = start + datetime::Duration::days(4);
-        let local = |time: datetime::DateTime<datetime::Utc>| time.format("%Y-%m-%dT%H:%M:%S").to_string();
+        let local =
+            |time: datetime::DateTime<datetime::Utc>| time.format("%Y-%m-%dT%H:%M:%S").to_string();
         let created = event_set(&db, 1, json!({"create":{
             "repeat":{"calendarId":calendar,"item":{"start":{"local":local(start),"zone":"UTC"},"rule":"FREQ=DAILY;COUNT=3"}},
             "later":{"calendarId":calendar,"item":{"start":{"local":local(later),"zone":"UTC"}}},
@@ -69,14 +72,27 @@ async fn calendar_query_total_paginates_every_matching_occurrence() {
             assert_eq!(page["total"], json!(total));
             let rows = page["occurrences"].as_array().unwrap();
             assert_eq!(rows.len(), 1);
-            seen.push((rows[0]["id"].as_str().unwrap().to_owned(), rows[0]["instant"].as_i64().unwrap()));
+            seen.push((
+                rows[0]["id"].as_str().unwrap().to_owned(),
+                rows[0]["instant"].as_i64().unwrap(),
+            ));
         }
-        assert_eq!(seen, [
-            (repeat_id.to_owned(), start.timestamp()),
-            (repeat_id.to_owned(), (start + datetime::Duration::days(1)).timestamp()),
-            (repeat_id.to_owned(), (start + datetime::Duration::days(2)).timestamp()),
-            (later_id.to_owned(), later.timestamp()),
-        ], "{days_ahead} days ahead");
+        assert_eq!(
+            seen,
+            [
+                (repeat_id.to_owned(), start.timestamp()),
+                (
+                    repeat_id.to_owned(),
+                    (start + datetime::Duration::days(1)).timestamp()
+                ),
+                (
+                    repeat_id.to_owned(),
+                    (start + datetime::Duration::days(2)).timestamp()
+                ),
+                (later_id.to_owned(), later.timestamp()),
+            ],
+            "{days_ahead} days ahead"
+        );
     }
 }
 
@@ -137,7 +153,11 @@ async fn calendar_query_applies_position_to_list_person_and_window() {
     }
     let first = query_ready(&db, json!({"limit":50})).await;
     for position in [serde_json::Value::Null, json!(0)] {
-        let page = query_ready(&db, json!({"position":position,"cursor":first["cursor"],"limit":50})).await;
+        let page = query_ready(
+            &db,
+            json!({"position":position,"cursor":first["cursor"],"limit":50}),
+        )
+        .await;
         assert_eq!(page["ids"], json!([last]));
         assert_eq!(page["total"], 51);
         assert_eq!(page["position"], 0);

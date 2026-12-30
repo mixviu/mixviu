@@ -406,24 +406,44 @@ mod tests {
 
         let id = row.id.as_str();
         let title = crate::jmap::calendar::event_set(
-            &db, 1, serde_json::json!({"update":{(id):{"title":"Web edit"}}}),
-        ).await.unwrap();
+            &db,
+            1,
+            serde_json::json!({"update":{(id):{"title":"Web edit"}}}),
+        )
+        .await
+        .unwrap();
         assert!(title["updated"].get(id).is_some(), "{title}");
         let expected = edited.replace("SUMMARY:After", "SUMMARY:Web edit");
-        let mut guests = (1..=300).map(|guest| serde_json::json!({
-            "address": format!("mailto:guest{guest}@example.org")
-        })).collect::<Vec<_>>();
+        let mut guests = (1..=300)
+            .map(|guest| {
+                serde_json::json!({
+                    "address": format!("mailto:guest{guest}@example.org")
+                })
+            })
+            .collect::<Vec<_>>();
         let same_count = crate::jmap::calendar::event_set(
-            &db, 1, serde_json::json!({"update":{(id):{"item":{"guests":guests}}}}),
-        ).await.unwrap();
+            &db,
+            1,
+            serde_json::json!({"update":{(id):{"item":{"guests":guests}}}}),
+        )
+        .await
+        .unwrap();
         assert!(same_count["updated"].get(id).is_some(), "{same_count}");
         guests.push(serde_json::json!({"address":"mailto:guest301@example.org"}));
         let extra_guest = crate::jmap::calendar::event_set(
-            &db, 1, serde_json::json!({"update":{(id):{"item":{"guests":guests}}}}),
-        ).await.unwrap();
+            &db,
+            1,
+            serde_json::json!({"update":{(id):{"item":{"guests":guests}}}}),
+        )
+        .await
+        .unwrap();
         assert_eq!(extra_guest["notUpdated"][id]["type"], "tooLarge");
-        let read = super::super::get::calendar_object(&db, 1, &calendar, "many").await.unwrap();
-        let body = axum::body::to_bytes(read.into_body(), davproto::ical::MAX_ITEM_BYTES).await.unwrap();
+        let read = super::super::get::calendar_object(&db, 1, &calendar, "many")
+            .await
+            .unwrap();
+        let body = axum::body::to_bytes(read.into_body(), davproto::ical::MAX_ITEM_BYTES)
+            .await
+            .unwrap();
         assert_eq!(body.as_ref(), expected.as_bytes());
     }
 
