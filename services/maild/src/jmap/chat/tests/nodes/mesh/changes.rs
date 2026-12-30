@@ -61,6 +61,66 @@ async fn a_full_group_mailbox_delays_only_its_copy() -> Result<()> {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "three loopback brokers"]
+async fn deleting_a_mailbox_settles_its_waiting_group_copy_and_seat() -> Result<()> {
+    let (a, b, c, _tmp) = trio_fixture(true).await?;
+    let id = open(&a, &b, &c).await?;
+    let person = who(&b, B);
+    c.send("c", &line(&id, &"x".repeat(12000))).await?;
+    count(&b, "b", &id, 2).await?;
+    b.db()
+        .execute("UPDATE accounts SET quota=8192 WHERE email=?1", [B])?;
+    let sent = c.send("c", &line(&id, "waiting for Beta")).await?;
+    let copy = || async {
+        let lines = c.lines("c", &id).await?;
+        Ok::<_, anyhow::Error>(lines
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["lineId"] == sent["lineId"])
+            .and_then(|row| row["copies"]["missing"].as_array())
+            .and_then(|copies| copies.iter().find(|copy| copy["email"] == B))
+            .cloned()
+            .unwrap_or_default())
+    };
+    until(async || {
+        let copy = copy().await?;
+        Ok(copy["state"] == "waiting" && copy["reason"]["code"] == "mailboxFull")
+    })
+    .await?;
+    assert_eq!(b.lines("b", &id).await?.as_array().unwrap().len(), 2);
+    fs::write(c.root.join("fast-clock"), "")?;
+    b.client()
+        .call_with_headers(
+            "maild",
+            "maild.props.delete",
+            &[
+                ("namespace".into(), "accounts".into()),
+                ("key".into(), B.into()),
+            ]
+            .into(),
+            "",
+        )
+        .await?;
+    until(async || {
+        let seat_left = |node| {
+            snapshot(node, &id)["seats"]
+                .as_array()
+                .is_some_and(|seats| {
+                    seats
+                        .iter()
+                        .any(|seat| seat["who"] == person && seat["left"] == 2)
+                })
+        };
+        Ok(seat_left(&a)
+            && seat_left(&c)
+            && matches!(copy().await?["state"].as_str(), Some("dropped" | "gone")))
+    })
+    .await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "three loopback brokers"]
 async fn rule_08_leaving_text_and_rule_12_last_node_hears_each_change() -> Result<()> {
     let (a, b, mut c, _tmp) = trio().await?;
     let id = open(&a, &b, &c).await?;

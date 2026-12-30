@@ -60,7 +60,7 @@ async fn refusal(home: &Node, who: &str, request: &Value) -> Result<Value> {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "three loopback brokers"]
 async fn group_admission_uses_only_mailbox_addresses() -> Result<()> {
-    let (a, b, c, _tmp) = trio_fixture(true).await?;
+    let (mut a, b, c, _tmp) = trio_fixture(true).await?;
     let peer = a.connect("maild").await?;
     let lookup = |address| json!({"address":address,"from":who(&a,A),"kind":"group"});
     set_alias(&b, &[D]).await?;
