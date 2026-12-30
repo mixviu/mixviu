@@ -114,8 +114,8 @@ pub struct Config {
     /// in-process) rather than blocking every other command.
     pub command_max_concurrent: usize,
     /// The shared-read group the state root and CAS root are chgrped
-    /// to at open, with the setgid bit (mode 2750) so shard
-    /// directories and CAS files inherit it (M4).
+    /// to at open: it passes through the first (mode 0710), and shard
+    /// directories and CAS files inherit it from the second (2750, M4).
     pub cas_group: String,
     /// Total per-upload deadline on the lane; expiry aborts the
     /// upload (staging deleted) with `408` (F8).

@@ -32,7 +32,7 @@ fn numeric($t)
 end
 
 fn tokenize($source,$json)
-  $pattern = '"(?:\\\\.|[^"\\\\])*"|\x27(?:\\\\.|[^\x27\\\\])*\x27|--[^\n]*|#[^\n]*|[a-zA-Z_][a-zA-Z0-9_]*|[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?|\n|[^\s]'
+  $pattern = '"(?:\\\\.|[^"\\\\])*"|\x27(?:\\\\.|[^\x27\\\\])*\x27|--[^\n]*|#[^\n]*|\.\.|\?\?|\*\*|[=!<>]=|[a-zA-Z_][a-zA-Z0-9_]*|[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?|\n|[^\s]'
   $out = []; $lines=[]; $line=0
   for $m in re_find($source,$pattern)
     if $m.match=="\n" then $line=$line+1; continue end
@@ -103,9 +103,131 @@ fn record_ids($ts)
   return $ids
 end
 
-fn scan($source,$file = "fixture.mix",$json = false,$prefix = [],$bound_port="")
+-- The numbers of a binding on a length port. These functions follow the grammar
+-- and precedence of libraries/expr/src/parser.rs; each returns where it stopped
+-- and the token indices of the numbers that can become the value or a part of
+-- it. What only decides something (a condition, a comparison, an index, `not`)
+-- adds none.
+fn binding_operator($ts,$i)
+  $t=$ts[$i] ?? ""
+  if $t=="or" then return {prec:1,width:1} end
+  if $t=="and" then return {prec:2,width:1} end
+  if contains(["==","!=",">=","<=",">","<","eq","ne"],$t) then return {prec:3,width:1} end
+  if $t=="??" then return {prec:4,width:1} end
+  if $t==".." then return {prec:5,width:1} end
+  if contains(["+","-"],$t) then return {prec:6,width:1} end
+  if contains(["*","/","%"],$t) then return {prec:7,width:1} end
+  if $t=="**" then return {prec:8,width:1} end
+  -- The tokenizer keeps a sign with its number: `$x -24` is a subtraction.
+  if numeric($t) and re_match($t,'^[+-]') then return {prec:6,width:0} end
+  return nil
+end
+
+fn binding_expect($ts,$i,$t)
+  if ($ts[$i] ?? "")!=$t then raise("SCENE_BINDING","expected " .. $t) end
+  return $i+1
+end
+
+fn binding_name($ts,$i)
+  if not re_match($ts[$i] ?? "",'^[a-zA-Z_"\x27]') then raise("SCENE_BINDING","expected a name") end
+  return $i+1
+end
+
+fn binding_value($ts,$i)
+  $r=binding_rhs($ts,binding_unary($ts,$i),0)
+  if ($ts[$r.at] ?? "")!="?" then return $r end
+  $then=binding_value($ts,$r.at+1)
+  $else=binding_value($ts,binding_expect($ts,$then.at,":"))
+  return {at:$else.at,numbers:concat($then.numbers,$else.numbers)}
+end
+
+fn binding_rhs($ts,$left,$min)
+  $r=$left
+  while true
+    $op=binding_operator($ts,$r.at)
+    if $op==nil or $op.prec<$min then return $r end
+    $right=binding_rhs($ts,binding_unary($ts,$r.at+$op.width),$op.prec+1)
+    $r={at:$right.at,numbers:if $op.prec==3 then [] else concat($r.numbers,$right.numbers) end}
+  end
+end
+
+fn binding_unary($ts,$i)
+  $t=$ts[$i] ?? ""
+  if $t=="-" then return binding_unary($ts,$i+1) end
+  if $t=="not" or $t=="!" then return {at:binding_unary($ts,$i+1).at,numbers:[]} end
+  return binding_primary($ts,$i)
+end
+
+-- The values of a list or a map, up to its closing token.
+fn binding_items($ts,$i,$close)
+  $at=$i; $numbers=[]
+  while ($ts[$at] ?? "")!=$close
+    if $close=="}" then $at=binding_expect($ts,$at+1,":") end
+    $r=binding_value($ts,$at); $at=$r.at; $numbers=concat($numbers,$r.numbers)
+    if ($ts[$at] ?? "")!=$close then $at=binding_expect($ts,$at,",") end
+  end
+  return {at:$at+1,numbers:$numbers}
+end
+
+-- `if` is taken already. A body is at most one expression.
+fn binding_if($ts,$i)
+  $at=$i; $numbers=[]; $more=true
+  while $more
+    $at=binding_expect($ts,binding_value($ts,$at).at,"then")
+    $body=binding_body($ts,$at); $at=$body.at; $numbers=concat($numbers,$body.numbers)
+    $more=($ts[$at] ?? "")=="elif" or (($ts[$at] ?? "")=="else" and ($ts[$at+1] ?? "")=="if")
+    if $more then $at=$at+(if $ts[$at]=="elif" then 1 else 2 end) end
+  end
+  if ($ts[$at] ?? "")=="else" then
+    $body=binding_body($ts,$at+1); $at=$body.at; $numbers=concat($numbers,$body.numbers)
+  end
+  return {at:binding_expect($ts,$at,"end"),numbers:$numbers}
+end
+
+fn binding_body($ts,$i)
+  $r={at:$i,numbers:[]}
+  while ($ts[$r.at] ?? "")==";"; $r.at=$r.at+1; end
+  if contains(["else","elif","end"],$ts[$r.at] ?? "") then return $r end
+  $r=binding_value($ts,$r.at)
+  while ($ts[$r.at] ?? "")==";"; $r.at=$r.at+1; end
+  return $r
+end
+
+fn binding_primary($ts,$i)
+  $t=$ts[$i] ?? ""; $r={at:$i+1,numbers:[]}
+  if numeric($t) then $r.numbers=[$i]
+  elif $t=="$" then $r.at=binding_name($ts,$i+1)
+  elif $t=="(" then $r=binding_value($ts,$i+1); $r.at=binding_expect($ts,$r.at,")")
+  elif $t=="[" then $r=binding_items($ts,$i+1,"]")
+  elif $t=="{" then $r=binding_items($ts,$i+1,"}")
+  elif $t=="if" then $r=binding_if($ts,$i+1)
+  elif not quoted($t) and not re_match($t,'^[a-zA-Z_]') then raise("SCENE_BINDING","unexpected " .. $t) end
+  while true
+    $next=$ts[$r.at] ?? ""
+    if $next=="." then $r.at=binding_name($ts,$r.at+1)
+    elif $next=="[" then $r.at=binding_expect($ts,binding_value($ts,$r.at+1).at,"]")
+    else return $r end
+  end
+end
+
+-- A binding that these functions can't read counts every number it holds.
+fn binding_numbers($ts)
+  try
+    $r=binding_body($ts,0)
+    if $r.at==len($ts) then return $r.numbers end
+  catch $message,$error
+    if $error.code!="SCENE_BINDING" then raise($error.code,$message,$error.details) end
+  end
+  return filter(range(0,len($ts)-1),fn($i)=numeric($ts[$i]))
+end
+
+-- $in_binding: the source is a binding's text. $bound_port alone can't say so:
+-- it is "" for a binding that has no key, such as one in a list.
+fn scan($source,$file = "fixture.mix",$json = false,$prefix = [],$bound_port="",$in_binding=false)
   $lexed=tokenize($source,$json); $ts=$lexed.tokens; $os=owners($ts,$lexed.lines)
   $record_ids=record_ids($ts)
+  $on_length=contains(length_keys(),$bound_port) and len($ts)>0
+  $lengths=if $on_length then binding_numbers($ts) else [] end
   $frames = []; $path = $prefix; $out = []; $seen = {}; $anonymous = {}
   for $i = 0 to len($ts)-1
     $t = $ts[$i]; $prev = $ts[$i-1] ?? ""; $next = $ts[$i+1] ?? ""
@@ -126,11 +248,14 @@ fn scan($source,$file = "fixture.mix",$json = false,$prefix = [],$bound_port="")
       if $t != "(" and not ($t=="{" and len($frames)==1 and $prev!="=" and $prev!=":" and $os[$i]=="scene") then $path=concat($path,[$label]) end
     elif contains(["}","]",")"],$t) and len($frames)>0 then
       $frame = $frames[len($frames)-1]
-      if $frame.close != $t then raise("SCENE_SCAN","unbalanced container in " .. $file) end
+      -- The numbers of a binding with a wrong bracket are all counted above.
+      if $frame.close != $t and not $in_binding then raise("SCENE_SCAN","unbalanced container in " .. $file) end
       $path = $frame.path; $frames=take($frames,len($frames)-1)
     end
     $port = ""; $kind = ""; $value = nil
-    if $prev == ":" and re_match(interior($ts[$i-2]),'^[a-zA-Z_][a-zA-Z0-9_.-]*$') then
+    -- In a binding the colon can also be that of a condition, `$x ? $y.height : 28`.
+    $key=not $in_binding or contains(["{",","],$ts[$i-3] ?? "")
+    if $prev == ":" and $key and re_match(interior($ts[$i-2]),'^[a-zA-Z_][a-zA-Z0-9_.-]*$') then
       $port = interior($ts[$i-2])
       if contains(length_keys(),$port) and numeric($t) then $kind="length"; $value=to_number($t)
       elif contains(length_keys(),$port) and quoted($t) and starts_with(interior($t),"design.") then $kind="token"; $value=interior($t) end
@@ -141,6 +266,9 @@ fn scan($source,$file = "fixture.mix",$json = false,$prefix = [],$bound_port="")
       if contains(length_keys(),$port) and numeric($t) then $kind="length"; $value=to_number($t)
       elif contains(length_keys(),$port) and quoted($t) and starts_with(interior($t),"design.") then $kind="token"; $value=interior($t) end
     end
+    if $on_length and numeric($t) then
+      $port=$bound_port; $kind=if contains($lengths,$i) then "length" else "" end; $value=to_number($t)
+    end
     if quoted($t) then
       $v=interior($t)
       if re_match($v,'^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$') then
@@ -149,8 +277,9 @@ fn scan($source,$file = "fixture.mix",$json = false,$prefix = [],$bound_port="")
       elif starts_with($v,"design.") and $kind=="" then
         $kind="token"; $value=$v
         $port=if ($prev==":" or $prev=="=") and re_match(interior($ts[$i-2]),'^[a-zA-Z_]\w*$') then interior($ts[$i-2]) else "value" end
-      elif starts_with($v,"=") then
-        $inner = scan(substr($v,1),$file,false,concat($path,["expression:" .. $port]),$port)
+      -- A string inside a binding is text, whatever it starts with.
+      elif starts_with($v,"=") and not $in_binding then
+        $inner = scan(substr($v,1),$file,false,concat($path,["expression:" .. $port]),$port,true)
         for $r in $inner; $r.owner=$os[$i]; $r.id=json_encode([$r.file,$r.owner,$r.node,$r.port,$r.kind,0]); push($out,$r); end
       end
     end
@@ -220,7 +349,7 @@ end
 fn report($rows)
   print("Scope: Git-tracked regular .mix files in share/scenes and apps (including calc and volume-lab), plus JSON containing widget records; tests/fixtures and symlink aliases excluded.")
   print("Scope: exported deck JSON examples and generator/helper code are included, so totals exceed scene-body-only surveys. No file-wide exemptions.")
-  print("Scope: all static records/behaviour returns and field assignments, scene header window.w/h, embedded = expressions; scalar numeric values (including zero), exact 6/8-digit hex colour strings. Numeric expression prefixes count. Arrays are not scalar lengths. Every size counts, including spacers.")
+  print("Scope: all static records/behaviour returns and field assignments, scene header window.w/h, embedded = expressions; scalar numeric values (including zero), exact 6/8-digit hex colour strings. Numeric expression prefixes count. In an = expression on a length port each number that can become the length counts; one that only decides (a condition, a comparison, an index) does not. Arrays are not scalar lengths. Every size counts, including spacers.")
   print("Scope: schema padding_x/y/top/right/bottom/left, plus legacy margin_x/y/top/right/bottom/left; design.* strings are on tokens. Sample exemptions are exact occurrence + value + reason; gallery chrome remains guarded.")
   print("Length keys: " .. join(length_keys()," "))
   print("Identity: file + function/handler + node map path/record ID + port + duplicate ordinal. Named nodes and slide IDs survive reordering; moving anonymous records/array items may conservatively flag a new occurrence.")

@@ -1,0 +1,239 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Fixture for ../../status-test.mix, which appends the shipped panel's
+-- registry functions and handlers and calls registry_cases with them. A
+-- recorded noded, compositor, tray and apps answer; no Bus and no desktop.
+-- The includer sets $lib first and calls registry_setup once $state exists.
+-- lint: globals lib state
+$COMP = "comp"
+$APPS = "apps"
+$TRAY = "tray"
+$NOTIFY = "notify"
+$NODED = "noded"
+$ICON_THEME = ""
+$runtime = require($lib .. "/runtime.mix")
+$m = require($lib .. "/models.mix")
+$p = require($lib .. "/data.mix")
+$t = require($lib .. "/taskbar.mix")
+$notifications = require($lib .. "/notify-cache.mix")
+$roster = ["apps", "comp", "noded", "tray"]
+$requests = []
+-- Set to run once while noded answers a roster read.
+$crossing = nil
+-- Set to run once while the tray answers.
+$leaving = nil
+$icon = "example-app"
+-- The shipped functions the includer appends, reached by name only here.
+$embed = {}
+fn answer($target, $command, $args)
+  global $crossing, $leaving, $icon
+  push($requests, $target .. " " .. $command)
+  if $command == "comp.windows.list" then return {ok: true, rc: 0, value: {windows: []}} end
+  if $command == "comp.workspaces.list" then return {ok: true, rc: 0, value: {count: 1, current: 1, list: []}} end
+  if $command == "tray.list" and $leaving != nil then
+    -- The answer is fixed first; the tray then leaves or restarts.
+    $items = [{icon_name: $icon}]
+    $meanwhile = $leaving
+    $leaving = nil
+    $icon = "after-restart"
+    $meanwhile()
+    return {ok: true, rc: 0, value: {items: $items}}
+  end
+  if $command == "tray.list" then return {ok: true, rc: 0, value: {items: [{icon_name: $icon}]}} end
+  if $command == "noded.props.get" and $crossing != nil then
+    -- The answer is fixed first; a notice then overtakes it.
+    $read = $roster
+    $meanwhile = $crossing
+    $crossing = nil
+    $meanwhile()
+    return {ok: true, rc: 0, value: {services: {registered: $read}}}
+  end
+  if $command == "noded.props.get" then return {ok: true, rc: 0, value: {services: {registered: $roster}}} end
+  if starts_with($command, "apps.") then return {ok: true, rc: 0, value: {id: "example", name: "Example", path: "/icons/example.svg"}} end
+  return {ok: true, rc: 0, value: {}}
+end
+$r = {call: fn($target, $command, $args) = answer($target, $command, $args),
+  arrived: fn($a, $name) = $runtime.arrived($a, $name), event_args: fn($event) = $runtime.event_args($event),
+  read_clock: fn($clock) = $clock, ready: fn($context) = {ok: true},
+  PANEL_CLOCK: merge($runtime.PANEL_CLOCK, {h24: true})}
+$ctx = {loader: "scenes", name: "panel", generation: 1, citizen: "probe", host: "shell"}
+fn registry_setup()
+  $state.ready = true
+  $state.notify = $notifications.empty()
+  $state.tasks_scope = "all"
+  $state.tray = [{icon_name: "example-app"}]
+  -- The first connection, as bus.connected named it.
+  $state.bus_generation = 1
+end
+
+-- A rebuild would resolve the icons; nothing else here draws.
+fn schedule()
+  $embed.resolve()
+end
+-- A reconnect's resync reads the roster first; the popup and status reads
+-- and the clock have no part here.
+fn resync()
+  $embed.read()
+  schedule()
+end
+fn sync_popups() end
+fn apply_scenes($a)
+  $state.scenes_applied = ($state.scenes_applied ?? 0) + 1
+  return true
+end
+fn refresh_status() end
+fn start_clock() end
+-- The shipped handlers reach the task service through these.
+fn asked($name, $body)
+  if $name == "registry.resync" then $embed.resync() end
+end
+fn start_confirm() end
+fn notification_event($event) end
+
+fn check($ok, $what)
+  if not $ok then raise("PANEL_REGISTRY", $what .. ": " .. json_encode({requests: $requests, services: $state.services, tray_rejected: $state.tray_rejected})) end
+end
+fn counted($prefix)
+  return len(filter($requests, fn($request) = starts_with($request, $prefix)))
+end
+-- {comp, noded, tray, apps} requests since the last look.
+fn traffic()
+  global $requests
+  $out = {comp: counted("comp "), noded: counted("noded "), tray: counted("tray "), apps: counted("apps ")}
+  $requests = []
+  return $out
+end
+fn expect($what, $comp, $noded, $tray, $apps)
+  $seen = traffic()
+  check(deep_eq($seen, {comp: $comp, noded: $noded, tray: $tray, apps: $apps}), $what)
+end
+
+-- The tray registers: noded's roster and its notice say so.
+fn arrive($notice, $all)
+  global $roster
+  $before = $roster
+  $roster = $all
+  $notice({path: "services.registered", old: $before, new: $all, reregistered: []})
+  return true
+end
+
+-- $props: the shipped props.changed handler. $refresh: refresh_registry.
+-- $notice: the handler with a noded delivery built from its arguments, the
+-- third being the connection generation the delivery came over (nil: an
+-- older engine, with no such field). $connected: the shipped bus.connected
+-- handler for a connection of the given generation.
+fn registry_cases($props, $refresh, $notice, $connected, $embedded)
+  global $embed, $requests, $crossing, $leaving, $icon, $roster
+  $embed = $embedded
+  -- A roster read: one watch, one read, then every present service again.
+  $refresh()
+  check(deep_eq(slice($requests, 0, 2), ["noded noded.props.watch", "noded noded.props.get"]), "a roster read asks noded for a watch and the roster")
+  check(deep_eq($state.services, $roster), "the roster is the one noded returned")
+  -- The icons resolve from cold here, as after any start or gap.
+  $cold = counted("apps ")
+  check($cold > 0, "a cold rebuild resolves icons")
+  expect("a roster read fetches every present service", 3, 2, 1, $cold)
+
+  -- Listed: comp, tray and apps registered again inside noded's cap, so
+  -- `old` and `new` read alike. Only they are read again, and noded is not
+  -- asked at all.
+  $notice({path: "services.registered", old: $roster, new: $roster, reregistered: ["apps", "comp", "tray"]})
+  expect("a listed service is read again, from the roster in the notice", 3, 0, 1, $cold)
+  check(deep_eq($state.services, $roster), "the roster comes from new")
+
+  -- `[]` with an unrelated name: nothing is read and nobody is asked.
+  $notice({path: "services.registered", old: $roster, new: concat($roster, ["other"]), reregistered: []})
+  expect("an unrelated registration sends nothing", 0, 0, 0, 0)
+  check(contains($state.services, "other"), "the roster still follows new")
+
+  -- A listed compositor alone leaves the tray and the icons alone.
+  $notice({path: "services.registered", old: $roster, new: $roster, reregistered: ["comp"]})
+  expect("only the listed compositor is read again", 3, 0, 0, 0)
+
+  -- No field (an older noded): the roster is read again and every present
+  -- service with it, as before.
+  $notice({path: "services.registered", old: $roster, new: $roster})
+  expect("without the field the roster is read again", 3, 2, 1, $cold)
+
+  -- A gap reads the roster again whatever the field says.
+  $notice({path: "services.registered", old: $roster, new: $roster, reregistered: []}, {gap: "true"})
+  expect("a gap reads the roster again", 3, 2, 1, $cold)
+
+  -- Arrival is judged against the panel's own roster: `old` says the tray
+  -- was there, but the panel never saw it, so its rejection ends here.
+  $state.services = filter($roster, fn($name) = $name != $TRAY)
+  $state.tray_rejected = true
+  $requests = []
+  $notice({path: "services.registered", old: $roster, new: $roster, reregistered: []})
+  expect("a service that arrived is read again", 0, 0, 1, 0)
+  check(not $state.tray_rejected, "an arrival is fresh evidence against a rejected call")
+
+  -- Leaving drops the tray and sends nothing.
+  $notice({path: "services.registered", old: $roster, new: filter($roster, fn($name) = $name != $TRAY), reregistered: []})
+  expect("a departure sends nothing", 0, 0, 0, 0)
+  check(len($state.tray) == 0 and not contains($state.services, $TRAY), "the tray is dropped")
+
+  -- Another sender on the topic is not believed: noded is asked.
+  for $sender in [{broker_service: "other"}, {broker_origin: "mesh"}]
+    $notice({path: "services.registered", old: $roster, new: [], reregistered: []}, $sender)
+    expect("a notice that is not from the local noded reads the roster", 3, 2, 1, $cold)
+    check(deep_eq($state.services, $roster), "the roster is still noded's")
+  end
+
+  -- A list that is not one: the roster is read again.
+  $notice({path: "services.registered", old: $roster, new: nil, reregistered: []})
+  expect("a notice without a roster reads it from noded", 3, 2, 1, $cold)
+
+  -- A notice overtakes a roster read. The older answer must not win: it
+  -- would drop a service that noded never announces again.
+  $all = $roster
+  $roster = filter($all, fn($name) = $name != $TRAY)
+  $crossing = fn() = arrive($notice, $all)
+  $refresh()
+  check(deep_eq($state.services, $all), "an overtaken read is read once more")
+  check(len($state.tray) == 1, "the service that arrived meanwhile is shown")
+
+  -- The tray leaves while its reply is on the way: the reply must not bring
+  -- its icons back.
+  $leaving = fn() = $notice({path: "services.registered", old: $all, new: filter($all, fn($name) = $name != $TRAY), reregistered: []})
+  $notice({path: "services.registered", old: $all, new: $all, reregistered: ["tray"]})
+  check(len($state.tray) == 0 and not contains($state.services, $TRAY), "a late reply does not bring a tray back")
+
+  -- The tray restarts while an older reply is on the way: the new icons stay.
+  $icon = "before-restart"
+  $leaving = fn() = $notice({path: "services.registered", old: $all, new: $all, reregistered: ["tray"]})
+  $notice({path: "services.registered", old: $all, new: $all, reregistered: ["tray"]})
+  check(len($state.tray) == 1 and $state.tray[0].icon_name == "after-restart" and not $state.tray_dirty, "an older reply does not replace the icons of a restarted tray")
+  $requests = []
+
+  -- The connection drops and comes back as another one: bus.connected names
+  -- its generation and the panel reads the live roster, tray and all.
+  $connected(2)
+  check($state.bus_generation == 2, "the generation of bus.connected is kept")
+  expect("a reconnect reads the roster and every present service", 3, 2, 1, $cold)
+  check(deep_eq($state.services, $all) and len($state.tray) == 1, "the live roster has the tray")
+  -- A departure of the tray, queued on the connection before the drop and
+  -- delivered after that read, must not put the old roster back: the tray
+  -- stays, and nothing is read for it.
+  $notice({path: "services.registered", old: $all, new: filter($all, fn($name) = $name != $TRAY), reregistered: []}, {}, 1)
+  check(len($state.tray) == 1 and contains($state.services, $TRAY), "a notice from the connection before is not believed")
+  expect("and it costs no read", 0, 0, 0, 0)
+  $notice({path: "services.registered", old: $all, new: filter($all, fn($name) = $name != $TRAY), reregistered: []}, {}, 3)
+  check(len($state.tray) == 1, "nor is one of a connection still to be named")
+  expect("bus.connected reads for that one", 0, 0, 0, 0)
+  -- The same for the tray and for the list of open scenes.
+  $embedded.tray(1)
+  expect("a tray item from the connection before costs no read", 0, 0, 0, 0)
+  $embedded.scenes(1)
+  check($state.scenes_applied == nil, "an inventory of scenes from the connection before is not applied")
+  $embedded.tray(2)
+  expect("a tray item of the live connection reads the tray", 0, 0, 1, 0)
+  $embedded.scenes(2)
+  check($state.scenes_applied == 1, "an inventory of the live connection is applied")
+  -- An event without the field, from an older engine, reads the roster too.
+  $notice({path: "services.registered", old: $all, new: $all, reregistered: ["comp"]}, {}, nil)
+  expect("a notice without the field reads the roster", 3, 2, 1, $cold)
+  -- One of the live connection is believed, as before.
+  $notice({path: "services.registered", old: $all, new: $all, reregistered: ["comp"]}, {}, 2)
+  expect("a notice of the live connection is believed", 3, 0, 0, 0)
+  $requests = []
+end

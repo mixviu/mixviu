@@ -257,7 +257,7 @@ pub const LINT_DOCS: &[LintDoc] = &[
     LintDoc {
         code: "MIX-E1601",
         summary: "malformed `-- lint:` pragma",
-        detail: "A comment starting `-- lint:` (or `# lint:`) that is not one of the three pragmas: `-- lint: globals NAME, …` (names injected by `ssh_mix` bindings, an embedder or a `source` — an in-file `--allow-global`), `-- lint: ignore CODE` (suppress CODE on the next line holding code only, or on its own line when written after code) and `-- lint: ignore-file CODE` (the whole file). A bare `ignore` with no code is refused by design: every suppression names what it suppresses, so it can be reported once it goes stale (MIX-D3019). An unknown code, a non-name in `globals`, and an unknown directive are refused too. Pragmas are read from comments only, never from strings or heredocs.",
+        detail: "A comment starting `-- lint:` (or `# lint:`) that is not one of the four pragmas: `-- lint: globals NAME, …` (names injected by `ssh_mix` bindings, an embedder or a `source` — an in-file `--allow-global`), `-- lint: needs CLASS, …` or `-- lint: needs none` (the capability classes the file's code may reach: once, above the first line of code, `none` alone, and never in an `ssh_mix` body), `-- lint: ignore CODE` (suppress CODE on the next line holding code only, or on its own line when written after code) and `-- lint: ignore-file CODE` (the whole file). A bare `ignore` with no code is refused by design: every suppression names what it suppresses, so it can be reported once it goes stale (MIX-D3019). An unknown code, a non-name in `globals`, and an unknown directive are refused too. Pragmas are read from comments only, never from strings or heredocs.",
     },
     // ---- Warnings (MIX-W2xxx) ----
     LintDoc {
@@ -349,6 +349,11 @@ pub const LINT_DOCS: &[LintDoc] = &[
         code: "MIX-W2319",
         summary: "function writes to $event, which is read-only during handlers",
         detail: "The runtime checks the name `$event` during handler calls, including when it names the function's own parameter. This warning covers named functions and closures, including ones defined inside `on`. Use another variable, for example `$copy = merge($event, {command: \"...\"})`, or rename the parameter. The warning remains visible with `--deny-warnings` and is exempt from the exit decision and CI's lint baseline.",
+    },
+    LintDoc {
+        code: "MIX-W2320",
+        summary: "code reaches a class the file's `-- lint: needs` does not declare",
+        detail: "The file says at the top what its code may touch, `-- lint: needs fs-read, bus` or `-- lint: needs none`, and its top level, a function, an `on` handler or a stored lambda reaches another capability class. The message gives one shortest path to it, with the line of each call: `write_out (30) > write_file (44)`. Add the class to the pragma, or move the call to a file that declares it. Code reaches what it calls, in this file and in a module bound once to a literal `require()`, on any branch, and the first load of a module runs its top level. A call lint cannot follow is `unknown` in `mix lint --needs` and never a finding, so a clean file is not proof. A file with no `needs` pragma gets no finding, and the pragma has no effect at run time: the capability policy does the enforcing.",
     },
     LintDoc {
         code: "MIX-W2401",
@@ -507,7 +512,10 @@ mod tests {
     /// analyzer.rs, so they are added to the expected set here.)
     #[test]
     fn every_analyzer_code_has_a_record() {
-        let src = include_str!("analyzer.rs");
+        let src = concat!(
+            include_str!("analyzer.rs"),
+            include_str!("analyzer/needs.rs")
+        );
         let documented: std::collections::HashSet<&str> =
             LINT_DOCS.iter().map(|d| d.code).collect();
         // Retired codes are intentionally undocumented (permanently spent).

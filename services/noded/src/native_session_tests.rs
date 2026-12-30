@@ -7,11 +7,13 @@ use bus::native_session::{PRINCIPAL_HEADER, read_principal};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_tungstenite::{WebSocketStream, tungstenite::Message as WsMessage};
 
-struct Broker {
+/// A broker with its Unix endpoint, for a native-session fixture. Shared
+/// with the registry notice tests, which attach a session to a live roster.
+pub(super) struct Broker {
     sessions: Arc<tokio::sync::Mutex<session::Sessions>>,
     task: tokio::task::JoinHandle<Result<()>>,
     root: PathBuf,
-    url: String,
+    pub(super) url: String,
 }
 impl Drop for Broker {
     fn drop(&mut self) {
@@ -20,7 +22,7 @@ impl Drop for Broker {
     }
 }
 impl Broker {
-    async fn start() -> Self {
+    pub(super) async fn start() -> Self {
         Self::start_with_unix(true).await
     }
     async fn start_with_unix(unix: bool) -> Self {
@@ -1795,7 +1797,9 @@ fn client_options(broker: &Broker) -> bus::native_client::UnixConnectOptions {
     options
 }
 
-async fn verified(broker: &Broker) -> bus::native_client::VerifiedConnection {
+/// A verified Unix connection with a node principal: the only transport a
+/// native session binds over.
+pub(super) async fn verified(broker: &Broker) -> bus::native_client::VerifiedConnection {
     let bus::native_client::UnixConnectOutcome::VerifiedUnix(c) =
         bus::native_client::NodedClient::connect_unix(
             "",
