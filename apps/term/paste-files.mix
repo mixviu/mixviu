@@ -23,9 +23,8 @@ fn foreground($stat)
   return if $group!=nil and $group>0 then $group else nil end
 end
 fn shared_option($letter,$value)
-  if $letter=="p" then return ["-P",$value] end
-  if $letter=="l" then return ["-o","User="..$value] end
-  $named={S:"ControlPath",b:"BindAddress",B:"BindInterface",c:"Ciphers",m:"MACs",I:"PKCS11Provider"}
+  -- Named, not as scp flags: ssh keeps the first of two ports, scp -P the last.
+  $named={p:"Port",l:"User",P:"Tag",S:"ControlPath",b:"BindAddress",B:"BindInterface",c:"Ciphers",m:"MACs",I:"PKCS11Provider"}
   if has_key($named,$letter) then return ["-o",$named[$letter].."="..$value] end
   if contains(["F","i","J","o"],$letter) then return ["-"..$letter,$value] end
   return []
@@ -65,9 +64,10 @@ fn scp_host($host)
   return slice($host,0,len($host)-len($name)).."["..$name.."]"
 end
 -- ssh uses the first value it reads, so these win over the pane's own: a copy
--- never asks, runs the pane's remote command or opens its tunnels again.
+-- never asks, runs the pane's remote command, opens its tunnels again or lends
+-- out the agent. No core file: it could hold part of a picture.
 fn scp_argv($target,$from,$to)
-  $fixed=["scp","-q","-o","BatchMode=yes","-o","ConnectTimeout=10","-o","RemoteCommand=none","-o","RequestTTY=no","-o","ClearAllForwardings=yes","-o","PermitLocalCommand=no"]
+  $fixed=["prlimit","--core=0","scp","-q","-o","ForwardAgent=no","-o","ForwardX11=no","-o","BatchMode=yes","-o","ConnectTimeout=10","-o","RemoteCommand=none","-o","RequestTTY=no","-o","ClearAllForwardings=yes","-o","PermitLocalCommand=no"]
   return concat(concat($fixed,$target.options),["--",$from,scp_host($target.host)..":"..$to])
 end
 fn safe_name($path,$token)

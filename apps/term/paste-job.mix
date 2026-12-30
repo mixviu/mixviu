@@ -11,8 +11,13 @@ fn private_folder()
   chmod($folder,0o700)
   -- Pictures stay for a day, so a program can still open one it was given.
   for $name in ls($folder)
-    $path=path_join($folder,$name);$old=stat($path,{follow_symlinks:false})
-    if $old.is_file and $old.mtime<time()-86400 then remove($path) end
+    try
+      $path=path_join($folder,$name);$old=stat($path,{follow_symlinks:false})
+      if $old.is_file and $old.mtime<time()-86400 then remove($path) end
+    catch $message
+      -- Another paste tidied it away first.
+      nil
+    end
   end
   return $folder
 end
@@ -49,7 +54,10 @@ fn pane_ssh($pid)
     if $group==nil then return nil end
     $proc="/proc/"..to_string($group)
     $target=$files.ssh_target(filter(split(read_file($proc.."/cmdline"),chr(0)),fn($w)=$w!=""))
-    if $target!=nil then $target.cwd=read_link($proc.."/cwd") end
+    if $target!=nil then
+      -- The folder ssh was started in may be gone; the copy can do without it.
+      $cwd=read_link($proc.."/cwd");$target.cwd=if is_dir($cwd) then $cwd else nil end
+    end
     return $target
   catch $message
     -- The program ended while we looked: the pane is local again.
@@ -63,7 +71,11 @@ fn send_over($target,$path,$folder,$token)
   -- scp gives the copy the mode of its source, so send a private one.
   $name=$files.safe_name($path,$token);$staged=path_join($folder,"send-"..$name)
   try
-    copy($path,$staged);chmod($staged,0o600)
+    -- A file can grow after the check, so the limit holds for the write too. One
+    -- byte more than allowed tells a file at the limit from one over it.
+    $copied=run_argv(["prlimit","--core=0","--fsize="..to_string($files.MAX_BYTES+1),"cat","--",$path],{timeout:60,stdout:{file:$staged,mode:0o600},stderr:"null"})
+    if exists($staged) and stat($staged).size>$files.MAX_BYTES then raise("SIZE",basename($path).." is over 64 MiB; copy it to "..$target.host.." with scp") end
+    if not $copied.ok then raise("READ",basename($path).." could not be read") end
     $sent=run_argv($files.scp_argv($target,$staged,"/tmp/"..$name),{timeout:120,cwd:$target.cwd,stdin:{null:true}})
     if not $sent.ok then
       eprint("term paste: scp to "..$target.host.." failed: "..trim($sent.stderr))
@@ -77,18 +89,18 @@ end
 on paste.files
   $a=$event.args
   try
-    $token=slice(replace(uuid(),"-",""),0,12);$folder=private_folder()
-    $own=nil
+    $token=slice(replace(uuid(),"-",""),0,12)
+    -- Where it goes is settled first: a program started later never gets a copy.
+    $target=pane_ssh($a.pid);$own=nil
     if $a.paths!=nil then
       if len($a.paths)>$files.MAX_FILES then raise("COUNT","Drop at most "..to_string($files.MAX_FILES).." files at once") end
       $paths=$a.paths
     else
-      $own=clipboard_picture($folder,$a.primary,$token)
+      $own=clipboard_picture(private_folder(),$a.primary,$token)
       $paths=if $own==nil then [] else [$own] end
     end
-    $target=if len($paths)>0 then pane_ssh($a.pid) else nil end
-    if $target!=nil then
-      $sent=[];$n=0
+    if $target!=nil and len($paths)>0 then
+      $folder=private_folder();$sent=[];$n=0
       try
         for $path in $paths
           $n=$n+1;push($sent,send_over($target,$path,$folder,$token.."-"..to_string($n)))
