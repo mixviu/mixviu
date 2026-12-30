@@ -111,7 +111,10 @@ fn a_bash_builtin_that_does_not_start_names_its_mix_form() {
         ),
         ("cd /; set -e", "join the commands with `&&`"),
         ("cd /; unset FOO", "`env -u NAME program`"),
-        ("cd /; . ./x.sh", "to run a script write `mix FILE`"),
+        (
+            "cd /; . ./x.sh",
+            "to run a script write `mix FILE`; `source FILE` is a Mix statement, not for a list with programs",
+        ),
         (
             "cd /; source ./x.sh",
             "in Mix it is a statement, not for a list with programs",
@@ -149,7 +152,10 @@ fn a_program_named_like_a_bash_builtin_still_runs() {
     std::fs::write(&program, "#!/nonexistent/interpreter\n").expect("write the program");
     let (code, _, err) = run_with_path(&["-c", "declare -a x"], dir.path());
     assert_ne!(code, 0);
-    assert!(err.contains("declare: ") && !err.contains("bash builtin"), "{err}");
+    assert!(
+        err.contains("declare: ") && !err.contains("bash builtin"),
+        "{err}"
+    );
 }
 
 #[test]

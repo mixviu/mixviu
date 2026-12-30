@@ -494,8 +494,8 @@ pub fn execute_command_list_outcome(
 /// `trap`, `eval`, `command`, `source`, `.`) stay shell-path commands:
 /// `FOO=bar export x || fallback` is a working shell line (semicolon_
 /// process pins it), and a bare `set -e` still fails visibly at 127
-/// instead of silently at 0. When one of them does not start,
-/// [`launch_error`] names its Mix form ([`BASH_BUILTINS`]).
+/// instead of silently at 0. When a word in [`BASH_BUILTINS`] does not
+/// start, [`launch_error`] names its Mix form.
 const BASH_KEYWORDS: &[(&str, &str)] = &[
     ("for", "write `for $i = 1 to N … end`"),
     ("do", "drop it — blocks close with `end`"),
@@ -2127,7 +2127,7 @@ const BASH_BUILTINS: &[(&str, &str)] = &[
     ),
     (
         ".",
-        "to run a script write `mix FILE`; `source FILE` is a Mix statement",
+        "to run a script write `mix FILE`; `source FILE` is a Mix statement, not for a list with programs",
     ),
     ("local", "write `$name = value`"),
     ("declare", "write `$name = value`"),
