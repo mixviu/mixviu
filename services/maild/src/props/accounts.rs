@@ -129,6 +129,18 @@ pub fn schema() -> PropertySchema {
             validators: Vec::new(),
         },
         FieldSchema {
+            name: "zone".into(),
+            ty: FieldType::Option {
+                inner: Box::new(FieldType::String),
+            },
+            default: Some(PropValue::Null),
+            secret: false,
+            help: "IANA time zone for calendars without a zone".into(),
+            since: None,
+            until: None,
+            validators: Vec::new(),
+        },
+        FieldSchema {
             name: "spam_enabled".into(),
             ty: FieldType::Bool,
             default: Some(PropValue::Bool(true)),
@@ -341,9 +353,14 @@ impl SqliteTableMapping for AccountsMapping {
             Some(PropValue::Bool(enabled)) => *enabled,
             _ => return Err(guard_error("chat", "must be a boolean")),
         };
+        let zone = match obj.get("zone") {
+            None | Some(PropValue::Null) => None,
+            Some(PropValue::String(zone)) if davproto::ical::known_zone(zone) => Some(zone),
+            _ => return Err(guard_error("zone", "must be an IANA time zone or null")),
+        };
         conn.execute(
-            "UPDATE accounts SET allowed_recipients=?2, send_rate=?3, chat=?4 WHERE email=?1",
-            params![key, allowed, rate, chat],
+            "UPDATE accounts SET allowed_recipients=?2, send_rate=?3, chat=?4, zone=?5 WHERE email=?1",
+            params![key, allowed, rate, chat, zone],
         )?;
         // NOTE: the positive Basic-credential cache is invalidated POST-commit in
         // `AccountsHooks::after_set`, NOT here. Clearing inside this BEGIN IMMEDIATE
@@ -378,12 +395,16 @@ fn guard_error(field: &str, reason: &str) -> rusqlite::Error {
 }
 
 fn read_guards(conn: &Connection, key: &str, value: &mut PropValue) -> rusqlite::Result<()> {
-    let (allowed, rate, chat): (Option<String>, Option<i64>, bool) = conn.query_row(
-        "SELECT allowed_recipients, send_rate, chat FROM accounts WHERE email=?1",
+    let (allowed, rate, chat, zone): (Option<String>, Option<i64>, bool, Option<String>) = conn.query_row(
+        "SELECT allowed_recipients, send_rate, chat, zone FROM accounts WHERE email=?1",
         [key],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
     )?;
     if let PropValue::Object(obj) = value {
+        obj.insert(
+            "zone".into(),
+            zone.map_or(PropValue::Null, PropValue::String),
+        );
         if let Some(allowed) = allowed {
             let patterns: Vec<String> = serde_json::from_str(&allowed)
                 .map_err(|e| guard_error("allowed_recipients", &e.to_string()))?;
@@ -779,6 +800,20 @@ impl HookHandler for AccountsHooks {
             .await
             .map_err(|e| HookError::hook(format!("join error: {e}")))??;
 
+            let before = ctx
+                .old
+                .as_ref()
+                .and_then(PropValue::as_object)
+                .and_then(|v| v.get("zone"));
+            let after = ctx
+                .new
+                .as_ref()
+                .and_then(PropValue::as_object)
+                .and_then(|v| v.get("zone"));
+            if before != after {
+                crate::db::calendar::refresh(self.db_conn.clone(), id);
+            }
+
             // MDS-side seeding. `tokio::task::spawn_blocking` so the
             // synchronous mailstore + rusqlite calls do not block
             // the runtime worker. Idempotent under §6.5's "runtime
@@ -944,7 +979,7 @@ fn seed_default_personal_collections(conn: &Arc<Mutex<Connection>>, account_id: 
         .map_err(|e| anyhow::anyhow!("db lock poisoned: {e}"))?;
     let cal_id = Uuid::new_v4().to_string();
     conn.execute(
-        "INSERT OR IGNORE INTO calendars (id, account_id, name, color) VALUES (?1, ?2, ?3, ?4)",
+        "INSERT OR IGNORE INTO calendars (id, account_id, name, color, timezone) VALUES (?1, ?2, ?3, ?4, NULL)",
         params![cal_id, account_id, "Personal", "#4285f4"],
     )?;
     let ab_id = Uuid::new_v4().to_string();
@@ -1089,6 +1124,10 @@ mod tests {
         m.insert("spam_threshold".into(), PropValue::Float(0.75));
         m.insert("mfa_enabled".into(), PropValue::Bool(true));
         m.insert("chat".into(), PropValue::Bool(false));
+        m.insert(
+            "zone".into(),
+            PropValue::String("Australia/Brisbane".into()),
+        );
         let v = PropValue::Object(m);
 
         mapping.upsert(&conn, "a@b.c", &v).unwrap();
@@ -1111,6 +1150,7 @@ mod tests {
         m2.insert("spam_threshold".into(), PropValue::Float(0.75));
         m2.insert("mfa_enabled".into(), PropValue::Bool(false));
         m2.insert("chat".into(), PropValue::Bool(true));
+        m2.insert("zone".into(), PropValue::Null);
         let v2 = PropValue::Object(m2);
         mapping.upsert(&conn, "a@b.c", &v2).unwrap();
         let back = mapping.read(&conn, "a@b.c").unwrap().unwrap();

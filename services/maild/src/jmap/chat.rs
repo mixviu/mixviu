@@ -26,6 +26,7 @@ use crate::{
 };
 
 mod groups;
+pub(super) mod item;
 pub(super) use groups::LIMIT as GROUP_MEMBERS;
 pub(crate) use groups::peer;
 pub(crate) use groups::{Queues, resume};

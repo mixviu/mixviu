@@ -1054,6 +1054,61 @@ async fn mixed_list_paginates_sorts_searches_and_follows_visible_lines() {
 }
 
 #[tokio::test]
+async fn chat_order_time_follows_the_newest_visible_sequence_and_repairs() {
+    let f = Fixture::new().await;
+    let first = f.send(f.alice, start(BOB, "first")).await;
+    let last = f.send(f.alice, start(BOB, "last")).await;
+    assert_eq!(first["chatId"], last["chatId"]);
+    let set = account_id_to_setid(f.alice);
+    let write_times = |first_ms, last_ms| {
+        f.store
+            .mds()
+            .with_set_tx(&set, |tx| {
+                for (line, at) in [(&first, first_ms), (&last, last_ms)] {
+                    tx.tx()
+                        .execute(
+                            "UPDATE item SET received_at=?1 WHERE id=?2",
+                            rusqlite::params![at, line["id"].as_str().unwrap()],
+                        )
+                        .unwrap();
+                }
+                Ok(())
+            })
+            .unwrap();
+    };
+    let newest = || {
+        f.store
+            .mds()
+            .with_set_read(&set, |db| {
+                Ok(db
+                    .query_row("SELECT newest_seq,newest_at FROM mail_chats", [], |row| {
+                        Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+                    })
+                    .unwrap())
+            })
+            .unwrap()
+    };
+    write_times(9000, 2000);
+    f.store.mds().with_set_tx(&set, |tx| {
+        tx.tx().execute_batch("DROP INDEX mail_chats_newest_at; ALTER TABLE mail_chats DROP COLUMN newest_at;").unwrap();
+        Ok(())
+    }).unwrap();
+    f.store.upgrade_chats().unwrap();
+    assert_eq!(newest(), (2, 2000));
+    write_times(9000, 3000);
+    let restarted = SqliteMailStore::new(
+        Arc::new(SqliteCasMds::open(f.root.path().join("mds")).unwrap()),
+        "example.com",
+    );
+    restarted
+        .with_mail_tx(f.alice, false, &set, |_| Ok(()))
+        .unwrap();
+    assert_eq!(newest(), (2, 3000));
+    f.store.delete_email(f.alice, item(&last["id"])).unwrap();
+    assert_eq!(newest(), (1, 9000));
+}
+
+#[tokio::test]
 async fn started_at_stays_when_lines_come_and_go_and_an_older_store_gets_one() {
     let f = Fixture::new().await;
     f.mailbox(f.alice, "Inbox", Some("\\Inbox"));

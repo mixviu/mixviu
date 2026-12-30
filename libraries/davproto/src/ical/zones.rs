@@ -7,13 +7,15 @@ use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use anyhow::{Context, Result};
-use jiff::tz::{Offset, TimeZoneDatabase};
+use jiff::tz::{Offset, TimeZone, TimeZoneDatabase};
 use jiff::{SignedDuration, Timestamp};
 
 use super::document::{Component, Document};
 use super::{CivilDate, CivilDateTime, Weekday, WrittenTime};
 
 static ZONES: LazyLock<TimeZoneDatabase> = LazyLock::new(TimeZoneDatabase::bundled);
+static SYSTEM: LazyLock<TimeZone> =
+    LazyLock::new(|| TimeZone::try_system().unwrap_or(TimeZone::UTC));
 
 /// Data version for the bundled zone catalogue. Custom definitions are part
 /// of the item itself and are reindexed with every item write.
@@ -26,6 +28,10 @@ pub fn zone_data_version() -> &'static str {
 
 pub fn known_zone(name: &str) -> bool {
     ZONES.get(name).is_ok()
+}
+
+pub fn system_zone_name() -> Option<&'static str> {
+    SYSTEM.iana_name()
 }
 
 pub struct Zones {
@@ -62,11 +68,24 @@ impl Zones {
         }
     }
 
-    fn name<'a>(&'a self, time: &'a WrittenTime) -> &'a str {
+    fn name<'a>(&'a self, time: &'a WrittenTime) -> Option<&'a str> {
         match time {
-            WrittenTime::Utc(_) => "UTC",
-            WrittenTime::Local(_, name) => name,
-            _ => self.calendar.as_deref().unwrap_or("UTC"),
+            WrittenTime::Utc(_) => Some("UTC"),
+            WrittenTime::Local(_, name) => Some(name),
+            _ => self.calendar.as_deref(),
+        }
+    }
+
+    fn parts(&self, name: Option<&str>) -> Option<&[Part]> {
+        self.file
+            .get(&name?.to_ascii_lowercase())
+            .map(Vec::as_slice)
+    }
+
+    fn zone(name: Option<&str>) -> Option<TimeZone> {
+        match name {
+            Some(name) => ZONES.get(name).ok(),
+            None => Some(SYSTEM.clone()),
         }
     }
 
@@ -79,7 +98,7 @@ impl Zones {
         if matches!(time, WrittenTime::Utc(_)) {
             return epoch(wall);
         }
-        if let Some(parts) = self.file.get(&name.to_ascii_lowercase()) {
+        if let Some(parts) = self.parts(name) {
             let civil = epoch(wall)?;
             let offset = part_offset(parts, civil, wall.year(), true)?;
             let instant = civil.checked_sub(i64::from(offset))?;
@@ -88,7 +107,7 @@ impl Zones {
             }
             return Some(instant);
         }
-        let zone = ZONES.get(name).ok()?;
+        let zone = Self::zone(name)?;
         let ambiguous = zone.to_ambiguous_timestamp(wall);
         let instant = ambiguous.compatible().ok()?;
         if generated && zone.to_datetime(instant) != wall {
@@ -102,22 +121,19 @@ impl Zones {
         let name = self.name(template);
         let local = if matches!(template, WrittenTime::Utc(_)) {
             Offset::UTC.to_datetime(stamp)
-        } else if let Some(parts) = self.file.get(&name.to_ascii_lowercase()) {
+        } else if let Some(parts) = self.parts(name) {
             let year = Offset::UTC.to_datetime(stamp).year();
             let offset = part_offset(parts, instant, year, false)?;
             Offset::from_seconds(offset).ok()?.to_datetime(stamp)
         } else {
-            ZONES.get(name).ok()?.to_datetime(stamp)
+            Self::zone(name)?.to_datetime(stamp)
         };
         Some(template.at(local))
     }
 
     pub fn zone_known(&self, time: &WrittenTime) -> bool {
-        matches!(time, WrittenTime::Utc(_))
-            || self
-                .file
-                .contains_key(&self.name(time).to_ascii_lowercase())
-            || known_zone(self.name(time))
+        let name = self.name(time);
+        self.parts(name).is_some() || name.is_none_or(known_zone)
     }
 
     pub fn original_key(&self, time: &WrittenTime, series_start: &WrittenTime) -> Option<String> {

@@ -40,6 +40,74 @@ async fn setup() -> (tempfile::TempDir, Db, Uuid) {
 }
 
 #[tokio::test]
+async fn account_zone_indexes_dav_and_jmap_all_day_events() {
+    let (_dir, db, calendar) = setup().await;
+    let set_zone =
+        |zone| super::super::account_settings::call(&db, 1, "Account/set", json!({"zone":zone}));
+    assert!(set_zone("Mars/Olympus").await.is_err());
+    set_zone("UTC").await.unwrap();
+    let raw = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:dav-day\r\nDTSTART;VALUE=DATE:20270102\r\nDTEND;VALUE=DATE:20270103\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    let put = db::calendar::conditional_upsert_event_by_uid(
+        &db.conn,
+        1,
+        calendar,
+        "dav-day",
+        &json!({(ical::RAW_ICAL_KEY):raw}),
+        &Default::default(),
+    )
+    .await
+    .unwrap();
+    let db::calendar::EventPutOutcome::Stored { id: dav, .. } = put else {
+        panic!("expected stored event")
+    };
+    let created = event_set(
+        &db,
+        1,
+        json!({"create":{"jmap":{"calendarId":calendar,"item":{
+            "start":{"date":"2027-01-02"}
+        }}}}),
+    )
+    .await
+    .unwrap();
+    let id = &created["created"]["jmap"]["id"];
+    assert!(id.is_string());
+    set_zone("Australia/Brisbane").await.unwrap();
+    let prefs = super::super::account_settings::call(&db, 1, "Account/get", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(prefs["zone"], "Australia/Brisbane");
+    let page = query_ready(
+        &db,
+        json!({"filter":{"after":"2027-01-01T14:00:00Z","before":"2027-01-02T14:00:00Z"}}),
+    )
+    .await;
+    assert_eq!(page["total"], 2);
+    for row in page["occurrences"].as_array().unwrap() {
+        let at = |time: &str| {
+            time.parse::<datetime::DateTime<datetime::Utc>>()
+                .unwrap()
+                .timestamp()
+        };
+        assert_eq!(row["instant"], at("2027-01-01T14:00:00Z"));
+        assert_eq!(row["end"], at("2027-01-02T14:00:00Z"));
+    }
+    let read = event_get(&db, 1, json!({"ids":[dav,id]})).await.unwrap();
+    let list = read["list"].as_array().unwrap();
+    assert_eq!(list.len(), 2);
+    assert!(
+        list.iter()
+            .all(|row| row["start"] == "2027-01-01T14:00:00+00:00"
+                && row["end"] == "2027-01-02T14:00:00+00:00")
+    );
+    assert_eq!(
+        list.iter()
+            .find(|row| row["id"] == dav.to_string())
+            .unwrap()["data"][ical::RAW_ICAL_KEY],
+        raw
+    );
+}
+
+#[tokio::test]
 async fn calendar_query_total_paginates_every_matching_occurrence() {
     for days_ahead in [0, 800] {
         let (_dir, db, calendar) = setup().await;
@@ -612,6 +680,11 @@ async fn calendar_refuses_writes_without_start_or_with_invalid_fields() {
 #[tokio::test]
 async fn calendar_legacy_all_day_create_writes_at_least_one_whole_day() {
     let (_dir, db, calendar) = setup().await;
+    db.conn
+        .lock()
+        .unwrap()
+        .execute("UPDATE accounts SET zone='UTC' WHERE id=1", [])
+        .unwrap();
     let created = event_set(&db, 1, json!({"create":{
         "duration":{"calendarId":calendar,"start":"2026-06-01T10:00:00Z","showWithoutTime":true,"duration":"PT1H"},
         "end":{"calendarId":calendar,"start":"2026-06-01T10:00:00Z","showWithoutTime":true,"end":"2026-06-01T11:00:00Z"}
@@ -910,6 +983,11 @@ async fn calendar_index_finds_people_occurrences_and_rebuilds_without_dav_change
     .await
     .unwrap();
     let id = result["created"]["item"]["id"].as_str().unwrap();
+    let uuid = id.parse().unwrap();
+    let before = db::calendar::get_events_by_ids(&db.conn, 1, &[uuid])
+        .await
+        .unwrap()[0]
+        .etag();
     let query = json!({"filter":{"person":"GUEST@EXAMPLE.ORG","after":"2027-01-05T22:00:00Z","before":"2027-01-06T01:00:00Z"}});
     let page = query_ready(&db, query.clone()).await;
     assert_eq!(page["ids"], json!([id]));
@@ -957,10 +1035,17 @@ async fn calendar_index_finds_people_occurrences_and_rebuilds_without_dav_change
             .unwrap()
             .contains("Start again")
     );
-    let state = db::changelog::current_state(&db.conn, 1, "CalendarEvent")
+    let after = db::calendar::get_events_by_ids(&db.conn, 1, &[uuid])
+        .await
+        .unwrap()[0]
+        .etag();
+    assert_eq!(before, after);
+    let changes = event_changes(&db, 1, json!({"sinceState":result["newState"]}))
         .await
         .unwrap();
-    assert_eq!(state, result["newState"].as_str().unwrap());
+    for field in ["created", "updated", "destroyed"] {
+        assert_eq!(changes[field], json!([]));
+    }
     event_set(&db, 1, json!({"destroy":[id]})).await.unwrap();
     let page = event_query(&db, 1, json!({"filter":{"person":"Guest@example.org"}}))
         .await
@@ -971,6 +1056,11 @@ async fn calendar_index_finds_people_occurrences_and_rebuilds_without_dav_change
 #[tokio::test]
 async fn calendar_timezone_updates_and_removal_rebuild_legacy_instants() {
     let (_dir, db, calendar) = setup().await;
+    db.conn
+        .lock()
+        .unwrap()
+        .execute("UPDATE accounts SET zone='UTC' WHERE id=1", [])
+        .unwrap();
     let response = event_set(
         &db,
         1,

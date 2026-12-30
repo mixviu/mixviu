@@ -3,6 +3,10 @@
 
 //! JMAP server (RFC 8620 + 8621).
 
+mod account_settings;
+mod item;
+#[cfg(all(test, not(debug_assertions)))]
+pub(crate) use item::benchmark::page_plan as item_query_page_plan;
 pub mod calendar;
 pub(crate) mod chat;
 pub mod contact;
@@ -160,12 +164,17 @@ impl StateChannels {
             (streams.legacy.clone(), streams.chat.clone())
         };
         let mut delivered = 0;
-        if !change.changed.is_empty()
+        if change.changed.keys().any(|kind| kind != "Chat")
             && let Some(legacy) = legacy
         {
             let state = StateChange {
                 account_id: change.account_id,
-                changed: change.changed.clone(),
+                changed: change
+                    .changed
+                    .iter()
+                    .filter(|(kind, _)| *kind != "Chat")
+                    .map(|(kind, state)| (kind.clone(), state.clone()))
+                    .collect(),
                 chat: Vec::new(),
                 only_chat: false,
             };
@@ -350,6 +359,9 @@ fn session_document_at(
             "maxCalendarAlarms": davproto::ical::MAX_ALARMS,
             "maxCalendarRecurrenceDates": davproto::ical::MAX_RECURRENCE_DATES,
             "maxCalendarOccurrences": crate::calendar_occurrence::MAX_OCCURRENCES,
+            "itemQuery": true,
+            "maxItemQueryLimit": item::MAX_ROWS,
+            "maxItemQueryPeople": item::MAX_PEOPLE,
         }),
     );
     account_caps.insert(
@@ -556,7 +568,10 @@ pub async fn api(
                 if (method.ends_with("/set")
                     || method.ends_with("/import")
                     || method == "ContactCard/copy")
-                    && !matches!(method.split('/').next(), Some("Email" | "Mailbox" | "Chat"))
+                    && !matches!(
+                        method.split('/').next(),
+                        Some("Email" | "Mailbox" | "Chat" | "Account")
+                    )
                 {
                     let object_type = match method.split('/').next().unwrap_or("") {
                         "Contact" => "ContactCard",
@@ -589,6 +604,14 @@ pub async fn api(
                 }
             }
             Err(e) => {
+                if let Some(error) = e.downcast_ref::<item::InvalidQuery>() {
+                    responses.push(MethodResponse(
+                        "error".into(),
+                        error.json(),
+                        call_id.clone(),
+                    ));
+                    continue;
+                }
                 // RFC 8620 §3.6.1: method-level errors emit
                 // `["error", err, callId]` — the method name in the
                 // triple is the literal `"error"`, NOT the requesting
@@ -682,6 +705,8 @@ async fn dispatch(
 ) -> Result<serde_json::Value> {
     match method {
         "Core/echo" => Ok(args),
+        "Account/get" | "Account/set" => account_settings::call(db, account_id, method, args).await,
+        "Item/query" => item::query(db, mailstore, account_id, args).await,
 
         "Chat/people" => chat::people(db, mailstore, aliases_runtime, account_id, args).await,
         method if method.starts_with("Chat/") => {
@@ -1496,6 +1521,17 @@ fn authenticated_state_stream(
                             }
                         }
                     }
+                    if pending.contains_key("Chat") {
+                        let ms = state.mailstore.clone();
+                        match tokio::task::spawn_blocking(move || ms.item_chat_state(account_id)).await {
+                            Ok(Ok(current)) => { pending.insert("Chat".into(), current.to_string()); }
+                            error => {
+                                history.reason = "state_read";
+                                tracing::warn!(account_id, ?error, "EventSource chat state read failed");
+                                break 'stream;
+                            }
+                        }
+                    }
                     if let Some(delivery) = pending.get("EmailDelivery") {
                         let value = delivery.parse::<u64>().unwrap_or(0);
                         if value <= delivery_high_water { pending.remove("EmailDelivery"); }
@@ -1539,10 +1575,12 @@ fn authenticated_state_stream(
                                     ping_at = tokio::time::Instant::now() + std::time::Duration::from_secs(ping_secs);
                                     yield Ok(Event::default().event("chat").data(serde_json::to_string(&chat).expect("serializable chat event")));
                                 }
-                                if change.only_chat { continue; }
                             }
                             for (kind, new_state) in change.changed {
-                            if !push_type(&kind) || history.types.as_ref().is_some_and(|types| !types.contains(&kind)) { continue; }
+                            if kind == "Chat" {
+                                if !wants_chat { continue; }
+                            } else if !push_type(&kind) || wants_chat && change.only_chat { continue; }
+                            if history.types.as_ref().is_some_and(|types| !types.contains(&kind)) { continue; }
                             // EmailDelivery is a monotonic email-state token from
                             // new-item commits only; moves/flags never add it.
                             let entry = pending.entry(kind.clone()).or_default();
@@ -1579,7 +1617,7 @@ mod push_tests {
     use super::*;
     use tokio_stream::StreamExt;
 
-    fn stream_account(state: &AppState, email: &str) -> i32 {
+    pub(in crate::jmap) fn stream_account(state: &AppState, email: &str) -> i32 {
         state
             .db
             .conn
@@ -1912,10 +1950,18 @@ mod push_tests {
         for kind in ["Email", "Mailbox", "EmailDelivery"] {
             assert!(changed[kind].is_string());
         }
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(325), peer.next())
-                .await
-                .is_err()
+        let wire = next_wire(&mut peer).await;
+        assert!(wire.starts_with("event: state\n"));
+        let frame = event_json(&wire);
+        let changed = frame["changed"][receiver.to_string()].as_object().unwrap();
+        assert_eq!(changed.len(), 1);
+        assert_eq!(
+            changed["Chat"],
+            state
+                .mailstore
+                .item_chat_state(receiver)
+                .unwrap()
+                .to_string()
         );
 
         let store = &state.mailstore;
@@ -2743,7 +2789,8 @@ mod push_tests {
         }
     }
 
-    async fn push_test_runtime() -> (tempfile::TempDir, crate::runtime::BuiltMaild) {
+    pub(in crate::jmap) async fn push_test_runtime()
+    -> (tempfile::TempDir, crate::runtime::BuiltMaild) {
         let dir = tempfile::tempdir().unwrap();
         let path = |s| dir.path().join(s).to_str().unwrap().to_owned();
         let built = crate::runtime::build_runtime(

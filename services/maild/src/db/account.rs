@@ -8,6 +8,64 @@ use std::sync::{Arc, Mutex};
 use anyhow::Result;
 use rusqlite::{Connection, params};
 
+pub(crate) fn migrate_zone(conn: &mut Connection) -> Result<()> {
+    let tx = conn.transaction()?;
+    if !tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('accounts') WHERE name='zone')",
+        [],
+        |row| row.get::<_, bool>(0),
+    )? {
+        tx.execute_batch("ALTER TABLE accounts ADD COLUMN zone TEXT;
+            INSERT INTO changelog(account_id,object_type,object_id,change_type)
+                SELECT account_id,'Calendar',id,'updated' FROM calendars WHERE timezone='UTC';
+            UPDATE calendars SET timezone=NULL WHERE timezone='UTC';
+            UPDATE calendar_item_window SET generation=generation+1, scan_after='', ready=0, max_duration=0;")?;
+    }
+    tx.execute_batch("CREATE TRIGGER IF NOT EXISTS accounts_calendar_zone_changed
+        AFTER UPDATE OF zone ON accounts WHEN NEW.zone IS NOT OLD.zone BEGIN
+            UPDATE calendar_item_window SET generation=generation+1, scan_after='', ready=0, max_duration=0
+              WHERE account_id=NEW.id;
+        END;")?;
+    tx.commit()?;
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn zone_migration_records_only_the_calendars_it_clears() {
+    let mut db = Connection::open_in_memory().unwrap();
+    db.execute_batch(crate::db::SCHEMA).unwrap();
+    db.execute_batch(
+        "ALTER TABLE accounts DROP COLUMN zone;
+         INSERT INTO accounts(id,email,password) VALUES(1,'one@example.org','unused');
+         INSERT INTO calendars(id,account_id,name,timezone) VALUES
+             ('utc',1,'UTC','UTC'),('named',1,'Named','Australia/Brisbane'),('absent',1,'Absent',NULL);",
+    ).unwrap();
+    migrate_zone(&mut db).unwrap();
+    migrate_zone(&mut db).unwrap();
+    let object: String = db.query_row(
+        "SELECT group_concat(object_id) FROM changelog WHERE account_id=1 AND object_type='Calendar' AND change_type='updated'",
+        [], |row| row.get(0),
+    ).unwrap();
+    assert_eq!(object, "utc");
+    let count: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM calendars WHERE account_id=1 AND timezone IS NULL",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 2);
+}
+
+pub(crate) fn zone(conn: &Connection, account: i32) -> Result<Option<String>> {
+    Ok(
+        conn.query_row("SELECT zone FROM accounts WHERE id=?1", [account], |row| {
+            row.get(0)
+        })?,
+    )
+}
+
 pub(crate) fn migrate_chat_keys(conn: &mut Connection) -> Result<()> {
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let has_column: bool = tx.query_row(
@@ -93,6 +151,8 @@ pub(crate) fn migrate_chat_keys(conn: &mut Connection) -> Result<()> {
              sender TEXT NOT NULL, line_id TEXT NOT NULL, received INTEGER NOT NULL,
              PRIMARY KEY(sender,line_id)
          );
+         CREATE INDEX IF NOT EXISTS chat_group_active_member
+             ON chat_group_members(member_key,chat_id) WHERE left_at IS NULL;
          CREATE TABLE IF NOT EXISTS removed_chat_keys (chat_key TEXT PRIMARY KEY);
          CREATE TABLE IF NOT EXISTS chat_people (
              full_key TEXT PRIMARY KEY, domain TEXT NOT NULL, address TEXT NOT NULL,

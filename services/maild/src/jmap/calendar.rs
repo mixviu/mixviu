@@ -165,7 +165,6 @@ pub async fn set(db: &Db, account_id: i32, args: serde_json::Value) -> Result<se
                 continue;
             };
             if db::calendar::delete_calendar(&db.conn, account_id, id).await? {
-                db::changelog::record(&db.conn, account_id, "Calendar", id, "destroyed").await?;
                 destroyed_list.push(id_str.to_string());
             }
         }
@@ -280,9 +279,15 @@ pub async fn event_get(
 
     let state = db::changelog::current_state(&db.conn, account_id, "CalendarEvent").await?;
     let calendars = db::calendar::get_all(&db.conn, account_id).await?;
+    let account_zone = super::account_settings::read_zone(db, account_id).await?;
     let zones: std::collections::HashMap<_, _> = calendars
         .iter()
-        .map(|calendar| (calendar.id.as_str(), calendar.timezone.as_deref()))
+        .map(|calendar| {
+            (
+                calendar.id.as_str(),
+                calendar.timezone.as_deref().or(account_zone.as_deref()),
+            )
+        })
         .collect();
     let statuses = db::calendar::recurrence_statuses(
         &db.conn,
