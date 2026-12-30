@@ -312,7 +312,10 @@ fn an_unknown_field_can_nest_as_deep_as_the_specification_allows() {
     };
     let structures = |depth: usize| {
         move |m: &mut Bytes| {
-            m.field(UNKNOWN, &format!("{}y{}", "(".repeat(depth), ")".repeat(depth)));
+            m.field(
+                UNKNOWN,
+                &format!("{}y{}", "(".repeat(depth), ")".repeat(depth)),
+            );
             m.align(8);
             m.0.push(1);
         }
@@ -430,9 +433,7 @@ fn send_as_is(path: &str, bytes: &[u8]) -> String {
     socket
         .set_read_timeout(Some(Duration::from_secs(10)))
         .unwrap();
-    socket
-        .write_all(b"\0AUTH EXTERNAL\r\nDATA\r\n")
-        .unwrap();
+    socket.write_all(b"\0AUTH EXTERNAL\r\nDATA\r\n").unwrap();
     // The answer is `DATA` and then `OK` with the id of the bus, a line each.
     let mut answer: Vec<u8> = Vec::new();
     while answer.iter().filter(|byte| **byte == b'\n').count() < 2 {
@@ -496,7 +497,10 @@ async fn assert_connection_survives(address: &str) {
         };
         cases.push((format!("{depth} arrays"), Box::new(arrays)));
         let structures = move |m: &mut Bytes| {
-            m.field(UNKNOWN, &format!("{}y{}", "(".repeat(depth), ")".repeat(depth)));
+            m.field(
+                UNKNOWN,
+                &format!("{}y{}", "(".repeat(depth), ")".repeat(depth)),
+            );
             m.align(8);
             m.0.push(1);
         };
