@@ -113,15 +113,12 @@ async fn known_peer_lookup_refuses_a_neighbour_removed_during_the_call() -> Resu
     let (a, _b, _root) = pair().await?;
     a.send("a", &start(B, "known peer")).await?;
     fs::write(a.root.join("person-before-rule"), "")?;
-    let (lookup, removed) = tokio::join!(
-        a.api("a", "Chat/lookup", json!({"to":B})),
-        async {
-            let marker = held(&a, "person-before-rule").await?;
-            let removed = a.neighbours(json!([])).await;
-            fs::remove_file(marker)?;
-            removed
-        },
-    );
+    let (lookup, removed) = tokio::join!(a.api("a", "Chat/lookup", json!({"to":B})), async {
+        let marker = held(&a, "person-before-rule").await?;
+        let removed = a.neighbours(json!([])).await;
+        fs::remove_file(marker)?;
+        removed
+    },);
     removed?;
     let lookup = lookup?;
     assert_eq!(lookup["available"], false);
