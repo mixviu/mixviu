@@ -33,6 +33,8 @@ pub(crate) fn serialise_card(data: &Value) -> Result<String, CardTooLarge> {
         .ok_or(CardTooLarge)
 }
 pub(crate) const PENDING_MEMBERS: &str = "mix:davPendingMembers";
+const HAS_PENDING_MEMBERS: &str =
+    "CASE WHEN json_valid(data) THEN json_type(data,'$.mix:davPendingMembers')='object' ELSE 0 END";
 // Migration markers use non-positive IDs, outside the changelog range.
 const LEGACY_CARD_PROJECTION: i64 = -1;
 const CONTACT_METADATA_REPAIRED: i64 = -2;
@@ -103,6 +105,10 @@ pub(super) fn migrate_carddav(c: &Connection) -> Result<()> {
              PRIMARY KEY(account_id,book_id,decoded)
          )",
     )?;
+    c.execute_batch(&format!(
+        "CREATE INDEX IF NOT EXISTS idx_contacts_pending_members ON contacts(account_id)
+         WHERE {HAS_PENDING_MEMBERS}"
+    ))?;
     let projection_done = c.query_row(
         "SELECT EXISTS(SELECT 1 FROM dav_contact_jmap_only WHERE change_id=0)",
         [],
@@ -591,12 +597,12 @@ fn resolve_dav_members(c: &Connection, account: i32, data: &mut serde_json::Valu
 /// intact and persist the resolved key so it survives subsequent deletions.
 pub(crate) fn resolve_arriving_member(c: &Connection, account: i32, uid: &str) -> Result<()> {
     let path = format!("$.{PENDING_MEMBERS}");
-    // Bulk imports into large accounts repeat this JSON scan for every new contact.
-    let mut query = c.prepare_cached(
-        "SELECT id, data FROM contacts WHERE account_id=?1 AND json_valid(data)
-         AND json_type(data,?2)='object'
-         AND EXISTS(SELECT 1 FROM json_each(data,?2) WHERE value=?3)",
-    )?;
+    // The partial index contains only cards with pending-member maps.
+    let mut query = c.prepare_cached(&format!(
+        "SELECT id, data FROM contacts INDEXED BY idx_contacts_pending_members
+         WHERE account_id=?1 AND {HAS_PENDING_MEMBERS}
+         AND EXISTS(SELECT 1 FROM json_each(data,?2) WHERE value=?3)"
+    ))?;
     let mut rows = query.query(params![account, path, uid])?;
     let mut updates = Vec::new();
     while let Some(row) = rows.next()? {

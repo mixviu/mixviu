@@ -1056,6 +1056,37 @@ async fn migration_skips_bad_ids_and_leaves_non_json_rows_intact() {
 }
 
 #[tokio::test]
+async fn pending_member_resolution_uses_a_sparse_index() {
+    let f = Fixture::new().await;
+    let c = f.built.app_state.db.conn.lock().unwrap();
+    let plan: String = c.query_row(
+        "EXPLAIN QUERY PLAN SELECT id,data FROM contacts INDEXED BY idx_contacts_pending_members
+         WHERE account_id=1 AND CASE WHEN json_valid(data) THEN json_type(data,'$.mix:davPendingMembers')='object' ELSE 0 END
+         AND EXISTS(SELECT 1 FROM json_each(data,'$.mix:davPendingMembers') WHERE value='arrived')",
+        [], |row| row.get(3)
+    ).unwrap();
+    assert!(plan.contains("SEARCH contacts USING INDEX idx_contacts_pending_members"), "{plan}");
+}
+
+#[tokio::test]
+#[ignore = "measure first upload of 3000 cards in release mode"]
+async fn first_upload_of_3000_cards() {
+    let f = Fixture::new().await;
+    let b = book(&f).await;
+    let padding = "a".repeat(1024);
+    let cards: Vec<_> = (0..3000).map(|i| {
+        let uid = format!("upload-{i}");
+        let vcf = format!("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:{uid}\r\nFN:John Doe\r\nX-PADDING:{padding}\r\nEND:VCARD\r\n");
+        (url(&f, &b, &uid), vcf)
+    }).collect();
+    let start = std::time::Instant::now();
+    for (endpoint, raw) in cards {
+        assert_eq!(put(&f, &endpoint, raw).await.status(), 201, "{endpoint}");
+    }
+    println!("first upload of 3000 cards: {:.3} seconds", start.elapsed().as_secs_f64());
+}
+
+#[tokio::test]
 async fn legacy_cards_fill_missing_fields_and_remain_editable() {
     let f = Fixture::new().await;
     let b = book(&f).await;
