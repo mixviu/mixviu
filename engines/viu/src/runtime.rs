@@ -1974,6 +1974,8 @@ fn panel_identity(output: &str, edge: &str, generation: u64) -> Value {
 }
 
 const LAUNCH_EVENT_AGE: Duration = Duration::from_secs(3);
+/// How long a busy compositor is asked to take the keyboard back from a bar.
+const RETURN_KEYBOARD_LIMIT: Duration = Duration::from_secs(3);
 
 #[derive(Default)]
 struct LaunchEvents(BTreeMap<String, (Instant, String, String)>);
@@ -2121,10 +2123,17 @@ fn page_open(state: &Shared, identity: &Value) -> bool {
 
 /// A click gives a bar the keyboard, and a bar never closes to give it back.
 /// Without this the launch grant waits behind the bar until it runs out.
-async fn return_keyboard(client: &bus::SupervisedClient, comp: &str, mut identity: Value) {
+/// An open page keeps the keyboard and gives it back when it closes.
+async fn return_keyboard(
+    state: &Shared,
+    client: &bus::SupervisedClient,
+    comp: &str,
+    mut identity: Value,
+) {
     identity["acquire"] = json!(false);
-    let until = Instant::now() + LAUNCH_EVENT_AGE;
-    loop {
+    let until = Instant::now() + RETURN_KEYBOARD_LIMIT;
+    // A page can open between two attempts.
+    while !page_open(state, &identity) {
         let reply = tokio::time::timeout(
             Duration::from_secs(1),
             client.call_with_headers_raw(
@@ -2135,10 +2144,16 @@ async fn return_keyboard(client: &bus::SupervisedClient, comp: &str, mut identit
             ),
         )
         .await;
-        // Busy means that the compositor did not take the request.
-        let busy = matches!(&reply, Ok(Ok((_, body, _)))
-            if serde_json::from_str::<Value>(body).is_ok_and(|v| v["error"] == "busy"));
-        if !busy || Instant::now() >= until {
+        // Busy means that the compositor did not take the request. After a
+        // timeout it may have; a second release then changes nothing.
+        let again = match &reply {
+            Ok(Ok((_, body, _))) => {
+                serde_json::from_str::<Value>(body).is_ok_and(|v| v["error"] == "busy")
+            }
+            Ok(Err(_)) => false,
+            Err(_) => true,
+        };
+        if !again || Instant::now() >= until {
             return;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -3111,9 +3126,8 @@ async fn worker_connected(
                                 tracing::debug!(from = %command.from, %body, "no launch token");
                             }
                             let _ = client.respond_parts(command.generation, &command.from, &command.command, command.id.as_deref(), rc, &body.to_string()).await;
-                            // An open page gives the keyboard back when it closes.
-                            if rc == 0 && let Ok(identity) = identity && !page_open(&state, &identity) {
-                                return_keyboard(&client, &comp, identity).await;
+                            if rc == 0 && let Ok(identity) = identity {
+                                return_keyboard(&state, &client, &comp, identity).await;
                             }
                         });
                     }
@@ -4393,7 +4407,7 @@ mod idle_tests {
 
     /// One launch from the top edge. Returns how often the compositor was
     /// asked to take the keyboard back from it.
-    async fn launch_from_top(page: Option<&str>, refused: bool, busy: bool) -> usize {
+    async fn launch_from_top(page: Option<&str>, refused: bool, busy: usize) -> usize {
         let broker = test_broker::Broker::start();
         let _settings = idle_bus::Service::start(&broker, "settingsd").await;
         let comp = idle_bus::Service::start(&broker, "comp").await;
@@ -4407,38 +4421,51 @@ mod idle_tests {
                 .unwrap()
                 .insert("comp.launch.token".into(), 1);
         }
-        if busy {
+        if busy > 0 {
             answer("comp.panel.focus", json!({"error":"busy"}));
         }
         let state = Arc::new(Mutex::new(State::new()));
-        {
-            let mut state = state.lock().unwrap();
-            state.input("example", "top", PanelInput::SetMode(PanelMode::Docked));
-            if let Some(page) = page {
-                state.holds.insert(
-                    ("example".into(), "top".into()),
-                    PanelHold {
-                        // The host drops the hold of a service that is not on the Bus.
-                        owner: "scene-topbar".into(),
-                        page: Some(page.into()),
-                        anchor: None,
-                        opened_at: 1,
-                    },
-                );
-            }
-        }
+        state.lock().unwrap().input(
+            "example",
+            "top",
+            PanelInput::SetMode(PanelMode::Docked),
+        );
+        let open = |page: &str| {
+            state.lock().unwrap().holds.insert(
+                ("example".into(), "top".into()),
+                PanelHold {
+                    owner: "scenes".into(),
+                    page: Some(page.into()),
+                    anchor: None,
+                    opened_at: 1,
+                },
+            );
+        };
         let (scene, mut events, scene_forward) = idle_bus::native(&broker, "scene-topbar").await;
-        let (client, incoming, forward) = idle_bus::native(&broker, "shell").await;
+        let (client, mut incoming, forward) = idle_bus::native(&broker, "shell").await;
+        let generation = client.connection_generation();
+        // Without a loader on this Bus a registry notice would end the hold.
+        let (pass, filtered) = tokio::sync::mpsc::unbounded_channel();
+        let filter = tokio::spawn(async move {
+            while let Some(event) = incoming.recv().await {
+                if event.topic() != Some("noded.props.changed") && pass.send(event).is_err() {
+                    break;
+                }
+            }
+        });
         let (send, recv) = tokio::sync::mpsc::unbounded_channel();
         let task = tokio::spawn(worker_connected(
             client,
             "shell".into(),
             "comp".into(),
-            state,
+            state.clone(),
             recv,
-            incoming,
+            filtered,
         ));
         comp.wait("comp.panel.mode", 1).await;
+        if let Some(page) = page.filter(|_| busy == 0) {
+            open(page);
+        }
         send.send(Outgoing::SceneInput(
             "scene-topbar".into(),
             "settings".into(),
@@ -4461,14 +4488,24 @@ mod idle_tests {
         .unwrap();
         assert_eq!(rc, if refused { 10 } else { 0 }, "{body}");
         assert_eq!(body.contains("fixture"), !refused, "{body}");
-        if busy {
-            comp.wait("comp.panel.focus", 3).await;
-            answer("comp.panel.focus", json!({"accepted":true}));
+        if busy > 0 {
+            comp.wait("comp.panel.focus", busy).await;
+            match page {
+                Some(page) => open(page), // It opened while the compositor was busy.
+                None => answer("comp.panel.focus", json!({"accepted":true})),
+            }
         }
         tokio::time::sleep(Duration::from_millis(300)).await;
         let asked = comp.count("comp.panel.focus");
         comp.assert_idle(Duration::from_millis(300)).await;
+        if asked > 0 {
+            let body = comp.bodies.lock().unwrap()["comp.panel.focus"].clone();
+            let mut wanted = panel_identity("example", "top", generation);
+            wanted["acquire"] = json!(false);
+            assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), wanted);
+        }
         task.abort();
+        filter.abort();
         forward.abort();
         scene_forward.abort();
         asked
@@ -4476,11 +4513,13 @@ mod idle_tests {
 
     #[tokio::test]
     async fn a_launch_from_a_bar_gives_the_keyboard_back() {
-        assert_eq!(launch_from_top(None, false, false).await, 1);
-        assert!(launch_from_top(None, false, true).await >= 3);
-        // An open page keeps the keyboard until it closes.
-        assert_eq!(launch_from_top(Some("calendar"), false, false).await, 0);
-        assert_eq!(launch_from_top(None, true, false).await, 0);
+        assert_eq!(launch_from_top(None, false, 0).await, 1);
+        assert!(launch_from_top(None, false, 3).await >= 3);
+        // An open page keeps the keyboard until it closes. In the last case
+        // the compositor stays busy, so only the page can end the attempts.
+        assert_eq!(launch_from_top(Some("calendar"), false, 0).await, 0);
+        assert!(launch_from_top(Some("calendar"), false, 3).await >= 3);
+        assert_eq!(launch_from_top(None, true, 0).await, 0);
     }
 
     async fn comp_failure_backoff(command: &str) {
