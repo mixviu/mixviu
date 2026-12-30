@@ -199,7 +199,11 @@ async fn a_group_alias_cannot_send_or_raise_the_number() -> Result<()> {
     high["line"]["from"] = actor.clone();
     high["line"]["text"] = json!("number beyond the window");
     assert_eq!(
-        peer.client().call(ALPHA, LINE, high).await?["error"],
+        peer.client()
+            .call(ALPHA, LINE, high)
+            .await
+            .unwrap_err()
+            .to_string(),
         "bounds"
     );
     assert_eq!(snapshot(&a, &id), before);

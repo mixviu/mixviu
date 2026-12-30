@@ -72,15 +72,17 @@ async fn deleting_a_mailbox_settles_its_waiting_group_copy_and_seat() -> Result<
     let sent = c.send("c", &line(&id, "waiting for Beta")).await?;
     let copy = || async {
         let lines = c.lines("c", &id).await?;
-        Ok::<_, anyhow::Error>(lines
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|row| row["lineId"] == sent["lineId"])
-            .and_then(|row| row["copies"]["missing"].as_array())
-            .and_then(|copies| copies.iter().find(|copy| copy["email"] == B))
-            .cloned()
-            .unwrap_or_default())
+        Ok::<_, anyhow::Error>(
+            lines
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["lineId"] == sent["lineId"])
+                .and_then(|row| row["copies"]["missing"].as_array())
+                .and_then(|copies| copies.iter().find(|copy| copy["email"] == B))
+                .cloned()
+                .unwrap_or_default(),
+        )
     };
     until(async || {
         let copy = copy().await?;
