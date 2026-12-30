@@ -406,12 +406,26 @@ async fn calendar_window_reports_events_with_unknown_zones() {
         assert_eq!(page["ids"], json!([]));
         assert_eq!(page["recurrenceLimited"], true);
     }
-    for filter in [
-        json!({"person":"guest@example.org"}),
-        json!({"person":"guest@example.org","after":now.to_rfc3339()}),
-    ] {
-        let page = query_ready(&db, json!({"filter":filter})).await;
-        assert_eq!(page["recurrenceLimited"], true);
+    // Its guests can be read, so a query for one person is incomplete only when that person is a guest.
+    let with_guest = event_set(
+        &db,
+        1,
+        json!({"create":{"guest":{"calendarId":calendar,"item":{
+            "start":{"local":"2027-01-02T10:00:00","zone":"Unknown/Zone"},"duration":"PT1H",
+            "guests":[{"address":"mailto:guest@example.org"}]
+        }}}}),
+    )
+    .await
+    .unwrap();
+    assert!(with_guest["created"]["guest"]["id"].is_string());
+    for (person, limited) in [("guest@example.org", true), ("other@example.org", false)] {
+        for filter in [
+            json!({"person":person}),
+            json!({"person":person,"after":now.to_rfc3339()}),
+        ] {
+            let page = query_ready(&db, json!({"filter":filter})).await;
+            assert_eq!(page["recurrenceLimited"], limited, "{person}");
+        }
     }
     let found = event_get(&db, 1, json!({"ids":[id]})).await.unwrap();
     assert_eq!(found["list"][0]["item"]["recurrenceStatus"], "unknownZone");

@@ -577,7 +577,7 @@ fn read_page(
          WHERE i.generation = ?1 AND i.expansion IN ('limit', 'unsupportedRule', 'unknownZone') AND e.account_id = ?2
          AND (?3 IS NULL OR e.calendar_id = ?3)
          AND (?4 IS NULL OR EXISTS (SELECT 1 FROM calendar_item_person p WHERE p.event_id = e.id AND p.account_id = e.account_id AND p.address = ?4)
-              OR (i.expansion IN ('unsupportedRule', 'unknownZone') AND NOT EXISTS (
+              OR (i.expansion = 'unsupportedRule' AND NOT EXISTS (
                   SELECT 1 FROM calendar_item_person p WHERE p.event_id = e.id AND p.account_id = e.account_id))))",
         params![range.generation, account, calendar, person], |row| row.get(0),
     )?;
