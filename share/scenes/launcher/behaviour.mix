@@ -9,7 +9,7 @@ $APPS = env("APPS_SERVICE", "apps")
 $REL = env("RELEASES_SERVICE", "releases")
 $prefix = env("MIX_PREFIX", "/opt/mix")
 $share = env("MIX_SHARE", $prefix .. "/share")
-$state = {query: "", tab: "mixviu", variant: "A", entries: [], icons: {}, icon_run: 0, selected: "", busy: "", phase: "", note: "", result: "",
+$state = {query: "", asked: false, tab: "mixviu", variant: "A", entries: [], icons: {}, icon_run: 0, selected: "", busy: "", phase: "", note: "", result: "",
   open: false, sequence: 0, fresh: -1, queued: false, ready: false, errors: {},
   op: "", batch: nil, catalogue: [], checking: false, check_due: 0, unchecked: [],
   retry: {series: 0, tries: 0, waiting: false}}
@@ -41,7 +41,8 @@ fn set_open($open)
   $closed = $state.open and not $open
   $state.open = $open
   -- The next search starts empty: typed text would go behind the old one.
-  if $closed and $state.query != "" then
+  -- A late close must not take the search that came with a new opening.
+  if $closed and not $state.asked and $state.query != "" then
     $state.query = ""
     $state.selected = ""
     publish_view()
@@ -588,9 +589,12 @@ on launcher.open async
   if $a.query != nil and type($a.query) != "string" then $r.respond($r.failure("invalid_args", "query must be a string")); return end
   $state.tab = $tab
   if $a.query != nil then $state.query = slice($a.query, 0, 128) end
+  $state.asked = $a.query != nil
   $state.selected = ""
   schedule()
-  $r.respond($r.popup($ctx, "open"))
+  $out = $r.popup($ctx, "open")
+  $state.asked = false
+  $r.respond($out)
 end
 on launcher.close async
   $r.respond($r.popup($ctx, "close"))
