@@ -104,7 +104,7 @@ pub struct State {
     /// Every toplevel configure as `(width, height, maximized)`.
     pub configures: Vec<(i32, i32, bool)>,
     pub popup_done: u64,
-    last_press: Option<(u32, WlSeat)>,
+    pub last_press: Option<(u32, WlSeat)>,
     last_enter: Option<(u32, WlPointer)>,
     pub pointer_focus: Option<WlSurface>,
     popup_configured: bool,
