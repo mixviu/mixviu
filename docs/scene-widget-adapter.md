@@ -262,6 +262,19 @@ submits. Enter inserts a new line. Focus stays in the editor and typing
 starts the next draft while the owner processes the submit and clears its
 text value.
 
+Set `properties.submit_replies: []` to be able to refuse a submit. The editor
+then sends `submit` with a value of `{text, submit_id}`, where `submit_id` is
+an opaque string. Reply to every submit: append `{submit_id, accepted}` to
+`submit_replies` in the same update as the value it leads to, which is empty
+after an accepted submit. Several replies can reach the editor in one update,
+so keep the last ones; 16 are plenty. An ID that the editor isn't waiting for
+has no effect. Until every submit has its reply the editor shows its own draft
+and not the owner's value. After `accepted: false` the editor puts the text back in front
+of the current draft, with refused lines in the order they were submitted, and
+moves the caret to the end. Changing `context` drops the submits without a
+reply. For `"Ctrl+Enter"`, the property also makes the editor empty itself
+while the owner processes the submit.
+
 Set `properties: {rows: 2, max_rows: 8}` to grow the editor with its text.
 Longer text scrolls inside the editor, keeping the caret in view as you edit.
 `max_rows` is a whole number from `rows` to 100. The default for `rows` is 24.
