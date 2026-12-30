@@ -617,15 +617,20 @@ ghost:      false
 
 ## `on … end` — receiving messages (handlers)
 
-`on <command> [desc "doc-string"] [async] … end` (`desc` and `async` compose
-in either order) registers a **handler** that fires when a matching Bus
-message arrives. The handler body uses newline- or
+`on <command> [kind "query" | "intent"] [desc "doc-string"] [async] … end`
+(the three markers compose in any order) registers a **handler** that fires
+when a matching Bus message arrives. The handler body uses newline- or
 `;`-separated statements closed by `end` — **no `do` keyword**. The
 `<command>` matches the *inner command* of the inbound message (the command the
 publisher sent), **not** the topic/target name — check the publisher to know
 what to match. The optional `desc "…"` doc-string (mix ≥ 0.87.1) is static
 metadata: a serve citizen surfaces it as the command's `description` in its
-`HELP` reply — see [Serve citizens](serve.md).
+`HELP` reply. The optional `kind` (mix ≥ 0.119.0) declares whether the handler
+changes nothing (`"query"`) or something (`"intent"`): a serve citizen marks
+the command `read_only: true` in `HELP` only when every handler for it is
+`kind "query"`, and publishes the same reading to the broker, which lets a
+remote caller run a query with no allow grant. See [Serve citizens](serve.md)
+for both.
 
 ```mix
 on order.created desc "Acknowledge a new order"
@@ -889,7 +894,8 @@ handover). A wire-delivered `lifecycle.commit` is refused with `rc 10`
 before any author handler and is filtered from `HELP`: an external caller
 cannot run a loader's commit behaviour ahead of or behind the real commit.
 
-A live citizen answers the standard commands like any Rust daemon:
+A live citizen answers the standard commands like any Rust daemon (captured
+before `RELOAD` was added to the list and `read_only` to every descriptor):
 
 ```mix
 send statecache HELP

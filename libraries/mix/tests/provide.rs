@@ -1158,7 +1158,7 @@ impl ServeRuntime for Serving {
         _command: &str,
         _args: Option<&str>,
         _body: &str,
-        _handlers: &[(&str, Option<&str>)],
+        _handlers: &[mix::evaluator::HelpCommand],
         _correlated: bool,
     ) -> Option<ReservedOutcome> {
         None
