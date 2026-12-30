@@ -175,6 +175,7 @@ fn received($s,$f,$now,$id)
   return $s
 end
 -- Nothing left for a tick to do: the next message or click starts them again.
+-- Old keys need no tick: every use checks their age, and the next tick sweeps them.
 fn rests($s)
-  return $s.connected and $s.subscription_id!=nil and $s.rate==0 and len($s.pending)==0 and len($s.unmatched_replies)==0 and not stop_warning($s)
+  return $s.connected and $s.subscription_id!=nil and $s.rate==0 and not stop_warning($s)
 end
