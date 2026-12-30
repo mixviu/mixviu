@@ -418,7 +418,7 @@ async fn denied_target_states_are_indistinguishable() -> Result<()> {
     Ok(())
 }
 
-async fn until(mut condition: impl AsyncFnMut() -> Result<bool>) -> Result<()> {
+pub(super) async fn until(mut condition: impl AsyncFnMut() -> Result<bool>) -> Result<()> {
     let end = Instant::now() + Duration::from_secs(15);
     while !condition().await? {
         anyhow::ensure!(Instant::now() < end, "condition timed out");

@@ -158,6 +158,9 @@ impl Home {
                 if command == "maild.peer.line" && root.join("delay-line").exists() {
                     tokio::time::sleep(Duration::from_millis(800)).await;
                 }
+                if command == "maild.peer.person" {
+                    hold_once("person-before-rule");
+                }
             }
             let rule = self.rule();
             if rule.unreadable {
@@ -271,7 +274,9 @@ impl Home {
                 return Err(Refusal::Recipient.into());
             }
             Err(code) => {
-                return prior.ok_or_else(|| Refusal::Peer(code.into(), node.into()).into());
+                return prior
+                    .filter(|_| code != "removed")
+                    .ok_or_else(|| Refusal::Peer(code.into(), node.into()).into());
             }
         };
         let p = Person {

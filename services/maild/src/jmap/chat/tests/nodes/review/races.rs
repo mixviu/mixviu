@@ -98,12 +98,34 @@ async fn receipt_wins_when_chat_is_switched_off_during_filing() -> Result<()> {
             Ok::<_, anyhow::Error>(())
         });
         released?;
-        Ok::<_, anyhow::Error>(reply?)
+        reply
     });
     assert_eq!(first?["to"][0]["state"], "filed");
     assert_eq!(second?["to"][0]["state"], "filed");
     assert_eq!(set_chat(true)?, 1);
     assert_eq!(lines_at(&b, "b", &line["chat"]).await?, 1);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "two loopback brokers"]
+async fn known_peer_lookup_refuses_a_neighbour_removed_during_the_call() -> Result<()> {
+    let (a, _b, _root) = pair().await?;
+    a.send("a", &start(B, "known peer")).await?;
+    fs::write(a.root.join("person-before-rule"), "")?;
+    let (lookup, removed) = tokio::join!(
+        a.api("a", "Chat/lookup", json!({"to":B})),
+        async {
+            let marker = held(&a, "person-before-rule").await?;
+            let removed = a.neighbours(json!([])).await;
+            fs::remove_file(marker)?;
+            removed
+        },
+    );
+    removed?;
+    let lookup = lookup?;
+    assert_eq!(lookup["available"], false);
+    assert_eq!(lookup["reason"], json!({"code":"removed","node":"beta"}));
     Ok(())
 }
 
