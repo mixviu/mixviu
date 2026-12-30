@@ -440,6 +440,16 @@ fn wire_session($update)
   config_migrate_start()
   composer_reconcile()
 end
+-- Keep the session a job handed back. True if the server now offers something else.
+fn wire_keep_session($job,$next)
+  global $wire_sessions
+  $now=$wire_sessions[$job.account]
+  if $now==nil or $job.session==nil then $wire_sessions[$job.account]=$next;return false end
+  -- A job that started before another one read the session again brings the old one back.
+  if deep_eq($next.raw,$job.session.raw) and not deep_eq($next.raw,$now.raw) then return false end
+  $wire_sessions[$job.account]=$next
+  return not deep_eq($next.raw,$now.raw)
+end
 fn wire_completed($d)
   $push_job=$wire_pending[$d.tag.owner.id]
   wire_apply_completed($d)
@@ -457,12 +467,14 @@ fn wire_apply_completed($d)
   $answer=if $d.rc==0 then $d.body else {rc:10,body:{error_code:"SERVER",message:"Mail worker failed"}} end
   if $job.purpose=="chat-live" then
     $current=wire_current($job)
-    if $current and $answer.session!=nil then $wire_sessions[$job.account]=$answer.session end
+    $changed=$current and $answer.session!=nil and wire_keep_session($job,$answer.session)
     chat_live_finished($job.args,if $current and $d.rc==0 then $answer else nil end,$job.sequence)
+    if $changed then chat_owner_session($job.account) end
     return
   elif $job.purpose=="chat-pane" then
-    if wire_current($job) and $answer.session!=nil then $wire_sessions[$job.account]=$answer.session end
+    $changed=wire_current($job) and $answer.session!=nil and wire_keep_session($job,$answer.session)
     chat_owner_answer($job.args.request,if wire_current($job) and $d.rc==0 then $answer else nil end)
+    if $changed then chat_owner_session($job.account) end
     return
   end
   if $job.purpose=="preview" then preview_completed($job,$answer);return end
@@ -492,8 +504,9 @@ fn wire_apply_completed($d)
   end
   if contains(["events","contacts"],$job.purpose) and $wire_pim_targets[$job.account.."/"..$job.purpose]!=$id then return end
   if $answer.rc==0 and $answer.session!=nil then
-    $wire_sessions[$job.account]=$answer.session
-    if $wire_chat_owner and $job.command=="email.account.connect" then chat_owner_session($job.account) end
+    $changed=wire_keep_session($job,$answer.session)
+    $answer.session=$wire_sessions[$job.account]
+    if $wire_chat_owner and ($changed or $job.command=="email.account.connect") then chat_owner_session($job.account) end
     $raw=$answer.session.raw
     $wire_views[$job.account]={state:"ready",error:nil,has_password:true,session:{account_name:$raw.accounts[$answer.session.account].name ?? "",account_id:$answer.session.account,max_size_upload:($raw.capabilities["urn:ietf:params:jmap:core"] ?? {}).maxSizeUpload},unread:($wire_views[$job.account] ?? {}).unread ?? 0}
   end

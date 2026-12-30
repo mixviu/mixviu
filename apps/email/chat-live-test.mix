@@ -260,3 +260,26 @@ for $window in [$sender,$peer]
   equal(map($lines,fn($line)=[$line.text,$line.state]),[["Hello","delivered"]])
 end
 print("chat live: both copies delivered, reconnect and 60 seconds idle pass")
+
+-- The server now offers groups: the next answer brings the new session, whatever job it was for.
+fn ask()
+  wire_start("email.mailboxes",{account:"local"},nil,"boxes")
+  return $wire_waiting[len($wire_waiting)-1]
+end
+fn answer_with($id,$session)
+  wire_completed({tag:{owner:{id:$id}},rc:0,body:{rc:0,body:{mailboxes:$boxes},session:$session}})
+end
+$wire_pending={};$wire_waiting=[]
+$before=$wire_sessions.local;$grown=$before
+$grown.raw.accounts.server.accountCapabilities[$cap]={maySend:true,groupMembers:6}
+chat_owner_session("local");equal($chat_state.groups,false)
+$early=ask();$job=ask()
+answer_with($job,$grown)
+equal([$wire_sessions.local,$chat_state.groups],[$grown,true])
+-- A job from before that answer hands back the session it started with.
+answer_with($early,$before)
+equal([$wire_sessions.local,$chat_state.groups],[$grown,true])
+-- And the server can take groups back.
+answer_with(ask(),$before)
+equal([$wire_sessions.local,$chat_state.groups],[$before,false])
+print("a session that was read again reaches the chat, and an older answer does not undo it")
