@@ -113,7 +113,7 @@ fn columns() -> Vec<Column> {
             .width(Width::Remainder { min: 120.0 })
             .sortable(Order::Ascending),
         Column::new("date", "Date")
-            .width(Width::Fixed(84.0))
+            .width(Width::Fixed(92.0))
             .align(Align::End)
             .sortable(Order::Descending),
     ]

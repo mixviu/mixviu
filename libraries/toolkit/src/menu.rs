@@ -3100,14 +3100,8 @@ fn paint(
     let highlighted = nav.highlight().get(level).copied().flatten();
     for (index, ((entry, rect), line)) in entries.iter().zip(rows).zip(&layout.lines).enumerate() {
         match (entry, line) {
-            (Entry::Separator, _) => {
-                let y = painter.round_to_pixel_center(rect.center().y);
-                painter.hline(
-                    rect.x_range(),
-                    y,
-                    Stroke::new(chrome.style.hairline_width as f32, p.separator),
-                );
-            }
+            // The band's own height is the gap between two groups.
+            (Entry::Separator, _) => {}
             (Entry::Row(row), Some((label, right))) => {
                 let lit = highlighted == Some(index) && row.enabled;
                 let parent = lit && nav.submenu_open(level);

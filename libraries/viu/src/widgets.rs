@@ -2277,6 +2277,8 @@ impl Widgets {
                 let hint = widget.text("placeholder");
                 let interactive = widget.properties["interactive"] != false
                     && (widget.kind == "editor" || ui.is_enabled());
+                let palette = toolkit::chrome::Chrome::of(ui.ctx()).palette;
+                let egui_fill = ui.visuals_mut().text_edit_bg_color.replace(palette.well());
                 let password = widget.properties["password"] == true;
                 let weak = widget.properties["weak"] == true;
                 let submit_chord =
@@ -2359,7 +2361,7 @@ impl Widgets {
                                 ui.painter().rect_filled(
                                     response.rect.shrink(design::text_field::BORDER_WIDTH),
                                     design::text_field::CONTROL_RADIUS,
-                                    ui.visuals().text_edit_bg_color(),
+                                    palette.chrome.blend(palette.well()),
                                 );
                                 painter.text(
                                     egui::pos2(rect.left(), rect.center().y),
@@ -2379,6 +2381,7 @@ impl Widgets {
                         ui.add(field)
                     }
                 };
+                ui.visuals_mut().text_edit_bg_color = egui_fill;
                 // The key which ends editing belongs to the field this frame.
                 let r = if let Some(name) = widget.properties["accessible_name"].as_str() {
                     r.accessible_name(name)
@@ -2720,7 +2723,6 @@ impl Widgets {
                             column == 1,
                             (column == 0).then_some(reversed),
                             metrics,
-                            column == 0,
                         );
                         if toolkit::toggle::flipped(&header) {
                             events.push(Intent {
@@ -2766,7 +2768,7 @@ impl Widgets {
                         false,
                     );
                     if header.has_focus() {
-                        collection::focus(ui, rect, design::collection::ROW_RADIUS);
+                        collection::row_focus(ui, rect);
                     }
                     self.remember(ui, &format!("{id}.expand"), &header);
                     if toolkit::toggle::flipped(&header) {
@@ -2862,7 +2864,7 @@ impl Widgets {
                                     );
                                 }
                                 if r.has_focus() {
-                                    collection::focus(ui, rect, design::collection::ROW_RADIUS);
+                                    collection::row_focus(ui, rect);
                                 }
                                 row_motion.painted(ui, capture, r.rect);
                                 self.remember(ui, &format!("{id}.{row}"), &r);

@@ -4,7 +4,7 @@
 use crate::chrome::Chrome;
 use crate::icons::{Icon, image_of};
 use design::collection::{
-    COMFORTABLE, COMPACT, DISCLOSURE_BASE, DISCLOSURE_DEPTH, Metrics, ROW_RADIUS,
+    COMFORTABLE, COMPACT, DISCLOSURE_BASE, DISCLOSURE_DEPTH, Metrics, ROW_INSET, ROW_RADIUS,
 };
 use egui::{Color32, FontId, Rect, Response, Stroke, StrokeKind, TextStyle, Ui, pos2, vec2};
 
@@ -22,11 +22,58 @@ pub fn font(ui: &Ui, size: f32) -> FontId {
     font
 }
 
+/// A navigation row's font: the selected place is semibold, so it reads even
+/// where the fill is faint.
+pub fn row_font(ui: &Ui, size: f32, selected: bool) -> FontId {
+    let font = font(ui, size);
+    if selected {
+        crate::fonts::bound_or(ui.ctx(), crate::fonts::medium(font.size), font.family)
+    } else {
+        font
+    }
+}
+
 pub fn height(ui: &Ui, metrics: Metrics) -> f32 {
     let font = font(ui, metrics.body);
     metrics
         .row
         .max(ui.fonts_mut(|fonts| fonts.row_height(&font)) + 2.0 * metrics.gap)
+}
+
+/// The metrics of a sidebar list: a place or a page on each row.
+pub fn sidebar_metrics(ui: &Ui) -> Metrics {
+    let metrics = metrics(ui);
+    Metrics {
+        pad: metrics.pad + design::collection::SIDEBAR_SPACE,
+        gap: metrics.gap + design::collection::SIDEBAR_SPACE,
+        ..metrics
+    }
+}
+
+/// Where a sidebar row draws its icon and label. The label may run closer to
+/// the end of the row's shape than the icon sits from its start.
+pub fn sidebar_content(row: Rect, metrics: Metrics) -> Rect {
+    let mut content = row.shrink2(vec2(metrics.pad, 0.0));
+    content.max.x = row.right() - 2.0 * ROW_INSET;
+    content
+}
+
+/// A sidebar icon's colour: the accent, or the row's own ink where the accent
+/// would be hard to see on `panel` or on the selected row.
+pub fn sidebar_icon(ui: &Ui, panel: Color32, selected: bool) -> Color32 {
+    let palette = Chrome::of(ui.ctx()).palette;
+    let accent = palette.accent_text;
+    let fill = if selected {
+        panel.blend(palette.menu_highlight)
+    } else {
+        panel
+    };
+    let linear = |c: Color32| design::roles::from_bytes(c.to_array());
+    if design::contrast_ratio(linear(fill.blend(accent)), linear(fill)) >= 3.0 {
+        accent
+    } else {
+        row_ink(ui, selected, false)
+    }
 }
 
 pub fn row_ink(ui: &Ui, selected: bool, secondary: bool) -> Color32 {
@@ -48,8 +95,24 @@ pub fn row_surface(ui: &Ui, rect: Rect, selected: bool, hovered: bool) {
         } else {
             ui.visuals().widgets.hovered.weak_bg_fill
         };
-        ui.painter().rect_filled(rect, ROW_RADIUS, fill);
+        ui.painter().rect_filled(row_shape(rect), ROW_RADIUS, fill);
     }
+}
+
+/// The selection of a table that is not the active one of a pair: the quiet
+/// neutral fill, under ordinary ink ([`row_ink`] with `selected` false).
+pub fn row_surface_inactive(ui: &Ui, rect: Rect) {
+    row_surface(ui, rect, false, true);
+}
+
+/// Where a row's fill and focus ring are drawn inside the row.
+fn row_shape(rect: Rect) -> Rect {
+    rect.shrink2(vec2(ROW_INSET.min(rect.width() / 4.0), 0.0))
+}
+
+/// The focus ring round a row's fill.
+pub fn row_focus(ui: &Ui, rect: Rect) {
+    focus(ui, row_shape(rect), ROW_RADIUS);
 }
 
 pub fn focus(ui: &Ui, rect: Rect, radius: f32) {
@@ -115,28 +178,11 @@ pub fn header(
     end: bool,
     descending: Option<bool>,
     metrics: Metrics,
-    divider: bool,
 ) {
-    header_with_surface(
-        ui,
-        response,
-        label,
-        end,
-        descending,
-        metrics,
-        HeaderSurface {
-            rect: response.rect,
-            divider,
-        },
-    );
+    header_with_surface(ui, response, label, end, descending, metrics, response.rect);
 }
 
-pub(crate) struct HeaderSurface {
-    pub rect: Rect,
-    pub divider: bool,
-}
-
-/// Allow a table's hover fill and rules to reach through its resize gutter.
+/// Allow a table's hover fill to reach through its resize gutter.
 /// Content and focus stay in the column's hit rectangle.
 pub(crate) fn header_with_surface(
     ui: &Ui,
@@ -145,18 +191,18 @@ pub(crate) fn header_with_surface(
     end: bool,
     descending: Option<bool>,
     metrics: Metrics,
-    surface: HeaderSurface,
+    surface: Rect,
 ) {
     let rect = response.rect;
     let painter = ui.painter_at(rect);
-    let rule = ui.visuals().widgets.noninteractive.bg_stroke;
     if response.hovered() {
-        row_surface(ui, surface.rect, false, true);
+        row_surface(ui, surface, false, true);
     }
     let ink = row_ink(ui, false, descending.is_none());
     let mark = descending.map_or(0.0, |_| metrics.sort_icon + metrics.sort_gap);
-    let left = rect.left() + metrics.gap;
-    let right = rect.right() - metrics.gap;
+    // The cells' own padding, so a heading lines up with its column.
+    let left = rect.left() + metrics.pad;
+    let right = rect.right() - metrics.pad;
     let mut job = egui::text::LayoutJob::single_section(
         label.into(),
         egui::TextFormat::simple(font(ui, metrics.header), ink),
@@ -189,21 +235,8 @@ pub(crate) fn header_with_surface(
         );
         image_of(ui.ctx(), icon, metrics.sort_icon, ink).paint_at(ui, slot.intersect(rect));
     }
-    let rules = ui.painter_at(surface.rect);
-    rules.hline(
-        surface.rect.x_range(),
-        rect.bottom() - rule.width / 2.0,
-        rule,
-    );
-    if surface.divider {
-        rules.vline(
-            surface.rect.right() - rule.width / 2.0,
-            rect.y_range(),
-            rule,
-        );
-    }
     if response.has_focus() {
-        focus(ui, rect, ROW_RADIUS);
+        row_focus(ui, rect);
     }
 }
 
