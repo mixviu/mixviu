@@ -26,6 +26,15 @@ $cut = fn($step)
     run_argv_must([realpath("/proc/self/exe"), "-"], {stdin:'$body = ' .. data_encode($body) .. "\n" ..
       'send noded noded.execute body={id:"allow.grant", params:$body} timeout=2; exit($rc)'})
   end
+  -- A writer that read the config before our change and renames its copy after it.
+  if $stop == "other-writer" then
+    $config = env("MIX_NODE_CONFIG")
+    if contains(["add.check", "remove.maild"], $step) then write_file($config .. ".other", read_file($config)) end
+    if contains(["add.maild", "remove.permanent"], $step) then
+      write_file($config, read_file($config .. ".other"))
+      remove($config .. ".other")
+    end
+  end
   if $stop == "other-setting" and $step == "add.permanent" then
     run_argv_must([realpath("/proc/self/exe"), "-"], {stdin:'$node = ' .. data_encode($node) .. "\n" ..
       'send maild maild.props.set namespace=chat_neighbours merge=replace body={suffix:"example.com", chat_group:"mesh", neighbours:[$node]} timeout=2; exit($rc)'})

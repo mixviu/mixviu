@@ -273,6 +273,15 @@ sleep(30)
     if $failure == "setting-timeout" then expect(contains($r.stderr, "writer cannot be identified"), $r.stderr) end
     succeeds(tool($a, "remove"))
   end
+  $r = tool($a, "add", "other-writer")
+  expect(not $r.ok and contains($r.stderr, "Another program changed") and contains($r.stderr, "the permanent allow is missing") and
+    not contains($r.stdout, "Added beta"), "A lost permanent allow was reported as added: " .. $r.stdout .. $r.stderr)
+  succeeds(tool($a, "add"))
+  $r = tool($a, "remove", "other-writer")
+  expect(not $r.ok and contains($r.stderr, "its permanent allow is back in the file"), $r.stdout .. $r.stderr)
+  expect(not contains(snapshot($a).settings.fields.neighbours, "beta"), "maild still takes the removed neighbour")
+  succeeds(tool($a, "remove"))
+  expect(deep_eq(stable_parts($initial), stable_parts(snapshot($a))), "The other writer left something behind")
   $r = tool($a, "add", "error:add.report")
   expect($r.ok and contains($r.stderr, "Could not read maild.nodes"), $r.stderr)
   $done = snapshot($a)

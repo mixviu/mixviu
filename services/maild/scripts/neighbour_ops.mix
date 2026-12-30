@@ -189,6 +189,18 @@ fn report_nodes($allows, $status, $row, $nodes, $started, $mtime)
   end
 end
 
+-- Other programs that write the config don't take our lock: one that read it before our
+-- change and renamed after it has dropped the change. Say so instead of reporting success.
+fn still_there($path, $entry, $wanted, $what)
+  try
+    $now = ((data_parse(read_file($path)).noded ?? {}).remote ?? {}).allow ?? []
+  catch $err
+    raise("CONFIG", "Cannot read " .. $path .. " after the change: " .. $err)
+  end
+  require_ok(any($now, fn($g) = deep_eq($g, $entry)) == $wanted,
+    "Another program changed " .. $path .. " at the same time. " .. $what)
+end
+
 fn yes_no($ok)
   return if $ok then "yes" else "no" end
 end
@@ -311,6 +323,7 @@ fn run_neighbour($action, $node, $opts, $path, $bin, $helper, $checkpoint=fn($st
       raise("ADD", $error)
     end
     $checkpoint("add.maild")
+    still_there($path, $entry, true, "Chat with " .. $node .. " works until its timed allow ends, but the permanent allow is missing. Run " .. $installed .. " add " .. $node .. " again")
     print("Added " .. $node .. " with account " .. $entry.account .. " over " .. $entry.transport .. ".")
     if $loaded == nil then
       print("The allow in use ends at " .. to_string($ends) .. ". Restart noded before then: it loads the permanent allow when it starts.")
@@ -332,6 +345,9 @@ fn run_neighbour($action, $node, $opts, $path, $bin, $helper, $checkpoint=fn($st
       fsync(dirname($path))
     end
     $checkpoint("remove.permanent")
+    if $permanent != nil then
+      still_there($path, $permanent, false, "maild refuses " .. $node .. ", but its permanent allow is back in the file. Run " .. $installed .. " remove " .. $node .. " again")
+    end
     print("maild already refuses " .. $node .. ". Any loaded permanent allow stays in noded until it starts again.")
   end
 end
