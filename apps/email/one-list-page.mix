@@ -72,12 +72,15 @@ fn refresh($before,$fresh,$removed,$stable_past)
         -- window, tells us which old rows have crossed the line.
         if $page.cursor==nil or ($last!=nil and $row.at<$last.at) then continue end
         if any(($fresh.past ?? {}).rows ?? [],fn($item)=$item.kind==$row.kind and $item.id==$row.id and $item.occurrence==$row.occurrence) then continue end
-      elif $row.kind!="mail" and $page.cursor==nil then continue end
+      elif $page.cursor==nil then continue end
       push($tail,$row)
     end
     $kept[$side]=$tail
     $budget=$budget-len($tail)
-    if $side=="past" and $stable_past and $old.continued==true then
+    -- Keep an established frontier only if the new window overlaps the
+    -- loaded rows. A burst that fills the first page can leave a gap.
+    if ($side=="past" and $stable_past and $old.continued==true and $page.cursor!=nil and
+        any($old.rows,fn($row)=$incoming[identity($row)]!=nil)) then
       $fresh.past=merge($page,{cursor:$old.cursor,cursor_now:$old.cursor_now ?? $before.now,continued:true})
     end
   end
