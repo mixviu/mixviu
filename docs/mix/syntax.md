@@ -612,7 +612,7 @@ after it. It holds too when `--` and a letter or digit follow the name,
 whatever comes after: a path, a redirect, `&&` or `;` then work as in any shell.
 To pipe a text, quote it: `"hello" | wc -c`.
 
-With a space after `--` and more words, the rest is a comment and the line stays
+With a space after `--` and more text, the rest is a comment and the line stays
 Mix. So do `nosuchcmd # note` and `nosuchcmd && print(1)`: neither reports the
 missing name. Script files and `mix -` are not affected.
 

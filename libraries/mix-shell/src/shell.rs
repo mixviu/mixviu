@@ -533,6 +533,7 @@ fn is_unfound_bareword_command(work: &str, functions: &HashSet<String>) -> bool 
     let mut cur = Word::default();
     let mut in_word = false;
     let mut quote: Option<char> = None;
+    let mut piped = false;
 
     for (at, c) in work.char_indices() {
         match quote {
@@ -569,6 +570,7 @@ fn is_unfound_bareword_command(work: &str, functions: &HashSet<String>) -> bool 
                     {
                         return false;
                     }
+                    piped = true;
                     break;
                 }
                 _ => {
@@ -588,14 +590,12 @@ fn is_unfound_bareword_command(work: &str, functions: &HashSet<String>) -> bool 
     let Some((head, arguments)) = words.split_first() else {
         return false;
     };
-    // `--` with a word after it opens a Mix comment — `nosuchcmd -- some
-    // words` is how a person writes one, and stays Mix. A trailing `--`
-    // keeps the command reading.
-    let comment = arguments
-        .iter()
-        .rev()
-        .skip(1)
-        .any(|word| word.bare == "--" && !word.quoted);
+    // `--` with anything after it opens a Mix comment — `nosuchcmd -- some
+    // words` is how a person writes one, and stays Mix. `--` at the end of
+    // the line keeps the command reading.
+    let comment = arguments.iter().enumerate().any(|(i, word)| {
+        word.bare == "--" && !word.quoted && (piped || i + 1 < arguments.len())
+    });
     !head.quoted
         && is_plain_identifier(&head.bare)
         && is_unfound_bareword(&head.bare, functions)
@@ -1711,6 +1711,7 @@ mod unfound_bareword_tests {
     fn dash_dash_bounds() {
         assert_mix("zqxbare -- some words");
         assert_mix("zqxbare -- some words | head");
+        assert_mix("zqxbare -- | head");
         assert_external("zqxbare --");
         assert_external("zqxbare | head -- x");
         assert_external("zqxbare --x\nprint(1)");
