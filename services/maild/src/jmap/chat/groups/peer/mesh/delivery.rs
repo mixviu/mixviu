@@ -434,18 +434,18 @@ impl Home {
                 })
         };
         let reply = result.as_ref().ok();
-        if let Some(reply) = reply {
-            if let Ok(a) = serde_json::from_value::<At>(reply["at"].clone()) {
-                if local == g.node() {
-                    heard(&mut *self.conn()?, &g, &a, n)?;
-                    self.sync_work()
-                } else {
-                    let snapshot = Snapshot::read(&*self.conn()?, id)?;
-                    if snapshot.is_some_and(|s| {
-                        wants_list(&s, &a, n == g.node() && reply["reason"] == "sender")
-                    }) {
-                        self.want(&g, &a, g.node())
-                    }
+        if let Some(reply) = reply
+            && let Ok(a) = serde_json::from_value::<At>(reply["at"].clone())
+        {
+            if local == g.node() {
+                heard(&mut *self.conn()?, &g, &a, n)?;
+                self.sync_work()
+            } else {
+                let snapshot = Snapshot::read(&*self.conn()?, id)?;
+                if snapshot.is_some_and(|s| {
+                    wants_list(&s, &a, n == g.node() && reply["reason"] == "sender")
+                }) {
+                    self.want(&g, &a, g.node())
                 }
             }
         }

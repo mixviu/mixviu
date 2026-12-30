@@ -174,6 +174,7 @@ async fn a_late_change_ends_after_the_off_recipient_skipped_its_divider() -> Res
     }
     b.mail.stop();
     fixture_chat(&b, B, false)?;
+    fs::write(b.root.join("capture"), "")?;
     b.start("").await?;
     let key = who(&c, C);
     until(async || {
@@ -189,6 +190,8 @@ async fn a_late_change_ends_after_the_off_recipient_skipped_its_divider() -> Res
         )?)
     })
     .await?;
+    // The first line call must have Gamma's session already.
+    until(async || Ok(b.root.join(format!("gamma-{HELLO}.answer")).exists())).await?;
     fixture_chat(&c, C, true)?;
     fixture_chat(&b, B, true)?;
     until(async || {
