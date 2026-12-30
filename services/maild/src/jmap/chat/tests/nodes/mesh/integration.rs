@@ -30,11 +30,11 @@ fn fixture_chat(n: &Node, address: &str, enabled: bool) -> Result<()> {
 }
 
 fn mail_set(n: &Node, address: &str) -> Result<Connection> {
-    let account = n.db().query_row(
-        "SELECT id FROM accounts WHERE email=?1",
-        [address],
-        |r| r.get(0),
-    )?;
+    let account = n
+        .db()
+        .query_row("SELECT id FROM accounts WHERE email=?1", [address], |r| {
+            r.get(0)
+        })?;
     let set = crate::mailstore::account_id_to_setid(account);
     Ok(Connection::open_with_flags(
         n.root
