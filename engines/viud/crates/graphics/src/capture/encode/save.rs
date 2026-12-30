@@ -78,8 +78,7 @@ fn copy_to_target(
     let partial = partial_file_path(target, "save");
     // Stopping the compositor during the copy can leave this partial behind.
     let mut file = File::create_new(&partial)?;
-    let _ = sync;
-    let copied = copy(temp, &mut file);
+    let copied = copy(temp, &mut file).and_then(|()| sync(&file));
     drop(file);
     if let Err(error) = copied.and_then(|()| fs::rename(&partial, target)) {
         if let Err(cleanup) = fs::remove_file(&partial) {
