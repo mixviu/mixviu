@@ -67,6 +67,7 @@ impl Home {
         mut body: Value,
         mut before_call: impl FnMut(bool) -> Result<bool>,
     ) -> Result<Value, CallError> {
+        // The session reply comes before filing. Both turns are one flight.
         for retry in [false, true] {
             if body["kind"] == "group" && self.rule().neighbours.contains(n) && self.legacy(n) {
                 return Err(CallError::Local("legacy"));
@@ -427,11 +428,13 @@ impl Home {
                 Ok(self.receive_group(&g, body, local, local)?)
             }
         } else {
-            self.bound(n, "maild.peer.line", body, |retry| flight.before_call(retry))
-                .map_err(|error| match error {
-                    CallError::Local("removed") => ("dropped", "removed"),
-                    error => ("later", error.code()),
-                })
+            self.bound(n, "maild.peer.line", body, |retry| {
+                flight.before_call(retry)
+            })
+            .map_err(|error| match error {
+                CallError::Local("removed") => ("dropped", "removed"),
+                error => ("later", error.code()),
+            })
         };
         let reply = result.as_ref().ok();
         if let Some(reply) = reply
