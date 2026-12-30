@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- The Streams panel: projection and widget intents only. streams.mix owns
 -- the model; streamd owns the decisions.
-$streams=require("streams.mix")
+$streams=require("streams.mix");$agents=require("agents.mix")
 -- Why the build command cannot run as typed, for the person who typed it. The
 -- hints argv_split gives name Mix functions, which the field cannot call.
 fn build_problem($line,$err)
@@ -74,6 +74,9 @@ fn intent($s,$a,$headers)
   if $a.id=="stream-new-title" then $s.streams.new_title=$a.value;return $s end
   if $a.id=="stream-build-command" then $s.streams.build_command=$a.value;$s.streams.build_problem=nil;return $s end
   if $a.id=="stream-composer" and $a.action!="submit" then $s.streams.draft=$a.value;return $s end
+  -- The same rule as for workshop.streams.*: an agent that drives this window asks streamd itself.
+  $caller=$agents.caller_session($headers)
+  if $caller!=nil then $s.streams.error="USE_AGENT: agent session "..$caller.." drove this window; it calls "..$streams.svc()..".* directly";return $s end
   if $a.id=="stream-create" then
     if trim($s.streams.new_title)=="" then return $s end
     return $streams.act($s,"new",{title:trim($s.streams.new_title)})

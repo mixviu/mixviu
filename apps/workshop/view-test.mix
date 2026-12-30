@@ -29,6 +29,7 @@ $here=dirname(script_path());$host=json_parse(read_file(path_join($here,"contrac
 $app_lines=split(read_file(path_join($here,"app.mix")),"\n")
 for $action in filter(json_parse(read_file(path_join($here,"surface.json"))).commands,fn($c)=starts_with($c.name,"workshop."))
   if not contains($host.commands,$action.name) then raise("WORKSHOP_VIEW",$action.name.." is advertised, but the host refuses it") end
+  if starts_with($action.name,"workshop.streams") and not any($host.bus_surface.commands,fn($c)=$c.name==$action.name) then raise("WORKSHOP_VIEW",$action.name.." is missing from the live list of commands") end
   if not contains($app_lines,"on "..$action.name) then raise("WORKSHOP_VIEW",$action.name.." is advertised, but app.mix has no handler") end
 end
 print("Workshop view contracts PASS")
