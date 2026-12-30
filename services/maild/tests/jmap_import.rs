@@ -11,6 +11,10 @@ use std::time::Duration;
 
 const MIME_LIMITS_CAPABILITY: &str = "https://mixviu.ai/jmap/mime-limits";
 
+#[path = "support/carddav_contacts.rs"]
+mod carddav_contacts;
+#[path = "support/carddav_sync_bench.rs"]
+mod carddav_sync_bench;
 #[path = "support/contact_card_contract.rs"]
 mod contact_card_contract;
 

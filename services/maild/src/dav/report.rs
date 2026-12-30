@@ -56,6 +56,7 @@ struct Parsed {
     /// may be absent (one-sided range). Only the first time-range in the
     /// body is honoured — clients send a single VEVENT comp-filter.
     time_range: Option<TimeRange>,
+    address_data: Result<Option<vcard::Version>, ()>,
     calendar_kinds: Vec<&'static str>,
     /// `true` if the XML parser hit an error before EOF. A body whose
     /// root we recognised but whose remainder is malformed must NOT run
@@ -142,6 +143,7 @@ fn parse(body: &[u8]) -> Parsed {
     let mut hrefs = Vec::new();
     let mut sync_token = None;
     let mut time_range = None;
+    let mut address_data = Ok(None);
     let mut calendar_kinds = Vec::new();
     let mut malformed = false;
 
@@ -165,6 +167,9 @@ fn parse(body: &[u8]) -> Parsed {
                     "time-range" if time_range.is_none() => {
                         time_range = Some(time_range_attrs(&e));
                     }
+                    "address-data" => {
+                        address_data = address_data.and_then(|_| address_data_version(&e).map(Some))
+                    }
                     "comp-filter" if kind == Kind::CalendarQuery => {
                         calendar_kind_filter(&e, &mut calendar_kinds);
                     }
@@ -174,6 +179,9 @@ fn parse(body: &[u8]) -> Parsed {
             // `<C:time-range start=… end=…/>` is self-closing in practice.
             Ok(Event::Empty(e)) => match local_name(e.name().as_ref()).as_str() {
                 "time-range" if time_range.is_none() => time_range = Some(time_range_attrs(&e)),
+                "address-data" => {
+                    address_data = address_data.and_then(|_| address_data_version(&e).map(Some))
+                }
                 "comp-filter" if kind == Kind::CalendarQuery => {
                     calendar_kind_filter(&e, &mut calendar_kinds)
                 }
@@ -239,9 +247,29 @@ fn parse(body: &[u8]) -> Parsed {
         hrefs,
         sync_token,
         time_range,
+        address_data,
         calendar_kinds,
         malformed,
     }
+}
+
+fn address_data_version(element: &quick_xml::events::BytesStart<'_>) -> Result<vcard::Version, ()> {
+    let mut version = vcard::Version::V3;
+    for attr in element.attributes() {
+        let attr = attr.map_err(|_| ())?;
+        match attr.key.as_ref() {
+            b"version" => {
+                version = match attr.value.as_ref() {
+                    b"3.0" => vcard::Version::V3,
+                    b"4.0" => vcard::Version::V4,
+                    _ => return Err(()),
+                }
+            }
+            b"content-type" if !attr.value.eq_ignore_ascii_case(b"text/vcard") => return Err(()),
+            _ => {}
+        }
+    }
+    Ok(version)
 }
 
 /// Time-range-relevant facts about an event, from its JSCalendar `data`
@@ -404,13 +432,7 @@ fn contact_vcf_etag(c: &Contact) -> anyhow::Result<(String, String)> {
         c.company.as_deref(),
         &c.data,
     )?;
-    let etag = etag::for_contact(
-        &c.uid,
-        c.full_name.as_deref(),
-        c.email.as_deref(),
-        c.company.as_deref(),
-        &c.data,
-    );
+    let etag = etag::for_vcard(&vcf, &c.data);
     Ok((vcf, etag))
 }
 
@@ -429,6 +451,12 @@ pub async fn handle(
     let parsed = parse(body);
     if parsed.malformed {
         return super::bad_request();
+    }
+    if matches!(resource, Resource::Addressbook { .. }) && parsed.address_data.is_err() {
+        return xml::address_data_error(
+            axum::http::StatusCode::FORBIDDEN,
+            "supported-address-data",
+        );
     }
     let result = match (resource, &parsed.kind) {
         (Resource::Calendar { calendar_id, .. }, Kind::SyncCollection) => {
@@ -599,10 +627,9 @@ async fn addressbook_sync(
         }
     }
 
-    let changes = match crate::db::changelog::changes_since(
+    let changes = match crate::db::changelog::dav_contact_changes_since(
         &state.db.conn,
         account,
-        "ContactCard",
         since,
         SYNC_BATCH,
     )
@@ -627,17 +654,27 @@ async fn addressbook_sync(
 
     let mut out = String::new();
     let mut live_hrefs = std::collections::HashSet::new();
+    let legacy = db::contact::legacy_dav_uids(&state.db.conn, account, book_id).await?;
     for c in &live {
         if c.addressbook_id != book_id {
             continue;
         }
-        let href = format!("/dav/addressbooks/{account}/{book_id}/{}.vcf", c.uid);
-        let (_, etag) = contact_vcf_etag(c)?;
-        out.push_str(&xml::object_listing(
-            &href,
-            &etag,
-            "text/vcard; charset=utf-8",
-        ));
+        let href = href::card_href(account, book_id, &c.uid, legacy.contains(&c.uid));
+        let (vcf, etag) = contact_vcf_etag(c)?;
+        if let Ok(Some(version)) = parsed.address_data {
+            out.push_str(&xml::object_with_data(
+                &href,
+                &etag,
+                ADDR_DATA,
+                &vcard::convert_version(&vcf, version),
+            ));
+        } else {
+            out.push_str(&xml::object_listing(
+                &href,
+                &etag,
+                "text/vcard; charset=utf-8",
+            ));
+        }
         live_hrefs.insert(href);
     }
 
@@ -666,7 +703,7 @@ async fn addressbook_sync(
             }
         }
         for uid in removed {
-            let href = format!("/dav/addressbooks/{account}/{book_id}/{uid}.vcf");
+            let href = href::card_href(account, book_id, &uid, legacy.contains(&uid));
             if !live_hrefs.contains(&href) {
                 out.push_str(&xml::object_not_found(&href));
             }
@@ -800,6 +837,11 @@ async fn addressbook_report(
 
     let mut out = String::new();
 
+    let version = parsed
+        .address_data
+        .ok()
+        .flatten()
+        .unwrap_or(vcard::Version::V3);
     if parsed.kind == Kind::AddressbookMultiget {
         if parsed.hrefs.len() > super::MAX_MULTIGET_HREFS {
             tracing::warn!(
@@ -821,7 +863,12 @@ async fn addressbook_report(
                     {
                         Ok(Some(c)) => {
                             let (vcf, etag) = contact_vcf_etag(&c)?;
-                            out.push_str(&xml::object_with_data(h, &etag, ADDR_DATA, &vcf));
+                            out.push_str(&xml::object_with_data(
+                                h,
+                                &etag,
+                                ADDR_DATA,
+                                &vcard::convert_version(&vcf, version),
+                            ));
                         }
                         Ok(None) => out.push_str(&xml::object_not_found(h)),
                         Err(error) => return Err(error),
@@ -840,11 +887,17 @@ async fn addressbook_report(
         .await
         {
             Ok(contacts) => {
+                let legacy = db::contact::legacy_dav_uids(&state.db.conn, account, book_id).await?;
                 super::warn_if_capped(contacts.len(), "addressbook-query REPORT");
                 for c in &contacts {
-                    let href = format!("/dav/addressbooks/{account}/{book_id}/{}.vcf", c.uid);
+                    let href = href::card_href(account, book_id, &c.uid, legacy.contains(&c.uid));
                     let (vcf, etag) = contact_vcf_etag(c)?;
-                    out.push_str(&xml::object_with_data(&href, &etag, ADDR_DATA, &vcf));
+                    out.push_str(&xml::object_with_data(
+                        &href,
+                        &etag,
+                        ADDR_DATA,
+                        &vcard::convert_version(&vcf, version),
+                    ));
                 }
             }
             Err(e) => {
