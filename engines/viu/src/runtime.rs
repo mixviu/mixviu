@@ -3876,7 +3876,10 @@ fn dispatch_inner(
                 shared.autofocus.remove(&key);
                 let hold = shared.holds.remove(&key);
                 if let Some(page) = hold.and_then(|hold| hold.page) {
-                    if args["successor"] != true
+                    // Only the scene loader's own close may move the keyboard.
+                    if command.from == mode::loader_service()
+                        && command.header("broker_origin") == Some("local")
+                        && args["successor"] != true
                         && !shared.holds.iter().any(|((target_output, _), hold)| {
                             target_output == &output && hold.page.is_some()
                         })
@@ -4806,9 +4809,13 @@ mod idle_tests {
     }
 
     fn page_hold(state: &mut State, args: Value) {
+        page_hold_from(state, mode::loader_service(), args);
+    }
+
+    fn page_hold_from(state: &mut State, from: String, args: Value) {
         let command = bus::IncomingCommand {
             generation: 0,
-            from: mode::loader_service(),
+            from,
             command: "shell.panel.hold".into(),
             id: None,
             args: json!({}),
@@ -4919,6 +4926,24 @@ mod idle_tests {
         let (bar, _) = bar_with_calendar();
         let mut state = bar.state.lock().unwrap();
         page_hold(&mut state, json!({"held":false,"successor":true}));
+        assert!(state.page_keyboard_returns.is_empty());
+    }
+
+    #[test]
+    fn a_page_closed_by_another_service_queues_no_keyboard_return() {
+        let mut state = State::new();
+        state.outputs = json!({"o_example":{"name":"example","width":1280,"height":864}});
+        state.holds.insert(
+            ("example".into(), "right".into()),
+            PanelHold {
+                owner: "example".into(),
+                page: Some("scene-calendar".into()),
+                anchor: None,
+                opened_at: 1,
+            },
+        );
+        page_hold_from(&mut state, "example".into(), json!({"held":false}));
+        assert!(state.holds.is_empty());
         assert!(state.page_keyboard_returns.is_empty());
     }
 
