@@ -391,6 +391,9 @@ impl WireTrait for Orchestrator {
         let names = window
             .x11_surface()
             .map(dispatcher::wire::trait_::surface_event::SurfaceEvent::x11_names);
+        if !override_redirect && world == self.worlds.spawn_target() {
+            self.request_activation(window.clone(), ActivationOrigin::Map);
+        }
         self.space_of_mut(world)
             .state
             .map_element(window, at, false);
@@ -414,6 +417,25 @@ impl WireTrait for Orchestrator {
     }
 
     fn surface_event(&mut self, event: SurfaceEvent) {
+        // A returning xdg buffer maps the existing slot without running
+        // initial placement again. Only the unmapped -> mapped edge can
+        // request focus, never an ordinary redraw or a first buffer.
+        if let SurfaceEvent::Buffer {
+            handle,
+            attached: true,
+        } = &event
+            && let Some(id) = self.comp.registry.id_for_handle(handle)
+            && self
+                .comp
+                .registry
+                .get(id)
+                .is_some_and(|record| !record.mapped() && record.role() == SurfaceRole::Toplevel)
+            && self.comp.initially_placed(id)
+            && let Some(window) =
+                crate::comp::window_for_handle(&self.comp, [self.host_space()], handle)
+        {
+            self.request_activation(window, ActivationOrigin::Map);
+        }
         // A window took the primary seat's keyboard (a click, comp.window.focus,
         // an activation, focus-on-map, a workspace switch): the compositor UI
         // surface that held the keyboard lets go, since keys go UI-first when

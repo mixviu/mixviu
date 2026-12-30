@@ -1099,6 +1099,10 @@ impl Dispatch {
 // the input event that caused it reaches the client.
 impl SeatHandler for Dispatch {
     fn surface_input(&mut self, seat: &Seat<Self>, surface: &WlSurface) {
+        self.note_forwarded_input(
+            seat == &self.seat.seat && self.seat.human_input_dispatch,
+            surface,
+        );
         if seat != &self.seat.seat || !self.seat.human_input_dispatch {
             return;
         }
@@ -3800,6 +3804,7 @@ pub mod xwm_impls {
         }
 
         fn destroyed_window(&mut self, _xwm: XwmId, window: X11Surface) {
+            self.hover.forget_x11(window.window_id());
             // Nothing to un-index: the surface→X11 mapping the focus path reads lives
             // on the wl_surface itself (`xwayland_focus::indexed`) and goes away with it.
             self.deferred.push(Deferred::WindowDestroyed {

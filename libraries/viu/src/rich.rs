@@ -171,6 +171,7 @@ fn entries(value: &Value, depth: usize, ids: &mut BTreeSet<String>) -> Result<()
         {
             return Err("unknown command icon".into());
         }
+        crate::drag_paths::validate(entry.get("drag_paths"))?;
         if entry.get("children").is_some() {
             entries(&entry["children"], depth + 1, ids)?;
         }
@@ -886,6 +887,7 @@ pub(crate) fn draw(
                         .selected(item["checked"] == true)
                         .tooltip(tip),
                     );
+                    let response = crate::drag_paths::button(response, id, item);
                     if item["macro_anchor"] == true || item["id"] == "help.macros" {
                         toolkit::macros::anchor(ui.ctx(), response.rect);
                     }
@@ -957,6 +959,20 @@ pub(crate) fn draw(
                                     item["enabled"] == true,
                                     toolkit::button::PushButton::primary(text(item, "label")),
                                 )
+                            } else if gold
+                                && item["icon_only"] == true
+                                && item["framed_icon"] == true
+                                && let Some(icon) = item["icon"]
+                                    .as_str()
+                                    .and_then(crate::icons::Icon::from_name)
+                            {
+                                ui.add_enabled(
+                                    item["enabled"] == true,
+                                    toolkit::button::PushButton::secondary_icon(
+                                        icon,
+                                        text(item, "label"),
+                                    ),
+                                )
                             } else if gold && item["icon"].as_str().is_some() {
                                 let icon =
                                     crate::icons::Icon::from_name(item["icon"].as_str().unwrap())
@@ -1020,6 +1036,7 @@ pub(crate) fn draw(
                                     )
                                 }
                             };
+                            let response = crate::drag_paths::button(response, id, item);
                             if gold && item["id"] == "help.macros" {
                                 let viewport = ui.ctx().viewport_id();
                                 // Match the toolkit titlebar's viewport-scoped popup keys.

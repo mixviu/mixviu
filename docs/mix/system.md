@@ -1374,7 +1374,7 @@ pid()           this process's PID (number)
 uid()           this process's EFFECTIVE user id (number)
 gid()           this process's EFFECTIVE group id (number)
 groups()        every group id this process is in (sorted list of numbers)
-hostname()      the system hostname (from /etc/hostname)
+hostname()      the running hostname (the kernel's, else /etc/hostname, else "unknown")
 cwd()           current working directory
 chdir(path)     change the working directory (raises on failure)
 platform()      {os, arch} map

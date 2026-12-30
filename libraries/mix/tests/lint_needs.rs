@@ -153,6 +153,21 @@ fn send_forms_are_bus_and_their_operands_count() {
 }
 
 #[test]
+fn a_provide_body_is_followed_and_is_not_bus() {
+    check(&[
+        (
+            "provide {time: fn() = 5}\n  write_file($p, $q)\nend",
+            "fs-write",
+        ),
+        ("provide {time: fn() = 5}\n  len($p)\nend", ""),
+    ]);
+    // The value of the block may be what the function hands back.
+    let src = "fn make()\n  $g = fn() = env(\"HOME\")\n  provide {time: fn() = 5}\n    $g\n  end\nend\n\
+               fn f()\n  $make = make()\n  return make()\nend\n";
+    assert!(of(src, "fn f").ends_with("?"), "{}", of(src, "fn f"));
+}
+
+#[test]
 fn every_expression_position_is_walked() {
     check(&[
         ("if false then write_file($p, $q) end", "fs-write"),
@@ -208,8 +223,17 @@ fn an_included_file_is_a_read_and_unknown() {
 fn a_remote_body_is_not_this_host() {
     assert_eq!(
         body("return ssh_mix($p, 'write_file(\"/tmp/x\", \"y\")')"),
-        "network"
+        "network process"
     );
+}
+
+/// The same list closes them in a `provide` block.
+#[test]
+fn a_builtin_that_does_more_than_its_class_says_counts_for_both() {
+    check(&[
+        ("return ssh_exec($p, [$q])", "network process"),
+        ("return stdin_copy($p)", "fs-write env"),
+    ]);
 }
 
 // ── options that add a class ─────────────────────────────────────────

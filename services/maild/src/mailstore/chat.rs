@@ -6,14 +6,30 @@ use super::files::ChatFile;
 use super::*;
 use serde::Serialize;
 
+pub(super) mod addresses;
+mod item;
 mod mixed;
+mod people;
+mod recovery;
 mod view;
+pub(crate) use item::{PastFilter, PastItems};
 pub(crate) use mixed::{MixedMode, MixedQuery, PeerSummary};
 #[cfg(test)]
 pub(crate) use mixed::{MixedPage, PEER_LOOKUPS};
 pub(crate) use view::{ChatPatch, LineWindow, PatchError, utc_date};
 
 const GROUP_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS mail_chat_mesh (
+    chat_id TEXT NOT NULL, seq INTEGER NOT NULL, home TEXT NOT NULL, nonce TEXT NOT NULL,
+    tag TEXT NOT NULL, request TEXT, created INTEGER NOT NULL, PRIMARY KEY(chat_id,seq)
+);
+CREATE TABLE IF NOT EXISTS mail_chat_dividers (
+    chat_id TEXT NOT NULL, tag TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY(chat_id,tag)
+);
+CREATE TABLE IF NOT EXISTS mail_chat_withdrawals (
+    chat_id TEXT NOT NULL, seq INTEGER NOT NULL, member_key TEXT NOT NULL,
+    PRIMARY KEY(chat_id,seq,member_key)
+);
 CREATE TABLE IF NOT EXISTS mail_chat_links (
     chat_id TEXT PRIMARY KEY, parent_id TEXT NOT NULL
 );
@@ -32,6 +48,7 @@ CREATE TABLE IF NOT EXISTS mail_chat_copies (
 CREATE TABLE IF NOT EXISTS mail_chat_attempts (
     chat_id TEXT NOT NULL, seq INTEGER NOT NULL, member_key TEXT NOT NULL,
     flight INTEGER, tries INTEGER NOT NULL DEFAULT 0, reason TEXT,
+    flight_seq INTEGER NOT NULL DEFAULT 0, refused INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(chat_id,member_key,seq)
 );
 CREATE TABLE IF NOT EXISTS mail_chat_peer_notifications (
@@ -50,12 +67,13 @@ CREATE TABLE IF NOT EXISTS mail_chats (
     muted INTEGER NOT NULL DEFAULT 0,
     archived_seq INTEGER NOT NULL DEFAULT 0,
     newest_seq INTEGER NOT NULL DEFAULT 0,
+    newest_at INTEGER,
     unread INTEGER NOT NULL DEFAULT 0,
     starred INTEGER NOT NULL DEFAULT 0,
-    started_at INTEGER NOT NULL DEFAULT 0
+    started_at INTEGER NOT NULL DEFAULT 0,
+    my_address TEXT,
+    peer_address TEXT
 );
-CREATE UNIQUE INDEX IF NOT EXISTS mail_chats_standing
-    ON mail_chats(peer_key) WHERE kind = 'pair' AND topic = '';
 CREATE TABLE IF NOT EXISTS mail_chat_lines (
     chat_id TEXT NOT NULL REFERENCES mail_chats(chat_id),
     seq INTEGER NOT NULL,
@@ -77,9 +95,73 @@ CREATE TABLE IF NOT EXISTS mail_chat_state (
     revision INTEGER NOT NULL
 );";
 
+// NULLs represent mailbox addresses.
+const STANDING_INDEX: &str = "
+CREATE UNIQUE INDEX IF NOT EXISTS mail_chats_standing
+    ON mail_chats(peer_key, COALESCE(my_address,''), COALESCE(peer_address,''))
+    WHERE kind = 'pair' AND topic = '';";
+
 pub(crate) fn create_schema(db: &rusqlite::Connection) -> mds::Result<()> {
     db.execute_batch(SCHEMA).map_err(sql)?;
-    db.execute_batch(GROUP_SCHEMA).map_err(sql)
+    ensure_newest_at(db)?;
+    db.execute_batch(STANDING_INDEX).map_err(sql)?;
+    db.execute_batch(recovery::INDEX).map_err(sql)?;
+    db.execute_batch(GROUP_SCHEMA).map_err(sql)?;
+    ensure_attempt_provenance(db)
+}
+
+fn ensure_attempt_provenance(db: &rusqlite::Connection) -> mds::Result<()> {
+    if !has_attempt_provenance(db)? {
+        // Carry forward the terminal receiver reasons stored by older
+        // versions. The copy and dispatch count must agree with the reason.
+        db.execute_batch(
+            "ALTER TABLE mail_chat_attempts ADD COLUMN flight_seq INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE mail_chat_attempts ADD COLUMN refused INTEGER NOT NULL DEFAULT 0;
+             UPDATE mail_chat_attempts AS a SET refused=1 WHERE tries=1
+             AND reason IN ('tooLarge','gone','unavailable','chatDisabled','dividerGone',
+                            'record','sender','receiver','ended','withdrawn')
+             AND EXISTS (SELECT 1 FROM mail_chat_copies c
+                         WHERE c.chat_id=a.chat_id AND c.seq=a.seq AND c.member_key=a.member_key
+                         AND c.state IN ('dropped','gone'));",
+        )
+        .map_err(sql)?;
+    }
+    Ok(())
+}
+
+fn has_attempt_provenance(db: &rusqlite::Connection) -> mds::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('mail_chat_attempts') WHERE name='refused')",
+        [],
+        |row| row.get(0),
+    )
+    .map_err(sql)
+}
+
+fn has_newest_at(db: &rusqlite::Connection) -> mds::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('mail_chats') WHERE name='newest_at')",
+        [],
+        |row| row.get(0),
+    )
+    .map_err(sql)
+}
+
+fn ensure_newest_at(db: &rusqlite::Connection) -> mds::Result<()> {
+    if !has_newest_at(db)? {
+        db.execute_batch(&format!(
+            "ALTER TABLE mail_chats ADD COLUMN newest_at INTEGER;
+            UPDATE mail_chats SET newest_at=(SELECT i.received_at FROM mail_chat_lines l
+                JOIN item i ON i.id=l.item_id WHERE l.chat_id=mail_chats.chat_id AND {VISIBLE}
+                ORDER BY l.seq DESC LIMIT 1);"
+        ))
+        .map_err(sql)?;
+    }
+    db.execute_batch(
+        "CREATE INDEX IF NOT EXISTS mail_chats_newest_at ON mail_chats(newest_at,chat_id)
+        WHERE newest_at IS NOT NULL AND (archived_seq=0 OR last_seq>archived_seq)",
+    )
+    .map_err(sql)
 }
 
 #[cfg(test)]
@@ -110,6 +192,7 @@ pub(super) struct ChatChanges {
     pub only_chat: bool,
     /// A line lost its message, and files went with it.
     pub released: bool,
+    pub state: Option<i64>,
 }
 
 pub(crate) const CHAT_EVENT_LIMIT: i64 = 32;
@@ -118,6 +201,7 @@ pub(crate) const CHAT_EVENT_LIMIT: i64 = 32;
 // TEMP objects belong to the connection, and their writes roll back along
 // with the mail transaction. Old binaries never run these triggers.
 pub(super) fn watch_mutations(db: &rusqlite::Connection) -> mds::Result<()> {
+    item::ensure_order_index(db)?;
     if !has_schema(db)? {
         return Ok(());
     }
@@ -131,6 +215,7 @@ pub(super) fn watch_mutations(db: &rusqlite::Connection) -> mds::Result<()> {
     {
         return Ok(());
     }
+    ensure_newest_at(db)?;
     db.execute_batch("
         CREATE TEMP TABLE mail_chat_pending (
             chat_id TEXT NOT NULL, seq INTEGER NOT NULL, item_id TEXT,
@@ -176,7 +261,10 @@ pub(super) fn watch_mutations(db: &rusqlite::Connection) -> mds::Result<()> {
              )
              INSERT INTO mail_chat_pending(chat_id,seq,item_id,kind)
              SELECT c.chat_id,0,'',1 FROM mail_chats c LEFT JOIN tally t USING(chat_id)
-             WHERE c.newest_seq<>COALESCE(t.newest,0) OR c.unread<>COALESCE(t.unread,0)"
+             LEFT JOIN mail_chat_lines n ON n.chat_id=c.chat_id AND n.seq=t.newest
+             LEFT JOIN item i ON i.id=n.item_id
+             WHERE c.newest_seq<>COALESCE(t.newest,0) OR c.unread<>COALESCE(t.unread,0)
+                OR c.newest_at IS NOT i.received_at"
         ),
         [Flags::SEEN],
     )
@@ -192,7 +280,13 @@ pub(super) fn finish_mutations(
     before: Option<&(u64, String)>,
     after: Option<&(u64, String)>,
 ) -> mds::Result<ChatChanges> {
-    if !has_schema(db)? {
+    if !has_schema(db)?
+        || !db
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM mail_chat_pending)")
+            .map_err(sql)?
+            .query_row([], |row| row.get::<_, bool>(0))
+            .map_err(sql)?
+    {
         return Ok(ChatChanges::default());
     }
     let mut stmt = db
@@ -250,14 +344,12 @@ pub(super) fn finish_mutations(
          )
          UPDATE mail_chats SET
              newest_seq=COALESCE((SELECT newest FROM tally WHERE tally.chat_id=mail_chats.chat_id),0),
+             newest_at=(SELECT i.received_at FROM tally t JOIN mail_chat_lines l ON l.chat_id=t.chat_id AND l.seq=t.newest
+                         JOIN item i ON i.id=l.item_id WHERE t.chat_id=mail_chats.chat_id),
              unread=COALESCE((SELECT unread FROM tally WHERE tally.chat_id=mail_chats.chat_id),0)
          WHERE chat_id IN (SELECT chat_id FROM mail_chat_pending WHERE item_id IS NOT NULL AND kind IN (1,2))"
     ), [Flags::SEEN]).map_err(sql)?;
-    db.execute(
-        "INSERT INTO mail_chat_state(id,revision) VALUES(1,1) ON CONFLICT(id) DO UPDATE SET revision=revision+1",
-        [],
-    )
-    .map_err(sql)?;
+    let state = bump_chat_state(db)?;
 
     let only_chat =
         if let (Some((email_before, mailbox_before)), Some((_, mailbox_after))) = (before, after) {
@@ -300,7 +392,18 @@ pub(super) fn finish_mutations(
         events,
         only_chat,
         released,
+        state: Some(state),
     })
+}
+
+fn bump_chat_state(db: &rusqlite::Connection) -> mds::Result<i64> {
+    db.prepare_cached(
+        "INSERT INTO mail_chat_state(id,revision) VALUES(1,1)
+         ON CONFLICT(id) DO UPDATE SET revision=revision+1 RETURNING revision",
+    )
+    .map_err(sql)?
+    .query_row([], |row| row.get(0))
+    .map_err(sql)
 }
 
 #[derive(Debug)]
@@ -308,6 +411,7 @@ pub(crate) enum Refusal {
     RemoteFiles,
     Peer(String, String),
     Recipient,
+    ChatDisabled,
     Discarded,
     OlderLine,
     DifferentText,
@@ -331,6 +435,7 @@ impl std::fmt::Display for Refusal {
             Self::RemoteFiles => "remoteFiles",
             Self::Peer(code, _) => code,
             Self::Recipient => "Chat is unavailable for this recipient. Write an email instead.",
+            Self::ChatDisabled => "This mailbox has chat turned off. Email still reaches it.",
             Self::Discarded => "This line was discarded.",
             Self::OlderLine => "Only your newest line can be retried.",
             Self::DifferentText => "This lineId is already used with different text.",
@@ -362,6 +467,8 @@ pub(crate) enum LineState {
     Waiting,
     Delivered,
     Failed,
+    #[serde(rename = "failed")]
+    ChatDisabled,
 }
 
 impl LineState {
@@ -370,6 +477,7 @@ impl LineState {
             Self::Waiting => "waiting",
             Self::Delivered => "delivered",
             Self::Failed => "failed",
+            Self::ChatDisabled => "chatDisabled",
         }
     }
 }
@@ -380,6 +488,7 @@ impl rusqlite::types::FromSql for LineState {
             "waiting" => Ok(Self::Waiting),
             "delivered" => Ok(Self::Delivered),
             "failed" => Ok(Self::Failed),
+            "chatDisabled" => Ok(Self::ChatDisabled),
             _ => Err(rusqlite::types::FromSqlError::Other(
                 "invalid chat line state".into(),
             )),
@@ -392,6 +501,46 @@ pub(crate) struct Chat {
     pub id: String,
     pub peer_key: String,
     pub topic: String,
+    pub addresses: PairAddresses,
+}
+
+impl Chat {
+    fn stored_peer_key(&self) -> std::borrow::Cow<'_, str> {
+        stored_peer_key(&self.peer_key, &self.addresses)
+    }
+
+    pub(crate) fn for_peer(&self, sender_key: &str) -> Self {
+        Self {
+            id: self.id.clone(),
+            peer_key: sender_key.into(),
+            topic: self.topic.clone(),
+            addresses: PairAddresses {
+                mine: self.addresses.theirs.clone(),
+                theirs: self.addresses.mine.clone(),
+            },
+        }
+    }
+}
+
+fn stored_peer_key<'a>(key: &'a str, addresses: &PairAddresses) -> std::borrow::Cow<'a, str> {
+    if addresses == &PairAddresses::default() {
+        key.into()
+    } else {
+        format!("alias:{key}").into()
+    }
+}
+
+fn mailbox_key(mut stored: String) -> String {
+    if stored.starts_with("alias:") {
+        return stored.split_off("alias:".len());
+    }
+    stored
+}
+
+#[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
+pub(crate) struct PairAddresses {
+    pub mine: Option<String>,
+    pub theirs: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -415,11 +564,11 @@ fn sql(error: rusqlite::Error) -> mds::Error {
 }
 
 fn has_schema(db: &rusqlite::Connection) -> mds::Result<bool> {
-    db.query_row(
+    db.prepare_cached(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='mail_chats')",
-        [],
-        |row| row.get(0),
     )
+    .map_err(sql)?
+    .query_row([], |row| row.get(0))
     .map_err(sql)
 }
 
@@ -428,6 +577,15 @@ fn has_start_date(db: &rusqlite::Connection) -> mds::Result<bool> {
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('mail_chats') WHERE name='started_at')",
         [],
         |row| row.get(0),
+    )
+    .map_err(sql)
+}
+
+fn has_pair_addresses(db: &rusqlite::Connection) -> mds::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('mail_chats') WHERE name='my_address')",
+        [],
+        |r| r.get(0),
     )
     .map_err(sql)
 }
@@ -503,21 +661,43 @@ fn blocked(db: &rusqlite::Connection, chat_id: &str) -> mds::Result<bool> {
 
 impl SqliteMailStore {
     pub(crate) fn group_changed(&self, account: i32, id: &str) {
+        self.chat_view_changed(account, Some(id));
+    }
+
+    pub(crate) fn chat_view_changed(&self, account: i32, id: Option<&str>) {
+        let state = self.mds.with_set_tx(&account_id_to_setid(account), |tx| {
+            if has_schema(tx.tx())? {
+                return bump_chat_state(tx.tx()).map(Some);
+            }
+            Ok(None)
+        });
+        let state = match state {
+            Ok(state) => state,
+            Err(mds::Error::SetNotFound(_)) => None,
+            Err(error) => {
+                tracing::warn!(account, %error, "could not advance group chat state");
+                None
+            }
+        };
         self.push_states(
             account,
             (0, String::new()),
             (0, String::new()),
             false,
             ChatChanges {
-                events: vec![ChatEvent {
-                    account_id: account.to_string(),
-                    chat_id: id.into(),
-                    seq: 0,
-                    what: "chat",
-                    notify: false,
-                }],
+                events: id
+                    .map(|id| ChatEvent {
+                        account_id: account.to_string(),
+                        chat_id: id.into(),
+                        seq: 0,
+                        what: "chat",
+                        notify: false,
+                    })
+                    .into_iter()
+                    .collect(),
                 only_chat: true,
                 released: false,
+                state,
             },
         );
     }
@@ -531,14 +711,17 @@ impl SqliteMailStore {
         for set in self.mds.list_sets()? {
             if let Err(err) = self.upgrade_chats_of(&set).and_then(|()| {
                 self.mds.with_set_read(&set, |db| {
+                    let (email, _) = Self::mail_states_at(db, &set)?;
                     if !has_schema(db)? {
+                        self.remember_item_states(set, email, 0);
                         return Ok(());
                     }
+                    self.remember_item_states(set, email, view::chat_revision(db)?);
                     let mut stmt = db
                         .prepare(
                             "SELECT DISTINCT json_extract(i.sender,'$.account'),i.chat_id
                     FROM mail_chat_line_info i JOIN mail_chat_lines l USING(chat_id,seq)
-                    WHERE l.mine=1 AND l.state='waiting'",
+                    WHERE l.mine=1 AND (l.state='waiting' OR EXISTS(SELECT 1 FROM mail_chat_withdrawals w WHERE w.chat_id=i.chat_id AND w.seq=i.seq))",
                         )
                         .map_err(sql)?;
                     for row in stmt
@@ -563,14 +746,21 @@ impl SqliteMailStore {
 
     fn upgrade_chats_of(&self, set: &SetId) -> mds::Result<()> {
         let current = self.mds.with_set_read(set, |db| {
+            if !item::has_order_index(db)? {
+                return Ok(None);
+            }
             if !has_schema(db)? {
                 return Ok(Some(true));
             }
             if !has_start_date(db)?
+                || !has_pair_addresses(db)?
+                || !has_attempt_provenance(db)?
+                || !recovery::indexed(db)?
                 || !db
                     .query_row(
-                        "SELECT count(*)=5 FROM sqlite_schema WHERE type='table' AND name IN
-                 ('mail_chat_links','mail_chat_line_info','mail_chat_copies','mail_chat_attempts','mail_chat_peer_notifications')",
+                        "SELECT count(*)=8 FROM sqlite_schema WHERE type='table' AND name IN
+                 ('mail_chat_mesh','mail_chat_dividers','mail_chat_withdrawals',
+                  'mail_chat_links','mail_chat_line_info','mail_chat_copies','mail_chat_attempts','mail_chat_peer_notifications')",
                         [],
                         |r| r.get::<_, bool>(0),
                     )
@@ -578,6 +768,7 @@ impl SqliteMailStore {
             {
                 return Ok(None);
             }
+            if !has_newest_at(db)? { return Ok(None); }
             db.query_row(
                 "SELECT NOT EXISTS(SELECT 1 FROM mail_chats WHERE started_at=0)",
                 [],
@@ -590,7 +781,24 @@ impl SqliteMailStore {
             return Ok(());
         }
         self.mds.with_set_tx(set, |tx| {
+            item::ensure_order_index(tx.tx())?;
+            if !has_schema(tx.tx())? {
+                return Ok(());
+            }
+            ensure_newest_at(tx.tx())?;
             tx.tx().execute_batch(GROUP_SCHEMA).map_err(sql)?;
+            ensure_attempt_provenance(tx.tx())?;
+            tx.tx().execute_batch(recovery::INDEX).map_err(sql)?;
+            if !has_pair_addresses(tx.tx())? {
+                tx.tx()
+                    .execute_batch(
+                        "ALTER TABLE mail_chats ADD COLUMN my_address TEXT;
+                         ALTER TABLE mail_chats ADD COLUMN peer_address TEXT;
+                         DROP INDEX IF EXISTS mail_chats_standing;",
+                    )
+                    .map_err(sql)?;
+                tx.tx().execute_batch(STANDING_INDEX).map_err(sql)?;
+            }
             if !has_start_date(tx.tx())? {
                 tx.tx()
                     .execute(
@@ -644,13 +852,18 @@ impl SqliteMailStore {
     pub(crate) fn chat(&self, account: AccountId, id: &str) -> Result<Option<Chat>> {
         Ok(self.read_chat(account, |db| {
             db.query_row(
-                "SELECT peer_key, topic FROM mail_chats WHERE chat_id=?1 AND kind='pair'",
+                "SELECT peer_key,topic,my_address,peer_address
+                 FROM mail_chats WHERE chat_id=?1 AND kind='pair'",
                 [id],
                 |row| {
                     Ok(Chat {
                         id: id.into(),
-                        peer_key: row.get(0)?,
+                        peer_key: mailbox_key(row.get(0)?),
                         topic: row.get(1)?,
+                        addresses: PairAddresses {
+                            mine: row.get(2)?,
+                            theirs: row.get(3)?,
+                        },
                     })
                 },
             )
@@ -659,41 +872,30 @@ impl SqliteMailStore {
         })?)
     }
 
-    // With the address form, a repeated first send of a topic must find the
-    // chat even when the first response was lost. Different lines start
-    // separate chats, including when their topics match.
-    pub(crate) fn chat_for_first_line(
-        &self,
-        account: AccountId,
-        peer_key: Option<&str>,
-        topic: &str,
-        line_id: &str,
-        sent_to: Option<&str>,
-    ) -> Result<Option<String>> {
-        let ids = self.read_chat(account, |db| {
-            let mut stmt = db.prepare(
-                "SELECT c.chat_id FROM mail_chats c CROSS JOIN mail_chat_lines l ON l.chat_id=c.chat_id
-                 WHERE c.kind='pair' AND c.topic=?2 AND l.mine=1 AND l.line_id=?3
-                   AND (c.peer_key=?1 OR (?4 IS NOT NULL AND EXISTS(
-                       SELECT 1 FROM mail_envelopes e WHERE e.item_id=l.item_id
-                         AND lower(json_extract(e.to_addrs,'$[0]'))=?4
-                   ))) LIMIT 2",
-            ).map_err(sql)?;
-            stmt.query_map(params![peer_key, topic, line_id, sent_to], |row| row.get::<_, String>(0))
-                .map_err(sql)?.collect::<rusqlite::Result<Vec<_>>>().map_err(sql)
-        })?;
-        match ids.as_slice() {
-            [] => Ok(None),
-            [id] => Ok(Some(id.clone())),
-            _ => Err(Refusal::AmbiguousLine.into()),
-        }
-    }
-
     pub(crate) fn chat_retry(
         &self,
         account: AccountId,
         chat: &Chat,
         line_id: &str,
+    ) -> Result<Option<StoredLine>> {
+        self.stored_line(account, chat, line_id, true)
+    }
+
+    pub(crate) fn chat_replay(
+        &self,
+        account: AccountId,
+        chat: &Chat,
+        line_id: &str,
+    ) -> Result<Option<StoredLine>> {
+        self.stored_line(account, chat, line_id, false)
+    }
+
+    fn stored_line(
+        &self,
+        account: AccountId,
+        chat: &Chat,
+        line_id: &str,
+        retry: bool,
     ) -> Result<Option<StoredLine>> {
         let row = self.read_chat(account, |db| {
             db.query_row(
@@ -704,8 +906,16 @@ impl SqliteMailStore {
                  FROM mail_chat_lines l JOIN mail_chats c ON c.chat_id=l.chat_id
                  LEFT JOIN item i ON i.id=l.item_id
                  WHERE l.chat_id=?1 AND l.mine=1 AND l.line_id=?2
-                   AND c.kind='pair' AND c.peer_key=?3 AND c.topic=?4",
-                params![chat.id, line_id, chat.peer_key, chat.topic],
+                   AND c.kind='pair' AND c.peer_key=?3 AND c.topic=?4
+                   AND c.my_address IS ?5 AND c.peer_address IS ?6",
+                params![
+                    chat.id,
+                    line_id,
+                    chat.stored_peer_key().as_ref(),
+                    chat.topic,
+                    chat.addresses.mine,
+                    chat.addresses.theirs
+                ],
                 |row| {
                     Ok((
                         row.get::<_, i64>(0)?,
@@ -724,8 +934,12 @@ impl SqliteMailStore {
         let Some((files, (seq, id, state, hash, newest))) = row else {
             return Ok(None);
         };
-        let id = id.ok_or(Refusal::Discarded)?;
-        if !newest {
+        let id = match id {
+            Some(id) => id,
+            None if retry => return Err(Refusal::Discarded.into()),
+            None => return Ok(None),
+        };
+        if retry && !newest {
             return Err(Refusal::OlderLine.into());
         }
         let blob = hash
@@ -821,6 +1035,7 @@ impl SqliteMailStore {
     ) -> Result<Option<Line>> {
         let group = chat.peer_key.is_empty();
         let kind = if group { "group" } else { "pair" };
+        let peer_key = chat.stored_peer_key();
         let set = self.account_set(account)?;
         let result = self.with_mail_tx(account, !mine, &set, |tx| {
             if !has_schema(tx.tx())? {
@@ -828,8 +1043,9 @@ impl SqliteMailStore {
                 watch_mutations(tx.tx())?;
             }
             let owner: Option<bool> = tx.tx().query_row(
-                "SELECT peer_key=?2 AND kind=?4 AND topic=?3 FROM mail_chats WHERE chat_id=?1",
-                params![chat.id, chat.peer_key, chat.topic,kind],
+                "SELECT peer_key=?2 AND kind=?4 AND topic=?3 AND my_address IS ?5 AND peer_address IS ?6
+                 FROM mail_chats WHERE chat_id=?1",
+                params![chat.id, peer_key.as_ref(), chat.topic, kind, chat.addresses.mine, chat.addresses.theirs],
                 |row| row.get(0),
             ).optional().map_err(sql)?;
             if owner == Some(false) {
@@ -854,8 +1070,10 @@ impl SqliteMailStore {
             }
             if owner.is_none() {
                 tx.tx().execute(
-                    "INSERT INTO mail_chats(chat_id,peer_key,topic,started_at,kind) VALUES (?1,?2,?3,?4,?5)",
-                    params![chat.id, chat.peer_key, chat.topic, message.received_at,kind],
+                    "INSERT INTO mail_chats(chat_id,peer_key,topic,started_at,kind,my_address,peer_address)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7)",
+                    params![chat.id, peer_key.as_ref(), chat.topic, message.received_at, kind,
+                            chat.addresses.mine, chat.addresses.theirs],
                 ).map_err(sql)?;
             }
             let mailbox = mailbox(tx)?;
@@ -886,7 +1104,7 @@ impl SqliteMailStore {
     ) -> Result<()> {
         line.state = self.with_mail_tx(account, false, &account_id_to_setid(account), |tx| {
             tx.tx().query_row(
-                "UPDATE mail_chat_lines SET state=CASE WHEN state='delivered' THEN state ELSE ?3 END
+                "UPDATE mail_chat_lines SET state=CASE WHEN state IN ('delivered','chatDisabled') THEN state ELSE ?3 END
                  WHERE chat_id=?1 AND seq=?2 AND mine=1 RETURNING state",
                 params![line.chat_id, line.seq, state.as_str()],
                 |row| row.get(0),

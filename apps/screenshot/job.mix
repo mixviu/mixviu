@@ -99,7 +99,8 @@ on job.run
       $over=$a.op=="export" and $a.paths==nil and ($a.replace ?? false) and exists($a.path,{follow_symlinks:false})
       if $over and is_dir($a.path) then raise("FAILED",$a.path.." is a folder") end
       if $a.op=="export" and $a.paths==nil and not $over and exists($a.path,{follow_symlinks:false}) then raise("FAILED",$a.path.." already exists") end
-      $dest={handle:$a.handle,path:$a.path}
+      -- Screenshot's own files, not a Save: a screen can show a password.
+      $dest={handle:$a.handle,path:$a.path,private:contains(["render","copy"],$a.op)}
       if $a.paths!=nil then $dest.paths=$a.paths end
       if $over then $dest.path=path_join(dirname($a.path),".screenshot-"..uuid()..".png") end
       if $over then
@@ -122,7 +123,7 @@ on job.run
     else raise("FAILED","Unknown work operation") end
     if $out.rc==0 and $a.hide and contains(["capture","open"],$out.op) then
       try
-        $rendered=viu_document("export",{handle:$out.handle,path:$a.preview});$out.preview=$a.preview
+        $rendered=viu_document("export",{handle:$out.handle,path:$a.preview,private:true});$out.preview=$a.preview
       catch $message
         $out.preview_error=$message;$out.preview=nil
       end

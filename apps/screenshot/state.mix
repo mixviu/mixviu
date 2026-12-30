@@ -5,8 +5,8 @@ $storage=require("storage.mix")
 fn initial($comp,$folder,$raw)
   $state_dir=$storage.state_directory()
   $raw=$raw ?? path_join($state_dir,"captures")
-  $storage.secure_directory($raw);$storage.prune($raw)
-  return {comp:$comp,folder:$folder ?? $storage.screenshots_directory(),state_dir:$state_dir,raw:$raw,status:"Ready",document:nil,handle:nil,source:nil,saved:nil,capture:nil,capture_file:nil,preview:nil,windows:[],outputs:[],windows_error:nil,busy:false,job:nil,serial:0,own:nil,restore_failed:false,pending:nil,pending_reply:nil,quitting:false,close_after:false,connected:true,look:{scheme:nil,mode:nil,style:nil,decorations:nil,captions:nil},effective:{scheme:"mono",mode:"dark"},keymap:{},ui:{macros_open:false,tool:"arrow",colour:[194,23,37,255],width:4,text:"",text_size:24,zoom:1,pan:{x:0,y:0},mode:"region",delay:0,cursor:false,output:nil,window:nil,dialog:nil,path:"",selected:nil}}
+  $storage.secure_directory($raw)
+  return {comp:$comp,folder:$folder ?? $storage.screenshots_directory(),state_dir:$state_dir,raw:$raw,status:"Ready",document:nil,handle:nil,source:nil,saved:nil,capture:nil,capture_file:nil,preview:nil,revision:0,preview_revision:nil,transfers:{},dragged:$storage.prune($raw),windows:[],outputs:[],windows_error:nil,busy:false,job:nil,serial:0,own:nil,restore_failed:false,pending:nil,pending_reply:nil,quitting:false,close_after:false,connected:true,look:{scheme:nil,mode:nil,style:nil,decorations:nil,captions:nil},effective:{scheme:"mono",mode:"dark"},keymap:{},ui:{macros_open:false,tool:"select",colour:[194,23,37,255],width:4,text:"",text_size:24,zoom:1,pan:{x:0,y:0},mode:"region",delay:0,cursor:false,output:nil,window:nil,dialog:nil,path:"",selected:nil}}
 end
 fn info($s)
   return {schema:"screenshot.v1",app_id:"mix.screenshot",version:"0.1.2",pid:pid(),headless:$s.headless ?? false,connected:$s.connected,comp:$s.comp,busy:$s.busy,job:$s.job,status:$s.status,document:$s.document,source:$s.source,saved:$s.saved,capture:$s.capture,windows:$s.windows,outputs:$s.outputs,windows_error:$s.windows_error,theme:{mode:$s.look.mode,effective:$s.effective},ui:$s.ui}
@@ -21,6 +21,15 @@ fn require_document($s)
 end
 fn clean($s)
   if $s.document!=nil and $s.document.dirty then raise("UNSAVED","save, export or undo the unsaved annotations first") end
+end
+-- The file the drag handle offers: the saved one while it still shows the
+-- picture, else the rendered preview once it has caught up. Nil while the
+-- picture is being drawn.
+fn drag_file($s)
+  if $s.document==nil or ($s.rendering ?? false) then return nil end
+  if $s.saved!=nil and not $s.document.dirty and is_file($s.saved.path) then return $s.saved.path end
+  if $s.preview!=nil and $s.preview_revision==$s.revision then return $s.preview end
+  return nil
 end
 fn path($value)
   if type($value)!="string" then raise("ARGUMENT","expected path") end
@@ -58,14 +67,39 @@ fn export_path($value,$capture_dir=nil)
   end
   return $value
 end
-fn dispose($s)
+-- Count concurrent transfers separately from completed drops. Cancelling a
+-- second drag of the same picture must preserve the first drop.
+fn retain_drop($s,$path)
+  try run_argv_must(["touch","-chm","--",$path])
+  catch $message eprint("Screenshot could not refresh the dropped picture: "..$message) end
+  $s.dragged=concat([$path],filter($s.dragged,fn($p)=$p!=$path))
+  return $s
+end
+fn prune_drops($s)
+  $s.dragged=$storage.retained($s.dragged,concat([$s.preview],keys($s.transfers)))
+  return $s
+end
+fn discard($s,$path)
+  if $path!=nil and not has_key($s.transfers,$path) and not contains($s.dragged,$path) then try remove($path) catch $m end end
+end
+fn retire_preview($s)
+  discard($s,$s.preview);$s.preview=nil
+  return prune_drops($s)
+end
+fn close_document($s)
   if $s.handle!=nil then viu_document("close",{handle:$s.handle}) end
-  if $s.preview!=nil then try remove($s.preview) catch $m end end
   $storage.forget_capture($s.raw,$s.capture_file)
 end
+fn dispose($s)
+  close_document($s)
+  for $path in keys($s.transfers) $s=retain_drop($s,$path) end
+  $s.transfers={}
+  $s=retire_preview($s)
+end
 fn replace_document($s,$handle,$doc,$source,$capture,$raw,$preview)
-  dispose($s)
+  close_document($s)
+  $s=retire_preview($s)
   $s.handle=$handle;$s.document=$doc;$s.source=$source;$s.capture=$capture;$s.capture_file=$raw;$s.saved=nil;$s.preview=$preview
-  $s.ui.selected=nil;$s.ui.zoom=1;$s.ui.pan={x:0,y:0}
+  $s.ui.tool="select";$s.ui.selected=nil;$s.ui.zoom=1;$s.ui.pan={x:0,y:0}
   return $s
 end

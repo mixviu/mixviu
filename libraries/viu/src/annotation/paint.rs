@@ -93,11 +93,15 @@ impl Document {
     /// Publish the render at `path`, never replacing anything there
     /// ([`publish_png`]), as an ordinary file the umask governs.
     pub fn export(&self, path: &Path, face: &Face) -> Result<(), String> {
+        self.export_mode(path, face, PUBLIC)
+    }
+
+    pub(super) fn export_mode(&self, path: &Path, face: &Face, mode: u32) -> Result<(), String> {
         if !path.is_absolute() {
             return Err("export path must be absolute".into());
         }
         let image = self.render(face)?;
-        publish_png(&image, std::iter::once(path.to_path_buf()), PUBLIC).map(|_| ())
+        publish_png(&image, std::iter::once(path.to_path_buf()), mode).map(|_| ())
     }
 }
 

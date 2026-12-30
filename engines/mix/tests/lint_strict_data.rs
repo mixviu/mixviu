@@ -150,6 +150,18 @@ fn amp_scene_envelope_lints_as_strict_data() {
     );
     assert!(!stdout.contains("MIX-E1003"), "stdout:\n{stdout}");
     assert!(out.stderr.is_empty());
+    // `align` is no port of a widget here, and `root` names no widget at all:
+    // lint says that it did not look. Plain data has nothing left out.
+    let left_out = "widgets and ports were not checked";
+    assert!(stdout.contains(left_out), "stdout:\n{stdout}");
+    let data = dir.write("plain.conf.mix", "name: \"panel\"\n");
+    let out = lint(&data);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("validated as strict data"),
+        "stdout:\n{stdout}"
+    );
+    assert!(!stdout.contains(left_out), "stdout:\n{stdout}");
 }
 
 /// A script that writes a scene or a manual page holds the fence in a string.

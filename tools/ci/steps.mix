@@ -15,6 +15,28 @@ fn failed_tests($output)
   return unique($names)
 end
 
+-- A test that panics again while it unwinds aborts its whole binary: libtest
+-- prints neither FAILED nor a failure list, and the tests after it never run.
+-- Kept apart from failed_tests, whose count decides a retry.
+fn aborted_tests($output)
+  $parts = split(re_replace($output, "\\x1b\\[[0-9;]*m", ""), "\nthread caused non-unwinding panic. aborting.")
+  $names = []
+  for $i = 0 to len($parts) - 2
+    -- Another test can panic between the abort's own record and this line, so
+    -- take that record; any panic at all only when there is none.
+    $thread = "(?m)^thread '([^'\n]+)' (?:\\([0-9]+\\) )?panicked at "
+    $threads = re_find($parts[$i], $thread .. "[^\n]*\npanic in a (?:destructor during cleanup|function that cannot unwind)$")
+    if len($threads) == 0 then $threads = re_find($parts[$i], $thread) end
+    if len($threads) > 0 then push($names, $threads[-1].groups[0]) end
+  end
+  return unique($names)
+end
+
+-- The binaries test_pool names as failed; it prefixes what a child prints.
+fn failed_binaries($output)
+  return unique(map(re_find($output, "(?m)^::error::test failed: ([^\n]+)$"), fn($m) = $m.groups[0]))
+end
+
 fn capture_candidate($first, $policy, $report, $other_failed)
   $names = failed_tests($first.stdout)
   -- Require complete libtest evidence; a crash, build error or partial log
@@ -73,7 +95,7 @@ fn execute($state, $argv, $environment = {}, $capture = nil, $timeout = 14400)
   $state.last = {ok: $passed, exit_code: (if $passed then 0 else $first.exit_code ?? 124 end), duration_ms: (monotonic() - $started) * 1000, attempts: $attempts}
   if not $passed then
     $tests = failed_tests($first.stdout)
-    $state.failed = push($state.failed, {label: $label, tests: $tests, rc: $first.exit_code ?? 124})
+    $state.failed = push($state.failed, {label: $label, tests: $tests, aborted: aborted_tests($first.stdout), binaries: failed_binaries($first.stdout), rc: $first.exit_code ?? 124})
     print("::error::step failed (rc " .. to_string($first.exit_code ?? 124) .. "): " .. $label)
     $state.fatal = setup($argv) or (contains($argv, "hooks-markers") and $first.exit_code == 70)
   end
@@ -100,9 +122,11 @@ fn summary($state)
   print("::group::Failed steps and tests (" .. to_string(len($state.failed)) .. " steps)")
   for $failure in $state.failed
     print("FAILED STEP: " .. $failure.label .. " (rc " .. to_string($failure.rc) .. ")")
+    for $binary in $failure.binaries print("  FAILED BINARY: " .. $binary) end
     for $test in $failure.tests print("  FAILED TEST: " .. $test) end
+    for $test in $failure.aborted print("  ABORTED IN: " .. $test .. " (the binary's unfinished tests have no result)") end
   end
   print("::endgroup::")
 end
 
-{execute: execute, summary: summary, failed_tests: failed_tests, capture_candidate: capture_candidate, capture_argv: capture_argv, setup: setup}
+{execute: execute, summary: summary, failed_tests: failed_tests, aborted_tests: aborted_tests, failed_binaries: failed_binaries, capture_candidate: capture_candidate, capture_argv: capture_argv, setup: setup}

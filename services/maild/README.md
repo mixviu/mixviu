@@ -21,6 +21,29 @@ worker; parser nesting tests require the workspace's patched mail-parser.
 
 ## JMAP front doors
 
+The `https://mixviu.ai/jmap/pim` capability advertises `Item/query`.
+It gives one keyset-paged list of mail, chats and events on each requested
+side of the server's `now`. Ahead contains events until they end and held
+sends until they leave. Past contains mail and chats, with events for a
+person or for `show: ["event"]`. An event has one row per side, with the
+occurrence's original local start when the event repeats. An all-day event
+has `start: {date}`. A text search covers mail and chats.
+
+The first page of each side includes a total, capped at 200 for text searches.
+The opaque cursor carries the side, filters and clock for that page. A page
+can have a cursor even if it has fewer rows than requested or no rows. The
+reply includes event index bounds and readiness, push tokens for `Email`,
+`Chat`, `Calendar`, `CalendarEvent` and `EmailSubmission`. The first ahead
+page includes `nextChange` in Unix milliseconds so the client can refresh
+when the earliest ahead event ends.
+Set the account's default calendar zone through `Account/set` with an IANA
+name or `null` to inherit the server zone.
+Held sends use the source Email id for the row and the submission id for
+`held.id`. A Sent copy filed from the snapshot of a destroyed draft has a
+new Email id.
+Mail rows whose previews read only the first 1 MiB carry
+`attachmentsPartial: true` if the attachment list may be incomplete.
+
 Email/set composition from bodyValues supports plain ASCII dot-atom
 `local@domain` addresses, including plus-addressing. Quoted local parts,
 domain literals such as `user@[192.0.2.1]`, and SMTPUTF8/EAI addresses are
@@ -68,6 +91,67 @@ scheme on every proxied JMAP route. maild uses only `X-Forwarded-Host`, and only
 when its HTTPS origin matches this list, for all four session URLs. Other
 headers never select the origin. A missing or unapproved host falls back to
 `base_url`; an empty list (the default) preserves existing session behaviour.
+
+## Local chat addresses
+
+Chat is on by default for each mailbox, and an operator can set `accounts.chat`
+to `false` with `maild.props.set` and `merge=patch`.
+The change takes effect immediately, leaves mail and chat history intact, and
+asks local chat senders in the same chat group to use email.
+Set `accounts.chat` back to `true` to resume chat with new lines.
+
+Two people on one maild can chat using their mailbox addresses or exact,
+enabled aliases that each lead to one local mailbox. A mailbox takes
+precedence when an address is also an alias key. Catch-alls, disabled aliases,
+aliases with several targets and aliases without a local mailbox target get
+the same refusal as an unknown address. A temporary alias store error asks
+the client to retry.
+
+Send a first line with the `https://mixviu.ai/jmap/chat` property of
+`Email/set`. The `from` address is optional and defaults to your mailbox.
+An explicit `from` must belong to your mailbox.
+
+```json
+{
+  "https://mixviu.ai/jmap/chat": {
+    "from": "alice@example.net",
+    "to": "sales@example.org",
+    "lineId": "b0d6724a-6f60-44ae-a199-0b81463eec4b",
+    "text": "Are you free this afternoon?"
+  }
+}
+```
+
+`Chat/lookup` takes the same `to` and optional `from`. Use `topic` and
+`lineId` together to recover a chat after losing the response to its first
+send. A recovery hit uses no slot while the account is below the limit of 30
+lookups per minute. Once the limit is reached, every lookup returns `rateLimit`.
+A standing chat has no topic and belongs to one pair of
+addresses and the mailboxes behind them.
+Writing to `sales@example.org` and to its mailbox starts two standing chats.
+A contact with both addresses can query both in one mixed `Email/query`
+using the chat property's `person` list.
+
+Later lines supply the chat `id`, their own UUID `lineId` and `text`. The
+chat keeps its first addresses in both directions. `Chat/get` gives the
+caller's `myAddress` and the peer's chat address. An alias appears without the
+mailbox's display name. `Chat/lines` gives `from` and `to` on lines in chats
+that use an alias. Mail headers, mixed list rows, sorting, search and
+`Chat/people` also use the chat addresses.
+
+Every send, including a retry, checks that both addresses still lead to the
+same mailboxes and that the domains of both addresses and both mailboxes
+share the sender's `chat_group`. A limited account's recipient list checks the
+address used in the chat. An alias to your own mailbox counts as yourself.
+Removing, disabling or repointing an alias leaves its chat readable. If the
+alias moves to another mailbox, a first line starts a separate chat. Bringing
+back the original mapping restores sending in the old chat. Retry a failed
+line with its original UUID and content. Rate limits, quota and read marks
+belong to the mailboxes.
+
+Group sends and lookups accept mailbox addresses, including between machines. An alias pair cannot be
+promoted to a group. Local pair lookup only resolves targets on this maild,
+so an alias cannot start a chat between machines.
 
 ## Files in chats
 

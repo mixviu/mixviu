@@ -4,7 +4,8 @@
 -- a real one cannot be made to show on one private Bus: a mirror's role, and
 -- a commit landing between daylight's read and its write. It answers
 -- settings.status, settings.get and settings.apply for one profile and
--- appends one line per call to FAKE_LOG ("status", "get", "apply <rc>").
+-- appends one line per call to FAKE_LOG ("status", "get", "apply <rc>"), and
+-- after "status" the instance it was asked for ("instance <name>").
 -- FAKE_ROLE (default authority) is the role settings.status reports;
 -- FAKE_CONFLICTS is how many applies to refuse as conflicts, each one
 -- bumping the revision as another writer's commit would.
@@ -23,6 +24,7 @@ end
 
 on settings.status
   note("status")
+  note("instance " .. to_string($event.args.binding.instance))
   reply(0, json_encode({role: $role, binding: $event.args.binding, revision: to_string($S.revision), status: "current"}))
 end
 

@@ -5,8 +5,6 @@
 //! duplicated between backends.
 
 use frames::draw::plan::frame::{FramePass, plan};
-use frames::draw::plan::tap::{POST_SCENE, TapSubscriptions};
-use graphics::capture::registry::OutputId;
 use smithay::backend::renderer::Bind;
 use smithay::backend::renderer::damage::OutputDamageTracker;
 use smithay::backend::renderer::gles::GlesRenderer;
@@ -45,9 +43,6 @@ pub struct WinitRenderContext {
     pub output: Output,
     pub winit_backend: WinitGraphicsBackend<GlesRenderer>,
     pub damage_tracker: OutputDamageTracker,
-    /// Taps fire only for active subscribers; registry presence IS the
-    /// subscription (set when the capture registry initializes).
-    pub tap_subscriptions: TapSubscriptions,
     /// The windows whose frame callbacks an EMPTY frame owes: sent
     /// by a one-shot timer one refresh later, so a client committing without
     /// damage is paced like a real frame instead of looping on its callback.
@@ -91,7 +86,7 @@ pub fn capture_offscreen(state: &mut Loop, context: &mut WinitRenderContext) {
                 })?
             };
             if recording {
-                recorder::interface::render::bus_window_elements(renderer, &window, scale)
+                recorder::render::bus_window_elements(renderer, &window, scale)
             } else {
                 world::window::draw::frame::scene::capture(renderer, &window, scale)
             }
@@ -387,36 +382,13 @@ fn compose(context: &mut WinitRenderContext, state: &mut Loop) -> ComposedFrame 
     // it, so the nested window occupies the whole host window at any host DPI while the
     // compositor stays at the logical scale-1 output. Under a scale-1 host these are equal.
     let present_size = context.winit_backend.window_size();
-    // Stable capture id for this output — the SAME EDID-derived `OutputId::from_key`
-    // the rim's capture requests use (they key off `active_output()` on every
-    // backend), so entries match on winit too. A hardcoded `OutputId(0)` here never
-    // matched the request's keyed id → capture silently produced nothing.
-    let capture_output = OutputId::from_key(&world::state::output_key(&context.output));
-
     let (gles_renderer, mut gles_framebuffer) = context.winit_backend.bind().unwrap();
-
-    // The capture registry is created by the scene's GPU phase, never built
-    // mid-render here. Its tap subscription lives on
-    // this backend's render context (created during render), so subscribe exactly
-    // once here: registry presence IS the tap.
-    if state
-        .inner
-        .kernel
-        .get(&world::driver::capture::base::CAPTURE_REGISTRY)
-        .is_some()
-        && !context.tap_subscriptions.is_active(POST_SCENE)
-    {
-        context.tap_subscriptions.subscribe(POST_SCENE);
-        info!("winit: POST_SCENE tap subscribed");
-    }
 
     // The compositor decides what this frame contains. The session-lock and
     // picker passes are not part of this plan; the renderer keeps its default
     // (no-bundle) facts.
     let frame_plan = plan(&state.inner.status);
     let render_scene = frame_plan.has_pass(FramePass::Scene);
-    let tap_post_scene =
-        frame_plan.has_tap(POST_SCENE) && context.tap_subscriptions.is_active(POST_SCENE);
 
     let mut visible_window: Vec<Window> = Vec::new();
     if render_scene {
@@ -563,41 +535,6 @@ fn compose(context: &mut WinitRenderContext, state: &mut Loop) -> ComposedFrame 
                 &context.output,
                 damage.as_deref(),
             ));
-
-            // Post-scene tap (GLES winit path). Window/world targets render
-            // their windows into the entry (off-screen capable, chrome-free);
-            // screen/full-screen targets blit the framebuffer.
-            if tap_post_scene {
-                if let Some(job) = recorder::interface::render::window_render_job(state) {
-                    if let Some(mut dmabuf) = state
-                        .inner
-                        .kernel
-                        .get(&world::driver::capture::base::CAPTURE_REGISTRY)
-                        .as_ref()
-                        .and_then(|r| r.entry_dmabuf(job.entry_id))
-                    {
-                        recorder::interface::render::draw_windows_into(
-                            gles_renderer,
-                            &mut dmabuf,
-                            job.size,
-                            &job.windows,
-                            job.scale,
-                        );
-                    }
-                } else if let Some(registry) = &mut state
-                    .inner
-                    .kernel
-                    .get(&world::driver::capture::base::CAPTURE_REGISTRY)
-                {
-                    registry.tick(
-                        state.inner.environment.gpu.as_str(),
-                        gles_renderer,
-                        capture_output,
-                        &gles_framebuffer,
-                        monitor_size,
-                    );
-                }
-            }
         }
     }
 

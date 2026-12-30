@@ -83,6 +83,71 @@ fn with_files(to: &str, text: &str, files: &[&Value]) -> Value {
 }
 
 #[tokio::test]
+async fn chat_with_files_rechecks_both_mailboxes_after_pinning() {
+    for (change, error) in [
+        ("recipient lock", "forbiddenToSend"),
+        ("sender allowlist", "forbiddenToSend"),
+        ("recipient key", "forbiddenToSend"),
+        ("sender quota", "overQuota"),
+        ("recipient quota", "failed"),
+        ("chat group", "forbiddenToSend"),
+    ] {
+        let s = Shared::new().await;
+        let f = &s.f;
+        let file = s.upload(f.alice, "file.txt", b"file").await;
+        let gate = s.stand.gate.lock().await;
+        s.stand.state.lock().unwrap().block_pin = Some(s.owner(f.bob));
+        let race = async {
+            while s.stand.state.lock().unwrap().block_pin.is_some() {
+                tokio::task::yield_now().await;
+            }
+            match change {
+                "sender quota" => f.update_quota(f.alice, 1),
+                "recipient quota" => f.update_quota(f.bob, 1),
+                "chat group" => f.set_group("example.com", "").await.unwrap(),
+                _ => {
+                    let (sql, account) = match change {
+                        "recipient lock" => {
+                            ("UPDATE accounts SET password='!unused' WHERE id=?1", f.bob)
+                        }
+                        "sender allowlist" => (
+                            "UPDATE accounts SET allowed_recipients='[]' WHERE id=?1",
+                            f.alice,
+                        ),
+                        "recipient key" => {
+                            ("UPDATE accounts SET chat_key='changed' WHERE id=?1", f.bob)
+                        }
+                        _ => unreachable!(),
+                    };
+                    f.db.conn.lock().unwrap().execute(sql, [account]).unwrap();
+                }
+            }
+            drop(gate);
+        };
+        let request = json!({(PROPERTY):with_files(BOB, "first", &[&file])});
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(f.request(f.alice, request), race)
+        })
+        .await
+        .unwrap();
+        if error == "failed" {
+            assert_eq!(
+                result["created"]["line"]["state"], error,
+                "{change}: {result}"
+            );
+            assert_eq!(f.copies(f.alice).len(), 1);
+        } else {
+            assert_eq!(
+                result["notCreated"]["line"]["type"], error,
+                "{change}: {result}"
+            );
+            assert!(f.copies(f.alice).is_empty());
+        }
+        assert!(f.copies(f.bob).is_empty());
+    }
+}
+
+#[tokio::test]
 async fn a_line_with_a_file_and_no_text_is_sent_and_found_by_its_name() {
     let s = Shared::new().await;
     let f = &s.f;

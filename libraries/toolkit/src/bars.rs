@@ -2,15 +2,15 @@
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The window's bars (chrome specification §2.6, §3.9): the options bar
 //! under the title bar, the status bar, the tool bar and the icon rail, all
-//! in the `chrome` role, with their `separator` edges, and the dividers
-//! drawn inside bars.
+//! in the `chrome` role, and the gaps that group controls inside bars. Bars
+//! have no edge rules: space sets them apart from the window's content.
 //!
-//! | bar | Legacy Pro | House / Studio / Classic | edges |
-//! |---|---|---|---|
-//! | options bar (height) | 36 | 42 | top and bottom |
-//! | status bar (height) | 24 | 30 | top |
-//! | tool bar (width) | 40 | 50 | right (Pro only) |
-//! | icon rail (width) | 40 | 50 | one 6 pt left of its left edge |
+//! | bar | Legacy Pro | House / Studio / Classic |
+//! |---|---|---|
+//! | options bar (height) | 36 | 42 |
+//! | status bar (height) | 24 | 30 |
+//! | tool bar (width) | 40 | 50 |
+//! | icon rail (width) | 40 | 50 |
 //!
 //! Each is an egui panel of exact size, so call them in egui's panel order:
 //! after the title bar and before the central panel.
@@ -67,20 +67,6 @@ pub fn options<R>(ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> InnerResp
         .show_separator_line(false)
         .frame(frame)
         .show(ui, |ui| {
-            let r = ui.max_rect().expand2(vec2(
-                f32::from(crate::chrome::Chrome::of(ui.ctx()).style.bars_bar_inset as i8),
-                0.0,
-            ));
-            rule(
-                ui,
-                pos2(r.left(), r.top() + 0.5),
-                pos2(r.right(), r.top() + 0.5),
-            );
-            rule(
-                ui,
-                pos2(r.left(), r.bottom() - 0.5),
-                pos2(r.right(), r.bottom() - 0.5),
-            );
             ui.with_layout(Layout::left_to_right(Align::Center), contents)
                 .inner
         })
@@ -101,15 +87,6 @@ pub fn status<R>(ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> InnerRespo
         .show_separator_line(false)
         .frame(frame)
         .show(ui, |ui| {
-            let r = ui.max_rect().expand2(vec2(
-                f32::from(crate::chrome::Chrome::of(ui.ctx()).style.bars_bar_inset as i8),
-                0.0,
-            ));
-            rule(
-                ui,
-                pos2(r.left(), r.top() + 0.5),
-                pos2(r.right(), r.top() + 0.5),
-            );
             ui.with_layout(Layout::left_to_right(Align::Center), contents)
                 .inner
         })
@@ -151,18 +128,6 @@ pub fn rail<R>(ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> InnerRespons
         .show_separator_line(false)
         .frame(frame)
         .show(ui, |ui| {
-            let r = ui.max_rect().expand(f32::from(inset));
-            rule(
-                ui,
-                pos2(
-                    r.left() - crate::chrome::Chrome::of(ui.ctx()).style.bars_rail_rule as f32,
-                    r.top(),
-                ),
-                pos2(
-                    r.left() - crate::chrome::Chrome::of(ui.ctx()).style.bars_rail_rule as f32,
-                    r.bottom(),
-                ),
-            );
             ui.with_layout(Layout::top_down(Align::Center), contents)
                 .inner
         })
@@ -196,40 +161,23 @@ pub fn dock_frame(ctx: &egui::Context) -> Frame {
         .inner_margin(Margin::same(chrome.metrics.dock_margin as i8))
 }
 
-/// A vertical divider in a bar: a 9 pt slot with a centred 1 pt
-/// `separator` line `height` tall ([`DIVIDER_HEIGHT`] in the options bar).
+/// The gap between two groups of controls in a bar: a 9 pt slot `height`
+/// tall ([`DIVIDER_HEIGHT`] in the options bar), with nothing painted in it.
 pub fn divider(ui: &mut Ui, height: f32) {
-    let (rect, _) = ui.allocate_exact_size(
+    ui.allocate_exact_size(
         vec2(
             crate::chrome::Chrome::of(ui.ctx()).style.divider_slot as f32,
             height,
         ),
         Sense::hover(),
     );
-    let x = ui.painter().round_to_pixel_center(rect.center().x);
-    ui.painter().vline(
-        x,
-        rect.y_range(),
-        Stroke::new(
-            Chrome::of(ui.ctx()).style.hairline_width as f32,
-            Chrome::of(ui.ctx()).palette.separator,
-        ),
-    );
 }
 
-/// A full-width 1 pt `separator` hairline.
+/// A full-width 1 pt section break. It paints nothing: the item spacing on
+/// each side of it is what sets the sections apart.
 pub fn hairline(ui: &mut Ui) -> Rect {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-    let y = ui.painter().round_to_pixel_center(rect.center().y);
-    ui.painter().hline(
-        rect.x_range(),
-        y,
-        Stroke::new(
-            Chrome::of(ui.ctx()).style.hairline_width as f32,
-            Chrome::of(ui.ctx()).palette.separator,
-        ),
-    );
-    rect
+    ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover())
+        .0
 }
 
 /// The installed value of the former `ROW_GAP` constant.

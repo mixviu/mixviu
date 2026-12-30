@@ -189,13 +189,13 @@ fn overtaken()
   drop_icons()
   return {ok: true, rc: 0, value: {path: "/icons/old/calc.svg"}}
 end
-check(icon_path("calc") == "/icons/old/calc.svg" and len(keys($state.icons)) == 0, "an answer from before the icons were dropped is not kept")
+check(deep_eq(icon_path("calc"), {path: "/icons/old/calc.svg", missed: false}) and len(keys($state.icons)) == 0, "an answer from before the icons were dropped is not kept")
 $r.call = fn($t, $c, $a) = {ok: false, rc: 21, value: {}}
-check(icon_path("calc") == "" and len(keys($state.icons)) == 0, "a call that failed is asked again")
+check(deep_eq(icon_path("calc"), {path: "", missed: true}) and len(keys($state.icons)) == 0, "a call that failed is asked again")
 $r.call = fn($t, $c, $a) = {ok: true, rc: 0, value: {}}
-check(icon_path("calc") == "" and len(keys($state.icons)) == 0, "an answer without a path is asked again")
-$r.call = fn($t, $c, $a) = {ok: false, rc: 14, value: {error: "not_found"}}
-check(icon_path("calc") == "" and len(keys($state.icons)) == 1, "an icon that is not there is asked for once")
+check(deep_eq(icon_path("calc"), {path: "", missed: true}) and len(keys($state.icons)) == 0, "an answer without a path is asked again")
+$r.call = fn($t, $c, $a) = {ok: false, rc: 21, value: {error_code: "upstream_refused", context: {rc: 14, reply: "not_found"}}}
+check(deep_eq(icon_path("calc"), {path: "", missed: false}) and len(keys($state.icons)) == 0, "an icon that is not there is no failure, and can still arrive")
 $r.call = $good
 -- The loader can be ready later than the launcher, with the panel open already.
 $r.ensure_ready = fn($c, $was) = true

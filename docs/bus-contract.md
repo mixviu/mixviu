@@ -29,7 +29,8 @@ Every service answers two protocol commands:
 - `HELP` returns a JSON list of command descriptors
   `{name, args, description, read_only}`. `HELP` itself comes first, and
   every served command follows once, in a stable order. `read_only` is true
-  exactly for queries.
+  exactly for commands the service declares as queries; false also covers
+  "not declared".
 - `app.describe` returns the same list, unless the service documents a richer
   describe object.
 
@@ -112,6 +113,9 @@ published. The event body (version 2) is:
 - `dropped`: how many events were lost to a full queue since the last one.
 
 A watcher sees the same stream whether a person clicked or an agent called.
+
+For `remote.action.executed`, `params` and `result` are always empty
+objects. File names, paths and peer details stay in authorised RPC replies.
 
 ## 6. Bus history
 

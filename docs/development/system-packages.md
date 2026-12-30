@@ -127,11 +127,7 @@ explicitly admitted in the [foreign-code policy](../../tools/foreign.conf.mix).
 by default; its `asm` feature also enables encoder assembly. These are
 bundled assembly builds, so no system `libaom` or `libdav1d-dev` is needed.
 
-The default `viud` does not need FFmpeg. Its opt-in `capture-ffmpeg` feature
-has separate libav 8.x requirements: the graphics
-[`build.rs`](../../engines/viud/crates/graphics/build.rs) probes `libavutil`,
-`libavcodec`, `libavformat`, `libavfilter` and `libswscale` only when that
-feature is enabled. The tables above do not cover that optional path.
+`viud` does not need FFmpeg.
 
 Use the repository's [test recipe](../../tools/ci.mix) rather than a single
 workspace-wide Cargo invocation. Installing libraries does not provide GPU,

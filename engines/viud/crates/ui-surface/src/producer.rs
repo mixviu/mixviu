@@ -7,14 +7,6 @@ use smithay::backend::renderer::{element::Id, gles::GlesRenderer, utils::CommitC
 use smithay::utils::{Physical, Point, Size};
 use std::time::Instant;
 pub trait UiProducer {
-    fn capture_setup(&self) -> Option<crate::capture::CaptureSetup> {
-        None
-    }
-    fn capture_save_choice(&self) -> Option<crate::capture::SaveChoice> {
-        None
-    }
-    fn capture_message(&mut self, _message: crate::capture::CaptureMessage) {}
-
     fn handle_id(&self) -> HandleId;
     fn smithay_id(&self) -> Id;
     fn commit(&self) -> CommitCounter;

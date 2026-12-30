@@ -109,6 +109,7 @@ fn scenes(scales: &[f32], mut check: impl FnMut(&str, f32, &SceneUi, egui::FullO
 #[test]
 fn shell_button_default_geometry() {
     use sha2::{Digest, Sha256};
+    let mut moved = Vec::new();
     scenes(&[1.], |name, _, scene, output| {
         let mut hash = Sha256::new();
         for item in &scene.layout().placed {
@@ -125,8 +126,9 @@ fn shell_button_default_geometry() {
         }
         // All placed edges and painted text origins on 0d34a36f0, in draw order.
         let expected = match name {
-            "toast" => "31ec0d71b66b79330040c258e1954c2005c8d3fcb4a8c402256728ce474f12a3",
-            "notes" => "fbc610ecdf3d606ce800acd6407fda8234909eced873d2d83af30bedd1fb6b2a",
+            // Both cards are inset by the collection padding, 10 instead of 6.
+            "toast" => "ee9d3de26b637a6f7f53bcf6b5b1297458e8d20875717030ea7b85d3e096541a",
+            "notes" => "9e7a1a578f1c283e3016e025a3bb5977e5feab21f4d4b33c4b2754892d4e9eb0",
             "volume" => "9226836fdf6b1918bef3751201fa24c31abc2271d46d786b8fe192dd487a9cce",
             "calendar" => "8c29582f932fcb8331b21a3a894eba4f36706c8fabd4e267cd1fe7430f038d08",
             "workspace-rename" => {
@@ -139,8 +141,12 @@ fn shell_button_default_geometry() {
             "fork" => "6222a27e46dc52396324e7ac62c87f91ed678e3deba03f9b63d6687555094568",
             _ => unreachable!(),
         };
-        assert_eq!(format!("{:x}", hash.finalize()), expected, "{name}");
+        let hash = format!("{:x}", hash.finalize());
+        if hash != expected {
+            moved.push(format!("{name}: {hash}"));
+        }
     });
+    assert!(moved.is_empty(), "{moved:#?}");
 }
 
 #[test]

@@ -142,6 +142,9 @@ for $case in [
   same($op .. " missing", $s.evaluate($c, {a: {}}, nil, $stored), {matched: false, stored: $stored, dirty: false})
   same($op .. " wrong type", $s.evaluate($c, {a: {b: $case[4]}}, nil, $stored).matched, false)
   same($op .. " object", $s.evaluate($c, {a: {b: {}}}, nil, $stored).matched, false)
+  for $outside in [-9007199254740994, 9007199254740994]
+    same($op .. " outside +/-2^53", $s.evaluate($c, {a: {b: $outside}}, nil, $stored).matched, false)
+  end
 end
 $event = {folder: "inbox", counts: {unread: 1}}
 $first = $s.evaluate($mail_check, $event, "one", {})
@@ -242,6 +245,7 @@ for $case in [["9", "10", "newer"], ["10", "9", "ignore"], ["9", "9", "ignore"],
     merge($body, {revision: $case[1]})), $case[2])
 end
 same("new incarnation", $s.freshness($body, merge($body, {incarnation: "two"})), "read again")
+same("non-text revision", $s.freshness($body, merge($body, {revision: 42})), "ignore")
 $reordered = {revision: "10", incarnation: "one", values: merge({"scouts.new-mail.title": "New mail"}, $body.values)}
 $reordered.values["scouts.new-mail.check"] = {when: $mail_check.when, kind: "match"}
 same("reordered body", $s.difference($body, $reordered), {added: [], changed: [], removed: []})

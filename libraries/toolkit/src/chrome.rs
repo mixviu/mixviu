@@ -244,6 +244,11 @@ impl Palette {
         }
     }
 
+    /// The fill of a resting field, button or chip ([`well`]).
+    pub fn well(&self) -> Color32 {
+        well(self.field, self.chrome, self.text)
+    }
+
     /// The 1 pt stroke of every widget state (§1.4): a bevelled style draws
     /// its dark bevel edge (authored as `text_dim`) where the others draw
     /// the role.
@@ -449,6 +454,8 @@ pub struct Chrome {
     /// The installed design mode. egui's contrast base can differ (Pro Light
     /// has grey chrome), so it cannot identify the window's mode choice.
     pub mode: Mode,
+    /// High contrast keeps the outlines that the house look leaves out.
+    pub high_contrast: bool,
     /// Interface font ratio; at 1.0 controls retain their authored geometry.
     pub interface_size_scale: f32,
     /// The forms the chrome takes (the theme's style).
@@ -509,6 +516,7 @@ impl Chrome {
         let metrics = Metrics::of(&style);
         Self {
             mode: theme.mode(),
+            high_contrast: theme.contrast() == design::Contrast::High,
             interface_size_scale: theme.interface_size_scale(),
             style,
             palette,
@@ -550,6 +558,7 @@ impl Chrome {
                 } else {
                     Mode::Light
                 },
+                high_contrast: false,
                 interface_size_scale: 1.0,
                 style: tokens,
                 palette: Palette::from_visuals(&style.visuals),
@@ -646,6 +655,21 @@ pub fn style(theme: &Theme) -> Style {
     style
 }
 
+/// How much of the ink a resting control's fill takes.
+const WELL_ALPHA: f32 = 0.12;
+
+/// The fill of a resting control. The house `control` role is the window's own
+/// surface, so without an outline the control would vanish: a wash of the ink
+/// shows on the window and on a card alike, in light and dark. A theme that
+/// gives controls their own colour keeps it.
+pub fn well(control: Color32, surface: Color32, ink: Color32) -> Color32 {
+    if control == surface {
+        ink.gamma_multiply(WELL_ALPHA)
+    } else {
+        control
+    }
+}
+
 /// The colours of chrome widgets (§1.5).
 pub(crate) fn visuals(theme: &Theme, chrome: &Chrome) -> Visuals {
     let (style, p, m) = (&chrome.style, &chrome.palette, &chrome.metrics);
@@ -678,7 +702,8 @@ pub(crate) fn visuals(theme: &Theme, chrome: &Chrome) -> Visuals {
         (
             &mut w.noninteractive,
             p.card,
-            Stroke::new(style.hairline_width as f32, p.separator),
+            // No separators: the role keeps its colour and paints nothing.
+            Stroke::new(0.0, p.separator),
             p.text,
         ),
         (&mut w.inactive, p.field, stroke(p.field_border), p.text),
@@ -693,6 +718,12 @@ pub(crate) fn visuals(theme: &Theme, chrome: &Chrome) -> Visuals {
         state.fg_stroke.color = text;
         state.corner_radius = radius;
         state.expansion = 0.0;
+    }
+    w.inactive.weak_bg_fill = p.well();
+    if !chrome.high_contrast {
+        for state in [&mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
+            state.bg_stroke.width = 0.0;
+        }
     }
     v.window_corner_radius = CornerRadius::same(m.radius_lg);
     v.menu_corner_radius = CornerRadius::same(m.radius);
@@ -729,6 +760,50 @@ mod tests {
     include!("s7_visual_tests.rs");
 
     #[test]
+    fn a_resting_control_takes_a_fixed_wash_of_the_ink() {
+        let surface = Color32::from_rgb(40, 50, 60);
+        assert_eq!(
+            well(surface, surface, Color32::WHITE),
+            Color32::from_rgba_premultiplied(31, 31, 31, 31)
+        );
+        let own = Color32::from_rgb(41, 50, 60);
+        assert_eq!(well(own, surface, Color32::WHITE), own);
+    }
+
+    #[test]
+    fn a_resting_control_shows_without_an_outline_in_every_scheme() {
+        let light = |c: Color32| {
+            let c = egui::Rgba::from(c);
+            0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b() + 0.05
+        };
+        let ratio = |a, b| {
+            let (a, b) = (light(a), light(b));
+            a.max(b) / a.min(b)
+        };
+        for scheme in Scheme::REVISION_ONE {
+            for mode in [Mode::Light, Mode::Dark] {
+                let theme = Theme::for_context(DesignContext {
+                    scheme,
+                    mode,
+                    ..Default::default()
+                });
+                let p = Chrome::for_theme(&theme).palette;
+                let drawn = p.chrome.blend(p.well());
+                assert!(ratio(drawn, p.chrome) >= 1.2, "{scheme:?} {mode:?} fill");
+                assert!(ratio(p.text, drawn) >= 4.5, "{scheme:?} {mode:?} ink");
+                // The left-hand panel: the selected row and the labels show.
+                let [r, g, b, _] = design::seeds::derived_theme(theme.context())
+                    .sidebar()
+                    .to_srgba8();
+                let panel = Color32::from_rgb(r, g, b);
+                let row = panel.blend(p.menu_highlight);
+                assert!(ratio(row, panel) >= 1.19, "{scheme:?} {mode:?} row");
+                assert!(ratio(p.text, panel) >= 4.5, "{scheme:?} {mode:?} label");
+            }
+        }
+    }
+
+    #[test]
     fn s7_role_look_equality_preflight() {
         for scheme in Scheme::REVISION_ONE {
             for mode in Mode::ALL {
@@ -738,13 +813,15 @@ mod tests {
                     style: Some(design::Style::Adwaita),
                     ..Default::default()
                 });
-                assert_house_colours(
-                    "toolkit",
-                    scheme,
-                    mode,
-                    visual_colours(&crate::style::visuals(&theme)),
-                );
                 let p = Chrome::for_theme(&theme).palette;
+                let mut colours = visual_colours(&crate::style::visuals(&theme));
+                // A resting control's fill is the well, no longer the role.
+                assert_eq!(
+                    colours.insert("inactive.weak_bg_fill".into(), p.field.to_array()),
+                    Some(p.well().to_array()),
+                    "{scheme:?} {mode:?}"
+                );
+                assert_house_colours("toolkit", scheme, mode, colours);
                 let baseline = house_colours("viu", scheme, mode);
                 let palette = Palette::ROLES
                     .iter()

@@ -3,6 +3,10 @@
 
 //! JMAP server (RFC 8620 + 8621).
 
+mod account_settings;
+mod item;
+#[cfg(all(test, not(debug_assertions)))]
+pub(crate) use item::benchmark::page_plan as item_query_page_plan;
 pub mod calendar;
 pub(crate) mod chat;
 pub mod contact;
@@ -160,12 +164,17 @@ impl StateChannels {
             (streams.legacy.clone(), streams.chat.clone())
         };
         let mut delivered = 0;
-        if !change.changed.is_empty()
+        if change.changed.keys().any(|kind| kind != "Chat")
             && let Some(legacy) = legacy
         {
             let state = StateChange {
                 account_id: change.account_id,
-                changed: change.changed.clone(),
+                changed: change
+                    .changed
+                    .iter()
+                    .filter(|(kind, _)| *kind != "Chat")
+                    .map(|(kind, state)| (kind.clone(), state.clone()))
+                    .collect(),
                 chat: Vec::new(),
                 only_chat: false,
             };
@@ -228,7 +237,8 @@ pub async fn session(State(state): State<Arc<AppState>>, headers: HeaderMap) -> 
     };
     let may_send_chat = session_chat_permission(&state, &account).await;
     let base_url = session_base_url(&state, &headers);
-    let mut session = session_document(account_id, account.email, base_url, may_send_chat);
+    let people = session_people(&state, account_id).await;
+    let mut session = session_document(account_id, account.email, base_url, may_send_chat, people);
     // Live advice like the sending policy, so not in the state token either.
     if let Some(files) = state.mailstore.files()
         && files.offered().await
@@ -241,23 +251,54 @@ pub async fn session(State(state): State<Arc<AppState>>, headers: HeaderMap) -> 
     Json(session).into_response()
 }
 
-async fn session_chat_permission(state: &AppState, account: &db::account::Account) -> bool {
-    if account.password.starts_with('!') {
-        return false;
-    }
-    chat::may_send(&state.domains_runtime, &account.email)
+/// Whether `Chat/people` answers for this account: not until its old mail is indexed.
+async fn session_people(state: &AppState, account_id: i32) -> bool {
+    let store = state.mailstore.clone();
+    tokio::task::spawn_blocking(move || store.people_ready(account_id))
         .await
-        .unwrap_or_else(|error| {
-            tracing::warn!(account = account.id, %error, "chat session permission unavailable");
-            false
-        })
+        .unwrap_or(false)
+}
+
+async fn session_chat_permission(state: &AppState, account: &db::account::Account) -> Option<bool> {
+    match chat::ChatAccess::for_mailbox(account.password.starts_with('!'), account.chat) {
+        chat::ChatAccess::Off => return None,
+        chat::ChatAccess::Locked => return Some(false),
+        chat::ChatAccess::Open => {}
+    }
+    Some(
+        chat::may_send(&state.domains_runtime, &account.email)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(account = account.id, %error, "chat session permission unavailable");
+                false
+            }),
+    )
 }
 
 fn session_document(
     account_id: i32,
     username: String,
     base_url: &str,
-    may_send_chat: bool,
+    may_send_chat: Option<bool>,
+    people: bool,
+) -> Session {
+    session_document_at(
+        account_id,
+        username,
+        base_url,
+        may_send_chat,
+        people,
+        datetime::Utc::now().timestamp(),
+    )
+}
+
+fn session_document_at(
+    account_id: i32,
+    username: String,
+    base_url: &str,
+    may_send_chat: Option<bool>,
+    people: bool,
+    now: i64,
 ) -> Session {
     let acct = account_id.to_string();
     let mut capabilities = HashMap::new();
@@ -279,7 +320,9 @@ fn session_document(
     capabilities.insert(CAPABILITY_CONTACTS.into(), serde_json::json!({}));
     capabilities.insert(CAPABILITY_PIM.into(), serde_json::json!({}));
     capabilities.insert(CAPABILITY_MIME_LIMITS.into(), serde_json::json!({}));
-    capabilities.insert(chat::PROPERTY.into(), serde_json::json!({"version":1}));
+    if may_send_chat.is_some() {
+        capabilities.insert(chat::PROPERTY.into(), serde_json::json!({"version":1}));
+    }
 
     let mut account_caps = HashMap::new();
     account_caps.insert(
@@ -296,8 +339,13 @@ fn session_document(
     account_caps.insert(
         CAPABILITY_SUBMISSION.into(),
         serde_json::json!({
-            "maxDelayedSend": 0,
-            "submissionExtensions": {},
+            "maxDelayedSend": submission::scheduled::MAX_DELAY,
+            "submissionExtensions": {"FUTURERELEASE": [
+                submission::scheduled::MAX_DELAY.to_string(),
+                submission::scheduled::utc_date(
+                    (now + submission::scheduled::MAX_DELAY).div_euclid(86_400) * 86_400_000
+                ),
+            ]},
         }),
     );
     account_caps.insert(
@@ -305,6 +353,15 @@ fn session_document(
         serde_json::json!({
             "maxSizeContactCard": db::contact::MAX_CARD_BYTES,
             "maxSizeContactMedia": contact_card::MAX_MEDIA_BYTES,
+            "maxSizeCalendarItem": davproto::ical::MAX_ITEM_BYTES,
+            "maxCalendarComponents": davproto::ical::MAX_COMPONENTS,
+            "maxCalendarGuests": davproto::ical::MAX_GUESTS,
+            "maxCalendarAlarms": davproto::ical::MAX_ALARMS,
+            "maxCalendarRecurrenceDates": davproto::ical::MAX_RECURRENCE_DATES,
+            "maxCalendarOccurrences": crate::calendar_occurrence::MAX_OCCURRENCES,
+            "itemQuery": true,
+            "maxItemQueryLimit": item::MAX_ROWS,
+            "maxItemQueryPeople": item::MAX_PEOPLE,
         }),
     );
     account_caps.insert(
@@ -315,7 +372,18 @@ fn session_document(
         }),
     );
     account_caps.insert(CAPABILITY_MIME_LIMITS.into(), serde_json::json!({}));
-    account_caps.insert(chat::PROPERTY.into(), serde_json::json!({"maySend":false}));
+    // `maySend` is always false here, as the state below must not depend on it.
+    // `people` is in the state: a client learns from it that the index of old mail is done.
+    let chat_caps = |may_send: bool| {
+        let mut caps = serde_json::json!({"maySend":may_send,"groupMembers":chat::GROUP_MEMBERS});
+        if people {
+            caps["people"] = serde_json::json!(true);
+        }
+        caps
+    };
+    if may_send_chat.is_some() {
+        account_caps.insert(chat::PROPERTY.into(), chat_caps(false));
+    }
 
     let mut accounts = HashMap::new();
     accounts.insert(
@@ -337,14 +405,13 @@ fn session_document(
     // Sending policy is live advice on the session resource. API replies
     // use the same state token without consulting domain settings.
     let state_val = session_state(&username, &accounts, &capabilities);
-    accounts
-        .get_mut(&acct)
-        .expect("the session account was inserted above")
-        .account_capabilities
-        .insert(
-            chat::PROPERTY.into(),
-            serde_json::json!({"maySend":may_send_chat,"groupMembers":chat::GROUP_MEMBERS}),
-        );
+    if let Some(may_send_chat) = may_send_chat {
+        accounts
+            .get_mut(&acct)
+            .expect("the session account was inserted above")
+            .account_capabilities
+            .insert(chat::PROPERTY.into(), chat_caps(may_send_chat));
+    }
 
     Session {
         capabilities,
@@ -361,6 +428,39 @@ fn session_document(
         ),
         state: state_val,
     }
+}
+
+#[cfg(test)]
+#[test]
+fn future_release_session_state_is_stable_within_utc_day() {
+    let now = 1_800_000_001;
+    let first = session_document_at(
+        1,
+        "alice@example.com".into(),
+        "https://example.com",
+        Some(false),
+        false,
+        now,
+    );
+    let second = session_document_at(
+        1,
+        "alice@example.com".into(),
+        "https://example.com",
+        Some(false),
+        false,
+        now + 1,
+    );
+    assert_eq!(first.state, second.state);
+    let caps = &first.accounts["1"].account_capabilities[CAPABILITY_SUBMISSION];
+    let advertised = caps["submissionExtensions"]["FUTURERELEASE"][1]
+        .as_str()
+        .unwrap();
+    let limit = datetime::DateTime::parse_from_rfc3339(advertised)
+        .unwrap()
+        .timestamp();
+    assert_eq!(limit % 86_400, 0);
+    let actual = now + submission::scheduled::MAX_DELAY;
+    assert!(limit <= actual && actual - limit < 86_400);
 }
 
 fn session_state(
@@ -414,7 +514,15 @@ pub async fn api(
         Ok(Some(account)) => account,
         _ => return (StatusCode::INTERNAL_SERVER_ERROR, "account lookup failed").into_response(),
     };
-    let session_state = session_document(account_id, account.email, &state.base_url, false).state;
+    let people = session_people(&state, account_id).await;
+    let session_state = session_document(
+        account_id,
+        account.email,
+        &state.base_url,
+        account.chat.then_some(false),
+        people,
+    )
+    .state;
 
     let mut responses = Vec::new();
     let report_mime_limits = request
@@ -443,7 +551,7 @@ pub async fn api(
             continue;
         }
 
-        let result = match chat_capability(method, &resolved_args, using_chat) {
+        let result = match chat_capability(method, &resolved_args, account.chat, using_chat) {
             Ok(()) => {
                 mutation::call(&state, account_id, method, resolved_args, &mut created_ids).await
             }
@@ -470,7 +578,10 @@ pub async fn api(
                 if (method.ends_with("/set")
                     || method.ends_with("/import")
                     || method == "ContactCard/copy")
-                    && !matches!(method.split('/').next(), Some("Email" | "Mailbox" | "Chat"))
+                    && !matches!(
+                        method.split('/').next(),
+                        Some("Email" | "Mailbox" | "Chat" | "Account")
+                    )
                 {
                     let object_type = match method.split('/').next().unwrap_or("") {
                         "Contact" => "ContactCard",
@@ -503,6 +614,14 @@ pub async fn api(
                 }
             }
             Err(e) => {
+                if let Some(error) = e.downcast_ref::<item::InvalidQuery>() {
+                    responses.push(MethodResponse(
+                        "error".into(),
+                        error.json(),
+                        call_id.clone(),
+                    ));
+                    continue;
+                }
                 // RFC 8620 §3.6.1: method-level errors emit
                 // `["error", err, callId]` — the method name in the
                 // triple is the literal `"error"`, NOT the requesting
@@ -548,8 +667,9 @@ fn chat_capability(
     method: &str,
     args: &serde_json::Value,
     enabled: bool,
+    requested: bool,
 ) -> Result<(), JmapMethodError> {
-    if enabled {
+    if enabled && requested {
         return Ok(());
     }
     if method.starts_with("Chat/") {
@@ -568,7 +688,14 @@ fn chat_capability(
     if argument && matches!(method, "Email/query" | "Mailbox/get" | "Email/set") {
         return Err(JmapMethodError {
             error_type: "invalidArguments".into(),
-            description: Some("Include the chat capability in using.".into()),
+            description: Some(
+                if enabled {
+                    "Include the chat capability in using."
+                } else {
+                    "Chat is turned off for this mailbox."
+                }
+                .into(),
+            ),
         });
     }
     Ok(())
@@ -588,7 +715,10 @@ async fn dispatch(
 ) -> Result<serde_json::Value> {
     match method {
         "Core/echo" => Ok(args),
+        "Account/get" | "Account/set" => account_settings::call(db, account_id, method, args).await,
+        "Item/query" => item::query(db, mailstore, account_id, args).await,
 
+        "Chat/people" => chat::people(db, mailstore, aliases_runtime, account_id, args).await,
         method if method.starts_with("Chat/") => {
             chat::call(db, mailstore, domains_runtime, account_id, method, args).await
         }
@@ -610,6 +740,7 @@ async fn dispatch(
         "Thread/changes" => thread::changes(db, account_id, args).await,
 
         "EmailSubmission/get" => submission::get(db, account_id, args).await,
+        "EmailSubmission/query" => submission::scheduled::query(db, account_id, args).await,
         "EmailSubmission/changes" => submission::changes(db, account_id, args).await,
 
         "Identity/get" => {
@@ -1400,6 +1531,17 @@ fn authenticated_state_stream(
                             }
                         }
                     }
+                    if pending.contains_key("Chat") {
+                        let ms = state.mailstore.clone();
+                        match tokio::task::spawn_blocking(move || ms.item_chat_state(account_id)).await {
+                            Ok(Ok(current)) => { pending.insert("Chat".into(), current.to_string()); }
+                            error => {
+                                history.reason = "state_read";
+                                tracing::warn!(account_id, ?error, "EventSource chat state read failed");
+                                break 'stream;
+                            }
+                        }
+                    }
                     if let Some(delivery) = pending.get("EmailDelivery") {
                         let value = delivery.parse::<u64>().unwrap_or(0);
                         if value <= delivery_high_water { pending.remove("EmailDelivery"); }
@@ -1443,10 +1585,12 @@ fn authenticated_state_stream(
                                     ping_at = tokio::time::Instant::now() + std::time::Duration::from_secs(ping_secs);
                                     yield Ok(Event::default().event("chat").data(serde_json::to_string(&chat).expect("serializable chat event")));
                                 }
-                                if change.only_chat { continue; }
                             }
                             for (kind, new_state) in change.changed {
-                            if !push_type(&kind) || history.types.as_ref().is_some_and(|types| !types.contains(&kind)) { continue; }
+                            if kind == "Chat" {
+                                if !wants_chat { continue; }
+                            } else if !push_type(&kind) || wants_chat && change.only_chat { continue; }
+                            if history.types.as_ref().is_some_and(|types| !types.contains(&kind)) { continue; }
                             // EmailDelivery is a monotonic email-state token from
                             // new-item commits only; moves/flags never add it.
                             let entry = pending.entry(kind.clone()).or_default();
@@ -1483,7 +1627,7 @@ mod push_tests {
     use super::*;
     use tokio_stream::StreamExt;
 
-    fn stream_account(state: &AppState, email: &str) -> i32 {
+    pub(in crate::jmap) fn stream_account(state: &AppState, email: &str) -> i32 {
         state
             .db
             .conn
@@ -1573,7 +1717,7 @@ mod push_tests {
         );
         assert_eq!(
             document["accounts"][account.to_string()]["accountCapabilities"][chat::PROPERTY],
-            json!({"maySend":true,"groupMembers":6})
+            json!({"maySend":true,"groupMembers":6,"people":true})
         );
 
         chat::create(
@@ -1624,8 +1768,18 @@ mod push_tests {
         );
         assert_eq!(
             disabled["accounts"][account.to_string()]["accountCapabilities"][chat::PROPERTY],
-            json!({"maySend":false,"groupMembers":6})
+            json!({"maySend":false,"groupMembers":6,"people":true})
         );
+        // The state covers the group size, so a client sees an upgrade, but not `maySend`.
+        assert_eq!(disabled["state"], document["state"]);
+        let mut visible = json!([
+            disabled["username"],
+            disabled["accounts"],
+            disabled["capabilities"]
+        ]);
+        visible.sort_all_objects();
+        let hash = blake3::hash(visible.to_string().as_bytes()).to_hex();
+        assert_eq!(disabled["state"], hash.as_str());
         for using_chat in [false, true] {
             let using = if using_chat {
                 vec![CAPABILITY_CORE.into(), chat::PROPERTY.into()]
@@ -1669,6 +1823,48 @@ mod push_tests {
             assert!(calls[2][1].get(chat::PROPERTY).is_none());
         }
         assert_eq!(disabled["state"], document["state"]);
+
+        // While old mail is being indexed `people` is not offered. The state says so, in the
+        // session and in every answer, so a client reads the session again when it is done.
+        state
+            .mailstore
+            .mds()
+            .with_set_tx(&crate::mailstore::account_id_to_setid(account), |tx| {
+                tx.tx()
+                    .execute(
+                        "DELETE FROM schema_meta WHERE key='mail_addresses_ready'",
+                        [],
+                    )
+                    .unwrap();
+                Ok(())
+            })
+            .unwrap();
+        let indexing = body(
+            session(State(state.clone()), headers.clone())
+                .await
+                .into_response(),
+        )
+        .await;
+        assert_eq!(
+            indexing["accounts"][account.to_string()]["accountCapabilities"][chat::PROPERTY],
+            json!({"maySend":false,"groupMembers":6})
+        );
+        assert_ne!(indexing["state"], disabled["state"]);
+        let response = body(
+            api(
+                State(state.clone()),
+                headers.clone(),
+                Json(JmapRequest {
+                    using: vec![CAPABILITY_CORE.into()],
+                    method_calls: vec![],
+                    created_ids: None,
+                }),
+            )
+            .await
+            .into_response(),
+        )
+        .await;
+        assert_eq!(response["sessionState"], indexing["state"]);
     }
 
     #[tokio::test]
@@ -1816,10 +2012,18 @@ mod push_tests {
         for kind in ["Email", "Mailbox", "EmailDelivery"] {
             assert!(changed[kind].is_string());
         }
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(325), peer.next())
-                .await
-                .is_err()
+        let wire = next_wire(&mut peer).await;
+        assert!(wire.starts_with("event: state\n"));
+        let frame = event_json(&wire);
+        let changed = frame["changed"][receiver.to_string()].as_object().unwrap();
+        assert_eq!(changed.len(), 1);
+        assert_eq!(
+            changed["Chat"],
+            state
+                .mailstore
+                .item_chat_state(receiver)
+                .unwrap()
+                .to_string()
         );
 
         let store = &state.mailstore;
@@ -2222,6 +2426,7 @@ mod push_tests {
                 id: format!("20000000-0000-4000-8000-{:012x}", n % 200),
                 peer_key: keys[n % 200].clone(),
                 topic: String::new(),
+                addresses: Default::default(),
             };
             store
                 .file_chat_copy(
@@ -2646,7 +2851,8 @@ mod push_tests {
         }
     }
 
-    async fn push_test_runtime() -> (tempfile::TempDir, crate::runtime::BuiltMaild) {
+    pub(in crate::jmap) async fn push_test_runtime()
+    -> (tempfile::TempDir, crate::runtime::BuiltMaild) {
         let dir = tempfile::tempdir().unwrap();
         let path = |s| dir.path().join(s).to_str().unwrap().to_owned();
         let built = crate::runtime::build_runtime(

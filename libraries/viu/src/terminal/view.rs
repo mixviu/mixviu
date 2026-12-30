@@ -2557,17 +2557,27 @@ impl Views {
                 })
             });
         }
+        let high_contrast = toolkit::chrome::Chrome::of(ui.ctx()).high_contrast;
         let ring = if focus_target && p["show_focus"] == true {
-            if p["focus_ring"] == "accent" {
+            let ring = if p["focus_ring"] == "accent" {
                 role("border").lerp_to_gamma(
                     role("accent"),
                     p["focus_strength"].as_f64().unwrap_or(0.25).clamp(0.0, 1.0) as f32,
                 )
             } else {
                 role("border").lerp_to_gamma(role("ink"), 0.25)
+            };
+            // A quiet line: it marks the pane without framing it.
+            if high_contrast {
+                ring
+            } else {
+                body.background.lerp_to_gamma(ring, 0.5)
             }
-        } else {
+        } else if high_contrast {
             role("border")
+        } else {
+            // Only the focused pane of a split has an edge.
+            body.background
         };
         ui.painter().rect_filled(area, 0.0, ring);
         ui.painter().rect_filled(inner, 0.0, body.background);
