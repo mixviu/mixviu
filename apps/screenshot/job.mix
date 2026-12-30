@@ -99,7 +99,8 @@ on job.run
       $over=$a.op=="export" and $a.paths==nil and ($a.replace ?? false) and exists($a.path,{follow_symlinks:false})
       if $over and is_dir($a.path) then raise("FAILED",$a.path.." is a folder") end
       if $a.op=="export" and $a.paths==nil and not $over and exists($a.path,{follow_symlinks:false}) then raise("FAILED",$a.path.." already exists") end
-      $dest={handle:$a.handle,path:$a.path,private:$a.op=="render"}
+      -- Screenshot's own files, not a Save: a screen can show a password.
+      $dest={handle:$a.handle,path:$a.path,private:contains(["render","copy"],$a.op)}
       if $a.paths!=nil then $dest.paths=$a.paths end
       if $over then $dest.path=path_join(dirname($a.path),".screenshot-"..uuid()..".png") end
       if $over then
