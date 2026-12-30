@@ -141,7 +141,10 @@ impl Row {
                         .parse(&bytes)
                         .map(|message| store::MailSummary::from_message(&message))
                 })
-                .unwrap_or_default();
+                .unwrap_or_else(store::MailSummary::unreadable);
+            if summary.attachments_partial() {
+                self.value["attachmentsPartial"] = json!(true);
+            }
             self.value["preview"] = json!(summary.preview);
             self.value["attachments"] = json!(summary.attachments);
         }
@@ -213,4 +216,41 @@ fn capped_mail_preview_marks_partial_attachments() {
     let short = render(1);
     assert!(short.get("attachmentsPartial").is_none());
     assert_eq!(short["attachments"], json!(["photo.jpg", "second.pdf"]));
+}
+
+#[cfg(test)]
+#[test]
+fn attachment_count_and_unreadable_mail_mark_both_projections_partial() {
+    use crate::mailstore::MailStore;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteMailStore::new(
+        std::sync::Arc::new(mds::SqliteCasMds::open(dir.path()).unwrap()),
+        "example.org",
+    );
+    let mut raw = String::from("Subject: Many files\r\nContent-Type: multipart/mixed; boundary=x\r\n\r\n");
+    for n in 0..129 {
+        raw.push_str(&format!("--x\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename={n}.bin\r\n\r\ncontent\r\n"));
+    }
+    raw.push_str("--x--\r\n");
+    let message = mail_parser::MessageParser::default().parse(raw.as_bytes()).unwrap();
+    let summary = store::MailSummary::for_hold(&message);
+    let held = super::held_value(store::HeldRow {
+        id: "mail".into(), submission_id: "held".into(), at: 1, send_at: String::new(),
+        reason: None, recipients: Vec::new(), summary,
+    }).value;
+    assert_eq!(held["attachmentsPartial"], true);
+    assert_eq!(held["attachments"].as_array().unwrap().len(), 128);
+
+    let mut row = Row::new(Kind::Mail, "mail".into(), 1, json!({}));
+    row.blob = Some(store.put_blob(raw.as_bytes()).unwrap());
+    let past = row.with_preview(&store);
+    assert_eq!(past["attachmentsPartial"], true);
+    assert_eq!(past["attachments"], held["attachments"]);
+
+    let mut missing = Row::new(Kind::Mail, "missing".into(), 2, json!({}));
+    missing.blob = Some(mds::blob::from_hex(&"0".repeat(64)).unwrap());
+    let missing = missing.with_preview(&store);
+    assert_eq!(missing["attachmentsPartial"], true);
+    assert_eq!(missing["attachments"], json!([]));
 }

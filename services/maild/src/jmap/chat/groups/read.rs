@@ -25,7 +25,7 @@ pub(in crate::jmap::chat) fn summary(db: &Connection, account: i32, id: &str) ->
         }
     }
     Ok(json!({"members":members,"left":left,"revision":revision,
-        "peer":{"email":null,"name":null,"available":!left && members.len()>1}}))
+        "peer":{"email":null,"name":null,"available":viewer.access.is_open() && !left && members.len()>1}}))
 }
 
 pub(in crate::jmap::chat) fn addresses(

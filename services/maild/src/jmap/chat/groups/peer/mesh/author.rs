@@ -2,6 +2,8 @@
 use super::*;
 use crate::jmap::chat::groups::send::{Args, message};
 
+const HOME_REFUSAL_LIMIT_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+
 pub(super) fn lookup_group(db: &Connection, id: &str) -> Result<Option<Group>> {
     db.query_row(
         "SELECT home,nonce FROM chat_mesh WHERE chat_id=?1",
@@ -372,9 +374,9 @@ impl Home {
             let v = if n == self.local_node()? {
                 self.decide(&b, never, None)?
             } else {
-                let mut stopped = serde_json::from_str::<Value>(&data)?["stopped"]
-                    .as_str()
-                    .map(str::to_owned);
+                let saved: Value = serde_json::from_str(&data)?;
+                let mut first_try = saved["firstTried"].as_i64();
+                let mut stopped = saved["stopped"].as_str().map(str::to_owned);
                 loop {
                     {
                         let mut proc = self.process();
@@ -388,6 +390,18 @@ impl Home {
                     if self.park_proposal(n, account, id) {
                         return Ok(());
                     }
+                    let tried = match first_try {
+                        Some(tried) => tried,
+                        None => {
+                            let tried = now_ms();
+                            self.store.with_mail_tx(account,false,&account_id_to_setid(account),|tx|{
+                                tx.tx().execute("UPDATE mail_chat_mesh SET request=json_set(request,'$.firstTried',?3) WHERE chat_id=?1 AND seq=?2",params![id,seq,tried]).map_err(sql)?;
+                                Ok(())
+                            })?;
+                            first_try = Some(tried);
+                            tried
+                        }
+                    };
                     let cancel = never || stopped.is_some();
                     let body = json!({"kind":"group","group":b.group,"request":b,"orNever":cancel});
                     let result=self.bound(n,"maild.peer.change",body,||Ok((cancel||self.has_item(account,id,seq)?)&&self.store.read_chat(account,|db|db.query_row("SELECT EXISTS(SELECT 1 FROM mail_chat_line_info WHERE chat_id=?1 AND seq=?2 AND revision IS NULL AND reason IS NULL)",params![id,seq],|r|r.get(0)).map_err(sql))?));
@@ -401,11 +415,18 @@ impl Home {
                         }
                         Err(error) => {
                             let code = error.to_string();
-                            if matches!(code.as_str(), "removed" | "notNeighbour") {
+                            let end = match code.as_str() {
+                                "removed" | "notNeighbour" => Some("homeRemovedMayHaveChanged"),
+                                "notAllowed" if now_ms().saturating_sub(tried) >= HOME_REFUSAL_LIMIT_MS => {
+                                    Some("homeRefusedMayHaveChanged")
+                                }
+                                _ => None,
+                            };
+                            if let Some(reason) = end {
                                 break Verdict {
                                     at: At::default(),
                                     to: vec![],
-                                    reason: Some("homeRemovedMayHaveChanged".into()),
+                                    reason: Some(reason.into()),
                                     node: n.into(),
                                 };
                             }
@@ -445,6 +466,8 @@ impl Home {
          let mut reason = json!({"code":code,"node":v.node});
          if code == "homeRemovedMayHaveChanged" {
              reason["message"] = json!(format!("The neighbour connection with {} was removed. That server may already have made the change.", v.node));
+         } else if code == "homeRefusedMayHaveChanged" {
+             reason["message"] = json!(format!("{} still refuses the request after a week. That server may already have made the change.", v.node));
          }
          db.execute("UPDATE mail_chat_line_info SET reason=?3,copies=0 WHERE chat_id=?1 AND seq=?2",params![id,seq,reason.to_string()]).map_err(sql)?;
          progress(db,id,seq)

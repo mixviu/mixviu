@@ -175,9 +175,11 @@ impl Home {
                 return Ok(json!({"state":"later","reason":"rate","at":s.at}));
             }
             let Some(m) = member(&db, "chat_key", bare(to))? else {
-                return Ok(
-                    json!({"state":if removed(&db,bare(to))?{"gone"}else{"later"},"reason":"unknown","at":s.at}),
-                );
+                return Ok(if removed(&db, bare(to))? {
+                    json!({"state":"gone","reason":"gone","at":s.at})
+                } else {
+                    json!({"state":"later","reason":"unknown","at":s.at})
+                });
             };
             (m, s.at)
         };

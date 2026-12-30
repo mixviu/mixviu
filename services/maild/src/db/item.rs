@@ -8,16 +8,31 @@ use mail_parser::MimeHeaders;
 use rusqlite::{Connection, OptionalExtension, named_params, params};
 use serde::{Deserialize, Serialize};
 
+const ATTACHMENT_LIMIT: usize = 128;
+
 #[derive(Debug, Default, Deserialize, Serialize)]
 pub(crate) struct MailSummary {
     pub title: String,
     pub preview: String,
     pub attachments: Vec<String>,
+    #[serde(default)]
+    unreadable: bool,
     #[serde(skip)]
     search_text: String,
 }
 
 impl MailSummary {
+    pub(crate) fn unreadable() -> Self {
+        Self {
+            unreadable: true,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn attachments_partial(&self) -> bool {
+        self.unreadable || self.attachments.len() >= ATTACHMENT_LIMIT
+    }
+
     pub(crate) fn from_message(message: &mail_parser::Message<'_>) -> Self {
         Self::project(message, false)
     }
@@ -44,7 +59,7 @@ impl MailSummary {
             .collect();
         let attachments = message
             .attachments()
-            .take(128)
+            .take(ATTACHMENT_LIMIT)
             .map(|part| {
                 part.attachment_name()
                     .unwrap_or("")
@@ -67,6 +82,7 @@ impl MailSummary {
             title,
             preview,
             attachments,
+            unreadable: false,
             search_text,
         }
     }
@@ -102,7 +118,7 @@ pub(super) fn migrate_held_summaries(conn: &mut Connection) -> Result<()> {
             .as_deref()
             .and_then(|bytes| mail_parser::MessageParser::default().parse(bytes))
             .map(|message| MailSummary::for_hold(&message))
-            .unwrap_or_default();
+            .unwrap_or_else(MailSummary::unreadable);
         write_held_summary(&tx, account, &id, &summary)?;
     }
     tx.commit()?;
@@ -206,7 +222,7 @@ pub(crate) fn held_page(
                 summary: summary
                     .map(|summary| serde_json::from_str(&summary))
                     .transpose()?
-                    .unwrap_or_default(),
+                    .unwrap_or_else(MailSummary::unreadable),
             })
         })
         .collect::<Result<Vec<_>>>()?;

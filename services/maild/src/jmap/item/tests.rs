@@ -21,6 +21,32 @@ fn repeated_mailto_prefixes_use_the_same_address_on_every_page() {
 }
 
 #[test]
+fn mailto_whitespace_is_refused_on_both_pages() {
+    let first = Query::parse(1, json!({"limit":1}), 100).unwrap();
+    let rows = (1..=2)
+        .map(|at| Row::new(Kind::Mail, at.to_string(), at, json!({})))
+        .collect();
+    let page = page(&first, Side::Past, rows, 2, |row| row.value).unwrap();
+    let mut cursor: Cursor = serde_json::from_slice(
+        &URL_SAFE_NO_PAD.decode(page["cursor"].as_str().unwrap()).unwrap(),
+    )
+    .unwrap();
+    for address in ["mailto: a@example.org", "mailto:a @example.org", "mailto:a@example.org "] {
+        cursor.filter.person = vec![address.into()];
+        let next = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&cursor).unwrap());
+        for args in [
+            json!({"person":[address]}),
+            json!({"cursor":page["cursor"],"person":[address]}),
+            json!({"cursor":next}),
+        ] {
+            let error = Query::parse(1, args, 101).err().unwrap();
+            assert_eq!(error.downcast_ref::<InvalidQuery>().unwrap().json(),
+                json!({"type":"invalidArguments","description":"Invalid address","hint":"Use email addresses in person"}));
+        }
+    }
+}
+
+#[test]
 fn query_refuses_misspellings_and_accepts_its_longest_cursors() {
     let error = Query::parse(1, json!({"limt":1}), 1).err().unwrap();
     let response = error.downcast_ref::<InvalidQuery>().unwrap().json();

@@ -221,7 +221,7 @@ impl Home {
                 {
                     if code == "bounds" {
                         body["request"]["seen"]["revision"] = json!(1005);
-                    } else if code != "made" && body["orNever"] != true {
+                    } else if code == "notAllowed" || code != "made" && body["orNever"] != true {
                         return Err(refusal(command, &code));
                     }
                 }

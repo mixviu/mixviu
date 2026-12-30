@@ -4,6 +4,7 @@ use super::*;
 mod aliases;
 mod calls;
 mod changes;
+mod integration;
 mod load;
 mod orders;
 mod quiet;

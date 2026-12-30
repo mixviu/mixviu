@@ -779,6 +779,11 @@ impl HookHandler for AccountsHooks {
             // below can early-return.
             crate::auth::basic::clear_verify_cache();
             let email = ctx.key.key.clone();
+            let chat_enabled = |value: &PropValue| {
+                !matches!(value.as_object().and_then(|fields| fields.get("chat")), Some(PropValue::Bool(false)))
+            };
+            let chat_changed = ctx.old.as_ref().zip(ctx.new.as_ref())
+                .is_some_and(|(old, new)| chat_enabled(old) != chat_enabled(new));
             let db_conn = self.db_conn.clone();
             let mailstore = self.mailstore.clone();
 
@@ -829,6 +834,9 @@ impl HookHandler for AccountsHooks {
                     .map_err(|e| HookError::hook(format!("seed_default_mailboxes: {e}")))?;
                 seed_default_personal_collections(&db_conn, id)
                     .map_err(|e| HookError::hook(format!("seed personal collections: {e}")))?;
+                if chat_changed {
+                    mailstore.chat_view_changed(id, None);
+                }
                 Ok(())
             })
             .await

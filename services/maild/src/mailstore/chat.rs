@@ -631,6 +631,10 @@ fn blocked(db: &rusqlite::Connection, chat_id: &str) -> mds::Result<bool> {
 
 impl SqliteMailStore {
     pub(crate) fn group_changed(&self, account: i32, id: &str) {
+        self.chat_view_changed(account, Some(id));
+    }
+
+    pub(crate) fn chat_view_changed(&self, account: i32, id: Option<&str>) {
         let state = self.mds.with_set_tx(&account_id_to_setid(account), |tx| {
             if has_schema(tx.tx())? {
                 return bump_chat_state(tx.tx()).map(Some);
@@ -651,13 +655,13 @@ impl SqliteMailStore {
             (0, String::new()),
             false,
             ChatChanges {
-                events: vec![ChatEvent {
+                events: id.map(|id| ChatEvent {
                     account_id: account.to_string(),
                     chat_id: id.into(),
                     seq: 0,
                     what: "chat",
                     notify: false,
-                }],
+                }).into_iter().collect(),
                 only_chat: true,
                 released: false,
                 state,

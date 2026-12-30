@@ -176,9 +176,15 @@ fn report_nodes($allows, $status, $row, $nodes, $started, $mtime)
       ", timed " .. (if len($until) == 0 then "no" else join($until, ", ") end) ..
       ", chat_neighbours " .. yes_no($chat) .. ", maild.nodes " .. json_encode($record))
     $pairs_only = fn($g) = $g.node == $node and for_chat($g) and not for_chat($g, $commands)
+    $for_groups = fn($g) = $g.node == $node and for_chat($g, $commands)
+    $groups_permanent = any($allows, $for_groups)
+    $groups_loaded = any($status.standing_allows, $for_groups)
     if any($allows, $pairs_only) or (not $permanent and any($chat_grants, $pairs_only) and
-      not any($chat_grants, fn($g) = $g.node == $node and for_chat($g, $commands))) then
+      not any($chat_grants, $for_groups)) then
       print($node .. " pairs only: remove, then add, for groups")
+    end
+    if $groups_permanent and not $groups_loaded and any($status.standing_allows, $pairs_only) then
+      print($node .. " needs a noded restart to load the grant for groups.")
     end
     $missing = []
     if not $permanent then push($missing, "the config") end
@@ -187,10 +193,13 @@ fn report_nodes($allows, $status, $row, $nodes, $started, $mtime)
     if not $chat then push($missing, "chat_neighbours") end
     if $record == nil then push($missing, "maild.nodes") end
     if len($missing) > 0 then print($node .. " is missing from " .. join($missing, ", ") .. ".") end
-    if $permanent and $chat and not $loaded and len($until) == 0 then
-      print("Chat with " .. $node .. " is off: its timed allow has ended and noded has not loaded the permanent one. Restart noded, or run add " .. $node .. " again.")
+    $active_loaded = if $groups_permanent then $groups_loaded else $loaded end
+    $active_until = if $groups_permanent then map(filter($status.runtime_allows, $for_groups), fn($g) = $g.expires_utc) else $until end
+    if $permanent and $chat and not $active_loaded and len($active_until) == 0 then
+      $unavailable = if $groups_permanent and (len($until) > 0 or $loaded) then "Groups with " .. $node .. " are off" else "Chat with " .. $node .. " is off" end
+      print($unavailable .. ": the timed allow has ended and noded has not loaded the permanent one. Restart noded, or run add " .. $node .. " again.")
     end
-    if $permanent and not $loaded and $started <= $mtime and any($until, fn($end) = date_parse($end) <= time() + 7 * 86400) then
+    if $permanent and not $active_loaded and $started <= $mtime and any($active_until, fn($end) = date_parse($end) <= time() + 7 * 86400) then
       print("Warning: " .. $node .. " has at most seven days left and noded has not started since the config was written.")
     end
   end

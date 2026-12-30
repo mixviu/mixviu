@@ -87,9 +87,9 @@ impl Filter {
             ));
         }
         for p in &mut self.person {
-            let lower = p.trim().to_lowercase();
+            let lower = p.to_lowercase();
             *p = lower.trim_start_matches("mailto:").into();
-            if p.is_empty() || p.len() > 320 || p.chars().any(char::is_control) {
+            if p.is_empty() || p.len() > 320 || p.chars().any(|c| c.is_control() || c.is_whitespace()) {
                 return Err(invalid("Invalid address", "Use email addresses in person"));
             }
         }
@@ -367,7 +367,8 @@ fn held_value(row: store::HeldRow) -> Row {
         .into_iter()
         .map(|email| json!({"email":email}))
         .collect();
-    Row::new(
+    let partial = row.summary.attachments_partial();
+    let mut row = Row::new(
         Kind::Mail,
         row.id,
         row.at,
@@ -376,7 +377,11 @@ fn held_value(row: store::HeldRow) -> Row {
             "preview": row.summary.preview, "attachments": row.summary.attachments,
             "held": {"id": row.submission_id, "sendAt": row.send_at, "reason": row.reason}
         }),
-    )
+    );
+    if partial {
+        row.value["attachmentsPartial"] = json!(true);
+    }
+    row
 }
 
 fn event_rows(page: Option<calendar::EventPage>, limited: &mut bool) -> (Vec<Row>, i64) {
