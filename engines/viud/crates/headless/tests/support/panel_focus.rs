@@ -73,6 +73,8 @@ fn hover_panel(bus: &Bus, bottom: bool) {
 
 const BOTTOM_REPORT: &str =
     r#"{"output":"headless-0","edge":"bottom","surface":"viu-panel-bottom","mode":"docked"}"#;
+const BOTTOM_ACQUIRE: &str =
+    r#"{"output":"headless-0","edge":"bottom","surface":"viu-panel-bottom","acquire":true}"#;
 const LEFT_REPORT: &str =
     r#"{"output":"headless-0","edge":"left","surface":"viu-panel-left","mode":"hidden"}"#;
 const LEFT_ACQUIRE: &str =
@@ -344,12 +346,21 @@ fn sibling_key_press_transfers_but_release_does_not() {
     expect_fixture_ack(&fixture.process, b"YK", "key press on the left edge");
     roundtrip(&mut left);
     assert_eq!(left.state.keys, [(30, true)]);
-    let mut bottom: Value = serde_json::from_str(BOTTOM_REPORT).unwrap();
-    bottom["acquire"] = json!(true);
-    reporter.call(&fixture.bus, "comp.panel.focus", bottom, 0);
+    reporter.call(
+        &fixture.bus,
+        "comp.panel.focus",
+        serde_json::from_str(BOTTOM_ACQUIRE).unwrap(),
+        0,
+    );
     fixture.bottom.roundtrip();
-    assert_eq!(fixture.bottom.state.keyboard_focus.as_ref(), Some(&fixture.button));
+    assert_eq!(
+        fixture.bottom.state.keyboard_focus.as_ref(),
+        Some(&fixture.button)
+    );
+    let keys = fixture.bottom.state.key_codes.len();
     expect_fixture_ack(&fixture.process, b"Yr", "key release on the bottom edge");
+    fixture.bottom.roundtrip();
+    assert_eq!(fixture.bottom.state.key_codes[keys..], [30]);
     fixture.acquire(&reporter, 10);
 }
 
@@ -363,13 +374,20 @@ fn sibling_touch_down_transfers_but_touch_up_does_not() {
     left.bind_touch(0);
     roundtrip(&mut left);
     fixture.report_left(&reporter);
-    expect_fixture_ack(&fixture.process, &[b'Y', b't', 20, 0, 200, 0], "touch down on left");
+    expect_fixture_ack(
+        &fixture.process,
+        &[b'Y', b't', 20, 0, 200, 0],
+        "touch down on left",
+    );
     roundtrip(&mut left);
     assert!(left.state.touch_focus.is_some());
-    let mut bottom: Value = serde_json::from_str(BOTTOM_REPORT).unwrap();
-    bottom["acquire"] = json!(true);
+    let bottom: Value = serde_json::from_str(BOTTOM_ACQUIRE).unwrap();
     reporter.call(&fixture.bus, "comp.panel.focus", bottom.clone(), 0);
-    expect_fixture_ack(&fixture.process, &[b'Y', b'e', 20, 0, 200, 0], "touch up on left");
+    expect_fixture_ack(
+        &fixture.process,
+        &[b'Y', b'e', 20, 0, 200, 0],
+        "touch up on left",
+    );
     roundtrip(&mut left);
     assert!(left.state.touch_focus.is_none());
     let reply = reporter.call(&fixture.bus, "comp.panel.focus", bottom, 10);
@@ -384,11 +402,19 @@ fn sibling_touch_up_emulating_a_click_does_not_transfer() {
     fixture.report_bottom(&reporter);
     let _left = fixture.map_left();
     fixture.report_left(&reporter);
-    expect_fixture_ack(&fixture.process, b"t", "pointer-mode tap with a deferred press");
+    expect_fixture_ack(
+        &fixture.process,
+        b"t",
+        "pointer-mode tap with a deferred press",
+    );
     let buttons = fixture.bottom.state.pointer_buttons;
     for action in [b't', b'e'] {
         let [y0, y1] = 700u16.to_le_bytes();
-        expect_fixture_ack(&fixture.process, &[b'Y', action, 200, 0, y0, y1], "tap on pointer-only bottom edge");
+        expect_fixture_ack(
+            &fixture.process,
+            &[b'Y', action, 200, 0, y0, y1],
+            "tap on pointer-only bottom edge",
+        );
         fixture.bottom.roundtrip();
         if action == b't' {
             assert_eq!(fixture.bottom.state.pointer_buttons, buttons);
@@ -407,16 +433,22 @@ fn sibling_button_release_and_scroll_cannot_rearm_a_grant() {
     let _left = fixture.map_left();
     fixture.report_left(&reporter);
     let button = |action| json!({"seat":"human","button":"left","action":action});
-    fixture.bus.call("comp.input.pointer.button", button("press"));
+    fixture
+        .bus
+        .call("comp.input.pointer.button", button("press"));
     fixture.acquire(&reporter, 0);
     fixture.bottom.roundtrip();
     let buttons = fixture.bottom.state.pointer_buttons;
-    fixture.bus.call("comp.input.pointer.button", button("release"));
+    fixture
+        .bus
+        .call("comp.input.pointer.button", button("release"));
     fixture.bottom.roundtrip();
     assert!(fixture.bottom.state.pointer_buttons > buttons);
     fixture.acquire(&reporter, 10);
     let axes = fixture.bottom.state.pointer_axes;
-    fixture.bus.call("comp.input.pointer.scroll", json!({"seat":"human","dy":10}));
+    fixture
+        .bus
+        .call("comp.input.pointer.scroll", json!({"seat":"human","dy":10}));
     fixture.bottom.roundtrip();
     assert!(fixture.bottom.state.pointer_axes > axes);
     fixture.acquire(&reporter, 10);
@@ -434,28 +466,48 @@ fn sibling_request_cannot_overtake_lock_new_input_or_new_window() {
         fixture.report_left(&reporter);
         match newer {
             "lock" => {
-                let lock = fixture.bottom.lock_session_before(fixture.process.before_watchdog(Duration::from_secs(5)));
+                let lock = fixture
+                    .bottom
+                    .lock_session_before(fixture.process.before_watchdog(Duration::from_secs(5)));
                 let focus = json!({"path":"input.seats.human.keyboard_focus"});
                 let before = fixture.bus.call("comp.props.get", focus.clone());
-                let reply = reporter.call(&fixture.bus, "comp.panel.focus", serde_json::from_str(LEFT_ACQUIRE).unwrap(), 10);
+                let reply = reporter.call(
+                    &fixture.bus,
+                    "comp.panel.focus",
+                    serde_json::from_str(LEFT_ACQUIRE).unwrap(),
+                    10,
+                );
                 assert_eq!(reply["body"]["error"], "locked");
                 assert_eq!(fixture.bus.call("comp.props.get", focus), before);
                 lock.unlock_and_destroy();
                 fixture.bottom.roundtrip();
             }
             "press" => {
-                let prior = fixture.bus.window_for("focus-prior", &mut [&mut fixture.prior]);
+                let prior = fixture
+                    .bus
+                    .window_for("focus-prior", &mut [&mut fixture.prior]);
                 fixture.bus.call("comp.input.pointer.button", json!({"seat":"human","window":{"id":prior["id"],"generation":prior["generation"]},"button":"left","action":"click","raise":false}));
                 fixture.acquire(&reporter, 10);
-                assert_eq!(fixture.bus.window_for("focus-prior", &mut [&mut fixture.prior])["focused"], true);
+                assert_eq!(
+                    fixture
+                        .bus
+                        .window_for("focus-prior", &mut [&mut fixture.prior])["focused"],
+                    true
+                );
             }
             "window" => {
                 expect_fixture_ack(&fixture.process, b"w", "click-to-focus window policy");
                 let mut new = Pattern::named(connect(&mut fixture.process), "focus-new", false);
                 new.wait_callback(0);
-                assert_eq!(fixture.bus.window_for("focus-new", &mut [&mut new])["focused"], true);
+                assert_eq!(
+                    fixture.bus.window_for("focus-new", &mut [&mut new])["focused"],
+                    true
+                );
                 fixture.acquire(&reporter, 10);
-                assert_eq!(fixture.bus.window_for("focus-new", &mut [&mut new])["focused"], true);
+                assert_eq!(
+                    fixture.bus.window_for("focus-new", &mut [&mut new])["focused"],
+                    true
+                );
             }
             _ => unreachable!(),
         }
@@ -498,7 +550,10 @@ fn late_sibling_grant_returns_past_the_second_press() {
     let enters = fixture.prior.state.keyboard_enters;
     fixture.release(&reporter);
     wait_keyboard_return(&mut [&mut fixture.prior, &mut fixture.bottom], enters);
-    assert_eq!(fixture.prior.state.keyboard_focus.as_ref(), Some(&fixture.prior.surface));
+    assert_eq!(
+        fixture.prior.state.keyboard_focus.as_ref(),
+        Some(&fixture.prior.surface)
+    );
 }
 
 #[test]

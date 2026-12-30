@@ -275,7 +275,10 @@ fn note_panel_input(comp: &mut super::CompState, surface: &WlSurface, serial: Se
         } else if serial > saved.serial {
             saved.serial = serial;
         }
-        if press && matches!(kind, Some(input::Kind::Deliberate | input::Kind::Operator)) && newer(serial, saved.press) {
+        if press
+            && matches!(kind, Some(input::Kind::Deliberate | input::Kind::Operator))
+            && newer(serial, saved.press)
+        {
             saved.press = Some(serial);
         }
     }
