@@ -27,9 +27,10 @@ $page=$result.body
 equal($result.query,{person:[$ann.email],show:["event","mail"],sides:["ahead","past"],limit:3})
 equal([$page.now,$page.ahead.total,$page.past.total,$page.past.cursor],[$first.now,2,2,"maild-past-cursor"])
 equal(map($page.rows,fn($r)=$r.side),["ahead","ahead","past","past"])
-equal([$page.ahead.rows[1].at,$page.ahead.rows[1].start,$page.ahead.rows[1].zone],[$first.ahead.rows[1].at,$first.ahead.rows[1].start,"Australia/Sydney"])
+equal([$page.ahead.rows[1].at,$page.ahead.rows[1].start,$page.ahead.rows[1].zone],[$first.ahead.rows[1].at,$first.ahead.rows[1].start,"UTC"])
 equal($page.ahead.rows[1].key,$surface_key.make("one","event","repeat",$first.ahead.rows[1].occurrence))
 equal($page.rows[0].held.id,"submission-1")
+equal($page.rows[0].held.sendAt,"2026-01-01T00:00:00Z")
 equal($page.one_list,nil)
 equal(wire_start("email.open",{key:$page.ahead.rows[1].key}).rc,0)
 

@@ -52,11 +52,19 @@ end
 fn millis($value)
   return type($value)=="number" and floor($value)==$value and $value>=-62135596800000 and $value<=253402300799999
 end
+fn utc_text($value)
+  if type($value)!="string" or not re_match($value,"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$") then return false end
+  try
+    return millis(round(date_parse($value)*1000))
+  catch $error
+    return false
+  end
+end
 fn row_ok($row)
   return (type($row)=="map" and contains(["mail","chat","event"],$row.kind) and
     type($row.id)=="string" and $row.id!="" and byte_length($row.id)<=256 and millis($row.at) and
     type($row.title)=="string" and ($row.occurrence==nil or (type($row.occurrence)=="string" and $row.occurrence!="")) and
-    ($row.held==nil or ($row.kind=="mail" and type($row.held)=="map" and type($row.held.id)=="string" and millis($row.held.sendAt))) and
+    ($row.held==nil or ($row.kind=="mail" and type($row.held)=="map" and type($row.held.id)=="string" and utc_text($row.held.sendAt))) and
     ($row.kind!="event" or type($row.start)=="map"))
 end
 fn check($body,$account,$query)
@@ -106,6 +114,7 @@ fn project($body,$mail)
   $emails=[];$items=[]
   for $row in side_rows($body)
     $row.list_now=$body.now
+    if $row.held!=nil then $row.held.sendAt=date_parse($row.held.sendAt)*1000 end
     if $row.kind=="mail" then
       $summary={id:$row.id,subject:$row.title,from:$row.who ?? [],receivedAt:stamp($row.at),keywords:{"$seen":$row.unread!=true}}
       $m=merge($summary,$by[$row.id] ?? {})

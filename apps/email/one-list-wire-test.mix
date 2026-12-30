@@ -5,6 +5,17 @@ include "people-fixture.mix"
 include "items-fixture.mix"
 $one=require("one-list-wire.mix")
 $body=one_list_fixture("server","same",$group)
+for $bad in [1798611799000,"2026-02-30T06:23:19Z","2026-12-30T06:23:19+00:00"]
+  $malformed=$body
+  $malformed.ahead.rows[0].held.sendAt=$bad
+  $reason=nil
+  try
+    $one.check($malformed,"server",{limit:20,sides:["ahead","past"]})
+  catch $error
+    $reason=$error
+  end
+  equal($reason,"Invalid Item/query page.")
+end
 $calls=[]
 fn packet($p)
   global $calls

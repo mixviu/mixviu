@@ -91,6 +91,12 @@ fn verify_value($control,$value,$where)
     check(len(unique($ids))==len($ids),$where.." column ids must be unique")
     $keys=[]
     for $row in $value.rows
+      if $p.style=="gold" and ($row.divider!=nil or $row.action!=nil) then
+        check(type($row.key)=="string" and $row.key!="" and
+          ((bounded_text($row.divider,4096) and len(keys($row))==2) or
+           (bounded_text($row.action,4096) and bounded_text($row.label,4096) and len(keys($row))==3)),$where.." has an invalid divider or action")
+        continue
+      end
       check(type($row.key)=="string" and $row.key!="" and whole_number($row.depth) and $row.depth<=256,$where.." has an invalid row key or depth")
       for $flag in ["branch","expanded","selected","focused"]
         check(type($row[$flag])=="bool",$where.." has an invalid row flag "..$flag)
@@ -175,6 +181,8 @@ end
 
 verify_scene("no account")
 $entries=[{id:"a",name:"Example",enabled:true}]
+$active="a";$wire_views.a={state:"connecting"}
+verify_scene("connecting")
 $active="a";$wire_views.a={state:"ready"};$connected=true
 $boxes=[{id:"inbox",role:"inbox",name:"Inbox",unreadEmails:1}];$box="inbox"
 $wire_data.a={box:$box,boxes:$boxes}
@@ -372,29 +380,47 @@ check(filter($scene.shortcuts,fn($a)=$a.id=="mail.delete")[0].enabled,"Delete st
 verify_scene("mixed selection")
 
 $one_list=one_list_fixture("a","mail",{kind:"pair",id:"chat-a",peer:{name:"Ann"},topic:"Chat",unread:0})
-$mail_row=$surface_kinds.row("a","mail",{id:"mail",subject:"Email",sender:"Ann",date:"Today",unread:true})
-$fixture_list=require("one-list-wire.mix").project($one_list,[])
-$rows=$item_list.rows("a",nil,[$mail_row],fn($stamp)="", $fixture_list.items)
+$mixed_wire=require("one-list-wire.mix")
+fn fixture_mail_rows($messages)
+  return map($messages,fn($mail)=$surface_kinds.row("a","mail",{id:$mail.id,subject:$mail.subject,sender:"Ann",date:"Today",unread:true}))
+end
+$only_past=merge($one_list,{ahead:{total:0,cursor:nil,rows:[]}})
+$fixture_list=$mixed_wire.project($only_past,[])
+$rows=$item_list.rows("a",nil,fixture_mail_rows($fixture_list.emails),fn($stamp)="", $fixture_list.items)
+$wire_data.a.one_list=$only_past
+$wire_data.a.items=$fixture_list.items
+check(not any(email_scene_model().native_table.initial.rows,fn($row)=$row.divider!=nil),"nothing ahead hides Now")
+verify_scene("Item/query with only past")
+
+$fixture_list=$mixed_wire.project($one_list,[])
+$rows=$item_list.rows("a",nil,fixture_mail_rows($fixture_list.emails),fn($stamp)="", $fixture_list.items)
 $wire_data.a.one_list=$one_list
 $wire_data.a.items=$fixture_list.items
 $mail_selection=[$mail_key];$mail_focus=$mail_key
 $scene=email_scene_model()
-check($scene.now_list.line and $scene.native_table.initial.focused_key==$mail_key,"Now is separate from the rows and focus stays on the mail key")
-check($scene.ahead_table.initial.rows[0].kind=="event" and $scene.native_table.initial.rows[0].kind=="mail","soonest sits just above Now and newest below")
-check(len($scene.ahead_table.initial.selected_keys)==0 and len($scene.native_table.initial.selected_keys)==1,"both controls use one selection")
-verify_scene("Now line")
+check($scene.native_table.initial.focused_key==$mail_key,"focus stays on the mail key")
+check(deep_eq(map(slice($scene.native_table.initial.rows,0,4),fn($r)=$r.kind ?? $r.divider),["event","mail","Now","mail"]),"soonest sits just above Now and newest below")
+check(deep_eq($scene.native_table.initial.selected_keys,[$mail_key]),"the table has one selection")
 $wire_data.a.one_list.indexPending=true
 $wire_data.a.one_list.recurrenceLimited=true
 $wire_data.a.list_args={_item_query:{text:"planning",show:["mail","chat","event"]}}
 $notices=email_scene_model().now_list
 check($notices.index_pending and $notices.recurrence_limited and $notices.search_mail_and_chat,"the list and reader get maild's notices")
-$wire_data.a.one_list.ahead.total=8
-check(email_scene_model().ahead_toggle.properties.text=="5 more ahead","the toggle shows the true count")
-surface_intent({id:"ahead-toggle"})
-check(email_scene_model().ahead_toggle.properties.text=="Show fewer","expansion stays in memory")
-surface_intent({id:"ahead-toggle"})
+$desk=one_list_desk_fixture("a")
+$mixed_wire.check($desk,"a",{sides:["ahead","past"],limit:20})
+$fixture_list=$mixed_wire.project($desk,[])
+$rows=$item_list.rows("a",nil,fixture_mail_rows($fixture_list.emails),fn($stamp)="", $fixture_list.items)
+$wire_data.a.one_list=$desk
+$wire_data.a.items=$fixture_list.items
+$shown=email_scene_model().native_table.initial.rows
+check($shown[0].label=="5 more ahead" and $shown[4].divider=="Now" and len($shown)==25,"three ahead, the true count and twenty past in one table")
+verify_scene("Item/query with both sides")
+surface_intent({id:"emails",value:{event:"action",id:"ahead-toggle"}})
+$shown=email_scene_model().native_table.initial.rows
+check($shown[0].label=="Show fewer" and $shown[7].divider=="Now" and len($shown)==28,"expansion stays in memory")
+verify_scene("Item/query with ahead opened")
+surface_intent({id:"emails",value:{event:"action",id:"ahead-toggle"}})
 $wire_data.a.one_list.past.rows=[]
 $rows=filter($rows,fn($r)=$r.side=="ahead")
-check(email_scene_model().now_list.line and len(email_scene_model().native_table.initial.rows)==0,"Now stays with nothing past")
-$wire_data.a.one_list.ahead.total=0
-check(not email_scene_model().now_list.line,"nothing ahead hides Now")
+$scene=email_scene_model()
+check($scene.native_table.initial.rows[-1].divider=="Now" and $scene.native_table.initial.after_divider=="No emails","Now stays with the empty text when there is nothing past")

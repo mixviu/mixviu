@@ -1,47 +1,61 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $list=require("item-list.mix")
 
-fn visible_rows($rows,$expanded,$side)
-  $items=filter($rows,fn($row)=$row.side==$side)
-  if $side=="past" then return $items end
-  return reverse(if $expanded then $items else slice($items,0,3) end)
+fn display_rows($rows,$data)
+  $page=$data.one_list
+  if $page==nil then return $rows end
+  $ahead=filter($rows,fn($row)=$row.side=="ahead")
+  $past=filter($rows,fn($row)=$row.side=="past")
+  $expanded=$data.ahead_expanded==true
+  $total=($page.ahead ?? {}).total ?? 0
+  $extra=max(0,$total-3)
+  $out=[]
+  if $expanded and ($page.ahead ?? {}).cursor!=nil then
+    $remaining=max(0,$total-len($ahead)-($data.ahead_skipped ?? 0))
+    push($out,{key:"ahead-more",action:"ahead-more",label:if $remaining>0 then to_string($remaining).." more ahead" else "Load more ahead" end})
+  end
+  if $extra>0 or $expanded then
+    push($out,{key:"ahead-toggle",action:"ahead-toggle",label:if $expanded then "Show fewer" else to_string($extra).." more ahead" end})
+  end
+  $shown=reverse(if $expanded then $ahead else slice($ahead,0,3) end)
+  $line=if $total>0 then [{key:"now-divider",divider:"Now"}] else [] end
+  return concat($out,concat($shown,concat($line,$past)))
 end
-fn table($base,$rows,$keys,$focus)
-  $indices=map($rows,fn($row)=$row.key)
-  $selected=filter($keys,fn($key)=contains($indices,$key))
-  $index=$list.focus_index($rows,$focus)
-  $base.initial.rows=$rows
-  $base.initial.selected_keys=$selected;$base.initial.focused_key=if $index==nil then nil else $focus end
-  $base.initial.state.selection=$selected;$base.initial.state.focus=$index
+fn apply($model,$data,$rows,$focus,$account)
+  $error=$data.one_error ?? {}
+  $model.now_list={index_pending:false,recurrence_limited:false,search_mail_and_chat:false,list_error:$error.message!=nil}
+  $model.values["list-error"]=$error.message ?? ""
+  if $data.one_list==nil then
+    if $error.message!=nil then $model.native_table.initial.empty="" end
+    return $model
+  end
+  $page=$data.one_list
+  $shown=display_rows($rows,$data)
+  $items=filter($shown,fn($row)=$row.kind!=nil)
+  $keys=map($items,fn($row)=$row.key)
+  $question=($data.list_args ?? {})._item_query ?? {}
+  $base=$model.native_table
+  $base.initial.key=json_encode([$account,$data.box,$data.person,$question.person,$question.show,$question.text])
+  $base.initial.rows=$shown
+  $base.initial.selected_keys=filter($base.initial.state.selection ?? [],fn($key)=contains($keys,$key))
+  $base.initial.focused_key=if contains($keys,$focus) then $focus else nil end
+  $base.initial.anchor_key=$base.initial.focused_key
+  $base.initial.state.selection=$base.initial.selected_keys
+  $base.initial.state.focus=$list.focus_index($shown,$base.initial.focused_key)
+  $base.initial.total=(($page.ahead ?? {}).total ?? 0)+(($page.past ?? {}).total ?? 0)
+  $base.initial.near_end=($page.past ?? {}).cursor!=nil and $error.message==nil
+  if (($page.ahead ?? {}).total ?? 0)>0 and not any($items,fn($row)=$row.side=="past") then
+    $base.initial.after_divider=if $error.message==nil then $base.initial.empty else "" end
+  end
+  if $error.message!=nil then $base.initial.empty="" end
   $base.initial.select_everything=nil
   $base.initial.everything_done=nil
   $base.initial.selected_count=nil
   $base.properties.pager=false
-  return $base
-end
-fn apply($model,$data,$rows,$focus)
-  if $data.one_list==nil then return $model end
-  $page=$data.one_list
-  $expanded=$data.ahead_expanded==true
-  $above=visible_rows($rows,$expanded,"ahead")
-  $below=visible_rows($rows,$expanded,"past")
-  $keys=$model.native_table.initial.state.selection ?? []
-  $base=$model.native_table
-  $model.native_table=table($base,$below,$keys,$focus)
-  $model.native_table.initial.total=($page.past ?? {}).total ?? 0
-  $ahead=table($base,$above,$keys,$focus)
-  $ahead.id="emails-ahead";$ahead.label="Ahead";$ahead.initial.key="emails-ahead"
-  $ahead.initial.columns=map($ahead.initial.columns,fn($column)=merge($column,{label:"",sortable:false}))
-  $ahead.initial.total=($page.ahead ?? {}).total ?? 0
-  $ahead.initial.empty=""
-  $model.ahead_table=$ahead
-  $more=max(0,$ahead.initial.total-3)
-  $model.now_list={line:$ahead.initial.total>0,rows:len($above),scrolled_rows:min(8,len($above)),
-    ahead_toggle:$more>0,more_ahead:$expanded and ($page.ahead ?? {}).cursor!=nil,
-    more_past:($page.past ?? {}).cursor!=nil,index_pending:$page.indexPending==true,
-    recurrence_limited:$page.recurrenceLimited==true,search_mail_and_chat:search_note(($data.list_args ?? {})._item_query)}
-  $label=if $expanded then "Show fewer" else to_string($more).." more ahead" end
-  $model.ahead_toggle={id:"ahead-toggle",kind:"button",label:$label,initial:"",properties:{text:$label,button_size:"sm"}}
+  $model.native_table=$base
+  $model.now_list.index_pending=$page.indexPending==true
+  $model.now_list.recurrence_limited=$page.recurrenceLimited==true
+  $model.now_list.search_mail_and_chat=search_note($question)
   return $model
 end
 fn search_note($question)

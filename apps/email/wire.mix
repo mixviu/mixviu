@@ -508,6 +508,7 @@ fn wire_apply_completed($d)
     return
   end
   if contains(["list","refresh-list"],$job.purpose) and $wire_list_targets[$job.account]!=$id then return end
+  one_list_failed($job,$answer)
   -- Not read after all: the next action says the list changed, and Select all asks again.
   if $answer.rc!=0 and contains(["list","refresh-list"],$job.purpose) and ($wire_data[$job.account] ?? {}).select_waiting==true then
     $wire_data[$job.account].select_waiting=false
