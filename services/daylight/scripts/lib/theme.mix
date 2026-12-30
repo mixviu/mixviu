@@ -54,11 +54,7 @@ end
 
 fn default_instance()
   $instance = env("MIX_SETTINGS_INSTANCE", "")
-  if $instance != "" then return $instance end
-  $config = env("MIX_NODE_CONFIG", mix_path("etc") .. "/node.conf.mix")
-  $node = if is_file($config) then load_data($config).node else nil end
-  if type($node) == "string" and $node != "" then return $node end
-  return hostname()
+  return if $instance == "" then hostname() else $instance end
 end
 
 -- o: {instance, target, cli, saves}, each optional. `cli` is the theme script
