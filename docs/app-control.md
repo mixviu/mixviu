@@ -19,8 +19,11 @@ replaces the default hook, which could print user text.
 On the next launch, the host publishes each pending record on `<app>.history`
 through its native Bus connection. The row envelope is `ts_utc`, `node`,
 `source`, `seq`, `kind: "crash"`, `class: "operator"`, `ref`, `data`;
-data contains only the process id. No payload, backtrace or document text
-crosses the Bus. Broker acknowledgement marks the local record reported.
+data contains the process id and, in `at`, the file, line and column of the
+panic in the program's source (`libraries/viu/src/run.rs:120:9`). A file of a
+dependency starts at its crate; folders of the build machine are left out.
+Records from older versions have no `at`. No payload, backtrace or document
+text crosses the Bus. Broker acknowledgement marks the local record reported.
 Failed publications and acknowledgement timeouts leave the record pending
 with a delay before retry. An acknowledgement timeout or a restart before
 marking can repeat a row. Consumers can deduplicate by source, node and seq.
