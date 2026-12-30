@@ -40,6 +40,47 @@ async fn setup() -> (tempfile::TempDir, Db, Uuid) {
 }
 
 #[tokio::test]
+async fn calendar_query_applies_position_to_list_person_and_window() {
+    let (_dir, db, calendar) = setup().await;
+    let near = datetime::Utc::now() + datetime::Duration::hours(1);
+    let far = near + datetime::Duration::days(800);
+    let mut last = Uuid::nil();
+    for minute in 0..51 {
+        let uid = format!("page-{minute}");
+        let shift = datetime::Duration::minutes(minute);
+        let start = (near + shift).format("%Y%m%dT%H%M%SZ");
+        let added = (far + shift).format("%Y%m%dT%H%M%SZ");
+        let raw = format!("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:{uid}\r\nDTSTART:{start}\r\nRDATE:{added}\r\nATTENDEE:mailto:guest@example.org\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n");
+        let db::calendar::EventPutOutcome::Stored { id, .. } = db::calendar::conditional_upsert_event_by_uid(
+            &db.conn, 1, calendar, &uid, &json!({(ical::RAW_ICAL_KEY): raw}), &Default::default(),
+        ).await.unwrap() else { panic!("expected stored event") };
+        last = id;
+    }
+    let range = |start: datetime::DateTime<datetime::Utc>| json!({
+        "after":(start - datetime::Duration::minutes(1)).to_rfc3339(),
+        "before":(start + datetime::Duration::hours(1)).to_rfc3339(),
+    });
+    for filter in [json!({}), json!({"calendarId":calendar}), json!({"person":"guest@example.org"}), range(near), range(far)] {
+        let mut args = json!({"position":50,"limit":50,"filter":filter});
+        let page = query_ready(&db, args.clone()).await;
+        assert_eq!(page["position"], 50, "{args}");
+        assert_eq!(page["ids"], json!([last]), "{args}");
+        assert_eq!(page["total"], 51, "{args}");
+
+        args["position"] = json!(100);
+        let page = query_ready(&db, args.clone()).await;
+        assert_eq!(page["position"], 100, "{args}");
+        assert_eq!(page["ids"], json!([]), "{args}");
+        assert_eq!(page["total"], 51, "{args}");
+    }
+    let first = query_ready(&db, json!({"limit":50})).await;
+    let error = event_query(&db, 1, json!({"position":0,"cursor":first["cursor"]})).await.unwrap_err();
+    let error = error.downcast_ref::<JmapMethodError>().unwrap();
+    assert_eq!(error.error_type, "invalidArguments");
+    assert!(error.description.as_deref().unwrap().contains("only one"));
+}
+
+#[tokio::test]
 async fn calendar_main_etags_survive_rebuild_and_zone_change_until_a_phone_writes() {
     let (_dir, db, calendar) = setup().await;
     let mut expected = Vec::new();

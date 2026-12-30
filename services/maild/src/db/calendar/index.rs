@@ -484,6 +484,7 @@ pub async fn query_index(
     account: i32,
     filter: Filter,
     cursor: Option<Cursor>,
+    position: u64,
     limit: usize,
 ) -> Result<Page> {
     if let (Some(after), Some(before)) = (filter.after, filter.before) {
@@ -506,7 +507,7 @@ pub async fn query_index(
             &range,
             &filter,
             cursor.as_ref(),
-            limit,
+            (position, limit),
             deadline,
         )?;
         let rebuild = !range.ready
@@ -527,7 +528,7 @@ fn read_page(
     range: &Window,
     filter: &Filter,
     cursor: Option<&Cursor>,
-    limit: usize,
+    (position, limit): (u64, usize),
     deadline: Instant,
 ) -> Result<Page> {
     let (after, before) = query_bounds(range, filter);
@@ -554,12 +555,13 @@ fn read_page(
     let limit = limit.min(MAX_OCCURRENCES);
     if after < range.after || before > range.before {
         page.pending = false;
-        return read_outside_window(conn, account, filter, cursor, limit, deadline, page);
+        return read_outside_window(conn, account, filter, cursor, (position, limit), deadline, page);
     }
     if page.pending && indexed {
         return Ok(page);
     }
     let sql_limit = limit as i64 + 1;
+    let offset = i64::try_from(position).unwrap_or(i64::MAX);
     let calendar = filter.calendar.as_deref();
     let person = filter.person.as_deref().map(address);
     page.recurrence_limited = conn.query_row(
@@ -586,7 +588,7 @@ fn read_page(
         let mut statement = conn.prepare_cached(&format!(
             "SELECT e.id, COALESCE(unixepoch(e.start_dt), -9223372036854775808) AS instant FROM {source}
              AND (COALESCE(unixepoch(e.start_dt), -9223372036854775808), e.id) > (?4, ?5)
-             ORDER BY instant, e.id LIMIT ?6",
+             ORDER BY instant, e.id LIMIT ?6 OFFSET ?7",
         ))?;
         let rows = statement
             .query_map(
@@ -596,7 +598,8 @@ fn read_page(
                     person,
                     cursor.map_or(i64::MIN, |c| c.instant),
                     cursor.map_or("", |c| c.id.as_str()),
-                    sql_limit
+                    sql_limit,
+                    offset,
                 ],
                 |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
             )?
@@ -639,7 +642,7 @@ fn read_page(
     let mut statement = conn.prepare_cached(&format!(
         "SELECT o.event_id, o.original, o.instant, o.end_at FROM calendar_item_occurrence o WHERE {filter_sql}
          AND (o.instant, o.event_id, o.original) > (?8, ?9, ?10)
-         ORDER BY o.instant, o.event_id, o.original LIMIT ?11",
+         ORDER BY o.instant, o.event_id, o.original LIMIT ?11 OFFSET ?12",
     ))?;
     page.occurrences = statement
         .query_map(
@@ -655,6 +658,7 @@ fn read_page(
                 cursor.map_or("", |c| c.id.as_str()),
                 cursor.map_or("", |c| c.original_local_start.as_str()),
                 sql_limit,
+                offset,
             ],
             |row| {
                 Ok(IndexedOccurrence {
@@ -709,7 +713,7 @@ fn read_outside_window(
     account: i32,
     filter: &Filter,
     cursor: Option<&Cursor>,
-    limit: usize,
+    (position, limit): (u64, usize),
     deadline: Instant,
     mut page: Page,
 ) -> Result<Page> {
@@ -722,6 +726,8 @@ fn read_outside_window(
     let mut rows = stmt.query(params![account, filter.calendar])?;
     let person = filter.person.as_deref().map(address);
     let mut occurrences = BTreeMap::new();
+    let position = usize::try_from(position).unwrap_or(usize::MAX);
+    let page_end = position.saturating_add(limit);
     let mut limited = false;
     let anchor = cursor.map(|cursor| {
         (
@@ -773,13 +779,13 @@ fn read_outside_window(
                     found.status,
                 ),
             );
-            if occurrences.len() > limit + 1 {
+            if occurrences.len() > page_end.saturating_add(1) {
                 occurrences.pop_last();
             }
         }
     }
-    let more = occurrences.len() > limit;
-    for (occurrence, status) in occurrences.into_values().take(limit) {
+    let more = occurrences.len() > page_end;
+    for (occurrence, status) in occurrences.into_values().skip(position).take(limit) {
         if !page.recurrence_statuses.contains_key(&occurrence.id) {
             page.ids.push(occurrence.id.clone());
             if let serde_json::Value::String(status) = serde_json::to_value(status)? {
@@ -996,7 +1002,7 @@ async fn calendar_zone_write_returns_while_the_account_rebuild_is_pending() {
         ..Filter::default()
     };
     assert!(
-        query_index(&conn, 1, filter, None, 10)
+        query_index(&conn, 1, filter, None, 0, 10)
             .await
             .unwrap()
             .pending
@@ -1053,7 +1059,7 @@ async fn calendar_outside_window_reads_documents_while_zone_rebuild_is_pending()
         before: Some(day + DAY),
         ..Filter::default()
     };
-    let page = query_index(&conn, 1, filter, None, 10).await.unwrap();
+    let page = query_index(&conn, 1, filter, None, 0, 10).await.unwrap();
     assert!(!page.pending);
     assert_eq!(page.ids, ["a"]);
     assert_eq!(page.occurrences[0].instant, day - 9 * 3600);
@@ -1063,7 +1069,7 @@ async fn calendar_outside_window_reads_documents_while_zone_rebuild_is_pending()
         before: Some(range.after + DAY),
         ..Filter::default()
     };
-    let page = query_index(&conn, 1, filter, None, 10).await.unwrap();
+    let page = query_index(&conn, 1, filter, None, 0, 10).await.unwrap();
     assert!(page.pending);
     assert!(page.ids.is_empty());
 }
@@ -1106,7 +1112,7 @@ fn calendar_query_joins_are_scoped_to_the_account() {
         person: Some("a@example.org".into()),
         ..Filter::default()
     };
-    let page = read_page(&conn, 1, &range, &person, None, 10, deadline).unwrap();
+    let page = read_page(&conn, 1, &range, &person, None, (0, 10), deadline).unwrap();
     assert_eq!(page.ids, ["mine"]);
     assert_eq!(page.total, 1);
 
@@ -1115,7 +1121,7 @@ fn calendar_query_joins_are_scoped_to_the_account() {
         before: Some(day + DAY),
         ..person
     };
-    let page = read_page(&conn, 1, &range, &outside, None, 10, deadline).unwrap();
+    let page = read_page(&conn, 1, &range, &outside, None, (0, 10), deadline).unwrap();
     assert_eq!(page.ids, ["mine"]);
     assert_eq!(page.total, 1);
 }
@@ -1222,7 +1228,7 @@ fn calendar_outside_window_measures_one_item_at_all_document_limits() {
     let conn = Mutex::new(conn);
     let conn = conn.lock().unwrap();
     let started = Instant::now();
-    let page = read_page(&conn, 1, &range, &filter, None, 10, started + BATCH_TIME).unwrap();
+    let page = read_page(&conn, 1, &range, &filter, None, (0, 10), started + BATCH_TIME).unwrap();
     eprintln!(
         "maximum item under the accounts lock: {:?}, recurrenceLimited={}",
         started.elapsed(),
@@ -1349,7 +1355,7 @@ async fn calendar_index_ten_thousand_repeating_events_under_20_ms() {
     tx.commit().unwrap();
     let conn = Arc::new(Mutex::new(conn));
     let started = Instant::now();
-    let page = query_index(&conn, 1, filter(), None, 50).await.unwrap();
+    let page = query_index(&conn, 1, filter(), None, 0, 50).await.unwrap();
     let elapsed = started.elapsed();
     assert_eq!(page.total, 10_000);
     assert_eq!(page.occurrences.len(), 50);

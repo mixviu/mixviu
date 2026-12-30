@@ -387,12 +387,18 @@ pub async fn event_query(
         person,
         calendar: calendar_id.map(|id| id.to_string()),
     };
-    let cursor = args
-        .get("cursor")
-        .filter(|value| !value.is_null())
+    let cursor = args.get("cursor").filter(|value| !value.is_null());
+    if cursor.is_some() && args.get("position").is_some() {
+        return Err(JmapMethodError {
+            error_type: "invalidArguments".into(),
+            description: Some("Use position to skip rows or cursor to continue a page. Supply only one".into()),
+        }.into());
+    }
+    let position = args.get("position").and_then(|v| v.as_u64()).unwrap_or(0);
+    let cursor = cursor
         .map(|v| serde_json::from_value(v.clone()))
         .transpose()?;
-    let page = db::calendar::query_index(&db.conn, account_id, filter, cursor, limit)
+    let page = db::calendar::query_index(&db.conn, account_id, filter, cursor, position, limit)
         .await
         .map_err(|error| {
             if error.is::<db::calendar::StaleCursor>() {
@@ -407,7 +413,7 @@ pub async fn event_query(
         })?;
     Ok(serde_json::json!({
         "accountId": acct, "queryState": page.state, "canCalculateChanges": false,
-        "position": 0, "ids": page.ids, "total": page.total, "cursor": page.next,
+        "position": position, "ids": page.ids, "total": page.total, "cursor": page.next,
         "occurrences": page.occurrences, "indexPending": page.pending,
         "recurrenceStatuses": page.recurrence_statuses, "recurrenceLimited": page.recurrence_limited,
         "occurrenceWindow": {"after": page.after, "before": page.before}
