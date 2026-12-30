@@ -1634,8 +1634,8 @@ mod push_tests {
             disabled["capabilities"]
         ]);
         visible.sort_all_objects();
-        let state = blake3::hash(visible.to_string().as_bytes()).to_hex();
-        assert_eq!(disabled["state"], state.as_str());
+        let hash = blake3::hash(visible.to_string().as_bytes()).to_hex();
+        assert_eq!(disabled["state"], hash.as_str());
         for using_chat in [false, true] {
             let using = if using_chat {
                 vec![CAPABILITY_CORE.into(), chat::PROPERTY.into()]
