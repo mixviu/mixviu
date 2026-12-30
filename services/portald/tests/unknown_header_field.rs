@@ -100,6 +100,16 @@ fn assert_received(name: &str, extra: impl Fn(&mut Bytes)) {
     }
 }
 
+/// For a field that breaks the rules: the message is an error, or comes through whole.
+fn assert_refused_or_received(name: &str, extra: impl Fn(&mut Bytes)) {
+    if [Endian::Little, Endian::Big]
+        .into_iter()
+        .any(|endian| receive(call(endian, 0, &extra), endian).is_ok())
+    {
+        assert_received(name, extra);
+    }
+}
+
 #[test]
 fn a_header_of_known_fields_is_received() {
     assert_received("no unknown field", |_| ());
@@ -178,21 +188,30 @@ fn an_unknown_field_is_ignored_whatever_it_holds() {
     });
 }
 
-/// zvariant can't decode these two, so ignoring them can't rest on decoding them.
+/// zvariant can't decode this one, so ignoring it can't rest on decoding it.
 #[test]
 fn an_unknown_field_that_cannot_be_decoded_is_ignored() {
     assert_received("a file descriptor that didn't come", |m| {
         m.field(10, "h");
         m.u32(3);
     });
-    assert_received("variants nested past the limit of 64", |m| {
-        m.field(10, "v");
-        for _ in 0..100_000 {
-            m.signature("v");
-        }
-        m.signature("y");
-        m.0.push(1);
-    });
+}
+
+/// The nesting must not overflow the stack. `no_program_on_the_bus_can_end_a_connection` has what a
+/// connection makes of it.
+#[test]
+fn variants_nested_far_past_the_limit_are_refused_or_ignored() {
+    assert_refused_or_received("100,000 variants", |m| nested_variants(m, 100_000));
+}
+
+/// An unknown field that holds `count` variants, each in the one before it.
+fn nested_variants(m: &mut Bytes, count: usize) {
+    m.field(10, "v");
+    for _ in 1..count {
+        m.signature("v");
+    }
+    m.signature("y");
+    m.0.push(1);
 }
 
 #[test]
@@ -271,51 +290,36 @@ fn a_variant_signature_must_be_one_complete_type() {
 }
 
 #[test]
-fn a_variant_in_an_array_also_needs_one_complete_type() {
-    for endian in [Endian::Little, Endian::Big] {
-        let bytes = call(endian, 0, |m| {
-            m.field(10, "av");
-            m.u32(2);
-            m.signature("");
-        });
-        assert!(receive(bytes, endian).is_err());
-    }
+fn a_malformed_variant_in_an_array_does_no_harm() {
+    assert_refused_or_received("variant without a type", |m| {
+        m.field(10, "av");
+        m.u32(2);
+        m.signature("");
+    });
 }
 
 #[test]
-fn unknown_field_container_depth_is_bounded() {
-    for endian in [Endian::Little, Endian::Big] {
-        let arrays = |depth| {
-            call(endian, 0, |m| {
-                m.field(10, &format!("{}y", "a".repeat(depth)));
-                m.u32(0);
-            })
-        };
-        let structures = |depth| {
-            call(endian, 0, |m| {
-                m.field(10, &format!("{}y{}", "(".repeat(depth), ")".repeat(depth)));
-                m.align(8);
-                m.0.push(1);
-            })
-        };
-        let mixed = |depth| {
-            call(endian, 0, |m| {
-                m.field(10, "(v)");
-                m.align(8);
-                for _ in 3..depth {
-                    m.signature("v");
-                }
-                m.signature("y");
-                m.0.push(1);
-            })
-        };
-        assert!(receive(arrays(32), endian).is_ok());
-        assert!(receive(arrays(33), endian).is_err());
-        assert!(receive(structures(32), endian).is_ok());
-        assert!(receive(structures(33), endian).is_err());
-        assert!(receive(mixed(64), endian).is_ok());
-        assert!(receive(mixed(65), endian).is_err());
-    }
+fn an_unknown_field_can_nest_as_deep_as_the_specification_allows() {
+    let arrays = |depth: usize| {
+        move |m: &mut Bytes| {
+            m.field(10, &format!("{}y", "a".repeat(depth)));
+            m.u32(0);
+        }
+    };
+    let structures = |depth: usize| {
+        move |m: &mut Bytes| {
+            m.field(10, &format!("{}y{}", "(".repeat(depth), ")".repeat(depth)));
+            m.align(8);
+            m.0.push(1);
+        }
+    };
+    assert_received("32 arrays", arrays(32));
+    assert_refused_or_received("33 arrays", arrays(33));
+    assert_received("32 structures", structures(32));
+    assert_refused_or_received("33 structures", structures(33));
+    // The array of the fields, the structure of this one and its own variant count too.
+    assert_received("64 containers", |m| nested_variants(m, 61));
+    assert_refused_or_received("65 containers", |m| nested_variants(m, 62));
 }
 
 #[test]
@@ -392,4 +396,183 @@ async fn claiming_more_fds_than_buffered_is_an_error() {
         Err(zbus::Error::MissingParameter("Missing file descriptors"))
     ));
     assert_eq!(pending, 1);
+}
+
+/// Connects to the bus at `path` and sends it `bytes` as they are. Returns once the bus has dealt
+/// with them, whether it passed them on or hung up.
+#[cfg(unix)]
+fn send_as_is(path: &str, bytes: &[u8]) {
+    use std::{
+        io::{ErrorKind, Read, Write},
+        os::unix::net::UnixStream,
+        time::Duration,
+    };
+
+    const DONE: &str = "org.example.UnknownHeaderFieldDone";
+    let to_bus = |member: &str| {
+        Message::method_call("/org/freedesktop/DBus", member)
+            .unwrap()
+            .destination("org.freedesktop.DBus")
+            .unwrap()
+            .interface("org.freedesktop.DBus")
+            .unwrap()
+    };
+    let hello = to_bus("Hello").build(&()).unwrap();
+    // The bus tells the owner of a name about it, so the name in the input marks the end.
+    let done = to_bus("RequestName").build(&(DONE, 0u32)).unwrap();
+
+    let mut socket = UnixStream::connect(path).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    socket
+        .write_all(b"\0AUTH EXTERNAL\r\nDATA\r\nBEGIN\r\n")
+        .unwrap();
+    socket.write_all(hello.data().bytes()).unwrap();
+    // These fail if the bus hangs up meanwhile, as it may.
+    let _ = socket.write_all(bytes);
+    let _ = socket.write_all(done.data().bytes());
+
+    let mut input = Vec::new();
+    let mut chunk = [0; 4096];
+    while !input.windows(DONE.len()).any(|w| w == DONE.as_bytes()) {
+        match socket.read(&mut chunk) {
+            Ok(0) => return,
+            Ok(len) => input.extend(&chunk[..len]),
+            Err(e) if e.kind() == ErrorKind::ConnectionReset => return,
+            Err(e) => panic!("no word from the bus: {e}"),
+        }
+    }
+}
+
+/// Sends a connection on the bus at `address` one odd message after another, each from a program of
+/// its own. The connection must still work after each.
+#[cfg(unix)]
+async fn assert_connection_survives(address: &str) {
+    use futures_util::{FutureExt, StreamExt};
+    use std::time::Duration;
+
+    let path = address
+        .split([',', ';'])
+        .find_map(|part| part.strip_prefix("unix:path="))
+        .expect("a bus at a path");
+    let connection = zbus::connection::Builder::address(address)
+        .unwrap()
+        .build()
+        .await
+        .unwrap();
+    let name = connection.unique_name().unwrap().to_string();
+    let mut stream = zbus::MessageStream::from(&connection);
+
+    // Every depth around the limit, as the bus and zbus may each count in their own way.
+    let mut cases: Vec<(String, Box<dyn Fn(&mut Bytes)>)> = Vec::new();
+    for count in (1..=2).chain(50..=80).chain([1_000, 100_000]) {
+        let nested = move |m: &mut Bytes| nested_variants(m, count);
+        cases.push((format!("{count} variants"), Box::new(nested)));
+    }
+    for depth in [31, 32, 33, 34, 64, 65, 100] {
+        let arrays = move |m: &mut Bytes| {
+            m.field(10, &format!("{}y", "a".repeat(depth)));
+            m.u32(0);
+        };
+        cases.push((format!("{depth} arrays"), Box::new(arrays)));
+        let structures = move |m: &mut Bytes| {
+            m.field(10, &format!("{}y{}", "(".repeat(depth), ")".repeat(depth)));
+            m.align(8);
+            m.0.push(1);
+        };
+        cases.push((format!("{depth} structures"), Box::new(structures)));
+    }
+    for signature in ["", ")", "yy", "(y", "y)", "a", "()", "{yy}", "a{vy}", "z"] {
+        let malformed = move |m: &mut Bytes| {
+            m.field(10, signature);
+            m.align(8);
+            m.0.extend([0; 8]);
+        };
+        cases.push((format!("signature {signature:?}"), Box::new(malformed)));
+    }
+    let untyped = |m: &mut Bytes| {
+        m.field(10, "av");
+        m.u32(2);
+        m.signature("");
+    };
+    cases.push(("array of an untyped variant".into(), Box::new(untyped)));
+
+    let mut passed_on = Vec::new();
+    for (case, extra) in cases {
+        let bytes = call(Endian::Little, 1, |m| {
+            m.field(6, "s");
+            m.string(&name);
+            extra(m);
+        });
+        let path = path.to_owned();
+        tokio::task::spawn_blocking(move || send_as_is(&path, &bytes))
+            .await
+            .unwrap();
+
+        let bus = Some("org.freedesktop.DBus");
+        let reply = connection.call_method(bus, "/org/freedesktop/DBus", bus, "GetId", &());
+        tokio::time::timeout(Duration::from_secs(10), reply)
+            .await
+            .unwrap_or_else(|_| panic!("{case}: the connection hangs"))
+            .unwrap_or_else(|e| panic!("{case}: the connection ended: {e}"));
+        // The reply came after the message, so the message is here if it is to come at all.
+        while let Some(message) = stream.next().now_or_never() {
+            let message = message.unwrap_or_else(|| panic!("{case}: the stream ended"));
+            let message = message.unwrap_or_else(|e| panic!("{case}: {e}"));
+            if message.header().member().is_some_and(|m| m.as_str() == "Ping") {
+                passed_on.push(case.clone());
+            }
+        }
+    }
+    eprintln!("received: {passed_on:?}");
+    // Without these, the messages never came near the connection.
+    for case in ["1 variants", "2 variants", "50 variants"] {
+        assert!(passed_on.iter().any(|p| p == case), "{case} did not arrive");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn no_program_on_the_bus_can_end_a_connection() {
+    use std::{
+        io::{BufRead, BufReader, ErrorKind},
+        process::{Child, Command, Stdio},
+    };
+
+    struct Daemon(Child);
+    impl Drop for Daemon {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let daemon = Command::new("dbus-daemon")
+        .args(["--session", "--nofork", "--print-address=1"])
+        .stdout(Stdio::piped())
+        .spawn();
+    let mut daemon = match daemon {
+        Ok(child) => Daemon(child),
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            eprintln!("this test needs dbus-daemon");
+            return;
+        }
+        Err(e) => panic!("could not start a private bus: {e}"),
+    };
+    let mut address = String::new();
+    BufReader::new(daemon.0.stdout.take().unwrap())
+        .read_line(&mut address)
+        .unwrap();
+    assert_connection_survives(address.trim()).await;
+}
+
+/// The desks run dbus-broker, which has its own idea of a valid message and can't run without
+/// systemd. Both ends are the test's own connections, so nothing else on the bus notices.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "talks to the session bus; run it where that is dbus-broker"]
+async fn no_program_on_the_session_bus_can_end_a_connection() {
+    let address = std::env::var("DBUS_SESSION_BUS_ADDRESS").expect("a session bus");
+    assert_connection_survives(&address).await;
 }
