@@ -9,10 +9,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::db::{Db, calendar, changelog, item as store};
-use crate::mailstore::{
-    MailStore, SqliteMailStore,
-    chat::{PastFilter, PastItems},
-};
+use crate::mailstore::{SqliteMailStore, chat::PastFilter};
+
+mod page;
+use page::{Row, page, past_rows};
 
 pub(super) const MAX_ROWS: usize = 200;
 pub(super) const MAX_PEOPLE: usize = 50;
@@ -230,22 +230,6 @@ impl Query {
     }
 }
 
-struct Row {
-    key: SortKey,
-    value: Value,
-}
-
-impl Row {
-    fn new(kind: Kind, id: String, at: i64, mut value: Value) -> Self {
-        value["kind"] = json!(kind);
-        value["id"] = json!(id);
-        value["at"] = json!(at);
-        Self {
-            key: SortKey { at, kind, id },
-            value,
-        }
-    }
-}
 
 struct AccountPage {
     window: calendar::EventWindow,
@@ -399,98 +383,6 @@ fn event_rows(page: Option<calendar::EventPage>, limited: &mut bool) -> (Vec<Row
     (rows, page.total.unwrap_or_default())
 }
 
-fn page(query: &Query, side: Side, mut rows: Vec<Row>, total: i64) -> Result<Value> {
-    rows.sort_unstable_by(|a, b| match side {
-        Side::Ahead => a.key.cmp(&b.key),
-        Side::Past => b.key.cmp(&a.key),
-    });
-    let cursor = if query.limit == 0 {
-        rows.clear();
-        None
-    } else if rows.len() > query.limit {
-        rows.truncate(query.limit);
-        let last = rows.last().context("item page is empty")?.key.clone();
-        Some(URL_SAFE_NO_PAD.encode(serde_json::to_vec(&Cursor {
-            account: query.account,
-            now: query.now,
-            side,
-            filter: query.filter.clone(),
-            last,
-        })?))
-    } else {
-        None
-    };
-    let mut page =
-        json!({"rows":rows.into_iter().map(|row| row.value).collect::<Vec<_>>(),"cursor":cursor});
-    if query.last.is_none() {
-        page["total"] = json!(if query.filter.text.is_some() {
-            total.min(200)
-        } else {
-            total
-        });
-    }
-    Ok(page)
-}
-
-fn past_rows(
-    conn: &std::sync::Mutex<rusqlite::Connection>,
-    account: i32,
-    store: &SqliteMailStore,
-    items: PastItems,
-) -> Result<Vec<Row>> {
-    let mut rows = Vec::with_capacity(items.mails.len() + items.chats.len());
-    for mail in items.mails {
-        let summary = store
-            .read_blob(mail.blob)
-            .ok()
-            .and_then(|data| {
-                mail_parser::MessageParser::default()
-                    .parse(&data)
-                    .map(|message| store::MailSummary::from_message(&message))
-            })
-            .unwrap_or_default();
-        rows.push(Row::new(
-            Kind::Mail,
-            mail.id,
-            mail.at,
-            json!({
-                "title": mail.title,"who":[{"email":mail.from}],"unread":mail.unread,
-                "preview":summary.preview,"attachments":summary.attachments,
-            }),
-        ));
-    }
-    if !items.chats.is_empty() {
-        let conn = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
-        for (at, mut chat) in items.chats {
-            let id = chat.row["id"]
-                .as_str()
-                .context("chat row has no ID")?
-                .to_owned();
-            let who = super::chat::item::decorate(
-                &conn,
-                account,
-                &id,
-                &chat.peer_key,
-                chat.addresses.theirs.as_deref(),
-                chat.previous_address.as_deref(),
-                &mut chat.row,
-            )?;
-            chat.row["title"] = if chat.row["topic"].as_str() == Some("") {
-                who[0]["name"]
-                    .as_str()
-                    .or(who[0]["email"].as_str())
-                    .unwrap_or_default()
-                    .into()
-            } else {
-                chat.row["topic"].clone()
-            };
-            chat.row["who"] = who;
-            chat.row["chatKind"] = chat.row["kind"].clone();
-            rows.push(Row::new(Kind::Chat, id, at, chat.row));
-        }
-    }
-    Ok(rows)
-}
 
 pub(super) async fn query(
     db: &Db,
@@ -533,7 +425,7 @@ pub(super) async fn query(
             mailstore.item_push_states(account)
         };
         let (email_state, chat_state, mail_total) = (mail.email_state, mail.chat_state, mail.total);
-        past.extend(past_rows(&conn, account, &mailstore, mail)?);
+        past.extend(past_rows(&conn, account, mail)?);
         let mut reply = json!({
             "accountId":account.to_string(), "now":query.now, "nextChange":next_change,
             "searched":["mail","chat"],"states":{
@@ -550,10 +442,13 @@ pub(super) async fn query(
                 Side::Ahead,
                 ahead,
                 ahead_total + accounts.held_total.unwrap_or_default(),
+                |row| row.value,
             )?;
         }
         if query.past {
-            reply["past"] = page(&query, Side::Past, past, past_total + mail_total)?;
+            reply["past"] = page(&query, Side::Past, past, past_total + mail_total, |row| {
+                row.with_preview(&mailstore)
+            })?;
         }
         Ok::<_, anyhow::Error>((reply, accounts.window.pending))
     })
