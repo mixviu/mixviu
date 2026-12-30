@@ -286,4 +286,14 @@ equal($wire_sessions.local,$renewed);$grown=$renewed
 -- And the server can take groups back.
 answer_with(ask(),$before)
 equal([$wire_sessions.local,$chat_state.groups],[$before,false])
+-- Two jobs read it at once and one of them met the old page, or none: its note does not keep
+-- the new session out, in either order. A job that noted nothing leaves the notes alone.
+for $note in [{seen_state:"two"},{retry_at:5}]
+  $wire_sessions.local=$before;$noted=merge($before,$note)
+  $first=ask();$second=ask();$plain=ask()
+  answer_with($first,$noted);answer_with($plain,$before);equal($wire_sessions.local,$noted)
+  answer_with($second,$grown);equal($wire_sessions.local,$grown)
+  $wire_sessions.local=$before;$first=ask();$second=ask()
+  answer_with($second,$grown);answer_with($first,$noted);equal($wire_sessions.local,$grown)
+end
 print("a session that was read again reaches the chat, and an older answer does not undo it")
