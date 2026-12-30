@@ -589,7 +589,6 @@ fn _initial_mapped(state: &mut Loop, window: Window) {
         // Preserve first focus and click-to-focus policy. Otherwise a new
         // drawable still maps on top even when it cannot take the keyboard.
         let pointer_focus = decor::window::focus_policy().follows
-            && state.state.hover.target.is_some()
             && state.state.seat.seat.get_pointer().is_some()
             && state
                 .state
