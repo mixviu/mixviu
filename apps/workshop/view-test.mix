@@ -23,6 +23,14 @@ $s.mesh=$mesh.add_event($s.mesh,{direction:"mesh_out",peer:"beta",size:100,comma
 check($p.show_mesh and len($p.mesh_canvas.initial.nodes)==2 and $p.mesh_counts.initial[1][1].text=="1","Mesh projects exact counts and topology")
 check($p.traffic_view.kind=="cell-grid","bottom traffic table")
 $s.dock_side="right";$p=$view.project($s);check($p.traffic_view.kind=="block-list","right traffic cards")
+-- A command that surface.json advertises needs a place in the host's list, which
+-- refuses every other name before Mix sees it, and a handler in app.mix.
+$here=dirname(script_path());$host=json_parse(read_file(path_join($here,"contract.json"))).host
+$app_lines=split(read_file(path_join($here,"app.mix")),"\n")
+for $action in filter(json_parse(read_file(path_join($here,"surface.json"))).commands,fn($c)=starts_with($c.name,"workshop."))
+  if not contains($host.commands,$action.name) then raise("WORKSHOP_VIEW",$action.name.." is advertised, but the host refuses it") end
+  if not contains($app_lines,"on "..$action.name) then raise("WORKSHOP_VIEW",$action.name.." is advertised, but app.mix has no handler") end
+end
 print("Workshop view contracts PASS")
 
 $agent_view=require("agent-view.mix")
