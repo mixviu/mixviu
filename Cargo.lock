@@ -8916,8 +8916,14 @@ version = "0.1.2"
 dependencies = [
  "base64 0.22.1",
  "datetime",
+ "ring",
+ "rustix 1.1.6",
+ "rustls",
  "serde",
  "serde_json",
+ "socket2",
+ "webpki-roots 1.0.12",
+ "x509-parser",
  "zeroize",
 ]
 
@@ -8925,8 +8931,13 @@ dependencies = [
 name = "remote-ftps-fixture"
 version = "0.1.2"
 dependencies = [
+ "base64 0.22.1",
+ "log",
+ "rcgen 0.13.2",
+ "remote",
  "rustix 1.1.6",
  "rustls",
+ "tempfile",
  "time",
 ]
 
