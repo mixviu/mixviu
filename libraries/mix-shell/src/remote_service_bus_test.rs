@@ -578,12 +578,7 @@ async fn check_storage_modes(mask: &str) {
     let owner = fs::metadata(fixture.dir.path()).unwrap().uid();
     for parent in [state.parent().unwrap(), &state, &state.join("mix")] {
         let meta = fs::metadata(parent).unwrap();
-        assert_eq!(
-            meta.mode() & 0o7777,
-            0o755,
-            "{mask}: {}",
-            parent.display()
-        );
+        assert_eq!(meta.mode() & 0o7777, 0o755, "{mask}: {}", parent.display());
         assert_eq!(meta.uid(), owner);
     }
     let meta = fs::metadata(&dir).unwrap();
