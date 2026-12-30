@@ -2121,11 +2121,20 @@ const BASH_BUILTINS: &[(&str, &str)] = &[
         "set",
         "to stop at the first failure join the commands with `&&`",
     ),
-    ("source", "run a script with `mix FILE`"),
-    (".", "run a script with `mix FILE`"),
+    (
+        "source",
+        "`source FILE` works alone on a line; to only run a script write `mix FILE`",
+    ),
+    (
+        ".",
+        "write `source FILE` alone on a line; to only run a script write `mix FILE`",
+    ),
     ("local", "write `$name = value`"),
     ("declare", "write `$name = value`"),
-    ("readonly", "write `$name = value`"),
+    (
+        "readonly",
+        "write `$name = value`; Mix has no read-only variables",
+    ),
     ("command", "to find a program: `print(which(\"NAME\"))`"),
     ("type", "to find a program: `print(which(\"NAME\"))`"),
 ];
@@ -2140,9 +2149,10 @@ pub fn launch_error(pipeline: &Pipeline, error: &io::Error) -> String {
         .map(|stage| stage.program.as_str())
         .or_else(|| pipeline.segments.first().map(|s| s.program.as_str()))
         .unwrap_or("command");
-    // `.` is a directory, so the system refuses it with another error.
-    if (error.kind() == io::ErrorKind::NotFound || program == ".")
-        && let Some((_, mix_form)) = BASH_BUILTINS.iter().find(|(name, _)| *name == program)
+    // Asked of PATH, not of the error: a program whose interpreter is missing
+    // gives the same "No such file".
+    if let Some((_, mix_form)) = BASH_BUILTINS.iter().find(|(name, _)| *name == program)
+        && !crate::shell::is_external_command(program)
     {
         return format!(
             "{program}: {error}; `{program}` is a bash builtin, not a program: {mix_form}"

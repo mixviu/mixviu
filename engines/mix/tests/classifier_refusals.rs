@@ -5,11 +5,24 @@
 //! piecemeal at exit 0, an unquoted newline is a `;`, and a misrouted
 //! Mix one-liner names itself.
 
+use std::path::Path;
 use std::process::Command;
 
 fn run(args: &[&str]) -> (i32, String, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_mix"))
-        .args(args)
+    run_command(Command::new(env!("CARGO_BIN_EXE_mix")).args(args))
+}
+
+/// [`run`], with only the programs in `path` to be found.
+fn run_with_path(args: &[&str], path: &Path) -> (i32, String, String) {
+    run_command(
+        Command::new(env!("CARGO_BIN_EXE_mix"))
+            .args(args)
+            .env("PATH", path),
+    )
+}
+
+fn run_command(command: &mut Command) -> (i32, String, String) {
+    let out = command
         .env("MIX_STATS", "off")
         .env_remove("MIXRC")
         .output()
@@ -88,7 +101,9 @@ fn a_single_typo_stays_a_plain_enoent() {
 #[test]
 fn a_bash_builtin_that_does_not_start_names_its_mix_form() {
     // The exit code and the rest of the list are as before: these words stay
-    // commands, and a program of that name on PATH still runs.
+    // commands, and a program of that name on PATH still runs. The empty
+    // folder stands for PATH: some systems install `command` and others.
+    let empty = tempfile::tempdir().expect("temporary directory");
     for (line, hint) in [
         (
             "cd /; export FOO=bar",
@@ -96,16 +111,21 @@ fn a_bash_builtin_that_does_not_start_names_its_mix_form() {
         ),
         ("cd /; set -e", "join the commands with `&&`"),
         ("cd /; unset FOO", "`env -u NAME program`"),
-        ("cd /; . ./x.sh", "run a script with `mix FILE`"),
+        ("cd /; . ./x.sh", "write `source FILE` alone on a line"),
+        ("cd /; source ./x.sh", "`source FILE` works alone on a line"),
         ("local x=1", "write `$name = value`"),
+        ("declare -a x", "write `$name = value`"),
+        ("readonly x=1", "Mix has no read-only variables"),
         ("command -v ls", "`print(which(\"NAME\"))`"),
+        ("type ls", "`print(which(\"NAME\"))`"),
     ] {
-        let (code, out, err) = run(&["-c", line]);
+        let (code, out, err) = run_with_path(&["-c", line], empty.path());
         assert_eq!((code, out.as_str()), (127, ""), "{line}: {err}");
         assert!(err.contains(hint), "{line}: {err}");
     }
     let (code, out, err) = run(&["-c", "set -e; echo next"]);
     assert_eq!((code, out.as_str()), (0, "next\n"), "{err}");
+    assert!(!err.contains("every command in this line failed"), "{err}");
     assert!(err.contains("`set` is a bash builtin"), "{err}");
     let (code, _, err) = run(&["-c", "typo-command-xyz"]);
     assert_eq!(code, 127);
@@ -120,16 +140,13 @@ fn a_program_named_like_a_bash_builtin_still_runs() {
     std::fs::write(&program, "#!/bin/sh\necho ran\n").expect("write the program");
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
         .expect("make it executable");
-    let out = Command::new(env!("CARGO_BIN_EXE_mix"))
-        .args(["-c", "declare -a x"])
-        .env("MIX_STATS", "off")
-        .env_remove("MIXRC")
-        .env("PATH", dir.path())
-        .output()
-        .expect("run mix");
-    assert_eq!(out.status.code(), Some(0));
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "ran\n");
-    assert!(out.stderr.is_empty());
+    let (code, out, err) = run_with_path(&["-c", "declare -a x"], dir.path());
+    assert_eq!((code, out.as_str(), err.as_str()), (0, "ran\n", ""));
+    // A program that is there and cannot start is not a missing one.
+    std::fs::write(&program, "#!/nonexistent/interpreter\n").expect("write the program");
+    let (code, _, err) = run_with_path(&["-c", "declare -a x"], dir.path());
+    assert_ne!(code, 0);
+    assert!(err.contains("declare: ") && !err.contains("bash builtin"), "{err}");
 }
 
 #[test]
