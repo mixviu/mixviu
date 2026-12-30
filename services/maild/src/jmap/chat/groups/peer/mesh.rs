@@ -96,6 +96,7 @@ pub(super) fn failure(v: &Value) -> Option<&'static str> {
         "unknown",
         "later",
         "divider",
+        "dividerGone",
         "locked",
         "list",
         "sender",
@@ -501,7 +502,7 @@ impl Home {
                 continue;
             }
             let mailbox = member(&*self.conn()?, "chat_key", bare(&p.key))?
-                .filter(|m| m.access != ChatAccess::Off);
+                .filter(|m| m.access.is_open());
             let Some(m) = mailbox else {
                 // The home can change a list containing an existing seat even
                 // when that seat's mailbox is currently unavailable.
@@ -510,8 +511,7 @@ impl Home {
                 }
                 return Ok(false);
             };
-            if !m.access.is_open()
-                || m.address != p.email
+            if m.address != p.email
                 || tokio::runtime::Handle::current()
                     .block_on(group(&self.domains, domain(&p.email)))?
                     != rule.chat_group

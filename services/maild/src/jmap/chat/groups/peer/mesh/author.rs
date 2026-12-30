@@ -375,7 +375,7 @@ impl Home {
                 self.decide(&b, never, None)?
             } else {
                 let saved: Value = serde_json::from_str(&data)?;
-                let mut first_try = saved["firstTried"].as_i64();
+                let mut first_refusal = saved["firstNotAllowed"].as_i64();
                 let mut stopped = saved["stopped"].as_str().map(str::to_owned);
                 loop {
                     {
@@ -390,18 +390,6 @@ impl Home {
                     if self.park_proposal(n, account, id) {
                         return Ok(());
                     }
-                    let tried = match first_try {
-                        Some(tried) => tried,
-                        None => {
-                            let tried = now_ms();
-                            self.store.with_mail_tx(account,false,&account_id_to_setid(account),|tx|{
-                                tx.tx().execute("UPDATE mail_chat_mesh SET request=json_set(request,'$.firstTried',?3) WHERE chat_id=?1 AND seq=?2",params![id,seq,tried]).map_err(sql)?;
-                                Ok(())
-                            })?;
-                            first_try = Some(tried);
-                            tried
-                        }
-                    };
                     let cancel = never || stopped.is_some();
                     let body = json!({"kind":"group","group":b.group,"request":b,"orNever":cancel});
                     let result=self.bound(n,"maild.peer.change",body,||Ok((cancel||self.has_item(account,id,seq)?)&&self.store.read_chat(account,|db|db.query_row("SELECT EXISTS(SELECT 1 FROM mail_chat_line_info WHERE chat_id=?1 AND seq=?2 AND revision IS NULL AND reason IS NULL)",params![id,seq],|r|r.get(0)).map_err(sql))?));
@@ -417,10 +405,18 @@ impl Home {
                             let code = error.to_string();
                             let end = match code.as_str() {
                                 "removed" | "notNeighbour" => Some("homeRemovedMayHaveChanged"),
-                                "notAllowed"
-                                    if now_ms().saturating_sub(tried) >= HOME_REFUSAL_LIMIT_MS =>
-                                {
-                                    Some("homeRefusedMayHaveChanged")
+                                "notAllowed" => {
+                                    let now = now_ms();
+                                    if first_refusal.is_none() {
+                                        self.store.with_mail_tx(account,false,&account_id_to_setid(account),|tx|{
+                                            tx.tx().execute("UPDATE mail_chat_mesh SET request=json_set(request,'$.firstNotAllowed',?3) WHERE chat_id=?1 AND seq=?2",params![id,seq,now]).map_err(sql)?;
+                                            Ok(())
+                                        })?;
+                                        first_refusal = Some(now);
+                                    }
+                                    first_refusal
+                                        .filter(|first| now.saturating_sub(*first) >= HOME_REFUSAL_LIMIT_MS)
+                                        .map(|_| "homeRefusedMayHaveChanged")
                                 }
                                 _ => None,
                             };

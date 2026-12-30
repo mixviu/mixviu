@@ -142,9 +142,15 @@ async fn a_line_denied_by_policy_does_not_fetch_from_another_node() -> Result<()
         "group":{"home":"alpha.example.com","nonce":nonce},
         "at":{"revision":1,"tag":Uuid::new_v4()},"to":[who(&b,B)["key"]],
         "line":{"id":Uuid::new_v4(),"from":who(&c,C),"text":"unknown group","topic":"","time":1000}});
-    let answer = peer.client().call(BETA, LINE, packet).await?;
-    assert_eq!(answer["state"], "later");
-    assert_eq!(answer["reason"], "notAllowed");
+    for (password, chat) in [("unused", true), ("unused", false), ("!unused", true)] {
+        b.db().execute(
+            "UPDATE accounts SET password=?1,chat=?2 WHERE email=?3",
+            params![password, chat, B],
+        )?;
+        let answer = peer.client().call(BETA, LINE, packet.clone()).await?;
+        assert_eq!(answer["state"], "later", "{answer}");
+        assert_eq!(answer["reason"], "notAllowed", "{answer}");
+    }
     assert_eq!(calls(&b, LIST), 0);
     Ok(())
 }

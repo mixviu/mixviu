@@ -221,7 +221,9 @@ impl Home {
                 {
                     if code == "bounds" {
                         body["request"]["seen"]["revision"] = json!(1005);
-                    } else if code == "notAllowed" || code != "made" && body["orNever"] != true {
+                    } else if matches!(code.as_str(), "notAllowed" | "later")
+                        || code != "made" && body["orNever"] != true
+                    {
                         return Err(refusal(command, &code));
                     }
                 }

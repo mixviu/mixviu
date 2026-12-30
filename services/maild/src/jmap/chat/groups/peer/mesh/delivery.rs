@@ -186,11 +186,6 @@ impl Home {
         if person(&target).key != to {
             return Ok(json!({"error":"target"}));
         }
-        let allowed = if caller == local {
-            true
-        } else {
-            self.policy(&target.address, &wire.from.email)?
-        };
         let account = target.account;
         let _lane = self.store.groups.lane(account);
         let note = match self.noted(&key, &b) {
@@ -202,6 +197,9 @@ impl Home {
             |state: &str, reason: &str, a: &At| json!({"state":state,"reason":reason,"at":a});
         if present {
             return Ok(answer("filed", "ok", &old));
+        }
+        if caller != local && !self.policy(&target.address, &wire.from.email)? {
+            return Ok(answer("later", "notAllowed", &old));
         }
         if let Some(code) = note {
             return Ok(answer("dropped", &code, &old));
@@ -235,9 +233,6 @@ impl Home {
             && !s.covers.contains(&at)
             && (s.at.revision < at.revision || s.at.revision == at.revision && s.at.tag != at.tag)
         {
-            if !allowed {
-                return Ok(answer("later", "notAllowed", &s.at));
-            }
             let seated = s.seats_sender(&wire.from, s.at.revision);
             let reason = self
                 .request_list(
@@ -279,10 +274,15 @@ impl Home {
             self.note(key, reason);
             return Ok(answer("dropped", reason, &s.at));
         }
-        if !allowed {
-            return Ok(answer("later", "notAllowed", &s.at));
-        }
         if changed {
+            // The task is published with its log record and cleared only after
+            // the divider is handled. Read it before checking the mail set.
+            let owed = self.conn()?.query_row(
+                "SELECT EXISTS(SELECT 1 FROM chat_mesh_dividers
+                 JOIN chat_mesh_log USING(position) WHERE chat_id=?1 AND tag=?2 AND member_key=?3)",
+                params![id, at.tag, to],
+                |r| r.get::<_, bool>(0),
+            )?;
             // The divider already owns the sequence. Attach its text and the
             // receipt together, without recreating an item the reader deleted.
             let filed=self.store.with_mail_tx(account,false,&account_id_to_setid(account),|tx|{
@@ -295,8 +295,11 @@ impl Home {
      })?;
             return Ok(if filed {
                 answer("filed", "ok", &s.at)
-            } else {
+            } else if owed {
                 answer("later", "divider", &s.at)
+            } else {
+                self.note(key, "dividerGone");
+                answer("dropped", "dividerGone", &s.at)
             });
         }
         let chat = Chat {
@@ -366,21 +369,33 @@ impl Home {
         };
         let local = self.local_node()?;
         let n = domain(key).split('.').next().unwrap_or_default();
-        let sender = member(&*self.conn()?, "id", account)?;
+        let sender = member(&*self.conn()?, "id", account)?
+            .filter(|m| person(m).key == actor.key && m.address == actor.email);
         let set = account_id_to_setid(account);
+        let rule = self.rule();
         let legacy = n != local && self.legacy(n);
-        let flight=self.store.with_mail_tx(account,false,&set,|tx|tx.tx().query_row("UPDATE mail_chat_attempts SET flight=tries+1,tries=tries+?4 WHERE chat_id=?1 AND seq=?2 AND member_key=?3 AND EXISTS(SELECT 1 FROM mail_chat_copies WHERE chat_id=?1 AND seq=?2 AND member_key=?3 AND state='waiting') RETURNING flight",params![id,seq,key,!legacy],|r|r.get::<_,i64>(0)).optional().map_err(sql))?;
-        let Some(flight) = flight else {
-            return Ok((false, false));
+        let blocked = if let Some(m) = sender.as_ref().filter(|_| hash.is_some()) {
+            if !m.access.is_open() {
+                Some(("later", "locked"))
+            } else if rule.unreadable {
+                Some(("later", "later"))
+            } else if n != local && !rule.neighbours.contains(n) {
+                Some(("dropped", "removed"))
+            } else if legacy {
+                Some(("later", "update"))
+            } else if !crate::submission_guard::recipients_allowed(
+                m.allowed.as_deref(),
+                &[address],
+            )? || n != local && !self.policy(&m.address, key)?
+            {
+                Some(("later", "notAllowed"))
+            } else {
+                None
+            }
+        } else {
+            Some(("dropped", "deleted"))
         };
-        let waiting = || -> Result<bool> {
-            Ok(self.store.read_chat(account,|db|db.query_row("SELECT EXISTS(SELECT 1 FROM mail_chat_attempts WHERE chat_id=?1 AND seq=?2 AND member_key=?3 AND flight=?4)",params![id,seq,key,flight],|r|r.get(0)).map_err(sql))?)
-        };
-        let result = if let Some(hash) = hash
-            && let Some(m) = sender
-            && person(&m).key == actor.key
-            && m.address == actor.email
-        {
+        let body = if let Some(hash) = hash.filter(|_| blocked.is_none()) {
             let raw = self
                 .store
                 .mds()
@@ -395,30 +410,26 @@ impl Home {
                 )
                 .map_err(sql)
             })?;
-            let mut b = json!({"kind":"group","chat":id,"group":g,"to":[key],"line":{"from":actor,"id":line,"text":text,"topic":"","time":time},"at":{"revision":rev,"tag":tag},"change":changed});
-            if !m.access.is_open() {
-                json!({"state":"later","reason":"locked"})
-            } else if self.rule().unreadable {
-                json!({"state":"later","reason":"later"})
-            } else if n != local && !self.rule().neighbours.contains(n) {
-                json!({"state":"dropped","reason":"removed"})
-            } else if legacy {
-                json!({"state":"later","reason":"update"})
-            } else if !crate::submission_guard::recipients_allowed(
-                m.allowed.as_deref(),
-                &[address],
-            )? || n != local && !self.policy(&m.address, key)?
-            {
-                json!({"state":"later","reason":"notAllowed"})
-            } else if n == local {
-                b["for"] = json!(self.sid());
-                self.receive_group(&g, b, &local, &local)?
-            } else {
-                self.bound(n, "maild.peer.line", b, waiting)
-                    .unwrap_or_else(|e| json!({"state":"later","reason":e.to_string()}))
-            }
+            json!({"kind":"group","chat":id,"group":g,"to":[key],"line":{"from":actor,"id":line,"text":text,"topic":"","time":time},"at":{"revision":rev,"tag":tag},"change":changed})
         } else {
-            json!({"state":"dropped","reason":"deleted"})
+            Value::Null
+        };
+        let flight=self.store.with_mail_tx(account,false,&set,|tx|tx.tx().query_row("UPDATE mail_chat_attempts SET flight=tries+1,tries=tries+?4 WHERE chat_id=?1 AND seq=?2 AND member_key=?3 AND EXISTS(SELECT 1 FROM mail_chat_copies WHERE chat_id=?1 AND seq=?2 AND member_key=?3 AND state='waiting') RETURNING flight",params![id,seq,key,blocked.is_none()],|r|r.get::<_,i64>(0)).optional().map_err(sql))?;
+        let Some(flight) = flight else {
+            return Ok((false, false));
+        };
+        let waiting = || -> Result<bool> {
+            Ok(self.store.read_chat(account,|db|db.query_row("SELECT EXISTS(SELECT 1 FROM mail_chat_attempts WHERE chat_id=?1 AND seq=?2 AND member_key=?3 AND flight=?4)",params![id,seq,key,flight],|r|r.get(0)).map_err(sql))?)
+        };
+        let result = if let Some((state, reason)) = blocked {
+            json!({"state":state,"reason":reason})
+        } else if n == local {
+            let mut body = body;
+            body["for"] = json!(self.sid());
+            self.receive_group(&g, body, &local, &local)?
+        } else {
+            self.bound(n, "maild.peer.line", body, waiting)
+                .unwrap_or_else(|e| json!({"state":"later","reason":e.to_string()}))
         };
         if let Ok(a) = serde_json::from_value::<At>(result["at"].clone()) {
             if local == g.node() {
@@ -434,7 +445,10 @@ impl Home {
             }
         }
         let state = result["state"].as_str().unwrap_or("later");
-        let code = result["reason"].as_str().unwrap_or("later");
+        let code = match result["reason"].as_str() {
+            Some("unavailable") if n == local => "chatDisabled",
+            code => code.unwrap_or("later"),
+        };
         if n != local && result["at"].is_object() {
             self.record_person_answer(key, state, code)?;
         }
@@ -446,6 +460,8 @@ impl Home {
      }else if matches!(state,"dropped"|"gone"){db.execute("UPDATE mail_chat_copies SET state=?4 WHERE chat_id=?1 AND seq=?2 AND member_key=?3",params![id,seq,key,state]).map_err(sql)?;}
      progress(db,id,seq)
    })?;
+        #[cfg(test)]
+        hold_once("mesh-forward-settled");
         Ok((
             !matches!(state, "filed" | "dropped" | "gone"),
             state == "filed",
