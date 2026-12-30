@@ -422,7 +422,7 @@ async fn attach(
     sender: &Member,
     peer: &Member,
     stored: Option<StoredLine>,
-    named: Vec<files::Named>,
+    named: &[files::Named],
 ) -> Result<Attached> {
     if let Some(stored) = &stored {
         if !same_files(
@@ -447,7 +447,7 @@ async fn attach(
         // The caller's own line is their right to its files.
         Some(stored) => (service.take(set, owner, &stored.files).await?, stored.files),
         None => service
-            .claim(set, owner, named)
+            .claim(set, owner, named.to_vec())
             .await?
             .ok_or(Refusal::Files)?,
     };
@@ -573,7 +573,7 @@ async fn send(
         attached: None,
     };
     if access == Some(ChatAccess::Off) {
-        return tokio::task::spawn_blocking(move || outgoing.stop_pending()).await?;
+        return tokio::task::spawn_blocking(move || outgoing.stop_pending(&named)).await?;
     }
     let mut stop_pending = false;
     if !named.is_empty() {
@@ -588,7 +588,7 @@ async fn send(
         })
         .await??;
         let (sender, peer) = (&outgoing.sender, &outgoing.peer);
-        outgoing.attached = Some(attach(store, sender, peer, stored, named).await?);
+        outgoing.attached = Some(attach(store, sender, peer, stored, &named).await?);
         let (sender, peer) = refresh_members(db, sender, peer).await?;
         let addresses = &outgoing.addresses;
         let to = addresses.theirs.as_deref().unwrap_or(&peer.address);
@@ -606,9 +606,9 @@ async fn send(
     // when the client has gone and nobody waits here any more.
     let (line, attached) = tokio::task::spawn_blocking(move || {
         let line = if stop_pending {
-            outgoing.stop_pending()
+            outgoing.stop_pending(&named)
         } else {
-            outgoing.file()
+            outgoing.file(&named)
         };
         (line, outgoing.attached)
     })
@@ -651,12 +651,12 @@ struct Outgoing {
 }
 
 impl Outgoing {
-    fn stop_pending(&self) -> Result<Line> {
+    fn stop_pending(&self, named: &[files::Named]) -> Result<Line> {
         let _lane = send_lane(self.sender.account);
-        self.stop_pending_in_lane()
+        self.stop_pending_in_lane(named)
     }
 
-    fn stop_pending_in_lane(&self) -> Result<Line> {
+    fn stop_pending_in_lane(&self, named: &[files::Named]) -> Result<Line> {
         let chat = self.chat()?;
         let Some(mut stored) = self
             .store
@@ -667,6 +667,15 @@ impl Outgoing {
         let (Request::Existing(Existing { text, .. }) | Request::Start(Start { text, .. })) =
             &self.request;
         replay::check_text(&self.store.mds().get_blob(&stored.blob)?, text)?;
+        if !same_files(
+            &stored.files,
+            named.iter().map(|file| (&file.hash, &file.name)),
+        ) {
+            return Err(Refusal::DifferentFiles.into());
+        }
+        if matches!(stored.line.state, LineState::Delivered | LineState::ChatDisabled) {
+            return Ok(stored.line);
+        }
         let received = self.store.chat_receipt(
             self.peer.account,
             &chat.for_peer(&self.sender.key),
@@ -742,14 +751,14 @@ impl Outgoing {
         Ok(standing_pair_id(&self.sender, &self.peer, addresses))
     }
 
-    fn file(&self) -> Result<Line> {
+    fn file(&self, named: &[files::Named]) -> Result<Line> {
         let _lane = send_lane(self.sender.account);
         if !mailbox_access(&self.conn, &self.sender)?.is_some_and(ChatAccess::is_open) {
             return Err(Refusal::Recipient.into());
         }
         let access = mailbox_access(&self.conn, &self.peer)?;
         if access == Some(ChatAccess::Off) {
-            return self.stop_pending_in_lane();
+            return self.stop_pending_in_lane(named);
         }
         let chat = self.chat()?;
         let (Request::Existing(Existing { text, .. }) | Request::Start(Start { text, .. })) =

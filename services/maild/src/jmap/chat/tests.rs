@@ -277,6 +277,37 @@ async fn chat_disabled_pair_line_can_be_discarded() {
     assert!(f.store_items(f.bob).is_empty());
 }
 
+#[tokio::test]
+async fn chat_disabled_retry_checks_files_and_leaves_the_line_alone() {
+    let f = Fixture::new().await;
+    let (waiting, _, _) = f.waiting();
+    f.set_chat(f.bob, false);
+    let mut different = retry(&waiting);
+    different["files"] = json!([{"blob":format!("b3:{}", "a".repeat(64)),"name":"different.txt"}]);
+    assert_eq!(
+        f.refuse(f.alice, different.clone()).await["description"],
+        Refusal::DifferentFiles.to_string()
+    );
+    let stopped = f.send(f.alice, retry(&waiting)).await;
+    f.store
+        .mds()
+        .with_set_tx(&account_id_to_setid(f.alice), |tx| {
+            tx.tx()
+                .execute_batch(
+                    "CREATE TRIGGER reject_repeat BEFORE UPDATE OF state ON mail_chat_lines
+                     BEGIN SELECT RAISE(ABORT, 'rewrote a terminal line'); END;",
+                )
+                .unwrap();
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(f.send(f.alice, retry(&waiting)).await, stopped);
+    assert_eq!(
+        f.refuse(f.alice, different).await["description"],
+        Refusal::DifferentFiles.to_string()
+    );
+}
+
 fn item(value: &Value) -> ItemId {
     ItemId(value.as_str().unwrap().parse().unwrap())
 }
