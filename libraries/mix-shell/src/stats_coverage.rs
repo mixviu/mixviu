@@ -269,7 +269,11 @@ fn walk_statements(stmts: &[Stmt], builtins: &HashSet<&str>, coverage: &mut Cove
                     walk_expr(expr, builtins, coverage);
                 }
             }
-            StmtKind::Address { target, body } => {
+            StmtKind::Provide {
+                fakes: target,
+                body,
+            }
+            | StmtKind::Address { target, body } => {
                 walk_expr(target, builtins, coverage);
                 walk_statements(body, builtins, coverage);
             }

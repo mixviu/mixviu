@@ -230,6 +230,21 @@ pub const LINT_DOCS: &[LintDoc] = &[
         detail: "The runtime rejects assignment to `$event` or any of its fields or indices while an `on` handler runs. It also rejects a numeric `for` loop whose only statement takes the inline `push`, `pop` or `shift` path on `$event`. Read `$event` freely and put changes in a different variable, for example `$copy = merge($event, {command: \"...\"})`. A function or closure body gets MIX-W2319 because the restriction depends on when it is called.",
     },
     LintDoc {
+        code: "MIX-E1590",
+        summary: "provide block outside a test file",
+        detail: "`provide` swaps builtins for fakes, so it runs only in tests. The file must be under a `test` or `tests` directory, or be named `test.mix`, `*-test.mix` or `*_test.mix`. The run time applies the same rule and raises PROVIDE_TEST_ONLY. `mix -c` and stdin are allowed. See `mix man provide`.",
+    },
+    LintDoc {
+        code: "MIX-E1591",
+        summary: "bad name or value in a provide map",
+        detail: "Each key must be a builtin that reaches outside the script, or one of time, now_iso, monotonic, uuid, random, random_password, sleep, send, emit, sh and export. Each value must be a function or the string `\"real\"`; the name of a declared `fn` is only a string, so assign a lambda. `provide` itself takes a map, not another value. `exit` and `panic` always stay real, and a module is required before the block. The run time raises PROVIDE_NAME. See `mix man provide`.",
+    },
+    LintDoc {
+        code: "MIX-E1592",
+        summary: "fake takes the wrong number of parameters",
+        detail: "A fake must accept every number of arguments the real builtin accepts, for example `fn($argv, $opts = nil)` for `run_argv`. The message gives the parameter list to copy. The run time raises PROVIDE_ARITY. See `mix man provide`.",
+    },
+    LintDoc {
         code: "MIX-D3023",
         summary: "global declaration outside a function",
         detail: "At program or module top level global is a no-op. In a handler it explicitly routes writes, including creation of new names, to the shared program-global frame.",
