@@ -112,6 +112,12 @@ check(contains($e,"UNPUSHED") and not contains($e,"busy"),"the list's own error 
 -- a read that fails, and a service that goes away and comes back, leave the reason too
 $r2=$st.read_events($r);$r2=$st.received($r2,{owner:"streams",command:$svc..".read",ticket:$r2.streams.read_ticket,acting:false},reply_of(12,{error_code:"BUSY",message:"the read is busy"}));$e=$ui.project($r2).stream_error
 check(contains($e,"UNPUSHED") and contains($e,"the read is busy"),"a failed read is shown with it: "..$e)
+check(any($st.tree($r2).children,fn($c)=$c.key=="streams:error" and contains($c.label,"the read is busy")),"and in the tree")
+$r4=$st.read_events($r2);$r4=$st.received($r4,{owner:"streams",command:$svc..".read",ticket:$r4.streams.read_ticket,acting:false},reply_of(0,{events:[],more:false}))
+check(contains($st.problem($r4),"UNPUSHED") and not contains($st.problem($r4),"busy"),"a good read takes the read error away, and only that")
+check($st.problem($st.pick($r2,"s-b"))==nil,"so does another stream")
+$r4=list_answers($st.refresh($r2),12,{error_code:"BUSY",message:"the list is busy"})
+check($st.problem($st.pick($r4,"s-b"))=="the list is busy","a list error stays: it is about every stream")
 $r2=$st.refresh($r2);$r2=$st.received($r2,{owner:"streams",command:$svc..".list",ticket:$r2.streams.list_ticket,acting:false},{rc:0,body:{rc:10,body:"Service 'stream' not found"}})
 check($r2.streams.available==false and contains($st.problem($r2),"UNPUSHED") and not contains($st.problem($r2),"busy"),"the service went away: "..to_string($st.problem($r2)))
 $r2=list_answers($st.refresh($r2),0,{streams:$list});check(starts_with($st.problem($r2),"UNPUSHED") and not contains($st.problem($r2),"busy"),"and came back")
@@ -120,11 +126,12 @@ $two=concat($list,[{id:"s-b",title:"Other work",branch:"ws/other-work",path:"/ho
 $r3=$st.pick(list_answers($st.refresh($r),0,{streams:$two}),"s-b")
 $r3=$st.received($r3,{owner:"streams",command:$svc..".close",ticket:101,acting:true,reply:nil,body:{stream:"s-a"}},reply_of(15,{error_code:"UNPUSHED",message:"1 commit(s)"}))
 $r3=$st.received($r3,{owner:"streams",command:$svc..".agent",ticket:102,acting:true,reply:nil,body:{stream:"s-b"}},reply_of(0,{stream:"s-b",session:"x"}))
-check($st.problem($r3)=="Fix tab cells: UNPUSHED: 1 commit(s)","a late refusal names its stream: "..to_string($st.problem($r3)))
-$out=$st.request($r3,{command:"workshop.streams",args:{},headers:{}});check($out.body.error=="Fix tab cells: UNPUSHED: 1 commit(s)","on the Bus too")
+check($st.problem($r3)=="UNPUSHED: 1 commit(s) (Fix tab cells)","a late refusal names its stream: "..to_string($st.problem($r3)))
+$out=$st.request($r3,{command:"workshop.streams",args:{},headers:{}});check($out.body.error=="UNPUSHED: 1 commit(s) (Fix tab cells)","on the Bus too")
+check($st.problem($st.pick($r3,"s-a"))==nil and $st.problem($st.received($st.pick($r3,"s-a"),{owner:"streams",command:$svc..".close",ticket:103,acting:true,reply:nil,body:{stream:"s-a"}},reply_of(15,{error_code:"UNPUSHED",message:"1 commit(s)"})))=="UNPUSHED: 1 commit(s)","the chosen stream is not named")
 $r2=list_answers($st.refresh($r),12,{error_code:"BUSY",message:"the list is busy"});$out=$st.request($r2,{command:"workshop.streams",args:{},headers:{}})
 check(contains($out.body.error,"UNPUSHED") and contains($out.body.error,"the list is busy"),"the Bus has both reasons")
-$gone=$r3;$gone.streams.rows=[];check(starts_with($st.problem($gone),"s-a: UNPUSHED"),"a stream that is not in the list is named by its id")
+$gone=$r3;$gone.streams.rows=[];check($st.problem($gone)=="UNPUSHED: 1 commit(s) (s-a)","a stream that is not in the list is named by its id")
 -- two actions are out at once: their replies can come in either order
 fn acting($s,$op,$body) $s=$st.act($s,$op,$body);return {state:$s,task:{owner:"streams",command:$svc.."."..$op,ticket:$s.streams.acting_ticket,acting:true,reply:nil,body:$body}} end
 $one=acting($r,"close",{stream:"s-a"});$two_=acting($one.state,"build",{stream:"s-a"})

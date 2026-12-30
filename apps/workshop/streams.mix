@@ -5,20 +5,27 @@
 $work=require("work.mix");$counter=require("counter.mix")
 fn svc() return "stream" end
 fn initial()
-  return {available:nil,error:nil,error_stream:nil,error_ticket:0,acting_ticket:0,read_error:nil,rows:[],list_ticket:nil,list_again:false,selected:nil,events:[],seq:0,read_ticket:nil,status:nil,status_ticket:nil,read_again:false,next_ticket:0,new_title:"",draft:"",build_command:"cargo check",build_problem:nil}
+  return {available:nil,error:nil,error_stream:nil,error_ticket:0,acting_ticket:0,read_error:nil,read_failed:false,rows:[],list_ticket:nil,list_again:false,selected:nil,events:[],seq:0,read_ticket:nil,status:nil,status_ticket:nil,read_again:false,next_ticket:0,new_title:"",draft:"",build_command:"cargo check",build_problem:nil}
 end
 -- Two reasons, kept apart: `error` is why an action was refused, and stays until
 -- the next action or another stream is chosen. `read_error` is why a list or read
--- failed, and goes with the next list that succeeds. Every action reads the list
+-- failed, and goes with the next list that succeeds; one from a read (`read_failed`)
+-- also goes with the next good read or another stream. Every action reads the list
 -- again, so with one field a refusal was gone before anyone could read it.
--- A refusal that comes after another stream was chosen says which one it is about.
+-- A refusal that comes after another stream was chosen says which one it is about,
+-- after its code, which callers match on.
 fn problem($s)
   $t=$s.streams;$error=$t.error
   if $error!=nil and $t.error_stream!=nil and $t.error_stream!=$t.selected then
-    $r=row($s,$t.error_stream);$error=(if $r!=nil then $r.title else $t.error_stream end)..": "..$error
+    $r=row($s,$t.error_stream);$error=$error.." ("..(if $r!=nil then $r.title else $t.error_stream end)..")"
   end
   $m=filter([$error,$t.read_error],fn($e)=$e!=nil)
   return if len($m)>0 then join($m," · ") else nil end
+end
+-- A read that failed says nothing about a later read or another stream.
+fn forget_read($s)
+  if $s.streams.read_failed then $s.streams.read_error=nil;$s.streams.read_failed=false end
+  return $s
 end
 fn enqueue($s,$command,$body,$reply,$acting)
   $s.streams.next_ticket=$s.streams.next_ticket+1;$ticket=$s.streams.next_ticket
@@ -39,7 +46,7 @@ fn read_events($s)
 end
 fn pick($s,$id)
   if $s.streams.selected==$id then return read_events($s) end
-  $s.streams.error=nil;$s.streams.selected=$id;$s.streams.events=[];$s.streams.seq=0;$s.streams.status=nil;$s.streams.read_ticket=nil;$s.streams.read_again=false;$s.streams.draft=""
+  $s=forget_read($s);$s.streams.error=nil;$s.streams.selected=$id;$s.streams.events=[];$s.streams.seq=0;$s.streams.status=nil;$s.streams.read_ticket=nil;$s.streams.read_again=false;$s.streams.draft=""
   return read_events($s)
 end
 fn row($s,$id) $m=filter($s.streams.rows,fn($r)=$r.id==$id);return if len($m)>0 then $m[0] else nil end end
@@ -102,7 +109,7 @@ fn received($s,$task,$d)
   end
   if $task.command==svc()..".list" then
     if $task.ticket!=$s.streams.list_ticket then return $s end
-    $s.streams.list_ticket=nil;$again=$s.streams.list_again;$s.streams.list_again=false
+    $s.streams.list_ticket=nil;$again=$s.streams.list_again;$s.streams.list_again=false;$s.streams.read_failed=false
     if $transport!=nil or $code!=0 then
       $s.streams.read_error=$transport ?? $data.message
       if $code==10 and contains(to_string($s.streams.read_error),"not found") then $s.streams.available=false;$s.streams.read_error=nil;$s.streams.rows=[] end
@@ -114,7 +121,8 @@ fn received($s,$task,$d)
   elif $task.command==svc()..".read" then
     if $task.ticket!=$s.streams.read_ticket then return $s end
     $s.streams.read_ticket=nil
-    if $transport!=nil or $code!=0 then $s.streams.read_error=$transport ?? $data.message;return $s end
+    if $transport!=nil or $code!=0 then $s.streams.read_error=$transport ?? $data.message;$s.streams.read_failed=true;return $s end
+    $s=forget_read($s)
     for $e in $data.events ?? []
       if $e.seq>$s.streams.seq then $s.streams.events=push($s.streams.events,$e);$s.streams.seq=$e.seq end
     end
