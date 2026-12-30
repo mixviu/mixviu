@@ -45,7 +45,7 @@ fn one_list_desk_fixture($account)
   $day=merge($meeting,{id:"date",title:"All day",at:$now+64800000,start:{date:"2026-12-31"},duration:"P1D"})
   $london=merge($meeting,{id:"london",title:"London",at:$now+93600000,start:{local:"2026-12-31T08:00:00",zone:"Europe/London"}})
   $later=merge($held,{id:"held-later",title:"Send tomorrow",at:$now+100800000,held:{id:"submission-2",sendAt:"2026-12-31T10:00:00Z"}})
-  $first.ahead={total:8,cursor:nil,rows:[$meeting,$held,$repeat,$day,$london,$later]}
+  $first.ahead={total:6,cursor:nil,rows:[$meeting,$held,$repeat,$day,$london,$later]}
   $first.past={total:20,cursor:nil,rows:map(range(0,19),fn($i)=merge($first.past.rows[1],{id:"chat-"..to_string($i),at:$now-60000-$i*1000}))}
   return $first
 end

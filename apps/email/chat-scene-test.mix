@@ -426,8 +426,12 @@ $fixture_list=$mixed_wire.project($desk,[])
 $rows=$item_list.rows("a",nil,fixture_mail_rows($fixture_list.emails),fn($stamp)="", $fixture_list.items)
 $wire_data.a.one_list=$desk
 $wire_data.a.items=$fixture_list.items
+$wire_data.a.one_list.ahead.total=8
+$wire_data.a.one_list.ahead.cursor="desk-ahead-next"
+check(email_scene_model().native_table.initial.rows[0].label=="5 more ahead","the toggle uses the server total across pages")
+$wire_data.a.one_list=$desk
 $shown=email_scene_model().native_table.initial.rows
-check($shown[0].label=="5 more ahead" and $shown[4].divider=="Now" and len($shown)==25,"three ahead, the true count and twenty past in one table")
+check($shown[0].label=="3 more ahead" and $shown[4].divider=="Now" and len($shown)==25,"three ahead, the true count and twenty past in one table")
 verify_scene("Item/query with both sides",true,true)
 surface_intent({id:"emails",value:{event:"action",id:"ahead-toggle"}})
 $shown=email_scene_model().native_table.initial.rows
@@ -438,3 +442,7 @@ $wire_data.a.one_list.past.rows=[]
 $rows=filter($rows,fn($r)=$r.side=="ahead")
 $scene=email_scene_model()
 check($scene.native_table.initial.rows[-1].divider=="Now" and $scene.native_table.initial.after_divider=="No emails","Now stays with the empty text when there is nothing past")
+$wire_data.a.one_list.ahead={total:0,cursor:nil,rows:[]}
+$wire_data.a.ahead_expanded=true
+$rows=[]
+check(len(email_scene_model().native_table.initial.rows)==0,"nothing ahead also hides the toggle while expanded")

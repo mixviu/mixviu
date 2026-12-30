@@ -14,7 +14,7 @@ fn display_rows($rows,$data)
     $remaining=max(0,$total-len($ahead)-($data.ahead_skipped ?? 0))
     push($out,{key:"ahead-more",action:"ahead-more",label:if $remaining>0 then to_string($remaining).." more ahead" else "Load more ahead" end})
   end
-  if $extra>0 or $expanded then
+  if $extra>0 then
     push($out,{key:"ahead-toggle",action:"ahead-toggle",label:if $expanded then "Show fewer" else to_string($extra).." more ahead" end})
   end
   $shown=reverse(if $expanded then $ahead else slice($ahead,0,3) end)
