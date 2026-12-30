@@ -11,6 +11,10 @@ use std::time::Duration;
 
 const MIME_LIMITS_CAPABILITY: &str = "https://mixviu.ai/jmap/mime-limits";
 
+#[path = "support/carddav_contacts.rs"]
+mod carddav_contacts;
+#[path = "support/carddav_sync_bench.rs"]
+mod carddav_sync_bench;
 #[path = "support/contact_card_contract.rs"]
 mod contact_card_contract;
 
@@ -117,6 +121,177 @@ async fn dav_report_rejects_future_sync_tokens_and_accepts_issued_states() {
 struct Events {
     response: reqwest::Response,
     buffer: String,
+}
+
+#[tokio::test]
+async fn calendar_allowed_kinds_sync_and_read_over_jmap() {
+    let f = Fixture::new().await;
+    let calendars = f
+        .call(
+            "Calendar/set",
+            json!({"create":{
+                "legacy":{"name":"Existing events"},
+                "mixed":{"name":"Items","allowedKinds":["event","todo","note"]}
+            }}),
+        )
+        .await;
+    let legacy = calendars["created"]["legacy"]["id"].as_str().unwrap();
+    let mixed = calendars["created"]["mixed"]["id"].as_str().unwrap();
+    let request = |method: &str, calendar: &str, path: &str| {
+        f.client
+            .request(
+                reqwest::Method::from_bytes(method.as_bytes()).unwrap(),
+                format!("{}/dav/calendars/1/{calendar}/{path}", f.url),
+            )
+            .basic_auth("alice@example.com", Some("password"))
+    };
+    for (calendar, accepts_todos) in [(legacy, false), (mixed, true)] {
+        let props = request("PROPFIND", calendar, "")
+            .header("Depth", "0")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(props.status(), 207);
+        let props = props.text().await.unwrap();
+        assert!(props.contains(r#"<C:comp name="VEVENT"/>"#));
+        assert_eq!(props.contains(r#"<C:comp name="VTODO"/>"#), accepts_todos);
+        assert_eq!(
+            props.contains(r#"<C:comp name="VJOURNAL"/>"#),
+            accepts_todos
+        );
+    }
+    for (component, kind, extra) in [
+        (
+            "VTODO",
+            "todo",
+            "DUE;VALUE=DATE:20270104\r\nCOMPLETED:20270104T100000Z\r\n",
+        ),
+        ("VJOURNAL", "note", "DTSTART;VALUE=DATE:20270104\r\n"),
+    ] {
+        let path = format!("{kind}.ics");
+        let raw = format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:{component}\r\nUID:{kind}\r\nDTSTAMP:20261229T100000Z\r\nSUMMARY:Test\r\n{extra}END:{component}\r\nEND:VCALENDAR\r\n"
+        );
+        let denied = request("PUT", legacy, &path)
+            .body(raw.clone())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), 403);
+        let put = request("PUT", mixed, &path)
+            .body(raw.clone())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(put.status(), 201);
+        let get = request("GET", mixed, &path).send().await.unwrap();
+        assert_eq!(get.status(), 200);
+        assert_eq!(get.text().await.unwrap(), raw);
+    }
+    let sync = request("REPORT", mixed, "").body(r#"<D:sync-collection xmlns:D="DAV:"><D:sync-token/><D:sync-level>1</D:sync-level><D:prop><D:getetag/></D:prop></D:sync-collection>"#).send().await.unwrap();
+    assert_eq!(sync.status(), 207);
+    let sync = sync.text().await.unwrap();
+    assert!(sync.contains("/todo.ics") && sync.contains("/note.ics"));
+    let report = request("REPORT", mixed, "").body(r#"<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><D:prop><C:calendar-data/></D:prop><C:filter><C:comp-filter name="VCALENDAR"><C:comp-filter name="VTODO"/></C:comp-filter></C:filter></C:calendar-query>"#).send().await.unwrap();
+    assert_eq!(report.status(), 207);
+    let report = report.text().await.unwrap();
+    assert!(report.contains("/todo.ics") && !report.contains("/note.ics"));
+    let events = f.call("CalendarEvent/get", json!({})).await;
+    let list = events["list"].as_array().unwrap();
+    let todo = list.iter().find(|item| item["kind"] == "todo").unwrap();
+    assert_eq!(todo["item"]["due"]["date"], "2027-01-04");
+    assert_eq!(todo["item"]["done"]["local"], "2027-01-04T10:00:00");
+    assert!(list.iter().any(|item| item["kind"] == "note"));
+}
+
+#[tokio::test]
+async fn calendar_limits_apply_to_dav_and_jmap() {
+    use davproto::ical::{
+        MAX_ALARMS, MAX_COMPONENTS, MAX_GUESTS, MAX_ITEM_BYTES, MAX_RECURRENCE_DATES, RAW_ICAL_KEY,
+    };
+
+    let f = Fixture::new().await;
+    let calendars = f
+        .call(
+            "Calendar/set",
+            json!({"create":{"limit":{"name":"Limits"}}}),
+        )
+        .await;
+    let id = calendars["created"]["limit"]["id"].as_str().unwrap();
+    let url = format!("{}/dav/calendars/1/{id}/limits.ics", f.url);
+    let valid = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:limits\r\nDTSTART:20270101T100000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    let put = |raw: String| {
+        f.client
+            .put(&url)
+            .basic_auth("alice@example.com", Some("password"))
+            .body(raw)
+            .send()
+    };
+    assert_eq!(put(valid.to_owned()).await.unwrap().status(), 201);
+    let mut stored = valid.to_owned();
+    for (name, expected_dav_status, property) in [
+        (
+            "size",
+            413,
+            format!("DESCRIPTION:{}\r\n", "x".repeat(MAX_ITEM_BYTES)),
+        ),
+        (
+            "guest",
+            204,
+            "ATTENDEE:mailto:guest@example.org\r\n".repeat(MAX_GUESTS + 1),
+        ),
+        (
+            "alarm",
+            413,
+            "BEGIN:VALARM\r\nACTION:DISPLAY\r\nEND:VALARM\r\n".repeat(MAX_ALARMS + 1),
+        ),
+        (
+            "component",
+            413,
+            "BEGIN:X-OTHER\r\nEND:X-OTHER\r\n".repeat(MAX_COMPONENTS),
+        ),
+        (
+            "recurrence date",
+            413,
+            format!(
+                "RDATE:{}20270102T100000Z\r\n",
+                "20270102T100000Z,".repeat(MAX_RECURRENCE_DATES)
+            ),
+        ),
+    ] {
+        let raw = valid.replace("END:VEVENT", &format!("{property}END:VEVENT"));
+        assert_eq!(
+            put(raw.clone()).await.unwrap().status(),
+            expected_dav_status,
+            "{name}"
+        );
+        if expected_dav_status == 204 {
+            stored.clone_from(&raw);
+        }
+        let result = f
+            .call(
+                "CalendarEvent/set",
+                json!({"create":{"bad":{
+                    "calendarId":id, "uid":"limits", RAW_ICAL_KEY:raw,
+                }}}),
+            )
+            .await;
+        assert_eq!(result["notCreated"]["bad"]["type"], "tooLarge", "{result}");
+        assert!(
+            result["notCreated"]["bad"]["description"]
+                .as_str()
+                .unwrap()
+                .contains(name)
+        );
+    }
+    let get = f
+        .client
+        .get(&url)
+        .basic_auth("alice@example.com", Some("password"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(get.text().await.unwrap(), stored);
 }
 
 #[tokio::test]
@@ -546,6 +721,92 @@ async fn push_dav_put_has_one_contact_event() {
     );
     assert_eq!(changed.as_object().unwrap().len(), 1);
     events.quiet().await;
+}
+
+#[tokio::test]
+async fn chat_off_omits_the_session_capability() {
+    let f = Fixture::new().await;
+    let session = || async {
+        f.client
+            .get(format!("{}/.well-known/jmap", f.url))
+            .basic_auth("alice@example.com", Some("password"))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    let capability = "https://mixviu.ai/jmap/chat";
+    let before = session().await;
+    assert!(before["capabilities"][capability].is_object());
+    f.built
+        .app_state
+        .db
+        .conn
+        .lock()
+        .unwrap()
+        .execute("UPDATE accounts SET chat=0 WHERE id=1", [])
+        .unwrap();
+    let after = session().await;
+    assert!(
+        !after["capabilities"]
+            .as_object()
+            .unwrap()
+            .contains_key(capability)
+    );
+    assert!(
+        !after["accounts"]["1"]["accountCapabilities"]
+            .as_object()
+            .unwrap()
+            .contains_key(capability)
+    );
+    assert_ne!(before["state"], after["state"]);
+}
+
+#[tokio::test]
+async fn chat_setting_takes_effect_on_the_next_authenticated_request() {
+    use props::{Actor, MergeMode, RecordKey, SetOpts};
+
+    let f = Fixture::new().await;
+    let capability = "https://mixviu.ai/jmap/chat";
+    let send = || async {
+        f.request_with_capability(
+            json!([["Email/set",{"accountId":"1","create":{"a":{(capability):{
+                "to":"bob@example.com","lineId":uuid::Uuid::new_v4(),"text":"hello"
+            }}}},"a"]]),
+            Some(capability),
+        )
+        .await["methodResponses"][0][1]
+            .clone()
+    };
+    let first = send().await;
+    assert_eq!(first["created"]["a"]["state"], "delivered", "{first}");
+    let runtime = f.built.accounts_runtime();
+    let key = RecordKey::collection(maild::props::accounts::namespace_name(), "bob@example.com");
+    let prior = runtime.store().get(&key).await.unwrap().value;
+    runtime
+        .set(
+            key,
+            serde_json::from_value(json!({"chat":false})).unwrap(),
+            SetOpts {
+                expected_version: Some(prior.version),
+                merge: MergeMode::Patch,
+                actor: Actor::operator("jmap-test").unwrap(),
+                cause: None,
+                ts_ms: 0,
+            },
+        )
+        .await
+        .unwrap();
+    let after = send().await;
+    assert_eq!(
+        after["notCreated"]["a"]["type"], "forbiddenToSend",
+        "{after}"
+    );
+    assert_eq!(after["notCreated"]["a"]["reason"]["code"], "chatDisabled");
 }
 
 #[tokio::test]
@@ -2874,7 +3135,7 @@ async fn creation_references_resolve_calendar_contact_and_all_set_target_ids() {
     let f = Fixture::new().await;
     let response = f.request(json!([
         ["Calendar/set", {"accountId": "1", "create": {"cal": {"name": "Calendar"}}, "update": {"#cal": {"name": "Renamed"}}, "destroy": ["#absent"]}, "c"],
-        ["CalendarEvent/set", {"accountId": "1", "create": {"ev": {"calendarId": "#cal", "title": "#literal"}, "bad-ev": {"calendarId": "#absent"}}, "update": {"#ev": {"title": "Changed"}}}, "e"],
+        ["CalendarEvent/set", {"accountId": "1", "create": {"ev": {"calendarId": "#cal", "title": "#literal", "start": "2027-01-01T10:00:00Z"}, "bad-ev": {"calendarId": "#absent"}}, "update": {"#ev": {"title": "Changed"}}}, "e"],
         ["AddressBook/set", {"accountId": "1", "create": {"book": {"name": "Book"}}, "update": {"#book": {"name": "Renamed"}}}, "b"],
         ["Contact/set", {"accountId": "1", "create": {"person": {"addressBookId": "#book", "fullName": "#literal"}, "bad-person": {"addressBookId": "#absent"}}, "update": {"#person": {"fullName": "Changed"}}}, "p"],
         ["CalendarEvent/set", {"accountId": "1", "destroy": ["#ev", "#absent"]}, "ed"],

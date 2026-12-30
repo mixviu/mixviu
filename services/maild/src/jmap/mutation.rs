@@ -12,6 +12,11 @@ pub(super) async fn call(
     mut args: Value,
     ids: &mut HashMap<String, String>,
 ) -> Result<(Value, Option<(String, Value)>)> {
+    // These methods validate the signed-in account themselves. Item/query
+    // includes a recovery hint and Account/set edits a scalar account setting.
+    if matches!(method, "Item/query" | "Account/get" | "Account/set") {
+        return Ok((invoke(state, account, method, args).await?, None));
+    }
     // Core/echo has no account reads or writes and echoes arbitrary arguments.
     if method != "Core/echo"
         && args

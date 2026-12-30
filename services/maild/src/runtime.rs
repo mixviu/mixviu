@@ -298,6 +298,7 @@ pub async fn build_runtime_with_sockets(
     mailstore.max_message_size = cfg.max_message_size.unwrap_or(mailstore.max_message_size);
     let mailstore = Arc::new(mailstore);
     let pending_groups = mailstore.upgrade_chats()?;
+    mailstore.start_address_index();
     tracing::info!(mds_dir = %cfg.mds_dir, "MailStore opened");
 
     let _expiry_handle = mailstore::expiry::ExpiryWorker::new(mds.clone()).spawn(database.clone());
@@ -796,6 +797,7 @@ pub async fn build_runtime_with_sockets(
     // State change broadcast channel for EventSource push.
     let state_tx = jmap::StateChannels::default();
     mailstore.set_push_sender(state_tx.clone());
+    db::calendar::set_index_push(&database.conn, state_tx.clone());
     crate::jmap::chat::resume(&database, &mailstore, &domains_runtime, pending_groups);
 
     let app_state = Arc::new(jmap::AppState {

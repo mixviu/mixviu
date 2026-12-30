@@ -1,0 +1,135 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+fn tokens($source)
+  $lines = [0]
+  for $line in split($source, "\n")
+    push($lines, $lines[len($lines) - 1] + len($line) + 1)
+  end
+  $result = []
+  $stack = []
+  for $t in mix_tokens($source)
+    if contains(["newline", "comment"], $t.kind) then continue end
+    $i = len($result)
+    $start = $lines[$t.line - 1] + $t.col - 1
+    push($result, {text:$t.text, start:$start, stop:$start + len($t.text), next:$i + 1})
+    if contains(["{", "["], $t.text) then
+      push($stack, $i)
+    elif contains(["}", "]"], $t.text) then
+      $open = pop($stack)
+      $result[$open].next = $i + 1
+    end
+  end
+  return $result
+end
+
+fn field($t, $open, $name)
+  $i = $open + 1
+  $stop = if $open < 0 then len($t) else $t[$open].next - 1 end
+  while $i < $stop
+    if ($t[$i + 1] ?? {}).text == ":" and keys(data_parse($t[$i].text .. ":0"))[0] == $name then return $i + 2 end
+    $i = $t[$i].next
+  end
+  return nil
+end
+
+fn splice($source, $start, $stop, $text)
+  return substr($source, 0, $start) .. $text .. substr($source, $stop)
+end
+
+fn drop_item($source, $t, $i)
+  $next = $t[$i].next
+  $stop = $t[$next - 1].stop
+  if $t[$i - 1].text == "," and ($t[$next].text == "]" or $t[$next + 1].text == "]") then
+    $comma = $t[$i - 1]
+    $after = $comma.stop
+    if substr($source, $after, 1) == " " then $after = $after + 1 end
+    $source = splice($source, $t[$i].start, $stop, "")
+    return splice($source, $comma.start, $after, "")
+  elif $t[$next].text == "," then
+    $after = $t[$next].stop
+    if substr($source, $after, 1) == " " then $after = $after + 1 end
+    $source = splice($source, $t[$next].start, $after, "")
+  end
+  return splice($source, $t[$i].start, $stop, "")
+end
+
+fn edit_rule($source, $entry, $adding)
+  $before = data_parse($source)
+  $t = tokens($source)
+  $noded = field($t, if $t[0].text == "{" then 0 else -1 end, "noded")
+  if $noded == nil then raise("CONFIG", "Set noded in node.conf.mix first") end
+  $remote = field($t, $noded, "remote")
+  $allow = if $remote == nil then nil else field($t, $remote, "allow") end
+  $entries = ($before.noded.remote ?? {}).allow ?? []
+  $expected = $before
+  if $adding then
+    $row = json_encode($entry)
+    if $allow != nil then
+      $at = $t[$allow].stop
+      if len($entries) > 0 then $row = $row .. ", " end
+    elif $remote != nil then
+      $at = $t[$remote].stop
+      $row = "\"allow\": [" .. $row .. "], "
+    else
+      $at = $t[$noded].stop
+      $row = "\"remote\": {\"allow\": [" .. $row .. "]}, "
+      $expected.noded.remote = {}
+    end
+    $expected.noded.remote.allow = concat([$entry], $entries)
+    $after = splice($source, $at, $at, $row)
+  else
+    $i = $allow + 1
+    for $old in $entries
+      if deep_eq($old, $entry) then break end
+      $i = $t[$i].next
+      if $t[$i].text == "," then $i = $i + 1 end
+    end
+    $expected.noded.remote.allow = filter($entries, fn($old) = not deep_eq($old, $entry))
+    $after = drop_item($source, $t, $i)
+  end
+  if not deep_eq(data_parse($after), $expected) then raise("CONFIG", "Config edit changed unexpected data") end
+  return $after
+end
+
+fn writable_by_others($mode)
+  return floor($mode.perm / 16) % 2 == 1 or floor($mode.perm / 2) % 2 == 1
+end
+
+fn check_file($path)
+  $dir = stat(dirname($path), {follow_symlinks:false})
+  if not $dir.is_dir or $dir.uid != 0 or writable_by_others($dir) then
+    raise("CONFIG", "Use a root-owned config folder without group or other write access")
+  end
+  $mode = stat($path, {follow_symlinks:false})
+  if not $mode.is_file or $mode.uid != 0 then
+    raise("CONFIG", "Use a regular root-owned node.conf.mix")
+  end
+  if writable_by_others($mode) then
+    raise("CONFIG", "Remove group and other write permissions on node.conf.mix")
+  end
+  return $mode
+end
+
+fn write_rule($path, $before, $after, $mode, $before_rename=fn() = nil)
+  $dir = dirname($path)
+  data_parse($before)
+  $stage = trim(run_argv_must(["/usr/bin/mktemp", $dir .. "/.mail-neighbour.XXXXXXXX"]))
+  try
+    write_file($stage, $after)
+    $staged = data_parse(read_file($stage))
+    if not deep_eq($staged, data_parse($after)) then raise("CONFIG", "Staged config differs from the expected config") end
+    chown($stage, $mode.uid, $mode.gid)
+    chmod($stage, $mode.perm)
+    fsync($stage)
+    $before_rename()
+    $current = check_file($path)
+    if ($current.dev != $mode.dev or $current.ino != $mode.ino or $current.uid != $mode.uid or
+      $current.gid != $mode.gid or $current.mode != $mode.mode or read_file($path) != $before) then
+      raise("CONFIG", "node.conf.mix changed during the edit. Rerun the command")
+    end
+    $replacement = stat($stage)
+    rename($stage, $path)
+    return $replacement
+  finally
+    if is_file($stage) then remove($stage) end
+  end
+end

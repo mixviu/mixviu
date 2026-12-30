@@ -97,7 +97,9 @@ impl Home {
                         PARTITION BY chat_id,member_key ORDER BY seq
                     ) reason FROM mail_chat_attempts JOIN mail_chat_copies USING(chat_id,seq,member_key)
                     WHERE state='waiting'
-                ) GROUP BY member_key,reason").map_err(sql)?
+                ) GROUP BY member_key,reason
+                UNION ALL SELECT member_key,'withdraw',count(*) FROM mail_chat_withdrawals GROUP BY member_key
+                UNION ALL SELECT '@'||m.home,'change',count(*) FROM mail_chat_mesh m JOIN mail_chat_line_info i USING(chat_id,seq) WHERE m.request IS NOT NULL AND i.revision IS NULL AND i.reason IS NULL GROUP BY m.home").map_err(sql)?
                 .query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,i64>(2)?))).map_err(sql)?
                 .collect::<rusqlite::Result<Vec<_>>>().map_err(sql)
             })?;
@@ -119,6 +121,15 @@ impl Home {
                 "awaySince":r.get::<_,Option<i64>>(2)?,"lastAnswer":r.get::<_,Option<i64>>(3)?,"reason":r.get::<_,Option<String>>(4)?
             }))).optional()?.unwrap_or(json!({"incoming":null,"outgoing":null,"reason":"unknown"}));
             let reasons = waiting.remove(&node).unwrap_or_default();
+            row["listsWaiting"] = json!(db.query_row(
+                "SELECT count(*) FROM chat_mesh_owed WHERE node=?1",
+                [&node],
+                |r| r.get::<_, i64>(0)
+            )?);
+            row["storedBytes"] = json!({
+                "lists": mesh::stored_bytes(&db, &node, "lists")?,
+                "decisions": mesh::stored_bytes(&db, &node, "decisions")?,
+            });
             row["node"] = json!(node);
             row["waiting"] = json!(reasons.values().sum::<i64>());
             row["reasons"] = json!(reasons);

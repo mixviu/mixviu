@@ -1676,6 +1676,7 @@ pub struct SqliteMailStore {
     delivery_results: Option<String>,
     pub(crate) max_message_size: usize,
     push: Arc<std::sync::RwLock<Option<crate::jmap::StateChannels>>>,
+    item_states: Arc<std::sync::RwLock<std::collections::HashMap<SetId, (u64, i64)>>>,
     pub(crate) groups: Arc<crate::jmap::chat::Queues>,
     files: Arc<arc_swap::ArcSwapOption<crate::files::Files>>,
 }
@@ -1763,6 +1764,11 @@ impl SqliteMailStore {
         delivery: bool,
         chat: chat::ChatChanges,
     ) {
+        self.remember_item_states(
+            account_id_to_setid(account),
+            after.0,
+            chat.state.unwrap_or(0),
+        );
         let push = self.push.read().unwrap_or_else(|error| {
             self.push.clear_poison();
             crate::jmap::recover_push_lock("SqliteMailStore::push", error)
@@ -1779,6 +1785,9 @@ impl SqliteMailStore {
         }
         if before.1 != after.1 {
             states.push(("Mailbox", after.1));
+        }
+        if let Some(state) = chat.state {
+            states.push(("Chat", state.to_string()));
         }
         if !states.is_empty() || !chat.events.is_empty() {
             let _ = sender.send(crate::jmap::StateChange {
@@ -1881,11 +1890,12 @@ impl SqliteMailStore {
     }
 
     fn mail_states_at(db: &rusqlite::Connection, set: &SetId) -> mds::Result<(u64, String)> {
-        db.query_row(
+        db.prepare_cached(
             "SELECT set_change_seq, MAX(COALESCE((SELECT MAX(container_change_set_seq) FROM container_change_set), 0), container_change_set_floor) FROM set_state WHERE set_id = ?1",
+        ).and_then(|mut stmt| stmt.query_row(
             [set.0.to_string()],
             |r| { let s: i64 = r.get(0)?; let l: i64 = r.get(1)?; Ok((s as u64, format!("{l}:{s}"))) },
-        ).optional().map(|v| v.unwrap_or((0, "0:0".into())))
+        )).optional().map(|v| v.unwrap_or((0, "0:0".into())))
             .map_err(|e| mds::Error::Other(format!("mail state snapshot: {e}")))
     }
 
@@ -1901,6 +1911,7 @@ impl SqliteMailStore {
         f: impl FnOnce(&mut mds::SqliteSetTx<'_>) -> mds::Result<R>,
     ) -> mds::Result<R> {
         let (result, before, after, chat) = self.mds.with_set_tx(set, |tx| {
+            chat::addresses::ensure(tx.tx())?;
             chat::watch_mutations(tx.tx())?;
             let before = match Self::mail_states(tx) {
                 Err(error) if tx.tx().is_autocommit() => return Err(error),
@@ -2013,6 +2024,7 @@ impl SqliteMailStore {
             delivery_results: None,
             max_message_size: 25 * 1024 * 1024,
             push: Arc::default(),
+            item_states: Arc::default(),
             groups: Arc::default(),
             files: Arc::default(),
         }
@@ -2031,6 +2043,7 @@ impl SqliteMailStore {
             delivery_results: Some(results),
             max_message_size: self.max_message_size,
             push: Arc::clone(&self.push),
+            item_states: Arc::clone(&self.item_states),
             groups: self.groups.clone(),
             files: Arc::clone(&self.files),
         }
@@ -2735,7 +2748,7 @@ fn find_or_new_thread_id_in_tx(
     if !normalized.is_empty() {
         let row: Option<String> = tx
             .tx()
-            .query_row(
+            .prepare_cached(
                 "SELECT mt.thread_id \
                  FROM mail_threads mt \
                  JOIN mail_envelopes e ON e.item_id = mt.item_id \
@@ -2743,9 +2756,9 @@ fn find_or_new_thread_id_in_tx(
                    AND e.normalized_subject = ?2 \
                  ORDER BY e.date_ts DESC, e.message_id DESC, e.item_id DESC \
                  LIMIT 1",
-                params![account, &normalized],
-                |row| row.get::<_, String>(0),
             )
+            .map_err(|e| mds::Error::Other(format!("prepare subject lookup: {e}")))?
+            .query_row(params![account, &normalized], |row| row.get::<_, String>(0))
             .optional()
             .map_err(|e| {
                 mds::Error::Other(format!("find_or_new_thread_id_in_tx subject lookup: {e}"))
@@ -2863,25 +2876,26 @@ impl SqliteMailStore {
         let normalized_subject = subject::normalize_subject(&envelope.subject);
         let inserted = tx
             .tx()
-            .execute(
+            .prepare_cached(
                 "INSERT INTO mail_envelopes \
              (item_id, from_addr, to_addrs, cc_addrs, bcc_addrs, \
               reply_to_addrs, subject, date_ts, message_id, \
               normalized_subject) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                params![
-                    item_id.0.to_string(),
-                    envelope.from,
-                    to_json,
-                    cc_json,
-                    bcc_json,
-                    reply_to_json,
-                    envelope.subject,
-                    envelope.date,
-                    envelope.message_id,
-                    normalized_subject,
-                ],
             )
+            .map_err(|e| mds::Error::Other(e.to_string()))?
+            .execute(params![
+                item_id.0.to_string(),
+                envelope.from,
+                to_json,
+                cc_json,
+                bcc_json,
+                reply_to_json,
+                envelope.subject,
+                envelope.date,
+                envelope.message_id,
+                normalized_subject,
+            ])
             .map_err(|e| mds::Error::Other(format!("insert mail_envelopes: {e}")))?;
         if inserted != 1 {
             return Err(mds::Error::Other(format!(
@@ -2894,11 +2908,12 @@ impl SqliteMailStore {
                 find_or_new_thread_id_in_tx(tx, account, &message.in_reply_to, &envelope.subject)?;
             let inserted = tx
                 .tx()
-                .execute(
+                .prepare_cached(
                     "INSERT INTO mail_threads (item_id, account_id, thread_id) \
                  VALUES (?1, ?2, ?3)",
-                    params![item_id.0.to_string(), account, thread_id],
                 )
+                .map_err(|e| mds::Error::Other(e.to_string()))?
+                .execute(params![item_id.0.to_string(), account, thread_id])
                 .map_err(|e| mds::Error::Other(format!("insert mail_threads: {e}")))?;
             if inserted != 1 {
                 return Err(mds::Error::Other(format!(
@@ -2931,22 +2946,34 @@ impl SqliteMailStore {
             );
             Vec::new()
         });
+        if threaded {
+            chat::addresses::index(
+                tx.tx(),
+                &item_id.0.to_string(),
+                received_at,
+                &raw_body,
+                &envelope.from,
+                &envelope.to,
+                &envelope.cc,
+            )?;
+        }
         let projection = build_search_projection(envelope, &raw_body);
         let inserted = tx
             .tx()
-            .execute(
+            .prepare_cached(
                 "INSERT INTO mail_search \
              (item_id, account_id, headers, subject, body_text, normalized_addrs) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![
-                    item_id.0.to_string(),
-                    account,
-                    projection.headers,
-                    projection.subject,
-                    projection.body_text,
-                    projection.normalized_addrs,
-                ],
             )
+            .map_err(|e| mds::Error::Other(e.to_string()))?
+            .execute(params![
+                item_id.0.to_string(),
+                account,
+                projection.headers,
+                projection.subject,
+                projection.body_text,
+                projection.normalized_addrs,
+            ])
             .map_err(|e| mds::Error::Other(format!("insert mail_search: {e}")))?;
         if inserted != 1 {
             return Err(mds::Error::Other(format!(
@@ -6378,12 +6405,14 @@ impl SqliteMailStore {
             let normalized_subject = subject::normalize_subject(&envelope.subject);
             let inserted = tx
                 .tx()
-                .execute(
+                .prepare_cached(
                     "INSERT INTO mail_envelopes \
                      (item_id, from_addr, to_addrs, cc_addrs, bcc_addrs, \
                       reply_to_addrs, subject, date_ts, message_id, \
                       normalized_subject) \
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                ).map_err(|e|mds::Error::Other(e.to_string()))?
+                .execute(
                     params![
                         item_id.0.to_string(),
                         envelope.from,
@@ -6408,9 +6437,11 @@ impl SqliteMailStore {
                 find_or_new_thread_id_in_tx(tx, account, &in_reply_to, &envelope.subject)?;
             let inserted = tx
                 .tx()
-                .execute(
+                .prepare_cached(
                     "INSERT INTO mail_threads (item_id, account_id, thread_id) \
                      VALUES (?1, ?2, ?3)",
+                ).map_err(|e|mds::Error::Other(e.to_string()))?
+                .execute(
                     params![item_id.0.to_string(), account, thread_id],
                 )
                 .map_err(|e| mds::Error::Other(format!("insert mail_threads: {e}")))?;
@@ -6434,13 +6465,17 @@ impl SqliteMailStore {
                 );
                 Vec::new()
             });
+            chat::addresses::index(tx.tx(), &item_id.0.to_string(), received_at, &raw_body,
+                &envelope.from, &envelope.to, &envelope.cc)?;
             let projection = build_search_projection(&envelope, &raw_body);
             let inserted = tx
                 .tx()
-                .execute(
+                .prepare_cached(
                     "INSERT INTO mail_search \
                      (item_id, account_id, headers, subject, body_text, normalized_addrs) \
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                ).map_err(|e|mds::Error::Other(e.to_string()))?
+                .execute(
                     params![
                         item_id.0.to_string(),
                         account,
