@@ -29,6 +29,18 @@ set_open(true)
 check(again().ok and len($state.entries) > 0 and asked([]), "a good read asks for no retry")
 $had = $state.entries
 
+ui_filter({args: {value: "calc"}})
+ui_scenes_changed({opened: nil})
+check($state.query == "calc" and model().query == "calc", "another scene that opens or closes leaves the search alone")
+ui_scenes_changed({opened: false})
+check($state.query == "" and model().query == "", "a closed launcher forgets its search")
+ui_launcher_open({args: {query: "calc"}})
+ui_scenes_changed({opened: true})
+check($state.query == "calc", "a search given with the opening stays")
+ui_filter({args: {value: ""}})
+again()
+$calls.tasks = []
+
 $calls.read_fail = "apps.list"
 check(not again().ok and asked([1]) and $calls.tasks[0].name == "list.retry", "a failed list is asked for again")
 check(deep_eq($state.entries, $had), "the old list stays meanwhile")
