@@ -192,13 +192,25 @@ pub fn rows_json(columns: &[Column], rows: &dyn Rows) -> Value {
         .collect()
 }
 
-fn metrics(density: Density) -> design::collection::Metrics {
+pub fn metrics(density: Density) -> design::collection::Metrics {
     match density {
         Density::Compact => design::collection::COMPACT,
         Density::Comfortable => design::collection::COMFORTABLE,
     }
 }
 
+pub fn cell_font(ui: &Ui, metrics: design::collection::Metrics, weak: bool, strong: bool) -> FontId {
+    let body = collection::font(ui, if weak { metrics.caption } else { metrics.body });
+    if strong {
+        crate::fonts::bound(ui.ctx(), crate::fonts::medium(body.size))
+    } else {
+        body
+    }
+}
+
+pub fn cell_insets(metrics: design::collection::Metrics, markers: usize) -> f32 {
+    2.0 * metrics.pad + markers as f32 * (metrics.icon + metrics.gap)
+}
 /// The height of one row, including any room needed by accessibility text scaling.
 pub fn row_height(ui: &Ui, density: Density) -> f32 {
     collection::height(ui, metrics(density))
@@ -1410,22 +1422,10 @@ fn paint_cell(
     let pad = metrics.pad;
     let colour = collection::row_ink(ui, selected, style.weak || cell.weak);
     let marker = collection::row_ink(ui, selected, true);
-    let body = collection::font(
-        ui,
-        if style.weak || cell.weak {
-            metrics.caption
-        } else {
-            metrics.body
-        },
-    );
-    let font = if style.strong {
-        crate::fonts::bound(ui.ctx(), crate::fonts::medium(body.size))
-    } else {
-        body
-    };
+    let font = cell_font(ui, metrics, style.weak || cell.weak, style.strong);
     let side = metrics.icon;
-    let icons = cell.icons.len() as f32 * (side + metrics.gap);
-    let (left, right) = (rect.left() + pad, rect.right() - pad - icons);
+    let left = rect.left() + pad;
+    let right = rect.right() + pad - cell_insets(metrics, cell.icons.len());
     let galley = line(ui, &cell.text, font, colour, right - left, column.elide);
     let elided = galley.elided;
     let x = start(column.align, left, right, galley.size().x);

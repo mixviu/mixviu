@@ -30,6 +30,9 @@ impl Viewport {
         if self.keys == keys && self.tops == tops {
             return None;
         }
+        if self.offset == 0.0 && anchor.is_none() {
+            return Some(0.0);
+        }
         let first = self
             .tops
             .partition_point(|top| *top <= self.offset)
@@ -92,6 +95,20 @@ mod tests {
                 &[0.0, 24.0, 48.0]
             ),
             Some(6.0)
+        );
+    }
+
+    #[test]
+    fn a_new_first_row_is_visible_at_the_top() {
+        let view = Viewport {
+            key: "inbox".into(),
+            keys: vec!["old".into()],
+            tops: vec![0.0, 24.0],
+            ..Default::default()
+        };
+        assert_eq!(
+            view.restore("inbox", None, None, &["new".into(), "old".into()], &[0.0, 24.0, 48.0]),
+            Some(0.0)
         );
     }
 }

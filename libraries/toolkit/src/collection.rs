@@ -154,17 +154,16 @@ pub(crate) fn header_with_surface(
         row_surface(ui, surface.rect, false, true);
     }
     let ink = row_ink(ui, false, descending.is_none());
-    let mark = descending.map_or(0.0, |_| metrics.sort_icon + metrics.sort_gap);
     let left = rect.left() + metrics.gap;
-    let right = rect.right() - metrics.gap;
+    let right = rect.right() + metrics.gap - header_insets(metrics, descending.is_some());
     let mut job = egui::text::LayoutJob::single_section(
         label.into(),
         egui::TextFormat::simple(font(ui, metrics.header), ink),
     );
-    job.wrap = egui::text::TextWrapping::truncate_at_width((right - left - mark).max(0.0));
+    job.wrap = egui::text::TextWrapping::truncate_at_width((right - left).max(0.0));
     let galley = painter.layout_job(job);
     let x = if end {
-        (right - galley.size().x - mark).max(left)
+        (right - galley.size().x).max(left)
     } else {
         left
     };
@@ -205,6 +204,10 @@ pub(crate) fn header_with_surface(
     if response.has_focus() {
         focus(ui, rect, ROW_RADIUS);
     }
+}
+
+pub fn header_insets(metrics: Metrics, sorted: bool) -> f32 {
+    2.0 * metrics.gap + if sorted { metrics.sort_icon + metrics.sort_gap } else { 0.0 }
 }
 
 pub fn disclosure(ui: &Ui, rect: Rect, expanded: bool, ink: Color32) {

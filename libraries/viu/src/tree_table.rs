@@ -66,6 +66,7 @@ struct MeasurementKey {
     generation: u64,
     scale: f32,
     density: Option<f64>,
+    variants: u8,
 }
 
 struct MeasurementInputs<'a> {
@@ -74,13 +75,20 @@ struct MeasurementInputs<'a> {
     generation: u64,
     scale: f32,
     density: Option<f64>,
+    variants: u8,
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+struct SampleStyle {
+    font: usize,
+    markers: usize,
 }
 
 #[derive(Default)]
 struct ColumnMeasurements {
     key: Option<MeasurementKey>,
     baseline: f32,
-    rows: Vec<(String, f32)>,
+    rows: Vec<(String, SampleStyle, f32)>,
 }
 
 impl ColumnMeasurements {
@@ -91,14 +99,32 @@ impl ColumnMeasurements {
         rows: impl Iterator<Item = &'a str>,
         mut measure: impl FnMut(&str, bool) -> f32,
     ) -> f32 {
+        self.update_styled(
+            input,
+            fixed.map(|text| (text, SampleStyle::default())),
+            rows.map(|text| (text, SampleStyle::default())),
+            |text, _, fixed| measure(text, fixed),
+        )
+    }
+
+    fn update_styled<'a>(
+        &mut self,
+        input: MeasurementInputs<'_>,
+        fixed: impl Iterator<Item = (&'a str, SampleStyle)>,
+        rows: impl Iterator<Item = (&'a str, SampleStyle)>,
+        mut measure: impl FnMut(&str, SampleStyle, bool) -> f32,
+    ) -> f32 {
         if !self.key.as_ref().is_some_and(|key| {
             key.generation == input.generation
                 && key.scale == input.scale
                 && key.density == input.density
+                && key.variants == input.variants
                 && key.fonts == input.fonts
                 && &key.column == input.column
         }) {
-            self.baseline = fixed.map(|text| measure(text, true)).fold(0.0, f32::max);
+            self.baseline = fixed
+                .map(|(text, style)| measure(text, style, true))
+                .fold(0.0, f32::max);
             self.rows.clear();
             #[cfg(test)]
             COLUMN_KEY_CLONES.set(COLUMN_KEY_CLONES.get() + 1);
@@ -108,20 +134,22 @@ impl ColumnMeasurements {
                 generation: input.generation,
                 scale: input.scale,
                 density: input.density,
+                variants: input.variants,
             });
         }
         let mut count = 0;
         let mut width = self.baseline;
-        for (index, text) in rows.enumerate() {
-            if let Some((previous, measured)) = self.rows.get_mut(index) {
-                if previous != text {
-                    *measured = measure(text, false);
+        for (index, (text, style)) in rows.enumerate() {
+            if let Some((previous, previous_style, measured)) = self.rows.get_mut(index) {
+                if previous != text || *previous_style != style {
+                    *measured = measure(text, style, false);
                     text.clone_into(previous);
+                    *previous_style = style;
                 }
                 width = width.max(*measured);
             } else {
-                let measured = measure(text, false);
-                self.rows.push((text.to_owned(), measured));
+                let measured = measure(text, style, false);
+                self.rows.push((text.to_owned(), style, measured));
                 width = width.max(measured);
             }
             count += 1;
@@ -178,6 +206,7 @@ fn sample_width(ui: &Ui, id: &str, column: &Value, rows: &[Value], index: usize)
         generation: font_generation(ui),
         scale: ui.ctx().pixels_per_point(),
         density: None,
+        variants: 0,
     };
     let cache_id = Id::unique((ui.ctx().viewport_id(), id, index, "sample-width"));
     let width = column_cache(ui, cache_id)
@@ -258,6 +287,40 @@ fn native_table_state(value: &Value) -> Result<toolkit::datatable::TableState, S
 #[cfg(test)]
 mod focus_ring_tests {
     use super::*;
+
+    #[test]
+    fn gold_samples_match_the_painted_cell_and_header_fonts() {
+        use toolkit::{collection, datatable};
+
+        for scale in [1.0, 2.5] {
+            let ctx = egui::Context::default();
+            crate::appearance::install(&ctx);
+            ctx.set_pixels_per_point(scale);
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                for density in [datatable::Density::Compact, datatable::Density::Comfortable] {
+                    let metrics = datatable::metrics(density);
+                    for weak in [false, true] {
+                        for strong in [false, true] {
+                            let column = json!({"id":"date","label":"Date","samples":["28/05/2025"]});
+                            let rows = [
+                                json!({"cells":["Tomorrow 18:57"],"weak_cells":[weak],"strong":strong,"markers":[["clock"]]}),
+                                json!({"cells":["28/05/2025"],"weak":weak,"strong":strong})
+                            ];
+                            let width = gold_sample_width(ui, "dates", &column, &rows, 0, density).unwrap();
+                            let measure = |text: &str, font: FontId| {
+                                ui.painter().layout_no_wrap(text.into(), font, ui.visuals().text_color()).size().x
+                            };
+                            let font = datatable::cell_font(ui, metrics, weak, strong);
+                            let expected = (measure("Tomorrow 18:57", font.clone()) + datatable::cell_insets(metrics, 1))
+                                .max(measure("28/05/2025", font) + datatable::cell_insets(metrics, 0))
+                                .max(measure("Date", collection::font(ui, metrics.header)) + collection::header_insets(metrics, true));
+                            assert_eq!(width, expected.ceil(), "{scale}/{density:?}/{weak}/{strong}");
+                        }
+                    }
+                }
+            }).drop_without_applying_deltas();
+        }
+    }
 
     #[test]
     fn gold_draws_plain_column_labels_including_empty_headers() {
@@ -1382,6 +1445,7 @@ fn widths(ui: &Ui, id: &str, value: &Value, metadata_scale: f32) -> Vec<f32> {
             generation,
             scale: ui.ctx().pixels_per_point(),
             density: Some(density),
+            variants: 0,
         };
         let cache_id = Id::unique((ui.ctx().viewport_id(), id, i, "column-widths"));
         let label = text(column, "label");
@@ -1920,6 +1984,68 @@ const COLUMN_KEYS: [&str; 16] = [
     "c0", "c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8", "c9", "c10", "c11", "c12", "c13", "c14",
     "c15",
 ];
+fn gold_markers(row: &Value, index: usize) -> impl Iterator<Item = crate::icons::Icon> + '_ {
+    row["markers"][index]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|marker| marker.as_str().and_then(crate::icons::Icon::from_name))
+}
+
+fn gold_sample_width(
+    ui: &Ui,
+    id: &str,
+    column: &Value,
+    rows: &[Value],
+    index: usize,
+    density: toolkit::datatable::Density,
+) -> Option<f32> {
+    use toolkit::{collection, datatable};
+    let samples = column["samples"].as_array()?;
+    let metrics = datatable::metrics(density);
+    let fonts = [
+        datatable::cell_font(ui, metrics, false, false),
+        datatable::cell_font(ui, metrics, true, false),
+        datatable::cell_font(ui, metrics, false, true),
+        datatable::cell_font(ui, metrics, true, true),
+        collection::font(ui, metrics.header),
+    ];
+    let cells = rows.iter().filter_map(|row| {
+        let text = row["cells"][index].as_str()?;
+        let weak = row["weak"] == true || row["weak_cells"][index] == true;
+        let font = usize::from(weak) + 2 * usize::from(row["strong"] == true);
+        Some((text, SampleStyle { font, markers: gold_markers(row, index).count() }))
+    });
+    let variants = cells.clone().fold(0u8, |mask, (_, style)| mask | (1 << style.font)).max(1);
+    let header = (text(column, "label"), SampleStyle { font: 4, markers: 0 });
+    let fixed = std::iter::once(header).chain(
+        (0..4).filter(|font| variants & (1 << font) != 0).flat_map(|font| {
+            samples.iter().filter_map(Value::as_str).map(move |text| (text, SampleStyle { font, markers: 0 }))
+        }),
+    );
+    let key = MeasurementInputs {
+        column,
+        fonts: &fonts,
+        generation: font_generation(ui),
+        scale: ui.ctx().pixels_per_point(),
+        density: Some(f64::from(metrics.body)),
+        variants,
+    };
+    let cache = column_cache(ui, Id::unique((ui.ctx().viewport_id(), id, index, "gold-sample-width")));
+    let width = cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .update_styled(key, fixed, cells, |text, style, _| {
+            let width = ui.painter().layout_no_wrap(text.into(), fonts[style.font].clone(), ui.visuals().text_color()).size().x;
+            width + if style.font == 4 {
+                collection::header_insets(metrics, column["sortable"] != false)
+            } else {
+                datatable::cell_insets(metrics, style.markers)
+            }
+        });
+    Some(width.ceil())
+}
+
 fn draw_gold(
     ui: &mut Ui,
     widget: &Widget,
@@ -1958,10 +2084,8 @@ fn draw_gold(
             let data = &self.rows[row];
             let mut cell = Cell::new(data["cells"][index].as_str().unwrap_or(""))
                 .weak(data["weak_cells"][index] == true);
-            for marker in data["markers"][index].as_array().into_iter().flatten() {
-                if let Some(icon) = marker.as_str().and_then(crate::icons::Icon::from_name) {
-                    cell = cell.icon(icon);
-                }
+            for icon in gold_markers(data, index) {
+                cell = cell.icon(icon);
             }
             cell
         }
@@ -1973,13 +2097,14 @@ fn draw_gold(
         }
     }
     let authored = value["columns"].as_array().unwrap();
+    let mut state: TableState = native_table_state(&value["state"]).expect("validated table state");
     let columns = authored
         .iter()
         .enumerate()
         .map(|(index, column)| {
             let min = number(column, "min_width", 40.0);
             let width = if let Some(width) =
-                sample_width(ui, &widget.id, column, table_rows(value), index)
+                gold_sample_width(ui, &widget.id, column, table_rows(value), index, state.density)
             {
                 Width::Fixed(width.max(min))
             } else if column["remainder"] == true {
@@ -2010,7 +2135,6 @@ fn draw_gold(
             result
         })
         .collect::<Vec<_>>();
-    let mut state: TableState = native_table_state(&value["state"]).expect("validated table state");
     let external = |key: &str| {
         authored
             .iter()
