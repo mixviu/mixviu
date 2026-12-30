@@ -36,6 +36,7 @@ fn wire_current($job)
   return $entry!=nil and $entry.enabled!=false and $entry.url==$job.entry.url and $entry.user==$job.entry.user and $entry.ca_file==$job.entry.ca_file and ($wire_generations[$job.account] ?? 0)==$job.generation
 end
 include "wire-items.mix"
+include "one-list-owner.mix"
 fn wire_schedule($command,$args,$event,$purpose,$target)
   global $wire_sequence,$wire_pending,$wire_views,$wire_sessions,$wire_generations,$wire_open_targets,$wire_list_targets,$wire_box_asked,$wire_pim_targets,$wire_waiting
   if type($args)!="map" then return wire_refuse("INVALID_ARGUMENT","arguments must be an object") end
@@ -56,17 +57,9 @@ fn wire_schedule($command,$args,$event,$purpose,$target)
     if $command!="email.account.connect" and $wire_sessions[$id]==nil then return wire_refuse("NOT_CONNECTED","Not connected") end
     if $command=="email.list" then $args.mailbox=$args.mailbox ?? ($wire_data[$id] ?? {}).box ?? (if $id==$active then $box else nil end) end
     if contains(["email.list","email.search"],$command) then
-      $args.limit=$args.limit ?? $mail_settings.page_size
-      $args=delete(delete($args,"chat_show"),"person")
-      $data=$wire_data[$id] ?? {}
-      $args=$wire_chat_view.list_args($args,$wire_sessions[$id],$wire_chat_view.inbox($data.boxes ?? []),$data.chat_show ?? "all")
-      if $data.person!=nil and $args.mailbox==nil then $args.mailbox=$data.box;$args.chat_show=$data.chat_show end
-      if $data.person!=nil and $args.mailbox==$data.box then
-        $addresses=$data.person_addresses ?? [$data.person]
-        if not $wire_chat_view.availability($wire_sessions[$id]).people or $args.chat_show==nil or len($addresses)>10 then return wire_refuse("DISABLED","History is unavailable.") end
-        $args.person=if len($addresses)>1 then $addresses else $addresses[0] end
-        $args._person_view=$data.person
-      end
+      $list=wire_list_arguments($command,$args,$wire_sessions[$id],$wire_data[$id] ?? {},$purpose)
+      if $list.result!=nil then return $list.result end
+      $args=$list.args
     end
     if contains(["email.events","email.event.create"],$command) then $args.calendar=$args.calendar ?? ($wire_data[$id] ?? {}).calendar end
     if $command=="email.contact.create" then $args.book=$args.book ?? ($wire_data[$id] ?? {}).book end
@@ -606,7 +599,7 @@ fn wire_apply_completed($d)
     end
     $mail_emails=$answer.body.emails;$rows=gold_rows($mail_emails);$total=$answer.body.total;$offset=$answer.body.offset;$box=$job.args.mailbox;$revision=$revision+1
     $rows=require("item-list.mix").rows($job.account,$answer.body.mixed,$rows,fn($stamp)=compact_date($stamp),$answer.body.items)
-    $wire_data[$job.account]=merge($wire_data[$job.account],{mixed:$answer.body.mixed,items:$answer.body.items})
+    wire_store_list($job.account,$answer.body)
     if $wire_data[$job.account].select_waiting==true then
       $wire_data[$job.account].select_waiting=false
       $wire_data[$job.account].select_state=($answer.body.mixed ?? {}).queryState

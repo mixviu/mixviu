@@ -1,0 +1,40 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: globals wire_chat_view mail_settings wire_refuse wire_data
+$one_list_wire=require("one-list-wire.mix")
+
+fn wire_list_arguments($command,$args,$session,$data,$purpose)
+  $args=delete($args,"_item_query")
+  $inbox=$wire_chat_view.inbox($data.boxes ?? [])
+  $offer=$one_list_wire.support($session)
+  $new_args=$args.person!=nil or $args.show!=nil or $args.sides!=nil or $args.text!=nil or $args.cursor!=nil
+  $eligible=($command=="email.list" and $offer!=nil and contains(["date","receivedAt"],$args.sort ?? "receivedAt") and
+    ($args.offset ?? 0)==0 and (($inbox!=nil and $args.mailbox==$inbox) or ($args.mailbox==nil and $args.person!=nil)))
+  if $eligible then
+    $people=if $data.person==nil then nil else $data.person_addresses ?? [$data.person] end
+    $budget=if contains(["list","refresh-list"],$purpose) then max(1,floor($mail_settings.page_size/2)) else min($mail_settings.page_size,200) end
+    if contains(["list","refresh-list"],$purpose) then $args.limit=min($args.limit ?? $budget,$budget) end
+    $query=$one_list_wire.question($args,$offer,$people,$data.chat_show,$budget)
+    return {args:merge($args,{_item_query:$query,_person_view:$data.person})}
+  end
+  if $new_args and $command=="email.list" and $purpose=="query" then
+    return {result:wire_refuse("DISABLED","Use these filters with a server that offers Item/query, on the Inbox in date order. For other folders use mailbox, query and offset.")}
+  end
+  $args.limit=$args.limit ?? $mail_settings.page_size
+  $args=delete(delete($args,"chat_show"),"person")
+  $args=$wire_chat_view.list_args($args,$session,$inbox,$data.chat_show ?? "all")
+  if $data.person!=nil and $args.mailbox==nil then $args.mailbox=$data.box;$args.chat_show=$data.chat_show end
+  if $data.person!=nil and $args.mailbox==$data.box then
+    $addresses=$data.person_addresses ?? [$data.person]
+    if not $wire_chat_view.availability($session).people or $args.chat_show==nil or len($addresses)>10 then
+      return {result:wire_refuse("DISABLED","History is unavailable. Open the Inbox or connect to a server that offers contact history.")}
+    end
+    $args.person=if len($addresses)>1 then $addresses else $addresses[0] end
+    $args._person_view=$data.person
+  end
+  return {args:$args}
+end
+fn wire_store_list($account,$body)
+  global $wire_data
+  $wire_data[$account]=merge($wire_data[$account],{mixed:$body.mixed,items:$body.items,one_list:$body.one_list})
+end

@@ -37,10 +37,12 @@ fn pointer($id)
   return replace(replace($id,"~","~0"),"/","~1")
 end
 -- All slice reads honour maxObjectsInGet, which may be smaller than set.
-fn slice_get($e,$s,$ids,$properties)
+fn slice_get($e,$s,$ids,$properties,$transport=nil)
   $out={list:[],notFound:[]};$at=0;$limit=object_limit($s,"maxObjectsInGet")
   while $at<len($ids)
-    $r=call($e,$s,"Email/get",{ids:slice($ids,$at,$at+$limit),properties:$properties});$at=$at+$limit
+    $args={ids:slice($ids,$at,$at+$limit),properties:$properties}
+    $r=if $transport==nil then call($e,$s,"Email/get",$args) else call($e,$s,"Email/get",$args,$transport) end
+    $at=$at+$limit
     $out.list=concat($out.list,$r.list ?? []);$out.notFound=concat($out.notFound,$r.notFound ?? [])
   end
   return $out
@@ -146,7 +148,11 @@ fn call($e,$s,$method,$args,$transport=nil)
   if type($reply.methodResponses)!="list" or len($reply.methodResponses)!=1 then raise("SERVER","Invalid JMAP response count") end
   $v=$reply.methodResponses[0]
   if len($v)!=3 or $v[2]!="c0" or type($v[1])!="map" then raise("SERVER","Invalid JMAP response identity") end
-  if $v[0]=="error" then $email_protocol_transport.ambiguous=false;raise(method_code($v[1].type),redact("JMAP "..to_string($v[1].type)..": "..to_string($v[1].description ?? ""),$e,$s)) end
+  if $v[0]=="error" then
+    $email_protocol_transport.ambiguous=false
+    $code=if $method=="Item/query" and $v[1].type=="invalidArguments" then "INVALID_ARGUMENT" else method_code($v[1].type) end
+    raise($code,redact("JMAP "..to_string($v[1].type)..": "..to_string($v[1].description ?? ""),$e,$s))
+  end
   if $v[0]!=$method then raise("SERVER","JMAP method did not match request") end
   return $v[1]
 end

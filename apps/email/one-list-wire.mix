@@ -1,0 +1,118 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+$protocol=require("protocol.mix")
+$arg=require("arguments.mix")
+
+fn capability()
+  return "https://mixviu.ai/jmap/pim"
+end
+fn support($session)
+  if $session==nil then return nil end
+  $raw=$session.raw ?? {}
+  $account=(($raw.accounts ?? {})[$session.account] ?? {}).accountCapabilities ?? {}
+  $offer=$account[capability()] ?? {}
+  if ($raw.capabilities ?? {})[capability()]==nil or $offer.itemQuery!=true then return nil end
+  return {limit:bound($offer.maxItemQueryLimit,200),people:bound($offer.maxItemQueryPeople,50)}
+end
+fn bound($value,$cap)
+  return if type($value)=="number" and $value>=1 and floor($value)==$value then min($value,$cap) else $cap end
+end
+fn show_for($choice)
+  return ({mail:["mail"],chats:["chat"],events:["event"]})[$choice ?? "all"]
+end
+fn question($args,$offer,$people,$choice,$budget)
+  $cursor=$arg.text($args,"cursor")
+  $text=$arg.text($args,"text") ?? $arg.text($args,"query")
+  $show=$arg.list($args,"show") ?? show_for($choice)
+  $person=$arg.list($args,"person") ?? $people
+  $sides=$arg.list($args,"sides")
+  if $cursor!=nil and ($cursor=="" or byte_length($cursor)>65536 or $sides!=nil) then
+    raise("INVALID_ARGUMENT","Use a cursor from email.list by itself. Omit sides.")
+  end
+  if $text!=nil and (byte_length($text)>1024 or re_match($text,"\\x00")) then
+    raise("INVALID_ARGUMENT","Use up to 1,024 bytes of search text.")
+  end
+  if $person!=nil and (len($person)>$offer.people or any($person,fn($p)=trim($p)=="" or byte_length($p)>320 or re_match($p,"[[:cntrl:]]"))) then
+    raise("INVALID_ARGUMENT","Supply up to "..to_string($offer.people).." email addresses in person.")
+  end
+  if $show!=nil and (len($show)==0 or not all($show,fn($kind)=contains(["mail","chat","event"],$kind))) then
+    raise("INVALID_ARGUMENT","Choose mail, chat or event in show.")
+  end
+  if $sides!=nil and (len($sides)==0 or len($sides)>2 or not all($sides,fn($side)=contains(["ahead","past"],$side))) then
+    raise("INVALID_ARGUMENT","Choose ahead, past, or both in sides.")
+  end
+  $limit=min($offer.limit,$arg.number($args,"limit") ?? $budget)
+  $out={limit:$limit}
+  if $cursor!=nil then $out.cursor=$cursor else $out.sides=$sides ?? ["ahead","past"] end
+  if $person!=nil then $out.person=$person end
+  if $show!=nil then $out.show=$show end
+  if $text!=nil then $out.text=$text end
+  return $out
+end
+fn millis($value)
+  return type($value)=="number" and floor($value)==$value and abs($value)<=8640000000000000
+end
+fn row_ok($row)
+  return (type($row)=="map" and contains(["mail","chat","event"],$row.kind) and
+    type($row.id)=="string" and $row.id!="" and byte_length($row.id)<=256 and millis($row.at) and
+    ($row.occurrence==nil or (type($row.occurrence)=="string" and $row.occurrence!="")) and
+    ($row.kind!="event" or type($row.start)=="map"))
+end
+fn check($body,$account,$query)
+  if type($body)!="map" or $body.accountId!=$account or not millis($body.now) or type($body.states)!="map" then
+    raise("SERVER","Invalid Item/query account, clock or states.")
+  end
+  $sides=filter(["ahead","past"],fn($side)=$body[$side]!=nil)
+  if $query.cursor==nil and not deep_eq(sort($sides),sort(unique($query.sides))) then raise("SERVER","Wrong Item/query sides.") end
+  if $query.cursor!=nil and len($sides)!=1 then raise("SERVER","An item cursor must return one side.") end
+  if $body.nextChange!=nil and not millis($body.nextChange) then raise("SERVER","Invalid Item/query next change.") end
+  for $side in $sides
+    $page=$body[$side]
+    if (type($page)!="map" or type($page.rows)!="list" or len($page.rows)>$query.limit or not all($page.rows,fn($row)=row_ok($row)) or
+        ($page.cursor!=nil and (type($page.cursor)!="string" or $page.cursor=="" or byte_length($page.cursor)>65536))) then raise("SERVER","Invalid Item/query page.") end
+    if $query.cursor==nil and (not millis($page.total) or $page.total<0) then raise("SERVER","Missing Item/query total.") end
+  end
+  return $body
+end
+fn fetch($entry,$session,$query,$transport=nil)
+  try
+    $body=check($protocol.call($entry,$session,"Item/query",$query,$transport),$session.account,$query)
+  catch $message,$error
+    if $error.code=="INVALID_ARGUMENT" then
+      return {rc:10,body:{error_code:"INVALID_ARGUMENT",message:$message,hint:"Start again without a cursor, or reuse a cursor with the same filters and no sides."}}
+    end
+    raise($error.code,$message)
+  end
+  $rows=side_rows($body)
+  $ids=unique(map(filter($rows,fn($row)=$row.kind=="mail" and $row.held==nil),fn($row)=$row.id))
+  $mail=[]
+  if len($ids)>0 then
+    $props=["id","subject","from","to","cc","bcc","receivedAt","sentAt","hasAttachment","keywords"]
+    $mail=$protocol.emails($protocol.slice_get($entry,$session,$ids,$props,$transport).list)
+  end
+  return {rc:0,body:project($body,$mail)}
+end
+fn side_rows($body)
+  return concat(map(($body.ahead ?? {}).rows ?? [],fn($row)=merge($row,{side:"ahead"})),
+    map(($body.past ?? {}).rows ?? [],fn($row)=merge($row,{side:"past"})))
+end
+fn stamp($at)
+  return date_format(floor($at/1000),"%Y-%m-%dT%H:%M:%SZ",{utc:true})
+end
+fn project($body,$mail)
+  $by={}
+  for $m in $mail $by[$m.id]=$m end
+  $emails=[];$items=[]
+  for $row in side_rows($body)
+    if $row.kind=="mail" then
+      $summary={id:$row.id,subject:$row.title,from:$row.who ?? [],receivedAt:stamp($row.at),keywords:{"$seen":$row.unread!=true}}
+      $m=merge($summary,$by[$row.id] ?? {})
+      $m.hasAttachment=$m.hasAttachment==true or len($row.attachments ?? [])>0 or $row.attachmentsPartial==true
+      push($emails,$m)
+    elif $row.kind=="chat" then
+      $row.data=merge($row,{kind:$row.chatKind})
+    end
+    push($items,$row)
+  end
+  return {one_list:$body,items:$items,emails:$emails,offset:0,total:(($body.ahead ?? {}).total ?? 0)+(($body.past ?? {}).total ?? 0)}
+end

@@ -163,6 +163,8 @@ fn person_show($id,$address)
   message_new({},true)
   -- One lookup once the clicking stops: the timer is shared, and maild allows 30 a minute.
   if ($chat_state.form ?? {}).deferred and $chat_state.form.text=="" then message_check(true) end
-  if not people_enabled($id) or len($addresses)>10 then return {rc:0,body:{email:$primary}} end
+  $offer=require("one-list-wire.mix").support($wire_sessions[$id])
+  if $offer==nil and (not people_enabled($id) or len($addresses)>10) then return {rc:0,body:{email:$primary}} end
+  if $offer!=nil and len($addresses)>$offer.people then return wire_refuse("DISABLED","Choose a contact with fewer addresses.") end
   return wire_start("email.list",{account:$id,mailbox:$inbox,limit:$mail_settings.page_size},nil,"list")
 end

@@ -9,6 +9,7 @@ $contact_cache=require("contact-cache.mix")
 $chat_view=require("chat-view.mix")
 $chat_wire=require("chat-wire.mix")
 $chat_files=require("chat-files.mix")
+$one_list=require("one-list-wire.mix")
 on job.run
   $a=$event.args
   try
@@ -70,6 +71,10 @@ on job.run
       if type($answer.ids)!="list" or len($answer.ids)>$limit or type($answer.total)!="number" or $answer.total<0 or any($answer.ids,fn($id)=type($id)!="string" or $id=="") then raise("SERVER","Invalid query identities") end
       $answer={ids:$answer.ids,total:$answer.total}
     elif $command=="email.list" or $command=="email.search" then
+      if $p._item_query!=nil then
+        $page=$one_list.fetch($e,$s,$p._item_query)
+        reply(0,json_encode(merge($page,{session:$protocol.session($s)})));return
+      end
       if $command=="email.search" then $p.query=$arg.required($p,"text")
       else $p.mailbox=$arg.required($p,"mailbox") end
       if $p.chat_show!=nil then
