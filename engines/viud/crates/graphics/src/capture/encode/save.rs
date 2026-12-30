@@ -291,17 +291,12 @@ mod tests {
     fn recording_save_sync_failure_preserves_source_and_target() {
         let files = Recording::new();
         fs::write(&files.target, b"older recording").unwrap();
-        let result = copy_to_target(
-            &files.temp,
-            &files.target,
-            copy_recording,
-            |partial| {
-                assert_eq!(partial.metadata().unwrap().len(), RECORDING.len() as u64);
-                assert_eq!(fs::read(&files.target).unwrap(), b"older recording");
-                assert_eq!(fs::read(&files.temp).unwrap(), RECORDING);
-                Err(io::Error::other("writeback failed"))
-            },
-        );
+        let result = copy_to_target(&files.temp, &files.target, copy_recording, |partial| {
+            assert_eq!(partial.metadata().unwrap().len(), RECORDING.len() as u64);
+            assert_eq!(fs::read(&files.target).unwrap(), b"older recording");
+            assert_eq!(fs::read(&files.temp).unwrap(), RECORDING);
+            Err(io::Error::other("writeback failed"))
+        });
         assert_eq!(result.unwrap_err().to_string(), "writeback failed");
         assert_eq!(fs::read(&files.temp).unwrap(), RECORDING);
         assert_eq!(fs::read(&files.target).unwrap(), b"older recording");

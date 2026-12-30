@@ -1283,8 +1283,10 @@ fn recording_save_reports_a_worker_that_exits_without_a_reply() {
     assert!(replies.is_empty());
 
     let target = PathBuf::from("/videos/capture.mp4");
-    let complete =
-        save_reply(events.handle(), temp, |result, replies| replies.push(result)).unwrap();
+    let complete = save_reply(events.handle(), temp, |result, replies| {
+        replies.push(result)
+    })
+    .unwrap();
     complete(Ok(target.clone()));
     drop(complete);
     events.dispatch(Duration::ZERO, &mut replies).unwrap();
