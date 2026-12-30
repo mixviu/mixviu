@@ -156,16 +156,7 @@ pub fn drain_lifecycle(_loop: &mut Loop) {
             continue;
         }
         if let WindowLifecycleEvent::Activate(window, ActivationOrigin::LaunchMap) = &item {
-            if decor::window::focus_policy().follows
-                && world::comp::initial_map_is_live(
-                    &_loop.inner.comp,
-                    &_loop.inner.space_state().state,
-                    window,
-                )
-                && grant_launch_focus(_loop, window) == LaunchFocus::Grant
-            {
-                processed = true;
-            }
+            processed |= retry_launch_focus(_loop, window);
             continue;
         }
         processed = true;
@@ -241,14 +232,48 @@ pub fn drain_lifecycle(_loop: &mut Loop) {
         *incoming = events;
     }
 
-    if !processed {
-        return;
+    if processed {
+        lifecycle_changed(_loop);
     }
+}
 
+fn lifecycle_changed(_loop: &mut Loop) {
     // Map/unmap/destroy/fullscreen may have changed the captured window set.
     recorder::interface::on_window_geometry_changed(_loop);
 
     _loop.schedule_redraw(RedrawReason::WindowState);
+}
+
+/// A protocol dispatch can clear a launch guard without owing a frame. Only
+/// retry the queued launch events here; placement and other effects keep their
+/// normal lifecycle order. A grant that still waits requests no wake.
+pub fn retry_launch_maps(state: &mut Loop) {
+    let mut windows = Vec::new();
+    state.inner.window_lifecycle_mut().incoming.retain(|event| {
+        if let WindowLifecycleEvent::Activate(window, ActivationOrigin::LaunchMap) = event {
+            windows.push(window.clone());
+            false
+        } else {
+            true
+        }
+    });
+    let mut granted = false;
+    for window in windows {
+        granted |= retry_launch_focus(state, &window);
+    }
+    if granted {
+        lifecycle_changed(state);
+    }
+}
+
+fn retry_launch_focus(state: &mut Loop, window: &Window) -> bool {
+    decor::window::focus_policy().follows
+        && world::comp::initial_map_is_live(
+            &state.inner.comp,
+            &state.inner.space_state().state,
+            window,
+        )
+        && grant_launch_focus(state, window) == LaunchFocus::Grant
 }
 
 /// Apply the positions an `xdg_toplevel_drag_v1` grab queued for the window it

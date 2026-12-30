@@ -524,7 +524,14 @@ map_test!(placement_focus_35_deferred, {
     f.pump_for(80);
     f.assert_focus("a");
     assert_eq!(f.app_row("launch.pointer").unwrap()["activated"], false);
+    let buttons = f.a.state.pointer_buttons;
     f.button("human", "release");
+    f.a.roundtrip();
+    assert_eq!(
+        f.a.state.pointer_buttons,
+        buttons + 1,
+        "pointer release reached the layer"
+    );
     f.wait_launch_focus(&mut child, "launch.pointer");
     child.destroy_window();
 

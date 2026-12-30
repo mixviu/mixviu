@@ -18,6 +18,9 @@ pub fn send_button(
     event: &ButtonEvent,
 ) -> bool {
     let key = (pointer.clone(), event.button);
+    let human_grab = event.state == ButtonState::Released
+        && pointer.is_grabbed()
+        && dispatch.seat.seat.get_pointer().as_ref() == Some(pointer);
     if event.state == ButtonState::Released {
         let previous = dispatch.button_clients.remove(&key);
         if !pointer.current_pressed().contains(&event.button) {
@@ -30,6 +33,9 @@ pub fn send_button(
             && Some(target.id()) != owner
         {
             release::consume(pointer, dispatch, event);
+            if human_grab && !pointer.is_grabbed() {
+                dispatch.arm_drain();
+            }
             return false;
         }
     }
@@ -44,6 +50,10 @@ pub fn send_button(
         // Read it after dispatch, including None for a focusless press.
         let owner = pointer.current_focus().and_then(|s| s.client());
         dispatch.button_clients.insert(key, owner.map(|c| c.id()));
+    } else if human_grab && !pointer.is_grabbed() {
+        // A queued launch can take focus after the implicit grab ends even
+        // when the release owes no frame or pointer focus event.
+        dispatch.arm_drain();
     }
     true
 }

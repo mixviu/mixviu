@@ -685,7 +685,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // ping-driven via `state.inner.ping_control()`, drained in the backend's
         // control-plane ping source, NOT polled per dispatch. Foreign-toplevel
         // re-advertisement is event-driven off the `WORLD_SWITCHED` bus channel above.)
-        if state.state.protocol_pending {
+        let mut protocol_activity = state.state.protocol_pending;
+        if protocol_activity {
             state.drain_protocol();
         }
         policy_host::remember::closed(state);
@@ -734,6 +735,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // One pending-gated pass publishes their final decision before Bus
         // reads; do not spin to empty or run another lifecycle pass here.
         if state.state.protocol_pending {
+            protocol_activity = true;
             state.drain_protocol();
         }
         policy_host::remember::closed(state);
@@ -760,6 +762,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // wake source fired.
         if let Some(scenes) = scenes_port.as_mut() {
             scenes.service(state);
+        }
+        // Physical input and protocol handlers arm the drain above. A Bus
+        // input or panel release can also arm it during service. Either can
+        // remove the last launch guard without scheduling a frame.
+        if protocol_activity || state.state.protocol_pending {
+            frames::hook::window::interface::retry_launch_maps(state);
         }
         comp::reconcile_scene_geometry(state);
         policy_host::tiling::service(state);
