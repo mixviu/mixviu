@@ -16,6 +16,7 @@ struct App {
 }
 
 const NAME: &str = "Save all open files";
+const UNBOUND_NAME: &str = "Macros";
 
 fn shortcut(key: Key) -> KeyboardShortcut {
     KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::ALT | Modifiers::SHIFT, key)
@@ -40,7 +41,18 @@ fn results(width: f32, shortcuts: &[KeyboardShortcut]) -> Harness<'static, Resul
         run: |_| {},
     });
     registry.add_shortcuts("file.save", shortcuts.iter().skip(1).copied());
-    let strings = Strings::new("save = Save all open files\n");
+    registry.add(Action {
+        id: "help.macros",
+        label: "macros",
+        menu: None,
+        submenu: None,
+        group: 0,
+        shortcut: None,
+        icon: None,
+        enabled: always,
+        run: |_| {},
+    });
+    let strings = Strings::new("save = Save all open files\nmacros = Macros\n");
     test_harness::configure(Harness::builder())
         .with_size(egui::vec2(width, 600.0))
         .build_ui_state(
@@ -58,18 +70,21 @@ fn results(width: f32, shortcuts: &[KeyboardShortcut]) -> Harness<'static, Resul
         )
 }
 
-fn painted_row<'a, S>(h: &'a Harness<'_, S>, name: &str) -> Vec<&'a str> {
+fn row_text<'a, S>(h: &'a Harness<'_, S>, name: &str) -> impl Iterator<Item = (&'a str, f32)> {
     let row = h.get_by_label(name).rect();
     h.output()
         .shapes
         .iter()
-        .filter_map(|clipped| match &clipped.shape {
+        .filter_map(move |clipped| match &clipped.shape {
             Shape::Text(text) if row.contains(text.pos) && !text.galley.elided => {
-                Some(text.galley.text())
+                Some((text.galley.text(), text.pos.x))
             }
             _ => None,
         })
-        .collect()
+}
+
+fn painted_row<'a, S>(h: &'a Harness<'_, S>, name: &str) -> Vec<&'a str> {
+    row_text(h, name).map(|(text, _)| text).collect()
 }
 
 #[test]
@@ -100,10 +115,31 @@ fn a_command_without_a_chord_shows_only_its_name() {
 }
 
 #[test]
+fn keyed_and_unbound_rows_share_the_same_width_and_left_alignment() {
+    let mut h = results(800.0, &[shortcut(Key::S)]);
+    h.run();
+    let keyed = h.get_by_label(NAME).rect();
+    let unbound = h.get_by_label(UNBOUND_NAME).rect();
+    assert_eq!(keyed.left(), unbound.left());
+    assert_eq!(keyed.width(), unbound.width());
+    let name_x = |name| {
+        row_text(&h, name)
+            .find_map(|(text, x)| (text == name).then_some(x))
+            .unwrap()
+    };
+    assert_eq!(name_x(NAME), name_x(UNBOUND_NAME));
+}
+
+#[test]
 fn a_narrow_dialog_keeps_the_whole_name_and_hides_the_chords() {
     let mut h = results(176.0, &[shortcut(Key::S), shortcut(Key::D)]);
     h.run();
     assert_eq!(painted_row(&h, NAME), [NAME]);
+    // With two results the list has no scrollbar and shares the field's width.
+    let field = h.get_by_role(egui::accesskit::Role::TextInput).rect();
+    let row = h.get_by_label(NAME).rect();
+    assert!((row.left() - field.left()).abs() <= 1.0);
+    assert!((row.right() - field.right()).abs() <= 1.0);
 }
 
 #[test]

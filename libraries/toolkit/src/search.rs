@@ -16,7 +16,9 @@ pub fn result_button(
         .map(|shortcut| ui.ctx().format_shortcut(&shortcut))
         .collect();
     let available = ui.available_width();
-    let mut button = Button::new(label).truncate();
+    let mut button = Button::new(label)
+        .min_size(Vec2::new(available, 0.0))
+        .truncate();
     if shortcuts.is_empty() {
         return ui.add(button);
     }
@@ -49,9 +51,7 @@ pub fn result_button(
         &all[..end]
     });
     if !visible.is_empty() {
-        button = button
-            .min_size(Vec2::new(available, 0.0))
-            .shortcut_text(visible);
+        button = button.shortcut_text(visible);
     }
     let response = ui.add(button);
     // egui includes shortcut_text in the button label. Keep the command name
