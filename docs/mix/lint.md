@@ -28,6 +28,7 @@ mix lint [--json | --data] [--needs] [--deny-warnings] [--require-version]
   as a script)`. If both parsers fail, an explicit top-level `key:` shape (or a
   conventional strict-data suffix as a tiebreak) gets the data error;
   otherwise the original script error is preserved.
+- A scene file (`---` headers, then a map in a `mix` fence) is read as strict data too. Lint does not know the widgets, so a port that a widget does not have passes here; the message ends with `widgets and ports were not checked`. A scene that has one opens as "Could not open application", with the name of the port.
 
 ## The rules (v1)
 
