@@ -5,6 +5,9 @@ use std::collections::HashMap;
 
 pub(in crate::jmap::chat) fn summary(db: &Connection, account: i32, id: &str) -> Result<Value> {
     let viewer = member(db, "id", account)?.ok_or(Refusal::Recipient)?;
+    if let Some(row) = peer::mesh::summary(db, id, &viewer)? {
+        return Ok(row);
+    }
     let mut members = Vec::new();
     let mut left = true;
     let mut revision = 0;
@@ -33,6 +36,9 @@ pub(in crate::jmap::chat) fn addresses(
     let db = conn
         .lock()
         .map_err(|_| anyhow!("account DB lock poisoned"))?;
+    if let Some(map) = peer::mesh::addresses(&db, id)? {
+        return Ok(Some(map));
+    }
     let Some(list) = List::read(&db, id)? else {
         return Ok(None);
     };
@@ -55,18 +61,25 @@ pub(in crate::jmap::chat) fn decorate(
         "SELECT sender,event,reason,copies FROM mail_chat_line_info WHERE chat_id=?1 AND seq=?2").map_err(sql)?
         .query_row(params![id,seq],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,Option<String>>(2)?,r.get::<_,Option<i64>>(3)?)))
         .optional().map_err(sql)? else{return Ok(())};
+    let data = serde_json::from_str::<Value>(&sender).map_err(sql)?;
+    if let Some(text) = data.get("text") {
+        row["text"] = text.clone()
+    }
     let person: Person = serde_json::from_str(&sender).map_err(sql)?;
     row["from"] = json!({"email":person.email,"name":person.name});
+    if let Some(people) = data.get("restored") {
+        row["event"] = json!({"restored":people})
+    }
     if let Some(reason) = reason {
-        row["reason"] = json!(reason)
+        row["reason"] = serde_json::from_str(&reason).unwrap_or_else(|_| json!(reason))
     } else if let Some(event) = event {
         row["event"] = serde_json::from_str::<Change>(&event)
             .map_err(sql)?
             .public(id)
     }
     if let Some(total) = copies {
-        let missing=db.prepare_cached("SELECT member_key,state FROM mail_chat_copies WHERE chat_id=?1 AND seq=?2 ORDER BY rowid").map_err(sql)?
-            .query_map(params![id,seq],|r|Ok(json!({"email":addresses.get(&r.get::<_,String>(0)?),"state":r.get::<_,String>(1)?})))
+        let missing=db.prepare_cached("SELECT c.member_key,c.state,a.reason FROM mail_chat_copies c LEFT JOIN mail_chat_attempts a USING(chat_id,seq,member_key) WHERE c.chat_id=?1 AND c.seq=?2 ORDER BY c.rowid").map_err(sql)?
+            .query_map(params![id,seq],|r|{let k=r.get::<_,String>(0)?;let mut v=json!({"email":data["destinations"][&k].as_str().or_else(||addresses.get(&k).map(String::as_str)),"state":r.get::<_,String>(1)?});if let Some(code)=r.get::<_,Option<String>>(2)?{v["reason"]=json!({"code":code,"node":domain(&k).split('.').next()})}Ok(v)})
             .map_err(sql)?.collect::<rusqlite::Result<Vec<_>>>().map_err(sql)?;
         row["copies"] =
             json!({"of":total,"delivered":total-missing.len() as i64,"missing":missing});
@@ -108,6 +121,7 @@ pub(in crate::jmap::chat) async fn lookup(
         }
         let check=(||->Result<()>{
             if to.is_empty(){return Err(Refusal::Recipient.into())}
+            if home.check_remote(account,&to)?{return Ok(())}
             let people = {
                 let conn = home.conn()?;
                 let mut people = resolve(&conn, &to)?;
@@ -122,6 +136,7 @@ pub(in crate::jmap::chat) async fn lookup(
         })();
         match check {
             Ok(())=>Ok(json!({"available":true,"chatId":null})),
+            Err(e) if matches!(e.downcast_ref::<Refusal>(),Some(Refusal::Peer(..)))=>{let Some(Refusal::Peer(code,node))=e.downcast_ref() else{unreachable!()};Ok(json!({"available":false,"chatId":null,"reason":{"code":code,"node":node}}))},
             Err(e) if e.is::<Refusal>()=>Ok(json!({"available":false,"chatId":null})),
             Err(e)=>Err(e)
         }

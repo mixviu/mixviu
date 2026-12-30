@@ -17,23 +17,43 @@ $filter = args()[1] ?? ""
 $run = profile(if $mode == "release" then "release" else "debug" end)
 $scope = "jmap::chat::tests::nodes::"
 $opts = ["--","--ignored","--nocapture","--skip","nodes::server","--test-threads=1"]
-if $mode == "all" or $filter == "rollback" then
+if $mode == "all" or $mode == "pairs" or $filter == "older" then
+    $scratch = trim(run_argv_must(["mktemp","-d"]))
+    try
+        $old = require("rollback.mix")
+        $old.build($scratch,true)
+        $run.env.MIX_TEST_NATIVE_MAIL_FIXTURE_DIR = $scratch
+        $rc = verify(concat($run.test,[$scope .. "mesh::older"],$opts),$run.env)
+    finally
+        remove_dir($scratch)
+    end
+    if $rc != 0 or $filter == "older" then exit($rc) end
+end
+if $mode == "all" or $mode == "pairs" or $filter == "rollback" then
     $scratch = trim(run_argv_must(["mktemp","-d"]))
     try
         $old = require("rollback.mix")
         $old.build($scratch)
         $run.env.MIX_TEST_NATIVE_MAIL_FIXTURE_DIR = $scratch
-        $selection = if $mode == "all" then $scope else $scope .. "random::rollback" end
-        $rc = verify(concat($run.test,[$selection],$opts,["--skip","latency"]),$run.env)
+        $selection = if $mode != "debug" then $scope else $scope .. "random::rollback" end
+        $skip = if $mode == "pairs" then "nodes::mesh::" else "nodes::mesh::older" end
+        $rc = verify(concat($run.test,[$selection],$opts,["--skip","latency","--skip",$skip]),$run.env)
     finally
         remove_dir($scratch)
     end
     if $mode != "all" then exit($rc) end
     $release = profile("release")
     $time_rc = verify(concat($release.test,[$scope .. "timing::"],$opts,["--skip","hour_away"]),$release.env)
+    if $mode == "all" then
+        $group_rc = verify(concat($release.test,[$scope .. "mesh::load::six_people"],$opts),$release.env)
+        $time_rc = max($group_rc,$time_rc)
+    end
     exit(max($rc,$time_rc))
 end
-if $filter == "random_four_people" then
+if $mode == "groups" or $filter == "mesh::" then
+    $filter = "mesh::"
+    $opts = concat($opts,["--skip","mesh::older"])
+elif $filter == "random_four_people" then
     $filter = "random::" .. $filter
 elif $filter == "hour_away" then
     $filter = "timing::" .. $filter

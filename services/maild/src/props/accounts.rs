@@ -680,6 +680,7 @@ impl HookHandler for AccountsHooks {
             // credential stops authenticating on Basic surfaces at once (rather than
             // lingering up to the 30s cache TTL). Cheap; account deletes are rare.
             crate::auth::basic::clear_verify_cache();
+            self.mailstore.groups.account_removed.notify_one();
             // Its chat files are nobody's now, although its mail set stays.
             if let Some(files) = self.mailstore.file_pins() {
                 files.look_everywhere();

@@ -139,6 +139,11 @@ async fn get(
             for field in ["members", "peer", "left"] {
                 row.row[field] = lists[&id][field].clone();
             }
+            if !lists[&id]["home"].is_null() {
+                for field in ["home", "ended", "revision", "tag"] {
+                    row.row[field] = lists[&id][field].clone()
+                }
+            }
             list.push(row.row);
             continue;
         }
@@ -263,9 +268,23 @@ async fn set(
         let db_conn = db.conn.clone();
         let ms = store.clone();
         let chat_id = id.clone();
+        let runtime = domains.clone();
         let result = tokio::task::spawn_blocking(move || {
-            let _lane = patch.discard.map(|_| send_lane(account));
-            apply_patch_locked(&db_conn, &ms, account, &chat_id, &patch)
+            let result = {
+                let _lane = patch.discard.map(|_| send_lane(account));
+                apply_patch_locked(&db_conn, &ms, account, &chat_id, &patch)?
+            };
+            if matches!(result, Ok(Some("mayHaveArrived"))) {
+                let h = groups::Home {
+                    db: db_conn,
+                    store: ms.clone(),
+                    domains: runtime,
+                };
+                h.withdraw_pending(account, &chat_id)?;
+                let discard: ChatPatch = serde_json::from_value(json!({"discard":patch.discard}))?;
+                return ms.patch_chat(account, &chat_id, &discard, None, Some(&[]));
+            }
+            Ok(result)
         })
         .await?;
         match result {
