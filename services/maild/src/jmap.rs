@@ -162,12 +162,13 @@ impl StateChannels {
             (streams.legacy.clone(), streams.chat.clone())
         };
         let mut delivered = 0;
-        if !change.changed.is_empty()
+        if change.changed.keys().any(|kind| kind != "Chat")
             && let Some(legacy) = legacy
         {
             let state = StateChange {
                 account_id: change.account_id,
-                changed: change.changed.clone(),
+                changed: change.changed.iter().filter(|(kind, _)| *kind != "Chat")
+                    .map(|(kind, state)| (kind.clone(), state.clone())).collect(),
                 chat: Vec::new(),
                 only_chat: false,
             };
@@ -343,6 +344,9 @@ fn session_document_at(
             "maxCalendarAlarms": davproto::ical::MAX_ALARMS,
             "maxCalendarRecurrenceDates": davproto::ical::MAX_RECURRENCE_DATES,
             "maxCalendarOccurrences": crate::calendar_occurrence::MAX_OCCURRENCES,
+            "itemQuery": true,
+            "maxItemQueryLimit": item::MAX_ROWS,
+            "maxItemQueryPeople": item::MAX_PEOPLE,
         }),
     );
     account_caps.insert(
@@ -1477,6 +1481,17 @@ fn authenticated_state_stream(
                             }
                         }
                     }
+                    if pending.contains_key("Chat") {
+                        let ms = state.mailstore.clone();
+                        match tokio::task::spawn_blocking(move || ms.item_chat_state(account_id)).await {
+                            Ok(Ok(current)) => { pending.insert("Chat".into(), current.to_string()); }
+                            error => {
+                                history.reason = "state_read";
+                                tracing::warn!(account_id, ?error, "EventSource chat state read failed");
+                                break 'stream;
+                            }
+                        }
+                    }
                     if let Some(delivery) = pending.get("EmailDelivery") {
                         let value = delivery.parse::<u64>().unwrap_or(0);
                         if value <= delivery_high_water { pending.remove("EmailDelivery"); }
@@ -1520,10 +1535,12 @@ fn authenticated_state_stream(
                                     ping_at = tokio::time::Instant::now() + std::time::Duration::from_secs(ping_secs);
                                     yield Ok(Event::default().event("chat").data(serde_json::to_string(&chat).expect("serializable chat event")));
                                 }
-                                if change.only_chat { continue; }
                             }
                             for (kind, new_state) in change.changed {
-                            if !push_type(&kind) || history.types.as_ref().is_some_and(|types| !types.contains(&kind)) { continue; }
+                            if kind == "Chat" {
+                                if !wants_chat { continue; }
+                            } else if !push_type(&kind) || wants_chat && change.only_chat { continue; }
+                            if history.types.as_ref().is_some_and(|types| !types.contains(&kind)) { continue; }
                             // EmailDelivery is a monotonic email-state token from
                             // new-item commits only; moves/flags never add it.
                             let entry = pending.entry(kind.clone()).or_default();

@@ -60,6 +60,16 @@ pub(crate) struct PastItems {
 }
 
 impl SqliteMailStore {
+    pub(crate) fn item_chat_state(&self, account: AccountId) -> Result<i64> {
+        let set = account_id_to_setid(account);
+        match self.mds.with_set_read(&set, |db| {
+            if has_schema(db)? { chat_revision(db) } else { Ok(0) }
+        }) {
+            Err(mds::Error::SetNotFound(_)) => Ok(0),
+            result => Ok(result?),
+        }
+    }
+
     pub(crate) fn item_past(&self, account: AccountId, filter: &PastFilter<'_>) -> Result<PastItems> {
         let set = account_id_to_setid(account);
         let page = self.mds.with_set_read(&set, |db| {

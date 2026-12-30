@@ -11,8 +11,8 @@ use serde_json::{Value, json};
 use crate::db::{Db, calendar, changelog, item as store};
 use crate::mailstore::{MailStore, SqliteMailStore, chat::{PastFilter, PastItems}};
 
-const MAX_ROWS: usize = 200;
-const MAX_PEOPLE: usize = 50;
+pub(super) const MAX_ROWS: usize = 200;
+pub(super) const MAX_PEOPLE: usize = 50;
 const MAX_CURSOR: usize = 32_768;
 
 #[derive(Clone, Copy, Deserialize, Serialize)]

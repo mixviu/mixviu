@@ -21,6 +21,21 @@ worker; parser nesting tests require the workspace's patched mail-parser.
 
 ## JMAP front doors
 
+The `https://mixviu.ai/jmap/pim` capability advertises `Item/query`.
+It gives one keyset-paged list of mail, chats and events on each requested
+side of the server's `now`. Ahead contains events until they end and held
+sends until they leave. Past contains mail and chats, with events for a
+person or for `show: ["event"]`. An event has one row per side, with the
+occurrence's original local start when the event repeats.
+
+The first page of each side includes a total, capped at 200 for text searches.
+The opaque cursor carries the side, filters and clock for that page. The
+reply includes event index bounds and readiness, push tokens for `Email`,
+`Chat`, `CalendarEvent` and `EmailSubmission`, and `nextChange` in Unix
+milliseconds. Use `nextChange` to refresh when the earliest ahead event ends.
+Set the account's default calendar zone through `Account/set` with an IANA
+name or `null` to inherit the server zone.
+
 Email/set composition from bodyValues supports plain ASCII dot-atom
 `local@domain` addresses, including plus-addressing. Quoted local parts,
 domain literals such as `user@[192.0.2.1]`, and SMTPUTF8/EAI addresses are

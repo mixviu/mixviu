@@ -1780,6 +1780,9 @@ impl SqliteMailStore {
         if before.1 != after.1 {
             states.push(("Mailbox", after.1));
         }
+        if let Some(state) = chat.state {
+            states.push(("Chat", state.to_string()));
+        }
         if !states.is_empty() || !chat.events.is_empty() {
             let _ = sender.send(crate::jmap::StateChange {
                 account_id: account,

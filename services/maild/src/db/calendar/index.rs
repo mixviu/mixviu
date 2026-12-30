@@ -2,7 +2,7 @@
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, ensure};
@@ -463,6 +463,29 @@ fn scan_batch(
 
 type RefreshKey = (usize, i32);
 static REFRESHING: LazyLock<Mutex<HashSet<RefreshKey>>> = LazyLock::new(Mutex::default);
+type IndexPush = (Weak<Mutex<Connection>>, crate::jmap::StateChannels);
+static INDEX_PUSH: LazyLock<Mutex<Vec<IndexPush>>> = LazyLock::new(Mutex::default);
+
+pub(crate) fn set_index_push(
+    conn: &Arc<Mutex<Connection>>,
+    push: crate::jmap::StateChannels,
+) {
+    if let Ok(mut connections) = INDEX_PUSH.lock() {
+        let conn = Arc::downgrade(conn);
+        connections.retain(|(old, _)| old.strong_count() > 0 && !old.ptr_eq(&conn));
+        connections.push((conn, push));
+    }
+}
+
+fn index_ready(conn: &Arc<Mutex<Connection>>, account: i32, state: String) {
+    let conn = Arc::downgrade(conn);
+    let push = INDEX_PUSH.lock().ok().and_then(|connections| {
+        connections.iter().find(|(db, _)| db.ptr_eq(&conn)).map(|(_, push)| push.clone())
+    });
+    if let Some(push) = push {
+        let _ = push.send(crate::jmap::StateChange::single(account, "CalendarEvent".into(), state));
+    }
+}
 
 struct Refresh(Option<RefreshKey>);
 
@@ -494,7 +517,7 @@ pub(crate) fn refresh(conn: Arc<Mutex<Connection>>, account: i32) {
     tokio::spawn(async move {
         let worker = tokio::task::spawn_blocking(move || -> Result<()> {
             loop {
-                {
+                let state = {
                     let conn = conn
                         .lock()
                         .map_err(|error| anyhow::anyhow!("lock error: {error}"))?;
@@ -510,7 +533,24 @@ pub(crate) fn refresh(conn: Arc<Mutex<Connection>>, account: i32) {
                     scan_batch(&tx, account, &range, deadline, || {
                         Instant::now() >= deadline
                     })?;
+                    let state = if read_window(&tx, account)?.ready {
+                        let state = super::super::changelog::record_tx(
+                            &tx, account, "CalendarEvent", uuid::Uuid::nil(), "indexReady",
+                        )?;
+                        Some(state.to_string())
+                    } else {
+                        None
+                    };
                     tx.commit()?;
+                    if state.is_some() {
+                        // A subsequent invalidation can claim the next rebuild.
+                        refresh.finish();
+                    }
+                    state
+                };
+                if let Some(state) = state {
+                    index_ready(&conn, account, state);
+                    return Ok(());
                 }
                 std::thread::yield_now();
             }

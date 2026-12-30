@@ -19,8 +19,8 @@ async fn combined_past_seeks_mail_groups_and_events_for_a_person() {
         "INSERT INTO calendars(id,account_id,name) VALUES(?1,?2,'Test')", params![cal, a],
     ).unwrap();
     let event = crate::jmap::calendar::event_set(&f.db, a, json!({
-        "create":{"e":{"calendarId":cal,"start":{"local":start,"zone":"UTC"},
-            "duration":"PT1H","title":"Earlier meeting","guests":[{"address":BOB}]}}
+        "create":{"e":{"calendarId":cal,"item":{"start":{"local":start,"zone":"UTC"},
+            "duration":"PT1H","title":"Earlier meeting","guests":[{"address":format!("mailto:{BOB}")}]}}}
     })).await.unwrap()["created"]["e"]["id"].clone();
     assert!(event.is_string());
     let query = |args| crate::jmap::item::query(&f.db, &f.store, a, args);
@@ -41,6 +41,52 @@ async fn combined_past_seeks_mail_groups_and_events_for_a_person() {
     assert_eq!(text["past"]["rows"][0]["id"], ordinary);
     let events = query(json!({"sides":["past"],"show":["event"]})).await.unwrap();
     assert_eq!(events["past"]["rows"][0]["id"], event);
+}
+
+#[tokio::test]
+async fn combined_query_keeps_accounts_separate_and_uses_the_chat_push_token() {
+    let f = Fixture::new().await;
+    let [a, b, _, _, _, _] = f.six();
+    let mut push = f.push.subscribe_types(b, true).unwrap();
+    let shared = f.send(a, first(&[BOB, C])).await["chatId"].clone();
+    let alice_only = f.send(a, first(&[D, E])).await["chatId"].clone();
+    let start = (datetime::Utc::now() + datetime::Duration::hours(1))
+        .format("%Y-%m-%dT%H:%M:%S").to_string();
+    let mut event_ids = Vec::new();
+    for owner in [a, b] {
+        let cal = uuid::Uuid::new_v4().to_string();
+        f.db.conn.lock().unwrap().execute(
+            "INSERT INTO calendars(id,account_id,name) VALUES(?1,?2,'Test')", params![cal, owner],
+        ).unwrap();
+        let event = crate::jmap::calendar::event_set(&f.db, owner, json!({
+            "create":{"e":{"calendarId":cal,"uid":"shared-uid","item":{
+                "start":{"local":start,"zone":"UTC"},"duration":"PT1H","title":"Meeting"
+            }}}
+        })).await.unwrap()["created"]["e"]["id"].clone();
+        assert!(event.is_string());
+        event_ids.push(event);
+    }
+    let query = |owner,args| crate::jmap::item::query(&f.db, &f.store, owner, args);
+    let refused = query(b, json!({"accountId":a.to_string()})).await.unwrap_err();
+    assert!(refused.downcast_ref::<crate::jmap::item::InvalidQuery>().unwrap()
+        .json()["hint"].is_string());
+    let alice = query(a, json!({})).await.unwrap();
+    let bob = query(b, json!({})).await.unwrap();
+    assert_ne!(event_ids[0], event_ids[1]);
+    assert_eq!(alice["ahead"]["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(bob["ahead"]["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(alice["ahead"]["rows"][0]["id"], event_ids[0]);
+    assert_eq!(bob["ahead"]["rows"][0]["id"], event_ids[1]);
+    assert!(alice["past"]["rows"].as_array().unwrap().iter().any(|row| row["id"] == alice_only));
+    assert_eq!(bob["past"]["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(bob["past"]["rows"][0]["id"], shared);
+    let mut last = None;
+    while let Ok(frame) = push.try_recv() {
+        if let Some(chat) = frame.changed.get("Chat") {
+            last = Some(chat.clone());
+        }
+    }
+    assert_eq!(bob["states"]["Chat"], last.unwrap());
 }
 
 #[tokio::test]

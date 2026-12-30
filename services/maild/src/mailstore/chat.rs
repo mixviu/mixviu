@@ -143,6 +143,7 @@ pub(super) struct ChatChanges {
     pub only_chat: bool,
     /// A line lost its message, and files went with it.
     pub released: bool,
+    pub state: Option<i64>,
 }
 
 pub(crate) const CHAT_EVENT_LIMIT: i64 = 32;
@@ -299,11 +300,7 @@ pub(super) fn finish_mutations(
              unread=COALESCE((SELECT unread FROM tally WHERE tally.chat_id=mail_chats.chat_id),0)
          WHERE chat_id IN (SELECT chat_id FROM mail_chat_pending WHERE item_id IS NOT NULL AND kind IN (1,2))"
     ), [Flags::SEEN]).map_err(sql)?;
-    db.execute(
-        "INSERT INTO mail_chat_state(id,revision) VALUES(1,1) ON CONFLICT(id) DO UPDATE SET revision=revision+1",
-        [],
-    )
-    .map_err(sql)?;
+    let state = bump_chat_state(db)?;
 
     let only_chat =
         if let (Some((email_before, mailbox_before)), Some((_, mailbox_after))) = (before, after) {
@@ -346,7 +343,18 @@ pub(super) fn finish_mutations(
         events,
         only_chat,
         released,
+        state: Some(state),
     })
+}
+
+fn bump_chat_state(db: &rusqlite::Connection) -> mds::Result<i64> {
+    db.prepare_cached(
+        "INSERT INTO mail_chat_state(id,revision) VALUES(1,1)
+         ON CONFLICT(id) DO UPDATE SET revision=revision+1 RETURNING revision",
+    )
+    .map_err(sql)?
+    .query_row([], |row| row.get(0))
+    .map_err(sql)
 }
 
 #[derive(Debug)]
@@ -598,6 +606,20 @@ fn blocked(db: &rusqlite::Connection, chat_id: &str) -> mds::Result<bool> {
 
 impl SqliteMailStore {
     pub(crate) fn group_changed(&self, account: i32, id: &str) {
+        let state = self.mds.with_set_tx(&account_id_to_setid(account), |tx| {
+            if has_schema(tx.tx())? {
+                return bump_chat_state(tx.tx()).map(Some);
+            }
+            Ok(None)
+        });
+        let state = match state {
+            Ok(state) => state,
+            Err(mds::Error::SetNotFound(_)) => None,
+            Err(error) => {
+                tracing::warn!(account, %error, "could not advance group chat state");
+                None
+            }
+        };
         self.push_states(
             account,
             (0, String::new()),
@@ -613,6 +635,7 @@ impl SqliteMailStore {
                 }],
                 only_chat: true,
                 released: false,
+                state,
             },
         );
     }
