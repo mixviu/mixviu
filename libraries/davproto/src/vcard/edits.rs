@@ -7,9 +7,8 @@ use super::{
 use serde_json::{Map, Value};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
-use super::properties::{
-    outside_quotes, phone_type, photo_has_link, unquote_parameter, wire_parameter,
-};
+use super::binary::inline_media;
+use super::properties::{outside_quotes, phone_type, unquote_parameter, wire_parameter};
 use super::{Version, version::project_property};
 
 /// Match repeatable properties by value first so reordering or deleting an
@@ -521,8 +520,7 @@ pub fn patch_dav_card(
     } else {
         replace_view_lines(&patched, incoming, false, 0, unmapped)
     };
-    let inline_photo = |line: &ContentLine<'_>| line.name == "PHOTO" && !photo_has_link(line.value);
-    let mut patched = replace_view_lines(&patched, incoming, complete, 0, inline_photo);
+    let mut patched = replace_view_lines(&patched, incoming, complete, 0, inline_media);
     for name in ["FN", "N"] {
         patched = replace_view_lines(&patched, incoming, complete, 1, |line| line.name == name);
     }
@@ -543,7 +541,7 @@ fn apply_dav_types(stored: &str, incoming: &str) -> String {
             let Some((key, field)) = map_property(&line.name) else {
                 continue;
             };
-            if line.name == "PHOTO" && !photo_has_link(line.value) {
+            if inline_media(&line) {
                 continue;
             }
             let value = if projected {
@@ -873,8 +871,7 @@ pub fn patch_card(raw: &str, old: &Value, new: &Value) -> anyhow::Result<String>
                 if map_property(&line.name)?.0 != key {
                     return None;
                 }
-                if line.name == "PHOTO"
-                    && !photo_has_link(line.value)
+                if inline_media(&line)
                     && !old_items
                         .iter()
                         .any(|(_, item)| item["uri"].as_str() == Some(line.value))
@@ -1116,7 +1113,7 @@ mod tests {
             let new = crate::vcard::inspect_vcf(&incoming).data;
             let patched = patch_dav_card(&raw, &old, &new, &incoming, true).unwrap();
             let body = patched.strip_suffix(end).unwrap();
-            for line in additions.lines() {
+            for line in ["X-NEW:unknown", "PHOTO;ENCODING=b;TYPE=OCTET-STREAM:BBBB", "NOTE:listed"] {
                 assert_eq!(
                     body.lines().filter(|raw| *raw == line).count(),
                     1,

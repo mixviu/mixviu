@@ -84,6 +84,9 @@ pub fn convert_version(raw: &str, version: Version) -> Cow<'_, str> {
 }
 
 pub(super) fn project_property(line: &ContentLine<'_>, version: Version) -> String {
+    if let Some(projected) = super::binary::project_media(line, version) {
+        return projected;
+    }
     let original = line.header.split(';').next().unwrap_or_default();
     let mut header = match (line.name.as_str(), version) {
         ("KIND" | "MEMBER", Version::V3) => format!("X-ADDRESSBOOKSERVER-{}", line.name),
@@ -100,7 +103,11 @@ pub(super) fn project_property(line: &ContentLine<'_>, version: Version) -> Stri
         line.value
     };
     let mut preference = false;
+    let linked = super::binary::linked_media(line);
     for (key, param) in line.parameters() {
+        if linked && key.eq_ignore_ascii_case("VALUE") {
+            continue;
+        }
         if key.eq_ignore_ascii_case("TYPE") {
             let mut types = Vec::new();
             for part in outside_quotes(param, ',') {
@@ -125,6 +132,9 @@ pub(super) fn project_property(line: &ContentLine<'_>, version: Version) -> Stri
             Version::V3 => header.push_str(";TYPE=PREF"),
             Version::V4 => header.push_str(";PREF=1"),
         }
+    }
+    if linked && version == Version::V3 {
+        header.push_str(";VALUE=uri");
     }
     let projected = match (line.name.as_str(), version) {
         ("ADR", Version::V3) => {

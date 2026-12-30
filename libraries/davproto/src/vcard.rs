@@ -8,6 +8,7 @@
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 
+mod binary;
 mod edits;
 mod properties;
 mod version;
@@ -409,7 +410,7 @@ pub fn inspect_vcf(vcf: &str) -> ParsedContact {
             }
             _ => {
                 if let Some((map, field)) = map_property(&line.name) {
-                    if line.name == "PHOTO" && !properties::photo_has_link(value) {
+                    if binary::inline_media(&line) {
                         continue;
                     }
                     let item = parse_item(&line, field);

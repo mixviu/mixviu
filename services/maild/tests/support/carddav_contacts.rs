@@ -523,7 +523,7 @@ async fn unguarded_cross_version_edits_replace_only_their_counterparts() {
     assert_eq!(put(&f, &endpoint, incoming).await.status(), 204);
     let saved = get(&f, &endpoint).await;
     for value in [
-        "PHOTO;ENCODING=b:BBBB",
+        "PHOTO:data:application/octet-stream;base64,BBBB",
         "FN;LANGUAGE=fr:Nouveau",
         "FN;LANGUAGE=de:Beispiel",
         "N;LANGUAGE=fr:Nouveau;;;;",
@@ -623,7 +623,11 @@ async fn exact_etag_updates_inline_photos_from_another_version() {
     };
     let mut response = put(&f, &endpoint, template("3.0", "")).await;
     assert_eq!(response.status(), 201);
-    for photo in ["PHOTO;ENCODING=b:AAAA\r\n", "PHOTO;ENCODING=b:BBBB\r\n", ""] {
+    for photo in [
+        "PHOTO:data:application/octet-stream;base64,AAAA\r\n",
+        "PHOTO:data:application/octet-stream;base64,BBBB\r\n",
+        "",
+    ] {
         let previous = response.headers()["etag"].clone();
         response = put_matched(&f, &endpoint, &previous, template("4.0", photo)).await;
         assert_eq!(response.status(), 204);
@@ -634,6 +638,27 @@ async fn exact_etag_updates_inline_photos_from_another_version() {
             (!photo.is_empty()).then(|| photo.trim_end())
         );
     }
+}
+
+#[tokio::test]
+async fn inline_media_round_trips_between_versions_without_rewriting_the_picture() {
+    let f = Fixture::new().await;
+    let b = book(&f).await;
+    let endpoint = url(&f, &b, "picture");
+    let raw = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:picture\r\nFN:Example\r\nN:;;;;\r\nTEL:111\r\nPHOTO;ENCODING=BASE64:/9j/AA==\r\nPHOTO;VALUE=uri:https://example.com/p.png\r\nEND:VCARD\r\n";
+    let created = put(&f, &endpoint, raw).await;
+    assert_eq!(created.status(), 201);
+    let view = get(&f, &endpoint).await;
+    assert!(view.contains("PHOTO:data:image/jpeg;base64,/9j/AA==\r\n"), "{view}");
+    assert!(view.contains("PHOTO:https://example.com/p.png\r\n"), "{view}");
+    let previous = &created.headers()["etag"];
+    let noop = put_matched(&f, &endpoint, previous, view.clone()).await;
+    assert_eq!(noop.headers()["etag"], previous);
+    let edited = put_matched(&f, &endpoint, previous, view.replace("TEL:111", "TEL:222")).await;
+    assert_eq!(edited.status(), 204);
+    let stored = f.client.get(&endpoint).header("Accept", "text/vcard; version=3.0")
+        .basic_auth("alice@example.com", Some("password")).send().await.unwrap().text().await.unwrap();
+    assert_eq!(stored, raw.replace("TEL:111", "TEL:222"));
 }
 
 #[tokio::test]

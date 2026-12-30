@@ -45,17 +45,13 @@ const ADDRESS_KINDS: [&str; 18] = [
     "direction",
 ];
 
-fn uri_scheme(value: &str) -> Option<&str> {
+pub(super) fn uri_scheme(value: &str) -> Option<&str> {
     let (scheme, _) = value.split_once(':')?;
     (scheme.starts_with(|c: char| c.is_ascii_alphabetic())
         && scheme
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || b"+-.".contains(&c)))
     .then_some(scheme)
-}
-
-pub(super) fn photo_has_link(value: &str) -> bool {
-    uri_scheme(value).is_some_and(|scheme| !scheme.eq_ignore_ascii_case("data"))
 }
 
 fn encode_uri(value: &str, opaque: bool) -> String {
