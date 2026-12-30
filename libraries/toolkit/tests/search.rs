@@ -152,7 +152,10 @@ fn a_middle_width_keeps_the_first_chord_and_describes_both() {
     let first = h.ctx.format_shortcut(&shortcut(Key::S));
     assert_eq!(painted_row(&h, NAME), [NAME, first.as_str()]);
     assert_eq!(
-        h.get_by_label(NAME).accesskit_node().description().as_deref(),
+        h.get_by_label(NAME)
+            .accesskit_node()
+            .description()
+            .as_deref(),
         Some(both_chords(&h.ctx).as_str())
     );
 }

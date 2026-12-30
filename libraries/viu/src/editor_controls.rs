@@ -753,7 +753,10 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let keys = ["Ctrl+Shift+T", "Alt+T"]
-            .map(|key| h.ctx.format_shortcut(&toolkit::keymap::parse_chord(key).unwrap()))
+            .map(|key| {
+                h.ctx
+                    .format_shortcut(&toolkit::keymap::parse_chord(key).unwrap())
+            })
             .join(", ");
         assert_eq!(painted("New Tab"), ["New Tab", keys.as_str()]);
         assert_eq!(painted("Macros"), ["Macros"]);
@@ -764,7 +767,10 @@ mod tests {
         };
         assert_eq!(intent.id, "term-search");
         assert_eq!(intent.action, "command");
-        assert_eq!(intent.value, json!({"command": "tab.new", "origin": "palette"}));
+        assert_eq!(
+            intent.value,
+            json!({"command": "tab.new", "origin": "palette"})
+        );
     }
 
     #[test]
