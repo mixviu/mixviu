@@ -1783,7 +1783,25 @@ fn dispatch_incoming(
                     value,
                     generation,
                 } => ingress.request_set_fenced(path, value, generation),
-                Request::Window(op) => ingress.request_window(op),
+                Request::Window(op) => {
+                    // The app takes the action for the person at this desk.
+                    if matches!(op, WindowOp::Action { .. }) && !from_local_broker(&command) {
+                        let reply = ControlReply::refused(
+                            "forbidden",
+                            json!({
+                                "message": "An app action from a window menu or title bar needs a caller on this machine",
+                                "hint": "Send the app its own <app>.execute with the action id instead."
+                            }),
+                        );
+                        queue_reply(
+                            reply_sender,
+                            reply_timeouts,
+                            PendingReply::new(command, reply.into_wire()),
+                        );
+                        return;
+                    }
+                    ingress.request_window(op)
+                }
                 Request::Input(op) => {
                     if let Err(refusal) = crate::capture_admission::admit_input(&op, operator) {
                         queue_reply(
