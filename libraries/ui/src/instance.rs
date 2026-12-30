@@ -256,7 +256,7 @@ pub struct UiItem {
     /// dialogs, cursor). `Some(tag)` = the surface belongs to exactly that
     /// output; the scene builder draws it only on that monitor and the pointer
     /// path hit-tests it only when the cursor is on that monitor. Lets a screen
-    /// overlay (e.g. a per-monitor capture stop button) be replicated once per
+    /// overlay be replicated once per
     /// output without duplicating/mispositioning on the others.
     output: Option<String>,
     /// True when the surface's UI state has advanced (via `tick`) since it was

@@ -13,8 +13,8 @@ on every switch away. A discovered connector keeps its normal output identity;
 when discovery is unavailable the desk starts with `headless-0`.
 
 The first activation opens libseat and attaches KMS. The render-node GLES
-renderer moves into the native GPU manager, preserving its EGL context, UI
-textures and capture registries. The logical output and windows survive this
+renderer moves into the native GPU manager, preserving its EGL context and
+UI textures. The logical output and windows survive this
 handover. Later libseat pause events release KMS and suspend physical input;
 the headless frame path borrows the same renderer to present offscreen again.
 The VT watcher blocks on sysfs notifications, with no polling or console switch.
