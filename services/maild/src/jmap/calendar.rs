@@ -356,6 +356,7 @@ fn event_response(
 }
 
 /// CalendarEvent/query
+/// The reply's `total` counts matching occurrences with a time range and matching events without one.
 pub async fn event_query(
     db: &Db,
     account_id: i32,

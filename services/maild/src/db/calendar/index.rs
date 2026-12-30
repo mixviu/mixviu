@@ -633,9 +633,7 @@ fn read_page(
         AND (o.instant >= ?5 OR o.end_at > ?5) AND (?6 IS NULL OR o.calendar_id = ?6)
         AND (?7 IS NULL OR EXISTS (SELECT 1 FROM calendar_item_person p WHERE p.event_id = o.event_id AND p.account_id = o.account_id AND p.address = ?7))";
     page.total = conn.query_row(
-        &format!(
-            "SELECT COUNT(DISTINCT o.event_id) FROM calendar_item_occurrence o WHERE {filter_sql}"
-        ),
+        &format!("SELECT COUNT(*) FROM calendar_item_occurrence o WHERE {filter_sql}"),
         params![
             account,
             range.generation,
@@ -769,9 +767,7 @@ fn read_outside_window(
             found.status,
             ExpansionStatus::Limit | ExpansionStatus::UnknownZone
         );
-        if !found.occurrences.is_empty() {
-            page.total += 1;
-        }
+        page.total += found.occurrences.len() as i64;
         for occurrence in found.occurrences {
             let original = occurrence.original_local_start;
             let key = (occurrence.instant, id.as_str(), original.as_str());

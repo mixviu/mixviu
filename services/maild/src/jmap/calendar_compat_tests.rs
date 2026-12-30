@@ -40,6 +40,47 @@ async fn setup() -> (tempfile::TempDir, Db, Uuid) {
 }
 
 #[tokio::test]
+async fn calendar_query_total_paginates_every_matching_occurrence() {
+    for days_ahead in [0, 800] {
+        let (_dir, db, calendar) = setup().await;
+        let start = datetime::Utc::now() + datetime::Duration::days(days_ahead) + datetime::Duration::hours(1);
+        let later = start + datetime::Duration::days(4);
+        let local = |time: datetime::DateTime<datetime::Utc>| time.format("%Y-%m-%dT%H:%M:%S").to_string();
+        let created = event_set(&db, 1, json!({"create":{
+            "repeat":{"calendarId":calendar,"item":{"start":{"local":local(start),"zone":"UTC"},"rule":"FREQ=DAILY;COUNT=3"}},
+            "later":{"calendarId":calendar,"item":{"start":{"local":local(later),"zone":"UTC"}}},
+        }})).await.unwrap();
+        let repeat_id = created["created"]["repeat"]["id"].as_str().unwrap();
+        let later_id = created["created"]["later"]["id"].as_str().unwrap();
+        let plain = query_ready(&db, json!({})).await;
+        assert_eq!(plain["total"], 2);
+
+        let mut args = json!({"limit":1,"position":0,"filter":{
+            "after":(start - datetime::Duration::minutes(1)).to_rfc3339(),
+            "before":(later + datetime::Duration::minutes(1)).to_rfc3339(),
+        }});
+        let first = query_ready(&db, args.clone()).await;
+        let total = first["total"].as_u64().unwrap();
+        let mut seen = Vec::new();
+        for position in 0..total {
+            args["position"] = json!(position);
+            let page = query_ready(&db, args.clone()).await;
+            assert_eq!(page["recurrenceLimited"], false);
+            assert_eq!(page["total"], json!(total));
+            let rows = page["occurrences"].as_array().unwrap();
+            assert_eq!(rows.len(), 1);
+            seen.push((rows[0]["id"].as_str().unwrap().to_owned(), rows[0]["instant"].as_i64().unwrap()));
+        }
+        assert_eq!(seen, [
+            (repeat_id.to_owned(), start.timestamp()),
+            (repeat_id.to_owned(), (start + datetime::Duration::days(1)).timestamp()),
+            (repeat_id.to_owned(), (start + datetime::Duration::days(2)).timestamp()),
+            (later_id.to_owned(), later.timestamp()),
+        ], "{days_ahead} days ahead");
+    }
+}
+
+#[tokio::test]
 async fn calendar_query_applies_position_to_list_person_and_window() {
     let (_dir, db, calendar) = setup().await;
     let near = datetime::Utc::now() + datetime::Duration::hours(1);
