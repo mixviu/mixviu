@@ -583,7 +583,7 @@ extra-appearance-export = Export
 
 row-panel-enabled = Show taskbar
 row-panel-topbar = Show top bar
-row-panel-topbar-desc = The bar with the clock, the status icons and the power button
+row-panel-topbar-desc = The bar with the app buttons, the clock and the power button
 panel-unavailable = Panel scene unavailable
 topbar-unavailable = Top bar scene unavailable
 panel-retired = This legacy panel setting is retired. Use the Panel page or the scene commands.
