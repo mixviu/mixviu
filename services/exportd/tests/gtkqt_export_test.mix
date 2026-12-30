@@ -85,14 +85,15 @@ try
   check("mode flip", $flip.rc == 0)
   check("links flip to light", eventually(fn() = read_link($cfg .. "/gtk-4.0/gtk.css") == "mix/light.css"))
   check("font follows", eventually(fn() = contains(read_file($cfg .. "/gtk-3.0/settings.ini"), "gtk-font-name=Inter 12")))
-  check("qt follows the mode", contains(read_file($cfg .. "/qt5ct/qt5ct.conf"), "MixLight.conf"))
+  check("qt follows the mode", eventually(fn() = contains(read_file($cfg .. "/qt5ct/qt5ct.conf"), "MixLight.conf")))
 
   write_file($cfg .. "/gtk-3.0/settings.ini", replace(read_file($cfg .. "/gtk-3.0/settings.ini"), "gtk-font-name=Inter 12", "gtk-font-name=Mine 11"))
   check("another change", call("settingsd", "fake.set", {mode: "dark", values: {"appearance.font_size": 14}}).rc == 0)
   check("links flip back to dark", eventually(fn() = read_link($cfg .. "/gtk-4.0/gtk.css") == "mix/dark.css"))
+  -- The exporter writes the links, then GTK 3, then GTK 4: wait for the last one.
+  check("gtk4 ini still follows", eventually(fn() = contains(read_file($cfg .. "/gtk-4.0/settings.ini"), "gtk-font-name=Inter 10.5")))
   check("a hand-edited key is kept", contains(read_file($cfg .. "/gtk-3.0/settings.ini"), "gtk-font-name=Mine 11"))
   check("and reported", any(status().kept, fn($k) = contains($k, "Settings/gtk-font-name")))
-  check("gtk4 ini still follows", contains(read_file($cfg .. "/gtk-4.0/settings.ini"), "gtk-font-name=Inter 10.5"))
 
   check("gate off", call("settingsd", "fake.set", {mode: "light", values: {"appearance.export_toolkits": false}}).rc == 0)
   check("gated", eventually(fn() = status().outcome == "gated"))
@@ -124,4 +125,9 @@ finally
   end
   if $bus != nil then $pb.stop($bus) end
 end
-print("PASS exportd-gtkqt integration; logs: " .. $tmp)
+-- Only a run that passed gets here; after a failure the logs stay.
+try
+  remove_dir($tmp)
+catch $m
+end
+print("PASS exportd-gtkqt integration")

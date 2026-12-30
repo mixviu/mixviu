@@ -330,7 +330,8 @@ try
 
   -- 7. The real KDE tools, where installed.
   if env("MIX_TEST_EXPORTD_REAL_KDE", "1") == "1" and which("kwriteconfig6") != nil and which("kreadconfig6") != nil then
-    $real = merge(ctx_at($tmp .. "/real", false), {kwrite: ["kwriteconfig6"]})
+    -- kwriteconfig6 --notify tells the session bus; a desktop that runs this test must not hear it.
+    $real = merge(ctx_at($tmp .. "/real", false), {kwrite: ["env", "DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent", "kwriteconfig6"]})
     mkdir($real.config_home, {parents: true})
     write_file($real.config_home .. "/kdeglobals", $seed)
     $app.apply($real, $p, false)
