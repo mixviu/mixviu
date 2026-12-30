@@ -168,17 +168,17 @@ pub(super) async fn may_send(runtime: &::props::Runtime, address: &str) -> Resul
     Ok(!group(runtime, domain(address)).await?.is_empty())
 }
 
-async fn admitted(
+async fn mailbox_pair_access(
     runtime: &::props::Runtime,
     sender: &Member,
     address: &str,
     peer: Option<&Member>,
-) -> Result<bool> {
+) -> Result<Option<ChatAccess>> {
     let (own_group, peer_group) = tokio::join!(
         group(runtime, domain(&sender.address)),
         group(runtime, domain(address)),
     );
-    admitted_for_groups(sender, address, peer, &own_group?, &peer_group?)
+    pair_access(sender, address, peer, &own_group?, &peer_group?)
 }
 
 fn admitted_for_groups(
@@ -267,7 +267,7 @@ fn refused(err: anyhow::Error) -> Refused {
     }
 }
 
-fn chat_disabled_reason() -> Value {
+pub(crate) fn chat_disabled_reason() -> Value {
     serde_json::json!({"code":"chatDisabled","hint":"Use email to reach this mailbox."})
 }
 
@@ -354,7 +354,13 @@ pub(super) async fn create(
         named,
     );
     match sent.await {
-        Ok(line) => serde_json::to_value(line).map_err(|err| refused(err.into())),
+        Ok(line) => {
+            let mut answer = serde_json::to_value(&line).map_err(|err| refused(err.into()))?;
+            if line.state == LineState::ChatDisabled {
+                answer["reason"] = chat_disabled_reason();
+            }
+            Ok(answer)
+        }
         Err(err) => {
             if matches!(err.downcast_ref::<Refusal>(), Some(Refusal::Recipient | Refusal::ChatDisabled)) {
                 // Make a refused address's lookup and policy costs unobservable
@@ -536,7 +542,10 @@ async fn send(
             )
         }
     };
-    require_recipient(address_access(domains, &sender, from.as_deref(), &to, peer.as_ref()).await?)?;
+    let access = address_access(domains, &sender, from.as_deref(), &to, peer.as_ref()).await?;
+    if access != Some(ChatAccess::Off) {
+        require_recipient(access)?;
+    }
     let peer = peer.ok_or(Refusal::Recipient)?;
     let addresses = PairAddresses {
         mine: from,
@@ -555,6 +564,10 @@ async fn send(
         line_id,
         attached: None,
     };
+    if access == Some(ChatAccess::Off) {
+        return tokio::task::spawn_blocking(move || outgoing.stop_pending()).await?;
+    }
+    let mut stop_pending = false;
     if !named.is_empty() {
         let stored;
         (outgoing, stored) = tokio::task::spawn_blocking(move || {
@@ -571,16 +584,19 @@ async fn send(
         let (sender, peer) = refresh_members(db, sender, peer).await?;
         let addresses = &outgoing.addresses;
         let to = addresses.theirs.as_deref().unwrap_or(&peer.address);
-        require_recipient(address_access(domains, &sender, addresses.mine.as_deref(), to, Some(&peer)).await?)?;
+        let access = address_access(domains, &sender, addresses.mine.as_deref(), to, Some(&peer)).await?;
+        stop_pending = access == Some(ChatAccess::Off);
+        if !stop_pending {
+            require_recipient(access)?;
+        }
         verify_addresses(db, domains, &sender, &peer, addresses).await?;
         (outgoing.sender, outgoing.peer) = (sender, peer);
     }
 
     // The pins go along: they must last until both copies are filed, also
     // when the client has gone and nobody waits here any more.
-    // A change after the last check still delivers only to the mailbox checked.
     let (line, attached) = tokio::task::spawn_blocking(move || {
-        let line = outgoing.file();
+        let line = if stop_pending { outgoing.stop_pending() } else { outgoing.file() };
         (line, outgoing.attached)
     })
     .await?;
@@ -622,6 +638,28 @@ struct Outgoing {
 }
 
 impl Outgoing {
+    fn stop_pending(&self) -> Result<Line> {
+        let _lane = send_lane(self.sender.account);
+        self.stop_pending_in_lane()
+    }
+
+    fn stop_pending_in_lane(&self) -> Result<Line> {
+        let chat = self.chat()?;
+        let Some(mut stored) = self.store.chat_replay(self.sender.account, &chat, &self.line_id)? else {
+            return Err(Refusal::ChatDisabled.into());
+        };
+        let (Request::Existing(Existing { text, .. }) | Request::Start(Start { text, .. })) =
+            &self.request;
+        replay::check_text(&self.store.mds().get_blob(&stored.blob)?, text)?;
+        let received = self.store.chat_receipt(self.peer.account, &chat.for_peer(&self.sender.key), &self.line_id)?;
+        self.store.finish_chat_line(
+            self.sender.account,
+            &mut stored.line,
+            if received { LineState::Delivered } else { LineState::ChatDisabled },
+        )?;
+        Ok(stored.line)
+    }
+
     fn chat(&self) -> Result<Chat> {
         match &self.request {
             Request::Existing(_) => Ok(self.existing.clone().ok_or(Refusal::Recipient)?),
@@ -682,6 +720,13 @@ impl Outgoing {
 
     fn file(&self) -> Result<Line> {
         let _lane = send_lane(self.sender.account);
+        if !mailbox_access(&self.conn, &self.sender)?.is_some_and(ChatAccess::is_open) {
+            return Err(Refusal::Recipient.into());
+        }
+        let access = mailbox_access(&self.conn, &self.peer)?;
+        if access == Some(ChatAccess::Off) {
+            return self.stop_pending_in_lane();
+        }
         let chat = self.chat()?;
         let (Request::Existing(Existing { text, .. }) | Request::Start(Start { text, .. })) =
             &self.request;
@@ -768,7 +813,7 @@ fn store_sender(
         ) {
             return Err(Refusal::DifferentFiles.into());
         }
-        if stored.line.state == LineState::Delivered {
+        if matches!(stored.line.state, LineState::Delivered | LineState::ChatDisabled) {
             return Ok((stored.line, None));
         }
         reserve(conn, sender.account, now.timestamp_millis())?;
@@ -834,6 +879,13 @@ fn peer_exists(conn: &Mutex<Connection>, peer: &Member) -> Result<bool> {
     )?)
 }
 
+fn mailbox_access(conn: &Mutex<Connection>, mailbox: &Member) -> Result<Option<ChatAccess>> {
+    let db = conn.lock().map_err(|_| anyhow!("account DB lock poisoned"))?;
+    Ok(member(&db, "id", mailbox.account)?
+        .filter(|current| current.key == mailbox.key)
+        .map(|current| current.access))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn deliver(
     conn: &Mutex<Connection>,
@@ -845,10 +897,19 @@ fn deliver(
     message: EmailImport,
     attached: Option<&Attached>,
 ) -> Result<()> {
-    if !peer_exists(conn, peer)? {
+    let access = mailbox_access(conn, peer)?;
+    if access.is_none() {
         return store.finish_chat_line(sender.account, line, LineState::Failed);
     }
     let chat = chat.for_peer(&sender.key);
+    if access == Some(ChatAccess::Off) {
+        let received = store.chat_receipt(peer.account, &chat, &line.line_id)?;
+        return store.finish_chat_line(
+            sender.account,
+            line,
+            if received { LineState::Delivered } else { LineState::ChatDisabled },
+        );
+    }
     // Without their pins they get no copy, unless an earlier try gave them one.
     if attached.is_some_and(|attached| !attached.ready)
         && !store.chat_receipt(peer.account, &chat, &line.line_id)?

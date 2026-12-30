@@ -410,13 +410,17 @@ impl SqliteMailStore {
                     .ok_or_else(|| mds::Error::Other("missing chat text".into()))?;
                 let seq: i64 = row.get(0).map_err(sql)?;
                 let mine: bool = row.get(3).map_err(sql)?;
+                let state: LineState = row.get(4).map_err(sql)?;
                 let mut line = json!({
                     "seq": seq, "lineId": row.get::<_, String>(1).map_err(sql)?,
                     "id": row.get::<_, String>(2).map_err(sql)?,
                     "mine": mine,
-                    "state": row.get::<_, LineState>(4).map_err(sql)?,
+                    "state": state,
                     "at": utc_date(row.get(5).map_err(sql)?), "text": body,
                 });
+                if state == LineState::ChatDisabled {
+                    line["reason"] = crate::jmap::chat::chat_disabled_reason();
+                }
                 if addresses != PairAddresses::default() {
                     let (from, to) = if mine {
                         (&addresses.mine, &addresses.theirs)

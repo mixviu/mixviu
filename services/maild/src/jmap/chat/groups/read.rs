@@ -65,8 +65,17 @@ pub(in crate::jmap::chat) fn decorate(
             .public(id)
     }
     if let Some(total) = copies {
-        let missing=db.prepare_cached("SELECT member_key,state FROM mail_chat_copies WHERE chat_id=?1 AND seq=?2 ORDER BY rowid").map_err(sql)?
-            .query_map(params![id,seq],|r|Ok(json!({"email":addresses.get(&r.get::<_,String>(0)?),"state":r.get::<_,String>(1)?})))
+        let missing=db.prepare_cached(
+            "SELECT c.member_key,c.state,a.reason FROM mail_chat_copies c
+             LEFT JOIN mail_chat_attempts a USING(chat_id,seq,member_key)
+             WHERE c.chat_id=?1 AND c.seq=?2 ORDER BY c.rowid").map_err(sql)?
+            .query_map(params![id,seq],|r|{
+                let mut copy = json!({"email":addresses.get(&r.get::<_,String>(0)?),"state":r.get::<_,String>(1)?});
+                if r.get::<_, Option<String>>(2)?.as_deref() == Some("chatDisabled") {
+                    copy["reason"] = chat_disabled_reason();
+                }
+                Ok(copy)
+            })
             .map_err(sql)?.collect::<rusqlite::Result<Vec<_>>>().map_err(sql)?;
         row["copies"] =
             json!({"of":total,"delivered":total-missing.len() as i64,"missing":missing});

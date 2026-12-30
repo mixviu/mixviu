@@ -221,6 +221,32 @@ fn retry(line: &Line) -> Value {
     json!({"id":line.chat_id, "lineId":line.line_id, "text":"waiting"})
 }
 
+#[tokio::test]
+async fn chat_off_settles_a_waiting_pair_without_replaying_it() {
+    let f = Fixture::new().await;
+    let first = f.send(f.alice, start(BOB, "already delivered")).await;
+    let (waiting, chat, _) = f.waiting();
+    assert_eq!(first["chatId"], chat.id);
+    let lines = |account| f.chat_call(account, "Chat/lines", json!({"chatId":chat.id}));
+    let before = lines(f.bob).await.unwrap();
+    f.set_chat(f.bob, false);
+    let stopped = f.send(f.alice, retry(&waiting)).await;
+    assert_eq!(stopped["state"], "failed");
+    assert_eq!(stopped["reason"]["code"], "chatDisabled");
+    assert_eq!(lines(f.bob).await.unwrap(), before);
+    assert_eq!(
+        lines(f.alice).await.unwrap()["lines"][1]["reason"]["code"],
+        "chatDisabled"
+    );
+    f.set_chat(f.bob, true);
+    assert_eq!(f.send(f.alice, retry(&waiting)).await, stopped);
+    f.send(f.alice, start(BOB, "new line")).await;
+    let after = lines(f.bob).await.unwrap();
+    assert_eq!(after["lines"].as_array().unwrap().len(), 2);
+    assert_eq!(after["lines"][0], before["lines"][0]);
+    assert_eq!(after["lines"][1]["text"], "new line");
+}
+
 fn item(value: &Value) -> ItemId {
     ItemId(value.as_str().unwrap().parse().unwrap())
 }

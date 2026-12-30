@@ -4,6 +4,35 @@ use super::*;
 use std::sync::atomic::Ordering::Relaxed;
 
 #[tokio::test]
+async fn chat_off_group_member_keeps_history_and_waiting_copies_stop() {
+    let f = Fixture::new().await;
+    let [a, b, _, _, _, _] = f.six();
+    let id = f.send(a, first(&[BOB, C])).await["chatId"].clone();
+    let before = f.history(b, &id).await;
+    f.db.conn.lock().unwrap()
+        .execute("UPDATE accounts SET password='!' WHERE id=?1", [b]).unwrap();
+    assert_eq!(f.send(a, say(&id, "waiting")) .await["state"], "waiting");
+    f.set_chat(b, false);
+    f.db.conn.lock().unwrap()
+        .execute("UPDATE accounts SET password='unused' WHERE id=?1", [b]).unwrap();
+    let members = f.group_row(a, &id).await["members"].clone();
+    let bob = members.as_array().unwrap().iter().find(|m| m["email"] == BOB).unwrap();
+    assert_eq!(bob["available"], false);
+    assert_eq!(f.refuse(b, say(&id, "can't answer")).await["type"], "forbiddenToSend");
+    let stopped = f.send(a, say(&id, "off")).await;
+    let expected = json!([{"email":BOB,"state":"dropped","reason":chat_disabled_reason()}]);
+    assert_eq!(stopped["copies"]["missing"], expected);
+    assert_eq!(f.history(a, &id).await[1]["copies"]["missing"], expected);
+    assert_eq!(f.history(b, &id).await, before);
+    f.set_chat(b, true);
+    f.send(a, say(&id, "back on")).await;
+    let after = f.history(b, &id).await;
+    assert_eq!(after.len(), 2);
+    assert_eq!(after[0], before[0]);
+    assert_eq!(after[1]["text"], "back on");
+}
+
+#[tokio::test]
 async fn former_member_gets_the_same_refusal_for_every_target() {
     let f = Fixture::new().await;
     let [a, b, c, _, _, _] = f.six();

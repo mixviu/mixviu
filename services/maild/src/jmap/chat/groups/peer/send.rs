@@ -334,7 +334,7 @@ impl Home {
         email::header_value(&topic).map_err(|_| Refusal::Recipient)?;
         let line = line.to_string();
         let sender = member(&*self.conn()?, "id", account)?
-            .filter(|m| m.access.is_open())
+            .filter(|m| m.access != ChatAccess::Off)
             .ok_or(Refusal::Recipient)?;
         // Between machines a chat has mailbox addresses only. Never fall back to
         // the mailbox when the line asked to go out from an alias.
@@ -483,6 +483,8 @@ impl Home {
         } else if node.is_none() {
             // The setting names another mail suffix, not another neighbour.
             Some(("later", "later"))
+        } else if sender.as_ref().is_some_and(|s| s.access == ChatAccess::Off) {
+            Some(("dropped", "unavailable"))
         } else if sender.as_ref().is_some_and(|s| !s.access.is_open()) {
             Some(("later", "locked"))
         } else if !self.policy(&actor.email, key)?
