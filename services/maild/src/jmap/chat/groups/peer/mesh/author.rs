@@ -415,7 +415,9 @@ impl Home {
                                         first_refusal = Some(now);
                                     }
                                     first_refusal
-                                        .filter(|first| now.saturating_sub(*first) >= HOME_REFUSAL_LIMIT_MS)
+                                        .filter(|first| {
+                                            now.saturating_sub(*first) >= HOME_REFUSAL_LIMIT_MS
+                                        })
                                         .map(|_| "homeRefusedMayHaveChanged")
                                 }
                                 _ => None,

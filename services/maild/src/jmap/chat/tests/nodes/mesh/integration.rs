@@ -20,7 +20,10 @@ async fn switch_chat(n: &Node, address: &str, enabled: bool) -> Result<()> {
 
 fn fixture_chat(n: &Node, address: &str, enabled: bool) -> Result<()> {
     assert_eq!(
-        n.db().execute("UPDATE accounts SET chat=?1 WHERE email=?2", params![enabled, address])?,
+        n.db().execute(
+            "UPDATE accounts SET chat=?1 WHERE email=?2",
+            params![enabled, address]
+        )?,
         1
     );
     Ok(())
@@ -49,7 +52,8 @@ async fn a_late_change_ends_after_the_off_recipient_skipped_its_divider() -> Res
             [id.as_str(), at["tag"].as_str(), key["key"].as_str()],
             |r| r.get(0),
         )?)
-    }).await?;
+    })
+    .await?;
     fixture_chat(&c, C, true)?;
     fs::remove_file(loss)?;
     until(async || {
@@ -58,7 +62,8 @@ async fn a_late_change_ends_after_the_off_recipient_skipped_its_divider() -> Res
     }).await?;
     assert!(a.db().query_row(
         "SELECT last_answer IS NULL FROM chat_people WHERE address=?1",
-        [C], |r| r.get::<_,bool>(0)
+        [C],
+        |r| r.get::<_, bool>(0)
     )?);
     a.send("a", &line(&id, "after switching on")).await?;
     count(&c, "c", &id, 2).await?;
@@ -73,11 +78,12 @@ async fn a_late_change_ends_after_the_off_recipient_skipped_its_divider() -> Res
 async fn a_locked_seat_can_stay_but_a_locked_mailbox_cannot_join() -> Result<()> {
     let (mut a, b, c, _tmp) = trio().await?;
     let id = open(&a, &b, &c).await?;
-    b.db().execute("UPDATE accounts SET password='!unused' WHERE email=?1", [B])?;
+    b.db()
+        .execute("UPDATE accounts SET password='!unused' WHERE email=?1", [B])?;
     a.send("a", &add(&id)).await?;
     count(&b, "d", &id, 1).await?;
     assert_eq!(snapshot(&a, &id)["at"]["revision"], 2);
-    let people = json!([who(&a,A), who(&b,B)]);
+    let people = json!([who(&a, A), who(&b, B)]);
     let group = group(&a, &id);
     a.mail.stop();
     let peer = a.connect("maild").await?;
@@ -102,7 +108,8 @@ async fn a_local_off_seat_explains_the_dropped_copy_only_to_the_author() -> Resu
     until(async || {
         Ok(a.lines("a", &id).await?[2]["copies"]["missing"]
             == json!([{"email":local,"state":"dropped","reason":chat_disabled_reason()}]))
-    }).await?;
+    })
+    .await?;
     count(&b, "b", &id, 3).await?;
     let remote = b.lines("b", &id).await?;
     assert_eq!(remote[2]["text"], "local copy off");
@@ -117,9 +124,14 @@ async fn discarding_an_off_authors_copy_counts_only_real_attempts() -> Result<()
     let id = open(&a, &b, &c).await?;
     let removed = remove(&a, "a", &id, C).await?;
     until(async || {
-        Ok(a.lines("a", &id).await?.as_array().unwrap().iter()
+        Ok(a.lines("a", &id)
+            .await?
+            .as_array()
+            .unwrap()
+            .iter()
             .any(|row| row["lineId"] == removed["lineId"] && row["state"] == "delivered"))
-    }).await?;
+    })
+    .await?;
 
     a.start("mesh-authored").await?;
     let unsent = line(&id, "never attempted");
@@ -135,10 +147,15 @@ async fn discarding_an_off_authors_copy_counts_only_real_attempts() -> Result<()
     a.start("").await?;
     let held = settled.with_extension("held");
     until(async || Ok(held.exists())).await?;
-    let account: i32 = a.db().query_row("SELECT id FROM accounts WHERE email=?1", [A], |r| r.get(0))?;
+    let account: i32 = a
+        .db()
+        .query_row("SELECT id FROM accounts WHERE email=?1", [A], |r| r.get(0))?;
     let set = crate::mailstore::account_id_to_setid(account);
     let mail_set = Connection::open_with_flags(
-        a.root.join("mds/containers").join(set.0.to_string()).join("data.sqlite"),
+        a.root
+            .join("mds/containers")
+            .join(set.0.to_string())
+            .join("data.sqlite"),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )?;
     let attempt = mail_set.query_row(
@@ -149,8 +166,12 @@ async fn discarding_an_off_authors_copy_counts_only_real_attempts() -> Result<()
     assert_eq!(calls(&a, LINE), 0);
     fixture_chat(&a, A, true)?;
     assert_eq!(a.discard(&id, &unsent).await?, "discarded");
-    assert_eq!(mail_set.query_row("SELECT count(*) FROM mail_chat_withdrawals", [], |r| r.get::<_, i32>(0))?, 0);
-    fs::remove_file(held)?;
+    assert_eq!(
+        mail_set.query_row("SELECT count(*) FROM mail_chat_withdrawals", [], |r| r
+            .get::<_, i32>(0))?,
+        0
+    );
+    fs::remove_file(&held)?;
     count(&b, "b", &id, 2).await?;
 
     b.start("mesh-before-file").await?;
@@ -161,10 +182,15 @@ async fn discarding_an_off_authors_copy_counts_only_real_attempts() -> Result<()
     fixture_chat(&a, A, false)?;
     b.mail.stop();
     until(async || Ok(held.exists())).await?;
-    assert_eq!(mail_set.query_row(
-        "SELECT a.tries FROM mail_chat_attempts a JOIN mail_chat_line_info i USING(chat_id,seq)
-         WHERE i.sent_id=?1", [attempted["lineId"].as_str()], |r| r.get::<_, i32>(0),
-    )?, 1);
+    assert_eq!(
+        mail_set.query_row(
+            "SELECT a.tries FROM mail_chat_attempts a JOIN mail_chat_line_info i USING(chat_id,seq)
+         WHERE i.sent_id=?1",
+            [attempted["lineId"].as_str()],
+            |r| r.get::<_, i32>(0),
+        )?,
+        1
+    );
     fixture_chat(&a, A, true)?;
     assert_eq!(a.discard(&id, &attempted).await?, "mayHaveArrived");
     fs::remove_file(held)?;
@@ -389,9 +415,19 @@ async fn the_first_real_home_refusal_starts_the_week_after_an_outage() -> Result
     pause(&a, "mesh-decided").await?;
     a.mail.stop();
     until(async || Ok(b.nodes().await?["awaySince"].is_number())).await?;
-    let grants = a.client().call("noded", "noded.allow.list", json!({})).await?;
-    let beta = grants.as_array().unwrap().iter().find(|row| row["node"] == "beta").unwrap();
-    a.client().call("noded", "noded.allow.revoke", json!({"id":beta["id"]})).await?;
+    let grants = a
+        .client()
+        .call("noded", "noded.allow.list", json!({}))
+        .await?;
+    let beta = grants
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["node"] == "beta")
+        .unwrap();
+    a.client()
+        .call("noded", "noded.allow.revoke", json!({"id":beta["id"]}))
+        .await?;
     a.start("").await?;
 
     let clock = b.root.join("clock");
@@ -400,8 +436,11 @@ async fn the_first_real_home_refusal_starts_the_week_after_an_outage() -> Result
     fs::write(&clock, after_outage.to_string())?;
     b.start("").await?;
     let answered = |n: &Node, reason: &str| -> Result<bool> {
-        Ok(n.db().query_row("SELECT EXISTS(SELECT 1 FROM chat_peer_history WHERE action=?1 AND reason=?2)",
-            [CHANGE, reason], |r| r.get(0))?)
+        Ok(n.db().query_row(
+            "SELECT EXISTS(SELECT 1 FROM chat_peer_history WHERE action=?1 AND reason=?2)",
+            [CHANGE, reason],
+            |r| r.get(0),
+        )?)
     };
     until(async || Ok(answered(&b, "notAllowed")?)).await?;
     assert_eq!(b.lines("b", &id).await?[1]["state"], "waiting");
@@ -414,7 +453,10 @@ async fn the_first_real_home_refusal_starts_the_week_after_an_outage() -> Result
     assert_eq!(b.lines("b", &id).await?[1]["state"], "waiting");
     fs::remove_file(refusal)?;
     fs::write(clock, (after_outage + 7 * day + 60_000).to_string())?;
-    until(async || Ok(b.lines("b", &id).await?[1]["reason"]["code"] == "homeRefusedMayHaveChanged")).await?;
+    until(
+        async || Ok(b.lines("b", &id).await?[1]["reason"]["code"] == "homeRefusedMayHaveChanged"),
+    )
+    .await?;
     assert_eq!(snapshot(&a, &id)["at"]["revision"], 2);
     Ok(())
 }

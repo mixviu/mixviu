@@ -501,8 +501,8 @@ impl Home {
             if node(p) != local {
                 continue;
             }
-            let mailbox = member(&*self.conn()?, "chat_key", bare(&p.key))?
-                .filter(|m| m.access.is_open());
+            let mailbox =
+                member(&*self.conn()?, "chat_key", bare(&p.key))?.filter(|m| m.access.is_open());
             let Some(m) = mailbox else {
                 // The home can change a list containing an existing seat even
                 // when that seat's mailbox is currently unavailable.
