@@ -393,15 +393,26 @@ async fn file_sent(state: &AppState, work: SentWork) -> Result<()> {
         let Some(sent) = store.mailbox_by_role(account, MailboxRole::Sent)? else {
             return Ok(None);
         };
-        if let Some(record) = existing {
-            if record.mailbox_ids.contains(&sent) {
-                return Ok(Some(source));
-            }
-            if record.mailbox_ids.len() == 1 {
-                store.move_email(account, source, sent)?;
-            } else {
-                store.add_memberships(account, source, &[sent])?;
-            }
+        if existing.is_some() {
+            let drafts = store.mailbox_by_role(account, MailboxRole::Drafts)?;
+            let set = crate::mailstore::account_id_to_setid(account);
+            store.with_mail_tx(account, false, &set, |tx| {
+                let memberships = tx.item_memberships(&source)?;
+                let in_sent = memberships.iter().any(|(id, _, _)| *id == sent);
+                let from = memberships.iter().map(|(id, _, _)| *id).find(|id| {
+                    *id != sent && (memberships.len() == 1 || Some(*id) == drafts)
+                });
+                match (in_sent, from) {
+                    (true, Some(from)) => tx.remove_membership(&source, &from)?,
+                    (true, None) => {}
+                    (false, Some(from)) => { tx.move_item(&source, &from, &sent, mds::Flags(0))?; }
+                    (false, None) if !memberships.is_empty() => {
+                        tx.add_membership(&source, &sent, mds::Flags(0))?;
+                    }
+                    (false, None) => return Err(mds::Error::ItemNotFound(source.0.to_string())),
+                }
+                Ok(())
+            })?;
             return Ok(Some(source));
         }
         let message = mail_parser::MessageParser::default()

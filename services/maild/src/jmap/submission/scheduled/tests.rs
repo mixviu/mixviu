@@ -1054,6 +1054,8 @@ async fn held_send_reuses_the_email_id_when_the_draft_has_two_mailboxes() {
     );
     finish_filing(state).await.unwrap();
     assert_eq!(items(state, 1, MailboxRole::Sent), vec![source]);
+    assert!(items(state, 1, MailboxRole::Drafts).is_empty());
+    assert_eq!(items(state, 1, MailboxRole::Inbox), vec![source]);
     let past = crate::jmap::item::query(&state.db, &state.mailstore, 1, json!({"sides":["past"]}))
         .await
         .unwrap();
