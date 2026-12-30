@@ -301,7 +301,10 @@ mod tests {
         let long = format!("libraries/{}.rs", "é".repeat(300));
         let tail = format!("{}.rs", "-".repeat(PATH_MAX - 3));
         for (file, expected) in [
-            ("libraries/viu/src/app_crash.rs", "libraries/viu/src/app_crash.rs"),
+            (
+                "libraries/viu/src/app_crash.rs",
+                "libraries/viu/src/app_crash.rs",
+            ),
             (
                 "/home/user/.cargo/registry/src/index.crates.io-1949/taffy-0.15.1/src/compute/mod.rs",
                 "taffy-0.15.1/src/compute/mod.rs",
