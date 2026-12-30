@@ -147,19 +147,4 @@ equal($wire.execute({},$session,"live",{ids:["chat"],inbox:"inbox"},$live_transp
 equal(len($calls),1)
 equal(map($calls[0],fn($call)=$call[0]),["Chat/get","Mailbox/get"])
 equal($calls[0][1][1][$cap],{})
--- A chat write does not wait for a changed session. A chat read reads it again.
-$protocol=require("protocol.mix");$asked=[]
-$entry={id:"local",url:"https://example.test",user:"person"}
-$signed=merge($session,{token:"t",api:"https://example.test/api",raw:merge($session.raw,{state:"one"})})
--- lint: ignore MIX-W2313
-fn viu_http($request)
-  global $asked
-  push($asked,$request.url)
-  return {status:200,body:json_encode({sessionState:"two",methodResponses:[["Chat/set",{accountId:"a"},"chat-0"]]})}
-end
-for $write in [true,false]
-  $asked=[];$email_protocol_transport={tokens:{},ambiguous:true}
-  $wire.exchange($entry,$signed,[["Chat/set",{}]],$write,1024,nil);$protocol.receipt($entry,$signed)
-  equal($asked,concat(["https://example.test/api"],if $write then [] else ["https://example.test/.well-known/jmap"] end))
-end
 print("chat wire: calls, limits, refusal, wrong chat and lost send reply pass")

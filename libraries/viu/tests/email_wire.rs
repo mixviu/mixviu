@@ -389,6 +389,24 @@ fn an_answer_under_another_session_state_reads_the_session_again() {
     assert_eq!(body["token"], "held");
 }
 
+/// Over the host's own HTTP: a script's `viu_http` does not replace it inside a module.
+#[test]
+fn a_chat_read_reads_a_changed_session_again_and_a_chat_write_does_not_wait() {
+    let answer = json!({"sessionState":"two","methodResponses":[["Chat/set",{"accountId":"1"},"chat-0"]]});
+    let page = json!({"state":"two","apiUrl":"ORIGIN/api","uploadUrl":"ORIGIN/up","downloadUrl":"ORIGIN/down","accounts":{},"primaryAccounts":{"urn:ietf:params:jmap:mail":"1"},"capabilities":{}});
+    for (write, replies) in [(true, vec![answer.clone()]), (false, vec![answer, page])] {
+        let auth = vec!["Bearer held"; replies.len()];
+        let call = format!(
+            r#"if true then $p=require("protocol.mix");$s={{account:"1",api:$e.url,token:"held",using:[],raw:{{state:"one"}}}};$m.exchange($e,$s,[["Chat/set",{{}}]],{write},1024,nil);$p.receipt($e,$s) end"#
+        );
+        let (rc, body) = probe_module(replies, &call, "chat-wire.mix", auth);
+        assert_eq!(rc, 0, "{body}");
+        assert_eq!(body["raw"]["state"], if write { "one" } else { "two" });
+        // A page that was asked for in vain would leave a time for the next try.
+        assert!(body["retry_at"].is_null(), "{body}");
+    }
+}
+
 #[test]
 fn gold_token_session_and_query_preserve_bearer_auth_and_query_order() {
     let session = json!({"apiUrl":"ORIGIN/api/mail","uploadUrl":"ORIGIN/blob/upload/{accountId}","downloadUrl":"ORIGIN/blob/{blobId}","accounts":{"1":{"name":"One"}},"primaryAccounts":{"urn:ietf:params:jmap:mail":"1"},"capabilities":{"urn:ietf:params:jmap:core":{},"urn:ietf:params:jmap:mail":{}}});
