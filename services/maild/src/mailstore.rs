@@ -24,6 +24,8 @@ pub(crate) mod chat;
 pub mod expiry;
 pub(crate) mod files;
 pub mod retrain;
+mod scheduled_filings;
+pub(crate) use scheduled_filings::{FilingOwner, ScheduledFiling};
 mod search;
 mod setid;
 mod subject;
@@ -1788,6 +1790,76 @@ impl SqliteMailStore {
                 chat: chat.events,
                 only_chat: chat.only_chat,
             });
+        }
+    }
+
+    pub(crate) fn append_delivery(
+        &self,
+        account: AccountId,
+        mailbox: ContainerId,
+        message: EmailImport,
+        filing: Option<ScheduledFiling>,
+    ) -> Result<(ItemId, MembershipUid)> {
+        self.append_with_key(account, mailbox, vec![message], filing)?
+            .pop()
+            .ok_or_else(|| anyhow!("empty append result"))
+    }
+
+    fn append_with_key(
+        &self,
+        account: AccountId,
+        mailbox: ContainerId,
+        mut messages: Vec<EmailImport>,
+        filing: Option<ScheduledFiling>,
+    ) -> Result<Vec<(ItemId, MembershipUid)>> {
+        for message in &mut messages {
+            message.blob = self.delivery_blob(message.blob)?;
+        }
+        let set = account_id_to_setid(account);
+        let result = self.with_mail_tx(account, true, &set, |tx| {
+            if let Some(filing) = filing {
+                let conn = tx.tx();
+                conn.execute_batch(scheduled_filings::SCHEMA)
+                    .map_err(|e| mds::Error::Other(e.to_string()))?;
+                let previous: Option<(String, String, i64, i64)> = conn.query_row(
+                    "SELECT item,mailbox,uid,validity FROM mail_scheduled_filings WHERE key=?1",
+                    [filing.key.to_string()],
+                    |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)),
+                ).optional().map_err(|e| mds::Error::Other(e.to_string()))?;
+                if let Some((item, mailbox, uid, uid_validity)) = previous {
+                    let parse = |value: &str| Uuid::parse_str(value).map_err(|e| mds::Error::Other(e.to_string()));
+                    return Ok(vec![(ItemId(parse(&item)?), MembershipUid {
+                        container_id: ContainerId(parse(&mailbox)?),
+                        uid: uid as u64,
+                        uid_validity: uid_validity as u64,
+                    })]);
+                }
+            }
+            let mut results = Vec::with_capacity(messages.len());
+            for message in &messages {
+                let (item_id, uid) = self.append_in_tx(tx, account, mailbox, message, true)?;
+                if let Some(filing) = filing {
+                    let (queue_id, submission_id) = filing.owner.columns();
+                    tx.tx().execute(
+                        "INSERT INTO mail_scheduled_filings(key,item,mailbox,uid,validity,queue_id,submission_id)
+                         VALUES(?1,?2,?3,?4,?5,?6,?7)",
+                        params![filing.key.to_string(),item_id.0.to_string(),mailbox.0.to_string(),
+                            uid.uid as i64,uid.uid_validity as i64,queue_id,submission_id],
+                    ).map_err(|e| mds::Error::Other(e.to_string()))?;
+                }
+                results.push((item_id, uid));
+            }
+            Ok(results)
+        });
+
+        match result {
+            Ok(pair) => Ok(pair),
+            Err(mds::Error::BlobNotFound(hex)) => Err(anyhow!("blob not found: {hex}")),
+            Err(mds::Error::SetNotFound(_)) => {
+                Err(anyhow!("mailbox not found: {mailbox}", mailbox = mailbox.0))
+            }
+            Err(mds::Error::Other(s)) if s.starts_with("mailbox not found") => Err(anyhow!(s)),
+            Err(other) => Err(anyhow!(other)),
         }
     }
 
@@ -4525,28 +4597,9 @@ impl MailStore for SqliteMailStore {
         &self,
         account: AccountId,
         mailbox: ContainerId,
-        mut messages: Vec<EmailImport>,
+        messages: Vec<EmailImport>,
     ) -> Result<Vec<(ItemId, MembershipUid)>> {
-        for message in &mut messages {
-            message.blob = self.delivery_blob(message.blob)?;
-        }
-        let set = account_id_to_setid(account);
-        let result = self.with_mail_tx(account, true, &set, |tx| {
-            messages
-                .iter()
-                .map(|message| self.append_in_tx(tx, account, mailbox, message, true))
-                .collect()
-        });
-
-        match result {
-            Ok(pair) => Ok(pair),
-            Err(mds::Error::BlobNotFound(hex)) => Err(anyhow!("blob not found: {hex}")),
-            Err(mds::Error::SetNotFound(_)) => {
-                Err(anyhow!("mailbox not found: {mailbox}", mailbox = mailbox.0))
-            }
-            Err(mds::Error::Other(s)) if s.starts_with("mailbox not found") => Err(anyhow!(s)),
-            Err(other) => Err(anyhow!(other)),
-        }
+        self.append_with_key(account, mailbox, messages, None)
     }
 
     fn create_email_with_memberships(

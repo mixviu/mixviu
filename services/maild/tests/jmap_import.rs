@@ -612,10 +612,11 @@ async fn session_and_download_contract() {
         mail["emailQuerySortOptions"],
         json!(["receivedAt", "subject", "from"])
     );
-    assert_eq!(
-        caps["urn:ietf:params:jmap:submission"],
-        json!({"maxDelayedSend":0,"submissionExtensions":{}})
-    );
+    let submission = &caps["urn:ietf:params:jmap:submission"];
+    assert_eq!(submission["maxDelayedSend"], 31_536_000);
+    let future = &submission["submissionExtensions"]["FUTURERELEASE"];
+    assert_eq!(future[0], "31536000");
+    assert!(future[1].as_str().unwrap().ends_with('Z'));
     for level in [&s["capabilities"], caps] {
         assert!(level.get("urn:ietf:params:jmap:calendars").is_none());
     }
@@ -2047,6 +2048,333 @@ async fn email_import_concurrent_duplicate_and_standard_submission() {
         "envelope": {"mailFrom": {"email": "alice@example.com"}, "rcptTo": [{"email": "recipient@example.net"}]}
     }}})).await;
     assert!(submission["created"]["s"]["id"].is_string(), "{submission}");
+}
+
+#[tokio::test]
+async fn held_submission_wire_state_and_atomic_move() {
+    let f = Fixture::new().await;
+    let blob = f.upload("held").await;
+    let draft = f
+        .call(
+            "Email/import",
+            json!({"emails":{"a":{"blobId":blob,
+        "mailboxIds":{&f.inbox:true},"keywords":{"$draft":true}}}}),
+        )
+        .await;
+    let email = &draft["created"]["a"]["id"];
+    let create = |parameters: Value| {
+        json!({"s":{"emailId":email,"identityId":"1","envelope":{
+        "mailFrom":{"email":"alice@example.com","parameters":parameters},
+        "rcptTo":[{"email":"alice@example.com"},{"email":"remote@example.net"}]}}})
+    };
+    let initial = f
+        .call(
+            "EmailSubmission/set",
+            json!({"create":create(json!({"HOLDFOR":"300"}))}),
+        )
+        .await;
+    let id = initial["created"]["s"]["id"].clone();
+    let due = initial["created"]["s"]["sendAt"].clone();
+    assert!(id.is_string(), "{initial}");
+    assert_eq!(initial["created"]["s"]["undoStatus"], "pending");
+    let fetched = f.call("EmailSubmission/get", json!({"ids":[id]})).await;
+    assert_eq!(fetched["list"][0]["sendAt"], due);
+    assert_eq!(
+        fetched["list"][0]["envelope"]["mailFrom"]["parameters"]["HOLDFOR"],
+        "300"
+    );
+    assert_eq!(fetched["list"][0]["deliveryStatus"], json!({}));
+    let found = f
+        .call(
+            "EmailSubmission/query",
+            json!({"filter":{"undoStatus":"pending","after":due}}),
+        )
+        .await;
+    assert_eq!(found["ids"], json!([id]));
+    let before = f
+        .call("EmailSubmission/query", json!({"filter":{"before":due}}))
+        .await;
+    assert_eq!(before["ids"], json!([]));
+    let key = id.as_str().unwrap();
+    let failed = f
+        .call(
+            "EmailSubmission/set",
+            json!({"update":{key:{"undoStatus":"canceled"}},
+        "create":create(json!({"HOLDFOR":"31536001"}))}),
+        )
+        .await;
+    assert_eq!(failed["notCreated"]["s"]["type"], "invalidProperties");
+    assert!(failed["notUpdated"][key].is_object());
+    assert_eq!(failed["oldState"], failed["newState"]);
+    let new_due = datetime::DateTime::parse_from_rfc3339(due.as_str().unwrap())
+        .unwrap()
+        .with_timezone(&datetime::Utc)
+        + datetime::Duration::seconds(60);
+    let new_due = new_due.to_rfc3339_opts(datetime::SecondsFormat::AutoSi, true);
+    f.built
+        .app_state
+        .db
+        .conn
+        .lock()
+        .unwrap()
+        .execute("UPDATE accounts SET allowed_recipients='[]' WHERE id=1", [])
+        .unwrap();
+    let failed = f
+        .call(
+            "EmailSubmission/set",
+            json!({"update":{key:{"undoStatus":"canceled"}},
+        "create":create(json!({"HOLDUNTIL":new_due}))}),
+        )
+        .await;
+    assert_eq!(failed["notCreated"]["s"]["type"], "forbiddenToSend");
+    assert_eq!(failed["oldState"], failed["newState"]);
+    f.built
+        .app_state
+        .db
+        .conn
+        .lock()
+        .unwrap()
+        .execute("UPDATE accounts SET allowed_recipients=NULL WHERE id=1", [])
+        .unwrap();
+    let mut push = f.built.app_state.state_tx.subscribe(1).unwrap();
+    let moved = f
+        .call(
+            "EmailSubmission/set",
+            json!({"update":{key:{"undoStatus":"canceled"}},
+        "create":create(json!({"HOLDUNTIL":new_due}))}),
+        )
+        .await;
+    assert_eq!(moved["updated"][key]["undoStatus"], "canceled", "{moved}");
+    let new_id = &moved["created"]["s"]["id"];
+    assert_eq!(moved["created"]["s"]["sendAt"], new_due);
+    assert!(new_id.is_string());
+    assert_ne!(new_id, &id);
+    let event = tokio::time::timeout(Duration::from_secs(2), push.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        event.changed["EmailSubmission"],
+        moved["newState"].as_str().unwrap()
+    );
+    let changes = f
+        .call(
+            "EmailSubmission/changes",
+            json!({"sinceState":initial["newState"]}),
+        )
+        .await;
+    assert_eq!(changes["created"], json!([new_id]));
+    assert_eq!(changes["updated"], json!([id]));
+    let canceled = f
+        .call(
+            "EmailSubmission/set",
+            json!({"update":{new_id.as_str().unwrap():{"undoStatus":"canceled"}}}),
+        )
+        .await;
+    assert_eq!(
+        canceled["updated"][new_id.as_str().unwrap()]["undoStatus"],
+        "canceled"
+    );
+    let conn = f.built.app_state.db.conn.lock().unwrap();
+    assert_eq!(
+        conn.query_row("SELECT count(*) FROM smtp_queue", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn submission_batch_pairs_only_matching_emails_and_keeps_item_results() {
+    let f = Fixture::new().await;
+    let mut emails = Vec::new();
+    for subject in ["move", "stop", "new1", "new2"] {
+        let blob = f.upload(subject).await;
+        let imported = f
+            .call(
+                "Email/import",
+                json!({"emails":{"a":{"blobId":blob,"mailboxIds":{&f.inbox:true}}}}),
+            )
+            .await;
+        emails.push(imported["created"]["a"]["id"].clone());
+    }
+    let create = |email: &Value, seconds: &str| {
+        json!({"emailId":email,"identityId":"1","envelope":{
+            "mailFrom":{"email":"alice@example.com","parameters":{"HOLDFOR":seconds}},
+            "rcptTo":[{"email":"remote@example.net"}]}})
+    };
+    let held = f
+        .call(
+            "EmailSubmission/set",
+            json!({"create":{"a":create(&emails[0],"600"),"b":create(&emails[1],"600")}}),
+        )
+        .await;
+    let moving = held["created"]["a"]["id"].as_str().unwrap();
+    let stopping = held["created"]["b"]["id"].as_str().unwrap();
+    let result = f
+        .call(
+            "EmailSubmission/set",
+            json!({
+                "create":{
+                    "move":create(&emails[0],"31536001"),
+                    "hold1":create(&emails[2],"900"),
+                    "hold2":create(&emails[3],"900"),
+                    "badref":create(&json!("#missingEmail"),"900")
+                },
+                "update":{
+                    moving:{"undoStatus":"canceled"},
+                    stopping:{"undoStatus":"canceled"},
+                    "#missingSubmission":{"undoStatus":"canceled"}
+                }
+            }),
+        )
+        .await;
+    assert_eq!(result["notCreated"]["move"]["type"], "invalidProperties");
+    assert_eq!(result["notCreated"]["badref"]["type"], "invalidProperties");
+    assert_eq!(result["notUpdated"][moving]["type"], "forbiddenToSend");
+    assert_eq!(
+        result["notUpdated"]["#missingSubmission"]["type"],
+        "notFound"
+    );
+    assert_eq!(result["updated"][stopping]["undoStatus"], "canceled");
+    assert_eq!(result["created"]["hold1"]["undoStatus"], "pending");
+    assert_eq!(result["created"]["hold2"]["undoStatus"], "pending");
+    let fetched = f
+        .call("EmailSubmission/get", json!({"ids":[moving,stopping]}))
+        .await;
+    assert_eq!(fetched["list"][0]["undoStatus"], "pending");
+    assert_eq!(fetched["list"][1]["undoStatus"], "canceled");
+}
+
+#[tokio::test]
+async fn move_prefers_pending_and_ignores_previously_canceled_submissions() {
+    let f = Fixture::new().await;
+    let blob = f.upload("move-priority").await;
+    let imported = f
+        .call(
+            "Email/import",
+            json!({"emails":{"a":{"blobId":blob,
+        "mailboxIds":{&f.inbox:true}}}}),
+        )
+        .await;
+    let email = imported["created"]["a"]["id"].as_str().unwrap();
+    let create = json!({"hold":{"emailId":email,"identityId":"1","envelope":{
+        "mailFrom":{"email":"alice@example.com","parameters":{"HOLDFOR":"600"}},
+        "rcptTo":[{"email":"remote@example.net"}]}}});
+    let result = f
+        .call("EmailSubmission/set", json!({"create":create}))
+        .await;
+    let pending = result["created"]["hold"]["id"].as_str().unwrap();
+    let canceled = "00000000-0000-0000-0000-000000000001";
+    let final_id = "00000000-0000-0000-0000-000000000002";
+    for (id, status) in [(canceled, "canceled"), (final_id, "final")] {
+        f.built
+            .app_state
+            .db
+            .conn
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO email_submissions(id,account_id,email_id,envelope_from,undo_status)
+             VALUES(?1,1,?2,'alice@example.com',?3)",
+                rusqlite::params![id, email, status],
+            )
+            .unwrap();
+    }
+    let stop = json!({"undoStatus":"canceled"});
+    let moved = f
+        .call(
+            "EmailSubmission/set",
+            json!({
+                "update":{final_id:stop,pending:stop,canceled:stop},"create":create
+            }),
+        )
+        .await;
+    assert_eq!(moved["created"]["hold"]["undoStatus"], "pending");
+    assert_eq!(moved["updated"][pending]["undoStatus"], "canceled");
+    assert_eq!(moved["notUpdated"][final_id]["type"], "cannotUnsend");
+    let unrelated = f
+        .call(
+            "EmailSubmission/set",
+            json!({
+                "update":{canceled:stop},"create":create
+            }),
+        )
+        .await;
+    assert_eq!(unrelated["created"]["hold"]["undoStatus"], "pending");
+    assert_eq!(unrelated["updated"][canceled]["undoStatus"], "canceled");
+}
+
+#[tokio::test]
+async fn cannot_stop_a_hold_using_its_creation_reference_in_the_same_call() {
+    let f = Fixture::new().await;
+    let blob = f.upload("stop-new-hold").await;
+    let imported = f
+        .call(
+            "Email/import",
+            json!({"emails":{"a":{"blobId":blob,
+        "mailboxIds":{&f.inbox:true}}}}),
+        )
+        .await;
+    let email = &imported["created"]["a"]["id"];
+    let result = f
+        .call(
+            "EmailSubmission/set",
+            json!({
+                "create":{"hold":{"emailId":email,"identityId":"1","envelope":{
+                    "mailFrom":{"email":"alice@example.com","parameters":{"HOLDFOR":"600"}},
+                    "rcptTo":[{"email":"remote@example.net"}]}}},
+                "update":{"#hold":{"undoStatus":"canceled"}}
+            }),
+        )
+        .await;
+    let id = result["created"]["hold"]["id"].as_str().unwrap();
+    assert_eq!(result["notUpdated"][id]["type"], "forbidden");
+    assert!(
+        result["notUpdated"][id]["description"]
+            .as_str()
+            .unwrap()
+            .contains("separate")
+    );
+    let fetched = f.call("EmailSubmission/get", json!({"ids":[id]})).await;
+    assert_eq!(fetched["list"][0]["undoStatus"], "pending");
+    let stopped = f
+        .call(
+            "EmailSubmission/set",
+            json!({"update":{id:{"undoStatus":"canceled"}}}),
+        )
+        .await;
+    assert_eq!(stopped["updated"][id]["undoStatus"], "canceled");
+}
+
+#[tokio::test]
+async fn submission_query_caps_sort_fields_and_total_filter_terms() {
+    let f = Fixture::new().await;
+    let condition = json!({"undoStatus":"pending"});
+    let terms = |n| vec![condition.clone(); n];
+    let sort = |n| vec![json!({"property":"sendAt"}); n];
+    let valid = f
+        .call(
+            "EmailSubmission/query",
+            json!({
+                "sort":sort(3),"filter":{"operator":"OR","conditions":terms(63)}
+            }),
+        )
+        .await;
+    assert_eq!(valid["ids"], json!([]));
+    let errors = f
+        .request(json!([
+            ["EmailSubmission/query", {"accountId":"1","sort":sort(4)}, "sort"],
+            ["EmailSubmission/query", {"accountId":"1","filter":{"operator":"AND","conditions":[
+                {"operator":"OR","conditions":terms(32)},
+                {"operator":"OR","conditions":terms(32)}
+            ]}}, "filter"]
+        ]))
+        .await;
+    assert_eq!(errors["methodResponses"][0][0], "error");
+    assert_eq!(errors["methodResponses"][0][1]["type"], "unsupportedSort");
+    assert_eq!(errors["methodResponses"][1][0], "error");
+    assert_eq!(errors["methodResponses"][1][1]["type"], "unsupportedFilter");
 }
 
 #[tokio::test]

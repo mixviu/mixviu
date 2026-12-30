@@ -1228,11 +1228,9 @@ async fn utf8_inbound_and_authenticated_submission_store_mail() -> Result<()> {
         .await?;
     let mut io = BufReader::new(stream);
     reply(&mut io).await?;
-    assert!(
-        command(&mut io, "EHLO localhost", "250")
-            .await?
-            .contains("SMTPUTF8")
-    );
+    let ehlo = command(&mut io, "EHLO localhost", "250").await?;
+    assert!(ehlo.contains("SMTPUTF8"));
+    assert!(!ehlo.contains("FUTURERELEASE"));
     let auth =
         base64::engine::general_purpose::STANDARD.encode(format!("\0{address}\0test-password"));
     command(&mut io, &format!("AUTH PLAIN {auth}"), "235").await?;
