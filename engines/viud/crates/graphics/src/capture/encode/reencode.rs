@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread::JoinHandle;
 
-use super::save::{SaveResult, partial_file_path, save_recording};
+use super::save::{SaveResult, partial_file_path, remove_saved_source, save_recording};
 
 /// Optimized output codec → software encoder + container. Mirrors the user's
 /// reference presets (AV1 via SVT-AV1, H.265/H.264 via x265/x264). `libx264`/
@@ -218,8 +218,8 @@ impl ReencodeJob {
         }
     }
 
-    /// Kill the job and delete its partial output (e.g. on Discard).
-    pub fn cancel(mut self) {
+    /// Kill the job and return its partial output path for cleanup.
+    pub fn cancel(mut self) -> PathBuf {
         if let Some(mut c) = self.child.take() {
             let _ = c.kill();
             let _ = c.wait();
@@ -228,6 +228,7 @@ impl ReencodeJob {
             let _ = j.join();
         }
         let _ = std::fs::remove_file(&self.output);
+        self.output
     }
 }
 
@@ -284,9 +285,8 @@ fn start_detached(
         let partial = partial_path(&target);
         let fmt = ffmpeg_format(&target);
         if run_blocking(&temp, &partial, codec, cfr, fmt, &render_node)
-            && std::fs::rename(&partial, &target).is_ok()
+            && publish_reencode(&temp, &partial, &target).is_ok()
         {
-            let _ = std::fs::remove_file(&temp);
             encode_complete(Ok(target));
         } else {
             let _ = std::fs::remove_file(&partial);
@@ -299,6 +299,71 @@ fn start_detached(
         let (temp, target) = fallback;
         save_recording(temp, target, complete);
     }
+}
+
+fn publish_reencode(temp: &Path, partial: &Path, target: &Path) -> std::io::Result<()> {
+    std::fs::rename(partial, target)?;
+    if let Err(error) = remove_saved_source(temp, target) {
+        warn!("cannot remove original recording {}: {error}", temp.display());
+    }
+    Ok(())
+}
+
+#[test]
+fn recording_save_detached_encode_keeps_its_own_target() {
+    let root = partial_file_path(&std::env::temp_dir().join("recording"), "encode-test");
+    std::fs::create_dir(&root).unwrap();
+    let temp = root.join("original.mp4");
+    std::fs::write(&temp, b"original").unwrap();
+    let partial = partial_path(&temp);
+    std::fs::write(&partial, b"encoded").unwrap();
+    publish_reencode(&temp, &partial, &temp).unwrap();
+    let saved = std::fs::read(&temp);
+    std::fs::remove_dir_all(root).unwrap();
+    assert_eq!(saved.unwrap(), b"encoded");
+}
+
+#[test]
+fn recording_save_detached_encode_retires_a_distinct_hard_link() {
+    let root = partial_file_path(&std::env::temp_dir().join("recording"), "encode-test");
+    std::fs::create_dir(&root).unwrap();
+    let temp = root.join("original.mp4");
+    let target = root.join("target.mp4");
+    std::fs::write(&temp, b"original").unwrap();
+    std::fs::hard_link(&temp, &target).unwrap();
+    let partial = partial_path(&target);
+    std::fs::write(&partial, b"encoded").unwrap();
+    publish_reencode(&temp, &partial, &target).unwrap();
+    assert!(!temp.exists());
+    assert_eq!(std::fs::read(&target).unwrap(), b"encoded");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn recording_save_encode_partial_is_left_for_cleanup_on_failure_or_cancel() {
+    let root = partial_file_path(&std::env::temp_dir().join("recording"), "encode-test");
+    std::fs::create_dir(&root).unwrap();
+    for check_failure in [true, false] {
+        let partial = partial_path(&root.join("target.mp4"));
+        std::fs::write(&partial, b"part of a recording").unwrap();
+        let mut cmd = command("false");
+        cmd.stdout(Stdio::piped());
+        let mut job = ReencodeJob::start_with_progress(
+            &mut cmd,
+            partial.clone(),
+            0,
+            std::thread::Builder::new(),
+        )
+        .unwrap();
+        if check_failure {
+            job.child.as_mut().unwrap().wait().unwrap();
+            assert!(matches!(job.poll(), ReencodeStatus::Failed));
+            assert!(partial.is_file());
+        }
+        assert_eq!(job.cancel(), partial);
+        assert!(partial.is_file());
+    }
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

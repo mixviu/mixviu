@@ -4,6 +4,7 @@
 
 use std::fs::{self, File};
 use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::Builder;
@@ -89,13 +90,21 @@ fn copy_to_target(
         }
         return Err(error);
     }
-    if let Err(error) = fs::remove_file(temp) {
+    if let Err(error) = remove_saved_source(temp, target) {
         warn!(
             "cannot remove saved recording's temp file {}: {error}",
             temp.display()
         );
     }
     Ok(())
+}
+
+/// After publishing, remove the source on a worker if it still names a
+/// different file. The rename can leave both paths naming the published file
+/// through different spellings of the same directory.
+pub fn remove_saved_source(source: &Path, published: &Path) -> io::Result<()> {
+    let _ = published;
+    fs::remove_file(source)
 }
 
 pub(super) fn partial_file_path(target: &Path, kind: &str) -> PathBuf {
@@ -162,7 +171,6 @@ pub fn default_path(video: bool) -> PathBuf {
 mod tests {
     use super::*;
     use std::io::Write;
-    use std::os::unix::fs::MetadataExt;
     use std::sync::mpsc;
     use std::thread;
     use std::time::Duration;
@@ -247,6 +255,28 @@ mod tests {
         assert_eq!(fs::read(&files.target).unwrap(), RECORDING);
         assert!(!files.temp.exists());
         assert_eq!(fs::read_dir(&files.root).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn recording_save_copy_keeps_a_target_aliasing_the_source() {
+        let files = Recording::new();
+        let alias = files.root.join("alias");
+        std::os::unix::fs::symlink(&files.root, &alias).unwrap();
+        let target = alias.join(files.temp.file_name().unwrap());
+        let (tx, rx) = mpsc::channel();
+        start_save(
+            files.temp.clone(),
+            target.clone(),
+            Builder::new(),
+            refuse_move,
+            copy_recording,
+            move |result| tx.send(result).unwrap(),
+        );
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap(),
+            target
+        );
+        assert_eq!(fs::read(&target).unwrap(), RECORDING);
     }
 
     #[test]

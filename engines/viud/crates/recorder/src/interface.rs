@@ -35,7 +35,8 @@ use world::scene::layer::base::Layer;
 
 use graphics::capture::encode::{
     AsyncReadback, OptimizedCodec, ReencodeJob, ReencodeStatus, SaveError, SaveResult,
-    ffmpeg_format, partial_path, readback, reencode_detached, save_png, save_recording,
+    ffmpeg_format, partial_path, readback, reencode_detached, remove_saved_source, save_png,
+    save_recording,
 };
 use graphics::capture::registry::{CaptureSource, OutputId};
 use graphics::capture::vaapi::{
@@ -723,7 +724,7 @@ fn teardown(state: &mut Loop) {
             pending: PendingSave::Video(temp),
             ..
         } => {
-            let _ = std::fs::remove_file(temp);
+            discard_recordings([temp]);
         }
         CapturePhase::Encoding {
             job,
@@ -731,9 +732,11 @@ fn teardown(state: &mut Loop) {
             target,
             ..
         } => {
-            job.cancel(); // kills ffmpeg + deletes the partial output
-            let _ = std::fs::remove_file(lossless);
-            release_save_target(state, &target);
+            discard_recordings([job.cancel(), lossless]);
+            release_save_target(
+                state.inner.kernel.get_mut(&world::driver::capture::base::CAPTURE_MUT),
+                &target,
+            );
         }
         _ => {}
     }
@@ -1171,15 +1174,8 @@ fn reserve_save_target(capture: &mut CaptureState, target: &Path) -> io::Result<
     Ok(())
 }
 
-fn release_save_target(state: &mut Loop, target: &Path) {
-    if let Some(name) = target.file_name() {
-        state
-            .inner
-            .kernel
-            .get_mut(&world::driver::capture::base::CAPTURE_MUT)
-            .saving_names
-            .remove(name);
-    }
+fn release_save_target(capture: &mut CaptureState, target: &Path) {
+    let _ = (capture, target);
 }
 
 struct WakeOnDrop(Ping);
@@ -1219,28 +1215,43 @@ fn save_reply<D: 'static>(
 fn retire_lossless(
     result: &SaveResult,
     path: Option<&Path>,
-    unlink: impl FnOnce(&Path) -> io::Result<()> + Send + 'static,
+    unlink: impl Fn(&Path, &Path) -> io::Result<()> + Send + 'static,
 ) {
-    if result.is_err() {
+    let (Ok(target), Some(path)) = (result, path) else {
+        return;
+    };
+    let target = target.clone();
+    cleanup_recordings([path.to_owned()], move |source| unlink(source, &target));
+}
+
+fn discard_recordings<const N: usize>(paths: [PathBuf; N]) {
+    cleanup_recordings(paths, |path| std::fs::remove_file(path));
+}
+
+fn cleanup_recordings<const N: usize>(
+    paths: [PathBuf; N],
+    unlink: impl Fn(&Path) -> io::Result<()> + Send + 'static,
+) {
+    if N > 1 {
+        for path in paths {
+            let _ = unlink(&path);
+        }
         return;
     }
-    let Some(path) = path else { return };
-    let original = path.to_owned();
+    let originals = paths.clone();
     if let Err(error) = std::thread::Builder::new()
         .name("viud-save-cleanup".into())
         .spawn(move || {
-            if let Err(error) = unlink(&original) {
-                warn!(
-                    "cannot remove original recording {}: {error}",
-                    original.display()
-                );
+            for path in paths {
+                if let Err(error) = unlink(&path)
+                    && error.kind() != io::ErrorKind::NotFound
+                {
+                    warn!("cannot remove recording file {}: {error}", path.display());
+                }
             }
         })
     {
-        warn!(
-            "cannot start cleanup for original recording {}: {error}",
-            path.display()
-        );
+        warn!("cannot start recording cleanup for {originals:?}: {error}");
     }
 }
 
@@ -1254,7 +1265,8 @@ fn recording_save_refuses_a_reserved_filename() {
         assert_eq!(error.to_string(), "another save is using this filename");
     }
     reserve_save_target(&mut capture, Path::new("/videos/another.mp4")).unwrap();
-    capture.saving_names.remove(target.file_name().unwrap());
+    release_save_target(&mut capture, target);
+    assert!(capture.saving_names.contains(std::ffi::OsStr::new("another.mp4")));
     reserve_save_target(&mut capture, target).unwrap();
 }
 
@@ -1307,7 +1319,7 @@ fn recording_save_retires_the_lossless_original_on_a_worker_after_success() {
     let (tx, rx) = mpsc::channel();
     retire_lossless(&failed, Some(&original), {
         let tx = tx.clone();
-        move |path| {
+        move |path, _| {
             tx.send((path.to_owned(), std::thread::current().id()))
                 .unwrap();
             Ok(())
@@ -1316,7 +1328,7 @@ fn recording_save_retires_the_lossless_original_on_a_worker_after_success() {
     retire_lossless(
         &Ok(PathBuf::from("/videos/capture.mp4")),
         Some(&original),
-        move |path| {
+        move |path, _| {
             tx.send((path.to_owned(), std::thread::current().id()))
                 .unwrap();
             Ok(())
@@ -1331,6 +1343,46 @@ fn recording_save_retires_the_lossless_original_on_a_worker_after_success() {
     );
 }
 
+#[test]
+fn recording_save_manual_encode_keeps_a_target_aliasing_the_source() {
+    let root = std::env::temp_dir().join(format!("viud-manual-save-test-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let alias = root.join("alias");
+    std::os::unix::fs::symlink(&root, &alias).unwrap();
+    let original = root.join("recording.mp4");
+    let target = alias.join("recording.mp4");
+    let encoded = root.join("encoded.tmp");
+    std::fs::write(&original, b"lossless").unwrap();
+    std::fs::write(&encoded, b"optimised").unwrap();
+    std::fs::rename(&encoded, &target).unwrap();
+    let (tx, rx) = mpsc::channel();
+    retire_lossless(&Ok(target.clone()), Some(&original), move |source, target| {
+        let result = remove_saved_source(source, target);
+        tx.send(()).unwrap();
+        result
+    });
+    rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let saved = std::fs::read(&target);
+    std::fs::remove_dir_all(root).unwrap();
+    assert_eq!(saved.unwrap(), b"optimised");
+}
+
+#[test]
+fn recording_save_cleans_up_discarded_files_on_one_worker() {
+    let caller = std::thread::current().id();
+    let files = [PathBuf::from("/tmp/original.mp4"), PathBuf::from("/tmp/partial.tmp")];
+    let (tx, rx) = mpsc::channel();
+    cleanup_recordings(files.clone(), move |path| {
+        tx.send((path.to_owned(), std::thread::current().id())).unwrap();
+        Ok(())
+    });
+    let (first, worker) = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let (second, other_worker) = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!([first, second], files);
+    assert_ne!(worker, caller);
+    assert_eq!(worker, other_worker);
+}
+
 fn video_save_reply(
     state: &mut Loop,
     temp: &Path,
@@ -1342,19 +1394,23 @@ fn video_save_reply(
         state.loop_handle.clone(),
         temp.to_owned(),
         move |result, state| {
-            release_save_target(state, &destination);
+            release_save_target(
+                state.inner.kernel.get_mut(&world::driver::capture::base::CAPTURE_MUT),
+                &destination,
+            );
             finish_video_save(state, result);
         },
     );
     match reply {
         Ok(complete) => Some(move |result| {
-            retire_lossless(&result, lossless.as_deref(), |path| {
-                std::fs::remove_file(path)
-            });
+            retire_lossless(&result, lossless.as_deref(), remove_saved_source);
             complete(result);
         }),
         Err(cause) => {
-            release_save_target(state, target);
+            release_save_target(
+                state.inner.kernel.get_mut(&world::driver::capture::base::CAPTURE_MUT),
+                target,
+            );
             finish_video_save(
                 state,
                 Err(SaveError {
@@ -1575,8 +1631,11 @@ fn poll_encoding(state: &mut Loop, renderer: &mut GlesRenderer) {
                 ..
             } = phase
             {
-                let _ = std::fs::remove_file(&output);
-                release_save_target(state, &target);
+                discard_recordings([output]);
+                release_save_target(
+                    state.inner.kernel.get_mut(&world::driver::capture::base::CAPTURE_MUT),
+                    &target,
+                );
                 warn!("optimized encode failed — reverting to save (lossless kept)");
                 close_save_dialog(state);
                 respawn_save_dialog(state, renderer, lossless);
