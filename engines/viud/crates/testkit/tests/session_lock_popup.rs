@@ -1239,6 +1239,40 @@ fn a_later_focus_on_either_seat_does_not_stick_while_locked() {
 }
 
 #[test]
+fn map_focus_guard_blocks_the_window_menu_and_exempts_the_input_method() {
+    use ::seat::pointer::input::hover::focus_guarded;
+    use smithay::input::keyboard::{ModifiersState, keysyms::KEY_space};
+
+    let mut d = desk();
+    let mut method = Peer::connect(&mut d);
+    method.input_method(&mut d.h);
+    method.grab_keyboard(&mut d.h);
+    on_loop(&mut d, |lp| {
+        let primary = &lp.state.seat.seat;
+        assert!(primary.get_keyboard().unwrap().is_grabbed());
+        assert!(primary.input_method().keyboard_grabbed());
+        assert!(!focus_guarded(lp), "input method must permit map focus");
+    });
+
+    method.grabs.pop().unwrap().release();
+    method.settle(&mut d.h);
+    on_loop(&mut d, |lp| {
+        assert!(!focus_guarded(lp), "the keyboard is ungrabbed");
+        lp.inner.comp.bindings.ensure("nested");
+        let alt = ModifiersState {
+            alt: true,
+            ..Default::default()
+        };
+        assert!(world::comp::bindings::key(lp, 65, true, Some(KEY_space), &alt));
+        let primary = &lp.state.seat.seat;
+        assert!(primary.get_keyboard().unwrap().is_grabbed());
+        assert!(!primary.get_pointer().unwrap().is_grabbed());
+        assert!(!primary.input_method().keyboard_grabbed());
+        assert!(focus_guarded(lp), "window menu must block map focus");
+    });
+}
+
+#[test]
 fn an_input_method_is_suspended_while_the_session_is_locked() {
     let mut d = desk();
     let mut method = Peer::connect(&mut d);

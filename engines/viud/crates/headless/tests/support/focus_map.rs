@@ -317,6 +317,150 @@ map_test!(placement_focus_27_follow_off, {
     let mut f = Fixture::new("map-off", false, 30, "titlebar");
     let other = f.b.another_window("example.other");
     f.check_map(other, "example.other", true);
+
+    let mut sibling = f.a.another_window("example.sibling");
+    f.pump_for(80);
+    let sibling_row = f.app_row("example.sibling").unwrap();
+    assert_eq!(f.keyboard("human"), target(&sibling_row));
+    sibling.unmap();
+    sibling.roundtrip();
+    f.focus("a", true);
+    let keys = f.a.state.keys;
+    f.type_key();
+    assert!(f.a.state.keys > keys);
+    sibling.remap();
+    f.check_map(sibling, "example.sibling", false);
+    f.assert_focus("a");
+});
+
+map_test!(placement_focus_30_background_with_pointer_over_empty_space, {
+    let mut f = Fixture::new("map-empty-pointer", true, 0, "titlebar");
+    f.bus.call(
+        COMP,
+        "comp.input.pointer.move",
+        json!({"seat":"human","output":"headless-0","x":950,"y":610}),
+    );
+    f.focus("a", true);
+    assert!(f.human_pointer()["pointer_focus"].is_null());
+    let keys = f.a.state.keys;
+    f.type_key();
+    assert!(f.a.state.keys > keys);
+    let other = f.b.another_window("example.other");
+    f.check_map(other, "example.other", false);
+    f.assert_focus("a");
+});
+
+map_test!(placement_focus_31_x11_map_retries_only_related_windows, {
+    use dispatcher::hover::Forwarding;
+    use dispatcher::wire::trait_::{
+        surface_event::{SurfaceEvent, SurfaceHandle},
+        wire_trait::{ActivationOrigin, WireTrait},
+    };
+    use smithay::backend::input::KeyState;
+    use smithay::desktop::Window;
+    use smithay::reexports::x11rb::connection::Connection;
+    use smithay::reexports::x11rb::protocol::xproto::{
+        ConnectionExt, CreateWindowAux, WindowClass,
+    };
+    use smithay::utils::SERIAL_COUNTER;
+    use smithay::xwayland::{X11Surface, xwm::Atoms};
+    use std::sync::{Arc, atomic::AtomicBool};
+    use world::window::lifecycle::event::WindowLifecycleEvent;
+
+    // Borrow a real resource-ID mask from the X connection. The in-process
+    // harness owns its surface associations and runs one lifecycle drain.
+    let (_fixture, conn, screen) = xwayland_fixture("map-x11-queue");
+    let conn = Arc::new(conn);
+    let x11 = || {
+        let xid = conn.generate_id().unwrap();
+        conn.create_window(
+            0,
+            xid,
+            conn.setup().roots[screen].root,
+            0,
+            0,
+            100,
+            100,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            0,
+            &CreateWindowAux::new(),
+        )
+        .unwrap()
+        .check()
+        .unwrap();
+        // SAFETY: Atoms contains only u32 fields. This test reads no atoms.
+        let atoms: Atoms = unsafe { std::mem::zeroed() };
+        X11Surface::new(
+            None,
+            xid,
+            false,
+            Arc::downgrade(&conn),
+            atoms,
+            None,
+            smithay::utils::Rectangle::new((0, 0).into(), (100, 100).into()),
+            Arc::new(AtomicBool::new(false)),
+        )
+    };
+    let register = |lp: &mut world::state::Loop, x11: &X11Surface| {
+        let handle = SurfaceHandle::x11(x11);
+        lp.inner.surface_event(SurfaceEvent::RoleTaken {
+            handle: handle.clone(),
+            role: surfaces::SurfaceRole::X11 {
+                override_redirect: false,
+            },
+            parent: None,
+        });
+        let window = Window::new_x11_window(x11.clone());
+        lp.inner.initialize_surface_data(window.clone());
+        lp.inner.host_space_mut().state.map_element(window.clone(), (0, 0), false);
+        lp.inner.surface_event(SurfaceEvent::Placed(handle));
+        window
+    };
+
+    let mut h = testkit::Harness::new();
+    h.client.bind_keyboards();
+    h.roundtrip();
+    let (surface, _, _) = h.mapped_toplevel(100, 100);
+    h.focus_keyboard(&surface);
+    let mut lp = h.policy_loop();
+    std::mem::swap(&mut lp.state, &mut h.wire.state);
+    let keyboard = lp.state.seat.seat.get_keyboard().unwrap();
+    let focus = keyboard.current_focus().unwrap();
+    let parent = x11();
+    parent.set_wl_surface_offline(Some(focus.clone()));
+    x11_wm::focus::index(&focus, parent.clone());
+    // Give the X11 window sole ownership of the keyboard surface in Space.
+    let space = &mut lp.inner.host_space_mut().state;
+    let xdg = space.elements().next().unwrap().clone();
+    space.unmap_elem(&xdg);
+    register(&mut lp, &parent);
+    world::camera::pin::pin(&mut lp.inner);
+
+    let serial = SERIAL_COUNTER.next_serial();
+    lp.state.seat.human_input_dispatch = true;
+    lp.state.hover.forwarding = Some(Forwarding::Key(KeyState::Pressed, serial));
+    keyboard.input_forward(&mut lp.state, 27u32.into(), KeyState::Pressed, serial, 0, false);
+    lp.state.hover.forwarding = None;
+    assert!(lp.state.hover.permits_map(&focus, Some(parent.window_id()), serial));
+
+    let related = x11();
+    related.set_transient_for_offline(Some(parent.window_id()));
+    let related = register(&mut lp, &related);
+    let unrelated = register(&mut lp, &x11());
+    assert!(related.x11_surface().unwrap().wl_surface().is_none());
+    assert!(unrelated.x11_surface().unwrap().wl_surface().is_none());
+
+    lp.inner.request_activation(unrelated, ActivationOrigin::Map);
+    lp.inner.request_activation(related.clone(), ActivationOrigin::Map);
+    frames::hook::window::interface::drain_lifecycle(&mut lp);
+    let queue = &lp.inner.window_lifecycle_mut().incoming;
+    assert!(
+        matches!(queue.as_slice(), [WindowLifecycleEvent::Activate(window, ActivationOrigin::Map)] if *window == related),
+        "only the related unassociated transient must be queued again, queue length {}",
+        queue.len()
+    );
+    assert_eq!(keyboard.current_focus(), Some(focus));
 });
 
 map_test!(placement_focus_28_x11_transient, {

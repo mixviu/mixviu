@@ -322,10 +322,20 @@ fn related_map(state: &mut Loop, window: &Window) -> bool {
         return false;
     };
     child.is_transient_for() == Some(parent.window_id())
-        && child
-            .x_client_base()
-            .zip(parent.x_client_base())
-            .is_some_and(|(a, b)| a == b)
+        && same_x_client_base(child.x_client_base(), parent.x_client_base())
+}
+
+fn same_x_client_base(child: Option<u32>, parent: Option<u32>) -> bool {
+    child.zip(parent).is_some_and(|(child, parent)| child == parent)
+}
+
+#[test]
+fn x11_map_requires_two_known_matching_resource_bases() {
+    assert!(!same_x_client_base(Some(0x400000), None));
+    assert!(!same_x_client_base(None, Some(0x400000)));
+    assert!(!same_x_client_base(None, None));
+    assert!(same_x_client_base(Some(0x400000), Some(0x400000)));
+    assert!(!same_x_client_base(Some(0x400000), Some(0x600000)));
 }
 
 fn grant_map_focus(state: &mut Loop, window: &Window) -> bool {
