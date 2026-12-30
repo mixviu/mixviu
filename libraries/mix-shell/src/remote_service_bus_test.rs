@@ -14,7 +14,7 @@ use std::{
     cell::RefCell,
     collections::BTreeMap,
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
         Arc,
@@ -162,7 +162,9 @@ on remote.fixture
   $cmd = $event.args.cmd
   $arg = $event.args.arg
   if $cmd == "receipt_limit" then $state.receipt_limit = $arg end
-  if $cmd == "age_receipt" then $state.receipts[$arg].until = monotonic() - 1 end
+  if $cmd == "age_receipt" and $state.receipts[$arg].until != nil then
+    $state.receipts[$arg].until = monotonic() - 1
+  end
   $body = if $cmd == "receipt" then $state.receipts[$arg]
     elif $cmd == "connection" then $event.headers.broker_connection
     elif $cmd == "run" then $state.run
@@ -190,6 +192,10 @@ end
         connection
     }
 
+    fn state_home(&self) -> PathBuf {
+        self.dir.path().join("xdg/state")
+    }
+
     fn spawn(&mut self, changed: bool, events: bool, umask: &str) {
         let root = self.dir.path();
         let stderr = fs::File::create(root.join("stderr")).unwrap();
@@ -209,7 +215,7 @@ end
             // The test harness normally gives the child a smaller stack
             // than the process main thread used by mixd.
             .env("RUST_MIN_STACK", (8 * 1024 * 1024).to_string())
-            .env("XDG_STATE_HOME", root)
+            .env("XDG_STATE_HOME", self.state_home())
             .env_remove("MIX_SESSION_FD")
             .env_remove("MIX_NODED_URL")
             .env_remove("MIX_BUS_SOCKET")
@@ -457,27 +463,137 @@ async fn receipts_evict_only_after_the_operation_retention() {
 }
 
 #[tokio::test]
-async fn private_site_storage_modes_and_refusals() {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+async fn connect_and_answer_receipts_expire_together() {
+    connect_receipt_lifetime(false).await;
+}
 
-    for mask in ["000", "777"] {
-        let mut fixture = Fixture::new();
-        let desktop = fixture.client("dopus").await;
-        fixture
-            .start_with_umask(desktop.client(), false, false, mask)
-            .await;
-        let dir = fixture.dir.path().join("mix/remoted");
-        assert_eq!(
-            fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
-            0o700
-        );
-        for name in ["sites.db", "sites.db-wal", "sites.db-shm"] {
-            let meta = fs::metadata(dir.join(name)).unwrap();
-            assert_eq!(meta.permissions().mode() & 0o777, 0o600, "{mask}: {name}");
-            assert_eq!(meta.nlink(), 1);
-            assert_eq!(meta.uid(), fs::metadata(&dir).unwrap().uid());
-        }
+#[tokio::test]
+async fn interleaved_operation_does_not_take_the_answer_receipt() {
+    connect_receipt_lifetime(true).await;
+}
+
+async fn connect_receipt_lifetime(interleave: bool) {
+    let mut fixture = Fixture::new();
+    let desktop = fixture.client("dopus").await;
+    let client = desktop.client();
+    fixture.start(client, false, false).await;
+    control(client, "receipt_limit", json!(2)).await;
+    let mut site_args = json!({
+        "request_id":req(),"label":"Fixture site","scheme":"r1","host":"files.example.org",
+        "port":21,"user":"viewer","start":{"utf8":"/"},"auth":{"kind":"password","profile_ref":null}
+    });
+    let site = execute(client, "sites.add", site_args.clone()).await;
+    control(client, "age_receipt", site_args["request_id"].clone()).await;
+    let connect_args =
+        json!({"request_id":req(),"site_id":site["site_id"],"if_rev":1,"pane_generation":null});
+    let connect = execute(client, "connect", connect_args.clone()).await;
+    let answer_args = accept(&question(client, &connect).await);
+    if interleave {
+        site_args["request_id"] = json!(req());
+        execute(client, "sites.add", site_args.clone()).await;
+        control(client, "receipt_limit", json!(3)).await;
     }
+
+    control(client, "hold", json!(true)).await;
+    let answer = execute(client, "trust.answer", answer_args.clone()).await;
+    assert_eq!(execute(client, "connect", connect_args.clone()).await, connect);
+    assert_eq!(execute(client, "trust.answer", answer_args.clone()).await, answer);
+
+    let requests = [&connect_args["request_id"], &answer_args["request_id"]];
+    for request in requests {
+        // Advance only deadlines that the service has already assigned.
+        control(client, "age_receipt", request.clone()).await;
+    }
+    site_args["request_id"] = json!(req());
+    assert_eq!(
+        call(client, "sites.add", site_args.clone()).await.1["error_code"],
+        "BUSY"
+    );
+    assert_eq!(
+        execute(client, "op.get", json!({"op_id":connect["op_id"]})).await["state"],
+        "running"
+    );
+
+    control(client, "hold", json!(false)).await;
+    assert_eq!(wait_op(client, &connect, false).await["state"], "done");
+    assert_eq!(execute(client, "connect", connect_args.clone()).await, connect);
+    assert_eq!(execute(client, "trust.answer", answer_args.clone()).await, answer);
+    let first = control(client, "receipt", requests[0].clone()).await;
+    let second = control(client, "receipt", requests[1].clone()).await;
+    assert_eq!(first["op_id"], connect["op_id"]);
+    assert_eq!(second["op_id"], connect["op_id"]);
+    assert!(first["until"].is_number());
+    assert_eq!(first["until"], second["until"]);
+    assert_eq!(
+        call(client, "sites.add", site_args.clone()).await.1["error_code"],
+        "BUSY"
+    );
+    for request in requests {
+        control(client, "age_receipt", request.clone()).await;
+    }
+    execute(client, "sites.add", site_args).await;
+    assert!(control(client, "receipt", requests[0].clone()).await.is_null());
+    assert_eq!(control(client, "receipt", requests[1].clone()).await["body"], answer);
+}
+
+#[tokio::test]
+async fn storage_modes_with_umask_000() {
+    check_storage_modes("000").await;
+}
+
+#[tokio::test]
+async fn storage_modes_with_umask_777() {
+    check_storage_modes("777").await;
+}
+
+async fn check_storage_modes(mask: &str) {
+    use std::os::unix::fs::MetadataExt;
+
+    let mut fixture = Fixture::new();
+    let desktop = fixture.client("dopus").await;
+    fixture
+        .start_with_umask(desktop.client(), false, false, mask)
+        .await;
+    let state = fixture.state_home();
+    let dir = state.join("mix/remoted");
+    let owner = fs::metadata(fixture.dir.path()).unwrap().uid();
+    for parent in [state.parent().unwrap(), &state, &state.join("mix")] {
+        let meta = fs::metadata(parent).unwrap();
+        assert_eq!(
+            meta.mode() & 0o7777,
+            0o755,
+            "{mask}: {}",
+            parent.display()
+        );
+        assert_eq!(meta.uid(), owner);
+    }
+    let meta = fs::metadata(&dir).unwrap();
+    assert_eq!(meta.mode() & 0o7777, 0o700);
+    assert_eq!(meta.uid(), owner);
+    for name in ["sites.db", "sites.db-wal", "sites.db-shm"] {
+        let meta = fs::metadata(dir.join(name)).unwrap();
+        assert_eq!(meta.mode() & 0o7777, 0o600, "{mask}: {name}");
+        assert_eq!(meta.nlink(), 1);
+        assert_eq!(meta.uid(), owner);
+    }
+}
+
+#[tokio::test]
+async fn storage_refuses_unsafe_base_mode() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut fixture = Fixture::new();
+    let base = fixture.state_home().join("mix");
+    fs::create_dir_all(&base).unwrap();
+    fs::set_permissions(&base, fs::Permissions::from_mode(0o775)).unwrap();
+    fixture.spawn(false, false, "022");
+    check_storage_refusal(&mut fixture, "base mode").await;
+}
+
+#[tokio::test]
+async fn private_site_storage_refusals() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
     for fault in [
         "directory",
         "mode",
@@ -488,8 +604,10 @@ async fn private_site_storage_modes_and_refusals() {
     ] {
         let mut fixture = Fixture::new();
         let root = fixture.dir.path();
-        let dir = root.join("mix/remoted");
+        let base = fixture.state_home().join("mix");
+        let dir = base.join("remoted");
         fs::create_dir_all(&dir).unwrap();
+        fs::set_permissions(&base, fs::Permissions::from_mode(0o755)).unwrap();
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
         let database = dir.join("sites.db");
         let sentinel = root.join("unrelated");
@@ -508,26 +626,30 @@ async fn private_site_storage_modes_and_refusals() {
             _ => unreachable!(),
         }
         fixture.spawn(false, false, "022");
-        let deadline = Instant::now() + WAIT;
-        loop {
-            if let Some(exit) = fixture.process.as_mut().unwrap().try_wait().unwrap() {
-                assert!(!exit.success(), "{fault}");
-                break;
-            }
-            assert!(Instant::now() < deadline, "{fault}");
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        assert!(
-            fs::read_to_string(fixture.dir.path().join("stderr"))
-                .unwrap()
-                .contains("STORAGE_UNSAFE"),
-            "{fault}"
-        );
+        check_storage_refusal(&mut fixture, fault).await;
         assert_eq!(
             fs::read(fixture.dir.path().join("unrelated")).unwrap(),
             b"unchanged"
         );
     }
+}
+
+async fn check_storage_refusal(fixture: &mut Fixture, fault: &str) {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        if let Some(exit) = fixture.process.as_mut().unwrap().try_wait().unwrap() {
+            assert!(!exit.success(), "{fault}");
+            break;
+        }
+        assert!(Instant::now() < deadline, "storage accepted {fault}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        fs::read_to_string(fixture.dir.path().join("stderr"))
+            .unwrap()
+            .contains("STORAGE_UNSAFE"),
+        "{fault}"
+    );
 }
 
 async fn wait_op(client: &NodedClient, ticket: &Value, waiting: bool) -> Value {
@@ -816,7 +938,7 @@ async fn fake_provider_bus_round_trip() {
         assert!(!history.1.to_string().contains(marker), "{marker}");
     }
     assert!(!status.to_string().contains("fixture file payload"));
-    let root = fixture.dir.path().join("mix/remoted");
+    let root = fixture.state_home().join("mix/remoted");
     fs::rename(root.join("history"), root.join("saved-history")).unwrap();
     fs::write(root.join("history"), "").unwrap();
     let edit = json!({"request_id":req(),"site_id":site["site_id"],"if_rev":1,"changes":{"label":"Updated"}});
@@ -872,23 +994,29 @@ async fn fake_provider_bus_round_trip() {
         wait_op(client, &changed, false).await["error_code"],
         "TRUST_CHANGED"
     );
-    let review = execute(client, "connect", request()).await;
+    let review_args = request();
+    let review = execute(client, "connect", review_args.clone()).await;
     assert_eq!(wait_op(client, &review, true).await["state"], "waiting");
     let question = execute(client, "challenge.get", json!({"op_id":review["op_id"]})).await;
     assert_eq!(question["kind"], "trust_replace");
-    execute(
-        client,
-        "trust.replace",
-        json!({"request_id":req(),"site_id":site["site_id"],
-        "if_rev":2,"challenge_id":question["challenge_id"],"decision":"accept"}),
-    )
-    .await;
+    let replace_args = json!({"request_id":req(),"site_id":site["site_id"],
+        "if_rev":2,"challenge_id":question["challenge_id"],"decision":"accept"});
+    let replacement = execute(client, "trust.replace", replace_args.clone()).await;
     let done = wait_op(client, &review, false).await;
     assert_eq!(
         done["result"],
         json!({"session_id":null,"review":{
             "challenge_id":question["challenge_id"],"decision":"accepted","site_rev":3
         }})
+    );
+    let connect_receipt = control(client, "receipt", review_args["request_id"].clone()).await;
+    let replace_receipt = control(client, "receipt", replace_args["request_id"].clone()).await;
+    assert_eq!(replace_receipt["op_id"], review["op_id"]);
+    assert!(connect_receipt["until"].is_number());
+    assert_eq!(replace_receipt["until"], connect_receipt["until"]);
+    assert_eq!(
+        execute(client, "trust.replace", replace_args).await,
+        replacement
     );
     let replay = raw(client, "remote.history", json!({"limit": 1000}))
         .await
@@ -1088,7 +1216,7 @@ async fn refusal_is_recorded_as_soon_as_history_recovers() {
     let client = desktop.client();
     fixture.start(client, false, false).await;
     add_site(client, "r1", "password").await;
-    let root = fixture.dir.path().join("mix/remoted");
+    let root = fixture.state_home().join("mix/remoted");
     fs::rename(root.join("history"), root.join("saved-history")).unwrap();
     fs::write(root.join("history"), "").unwrap();
     let params = json!({"cursor":null,"limit":1});
@@ -1304,7 +1432,7 @@ async fn failed_saves_keep_the_previous_site_and_a_forgotten_password_stays_gone
     let site = add_site(client, "r1", "password").await;
     let open = connect(client, &site, 1).await;
     let ask = question(client, &open).await;
-    let db = rusqlite::Connection::open(fixture.dir.path().join("mix/remoted/sites.db")).unwrap();
+    let db = rusqlite::Connection::open(fixture.state_home().join("mix/remoted/sites.db")).unwrap();
     let block_saves = || {
         db.execute_batch(
         "CREATE TRIGGER refuse_save BEFORE UPDATE ON sites BEGIN SELECT RAISE(FAIL, 'fixture'); END;",
@@ -1374,7 +1502,7 @@ async fn ssh_key_change_has_no_certificate_review_state() {
             "TRUST_CHANGED"
         );
     }
-    let db = rusqlite::Connection::open(fixture.dir.path().join("mix/remoted/sites.db")).unwrap();
+    let db = rusqlite::Connection::open(fixture.state_home().join("mix/remoted/sites.db")).unwrap();
     let row: String = db
         .query_row("SELECT record FROM sites", [], |row| row.get(0))
         .unwrap();
