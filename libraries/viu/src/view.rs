@@ -1346,7 +1346,7 @@ impl SceneView {
                         };
                         if text(node,"frame")=="dock" {
                             let focused=node.ports.get("focused")==Some(&Value::Bool(true));
-                            let ring=if focused{let palette=&toolkit::chrome::Chrome::of(ui.ctx()).palette;palette.card_border.lerp_to_gamma(palette.accent,0.25)}else{Color32::TRANSPARENT};
+                            let ring=focused_pane_ring(ui.ctx(),focused);
                             let frame=toolkit::bars::dock_frame(ui.ctx());
                             let frame=if node.ports.contains_key("focused"){frame.stroke(egui::Stroke::new(1.0,ring))}else{frame};
                             frame.show(ui,|ui|draw(ui));
@@ -2526,12 +2526,7 @@ impl SceneView {
         }
         let pane_ctx = ui.ctx().clone();
         let frame = |which: &str| {
-            let ring = if text(node, "focus") == which {
-                let palette = &toolkit::chrome::Chrome::of(&pane_ctx).palette;
-                palette.card_border.lerp_to_gamma(palette.accent, 0.25)
-            } else {
-                Color32::TRANSPARENT
-            };
+            let ring = focused_pane_ring(&pane_ctx, text(node, "focus") == which);
             toolkit::bars::dock_frame(&pane_ctx).stroke(egui::Stroke::new(1.0, ring))
         };
         let left_frame = frame("left");
@@ -2883,12 +2878,7 @@ impl SceneView {
                 self.layout_change(node, key, json!(ratio), events);
             }
         }
-        let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
-        if horizontal {
-            ui.painter().vline(grip.center().x, grip.y_range(), stroke);
-        } else {
-            ui.painter().hline(grip.x_range(), grip.center().y, stroke);
-        }
+        // The grip is the gap between the panes; the resize cursor shows it.
         self.child_rect(ui, child[0], a, nodes, route, depth, events);
         self.child_rect(ui, child[1], b, nodes, route, depth, events);
         ui.allocate_rect(area, Sense::hover());
@@ -3010,6 +3000,15 @@ impl SceneView {
                             dimension * placement["fraction"].as_f64().unwrap_or(0.2) as f32
                         })
                 });
+                let high = dimension * placement["max_fraction"].as_f64().unwrap_or(0.3) as f32;
+                // The width reported below has to pass admission.
+                let low = if horizontal && placement["resizable"] == true {
+                    dimension * placement["min_fraction"].as_f64().unwrap_or(0.05) as f32
+                } else {
+                    0.0
+                }
+                .max(placement["min_size"].as_f64().unwrap_or(0.0) as f32)
+                .min(high);
                 let mut panel_ui = ui.new_child(egui::UiBuilder::new().max_rect(remaining));
                 let id = egui::Id::unique((key, child));
                 let panel = match edge {
@@ -3027,14 +3026,7 @@ impl SceneView {
                 let panel = if placement["exact"] == true {
                     panel.exact_size(default_size)
                 } else {
-                    let max = placement["max_fraction"].as_f64().unwrap_or(0.3) as f32;
-                    // The width reported below has to pass admission.
-                    let min = if horizontal && placement["resizable"] == true {
-                        (placement["min_fraction"].as_f64().unwrap_or(0.05) as f32).min(max)
-                    } else {
-                        0.0
-                    };
-                    panel.size_range(dimension * min..=dimension * max)
+                    panel.size_range(low..=high)
                 };
                 let panel = if placement["frame"] == "native" {
                     panel
@@ -3046,9 +3038,13 @@ impl SceneView {
                 });
                 if horizontal && placement["resizable"] == true {
                     let fraction = shown.response.rect.width() / area.width().max(1.0);
-                    let moved = (fraction - placement["fraction"].as_f64().unwrap_or(0.2) as f32)
-                        .abs()
-                        > 1.0 / area.width().max(1.0);
+                    // A saved width under `min_size` is only shown wider. It is
+                    // not a resize, so the app keeps its own value.
+                    let mut held = placement["fraction"].as_f64().unwrap_or(0.2) as f32;
+                    if placement["min_size"].is_number() {
+                        held = held.max(low / area.width().max(1.0));
+                    }
+                    let moved = (fraction - held).abs() > 1.0 / area.width().max(1.0);
                     self.layout_measured(
                         ui,
                         node,
@@ -3365,19 +3361,6 @@ impl SceneView {
                         events,
                     );
                 }
-                if horizontal {
-                    ui.painter().vline(
-                        line.center().x,
-                        line.y_range(),
-                        ui.visuals().widgets.noninteractive.bg_stroke,
-                    );
-                } else {
-                    ui.painter().hline(
-                        line.x_range(),
-                        line.center().y,
-                        ui.visuals().widgets.noninteractive.bg_stroke,
-                    );
-                }
             }
         }
         ui.allocate_rect(area, Sense::hover());
@@ -3591,6 +3574,7 @@ fn validate_controls(
                         "size",
                         "fraction",
                         "minimum_window_width",
+                        "min_size",
                         "min_fraction",
                         "max_fraction",
                     ] {
@@ -3612,6 +3596,11 @@ fn validate_controls(
                         > p["max_fraction"].as_f64().unwrap_or(0.8)
                     {
                         return Err("dock bounds are reversed".into());
+                    }
+                    if p.get("min_size").is_some()
+                        && !(p["panel"] == true && matches!(edge, "left" | "right"))
+                    {
+                        return Err("dock min_size needs a left or right panel edge".into());
                     }
                     if p.get("resizable").is_some_and(|v| !v.is_boolean()) {
                         return Err("dock resizable must be bool".into());
@@ -3658,8 +3647,14 @@ fn validate_controls(
                     ));
                 }
             }
-            "text" | "button" | "field" | "toggle" | "row" | "column" | "list" | "spacer"
-            | "grid" | "drawing" => {}
+            "button" => {
+                // A template's ports are bound per instance, and checked there.
+                if !templates.contains(id) {
+                    crate::drag_paths::validate(node.ports.get("drag_paths"))?;
+                }
+            }
+            "text" | "field" | "toggle" | "row" | "column" | "list" | "spacer" | "grid"
+            | "drawing" => {}
             "panes" => {
                 if children(node).count() != 3 {
                     return Err("panes requires left, center, right children".into());
@@ -3767,6 +3762,7 @@ fn scene_button(node: &Node, key: &str) -> Widget {
         "width": num(node, "width"),
         "motion": node.ports.get("motion") != Some(&Value::Bool(false)),
         "enabled": node.ports.get("enabled") != Some(&Value::Bool(false)),
+        "drag_paths": node.ports.get("drag_paths"),
     }))
 }
 
@@ -4945,7 +4941,30 @@ fn scene_paint(ctx: &egui::Context, value: &str) -> Option<Color32> {
     })
 }
 
+/// Panes have no outline; high contrast keeps the focused one's.
+fn focused_pane_ring(ctx: &egui::Context, focused: bool) -> Color32 {
+    let chrome = toolkit::chrome::Chrome::of(ctx);
+    if focused && chrome.high_contrast {
+        let palette = &chrome.palette;
+        palette.card_border.lerp_to_gamma(palette.accent, 0.25)
+    } else {
+        Color32::TRANSPARENT
+    }
+}
+
 fn paint_outline(ui: &egui::Ui, node: &Node, rect: egui::Rect) {
+    if node.family == "dock" {
+        let focused = node.ports.get("focused") == Some(&Value::Bool(true));
+        let ring = focused_pane_ring(ui.ctx(), focused);
+        if ring != Color32::TRANSPARENT {
+            ui.painter().rect_stroke(
+                rect.shrink(0.5),
+                2.0,
+                egui::Stroke::new(1.0, ring),
+                egui::StrokeKind::Inside,
+            );
+        }
+    }
     if let Some(outline) = scene_paint(ui.ctx(), text(node, "outline")) {
         ui.painter().rect_stroke(
             rect.shrink(0.5),

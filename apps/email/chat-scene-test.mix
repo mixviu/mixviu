@@ -248,8 +248,8 @@ $chat_state.panes[$slot].draft=repeat("雪",21846)
 verify_scene("chat draft exceeds the send budget")
 check(byte_length($chat_state.panes[$slot].draft)>65536,"display bounds must preserve the draft")
 $clipped=$chat_scene.model($chat_state).editor
-check($chat_scene.intent($chat_state,{id:$clipped.id,context:$clipped.properties.context,action:"submit",value:$clipped.initial})==nil,
-  "the clipped display must never be submitted")
+$oversized=$chat_scene.intent($chat_state,{id:$clipped.id,context:$clipped.properties.context,action:"submit",value:$clipped.initial},"oversized")
+check(byte_length($oversized.text)>65536,"the submitted text must retain the full draft for the limit check")
 $chat_state.panes[$slot].draft="A draft"
 $chat_state.panes[$slot].pending=merge($line,{state:"failed"})
 verify_scene("chat in trouble")

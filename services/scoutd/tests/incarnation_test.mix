@@ -1,0 +1,21 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+$t = require("fixtures/case.mix")
+
+fn replace_authority($ctx)
+  $t.check(len($t.execute("scout.list").scouts) == 2, "original authority has both Scouts")
+  $t.stop_authority($ctx)
+  $second = $t.authority($ctx, "second")
+  try
+    for $i = 1 to 50
+      if $t.reads() >= 2 then break end
+      sleep(0.02)
+    end
+    $t.check(len($t.execute("scout.list").scouts) == 0, "new incarnation replaces the prefix at a lower revision")
+    $t.check($t.reads() == 2, "one extra settings.get on incarnation change")
+  finally
+    kill($second, 9)
+  end
+end
+
+$t.run_case(fn($ctx) replace_authority($ctx) end)

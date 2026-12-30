@@ -4,8 +4,8 @@
 //! Control-plane pump for when the compositor is DARK (no output → the per-frame
 //! draw pipeline halts). The kernel arms a loop-handle timer that calls [`pump`]
 //! so the IMPORTANT renderer-free control-plane still advances: deliver queued
-//! channel events to the active world's systems (e.g. the output-presence event →
-//! capture stop). Animations/rendering are intentionally NOT pumped here.
+//! channel events to the active world's systems (e.g. the output-presence
+//! event). Animations/rendering are intentionally NOT pumped here.
 
 use crate::state::Loop;
 
@@ -15,7 +15,7 @@ use crate::state::Loop;
 /// coexists with the per-frame path that does the same work while rendering.
 pub fn pump(state: &mut Loop) {
     // Deliver queued channel events to the active world's systems (the per-frame
-    // `worlds.dispatch` doesn't run while dark) — e.g. OutputChange → capture stop.
+    // `worlds.dispatch` doesn't run while dark).
     {
         let (worlds, kernel) = (&mut state.inner.worlds, &state.inner.kernel);
         worlds.active_mut().dispatch(kernel);

@@ -473,7 +473,7 @@ impl SessionLockHandler for Dispatch {
         }
         lock.generation = lock.generation.wrapping_add(1);
         lock.phase = Phase::Locking;
-        self.hover.clear();
+        self.hover.lock();
         lock.resource = Some(confirmation.ext_session_lock().clone());
         lock.locker = Some(confirmation);
         lock.surfaces.clear();

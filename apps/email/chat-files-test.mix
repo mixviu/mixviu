@@ -117,7 +117,7 @@ fn equal($got,$want)
 end
 export XDG_RUNTIME_DIR=$root
 
-$server=spawn([which("mix"),script_path(),"serve",path_join($root,"port")],{die_with_parent:true})
+$server=spawn([env("MIX_TEST_MIX_EXE","/opt/mix/bin/mix"),script_path(),"serve",path_join($root,"port")],{die_with_parent:true})
 for $wait=1 to 100
   if exists(path_join($root,"port")) then break end
   sleep(0.05)

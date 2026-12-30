@@ -28,7 +28,7 @@ pub fn with(key: &str, args: &[(&str, &str)]) -> String {
 mod tests {
     #[test]
     fn the_catalogue_parses_and_fills_arguments() {
-        assert_eq!(super::text("capture-confirm"), "Confirm");
+        assert!(super::text("region-select-hint").starts_with("Drag to select"));
         assert_eq!(super::with("fps-value", &[("fps", "60")]), "60 FPS");
     }
 }

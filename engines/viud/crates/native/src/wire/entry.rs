@@ -311,7 +311,6 @@ pub fn wire(
         gpu_binding: renderer.gpu_binding.clone(),
         libinput_context,
         libinput_dispatch,
-        tap_subscriptions: frames::draw::plan::tap::TapSubscriptions::new(),
         safety: render_gles::preference::enable::safety::get(),
         drm_fd: display.drm_fd.clone(),
         watchdog: None,

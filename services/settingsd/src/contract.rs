@@ -337,7 +337,7 @@ mod tests {
             "scouts.a.title":"One", "scouts.a.schedule.every_s":60,
             "scouts.a.actions.read":["example.disk"],
             "scouts.a.check":{"kind":"match","read":{"verb":"example.disk","params":{"n":1}},
-                "when":[{"path":"used_pct","op":"gt","value":90}]},
+                "when":[{"path":"used_pct","op":"gt","value":90.0}]},
             "scouts.b.title":"Two", "scouts.b.subscriptions":["example.mail.arrived"],
             "scouts.b.check":{"kind":"match","when":[{"path":"folder","op":"changed"}]}
         });
@@ -366,6 +366,8 @@ mod tests {
         let expected = authority.accepted.values.clone();
         drop(authority);
         let (_, reopened) = Store::open(dir.path(), &binding).unwrap();
+        let threshold = &reopened.values["scouts.a.check"]["when"][0]["value"];
+        assert_eq!(*threshold, json!(90), "a whole float is kept as an integer");
         assert_eq!(reopened.values, expected);
     }
 

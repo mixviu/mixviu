@@ -1,0 +1,87 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+-- settingsd is there but does not answer the read scoutd makes at start.
+$t = require("fixtures/case.mix")
+$pb = require("../../../tests/lib/private_bus.mix")
+
+fn wait_for_scouts()
+  for $i = 1 to 200
+    if $t.request("scout", "scout.execute", {id: "scout.list"}).rc == 0 then break end
+    sleep(0.05)
+  end
+  return len($t.execute("scout.list").scouts)
+end
+
+fn start_empty($ctx)
+  $before = $t.reads()
+  $scout = $t.serve($ctx, "scout", "../scripts/scoutd.mix")
+  for $i = 1 to 200
+    if $t.reads() > $before then break end
+    sleep(0.05)
+  end
+  $t.check($t.reads() > $before, "scoutd asked settingsd")
+  $r = $t.request("scout", "scout.execute", {id: "scout.list"})
+  $t.check($r.rc != 0 and $r.value.error_code == "UNAVAILABLE" and len($r.value.hint) > 0, "no definitions yet, and it says so")
+  return $scout
+end
+
+fn late($ctx)
+  $s = $t.current()
+  $body = {schema: 3, binding: $s.binding, incarnation: $s.incarnation, revision: $s.revision,
+    changed_at: $s.changed_at, values: $s.values}
+  $t.stop_scout($ctx.scout)
+  $t.stop_authority($ctx)
+  $second = nil
+  $scout = nil
+  $pid = $t.serve($ctx, "settingsd", "fixtures/replay.mix")
+  try
+    $scout = $t.serve($ctx, "scout", "../scripts/scoutd.mix")
+    $t.check(wait_for_scouts() == 2, "the last publication, which the broker still holds, is enough")
+    $t.stop_scout($scout)
+
+    -- A new broker holds no publication.
+    $second = $pb.start({dir: $ctx.dir, name: "fixture"})
+    export MIX_NODED_URL=$ctx.vars.MIX_NODED_URL
+    bus_reconnect()
+    for $i = 1 to 100
+      if port_exists("settingsd") and port_exists("observer") then break end
+      sleep(0.02)
+    end
+    $scout = start_empty($ctx)
+    $t.call("settingsd", "fixture.answer", $s)
+    $t.check(wait_for_scouts() == 2, "without a publication the read is tried again")
+    $t.stop_scout($scout)
+
+    $t.call("settingsd", "fixture.answer")
+    $scout = start_empty($ctx)
+    $t.call("settingsd", "fixture.replay", $body)
+    $t.check(wait_for_scouts() == 2, "a publication is enough to start from")
+    $before = $t.reads()
+    for $i = 1 to 200
+      if $t.reads() > $before then break end
+      sleep(0.05)
+    end
+    $t.check($t.reads() > $before, "the read that failed is still made up for")
+    -- The body the broker held was of an earlier settingsd: the read replaces it.
+    $values = {}
+    for $key in keys($s.values)
+      if not starts_with($key, "scouts.old.") then $values[$key] = $s.values[$key] end
+    end
+    $t.call("settingsd", "fixture.answer", merge($s, {incarnation: "later", values: $values}))
+    for $i = 1 to 200
+      if len($t.execute("scout.list").scouts) == 1 then break end
+      sleep(0.05)
+    end
+    $t.check(len($t.execute("scout.list").scouts) == 1, "and it replaces what an earlier settingsd had published")
+  finally
+    for $p in [$scout, $pid]
+      if $p != nil and process_alive($p) then kill($p, 9) end
+    end
+    if $second != nil then
+      export MIX_NODED_URL=$second.url
+      $pb.stop($second)
+    end
+  end
+end
+
+$t.run_case(fn($ctx) late($ctx) end)

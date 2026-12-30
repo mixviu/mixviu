@@ -189,6 +189,10 @@ fn text<'a>(v: &'a Value, key: &str) -> &'a str {
 fn number(v: &Value, key: &str, default: f32) -> f32 {
     v[key].as_f64().unwrap_or(default as f64) as f32
 }
+/// A cell's padding on both sides, at the wider of the two densities: a table
+/// may choose its own density, which is not known here.
+const CELL_ROOM: f32 = 2.0 * design::collection::COMFORTABLE.pad;
+
 fn sample_width(ui: &Ui, id: &str, column: &Value, rows: &[Value], index: usize) -> Option<f32> {
     let samples = column["samples"].as_array()?;
     let body = TextStyle::Body.resolve(ui.style());
@@ -231,7 +235,7 @@ fn sample_width(ui: &Ui, id: &str, column: &Value, rows: &[Value], index: usize)
                     .fold(0.0, f32::max)
             },
         );
-    Some(width + ui.spacing().item_spacing.x + 2.0)
+    Some(width + CELL_ROOM)
 }
 
 #[cfg(test)]
@@ -261,7 +265,7 @@ fn measure_sample_width(
                 .fold(0.0, f32::max)
         })
         .fold(0.0, f32::max);
-    width + ui.spacing().item_spacing.x + 2.0
+    width + CELL_ROOM
 }
 fn native_table_state(value: &Value) -> Result<toolkit::datatable::TableState, String> {
     if value.is_null() {
@@ -911,7 +915,7 @@ mod numeric_state_tests {
                         )
                         .size()
                         .x
-                        + 2.0 * metrics.gap
+                        + 2.0 * metrics.pad
                         + metrics.sort_icon
                         + metrics.sort_gap;
                     if index > 0 {
@@ -1100,8 +1104,12 @@ mod numeric_state_tests {
                             font.clone(),
                             ui.visuals().text_color(),
                         );
-                        // Native table cells inset half the item gap on each side.
-                        assert!(galley.size().x <= width - ui.spacing().item_spacing.x);
+                        // Table cells inset their padding on each side.
+                        for metrics in
+                            [design::collection::COMPACT, design::collection::COMFORTABLE]
+                        {
+                            assert!(galley.size().x <= width - 2.0 * metrics.pad);
+                        }
                     }
                 }
             })
@@ -1220,15 +1228,7 @@ fn validate_table(value: &Value, gold: bool) -> Result<(), String> {
         let cells = row["cells"]
             .as_array()
             .ok_or("tree-table row requires cells")?;
-        if let Some(paths) = row.get("drag_paths")
-            && !paths.is_null()
-            && paths.as_array().is_none_or(|list| {
-                list.iter()
-                    .any(|path| files::chooser::location(path).is_err())
-            })
-        {
-            return Err("drag_paths must contain absolute local paths".into());
-        }
+        crate::drag_paths::validate(row.get("drag_paths"))?;
         if cells.len() != columns.len()
             || cells
                 .iter()
@@ -1510,7 +1510,7 @@ fn widths(ui: &Ui, id: &str, value: &Value, metadata_scale: f32) -> Vec<f32> {
                     WIDTH_LAYOUTS.set(WIDTH_LAYOUTS.get() + 1);
                     layout(text)
                         + if header {
-                            2.0 * metrics.gap + metrics.sort_icon + metrics.sort_gap
+                            2.0 * metrics.pad + metrics.sort_icon + metrics.sort_gap
                         } else {
                             2.0 * metrics.pad
                         }
@@ -1529,17 +1529,9 @@ struct DragRows {
     label: String,
 }
 
-pub(crate) fn offers_files(ctx: &egui::Context) -> bool {
-    let id = Id::unique(("viu.drag_paths", ctx.viewport_id()));
-    ctx.data(|data| data.get_temp(id)).unwrap_or(false)
-}
-
-pub(crate) fn hand_off(ui: &Ui, source: &toolkit::file_drag::Source, generation: u64) {
-    if let Some(rows) = egui::DragAndDrop::payload::<DragRows>(ui.ctx()) {
-        source.hand_off(ui.ctx(), generation, &rows.paths, || {
-            crate::drag_label::icon(ui, &rows.paths)
-        });
-    }
+/// What the rows being dragged offer other applications.
+pub(crate) fn dragged_paths(ctx: &egui::Context) -> Option<Vec<String>> {
+    egui::DragAndDrop::payload::<DragRows>(ctx).map(|rows| rows.paths.clone())
 }
 
 fn drag_rows<'a>(id: &str, row: &Value, items: impl Iterator<Item = &'a Value>) -> DragRows {
@@ -1548,11 +1540,8 @@ fn drag_rows<'a>(id: &str, row: &Value, items: impl Iterator<Item = &'a Value>) 
     let mut allowed = true;
     for item in items {
         keys.push(text_value(item, "key").to_owned());
-        if let Some(list) = item["drag_paths"]
-            .as_array()
-            .filter(|list| !list.is_empty())
-        {
-            paths.extend(list.iter().filter_map(Value::as_str).map(str::to_owned));
+        if let Some(list) = crate::drag_paths::of(item) {
+            paths.extend(list);
         } else {
             allowed = false;
         }
@@ -1736,7 +1725,7 @@ pub(crate) fn draw(
             response.widget_info(||egui::WidgetInfo::labeled(egui::Role::Button,true,text(column,"label")));
             geometry.insert(format!("{id}.column.{}",text(column,"id")),cell);
             let descending = (value["sort"] == column["id"]).then(|| value["ascending"] != true);
-            collection::header(ui, &response, text(column,"label"), text(column,"align")=="right", descending, metrics, i + 1 < visible);
+            collection::header(ui, &response, text(column,"label"), text(column,"align")=="right", descending, metrics);
             if response.clicked(){emit(events,id,"sort",json!({"column":column["id"]}));}
         }
         }
@@ -1748,6 +1737,8 @@ pub(crate) fn draw(
         if background.clicked(){background.request_focus();emit(events,id,"activate-pane",Value::Null);}
         context(ui,&background,&value["background_context"],&Value::Null,id,geometry,events);
         let active=value["active"]==true;
+        // One table of a pair says so: its selection steps back.
+        let inactive=value["active"]==false;
         egui::ScrollArea::vertical().id_salt((id,"rows")).auto_shrink([false,false]).max_height(list_h).show_rows(ui,row_h,rows.len(),|ui,range|{
             ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
                 node.set_role(egui::accesskit::Role::Table);
@@ -1757,9 +1748,8 @@ pub(crate) fn draw(
                     x1: body.right() as f64, y1: body.bottom() as f64,
                 });
             });
-            if !offers_files(ui.ctx()) && rows[range.clone()].iter().any(|row|row["drag_paths"].is_array()) {
-                let id=Id::unique(("viu.drag_paths",ui.ctx().viewport_id()));
-                ui.ctx().data_mut(|data| data.insert_temp(id,true));
+            if rows[range.clone()].iter().any(|row|row["drag_paths"].is_array()) {
+                crate::drag_paths::declare(ui.ctx());
             }
             for index in range {
                 let row=&rows[index];
@@ -1770,16 +1760,21 @@ pub(crate) fn draw(
                 geometry.insert(format!("{id}.key.{key}"),rect);
                 response.widget_info(||egui::WidgetInfo::selected(egui::Role::Button,true,selected(value,row),row["cells"][0].as_str().unwrap_or("")));
                 let is_selected=selected(value,row);
-                let colour=collection::row_ink(ui, is_selected, false);
-                let secondary=collection::row_ink(ui, is_selected, true);
+                let lit=is_selected&&!inactive;
+                let colour=collection::row_ink(ui, lit, false);
+                let secondary=collection::row_ink(ui, lit, true);
                 let painter=ui.painter_at(rect);
-                collection::row_surface(ui, rect, is_selected, response.hovered());
+                if is_selected&&inactive {
+                    collection::row_surface_inactive(ui, rect);
+                } else {
+                    collection::row_surface(ui, rect, is_selected, response.hovered());
+                }
                 if row["branch"]==true && response.dnd_hover_payload::<DragRows>().is_some_and(|drag|drag.source!=*id) {
                     let ink = toolkit::chrome::Chrome::of(ui.ctx()).palette.menu_highlight_text;
                     painter.rect_stroke(rect.shrink(1.0),2.0,egui::Stroke::new(1.5,ink),egui::StrokeKind::Inside);
                 }
                 if focus_ring_shown(active,focused(value,row),is_selected,||lone_selection(value,rows)){
-                    collection::focus(ui, rect, design::collection::ROW_RADIUS);
+                    collection::row_focus(ui, rect);
                 }
                 let mut tx=rect.left()+metrics.pad+number(row,"depth",0.0)*metrics.icon;
                 let chevron=Rect::from_center_size(pos2(tx+metrics.icon/2.0,rect.center().y),Vec2::splat(metrics.icon));
@@ -1940,7 +1935,6 @@ fn draw_grid(
                             column["align"] == "right",
                             descending,
                             metrics,
-                            i + 1 < columns.len(),
                         );
                         geometry.insert(format!("{id}.column.{}", text(column, "id")), rect);
                         if sortable && response.clicked() {
@@ -2460,7 +2454,8 @@ fn paint_outline_row(
     if mono {
         font.family = TextStyle::Monospace.resolve(ui.style()).family;
     }
-    if row["bold"] == true || row["strong"] == true {
+    // A counted outline is a sidebar (mail folders): its place is semibold.
+    if row["bold"] == true || row["strong"] == true || (counted && selected) {
         font = toolkit::fonts::bound_or(
             ui.ctx(),
             if mono {
@@ -2497,7 +2492,7 @@ fn paint_outline_row(
     };
     collection::label(ui, content, label, font, ink, false);
     if response.has_focus() || toggle.as_ref().is_some_and(egui::Response::has_focus) {
-        collection::focus(ui, rect, design::collection::ROW_RADIUS);
+        collection::row_focus(ui, rect);
     }
     (response, toggle)
 }
@@ -2582,11 +2577,7 @@ fn draw_counted_outline(
                         if focused(value, row)
                             && (!keyboard || ui.memory(|m| m.has_focus(focus_id)))
                         {
-                            toolkit::collection::focus(
-                                ui,
-                                response.rect,
-                                design::collection::ROW_RADIUS,
-                            );
+                            toolkit::collection::row_focus(ui, response.rect);
                         }
                     });
                 }

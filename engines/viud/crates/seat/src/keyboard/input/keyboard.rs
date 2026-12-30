@@ -470,6 +470,7 @@ fn input_event<I: InputBackend>(
         {
             world::comp::panels::note_input(&mut _loop.inner.comp, &surface, serial);
         }
+        _loop.state.hover.forwarding = Some(dispatcher::hover::Forwarding::Key(key_state, serial));
         keyboard.input_forward(
             &mut _loop.state,
             key_code,
@@ -478,6 +479,7 @@ fn input_event<I: InputBackend>(
             time,
             mods_changed,
         );
+        _loop.state.hover.forwarding = None;
     }
     taken && !forward
 }

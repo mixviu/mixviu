@@ -65,4 +65,7 @@ wayland-client = { version = "=0.31.15" }
 libc = { workspace = true }
 serde_json = { workspace = true }
 testkit = { workspace = true }
+smithay = { workspace = true, features = ["offline_test"] }
+surfaces.workspace = true
+x11-wm.workspace = true
 wayland-protocols = { version = "=0.32.13", features = ["client", "staging"] }

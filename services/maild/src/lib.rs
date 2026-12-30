@@ -20,6 +20,7 @@ pub mod attachments;
 pub mod auth;
 pub mod blob_lane;
 pub mod bus;
+pub mod calendar_occurrence;
 pub mod config;
 pub mod dav;
 pub mod db;

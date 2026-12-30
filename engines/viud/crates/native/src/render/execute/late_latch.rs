@@ -75,11 +75,6 @@ pub(crate) fn defer(
         sync
     } else if screencopy::active()
         || screencopy::file::pending(&pipe.output)
-        || state
-            .inner
-            .kernel
-            .get(&world::driver::capture::base::CAPTURE)
-            .is_active()
         || super::diagnostics::enabled()
     {
         Some("kms_latch_capture")

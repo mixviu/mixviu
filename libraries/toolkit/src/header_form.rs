@@ -89,7 +89,7 @@ pub fn attachment_chip(
     // Decide wrapping before Frame::group consumes the row remainder. A
     // long name gets the full row's label budget, rather than shrinking
     // into the space left after the preceding chip.
-    let frame = egui::Frame::group(ui.style());
+    let frame = egui::Frame::group(ui.style()).fill(ui.visuals().widgets.inactive.weak_bg_fill);
     let margin = frame.total_margin().sum().x;
     let spacing = ui.spacing().item_spacing.x;
     let font = egui::TextStyle::Body.resolve(ui.style());

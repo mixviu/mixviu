@@ -358,6 +358,7 @@ fn stmt_bodies(kind: &StmtKind) -> Vec<&[Stmt]> {
         | StmtKind::While { body, .. }
         | StmtKind::Loop { body, .. }
         | StmtKind::On { body, .. }
+        | StmtKind::Provide { body, .. }
         | StmtKind::Address { body, .. } => vec![body],
         StmtKind::TryCatch {
             try_body,
@@ -695,6 +696,7 @@ fn analyze_at(
     check_bareword_conditions(stmts, &ctx, cfg, &mut a);
     check_value_chains(stmts, &ctx, &mut a);
     check_event_assignments(stmts, &ctx, &mut a);
+    check_provide(stmts, &ctx, cfg, &mut a);
     check_scope(
         stmts,
         &ctx,
@@ -836,6 +838,7 @@ fn check_agent_rules(stmts: &[Stmt], ctx: &FileContext, a: &mut Analysis) {
                 }
                 StmtKind::For { body, .. }
                 | StmtKind::ForEach { body, .. }
+                | StmtKind::Provide { body, .. }
                 | StmtKind::Address { body, .. } => walk(body, ctx, a, known, outer_vars),
                 StmtKind::On { body, .. } => {
                     // B5 lint half: a request handler with no reply() on any
@@ -1025,6 +1028,7 @@ fn collect_written(stmts: &[Stmt], out: &mut HashSet<String>) {
             | StmtKind::For { body, .. }
             | StmtKind::ForEach { body, .. }
             | StmtKind::Address { body, .. }
+            | StmtKind::Provide { body, .. }
             | StmtKind::On { body, .. } => collect_written(body, out),
             StmtKind::TryCatch {
                 try_body,
@@ -1711,6 +1715,7 @@ fn stmt_propagates_value(kind: &StmtKind) -> bool {
         StmtKind::If { .. }
             | StmtKind::Select { .. }
             | StmtKind::TryCatch { .. }
+            | StmtKind::Provide { .. }
             | StmtKind::Address { .. }
     )
 }
@@ -2488,7 +2493,7 @@ pub(crate) fn walk_stmt_exprs(stmt: &Stmt, visit: &mut dyn FnMut(&Expr)) {
                 go(v);
             }
         }
-        StmtKind::Address { target, .. } => go(target),
+        StmtKind::Address { target, .. } | StmtKind::Provide { fakes: target, .. } => go(target),
         StmtKind::Alias { name, command } => {
             if let Some(e) = name {
                 go(e);
@@ -3421,7 +3426,7 @@ fn status_write_read(name: &str) -> StatusFlow {
 }
 
 /// True for a bare identifier, which needs no parsing to resolve.
-fn is_plain_name(text: &str) -> bool {
+pub(crate) fn is_plain_name(text: &str) -> bool {
     let mut chars = text.chars();
     matches!(chars.next(), Some(c) if c.is_alphabetic() || c == '_')
         && chars.all(|c| c.is_alphanumeric() || c == '_')
@@ -3574,7 +3579,11 @@ fn status_flow_stmt(cx: StatusCx, stmt: &Stmt) -> StatusFlow {
         // The address body runs its statements in order. A builtin still runs
         // as a builtin there (it dispatches before the address fallback); an
         // unknown call becomes a send and is a barrier, like any unknown call.
-        StmtKind::Address { target, body } => {
+        StmtKind::Provide {
+            fakes: target,
+            body,
+        }
+        | StmtKind::Address { target, body } => {
             status_flow_expr(cx, target).then(status_flow_stmts(cx, body))
         }
         // Fire-and-forget bus delivery. It writes no `$rc` / `$result` (see
@@ -4815,6 +4824,80 @@ fn walk_global_frames(stmts: &[Stmt], frame: usize, visit: &mut dyn FnMut(FrameN
             walk_global_frames(b, inner, visit);
         }
     }
+}
+
+/// MIX-E1590 to MIX-E1592: the rules a `provide` block checks before its body
+/// runs (`crate::provide`), for the parts written out in the source. A map or
+/// a fake held in a variable is left to the run time.
+fn check_provide(stmts: &[Stmt], ctx: &FileContext, cfg: &AnalyzerConfig, a: &mut Analysis) {
+    use crate::provide::{
+        EntryFault, EntryShape, check_entry, is_test_file, not_a_map, not_a_test,
+    };
+
+    /// The type of a value written out in the source.
+    fn literal_type(expr: &Expr) -> Option<&'static str> {
+        Some(match expr {
+            Expr::StringLiteral(_)
+            | Expr::EscapedQuoteStringLiteral(_)
+            | Expr::InterpolatedString(_)
+            | Expr::Heredoc(_) => "string",
+            Expr::NumberLiteral(_) => "number",
+            Expr::BoolLiteral(_) => "bool",
+            Expr::NilLiteral => "nil",
+            Expr::MapLiteral(_) => "map",
+            Expr::ListLiteral(_) => "list",
+            Expr::FunctionLiteral { .. } => "function",
+            _ => return None,
+        })
+    }
+
+    walk_every_stmt(stmts, &mut |stmt| {
+        let StmtKind::Provide { fakes, .. } = &stmt.kind else {
+            return;
+        };
+        let mut report = |code, message| {
+            a.diagnostics
+                .push(diag(ctx, code, Severity::Error, stmt.line, message, None));
+        };
+        // A remote body runs from stdin on the other host, not from this file.
+        if !ctx.remote_body && !is_test_file(ctx.file.as_deref(), None) {
+            report(
+                "MIX-E1590",
+                not_a_test(ctx.file.as_deref().unwrap_or_default()),
+            );
+        }
+        let Expr::MapLiteral(entries) = fakes else {
+            if let Some(kind) = literal_type(fakes) {
+                report("MIX-E1591", not_a_map(kind));
+            }
+            return;
+        };
+        for (name, value) in entries {
+            let shape = match value {
+                Expr::FunctionLiteral { params, .. } => {
+                    let (min, max) = crate::scope::param_arity(params);
+                    EntryShape::Fake(min, max)
+                }
+                Expr::StringLiteral(s) | Expr::EscapedQuoteStringLiteral(s) => {
+                    if s == "real" {
+                        EntryShape::Real
+                    } else {
+                        EntryShape::Text(s)
+                    }
+                }
+                // It may come out as "real".
+                Expr::InterpolatedString(_) | Expr::Heredoc(_) => EntryShape::Unknown,
+                other => literal_type(other).map_or(EntryShape::Unknown, EntryShape::Other),
+            };
+            let extension = MIX_SHELL_EXTENSIONS.contains(&name.as_str())
+                || cfg.extensions.iter().any(|ext| ext == name);
+            match check_entry(name, &shape, extension) {
+                Ok(()) => {}
+                Err(EntryFault::Name(message)) => report("MIX-E1591", message),
+                Err(EntryFault::Arity(message)) => report("MIX-E1592", message),
+            }
+        }
+    });
 }
 
 /// A warning kept visible in reports and exempt from `--deny-warnings`.
@@ -6153,6 +6236,9 @@ pub(crate) fn edit_distance(left: &str, right: &str) -> usize {
 
 const INT_CAVEAT: &str = " (then trunc() or floor() for a whole number: to_number(\"3.7\") is 3.7)";
 const REMOVE_DIR_CAVEAT: &str = " (recursive — removes the directory and its contents)";
+const TIME_CAVEAT: &str = " (seconds, not milliseconds; now_iso() gives text)";
+const KEY_ORDER_CAVEAT: &str = " (map first, then the key)";
+const HAS_KEY_CAVEAT: &str = " (map, key; contains(list, value) for a list)";
 pub(crate) const ARGUMENTS_HINT: &str = "did you mean `args()` or `$1`? (see: mix man from-bash)";
 
 pub(crate) fn value_method_example(name: &str) -> Option<&'static str> {
@@ -6226,6 +6312,18 @@ pub(crate) const FOREIGN_FUNCTION_SYNONYMS: &[(&str, &str, &str)] = &[
     ("rmdir", "remove_dir", REMOVE_DIR_CAVEAT),
     ("rmtree", "remove_dir", REMOVE_DIR_CAVEAT),
     ("remove_tree", "remove_dir", REMOVE_DIR_CAVEAT),
+    ("now", "time", TIME_CAVEAT),
+    ("epoch", "time", TIME_CAVEAT),
+    ("timestamp", "time", TIME_CAVEAT),
+    ("unixtime", "time", TIME_CAVEAT),
+    (
+        "now_ms",
+        "time",
+        " (seconds; use floor(time() * 1000) for milliseconds)",
+    ),
+    ("has", "has_key", HAS_KEY_CAVEAT),
+    ("contains_key", "has_key", KEY_ORDER_CAVEAT),
+    ("key_exists", "has_key", KEY_ORDER_CAVEAT),
     // Host-injected scoped DB is db_query only (db_open/db_close are NOT
     // builtins); db_open/db_close point at the SQLite-file API — the
     // 09-25 SHA512-CRYPT session called db_open for a secrets.db file.
@@ -8487,6 +8585,31 @@ mod instructional_error_tests {
             .unwrap();
         let diags = analyze(&stmts, None, &AnalyzerConfig::default()).diagnostics;
         assert!(!diags.iter().any(|d| d.code == "MIX-E1102"), "{diags:?}");
+    }
+
+    #[test]
+    fn time_and_map_key_guesses_name_the_builtin_that_does_it() {
+        for (name, target, caveat) in [
+            ("now", "time", "seconds, not milliseconds"),
+            ("now_ms", "time", "* 1000"),
+            ("epoch", "time", "seconds"),
+            ("timestamp", "time", "seconds"),
+            ("unixtime", "time", "seconds"),
+            ("has", "has_key", "contains(list, value)"),
+            ("contains_key", "has_key", "map first"),
+            ("key_exists", "has_key", "map first"),
+        ] {
+            let runtime = undefined_function_hint(name, &fns(&[])).expect("runtime suggests");
+            assert!(
+                runtime.contains(&format!("did you mean '{target}'?")) && runtime.contains(caveat),
+                "{name}: {runtime}"
+            );
+            let hint = e1102_hint(&format!("{name}()\n")).expect("E1102 hint");
+            assert!(
+                hint.starts_with(runtime.trim_start_matches(" — ")),
+                "{name}: lint {hint:?} vs runtime {runtime:?}"
+            );
+        }
     }
 
     #[test]

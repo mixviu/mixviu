@@ -1,0 +1,71 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Namespace init. The private root and every child disappear with it.
+$bin_dir = "/opt/mix/bin"
+if len(args()) == 1 then
+  if pid() != 1 then raise("PROBE", "Run the startup check in a private PID namespace") end
+  $input = json_parse(read_stdin())
+  $jail = "/dev/shm"
+  $mount = $input.tools.mount
+  run_argv_must([$mount, "-t", "tmpfs", "tmpfs", $jail])
+  for $dir in ["/usr", "/proc", "/dev", "/etc", "/scratch/var", "/scratch/run", "/scratch/home", "/scratch/log", $bin_dir]
+    mkdir($jail .. $dir, {parents:true})
+  end
+  run_argv_must([$mount, "--bind", "/proc", $jail .. "/proc"])
+  mkdir($jail .. "/scratch/empty")
+  run_argv_must([$mount, "-o", "bind,ro", $jail .. "/scratch/empty", $jail .. "/proc/1"])
+  for $name in ["lib", "lib64"]
+    if exists("/" .. $name) then
+      mkdir($jail .. "/usr/" .. $name)
+      run_argv_must([$mount, "-o", "bind,ro", "/" .. $name, $jail .. "/usr/" .. $name])
+      run_argv_must([$input.tools.ln, "-s", "usr/" .. $name, $jail .. "/" .. $name])
+    end
+  end
+  for $device in ["null", "urandom"]
+    write_file($jail .. "/dev/" .. $device, "")
+    run_argv_must([$mount, "--bind", "/dev/" .. $device, $jail .. "/dev/" .. $device])
+  end
+  write_file($jail .. "/etc/passwd", "root:x:0:0:root:/home:/mix\n")
+  write_file($jail .. "/etc/group", "root:x:0:\n")
+  for $bin in [{name:"mix", path:realpath("/proc/self/exe")}, {name:"noded", path:args()[0]}]
+    $target = $jail .. $bin_dir .. "/" .. $bin.name
+    write_file($target, "")
+    run_argv_must([$mount, "-o", "bind,ro", $bin.path, $target])
+  end
+  write_file($jail .. "/scratch/probe.mix", read_file($0))
+  $result = run_argv([$input.tools.chroot, $jail, $bin_dir .. "/mix", "/scratch/probe.mix", "inside", "probe"],
+    {stdin:json_encode($input.allow), timeout:5})
+  print_raw($result.stdout)
+  eprint_raw($result.stderr)
+  exit($result.exit_code)
+end
+if not deep_eq(args(), ["inside", "probe"]) or $0 != "/scratch/probe.mix" or not is_dir("/scratch/log") then
+  raise("PROBE", "Run the startup check in its private root")
+end
+$allow = json_parse(read_stdin())
+$env = {MIX_ETC:"/etc", MIX_VAR:"/scratch/var", MIX_RUN:"/scratch/run", MIX_BUS_SOCKET:"/scratch/run/bus.sock",
+  MIX_NODE_CONFIG:"/scratch/node.conf.mix", LOGS_DIRECTORY:"/scratch/log", HOME:"/scratch/home"}
+write_file($env.MIX_NODE_CONFIG, data_encode({node:"mail-neighbour-check", noded:{port:0,
+  unix_socket:$env.MIX_BUS_SOCKET, account:"root", admission:"enforce", remote_policy:"observe",
+  remote:{allow:$allow}}}))
+$child = spawn([$bin_dir .. "/noded", "serve", "--no-monitor", "--no-log"],
+  {env:$env, clear_env:true, stderr:{file:"/scratch/log/error"}, die_with_parent:true})
+$until = time() + 3
+$r = nil
+while time() < $until and process_alive($child)
+  if exists($env.MIX_BUS_SOCKET) then
+    $r = run_argv([$bin_dir .. "/mix", "-"], {env:$env, clear_env:true, timeout:0.7, stdin:
+      'send noded noded.ping body={} timeout=0.3
+if $rc != 0 or $reply.pong != true or $reply.extensions["native-session-endpoint"] != env("MIX_BUS_SOCKET") then
+  eprint(json_encode($reply)); exit(1)
+end
+send noded noded.execute body={id:"allow.list", params:{}} timeout=0.3
+if $rc != 0 then eprint(json_encode($reply)); exit(1) end
+print(json_encode($reply))'})
+    if $r.ok then print(trim($r.stdout)); exit(0) end
+  end
+  sleep(0.05)
+end
+$log = trim(read_file("/scratch/log/error"))
+eprint($log)
+if $r != nil then eprint($r.stderr) end
+exit(if contains($log, "invalid standing allow") and not process_alive($child) then 41 else 42 end)

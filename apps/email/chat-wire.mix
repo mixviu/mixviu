@@ -57,7 +57,9 @@ fn exchange($entry,$session,$calls,$write,$max_bytes,$transport)
   if $reply.status>=400 and $reply.status<500 and $reply.status!=408 then raise("REFUSED","Chat request refused.") end
   if $reply.status!=200 then raise("CHAT_TRANSPORT","The mail server did not answer.") end
   $shape.need($shape.string_ok($reply.body,$max_bytes))
-  $responses=json_parse($reply.body).methodResponses
+  $answer=json_parse($reply.body)
+  $protocol.note_state($answer)
+  $responses=$answer.methodResponses
   $shape.need(type($responses)=="list" and len($responses)==len($methods))
   $out=[]
   for $i=0 to len($methods)-1
@@ -126,7 +128,8 @@ fn query_answer($r,$args)
     $shape.need($shape.id_ok($id))
   end
   $shape.need(len(unique($r.ids))==len($r.ids))
-  $chats=($r[$cap] ?? {}).chats
+  -- maild answers `mail` without the chat property. Any other view must name its chats.
+  $chats=if $args[$cap].show=="mail" and $r[$cap]==nil then {} else ($r[$cap] ?? {}).chats end
   $shape.need(type($chats)=="map" and len(keys($chats))<=len($r.ids))
   $seen={}
   for $email in keys($chats)

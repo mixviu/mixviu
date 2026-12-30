@@ -67,8 +67,12 @@ impl Evaluator {
     ) -> BusFuture<'a, MixResult<Value>> {
         Box::pin(async move {
             self.check_capability(name)?;
-            let handler = { self.globals.borrow().bus_handler.clone() }
-                .ok_or_else(|| self.runtime_err("clipboard requires a local Bus connection"))?;
+            // Ahead of the argument checks, so a host with no Bus says so
+            // first. Only a `provide` block can answer without one.
+            let no_bus = "clipboard requires a local Bus connection";
+            if !self.inside_provide() && self.globals.borrow().bus_handler.is_none() {
+                return Err(self.runtime_err(no_bus));
+            }
             let mut params = IndexMap::new();
             let command = if name == "clip_get" {
                 if let Some(first) = eval_args.first() {
@@ -116,8 +120,16 @@ impl Evaluator {
             let body = crate::json::mix_to_json_ordered(&Value::map(params), false)
                 .map_err(|error| self.runtime_err(error.to_string()))?;
             let args = Value::map(IndexMap::from([("body".into(), Value::String(body))]));
-            let future = handler.send_with_reply("clipd", command, &args);
-            let (rc, result, reply) = self.await_with_class_c_yield(future).await??;
+            let (rc, result, reply) =
+                match self.provided_send(name, "clipd", command, &args).await? {
+                    Some(answer) => answer,
+                    None => {
+                        let handler = { self.globals.borrow().bus_handler.clone() }
+                            .ok_or_else(|| self.runtime_err(no_bus))?;
+                        let future = handler.send_with_reply("clipd", command, &args);
+                        self.await_with_class_c_yield(future).await??
+                    }
+                };
             if rc != 0 {
                 return Err(self.runtime_err(format!(
                     "{name}: clipboard unavailable (rc {rc}): {}",
@@ -1865,6 +1877,21 @@ pub(crate) struct HandlerEntry {
     def_file: Option<std::rc::Rc<str>>,
 }
 
+impl HandlerEntry {
+    /// The kind a command is declared as: `Some(kind)` only when EVERY
+    /// handler for it declares that same `kind`. One undeclared handler, or
+    /// two that disagree, gives `None`. The one reading behind both the
+    /// broker manifest's kind and the HELP `read_only` mark, so the two
+    /// cannot disagree.
+    pub(crate) fn declared_kind(entries: &[Self]) -> Option<crate::ast::HandlerKind> {
+        let kind = entries.first()?.kind?;
+        entries
+            .iter()
+            .all(|entry| entry.kind == Some(kind))
+            .then_some(kind)
+    }
+}
+
 /// Boxed future returned by `BusHandler` methods. `!Send` because the
 /// evaluator stores the handler behind `Rc<RefCell<…>>` and runs on a
 /// single-thread runtime.
@@ -2412,9 +2439,9 @@ pub trait BusHandler {
 /// SPEC 07 §9 conformance, so it falls straight through to author
 /// handlers with no reserved-command interception.
 ///
-/// Consulted by [`Evaluator::run_event_pump`] **before**
-/// [`Evaluator::dispatch_event`]: if a command is reserved the runtime
-/// answers it and the pump `continue`s, so an author `on HELP do` /
+/// Consulted before handler dispatch in both the event pump and the
+/// `sleep()` Bus intake. If a command is reserved the runtime answers
+/// it, so an author `on HELP do` /
 /// `on <svc>.props.get do` can never shadow the runtime command
 /// (SPEC 18 DECIDED §7-Q4 — *runtime wins*; an author override would
 /// let §9(d)/(e) conformance be silently broken). Authors extend the
@@ -2449,12 +2476,11 @@ pub trait ServeRuntime {
     ///   `props.describe` read `path` from it (falling back to
     ///   `req_body`), mirroring the indexd reference dispatch.
     /// - `req_body` — the inbound request body.
-    /// - `handler_commands` — the citizen's registered `on` command set as
-    ///   `(command, doc)` pairs; `doc` is the handler's doc-string
-    ///   (`on <cmd> desc "…"`) when the author wrote one. **Populated only
-    ///   when `command == "HELP"`** (its sole consumer); every other call
-    ///   receives an empty slice — the doc scan stays off the hot path. An
-    ///   implementation must not read it for any other command.
+    /// - `handler_commands` — the citizen's registered `on` command set, one
+    ///   [`HelpCommand`] per command (name, doc-string, `read_only`).
+    ///   **Populated only when `command == "HELP"`** (its sole consumer);
+    ///   every other call receives an empty slice — the scan stays off the
+    ///   hot path. An implementation must not read it for any other command.
     /// - `correlated` — whether this delivery is a `type=request` (a reply
     ///   is possible). An implementation may skip expensive work for an
     ///   uncorrelated delivery that will be consumed-and-dropped anyway
@@ -2466,7 +2492,7 @@ pub trait ServeRuntime {
         command: &str,
         args_header: Option<&str>,
         req_body: &str,
-        handler_commands: &[(&str, Option<&str>)],
+        handler_commands: &[HelpCommand],
         correlated: bool,
     ) -> Option<ReservedOutcome>;
 
@@ -2507,6 +2533,35 @@ pub struct ReservedOutcome {
     /// script, swap on success, resume THIS evaluator on failure. Like
     /// `quit`, honored only for a correlated request.
     pub reload: bool,
+}
+
+enum ServeAction {
+    Quit,
+    Reload,
+}
+
+enum ReservedDispatch {
+    Continue,
+    Stop(ServeAction),
+}
+
+/// One author command of a serve citizen, handed to
+/// [`ServeRuntime::handle_reserved`] with `HELP` (and with nothing else).
+///
+/// Borrows the name and the doc-string from the handler registry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HelpCommand<'a> {
+    /// The command name as dispatch sees it (`@` already resolved).
+    pub name: &'a str,
+    /// The handler's doc-string (`on <cmd> desc "…"`) when the author wrote
+    /// one; with several handlers on one command, the first documented one
+    /// wins. `None` when none declares one.
+    pub doc: Option<&'a str>,
+    /// The HELP descriptor's `read_only`: `true` exactly when every handler
+    /// for the command declares `kind "query"`; `kind "intent"`, no
+    /// declaration or a mixed set give `false`. The same reading feeds the
+    /// broker manifest's kind, so the two cannot disagree.
+    pub read_only: bool,
 }
 
 /// Shared buffer for capturing evaluator output.
@@ -3735,6 +3790,7 @@ fn expr_mode_construct_name(kind: &StmtKind) -> &'static str {
         StmtKind::Source { .. } => "source statement",
         StmtKind::Include { .. } => "include statement",
         StmtKind::Global(_) => "global declaration",
+        StmtKind::Provide { .. } => "provide block",
         StmtKind::Sh { .. } => "sh statement",
         StmtKind::PipeToExternal { .. } => "pipe statement",
         StmtKind::Chain { .. } => "chained statements",
@@ -3936,6 +3992,7 @@ fn expr_mode_deny_stmt(stmt: &Stmt, depth: usize) -> MixResult<()> {
         StmtKind::Source { .. } => return Err(denied("source statement")),
         StmtKind::Include { .. } => return Err(denied("include statement")),
         StmtKind::Global(_) => return Err(denied("global declaration")),
+        StmtKind::Provide { .. } => return Err(denied("provide block")),
         StmtKind::PipeToExternal { .. } => return Err(denied("pipe statement")),
         // Loops: an if-expression's branches are statement bodies, so a
         // `for`/`while` nested there would execute at evaluation time and
@@ -5513,6 +5570,9 @@ pub(crate) struct EvaluatorGlobals {
     /// any script code runs, so a `chdir()` cannot move it and a
     /// `require()`d module's scope swap cannot hide it.
     entry_script: Option<String>,
+    /// The working directory when `entry_script` was recorded: what a
+    /// relative file name was given against. Read by the `provide` file rule.
+    start_dir: Option<std::path::PathBuf>,
     /// Per-evaluator capability gate for the builtin table. `None` =
     /// fully permissive (the default — every existing caller is
     /// unaffected). Set via [`Evaluator::set_capability_policy`];
@@ -5567,12 +5627,10 @@ pub(crate) struct EvaluatorGlobals {
     /// commit event per generation, refused if a second injection is
     /// attempted.
     lifecycle_commit_queued: bool,
-    /// Runtime-synthesized local events (the post-swap `lifecycle.commit`).
-    /// Dispatched by [`Evaluator::run_event_pump`] at the top of every loop
-    /// iteration, BEFORE any transport wait — a local commit must not depend
-    /// on the Bus connection and survives broker loss. Dropped with the
-    /// evaluator on shutdown (drain/close owns the cleanup).
+    /// Runtime-synthesized events dispatched before any transport wait.
     pending_local: std::collections::VecDeque<IncomingEvent>,
+    /// A QUIT or RELOAD acknowledged by a yielding Bus intake.
+    deferred_serve_action: Option<ServeAction>,
     /// Exit requested from a serve handler activation. Handler errors are
     /// normally isolated, and Class C activations run in spawned local tasks,
     /// so they cannot return `ExitRequest` directly to the event pump. The
@@ -5670,6 +5728,7 @@ impl EvaluatorGlobals {
             native_events: crate::native_events::NativeEvents::default(),
             script_provenance: None,
             entry_script: None,
+            start_dir: None,
             capability_policy: None,
             arity_strict: false,
             limits: EvalLimits::default(),
@@ -5680,6 +5739,7 @@ impl EvaluatorGlobals {
             bus_admission_closed: tokio::sync::watch::Sender::new(false),
             lifecycle_commit_queued: false,
             pending_local: std::collections::VecDeque::new(),
+            deferred_serve_action: None,
             exit_requested: None,
             reload_requested: false,
             trace: false,
@@ -5977,6 +6037,10 @@ pub(crate) struct InvocationCtx {
     /// bound, overflowing the native stack. This counter turns that into
     /// a NESTING_LIMIT error past [`MAX_EXPR_DEPTH`] (2026-09-24 entry).
     pub(crate) expr_depth: usize,
+    /// The open `provide` blocks (`crate::provide`). `None` whenever none is
+    /// open, so a builtin call outside a test pays one null check. Never
+    /// copied by `for_invocation`: a handler or task keeps the real builtins.
+    pub(crate) provides: Option<Rc<crate::provide::ProvideStack>>,
 }
 
 impl InvocationCtx {
@@ -6004,6 +6068,7 @@ impl InvocationCtx {
             require_stack: Vec::new(),
             module_fn_frames: Vec::new(),
             expr_depth: 0,
+            provides: None,
         }
     }
 
@@ -6488,7 +6553,7 @@ impl Evaluator {
                             if !workers.is_live() {
                                 break;
                             }
-                            self.dispatch_event(event?).await?;
+                            self.dispatch_unreserved_event(event?).await?;
                         }
                     }
                 }
@@ -6648,7 +6713,9 @@ impl Evaluator {
         } else {
             crate::builtins::canonicalize_path(zero)
         };
-        self.globals.borrow_mut().entry_script = resolved;
+        let mut globals = self.globals.borrow_mut();
+        globals.entry_script = resolved;
+        globals.start_dir = std::env::current_dir().ok();
     }
 
     /// Install a per-evaluator capability gate over the builtin table.
@@ -7027,21 +7094,6 @@ impl Evaluator {
         if event.headers.get("type").map(String::as_str) != Some("request") {
             return;
         }
-        // A command the serve runtime reserves (HELP/INFO/QUIT/RELOAD,
-        // `<svc>.props.get|list|describe`) is never "unknown". The event
-        // pump answers those before dispatch; the `sleep()` yield loop calls
-        // dispatch_event directly, and a reserved command arriving there keeps
-        // its old fate (dropped) rather than a false UNKNOWN_COMMAND.
-        // `correlated: false` makes the probe side-effect free (RELOAD skips
-        // its re-read; nothing is sent).
-        let runtime = self.globals.borrow().serve_runtime.clone();
-        if let Some(rt) = runtime
-            && rt
-                .handle_reserved(&event.command, None, "", &[], false)
-                .is_some()
-        {
-            return;
-        }
         let (handler, mut available) = {
             let g = self.globals.borrow();
             let native_workers = g
@@ -7107,6 +7159,10 @@ impl Evaluator {
     /// "Mixed-class-per-event rule — Class C if ANY matching handler is
     /// `async`").
     ///
+    /// With a serve runtime, reserved commands are answered before handler
+    /// dispatch. An accepted `QUIT` or `RELOAD` takes effect on the next
+    /// call to [`Self::run_event_pump`].
+    ///
     /// **Class S (atomic).** Acquires the scheduler writer permit via
     /// [`DispatchScheduler::acquire_writer_dispatch`], builds a
     /// per-invocation activation via [`Evaluator::for_invocation`],
@@ -7141,6 +7197,223 @@ impl Evaluator {
     /// continue to be servable. Main-body errors still crash the script
     /// loudly — only handler errors are soft.
     pub async fn dispatch_event(&mut self, event: IncomingEvent) -> MixResult<()> {
+        self.dispatch_yield_event(event).await.map(|_| ())
+    }
+
+    /// True once the next Bus delivery must wait for the pump to resume.
+    async fn dispatch_yield_event(&mut self, event: IncomingEvent) -> MixResult<bool> {
+        match self.try_handle_reserved(&event).await {
+            Some(ReservedDispatch::Continue) => {}
+            Some(ReservedDispatch::Stop(action)) => {
+                self.globals
+                    .borrow_mut()
+                    .deferred_serve_action
+                    .get_or_insert(action);
+                return Ok(true);
+            }
+            None => self.dispatch_unreserved_event(event).await?,
+        }
+        Ok(false)
+    }
+
+    async fn try_handle_reserved(&self, event: &IncomingEvent) -> Option<ReservedDispatch> {
+        let is_request = event.headers.get("type").is_some_and(|t| t == "request");
+        let reserved = {
+            let g = self.globals.borrow();
+            g.serve_runtime.as_ref().and_then(|runtime| {
+                // Only HELP needs to scan the author registry.
+                let handler_commands: Vec<HelpCommand> = if event.command == "HELP" {
+                    g.handlers
+                        .iter()
+                        .filter(|(cmd, _)| {
+                            cmd.as_str() != TOPIC_FALLBACK
+                                && !(runtime.supports_native_workers()
+                                    && is_native_worker_event(cmd))
+                        })
+                        .map(|(cmd, entries)| HelpCommand {
+                            name: cmd,
+                            doc: entries.iter().find_map(|entry| entry.doc.as_deref()),
+                            read_only: HandlerEntry::declared_kind(entries)
+                                == Some(crate::ast::HandlerKind::Query),
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                runtime.handle_reserved(
+                    &event.command,
+                    event.headers.get("args").map(String::as_str),
+                    &event.body,
+                    &handler_commands,
+                    is_request,
+                )
+            })
+        };
+        let outcome = reserved?;
+
+        // The broker routes replies by id, including when it anonymised
+        // the caller. Topic deliveries are consumed without a reply or
+        // lifecycle action.
+        if !is_request {
+            tracing::warn!(
+                command = %event.command,
+                "serve: reserved command arrived without request correlation; dropped"
+            );
+            return Some(ReservedDispatch::Continue);
+        }
+        let bus_handler = self.globals.borrow().bus_handler.clone();
+        if let Some(handler) = bus_handler {
+            let from = event.headers.get("from").map_or("", String::as_str);
+            let id = event.headers.get("id").map(String::as_str);
+            if let Err(error) = handler
+                .reply_at(
+                    event.generation,
+                    from,
+                    &event.command,
+                    id,
+                    outcome.rc,
+                    &outcome.body,
+                )
+                .await
+            {
+                tracing::error!(command = %event.command, %error, "serve: reserved-command reply failed");
+            }
+        } else {
+            tracing::error!(command = %event.command, "serve: reserved command but no Bus handler to reply");
+        }
+        Some(if outcome.quit {
+            ReservedDispatch::Stop(ServeAction::Quit)
+        } else if outcome.reload {
+            ReservedDispatch::Stop(ServeAction::Reload)
+        } else {
+            ReservedDispatch::Continue
+        })
+    }
+
+    /// Sleep while taking events outside handler admission.
+    ///
+    /// Box this loop once per sleep so its dispatch futures do not enlarge
+    /// the recursive expression evaluator's stack frame.
+    #[cfg(feature = "tokio-sleep")]
+    fn sleep_with_events(
+        &mut self,
+        duration: std::time::Duration,
+    ) -> Pin<Box<dyn Future<Output = MixResult<Value>> + '_>> {
+        Box::pin(async move {
+            // Handlers can use the remaining time without extending the sleep.
+            let deadline = tokio::time::Instant::now() + duration;
+            // An acknowledged lifecycle command is waiting
+            // for the pump. Leave subsequent Bus deliveries
+            // queued, even across consecutive sleeps.
+            let mut bus_paused = self.globals.borrow().deferred_serve_action.is_some();
+
+            // Move the selected event out before borrowing self for dispatch.
+            enum SleepOutcome {
+                Deadline,
+                Native(IncomingEvent),
+                Bus(BusArrival),
+            }
+
+            loop {
+                let now = tokio::time::Instant::now();
+                if now >= deadline {
+                    // Deadline reached (possibly already passed
+                    // if the previous iteration's handler ran
+                    // long). Log overshoot when it's meaningful.
+                    // TODO: the 10ms absolute threshold is a
+                    // first cut. Reconsider with a ratio-based
+                    // policy (e.g. overshoot > duration * 0.05,
+                    // or absolute > 100ms) after observing
+                    // sysmon in production — ratio-based catches
+                    // both "tiny sleep degraded a lot" and "big
+                    // sleep degraded noticeably" without a
+                    // single absolute number dominating both.
+                    let overshoot = now.saturating_duration_since(deadline);
+                    if overshoot > std::time::Duration::from_millis(10) {
+                        tracing::debug!(
+                            overshoot_ms = overshoot.as_millis() as u64,
+                            "sleep deadline passed on re-entry (handler ran longer than remaining)"
+                        );
+                    }
+                    return Ok(Value::Nil);
+                }
+
+                // The timer and both receives are cancellation-safe.
+                // bus_receive leaves the shared receiver untouched while
+                // this generation is preparing or retiring.
+                let bus_receive = if bus_paused { None } else { self.bus_receive() };
+                let native = self.globals.borrow().native_events.queue.clone();
+                let families = {
+                    let g = self.globals.borrow();
+                    crate::native_events::Families {
+                        timers: g.handlers.contains_key("timer.tick"),
+                        processes: ["proc.line", "proc.overflow", "proc.watch_exited"]
+                            .iter()
+                            .any(|name| g.handlers.contains_key(*name)),
+                        filesystem: g.handlers.contains_key("fs.changed"),
+                        children: g.handlers.contains_key("proc.exited"),
+                        net: g.handlers.contains_key("net.changed")
+                            || g.handlers.contains_key("uevent.received"),
+                        audio: g.handlers.contains_key("audio.changed"),
+                        // Socket commands are caller-chosen, so
+                        // the family gate is source presence
+                        // (a live reader or undelivered
+                        // records), not a handler-name lookup.
+                        sockets: {
+                            #[cfg(feature = "ws")]
+                            {
+                                !g.native_events.sockets.is_empty()
+                            }
+                            #[cfg(not(feature = "ws"))]
+                            {
+                                false
+                            }
+                        },
+                    }
+                };
+                let outcome: SleepOutcome = tokio::select! {
+                    _ = tokio::time::sleep_until(deadline) => SleepOutcome::Deadline,
+                    event = native.next_selected(None, families), if families.any() => SleepOutcome::Native(event?),
+                    event = async {
+                        match bus_receive {
+                            Some(receive) => receive.await,
+                            _ => std::future::pending().await,
+                        }
+                    } => SleepOutcome::Bus(event),
+                };
+
+                match outcome {
+                    SleepOutcome::Deadline => return Ok(Value::Nil),
+                    // A socket event named like a reserved command reaches its
+                    // handler here. The idle pump intercepts that name.
+                    SleepOutcome::Native(ev) => self.dispatch_unreserved_event(ev).await?,
+                    SleepOutcome::Bus(BusArrival::AdmissionChanged) => continue,
+                    SleepOutcome::Bus(BusArrival::Incoming(Some(ev))) => {
+                        bus_paused = self.dispatch_yield_event(ev).await?;
+                    }
+                    SleepOutcome::Bus(BusArrival::Incoming(None)) => {
+                        // Disable only the closed transport arm.
+                        // Native sources remain live until the
+                        // original deadline, without a closed-
+                        // receiver busy loop or an extended sleep.
+                        bus_paused = true;
+                    }
+                }
+            }
+        })
+    }
+
+    fn finish_serve_action(&mut self, action: ServeAction) -> &'static str {
+        match action {
+            ServeAction::Quit => "quit",
+            ServeAction::Reload => {
+                self.globals.borrow_mut().reload_requested = true;
+                "reload"
+            }
+        }
+    }
+
+    async fn dispatch_unreserved_event(&mut self, event: IncomingEvent) -> MixResult<()> {
         if is_native_worker_event(&event.command)
             && self
                 .globals
@@ -7396,14 +7669,9 @@ impl Evaluator {
                         name.as_str() != TOPIC_FALLBACK
                             && !(runtime.supports_native_workers() && is_native_worker_event(name))
                     })
-                    .map(|(name, entries)| {
-                        // A command is free only if every handler explicitly
-                        // declares it a query.
-                        let kind = entries[0]
-                            .kind
-                            .filter(|kind| entries.iter().all(|entry| entry.kind == Some(*kind)));
-                        (name.clone(), kind)
-                    })
+                    // A command is free only if every handler explicitly
+                    // declares it a query.
+                    .map(|(name, entries)| (name.clone(), HandlerEntry::declared_kind(entries)))
                     .collect::<Vec<_>>()
             };
             runtime.publish_commands(&handlers).await;
@@ -7467,11 +7735,16 @@ impl Evaluator {
             // the evaluator — durable intent re-derives it on the next boot.
             let local = self.globals.borrow_mut().pending_local.pop_front();
             if let Some(ev) = local {
-                self.dispatch_event(ev).await?;
-                if self.globals.borrow().handlers.is_empty() {
+                self.dispatch_unreserved_event(ev).await?;
+                let g = self.globals.borrow();
+                if g.handlers.is_empty() && g.deferred_serve_action.is_none() {
                     break "handlers_drained";
                 }
                 continue;
+            }
+            let action = self.globals.borrow_mut().deferred_serve_action.take();
+            if let Some(action) = action {
+                break self.finish_serve_action(action);
             }
 
             // Await next incoming message. Cancellation safety: the
@@ -7534,163 +7807,16 @@ impl Evaluator {
             };
 
             match event {
-                Some(ev) => {
-                    // SPEC 18 WS4 / DECIDED §7-Q4 — runtime-reserved
-                    // Ch07 L0+ commands (HELP/INFO/QUIT,
-                    // <svc>.props.{get,list,describe}) are serviced
-                    // PRE-dispatch. An author `on HELP do` /
-                    // `on <svc>.props.get do` must NOT shadow them, else
-                    // §9(d)/(e) conformance is silently breakable. Only
-                    // serve mode installs a ServeRuntime; plain
-                    // `run_source` owes no §9 conformance and falls
-                    // straight through to author handlers.
-                    //
-                    // SPEC 18 Phase 2 WS3-C.3 — `handle_reserved` is a
-                    // synchronous trait method (no `.await` here), so
-                    // borrowing `serve_runtime` and `handlers` across
-                    // the call is sound. The Rc-typed storage is for
-                    // C.5/C.7 symmetry, not because this path crosses
-                    // a yield point.
-                    // Correlation is computed BEFORE servicing so a reserved
-                    // command whose work is expensive (RELOAD re-reads + parses
-                    // the script) can skip it for an uncorrelated delivery —
-                    // a stray `emit RELOAD` is consumed and dropped, never a
-                    // parse on the pump thread (the same availability concern
-                    // the QUIT drop below documents).
-                    let is_request = ev
-                        .headers
-                        .get("type")
-                        .map(|t| t == "request")
-                        .unwrap_or(false);
-                    let reserved = {
-                        let g = self.globals.borrow();
-                        if let Some(rt) = g.serve_runtime.as_ref() {
-                            // Only HELP reads this list, so skip the doc scan
-                            // (and the per-command tuples) on the hot path of
-                            // every other inbound message. The "HELP" literal
-                            // MUST stay in lock-step with the HELP match arm
-                            // in MixServeRuntime::handle_reserved
-                            // (mix-shell/src/serve_runtime.rs) — if that
-                            // side ever gains an alias/case-fold, this gate
-                            // must match, or HELP replies silently lose every
-                            // author command. Locked by the integration test
-                            // event_pump_passes_handler_docs_to_reserved_help_only.
-                            let handler_cmds: Vec<(&str, Option<&str>)> = if ev.command == "HELP" {
-                                g.handlers
-                                    .iter()
-                                    .filter(|(cmd, _)| {
-                                        cmd.as_str() != TOPIC_FALLBACK
-                                            && !(rt.supports_native_workers()
-                                                && is_native_worker_event(cmd))
-                                    })
-                                    .map(|(cmd, entries)| {
-                                        // First documented handler wins.
-                                        let doc = entries.iter().find_map(|e| e.doc.as_deref());
-                                        (cmd.as_str(), doc)
-                                    })
-                                    .collect()
-                            } else {
-                                Vec::new()
-                            };
-                            rt.handle_reserved(
-                                &ev.command,
-                                ev.headers.get("args").map(|s| s.as_str()),
-                                &ev.body,
-                                &handler_cmds,
-                                is_request,
-                            )
-                        } else {
-                            None
+                Some(ev) => match self.try_handle_reserved(&ev).await {
+                    None => {
+                        self.dispatch_unreserved_event(ev).await?;
+                        if self.globals.borrow().handlers.is_empty() {
+                            break "handlers_drained";
                         }
-                    };
-
-                    if let Some(outcome) = reserved {
-                        // Answer the requester with correlation lifted
-                        // off the inbound headers (the same parts
-                        // run_handlers_for/reply() use). The correlation
-                        // key is `type=request` (the response is routed
-                        // back to the caller by `id` via noded's
-                        // pending_responses map; `from` is empty whenever
-                        // noded anonymized the caller — see
-                        // [`InvocationReplyHandle::from`]). A reserved command that is
-                        // not a request (a topic-delivered HELP/QUIT) is
-                        // logged and dropped — it is still *consumed*,
-                        // never handed to an author handler (reserved is
-                        // reserved).
-                        let from = ev.headers.get("from").cloned().unwrap_or_default();
-                        let id = ev.headers.get("id").cloned();
-                        if is_request {
-                            // WS3-C.5 clone-out: the Ref is dropped at end
-                            // of the `let` statement, well before the
-                            // await; the Rc keeps the handler alive across
-                            // the yield point.
-                            let bus_handler = self.globals.borrow().bus_handler.clone();
-                            match bus_handler {
-                                Some(h) => {
-                                    if let Err(e) = h
-                                        .reply_at(
-                                            ev.generation,
-                                            &from,
-                                            &ev.command,
-                                            id.as_deref(),
-                                            outcome.rc,
-                                            &outcome.body,
-                                        )
-                                        .await
-                                    {
-                                        tracing::error!(
-                                            command = %ev.command,
-                                            error = %e,
-                                            "serve: reserved-command reply failed"
-                                        );
-                                    }
-                                }
-                                None => tracing::error!(
-                                    command = %ev.command,
-                                    "serve: reserved command but no Bus handler to reply"
-                                ),
-                            }
-                            if outcome.quit {
-                                // SPEC 18 §3.5 — QUIT is not a no-op. The
-                                // rc:0 reply is already transmitted to a
-                                // *correlated* requester; break so the
-                                // serve entrypoint runs the shutdown path
-                                // (WS5 wires deregister-before-exit onto
-                                // this same break). Honoring `quit` is
-                                // gated on correlation: an uncorrelated /
-                                // topic-delivered QUIT cannot complete the
-                                // SPEC 02 §3 "reply rc:0 THEN disconnect"
-                                // handshake, so it is dropped (logged
-                                // below) WITHOUT shutting the daemon down —
-                                // a stray `emit QUIT` must not be an
-                                // availability footgun inside the WG trust
-                                // domain.
-                                break "quit";
-                            }
-                            if outcome.reload {
-                                // SPEC 18 hot-reload: the rc:0 reply is
-                                // transmitted; break with the reload flag
-                                // set so the serve driver runs the
-                                // load-beside-swap. Correlation-gated for
-                                // the same reason as QUIT.
-                                self.globals.borrow_mut().reload_requested = true;
-                                break "reload";
-                            }
-                        } else {
-                            tracing::warn!(
-                                command = %ev.command,
-                                "serve: reserved command arrived without request \
-                                 correlation (not type=request); dropped"
-                            );
-                        }
-                        continue;
                     }
-
-                    self.dispatch_event(ev).await?;
-                    if self.globals.borrow().handlers.is_empty() {
-                        break "handlers_drained";
-                    }
-                }
+                    Some(ReservedDispatch::Continue) => {}
+                    Some(ReservedDispatch::Stop(action)) => break self.finish_serve_action(action),
+                },
                 None => {
                     if self.globals.borrow().serve_runtime.is_none() && has_native_sources {
                         bus_closed = true;
@@ -7842,6 +7968,7 @@ impl Evaluator {
             let address_floor = self.ctx.address_stack.len();
             let prev_sync_self = self.ctx.sync_self_func.clone();
             let require_floor = self.ctx.require_stack.len();
+            let provide_floor = self.ctx.provides.as_ref().map(|stack| stack.depth());
 
             // Push a fresh scope frame, inject $event, run body, pop frame.
             // The frame isolates handler-local variables from the outer
@@ -7983,6 +8110,9 @@ impl Evaluator {
                     self.ctx.address_stack.truncate(address_floor);
                     self.ctx.sync_self_func = prev_sync_self;
                     self.ctx.require_stack.truncate(require_floor);
+                    if let Some(stack) = &self.ctx.provides {
+                        stack.rewind(provide_floor.unwrap_or_default());
+                    }
                 }
             }
 
@@ -11275,6 +11405,8 @@ impl Evaluator {
                     result
                 }
 
+                StmtKind::Provide { fakes, body } => self.exec_provide(fakes, body).await,
+
                 StmtKind::Emit {
                     target,
                     command,
@@ -11288,6 +11420,7 @@ impl Evaluator {
                     is_async,
                     body,
                 } => {
+                    self.refuse_inside_provide("on", "register the handler")?;
                     if self.globals.borrow().handlers_published {
                         return Err(MixError::structured(
                             "MANIFEST_SEALED",
@@ -12853,7 +12986,11 @@ impl Evaluator {
                         expr_vars(v, reads, dynamic);
                     }
                 }
-                StmtKind::Address { target, body } => {
+                StmtKind::Provide {
+                    fakes: target,
+                    body,
+                }
+                | StmtKind::Address { target, body } => {
                     expr_vars(target, reads, dynamic);
                     for st in body {
                         stmt_vars(st, reads, dynamic);
@@ -13260,7 +13397,11 @@ impl Evaluator {
                         expr_reads(v, ps, acc);
                     }
                 }
-                StmtKind::Address { target, body } => {
+                StmtKind::Provide {
+                    fakes: target,
+                    body,
+                }
+                | StmtKind::Address { target, body } => {
                     expr_reads(target, ps, acc);
                     for st in body {
                         stmt_walk(st, ps, nested, acc);
@@ -13445,6 +13586,7 @@ impl Evaluator {
                     | StmtKind::ForEach { body, .. }
                     | StmtKind::While { body, .. }
                     | StmtKind::Loop { body, .. }
+                    | StmtKind::Provide { body, .. }
                     | StmtKind::Address { body, .. } => list(body),
                     StmtKind::TryCatch {
                         try_body,
@@ -14661,6 +14803,14 @@ impl Evaluator {
                         self.check_builtin_args(name, &eval_args, true)?;
                     }
 
+                    // Ahead of every inline form and builtin below: inside a
+                    // `provide` block the call may be a fake, or refused.
+                    if self.ctx.provides.is_some()
+                        && let Some(value) = self.provide_call(name, &eval_args).await?
+                    {
+                        return Ok(value);
+                    }
+
                     if name == "task_start" {
                         self.check_capability(name)?;
                         self.check_builtin_arity(name, eval_args.len())?;
@@ -14695,7 +14845,7 @@ impl Evaluator {
                                 "task_start requires a registered async handler",
                             ));
                         }
-                        self.dispatch_event(IncomingEvent {
+                        self.dispatch_unreserved_event(IncomingEvent {
                             caller: None,
                             generation: 0,
                             command: command.clone(),
@@ -14852,7 +15002,7 @@ impl Evaluator {
                             // SPEC 18 Phase 2 WS3-C.7d/C.7e — inside a
                             // held dispatch admission (writer OR any
                             // reader), sleep is a plain timer. The
-                            // select!→dispatch_event arm below would
+                            // event-taking sleep would
                             // deadlock on the writer permit a Class S
                             // body holds for its full duration, and
                             // would bypass the single-pump invariant
@@ -14884,126 +15034,7 @@ impl Evaluator {
                                 return Ok(Value::Nil);
                             }
 
-                            // Yield-point path: capture deadline ONCE so handlers
-                            // that fire during the sleep don't extend its
-                            // duration. Deadline-based (not duration-based) is
-                            // correct for producer loops — the cadence holds
-                            // even under handler load, and a handler that runs
-                            // longer than the remaining time causes the next
-                            // iteration to exit immediately (logged below).
-                            let deadline = tokio::time::Instant::now() + duration;
-                            let mut transport_closed = false;
-
-                            // Carry the outcome past the receive futures so
-                            // dispatch starts after the receiver is released.
-                            enum SleepOutcome {
-                                Deadline,
-                                Event(BusArrival),
-                            }
-
-                            loop {
-                                let now = tokio::time::Instant::now();
-                                if now >= deadline {
-                                    // Deadline reached (possibly already passed
-                                    // if the previous iteration's handler ran
-                                    // long). Log overshoot when it's meaningful.
-                                    // TODO: the 10ms absolute threshold is a
-                                    // first cut. Reconsider with a ratio-based
-                                    // policy (e.g. overshoot > duration * 0.05,
-                                    // or absolute > 100ms) after observing
-                                    // sysmon in production — ratio-based catches
-                                    // both "tiny sleep degraded a lot" and "big
-                                    // sleep degraded noticeably" without a
-                                    // single absolute number dominating both.
-                                    let overshoot = now.saturating_duration_since(deadline);
-                                    if overshoot > std::time::Duration::from_millis(10) {
-                                        tracing::debug!(
-                                            overshoot_ms = overshoot.as_millis() as u64,
-                                            "sleep deadline passed on re-entry (handler ran longer than remaining)"
-                                        );
-                                    }
-                                    return Ok(Value::Nil);
-                                }
-
-                                let bus_receive = if transport_closed {
-                                    None
-                                } else {
-                                    self.bus_receive()
-                                };
-                                let native = self.globals.borrow().native_events.queue.clone();
-                                let families = {
-                                    let g = self.globals.borrow();
-                                    crate::native_events::Families {
-                                        timers: g.handlers.contains_key("timer.tick"),
-                                        processes: [
-                                            "proc.line",
-                                            "proc.overflow",
-                                            "proc.watch_exited",
-                                        ]
-                                        .iter()
-                                        .any(|name| g.handlers.contains_key(*name)),
-                                        filesystem: g.handlers.contains_key("fs.changed"),
-                                        children: g.handlers.contains_key("proc.exited"),
-                                        net: g.handlers.contains_key("net.changed")
-                                            || g.handlers.contains_key("uevent.received"),
-                                        audio: g.handlers.contains_key("audio.changed"),
-                                        // Socket commands are caller-chosen, so
-                                        // the family gate is source presence
-                                        // (a live reader or undelivered
-                                        // records), not a handler-name lookup.
-                                        sockets: {
-                                            #[cfg(feature = "ws")]
-                                            {
-                                                !g.native_events.sockets.is_empty()
-                                            }
-                                            #[cfg(not(feature = "ws"))]
-                                            {
-                                                false
-                                            }
-                                        },
-                                    }
-                                };
-                                let outcome: SleepOutcome = tokio::select! {
-                                    _ = tokio::time::sleep_until(deadline) => SleepOutcome::Deadline,
-                                    event = native.next_selected(None, families), if families.any() => SleepOutcome::Event(BusArrival::Incoming(Some(event?))),
-                                    event = async {
-                                        match bus_receive {
-                                            Some(receive) => receive.await,
-                                            None => std::future::pending().await,
-                                        }
-                                    } => SleepOutcome::Event(event),
-                                };
-
-                                match outcome {
-                                    SleepOutcome::Deadline => return Ok(Value::Nil),
-                                    SleepOutcome::Event(BusArrival::AdmissionChanged) => continue,
-                                    SleepOutcome::Event(BusArrival::Incoming(Some(ev))) => {
-                                        // dispatch_event takes the scheduler
-                                        // admission guard, runs the handler
-                                        // body with $event injected,
-                                        // logs+swallows handler errors
-                                        // internally, and drains any reentrant
-                                        // events that accumulated during the
-                                        // handler's own yield points.
-                                        // The `?` is infallible today (handler
-                                        // errors are swallowed internally), but
-                                        // stays for future error-propagation
-                                        // paths — a future non-handler error
-                                        // in dispatch_event should surface at
-                                        // the sleep site, not be silently
-                                        // swallowed by `let _ = ...`.
-                                        self.dispatch_event(ev).await?;
-                                        // Loop re-enters select with same deadline.
-                                    }
-                                    SleepOutcome::Event(BusArrival::Incoming(None)) => {
-                                        // Disable only the closed transport arm.
-                                        // Native sources remain live until the
-                                        // original deadline, without a closed-
-                                        // receiver busy loop or an extended sleep.
-                                        transport_closed = true;
-                                    }
-                                }
-                            }
+                            return self.sleep_with_events(duration).await;
                         }
                     }
                     if name == "readline" {
@@ -16367,6 +16398,11 @@ impl Evaluator {
                     // before user functions: the AI helpers stay reachable,
                     // they just never shadow an export.
                     if let Some(ext_fn) = { self.globals.borrow().extensions.get(field).cloned() } {
+                        if self.ctx.provides.is_some()
+                            && let Some(value) = self.provide_call(field, &ufcs_args).await?
+                        {
+                            return Ok(value);
+                        }
                         let fut = ext_fn(ufcs_args);
                         return self.await_with_class_c_yield(fut).await?;
                     }
@@ -16966,7 +17002,7 @@ impl Evaluator {
         if name == "has_builtin"
             && args.len() == 1
             && let Value::String(target) = &args[0]
-            && self.check_capability(target).is_err()
+            && self.check_policy(target).is_err()
         {
             return Ok(Some(Value::Bool(false)));
         }
@@ -16978,7 +17014,256 @@ impl Evaluator {
         self.call_policy_builtin("exec_argv", args)
     }
 
+    /// `provide MAP … end`. The rules are in `crate::provide`.
+    #[inline(never)]
+    fn exec_provide<'a>(
+        &'a mut self,
+        fakes: &'a Expr,
+        body: &'a [Stmt],
+    ) -> Pin<Box<dyn Future<Output = MixResult<Value>> + 'a>> {
+        Box::pin(async move {
+            self.check_provide_allowed()?;
+            let fakes = self.eval_expr(fakes).await?;
+            let layer = self.provide_layer(&fakes)?;
+            let stack = Rc::clone(self.ctx.provides.get_or_insert_with(Default::default));
+            let restore = stack.open(layer);
+            let result = self.execute_block(body).await;
+            let refusal = stack.take_refusal();
+            drop(restore);
+            if stack.is_empty() {
+                self.ctx.provides = None;
+            }
+            crate::provide::settle(result, refusal)
+        })
+    }
+
+    /// An error that says the test missed something. The code under test may
+    /// catch it, so the block that caused it (`owner`, its depth) keeps it too
+    /// and raises it when it ends.
+    fn provide_refusal(&self, owner: Option<usize>, code: &str, msg: String) -> MixError {
+        let error = self.coded_err(code, msg);
+        if let Some(stack) = &self.ctx.provides {
+            stack.note_refusal(owner, &error);
+        }
+        error
+    }
+
+    /// Tests only: `--serve`, a host policy and a file that is not a test
+    /// all refuse a `provide` block, before its map is evaluated.
+    fn check_provide_allowed(&self) -> MixResult<()> {
+        let globals = self.globals.borrow();
+        let refusal = if globals.serve_runtime.is_some() {
+            "provide is for tests, and can't run under --serve (see: mix man provide)".to_string()
+        } else if globals.capability_policy.is_some() {
+            "provide is for tests, and can't run under a capability policy (see: mix man provide)"
+                .to_string()
+        } else {
+            // A handler carries the file that defined it. One without a file
+            // came from the prompt, `mix -c` or stdin: the entry script answers.
+            let file = self
+                .ctx
+                .current_file
+                .as_deref()
+                .or(globals.entry_script.as_deref());
+            if crate::provide::is_test_file(file, globals.start_dir.as_deref()) {
+                return Ok(());
+            }
+            crate::provide::not_a_test(file.unwrap_or_default())
+        };
+        drop(globals);
+        Err(self.coded_err("PROVIDE_TEST_ONLY", refusal))
+    }
+
+    /// Check the whole map before the body runs.
+    fn provide_layer(&self, fakes: &Value) -> MixResult<crate::provide::Layer> {
+        use crate::provide::{Entry, EntryFault, EntryShape};
+        let Value::Map(fakes) = fakes else {
+            return Err(
+                self.coded_err("PROVIDE_NAME", crate::provide::not_a_map(fakes.type_name()))
+            );
+        };
+        let mut entries = IndexMap::new();
+        for (name, value) in fakes.iter() {
+            let (shape, entry) = match value {
+                Value::Function(func) => {
+                    let (min, max) = crate::scope::param_arity(&func.params);
+                    (EntryShape::Fake(min, max), Entry::Fake(Rc::clone(func)))
+                }
+                Value::String(s) if s == "real" => (EntryShape::Real, Entry::Real),
+                Value::String(s) => (EntryShape::Text(s), Entry::Real),
+                other => (EntryShape::Other(other.type_name()), Entry::Real),
+            };
+            crate::provide::check_entry(name, &shape, self.is_extension(name)).map_err(
+                |fault| match fault {
+                    EntryFault::Name(msg) => self.coded_err("PROVIDE_NAME", msg),
+                    EntryFault::Arity(msg) => self.coded_err("PROVIDE_ARITY", msg),
+                },
+            )?;
+            entries.insert(name.clone(), entry);
+        }
+        Ok(crate::provide::Layer::new(entries))
+    }
+
+    /// A name only the host's extension table answers for.
+    fn is_extension(&self, name: &str) -> bool {
+        !builtins::is_reserved_callable(name) && self.globals.borrow().extensions.contains_key(name)
+    }
+
+    /// One call inside an open `provide` block: the fake's value, `None` for
+    /// "carry on with the real thing", or the refusal.
+    #[inline(never)]
+    fn provide_call<'a>(
+        &'a mut self,
+        name: &'a str,
+        args: &'a [Value],
+    ) -> Pin<Box<dyn Future<Output = MixResult<Option<Value>>> + 'a>> {
+        use crate::provide::Verdict;
+        Box::pin(async move {
+            let Some(stack) = self.ctx.provides.clone() else {
+                return Ok(None);
+            };
+            let found = match stack.decide(name, name, Some(args), self.is_extension(name)) {
+                Verdict::Real => return Ok(None),
+                Verdict::Refused(owner, msg) => {
+                    return Err(self.provide_refusal(owner, "PROVIDE_UNFAKED", msg));
+                }
+                // `publish` or the clipboard, answered by the fake `send`:
+                // the builtin checks its arguments and makes the message,
+                // then hands it over in `provided_send`.
+                Verdict::Fake(found) if found.key != name => return Ok(None),
+                Verdict::Fake(found) => found,
+            };
+            // The real builtin would have checked these itself; the fake
+            // must not let a bad call pass, whatever the arity mode.
+            self.check_builtin_arity(name, args.len())?;
+            self.check_builtin_args(name, args, false)?;
+            if let Some(msg) = crate::provide::reserved_bus_count_fault(name, args.len()) {
+                return Err(self.coded_err("ARITY_MISMATCH", msg));
+            }
+            let (min, max) = crate::scope::param_arity(&found.func.params);
+            if let Some(msg) = crate::provide::count_fault(name, args.len(), min, max) {
+                return Err(self.provide_refusal(Some(found.depth), "PROVIDE_ARITY", msg));
+            }
+            let _running = stack.enter_fake(&found);
+            self.call_function(&found.func, args).await.map(Some)
+        })
+    }
+
+    /// Whether a `provide` block is open. A cancelled one can leave its empty
+    /// stack behind.
+    fn inside_provide(&self) -> bool {
+        self.ctx
+            .provides
+            .as_ref()
+            .is_some_and(|stack| !stack.is_empty())
+    }
+
+    /// The one place where a prepared Bus message can go to a fake: `send`,
+    /// `address` lines, `emit`, `publish` and the clipboard. Called ahead of
+    /// each route's "no Bus here" check, so a test needs no Bus. `None`: carry
+    /// on with the real thing. An error raised by the fake is the test's own
+    /// failure, never a failed send.
+    async fn provided_send(
+        &mut self,
+        route: &str,
+        target: &str,
+        command: &str,
+        args: &Value,
+    ) -> MixResult<Option<(i32, Value, Value)>> {
+        // Every real message passes here, so no future is made for one.
+        if !self.inside_provide() {
+            return Ok(None);
+        }
+        self.answer_send(route, target, command, args).await
+    }
+
+    /// [`Self::provided_send`] inside a block.
+    #[inline(never)]
+    fn answer_send<'a>(
+        &'a mut self,
+        route: &'a str,
+        target: &'a str,
+        command: &'a str,
+        args: &'a Value,
+    ) -> BusFuture<'a, MixResult<Option<(i32, Value, Value)>>> {
+        use crate::provide::Verdict;
+        Box::pin(async move {
+            let Some(stack) = self.ctx.provides.clone() else {
+                return Ok(None);
+            };
+            let found = match stack.decide(route, route, None, false) {
+                Verdict::Real => return Ok(None),
+                Verdict::Refused(owner, msg) => {
+                    return Err(self.provide_refusal(owner, "PROVIDE_UNFAKED", msg));
+                }
+                Verdict::Fake(found) => found,
+            };
+            let message = [
+                Value::String(target.to_string()),
+                Value::String(command.to_string()),
+                args.clone(),
+            ];
+            let _running = stack.enter_fake(&found);
+            let answer = self.call_function(&found.func, &message).await?;
+            if route == "emit" {
+                return Ok(Some((RC_OK, Value::Nil, Value::Nil)));
+            }
+            crate::provide::read_answer(&answer)
+                .map(Some)
+                .map_err(|msg| self.provide_refusal(Some(found.depth), "PROVIDE_REPLY", msg))
+        })
+    }
+
+    /// The backstop behind [`Self::provide_call`]: every real route passes a
+    /// capability gate, and the gate refuses what an open block closed. A
+    /// faked name that still gets here took a route that can't run a fake,
+    /// except the Bus messages on their way to [`Self::provided_send`].
+    #[inline(never)]
+    fn provide_guard(&self, name: &str, shown: &str) -> MixResult<()> {
+        use crate::provide::Verdict;
+        let Some(stack) = &self.ctx.provides else {
+            return Ok(());
+        };
+        let (owner, msg) = match stack.decide(name, shown, None, self.is_extension(name)) {
+            Verdict::Real => return Ok(()),
+            Verdict::Refused(owner, msg) => (owner, msg),
+            Verdict::Fake(found) if matches!(found.key.as_str(), "send" | "emit") => return Ok(()),
+            Verdict::Fake(found) => (
+                Some(found.depth),
+                format!(
+                    "{shown}: '{name}' is faked in this provide block, and this call can't reach \
+                     the fake (see: mix man provide)"
+                ),
+            ),
+        };
+        Err(self.provide_refusal(owner, "PROVIDE_UNFAKED", msg))
+    }
+
+    /// Work that must not start, or load, while fakes are in place: what it
+    /// leaves behind outlives the block.
+    fn refuse_inside_provide(&self, what: &str, instead: &str) -> MixResult<()> {
+        if !self.inside_provide() {
+            return Ok(());
+        }
+        Err(self.provide_refusal(
+            None,
+            "PROVIDE_UNFAKED",
+            format!(
+                "{what}: not inside a provide block; {instead} before the provide block \
+                 (see: mix man provide)"
+            ),
+        ))
+    }
+
     pub(crate) fn check_capability(&self, name: &str) -> MixResult<()> {
+        if self.ctx.provides.is_some() {
+            self.provide_guard(name, name)?;
+        }
+        self.check_policy(name)
+    }
+
+    /// The host's policy alone, without the open `provide` blocks.
+    fn check_policy(&self, name: &str) -> MixResult<()> {
         let policy = { self.globals.borrow().capability_policy.clone() };
         match policy {
             Some(p) => p.check_builtin(name).map_err(|reason| {
@@ -17004,6 +17289,14 @@ impl Evaluator {
         class: crate::builtins::CapabilityClass,
         what: &str,
     ) -> MixResult<()> {
+        if self.ctx.provides.is_some() {
+            let name = match what {
+                "$()" | "pipe" | "shell command" => "sh",
+                "address send" => "send",
+                other => other,
+            };
+            self.provide_guard(name, what)?;
+        }
         let policy = { self.globals.borrow().capability_policy.clone() };
         match policy {
             Some(p) => p.check_class(class).map_err(|reason| {
@@ -18055,6 +18348,11 @@ impl Evaluator {
         }
         let args_map = Value::map(map);
         self.check_collection_size(&args_map)?; // Knob D
+        if let Some((rc, result, reply)) =
+            self.provided_send("send", &target, name, &args_map).await?
+        {
+            return Ok(self.set_send_status(rc, result, reply));
+        }
         // SPEC 18 Phase 2 WS3-C.5 — clone-out before await.
         let handler_opt = self.globals.borrow().bus_handler.clone();
         let handler = match handler_opt {
@@ -18075,12 +18373,7 @@ impl Evaluator {
         // mapped to the rc bands, never aborts.
         let send_fut = handler.send_with_reply(&target, name, &args_map);
         match self.await_with_class_c_yield(send_fut).await? {
-            Ok((rc, result, reply)) => {
-                self.scope.update_or_set("rc", Value::Number(rc as f64));
-                self.scope.update_or_set("result", result.clone());
-                self.scope.update_or_set("reply", reply);
-                Ok(result)
-            }
+            Ok((rc, result, reply)) => Ok(self.set_send_status(rc, result, reply)),
             Err(e) => {
                 self.scope
                     .update_or_set("rc", Value::Number(RC_TRANSPORT as f64));
@@ -18349,6 +18642,15 @@ impl Evaluator {
         args_map.insert("body".to_string(), Value::String(frame));
         let args_value = Value::map(args_map);
 
+        // `$reply` is cleared here as it is below.
+        if let Some((rc, result, _)) = self
+            .provided_send("publish", "noded", "topic.publish", &args_value)
+            .await?
+        {
+            self.set_send_status(rc, result, Value::Nil);
+            return Ok(Value::Number(rc as f64));
+        }
+
         // Same degrade/transport contract as exec_send, without the
         // per-send timeout leg (publish is fire-to-broker; add a
         // timeout option if a real caller ever needs one).
@@ -18421,6 +18723,13 @@ impl Evaluator {
             // [`Self::eval_send_args_and_timeout`].
             let (timeout, args_map) = self.eval_send_args_and_timeout(args).await?;
 
+            if let Some((rc, result, reply)) = self
+                .provided_send("send", &target_str, &command_str, &args_map)
+                .await?
+            {
+                return Ok(self.set_send_status(rc, result, reply));
+            }
+
             // SPEC 18 Phase 2 WS3-C.5 — clone-out so the `Ref` is dropped
             // at end of the `let` statement, before any `.await`.
             let bus_handler = self.globals.borrow().bus_handler.clone();
@@ -18487,10 +18796,7 @@ impl Evaluator {
                     // error, or RC_UNAVAILABLE (-3) for its own no-broker
                     // degrade. Always numeric. `$reply` is the whole parsed
                     // reply body, success or refusal (0.92.0).
-                    self.scope.update_or_set("rc", Value::Number(rc as f64));
-                    self.scope.update_or_set("result", result.clone());
-                    self.scope.update_or_set("reply", reply);
-                    Ok(result)
+                    Ok(self.set_send_status(rc, result, reply))
                 }
                 Err(e) => {
                     // A route/handler existed but the transport failed (lost
@@ -18505,6 +18811,15 @@ impl Evaluator {
                 }
             }
         })
+    }
+
+    /// An answered send binds `$rc`, `$result` and `$reply`; its value is the
+    /// result.
+    fn set_send_status(&mut self, rc: i32, result: Value, reply: Value) -> Value {
+        self.scope.update_or_set("rc", Value::Number(rc as f64));
+        self.scope.update_or_set("result", result.clone());
+        self.scope.update_or_set("reply", reply);
+        result
     }
 
     /// SPEC 18 Phase 2 WS4 — single-pass evaluation of `send` args that
@@ -18611,6 +18926,13 @@ impl Evaluator {
                 });
             }
             let args_map = self.eval_send_args(args).await?;
+            if self
+                .provided_send("emit", &target_str, &command_str, &args_map)
+                .await?
+                .is_some()
+            {
+                return Ok(Value::Nil);
+            }
 
             // FIRE-AND-FORGET is non-fatal on EVERY delivery failure
             // (2026-07-02 audit, Codex-ruled): NO handler registered, a
@@ -18717,6 +19039,7 @@ impl Evaluator {
         if self.globals.borrow().included_files.contains(&key) {
             return Ok(Value::Nil);
         }
+        self.refuse_inside_provide(&format!("include \"{path}\""), "include the file")?;
         // The key is marked inside exec_file_in_scope ONLY once read+parse
         // succeed and just before the body runs — so a failed include is
         // retryable (not silently no-op'd), while a cyclic include (A→B→A)
@@ -18911,6 +19234,7 @@ impl Evaluator {
         if let Some(v) = cached {
             return Ok(v);
         }
+        self.refuse_inside_provide(&format!("require(\"{path}\")"), "require it")?;
         if self.ctx.require_stack.iter().any(|k| k == &key) {
             return Err(self.runtime_err(format!(
                 "require: circular module dependency: {} -> {}",

@@ -494,8 +494,8 @@ pub fn execute_command_list_outcome(
 /// `trap`, `eval`, `command`, `source`, `.`) stay shell-path commands:
 /// `FOO=bar export x || fallback` is a working shell line (semicolon_
 /// process pins it), and a bare `set -e` still fails visibly at 127
-/// instead of silently at 0. The builtin traps get their Mix forms with
-/// the shell-compatibility helpers (P7).
+/// instead of silently at 0. When a word in [`BASH_BUILTINS`] does not
+/// start, [`launch_error`] names its Mix form.
 const BASH_KEYWORDS: &[(&str, &str)] = &[
     ("for", "write `for $i = 1 to N … end`"),
     ("do", "drop it — blocks close with `end`"),
@@ -2112,8 +2112,36 @@ fn at_stage(segment: &PipeSegment, source: io::Error) -> io::Error {
     io::Error::new(source.kind(), StageError { program, source })
 }
 
+/// The bash builtins that people type out of habit, each with the Mix form of
+/// what they usually want. Not a refusal: a program of that name still runs.
+const BASH_BUILTINS: &[(&str, &str)] = &[
+    ("export", "for one program write `NAME=value program`"),
+    ("unset", "for one program write `env -u NAME program`"),
+    (
+        "set",
+        "to stop at the first failure join the commands with `&&`",
+    ),
+    (
+        "source",
+        "in Mix it is a statement, not for a list with programs; to only run a script write `mix FILE`",
+    ),
+    (
+        ".",
+        "to only run a script write `mix FILE`; `source FILE` is a Mix statement, not for a list with programs",
+    ),
+    ("local", "write `$name = value`"),
+    ("declare", "write `$name = value`"),
+    (
+        "readonly",
+        "Mix has no read-only variables; write `$name = value`",
+    ),
+    ("command", "to find a program: `print(which(\"NAME\"))`"),
+    ("type", "to find a program: `print(which(\"NAME\"))`"),
+];
+
 /// `PROGRAM: why` for a pipeline that did not start. An error that belongs to no
-/// one program names the first.
+/// one program names the first. A bash builtin that is not installed as a
+/// program is named as one, with its Mix form.
 pub fn launch_error(pipeline: &Pipeline, error: &io::Error) -> String {
     let program = error
         .get_ref()
@@ -2121,6 +2149,15 @@ pub fn launch_error(pipeline: &Pipeline, error: &io::Error) -> String {
         .map(|stage| stage.program.as_str())
         .or_else(|| pipeline.segments.first().map(|s| s.program.as_str()))
         .unwrap_or("command");
+    // Asked of PATH, not of the error: a program whose interpreter is missing
+    // gives the same "No such file".
+    if let Some((_, mix_form)) = BASH_BUILTINS.iter().find(|(name, _)| *name == program)
+        && !crate::shell::is_external_command(program)
+    {
+        return format!(
+            "{program}: {error}; `{program}` is a bash builtin, not a program: {mix_form}"
+        );
+    }
     format!("{program}: {error}")
 }
 

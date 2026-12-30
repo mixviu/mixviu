@@ -10,6 +10,34 @@ fn session($s)
   if contains(keys(($email_protocol_transport ?? {}).tokens ?? {}),$s.api) then $s.token=$email_protocol_transport.tokens[$s.api] end
   return $s
 end
+-- Every answer names the state of the session it was given under (RFC 8620, 3.4).
+fn note_state($reply)
+  global $email_protocol_transport
+  $state=$reply.sessionState
+  if type($state)!="string" or $state=="" or byte_length($state)>1024 then return end
+  $email_protocol_transport=$email_protocol_transport ?? {tokens:{},ambiguous:true}
+  $email_protocol_transport.state=$state
+end
+-- The session a job hands back. If an answer named another state than the one in hand, the
+-- server has changed what it offers: read the session again, once for each new state.
+-- Not after a write: that one is done and must not wait. The next read does it.
+fn receipt($e,$s)
+  $s=session($s)
+  $state=($email_protocol_transport ?? {}).state
+  if $state==nil or $email_protocol_transport.wrote==true or contains([$s.seen_state,($s.raw ?? {}).state],$state) then return $s end
+  if ($s.retry_at ?? 0)>monotonic() then return $s end
+  try
+    $fresh=opened($e,session_answer($e,$s.token),$s.token)
+    -- Another account under the same sign-in needs a new connection, not a new session.
+    if $fresh.account==$s.account then $s=$fresh end
+    $s.seen_state=$state
+  catch $ignored
+    -- The answer in hand still counts. An answer after a minute's pause tries again, so a
+    -- session page that hangs does not hold up every read.
+    $s.retry_at=monotonic()+60
+  end
+  return $s
+end
 fn ambiguous()
   return ($email_protocol_transport ?? {}).ambiguous ?? true
 end
@@ -105,9 +133,14 @@ fn exchange($e)
   elif not contains([404,405],$issued.status) then raise(status_code($issued.status),"Token exchange HTTP "..to_string($issued.status)) end
   return $token
 end
+fn session_url($e)=rtrim($e.url,"/").."/.well-known/jmap"
+-- A finished answer waits for this one, so it gets less time than a request of its own.
+fn session_answer($e,$token)=viu_http(merge(request($e,session_url($e),"GET","",$token),{timeout:15}))
 fn connect($e)
-  $base=rtrim($e.url,"/");$token=exchange($e)
-  $r=http_read($e,$base.."/.well-known/jmap","GET","",$token)
+  $token=exchange($e)
+  return opened($e,http_read($e,session_url($e),"GET","",$token),$token)
+end
+fn opened($e,$r,$token)
   if $r.status!=200 then raise(status_code($r.status),"Session HTTP "..to_string($r.status)) end
   $s=json_parse($r.body)
   for $key in ["apiUrl","uploadUrl","downloadUrl"]
@@ -123,6 +156,7 @@ fn post($e,$s,$body,$read=false)
   global $email_protocol_transport
   $email_protocol_transport=$email_protocol_transport ?? {tokens:{},ambiguous:true}
   $email_protocol_transport.ambiguous=true;$s=session($s)
+  if not $read then $email_protocol_transport.wrote=true end
   $r=if $read then http_read($e,$s.api,"POST",$body,$s.token) else http($e,$s.api,"POST",$body,$s.token) end
   if $r.status==401 and $s.token!=nil then
     try $token=exchange($e)
@@ -144,7 +178,7 @@ fn call($e,$s,$method,$args,$transport=nil)
   $packet={using:$s.using,methodCalls:[[$method,$args,"c0"]]}
   $r=if $transport==nil then post($e,$s,json_encode($packet),re_match($method,"/(get|query)$")) else $transport($packet) end
   if $r.status!=200 then raise(status_code($r.status),"JMAP HTTP "..to_string($r.status)) end
-  $reply=json_parse($r.body)
+  $reply=json_parse($r.body);note_state($reply)
   if type($reply.methodResponses)!="list" or len($reply.methodResponses)!=1 then raise("SERVER","Invalid JMAP response count") end
   $v=$reply.methodResponses[0]
   if len($v)!=3 or $v[2]!="c0" or type($v[1])!="map" then raise("SERVER","Invalid JMAP response identity") end
@@ -162,7 +196,8 @@ fn chained($e,$s,$kind,$query)
   $calls=[[$kind.."/query",$query,"q0"],[$kind.."/get",$get,"g0"]]
   $r=post($e,$s,json_encode({using:$s.using,methodCalls:$calls}),true)
   if $r.status!=200 then raise(status_code($r.status),"JMAP HTTP "..to_string($r.status)) end
-  $response=json_parse($r.body).methodResponses
+  $reply=json_parse($r.body);note_state($reply)
+  $response=$reply.methodResponses
   if type($response)!="list" or len($response)!=2 then raise("SERVER","Invalid JMAP response count") end
   for $i=0 to 1
     $reply=$response[$i]

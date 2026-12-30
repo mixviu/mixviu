@@ -147,9 +147,17 @@ pub fn pair_style(theme: &Theme) -> Style {
         &mut style.visuals.widgets.active,
         &mut style.visuals.widgets.open,
     ] {
-        widget.bg_stroke.width = tokens.hairline_width as f32;
+        // A control is marked by its fill; high contrast adds the outline.
+        widget.bg_stroke.width = if theme.contrast() == design::Contrast::High {
+            tokens.hairline_width as f32
+        } else {
+            0.0
+        };
     }
     style.visuals.window_stroke.width = tokens.hairline_width as f32;
+    // Regions are told apart by space, weight and fill, never by a rule. The
+    // colour stays for the few painters that need it (chart grids).
+    style.visuals.widgets.noninteractive.bg_stroke.width = 0.0;
     style
 }
 

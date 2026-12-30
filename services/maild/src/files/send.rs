@@ -6,6 +6,7 @@ use super::*;
 use crate::mailstore::files::ChatFile;
 
 /// A file as a client names it in a send.
+#[derive(Clone)]
 pub(crate) struct Named {
     pub hash: String,
     pub name: String,

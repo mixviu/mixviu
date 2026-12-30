@@ -13,7 +13,7 @@ pub struct PaneView {
     pub rect: Rectangle<i32, Physical>,
 }
 /// World-facing compositor surface operations. No typed programs or toolkit values.
-pub trait UiSurfaces: crate::capture::CaptureUi {
+pub trait UiSurfaces {
     fn allocate_id(&mut self) -> HandleId;
     fn gpu(&self) -> Arc<WgpuGlContext>;
     fn instance_scale(&self) -> f32;
@@ -126,7 +126,6 @@ pub trait UiSurfaces: crate::capture::CaptureUi {
     fn is_visible(&self, id: HandleId) -> bool;
     fn set_visible_by_id(&mut self, id: HandleId, visible: bool) -> bool;
     fn retain_backing_by_id(&mut self, id: HandleId, retain: bool) -> bool;
-    fn set_output_affinity_by_id(&mut self, id: HandleId, output: Option<String>) -> bool;
     fn output_affinity(&self, id: HandleId) -> Option<String>;
     fn set_opaque_occluder_by_id(&mut self, id: HandleId, opaque: bool) -> bool;
     fn is_passthrough(&self, id: HandleId) -> bool;

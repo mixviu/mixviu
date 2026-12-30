@@ -32,7 +32,7 @@ on job.run
       if $r.rc==0 and $r.body.mailbox!=nil then
         $r.body.mailbox=$chat_view.mailboxes([$r.body.mailbox],$s)[0]
       end
-      reply(0,json_encode(merge($r,{session:$protocol.session($s)})));return
+      reply(0,json_encode(merge($r,{session:$protocol.receipt($e,$s)})));return
     elif $command=="chat.pane" then
       if $p.focus_guard!=nil then
         send $p.focus_guard.comp "comp.windows.list" body={} timeout=1
@@ -42,13 +42,13 @@ on job.run
         end
       end
       $r=$chat_wire.execute($e,$s,$p.request.op,$p.request.args)
-      reply(0,json_encode(merge($r,{session:$protocol.session($s)})));return
+      reply(0,json_encode(merge($r,{session:$protocol.receipt($e,$s)})));return
     end
     if starts_with($command,"chat.file.") then
       reply(0,json_encode($chat_files.execute($e,$s,$command,$p)));return
     end
     if $command=="email.send" then
-      $sent=$sending.execute($e,$s,$p);reply(0,json_encode(merge($sent,{session:$protocol.session($s)})));return
+      $sent=$sending.execute($e,$s,$p);reply(0,json_encode(merge($sent,{session:$protocol.receipt($e,$s)})));return
     end
     if $command=="email.preview" then
       try
@@ -70,7 +70,7 @@ on job.run
         $query=$protocol.list_query($s,merge($p,{limit:$limit}))
         $query[$chat_wire.capability()]={show:"mail"}
         $q=$chat_wire.execute($e,$s,"query",$query)
-        reply(0,json_encode(merge($q,{session:$protocol.session($s)})));return
+        reply(0,json_encode(merge($q,{session:$protocol.receipt($e,$s)})));return
       end
       $answer=$protocol.call($e,$s,"Email/query",{filter:{inMailbox:$p.mailbox},sort:[{property:$p.sort,isAscending:$p.ascending}],position:$p.offset,limit:$limit,calculateTotal:true})
       if type($answer.ids)!="list" or len($answer.ids)>$limit or type($answer.total)!="number" or $answer.total<0 or any($answer.ids,fn($id)=type($id)!="string" or $id=="") then raise("SERVER","Invalid query identities") end
@@ -84,7 +84,7 @@ on job.run
       else $p.mailbox=$arg.required($p,"mailbox") end
       if $p.chat_show!=nil then
         $mixed=$chat_view.fetch_list($e,$s,$p)
-        reply(0,json_encode(merge($mixed,{session:$protocol.session($s)})));return
+        reply(0,json_encode(merge($mixed,{session:$protocol.receipt($e,$s)})));return
       end
       $answer=$protocol.list($e,$s,$p)
     elif contains(["email.get","email.open","email.reply","email.forward"],$command) then $answer=$protocol.get($e,$s,$p.id)
@@ -100,7 +100,7 @@ on job.run
     elif contains(["email.mailbox.create","email.mailbox.rename","email.mailbox.delete"],$command) then $answer=$protocol.mailbox_write($e,$s,$command,$p)
     elif contains(["email.calendars","email.events","email.event.get","email.event.create","email.event.update","email.event.delete","contacts.books","email.contact.create","email.contact.update","email.contact.delete","email.group.create","email.group.update","email.group.delete"],$command) then $answer=$pim.dispatch($e,$s,$command,$p)
     else raise("UNKNOWN_COMMAND","Unknown Email command") end
-    reply(0,json_encode({rc:0,body:$answer,session:$protocol.session($s)}))
+    reply(0,json_encode({rc:0,body:$answer,session:$protocol.receipt($e,$s)}))
   catch $message,$error
     $code=if contains(["UNKNOWN_ACCOUNT","NO_PASSWORD","NOT_FOUND","INVALID_ARGUMENT","SETTINGS","SECRETS","REFUSED","UNAVAILABLE","CONFLICT","OUTCOME_UNKNOWN"],$error.code) then $error.code else "SERVER" end
     $refused={error_code:$code,message:$message}

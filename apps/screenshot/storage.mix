@@ -56,19 +56,39 @@ fn forget_capture($root,$path)
     catch $message end
   end
 end
-fn prune($root)
-  $files=[]
-  for $name in ls($root)
-    $p=path_join($root,$name)
-    if raw_capture($root,$p) then
+-- Paths are newest first. An active file can age out of the list, but its
+-- owner must release it before it can be removed.
+fn retained($paths,$protected=[])
+  $kept=[];$since=time()-604800
+  for $p in $paths
+    try
       $m=stat($p,{follow_symlinks:false})
-      if $m.is_file and not $m.is_symlink then push($files,{path:$p,mtime:$m.mtime}) end
+      if $m.is_file and not $m.is_symlink then
+        if len($kept)<20 and $m.mtime>=$since then push($kept,$p)
+        elif not contains($protected,$p) then remove($p) end
+      end
+    catch $message end
+  end
+  return $kept
+end
+-- At startup include previews left by a crash. During use, consider only
+-- known drops so a render being published cannot be swept up.
+fn prune($root)
+  for $prefix in ["capture-","preview-"]
+    $files=[]
+    for $name in ls($root)
+      if starts_with($name,$prefix) and ends_with($name,".png") then
+        $p=path_join($root,$name)
+        try
+          $m=stat($p,{follow_symlinks:false})
+          if $m.is_file and not $m.is_symlink then push($files,{path:$p,mtime:$m.mtime+$m.mtime_nsec/1000000000}) end
+        catch $message end
+      end
     end
+    $files=reverse(sort_by($files,fn($f)=$f.mtime))
+    $kept=retained(map($files,fn($f)=$f.path))
   end
-  $files=reverse(sort_by($files,fn($f)=$f.mtime))
-  for $i=0 to len($files)-1
-    if $i>=20 or $files[$i].mtime<time()-604800 then forget_capture($root,$files[$i].path) end
-  end
+  return $kept
 end
 fn recent($state,$limit)
   $records=[]

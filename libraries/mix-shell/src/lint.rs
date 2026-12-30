@@ -134,6 +134,7 @@ pub fn run_lint(args: &[String], version: &str) -> i32 {
     let mut functions: Vec<FunctionDeclaration> = Vec::new();
     let mut needs: Vec<FunctionNeeds> = Vec::new();
     let mut strict_data_files: Vec<String> = Vec::new();
+    let mut scene_files: Vec<&String> = Vec::new();
     for file in &files {
         let source = if file == "-" {
             let mut buf = String::new();
@@ -196,7 +197,12 @@ pub fn run_lint(args: &[String], version: &str) -> i32 {
                 functions.extend(analysis.functions);
                 needs.extend(analysis.needs);
             }
-            Ok(LintOutcome::StrictData) => strict_data_files.push(file.clone()),
+            Ok(LintOutcome::StrictData) => {
+                strict_data_files.push(file.clone());
+                if amp_strict_data(&source).is_some() {
+                    scene_files.push(file);
+                }
+            }
             Err(diag) => all_diags.push(*diag),
         }
     }
@@ -233,7 +239,13 @@ pub fn run_lint(args: &[String], version: &str) -> i32 {
     match format {
         Format::Human => {
             for file in &strict_data_files {
-                println!("{file}: validated as strict data (not as a script)");
+                // Mix does not know the widgets, so it says what it left out.
+                let left_out = if scene_files.contains(&file) {
+                    "; widgets and ports were not checked"
+                } else {
+                    ""
+                };
+                println!("{file}: validated as strict data (not as a script){left_out}");
             }
             for need in &needs {
                 let file = need.file.as_deref().unwrap_or("<input>");

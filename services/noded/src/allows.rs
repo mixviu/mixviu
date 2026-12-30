@@ -575,8 +575,12 @@ mod tests {
             Store::open(&directory.0, &[grant], |_| Some(MeshTransport::WsD2))
         };
         let peer = [
+            "maild.peer.change",
+            "maild.peer.consent",
+            "maild.peer.group",
             "maild.peer.hello",
             "maild.peer.line",
+            "maild.peer.list",
             "maild.peer.person",
             "maild.peer.withdraw",
         ];
@@ -588,6 +592,7 @@ mod tests {
             "maild.peer.",
             "maild.peer.lines",
             "maild.peer.line.more",
+            "maild.peer.group.more",
             "maild.peer.history",
         ] {
             assert!(open("maild", &[command], json!({})).is_err(), "{command}");

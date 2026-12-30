@@ -327,26 +327,29 @@ next: {widget:\"text\", text:\"Next row\"}\n```\n";
         scene.apply_appearance(crate::appearance::fixture("dark", scale));
         let ctx = egui::Context::default();
         scene.setup(&ctx);
-        let output = ctx.run_ui(Default::default(), |ui| scene.show(ui, &mut Vec::new()));
+        let mut output = ctx.run_ui(Default::default(), |ui| scene.show(ui, &mut Vec::new()));
+        // Left in place, it would turn a failed assertion into an abort.
+        output.textures_delta.clear();
         for (id, height, next) in [("single", single, "multi"), ("multi", multi, "next")] {
             let reserved = scene.layout.nodes[id];
             assert_eq!(reserved.height(), height, "{id} at {scale}");
+            // The window's own fill starts at the same corner and is painted first.
             let painted = output
                 .shapes
                 .iter()
+                .rev()
                 .find_map(|shape| match &shape.shape {
                     egui::Shape::Rect(rect)
-                        if rect.rect.min == reserved.min && rect.stroke.width > 0.0 =>
+                        if rect.rect.min == reserved.min && rect.fill != Color32::TRANSPARENT =>
                     {
                         Some(rect.rect)
                     }
                     _ => None,
                 })
-                .expect("field border was painted");
+                .expect("field fill was painted");
             assert_eq!(painted, reserved, "{id} at {scale}");
             assert!(painted.bottom() <= scene.layout.nodes[next].top());
         }
-        output.drop_without_applying_deltas();
     }
 }
 
@@ -1654,7 +1657,8 @@ fn long_toast_keeps_controls_visible_and_clickable() {
                 sink.lock().unwrap().push(handler.to_owned());
             }
         });
-        for id in ["t_close", "b0"] {
+        // The card itself is a target too, and its controls keep their clicks.
+        for id in ["t_close", "b0", "t_sum", "t_app"] {
             let at = rect_of(&rt, id).center();
             rt.queue_input(Input::PointerMoved { x: at.x, y: at.y });
             rt.tick();
@@ -1666,7 +1670,10 @@ fn long_toast_keeps_controls_visible_and_clickable() {
                 rt.tick();
             }
         }
-        assert_eq!(*seen.lock().unwrap(), ["toast.dismiss", "toast.press0"]);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            ["toast.dismiss", "toast.press0", "toast.open", "toast.open"]
+        );
     }
 }
 

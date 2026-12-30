@@ -147,18 +147,28 @@ check(len($requests) == 0)
 print("PASS a lookup answered after a cache reset fills nothing, and the next rebuild asks once")
 '
   $probe = $probe .. "\nfn read_notifications()" .. before(after($source, "fn read_notifications()"), "\nfn fetch_notes()") ..
+    replace_must("\nfn fetch_notes()" .. before(after($source, "\nfn fetch_notes()"), "\non notes.retry async\n"), "task_start(", "retry_task(") ..
+    "\nfn retry_woke($event)\n" .. replace_must(before(after($source, "\non notes.retry async\n"), "\nend\n"), "sleep($state.notes_delay)", "$_ = 0") .. "\nend" ..
     "\nfn notification_service_changed(" .. before(after($source, "fn notification_service_changed("), "\n-- ── the clock") ..
     "\nfn notification_event(" .. before(after($source, "fn notification_event("), "\non \"topic.*\"") .. '
 $NOTIFY = "notify"
-$lists = {count: 0, rows: [{id: 1}]}
+$lists = {count: 0, rows: [{id: 1}], fail: false, scheduled: 0}
+$tasks = []
+fn retry_task($name, $body)
+  global $tasks
+  $tasks = concat($tasks, [json_parse($body)])
+end
 fn list_fixture()
   $lists.count = $lists.count + 1
+  if $lists.fail then return {ok: false, value: nil} end
   return {ok: true, value: $lists.rows}
 end
 $r.call = fn($target, $verb, $args) = list_fixture()
 $runtime = require(' .. json_encode(realpath($dir .. "/../lib/runtime.mix")) .. ')
 $r.arrived = fn($a, $name) = $runtime.arrived($a, $name)
-fn schedule() end
+fn schedule()
+  $lists.scheduled = $lists.scheduled + 1
+end
 fn arm_notification_confirm() end
 fn service_seen($name) end
 fn deliver($seq, $command, $args)
@@ -186,6 +196,14 @@ check(read_notifications().ok and read_notifications().ok and snapshot().notes_c
 $lists.rows = [{id: 6}, {id: 7}]
 notification_service_back({gap: true, lost_count: 1}, true)
 check(read_notifications().ok and read_notifications().ok and snapshot().notes_count == 2 and $lists.count == 4)
+-- The panel had not seen notifyd, but the notice calls it old: the roster decides.
+$state.notes_retrying = true
+$state.notes_delay = 30
+notification_service_back({path: "services.registered", old: ["notify"], new: ["notify", "prefs"], reregistered: []})
+notification_service_changed(["prefs"], ["prefs"])
+check($state.notes_retrying and $state.notes_delay == 30)
+notification_service_changed(["prefs"], ["notify", "prefs"])
+check(not $state.notes_retrying and $state.notes_delay == 0.25 and $lists.count == 4)
 -- notifyd leaves, returns and is read; the next record is lost.
 notification_service_changed(["notify", "prefs"], ["prefs"])
 $state.notes_retrying = true
@@ -198,6 +216,28 @@ check(read_notifications().ok and $lists.count == 5)
 deliver(8, "notification.read", {id: 6, read: true})
 check($lists.count == 6)
 print("PASS notification count folds deltas, recovers a gap once and ignores roster churn")
+-- A failed read arms a retry; notifyd returns, and the read made at once fails
+-- too. The first retry then wakes while the second one still sleeps.
+$lists.fail = true
+$state.notify = $notifications.invalidate($state.notify)
+fetch_notes()
+check(len($tasks) == 1 and $state.notes_retrying)
+notification_service_changed(["prefs"], ["notify", "prefs"])
+check(not $state.notes_retrying and $state.notify.dirty)
+-- No read has come yet: the first one still asks for it.
+$lists.scheduled = 0
+retry_woke({headers: {}, args: $tasks[0]})
+check($lists.scheduled == 1 and not $state.notes_retrying and $state.notes_delay == 0.25)
+fetch_notes()
+check(len($tasks) == 2 and $state.notes_retrying and $state.notes_delay == 0.25)
+retry_woke({headers: {}, args: $tasks[0]})
+check($lists.scheduled == 1 and $state.notes_retrying and $state.notes_delay == 0.25)
+retry_woke({headers: {}, args: $tasks[1]})
+check(not $state.notes_retrying and $state.notes_delay == 0.5)
+$lists.fail = false
+fetch_notes()
+check(not $state.notify.dirty and $state.notes_delay == 0.25 and len($tasks) == 2)
+print("PASS a notification retry overtaken by a read made at once changes nothing when it wakes")
 '
   write_file($tmp .. "/probe.mix", $probe)
   $out = run_argv([env("MIX_TEST_MIX_EXE", "mix"), $tmp .. "/probe.mix"], {timeout:4})

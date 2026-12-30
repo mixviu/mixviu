@@ -17,7 +17,17 @@ pub fn generate_ndr(
 ) -> Result<Vec<u8>> {
     let now = Utc::now().to_rfc2822();
     let message_id = format!("<bounce-{}@{hostname}>", uuid::Uuid::new_v4());
-    let recipients_list = failed_recipients.join(", ");
+    let delivery = if failed_recipients.is_empty() {
+        "Your message could not be sent.".to_owned()
+    } else {
+        let recipients_list = failed_recipients.join(", ");
+        format!(
+            "I'm sorry to inform you that your message could not be delivered to\r\n\
+             one or more recipients:\r\n\
+             \r\n\
+             {recipients_list}"
+        )
+    };
     // `original_from` is the (attacker-influenceable) envelope sender —
     // raw from SMTP MAIL FROM or a JMAP submission envelope. Strip CR/LF
     // before it lands in the `To:` header, or it injects extra headers
@@ -28,10 +38,7 @@ pub fn generate_ndr(
     let body = format!(
         "This is the mail system at {hostname}.\r\n\
          \r\n\
-         I'm sorry to inform you that your message could not be delivered to\r\n\
-         one or more recipients:\r\n\
-         \r\n\
-         {recipients_list}\r\n\
+         {delivery}\r\n\
          \r\n\
          Error: {error}\r\n\
          \r\n\

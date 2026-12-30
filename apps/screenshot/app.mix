@@ -49,6 +49,12 @@ on viu.frame.close
   if $state.chooser!=nil then $state.ui.dialog=nil;$state.after=nil end
   $state=$op.request($state,{op:"quit"});$state=publish_model($state)
 end
+on viu.files.drag_started
+  $state=$events.drag_started($state,$event.args)
+end
+on viu.files.drag_ended
+  $state=$events.drag_ended($state,$event.args);$state=publish_model($state)
+end
 on viu.key
   $state=$events.key($state,$event.args);$state=publish_model($state)
 end
