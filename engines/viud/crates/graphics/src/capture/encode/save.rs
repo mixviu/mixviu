@@ -51,7 +51,7 @@ fn start_save(
     let input = temp.clone();
     let worker_complete = complete.clone();
     let worker = move || {
-        let result = copy_to_target(&input, &target, copy);
+        let result = copy_to_target(&input, &target, copy, File::sync_all);
         worker_complete(
             result
                 .map(|()| target)
@@ -70,6 +70,7 @@ fn copy_to_target(
     temp: &Path,
     target: &Path,
     copy: impl FnOnce(&Path, &mut File) -> io::Result<()>,
+    sync: impl FnOnce(&File) -> io::Result<()>,
 ) -> io::Result<()> {
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent)?;
@@ -77,6 +78,7 @@ fn copy_to_target(
     let partial = partial_file_path(target, "save");
     // Stopping the compositor during the copy can leave this partial behind.
     let mut file = File::create_new(&partial)?;
+    let _ = sync;
     let copied = copy(temp, &mut file);
     drop(file);
     if let Err(error) = copied.and_then(|()| fs::rename(&partial, target)) {
@@ -284,6 +286,27 @@ mod tests {
                 1 + usize::from(old_target.is_some())
             );
         }
+    }
+
+    #[test]
+    fn recording_save_sync_failure_preserves_source_and_target() {
+        let files = Recording::new();
+        fs::write(&files.target, b"older recording").unwrap();
+        let result = copy_to_target(
+            &files.temp,
+            &files.target,
+            copy_recording,
+            |partial| {
+                assert_eq!(partial.metadata().unwrap().len(), RECORDING.len() as u64);
+                assert_eq!(fs::read(&files.target).unwrap(), b"older recording");
+                assert_eq!(fs::read(&files.temp).unwrap(), RECORDING);
+                Err(io::Error::other("writeback failed"))
+            },
+        );
+        assert_eq!(result.unwrap_err().to_string(), "writeback failed");
+        assert_eq!(fs::read(&files.temp).unwrap(), RECORDING);
+        assert_eq!(fs::read(&files.target).unwrap(), b"older recording");
+        assert_eq!(fs::read_dir(&files.root).unwrap().count(), 2);
     }
 
     #[test]

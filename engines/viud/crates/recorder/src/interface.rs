@@ -19,10 +19,13 @@ pub mod render;
 
 use dispatcher::state::RedrawReason;
 use std::collections::HashSet;
+use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use smithay::backend::renderer::gles::GlesRenderer;
+use smithay::reexports::calloop::{LoopHandle, ping::{Ping, make_ping}};
 use smithay::utils::{Logical, Physical, Point, Rectangle, Size};
 use uuid::Uuid;
 use world::scene::layer::base::Layer;
@@ -719,9 +722,10 @@ fn teardown(state: &mut Loop) {
         } => {
             let _ = std::fs::remove_file(temp);
         }
-        CapturePhase::Encoding { job, lossless, .. } => {
+        CapturePhase::Encoding { job, lossless, target, .. } => {
             job.cancel(); // kills ffmpeg + deletes the partial output
             let _ = std::fs::remove_file(lossless);
+            release_save_target(state, &target);
         }
         _ => {}
     }
@@ -1147,44 +1151,162 @@ fn finish_video_save(state: &mut Loop, result: SaveResult) {
     }
 }
 
-/// One completion wake, using the same calloop ping as other viud workers.
-/// Calloop removes the source when the last ping handle drops.
+fn reserve_save_target(capture: &mut CaptureState, target: &Path) -> io::Result<()> {
+    // Parent paths can alias through symlinks or mounts. Reserve the filename
+    // across folders so checking for an overlap needs no filesystem lookup.
+    let name = target.file_name().ok_or_else(|| io::Error::other("the destination needs a filename"))?;
+    capture.saving_names.insert(name.to_owned());
+    Ok(())
+}
+
+fn release_save_target(state: &mut Loop, target: &Path) {
+    if let Some(name) = target.file_name() {
+        state
+            .inner
+            .kernel
+            .get_mut(&world::driver::capture::base::CAPTURE_MUT)
+            .saving_names
+            .remove(name);
+    }
+}
+
+struct WakeOnDrop(Ping);
+
+impl Drop for WakeOnDrop {
+    fn drop(&mut self) {
+    }
+}
+
+fn save_reply<D: 'static>(
+    handle: &LoopHandle<'static, D>,
+    temp: PathBuf,
+    mut receive: impl FnMut(SaveResult, &mut D) + 'static,
+) -> io::Result<impl Fn(SaveResult) + Clone + Send + 'static> {
+    let (ping, source) = make_ping()?;
+    let (tx, rx) = mpsc::channel();
+    // Drop the sender before signalling. A close-only ping would remove the
+    // source without calling us, so explicitly ping even when no result arrived.
+    let reply = Arc::new((tx, WakeOnDrop(ping)));
+    handle
+        .insert_source(source, move |(), _, data| {
+            let result = rx.try_recv().unwrap_or_else(|_| {
+                Err(SaveError {
+                    temp: temp.clone(),
+                    cause: io::Error::other("the save worker ended without a result"),
+                })
+            });
+            receive(result, data);
+        })
+        .map_err(io::Error::other)?;
+    Ok(move |result| {
+        let _ = reply.0.send(result);
+        reply.1.0.ping();
+    })
+}
+
+fn retire_lossless(
+    result: &SaveResult,
+    path: Option<&Path>,
+    unlink: impl FnOnce(&Path) -> io::Result<()> + Send + 'static,
+) {
+    if result.is_err() {
+        return;
+    }
+    let Some(path) = path else { return };
+    let _ = unlink(path);
+}
+
+#[test]
+fn recording_save_refuses_a_reserved_filename() {
+    let mut capture = CaptureState::idle();
+    let target = Path::new("/videos/capture.mp4");
+    reserve_save_target(&mut capture, target).unwrap();
+    for competing in [target, Path::new("/alias/capture.mp4")] {
+        let error = reserve_save_target(&mut capture, competing).unwrap_err();
+        assert_eq!(error.to_string(), "another save is using this filename");
+    }
+    reserve_save_target(&mut capture, Path::new("/videos/another.mp4")).unwrap();
+    capture.saving_names.remove(target.file_name().unwrap());
+    reserve_save_target(&mut capture, target).unwrap();
+}
+
+#[test]
+fn recording_save_reports_a_worker_that_exits_without_a_reply() {
+    use smithay::reexports::calloop::EventLoop;
+    let mut events = EventLoop::<Vec<SaveResult>>::try_new().unwrap();
+    let temp = PathBuf::from("/tmp/capture.mp4");
+    let complete = save_reply(&events.handle(), temp.clone(), |result, replies| {
+        replies.push(result);
+    }).unwrap();
+    let worker = std::thread::spawn(move || drop(complete));
+    worker.join().unwrap();
+
+    let mut replies = Vec::new();
+    events.dispatch(Duration::ZERO, &mut replies).unwrap();
+    assert_eq!(replies.len(), 1);
+    let error = replies.pop().unwrap().unwrap_err();
+    assert_eq!(error.temp, temp);
+    assert_eq!(error.cause.to_string(), "the save worker ended without a result");
+    events.dispatch(Duration::ZERO, &mut replies).unwrap();
+    assert!(replies.is_empty());
+
+    let target = PathBuf::from("/videos/capture.mp4");
+    let complete = save_reply(&events.handle(), temp, |result, replies| {
+        replies.push(result);
+    }).unwrap();
+    complete(Ok(target.clone()));
+    drop(complete);
+    events.dispatch(Duration::ZERO, &mut replies).unwrap();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies.pop().unwrap().unwrap(), target);
+    events.dispatch(Duration::ZERO, &mut replies).unwrap();
+    assert!(replies.is_empty());
+}
+
+#[test]
+fn recording_save_retires_the_lossless_original_on_a_worker_after_success() {
+    let caller = std::thread::current().id();
+    let original = PathBuf::from("/tmp/lossless.mp4");
+    let failed = Err(SaveError {
+        temp: original.clone(),
+        cause: io::Error::other("save failed"),
+    });
+    let (tx, rx) = mpsc::channel();
+    retire_lossless(&failed, Some(&original), {
+        let tx = tx.clone();
+        move |path| {
+            tx.send((path.to_owned(), std::thread::current().id())).unwrap();
+            Ok(())
+        }
+    });
+    retire_lossless(&Ok(PathBuf::from("/videos/capture.mp4")), Some(&original), move |path| {
+        tx.send((path.to_owned(), std::thread::current().id())).unwrap();
+        Ok(())
+    });
+    let (removed, worker) = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(removed, original);
+    assert_ne!(caller, worker);
+    assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Err(mpsc::RecvTimeoutError::Disconnected));
+}
+
 fn video_save_reply(
     state: &mut Loop,
     temp: &Path,
+    target: &Path,
     lossless: Option<PathBuf>,
 ) -> Option<impl Fn(SaveResult) + Clone + Send + 'static> {
-    use smithay::reexports::calloop::ping::make_ping;
-    let reply = (|| -> std::io::Result<_> {
-        let (ping, source) = make_ping()?;
-        let (tx, rx) = std::sync::mpsc::channel();
-        state
-            .loop_handle
-            .insert_source(source, move |(), _, state| {
-                if let Ok(result) = rx.try_recv() {
-                    finish_video_save(state, result);
-                }
-            })
-            .map_err(std::io::Error::other)?;
-        Ok(move |result: SaveResult| {
-            // Retain the original until the optimized file has been placed.
-            if result.is_ok()
-                && let Some(path) = &lossless
-                && let Err(error) = std::fs::remove_file(path)
-            {
-                warn!(
-                    "cannot remove original recording {}: {error}",
-                    path.display()
-                );
-            }
-            if tx.send(result).is_ok() {
-                ping.ping();
-            }
-        })
-    })();
+    let destination = target.to_owned();
+    let reply = save_reply(&state.loop_handle, temp.to_owned(), move |result, state| {
+        release_save_target(state, &destination);
+        finish_video_save(state, result);
+    });
     match reply {
-        Ok(complete) => Some(complete),
+        Ok(complete) => Some(move |result| {
+            retire_lossless(&result, lossless.as_deref(), |path| std::fs::remove_file(path));
+            complete(result);
+        }),
         Err(cause) => {
+            release_save_target(state, target);
             finish_video_save(
                 state,
                 Err(SaveError {
@@ -1199,7 +1321,7 @@ fn video_save_reply(
 
 fn save_video(state: &mut Loop, temp: PathBuf, target: PathBuf, lossless: Option<PathBuf>) {
     close_save_dialog(state);
-    if let Some(complete) = video_save_reply(state, &temp, lossless) {
+    if let Some(complete) = video_save_reply(state, &temp, &target, lossless) {
         save_recording(temp, target, complete);
     }
 }
@@ -1227,6 +1349,16 @@ fn commit_save(state: &mut Loop, renderer: &mut GlesRenderer, target: PathBuf) {
     };
     match pending {
         PendingSave::Image(frame) => {
+            let capture = state.inner.kernel.get_mut(&world::driver::capture::base::CAPTURE_MUT);
+            if target.file_name().is_some_and(|name| capture.saving_names.contains(name)) {
+                warn!("screenshot save failed: another save is using this filename");
+                capture.phase = CapturePhase::Saving {
+                    media: CaptureMedia::Screenshot,
+                    pending: PendingSave::Image(frame),
+                    saveas: None,
+                };
+                return;
+            }
             match save_png(&frame, &target) {
                 Ok(()) => info!("screenshot saved: {}", target.display()),
                 Err(e) => warn!("screenshot save failed: {e}"),
@@ -1234,13 +1366,19 @@ fn commit_save(state: &mut Loop, renderer: &mut GlesRenderer, target: PathBuf) {
             close_save_dialog(state);
         }
         PendingSave::Video(temp) => {
+            let capture = state.inner.kernel.get_mut(&world::driver::capture::base::CAPTURE_MUT);
+            if let Err(cause) = reserve_save_target(capture, &target) {
+                close_save_dialog(state);
+                finish_video_save(state, Err(SaveError { temp, cause }));
+                return;
+            }
             if auto || optimize_checked || cfr {
                 let codec = optimized_codec();
                 if auto {
                     // Background, no progress UI: writes a `.viud-encoding` partial
                     // and renames to `target` when done (lossless fallback on fail).
                     close_save_dialog(state);
-                    if let Some(complete) = video_save_reply(state, &temp, None) {
+                    if let Some(complete) = video_save_reply(state, &temp, &target, None) {
                         reencode_detached(
                             temp,
                             target,
@@ -1374,10 +1512,11 @@ fn poll_encoding(state: &mut Loop, renderer: &mut GlesRenderer) {
                 CapturePhase::Idle,
             );
             if let CapturePhase::Encoding {
-                lossless, output, ..
+                lossless, output, target, ..
             } = phase
             {
                 let _ = std::fs::remove_file(&output);
+                release_save_target(state, &target);
                 warn!("optimized encode failed — reverting to save (lossless kept)");
                 close_save_dialog(state);
                 respawn_save_dialog(state, renderer, lossless);
