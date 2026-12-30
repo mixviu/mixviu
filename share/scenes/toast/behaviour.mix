@@ -16,8 +16,9 @@ $ctx = $r.scene_context("toast")
 $NOTIFY = env("NOTIFY_SERVICE", "notify")
 $FLASH_S = 6
 -- flash: the passive notification on show and when it hides (time()).
+-- opened: the card that was clicked, until the panel has it, and when to forget it.
 $state = {ready: false, queued: false, sequence: 0, shown_id: 0, actions: [], visible: false,
-  panel_visible: false, flash: nil, snapshot: "", rendered: "", settle_until: 0, armed: nil, arm_token: 0}
+  panel_visible: false, flash: nil, opened: nil, snapshot: "", rendered: "", settle_until: 0, armed: nil, arm_token: 0}
 $state.notify = $notifications.empty()
 
 fn schedule()
@@ -105,7 +106,10 @@ fn refresh()
   if $sequence != $state.sequence then return $r.failure("superseded", "Panel changed during refresh") end
   $absorbed = $panel.ok and $panel.value.visible == true and $panel.value.target_fraction != 0 and $panel.value.page == "scene-notes"
   if $absorbed then $state.flash = nil end
-  $featured = if $absorbed and not $state.panel_visible then $state.shown_id else 0 end
+  -- The toast may have moved on while the panel opened: the clicked card wins.
+  $clicked = if $state.opened != nil and time() < $state.opened.until then $state.opened.id else $state.shown_id end
+  $featured = if $absorbed and not $state.panel_visible then $clicked else 0 end
+  if $absorbed then $state.opened = nil end
   if $absorbed != $state.panel_visible then disarm() end
   $state.panel_visible = $absorbed
   $choice = $absorbed ? nil : pick($notifications.ordered($state.notify), $state.flash, time())
@@ -317,7 +321,11 @@ fn open_notes($output = nil, $now = time())
   if $now < $state.settle_until then return {ok: true, rc: 0, value: {ignored: "settling"}} end
   $args = {name: "notes"}
   if $output != nil then $args.output = $output end
-  return $r.call($ctx.loader, "scenes.open", $args)
+  $id = $state.shown_id
+  $state.opened = {id: $id, until: $now + 5}
+  $out = $r.call($ctx.loader, "scenes.open", $args)
+  if not $out.ok and $state.opened != nil and $state.opened.id == $id then $state.opened = nil end
+  return $out
 end
 
 on toast.open async
@@ -372,6 +380,7 @@ on bus.connected
   if $event.args.generation == 1 and $state.ready then return end
   if $event.args.generation != 1 then $state.notify = $notifications.reconnect($state.notify) end
   disarm()
+  $state.opened = nil
   $state.shown_id = 0
   $state.visible = false
   $state.ready = false
