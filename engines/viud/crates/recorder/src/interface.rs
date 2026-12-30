@@ -1178,7 +1178,7 @@ impl Drop for WakeOnDrop {
 }
 
 fn save_reply<D: 'static>(
-    handle: &LoopHandle<'static, D>,
+    handle: LoopHandle<'static, D>,
     temp: PathBuf,
     mut receive: impl FnMut(SaveResult, &mut D) + 'static,
 ) -> io::Result<impl Fn(SaveResult) + Clone + Send + 'static> {
@@ -1235,7 +1235,7 @@ fn recording_save_reports_a_worker_that_exits_without_a_reply() {
     use smithay::reexports::calloop::EventLoop;
     let mut events = EventLoop::<Vec<SaveResult>>::try_new().unwrap();
     let temp = PathBuf::from("/tmp/capture.mp4");
-    let complete = save_reply(&events.handle(), temp.clone(), |result, replies| {
+    let complete = save_reply(events.handle(), temp.clone(), |result, replies| {
         replies.push(result);
     }).unwrap();
     let worker = std::thread::spawn(move || drop(complete));
@@ -1251,7 +1251,7 @@ fn recording_save_reports_a_worker_that_exits_without_a_reply() {
     assert!(replies.is_empty());
 
     let target = PathBuf::from("/videos/capture.mp4");
-    let complete = save_reply(&events.handle(), temp, |result, replies| {
+    let complete = save_reply(events.handle(), temp, |result, replies| {
         replies.push(result);
     }).unwrap();
     complete(Ok(target.clone()));
@@ -1296,7 +1296,7 @@ fn video_save_reply(
     lossless: Option<PathBuf>,
 ) -> Option<impl Fn(SaveResult) + Clone + Send + 'static> {
     let destination = target.to_owned();
-    let reply = save_reply(&state.loop_handle, temp.to_owned(), move |result, state| {
+    let reply = save_reply(state.loop_handle.clone(), temp.to_owned(), move |result, state| {
         release_save_target(state, &destination);
         finish_video_save(state, result);
     });
