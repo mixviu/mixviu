@@ -135,6 +135,22 @@ try
   write_file($scene,'root:{widget:"row",gap:"design.spacing_small",padding:"design.tool_margin"} sample:{widget:"text",size:24,color:"#abcdef"}')
   $r=cli("--check")
   verify($r.ok and contains($r.stdout,"improvement") and contains($r.stdout,"Regenerate"),"literal to token is an improvement")
+  -- A tree this large goes out to several processes; inventory() called from
+  -- this file stays in one, so the two can be compared.
+  fn many()
+    return run_argv([$mix,"tools/ci/scene_literals.mix","--baseline"],{cwd:$temp,timeout:60})
+  end
+  for $i=1 to 50
+    write_file($temp .. "/apps/a/part" .. to_string($i) .. ".mix",'root:{widget:"row",gap:' .. to_string($i) .. ',color:"#abcdef"}')
+  end
+  run_argv_must(["git","-C",$temp,"add","."])
+  verify(many().ok,"a large tree is scanned")
+  $split=json_parse(read_file($temp .. "/tools/ci/scene-literals-baseline.json"))
+  $alone=filter($s.inventory($temp,load_data($temp .. "/tools/ci/scene-literals.conf.mix").allow),fn($r)=$r.kind!="token")
+  verify(len($split)>100 and deep_eq($split,json_parse(json_encode($alone))),"several processes find what one finds")
+  write_file($temp .. "/apps/a/part7.mix",'root:{widget:"row",gap:7]')
+  $r=many()
+  verify($r.exit_code==1 and contains($r.stderr,"apps/a/part7.mix"),"a file that can't be read as a scene fails the scan and is named")
 finally
   remove_dir($temp)
 end
