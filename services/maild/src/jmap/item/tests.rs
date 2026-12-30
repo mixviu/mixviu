@@ -83,3 +83,42 @@ async fn index_ready_push_has_the_item_query_token_without_changed_events() {
     assert_eq!(changes["updated"], json!([]));
     assert_eq!(changes["destroyed"], json!([]));
 }
+
+#[tokio::test]
+async fn item_query_api_returns_the_foreign_account_hint_and_account_set_accepts_zone() {
+    use crate::jmap::{api, push_tests::{push_test_runtime, stream_account}, types::*};
+    use axum::{Json, extract::State, http::HeaderMap, response::IntoResponse};
+
+    let (_dir, built) = push_test_runtime().await;
+    let state = built.app_state;
+    let account = stream_account(&state, "owner@example.org");
+    let other = stream_account(&state, "other@example.org");
+    let token = "item-query-test-token";
+    crate::db::token::insert(&state.db.conn, account, &crate::auth::tokens::hash_token(token), None, 120)
+        .await.unwrap();
+    let mut headers = HeaderMap::new();
+    headers.insert("authorization", format!("Bearer {token}").parse().unwrap());
+    let response = api(
+        State(state), headers, Json(JmapRequest {
+            using: vec![CAPABILITY_CORE.into(), CAPABILITY_PIM.into()],
+            created_ids: None,
+            method_calls: vec![
+                MethodCall("Item/query".into(), json!({"accountId":other.to_string()}), "foreign".into()),
+                MethodCall("Account/set".into(), json!({"zone":"Australia/Brisbane"}), "zone".into()),
+                MethodCall("Account/get".into(), json!({}), "read".into()),
+                MethodCall("Item/query".into(), json!({"sides":["ahead"],"limit":0}), "own".into()),
+            ],
+        }),
+    ).await.into_response();
+    let bytes = axum::body::to_bytes(response.into_body(), 16_384).await.unwrap();
+    let value: Value = serde_json::from_slice(&bytes).unwrap();
+    let calls = &value["methodResponses"];
+    assert_eq!(calls[0][0], "error");
+    assert_eq!(calls[0][1]["type"], "invalidArguments");
+    assert!(calls[0][1]["hint"].is_string());
+    for call in [1, 2] {
+        assert_eq!(calls[call][1]["zone"], "Australia/Brisbane");
+    }
+    assert_eq!(calls[3][0], "Item/query");
+    assert_eq!(calls[3][1]["accountId"], account.to_string());
+}

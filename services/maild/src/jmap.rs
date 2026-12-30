@@ -545,7 +545,7 @@ pub async fn api(
                 if (method.ends_with("/set")
                     || method.ends_with("/import")
                     || method == "ContactCard/copy")
-                    && !matches!(method.split('/').next(), Some("Email" | "Mailbox" | "Chat"))
+                    && !matches!(method.split('/').next(), Some("Email" | "Mailbox" | "Chat" | "Account"))
                 {
                     let object_type = match method.split('/').next().unwrap_or("") {
                         "Contact" => "ContactCard",
@@ -1579,7 +1579,7 @@ mod push_tests {
     use super::*;
     use tokio_stream::StreamExt;
 
-    fn stream_account(state: &AppState, email: &str) -> i32 {
+    pub(in crate::jmap) fn stream_account(state: &AppState, email: &str) -> i32 {
         state
             .db
             .conn
@@ -1912,11 +1912,12 @@ mod push_tests {
         for kind in ["Email", "Mailbox", "EmailDelivery"] {
             assert!(changed[kind].is_string());
         }
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(325), peer.next())
-                .await
-                .is_err()
-        );
+        let wire = next_wire(&mut peer).await;
+        assert!(wire.starts_with("event: state\n"));
+        let frame = event_json(&wire);
+        let changed = frame["changed"][receiver.to_string()].as_object().unwrap();
+        assert_eq!(changed.len(), 1);
+        assert_eq!(changed["Chat"], state.mailstore.item_chat_state(receiver).unwrap().to_string());
 
         let store = &state.mailstore;
         let chat_box = store
@@ -2743,7 +2744,7 @@ mod push_tests {
         }
     }
 
-    async fn push_test_runtime() -> (tempfile::TempDir, crate::runtime::BuiltMaild) {
+    pub(in crate::jmap) async fn push_test_runtime() -> (tempfile::TempDir, crate::runtime::BuiltMaild) {
         let dir = tempfile::tempdir().unwrap();
         let path = |s| dir.path().join(s).to_str().unwrap().to_owned();
         let built = crate::runtime::build_runtime(
