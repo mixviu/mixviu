@@ -33,17 +33,15 @@ requests `cursor: true`. Physical input is unavailable while the seat is paused.
 `comp.session.get` reports `active` and `render_state` (`active` or `offscreen`).
 `comp.capture.frame` supports output and window targets in either state; its
 reply reports `source: offscreen` for inactive captures. The renderer continues
-to service the existing scene/capture registry hooks while inactive.
+to draw the scene while inactive.
 A purely headless desk also reports `render_state: offscreen`, even though
 its session is active.
 
-The legacy GPU recorder is stopped and discarded before any KMS buffer or
-plane release. This is separate from PR #101's Bus recorder. Frame captures
-finish GPU synchronisation and synchronous readback on the event-loop thread
-before replying; their owned CPU pixels retain no KMS buffer reference. The
-Bus recorder consumes those independent frames, so a later pause can release
-scanout without invalidating an encoder's pixels. No native/Bus capture API
-returns a borrowed KMS framebuffer.
+Frame captures finish GPU synchronisation and synchronous readback on the
+event-loop thread before replying; their owned CPU pixels retain no KMS buffer
+reference. The Bus recorder consumes those independent frames, so a later pause
+can release scanout without invalidating an encoder's pixels. No native/Bus
+capture API returns a borrowed KMS framebuffer.
 
 The inactive-seat integration fixture deliberately prevents any seat open. It
 maps a real Wayland client and captures output/window frames over an owned

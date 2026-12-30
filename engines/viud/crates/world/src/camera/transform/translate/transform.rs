@@ -207,16 +207,6 @@ impl Transform {
         su::Point::from((self.pos.0, self.pos.1))
     }
 
-    /// Raw world rect as a smithay `Rectangle<i32, Logical>`,
-    /// **without** camera projection. Mirror of `into_storage_point`
-    /// for full rects.
-    pub fn into_storage_rect(self) -> su::Rectangle<i32, su::Logical> {
-        su::Rectangle::new(
-            su::Point::from((self.pos.0.round() as i32, self.pos.1.round() as i32)),
-            su::Size::from((self.size.0.round() as i32, self.size.1.round() as i32)),
-        )
-    }
-
     /// Raw world × scale as a smithay `Rectangle<i32, Physical>`,
     /// **without** applying the camera projection. Use this for
     /// downstream consumers (like UI World-space) that take

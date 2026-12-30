@@ -32,7 +32,7 @@ use render_gles::element::wrap::GlesElementWrapper;
 use smithay::backend::renderer::Bind;
 use smithay::backend::renderer::element::{Element, Id};
 use smithay::reexports::calloop::LoopHandle;
-use smithay::utils::{Physical, Rectangle, Scale, Transform};
+use smithay::utils::{Rectangle, Scale, Transform};
 use std::cell::RefCell;
 use std::rc::Rc;
 use world::state::Loop;
@@ -680,8 +680,7 @@ pub fn execute(
             .output
             .current_scale()
             .fractional_scale();
-        // Stable capture id for THIS monitor (EDID-derived, not the vec index) so
-        // capture entries key the same way the rim's capture requests resolve them.
+        // Stable id for THIS monitor (EDID-derived, not the vec index).
         let output_id = OutputId::from_key(&output_key);
         state.inner.render_output = Some(output_key.clone());
         // Ensure THIS output has its own view tree (own camera + panes) so the focus
