@@ -667,6 +667,7 @@ struct Neighbour {
     asked: Option<String>,
     unsure: bool,
     greeting: bool,
+    greet_again: bool,
     hello_after: Option<String>,
     retry_hello: bool,
     proposals: HashSet<(i32, String)>,

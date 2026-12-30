@@ -252,8 +252,26 @@ async fn a_notice_refused_by_the_neighbour_is_owed_again_after_a_greeting() -> R
     for id in &ids {
         assert_eq!(snapshot(&b, id)["at"]["revision"], 1);
     }
+    // Hold Alpha's next greeting until it times out. Beta's real return
+    // arrives while that greeting owns the reservation.
+    let stall = a.root.join(format!("stall-beta-{HELLO}"));
+    fs::write(&stall, "")?;
+    fs::write(b.root.join("capture"), "")?;
+    fs::remove_file(a.root.join(format!("beta-{HELLO}")))?;
+    a.neighbours(json!(["gamma"])).await?;
+    until(async || Ok(a.nodes().await?["node"] == "gamma")).await?;
+    a.neighbours(json!(["beta", "gamma"])).await?;
+    until(async || Ok(captured(&a, "beta", HELLO).is_some())).await?;
     b.neighbours(json!(["alpha", "gamma"])).await?;
+    until(async || Ok(captured(&b, "alpha", &answer).is_some())).await?;
+    fs::remove_file(stall)?;
     until(async || Ok(captured(&a, "beta", &answer).is_some())).await?;
+    assert!(a.db().query_row(
+        "SELECT EXISTS(SELECT 1 FROM chat_peer_history
+         WHERE node='beta' AND action=?1 AND reason='away')",
+        [HELLO],
+        |r| r.get::<_, bool>(0),
+    )?);
     assert_eq!(captured(&a, "beta", &answer).unwrap()["session"], session);
     for id in &ids {
         until(async || Ok(snapshot(&b, id)["at"] == snapshot(&a, id)["at"])).await?;

@@ -99,6 +99,7 @@ impl Neighbour {
             return false;
         }
         self.unsure = true;
+        self.greet_again |= self.greeting;
         !self.greeting
     }
 }
@@ -188,18 +189,15 @@ impl Home {
         n: &str,
         v: Option<&Value>,
     ) -> Result<()> {
-        let Some(v) = v else {
-            self.process().peers.entry(n.into()).or_default().greeting = false;
-            return Ok(());
-        };
-        let result = self.reconcile_greeting(n, v);
-        let unsure = {
+        let result = v.map_or(Ok(()), |v| self.reconcile_greeting(n, v));
+        let again = {
             let mut proc = self.process();
             let state = proc.peers.entry(n.into()).or_default();
             state.greeting = false;
-            state.unsure
+            std::mem::take(&mut state.greet_again)
+                || v.is_some() && result.is_ok() && state.unsure
         };
-        if result.is_ok() && unsure {
+        if again {
             self.hello(n);
         }
         result
