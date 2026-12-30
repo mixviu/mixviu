@@ -800,6 +800,11 @@ impl Home {
                 .and_then(|local| home.fetch_list(&g, &seen, &local));
             if let Some(line) = waiting {
                 let refusal = match &fetched {
+                    Ok(_) if line.change => home
+                        .conn()
+                        .and_then(|db| known(&db, &line.key.0, &line.at))
+                        .is_ok_and(|present| !present)
+                        .then_some("record"),
                     Ok(s)
                         if line
                             .unchecked_sender

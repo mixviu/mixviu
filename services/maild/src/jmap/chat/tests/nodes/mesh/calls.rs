@@ -500,25 +500,88 @@ async fn rule_21_removed_node_cannot_restore() -> Result<()> {
     v["for"] = greet(&peer, "maild.gamma").await?;
     v["to"] = json!([who(&c, C)["key"]]);
     v["at"] = json!({"revision":8,"tag":Uuid::new_v4()});
-    assert_eq!(
-        peer.client().call("maild.gamma", LINE, v.clone()).await?["state"],
-        "later"
-    );
-    until(async || {
-        let reply = peer.client().call("maild.gamma", LINE, v.clone()).await?;
-        assert_eq!(snapshot(&a, &id)["at"], at);
-        if reply["state"] == "dropped" {
-            assert_eq!(reply["reason"], "sender", "{reply}");
-            Ok(true)
-        } else {
-            assert_eq!(reply["state"], "later", "{reply}");
-            Ok(false)
-        }
-    })
-    .await?;
+    for (change, reason) in [(false, "sender"), (true, "record")] {
+        v["change"] = json!(change);
+        v["line"]["id"] = json!(Uuid::new_v4());
+        assert_eq!(
+            peer.client().call("maild.gamma", LINE, v.clone()).await?["state"],
+            "later"
+        );
+        until(async || {
+            let reply = peer.client().call("maild.gamma", LINE, v.clone()).await?;
+            assert_eq!(snapshot(&a, &id)["at"], at);
+            if reply["state"] == "dropped" {
+                assert_eq!(reply["reason"], reason, "{reply}");
+                Ok(true)
+            } else {
+                assert_eq!(reply["state"], "later", "{reply}");
+                Ok(false)
+            }
+        })
+        .await?;
+    }
     count(&a, "a", &id, 3).await?;
     count(&c, "c", &id, 3).await?;
     Ok(())
+}
+
+async fn late_membership_line(removed: &str, text: &str) -> Result<()> {
+    let (a, b, mut c, _tmp) = trio().await?;
+    let id = open(&a, &b, &c).await?;
+    let initial = snapshot(&c, &id)["at"].clone();
+    fs::write(a.root.join("capture"), "")?;
+    // Keep both the home notice and the text of the add away from Gamma.
+    for cmd in [GROUP, LINE] {
+        fs::write(a.root.join(format!("lose-gamma-{cmd}")), "")?;
+    }
+    c.mail.stop();
+    a.send("a", &add(&id)).await?;
+    count(&b, "d", &id, 1).await?;
+    let list = b.api("d", "Chat/get", json!({"ids":[id]})).await?;
+    let seat = list["list"][0]["members"].as_array().unwrap().iter()
+        .find(|p| p["email"] == removed).unwrap()["id"].clone();
+    let mut request = line(&id, text);
+    request["remove"] = json!([seat]);
+    fs::write(b.root.join("capture"), "")?;
+    let sent = b.send("d", &request).await?;
+    until(async || Ok(snapshot(&a, &id)["at"]["revision"] == 3)).await?;
+    let at = snapshot(&a, &id)["at"].clone();
+    let fetch = format!("before-fetch-{}", id.as_str().unwrap());
+    fs::write(c.root.join(&fetch), "")?;
+    c.start("").await?;
+    let held = c.root.join(format!("{fetch}.held"));
+    until(async || Ok(held.exists())).await?;
+    assert_eq!(snapshot(&c, &id)["at"], initial);
+    let wire = captured(&b, "gamma", LINE).unwrap();
+    assert_eq!(wire["at"], at);
+    assert_eq!(wire["change"], true);
+    assert_eq!(wire["line"]["id"], sent["lineId"]);
+    fs::remove_file(held)?;
+    until(async || {
+        let lines = b.lines("d", &id).await?;
+        let row = lines.as_array().unwrap().iter()
+            .find(|row| row["lineId"] == sent["lineId"]).unwrap();
+        if let Some(missing) = row["copies"]["missing"].as_array() {
+            assert!(!missing.iter().any(|copy| copy["email"] == C && copy["state"] == "dropped"), "{row}");
+        }
+        Ok(row["state"] == "delivered")
+    }).await?;
+    count(&c, "c", &id, 3).await?;
+    assert_eq!(c.lines("c", &id).await?[2]["text"], text);
+    assert_eq!(snapshot(&a, &id)["at"], at);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "three loopback brokers"]
+async fn a_leaving_line_arrives_before_its_list() -> Result<()> {
+    late_membership_line(D, "bye").await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "three loopback brokers"]
+async fn a_removing_line_arrives_before_its_list() -> Result<()> {
+    late_membership_line(C, "A removed C").await
 }
 
 #[tokio::test(flavor = "multi_thread")]

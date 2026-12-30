@@ -8,6 +8,8 @@ pub(super) struct WaitingLine {
     pub key: Note,
     pub session: Value,
     pub unchecked_sender: Option<Person>,
+    pub at: At,
+    pub change: bool,
 }
 pub(in crate::jmap::chat::groups::peer) fn budget(
     db: &Connection,
@@ -234,6 +236,8 @@ impl Home {
                         key,
                         session: b["for"].clone(),
                         unchecked_sender: (!seated).then_some(wire.from),
+                        at: at.clone(),
+                        change: changed,
                     },
                 )
                 .err()
