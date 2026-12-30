@@ -1,0 +1,88 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: globals wire_refuse wire_entry wire_schedule wire_sessions wire_chat_view surface_account active wire_data
+-- lint: globals item_open_route selection_scope selection_check selection_set_notice selection_targets selection_primary_id
+-- lint: globals selection_folder request_policy mail_everything selection_notice
+-- lint: globals selection_read_only_notice
+-- lint: globals argument_policy
+-- lint: globals item_is_held
+$wire_targets=require("item-arguments.mix")
+$wire_kinds=require("item-kinds.mix")
+
+-- Old callers can still supply raw mail IDs. Reject known chat aliases on
+-- that route alone: a typed mail key names the kind independently.
+fn wire_chat_denied($command,$id,$args)
+  if not $wire_targets.mail_command($command) then return false end
+  $known=($wire_data[$id] ?? {}).chat_ids ?? {}
+  if len(keys($known))==0 then return false end
+  $ids=concat($argument_policy.list($args,"ids") ?? [],$argument_policy.list($args,"id") ?? [])
+  return any($ids,fn($value)=$known[$value]==true)
+end
+fn wire_start($command,$args,$event=nil,$purpose="query")
+  try
+    if type($args)!="map" then return wire_refuse("INVALID_ARGUMENT","Arguments must be an object.") end
+    $values=if $wire_targets.mail_command($command) then $wire_targets.target_keys($args,$wire_targets.batch($command)) else nil end
+    if $values==nil then return wire_schedule($command,$args,$event,$purpose,{}) end
+    $target=$wire_targets.resolve($args,$values)
+    $entry=wire_entry($target.account)
+    if $entry==nil then return wire_refuse("UNKNOWN_ACCOUNT","Choose a key from an account in Email.") end
+    if $entry.enabled==false or $wire_sessions[$target.account]==nil then return wire_refuse("NOT_CONNECTED","Connect this account in Email, then retry with the same key.") end
+    if $purpose=="row-open" and $target.account!=$active then return wire_refuse("STALE","Select a row on this account.") end
+    $item=$target.items[0]
+    if $command=="email.open" then
+      $route=$wire_kinds.open($values[0])
+      if $route.command!="email.open" or item_is_held($target.account,$values[0]) then
+        return item_open_route($values[0],$route,$target.args,$purpose!="row-open")
+      end
+      $target.args=merge($target.args,$route.args)
+    else
+      $mail=[]
+      for $i=0 to len($values)-1
+        if $target.items[$i].kind=="mail" and not item_is_held($target.account,$values[$i]) then push($mail,$target.items[$i]) end
+      end
+      if len($mail)<len($values) then
+        $scope=selection_scope($target.account,$values)
+        if $command=="email.delete" and ($scope.counts.event!=nil or $scope.counts.held!=nil) then
+          $target.notice=selection_read_only_notice($scope)
+          selection_set_notice($target.notice)
+          if len($mail)==0 then return wire_refuse("READ_ONLY",$target.notice.." Select an email to delete.") end
+        elif $scope.counts.held!=nil then return wire_refuse("HELD","Open the held email for Stop or Change time.")
+        elif ($scope.counts.event ?? 0)>0 then return wire_refuse("READ_ONLY","Use email.open to read an event. Use email keys for this action.")
+        elif len($mail)==0 then return $wire_chat_view.refusal()
+        else return wire_refuse("MIXED_SELECTION","Supply only email keys for this action.") end
+      end
+      if $wire_targets.batch($command) then $target.args.ids=map($mail,fn($item)=$item.id)
+      else $target.args.id=$mail[0].id end
+    end
+    $result=wire_schedule($command,$target.args,$event,$purpose,{typed:true,
+      open_key:if $command=="email.open" and $purpose!="row-open" then $values[0] else nil end,notice:$target.notice})
+    if $result.rc==0 and $target.notice!=nil then $result.body.notice=$target.notice end
+    return $result
+  catch $message,$error
+    return wire_refuse(if $error.code=="INVALID_ARGUMENT" then "INVALID_ARGUMENT" else "SERVER" end,$message)
+  end
+end
+fn wire_implicit_items($command,$args,$account,$event)
+  if ($args.id!=nil or $args.ids!=nil or
+      not contains(["email.mark","email.move","email.junk","email.delete","email.reply","email.forward","email.print"],$command) or
+      (not $wire_chat_view.availability($wire_sessions[$account]).read and ($wire_data[$account] ?? {}).items==nil)) then
+    return {args:$args}
+  end
+  if $account==$active and $mail_everything and $wire_targets.batch($command) then
+    $request_policy.check_request($command,merge($args,{ids:["selection"]}))
+    return {result:selection_folder(nil,$command,$args,$event)}
+  end
+  $scope=selection_scope($account)
+  $action=if $command=="email.mark" then "mail.mark_unread" else "mail."..split($command,".")[1] end
+  $check=selection_check($scope,$action)
+  if $check.rc!=0 then return {result:$check} end
+  $target=selection_targets($account)
+  if $check.body.notice!=nil then
+    selection_set_notice($check.body.notice)
+    if len($target.ids)==0 then return {result:wire_refuse("READ_ONLY",$check.body.notice.." Select an email to delete.")} end
+  else selection_notice($target.skipped) end
+  if $target.skipped>0 and len($target.ids)==0 then return {result:$wire_chat_view.refusal()} end
+  if $wire_targets.batch($command) then $args.ids=$target.ids
+  else $args.id=selection_primary_id($account,$target) end
+  return {args:$args,typed:true,notice:$check.body.notice}
+end

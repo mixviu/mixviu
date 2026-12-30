@@ -1,0 +1,72 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+include "contact-group-fixture.mix"
+equal(contacts_bus_suggest({text:"F"}).body.suggestions[0].group,$contact_cache.card_key("two","family"))
+equal(contacts_bus_suggest({text:"F"}).body.suggestions[0].detail,"2 contacts")
+for $n in [1,5,6]
+  $members={}
+  for $i=1 to $n $members["uid"..$i]=true end
+  change_group(merge($family,{members:$members}))
+  new_group_message("chat")
+  equal($chat_state.form.choice.note==nil,$n<=5)
+  if $n<=5 then
+    $expected=if $n==1 then "member1@example.com" else map(range(1,$n),fn($i)="member"..$i.."@example.com") end
+    equal(last_job().args.request.args.to,$expected)
+    route_answer(true)
+    equal(group_button().properties.enabled,true)
+  else
+    equal(group_button().properties.enabled,false)
+    equal(contains($chat_state.form.note,"five"),true)
+  end
+end
+change_group(merge($family,{members:{uid1:true,self:true}}))
+new_group_message("chat")
+equal(last_job().args.request.args.to,"member1@example.com")
+route_answer(false)
+equal(group_button().properties.enabled,false)
+equal(contains($chat_state.form.note,"member1@example.com"),true)
+for $members in [{missing:true},{blank:true},{},{self:true}]
+  change_group(merge($family,{members:$members}))
+  new_group_message("email")
+  equal(group_button().properties.enabled,false)
+  equal(group_press(group_button()).rc,10)
+end
+$large=[];$members={}
+for $i=1 to 51
+  $id="large"..$i
+  push($large,{id:$id,uid:$id,kind:"individual",emails:{a:{address:$id.."@example.com"}}})
+  $members[$id]=true
+end
+$wire_data.one.contact_cards=concat($wire_data.one.contact_cards,$large)
+change_group(merge($family,{members:$members}))
+equal(group_plan("family",wire_entry("one")).error,"A group can send to up to 50 addresses.")
+change_group(merge($family,{name:{full:"Family\n\u{202e} 99 · fake@example.com"}}))
+$g=group_command("email.group.get",{id:"family"}).body
+equal(contains(group_name($g),"@"),false)
+equal(contains(group_name($g),"99"),false)
+equal(contains(group_name($g),"\n"),false)
+equal(group_command("email.group.create",{name:"Team",members:["uid1","uid2"]}).rc,0)
+equal([last_job().account,last_job().args.members],["two",{uid1:true,uid2:true}])
+equal(group_command("email.group.update",{id:"family",name:"Team",members:[]}).rc,0)
+equal([last_job().account,last_job().args.members],["two",{}])
+equal(group_command("email.group.delete",{id:"family"}).body.error_code,"CONFIRM")
+equal(group_command("email.group.delete",{id:"family",confirm:true}).rc,0)
+equal([last_job().command,last_job().args.id],["email.group.delete","family"])
+equal(len($wire_data.one.contact_cards),60)
+change_group($family)
+chat_owner_close()
+$message_drafts={}
+tree_people("one")
+$key="one/group/"..$contact_cache.card_key("two","family")
+equal(contains(tree_keys(),$key),true)
+equal(tree_click($key).rc,0)
+equal([$mode,$chat_state.form.group,$chat_state.form.to],["group",$contact_cache.card_key("two","family"),"Family"])
+equal(group_dialog_open("delete").rc,0)
+$before=len($wire_waiting)
+equal(group_dialog_intent({action:"answer",value:{choice:"cancel"}}).rc,0)
+equal(len($wire_waiting),$before)
+equal(group_dialog_open("delete").rc,0)
+equal(group_dialog_intent({action:"answer",value:{choice:"delete"}}).rc,0)
+equal(last_job().command,"email.group.delete")
+print("Group counts, limits, unavailable contacts, own address, CRUD, menu and confirmation pass")

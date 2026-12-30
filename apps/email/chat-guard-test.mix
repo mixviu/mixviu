@@ -15,6 +15,8 @@ $wire_sessions.a.raw.capabilities[$cap]={version:1}
 $wire_sessions.a.raw.accounts.server.accountCapabilities[$cap]={maySend:true}
 $wire_running={w1:true,w2:true,w3:true,w4:true}
 $row_key='["a","chat"]'
+$chat_key=$wire_item_key.make("a","chat","chat")
+$mail_key=$wire_item_key.make("a","mail","chosen-mail")
 $wire_data.a={box:$box,message:$message,boxes:[{id:$box,role:"inbox"}],list_args:{query:"lunch"},chat_ids:{"loaded-line":true}}
 $wire_data.a.chat_ids=$wire_chat_view.remember($wire_data.a.chat_ids,"a",{chats:{"row-email":{id:"chat"}}})
 fn chat_owner_visible()
@@ -58,17 +60,20 @@ for $pair in [
   if $accepted.rc!=0 then raise("TEST",$cmd.." "..json_encode($accepted.body)) end
   equal(last_job().args[$field],"unseen-mail")
   if $cmd!="email.open" then
-    $mail_selection=[$row_key]
+    $mail_selection=[$chat_key]
     equal(wire_start($cmd,$pair[1]).body.error_code,"CHAT_TARGET")
-    $mail_selection=[$row_key,"chosen-mail","loaded-line"]
+    $mail_selection=[$chat_key,$mail_key]
+    equal(wire_start($cmd,$pair[1]).body.error_code,"MIXED_SELECTION")
+    $mail_selection=[$mail_key]
     equal(wire_start($cmd,$pair[1]).rc,0)
     equal(last_job().args[$field],if $batch then ["chosen-mail"] else "chosen-mail" end)
-    equal($status,"Chats were left alone.")
   end
 end
 equal(wire_start("email.delete",{ids:["chosen-mail","loaded-line"]}).body.error_code,"CHAT_TARGET")
-equal(selection_rows("a",[{key:"chosen-mail"},{key:$row_key},{key:"loaded-line"}]),["chosen-mail"])
-$mail_selection=[$row_key,"chosen-mail"]
+equal(selection_rows("a",[{key:$mail_key},{key:$chat_key}]),[$mail_key])
+$mail_selection=[$chat_key,$mail_key]
+equal(selection_act("delete").body.error_code,"MIXED_SELECTION")
+$mail_selection=[$mail_key]
 for $action in ["move","delete"]
   equal(selection_act($action).body.ids,["chosen-mail"])
 end

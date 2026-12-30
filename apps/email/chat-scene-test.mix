@@ -10,6 +10,7 @@ include "previews.mix"
 include "composer.mix"
 include "forms.mix"
 include "chat-owner.mix"
+include "items-fixture.mix"
 $c=require("core.mix")
 $frame=require("frame.mix")
 $actions=require("actions.mix")
@@ -37,6 +38,17 @@ fn reader_shown($text)
 end
 fn check($condition,$message)
   if not $condition then raise("TEST",$message) end
+end
+-- Keep the drawing paths shared even when a host lays out a control differently.
+for $path in ["surface.mix","kind-mail.mix","kind-chat.mix","chat-scene.mix","composer.mix"]
+  $shared=if $path=="composer.mix" then "composer_view" elif starts_with($path,"kind-") then "view" else "message_view" end
+  $uses=if $path=="surface.mix" then ["reader_head"] elif starts_with($path,"kind-") then ["row"]
+    elif $path=="chat-scene.mix" then ["reader_head","recipient_field","send_row"] else ["recipient_field","send_row"] end
+  $drawing=read_file(path_join($dir,$path))
+  check(contains($drawing,'require("message-view.mix")'),$path.." needs the common message view")
+  for $use in $uses
+    check(contains($drawing,"$"..$shared.."."..$use.."("),$path.." needs shared "..$use)
+  end
 end
 fn resolve_definition($value,$model)
   if type($value)=="map" then return $value end
@@ -79,6 +91,12 @@ fn verify_value($control,$value,$where)
     check(len(unique($ids))==len($ids),$where.." column ids must be unique")
     $keys=[]
     for $row in $value.rows
+      if $p.style=="gold" and ($row.divider!=nil or $row.action!=nil) then
+        check(type($row.key)=="string" and $row.key!="" and
+          ((bounded_text($row.divider,4096) and len(keys($row))==2) or
+           (bounded_text($row.action,4096) and bounded_text($row.label,4096) and len(keys($row))==3)),$where.." has an invalid divider or action")
+        continue
+      end
       check(type($row.key)=="string" and $row.key!="" and whole_number($row.depth) and $row.depth<=256,$where.." has an invalid row key or depth")
       for $flag in ["branch","expanded","selected","focused"]
         check(type($row[$flag])=="bool",$where.." has an invalid row flag "..$flag)
@@ -119,7 +137,10 @@ fn verify_value($control,$value,$where)
     end
   elif $kind=="header-form" then
     -- Only the file requester of this control is used in a chat.
-    check($value.chooser_only==true and $value.enabled==true and deep_eq($value.fields,[]) and deep_eq($value.attachments,[]),$where.." may only open the requester")
+    if $control.id=="chat-address-headers" then
+      check($value.fields[0].label=="" and $value.attach_label=="",$where.." has no outside label or attachment row")
+      check($value.fields[0].id=="to" and $value.fields[0].visible and deep_eq($value.attachments,[]),$where.." needs a To field")
+    else check($value.chooser_only==true and $value.enabled==true and deep_eq($value.fields,[]) and deep_eq($value.attachments,[]),$where.." may only open the requester") end
     for $key in ["attachment_label","attach_label","remove_label"]
       check(bounded_text($value[$key],4096),$where.." needs a valid "..$key)
     end
@@ -129,11 +150,15 @@ fn verify_value($control,$value,$where)
     check(bounded_text($value,$p.max_bytes ?? 4096),$where.." needs bounded text")
   end
 end
-fn verify_scene($case)
+fn verify_scene($case,$draw=false,$shows_now=false)
   $model=email_scene_model()
   if $native then
-    send "viu-local" "scene.validate" body={source:$source,model:$model}
+    send "viu-local" "scene.validate" body={source:$source,model:$model,draw:$draw,paint_text:"Now"}
     check($rc==0 and ($reply ?? {}).valid==true,$case..": viu rejected the scene: "..to_string($result))
+    if $draw then
+      check($reply.drawn==true,$case..": the host did not draw the scene")
+      check($reply.painted==$shows_now,$case..": unexpected Now divider on screen")
+    end
   end
   $count=0
   for $id in sort(keys($nodes))
@@ -158,20 +183,58 @@ fn verify_scene($case)
   check($count>=40,"the scene test must cover hidden controls")
 end
 
-verify_scene("no account")
+verify_scene("no account",true)
+if $native then
+  $bad_dock=$nodes
+  $bad_dock["message-list"].children=["old-past-list"]
+  $bad_dock["old-past-list"]={widget:"dock",children:["emails","old-past-more"],
+    placements:{emails:{edge:"fill"},"old-past-more":{edge:"bottom",size:"content"}}}
+  $bad_dock["old-past-more"]={widget:"row",children:[]}
+  $bad_source=before($source,"\x60\x60\x60mix\n").."\x60\x60\x60mix\n"..json_encode($bad_dock).."\n\x60\x60\x60\n"
+  send "viu-local" "scene.validate" body={source:$bad_source,model:email_scene_model(),draw:true}
+  check($rc!=0 and contains(to_string($result),"dock fill must be last"),"the original dock order is refused")
+end
 $entries=[{id:"a",name:"Example",enabled:true}]
+$active="a";$wire_views.a={state:"connecting"}
+verify_scene("connecting",true)
 $active="a";$wire_views.a={state:"ready"};$connected=true
 $boxes=[{id:"inbox",role:"inbox",name:"Inbox",unreadEmails:1}];$box="inbox"
 $wire_data.a={box:$box,boxes:$boxes}
 $wire_sessions.a={account:"a",raw:{capabilities:{},accounts:{a:{accountCapabilities:{}}}}}
 $message={id:"mail",subject:"An email",text:"Email body",from:[{email:"person@example.com"}],
   attachments:[{partId:"part",blobId:"blob",name:"note.txt",type:"text/plain",size:7,undecodable:false}]}
-$rows=[{key:"mail",depth:0,branch:false,expanded:false,selected:false,focused:false,cells:["An email","person@example.com","Today"]}]
-verify_scene("ordinary mail")
+$rows=[{key:$surface_key.make("a","mail","mail"),kind:"mail",depth:0,branch:false,expanded:false,selected:false,focused:false,cells:["An email","person@example.com","Today"]}]
+verify_scene("ordinary mail",true)
+$add=filter(email_scene_model().reader_actions,fn($a)=$a.label=="Add to contacts")[0]
+check(starts_with($add.id,"mail.add_contact."),"an unknown sender has Add to contacts")
+$inbound=$message
+$entries[0].user="me@example.com"
+$message={id:"sent",from:[{email:"me@example.com"}],to:[{name:"Ann",email:"ann@example.com"},{name:"Bob",email:"bob@example.com"}]}
+$add=filter(email_scene_model().reader_actions,fn($a)=$a.label=="Add to contacts")[0]
+check(deep_eq(map($add.children,fn($choice)=$choice.label),["Ann","Bob"]),"each sent recipient has Add to contacts")
+$message=$inbound
+$plain=message_new({})
+check($plain.rc==0 and email_scene_model().chat.has_text and not email_scene_model().chat.has_way,"mail-only New Message")
+verify_scene("mail-only New Message")
+chat_owner_close()
+$message_drafts={}
 
 $cap="https://mixviu.ai/jmap/chat"
 $wire_sessions.a.raw.capabilities[$cap]={version:1}
 $wire_sessions.a.raw.accounts.a.accountCapabilities[$cap]={maySend:true}
+check(email_scene_model().reader_actions[2].id=="mail.chat","Chat beside Reply")
+check(len(keys($wire_pending))==0,"drawing the reader must not look up the sender")
+$wire_sessions.a.raw.accounts.a.accountCapabilities[$cap].people=true
+$wire_data.a.person="person@example.com";$wire_data.a.person_name="Example"
+$message_before=$message;$message=nil
+check(message_new({},true).rc==0,"New Message for the person")
+$person_model=email_scene_model()
+check($person_model.native_table.initial.select_everything==nil and $person_model.list_titles[0]=="Example","person title and no select everything link")
+check($person_model.native_focus.id=="chat-new-text" and $person_model.chat.address.initial=="person@example.com","ready to write to this person")
+verify_scene("person and New Message")
+chat_owner_close()
+$wire_data.a.person=nil;$message=$message_before
+$wire_sessions.a.raw.accounts.a.accountCapabilities[$cap].people=false
 $slot=$chat.key("a","chat-a")
 $chat_state.active=$slot
 $chat_state.panes[$slot]=merge($chat.pane("a","chat-a","person@example.com"),{available:true,loaded:true,draft:"A draft",jump:1})
@@ -308,3 +371,90 @@ check(deep_eq(with_files(["a.txt"],true),[["who",["Open a.txt","Save a.txt"],[0,
 check(deep_eq(with_files(["a.txt","b.txt"],true),[["file",["Open a.txt","Save a.txt"],[0,0]],["file",["Open b.txt","Save b.txt"],[1,1]]]),"two files have their own tools")
 check(len(with_files(["a.txt"],false))==0,"no tools while files are off")
 print("chat scene: file tools and full times pass")
+
+chat_owner_close()
+$active="a";$mode="mail"
+$wire_data.a.items=blended_fixture("mail",{id:"chat-a",peer:{},unread:0})
+$event_key=$surface_key.make("a","event","mail","2027-02-08")
+$rows=[$surface_kinds.row("a","event",$wire_data.a.items[0])]
+check(surface_intent({id:"emails",value:{event:"activate",key:$event_key}}).rc==0,"mixed event opens from the email table")
+$scene=email_scene_model()
+check($scene.reader_kind=="event" and $scene.mail_mode and $scene.pim_open,"event uses the existing event reader")
+check(deep_eq([$scene.values["pim-title"],$scene.values["pim-line-0"],$scene.values["pim-line-1"],$scene.values["pim-body"]],
+  ["Planning day","When: 2027-02-08","Repeats: FREQ=WEEKLY","Bring notes."]),"event detail shows all-day date and repeat")
+verify_scene("mixed event reader")
+$mail_key=$surface_key.make("a","mail","mail")
+push($rows,$surface_kinds.row("a","mail",{id:"mail",subject:"Email",sender:"",date:"",unread:false}))
+surface_intent({id:"emails",value:{event:"selection",keys:[$event_key,$mail_key],focus:0}})
+$scene=email_scene_model()
+check($scene.values["mixed-selection-line"]=="2 selected · No shared actions","mixed selection reports its size and shared actions")
+$menu=filter($actions.registry(action_context()),fn($a)=$a.id=="mail.delete" or $a.id=="mail.move")
+check(all($menu,fn($a)=not $a.enabled),"mixed selection hides mail-only actions")
+check(filter($scene.shortcuts,fn($a)=$a.id=="mail.delete")[0].enabled,"Delete still gives a read-only notice")
+verify_scene("mixed selection")
+
+$one_list=one_list_fixture("a","mail",{kind:"pair",id:"chat-a",peer:{name:"Ann"},topic:"Chat",unread:0})
+$mixed_wire=require("one-list-wire.mix")
+fn fixture_mail_rows($messages)
+  return map($messages,fn($mail)=$surface_kinds.row("a","mail",{id:$mail.id,subject:$mail.subject,sender:"Ann",date:"Today",unread:true}))
+end
+$only_past=merge($one_list,{ahead:{total:0,cursor:nil,rows:[]}})
+$fixture_list=$mixed_wire.project($only_past,[])
+$rows=$item_list.rows("a",nil,fixture_mail_rows($fixture_list.emails),fn($stamp)="", $fixture_list.items)
+$wire_data.a.one_list=$only_past
+$wire_data.a.items=$fixture_list.items
+check(not any(email_scene_model().values.emails.rows,fn($row)=$row.divider!=nil),"nothing ahead hides Now")
+verify_scene("Item/query with only past",true)
+
+$fixture_list=$mixed_wire.project($one_list,[])
+$rows=$item_list.rows("a",nil,fixture_mail_rows($fixture_list.emails),fn($stamp)="", $fixture_list.items)
+$wire_data.a.one_list=$one_list
+$wire_data.a.items=$fixture_list.items
+$mail_selection=[$mail_key];$mail_focus=$mail_key
+$scene=email_scene_model()
+check($scene.values.emails.focused_key==$mail_key,"focus stays on the mail key")
+check(deep_eq(map(slice($scene.values.emails.rows,0,4),fn($r)=$r.kind ?? $r.divider),["event","mail","Now","mail"]),"soonest sits just above Now and newest below")
+check(deep_eq($scene.values.emails.selected_keys,[$mail_key]),"the table has one selection")
+$wire_data.a.one_list.indexPending=true
+$wire_data.a.one_list.recurrenceLimited=true
+$wire_data.a.list_args={_item_query:{text:"planning",show:["mail","chat","event"]}}
+$notices=email_scene_model().now_list
+check($notices.index_pending and $notices.recurrence_limited and $notices.search_mail_and_chat,"the list and reader get maild's notices")
+$desk=one_list_desk_fixture("a")
+$mixed_wire.check($desk,"a",{sides:["ahead","past"],limit:20})
+$fixture_list=$mixed_wire.project($desk,[])
+$rows=$item_list.rows("a",nil,fixture_mail_rows($fixture_list.emails),fn($stamp)="", $fixture_list.items)
+$wire_data.a.one_list=$desk
+$wire_data.a.items=$fixture_list.items
+$wire_data.a.one_list.ahead.total=8
+$wire_data.a.one_list.ahead.cursor="desk-ahead-next"
+check(email_scene_model().values.emails.rows[0].label=="5 more ahead","the toggle uses the server total across pages")
+$wire_data.a.one_list=$desk
+$shown=email_scene_model().values.emails.rows
+check($shown[0].label=="3 more ahead" and $shown[4].divider=="Now" and len($shown)==25,"three ahead, the true count and twenty past in one table")
+verify_scene("Item/query with both sides",true,true)
+surface_intent({id:"emails",value:{event:"action",id:"ahead-toggle"}})
+$shown=email_scene_model().values.emails.rows
+check($shown[0].label=="Show fewer" and $shown[7].divider=="Now" and len($shown)==28,"expansion stays in memory")
+verify_scene("Item/query with ahead opened",true,true)
+if $native then
+  $blank_headers=email_scene_model()
+  $blank_headers.values.emails.columns=map($blank_headers.values.emails.columns,fn($column)=merge($column,{label:""}))
+  send "viu-local" "scene.validate" body={source:$source,model:$blank_headers,draw:true,paint_text:"Now"}
+  check($rc==0 and $reply.painted==true,"the blank headers from the desk trial draw in the real scene")
+
+  $wire_list_targets.a="refused"
+  $wire_data.a.one_error={ticket:"refused",message:"Invalid Item/query page."}
+  send "viu-local" "scene.validate" body={source:$source,model:email_scene_model(),draw:true,paint_text:"Try again"}
+  check($rc==0 and $reply.painted==true,"the refused page visibly offers Try again")
+  $wire_data.a.one_error=nil
+end
+surface_intent({id:"emails",value:{event:"action",id:"ahead-toggle"}})
+$wire_data.a.one_list.past.rows=[]
+$rows=filter($rows,fn($r)=$r.side=="ahead")
+$scene=email_scene_model()
+check($scene.values.emails.rows[-1].divider=="Now" and $scene.values.emails.after_divider=="No emails","Now stays with the empty text when there is nothing past")
+$wire_data.a.one_list.ahead={total:0,cursor:nil,rows:[]}
+$wire_data.a.ahead_expanded=true
+$rows=[]
+check(len(email_scene_model().values.emails.rows)==0,"nothing ahead also hides the toggle while expanded")
