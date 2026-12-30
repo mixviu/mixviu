@@ -65,7 +65,13 @@ impl Recent {
 /// has no public place.
 fn public_place(at: &str) -> Option<String> {
     let at = match at.strip_prefix("/rustc/") {
-        Some(rest) => rest.split_once("/library/")?.1,
+        Some(rest) => {
+            let (hash, file) = rest.split_once('/')?;
+            if hash.len() != 40 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return None;
+            }
+            file.strip_prefix("library/")?
+        }
         None => at,
     };
     is_public_place(at).then(|| at.to_owned())
@@ -304,9 +310,14 @@ mod tests {
                 None,
             ),
             (
-                "/rustc/20ddd017/library/core/src/option.rs",
+                "/rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/option.rs",
                 Some("core/src/option.rs"),
             ),
+            (
+                "/rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/user/library/private.rs",
+                None,
+            ),
+            ("/rustc/user/library/private.rs", None),
             (
                 "/home/user/.rustup/toolchains/stable/lib/rustlib/src/rust/library/alloc/src/vec/mod.rs",
                 None,
@@ -421,6 +432,7 @@ mod tests {
             ("/row/data", json!({"pid":1,"at":"src/a.rs"})),
             ("/row/data", json!({"pid":1,"at":"src/a.rs:private:1"})),
             ("/row/data", json!({"pid":1,"at":"src/a.rs:1:4294967296"})),
+            ("/row/data", json!({"pid":1,"at":"src/a.rs:4294967296:1"})),
             ("/row/data", json!({"pid":1,"at":"notes/private.txt:1:1"})),
             ("/row/data", json!({"pid":1,"at":["src/a.rs:1:1"]})),
             (
