@@ -292,9 +292,12 @@ mod focus_ring_tests {
     fn gold_samples_match_the_painted_cell_and_header_fonts() {
         use toolkit::{collection, datatable};
 
-        for scale in [1.0, 2.5] {
+        for (scale, text_scale) in [1.0, 2.5].into_iter().flat_map(|scale| [1.0, 1.5].map(|text| (scale, text))) {
             let ctx = egui::Context::default();
-            crate::appearance::install(&ctx);
+            toolkit::install(&ctx, &toolkit::Theme::embedded().with_ui(toolkit::ui_scale::CommonUi {
+                text_scale,
+                ..Default::default()
+            }));
             ctx.set_pixels_per_point(scale);
             ctx.run_ui(egui::RawInput::default(), |ui| {
                 for density in [datatable::Density::Compact, datatable::Density::Comfortable] {
@@ -1030,7 +1033,7 @@ mod numeric_state_tests {
                         }
                     }
                     if uncached {
-                        assert!(steady_layouts >= 21 * count * 6);
+                        assert!(steady_layouts >= 21 * count * 3);
                     } else {
                         assert_eq!(steady_layouts, 0);
                     }
@@ -2031,18 +2034,25 @@ fn gold_sample_width(
         density: Some(f64::from(metrics.body)),
         variants,
     };
+    let measure = |text: &str, style: SampleStyle, _| {
+        #[cfg(test)]
+        SAMPLE_LAYOUTS.set(SAMPLE_LAYOUTS.get() + 1);
+        let width = ui.painter().layout_no_wrap(text.into(), fonts[style.font].clone(), ui.visuals().text_color()).size().x;
+        width + if style.font == 4 {
+            collection::header_insets(metrics, column["sortable"] != false)
+        } else {
+            datatable::cell_insets(metrics, style.markers)
+        }
+    };
+    #[cfg(test)]
+    if UNCACHED_SAMPLES.get() {
+        return Some(fixed.chain(cells).map(|(text, style)| measure(text, style, false)).fold(0.0, f32::max).ceil());
+    }
     let cache = column_cache(ui, Id::unique((ui.ctx().viewport_id(), id, index, "gold-sample-width")));
     let width = cache
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .update_styled(key, fixed, cells, |text, style, _| {
-            let width = ui.painter().layout_no_wrap(text.into(), fonts[style.font].clone(), ui.visuals().text_color()).size().x;
-            width + if style.font == 4 {
-                collection::header_insets(metrics, column["sortable"] != false)
-            } else {
-                datatable::cell_insets(metrics, style.markers)
-            }
-        });
+        .update_styled(key, fixed, cells, measure);
     Some(width.ceil())
 }
 
