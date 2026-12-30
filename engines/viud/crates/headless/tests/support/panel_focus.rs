@@ -217,6 +217,33 @@ fn press_on_sibling_layer_grants_the_opened_edge() {
 
 #[test]
 #[ignore = "requires the native compositor and private Bus fixtures"]
+fn a_fresh_sibling_press_grants_the_same_mapped_edge_again() {
+    let mut fixture = SiblingFocus::new();
+    let reporter = Reporter::named(&fixture.bus, "panel-sibling-reporter");
+    fixture.report_bottom(&reporter);
+    fixture.press();
+    let mut left = fixture.map_left();
+    fixture.report_left(&reporter);
+    fixture.acquire(&reporter, 0);
+    roundtrip(&mut left);
+    let first_enter = left.state.keyboard_enter_serial.unwrap();
+
+    fixture.press();
+    assert_eq!(
+        fixture.bottom.state.keyboard_focus.as_ref(),
+        Some(&fixture.button)
+    );
+    fixture.acquire(&reporter, 0);
+    fixture
+        .bus
+        .call("comp.input.key", json!({"seat":"human","key":"a"}));
+    roundtrip(&mut left);
+    assert_ne!(left.state.keyboard_enter_serial.unwrap(), first_enter);
+    assert_eq!(left.state.keys, [(30, true), (30, false)]);
+}
+
+#[test]
+#[ignore = "requires the native compositor and private Bus fixtures"]
 fn hover_on_sibling_layer_grants_nothing() {
     let mut fixture = SiblingFocus::new();
     let reporter = Reporter::named(&fixture.bus, "panel-sibling-reporter");

@@ -395,7 +395,13 @@ fn launcher_autofocus_waits_for_reveal_and_grant() {
 
 #[test]
 fn launcher_autofocus_checks_the_scene_and_spends_a_fresh_physical_event() {
-    for denied in ["other citizen", "already used", "expired", "bus event"] {
+    for denied in [
+        "other citizen",
+        "newer click",
+        "already used",
+        "expired",
+        "bus event",
+    ] {
         let mut bar = launcher();
         activate_apps(&bar, "press");
         match denied {
@@ -404,16 +410,18 @@ fn launcher_autofocus_checks_the_scene_and_spends_a_fresh_physical_event() {
                 bar.hold("o_test", "left", "scene-launcher", false);
             }
             "expired" => {
-                *bar.program
+                bar.program
                     .state
                     .lock()
                     .unwrap()
                     .autofocus_events
                     .0
                     .get_mut("scene-topbar")
-                    .unwrap() -= AUTOFOCUS_EVENT_AGE;
+                    .unwrap()
+                    .deadline -= AUTOFOCUS_EVENT_AGE;
             }
             "bus event" => activate_apps(&bar, "bus"),
+            "newer click" => note_edge_event(&bar, "scene-calendar", "click", "top"),
             _ => {}
         }
         hold_launcher(
@@ -424,6 +432,13 @@ fn launcher_autofocus_checks_the_scene_and_spends_a_fresh_physical_event() {
                 "scene-topbar"
             },
         );
+        if denied == "newer click" {
+            present_launcher(&mut bar);
+            assert!(
+                bar.receive.try_recv().is_err(),
+                "the older click asked for focus"
+            );
+        }
         let key = ("test".into(), "left".into());
         assert!(
             !bar.program
@@ -435,17 +450,40 @@ fn launcher_autofocus_checks_the_scene_and_spends_a_fresh_physical_event() {
             "{denied}"
         );
     }
-}
-
-#[test]
-fn closing_a_replacement_page_releases_launcher_keyboard() {
     let mut bar = launcher();
     activate_apps(&bar, "press");
+    activate_apps(&bar, "hover");
     hold_launcher(&mut bar, "scene-topbar");
+    present_launcher(&mut bar);
+    assert!(
+        matches!(
+            bar.receive.try_recv(),
+            Ok(Outgoing::PanelKeyboard(_, Some(_)))
+        ),
+        "hover cleared the click"
+    );
+}
+
+fn note_edge_event(bar: &Bar, citizen: &str, kind: &str, edge: &str) {
+    bar.program.state.lock().unwrap().autofocus_events.note(
+        &bar.ctx,
+        citizen,
+        &json!({"kind": kind}),
+        &("test".into(), edge.into()),
+    );
+}
+
+fn present_launcher(bar: &mut Bar) {
     bar.program.presentation(&bar.ctx, &bar.info);
     bar.program.state.lock().unwrap().started -= Duration::from_secs(1);
     bar.program.presentation(&bar.ctx, &bar.info);
     assert!(matches!(bar.receive.try_recv(), Ok(Outgoing::Register(..))));
+}
+
+fn grant_launcher_keyboard(bar: &mut Bar) -> (Key, u64) {
+    activate_apps(bar, "press");
+    hold_launcher(bar, "scene-topbar");
+    present_launcher(bar);
     let Ok(Outgoing::PanelKeyboard(key, Some(ticket))) = bar.receive.try_recv() else {
         panic!("launcher did not ask for keyboard");
     };
@@ -457,14 +495,122 @@ fn closing_a_replacement_page_releases_launcher_keyboard() {
     );
     bar.draw(vec![]);
     assert!(bar.ctx.memory(|m| m.has_focus(view::field_id("search"))));
+    (key, ticket)
+}
 
+#[test]
+fn page_change_releases_launcher_keyboard() {
+    for press in [false, true] {
+        let mut bar = launcher();
+        let (key, _) = grant_launcher_keyboard(&mut bar);
+        if press {
+            activate_apps(&bar, "press");
+        }
+        bar.hold("o_test", "left", "scene-calendar", true);
+        assert_eq!(bar.page("left").as_deref(), Some("scene-calendar"));
+        bar.program.presentation(&bar.ctx, &bar.info);
+        assert!(
+            matches!(bar.receive.try_recv(), Ok(Outgoing::PanelKeyboard(released, None)) if released == key),
+            "page change did not release the keyboard (sibling press: {press})"
+        );
+        bar.hold("o_test", "left", "scene-calendar", false);
+        bar.program.presentation(&bar.ctx, &bar.info);
+        assert!(bar.receive.try_recv().is_err(), "close released twice");
+    }
+}
+
+#[test]
+fn page_change_to_an_autofocus_page_keeps_the_keyboard() {
+    let source = include_str!("../../../../share/scenes/launcher/scene.mix")
+        .replace("name: launcher", "name: replacement")
+        .replace("citizen: scene-launcher", "citizen: scene-replacement")
+        .replace("search", "second_field");
+    for outcome in ["grant", "refuse", "expire"] {
+        let mut bar = launcher();
+        bar.program
+            .state
+            .lock()
+            .unwrap()
+            .store
+            .request_mounted(
+                SceneCommand::Load,
+                &source,
+                &Value::Null,
+                Some(&SceneMount {
+                    output: "test",
+                    owner: "scenes",
+                    accepted_at: 3,
+                }),
+            )
+            .unwrap();
+        let (key, first_ticket) = grant_launcher_keyboard(&mut bar);
+        activate_apps(&bar, "press");
+        bar.hold_with_autofocus(
+            "o_test",
+            "left",
+            "scene-replacement",
+            true,
+            Some("scene-topbar"),
+        );
+        assert_eq!(bar.page("left").as_deref(), Some("scene-replacement"));
+        if outcome == "expire" {
+            let mut state = bar.program.state.lock().unwrap();
+            let Some(PanelAutofocus::Reveal(request)) = state.autofocus.get_mut(&key) else {
+                panic!("replacement has no pending autofocus");
+            };
+            request.deadline -= AUTOFOCUS_EVENT_AGE;
+        }
+        bar.program.presentation(&bar.ctx, &bar.info);
+        if outcome != "expire" {
+            let Ok(Outgoing::PanelKeyboard(next, Some(ticket))) = bar.receive.try_recv() else {
+                panic!("replacement did not acquire before releasing");
+            };
+            assert_eq!(next, key);
+            assert_ne!(ticket, first_ticket);
+            assert!(bar.receive.try_recv().is_err());
+            finish_panel_autofocus(
+                &mut bar.program.state.lock().unwrap(),
+                key.clone(),
+                ticket,
+                outcome == "grant",
+            );
+        }
+        if outcome == "grant" {
+            bar.draw(vec![]);
+            assert!(
+                bar.ctx
+                    .memory(|m| m.has_focus(view::field_id("second_field")))
+            );
+        } else {
+            bar.program.presentation(&bar.ctx, &bar.info);
+            assert!(
+                matches!(bar.receive.try_recv(), Ok(Outgoing::PanelKeyboard(released, None)) if released == key),
+                "{outcome} did not release the keyboard"
+            );
+        }
+        assert!(bar.receive.try_recv().is_err());
+    }
+}
+
+#[test]
+fn press_inside_the_panel_keeps_the_keyboard_across_a_page_change() {
+    let mut bar = launcher();
+    let (key, _) = grant_launcher_keyboard(&mut bar);
+    note_edge_event(&bar, "scene-launcher", "click", "left");
     bar.hold("o_test", "left", "scene-calendar", true);
     assert_eq!(bar.page("left").as_deref(), Some("scene-calendar"));
+    bar.program.presentation(&bar.ctx, &bar.info);
+    assert!(
+        bar.receive.try_recv().is_err(),
+        "page change released after a press inside"
+    );
     bar.hold("o_test", "left", "scene-calendar", false);
     bar.program.presentation(&bar.ctx, &bar.info);
     assert!(
         matches!(bar.receive.try_recv(), Ok(Outgoing::PanelKeyboard(released, None)) if released == key)
     );
+    bar.program.presentation(&bar.ctx, &bar.info);
+    assert!(bar.receive.try_recv().is_err());
 }
 
 #[test]
@@ -555,7 +701,7 @@ async fn slow_launcher_grant_does_not_block_the_shell_or_outlive_close() {
         incoming,
     ));
     let key = ("test".into(), "left".into());
-    for reopen in [false, true] {
+    for change in ["close", "reopen", "replace"] {
         activate_apps(&bar, "press");
         hold_launcher(&mut bar, "scene-topbar");
         bar.program.presentation(&bar.ctx, &bar.info);
@@ -581,9 +727,13 @@ async fn slow_launcher_grant_does_not_block_the_shell_or_outlive_close() {
             Some(PanelAutofocus::Requested(..))
         ));
 
-        bar.hold("o_test", "left", "scene-launcher", false);
+        if change == "replace" {
+            bar.hold("o_test", "left", "scene-calendar", true);
+        } else {
+            bar.hold("o_test", "left", "scene-launcher", false);
+        }
         bar.program.presentation(&bar.ctx, &bar.info);
-        if reopen {
+        if change == "reopen" {
             activate_apps(&bar, "hover");
             hold_launcher(&mut bar, "scene-topbar");
             bar.program.state.lock().unwrap().started -= Duration::from_secs(1);
@@ -605,7 +755,7 @@ async fn slow_launcher_grant_does_not_block_the_shell_or_outlive_close() {
                     .unwrap();
             }
         };
-        if !reopen {
+        if change != "reopen" {
             acknowledge(acquire, 0, r#"{"accepted":true}"#).await;
         }
         // A timed-out reply still leaves an admitted request ahead of release.
