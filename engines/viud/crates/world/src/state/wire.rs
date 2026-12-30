@@ -392,7 +392,7 @@ impl WireTrait for Orchestrator {
             .x11_surface()
             .map(dispatcher::wire::trait_::surface_event::SurfaceEvent::x11_names);
         if !override_redirect && world == self.worlds.spawn_target() {
-            self.request_activation(window.clone(), ActivationOrigin::Remap);
+            self.request_activation(window.clone(), ActivationOrigin::Map);
         }
         self.space_of_mut(world)
             .state
@@ -434,7 +434,7 @@ impl WireTrait for Orchestrator {
             && let Some(window) =
                 crate::comp::window_for_handle(&self.comp, [self.host_space()], handle)
         {
-            self.request_activation(window, ActivationOrigin::Remap);
+            self.request_activation(window, ActivationOrigin::Map);
         }
         // A window took the primary seat's keyboard (a click, comp.window.focus,
         // an activation, focus-on-map, a workspace switch): the compositor UI

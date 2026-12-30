@@ -374,7 +374,13 @@ map_test!(placement_focus_28_x11_transient, {
     conn.map_window(dialog).unwrap().check().unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     while focus() != dialog {
-        assert!(Instant::now() < deadline, "remapped dialog missed focus");
+        assert!(
+            Instant::now() < deadline,
+            "remapped dialog missed focus: X11={}, Human={}, dialog={:?}",
+            focus(),
+            f.keyboard("human"),
+            f.app_row("MapDialog")
+        );
         f.pump_for(15);
     }
 });

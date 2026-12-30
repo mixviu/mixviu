@@ -141,6 +141,19 @@ pub fn drain_lifecycle(_loop: &mut Loop) {
             waiting.push(item);
             continue;
         }
+        if let WindowLifecycleEvent::Activate(window, ActivationOrigin::Map) = &item {
+            if decor::window::focus_policy().follows
+                && world::comp::initial_map_is_live(
+                    &_loop.inner.comp,
+                    &_loop.inner.space_state().state,
+                    window,
+                )
+                && grant_map_focus(_loop, window)
+            {
+                processed = true;
+            }
+            continue;
+        }
         processed = true;
         match item {
             world::window::lifecycle::event::WindowLifecycleEvent::InitialMap(window) => {
@@ -157,20 +170,6 @@ pub fn drain_lifecycle(_loop: &mut Loop) {
                     world::window::interface::draw::fullscreen::fullscreen_set(
                         _loop, window, fullscreen,
                     );
-                }
-            }
-            WindowLifecycleEvent::Activate(window, ActivationOrigin::Remap) => {
-                // Keep the existing position, stacking and click-to-focus
-                // behaviour unless the new Human map grant applies.
-                if decor::window::focus_policy().follows
-                    && world::comp::initial_map_is_live(
-                        &_loop.inner.comp,
-                        &_loop.inner.space_state().state,
-                        &window,
-                    )
-                    && related_map(_loop, &window)
-                {
-                    activate_window(_loop, window);
                 }
             }
             WindowLifecycleEvent::Activate(window, origin) => {
@@ -323,6 +322,23 @@ fn related_map(state: &mut Loop, window: &Window) -> bool {
             .x11_surface()
             .is_some_and(|x| x.is_transient_for() == Some(id))
     })
+}
+
+fn grant_map_focus(state: &mut Loop, window: &Window) -> bool {
+    if !related_map(state, window) {
+        return false;
+    }
+    // Xwayland can map a transient before it has a surface. Keep the
+    // parent's keyboard until surface_associated indexes the X11 target
+    // for focus_changed. Its redraw retries all guards, including expiry.
+    if ident::surface(window).is_none() {
+        state
+            .inner
+            .request_activation(window.clone(), ActivationOrigin::Map);
+        return false;
+    }
+    activate_window(state, window.clone());
+    true
 }
 
 fn _initial_mapped(state: &mut Loop, window: Window) {
@@ -565,9 +581,9 @@ fn _initial_mapped(state: &mut Loop, window: Window) {
                 .get_keyboard()
                 .and_then(|k| k.current_focus())
                 .is_some();
-        if visible && (!pointer_focus || related_map(state, &window)) {
+        if visible && !pointer_focus {
             activate_window(state, window.clone());
-        } else if visible {
+        } else if visible && !grant_map_focus(state, &window) {
             world::state::raise_window(state, &window, false);
         }
     }
