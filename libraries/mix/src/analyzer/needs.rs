@@ -678,7 +678,9 @@ impl Collector {
                     self.block_value(&clause.body);
                 }
             }
-            StmtKind::Address { body, .. } => self.block_value(body),
+            StmtKind::Address { body, .. } | StmtKind::Provide { body, .. } => {
+                self.block_value(body);
+            }
             StmtKind::Chain { left, right, .. } => {
                 self.block_value(std::slice::from_ref(&**left));
                 self.block_value(std::slice::from_ref(&**right));
@@ -909,6 +911,12 @@ impl Collector {
                 self.stmts(body);
                 self.addressed = addressed;
             }
+            // The body runs in place. A faked call still counts as the real one:
+            // only tests hold a `provide`.
+            StmtKind::Provide { fakes, body } => {
+                self.expr(fakes);
+                self.stmts(body);
+            }
             // Registering runs nothing: a message starts the body later.
             StmtKind::On { command, body, .. } => {
                 let unit = Unit::new(NeedsKind::Handler, command, self.line);
@@ -1115,6 +1123,9 @@ impl Collector {
         self.effect(info.capability, name);
         for class in info.contract.required_caps {
             self.effect(*class, name);
+        }
+        for class in crate::provide::also_uses(name) {
+            self.effect(class, name);
         }
         for cond in info.contract.cond_caps {
             match self.option_engaged(name, args, cond.option) {

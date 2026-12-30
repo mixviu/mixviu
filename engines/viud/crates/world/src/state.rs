@@ -201,8 +201,6 @@ pub struct Orchestrator {
     pub storage: crate::storage::state::Storage,
 
     // __gpu_ref is now driver data in `kernel` (GPU_BINDING token, above).
-    // capture_registry/capture are now driver data in `kernel`
-    // (crate::driver::capture CAPTURE_REGISTRY / CAPTURE).
 
     // audio/media are now driver data in `kernel` (drivers::audio).
     pub environment: Environment,
@@ -290,12 +288,6 @@ impl Orchestrator {
         kernel_data.insert(&drivers::lid::base::DISPLAY_OFF, false);
         // logind driver: power client, populated post-init by the backend.
         kernel_data.insert(&drivers::logind::base::LOGIND, None);
-        // Capture driver: registry + session state.
-        kernel_data.insert(&crate::driver::capture::base::CAPTURE_REGISTRY, None);
-        kernel_data.insert(
-            &crate::driver::capture::base::CAPTURE,
-            crate::capture::session::CaptureState::idle(),
-        );
         // Backend kind (nested winit vs udev) mirrored into the kernel store so
         // input/draw systems can read it via `cx.kernel`.
         kernel_data.insert(&crate::storage::state::NESTED, nested);

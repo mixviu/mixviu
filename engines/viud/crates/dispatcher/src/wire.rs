@@ -499,6 +499,7 @@ impl<A: WireTrait + 'static> Wire<A> {
     }
 
     pub fn drain_protocol(&mut self) {
+        self.state.hover.prune(&self.state.output.display_handle);
         // Disconnect hooks run under the Wayland backend lock. Remove their late
         // shell globals here, after dispatch, with no client-map lock held.
         let disconnected: Vec<_> = {

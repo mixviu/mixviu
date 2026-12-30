@@ -25,10 +25,10 @@ if not $refused then raise("STALE","Mirror must inhibit writes") end
 print("prefs: exact revision fence, type/range/owner and stale refusals pass")
 
 $s.stale=false
-for $key in ["shell.panels.top.enabled","shell.panels.top.edge"]
+for $key in ["shell.panels.top.enabled","shell.panels.top.edge","scenes.topbar.enabled"]
   $value=if ends_with($key,"enabled") then true else "bottom" end
   $r=$c.admitted($s,$key,$value)
-  if $r.scene.args.name!="panel" then raise("PANEL","Scene alias did not use common admission") end
+  if $r.scene.args.name!=(if starts_with($key,"scenes.") then "topbar" else "panel" end) then raise("PANEL","Scene alias did not use common admission") end
   for $flag in ["busy","uncertain","stale"]
     $blocked=$s;$blocked[$flag]=true;$refused=false
     try $c.admitted($blocked,$key,$value) catch $message $refused=true end
@@ -46,7 +46,7 @@ for $key in ["shell.panels.top.enabled","shell.panels.top.edge"]
   try $c.admitted($blocked,$key,$value) catch $message $refused=true end
   if not $refused then raise("PANEL","Scene edit bypassed read-only catalogue class") end
 end
-for $pair in [["shell.panels.top.enabled","yes"],["shell.panels.top.edge","middle"]]
+for $pair in [["shell.panels.top.enabled","yes"],["shell.panels.top.edge","middle"],["scenes.topbar.enabled","yes"]]
   $refused=false
   try $c.admitted($s,$pair[0],$pair[1]) catch $message $refused=true end
   if not $refused then raise("PANEL","Scene edit bypassed type/enum admission") end

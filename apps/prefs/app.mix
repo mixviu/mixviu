@@ -1086,9 +1086,9 @@ on prefs.notice
     if $gap or $change.delta!=true then
       $state=$panel.hint($state)
     else
-      $before=$state.panel
+      $before=[$state.panel,$state.topbar]
       $state=$panel.delta($state,$change)
-      if not deep_eq($before,$state.panel) then publish_prefs($state) end
+      if not deep_eq($before,[$state.panel,$state.topbar]) then publish_prefs($state) end
     end
   end
 end

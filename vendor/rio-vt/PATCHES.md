@@ -32,6 +32,17 @@ the column when the merge target is in history and leaves the rejoined
 text hidden above a blank live screen. Native Gold and the unmodified port
 reproduce this after a 98→48→98 column resize with identical real Mix output.
 The regression retains exact text, selection and final cursor assertions.
+Security correction for RUSTSEC-2026-0430 (GHSA-m926-9wrf-jr8w, fixed upstream
+in 0.5.29): a Kitty graphics command can name a file, a temporary file or
+shared memory instead of carrying the picture. Rio opened what was named, and
+removed a temporary file after checking only that its path contained
+`tty-graphics-protocol`, so printed text could remove a file elsewhere. Term
+draws no Kitty pictures, so `create_graphic_data` refuses every medium but
+direct data with `EINVAL: unsupported medium` before it touches the path. The
+two upstream tests of those media now expect the refusal.
+Coverage: Viu `printed_text_cannot_open_or_remove_files` feeds the real parser.
+Before Term draws such pictures, take upstream's checks (raphamorim/rio#1998).
+
 All other imported Rust source is unchanged.
 
 Exit path: upstream the correction, review a fixed Rio revision, remove

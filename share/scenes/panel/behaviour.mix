@@ -99,7 +99,7 @@ $state = {ready: false, windows: [], ws_count: 1, ws_current: 1, ws_names: [], t
   bus_generation: nil,
   tray_rejected: false,
   tray_dirty: false, tray_retrying: false, tray_delay: 0.25, tray_read_no: 0,
-  notes_dirty: false, notes_retrying: false, notes_delay: 0.25, windows_dirty: true,
+  notes_dirty: false, notes_retrying: false, notes_retry_no: 0, notes_delay: 0.25, windows_dirty: true,
   windows_watch_dirty: true, windows_retrying: false, windows_delay: 0.25,
   comp: $t.comp_state([], {}), comp_reads: 0, comp_log: [], comp_lost: 0, comp_seq: nil,
   comp_run: 0, comp_at: 0, comp_confirming: false, comp_read_no: 0}
@@ -486,7 +486,7 @@ fn fetch_notes()
   if not $state.notes_retrying then
     $state.notes_retrying = true
     try
-      task_start("notes.retry", "{}")
+      task_start("notes.retry", json_encode({no: $state.notes_retry_no}))
     catch $message
       $state.notes_retrying = false
       eprint("panel: notes retry not scheduled: " .. to_string($message))
@@ -496,14 +496,20 @@ end
 
 on notes.retry async
   if len(keys($event.headers)) != 0 then return end
+  $no = $event.args.no
   try
     sleep($state.notes_delay)
+    if $no != $state.notes_retry_no then
+      -- The read made at once may never have come: its roster read can fail.
+      if $state.notify.dirty and not $state.notes_retrying then schedule() end
+      return
+    end
     -- A concurrent successful read cancels the dirty work and resets delay.
     if $state.notify.dirty then
       $state.notes_delay = min(30, $state.notes_delay * 2)
     end
   finally
-    $state.notes_retrying = false
+    if $no == $state.notes_retry_no then $state.notes_retrying = false end
   end
   if $state.notify.dirty then schedule() end
 end
@@ -893,6 +899,9 @@ fn notification_service_changed($previous, $live)
     $state.notify = $notifications.invalidate($state.notify)
     $state.notify.rows = {}
     $state.notes_delay = 0.25
+  elif contains($live, $NOTIFY) and not contains($previous, $NOTIFY) then
+    -- New to this roster, whatever the notice calls old.
+    retry_notes_now()
   end
 end
 
@@ -901,7 +910,13 @@ end
 fn notification_service_back($args, $lost = false)
   if not $lost and not $r.arrived($args, $NOTIFY) then return end
   $state.notify = $notifications.invalidate($state.notify)
-  -- Read now: a retry from before may still sleep for up to 30 s.
+  retry_notes_now()
+end
+
+-- Read now, without the pause of a retry that may still sleep for up to 30 s.
+-- That one is no longer the current one, and leaves the pause of the next alone.
+fn retry_notes_now()
+  $state.notes_retry_no = $state.notes_retry_no + 1
   $state.notes_retrying = false
   $state.notes_delay = 0.25
 end

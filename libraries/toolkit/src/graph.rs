@@ -158,12 +158,6 @@ fn frame(ui: &Ui, rect: Rect, grid: bool) {
             painter.vline(x, rect.y_range(), line);
         }
     }
-    painter.rect_stroke(
-        rect,
-        0.0,
-        v.widgets.noninteractive.bg_stroke,
-        egui::StrokeKind::Inside,
-    );
 }
 
 /// One series as a shaded line on a grid, scaled to `max`.
@@ -252,16 +246,12 @@ pub fn meter(ui: &mut Ui, width: f32, fraction: f64, kind: Hue) -> Response {
     if ui.is_rect_visible(rect) {
         let v = ui.visuals();
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 2.0, v.extreme_bg_color);
+        // The track is a control's fill: on the window's own surface an
+        // empty meter would disappear.
+        painter.rect_filled(rect, 2.0, v.widgets.inactive.weak_bg_fill);
         let mut filled = rect;
         filled.set_width(rect.width() * fraction.clamp(0.0, 1.0) as f32);
         painter.rect_filled(filled, 2.0, tint(ui, kind).gamma_multiply(0.7));
-        painter.rect_stroke(
-            rect,
-            2.0,
-            v.widgets.noninteractive.bg_stroke,
-            egui::StrokeKind::Inside,
-        );
     }
     response
 }

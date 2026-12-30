@@ -40,7 +40,6 @@ for $selection in load_data("tools/ci/service-tests.conf.mix").selections
   end
 end
 $failed = []
--- scoutd is library only for now.
 for $svc in ["agentd", "scoutd", "streamd", "peersd", "releasesd", "daylight", "toolsd"]
   if $g.opts.service != nil and $g.opts.service != $svc then continue end
   $passed_checks = 0
@@ -106,6 +105,7 @@ for $case in [
   "share/scenes/launcher/craft-actions-test.mix",
   "share/scenes/launcher/update-all-test.mix",
   "share/scenes/launcher/precache-test.mix",
+  "share/scenes/launcher/read-again-test.mix",
   "engines/viud/tests/scenes_ready_restart_test.mix",
   "engines/viud/tests/scenes_ready_late_test.mix",
   "engines/viud/tests/scenes_boot_upgrade_test.mix",

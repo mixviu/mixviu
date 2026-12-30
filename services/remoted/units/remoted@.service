@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+[Unit]
+Description=MixViu remote files for session %i
+After=noded@%i.service noded.service
+PartOf=session@%i.target
+
+[Service]
+Type=simple
+User=mix
+EnvironmentFile=@{etc}/session/%i.env
+ExecStart=@{prefix}/bin/mixd serve @{prefix}/lib/remoted/remoted.mix --name remote
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+KillMode=control-group
+TimeoutStopSec=30
+Restart=on-failure
+
+[Install]
+WantedBy=session@%i.target

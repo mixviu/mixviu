@@ -864,7 +864,7 @@ async fn lifecycle_commit_hook_fault_is_isolated_and_recorded() {
             _command: &str,
             _args_header: Option<&str>,
             _req_body: &str,
-            _handler_commands: &[(&str, Option<&str>)],
+            _handler_commands: &[mix::evaluator::HelpCommand],
             _correlated: bool,
         ) -> Option<ReservedOutcome> {
             None
@@ -1549,7 +1549,7 @@ done
 #[tokio::test(flavor = "current_thread")]
 async fn event_pump_passes_handler_docs_to_reserved_help_only() {
     use mix::error::MixResult;
-    use mix::evaluator::{BusHandler, ReservedOutcome, ServeRuntime};
+    use mix::evaluator::{BusHandler, HelpCommand, ReservedOutcome, ServeRuntime};
     use mix::value::Value;
     use std::cell::RefCell;
     use std::future::Future;
@@ -1606,14 +1606,14 @@ async fn event_pump_passes_handler_docs_to_reserved_help_only() {
             command: &str,
             _args_header: Option<&str>,
             _req_body: &str,
-            handler_commands: &[(&str, Option<&str>)],
+            handler_commands: &[HelpCommand],
             _correlated: bool,
         ) -> Option<ReservedOutcome> {
             self.calls.borrow_mut().push((
                 command.to_string(),
                 handler_commands
                     .iter()
-                    .map(|(c, d)| (c.to_string(), d.map(str::to_string)))
+                    .map(|c| (c.name.to_string(), c.doc.map(str::to_string)))
                     .collect(),
             ));
             match command {
@@ -1692,6 +1692,160 @@ end
     assert!(!eval.take_reload_request());
 }
 
+/// HELP's `read_only` and the broker manifest's kind come from one reading
+/// of the handler set: a command is a query exactly when EVERY handler for
+/// it declares `kind "query"`. One undeclared handler, or a `kind
+/// "intent"` beside the query, makes it not one — and the manifest agrees.
+#[tokio::test(flavor = "current_thread")]
+async fn help_read_only_agrees_with_the_manifest_kind() {
+    use mix::ast::HandlerKind::{Intent, Query};
+    use mix::error::MixResult;
+    use mix::evaluator::{BusFuture, BusHandler, HelpCommand, ReservedOutcome, ServeRuntime};
+    use mix::value::Value;
+    use std::cell::RefCell;
+    use std::future::Future;
+    use std::pin::Pin;
+    use tokio::sync::mpsc;
+
+    struct ChannelHandler {
+        rx: RefCell<Option<mpsc::UnboundedReceiver<IncomingEvent>>>,
+    }
+    impl BusHandler for ChannelHandler {
+        fn send<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a str,
+            _: &'a Value,
+        ) -> Pin<Box<dyn Future<Output = MixResult<(i32, Value)>> + 'a>> {
+            Box::pin(async move { Ok((0, Value::Nil)) })
+        }
+        fn emit<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a str,
+            _: &'a Value,
+        ) -> Pin<Box<dyn Future<Output = MixResult<()>> + 'a>> {
+            Box::pin(async move { Ok(()) })
+        }
+        fn port_exists<'a>(
+            &'a self,
+            _: &'a str,
+        ) -> Pin<Box<dyn Future<Output = MixResult<bool>> + 'a>> {
+            Box::pin(async move { Ok(false) })
+        }
+        fn next_incoming<'a>(
+            &'a self,
+        ) -> Pin<Box<dyn Future<Output = Option<IncomingEvent>> + 'a>> {
+            Box::pin(async move {
+                let mut rx = self.rx.borrow_mut().take()?;
+                let result = rx.recv().await;
+                *self.rx.borrow_mut() = Some(rx);
+                result
+            })
+        }
+    }
+
+    /// Records what HELP receives (`read_only` per command) and what the
+    /// manifest receives (`kind` per command).
+    struct CapturingRuntime {
+        help: RefCell<Vec<(String, bool)>>,
+        manifest: RefCell<Vec<(String, Option<mix::ast::HandlerKind>)>>,
+    }
+    impl ServeRuntime for CapturingRuntime {
+        fn publish_commands<'a>(
+            &'a self,
+            handlers: &'a [(String, Option<mix::ast::HandlerKind>)],
+        ) -> BusFuture<'a, ()> {
+            *self.manifest.borrow_mut() = handlers.to_vec();
+            Box::pin(async {})
+        }
+        fn handle_reserved(
+            &self,
+            command: &str,
+            _: Option<&str>,
+            _: &str,
+            handler_commands: &[HelpCommand],
+            _: bool,
+        ) -> Option<ReservedOutcome> {
+            if command != "HELP" {
+                return None;
+            }
+            *self.help.borrow_mut() = handler_commands
+                .iter()
+                .map(|c| (c.name.to_string(), c.read_only))
+                .collect();
+            Some(ReservedOutcome {
+                rc: 0,
+                body: "[]".to_string(),
+                quit: false,
+                reload: false,
+            })
+        }
+    }
+
+    let source = r#"
+on mixed.undeclared kind "query"
+  reply("ok")
+end
+on mixed.undeclared
+  reply("ok")
+end
+on mixed.kinds kind "query"
+  reply("ok")
+end
+on mixed.kinds kind "intent"
+  reply("ok")
+end
+on all.query kind "query"
+  reply("ok")
+end
+on all.query kind "query"
+  reply("ok")
+end
+on all.intent kind "intent"
+  reply("ok")
+end
+on all.intent kind "intent"
+  reply("ok")
+end
+"#;
+    let mut eval = Evaluator::new();
+    let (tx, rx) = mpsc::unbounded_channel::<IncomingEvent>();
+    eval.set_bus_handler(Rc::new(ChannelHandler {
+        rx: RefCell::new(Some(rx)),
+    }));
+    let runtime = Rc::new(CapturingRuntime {
+        help: RefCell::new(Vec::new()),
+        manifest: RefCell::new(Vec::new()),
+    });
+    eval.set_serve_runtime(runtime.clone());
+
+    let stmts = Parser::new(Lexer::new(source).tokenize().unwrap(), source)
+        .parse_program()
+        .unwrap();
+    eval.execute(&stmts).await.unwrap();
+
+    tx.send(mk_event("HELP", "", &[])).unwrap();
+    drop(tx);
+    eval.run_event_pump().await.unwrap();
+
+    let help = runtime.help.borrow();
+    let manifest = runtime.manifest.borrow();
+    for (name, read_only, kind) in [
+        ("mixed.undeclared", false, None),
+        ("mixed.kinds", false, None),
+        ("all.query", true, Some(Query)),
+        ("all.intent", false, Some(Intent)),
+    ] {
+        let got = help.iter().find(|(c, _)| c == name).map(|(_, r)| *r);
+        assert_eq!(got, Some(read_only), "HELP read_only for {name}: {help:?}");
+        let got = manifest.iter().find(|(c, _)| c == name).map(|(_, k)| *k);
+        assert_eq!(got, Some(kind), "manifest kind for {name}: {manifest:?}");
+    }
+    assert_eq!(help.len(), 4, "{help:?}");
+    assert_eq!(manifest.len(), 4, "{manifest:?}");
+}
+
 /// A reserved outcome with `reload: true` breaks the pump cleanly and
 /// sets the one-shot reload flag the serve driver reads — the pump half
 /// of the SPEC 18 hot-reload contract. Same channel-driven harness as
@@ -1750,7 +1904,7 @@ async fn event_pump_breaks_with_reload_flag_on_reload_outcome() {
             command: &str,
             _: Option<&str>,
             _: &str,
-            _: &[(&str, Option<&str>)],
+            _: &[mix::evaluator::HelpCommand],
             _correlated: bool,
         ) -> Option<ReservedOutcome> {
             (command == "RELOAD").then(|| ReservedOutcome {
@@ -1845,7 +1999,7 @@ async fn uncorrelated_reload_does_not_break_the_pump() {
             command: &str,
             _: Option<&str>,
             _: &str,
-            _: &[(&str, Option<&str>)],
+            _: &[mix::evaluator::HelpCommand],
             _correlated: bool,
         ) -> Option<ReservedOutcome> {
             (command == "RELOAD").then(|| ReservedOutcome {
@@ -2429,9 +2583,8 @@ async fn unknown_command_request_is_refused_immediately() {
     );
 }
 
-/// dispatch_event is also reached from the `sleep()` yield loop, which does
-/// not run the pump's reserved-command interception first: a command the serve
-/// runtime reserves must not be refused there as UNKNOWN_COMMAND.
+/// Direct Bus dispatch uses the runtime's reply before trying authored
+/// handlers or refusing an unknown command.
 #[tokio::test]
 async fn reserved_commands_are_not_refused_as_unknown() {
     use mix::evaluator::{ReservedOutcome, ServeRuntime};
@@ -2442,7 +2595,7 @@ async fn reserved_commands_are_not_refused_as_unknown() {
             command: &str,
             _: Option<&str>,
             _: &str,
-            _: &[(&str, Option<&str>)],
+            _: &[mix::evaluator::HelpCommand],
             _: bool,
         ) -> Option<ReservedOutcome> {
             (command == "HELP" || command == "svc.props.get").then(|| ReservedOutcome {
@@ -2468,20 +2621,17 @@ async fn reserved_commands_are_not_refused_as_unknown() {
             .await
             .expect("dispatch is soft");
     }
-    assert!(
-        log.borrow().is_empty(),
-        "reserved commands must not get UNKNOWN_COMMAND: {:?}",
-        log.borrow()
-    );
+    assert_eq!(log.borrow().len(), 2, "both reserved commands get replies");
+    assert!(log.borrow().iter().all(|reply| reply.3 == 0));
     eval.dispatch_event(mk_event("nosuch", "", &[("id", "2"), ("type", "request")]))
         .await
         .expect("dispatch is soft");
     assert_eq!(
         log.borrow().len(),
-        1,
+        3,
         "a genuinely unknown command is still refused"
     );
-    assert_eq!(log.borrow()[0].3, 10);
+    assert_eq!(log.borrow()[2].3, 10);
 }
 
 /// A topic delivery (no `type=request`) for an unhandled command has no
@@ -5804,7 +5954,7 @@ async fn serve_name_reads_the_serve_runtime() {
             _: &str,
             _: Option<&str>,
             _: &str,
-            _: &[(&str, Option<&str>)],
+            _: &[mix::evaluator::HelpCommand],
             _: bool,
         ) -> Option<ReservedOutcome> {
             None
@@ -5820,7 +5970,7 @@ async fn serve_name_reads_the_serve_runtime() {
             _: &str,
             _: Option<&str>,
             _: &str,
-            _: &[(&str, Option<&str>)],
+            _: &[mix::evaluator::HelpCommand],
             _: bool,
         ) -> Option<ReservedOutcome> {
             None

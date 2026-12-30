@@ -176,13 +176,16 @@ are zero-based character positions, with an exclusive end.
 `dock` allocates application-declared edges and a final fill child. Resizable
 edges use `min_fraction` and `max_fraction` for both native dragging and intent
 admission. When `max_fraction` is set, an edge keeps to it whether `size` or
-`fraction` gives its size. A bottom edge with `size: "content"` and
+`fraction` gives its size. A left or right `panel` edge can also have a `min_size` in points,
+up to its `max_fraction`; a smaller saved `fraction` is shown at that size and
+isn't reported as a resize. A bottom edge with `size: "content"` and
 `measure: true` is as high as its content, up to `max_fraction` of the dock;
 `separator: false` leaves out its line.
 `split` owns a divider, bounded ratio and double-click reset. Numeric
 admission uses the same native point precision as pointer-generated values.
 Dock `outline`/`outline_width` ports draw app-selected focus or status borders
-without changing the allocated child geometry.
+without changing the allocated child geometry. A dock whose `focused` is true has
+an outline in high contrast only; use it for the active one of several panes.
 
 `band` arranges app-authored `children` using one `groups` entry per child:
 `preferred`, `minimum`, `align` (`left`, `center`, `right`), optional `shrink`
@@ -258,6 +261,19 @@ emit `submit` with the text as its value. Shift with keypad Enter also
 submits. Enter inserts a new line. Focus stays in the editor and typing
 starts the next draft while the owner processes the submit and clears its
 text value.
+
+Set `properties.submit_replies: []` to be able to refuse a submit. The editor
+then sends `submit` with a value of `{text, submit_id}`, where `submit_id` is
+an opaque string. Reply to every submit: append `{submit_id, accepted}` to
+`submit_replies` in the same update as the value it leads to, which is empty
+after an accepted submit. Several replies can reach the editor in one update,
+so keep the last ones; 16 are plenty. An ID that the editor isn't waiting for
+has no effect. Until every submit has its reply the editor shows its own draft
+and not the owner's value. After `accepted: false` the editor puts the text back in front
+of the current draft, with refused lines in the order they were submitted, and
+moves the caret to the end. Changing `context` drops the submits without a
+reply. For `"Ctrl+Enter"`, the property also makes the editor empty itself
+while the owner processes the submit.
 
 Set `properties: {rows: 2, max_rows: 8}` to grow the editor with its text.
 Longer text scrolls inside the editor, keeping the caret in view as you edit.

@@ -11,7 +11,9 @@ use std::sync::{
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use mix::evaluator::{BusFuture, Evaluator, IncomingEvent, ReservedOutcome, ServeRuntime};
+use mix::evaluator::{
+    BusFuture, Evaluator, HelpCommand, IncomingEvent, ReservedOutcome, ServeRuntime,
+};
 use mix::{BusHandler, MixError, MixResult, value::Value};
 use serde_json::{Value as Json, json};
 
@@ -812,7 +814,7 @@ impl ServeRuntime for Local {
         _: &str,
         _: Option<&str>,
         _: &str,
-        _: &[(&str, Option<&str>)],
+        _: &[HelpCommand],
         _: bool,
     ) -> Option<ReservedOutcome> {
         None

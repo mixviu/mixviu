@@ -237,19 +237,8 @@ pub async fn session(State(state): State<Arc<AppState>>, headers: HeaderMap) -> 
     };
     let may_send_chat = session_chat_permission(&state, &account).await;
     let base_url = session_base_url(&state, &headers);
-    let store = state.mailstore.clone();
-    let people = tokio::task::spawn_blocking(move || store.people_ready(account_id))
-        .await
-        .unwrap_or(false);
-    let mut session = session_document(account_id, account.email, base_url, may_send_chat);
-    if people
-        && let Some(capability) = session
-            .accounts
-            .get_mut(&account_id.to_string())
-            .and_then(|own| own.account_capabilities.get_mut(chat::PROPERTY))
-    {
-        capability["people"] = serde_json::json!(true);
-    }
+    let people = session_people(&state, account_id).await;
+    let mut session = session_document(account_id, account.email, base_url, may_send_chat, people);
     // Live advice like the sending policy, so not in the state token either.
     if let Some(files) = state.mailstore.files()
         && files.offered().await
@@ -260,6 +249,14 @@ pub async fn session(State(state): State<Arc<AppState>>, headers: HeaderMap) -> 
             .insert(crate::files::http::CAPABILITY.into(), files);
     }
     Json(session).into_response()
+}
+
+/// Whether `Chat/people` answers for this account: not until its old mail is indexed.
+async fn session_people(state: &AppState, account_id: i32) -> bool {
+    let store = state.mailstore.clone();
+    tokio::task::spawn_blocking(move || store.people_ready(account_id))
+        .await
+        .unwrap_or(false)
 }
 
 async fn session_chat_permission(state: &AppState, account: &db::account::Account) -> Option<bool> {
@@ -283,12 +280,14 @@ fn session_document(
     username: String,
     base_url: &str,
     may_send_chat: Option<bool>,
+    people: bool,
 ) -> Session {
     session_document_at(
         account_id,
         username,
         base_url,
         may_send_chat,
+        people,
         datetime::Utc::now().timestamp(),
     )
 }
@@ -298,6 +297,7 @@ fn session_document_at(
     username: String,
     base_url: &str,
     may_send_chat: Option<bool>,
+    people: bool,
     now: i64,
 ) -> Session {
     let acct = account_id.to_string();
@@ -372,8 +372,18 @@ fn session_document_at(
         }),
     );
     account_caps.insert(CAPABILITY_MIME_LIMITS.into(), serde_json::json!({}));
+    // `maySend` is always false here, as the state below must not depend on it.
+    // `people` is in the state: a client learns from it that the index of old mail is done.
+    let chat_caps = |may_send: bool| {
+        let mut caps =
+            serde_json::json!({"maySend":may_send,"groupMembers":chat::GROUP_MEMBERS});
+        if people {
+            caps["people"] = serde_json::json!(true);
+        }
+        caps
+    };
     if may_send_chat.is_some() {
-        account_caps.insert(chat::PROPERTY.into(), serde_json::json!({"maySend":false}));
+        account_caps.insert(chat::PROPERTY.into(), chat_caps(false));
     }
 
     let mut accounts = HashMap::new();
@@ -401,10 +411,7 @@ fn session_document_at(
             .get_mut(&acct)
             .expect("the session account was inserted above")
             .account_capabilities
-            .insert(
-                chat::PROPERTY.into(),
-                serde_json::json!({"maySend":may_send_chat,"groupMembers":chat::GROUP_MEMBERS}),
-            );
+            .insert(chat::PROPERTY.into(), chat_caps(may_send_chat));
     }
 
     Session {
@@ -433,6 +440,7 @@ fn future_release_session_state_is_stable_within_utc_day() {
         "alice@example.com".into(),
         "https://example.com",
         Some(false),
+        false,
         now,
     );
     let second = session_document_at(
@@ -440,6 +448,7 @@ fn future_release_session_state_is_stable_within_utc_day() {
         "alice@example.com".into(),
         "https://example.com",
         Some(false),
+        false,
         now + 1,
     );
     assert_eq!(first.state, second.state);
@@ -506,11 +515,13 @@ pub async fn api(
         Ok(Some(account)) => account,
         _ => return (StatusCode::INTERNAL_SERVER_ERROR, "account lookup failed").into_response(),
     };
+    let people = session_people(&state, account_id).await;
     let session_state = session_document(
         account_id,
         account.email,
         &state.base_url,
         account.chat.then_some(false),
+        people,
     )
     .state;
 
@@ -1760,6 +1771,16 @@ mod push_tests {
             disabled["accounts"][account.to_string()]["accountCapabilities"][chat::PROPERTY],
             json!({"maySend":false,"groupMembers":6,"people":true})
         );
+        // The state covers the group size, so a client sees an upgrade, but not `maySend`.
+        assert_eq!(disabled["state"], document["state"]);
+        let mut visible = json!([
+            disabled["username"],
+            disabled["accounts"],
+            disabled["capabilities"]
+        ]);
+        visible.sort_all_objects();
+        let hash = blake3::hash(visible.to_string().as_bytes()).to_hex();
+        assert_eq!(disabled["state"], hash.as_str());
         for using_chat in [false, true] {
             let using = if using_chat {
                 vec![CAPABILITY_CORE.into(), chat::PROPERTY.into()]
@@ -1803,6 +1824,48 @@ mod push_tests {
             assert!(calls[2][1].get(chat::PROPERTY).is_none());
         }
         assert_eq!(disabled["state"], document["state"]);
+
+        // While old mail is being indexed `people` is not offered. The state says so, in the
+        // session and in every answer, so a client reads the session again when it is done.
+        state
+            .mailstore
+            .mds()
+            .with_set_tx(&crate::mailstore::account_id_to_setid(account), |tx| {
+                tx.tx()
+                    .execute(
+                        "DELETE FROM schema_meta WHERE key='mail_addresses_ready'",
+                        [],
+                    )
+                    .unwrap();
+                Ok(())
+            })
+            .unwrap();
+        let indexing = body(
+            session(State(state.clone()), headers.clone())
+                .await
+                .into_response(),
+        )
+        .await;
+        assert_eq!(
+            indexing["accounts"][account.to_string()]["accountCapabilities"][chat::PROPERTY],
+            json!({"maySend":false,"groupMembers":6})
+        );
+        assert_ne!(indexing["state"], disabled["state"]);
+        let response = body(
+            api(
+                State(state.clone()),
+                headers.clone(),
+                Json(JmapRequest {
+                    using: vec![CAPABILITY_CORE.into()],
+                    method_calls: vec![],
+                    created_ids: None,
+                }),
+            )
+            .await
+            .into_response(),
+        )
+        .await;
+        assert_eq!(response["sessionState"], indexing["state"]);
     }
 
     #[tokio::test]
