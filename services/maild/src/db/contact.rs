@@ -140,7 +140,9 @@ pub(super) fn migrate_carddav(c: &Connection) -> Result<()> {
         }
         for (rowid, id, account, uid, name, email, company, raw_data) in rows {
             last = rowid;
-            let Some(card_id) = migration_card_id(rowid, &id) else { continue };
+            let Some(card_id) = migration_card_id(rowid, &id) else {
+                continue;
+            };
             let Ok(mut data) = serde_json::from_str::<serde_json::Value>(&raw_data) else {
                 continue;
             };
@@ -150,7 +152,9 @@ pub(super) fn migrate_carddav(c: &Connection) -> Result<()> {
             let meta = (name.as_deref(), email.as_deref(), company.as_deref());
             if vcard::raw_vcard(&data)?.is_some()
                 && uid.contains('%')
-                && uid.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@%".contains(&b))
+                && uid
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@%".contains(&b))
                 && let Some(decoded) = vcard::decode_uri_component(&uid)
                 && decoded != uid
             {
@@ -252,7 +256,9 @@ fn repair_contact_metadata(c: &Connection, projection_done: bool) -> Result<()> 
         }
         for (rowid, id, account, uid, name, email, company, raw) in rows {
             last = Some(rowid);
-            let Some(card_id) = migration_card_id(rowid, &id) else { continue };
+            let Some(card_id) = migration_card_id(rowid, &id) else {
+                continue;
+            };
             let Ok(mut data) = serde_json::from_str::<Value>(&raw) else {
                 continue;
             };
@@ -336,8 +342,12 @@ pub(super) fn recover_legacy_cards(c: &mut Connection) -> Result<()> {
         }
         for (rowid, id, account, name, email, company, stored) in rows {
             last = Some(rowid);
-            let Some(card_id) = migration_card_id(rowid, &id) else { continue };
-            let Ok(before) = serde_json::from_str::<Value>(&stored) else { continue };
+            let Some(card_id) = migration_card_id(rowid, &id) else {
+                continue;
+            };
+            let Ok(before) = serde_json::from_str::<Value>(&stored) else {
+                continue;
+            };
             if !before.is_object() || davproto::validate_raw_keys(&before).is_err() {
                 continue;
             }
@@ -944,7 +954,9 @@ pub async fn get_contact_by_uid(
     let addressbook_id = addressbook_id.to_string();
     let uid = uid.to_string();
     tokio::task::spawn_blocking(move || {
-        let conn = conn.lock().map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
+        let conn = conn
+            .lock()
+            .map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
         let mut stmt = conn.prepare_cached(&format!(
             "SELECT id, addressbook_id, account_id, uid, data, full_name, email, company, updated_at
              FROM contacts WHERE {DAV_CONTACT_UID_MATCH}"

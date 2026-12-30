@@ -21,7 +21,12 @@ use super::parse_stored_dt as parse_dt;
 /// Dispatch GET for an object resource (collections/discovery resources
 /// have no GET → 405 is handled by the caller). Returns 404 for a missing
 /// object, 200 + ETag + body otherwise.
-pub async fn handle(state: &Arc<AppState>, account: i32, resource: &Resource, headers: &HeaderMap) -> Response {
+pub async fn handle(
+    state: &Arc<AppState>,
+    account: i32,
+    resource: &Resource,
+    headers: &HeaderMap,
+) -> Response {
     let result = match resource {
         Resource::CalendarObject {
             calendar_id, uid, ..
@@ -89,7 +94,10 @@ async fn addressbook_object(
     match db::contact::get_contact_by_uid(&state.db.conn, account, book_uuid, uid).await {
         Ok(Some(c)) => {
             let Some(version) = accepted_vcard(headers) else {
-                return Ok(super::xml::address_data_error(StatusCode::NOT_ACCEPTABLE, "supported-address-data-conversion"));
+                return Ok(super::xml::address_data_error(
+                    StatusCode::NOT_ACCEPTABLE,
+                    "supported-address-data-conversion",
+                ));
             };
             let vcf = vcard::contact_to_vcf(
                 &c.uid,
@@ -122,7 +130,12 @@ fn accepted_vcard(headers: &HeaderMap) -> Option<vcard::Version> {
         return Some(V3);
     }
     let mut preferences = [None, None];
-    for range in headers.get_all(header::ACCEPT).iter().filter_map(|value| value.to_str().ok()).flat_map(|value| value.split(',')) {
+    for range in headers
+        .get_all(header::ACCEPT)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+    {
         let mut parts = range.split(';');
         let specificity = match parts.next()?.trim().to_ascii_lowercase().as_str() {
             "*/*" => 0,
@@ -134,7 +147,10 @@ fn accepted_vcard(headers: &HeaderMap) -> Option<vcard::Version> {
         let mut quality = 1.0_f32;
         let mut valid = true;
         for parameter in parts {
-            let Some((name, value)) = parameter.split_once('=') else { valid = false; break };
+            let Some((name, value)) = parameter.split_once('=') else {
+                valid = false;
+                break;
+            };
             let value = value.trim().trim_matches('"');
             match name.trim().to_ascii_lowercase().as_str() {
                 "version" if value == "3.0" && specificity == 2 => version = V3,
@@ -152,7 +168,9 @@ fn accepted_vcard(headers: &HeaderMap) -> Option<vcard::Version> {
             }
         }
     }
-    preferences.into_iter().zip([V3,V4])
+    preferences
+        .into_iter()
+        .zip([V3, V4])
         .filter_map(|(rank, version)| Some((rank?.1, version)))
         .filter(|(quality, _)| *quality > 0.0)
         .max_by(|a, b| a.0.total_cmp(&b.0))

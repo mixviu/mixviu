@@ -55,7 +55,10 @@ async fn unversioned_carddav_requests_get_vcard_three() {
         (Some("text/vcard; version=2.1"), 406, ""),
         (Some("application/json"), 406, ""),
     ] {
-        let mut request = f.client.get(&endpoint).basic_auth("alice@example.com", Some("password"));
+        let mut request = f
+            .client
+            .get(&endpoint)
+            .basic_auth("alice@example.com", Some("password"));
         if let Some(accept) = accept {
             request = request.header("Accept", accept);
         }
@@ -64,7 +67,10 @@ async fn unversioned_carddav_requests_get_vcard_three() {
         let text = response.text().await.unwrap();
         if status == 200 {
             assert!(text.contains(&format!("VERSION:{version}")), "{text}");
-            assert_eq!(text.contains("X-ADDRESSBOOKSERVER-MEMBER:"), version == "3.0");
+            assert_eq!(
+                text.contains("X-ADDRESSBOOKSERVER-MEMBER:"),
+                version == "3.0"
+            );
         }
     }
     let collection = format!("{}/dav/addressbooks/1/{b}/", f.url);
@@ -72,7 +78,11 @@ async fn unversioned_carddav_requests_get_vcard_three() {
         ("", 207, "X-ADDRESSBOOKSERVER-KIND:group"),
         (" version=\"4.0\"", 207, "\r\nKIND:group"),
         (" version=\"2.1\"", 403, "supported-address-data"),
-        (" content-type=\"application/json\"", 403, "supported-address-data"),
+        (
+            " content-type=\"application/json\"",
+            403,
+            "supported-address-data",
+        ),
     ] {
         let response = f.client.request("REPORT".parse::<reqwest::Method>().unwrap(), &collection)
             .basic_auth("alice@example.com", Some("password"))
@@ -649,15 +659,30 @@ async fn inline_media_round_trips_between_versions_without_rewriting_the_picture
     let created = put(&f, &endpoint, raw).await;
     assert_eq!(created.status(), 201);
     let view = get(&f, &endpoint).await;
-    assert!(view.contains("PHOTO:data:image/jpeg;base64,/9j/AA==\r\n"), "{view}");
-    assert!(view.contains("PHOTO:https://example.com/p.png\r\n"), "{view}");
+    assert!(
+        view.contains("PHOTO:data:image/jpeg;base64,/9j/AA==\r\n"),
+        "{view}"
+    );
+    assert!(
+        view.contains("PHOTO:https://example.com/p.png\r\n"),
+        "{view}"
+    );
     let previous = &created.headers()["etag"];
     let noop = put_matched(&f, &endpoint, previous, view.clone()).await;
     assert_eq!(noop.headers()["etag"], previous);
     let edited = put_matched(&f, &endpoint, previous, view.replace("TEL:111", "TEL:222")).await;
     assert_eq!(edited.status(), 204);
-    let stored = f.client.get(&endpoint).header("Accept", "text/vcard; version=3.0")
-        .basic_auth("alice@example.com", Some("password")).send().await.unwrap().text().await.unwrap();
+    let stored = f
+        .client
+        .get(&endpoint)
+        .header("Accept", "text/vcard; version=3.0")
+        .basic_auth("alice@example.com", Some("password"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
     assert_eq!(stored, raw.replace("TEL:111", "TEL:222"));
 }
 
@@ -665,12 +690,42 @@ async fn inline_media_round_trips_between_versions_without_rewriting_the_picture
 async fn phone_edits_keep_whole_client_cards_before_and_after_upgrade() {
     const PHOTO: &str = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
     let shapes = [
-        ("apple", "3.0", "item1.EMAIL;type=pref:alice@example.com\r\nitem1.X-ABLabel:_$!<Home>!$_\r\nitem2.X-ABDATE:2000-01-01\r\nX-ABShowAs:COMPANY\r\nNOTE:One folded\r\n  line\r\n", "PHOTO;ENCODING=b;TYPE=GIF:"),
-        ("apple-group", "3.0", "X-ADDRESSBOOKSERVER-KIND:group\r\nX-ADDRESSBOOKSERVER-MEMBER:mailto:alice@example.com\r\n", "PHOTO;ENCODING=b;TYPE=GIF:"),
-        ("davx5-three", "3.0", "item1.EMAIL;TYPE=HOME:alice@example.com\r\nitem1.X-ABLabel:Friends\r\nX-ADDRESSBOOKSERVER-KIND:group\r\nX-ADDRESSBOOKSERVER-MEMBER:mailto:bob@example.com\r\n", "PHOTO;ENCODING=b:"),
-        ("davx5-four", "4.0", "item1.EMAIL;TYPE=home:alice@example.com\r\nitem1.X-ABLabel:Friends\r\nKIND:group\r\nMEMBER:mailto:bob@example.com\r\n", "PHOTO:data:image/gif;base64,"),
-        ("thunderbird", "4.0", "EMAIL;PREF=1:alice@example.com\r\nADR;TYPE=work:;;100 Waters Edge;Baytown;LA;30314;USA\r\nNOTE:One folded\r\n  line\r\n", "PHOTO:data:image/gif;base64,"),
-        ("google", "3.0", "item1.EMAIL;TYPE=INTERNET:alice@example.com\r\nitem1.X-ABLabel:_$!<Other>!$_\r\nORG:Example Co;Engineering\r\nCATEGORIES:My Contacts\r\n", "PHOTO;ENCODING=b;TYPE=GIF:"),
+        (
+            "apple",
+            "3.0",
+            "item1.EMAIL;type=pref:alice@example.com\r\nitem1.X-ABLabel:_$!<Home>!$_\r\nitem2.X-ABDATE:2000-01-01\r\nX-ABShowAs:COMPANY\r\nNOTE:One folded\r\n  line\r\n",
+            "PHOTO;ENCODING=b;TYPE=GIF:",
+        ),
+        (
+            "apple-group",
+            "3.0",
+            "X-ADDRESSBOOKSERVER-KIND:group\r\nX-ADDRESSBOOKSERVER-MEMBER:mailto:alice@example.com\r\n",
+            "PHOTO;ENCODING=b;TYPE=GIF:",
+        ),
+        (
+            "davx5-three",
+            "3.0",
+            "item1.EMAIL;TYPE=HOME:alice@example.com\r\nitem1.X-ABLabel:Friends\r\nX-ADDRESSBOOKSERVER-KIND:group\r\nX-ADDRESSBOOKSERVER-MEMBER:mailto:bob@example.com\r\n",
+            "PHOTO;ENCODING=b:",
+        ),
+        (
+            "davx5-four",
+            "4.0",
+            "item1.EMAIL;TYPE=home:alice@example.com\r\nitem1.X-ABLabel:Friends\r\nKIND:group\r\nMEMBER:mailto:bob@example.com\r\n",
+            "PHOTO:data:image/gif;base64,",
+        ),
+        (
+            "thunderbird",
+            "4.0",
+            "EMAIL;PREF=1:alice@example.com\r\nADR;TYPE=work:;;100 Waters Edge;Baytown;LA;30314;USA\r\nNOTE:One folded\r\n  line\r\n",
+            "PHOTO:data:image/gif;base64,",
+        ),
+        (
+            "google",
+            "3.0",
+            "item1.EMAIL;TYPE=INTERNET:alice@example.com\r\nitem1.X-ABLabel:_$!<Other>!$_\r\nORG:Example Co;Engineering\r\nCATEGORIES:My Contacts\r\n",
+            "PHOTO;ENCODING=b;TYPE=GIF:",
+        ),
     ];
     for legacy in [false, true] {
         let f = Fixture::new().await;
@@ -683,7 +738,11 @@ async fn phone_edits_keep_whole_client_cards_before_and_after_upgrade() {
         }).collect();
         if legacy {
             let c = db.conn.lock().unwrap();
-            c.execute("DELETE FROM dav_contact_jmap_only WHERE change_id IN (0,-1)", []).unwrap();
+            c.execute(
+                "DELETE FROM dav_contact_jmap_only WHERE change_id IN (0,-1)",
+                [],
+            )
+            .unwrap();
             for (uid, raw, _) in &cases {
                 let data = json!({
                     "@type":"Card", "uid":uid, "name":{"full":"John Doe","components":[
@@ -704,21 +763,44 @@ async fn phone_edits_keep_whole_client_cards_before_and_after_upgrade() {
         }
         for (uid, raw, stored_version) in cases {
             let endpoint = url(&f, &b, &uid);
-            let get_version = |version: &str| f.client.get(&endpoint)
-                .basic_auth("alice@example.com", Some("password"))
-                .header("Accept", format!("text/vcard; version={version}")).send();
-            let without_phone = |body: &str| body.split_inclusive('\n')
-                .filter(|line| !line.starts_with("TEL")).collect::<String>();
+            let get_version = |version: &str| {
+                f.client
+                    .get(&endpoint)
+                    .basic_auth("alice@example.com", Some("password"))
+                    .header("Accept", format!("text/vcard; version={version}"))
+                    .send()
+            };
+            let without_phone = |body: &str| {
+                body.split_inclusive('\n')
+                    .filter(|line| !line.starts_with("TEL"))
+                    .collect::<String>()
+            };
             let mut old_number = "111";
             for (version, next) in [("3.0", "222"), ("4.0", "333")] {
-                let response = get_version(version).await.unwrap().error_for_status().unwrap();
+                let response = get_version(version)
+                    .await
+                    .unwrap()
+                    .error_for_status()
+                    .unwrap();
                 let tag = response.headers()["etag"].clone();
                 let view = response.text().await.unwrap();
-                assert!(view.contains(&format!("VERSION:{version}")), "{uid}: {view}");
+                assert!(
+                    view.contains(&format!("VERSION:{version}")),
+                    "{uid}: {view}"
+                );
                 let edit = view.replace(&format!(":{old_number}\r\n"), &format!(":{next}\r\n"));
                 assert_ne!(edit, view, "{uid}");
-                assert_eq!(put_matched(&f, &endpoint, &tag, edit).await.status(), 204, "{uid}");
-                let stored = get_version(stored_version).await.unwrap().text().await.unwrap();
+                assert_eq!(
+                    put_matched(&f, &endpoint, &tag, edit).await.status(),
+                    204,
+                    "{uid}"
+                );
+                let stored = get_version(stored_version)
+                    .await
+                    .unwrap()
+                    .text()
+                    .await
+                    .unwrap();
                 assert_eq!(without_phone(&stored), without_phone(&raw), "{uid}");
                 assert!(stored.contains(&format!(":{next}\r\n")), "{uid}: {stored}");
                 old_number = next;
@@ -982,13 +1064,22 @@ async fn upgrade_keeps_the_tag_and_sync_state_of_an_unchanged_vcard_three() {
     let previous = davproto::etag::legacy_for_contact(uid, Some("Example"), None, None, &data);
     let state = {
         let c = db.conn.lock().unwrap();
-        c.execute("DELETE FROM dav_contact_jmap_only WHERE change_id=0", []).unwrap();
+        c.execute("DELETE FROM dav_contact_jmap_only WHERE change_id=0", [])
+            .unwrap();
         c.execute("INSERT INTO contacts(id,account_id,addressbook_id,uid,data,full_name) VALUES(?1,1,?2,?3,?4,'Example')",
             rusqlite::params![id.to_string(), b, uid, data.to_string()]).unwrap();
-        maild::db::changelog::record_tx(&c, 1, "ContactCard", id, "created").unwrap().to_string()
+        maild::db::changelog::record_tx(&c, 1, "ContactCard", id, "created")
+            .unwrap()
+            .to_string()
     };
     db.migrate().await.unwrap();
-    let response = f.client.get(url(&f, &b, uid)).basic_auth("alice@example.com", Some("password")).send().await.unwrap();
+    let response = f
+        .client
+        .get(url(&f, &b, uid))
+        .basic_auth("alice@example.com", Some("password"))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(response.headers()["etag"], previous);
     assert_eq!(response.text().await.unwrap(), raw);
     assert!(!sync(&f, &b, &state).await.contains("old-three.vcf"));
@@ -1003,14 +1094,23 @@ async fn legacy_percent_href_stays_live_through_edit_and_sync() {
     let raw = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:a%20b\r\nFN:Example\r\nN:;;;;\r\nEND:VCARD\r\n";
     let state = {
         let c = db.conn.lock().unwrap();
-        c.execute("DELETE FROM dav_contact_jmap_only WHERE change_id=0", []).unwrap();
+        c.execute("DELETE FROM dav_contact_jmap_only WHERE change_id=0", [])
+            .unwrap();
         c.execute("INSERT INTO contacts(id,account_id,addressbook_id,uid,data,full_name) VALUES (?1,1,?2,'a%20b',?3,'Example')",
             rusqlite::params![id.to_string(), b, json!({"mix:rawVCard":raw}).to_string()]).unwrap();
-        maild::db::changelog::record_tx(&c, 1, "ContactCard", id, "created").unwrap().to_string()
+        maild::db::changelog::record_tx(&c, 1, "ContactCard", id, "created")
+            .unwrap()
+            .to_string()
     };
     db.migrate().await.unwrap();
     let endpoint = url(&f, &b, "a%20b");
-    let old = f.client.get(&endpoint).basic_auth("alice@example.com", Some("password")).send().await.unwrap();
+    let old = f
+        .client
+        .get(&endpoint)
+        .basic_auth("alice@example.com", Some("password"))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(old.status(), 200);
     let tag = old.headers()["etag"].clone();
     assert_eq!(old.text().await.unwrap(), raw);
@@ -1022,7 +1122,10 @@ async fn legacy_percent_href_stays_live_through_edit_and_sync() {
     assert_eq!(observed["id"], id.to_string());
     assert_eq!(observed["uid"], "a%20b");
     let delta = sync(&f, &b, &state).await;
-    assert!(delta.contains("/a%20b.vcf") && !delta.contains("a%2520b.vcf"), "{delta}");
+    assert!(
+        delta.contains("/a%20b.vcf") && !delta.contains("a%2520b.vcf"),
+        "{delta}"
+    );
     let alternate = get(&f, &url(&f, &b, "a%2520b")).await;
     assert!(alternate.contains("FN:Edited"));
 }
@@ -1036,7 +1139,11 @@ async fn migration_skips_bad_ids_and_leaves_non_json_rows_intact() {
     let bad_json = "invalid old JSON";
     {
         let c = db.conn.lock().unwrap();
-        c.execute("DELETE FROM dav_contact_jmap_only WHERE change_id IN (0,-1)", []).unwrap();
+        c.execute(
+            "DELETE FROM dav_contact_jmap_only WHERE change_id IN (0,-1)",
+            [],
+        )
+        .unwrap();
         for (uid, id, data) in [
             ("bad-id", "not-a-uuid".into(), bad_id.as_str()),
             ("bad-json", uuid::Uuid::new_v4().to_string(), bad_json),
@@ -1049,10 +1156,17 @@ async fn migration_skips_bad_ids_and_leaves_non_json_rows_intact() {
     db.migrate().await.unwrap();
     for (uid, original) in [("bad-id", bad_id.as_str()), ("bad-json", bad_json)] {
         let c = db.conn.lock().unwrap();
-        let after: String = c.query_row("SELECT data FROM contacts WHERE uid=?1", [uid], |row| row.get(0)).unwrap();
+        let after: String = c
+            .query_row("SELECT data FROM contacts WHERE uid=?1", [uid], |row| {
+                row.get(0)
+            })
+            .unwrap();
         assert_eq!(after, original);
     }
-    assert_eq!(card(&f, "good").await["emails"]["default"]["address"], "old@example.com");
+    assert_eq!(
+        card(&f, "good").await["emails"]["default"]["address"],
+        "old@example.com"
+    );
 }
 
 #[tokio::test]
@@ -1065,7 +1179,10 @@ async fn pending_member_resolution_uses_a_sparse_index() {
          AND EXISTS(SELECT 1 FROM json_each(data,'$.mix:davPendingMembers') WHERE value='arrived')",
         [], |row| row.get(3)
     ).unwrap();
-    assert!(plan.contains("SEARCH contacts USING INDEX idx_contacts_pending_members"), "{plan}");
+    assert!(
+        plan.contains("SEARCH contacts USING INDEX idx_contacts_pending_members"),
+        "{plan}"
+    );
 }
 
 #[tokio::test]
@@ -1083,7 +1200,10 @@ async fn first_upload_of_3000_cards() {
     for (endpoint, raw) in cards {
         assert_eq!(put(&f, &endpoint, raw).await.status(), 201, "{endpoint}");
     }
-    println!("first upload of 3000 cards: {:.3} seconds", start.elapsed().as_secs_f64());
+    println!(
+        "first upload of 3000 cards: {:.3} seconds",
+        start.elapsed().as_secs_f64()
+    );
 }
 
 #[tokio::test]

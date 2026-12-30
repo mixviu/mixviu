@@ -149,14 +149,18 @@ fn parse(body: &[u8]) -> Parsed {
                     "time-range" if time_range.is_none() => {
                         time_range = Some(time_range_attrs(&e));
                     }
-                    "address-data" => address_data = address_data.and_then(|_| address_data_version(&e).map(Some)),
+                    "address-data" => {
+                        address_data = address_data.and_then(|_| address_data_version(&e).map(Some))
+                    }
                     _ => {}
                 }
             }
             // `<C:time-range start=… end=…/>` is self-closing in practice.
             Ok(Event::Empty(e)) => match local_name(e.name().as_ref()).as_str() {
                 "time-range" if time_range.is_none() => time_range = Some(time_range_attrs(&e)),
-                "address-data" => address_data = address_data.and_then(|_| address_data_version(&e).map(Some)),
+                "address-data" => {
+                    address_data = address_data.and_then(|_| address_data_version(&e).map(Some))
+                }
                 _ => {}
             },
             Ok(Event::Text(t)) => {
@@ -229,11 +233,13 @@ fn address_data_version(element: &quick_xml::events::BytesStart<'_>) -> Result<v
     for attr in element.attributes() {
         let attr = attr.map_err(|_| ())?;
         match attr.key.as_ref() {
-            b"version" => version = match attr.value.as_ref() {
-                b"3.0" => vcard::Version::V3,
-                b"4.0" => vcard::Version::V4,
-                _ => return Err(()),
-            },
+            b"version" => {
+                version = match attr.value.as_ref() {
+                    b"3.0" => vcard::Version::V3,
+                    b"4.0" => vcard::Version::V4,
+                    _ => return Err(()),
+                }
+            }
             b"content-type" if !attr.value.eq_ignore_ascii_case(b"text/vcard") => return Err(()),
             _ => {}
         }
@@ -441,7 +447,10 @@ pub async fn handle(
         return super::bad_request();
     }
     if matches!(resource, Resource::Addressbook { .. }) && parsed.address_data.is_err() {
-        return xml::address_data_error(axum::http::StatusCode::FORBIDDEN, "supported-address-data");
+        return xml::address_data_error(
+            axum::http::StatusCode::FORBIDDEN,
+            "supported-address-data",
+        );
     }
     let result = match (resource, &parsed.kind) {
         (Resource::Calendar { calendar_id, .. }, Kind::SyncCollection) => {
@@ -814,7 +823,11 @@ async fn addressbook_report(
 
     let mut out = String::new();
 
-    let version = parsed.address_data.ok().flatten().unwrap_or(vcard::Version::V3);
+    let version = parsed
+        .address_data
+        .ok()
+        .flatten()
+        .unwrap_or(vcard::Version::V3);
     if parsed.kind == Kind::AddressbookMultiget {
         if parsed.hrefs.len() > super::MAX_MULTIGET_HREFS {
             tracing::warn!(

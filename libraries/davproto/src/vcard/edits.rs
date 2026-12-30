@@ -531,7 +531,10 @@ fn restore_line_bytes(raw: &str, patched: String) -> String {
     if raw == patched {
         return patched;
     }
-    let ending = if raw.lines().next().is_some_and(|first| raw.get(first.len()..).is_some_and(|rest| rest.starts_with("\r\n"))) {
+    let ending = if raw.lines().next().is_some_and(|first| {
+        raw.get(first.len()..)
+            .is_some_and(|rest| rest.starts_with("\r\n"))
+    }) {
         "\r\n"
     } else {
         "\n"
@@ -541,13 +544,22 @@ fn restore_line_bytes(raw: &str, patched: String) -> String {
     let mut start = 0;
     while let Some(first) = lines.next() {
         let mut end = start + first.len();
-        while lines.peek().is_some_and(|line| line.starts_with([' ', '\t'])) {
+        while lines
+            .peek()
+            .is_some_and(|line| line.starts_with([' ', '\t']))
+        {
             end += lines.next().map_or(0, str::len);
         }
         let physical = &raw[start..end];
         let logical = unfold(physical);
-        let key = logical.strip_suffix("\r\n").or_else(|| logical.strip_suffix('\n')).unwrap_or(&logical);
-        originals.entry(key.to_owned()).or_default().push_back(physical);
+        let key = logical
+            .strip_suffix("\r\n")
+            .or_else(|| logical.strip_suffix('\n'))
+            .unwrap_or(&logical);
+        originals
+            .entry(key.to_owned())
+            .or_default()
+            .push_back(physical);
         start = end;
     }
     let mut out = String::with_capacity(patched.len());
@@ -615,7 +627,11 @@ fn apply_dav_types(stored: &str, incoming: &str) -> String {
         let matched = match_items(&prior, &next, field, false);
         for ((_, _, types), index) in sent.into_iter().zip(matched) {
             if let Some((slot, _, previous)) = index.and_then(|i| saved.get(i))
-                && previous != &types
+                && (previous.len() != types.len()
+                    || previous
+                        .iter()
+                        .zip(&types)
+                        .any(|(before, after)| !before.eq_ignore_ascii_case(after)))
             {
                 changes.insert(*slot, types);
             }
@@ -1152,7 +1168,11 @@ mod tests {
             let new = crate::vcard::inspect_vcf(&incoming).data;
             let patched = patch_dav_card(&raw, &old, &new, &incoming, true).unwrap();
             let body = patched.strip_suffix(end).unwrap();
-            for line in ["X-NEW:unknown", "PHOTO;ENCODING=b;TYPE=OCTET-STREAM:BBBB", "NOTE:listed"] {
+            for line in [
+                "X-NEW:unknown",
+                "PHOTO;ENCODING=b;TYPE=OCTET-STREAM:BBBB",
+                "NOTE:listed",
+            ] {
                 assert_eq!(
                     body.lines().filter(|raw| *raw == line).count(),
                     1,

@@ -84,6 +84,7 @@ async fn structured_names_roundtrip_between_carddav_and_contactcard() {
             .client
             .get(&url)
             .basic_auth("alice@example.com", Some("password"))
+            .header("Accept", "text/vcard; version=4.0")
             .send()
             .await
             .unwrap()
@@ -132,6 +133,7 @@ async fn structured_names_roundtrip_between_carddav_and_contactcard() {
             .client
             .get(&jmap_url)
             .basic_auth("alice@example.com", Some("password"))
+            .header("Accept", "text/vcard; version=4.0")
             .send()
             .await
             .unwrap()
@@ -175,6 +177,7 @@ async fn structured_names_roundtrip_between_carddav_and_contactcard() {
                 .client
                 .get(&url)
                 .basic_auth("alice@example.com", Some("password"))
+                .header("Accept", "text/vcard; version=4.0")
                 .send()
                 .await
                 .unwrap()
