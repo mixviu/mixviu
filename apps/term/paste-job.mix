@@ -90,7 +90,8 @@ on paste.files
   $a=$event.args
   try
     $token=slice(replace(uuid(),"-",""),0,12)
-    $own=nil
+    -- Where it goes is settled first: a program started later never gets a copy.
+    $target=pane_ssh($a.pid);$own=nil
     if $a.paths!=nil then
       if len($a.paths)>$files.MAX_FILES then raise("COUNT","Drop at most "..to_string($files.MAX_FILES).." files at once") end
       $paths=$a.paths
@@ -98,8 +99,7 @@ on paste.files
       $own=clipboard_picture(private_folder(),$a.primary,$token)
       $paths=if $own==nil then [] else [$own] end
     end
-    $target=if len($paths)>0 then pane_ssh($a.pid) else nil end
-    if $target!=nil then
+    if $target!=nil and len($paths)>0 then
       $folder=private_folder();$sent=[];$n=0
       try
         for $path in $paths

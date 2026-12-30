@@ -121,7 +121,7 @@ fn paste_files($s,$handle,$paths,$pointer)
   $path=path_join(dirname(script_path()),"paste-job.mix")
   -- Time for every file of a full drop: each may take a minute to read and two to send.
   send "viu-local" "jobs.start" id=$id owner={kind:"terminal-files",handle:$handle,pointer:$pointer} path=$path source=read_file($path) timeout_seconds=3000 command="paste.files" args={pid:$native("state",$handle,{}).pid,paths:$paths,primary:false}
-  if $rc!=0 then $s.notice=if ($result.error_code ?? "")=="BUSY" then "Another paste is still being copied" else "The files could not be pasted" end
+  if $rc!=0 then $s.notice=if ($result.error_code ?? "")=="BUSY" then "Term is busy; paste again in a moment" else "The files could not be pasted" end
   else
     $s.files_running=($s.files_running ?? 0)+1
     if $s.notice!=$clipboard.COPYING then $s.notice=nil end
