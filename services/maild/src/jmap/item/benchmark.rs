@@ -125,7 +125,7 @@ async fn sparse_inbox(db: &Db, root: &std::path::Path, now: i64) {
     }
 }
 
-async fn common_inbox(db: &Db, store: &SqliteMailStore) {
+async fn common_inbox(db: &Db, store: &Arc<SqliteMailStore>) {
     store
         .mds()
         .with_set_tx(&account_id_to_setid(1), |tx| {
