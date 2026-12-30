@@ -39,6 +39,8 @@ try
   end
   if any(["--capture","--host-options"],fn($x)=json_parse($cli.plan(["--",$x],"comp").args[4]).path==nil) then raise("LAUNCH","after -- a name is a file") end
   $s=$states.initial("comp",path_join($tmp,"saved"),path_join($tmp,"raw"))
+  -- A fresh capture can be dragged straight out: only Select lets it leave.
+  if $s.ui.tool!="select" then raise("TOOL","Screenshot opens with "..$s.ui.tool) end
   $missing=path_join($tmp,"missing/export.png")
   $refused=false
   try $states.export_path($missing)
