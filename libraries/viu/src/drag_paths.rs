@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! `drag_paths`: the local files a control offers to other applications. Table
-//! rows and push buttons follow the same rules here, and the window host hands
-//! an offer to the compositor once the pointer leaves the window.
+//! rows, push buttons and the image canvas follow the same rules here, and the
+//! window host hands an offer to the compositor once the pointer leaves the
+//! window.
 use egui::{Id, Response, Sense, Ui};
 use serde_json::Value;
 
-/// A button's drag. Table rows carry theirs with their local drop keys.
+/// A button's or a canvas's drag. Table rows carry theirs with their local drop keys.
 #[derive(Clone)]
 struct Files(Vec<String>);
 
@@ -57,14 +58,21 @@ pub(crate) fn button(response: Response, item: &Value) -> Response {
         return response;
     }
     declare(&response.ctx);
-    let Some(paths) = of(item) else {
+    if of(item).is_none() {
         return response;
-    };
+    }
     let response = response.interact(Sense::drag());
-    if response.drag_started_by(egui::PointerButton::Primary) {
+    offer(&response, item);
+    response
+}
+
+/// Offer `item`'s files with the drag that starts on `response` this frame.
+pub(crate) fn offer(response: &Response, item: &Value) {
+    if response.drag_started_by(egui::PointerButton::Primary)
+        && let Some(paths) = of(item)
+    {
         response.dnd_set_drag_payload(Files(paths.collect()));
     }
-    response
 }
 
 /// Call after drawing: hand the drag in progress, if it offers files, to the

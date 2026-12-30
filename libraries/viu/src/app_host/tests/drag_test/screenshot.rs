@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Screenshot's drag handle, on the real app: its own jobs render the pictures.
+//! Screenshot's drag handle and its picture, on the real app: its own jobs
+//! render the pictures.
 use super::*;
+use crate::annotation::{document::Point, viewport::Viewport};
 use serde_json::{Value, json};
 use std::{
     os::unix::fs::PermissionsExt,
@@ -116,12 +118,16 @@ fn intent(app: &mut HostedApp, body: Value) {
     app.settle();
 }
 
-/// Annotate the picture as a drag on the canvas does.
-fn redact(app: &mut HostedApp, from: u32, to: u32) {
+fn command(app: &mut HostedApp, command: &str) {
     intent(
         app,
-        json!({"id":"tools","action":"command","value":{"command":"tool.redact"}}),
+        json!({"id":"tools","action":"command","value":{"command":command}}),
     );
+}
+
+/// Annotate the picture as a drag on the canvas does.
+fn redact(app: &mut HostedApp, from: u32, to: u32) {
+    command(app, "tool.redact");
     intent(
         app,
         json!({"id":"preview","action":"gesture","value":{"scale":1.0,
@@ -263,6 +269,140 @@ fn screenshot_handle_waits_for_the_picture_being_drawn() {
     app.frame(vec![egui::Event::PointerMoved(pos + egui::vec2(20., 0.))]);
     assert!(egui::DragAndDrop::has_any_payload(&app.ctx));
     app.frame(vec![press(pos + egui::vec2(20., 0.), false)]);
+}
+
+/// Where the picture's pixel `(x, y)` is drawn.
+fn on_picture(app: &HostedApp, x: f32, y: f32) -> egui::Pos2 {
+    let rect = app.host.view.geometry["preview"];
+    let view = Viewport::fit(
+        (64, 48),
+        (rect.width(), rect.height()),
+        1.0,
+        Point { x: 0., y: 0. },
+    );
+    rect.min
+        + egui::vec2(
+            view.origin.x + x * view.scale,
+            view.origin.y + y * view.scale,
+        )
+}
+
+/// A picture redacted from pixel 8 to 24, then `tool`. Returns the redacted
+/// picture's file, which is what is on offer.
+fn redacted(app: &mut HostedApp, tool: &str) -> PathBuf {
+    let plain = open_picture(app);
+    redact(app, 8, 24);
+    let path = offers_after(app, Some(&plain));
+    command(app, tool);
+    app.frame(vec![]);
+    app.frame(vec![]);
+    path
+}
+
+/// The selected annotation as the canvas has it.
+fn selection(app: &HostedApp) -> Value {
+    app.host.model["values"]["preview"]["selection"].clone()
+}
+
+/// Run frames until the app has answered with something `done` accepts.
+fn wait_for(app: &mut HostedApp, done: impl Fn(&HostedApp) -> bool) {
+    let limit = Instant::now() + Duration::from_secs(60);
+    while !done(app) {
+        assert!(
+            Instant::now() < limit,
+            "the app never answered: {} {}",
+            app.host.model["status_detail"],
+            selection(app)
+        );
+        app.frame(vec![]);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Drag from `pos` out of the window and back, and let go 40 points along.
+/// Returns whether anything was on offer while the pointer was outside.
+fn drag_out_and_back(app: &mut HostedApp, pos: egui::Pos2) -> bool {
+    drag_out(app, pos);
+    let offered = egui::DragAndDrop::has_any_payload(&app.ctx);
+    let end = pos + egui::vec2(40., 0.);
+    app.frame(vec![egui::Event::PointerMoved(end)]);
+    app.frame(vec![press(end, false)]);
+    offered
+}
+
+#[test]
+#[ignore = "needs the toolkit --lib test executable with layer"]
+fn screenshot_select_drags_the_picture_from_an_empty_part() {
+    let mut app = screenshot(false);
+    let path = redacted(&mut app, "tool.select");
+    let selected = selection(&app);
+    assert!(!selected.is_null());
+
+    let pos = on_picture(&app, 40., 40.);
+    let outside = Outside::new(
+        &mut app,
+        "file_drag::tests::receive_hosted_drag",
+        pos,
+        &path,
+    );
+    drag_out(&mut app, pos);
+    outside.woken.recv_timeout(Duration::from_secs(5)).unwrap();
+    app.frame(vec![]);
+    assert_eq!(app.host.model["status_detail"], "Picture dropped");
+    // The canvas let go: nothing moved or lost its selection, and no stroke is
+    // left half-drawn.
+    assert_eq!(selection(&app), selected);
+    let stroke = egui::Id::unique(("canvas-points", "preview"));
+    let left = app.ctx.data(|data| data.get_temp::<Vec<Point>>(stroke));
+    assert!(
+        left.is_none_or(|points| points.is_empty()),
+        "a stroke is left"
+    );
+    outside.close(&mut app);
+    assert_picture(&path, &[(16, INK), (40, WHITE)]);
+}
+
+#[test]
+fn screenshot_select_moves_an_annotation_dragged_from_it() {
+    let mut app = screenshot(false);
+    redacted(&mut app, "tool.select");
+    let before = selection(&app);
+    let pos = on_picture(&app, 16., 16.);
+    assert!(!drag_out_and_back(&mut app, pos), "the picture left");
+    wait_for(&mut app, |app| {
+        !selection(app).is_null() && selection(app)["points"] != before["points"]
+    });
+}
+
+#[test]
+fn screenshot_arrow_dragged_past_the_edge_stays_an_arrow() {
+    let mut app = screenshot(false);
+    redacted(&mut app, "tool.arrow");
+    let pos = on_picture(&app, 40., 40.);
+    assert!(!drag_out_and_back(&mut app, pos), "the picture left");
+    wait_for(&mut app, |app| selection(app)["kind"] == "arrow");
+}
+
+#[test]
+fn screenshot_select_drag_that_stays_in_the_window_is_as_before() {
+    let mut app = screenshot(false);
+    let path = redacted(&mut app, "tool.select");
+    let status = app.host.model["status_detail"].clone();
+    let pos = on_picture(&app, 40., 40.);
+    let end = pos + egui::vec2(40., 0.);
+    app.frame(vec![egui::Event::PointerMoved(pos)]);
+    app.frame(vec![press(pos, true)]);
+    app.frame(vec![egui::Event::PointerMoved(end)]);
+    assert!(
+        egui::DragAndDrop::has_any_payload(&app.ctx),
+        "the picture is not held"
+    );
+    app.frame(vec![press(end, false)]);
+    // Letting go on empty picture deselects, and edits nothing.
+    wait_for(&mut app, |app| selection(app).is_null());
+    assert!(!egui::DragAndDrop::has_any_payload(&app.ctx));
+    assert_eq!(offered(&app), Some(path));
+    assert_eq!(app.host.model["status_detail"], status);
 }
 
 /// A scene button's paths are checked when the model arrives.

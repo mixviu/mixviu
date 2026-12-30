@@ -72,7 +72,7 @@ fn canvas($s,$a)
   $points=if $a.action=="pick" then [$v.point,$v.point] else $v.points end
   $first=$points[0];$last=$points[len($points)-1];$tool=$s.ui.tool
   if $tool=="select" then
-    $hit=viu_document("hit",{handle:$s.handle,point:$first,tolerance:6/$v.scale});$s.ui.selected=$hit.id
+    $hit=viu_document("hit",{handle:$s.handle,point:$first,tolerance:$registry.hit_tolerance/$v.scale});$s.ui.selected=$hit.id
     if $a.action=="gesture" and $hit.id!=nil then
       $r=$op.edited($s,"move",{id:$hit.id,dx:$last.x-$first.x,dy:$last.y-$first.y});$s=$r.state
     end
