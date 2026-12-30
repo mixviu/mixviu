@@ -19,10 +19,18 @@ mod_module_files = "deny"
 
 [features]
 test-support = []
+sftp-fixture = []
+
+[[test]]
+name = "sftp_openssh"
+path = "tests/sftp_openssh.rs"
+harness = false
+required-features = ["sftp-fixture"]
 
 [dependencies]
 base64.workspace = true
 datetime.workspace = true
+libc.workspace = true
 ring = "0.17"
 rustix = { version = "1.1", features = ["event"] }
 rustls.workspace = true
