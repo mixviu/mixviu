@@ -118,6 +118,15 @@ check(contains($st.problem($r4),"UNPUSHED") and not contains($st.problem($r4),"b
 check($st.problem($st.pick($r2,"s-b"))==nil,"so does another stream")
 $r4=list_answers($st.refresh($r2),12,{error_code:"BUSY",message:"the list is busy"})
 check($st.problem($st.pick($r4,"s-b"))=="the list is busy","a list error stays: it is about every stream")
+-- the list fails and then a read does: a good read, or another stream, takes away only the read error
+$r4=list_answers($st.refresh($r),12,{error_code:"BUSY",message:"the list is busy"})
+fn read_answers($s,$rc,$body) $s=$st.read_events($s);return $st.received($s,{owner:"streams",command:$svc..".read",ticket:$s.streams.read_ticket,acting:false},reply_of($rc,$body)) end
+check($st.problem(read_answers($r4,0,{events:[],more:false}))=="UNPUSHED: 1 commit(s) exist only in this worktree · the list is busy","a good read leaves a list error")
+$r4=read_answers($r4,12,{error_code:"BUSY",message:"the read is busy"})
+check($st.problem($r4)=="UNPUSHED: 1 commit(s) exist only in this worktree · the list is busy · the read is busy","all three are shown")
+check($st.problem(read_answers($r4,0,{events:[],more:false}))=="UNPUSHED: 1 commit(s) exist only in this worktree · the list is busy","the read works again, the list is still stale")
+check($st.problem($st.pick($r4,"s-b"))=="the list is busy","and so with another stream")
+check($st.problem(list_answers($st.refresh($r4),0,{streams:$list}))=="UNPUSHED: 1 commit(s) exist only in this worktree","a good list takes both")
 $r2=$st.refresh($r2);$r2=$st.received($r2,{owner:"streams",command:$svc..".list",ticket:$r2.streams.list_ticket,acting:false},{rc:0,body:{rc:10,body:"Service 'stream' not found"}})
 check($r2.streams.available==false and contains($st.problem($r2),"UNPUSHED") and not contains($st.problem($r2),"busy"),"the service went away: "..to_string($st.problem($r2)))
 $r2=list_answers($st.refresh($r2),0,{streams:$list});check(starts_with($st.problem($r2),"UNPUSHED") and not contains($st.problem($r2),"busy"),"and came back")
