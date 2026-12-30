@@ -52,10 +52,11 @@ fn start_save(
     let worker_complete = complete.clone();
     let worker = move || {
         let result = copy_to_target(&input, &target, copy);
-        worker_complete(result.map(|()| target).map_err(|cause| SaveError {
-            temp: input,
-            cause,
-        }));
+        worker_complete(
+            result
+                .map(|()| target)
+                .map_err(|cause| SaveError { temp: input, cause }),
+        );
     };
     if let Err(error) = builder.name("viud-save".into()).spawn(worker) {
         complete(Err(SaveError {
@@ -80,12 +81,18 @@ fn copy_to_target(
     drop(file);
     if let Err(error) = copied.and_then(|()| fs::rename(&partial, target)) {
         if let Err(cleanup) = fs::remove_file(&partial) {
-            warn!("cannot remove partial recording {}: {cleanup}", partial.display());
+            warn!(
+                "cannot remove partial recording {}: {cleanup}",
+                partial.display()
+            );
         }
         return Err(error);
     }
     if let Err(error) = fs::remove_file(temp) {
-        warn!("cannot remove saved recording's temp file {}: {error}", temp.display());
+        warn!(
+            "cannot remove saved recording's temp file {}: {error}",
+            temp.display()
+        );
     }
     Ok(())
 }
@@ -93,7 +100,10 @@ fn copy_to_target(
 pub(super) fn partial_file_path(target: &Path, kind: &str) -> PathBuf {
     static NEXT_PARTIAL: AtomicU64 = AtomicU64::new(0);
     let sequence = NEXT_PARTIAL.fetch_add(1, Ordering::Relaxed);
-    target.with_file_name(format!(".{}-{sequence}.viud-{kind}.tmp", std::process::id()))
+    target.with_file_name(format!(
+        ".{}-{sequence}.viud-{kind}.tmp",
+        std::process::id()
+    ))
 }
 
 fn copy_recording(temp: &Path, file: &mut File) -> io::Result<()> {
@@ -214,16 +224,21 @@ mod tests {
             Builder::new(),
             refuse_move,
             move |temp, output| {
-                copy_tx.send((
-                    thread::current().id(),
-                    thread::current().name().map(str::to_owned),
-                    target_during_copy.exists(),
-                )).unwrap();
+                copy_tx
+                    .send((
+                        thread::current().id(),
+                        thread::current().name().map(str::to_owned),
+                        target_during_copy.exists(),
+                    ))
+                    .unwrap();
                 copy_recording(temp, output)
             },
             move |result| tx.send(result).unwrap(),
         );
-        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap(), files.target);
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap(),
+            files.target
+        );
         let (copied_on, worker, target_existed) = copy_rx.try_recv().unwrap();
         assert_ne!(copied_on, caller);
         assert_eq!(worker.as_deref(), Some("viud-save"));
@@ -252,7 +267,10 @@ mod tests {
                 },
                 move |result| tx.send(result).unwrap(),
             );
-            let error = rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap_err();
+            let error = rx
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap()
+                .unwrap_err();
             assert_eq!(error.temp, files.temp);
             assert_eq!(error.cause.to_string(), "disk full");
             assert_eq!(fs::read(&files.temp).unwrap(), RECORDING);
@@ -261,7 +279,10 @@ mod tests {
             } else {
                 assert!(!files.target.exists());
             }
-            assert_eq!(fs::read_dir(&files.root).unwrap().count(), 1 + usize::from(old_target.is_some()));
+            assert_eq!(
+                fs::read_dir(&files.root).unwrap().count(),
+                1 + usize::from(old_target.is_some())
+            );
         }
     }
 
@@ -278,9 +299,17 @@ mod tests {
             copy_recording,
             move |result| tx.send(result).unwrap(),
         );
-        let error = rx.try_recv().expect("thread start failure is reported inline").unwrap_err();
+        let error = rx
+            .try_recv()
+            .expect("thread start failure is reported inline")
+            .unwrap_err();
         assert_eq!(error.temp, files.temp);
-        assert!(error.cause.to_string().contains("could not start the save worker"));
+        assert!(
+            error
+                .cause
+                .to_string()
+                .contains("could not start the save worker")
+        );
         assert_eq!(fs::read(&files.temp).unwrap(), RECORDING);
         assert!(!files.target.exists());
         assert_eq!(fs::read_dir(&files.root).unwrap().count(), 1);

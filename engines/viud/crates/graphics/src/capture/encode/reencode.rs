@@ -321,10 +321,23 @@ fn detached_thread_start_saves_lossless() {
     let builder = std::thread::Builder::new().stack_size(1 << 60);
     let codec = OptimizedCodec::H264;
     let (tx, rx) = std::sync::mpsc::channel();
-    start_detached(temp, target.clone(), codec, false, String::new(), builder, move |result| {
-        tx.send(result).unwrap();
-    });
-    assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap().unwrap(), target);
+    start_detached(
+        temp,
+        target.clone(),
+        codec,
+        false,
+        String::new(),
+        builder,
+        move |result| {
+            tx.send(result).unwrap();
+        },
+    );
+    assert_eq!(
+        rx.recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap()
+            .unwrap(),
+        target
+    );
     assert_eq!(std::fs::read(&target).unwrap(), b"original");
     std::fs::remove_dir_all(root).unwrap();
 }
