@@ -328,7 +328,7 @@ map_test!(placement_focus_27_follow_off, {
     let keys = f.a.state.keys;
     f.type_key();
     assert!(f.a.state.keys > keys);
-    sibling.remap();
+    sibling.map_again();
     f.check_map(sibling, "example.sibling", false);
     f.assert_focus("a");
 });
