@@ -23,11 +23,8 @@ serde_json.workspace = true
 libc.workspace = true
 dispatcher = { workspace = true }
 graphics = { workspace = true }
-ui-surface.workspace = true
-model = { workspace = true }
 world = { workspace = true }
 smithay = { workspace = true }
-uuid = { workspace = true }
 
 [features]
 test-support = []

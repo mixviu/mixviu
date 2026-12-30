@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Plain compositor UI surface and future capture Bus contracts.
+//! Plain compositor UI surface contracts.
 pub mod element;
 pub mod error;
 pub mod handle;
@@ -15,8 +15,6 @@ pub use view::UiItemView;
 pub mod producer;
 
 pub mod factory;
-
-pub mod capture;
 
 pub mod frame_trace;
 pub mod source;

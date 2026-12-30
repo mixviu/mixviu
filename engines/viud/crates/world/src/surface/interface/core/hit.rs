@@ -99,7 +99,7 @@ impl<'a> HitCx<'a> {
     }
 
     /// The `output_key` of the monitor the cursor is on — used to hit-test
-    /// output-bound screen surfaces (per-monitor capture overlays) only on the
+    /// output-bound screen surfaces (per-monitor overlays) only on the
     /// monitor whose local pixels the screen point was projected into.
     fn current_output_key(&self) -> String {
         crate::state::output_key(self.current_output())
@@ -345,17 +345,11 @@ fn hit_ui_in_space(
         if item.space() != space {
             continue;
         }
-        // Output-bound surfaces (per-monitor capture overlays) hit-test only on
+        // Output-bound surfaces (per-monitor overlays) hit-test only on
         // the cursor's monitor: `screen_point` is in that output's local pixels,
         // so an identically-anchored instance bound to another output would match
         // at the same coordinates.
         if item.output().is_some_and(|o| o != active_output.as_str()) {
-            continue;
-        }
-        // Capture border/dim are hit-test-transparent: skip them entirely so the
-        // pointer (motion + press + focus) reaches the window beneath — true
-        // passthrough while recording, not just a non-swallowed press.
-        if (item.layer & crate::scene::layer::base::Layer::CAPTURE_PASSTHROUGH.bits()) != 0 {
             continue;
         }
         // A click-through surface (a hover tip) and a hidden one never take
@@ -392,9 +386,6 @@ fn hit_ui_one(
     let reg = hcx.surface().registry.as_ref()?;
     let item = reg.get(id)?;
     if item.space() != UiSpace::World {
-        return None;
-    }
-    if (item.layer & crate::scene::layer::base::Layer::CAPTURE_PASSTHROUGH.bits()) != 0 {
         return None;
     }
     if item.is_passthrough() || !item.is_visible() {
