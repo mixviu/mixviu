@@ -132,10 +132,57 @@ this row offers one file whose name includes a space.
  drag_paths:["/home/user/First draft.txt"]}
 ```
 
-Use absolute paths or local `file://` URIs. For a selected row, viu combines
-the selected rows in table order. An unselected row offers just its own
-paths. Omit the field or use an empty list on any participating row to
-decline the entire external drag. Keys still identify local drops.
+Use absolute paths or local `file://` URIs; viu refuses a model that gives
+anything else. For a selected row, viu combines the selected rows in table
+order. An unselected row offers just its own paths. Omit the field or use an
+empty list on any participating row to decline the entire external drag.
+Keys still identify local drops.
+Files can be dragged out of an app's main window only.
+
+A push button takes the same `drag_paths`, with the same rules. It can be a
+scene `button` node, a `button` control's property or a `command-bar` item:
+
+```mix
+{widget:"button", label:"Report", drag_paths:["/home/user/report.pdf"]}
+{id:"report", label:"Report", enabled:true, drag_paths:["/home/user/report.pdf"]}
+```
+
+A press that does not move is still a click. A disabled button, or one whose
+list is empty or absent, starts no drag. A button's drag offers files only:
+tables in the same window do not take it as a drop. Items that the title bar
+draws for a hostable command bar cannot be dragged.
+
+An `image-canvas` can offer the picture itself. With `navigation:true`,
+drags pan the picture and viu refuses a `drag_paths` list, even an empty
+one. Put the list on a button or set `navigation:false`.
+
+`objects` lists the annotations as shapes. The `hit_tolerance` distance
+in screen points extends the area where a press picks up an annotation.
+
+```mix
+{canvas:true, drag_paths:["/home/user/picture.png"], hit_tolerance:6,
+ objects:$shapes}
+```
+
+A drag that starts on the picture, outside every object's box, offers the
+files. One that starts on an object offers nothing. A local `gesture`
+reports the scale used to test the first point, even after zooming. A drag
+handed off outside reports no gesture. Omit `drag_paths` while drawing so
+the stroke can cross the edge.
+
+Before hand-off, removing or disabling the starting button or canvas,
+withdrawing its files or changing the list cancels the offer for that drag.
+At hand-off these controls send `viu.files.drag_started` with
+`$event.args.paths`. Keep those files available through edits and close.
+Release a cancelled transfer unless another transfer or drop needs the file.
+Table rows keep their existing selection and completion behaviour.
+
+Screenshot creates private previews with mode `0600`. It keeps the newest
+20 distinct dropped previews for up to a week from their last drop, checking
+on startup, preview replacement, drag completion and close. Active transfers
+and the current picture stay available. On close unresolved transfers count
+as drops and unshared previews are removed. Saved files keep their usual
+permissions and stay outside this policy.
 
 When the primary button crosses the main window boundary while held,
 viu offers a copy on the pressing Wayland seat. The target can request

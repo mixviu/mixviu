@@ -120,6 +120,14 @@ fn template_node(
         return Err(nested_list(template.line));
     }
     let mut node = template_instantiate_with(id, template, set, item, evaluation)?;
+    let refused = |line| {
+        move |message| Diagnostic {
+            severity: Severity::Error,
+            code: "invalid-template".into(),
+            line,
+            message,
+        }
+    };
     if node.family == "control" {
         crate::widgets::Widget::decode(node.ports.get("definition").unwrap_or(&Value::Null))
             .and_then(|widget| {
@@ -128,12 +136,10 @@ fn template_node(
                 }
                 widget.validate_model(&tree.model)
             })
-            .map_err(|message| Diagnostic {
-                severity: Severity::Error,
-                code: "invalid-template".into(),
-                line: node.line,
-                message,
-            })?;
+            .map_err(refused(node.line))?;
+    }
+    if node.family == "button" {
+        crate::drag_paths::validate(node.ports.get("drag_paths")).map_err(refused(node.line))?;
     }
     crate::lengths::defaults().node(id, &mut node.clone())?;
     let port = match node.family.as_str() {

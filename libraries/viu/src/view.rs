@@ -3645,8 +3645,14 @@ fn validate_controls(
                     ));
                 }
             }
-            "text" | "button" | "field" | "toggle" | "row" | "column" | "list" | "spacer"
-            | "grid" | "drawing" => {}
+            "button" => {
+                // A template's ports are bound per instance, and checked there.
+                if !templates.contains(id) {
+                    crate::drag_paths::validate(node.ports.get("drag_paths"))?;
+                }
+            }
+            "text" | "field" | "toggle" | "row" | "column" | "list" | "spacer" | "grid"
+            | "drawing" => {}
             "panes" => {
                 if children(node).count() != 3 {
                     return Err("panes requires left, center, right children".into());
@@ -3754,6 +3760,7 @@ fn scene_button(node: &Node, key: &str) -> Widget {
         "width": num(node, "width"),
         "motion": node.ports.get("motion") != Some(&Value::Bool(false)),
         "enabled": node.ports.get("enabled") != Some(&Value::Bool(false)),
+        "drag_paths": node.ports.get("drag_paths"),
     }))
 }
 
