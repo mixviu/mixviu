@@ -621,12 +621,7 @@ map_test!(placement_focus_40_bar_gives_back, {
         f.focus("a", true);
         f.bottom_press();
         assert_eq!(f.a.state.keyboard_focus.as_ref(), Some(&layer));
-        let reply = reporter.call(
-            "comp.launch.token",
-            "bottom",
-            json!({"acquire":false}),
-            0,
-        );
+        let reply = reporter.call("comp.launch.token", "bottom", json!({"acquire":false}), 0);
         let token = reply["token"].as_str().unwrap().to_owned();
         f.pump_for(50);
         f.assert_focus("a");

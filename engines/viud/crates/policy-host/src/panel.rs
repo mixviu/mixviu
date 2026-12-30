@@ -631,6 +631,32 @@ fn service_panel_focus(lp: &mut Loop) {
     }
 }
 
+/// End the edge layer of a panel as keyboard holder. The caller has checked
+/// that the request came from its reporter.
+fn give_keyboard_back(lp: &mut Loop, key: &(String, String), id: SurfaceId) {
+    let Some(surface) = surface_of(lp, id) else {
+        return;
+    };
+    let Some(generation) = lp.inner.comp.registry.get(id).map(|r| r.generation()) else {
+        return;
+    };
+    let live = prepare_keyboard_request(lp, id, generation);
+    lp.inner.comp.panels.focus_owed.remove(key);
+    lp.inner
+        .comp
+        .panels
+        .corner_focus
+        .retain(|(output, edge, _), _| output != &key.0 || edge != &key.1);
+    if live && surface.is_alive() {
+        world::comp::panels::consume_input(&mut lp.inner.comp, id);
+        if keyboard_guarded(lp) {
+            lp.inner.comp.panels.released_returns.insert(id);
+        } else {
+            release_keyboard(lp, id);
+        }
+    }
+}
+
 /// Only the existing reporter may move its own resolved, mapped layer's
 /// keyboard. This operation cannot adopt an identity or change panel modes.
 fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>) -> ControlReply {
@@ -699,32 +725,6 @@ fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>
         );
     }
     ControlReply::Body(json!({"accepted":true,"surface":request.surface}))
-}
-
-/// End the edge layer of a panel as keyboard holder. The caller has checked
-/// that the request came from its reporter.
-fn give_keyboard_back(lp: &mut Loop, key: &(String, String), id: SurfaceId) {
-    let Some(surface) = surface_of(lp, id) else {
-        return;
-    };
-    let Some(generation) = lp.inner.comp.registry.get(id).map(|r| r.generation()) else {
-        return;
-    };
-    let live = prepare_keyboard_request(lp, id, generation);
-    lp.inner.comp.panels.focus_owed.remove(key);
-    lp.inner
-        .comp
-        .panels
-        .corner_focus
-        .retain(|(output, edge, _), _| output != &key.0 || edge != &key.1);
-    if live && surface.is_alive() {
-        world::comp::panels::consume_input(&mut lp.inner.comp, id);
-        if keyboard_guarded(lp) {
-            lp.inner.comp.panels.released_returns.insert(id);
-        } else {
-            release_keyboard(lp, id);
-        }
-    }
 }
 
 /// Flush queued events only after preflight, then check the same layer is live.

@@ -4385,11 +4385,10 @@ mod idle_tests {
                 .insert("comp.launch.token".into(), 1);
         }
         let state = Arc::new(Mutex::new(State::new()));
-        state.lock().unwrap().input(
-            "example",
-            "top",
-            PanelInput::SetMode(PanelMode::Docked),
-        );
+        state
+            .lock()
+            .unwrap()
+            .input("example", "top", PanelInput::SetMode(PanelMode::Docked));
         if let Some(page) = page {
             state.lock().unwrap().holds.insert(
                 ("example".into(), "top".into()),
