@@ -425,9 +425,11 @@ impl WireTrait for Orchestrator {
             attached: true,
         } = &event
             && let Some(id) = self.comp.registry.id_for_handle(handle)
-            && self.comp.registry.get(id).is_some_and(|record| {
-                !record.mapped() && record.role() == SurfaceRole::Toplevel
-            })
+            && self
+                .comp
+                .registry
+                .get(id)
+                .is_some_and(|record| !record.mapped() && record.role() == SurfaceRole::Toplevel)
             && self.comp.initially_placed(id)
             && let Some(window) =
                 crate::comp::window_for_handle(&self.comp, [self.host_space()], handle)
