@@ -134,6 +134,7 @@ pub(super) fn migrate_carddav(c: &Connection) -> Result<()> {
         }
         for (rowid, id, account, uid, name, email, company, raw_data) in rows {
             last = rowid;
+            let Some(card_id) = migration_card_id(rowid, &id) else { continue };
             let Ok(mut data) = serde_json::from_str::<serde_json::Value>(&raw_data) else {
                 continue;
             };
@@ -182,11 +183,11 @@ pub(super) fn migrate_carddav(c: &Connection) -> Result<()> {
                     data[etag::PREVIOUS_CONTACT_ETAG] =
                         enriched[etag::PREVIOUS_CONTACT_ETAG].clone();
                     if data != enriched {
-                        record_card_change(c, account, id.parse()?, "updated", false)?;
+                        record_card_change(c, account, card_id, "updated", false)?;
                     }
                 }
             } else {
-                record_card_change(c, account, id.parse()?, "updated", true)?;
+                record_card_change(c, account, card_id, "updated", true)?;
             }
             c.execute(
                 "UPDATE contacts SET data=?2 WHERE id=?1",
@@ -196,6 +197,16 @@ pub(super) fn migrate_carddav(c: &Connection) -> Result<()> {
     }
     c.execute("INSERT INTO dav_contact_jmap_only(change_id) VALUES(0)", [])?;
     Ok(())
+}
+
+fn migration_card_id(rowid: i64, id: &str) -> Option<Uuid> {
+    match id.parse() {
+        Ok(id) => Some(id),
+        Err(_) => {
+            tracing::warn!(rowid, "Skipping contact with invalid ID during migration");
+            None
+        }
+    }
 }
 
 fn repair_contact_metadata(c: &Connection, projection_done: bool) -> Result<()> {
@@ -235,6 +246,7 @@ fn repair_contact_metadata(c: &Connection, projection_done: bool) -> Result<()> 
         }
         for (rowid, id, account, uid, name, email, company, raw) in rows {
             last = Some(rowid);
+            let Some(card_id) = migration_card_id(rowid, &id) else { continue };
             let Ok(mut data) = serde_json::from_str::<Value>(&raw) else {
                 continue;
             };
@@ -256,10 +268,8 @@ fn repair_contact_metadata(c: &Connection, projection_done: bool) -> Result<()> 
                         data,
                     )
                 };
-                if let Ok(id) = id.parse()
-                    && render(&Value::Object(before)).ok() != render(&data).ok()
-                {
-                    record_card_change(c, account, id, "updated", true)?;
+                if render(&Value::Object(before)).ok() != render(&data).ok() {
+                    record_card_change(c, account, card_id, "updated", true)?;
                 }
                 c.execute(
                     "UPDATE contacts SET data=?2 WHERE id=?1",
@@ -320,15 +330,12 @@ pub(super) fn recover_legacy_cards(c: &mut Connection) -> Result<()> {
         }
         for (rowid, id, account, name, email, company, stored) in rows {
             last = Some(rowid);
-            let before: Value = serde_json::from_str(&stored).unwrap_or_default();
-            if davproto::validate_raw_keys(&before).is_err() {
+            let Some(card_id) = migration_card_id(rowid, &id) else { continue };
+            let Ok(before) = serde_json::from_str::<Value>(&stored) else { continue };
+            if !before.is_object() || davproto::validate_raw_keys(&before).is_err() {
                 continue;
             }
-            let mut recovered = if before.is_object() {
-                before.clone()
-            } else {
-                json!({})
-            };
+            let mut recovered = before.clone();
             if let Some(raw) = vcard::raw_vcard(&before)? {
                 let mut parsed = vcard::inspect_vcf(raw).data;
                 vcard::recover_legacy_properties(&mut recovered, &parsed);
@@ -350,12 +357,12 @@ pub(super) fn recover_legacy_cards(c: &mut Connection) -> Result<()> {
                     company.as_deref(),
                 );
             }
-            if before != recovered && (before.is_object() || recovered != json!({})) {
+            if before != recovered {
                 tx.execute(
                     "UPDATE contacts SET data=?2 WHERE id=?1",
                     params![id, recovered.to_string()],
                 )?;
-                record_card_change(&tx, account, id.parse()?, "updated", false)?;
+                record_card_change(&tx, account, card_id, "updated", false)?;
             }
         }
         tx.commit()?;

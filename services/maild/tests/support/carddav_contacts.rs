@@ -1028,6 +1028,34 @@ async fn legacy_percent_href_stays_live_through_edit_and_sync() {
 }
 
 #[tokio::test]
+async fn migration_skips_bad_ids_and_leaves_non_json_rows_intact() {
+    let f = Fixture::new().await;
+    let b = book(&f).await;
+    let db = &f.built.app_state.db;
+    let bad_id = json!({"notes":{"n":{"note":"An old note"}}}).to_string();
+    let bad_json = "invalid old JSON";
+    {
+        let c = db.conn.lock().unwrap();
+        c.execute("DELETE FROM dav_contact_jmap_only WHERE change_id IN (0,-1)", []).unwrap();
+        for (uid, id, data) in [
+            ("bad-id", "not-a-uuid".into(), bad_id.as_str()),
+            ("bad-json", uuid::Uuid::new_v4().to_string(), bad_json),
+            ("good", uuid::Uuid::new_v4().to_string(), "{}"),
+        ] {
+            c.execute("INSERT INTO contacts(id,account_id,addressbook_id,uid,data,full_name,email) VALUES (?1,1,?2,?3,?4,'Example','old@example.com')",
+                rusqlite::params![id, b, uid, data]).unwrap();
+        }
+    }
+    db.migrate().await.unwrap();
+    for (uid, original) in [("bad-id", bad_id.as_str()), ("bad-json", bad_json)] {
+        let c = db.conn.lock().unwrap();
+        let after: String = c.query_row("SELECT data FROM contacts WHERE uid=?1", [uid], |row| row.get(0)).unwrap();
+        assert_eq!(after, original);
+    }
+    assert_eq!(card(&f, "good").await["emails"]["default"]["address"], "old@example.com");
+}
+
+#[tokio::test]
 async fn legacy_cards_fill_missing_fields_and_remain_editable() {
     let f = Fixture::new().await;
     let b = book(&f).await;
