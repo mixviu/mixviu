@@ -253,6 +253,7 @@ struct AccountPage {
     past: Option<calendar::EventPage>,
     held: Vec<store::HeldRow>,
     held_total: Option<i64>,
+    calendars_state: String,
     events_state: String,
     submissions_state: String,
     past_chats: super::chat::item::ChatScope,
@@ -310,6 +311,7 @@ fn read_accounts(conn: &rusqlite::Connection, query: &Query) -> Result<AccountPa
         held_total,
         past_chats,
         held_ids,
+        calendars_state: changelog::current_state_conn(conn, account, "Calendar")?,
         events_state: changelog::current_state_conn(conn, account, "CalendarEvent")?,
         submissions_state: changelog::current_state_conn(conn, account, "EmailSubmission")?,
     })
@@ -536,6 +538,7 @@ pub(super) async fn query(
             "accountId":account.to_string(), "now":query.now, "nextChange":next_change,
             "searched":["mail","chat"],"states":{
                 "Email":email_state.to_string(), "Chat":chat_state.to_string(),
+                "Calendar":accounts.calendars_state,
                 "CalendarEvent":accounts.events_state, "EmailSubmission":accounts.submissions_state
             },
             "eventsFrom":accounts.window.from,"eventsTo":accounts.window.to,

@@ -3,6 +3,46 @@
 
 use super::*;
 
+async fn event_fixture() -> (tempfile::TempDir, Db, std::sync::Arc<SqliteMailStore>, uuid::Uuid) {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::connect(":memory:", dir.path().to_str().unwrap()).await.unwrap();
+    db.migrate().await.unwrap();
+    let cal = uuid::Uuid::new_v4();
+    {
+        let conn = db.conn.lock().unwrap();
+        conn.execute("INSERT INTO accounts(id,email,password,zone) VALUES(1,'owner@example.org','unused','Australia/Brisbane')", []).unwrap();
+        conn.execute("INSERT INTO calendars(id,account_id,name) VALUES(?1,1,'Test')", [cal.to_string()]).unwrap();
+    }
+    let store = std::sync::Arc::new(SqliteMailStore::new(
+        std::sync::Arc::new(mds::SqliteCasMds::open(dir.path().join("mail")).unwrap()),
+        "example.org",
+    ));
+    (dir, db, store, cal)
+}
+
+async fn create_item_event(db: &Db, calendar: uuid::Uuid, start: Value) -> String {
+    let response = crate::jmap::calendar::event_set(db, 1, json!({
+        "create":{"e":{"calendarId":calendar,"item":{"start":start,"title":"Meeting"}}}
+    })).await.unwrap();
+    response["created"]["e"]["id"].as_str().unwrap_or_else(|| panic!("{response}")).into()
+}
+
+#[tokio::test]
+async fn calendar_deletion_changes_the_combined_list_token() {
+    let (_dir, db, store, cal) = event_fixture().await;
+    let day = (datetime::Utc::now() + datetime::Duration::days(1)).date_naive().to_string();
+    let id = create_item_event(&db, cal, json!({"date":day})).await;
+    let args = json!({"sides":["ahead"],"show":["event"]});
+    let first = query(&db, &store, 1, args.clone()).await.unwrap();
+    assert_eq!(first["ahead"]["rows"][0]["id"], id);
+    let deleted = crate::jmap::calendar::set(&db, 1, json!({"destroy":[cal]})).await.unwrap();
+    let second = query(&db, &store, 1, args).await.unwrap();
+    assert_eq!(second["ahead"]["total"], 0);
+    assert!(first["states"]["Calendar"].is_string());
+    assert_ne!(first["states"]["Calendar"], second["states"]["Calendar"]);
+    assert_eq!(second["states"]["Calendar"], deleted["newState"]);
+}
+
 #[tokio::test]
 async fn ahead_keeps_overdue_sends_and_pages_events_at_the_same_now() {
     let dir = tempfile::tempdir().unwrap();
