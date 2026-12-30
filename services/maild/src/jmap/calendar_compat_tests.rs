@@ -386,6 +386,64 @@ async fn calendar_indexed_window_reports_unreadable_items() {
 }
 
 #[tokio::test]
+async fn calendar_person_query_tells_unknown_guests_from_none() {
+    let (_dir, db, calendar) = setup().await;
+    let now = datetime::Utc::now();
+    let store = |uid: &str, raw: String| {
+        db.conn
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO calendar_events(id,calendar_id,account_id,uid,data) VALUES(?1,?2,1,?3,?4)",
+                rusqlite::params![
+                    Uuid::new_v4().to_string(),
+                    calendar.to_string(),
+                    uid,
+                    json!({(ical::RAW_ICAL_KEY):raw}).to_string(),
+                ],
+            )
+            .unwrap();
+    };
+    let start = (now + datetime::Duration::hours(1)).format("%Y%m%dT%H%M%SZ");
+    store(
+        "no-guests",
+        format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:no-guests\r\nDTSTART:{start}\r\nRRULE:FREQ=DAILY\r\nEXRULE:FREQ=WEEKLY\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        ),
+    );
+    let all = query_ready(&db, json!({"filter":{"after":now.to_rfc3339()}})).await;
+    assert_eq!(all["recurrenceLimited"], true);
+    let filters = [
+        json!({"person":"guest@example.org"}),
+        json!({"person":"guest@example.org","after":now.to_rfc3339()}),
+    ];
+    for filter in &filters {
+        let page = query_ready(&db, json!({"filter":filter})).await;
+        assert_eq!(page["recurrenceLimited"], false);
+    }
+    // The guests of an item that cannot be read are unknown, and it is never in the list itself.
+    store(
+        "broken",
+        "BEGIN:VCALENDAR\r\nBROKEN\r\nEND:VCALENDAR\r\n".into(),
+    );
+    db.conn
+        .lock()
+        .unwrap()
+        .execute("DELETE FROM calendar_item_window", [])
+        .unwrap();
+    for filter in &filters {
+        let page = query_ready(&db, json!({"filter":filter})).await;
+        assert_eq!(page["recurrenceLimited"], true);
+        assert_eq!(page["ids"], json!([]));
+    }
+    for person in ["", "UNKNOWN", "unknown"] {
+        let page = query_ready(&db, json!({"filter":{"person":person}})).await;
+        assert_eq!(page["ids"], json!([]));
+        assert_eq!(page["total"], 0);
+    }
+}
+
+#[tokio::test]
 async fn calendar_window_reports_events_with_unknown_zones() {
     let (_dir, db, calendar) = setup().await;
     let created = event_set(

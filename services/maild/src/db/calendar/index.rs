@@ -78,7 +78,7 @@ pub struct Page {
 }
 
 fn index_version() -> String {
-    format!("5/{}", zone_data_version())
+    format!("6/{}", zone_data_version())
 }
 
 fn standard_window() -> (i64, i64) {
@@ -106,7 +106,7 @@ fn window(conn: &Connection, account: i32) -> Result<Window> {
     invalidate(conn, account)?;
     // Older versions could put the index arbitrarily far from today.
     let (floor, ceiling) = window_ceiling();
-    let (after, before) = if matches!(range.zone_data.split_once('/'), Some(("3" | "4" | "5", _)))
+    let (after, before) = if matches!(range.zone_data.split_once('/'), Some(("3" | "4" | "5" | "6", _)))
         || (range.after >= floor && range.before <= ceiling)
     {
         (range.after, range.before)
@@ -178,13 +178,18 @@ fn write_window(
     write_prepared(tx, account, calendar, id, window, built)
 }
 
+/// Stands in `calendar_item_person` for guests that could not be read.
+/// `address` lower-cases, so no guest and no query can have this address.
+const UNKNOWN_GUESTS: &str = "UNKNOWN";
+
 struct Prepared {
     expanded: Option<Expanded>,
-    people: Vec<String>,
+    /// `None` when the item's guests could not be read.
+    people: Option<Vec<String>>,
 }
 
 fn prepare(raw: &str, zone: Option<&str>, window: &Window, deadline: Option<Instant>) -> Prepared {
-    let people = item_addresses(raw).unwrap_or_default();
+    let people = item_addresses(raw).ok();
     let expanded = Schedule::read(raw, zone).ok().map(|schedule| {
         expand_until(
             &schedule,
@@ -242,7 +247,10 @@ fn write_prepared(
     let mut insert = tx.prepare_cached(
         "INSERT OR IGNORE INTO calendar_item_person(event_id, address, account_id) VALUES (?1, ?2, ?3)",
     )?;
-    for person in built.people {
+    if built.people.is_none() {
+        insert.execute(params![id, UNKNOWN_GUESTS, account])?;
+    }
+    for person in built.people.into_iter().flatten() {
         let address = address(&person);
         if !address.is_empty() {
             insert.execute(params![id, address, account])?;
@@ -376,7 +384,7 @@ fn scan_batch(
                     range,
                     Prepared {
                         expanded: None,
-                        people: Vec::new(),
+                        people: None,
                     },
                 )?;
                 last = id;
@@ -576,10 +584,9 @@ fn read_page(
         "SELECT EXISTS(SELECT 1 FROM calendar_item_index i JOIN calendar_events e ON e.id = i.event_id
          WHERE i.generation = ?1 AND i.expansion IN ('limit', 'unsupportedRule', 'unknownZone') AND e.account_id = ?2
          AND (?3 IS NULL OR e.calendar_id = ?3)
-         AND (?4 IS NULL OR EXISTS (SELECT 1 FROM calendar_item_person p WHERE p.event_id = e.id AND p.account_id = e.account_id AND p.address = ?4)
-              OR (i.expansion = 'unsupportedRule' AND NOT EXISTS (
-                  SELECT 1 FROM calendar_item_person p WHERE p.event_id = e.id AND p.account_id = e.account_id))))",
-        params![range.generation, account, calendar, person], |row| row.get(0),
+         AND (?4 IS NULL OR EXISTS (SELECT 1 FROM calendar_item_person p
+              WHERE p.event_id = e.id AND p.account_id = e.account_id AND p.address IN (?4, ?5))))",
+        params![range.generation, account, calendar, person, UNKNOWN_GUESTS], |row| row.get(0),
     )?;
     if filter.after.is_none() && filter.before.is_none() {
         let source = if person.is_some() {
