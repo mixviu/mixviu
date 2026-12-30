@@ -775,11 +775,17 @@ async fn fix_10_refuse_topic_before_install() -> Result<()> {
 #[ignore = "three loopback brokers"]
 async fn fix_10_closed_list_hides_later_topic_name_and_text() -> Result<()> {
     let (a, mut b, c, _tmp) = trio().await?;
+    // A permitted UUID can end in the same character as the hidden mailbox name.
+    c.db().execute(
+        "UPDATE accounts SET chat_key=?1 WHERE email=?2",
+        ["00000000-0000-4000-8000-00000000000d", C],
+    )?;
     let id = open(&a, &b, &c).await?;
     remove(&a, "a", &id, B).await?;
     count(&b, "b", &id, 2).await?;
+    let later = "d@gamma.example.com";
     let mut extra = line(&id, "private text");
-    extra["add"] = json!(["d@gamma.example.com"]);
+    extra["add"] = json!([later]);
     a.send("a", &extra).await?;
     count(&c, "c", &id, 3).await?;
     a.db().execute("UPDATE chat_mesh SET snapshot=json_set(snapshot,'$.topic','private topic','$.seats[0].who.name','private name') WHERE chat_id=?1",[id.as_str()])?;
@@ -794,8 +800,10 @@ async fn fix_10_closed_list_hides_later_topic_name_and_text() -> Result<()> {
         )
         .await?;
     assert_eq!(reply["snapshot"]["at"]["revision"], 3);
-    assert!(!reply.to_string().contains("private"), "{reply}");
-    assert!(!reply.to_string().contains("d@gamma"));
+    let payload = reply.to_string();
+    assert!(!payload.contains("private"), "{reply}");
+    assert!(!payload.contains(&json!(later).to_string()), "{reply}");
+    assert!(!payload.contains(&who(&c, later)["key"].to_string()), "{reply}");
     Ok(())
 }
 
