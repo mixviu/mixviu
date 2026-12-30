@@ -549,7 +549,7 @@ impl Home {
             return Ok(Some(local.into()));
         }
         let handle = tokio::runtime::Handle::current();
-        let denied = std::thread::scope(|scope| {
+        std::thread::scope(|scope| {
             let mut tasks = vec![];
             for n in people.iter().map(node).collect::<BTreeSet<_>>() {
                 if n == local {
@@ -559,24 +559,31 @@ impl Home {
                 let joining = &joining;
                 tasks.push(scope.spawn(move || {
                     let _guard = rt.enter();
-                    let answer = self.call_peer(
+                    let answer = self.call_peer_after(
                         n,
                         "maild.peer.consent",
                         json!({"kind":"group","group":b.group,"people":people,"joining":joining}),
+                        || Ok(true),
                     );
                     let yes = match answer {
                         Ok(v) => v["yes"] == true,
-                        Err("away") => !required.iter().any(|p| node(p) == n),
+                        Err(CallError::Local(_)) => anyhow::bail!("later"),
+                        Err(CallError::NoAnswer("away") | CallError::Refused("away")) => {
+                            !required.iter().any(|p| node(p) == n)
+                        }
                         _ => false,
                     };
-                    (!yes).then(|| n.to_owned())
+                    Ok((!yes).then(|| n.to_owned()))
                 }));
             }
-            tasks
-                .into_iter()
-                .find_map(|t| t.join().expect("consent worker"))
-        });
-        Ok(denied)
+            let mut denied = None;
+            for t in tasks {
+                if let Some(node) = t.join().expect("consent worker")? {
+                    denied.get_or_insert(node);
+                }
+            }
+            Ok(denied)
+        })
     }
     fn decide(&self, b: &Proposal, never: bool, caller: Option<&str>) -> Result<Verdict> {
         let id = b.group.id();

@@ -65,9 +65,9 @@ impl Home {
         n: &str,
         cmd: &str,
         mut body: Value,
-        mut before_call: impl FnMut() -> Result<bool>,
+        mut before_call: impl FnMut(bool) -> Result<bool>,
     ) -> Result<Value, CallError> {
-        for _ in 0..2 {
+        for retry in [false, true] {
             if body["kind"] == "group" && self.rule().neighbours.contains(n) && self.legacy(n) {
                 return Err(CallError::Local("legacy"));
             }
@@ -82,7 +82,7 @@ impl Home {
             if !legacy || body["kind"] == "group" {
                 body["for"] = json!(sid)
             }
-            let v = self.call_peer_after(n, cmd, body.clone(), &mut before_call)?;
+            let v = self.call_peer_after(n, cmd, body.clone(), || before_call(retry))?;
             if v["error"] != "session" {
                 return Ok(v);
             }
@@ -427,7 +427,7 @@ impl Home {
                 Ok(self.receive_group(&g, body, local, local)?)
             }
         } else {
-            self.bound(n, "maild.peer.line", body, || flight.count_call())
+            self.bound(n, "maild.peer.line", body, |retry| flight.before_call(retry))
                 .map_err(|error| match error {
                     CallError::Local("removed") => ("dropped", "removed"),
                     error => ("later", error.code()),

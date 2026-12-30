@@ -392,7 +392,7 @@ impl Home {
                     }
                     let cancel = never || stopped.is_some();
                     let body = json!({"kind":"group","group":b.group,"request":b,"orNever":cancel});
-                    let result=self.bound(n,"maild.peer.change",body,||Ok((cancel||self.has_item(account,id,seq)?)&&self.store.read_chat(account,|db|db.query_row("SELECT EXISTS(SELECT 1 FROM mail_chat_line_info WHERE chat_id=?1 AND seq=?2 AND revision IS NULL AND reason IS NULL)",params![id,seq],|r|r.get(0)).map_err(sql))?));
+                    let result=self.bound(n,"maild.peer.change",body,|_|Ok((cancel||self.has_item(account,id,seq)?)&&self.store.read_chat(account,|db|db.query_row("SELECT EXISTS(SELECT 1 FROM mail_chat_line_info WHERE chat_id=?1 AND seq=?2 AND revision IS NULL AND reason IS NULL)",params![id,seq],|r|r.get(0)).map_err(sql))?));
                     match result {
                         Ok(answer) => {
                             let mut verdict: Verdict = serde_json::from_value(answer)?;

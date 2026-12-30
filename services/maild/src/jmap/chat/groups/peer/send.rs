@@ -70,13 +70,6 @@ fn refusal(command: &str, message: &str) -> &'static str {
         "differentRequest" if command == "maild.peer.change" => "differentRequest",
         "rate" => "rate",
         "Service 'maild' not found" | "Service 'maild' disconnected" => "away",
-        // These broker replies describe failure before any peer answer.
-        message
-            if message.starts_with("Mesh bridge error: ")
-                || message.starts_with("Unknown mesh node: ") =>
-        {
-            "away"
-        }
         "later" | "remote_work_limit" => "later",
         "notAllowed" | "service" | "account" | "policy" | "allow" | "notNeighbour"
         | "remoteOnly" | "remote_not_allowed" => "notAllowed",
@@ -111,6 +104,21 @@ pub(super) struct CopyFlight<'a> {
 }
 
 impl CopyFlight<'_> {
+    pub(super) fn before_call(&self, retry: bool) -> Result<bool> {
+        if retry {
+            return Ok(self.home.store.read_chat(self.account, |db| {
+                db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM mail_chat_attempts
+                     WHERE chat_id=?1 AND seq=?2 AND member_key=?3 AND flight=?4)",
+                    params![self.id, self.seq, self.key, self.serial],
+                    |r| r.get(0),
+                )
+                .map_err(sql)
+            })?);
+        }
+        self.count_call()
+    }
+
     pub(super) fn count_call(&self) -> Result<bool> {
         Ok(self.home.store.with_mail_tx(
             self.account,
@@ -345,6 +353,14 @@ impl Home {
         if step_two && self.legacy(node) {
             return Err(CallError::Local("legacy"));
         }
+        #[cfg(test)]
+        if std::env::var_os("MAILD_TEST_ROOT").is_some_and(|root| {
+            std::path::Path::new(&root)
+                .join(format!("no-session-{node}-{command}"))
+                .exists()
+        }) {
+            return Err(CallError::Local("away"));
+        }
         let session = self
             .store
             .groups
@@ -450,7 +466,13 @@ impl Home {
                     }
                 }
                 Ok(::bus::PortReply::AppError { message, .. }) => {
-                    Err(CallError::Refused(refusal(command, &message)))
+                    if message.starts_with("Mesh bridge error: ")
+                        || message.starts_with("Unknown mesh node: ")
+                    {
+                        Err(CallError::NoAnswer("away"))
+                    } else {
+                        Err(CallError::Refused(refusal(command, &message)))
+                    }
                 }
                 _ => Err(CallError::NoAnswer("away")),
             }
@@ -811,8 +833,8 @@ impl Home {
         checkpoint("flight");
         let reply = match blocked {
             Some((_, code)) => Err(CallError::Local(code)),
-            None => self.bound(node.unwrap_or_default(), "maild.peer.line", body, || {
-                flight.count_call()
+            None => self.bound(node.unwrap_or_default(), "maild.peer.line", body, |retry| {
+                flight.before_call(retry)
             }),
         };
         checkpoint("receipt");

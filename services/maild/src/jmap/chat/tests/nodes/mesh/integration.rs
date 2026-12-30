@@ -162,8 +162,38 @@ async fn an_unenforced_local_broker_does_not_make_a_try_or_start_the_week() -> R
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "three loopback brokers"]
+async fn a_local_session_failure_does_not_decide_consent() -> Result<()> {
+    let (a, b, c, _tmp) = trio().await?;
+    let id = open(&a, &b, &c).await?;
+    let missing = a.root.join("no-session-gamma-maild.peer.consent");
+    fs::write(a.root.join("capture"), "")?;
+    fs::write(&missing, "")?;
+    let change = add(&id);
+    let sent = a.send("a", &change).await?;
+    let db = a.db();
+    let decision = || -> Result<bool> {
+        Ok(db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM chat_mesh_decisions WHERE chat_id=?1 AND line_id=?2)",
+            [id.as_str(), change["lineId"].as_str()],
+            |r| r.get(0),
+        )?)
+    };
+    assert_eq!(sent["state"], "waiting");
+    assert!(!decision()?);
+    assert!(captured(&a, "gamma", "maild.peer.consent").is_none());
+    assert_eq!(snapshot(&a, &id)["at"]["revision"], 1);
+
+    fs::remove_file(missing)?;
+    count(&b, "d", &id, 1).await?;
+    assert!(decision()?);
+    assert_eq!(snapshot(&a, &id)["at"]["revision"], 2);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "three loopback brokers"]
 async fn a_late_change_ends_after_the_off_recipient_skipped_its_divider() -> Result<()> {
-    let (a, mut b, c, _tmp) = trio().await?;
+    let (a, mut b, mut c, _tmp) = trio().await?;
     let id = open(&a, &b, &c).await?;
     fixture_chat(&c, C, false)?;
     b.start("mesh-authored").await?;
@@ -175,6 +205,7 @@ async fn a_late_change_ends_after_the_off_recipient_skipped_its_divider() -> Res
     b.mail.stop();
     fixture_chat(&b, B, false)?;
     fs::write(b.root.join("capture"), "")?;
+    fs::write(b.root.join(format!("lose-gamma-{HELLO}")), "")?;
     b.start("").await?;
     let key = who(&c, C);
     until(async || {
@@ -190,14 +221,32 @@ async fn a_late_change_ends_after_the_off_recipient_skipped_its_divider() -> Res
         )?)
     })
     .await?;
-    // The first line call must have Gamma's session already.
-    until(async || Ok(b.root.join(format!("gamma-{HELLO}.answer")).exists())).await?;
+    c.mail.stop();
     fixture_chat(&c, C, true)?;
+    fs::write(c.root.join("capture"), "")?;
+    fs::write(c.root.join(format!("lose-beta-{HELLO}")), "")?;
+    fs::write(c.root.join("before-session"), "")?;
+    c.start("").await?;
+    let mut session = Value::Null;
+    until(async || {
+        session = captured(&c, "beta", HELLO).unwrap_or_default()["mine"].clone();
+        Ok(session.is_string())
+    })
+    .await?;
     fixture_chat(&b, B, true)?;
+    let held = c.root.join("before-session.held");
+    until(async || Ok(held.exists())).await?;
+    let first = captured(&b, "gamma", LINE).expect("the first line request");
+    assert_eq!(first["line"]["id"], change["lineId"]);
+    assert_ne!(first["for"], session);
+    fs::remove_file(held)?;
     until(async || {
         Ok(b.lines("b", &id).await?[1]["copies"]["missing"]
             == json!([{"email":C,"state":"dropped","reason":{"code":"dividerGone","node":"gamma"}}]))
     }).await?;
+    let retry = captured(&b, "gamma", LINE).expect("the line retried in Gamma's session");
+    assert_eq!(retry["line"]["id"], change["lineId"]);
+    assert_eq!(retry["for"], session);
     assert!(b.db().query_row(
         "SELECT NOT EXISTS(SELECT 1 FROM chat_people WHERE address=?1 AND last_answer='unavailable')",
         [C],
