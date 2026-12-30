@@ -433,7 +433,7 @@ fn send_as_is(path: &str, bytes: &[u8]) {
     let _ = socket.write_all(bytes);
     let _ = socket.write_all(done.data().bytes());
 
-    let mut input = Vec::new();
+    let mut input: Vec<u8> = Vec::new();
     let mut chunk = [0; 4096];
     while !input.windows(DONE.len()).any(|w| w == DONE.as_bytes()) {
         match socket.read(&mut chunk) {
