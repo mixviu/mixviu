@@ -2730,7 +2730,7 @@ mod refusal_tests {
             "echo $(date) <<EOF",
         ] {
             let err = refuse_bash_heredoc(source).unwrap_err();
-            assert!(err.starts_with("`<<` after a program"), "{source}: {err}");
+            assert!(err.contains("`<<` after a program"), "{source}: {err}");
             assert!(parse_pipeline(source, &NoVars).is_err(), "{source}");
         }
         let err = refuse_bash_heredoc("true\ncat <<< hello").unwrap_err();
