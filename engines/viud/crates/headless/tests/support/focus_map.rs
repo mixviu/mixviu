@@ -387,6 +387,9 @@ map_test!(placement_focus_28_x11_transient, {
 
     // An ordinary click focuses immediately. Hold W1's implicit grab
     // across a focus change so the next press goes to W1 with W2 focused.
+    // A targeted button leaves the cursor in place. Keep it on content
+    // so the canvas won't consume the untargeted second press.
+    f.motion("human", "a", 50, 80);
     let w1 = target(&f.app_row("Unrelated").unwrap());
     let first = f.bus.call(
         COMP,
@@ -398,6 +401,7 @@ map_test!(placement_focus_28_x11_transient, {
     f.bus.call(COMP, "comp.window.focus", w2.clone());
     f.pump_for(50);
     assert_eq!(focus(), parent);
+    assert_eq!(f.keyboard("human"), w2);
     let press = f.bus.call(
         COMP,
         "comp.input.pointer.button",
@@ -407,6 +411,7 @@ map_test!(placement_focus_28_x11_transient, {
     right_button(&f, "release");
     f.button("human", "release");
     assert_eq!(f.keyboard("human"), w2);
+    assert_eq!(focus(), parent);
     map(&mut f, &conn, "WrongRecipient", Some(parent));
     assert_eq!(focus(), parent, "press in W1 authorised W2's dialog");
 
