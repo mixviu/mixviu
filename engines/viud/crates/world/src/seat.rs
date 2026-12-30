@@ -33,7 +33,9 @@ pub fn send_button(
             return false;
         }
     }
+    dispatch.hover.forwarding = Some(dispatcher::hover::Forwarding::Button(event.state, event.serial));
     pointer.button(dispatch, event);
+    dispatch.hover.forwarding = None;
     if event.state == ButtonState::Pressed {
         // Popup grabs can restore focus before forwarding the press.
         // Read it after dispatch, including None for a focusless press.

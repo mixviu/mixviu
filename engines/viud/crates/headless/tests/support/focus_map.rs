@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
+use super::*;
+
 // Each proof runs through the session-user fixture, including under root.
 macro_rules! map_test {
     ($name:ident, $body:block) => {
         #[test]
         #[ignore = "CBC render-node proof with the compositor and Bus binaries"]
         fn $name() {
-            if !skip_or_reexec(stringify!($name)) $body
+            if skip_or_reexec(concat!("maps::", stringify!($name))) {
+                return;
+            }
+            $body
         }
     };
 }

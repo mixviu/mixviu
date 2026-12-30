@@ -15,7 +15,8 @@ const COMP: &str = "comp-headless";
 #[path = "focus_overlap.rs"]
 mod overlap;
 
-include!("focus_map.rs");
+#[path = "focus_map.rs"]
+mod maps;
 
 #[test]
 #[ignore = "CBC render-node proof; requires built viud, viu, mix and mixd"]
