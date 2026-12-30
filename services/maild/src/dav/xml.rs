@@ -34,6 +34,17 @@ fn esc(s: &str) -> String {
 
 const OK: &str = "<D:status>HTTP/1.1 200 OK</D:status>";
 
+pub(super) fn address_data_error(status: StatusCode, name: &str) -> Response {
+    let body = format!(
+        "<D:error xmlns:D=\"DAV:\" xmlns:CR=\"urn:ietf:params:xml:ns:carddav\"><CR:{name}/></D:error>"
+    );
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "application/xml; charset=utf-8")
+        .body(Body::from(body))
+        .expect("valid DAV error response")
+}
+
 /// Wrap response fragments in a `<multistatus>` document with all DAV /
 /// CalDAV / CardDAV / calendarserver / Apple namespaces declared.
 pub fn wrap_multistatus(responses: &str) -> String {

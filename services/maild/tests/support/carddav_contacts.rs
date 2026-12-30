@@ -29,6 +29,7 @@ async fn get(f: &Fixture, url: &str) -> String {
     f.client
         .get(url)
         .basic_auth("alice@example.com", Some("password"))
+        .header("Accept", "text/vcard; version=4.0")
         .send()
         .await
         .unwrap()
@@ -37,6 +38,50 @@ async fn get(f: &Fixture, url: &str) -> String {
         .text()
         .await
         .unwrap()
+}
+
+#[tokio::test]
+async fn unversioned_carddav_requests_get_vcard_three() {
+    let f = Fixture::new().await;
+    let b = book(&f).await;
+    let endpoint = url(&f, &b, "negotiation");
+    let raw = "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:negotiation\r\nFN:Group\r\nKIND:group\r\nMEMBER:mailto:a@example.com\r\nEND:VCARD\r\n";
+    assert_eq!(put(&f, &endpoint, raw).await.status(), 201);
+    for (accept, status, version) in [
+        (None, 200, "3.0"),
+        (Some("*/*"), 200, "3.0"),
+        (Some("text/vcard"), 200, "3.0"),
+        (Some("text/vcard; version=4.0"), 200, "4.0"),
+        (Some("text/vcard; version=2.1"), 406, ""),
+        (Some("application/json"), 406, ""),
+    ] {
+        let mut request = f.client.get(&endpoint).basic_auth("alice@example.com", Some("password"));
+        if let Some(accept) = accept {
+            request = request.header("Accept", accept);
+        }
+        let response = request.send().await.unwrap();
+        assert_eq!(response.status(), status);
+        let text = response.text().await.unwrap();
+        if status == 200 {
+            assert!(text.contains(&format!("VERSION:{version}")), "{text}");
+            assert_eq!(text.contains("X-ADDRESSBOOKSERVER-MEMBER:"), version == "3.0");
+        }
+    }
+    let collection = format!("{}/dav/addressbooks/1/{b}/", f.url);
+    for (attributes, status, expected) in [
+        ("", 207, "X-ADDRESSBOOKSERVER-KIND:group"),
+        (" version=\"4.0\"", 207, "\r\nKIND:group"),
+        (" version=\"2.1\"", 403, "supported-address-data"),
+        (" content-type=\"application/json\"", 403, "supported-address-data"),
+    ] {
+        let response = f.client.request("REPORT".parse::<reqwest::Method>().unwrap(), &collection)
+            .basic_auth("alice@example.com", Some("password"))
+            .body(format!(r#"<C:addressbook-multiget xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:carddav"><D:prop><C:address-data{attributes}/></D:prop><D:href>/dav/addressbooks/1/{b}/negotiation.vcf</D:href></C:addressbook-multiget>"#))
+            .send().await.unwrap();
+        assert_eq!(response.status(), status);
+        let text = response.text().await.unwrap();
+        assert!(text.contains(expected), "{text}");
+    }
 }
 
 async fn put_matched(
