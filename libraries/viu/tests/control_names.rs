@@ -2,19 +2,23 @@
 //! Pick lists and text boxes carry the label that their scene gives them, for
 //! assistive technology and for `ui.tree`.
 use egui::accesskit::Role;
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 use serde_json::{Value, json};
 use viu::widgets::{Widget, Widgets};
 
-/// The name and the value of the one control of `role` in `widget`.
+/// The name, the value and the placeholder of the one control of `role`.
 fn control(
     kind: &str,
     label: &str,
     value: &str,
-    properties: Value,
+    properties: &Value,
     role: Role,
-) -> (Option<String>, Option<String>) {
-    let widget = Widget::new("control", kind, label, json!(value)).with_properties(properties);
+) -> [Option<String>; 3] {
+    let widget =
+        Widget::new("control", kind, label, json!(value)).with_properties(properties.clone());
     let mut h = Harness::builder()
         .with_size(egui::vec2(700.0, 400.0))
         // One case has no name on purpose.
@@ -33,17 +37,22 @@ fn control(
     h.run_steps(3);
     let node = h.get_by_role(role);
     let node = node.accesskit_node();
-    (node.label(), node.value())
+    [
+        node.label(),
+        node.value(),
+        node.placeholder().map(|text| text.to_string()),
+    ]
 }
 
 #[test]
 fn a_pick_list_has_its_label_and_keeps_its_choice() {
     for native in [false, true] {
-        let (name, value) = control(
+        let properties = json!({"choices":["This node","Other"],"width":150,"native":native});
+        let [name, value, _] = control(
             "combo",
             "Node",
             "This node",
-            json!({"choices":["This node","Other"],"width":150,"native":native}),
+            &properties,
             Role::ComboBox,
         );
         assert_eq!(name.as_deref(), Some("Node"), "native {native}");
@@ -52,43 +61,68 @@ fn a_pick_list_has_its_label_and_keeps_its_choice() {
 }
 
 #[test]
-fn an_editor_has_its_label() {
-    for properties in [
-        json!({"rows":3,"plain":true}),
-        json!({"rows":3,"plain":true,"placeholder":"Ask the agent"}),
-        json!({"rows":3,"plain":true,"max_rows":6}),
-        json!({"rows":3,"read_only":true}),
+fn an_editor_has_its_label_and_keeps_its_text_and_placeholder() {
+    for (properties, expected, hint) in [
+        (json!({"rows":3,"plain":true}), "Reply", None),
+        (
+            json!({"rows":3,"plain":true,"placeholder":"Ask the agent"}),
+            "Reply",
+            Some("Ask the agent"),
+        ),
+        (json!({"rows":3,"plain":true,"max_rows":6}), "Reply", None),
+        (json!({"rows":3,"accessible_name":"Answer"}), "Answer", None),
+        (json!({"rows":3,"read_only":true}), "Reply", None),
+        (
+            json!({"rows":3,"read_only":true,"accessible_name":"Answer"}),
+            "Answer",
+            None,
+        ),
     ] {
-        let (name, value) = control(
+        let [name, value, placeholder] = control(
             "editor",
             "Reply",
             "Draft",
-            properties.clone(),
+            &properties,
             Role::MultilineTextInput,
         );
-        assert_eq!(name.as_deref(), Some("Reply"), "{properties}");
+        assert_eq!(name.as_deref(), Some(expected), "{properties}");
         assert_eq!(value.as_deref(), Some("Draft"), "{properties}");
+        if hint.is_some() {
+            assert_eq!(placeholder.as_deref(), hint, "{properties}");
+        }
     }
 }
 
 #[test]
 fn a_field_takes_its_explicit_name_then_its_hint_then_its_label() {
-    for (label, properties, expected) in [
-        ("Label", json!({}), Some("Label")),
-        ("Label", json!({"placeholder":"Hint"}), Some("Hint")),
-        (
-            "Label",
-            json!({"placeholder":"Hint","accessible_name":"Name"}),
-            Some("Name"),
-        ),
-        (
-            "Label",
-            json!({"placeholder":"Hint","field_style":"legacy"}),
-            Some("Label"),
-        ),
-        ("", json!({}), None),
+    for (kind, role) in [
+        ("field", Role::TextInput),
+        ("multiline", Role::MultilineTextInput),
     ] {
-        let (name, _) = control("field", label, "", properties.clone(), Role::TextInput);
-        assert_eq!(name.as_deref(), expected, "{label:?} {properties}");
+        for (label, properties, expected) in [
+            ("Label", json!({}), Some("Label")),
+            ("Label", json!({"placeholder":"Hint"}), Some("Hint")),
+            (
+                "Label",
+                json!({"placeholder":"Hint","accessible_name":"Name"}),
+                Some("Name"),
+            ),
+            ("", json!({}), None),
+        ] {
+            let [name, ..] = control(kind, label, "", &properties, role);
+            assert_eq!(name.as_deref(), expected, "{kind} {label:?} {properties}");
+        }
+    }
+    for (properties, expected) in [
+        (
+            json!({"placeholder":"Hint","field_style":"legacy"}),
+            "Label",
+        ),
+        (json!({"placeholder":"Hint","elide":"middle"}), "Hint"),
+        (json!({"elide":"middle"}), "Label"),
+    ] {
+        let [name, value, _] = control("field", "Label", "Text", &properties, Role::TextInput);
+        assert_eq!(name.as_deref(), Some(expected), "{properties}");
+        assert_eq!(value.as_deref(), Some("Text"), "{properties}");
     }
 }

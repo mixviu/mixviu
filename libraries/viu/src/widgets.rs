@@ -7,13 +7,13 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use toolkit::tooltip::TooltipResponse;
 
-/// Names a control for assistive technology and the drive. An empty label
-/// leaves the control as it is.
-fn named(response: egui::Response, label: &str) -> egui::Response {
-    if label.is_empty() {
-        response
-    } else {
-        response.accessible_name(label)
+/// Names a control for assistive technology and the drive: `accessible_name`,
+/// else the label. An empty label leaves the control as it is.
+fn named(response: egui::Response, widget: &Widget) -> egui::Response {
+    match widget.properties["accessible_name"].as_str() {
+        Some(name) => response.accessible_name(name),
+        None if widget.label.is_empty() => response,
+        None => response.accessible_name(&widget.label),
     }
 }
 
@@ -2243,7 +2243,7 @@ impl Widgets {
                         }
                         multiline_page_keys(ui, output, text)
                     });
-                let mut response = named(output.inner, &widget.label);
+                let mut response = named(output.inner, widget);
                 response.rect = response.rect.intersect(output.inner_rect);
                 self.text_input_active |= response.has_focus();
                 response
@@ -2297,7 +2297,8 @@ impl Widgets {
                 // The toolkit field takes its hint as its name.
                 let named_by_hint = widget.kind != "editor"
                     && widget.properties["field_style"] != "legacy"
-                    && !hint.is_empty();
+                    && !hint.is_empty()
+                    && widget.properties["accessible_name"].as_str().is_none();
                 let weak = widget.properties["weak"] == true;
                 let submit_chord =
                     widget.kind == "editor" && widget.properties["submit_chord"] == "Shift+Enter";
@@ -2401,13 +2402,7 @@ impl Widgets {
                 };
                 ui.visuals_mut().text_edit_bg_color = egui_fill;
                 // The key which ends editing belongs to the field this frame.
-                let r = if let Some(name) = widget.properties["accessible_name"].as_str() {
-                    r.accessible_name(name)
-                } else if named_by_hint {
-                    r
-                } else {
-                    named(r, &widget.label)
-                };
+                let r = if named_by_hint { r } else { named(r, widget) };
                 self.text_input_active |= r.has_focus()
                     || (r.lost_focus()
                         && ui.input(|i| {
@@ -2688,7 +2683,7 @@ impl Widgets {
                     .unwrap_or(0);
                 let width = widget.properties["width"].as_f64().map(|v| v as f32);
                 let r = toolkit::combo::show(ui, id, &mut selected, &choices, width);
-                let r = named(r, &widget.label);
+                let r = named(r, widget);
                 if r.changed() {
                     changed = choices.get(selected).map(|v| json!(v));
                 }
