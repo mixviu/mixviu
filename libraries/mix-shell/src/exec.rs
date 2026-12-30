@@ -2123,11 +2123,11 @@ const BASH_BUILTINS: &[(&str, &str)] = &[
     ),
     (
         "source",
-        "in Mix it is a statement, not for a list with programs; to run a script write `mix FILE`",
+        "in Mix it is a statement, not for a list with programs; to only run a script write `mix FILE`",
     ),
     (
         ".",
-        "to run a script write `mix FILE`; `source FILE` is a Mix statement, not for a list with programs",
+        "to only run a script write `mix FILE`; `source FILE` is a Mix statement, not for a list with programs",
     ),
     ("local", "write `$name = value`"),
     ("declare", "write `$name = value`"),

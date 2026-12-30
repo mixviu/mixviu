@@ -113,11 +113,11 @@ fn a_bash_builtin_that_does_not_start_names_its_mix_form() {
         ("cd /; unset FOO", "`env -u NAME program`"),
         (
             "cd /; . ./x.sh",
-            "to run a script write `mix FILE`; `source FILE` is a Mix statement, not for a list with programs",
+            "to only run a script write `mix FILE`; `source FILE` is a Mix statement, not for a list with programs",
         ),
         (
             "cd /; source ./x.sh",
-            "in Mix it is a statement, not for a list with programs",
+            "in Mix it is a statement, not for a list with programs; to only run a script write `mix FILE`",
         ),
         ("local x=1", "write `$name = value`"),
         ("declare -a x", "write `$name = value`"),
