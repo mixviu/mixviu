@@ -456,13 +456,11 @@ impl Home {
             }
         })
         .await;
-        result.unwrap_or_else(|_| {
-            Err(if sent {
-                CallError::NoAnswer("away")
-            } else {
-                CallError::Local("away")
-            })
-        })
+        result.unwrap_or(Err(if sent {
+            CallError::NoAnswer("away")
+        } else {
+            CallError::Local("away")
+        }))
     }
 
     pub(in crate::jmap::chat::groups) fn find_person(
