@@ -286,15 +286,9 @@ fn related_map(state: &mut Loop, window: &Window) -> bool {
         return false;
     };
     let x11 = owner.x11_surface().map(|x| x.window_id());
-    state.state.hover.permits_map(&focus, x11, enter)
-}
-
-fn related_window(window: &Window, owner: &Window) -> bool {
-    use smithay::reexports::wayland_server::Resource;
-    let Some(focus) = ident::surface(owner) else {
+    if !state.state.hover.permits_map(&focus, x11, enter) {
         return false;
-    };
-    let x11 = owner.x11_surface().map(|x| x.window_id());
+    }
     if let (Some(top), Some(_)) = (window.toplevel(), owner.toplevel()) {
         return top.parent().as_ref() == Some(&focus)
             || top
