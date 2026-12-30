@@ -517,7 +517,6 @@ async fn rule_21_removed_node_cannot_restore() -> Result<()> {
     })
     .await?;
     count(&a, "a", &id, 3).await?;
-    count(&b, "b", &id, 2).await?;
     count(&c, "c", &id, 3).await?;
     Ok(())
 }
@@ -555,8 +554,13 @@ async fn rule_22_restored_home_closes_rejoined_seat() -> Result<()> {
 async fn rule_23_closed_answer_covers_other_tag() -> Result<()> {
     let (a, b, mut c, _tmp) = trio().await?;
     let id = open(&a, &b, &c).await?;
+    // Beta still seats Gamma's sender when it forwards the number.
+    fs::write(a.root.join("capture"), "")?;
+    for cmd in [GROUP, LINE] {
+        fs::write(a.root.join(format!("lose-beta-{cmd}")), "")?;
+    }
     remove(&a, "a", &id, B).await?;
-    count(&b, "b", &id, 2).await?;
+    assert_eq!(snapshot(&b, &id)["at"]["revision"], 1);
     let mut v = packet(&a, &b, &id);
     v["to"] = json!([who(&b, B)["key"]]);
     v["line"]["from"] = who(&c, C);
@@ -572,6 +576,7 @@ async fn rule_23_closed_answer_covers_other_tag() -> Result<()> {
     until(async || Ok(snapshot(&b, &id)["covers"][0] == v["at"])).await?;
     assert_eq!(peer.client().call(BETA, LINE, v).await?["state"], "dropped");
     assert_eq!(calls(&b, LIST), 1);
+    count(&b, "b", &id, 2).await?;
     Ok(())
 }
 

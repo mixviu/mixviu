@@ -91,7 +91,9 @@ impl Neighbour {
             return false;
         }
         self.unsure = true;
-        self.greet_again |= self.greeting;
+        if self.greeting {
+            self.greet_again = Some(id.into());
+        }
         !self.greeting
     }
 }
@@ -186,7 +188,11 @@ impl Home {
             let mut proc = self.process();
             let state = proc.peers.entry(n.into()).or_default();
             state.greeting = false;
-            std::mem::take(&mut state.greet_again) || v.is_some() && result.is_ok() && state.unsure
+            let reported = state.greet_again.take();
+            // The completed exchange may already have reconciled this report.
+            reported.is_some_and(|id| {
+                v.is_none() || result.is_err() || state.known.as_deref() != Some(&id)
+            }) || v.is_some() && result.is_ok() && state.unsure
         };
         if again {
             self.hello(n);
