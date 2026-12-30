@@ -130,6 +130,7 @@ pub(crate) fn write_held_summary(
 
 pub(crate) struct HeldRow {
     pub id: String,
+    pub submission_id: String,
     pub at: i64,
     pub send_at: String,
     pub reason: Option<String>,
@@ -138,7 +139,7 @@ pub(crate) struct HeldRow {
 }
 
 const HELD: &str = "WITH held AS (
-         SELECT e.email_id,h.due_ms,e.send_at,h.hold_reason,e.envelope_to,s.summary,
+         SELECT e.email_id,h.due_ms,e.send_at,h.hold_reason,e.envelope_to,s.summary,h.id AS submission_id,
                 row_number() OVER(PARTITION BY e.email_id ORDER BY h.due_ms,h.id) AS n
          FROM scheduled_submissions h
          JOIN email_submissions e ON e.id=h.id AND e.account_id=:account
@@ -170,7 +171,7 @@ pub(crate) fn held_page(
     };
     let (at, kind, id) = cursor.unwrap_or((i64::MIN, "", ""));
     let query = format!(
-        "{HELD} SELECT email_id,due_ms,send_at,hold_reason,envelope_to,summary FROM held
+        "{HELD} SELECT email_id,due_ms,send_at,hold_reason,envelope_to,summary,submission_id FROM held
          WHERE n=1 AND (due_ms,'mail',email_id)>(:at,:kind,:id)
          ORDER BY due_ms,email_id LIMIT :take"
     );
@@ -190,12 +191,14 @@ pub(crate) fn held_page(
                 row.get::<_, Option<String>>(3)?,
                 row.get::<_, String>(4)?,
                 row.get::<_, Option<String>>(5)?,
+                row.get::<_, String>(6)?,
             ))
         })?
         .map(|row| {
-            let (id, at, send_at, reason, recipients, summary) = row?;
+            let (id, at, send_at, reason, recipients, summary, submission_id) = row?;
             Ok(HeldRow {
                 id,
+                submission_id,
                 at,
                 send_at,
                 reason,

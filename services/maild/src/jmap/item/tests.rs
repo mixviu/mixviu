@@ -138,6 +138,7 @@ async fn ahead_keeps_overdue_sends_and_pages_events_at_the_same_now() {
     .unwrap();
     assert_eq!(first["ahead"]["total"], 2);
     assert_eq!(first["ahead"]["rows"][0]["id"], "draft");
+    assert_eq!(first["ahead"]["rows"][0]["held"]["id"], "s");
     assert_eq!(first["ahead"]["rows"][0]["held"]["reason"], "accountLocked");
     assert_eq!(first["ahead"]["rows"][0]["preview"], "Pending message");
     let token = &first["ahead"]["cursor"];
@@ -145,6 +146,7 @@ async fn ahead_keeps_overdue_sends_and_pages_events_at_the_same_now() {
         .await
         .unwrap();
     assert_eq!(next["now"], first["now"]);
+    assert!(next.get("nextChange").is_none());
     assert!(next["ahead"].get("total").is_none());
     let row = &next["ahead"]["rows"][0];
     assert_eq!(row["id"], id);
@@ -173,6 +175,33 @@ async fn ahead_keeps_overdue_sends_and_pages_events_at_the_same_now() {
         .await
         .unwrap();
     assert_eq!(again["ahead"]["total"], 1);
+}
+
+#[tokio::test]
+async fn v2_answer_keeps_the_written_date_and_the_submission_id() {
+    let (_dir, db, store, cal) = event_fixture().await;
+    let day = (datetime::Utc::now() + datetime::Duration::days(2)).date_naive().to_string();
+    create_item_event(&db, cal, json!({"date":day})).await;
+    {
+        let conn = db.conn.lock().unwrap();
+        conn.execute_batch(
+            "INSERT INTO email_submissions(id,account_id,email_id,envelope_from,envelope_to,send_at)
+             VALUES('submission-1',1,'email-1','owner@example.org','[\"guest@example.org\"]','2026-01-01T00:00:00Z');
+             INSERT INTO scheduled_submissions(id,account_id,due_ms,filing,parameters,thread_id)
+             VALUES('submission-1',1,1,'{}','{}','t');",
+        ).unwrap();
+        let raw = b"Subject: Held hello\r\n\r\nSee you soon.\r\n";
+        let message = mail_parser::MessageParser::default().parse(raw).unwrap();
+        store::write_held_summary(&conn, 1, "submission-1", &store::MailSummary::for_hold(&message)).unwrap();
+    }
+    let first = query(&db, &store, 1, json!({"sides":["ahead"]})).await.unwrap();
+    assert_eq!(first["ahead"]["rows"][0]["id"], "email-1");
+    assert_eq!(first["ahead"]["rows"][0]["held"]["id"], "submission-1");
+    assert_eq!(first["ahead"]["rows"][1]["start"], json!({"date":day}));
+    assert!(first["nextChange"].is_number());
+    let past = query(&db, &store, 1, json!({"sides":["past"]})).await.unwrap();
+    assert!(past.get("nextChange").is_none());
+    println!("ITEM_V2_EXAMPLE {first}");
 }
 
 #[tokio::test]

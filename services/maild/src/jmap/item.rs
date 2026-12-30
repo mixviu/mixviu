@@ -311,7 +311,7 @@ fn event_value(row: &calendar::EventRow) -> Result<Row> {
         || item["added"].as_array().is_some_and(|a| !a.is_empty())
         || item["changes"].as_object().is_some_and(|a| !a.is_empty());
     let mut start: Value = serde_json::from_str(&row.start)?;
-    if start.get("zone").is_none()
+    if start.get("date").is_none() && start.get("zone").is_none()
         && let Some(zone) = row
             .zone
             .as_deref()
@@ -359,7 +359,7 @@ fn held_value(row: store::HeldRow) -> Row {
         json!({
             "title": row.summary.title, "who": who, "unread": false,
             "preview": row.summary.preview, "attachments": row.summary.attachments,
-            "held": {"sendAt": row.send_at, "reason": row.reason}
+            "held": {"id": row.submission_id, "sendAt": row.send_at, "reason": row.reason}
         }),
     )
 }
@@ -427,7 +427,7 @@ pub(super) async fn query(
         let (email_state, chat_state, mail_total) = (mail.email_state, mail.chat_state, mail.total);
         past.extend(past_rows(&conn, account, mail)?);
         let mut reply = json!({
-            "accountId":account.to_string(), "now":query.now, "nextChange":next_change,
+            "accountId":account.to_string(), "now":query.now,
             "searched":["mail","chat"],"states":{
                 "Email":email_state.to_string(), "Chat":chat_state.to_string(),
                 "Calendar":accounts.calendars_state,
@@ -437,6 +437,9 @@ pub(super) async fn query(
             "indexPending":accounts.window.pending, "recurrenceLimited":limited
         });
         if query.ahead {
+            if query.last.is_none() {
+                reply["nextChange"] = json!(next_change);
+            }
             reply["ahead"] = page(
                 &query,
                 Side::Ahead,
