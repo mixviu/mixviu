@@ -120,7 +120,7 @@ back the original mapping restores sending in the old chat. Retry a failed
 line with its original UUID and content. Rate limits, quota and read marks
 belong to the mailboxes.
 
-Group sends and lookups accept mailbox addresses. An alias pair cannot be
+Group sends and lookups accept mailbox addresses, including between machines. An alias pair cannot be
 promoted to a group. Local pair lookup only resolves targets on this maild,
 so an alias cannot start a chat between machines.
 

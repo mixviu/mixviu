@@ -27,16 +27,8 @@ pub(super) async fn person(
     domains: &::props::Runtime,
     address: &str,
 ) -> Result<Option<Person>> {
-    person_in(&db.conn, domains, address).await
-}
-
-pub(super) async fn person_in(
-    conn: &std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>,
-    domains: &::props::Runtime,
-    address: &str,
-) -> Result<Option<Person>> {
     let spellings = address_spellings(address);
-    if let Some(mailbox) = mailbox(conn.clone(), spellings.clone()).await? {
+    if let Some(mailbox) = mailbox(db.conn.clone(), spellings.clone()).await? {
         return Ok(Some(Person {
             address: mailbox.address.clone(),
             mailbox,
@@ -49,7 +41,7 @@ pub(super) async fn person_in(
             .map_err(|_| AliasUnavailable)?
         {
             // A target must be a mailbox on this maild. There is no remote delivery.
-            let mailbox = mailbox(conn.clone(), address_spellings(&target)).await?;
+            let mailbox = mailbox(db.conn.clone(), address_spellings(&target)).await?;
             return Ok(mailbox.map(|mailbox| Person { address, mailbox }));
         }
     }
@@ -84,14 +76,21 @@ async fn mailbox(
         let conn = conn
             .lock()
             .map_err(|_| anyhow!("account DB lock poisoned"))?;
-        for address in addresses {
-            if let Some(mailbox) = member(&conn, "email", address)? {
-                return Ok(Some(mailbox));
-            }
-        }
-        Ok(None)
+        mailbox_at(&conn, addresses)
     })
     .await?
+}
+
+pub(super) fn mailbox_at(
+    conn: &rusqlite::Connection,
+    addresses: Vec<String>,
+) -> Result<Option<Member>> {
+    for address in addresses {
+        if let Some(mailbox) = member(conn, "email", address)? {
+            return Ok(Some(mailbox));
+        }
+    }
+    Ok(None)
 }
 
 pub(super) async fn refresh_members(

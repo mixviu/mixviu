@@ -521,13 +521,9 @@ impl Session {
                 && command == "maild.peer.person"
                 && matches!(body["kind"].as_str(), Some("pair" | "group"))
             {
-                return home.person(&body, &node, &local).map_err(|e| {
-                    if e.is::<AliasUnavailable>() {
-                        "later"
-                    } else {
-                        "unavailable"
-                    }
-                });
+                return home
+                    .person(&body, &node, &local)
+                    .map_err(|_| "unavailable");
             }
             if body["v"] == 1 && body["kind"] == "group" {
                 return home
@@ -611,13 +607,7 @@ impl Home {
     }
 
     fn group_mailbox(&self, address: &str) -> Result<Member> {
-        tokio::runtime::Handle::current()
-            .block_on(crate::jmap::chat::person::person_in(
-                &self.db,
-                &self.domains,
-                address,
-            ))?
-            .map(|p| p.mailbox)
+        crate::jmap::chat::person::mailbox_at(&*self.conn()?, address_spellings(address))?
             .ok_or_else(|| Refusal::Recipient.into())
     }
 }

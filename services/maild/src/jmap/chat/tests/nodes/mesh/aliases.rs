@@ -2,6 +2,8 @@
 use super::*;
 
 const ALIAS: &str = "guest@beta.example.com";
+const UNKNOWN: &str = "unknown@beta.example.com";
+const SPELLING: &str = "D@beta.example.com";
 
 async fn set_alias(b: &Node, targets: &[&str]) -> Result<()> {
     b.client()
@@ -37,13 +39,13 @@ async fn delete_alias(b: &Node) -> Result<()> {
     Ok(())
 }
 
-fn alias_add(id: &Value) -> Value {
+fn add_address(id: &Value, address: &str) -> Value {
     let mut request = add(id);
-    request["add"] = json!([ALIAS]);
+    request["add"] = json!([address]);
     request
 }
 
-async fn refuse_add(home: &Node, who: &str, request: &Value) -> Result<()> {
+async fn refusal(home: &Node, who: &str, request: &Value) -> Result<Value> {
     let result = home
         .api(
             who,
@@ -52,14 +54,37 @@ async fn refuse_add(home: &Node, who: &str, request: &Value) -> Result<()> {
         )
         .await?;
     assert!(result["notCreated"]["m"].is_object(), "{result}");
-    Ok(())
+    Ok(result["notCreated"]["m"].clone())
 }
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "three loopback brokers"]
-async fn a_group_alias_names_one_mailbox_on_every_server() -> Result<()> {
+async fn group_admission_uses_only_mailbox_addresses() -> Result<()> {
     let (a, b, c, _tmp) = trio_fixture(true).await?;
+    let peer = a.connect("maild").await?;
+    let lookup = |address| json!({"address":address,"from":who(&a,A),"kind":"group"});
+    set_alias(&b, &[D]).await?;
+    for address in [ALIAS, UNKNOWN] {
+        let err = peer
+            .client()
+            .call(BETA, "maild.peer.person", lookup(address))
+            .await
+            .unwrap_err();
+        assert_eq!(err.to_string(), "unavailable", "{address}");
+    }
+    assert_eq!(
+        peer.client()
+            .call(BETA, "maild.peer.person", lookup(SPELLING))
+            .await?,
+        who(&b, D)
+    );
     for (home, actor, invitees) in [(&a, "a", [B, C]), (&b, "b", [A, C])] {
+        set_alias(&b, &[D]).await?;
+        let first = |address| json!({"to":[address,C],"text":"refused","lineId":Uuid::new_v4()});
+        assert_eq!(
+            refusal(home, actor, &first(ALIAS)).await?,
+            refusal(home, actor, &first(UNKNOWN)).await?
+        );
         let id = home
             .send(
                 actor,
@@ -68,14 +93,16 @@ async fn a_group_alias_names_one_mailbox_on_every_server() -> Result<()> {
             .await?["chatId"]
             .clone();
         count(&c, "c", &id, 1).await?;
+        let unknown = refusal(home, actor, &add_address(&id, UNKNOWN)).await?;
+        assert_eq!(refusal(home, actor, &add_address(&id, ALIAS)).await?, unknown);
         set_alias(&b, &[D, B]).await?;
-        refuse_add(home, actor, &alias_add(&id)).await?;
+        assert_eq!(refusal(home, actor, &add_address(&id, ALIAS)).await?, unknown);
         assert_eq!(snapshot(home, &id)["at"]["revision"], 1);
         set_alias(&b, &[D]).await?;
-        let mut duplicate = alias_add(&id);
-        duplicate["add"] = json!([ALIAS, D]);
-        refuse_add(home, actor, &duplicate).await?;
-        home.send(actor, &alias_add(&id)).await?;
+        let mut duplicate = add(&id);
+        duplicate["add"] = json!([SPELLING, D]);
+        refusal(home, actor, &duplicate).await?;
+        home.send(actor, &add_address(&id, SPELLING)).await?;
         count(&b, "d", &id, 1).await?;
         let person = who(&b, D);
         let expected = snapshot(home, &id);
@@ -92,7 +119,7 @@ async fn a_group_alias_names_one_mailbox_on_every_server() -> Result<()> {
                 person
             );
         }
-        refuse_add(home, actor, &add(&id)).await?;
+        refusal(home, actor, &add(&id)).await?;
         assert_eq!(snapshot(home, &id)["at"], expected["at"]);
         b.send("d", &line(&id, "before alias removal")).await?;
         count(&c, "c", &id, 3).await?;
@@ -126,7 +153,7 @@ async fn a_group_alias_cannot_send_or_raise_the_number() -> Result<()> {
     let (a, mut b, c, _tmp) = trio_fixture(true).await?;
     let id = open(&a, &b, &c).await?;
     set_alias(&b, &[D]).await?;
-    a.send("a", &alias_add(&id)).await?;
+    a.send("a", &add(&id)).await?;
     count(&c, "c", &id, 2).await?;
     let at = snapshot(&a, &id)["at"].clone();
     let actor = who(&b, D);
