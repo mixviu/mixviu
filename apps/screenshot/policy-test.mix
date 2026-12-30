@@ -95,6 +95,43 @@ try
     try $core.request($a) catch $m $refused=true end
     if not $refused then raise("ARGUMENT","invalid capture request accepted") end
   end
+  -- What the drag handle offers, and when.
+  $d=$states.initial("comp",path_join($tmp,"saved"),path_join($tmp,"drag"))
+  $handle=fn($view)=filter($view.values.file_actions,fn($r)=$r.id=="file.drag")
+  if len($handle($model.render($d)))!=0 then raise("DRAG","no picture, no handle") end
+  $preview=path_join($d.raw,"preview-now.png");write_file($preview,"preview")
+  $d.document={dirty:false,undo:0,redo:0,crop:nil,objects:[],width:320,height:240,original_width:320,original_height:240}
+  $d.preview=$preview;$d.revision=2;$d.preview_revision=2
+  $item=$handle($model.render($d))[0]
+  if not $item.enabled or not deep_eq($item.drag_paths,[$preview]) or $item.label!="Drag the picture to another app" then raise("DRAG","a finished picture must be offered: "..json_encode($item)) end
+  for $change in [{rendering:true},{revision:3},{preview:nil}]
+    $item=$handle($model.render(merge($d,$change)))[0]
+    if $item.enabled or len($item.drag_paths)!=0 then raise("DRAG","a picture still being drawn was offered: "..json_encode($change)) end
+  end
+  if $handle($model.render(merge($d,{busy:true})))[0].enabled then raise("DRAG","busy admission differs from Save") end
+  $kept=path_join($tmp,"kept.png");write_file($kept,"saved")
+  $d.saved={path:$kept}
+  if $states.drag_file($d)!=$kept then raise("DRAG","an unchanged saved file is the one to offer") end
+  $d.document.dirty=true
+  if $states.drag_file($d)!=$preview then raise("DRAG","a changed picture must not offer the saved file") end
+  $d.document.dirty=false;$d.saved={path:path_join($tmp,"gone.png")}
+  if $states.drag_file($d)!=$preview then raise("DRAG","a saved file that has gone must not be offered") end
+  -- A dropped picture's file outlives newer pictures and the app.
+  $names=[]
+  for $i=1 to 5 push($names,path_join($d.raw,"preview-"..to_string($i)..".png")) end
+  for $name in $names write_file($name,"x") end
+  $d.preview=$names[0];$d.dragged=[$names[0]]
+  for $i=1 to 4
+    $d=$states.retire_preview($d);$d.preview=$names[$i]
+  end
+  if not deep_eq(map($names,fn($n)=exists($n)),[true,false,true,true,true]) then raise("DRAG","retired previews: "..json_encode(map($names,fn($n)=exists($n)))) end
+  $states.dispose($d)
+  if not deep_eq(map($names,fn($n)=exists($n)),[true,false,false,false,false]) then raise("DRAG","closing kept or lost the wrong previews") end
+  -- Startup prunes kept previews as it does captures.
+  for $i=1 to 25 write_file(path_join($d.raw,"preview-old-"..to_string($i)..".png"),"x") end
+  write_file(path_join($d.raw,"other.png"),"x")
+  $storage.prune($d.raw)
+  if len(filter(ls($d.raw),fn($n)=starts_with($n,"preview-")))!=20 or not exists(path_join($d.raw,"other.png")) then raise("DRAG","prune kept the wrong files") end
   print("Screenshot gold initial registry, document/busy admission and corrected capture shapes pass")
 finally
   if is_dir($tmp) then remove_dir($tmp) end

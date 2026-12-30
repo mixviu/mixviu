@@ -235,7 +235,7 @@ fn build(f: &str) -> Option<Vec<Port>> {
         p("on_change", "string", false, None),
         p("on_submit", "string", false, None),
     ];
-    static BUTTON: [Port; 12] = [
+    static BUTTON: [Port; 13] = [
         pn("height", false, Some(0.0)),
         p("label", "string", true, None),
         p("icon", "string", false, None),
@@ -256,6 +256,8 @@ fn build(f: &str) -> Option<Vec<Port>> {
         // A secondary (right) click: the `context` event kind.
         p("on_context", "string", false, None),
         p("context_menu", "list", false, None),
+        // Local files the button offers to other applications when dragged.
+        p("drag_paths", "list", false, None),
     ];
     static TOGGLE: [Port; 3] = [
         p("value", "bool", true, None),

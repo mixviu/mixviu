@@ -112,6 +112,8 @@ on job.run
         end
         $rendered.path=$a.path
       else $rendered=viu_document("export",$dest) end
+      -- A preview is Screenshot's own file, and a screen can show a password.
+      if $a.op=="render" then chmod($rendered.path,0o600) end
       $out={op:$a.op,rc:0,path:$rendered.path,document:$rendered.document}
       if $a.op=="copy" then
         if not $a.hide then raise("FAILED","A headless instance has no clipboard") end
@@ -122,7 +124,7 @@ on job.run
     else raise("FAILED","Unknown work operation") end
     if $out.rc==0 and $a.hide and contains(["capture","open"],$out.op) then
       try
-        $rendered=viu_document("export",{handle:$out.handle,path:$a.preview});$out.preview=$a.preview
+        $rendered=viu_document("export",{handle:$out.handle,path:$a.preview});chmod($a.preview,0o600);$out.preview=$a.preview
       catch $message
         $out.preview_error=$message;$out.preview=nil
       end

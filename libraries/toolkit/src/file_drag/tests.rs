@@ -251,7 +251,8 @@ enum Case {
     Refuse,
     Cancel,
     Close,
-    Dopus,
+    Hosted,
+    HostedCancel,
     Touch,
     Unready,
     Newline,
@@ -260,8 +261,9 @@ enum Case {
 }
 fn exercise(case: Case) {
     use std::os::fd::AsFd;
-    let dopus = matches!(case, Case::Dopus);
-    let (x, y, path): (f64, f64, String) = if dopus {
+    // The window and its pointer belong to a lib-viu test on stdin.
+    let hosted = matches!(case, Case::Hosted | Case::HostedCancel);
+    let (x, y, path): (f64, f64, String) = if hosted {
         serde_json::from_str(&std::env::var("MIX_TEST_DRAG_ROW").unwrap()).unwrap()
     } else {
         (10., 10., String::new())
@@ -275,7 +277,7 @@ fn exercise(case: Case) {
     dh.create_global::<Server, seat::WlSeat, ()>(5, ());
     let version = if matches!(case, Case::Unready) { 2 } else { 3 };
     dh.create_global::<Server, manager::WlDataDeviceManager, ()>(version, ());
-    let (socket, window) = if dopus {
+    let (socket, window) = if hosted {
         let fd = std::io::stdin().as_fd().try_clone_to_owned().unwrap();
         (UnixStream::from(fd), None)
     } else {
@@ -450,13 +452,13 @@ fn exercise(case: Case) {
                 ptr.button(48, 20, LEFT, pointer::ButtonState::Pressed);
                 ptr.frame();
             }
-            Case::Newline | Case::Refuse => src.cancelled(),
+            Case::Newline | Case::Refuse | Case::HostedCancel => src.cancelled(),
             Case::Cancel => {
                 src.dnd_drop_performed();
                 src.cancelled();
             }
             Case::Close => (),
-            Case::Drop | Case::Dopus => {
+            Case::Drop | Case::Hosted => {
                 let offer = other
                     .create_resource::<offer::WlDataOffer, _, Server>(&dh, 3, ())
                     .unwrap();
@@ -492,11 +494,11 @@ fn exercise(case: Case) {
         }
         assert!(refused, "unbounded pending writers");
     }
-    if matches!(case, Case::Drop | Case::Dopus) {
+    if matches!(case, Case::Drop | Case::Hosted) {
         target_queue.roundtrip(&mut target).unwrap();
         let offer = target.0.unwrap();
         let file_uri = format!("file://{path}\r\n");
-        let expected = if dopus {
+        let expected = if hosted {
             [(URI, file_uri.as_str()), (TEXT, path.as_str())]
         } else {
             [
@@ -533,7 +535,7 @@ fn exercise(case: Case) {
     drop(source);
     drop(guard);
     wait(|s| s.destroyed);
-    if dopus {
+    if hosted {
         wait(|s| s.closed);
     }
     stop.send(()).unwrap();
@@ -580,7 +582,12 @@ fn app_closes_mid_drag() {
     exercise(Case::Close)
 }
 #[test]
-#[ignore = "peer for the lib-viu hosted Dopus test"]
-fn receive_dopus_drag() {
-    exercise(Case::Dopus)
+#[ignore = "peer for the lib-viu hosted app tests"]
+fn receive_hosted_drag() {
+    exercise(Case::Hosted)
+}
+#[test]
+#[ignore = "peer for the lib-viu hosted app tests"]
+fn cancel_hosted_drag() {
+    exercise(Case::HostedCancel)
 }

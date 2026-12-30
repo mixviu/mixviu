@@ -23,6 +23,11 @@ fn refresh($s)
   end
   return $s
 end
+-- A dropped preview stays after Screenshot closes, so a later run with the
+-- same process ID must not meet its name.
+fn preview_path($s,$serial)
+  return path_join($s.raw,"preview-"..date_format(time(),"%Y%m%d_%H%M%S").."-"..to_string(pid()).."-"..$serial..".png")
+end
 fn work($s,$payload,$hold)
   if $s.busy then raise("BUSY","Another operation is still running") end
   $s.serial=$s.serial+1;$s.pending=$payload;$s.busy=true
@@ -31,7 +36,7 @@ fn work($s,$payload,$hold)
   if contains(["open","copy"],$payload.op) then $s.status="Working…" end
   $payload.pid=pid();$payload.comp=$s.comp
   $payload.hide=not ($s.headless ?? false)
-  $payload.preview=path_join($s.raw,"preview-"..to_string(pid()).."-"..to_string($s.serial)..".png")
+  $payload.preview=preview_path($s,to_string($s.serial))
   $path=path_join(dirname(script_path()),"job.mix")
   send "viu-local" "jobs.start" body={id:"screenshot-work",owner:$s.serial,path:$path,source:read_file($path),command:"job.run",args:$payload,timeout:180}
   if $rc!=0 then raise("FAILED",to_string($result)) end
@@ -45,7 +50,7 @@ fn render($s)
   if $s.handle==nil then return $s end
   $s.rendering=true;$s.render_revision=$s.revision;$s.render_handle=$s.handle
   $path=path_join(dirname(script_path()),"job.mix")
-  $output=path_join($s.raw,"preview-"..to_string(pid()).."-r"..to_string($s.revision)..".png")
+  $output=preview_path($s,"r"..to_string($s.revision))
   send "viu-local" "jobs.start" id="screenshot-preview" owner=$s.render_revision path=$path source=read_file($path) command="job.run" args={op:"render",handle:$s.handle,path:$output}
   if $rc!=0 then $s.rendering=false end
   return $s

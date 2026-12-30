@@ -954,15 +954,7 @@ pub fn validate(value: &Value) -> Result<(), String> {
         let cells = row["cells"]
             .as_array()
             .ok_or("tree-table row requires cells")?;
-        if let Some(paths) = row.get("drag_paths")
-            && !paths.is_null()
-            && paths.as_array().is_none_or(|list| {
-                list.iter()
-                    .any(|path| files::chooser::location(path).is_err())
-            })
-        {
-            return Err("drag_paths must contain absolute local paths".into());
-        }
+        crate::drag_paths::validate(row.get("drag_paths"))?;
         if cells.len() != columns.len()
             || cells
                 .iter()
@@ -1231,17 +1223,9 @@ struct DragRows {
     label: String,
 }
 
-pub(crate) fn offers_files(ctx: &egui::Context) -> bool {
-    let id = Id::unique(("viu.drag_paths", ctx.viewport_id()));
-    ctx.data(|data| data.get_temp(id)).unwrap_or(false)
-}
-
-pub(crate) fn hand_off(ui: &Ui, source: &toolkit::file_drag::Source, generation: u64) {
-    if let Some(rows) = egui::DragAndDrop::payload::<DragRows>(ui.ctx()) {
-        source.hand_off(ui.ctx(), generation, &rows.paths, || {
-            crate::drag_label::icon(ui, &rows.paths)
-        });
-    }
+/// What the rows being dragged offer other applications.
+pub(crate) fn dragged_paths(ctx: &egui::Context) -> Option<Vec<String>> {
+    egui::DragAndDrop::payload::<DragRows>(ctx).map(|rows| rows.paths.clone())
 }
 
 fn drag_rows<'a>(id: &str, row: &Value, items: impl Iterator<Item = &'a Value>) -> DragRows {
@@ -1250,11 +1234,8 @@ fn drag_rows<'a>(id: &str, row: &Value, items: impl Iterator<Item = &'a Value>) 
     let mut allowed = true;
     for item in items {
         keys.push(text_value(item, "key").to_owned());
-        if let Some(list) = item["drag_paths"]
-            .as_array()
-            .filter(|list| !list.is_empty())
-        {
-            paths.extend(list.iter().filter_map(Value::as_str).map(str::to_owned));
+        if let Some(list) = crate::drag_paths::of(item) {
+            paths.extend(list);
         } else {
             allowed = false;
         }
@@ -1459,9 +1440,8 @@ pub(crate) fn draw(
                     x1: body.right() as f64, y1: body.bottom() as f64,
                 });
             });
-            if !offers_files(ui.ctx()) && rows[range.clone()].iter().any(|row|row["drag_paths"].is_array()) {
-                let id=Id::unique(("viu.drag_paths",ui.ctx().viewport_id()));
-                ui.ctx().data_mut(|data| data.insert_temp(id,true));
+            if rows[range.clone()].iter().any(|row|row["drag_paths"].is_array()) {
+                crate::drag_paths::declare(ui.ctx());
             }
             for index in range {
                 let row=&rows[index];

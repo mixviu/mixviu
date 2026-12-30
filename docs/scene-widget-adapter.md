@@ -132,10 +132,27 @@ this row offers one file whose name includes a space.
  drag_paths:["/home/user/First draft.txt"]}
 ```
 
-Use absolute paths or local `file://` URIs. For a selected row, viu combines
-the selected rows in table order. An unselected row offers just its own
-paths. Omit the field or use an empty list on any participating row to
-decline the entire external drag. Keys still identify local drops.
+Use absolute paths or local `file://` URIs; viu refuses a model that gives
+anything else. For a selected row, viu combines the selected rows in table
+order. An unselected row offers just its own paths. Omit the field or use an
+empty list on any participating row to decline the entire external drag.
+Keys still identify local drops.
+
+A push button takes the same `drag_paths`, with the same rules. It can be a
+scene `button` node, a `button` control's property or a `command-bar` item:
+
+```mix
+{widget:"button", label:"Report", drag_paths:["/home/user/report.pdf"]}
+{id:"report", label:"Report", enabled:true, drag_paths:["/home/user/report.pdf"]}
+```
+
+A press that does not move is still a click. A disabled button, or one whose
+list is empty or absent, starts no drag. A button's drag offers files only:
+tables in the same window do not take it as a drop. Items that the title bar
+draws for a hostable command bar cannot be dragged.
+
+A target reads a file some time after the drop, so the application must keep
+an offered file in place, even after it has moved on to a newer one or closed.
 
 When the primary button crosses the main window boundary while held,
 viu offers a copy on the pressing Wayland seat. The target can request

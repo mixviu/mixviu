@@ -2455,7 +2455,7 @@ impl Host {
         }
         self.bind_file_drag(ui.ctx());
         if let Some(source) = &self.file_drag {
-            crate::tree_table::hand_off(ui, source, self.runtime.generation());
+            crate::drag_paths::hand_off(ui, source, self.runtime.generation());
         }
         self.windows.show(ui, &self.app);
         self.ui_state.set(
