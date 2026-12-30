@@ -2286,7 +2286,7 @@ name = "davproto"
 version = "0.1.2"
 dependencies = [
  "anyhow",
- "base64",
+ "base64 0.22.1",
  "blake3",
  "datetime",
  "icalendar",
