@@ -341,7 +341,7 @@ fn run_neighbour($action, $node, $opts, $path, $bin, $helper, $checkpoint=fn($st
     $checkpoint("add.maild")
     still_there($path, $entry, true, "Chat with " .. $node .. " works until its timed allow ends, but the permanent allow is missing. Run " .. $installed .. " add " .. $node .. " again")
     print("Added " .. $node .. " with account " .. $entry.account .. " over " .. $entry.transport .. ".")
-    if $loaded == nil then
+    if $loaded == nil or not for_chat($loaded, $entry.commands) then
       print("The allow in use ends at " .. to_string($ends) .. ". Restart noded before then: it loads the permanent allow when it starts.")
     end
     print("On " .. $node .. ": " .. $installed .. " add " .. $status.node .. " --account " .. $local_account .. " --transport " .. $entry.transport)

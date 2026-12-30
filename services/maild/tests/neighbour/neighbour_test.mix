@@ -223,6 +223,9 @@ try
   $listed = succeeds(tool($a, "list"))
   expect(contains($listed, "beta has at most seven days left") and not contains($listed, "Groups with beta are off"), $listed)
   succeeds(tool($a, "remove"))
+  $added = succeeds(tool($a, "add"))
+  expect(contains($added, "Restart noded before then"), $added)
+  succeeds(tool($a, "remove"))
   expect(kill($a.broker, 9), "Could not clear alpha's loaded grant")
   while process_alive($a.broker) sleep(0.05) end
   $a = start_broker($a)
