@@ -95,7 +95,12 @@ struct Session {
 }
 
 impl Session {
-    async fn read_line<R, W>(&self, reader: &mut R, writer: &mut W, buf: &mut Vec<u8>) -> Result<usize>
+    async fn read_line<R, W>(
+        &self,
+        reader: &mut R,
+        writer: &mut W,
+        buf: &mut Vec<u8>,
+    ) -> Result<usize>
     where
         R: AsyncRead + Unpin,
         W: AsyncWrite + Unpin,
@@ -107,7 +112,8 @@ impl Session {
                     "421 4.4.2 {} Timeout, closing connection",
                     self.negotiated_hostname
                 );
-                let _ = tokio::time::timeout(TIMEOUT_REPLY_TIMEOUT, write_line(writer, &reply)).await;
+                let _ =
+                    tokio::time::timeout(TIMEOUT_REPLY_TIMEOUT, write_line(writer, &reply)).await;
                 bail!("Timeout, closing connection");
             }
         }

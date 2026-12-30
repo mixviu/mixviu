@@ -64,7 +64,11 @@ async fn expect_silence(io: &mut BufReader<TcpStream>, secs: u64) {
 
 async fn expect_tls_close(io: &mut BufReader<TcpStream>) -> Result<()> {
     expect_silence(io, 29).await;
-    assert!(timeout(Duration::from_millis(1010), io.fill_buf()).await??.is_empty());
+    assert!(
+        timeout(Duration::from_millis(1010), io.fill_buf())
+            .await??
+            .is_empty()
+    );
     Ok(())
 }
 
@@ -90,7 +94,11 @@ mod smtp {
 
     async fn command(io: &mut BufReader<TcpStream>, wire: &str, reply: &str) -> Result<()> {
         io.get_mut().write_all(wire.as_bytes()).await?;
-        assert!(read_line(io, Duration::from_secs(5)).await?.starts_with(reply));
+        assert!(
+            read_line(io, Duration::from_secs(5))
+                .await?
+                .starts_with(reply)
+        );
         Ok(())
     }
 
@@ -126,17 +134,32 @@ mod smtp {
             [],
         )?;
         let mailstore = &built.app_state.mailstore;
-        let inbox = mailstore.create_mailbox(100, "Inbox", None, Default::default())?;
+        let inbox = mailstore.create_mailbox(
+            100,
+            "Inbox",
+            None,
+            mds::ContainerAttrs {
+                special_use: Some("\\Inbox".into()),
+                subscribed: true,
+                extra: serde_json::json!({}),
+            },
+        )?;
         let mut io = greet(built.smtp_handle.inbound_addrs[0]).await?;
         command(&mut io, "HELO example.net\r\n", "250 ").await?;
         command(&mut io, "MAIL FROM:<from@example.net>\r\n", "250 ").await?;
         command(&mut io, "RCPT TO:<to@example.com>\r\n", "250 ").await?;
         command(&mut io, "DATA\r\n", "354 ").await?;
-        io.get_mut().write_all(b"Subject: Incomplete\r\n\r\npartial body").await?;
+        io.get_mut()
+            .write_all(b"Subject: Incomplete\r\n\r\npartial body")
+            .await?;
         expect_silence(&mut io, 299).await;
         expect_timeout(&mut io).await?;
         assert!(maild::smtp::queue::list(&db.conn, 10).await?.is_empty());
-        assert!(mailstore.list_emails_in_mailbox(100, inbox, ListOpts::default())?.is_empty());
+        assert!(
+            mailstore
+                .list_emails_in_mailbox(100, inbox, ListOpts::default())?
+                .is_empty()
+        );
         Ok(())
     }
 
