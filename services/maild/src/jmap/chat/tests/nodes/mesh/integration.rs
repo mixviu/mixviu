@@ -29,6 +29,30 @@ fn fixture_chat(n: &Node, address: &str, enabled: bool) -> Result<()> {
     Ok(())
 }
 
+fn mail_set(n: &Node, address: &str) -> Result<Connection> {
+    let account = n.db().query_row(
+        "SELECT id FROM accounts WHERE email=?1",
+        [address],
+        |r| r.get(0),
+    )?;
+    let set = crate::mailstore::account_id_to_setid(account);
+    Ok(Connection::open_with_flags(
+        n.root
+            .join("mds/containers")
+            .join(set.0.to_string())
+            .join("data.sqlite"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?)
+}
+
+fn first_refusal(db: &Connection, id: &Value) -> Result<Option<i64>> {
+    Ok(db.query_row(
+        "SELECT min(request->>'$.firstNotAllowed') FROM mail_chat_mesh WHERE chat_id=?1",
+        [id.as_str()],
+        |r| r.get(0),
+    )?)
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "three loopback brokers"]
 async fn a_late_change_ends_after_the_off_recipient_skipped_its_divider() -> Result<()> {
@@ -147,17 +171,7 @@ async fn discarding_an_off_authors_copy_counts_only_real_attempts() -> Result<()
     a.start("").await?;
     let held = settled.with_extension("held");
     until(async || Ok(held.exists())).await?;
-    let account: i32 = a
-        .db()
-        .query_row("SELECT id FROM accounts WHERE email=?1", [A], |r| r.get(0))?;
-    let set = crate::mailstore::account_id_to_setid(account);
-    let mail_set = Connection::open_with_flags(
-        a.root
-            .join("mds/containers")
-            .join(set.0.to_string())
-            .join("data.sqlite"),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )?;
+    let mail_set = mail_set(&a, A)?;
     let attempt = mail_set.query_row(
         "SELECT a.tries,a.reason FROM mail_chat_attempts a JOIN mail_chat_line_info i USING(chat_id,seq)
          WHERE i.sent_id=?1", [unsent["lineId"].as_str()], |r| Ok((r.get::<_,i32>(0)?,r.get::<_,String>(1)?)),
@@ -373,7 +387,8 @@ async fn a_home_refusal_ends_at_a_week_but_an_in_time_decision_counts() -> Resul
                 |r| r.get(0),
             )?)
         };
-        until(async || Ok(refusals(&b)? > 0)).await?;
+        let db = mail_set(&b, B)?;
+        until(async || Ok(first_refusal(&db, &id)?.is_some())).await?;
         let prior = refusals(&b)?;
         let clock = b.root.join("clock");
         let week = 7 * 24 * 60 * 60 * 1000_i64;
@@ -444,6 +459,9 @@ async fn the_first_real_home_refusal_starts_the_week_after_an_outage() -> Result
     };
     until(async || Ok(answered(&b, "notAllowed")?)).await?;
     assert_eq!(b.lines("b", &id).await?[1]["state"], "waiting");
+    let db = mail_set(&b, B)?;
+    until(async || Ok(first_refusal(&db, &id)?.is_some())).await?;
+    let original = first_refusal(&db, &id)?;
 
     let refusal = b.root.join("change-refusal");
     fs::write(&refusal, "later")?;
@@ -451,6 +469,7 @@ async fn the_first_real_home_refusal_starts_the_week_after_an_outage() -> Result
     b.start("").await?;
     until(async || Ok(answered(&b, "later")?)).await?;
     assert_eq!(b.lines("b", &id).await?[1]["state"], "waiting");
+    assert_eq!(first_refusal(&db, &id)?, original);
     fs::remove_file(refusal)?;
     fs::write(clock, (after_outage + 7 * day + 60_000).to_string())?;
     until(
