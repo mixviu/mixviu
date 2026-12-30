@@ -290,7 +290,9 @@ sleep(30)
     $progress = succeeds(tool($a, "list"))
     if $step == "timed" then expect(contains($progress, "missing from the config, loaded permanent allows, chat_neighbours"), $progress) end
     if $step == "permanent" then expect(contains($progress, "missing from loaded permanent allows, chat_neighbours"), $progress) end
-    succeeds(tool($a, "add"))
+    $said = succeeds(tool($a, "add"))
+    expect(contains($said, "Added beta with account") and contains($said, "The allow in use ends at 20"), $said)
+    expect(stat(dirname($a.env.MIX_NODE_CONFIG) .. "/.mail-neighbour.lock").perm == 0o600, "The lock is open to others")
     $full = snapshot($a)
     succeeds(tool($a, "add"))
     expect(deep_eq(stable_parts($full), stable_parts(snapshot($a))), "Repeated add changed state")

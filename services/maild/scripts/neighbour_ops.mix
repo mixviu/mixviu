@@ -176,10 +176,13 @@ fn report_nodes($allows, $status, $row, $nodes, $started, $mtime)
     $missing = []
     if not $permanent then push($missing, "the config") end
     if not $loaded then push($missing, "loaded permanent allows") end
-    if len($until) == 0 then push($missing, "the timed store") end
+    if len($until) == 0 and not $loaded then push($missing, "the timed store") end
     if not $chat then push($missing, "chat_neighbours") end
     if $record == nil then push($missing, "maild.nodes") end
     if len($missing) > 0 then print($node .. " is missing from " .. join($missing, ", ") .. ".") end
+    if $permanent and $chat and not $loaded and len($until) == 0 then
+      print("Chat with " .. $node .. " is off: its timed allow has ended and noded has not loaded the permanent one. Restart noded, or run add " .. $node .. " again.")
+    end
     if $permanent and not $loaded and $started <= $mtime and any($until, fn($end) = date_parse($end) <= time() + 7 * 86400) then
       print("Warning: " .. $node .. " has at most seven days left and noded has not started since the config was written.")
     end
@@ -193,6 +196,7 @@ end
 fn take_lock($path)
   try
     $locked = flock($path)
+    if $locked then chmod($path, 0o600) end
   catch $err
     raise("LOCK", "Cannot open the neighbour lock " .. $path .. ": " .. $err)
   end
@@ -203,6 +207,7 @@ fn run_neighbour($action, $node, $opts, $path, $bin, $helper, $checkpoint=fn($st
   require_ok(uid() == 0, "This command needs root. Run sudo " .. $installed .. " " .. $action .. (if $node == nil then "" else " " .. $node end))
   if $opts.account != nil then require_ok(account_name($opts.account), "Invalid --account " .. $opts.account) end
   if $opts.transport != nil then require_ok(contains(["tls", "ws-d2"], $opts.transport), "Invalid --transport " .. $opts.transport .. ". Use tls or ws-d2") end
+  require_ok(is_file($path), "No node config at " .. $path .. ". Name the one noded uses: sudo MIX_NODE_CONFIG=/path/node.conf.mix " .. $installed .. " " .. $action .. (if $node == nil then "" else " " .. $node end))
   $call = $rpc ?? fn($op, $body, $version) = mutation($op, $body, $version)
   $ping = broker("noded.ping")
   $status = broker("noded.remote.status")
@@ -266,7 +271,8 @@ fn run_neighbour($action, $node, $opts, $path, $bin, $helper, $checkpoint=fn($st
   $mail_change = not deep_eq($old, $fields.neighbours)
   if $add then startup_check(data_parse($after).noded.remote.allow, $bin, $helper) end
   if $edit or $timed_change or $mail_change then
-    take_lock(dirname($socket) .. "/mail-neighbour.lock")
+    -- check_file has shown that only root can write in this folder.
+    take_lock(dirname($path) .. "/.mail-neighbour.lock")
     require_ok(setting_get().version == $row.version and read_file($path) == $source and
       deep_eq(broker("noded.remote.status").runtime_allows, $status.runtime_allows),
       "A neighbour setting changed during the check. Rerun the command")
@@ -274,12 +280,14 @@ fn run_neighbour($action, $node, $opts, $path, $bin, $helper, $checkpoint=fn($st
   if $add then
     $grant = nil
     $written = nil
+    $ends = ($timed ?? {}).expires_utc
     try
       $checkpoint("add.check")
       if $timed_change then
         $grant = grant_timed($call, $entry)
         $current = choice(broker("noded.remote.status").runtime_allows, $node, "timed")
         require_ok($current != nil and $current.id == $grant.id, "The timed allow changed during the grant")
+        $ends = $current.expires_utc
       end
       $checkpoint("add.timed")
       if $edit then
@@ -303,6 +311,10 @@ fn run_neighbour($action, $node, $opts, $path, $bin, $helper, $checkpoint=fn($st
       raise("ADD", $error)
     end
     $checkpoint("add.maild")
+    print("Added " .. $node .. " with account " .. $entry.account .. " over " .. $entry.transport .. ".")
+    if $loaded == nil then
+      print("The allow in use ends at " .. to_string($ends) .. ". Restart noded before then: it loads the permanent allow when it starts.")
+    end
     print("On " .. $node .. ": " .. $installed .. " add " .. $status.node .. " --account " .. $local_account .. " --transport " .. $entry.transport)
     if $written != nil then print("Before going back to an older noded, run " .. $installed .. " remove " .. $node .. " or that noded will fail to start.") end
     try

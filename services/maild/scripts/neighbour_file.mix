@@ -112,7 +112,7 @@ end
 fn write_rule($path, $before, $after, $mode, $before_rename=fn() = nil)
   $dir = dirname($path)
   data_parse($before)
-  $stage = trim(run_argv_must(["mktemp", $dir .. "/.mail-neighbour.XXXXXXXX"]))
+  $stage = trim(run_argv_must(["/usr/bin/mktemp", $dir .. "/.mail-neighbour.XXXXXXXX"]))
   try
     write_file($stage, $after)
     $staged = data_parse(read_file($stage))
