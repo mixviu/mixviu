@@ -351,7 +351,10 @@ fn session_document_at(
         }),
     );
     account_caps.insert(CAPABILITY_MIME_LIMITS.into(), serde_json::json!({}));
-    account_caps.insert(chat::PROPERTY.into(), serde_json::json!({"maySend":false}));
+    // `maySend` is always false here, as the state below must not depend on it.
+    let chat_caps =
+        |may_send: bool| serde_json::json!({"maySend":may_send,"groupMembers":chat::GROUP_MEMBERS});
+    account_caps.insert(chat::PROPERTY.into(), chat_caps(false));
 
     let mut accounts = HashMap::new();
     accounts.insert(
@@ -377,10 +380,7 @@ fn session_document_at(
         .get_mut(&acct)
         .expect("the session account was inserted above")
         .account_capabilities
-        .insert(
-            chat::PROPERTY.into(),
-            serde_json::json!({"maySend":may_send_chat,"groupMembers":chat::GROUP_MEMBERS}),
-        );
+        .insert(chat::PROPERTY.into(), chat_caps(may_send_chat));
 
     Session {
         capabilities,
@@ -1695,6 +1695,16 @@ mod push_tests {
             disabled["accounts"][account.to_string()]["accountCapabilities"][chat::PROPERTY],
             json!({"maySend":false,"groupMembers":6,"people":true})
         );
+        // The state covers the group size, so a client sees an upgrade, but not `maySend`.
+        assert_eq!(disabled["state"], document["state"]);
+        let mut visible = json!([
+            disabled["username"],
+            disabled["accounts"],
+            disabled["capabilities"]
+        ]);
+        visible.sort_all_objects();
+        let hash = blake3::hash(visible.to_string().as_bytes()).to_hex();
+        assert_eq!(disabled["state"], hash.as_str());
         for using_chat in [false, true] {
             let using = if using_chat {
                 vec![CAPABILITY_CORE.into(), chat::PROPERTY.into()]
