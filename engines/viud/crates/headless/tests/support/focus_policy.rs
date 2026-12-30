@@ -15,6 +15,9 @@ const COMP: &str = "comp-headless";
 #[path = "focus_overlap.rs"]
 mod overlap;
 
+#[path = "focus_map.rs"]
+mod maps;
+
 #[test]
 #[ignore = "CBC render-node proof; requires built viud, viu, mix and mixd"]
 fn placement_focus_14_device_motion_focuses_overlapped_term_without_raising() {

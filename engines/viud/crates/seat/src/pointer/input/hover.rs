@@ -64,13 +64,24 @@ fn pointer_grabbed(lp: &Loop) -> bool {
             .is_some_and(|r| r.pointer_grab().is_some())
 }
 
-fn guarded(lp: &Loop) -> bool {
+/// Human focus guards shared by pointer crossings and initial maps.
+pub fn focus_guarded(lp: &Loop) -> bool {
     use smithay::wayland::input_method::InputMethodKeyboardGrab;
     world::comp::session_lock::active(lp)
+        || pointer_grabbed(lp)
+        || lp.state.exclusive_latch.is_some()
+        || super::native_press::press::exclusive_layer(lp).is_some()
+        || lp.state.seat.seat.get_keyboard().is_none_or(|k| {
+            k.with_grab(|_, grab| !grab.is::<InputMethodKeyboardGrab>())
+                .unwrap_or(false)
+        })
+}
+
+fn guarded(lp: &Loop) -> bool {
+    focus_guarded(lp)
         || matches!(lp.inner.status_session, world::state::StatusSession::Paused)
         || super::constraint::constraint_active(lp)
         || super::constraint::hand_active(lp)
-        || pointer_grabbed(lp)
         || lp
             .inner
             .comp
@@ -78,12 +89,6 @@ fn guarded(lp: &Loop) -> bool {
             .run
             .as_ref()
             .is_some_and(|run| run.result.is_none())
-        || lp.state.exclusive_latch.is_some()
-        || super::native_press::press::exclusive_layer(lp).is_some()
-        || lp.state.seat.seat.get_keyboard().is_none_or(|k| {
-            k.with_grab(|_, grab| !grab.is::<InputMethodKeyboardGrab>())
-                .unwrap_or(false)
-        })
 }
 
 /// The world/UI consumed real motion before native pointer delivery. Such a

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 use dispatcher::state::RedrawReason;
-use dispatcher::wire::trait_::wire_trait::WireTrait;
+use dispatcher::wire::trait_::wire_trait::{ActivationOrigin, WireTrait};
 use protocols::window::find;
 use protocols::window::ident;
 use protocols::window::shell;
@@ -141,6 +141,19 @@ pub fn drain_lifecycle(_loop: &mut Loop) {
             waiting.push(item);
             continue;
         }
+        if let WindowLifecycleEvent::Activate(window, ActivationOrigin::Map) = &item {
+            if decor::window::focus_policy().follows
+                && world::comp::initial_map_is_live(
+                    &_loop.inner.comp,
+                    &_loop.inner.space_state().state,
+                    window,
+                )
+                && grant_map_focus(_loop, window)
+            {
+                processed = true;
+            }
+            continue;
+        }
         processed = true;
         match item {
             world::window::lifecycle::event::WindowLifecycleEvent::InitialMap(window) => {
@@ -161,10 +174,7 @@ pub fn drain_lifecycle(_loop: &mut Loop) {
             }
             WindowLifecycleEvent::Activate(window, origin) => {
                 if let Some(surface) = ident::surface(&window) {
-                    ident::allow_fullscreen_cover(
-                        &surface,
-                        origin == dispatcher::wire::trait_::wire_trait::ActivationOrigin::Operator,
-                    );
+                    ident::allow_fullscreen_cover(&surface, origin == ActivationOrigin::Operator);
                 }
                 if world::comp::live_window_space(
                     &_loop.inner.comp,
@@ -266,6 +276,87 @@ fn _apply_toplevel_drag_moves(state: &mut Loop) {
             .state
             .map_element(window, location.to_i32_round(), false);
     }
+}
+
+/// Only a recent press since the Human keyboard entered this toplevel can
+/// carry focus to a related window. Pointer position plays no part.
+fn related_map(state: &mut Loop, window: &Window) -> bool {
+    use smithay::reexports::wayland_server::Resource;
+
+    let comp = &state.inner.comp;
+    if !window
+        .uuid()
+        .and_then(|uuid| comp.registry.id_for_uuid(uuid))
+        .and_then(|id| comp.registry.get(id))
+        .is_some_and(|r| r.mapped() && !comp.hidden_id(r.id()))
+    {
+        return false;
+    }
+    if state.state.in_popup_grab() || seat::pointer::input::hover::focus_guarded(state) {
+        return false;
+    }
+    let Some(keyboard) = state.state.seat.seat.get_keyboard() else {
+        return false;
+    };
+    let (Some(focus), Some(enter)) = (keyboard.current_focus(), keyboard.last_enter()) else {
+        return false;
+    };
+    let Some(owner) = find::in_space(&state.inner.space_state().state, &focus) else {
+        return false;
+    };
+    let x11 = owner.x11_surface().map(|x| x.window_id());
+    if !state.state.hover.permits_map(&focus, x11, enter) {
+        return false;
+    }
+    if let (Some(top), Some(_)) = (window.toplevel(), owner.toplevel()) {
+        return top.parent().as_ref() == Some(&focus)
+            || top
+                .wl_surface()
+                .client()
+                .zip(focus.client())
+                .is_some_and(|(a, b)| a.id() == b.id());
+    }
+    // Xwayland shares one Wayland connection. WM_TRANSIENT_FOR alone
+    // can name another X client's window, so also compare resource bases.
+    let (Some(child), Some(parent)) = (window.x11_surface(), owner.x11_surface()) else {
+        return false;
+    };
+    child.is_transient_for() == Some(parent.window_id())
+        && same_x_client_base(child.x_client_base(), parent.x_client_base())
+}
+
+fn same_x_client_base(child: Option<u32>, parent: Option<u32>) -> bool {
+    child
+        .zip(parent)
+        .is_some_and(|(child, parent)| child == parent)
+}
+
+#[test]
+fn x11_map_requires_two_known_matching_resource_bases() {
+    assert!(!same_x_client_base(Some(0x400000), None));
+    assert!(!same_x_client_base(None, Some(0x400000)));
+    assert!(!same_x_client_base(None, None));
+    assert!(same_x_client_base(Some(0x400000), Some(0x400000)));
+    assert!(!same_x_client_base(Some(0x400000), Some(0x600000)));
+}
+
+fn grant_map_focus(state: &mut Loop, window: &Window) -> bool {
+    if !related_map(state, window) {
+        return false;
+    }
+    // Xwayland can map a transient before it has a surface. Keep the
+    // parent's keyboard until surface_associated indexes the X11 target
+    // for focus_changed. Its redraw retries all guards, including expiry.
+    // No spin: the drain took the queue, this retry requests no redraw
+    // and the press expires.
+    if ident::surface(window).is_none() {
+        state
+            .inner
+            .request_activation(window.clone(), ActivationOrigin::Map);
+        return false;
+    }
+    activate_window(state, window.clone());
+    true
 }
 
 fn _initial_mapped(state: &mut Loop, window: Window) {
@@ -497,9 +588,8 @@ fn _initial_mapped(state: &mut Loop, window: Window) {
             .and_then(|uuid| state.inner.comp.registry.id_for_uuid(uuid))
             .and_then(|id| state.inner.comp.registry.get(id))
             .is_none_or(|r| r.workspace() == Some(current));
-        // Under pointer focus, mapping must not steal an existing keyboard
-        // target. The new drawable still maps on top. Explicit activations
-        // continue through activate_window independently of this map policy.
+        // Preserve first focus and click-to-focus policy. Otherwise a new
+        // drawable still maps on top even when it cannot take the keyboard.
         let pointer_focus = decor::window::focus_policy().follows
             && state.state.seat.seat.get_pointer().is_some()
             && state
@@ -511,7 +601,7 @@ fn _initial_mapped(state: &mut Loop, window: Window) {
                 .is_some();
         if visible && !pointer_focus {
             activate_window(state, window.clone());
-        } else if visible {
+        } else if visible && !grant_map_focus(state, &window) {
             world::state::raise_window(state, &window, false);
         }
     }
