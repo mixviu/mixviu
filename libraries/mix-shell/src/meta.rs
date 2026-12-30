@@ -3593,6 +3593,7 @@ fn which_command(name: &str) -> Option<String> {
 #[cfg(all(test, target_os = "linux"))]
 mod health_tests {
     use super::*;
+    use std::os::fd::AsRawFd;
     use std::os::unix::net::UnixListener;
 
     fn within_test_limit<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
@@ -3604,7 +3605,13 @@ mod health_tests {
             .expect("socket probe did not finish within the test limit")
     }
 
-    fn fill_queue(path: PathBuf) -> Vec<UnixStream> {
+    fn fill_queue(listener: &UnixListener) -> Vec<UnixStream> {
+        // Keep fd use low even while other tests are opening sockets.
+        // SAFETY: listener owns a live, bound Unix stream socket.
+        let rc = unsafe { libc::listen(listener.as_raw_fd(), 1) };
+        assert_eq!(rc, 0, "setting the backlog: {}", io::Error::last_os_error());
+        let addr = listener.local_addr().unwrap();
+        let path = addr.as_pathname().unwrap().to_path_buf();
         within_test_limit(move || {
             let mut queued = Vec::new();
             loop {
@@ -3630,8 +3637,8 @@ mod health_tests {
     fn full_queue_is_reported_as_busy() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("example.sock");
-        let _listener = UnixListener::bind(&path).unwrap();
-        let _queued = fill_queue(path);
+        let listener = UnixListener::bind(&path).unwrap();
+        let _queued = fill_queue(&listener);
 
         let out = health_output(dir.path(), Some("example"));
         assert_eq!(out, "  example \x1b[33m⚠ busy\x1b[0m (socket queue full)\n");
@@ -3650,7 +3657,7 @@ mod health_tests {
         let busy = sockets[0].path();
         let up = sockets[1].path();
         let down = sockets[2].path();
-        let _queued = fill_queue(busy.clone());
+        let _queued = fill_queue(&listeners[&busy]);
         drop(listeners.remove(&down).unwrap());
 
         let out = health_output(dir.path(), None);
@@ -3670,8 +3677,8 @@ mod health_tests {
     fn bus_probe_reports_a_full_queue_as_busy() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("bus.sock");
-        let _listener = UnixListener::bind(&path).unwrap();
-        let _queued = fill_queue(path.clone());
+        let listener = UnixListener::bind(&path).unwrap();
+        let _queued = fill_queue(&listener);
         let url = format!("unix:{}", path.display());
 
         assert!(matches!(
