@@ -167,7 +167,10 @@ fn page_cuts_before_reading_the_preview_and_one_extra_byte() {
         "example.org",
     );
     let hash = store.put_blob(&vec![b'x'; PREVIEW_LIMIT + 2]).unwrap();
-    assert_eq!(preview_bytes(&store, &hash).unwrap().len(), PREVIEW_LIMIT + 1);
+    assert_eq!(
+        preview_bytes(&store, &hash).unwrap().len(),
+        PREVIEW_LIMIT + 1
+    );
     let query = Query::parse(1, json!({"sides":["past"],"limit":1}), 10).unwrap();
     let rows = (1..=2)
         .map(|at| Row::new(Kind::Mail, at.to_string(), at, json!({})))

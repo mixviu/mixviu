@@ -239,13 +239,15 @@ fn read_mail(
             )
             .map_err(sql)?;
     }
-    let page_query = |with: &str, select: &str| format!(
-        "WITH {with} page AS MATERIALIZED ({select} ORDER BY at DESC,id DESC LIMIT :take)
+    let page_query = |with: &str, select: &str| {
+        format!(
+            "WITH {with} page AS MATERIALIZED ({select} ORDER BY at DESC,id DESC LIMIT :take)
          SELECT page.id,page.at,COALESCE(e.from_addr,''),COALESCE(e.subject,''),i.blob_hash,
            NOT EXISTS(SELECT 1 FROM membership m WHERE m.item_id=page.id AND m.flags & :seen<>0)
          FROM page JOIN item i ON i.id=page.id LEFT JOIN mail_envelopes e ON e.item_id=page.id
          ORDER BY page.at DESC,page.id DESC"
-    );
+        )
+    };
     let bindings = named_params! {
         ":inbox": inbox, ":people": people, ":held": filter.held, ":term": term,
         ":at": at, ":id": id, ":take": filter.take as i64, ":seen": Flags::SEEN,
@@ -313,7 +315,8 @@ fn mail_page(
             unread,
             blob,
         })
-    }).collect()
+    })
+    .collect()
 }
 
 const CHAT_SCOPE: &str =

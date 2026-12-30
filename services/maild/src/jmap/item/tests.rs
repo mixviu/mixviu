@@ -176,13 +176,16 @@ async fn person_page_reads_past_once_when_chat_revision_is_stable() {
             },
         )
         .unwrap();
-    store.mds().with_set_tx(&account_id_to_setid(1), |tx| {
-        crate::mailstore::chat::create_schema(tx.tx())?;
-        tx.tx()
-            .execute_batch("INSERT OR REPLACE INTO mail_chat_state(id,revision) VALUES(1,5)")
-            .unwrap();
-        Ok(())
-    }).unwrap();
+    store
+        .mds()
+        .with_set_tx(&account_id_to_setid(1), |tx| {
+            crate::mailstore::chat::create_schema(tx.tx())?;
+            tx.tx()
+                .execute_batch("INSERT OR REPLACE INTO mail_chat_state(id,revision) VALUES(1,5)")
+                .unwrap();
+            Ok(())
+        })
+        .unwrap();
     assert_eq!(store.item_chat_state(1).unwrap(), 5);
     assert_eq!(store.item_push_states(1).chat_state, 0);
     let reads = Arc::new(AtomicUsize::new(0));

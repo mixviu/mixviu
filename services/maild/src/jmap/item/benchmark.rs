@@ -175,7 +175,10 @@ async fn common_inbox(db: &Db, store: &Arc<SqliteMailStore>) {
         PLANS.store(false, Ordering::Relaxed);
         result.unwrap();
     }
-    assert!(within_limits, "common Inbox search exceeded the contract's limits");
+    assert!(
+        within_limits,
+        "common Inbox search exceeded the contract's limits"
+    );
 }
 
 fn fill_mail(store: &SqliteMailStore, now: i64) -> (ContainerId, BlobHash) {
