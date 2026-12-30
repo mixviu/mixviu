@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS mail_chats (
     muted INTEGER NOT NULL DEFAULT 0,
     archived_seq INTEGER NOT NULL DEFAULT 0,
     newest_seq INTEGER NOT NULL DEFAULT 0,
+    newest_at INTEGER,
     unread INTEGER NOT NULL DEFAULT 0,
     starred INTEGER NOT NULL DEFAULT 0,
     started_at INTEGER NOT NULL DEFAULT 0,
@@ -88,9 +89,28 @@ CREATE UNIQUE INDEX IF NOT EXISTS mail_chats_standing
 
 pub(crate) fn create_schema(db: &rusqlite::Connection) -> mds::Result<()> {
     db.execute_batch(SCHEMA).map_err(sql)?;
+    ensure_newest_at(db)?;
     db.execute_batch(STANDING_INDEX).map_err(sql)?;
     db.execute_batch(recovery::INDEX).map_err(sql)?;
     db.execute_batch(GROUP_SCHEMA).map_err(sql)
+}
+
+fn has_newest_at(db: &rusqlite::Connection) -> mds::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('mail_chats') WHERE name='newest_at')",
+        [], |row| row.get(0),
+    ).map_err(sql)
+}
+
+fn ensure_newest_at(db: &rusqlite::Connection) -> mds::Result<()> {
+    if !has_newest_at(db)? {
+        db.execute_batch(&format!("ALTER TABLE mail_chats ADD COLUMN newest_at INTEGER;
+            UPDATE mail_chats SET newest_at=(SELECT i.received_at FROM mail_chat_lines l
+                JOIN item i ON i.id=l.item_id WHERE l.chat_id=mail_chats.chat_id AND {VISIBLE}
+                ORDER BY l.seq DESC LIMIT 1);" )).map_err(sql)?;
+    }
+    db.execute_batch("CREATE INDEX IF NOT EXISTS mail_chats_newest_at ON mail_chats(newest_at,chat_id)
+        WHERE newest_at IS NOT NULL AND (archived_seq=0 OR last_seq>archived_seq)").map_err(sql)
 }
 
 #[cfg(test)]
@@ -142,6 +162,7 @@ pub(super) fn watch_mutations(db: &rusqlite::Connection) -> mds::Result<()> {
     {
         return Ok(());
     }
+    ensure_newest_at(db)?;
     db.execute_batch("
         CREATE TEMP TABLE mail_chat_pending (
             chat_id TEXT NOT NULL, seq INTEGER NOT NULL, item_id TEXT,
@@ -187,7 +208,10 @@ pub(super) fn watch_mutations(db: &rusqlite::Connection) -> mds::Result<()> {
              )
              INSERT INTO mail_chat_pending(chat_id,seq,item_id,kind)
              SELECT c.chat_id,0,'',1 FROM mail_chats c LEFT JOIN tally t USING(chat_id)
-             WHERE c.newest_seq<>COALESCE(t.newest,0) OR c.unread<>COALESCE(t.unread,0)"
+             LEFT JOIN mail_chat_lines n ON n.chat_id=c.chat_id AND n.seq=t.newest
+             LEFT JOIN item i ON i.id=n.item_id
+             WHERE c.newest_seq<>COALESCE(t.newest,0) OR c.unread<>COALESCE(t.unread,0)
+                OR c.newest_at IS NOT i.received_at"
         ),
         [Flags::SEEN],
     )
@@ -267,6 +291,8 @@ pub(super) fn finish_mutations(
          )
          UPDATE mail_chats SET
              newest_seq=COALESCE((SELECT newest FROM tally WHERE tally.chat_id=mail_chats.chat_id),0),
+             newest_at=(SELECT i.received_at FROM tally t JOIN mail_chat_lines l ON l.chat_id=t.chat_id AND l.seq=t.newest
+                         JOIN item i ON i.id=l.item_id WHERE t.chat_id=mail_chats.chat_id),
              unread=COALESCE((SELECT unread FROM tally WHERE tally.chat_id=mail_chats.chat_id),0)
          WHERE chat_id IN (SELECT chat_id FROM mail_chat_pending WHERE item_id IS NOT NULL AND kind IN (1,2))"
     ), [Flags::SEEN]).map_err(sql)?;
@@ -646,6 +672,7 @@ impl SqliteMailStore {
             {
                 return Ok(None);
             }
+            if !has_newest_at(db)? { return Ok(None); }
             db.query_row(
                 "SELECT NOT EXISTS(SELECT 1 FROM mail_chats WHERE started_at=0)",
                 [],
@@ -658,6 +685,7 @@ impl SqliteMailStore {
             return Ok(());
         }
         self.mds.with_set_tx(set, |tx| {
+            ensure_newest_at(tx.tx())?;
             tx.tx().execute_batch(GROUP_SCHEMA).map_err(sql)?;
             tx.tx().execute_batch(recovery::INDEX).map_err(sql)?;
             if !has_pair_addresses(tx.tx())? {
