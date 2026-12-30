@@ -14,6 +14,8 @@ use smithay::xwayland::X11Surface;
 /// source; extensible — more origins (xdg-activation, urgency, etc.) will be added.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActivationOrigin {
+    /// An already placed window reappeared. Only map policy may grant focus.
+    Remap,
     /// A granted, fresh, one-shot xdg activation token.
     Token,
     /// Authenticated local operator Bus action.

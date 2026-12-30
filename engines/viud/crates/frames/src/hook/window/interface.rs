@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 use dispatcher::state::RedrawReason;
-use dispatcher::wire::trait_::wire_trait::WireTrait;
+use dispatcher::wire::trait_::wire_trait::{ActivationOrigin, WireTrait};
 use protocols::window::find;
 use protocols::window::ident;
 use protocols::window::shell;
@@ -159,12 +159,23 @@ pub fn drain_lifecycle(_loop: &mut Loop) {
                     );
                 }
             }
+            WindowLifecycleEvent::Activate(window, ActivationOrigin::Remap) => {
+                // Keep the existing position, stacking and click-to-focus
+                // behaviour unless the new Human map grant applies.
+                if decor::window::focus_policy().follows
+                    && world::comp::initial_map_is_live(
+                        &_loop.inner.comp,
+                        &_loop.inner.space_state().state,
+                        &window,
+                    )
+                    && related_map(_loop, &window)
+                {
+                    activate_window(_loop, window);
+                }
+            }
             WindowLifecycleEvent::Activate(window, origin) => {
                 if let Some(surface) = ident::surface(&window) {
-                    ident::allow_fullscreen_cover(
-                        &surface,
-                        origin == dispatcher::wire::trait_::wire_trait::ActivationOrigin::Operator,
-                    );
+                    ident::allow_fullscreen_cover(&surface, origin == ActivationOrigin::Operator);
                 }
                 if world::comp::live_window_space(
                     &_loop.inner.comp,
@@ -273,6 +284,15 @@ fn _apply_toplevel_drag_moves(state: &mut Loop) {
 fn related_map(state: &mut Loop, window: &Window) -> bool {
     use smithay::reexports::wayland_server::Resource;
 
+    let comp = &state.inner.comp;
+    if !window
+        .uuid()
+        .and_then(|uuid| comp.registry.id_for_uuid(uuid))
+        .and_then(|id| comp.registry.get(id))
+        .is_some_and(|r| r.mapped() && !comp.hidden_id(r.id()))
+    {
+        return false;
+    }
     if state.state.in_popup_grab() || seat::pointer::input::hover::focus_guarded(state) {
         return false;
     }
