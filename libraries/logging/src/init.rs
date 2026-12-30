@@ -577,7 +577,7 @@ where
     }
 }
 
-fn make_fmt_layer<S, W>(
+pub(crate) fn make_fmt_layer<S, W>(
     format: LogFormat,
     ansi: bool,
     writer: W,
@@ -586,17 +586,21 @@ where
     S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
     W: for<'a> tracing_subscriber::fmt::MakeWriter<'a> + Send + Sync + 'static,
 {
+    // The layer would report its own failed write with `eprintln!`, which panics
+    // when stderr is what failed.
     match format {
         LogFormat::Json => Box::new(
             tracing_subscriber::fmt::layer()
                 .json()
                 .with_writer(writer)
-                .with_ansi(false),
+                .with_ansi(false)
+                .log_internal_errors(false),
         ),
         LogFormat::Human => Box::new(
             tracing_subscriber::fmt::layer()
                 .with_writer(writer)
-                .with_ansi(ansi),
+                .with_ansi(ansi)
+                .log_internal_errors(false),
         ),
     }
 }
