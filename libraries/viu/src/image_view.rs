@@ -1093,6 +1093,19 @@ mod retained_tests {
     use super::*;
 
     #[test]
+    fn navigation_canvas_refuses_drag_paths() {
+        let mut value = serde_json::json!({
+            "phase":"ready", "path":"/home/user/picture.png", "canvas":true,
+            "navigation":true, "enabled":true, "zoom":1, "pan":{"x":0,"y":0},
+            "width":16, "height":16, "colour":"design.canvas", "fit":"fit"
+        });
+        validate_canvas(&value).unwrap();
+        value["drag_paths"] = serde_json::json!(["/home/user/picture.png"]);
+        let error = validate_canvas(&value).unwrap_err();
+        assert!(error.contains("drag_paths") && error.contains("button"));
+    }
+
+    #[test]
     fn successful_surface_retry_clears_previous_decode_error() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("retry.png");

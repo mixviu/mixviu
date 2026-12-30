@@ -17,6 +17,27 @@ use std::{
 #[derive(Clone, Default)]
 pub struct Documents(Arc<Mutex<BTreeMap<String, Document>>>);
 static NEXT_DOCUMENT: AtomicU64 = AtomicU64::new(1);
+
+#[test]
+fn private_preview_and_normal_save_modes_at_publication() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("input.png");
+    image::RgbaImage::new(2, 2).save(&input).unwrap();
+    let docs = Documents::default();
+    let opened = docs.call("open", &json!({"path":input})).unwrap();
+    let mode = |path: &std::path::Path| path.metadata().unwrap().permissions().mode() & 0o777;
+    for private in [false, true] {
+        let path = dir.path().join(format!("{private}.png"));
+        docs.call(
+            "export",
+            &json!({"handle":opened["handle"],"path":path,"private":private}),
+        )
+        .unwrap();
+        assert_eq!(mode(&path), if private { 0o600 } else { mode(&input) });
+    }
+}
+
 impl Documents {
     pub(crate) fn binding(self) -> mix::evaluator::ExtFn {
         mix::sync_ext(move |args| {

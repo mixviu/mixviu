@@ -146,10 +146,88 @@ fn press(pos: egui::Pos2, pressed: bool) -> egui::Event {
 
 /// Press on the handle, move, and cross the window's edge.
 fn drag_out(app: &mut HostedApp, pos: egui::Pos2) {
+    begin_drag(app, pos);
+    app.frame(vec![egui::Event::PointerMoved(egui::pos2(1100., pos.y))]);
+}
+
+fn begin_drag(app: &mut HostedApp, pos: egui::Pos2) {
     app.frame(vec![egui::Event::PointerMoved(pos)]);
     app.frame(vec![press(pos, true)]);
     app.frame(vec![egui::Event::PointerMoved(pos + egui::vec2(20., 0.))]);
-    app.frame(vec![egui::Event::PointerMoved(egui::pos2(1100., pos.y))]);
+}
+
+#[test]
+fn screenshot_withdraws_a_held_picture_before_crossing_the_edge() {
+    for canvas in [false, true] {
+        let mut app = screenshot(false);
+        let plain = open_picture(&mut app);
+        let pos = if canvas {
+            on_picture(&app, 40., 40.)
+        } else {
+            app.host.view.geometry[HANDLE].center()
+        };
+        begin_drag(&mut app, pos);
+        assert!(egui::DragAndDrop::has_any_payload(&app.ctx));
+        redact(&mut app, 8, 24);
+        offers_after(&mut app, Some(&plain));
+        app.frame(vec![egui::Event::PointerMoved(egui::pos2(1100., pos.y))]);
+        assert!(!egui::DragAndDrop::has_any_payload(&app.ctx), "canvas={canvas}");
+    }
+}
+
+#[test]
+#[ignore = "needs the toolkit --lib test executable with layer"]
+fn screenshot_close_before_drag_ended_keeps_the_handed_file() {
+    let mut app = screenshot(false);
+    let path = open_picture(&mut app);
+    let pos = app.host.view.geometry[HANDLE].center();
+    let outside = Outside::new(
+        &mut app,
+        "file_drag::tests::receive_hosted_drag",
+        pos,
+        &path,
+    );
+    begin_drag(&mut app, pos);
+    // Withhold the outcome from the host's next pump until after quit.
+    let input = egui::RawInput {
+        screen_rect: Some(app.ctx.viewport_rect()),
+        events: vec![egui::Event::PointerMoved(egui::pos2(1100., pos.y))],
+        ..Default::default()
+    };
+    app.ctx
+        .run_ui(input, |ui| app.host.frame(ui))
+        .drop_without_applying_deltas();
+    let source = app.host.file_drag.take();
+    outside.woken.recv_timeout(Duration::from_secs(5)).unwrap();
+    command(&mut app, "file.quit");
+    drop(source);
+    outside.close(&mut app);
+    assert_picture(&path, &[(16, WHITE)]);
+}
+
+#[test]
+fn screenshot_zoom_during_a_drag_keeps_the_press_hit() {
+    let mut app = screenshot(false);
+    let plain = open_picture(&mut app);
+    command(&mut app, "tool.rectangle");
+    intent(
+        &mut app,
+        json!({"id":"preview","action":"gesture","value":{"scale":10.0,
+            "points":[{"x":8,"y":8},{"x":24,"y":24}]}}),
+    );
+    offers_after(&mut app, Some(&plain));
+    command(&mut app, "tool.select");
+    app.frame(vec![]);
+    let before = selection(&app);
+    // Within six points at press, outside that margin after a 25% zoom.
+    let pos = on_picture(&app, 8., 16.) - egui::vec2(5.5, 0.);
+    begin_drag(&mut app, pos);
+    assert!(!egui::DragAndDrop::has_any_payload(&app.ctx));
+    command(&mut app, "view.zoom_in");
+    app.frame(vec![]);
+    app.frame(vec![press(pos + egui::vec2(40., 0.), false)]);
+    assert!(!selection(&app).is_null(), "zoom lost the hit");
+    assert_ne!(selection(&app)["points"], before["points"]);
 }
 
 /// The full-size picture at `path`, private, with these pixels.
