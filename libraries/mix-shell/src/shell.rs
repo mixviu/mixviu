@@ -568,6 +568,7 @@ fn is_unfound_bareword_command(work: &str, functions: &HashSet<String>) -> bool 
                     }
                     if in_word {
                         words.push(std::mem::take(&mut cur));
+                        in_word = false;
                     }
                     segments.push(std::mem::take(&mut words));
                 }
@@ -1615,6 +1616,10 @@ mod unfound_bareword_tests {
             "zqxbare -1",
             "zqxbare | head -1",
             "zqxbare|head -1",
+            "zqxbare| head -1",
+            "zqxbare |head -1",
+            "zqxbare\t|\thead -1",
+            "zqxbare | head \"a b\"",
             "zqxbare | head -1 | wc -l",
             "zqxbare \"a b\"",
             "zqxbare 'a b' c",
@@ -1643,7 +1648,10 @@ mod unfound_bareword_tests {
             "\"quoted\" | head -1",
             "zqxbare # comment",
             "zqxbare |",
+            "zqxbare|",
             "zqxbare (x)",
+            "upper --x",
+            "nil --x",
         ] {
             assert_mix(line);
         }
@@ -1666,6 +1674,10 @@ mod unfound_bareword_tests {
         assert!(matches!(
             classify_input_fns("zqxfn | head", &HashMap::new(), &f),
             InputKind::MixCode(_)
+        ));
+        assert!(!matches!(
+            classify_input_fns("zqxfn --x", &HashMap::new(), &f),
+            InputKind::ExternalCommand(_)
         ));
         // `head` is a Mix builtin — as a pipe tail it is still a command.
         assert!(matches!(

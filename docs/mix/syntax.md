@@ -607,11 +607,15 @@ $ mix -c 'nosuchcmd --check src/main.rs'
 mix: nosuchcmd: No such file or directory (os error 2)
 ```
 
-This holds for the name alone, with plain or quoted arguments, in a pipeline of
-such commands, and with `--` and a letter or digit after the name, whatever
-follows. With a space after `--` the rest is a comment and the line stays Mix.
-So do `nosuchcmd # note` and `nosuchcmd && print(1)`: neither reports the
-missing name. Script files are not affected.
+This holds for the name alone, with plain or quoted arguments and in a pipeline
+of such commands. It holds too when `--` and a letter or digit follow the name,
+whatever comes after: a path, a redirect, `&&` or `;` then work as in any shell.
+To pipe a text, quote it: `"hello" | wc -c`.
+
+With a space after `--` and more words, the rest is a comment and the line stays
+Mix. So do `nosuchcmd # note`, `nosuchcmd && print(1)` and a pipeline with a path
+in a later command (`nosuchcmd | cat a/b`): none of these reports the missing
+name. Script files are not affected.
 
 ### The tie-break: real Mix error vs "command not found"
 
