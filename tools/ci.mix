@@ -1252,7 +1252,7 @@ fn stage_prebuilt_install($bin, $dir)
   return {prefix: $prefix, commit: $commit}
 end
 
--- Warm-worker budget: one minute. Owner: the full gate maintainer.
+-- Warm-worker budget: 90 seconds (69 measured). Owner: the full gate maintainer.
 -- Review on 7 January 2027 against the measured stage cost.
 fn stage_bundle()
   $started = monotonic()
