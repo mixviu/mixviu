@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Pure observation policy. Retain metadata only, never payloads.
 fn initial($limits={})
-  return {limits:{history:$limits.history ?? 2000,pending:$limits.pending ?? 4096,tombstones:$limits.tombstones ?? 4096,services:$limits.services ?? 256},rows:[],pending:{},unmatched_replies:{},seen:0,evicted:0,dropped:0,drop_cursor:0,last_seq:0,retired:{},retry_at:0,stop_retry_at:0,paused:false,selected:nil,counts:{},rate:0,rate_seen:0,rate_at:0,subscription_id:nil,status:"Connecting",error:nil,connected:false,window_close:false,filter:{services:[],commands:[],directions:[],hide:[],own:false,text:""}}
+  return {limits:{history:$limits.history ?? 2000,pending:$limits.pending ?? 4096,tombstones:$limits.tombstones ?? 4096,services:$limits.services ?? 256},rows:[],pending:{},unmatched_replies:{},seen:0,evicted:0,dropped:0,drop_cursor:0,last_seq:0,retired:{},retry_at:0,stop_retry_at:0,paused:false,selected:nil,counts:{},rate:0,rate_seen:0,rate_at:0,rested:false,subscription_id:nil,status:"Connecting",error:nil,connected:false,window_close:false,filter:{services:[],commands:[],directions:[],hide:[],own:false,text:""}}
 end
 fn who($value) return $value ?? "(anon)" end
 fn own_traffic($r)
@@ -67,9 +67,9 @@ end
 -- The first message after a rest does what the missing ticks would have done: old
 -- keys make room, and the rate counts from one tick ago, not over the whole rest.
 fn wake($s,$now)
-  if $s.rate_at==0 or $now-$s.rate_at<=1 then return $s end
+  if not $s.rested then return $s end
   $s=sweep($s,$now)
-  $s.rate_at=$now-0.25;$s.rate_seen=$s.seen
+  $s.rested=false;$s.rate_at=max($s.rate_at,$now-0.25);$s.rate_seen=$s.seen
   return $s
 end
 fn tick_rate($s,$now)
@@ -191,4 +191,10 @@ end
 -- Old keys need no tick: `wake` clears them. An error waits for the tick that takes it away.
 fn rests($s)
   return $s.connected and $s.subscription_id!=nil and $s.rate==0 and $s.error==nil and not stop_warning($s)
+end
+-- The end of a tick: remember the answer, so that `wake` follows a real rest and
+-- never a tick that is only late.
+fn settle($s)
+  $s.rested=rests($s)
+  return $s
 end
