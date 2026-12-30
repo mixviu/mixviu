@@ -93,6 +93,19 @@ impl Fixture {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn group_refusal_hints_only_when_the_requester_is_in_the_failing_pair() {
+    let f = Fixture::new().await;
+    let [a, b, c, _, _, _] = f.six();
+    let id = f.send(a, first(&[BOB, C])).await["chatId"].clone();
+    f.set_chat(c, false);
+    let other = f.refuse(b, change(&id, "add", &json!(D))).await;
+    assert_eq!(other["type"], "forbiddenToSend");
+    assert!(other["reason"].is_null());
+    let own = f.refuse(a, change(&id, "add", &json!(D))).await;
+    assert_eq!(own["reason"]["code"], "chatDisabled");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn six_writers_in_order() {
     let f = Arc::new(Fixture::new().await);
     let accounts = f.six();

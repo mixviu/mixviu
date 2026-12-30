@@ -11,7 +11,12 @@ use serde::Serialize;
 use uuid::Uuid;
 
 mod index;
+#[cfg(all(test, not(debug_assertions)))]
+pub(crate) use index::item::fill_benchmark_events;
+pub(crate) use index::item::{EventPage, EventRow, EventWindow, event_page, event_window};
+pub(super) use index::migrate_item_index;
 pub use index::{Cursor, Filter, Page, StaleCursor, query_index, statuses as recurrence_statuses};
+pub(crate) use index::{refresh, set_index_push};
 
 #[derive(Debug, Serialize)]
 pub struct Calendar {
@@ -354,8 +359,13 @@ pub async fn update_calendar(
         let refs: Vec<&dyn rusqlite::types::ToSql> = values.iter().map(|b| b.as_ref()).collect();
         let tx = conn.unchecked_transaction()?;
         let reindex = if let Some(zone) = zone {
-            collection_zone(&tx, account_id, &id_str)?
-                .is_some_and(|old| old.as_deref() != zone.as_str())
+            tx.query_row(
+                "SELECT timezone FROM calendars WHERE id=?1 AND account_id=?2",
+                params![id_str, account_id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .is_some_and(|old| old.as_deref() != zone.as_str())
         } else {
             false
         };
@@ -387,10 +397,15 @@ pub async fn delete_calendar(
         let conn = conn
             .lock()
             .map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
-        let changes = conn.execute(
+        let tx = conn.unchecked_transaction()?;
+        let changes = tx.execute(
             "DELETE FROM calendars WHERE account_id = ?1 AND id = ?2",
             params![account_id, id_str],
         )?;
+        if changes != 0 {
+            crate::db::changelog::record_tx(&tx, account_id, "Calendar", id, "destroyed")?;
+        }
+        tx.commit()?;
         Ok(changes > 0)
     })
     .await?
@@ -770,7 +785,8 @@ fn collection_zone(
 ) -> Result<Option<Option<String>>> {
     Ok(conn
         .query_row(
-            "SELECT timezone FROM calendars WHERE id = ?1 AND account_id = ?2",
+            "SELECT COALESCE(c.timezone, a.zone) FROM calendars c JOIN accounts a ON a.id=c.account_id
+             WHERE c.id=?1 AND c.account_id=?2",
             params![calendar_id, account_id],
             |row| row.get(0),
         )

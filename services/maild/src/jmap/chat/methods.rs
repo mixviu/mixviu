@@ -29,22 +29,51 @@ pub(in crate::jmap) async fn people(
         .await?
         .ok_or(Refusal::Recipient)?;
     let mut own = std::collections::HashSet::from([primary.email.to_ascii_lowercase()]);
+    let conn = db.conn.clone();
+    let (local_hidden, mut hidden) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let conn = conn
+            .lock()
+            .map_err(|_| anyhow!("account DB lock poisoned"))?;
+        let mut local = std::collections::HashSet::new();
+        let mut remote = std::collections::HashSet::new();
+        let mut stmt = conn.prepare_cached(
+            "SELECT email,1 FROM accounts WHERE NOT chat
+             UNION ALL SELECT address,0 FROM chat_people WHERE last_answer='unavailable'",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let set = if row.get::<_, bool>(1)? {
+                &mut local
+            } else {
+                &mut remote
+            };
+            set.insert(row.get::<_, String>(0)?.to_lowercase());
+        }
+        Ok((local, remote))
+    })
+    .await??;
+    hidden.extend(local_hidden.iter().cloned());
     use crate::props::aliases;
-    for record in aliases
-        .store()
-        .list(&aliases::namespace_name())
-        .await?
-        .value
-    {
+    let aliases_store = aliases.store();
+    for record in aliases_store.list(&aliases::namespace_name()).await?.value {
         let address = aliases::canon(&record.key.key);
         if aliases::sender_authorized(aliases, &address, &primary.email).await {
-            own.insert(address);
+            own.insert(address.clone());
+        }
+        if !local_hidden.is_empty()
+            && let Some(target) = aliases::chat_target(aliases_store.as_ref(), &address).await?
+            && local_hidden.contains(&target.to_lowercase())
+            && person(db, aliases, &address)
+                .await?
+                .is_some_and(|p| p.mailbox.access == ChatAccess::Off)
+        {
+            hidden.insert(address.to_lowercase());
         }
     }
     let store = store.clone();
     let conn = db.conn.clone();
     tokio::task::spawn_blocking(move || {
-        let mut people = store.people(account, &own, limit, |key| {
+        let mut people = store.people(account, &own, &hidden, limit, |key| {
             let conn = conn
                 .lock()
                 .map_err(|_| anyhow!("account DB lock poisoned"))?;
@@ -156,14 +185,14 @@ async fn get(
             .lock()
             .map_err(|_| anyhow!("account DB lock poisoned"))?;
         let accounts = conn
-            .prepare_cached(
-                "SELECT id,email,chat_key,COALESCE(quota,0),allowed_recipients,name,
-                    substr(password,1,1)='!' FROM accounts
+            .prepare_cached(&format!(
+                "SELECT {MEMBER_COLUMNS} FROM accounts
                  WHERE chat_key IN (SELECT value FROM json_each(?1))
                     OR email IN (SELECT value FROM json_each(?2)) OR id=?3
-                 UNION ALL SELECT 0,address,full_key,0,NULL,name,last_answer IS 'gone'
+                 UNION ALL SELECT 0,address,full_key,0,NULL,name,
+                    last_answer IS 'gone',1
                  FROM chat_people WHERE full_key IN (SELECT value FROM json_each(?1))",
-            )?
+            ))?
             .query_map(
                 params![
                     serde_json::to_string(&keys)?,
@@ -241,7 +270,7 @@ async fn get(
         }
         let peer = peers.get(key);
         let can_chat = if key.contains('@') {
-            peer.is_some_and(|p| !p.locked)
+            peer.is_some_and(|p| p.access.is_open())
                 && !rule.unreadable
                 && rule
                     .node(domain(key))
@@ -302,6 +331,11 @@ async fn get(
             let id = row.row["id"].as_str().unwrap().to_owned();
             for field in ["members", "peer", "left"] {
                 row.row[field] = lists[&id][field].clone();
+            }
+            if !lists[&id]["home"].is_null() {
+                for field in ["home", "ended", "revision", "tag"] {
+                    row.row[field] = lists[&id][field].clone()
+                }
             }
             list.push(row.row);
             continue;
@@ -433,9 +467,23 @@ async fn set(
         let db_conn = db.conn.clone();
         let ms = store.clone();
         let chat_id = id.clone();
+        let runtime = domains.clone();
         let result = tokio::task::spawn_blocking(move || {
-            let _lane = patch.discard.map(|_| send_lane(account));
-            apply_patch_locked(&db_conn, &ms, account, &chat_id, &patch)
+            let result = {
+                let _lane = patch.discard.map(|_| send_lane(account));
+                apply_patch_locked(&db_conn, &ms, account, &chat_id, &patch)?
+            };
+            if matches!(result, Ok(Some("mayHaveArrived"))) {
+                let h = groups::Home {
+                    db: db_conn,
+                    store: ms.clone(),
+                    domains: runtime,
+                };
+                h.withdraw_pending(account, &chat_id)?;
+                let discard: ChatPatch = serde_json::from_value(json!({"discard":patch.discard}))?;
+                return ms.patch_chat(account, &chat_id, &discard, None, Some(&[]));
+            }
+            Ok(result)
         })
         .await?;
         match result {
@@ -665,7 +713,7 @@ async fn lookup(
         }
         result => result?,
     };
-    if !admitted_addresses(
+    if !address_access(
         domains,
         &sender,
         from.as_deref(),
@@ -673,6 +721,7 @@ async fn lookup(
         peer.as_ref().map(|p| &p.mailbox),
     )
     .await?
+    .is_some_and(ChatAccess::is_open)
     {
         tokio::time::sleep_until(deadline).await;
         return Ok(json!({"available":false,"chatId":null}));

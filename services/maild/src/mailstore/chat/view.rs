@@ -410,13 +410,17 @@ impl SqliteMailStore {
                     .ok_or_else(|| mds::Error::Other("missing chat text".into()))?;
                 let seq: i64 = row.get(0).map_err(sql)?;
                 let mine: bool = row.get(3).map_err(sql)?;
+                let state: LineState = row.get(4).map_err(sql)?;
                 let mut line = json!({
                     "seq": seq, "lineId": row.get::<_, String>(1).map_err(sql)?,
                     "id": row.get::<_, String>(2).map_err(sql)?,
                     "mine": mine,
-                    "state": row.get::<_, LineState>(4).map_err(sql)?,
+                    "state": state,
                     "at": utc_date(row.get(5).map_err(sql)?), "text": body,
                 });
+                if state == LineState::ChatDisabled {
+                    line["reason"] = crate::jmap::chat::chat_disabled_reason();
+                }
                 if addresses != PairAddresses::default() {
                     let (from, to) = if mine {
                         (&addresses.mine, &addresses.theirs)
@@ -519,11 +523,15 @@ impl SqliteMailStore {
                         params![id,seq]).map_err(sql)?;
                     tx.tx().execute("UPDATE mail_chat_lines SET state=?3 WHERE chat_id=?1 AND seq=?2",
                         params![id,seq,if delivered||changed{"delivered"}else{"failed"}]).map_err(sql)?;
-                    let uncertain=tx.tx().execute(
-                        "UPDATE mail_chat_attempts SET flight=NULL,reason='mayHaveArrived'
-                         WHERE chat_id=?1 AND seq=?2 AND tries>0
+                    tx.tx().execute("UPDATE mail_chat_attempts SET flight=NULL WHERE chat_id=?1 AND seq=?2",
+                        params![id,seq]).map_err(sql)?;
+                    let newly_uncertain=tx.tx().execute(
+                        "UPDATE mail_chat_attempts SET reason='mayHaveArrived'
+                         WHERE chat_id=?1 AND seq=?2 AND tries>0 AND reason IS NOT 'mayHaveArrived'
                          -- An earlier try can still arrive after a final refusal.
-                         AND NOT (tries=1 AND (reason IS 'tooLarge' OR reason IS 'gone'))",params![id,seq]).map_err(sql)?!=0;
+                         AND NOT (tries=1 AND refused)",params![id,seq]).map_err(sql)?!=0;
+                    if newly_uncertain {tx.tx().execute("INSERT OR IGNORE INTO mail_chat_withdrawals SELECT chat_id,seq,member_key FROM mail_chat_attempts WHERE chat_id=?1 AND seq=?2 AND reason='mayHaveArrived'",params![id,seq]).map_err(sql)?;}
+                    let uncertain=tx.tx().query_row("SELECT EXISTS(SELECT 1 FROM mail_chat_attempts WHERE chat_id=?1 AND seq=?2 AND reason='mayHaveArrived')",params![id,seq],|r|r.get::<_,bool>(0)).map_err(sql)?;
                     if uncertain {Some("mayHaveArrived")}else if delivered || changed {Some("delivered")}else{
                         if let Some(item)=item {
                             let item=item_id(&item)?;
@@ -540,7 +548,7 @@ impl SqliteMailStore {
                         ).map_err(sql)?;
                         Some("delivered")
                     }
-                    Some(false) if visible && (state == LineState::Failed || (state == LineState::Waiting &&
+                    Some(false) if visible && (matches!(state, LineState::Failed | LineState::ChatDisabled) || (state == LineState::Waiting &&
                         at.is_some_and(|at| at < datetime::Utc::now().timestamp_millis()-WAITING_MS))) => {
                         let item = item_id(item.as_deref().unwrap_or_default())?;
                         for (mailbox, _, _) in tx.item_memberships(&item)? {

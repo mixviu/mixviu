@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::{
-    Chat, Db, Member, PairAddresses, Refusal, Result, SqliteMailStore, admitted_for_groups, anyhow,
-    domain, group, group_domain, member,
+    Chat, ChatAccess, Db, Member, PairAddresses, Refusal, Result, SqliteMailStore, anyhow, domain,
+    group, group_domain, member, pair_access,
 };
 use crate::props::aliases;
 
@@ -28,7 +28,7 @@ pub(super) async fn person(
     address: &str,
 ) -> Result<Option<Person>> {
     let spellings = address_spellings(address);
-    if let Some(mailbox) = mailbox(db, spellings.clone()).await? {
+    if let Some(mailbox) = mailbox(db.conn.clone(), spellings.clone()).await? {
         return Ok(Some(Person {
             address: mailbox.address.clone(),
             mailbox,
@@ -41,7 +41,7 @@ pub(super) async fn person(
             .map_err(|_| AliasUnavailable)?
         {
             // A target must be a mailbox on this maild. There is no remote delivery.
-            let mailbox = mailbox(db, address_spellings(&target)).await?;
+            let mailbox = mailbox(db.conn.clone(), address_spellings(&target)).await?;
             return Ok(mailbox.map(|mailbox| Person { address, mailbox }));
         }
     }
@@ -68,20 +68,29 @@ pub(super) async fn from_address(
     Ok((from.address != sender.address).then_some(from.address))
 }
 
-async fn mailbox(db: &Db, addresses: Vec<String>) -> Result<Option<Member>> {
-    let conn = db.conn.clone();
+async fn mailbox(
+    conn: std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>,
+    addresses: Vec<String>,
+) -> Result<Option<Member>> {
     tokio::task::spawn_blocking(move || {
         let conn = conn
             .lock()
             .map_err(|_| anyhow!("account DB lock poisoned"))?;
-        for address in addresses {
-            if let Some(mailbox) = member(&conn, "email", address)? {
-                return Ok(Some(mailbox));
-            }
-        }
-        Ok(None)
+        mailbox_at(&conn, addresses)
     })
     .await?
+}
+
+pub(super) fn mailbox_at(
+    conn: &rusqlite::Connection,
+    addresses: Vec<String>,
+) -> Result<Option<Member>> {
+    for address in addresses {
+        if let Some(mailbox) = member(conn, "email", address)? {
+            return Ok(Some(mailbox));
+        }
+    }
+    Ok(None)
 }
 
 pub(super) async fn refresh_members(
@@ -121,28 +130,28 @@ pub(super) async fn owns_address(
     }
 }
 
-pub(super) async fn admitted_addresses(
+pub(super) async fn address_access(
     runtime: &::props::Runtime,
     sender: &Member,
     from: Option<&str>,
     to: &str,
     peer: Option<&Member>,
-) -> Result<bool> {
+) -> Result<Option<ChatAccess>> {
     let own = group_domain(domain(&sender.address));
     let other = group_domain(domain(to));
     let (own_group, other_group) = tokio::join!(group(runtime, &own), group(runtime, &other));
     let (own_group, other_group) = (own_group?, other_group?);
-    let admitted = admitted_for_groups(sender, to, peer, &own_group, &other_group)?;
-    let Some(peer) = peer.filter(|_| admitted) else {
-        return Ok(false);
+    let access = pair_access(sender, to, peer, &own_group, &other_group)?;
+    let Some(peer) = peer.filter(|_| access.is_some()) else {
+        return Ok(None);
     };
     for name in [from.map(domain).unwrap_or(&own), domain(&peer.address)] {
         let name = group_domain(name);
         if name != own && name != other && group(runtime, &name).await? != own_group {
-            return Ok(false);
+            return Ok(None);
         }
     }
-    Ok(true)
+    Ok(access)
 }
 
 pub(super) fn check_binding(

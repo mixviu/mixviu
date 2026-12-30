@@ -3,6 +3,10 @@
 
 //! JMAP server (RFC 8620 + 8621).
 
+mod account_settings;
+mod item;
+#[cfg(all(test, not(debug_assertions)))]
+pub(crate) use item::benchmark::page_plan as item_query_page_plan;
 pub mod calendar;
 pub(crate) mod chat;
 pub mod contact;
@@ -160,12 +164,17 @@ impl StateChannels {
             (streams.legacy.clone(), streams.chat.clone())
         };
         let mut delivered = 0;
-        if !change.changed.is_empty()
+        if change.changed.keys().any(|kind| kind != "Chat")
             && let Some(legacy) = legacy
         {
             let state = StateChange {
                 account_id: change.account_id,
-                changed: change.changed.clone(),
+                changed: change
+                    .changed
+                    .iter()
+                    .filter(|(kind, _)| *kind != "Chat")
+                    .map(|(kind, state)| (kind.clone(), state.clone()))
+                    .collect(),
                 chat: Vec::new(),
                 only_chat: false,
             };
@@ -250,23 +259,27 @@ async fn session_people(state: &AppState, account_id: i32) -> bool {
         .unwrap_or(false)
 }
 
-async fn session_chat_permission(state: &AppState, account: &db::account::Account) -> bool {
-    if account.password.starts_with('!') {
-        return false;
+async fn session_chat_permission(state: &AppState, account: &db::account::Account) -> Option<bool> {
+    match chat::ChatAccess::for_mailbox(account.password.starts_with('!'), account.chat) {
+        chat::ChatAccess::Off => return None,
+        chat::ChatAccess::Locked => return Some(false),
+        chat::ChatAccess::Open => {}
     }
-    chat::may_send(&state.domains_runtime, &account.email)
-        .await
-        .unwrap_or_else(|error| {
-            tracing::warn!(account = account.id, %error, "chat session permission unavailable");
-            false
-        })
+    Some(
+        chat::may_send(&state.domains_runtime, &account.email)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(account = account.id, %error, "chat session permission unavailable");
+                false
+            }),
+    )
 }
 
 fn session_document(
     account_id: i32,
     username: String,
     base_url: &str,
-    may_send_chat: bool,
+    may_send_chat: Option<bool>,
     people: bool,
 ) -> Session {
     session_document_at(
@@ -283,7 +296,7 @@ fn session_document_at(
     account_id: i32,
     username: String,
     base_url: &str,
-    may_send_chat: bool,
+    may_send_chat: Option<bool>,
     people: bool,
     now: i64,
 ) -> Session {
@@ -307,7 +320,9 @@ fn session_document_at(
     capabilities.insert(CAPABILITY_CONTACTS.into(), serde_json::json!({}));
     capabilities.insert(CAPABILITY_PIM.into(), serde_json::json!({}));
     capabilities.insert(CAPABILITY_MIME_LIMITS.into(), serde_json::json!({}));
-    capabilities.insert(chat::PROPERTY.into(), serde_json::json!({"version":1}));
+    if may_send_chat.is_some() {
+        capabilities.insert(chat::PROPERTY.into(), serde_json::json!({"version":1}));
+    }
 
     let mut account_caps = HashMap::new();
     account_caps.insert(
@@ -344,6 +359,9 @@ fn session_document_at(
             "maxCalendarAlarms": davproto::ical::MAX_ALARMS,
             "maxCalendarRecurrenceDates": davproto::ical::MAX_RECURRENCE_DATES,
             "maxCalendarOccurrences": crate::calendar_occurrence::MAX_OCCURRENCES,
+            "itemQuery": true,
+            "maxItemQueryLimit": item::MAX_ROWS,
+            "maxItemQueryPeople": item::MAX_PEOPLE,
         }),
     );
     account_caps.insert(
@@ -363,7 +381,9 @@ fn session_document_at(
         }
         caps
     };
-    account_caps.insert(chat::PROPERTY.into(), chat_caps(false));
+    if may_send_chat.is_some() {
+        account_caps.insert(chat::PROPERTY.into(), chat_caps(false));
+    }
 
     let mut accounts = HashMap::new();
     accounts.insert(
@@ -385,11 +405,13 @@ fn session_document_at(
     // Sending policy is live advice on the session resource. API replies
     // use the same state token without consulting domain settings.
     let state_val = session_state(&username, &accounts, &capabilities);
-    accounts
-        .get_mut(&acct)
-        .expect("the session account was inserted above")
-        .account_capabilities
-        .insert(chat::PROPERTY.into(), chat_caps(may_send_chat));
+    if let Some(may_send_chat) = may_send_chat {
+        accounts
+            .get_mut(&acct)
+            .expect("the session account was inserted above")
+            .account_capabilities
+            .insert(chat::PROPERTY.into(), chat_caps(may_send_chat));
+    }
 
     Session {
         capabilities,
@@ -416,7 +438,7 @@ fn future_release_session_state_is_stable_within_utc_day() {
         1,
         "alice@example.com".into(),
         "https://example.com",
-        false,
+        Some(false),
         false,
         now,
     );
@@ -424,7 +446,7 @@ fn future_release_session_state_is_stable_within_utc_day() {
         1,
         "alice@example.com".into(),
         "https://example.com",
-        false,
+        Some(false),
         false,
         now + 1,
     );
@@ -493,8 +515,14 @@ pub async fn api(
         _ => return (StatusCode::INTERNAL_SERVER_ERROR, "account lookup failed").into_response(),
     };
     let people = session_people(&state, account_id).await;
-    let session_state =
-        session_document(account_id, account.email, &state.base_url, false, people).state;
+    let session_state = session_document(
+        account_id,
+        account.email,
+        &state.base_url,
+        account.chat.then_some(false),
+        people,
+    )
+    .state;
 
     let mut responses = Vec::new();
     let report_mime_limits = request
@@ -523,7 +551,7 @@ pub async fn api(
             continue;
         }
 
-        let result = match chat_capability(method, &resolved_args, using_chat) {
+        let result = match chat_capability(method, &resolved_args, account.chat, using_chat) {
             Ok(()) => {
                 mutation::call(&state, account_id, method, resolved_args, &mut created_ids).await
             }
@@ -550,7 +578,10 @@ pub async fn api(
                 if (method.ends_with("/set")
                     || method.ends_with("/import")
                     || method == "ContactCard/copy")
-                    && !matches!(method.split('/').next(), Some("Email" | "Mailbox" | "Chat"))
+                    && !matches!(
+                        method.split('/').next(),
+                        Some("Email" | "Mailbox" | "Chat" | "Account")
+                    )
                 {
                     let object_type = match method.split('/').next().unwrap_or("") {
                         "Contact" => "ContactCard",
@@ -583,6 +614,14 @@ pub async fn api(
                 }
             }
             Err(e) => {
+                if let Some(error) = e.downcast_ref::<item::InvalidQuery>() {
+                    responses.push(MethodResponse(
+                        "error".into(),
+                        error.json(),
+                        call_id.clone(),
+                    ));
+                    continue;
+                }
                 // RFC 8620 §3.6.1: method-level errors emit
                 // `["error", err, callId]` — the method name in the
                 // triple is the literal `"error"`, NOT the requesting
@@ -628,8 +667,9 @@ fn chat_capability(
     method: &str,
     args: &serde_json::Value,
     enabled: bool,
+    requested: bool,
 ) -> Result<(), JmapMethodError> {
-    if enabled {
+    if enabled && requested {
         return Ok(());
     }
     if method.starts_with("Chat/") {
@@ -648,7 +688,14 @@ fn chat_capability(
     if argument && matches!(method, "Email/query" | "Mailbox/get" | "Email/set") {
         return Err(JmapMethodError {
             error_type: "invalidArguments".into(),
-            description: Some("Include the chat capability in using.".into()),
+            description: Some(
+                if enabled {
+                    "Include the chat capability in using."
+                } else {
+                    "Chat is turned off for this mailbox."
+                }
+                .into(),
+            ),
         });
     }
     Ok(())
@@ -668,6 +715,8 @@ async fn dispatch(
 ) -> Result<serde_json::Value> {
     match method {
         "Core/echo" => Ok(args),
+        "Account/get" | "Account/set" => account_settings::call(db, account_id, method, args).await,
+        "Item/query" => item::query(db, mailstore, account_id, args).await,
 
         "Chat/people" => chat::people(db, mailstore, aliases_runtime, account_id, args).await,
         method if method.starts_with("Chat/") => {
@@ -1482,6 +1531,17 @@ fn authenticated_state_stream(
                             }
                         }
                     }
+                    if pending.contains_key("Chat") {
+                        let ms = state.mailstore.clone();
+                        match tokio::task::spawn_blocking(move || ms.item_chat_state(account_id)).await {
+                            Ok(Ok(current)) => { pending.insert("Chat".into(), current.to_string()); }
+                            error => {
+                                history.reason = "state_read";
+                                tracing::warn!(account_id, ?error, "EventSource chat state read failed");
+                                break 'stream;
+                            }
+                        }
+                    }
                     if let Some(delivery) = pending.get("EmailDelivery") {
                         let value = delivery.parse::<u64>().unwrap_or(0);
                         if value <= delivery_high_water { pending.remove("EmailDelivery"); }
@@ -1525,10 +1585,12 @@ fn authenticated_state_stream(
                                     ping_at = tokio::time::Instant::now() + std::time::Duration::from_secs(ping_secs);
                                     yield Ok(Event::default().event("chat").data(serde_json::to_string(&chat).expect("serializable chat event")));
                                 }
-                                if change.only_chat { continue; }
                             }
                             for (kind, new_state) in change.changed {
-                            if !push_type(&kind) || history.types.as_ref().is_some_and(|types| !types.contains(&kind)) { continue; }
+                            if kind == "Chat" {
+                                if !wants_chat { continue; }
+                            } else if !push_type(&kind) || wants_chat && change.only_chat { continue; }
+                            if history.types.as_ref().is_some_and(|types| !types.contains(&kind)) { continue; }
                             // EmailDelivery is a monotonic email-state token from
                             // new-item commits only; moves/flags never add it.
                             let entry = pending.entry(kind.clone()).or_default();
@@ -1565,7 +1627,7 @@ mod push_tests {
     use super::*;
     use tokio_stream::StreamExt;
 
-    fn stream_account(state: &AppState, email: &str) -> i32 {
+    pub(in crate::jmap) fn stream_account(state: &AppState, email: &str) -> i32 {
         state
             .db
             .conn
@@ -1950,10 +2012,18 @@ mod push_tests {
         for kind in ["Email", "Mailbox", "EmailDelivery"] {
             assert!(changed[kind].is_string());
         }
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(325), peer.next())
-                .await
-                .is_err()
+        let wire = next_wire(&mut peer).await;
+        assert!(wire.starts_with("event: state\n"));
+        let frame = event_json(&wire);
+        let changed = frame["changed"][receiver.to_string()].as_object().unwrap();
+        assert_eq!(changed.len(), 1);
+        assert_eq!(
+            changed["Chat"],
+            state
+                .mailstore
+                .item_chat_state(receiver)
+                .unwrap()
+                .to_string()
         );
 
         let store = &state.mailstore;
@@ -2781,7 +2851,8 @@ mod push_tests {
         }
     }
 
-    async fn push_test_runtime() -> (tempfile::TempDir, crate::runtime::BuiltMaild) {
+    pub(in crate::jmap) async fn push_test_runtime()
+    -> (tempfile::TempDir, crate::runtime::BuiltMaild) {
         let dir = tempfile::tempdir().unwrap();
         let path = |s| dir.path().join(s).to_str().unwrap().to_owned();
         let built = crate::runtime::build_runtime(

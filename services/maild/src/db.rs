@@ -8,6 +8,7 @@ pub mod blob;
 pub mod calendar;
 pub mod changelog;
 pub mod contact;
+pub(crate) mod item;
 pub mod references;
 pub mod token;
 pub mod tombstone;
@@ -168,6 +169,9 @@ impl Db {
                 .map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
             conn.execute_batch(SCHEMA)?;
             account::migrate_chat_keys(&mut conn)?;
+            account::migrate_zone(&mut conn)?;
+            calendar::migrate_item_index(&mut conn)?;
+            item::migrate_held_summaries(&mut conn)?;
             conn.execute_batch(crate::sieve::store::SCHEMA)?;
             // : smtp_queue.blob_hash column for CAS BlobHash
             // (hex-encoded). Pre-existing deploys have only blob_id;
@@ -333,7 +337,11 @@ impl Db {
                      WHERE s.id=NEW.submission_id;
                  END;",
             )?;
-            for column in ["allowed_recipients TEXT", "send_rate INTEGER"] {
+            for column in [
+                "allowed_recipients TEXT",
+                "send_rate INTEGER",
+                "chat INTEGER NOT NULL DEFAULT 1",
+            ] {
                 if let Err(e) = conn.execute(&format!("ALTER TABLE accounts ADD COLUMN {column}"), [])
                     && !e.to_string().contains("duplicate column name") { return Err(e.into()); }
             }
@@ -477,7 +485,9 @@ CREATE TABLE IF NOT EXISTS accounts (
     mfa_enabled     INTEGER DEFAULT 0,
     allowed_recipients TEXT,
     send_rate INTEGER,
+    chat INTEGER NOT NULL DEFAULT 1,
     chat_key TEXT,
+    zone TEXT,
     created_at      TEXT DEFAULT (datetime('now'))
 );
 
@@ -614,7 +624,7 @@ CREATE TABLE IF NOT EXISTS calendars (
     description     TEXT,
     is_visible      INTEGER DEFAULT 1,
     default_alerts  TEXT,
-    timezone        TEXT DEFAULT 'UTC',
+    timezone        TEXT,
     sort_order      INTEGER DEFAULT 0,
     UNIQUE(account_id, name)
 );
@@ -661,7 +671,10 @@ CREATE TABLE IF NOT EXISTS calendar_item_window (
 CREATE TABLE IF NOT EXISTS calendar_item_index (
     event_id TEXT PRIMARY KEY REFERENCES calendar_events(id) ON DELETE CASCADE,
     generation INTEGER NOT NULL,
-    expansion TEXT NOT NULL
+    expansion TEXT NOT NULL,
+    first_end INTEGER,
+    last_end INTEGER,
+    span INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_calendar_item_expansion
     ON calendar_item_index(generation, expansion, event_id);
@@ -673,10 +686,18 @@ CREATE TABLE IF NOT EXISTS calendar_item_occurrence (
     calendar_id TEXT NOT NULL,
     instant INTEGER NOT NULL,
     end_at INTEGER NOT NULL,
+    written_start TEXT,
+    written_duration TEXT,
     PRIMARY KEY(event_id, original)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS idx_calendar_item_instant
     ON calendar_item_occurrence(account_id, generation, instant, event_id, original, end_at, calendar_id);
+CREATE INDEX IF NOT EXISTS idx_calendar_series_start
+    ON calendar_item_occurrence(account_id, event_id, generation, instant, original);
+CREATE INDEX IF NOT EXISTS idx_calendar_series_end
+    ON calendar_item_occurrence(account_id, event_id, generation, end_at);
+CREATE INDEX IF NOT EXISTS idx_calendar_item_end
+    ON calendar_item_occurrence(account_id, generation, end_at, event_id);
 CREATE TABLE IF NOT EXISTS calendar_item_person (
     event_id TEXT NOT NULL REFERENCES calendar_events(id) ON DELETE CASCADE,
     address TEXT NOT NULL,
@@ -791,6 +812,12 @@ CREATE INDEX IF NOT EXISTS idx_scheduled_due ON scheduled_submissions(due_ms,id)
 CREATE INDEX IF NOT EXISTS idx_scheduled_account ON scheduled_submissions(account_id,phase);
 CREATE INDEX IF NOT EXISTS idx_scheduled_filing ON scheduled_submissions(filing_retry_ms,id)
     WHERE filing_pending=1;
+CREATE TABLE IF NOT EXISTS scheduled_item_summary (
+    submission_id TEXT PRIMARY KEY REFERENCES scheduled_submissions(id) ON DELETE CASCADE,
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    summary TEXT NOT NULL,
+    search_text TEXT NOT NULL
+);
 
 -- Payload lifetime follows the existing queue, including operator cancellation.
 CREATE TABLE IF NOT EXISTS scheduled_queue_payloads (
@@ -894,6 +921,28 @@ CREATE INDEX IF NOT EXISTS idx_account_tokens_account ON account_tokens (account
 
 #[cfg(test)]
 mod queue_migration_tests {
+    #[tokio::test]
+    async fn existing_mailboxes_default_to_chat_on() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let db = super::Db::connect(
+            tmp.path().join("mail.db").to_str().unwrap(),
+            tmp.path().to_str().unwrap(),
+        )
+        .await?;
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute_batch(super::SCHEMA)?;
+            conn.execute_batch(
+                "ALTER TABLE accounts DROP COLUMN chat;
+                 INSERT INTO accounts(email,password) VALUES('alice@example.com','hash');",
+            )?;
+        }
+        db.migrate().await?;
+        let conn = db.conn.lock().unwrap();
+        assert!(conn.query_row("SELECT chat FROM accounts", [], |r| r.get::<_, bool>(0))?);
+        Ok(())
+    }
+
     #[tokio::test]
     async fn populated_main_schema_gets_audit_and_index() -> anyhow::Result<()> {
         let tmp = tempfile::tempdir()?;

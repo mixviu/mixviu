@@ -142,6 +142,20 @@ fn delivered($n, $chat, $total)
   raise("PROOF", "Expected " .. $total .. " lines on " .. $n.name)
 end
 
+fn group_copy($n, $group, $recipient, $text, $state, $reason)
+  $line = nil
+  for $i = 1 to 100
+    $lines = api($n, "a", "Chat/lines", {chatId:$group, limit:200}).lines
+    $line = filter($lines, fn($l) = $l.text == $text)[0]
+    if $line != nil and any($line.copies.missing ?? [], fn($copy) = $copy.email == $recipient and
+      $copy.state == $state and $copy.reason.code == $reason) then
+      return nil
+    end
+    sleep(0.1)
+  end
+  raise("PROOF", $n.name .. " group copy for " .. $recipient .. " did not reach " .. $state .. "/" .. $reason .. ": " .. json_encode($line))
+end
+
 $a = nil
 $b = nil
 try
@@ -183,7 +197,39 @@ try
   succeeds(tool($a, "add", "", "", $noded, "ws-d2", $baseline .. "/cli.mix"))
   $old = tool($a, "add", "", "", $noded, "", $baseline .. "/cli.mix")
   expect(not $old.ok and contains($old.stderr, "single live link"), "Baseline did not reproduce the offline failure: " .. $old.stderr)
+  $pairs_only = snapshot($a)
+  $advice = "beta pairs only: remove, then add, for groups"
+  $listed = succeeds(tool($a, "list"))
+  expect(contains($listed, $advice), $listed)
+  succeeds(tool($a, "add"))
+  expect(deep_eq(stable_parts($pairs_only), stable_parts(snapshot($a))), "Add widened a pairs-only allow")
+  expect(kill($a.broker, 9), "Could not stop alpha's scratch noded")
+  while process_alive($a.broker) sleep(0.05) end
+  $a = start_broker($a)
+  retry_bus($a, 'send maild maild.nodes timeout=0.3; exit($rc)')
+  expect(len(snapshot($a).status.standing_allows[0].commands) == 4, "Pairs-only grant was not loaded")
+  write_file($a.env.MIX_NODE_CONFIG, $offline.file)
+  $listed = succeeds(tool($a, "list"))
+  expect(contains($listed, "beta needs a noded restart to load the grant for groups."), $listed)
+  expect(contains($listed, "Groups with beta are off") and not contains($listed, $advice), $listed)
+  for $grant in snapshot($a).status.runtime_allows
+    retry_bus($a, '$id = ' .. data_encode($grant.id) .. "\n" ..
+      'send noded noded.execute body={id:"allow.revoke", params:{id:$id}} timeout=2; exit($rc)')
+  end
+  $full_grant = load_data($a.env.MIX_NODE_CONFIG).noded.remote.allow[0]
+  $params = merge($full_grant, {seconds:3600})
+  retry_bus($a, '$params = ' .. data_encode($params) .. "\n" ..
+    'send noded noded.execute body={id:"allow.grant", params:$params} timeout=2; exit($rc)')
+  $listed = succeeds(tool($a, "list"))
+  expect(contains($listed, "beta has at most seven days left") and not contains($listed, "Groups with beta are off"), $listed)
   succeeds(tool($a, "remove"))
+  $added = succeeds(tool($a, "add"))
+  expect(contains($added, "Restart noded before then"), $added)
+  succeeds(tool($a, "remove"))
+  expect(kill($a.broker, 9), "Could not clear alpha's loaded grant")
+  while process_alive($a.broker) sleep(0.05) end
+  $a = start_broker($a)
+  retry_bus($a, 'send maild maild.nodes timeout=0.3; exit($rc)')
   print("Offline repeat used the recorded account and transport. Conflicting values were refused. The repeat failed on 93ff25ae0.")
   $b = start_broker($nodes[1])
   $b = start_mail($b)
@@ -321,7 +367,10 @@ sleep(30)
   print("Add rollback and interrupted add/remove recovery passed at every step.")
   print(succeeds(tool($a, "add")))
   succeeds(tool($b, "add"))
-  print(succeeds(tool($a, "list")))
+  $listed = succeeds(tool($a, "list"))
+  expect(not contains($listed, $advice), $listed)
+  print($listed)
+  print("List identified the pairs-only grant and cleared the advice after remove and add.")
   $first = chat_line($a, {to:"b@beta.example.com"}, "first line")
   $chat = (($first.created ?? {}).line ?? {}).chatId
   expect($chat != nil, json_encode($first))
@@ -334,6 +383,20 @@ sleep(30)
   chat_line($a, {id:$chat}, "after noded restarted")
   delivered($b, $chat, 2)
   expect(snapshot($b).nodes[0].incoming == "standing", "The restarted noded did not use its permanent allow")
+  $started = chat_line($a, {to:["a@beta.example.com", "b@beta.example.com"]}, "group before removal")
+  $start_line = ($started.created ?? {}).line ?? {}
+  $group = $start_line.chatId
+  expect($group != nil, json_encode($started))
+  -- A recipient's divider can be visible before the home has both receipts.
+  $filed = 0
+  for $i = 1 to 100
+    $lines = api($a, "a", "Chat/lines", {chatId:$group, limit:200}).lines
+    $sent = filter($lines, fn($l) = $l.lineId == $start_line.lineId)[0]
+    $filed = $sent.copies.delivered ?? 0
+    if $filed == 2 then break end
+    sleep(0.1)
+  end
+  expect($filed == 2, "Both starting group copies must be filed before removal")
   print(succeeds(tool($b, "remove")))
   $last = chat_line($a, {id:$chat}, "after removal")
   $created = ($last.created ?? {}).line
@@ -341,6 +404,20 @@ sleep(30)
   delivered($b, $chat, 2)
   expect(len(snapshot($b).status.standing_allows) == 1, "Remove affected the loaded standing allow")
   print("Two real brokers and maild exchanged lines before and after noded restart, then refused the removed neighbour.")
+  $alpha_copy = chat_line($a, {id:$group}, "alpha after group removal")
+  expect((($alpha_copy.created ?? {}).line ?? {}).chatId == $group, json_encode($alpha_copy))
+  group_copy($a, $group, "a@beta.example.com", "alpha after group removal", "waiting", "notAllowed")
+  $beta_copy = chat_line($b, {id:$group}, "beta after group removal")
+  expect((($beta_copy.created ?? {}).line ?? {}).chatId == $group, json_encode($beta_copy))
+  group_copy($b, $group, "a@alpha.example.com", "beta after group removal", "dropped", "removed")
+  succeeds(tool($a, "remove"))
+  group_copy($a, $group, "a@beta.example.com", "alpha after group removal", "dropped", "removed")
+  delivered($b, $group, 2)
+  $lines = api($a, "a", "Chat/lines", {chatId:$group, limit:200}).lines
+  expect(len($lines) == 2, "Beta filed a group line at the removed node")
+  expect(len(snapshot($a).settings.fields.neighbours) == 0 and len(snapshot($b).settings.fields.neighbours) == 0,
+    "A neighbour remained in chat_neighbours")
+  print("Group copies settled on both servers after neighbour remove.")
 finally
   for $n in [$a, $b]
     if $n != nil then

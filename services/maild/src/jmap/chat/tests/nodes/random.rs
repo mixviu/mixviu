@@ -110,13 +110,12 @@ async fn random_four_people() -> Result<()> {
                     .await?;
                 assert_eq!(
                     reply["updated"][m.id.as_str().unwrap()]["discard"],
-                    "mayHaveArrived"
+                    "discarded"
                 );
                 dest.db().execute(
                     "UPDATE accounts SET password='unused' WHERE email=?1",
                     [address],
                 )?;
-                m.sent.push((input, sent));
             }
             21 => {
                 check(dest, reader, &m.id, &m.copies).await?;

@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $file = require("neighbour_file.mix")
-$commands = ["maild.peer.hello", "maild.peer.line", "maild.peer.person", "maild.peer.withdraw"]
+$pair_commands = ["maild.peer.hello", "maild.peer.line", "maild.peer.person", "maild.peer.withdraw"]
+$commands = sort(concat($pair_commands, ["maild.peer.change", "maild.peer.consent", "maild.peer.group", "maild.peer.list"]))
 $seconds = 30 * 86400
 $installed = "mix /opt/mix/lib/maild/neighbour.mix"
 
@@ -125,7 +126,8 @@ end
 
 fn managed($entry)
   return ($entry.service == "maild" and account_name($entry.account) and $entry.agent == "deny" and $entry.ids == nil and
-    contains(["tls", "ws-d2"], $entry.transport) and deep_eq(sort($entry.commands), $commands) and
+    contains(["tls", "ws-d2"], $entry.transport) and
+    (deep_eq(sort($entry.commands), $commands) or deep_eq(sort($entry.commands), $pair_commands)) and
     len(re_find($entry.note ?? "", "^mail-neighbour " .. $entry.transport .. " [0-9]{4}-[0-9]{2}-[0-9]{2}( [a-f0-9-]{36})?$")) == 1)
 end
 
@@ -158,7 +160,7 @@ fn startup_check($allows, $bin, $helper, $unshare=nil)
   require_ok(len(json_parse(trim($r.stdout))) == len($allows), "The private noded did not list every permanent allow")
 end
 
-fn for_chat($g) = $g.service == "maild" and all($commands, fn($c) = contains($g.commands ?? [], $c))
+fn for_chat($g, $needed=$pair_commands) = $g.service == "maild" and all($needed, fn($c) = contains($g.commands ?? [], $c))
 
 fn report_nodes($allows, $status, $row, $nodes, $started, $mtime)
   $grants = concat($allows, $status.runtime_allows, $status.standing_allows)
@@ -173,6 +175,17 @@ fn report_nodes($allows, $status, $row, $nodes, $started, $mtime)
     print($node .. " permanent " .. yes_no($permanent) .. ", loaded " .. yes_no($loaded) ..
       ", timed " .. (if len($until) == 0 then "no" else join($until, ", ") end) ..
       ", chat_neighbours " .. yes_no($chat) .. ", maild.nodes " .. json_encode($record))
+    $pairs_only = fn($g) = $g.node == $node and for_chat($g) and not for_chat($g, $commands)
+    $for_groups = fn($g) = $g.node == $node and for_chat($g, $commands)
+    $groups_permanent = any($allows, $for_groups)
+    $groups_loaded = any($status.standing_allows, $for_groups)
+    if any($allows, $pairs_only) or (not $permanent and any($chat_grants, $pairs_only) and
+      not any($chat_grants, $for_groups)) then
+      print($node .. " pairs only: remove, then add, for groups")
+    end
+    if $groups_permanent and not $groups_loaded and any($status.standing_allows, $pairs_only) then
+      print($node .. " needs a noded restart to load the grant for groups.")
+    end
     $missing = []
     if not $permanent then push($missing, "the config") end
     if not $loaded then push($missing, "loaded permanent allows") end
@@ -180,10 +193,13 @@ fn report_nodes($allows, $status, $row, $nodes, $started, $mtime)
     if not $chat then push($missing, "chat_neighbours") end
     if $record == nil then push($missing, "maild.nodes") end
     if len($missing) > 0 then print($node .. " is missing from " .. join($missing, ", ") .. ".") end
-    if $permanent and $chat and not $loaded and len($until) == 0 then
-      print("Chat with " .. $node .. " is off: its timed allow has ended and noded has not loaded the permanent one. Restart noded, or run add " .. $node .. " again.")
+    $active_loaded = if $groups_permanent then $groups_loaded else $loaded end
+    $active_until = if $groups_permanent then map(filter($status.runtime_allows, $for_groups), fn($g) = $g.expires_utc) else $until end
+    if $permanent and $chat and not $active_loaded and len($active_until) == 0 then
+      $unavailable = if $groups_permanent and (len($until) > 0 or $loaded) then "Groups with " .. $node .. " are off" else "Chat with " .. $node .. " is off" end
+      print($unavailable .. ": the timed allow has ended and noded has not loaded the permanent one. Restart noded, or run add " .. $node .. " again.")
     end
-    if $permanent and not $loaded and $started <= $mtime and any($until, fn($end) = date_parse($end) <= time() + 7 * 86400) then
+    if $permanent and not $active_loaded and $started <= $mtime and any($active_until, fn($end) = date_parse($end) <= time() + 7 * 86400) then
       print("Warning: " .. $node .. " has at most seven days left and noded has not started since the config was written.")
     end
   end
@@ -325,7 +341,7 @@ fn run_neighbour($action, $node, $opts, $path, $bin, $helper, $checkpoint=fn($st
     $checkpoint("add.maild")
     still_there($path, $entry, true, "Chat with " .. $node .. " works until its timed allow ends, but the permanent allow is missing. Run " .. $installed .. " add " .. $node .. " again")
     print("Added " .. $node .. " with account " .. $entry.account .. " over " .. $entry.transport .. ".")
-    if $loaded == nil then
+    if $loaded == nil or not for_chat($loaded, $entry.commands) then
       print("The allow in use ends at " .. to_string($ends) .. ". Restart noded before then: it loads the permanent allow when it starts.")
     end
     print("On " .. $node .. ": " .. $installed .. " add " .. $status.node .. " --account " .. $local_account .. " --transport " .. $entry.transport)
