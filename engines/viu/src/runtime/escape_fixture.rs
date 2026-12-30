@@ -519,30 +519,79 @@ fn page_change_releases_launcher_keyboard() {
     }
 }
 
-#[test]
-fn page_change_to_an_autofocus_page_keeps_the_keyboard() {
+fn mount_replacement(bar: &Bar) {
     let source = include_str!("../../../../share/scenes/launcher/scene.mix")
         .replace("name: launcher", "name: replacement")
         .replace("citizen: scene-launcher", "citizen: scene-replacement")
         .replace("search", "second_field");
+    bar.program
+        .state
+        .lock()
+        .unwrap()
+        .store
+        .request_mounted(
+            SceneCommand::Load,
+            &source,
+            &Value::Null,
+            Some(&SceneMount {
+                output: "test",
+                owner: "scenes",
+                accepted_at: 3,
+            }),
+        )
+        .unwrap();
+}
+
+fn keyboard_messages(bar: &mut Bar) -> Vec<(Key, bool)> {
+    let mut sent = Vec::new();
+    while let Ok(message) = bar.receive.try_recv() {
+        if let Outgoing::PanelKeyboard(key, ticket) = message {
+            sent.push((key, ticket.is_some()));
+        }
+    }
+    sent
+}
+
+#[test]
+fn a_page_mounted_after_its_hold_still_earns_the_keyboard() {
+    for mounted in [true, false] {
+        let mut bar = launcher();
+        let (key, _) = grant_launcher_keyboard(&mut bar);
+        activate_apps(&bar, "press");
+        bar.hold_with_autofocus(
+            "o_test",
+            "left",
+            "scene-replacement",
+            true,
+            Some("scene-topbar"),
+        );
+        bar.program.presentation(&bar.ctx, &bar.info);
+        assert!(
+            keyboard_messages(&mut bar).is_empty(),
+            "decided without the page"
+        );
+        if mounted {
+            mount_replacement(&bar);
+        } else {
+            let mut state = bar.program.state.lock().unwrap();
+            let Some(PanelAutofocus::Reveal(request)) = state.autofocus.get_mut(&key) else {
+                panic!("the request did not wait for the page");
+            };
+            request.deadline -= AUTOFOCUS_EVENT_AGE;
+        }
+        bar.program.presentation(&bar.ctx, &bar.info);
+        bar.program.state.lock().unwrap().started -= Duration::from_secs(1);
+        bar.program.presentation(&bar.ctx, &bar.info);
+        // A page that came asks; one that never came gives the keyboard back.
+        assert_eq!(keyboard_messages(&mut bar), [(key, mounted)]);
+    }
+}
+
+#[test]
+fn page_change_to_an_autofocus_page_keeps_the_keyboard() {
     for outcome in ["grant", "refuse", "expire"] {
         let mut bar = launcher();
-        bar.program
-            .state
-            .lock()
-            .unwrap()
-            .store
-            .request_mounted(
-                SceneCommand::Load,
-                &source,
-                &Value::Null,
-                Some(&SceneMount {
-                    output: "test",
-                    owner: "scenes",
-                    accepted_at: 3,
-                }),
-            )
-            .unwrap();
+        mount_replacement(&bar);
         let (key, first_ticket) = grant_launcher_keyboard(&mut bar);
         activate_apps(&bar, "press");
         bar.hold_with_autofocus(

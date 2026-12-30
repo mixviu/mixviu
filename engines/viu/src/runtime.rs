@@ -1514,16 +1514,22 @@ impl LayerProgram for Program {
         }
         let mut acquire = None;
         if let Some(PanelAutofocus::Reveal(request)) = state.autofocus.get(&key).copied() {
-            let has_field = content.as_ref().is_some_and(|(_, c)| {
-                state.holds.get(&key).and_then(|hold| hold.page.as_deref())
-                    == Some(mount::page_id(&c.tree).as_str())
-                    && view::autofocus(&c.tree).is_some()
-            });
-            if !has_field || request.deadline <= Instant::now() {
+            // None until the held page is mounted: it may still have a field.
+            let has_field = content
+                .as_ref()
+                .filter(|(_, c)| {
+                    state.holds.get(&key).and_then(|hold| hold.page.as_deref())
+                        == Some(mount::page_id(&c.tree).as_str())
+                })
+                .map(|(_, c)| view::autofocus(&c.tree).is_some());
+            let left = request.deadline.saturating_duration_since(Instant::now());
+            if has_field == Some(false) || left.is_zero() {
                 state.autofocus.remove(&key);
                 if request.release_on_failure {
                     state.release_panel_keyboard(&key);
                 }
+            } else if has_field.is_none() {
+                ctx.request_repaint_after(left);
             } else if snap.mapped && snap.visible_fraction == 1.0 && snap.target_fraction == 1.0 {
                 state
                     .autofocus
