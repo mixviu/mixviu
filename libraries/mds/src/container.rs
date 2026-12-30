@@ -1654,7 +1654,7 @@ fn allocate_seq_and_change(
     unread_delta: i64,
 ) -> Result<(Seq, ChangeToken)> {
     let row: Option<(i64, i64)> = tx
-        .query_row(
+        .prepare_cached(
             "UPDATE container SET \
                 next_seq      = next_seq + 1, \
                 change_seq    = change_seq + 1, \
@@ -1662,9 +1662,11 @@ fn allocate_seq_and_change(
                 unread_count  = unread_count + ?1 \
              WHERE id = ?2 \
              RETURNING (next_seq - 1) AS allocated_seq, change_seq",
-            params![unread_delta, container_id.0.to_string()],
-            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
         )
+        .map_err(|e| map_sql_err("prepare allocate_seq", e))?
+        .query_row(params![unread_delta, container_id.0.to_string()], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+        })
         .optional()
         .map_err(|e| map_sql_err("allocate_seq", e))?;
     let (seq, change_seq) =
@@ -1741,27 +1743,30 @@ fn allocate_set_change(
     )
     .map_err(|e| map_sql_err("set_state self-heal", e))?;
     let new_seq: i64 = tx
-        .query_row(
+        .prepare_cached(
             "UPDATE set_state SET set_change_seq = set_change_seq + 1 \
              WHERE set_id = ?1 RETURNING set_change_seq;",
-            params![set_id_str],
-            |r| r.get(0),
         )
+        .map_err(|e| map_sql_err("prepare set_change_seq", e))?
+        .query_row(params![set_id_str], |r| r.get(0))
         .map_err(|e| map_sql_err("allocate set_change_seq", e))?;
-    tx.execute(
+    // Set owners can project changes with triggers. Keep the compiled
+    // trigger programs with the insert across successive deliveries.
+    tx.prepare_cached(
         "INSERT INTO set_change \
          (set_change_seq, container_id, container_change_seq, item_id, kind, seq, changed_at) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7);",
-        params![
-            new_seq,
-            container_id.0.to_string(),
-            container_change_seq.0 as i64,
-            item_id.0.to_string(),
-            change_kind_to_sql(kind),
-            seq.0 as i64,
-            changed_at,
-        ],
     )
+    .map_err(|e| map_sql_err("prepare set_change", e))?
+    .execute(params![
+        new_seq,
+        container_id.0.to_string(),
+        container_change_seq.0 as i64,
+        item_id.0.to_string(),
+        change_kind_to_sql(kind),
+        seq.0 as i64,
+        changed_at,
+    ])
     .map_err(|e| map_sql_err("insert set_change", e))?;
     Ok(SetChangeToken(new_seq as u64))
 }
@@ -1961,20 +1966,21 @@ fn insert_membership(
                 .map_err(|e| Error::Other(format!("encode tags: {e}")))?,
         )
     };
-    tx.execute(
+    tx.prepare_cached(
         "INSERT INTO membership \
          (item_id, container_id, seq, change_seq, flags, tags, added_at) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![
-            item_id.0.to_string(),
-            container_id.0.to_string(),
-            seq.0 as i64,
-            change_seq.0 as i64,
-            flags.0 as i64,
-            tags_json,
-            added_at,
-        ],
     )
+    .map_err(|e| map_sql_err("prepare membership", e))?
+    .execute(params![
+        item_id.0.to_string(),
+        container_id.0.to_string(),
+        seq.0 as i64,
+        change_seq.0 as i64,
+        flags.0 as i64,
+        tags_json,
+        added_at,
+    ])
     .map_err(|e| map_sql_err("insert membership", e))?;
     insert_change_row(
         tx,
