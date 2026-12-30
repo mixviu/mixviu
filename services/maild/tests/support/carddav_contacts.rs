@@ -662,6 +662,72 @@ async fn inline_media_round_trips_between_versions_without_rewriting_the_picture
 }
 
 #[tokio::test]
+async fn phone_edits_keep_whole_client_cards_before_and_after_upgrade() {
+    const PHOTO: &str = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+    let shapes = [
+        ("apple", "3.0", "item1.EMAIL;type=pref:alice@example.com\r\nitem1.X-ABLabel:_$!<Home>!$_\r\nitem2.X-ABDATE:2000-01-01\r\nX-ABShowAs:COMPANY\r\nNOTE:One folded\r\n  line\r\n", "PHOTO;ENCODING=b;TYPE=GIF:"),
+        ("apple-group", "3.0", "X-ADDRESSBOOKSERVER-KIND:group\r\nX-ADDRESSBOOKSERVER-MEMBER:mailto:alice@example.com\r\n", "PHOTO;ENCODING=b;TYPE=GIF:"),
+        ("davx5-three", "3.0", "item1.EMAIL;TYPE=HOME:alice@example.com\r\nitem1.X-ABLabel:Friends\r\nX-ADDRESSBOOKSERVER-KIND:group\r\nX-ADDRESSBOOKSERVER-MEMBER:mailto:bob@example.com\r\n", "PHOTO;ENCODING=b:"),
+        ("davx5-four", "4.0", "item1.EMAIL;TYPE=home:alice@example.com\r\nitem1.X-ABLabel:Friends\r\nKIND:group\r\nMEMBER:mailto:bob@example.com\r\n", "PHOTO:data:image/gif;base64,"),
+        ("thunderbird", "4.0", "EMAIL;PREF=1:alice@example.com\r\nADR;TYPE=work:;;100 Waters Edge;Baytown;LA;30314;USA\r\nNOTE:One folded\r\n  line\r\n", "PHOTO:data:image/gif;base64,"),
+        ("google", "3.0", "item1.EMAIL;TYPE=INTERNET:alice@example.com\r\nitem1.X-ABLabel:_$!<Other>!$_\r\nORG:Example Co;Engineering\r\nCATEGORIES:My Contacts\r\n", "PHOTO;ENCODING=b;TYPE=GIF:"),
+    ];
+    for legacy in [false, true] {
+        let f = Fixture::new().await;
+        let b = book(&f).await;
+        let db = &f.built.app_state.db;
+        let cases: Vec<_> = shapes.iter().map(|(key, version, extra, photo)| {
+            let uid = format!("{key}-{legacy}");
+            let raw = format!("BEGIN:VCARD\r\nVERSION:{version}\r\nUID:{uid}\r\nFN:John Doe\r\nN:Doe;John;;;\r\nTEL;TYPE=CELL:111\r\n{extra}{photo}{PHOTO}\r\nEND:VCARD\r\n");
+            (uid, raw, *version)
+        }).collect();
+        if legacy {
+            let c = db.conn.lock().unwrap();
+            c.execute("DELETE FROM dav_contact_jmap_only WHERE change_id IN (0,-1)", []).unwrap();
+            for (uid, raw, _) in &cases {
+                let data = json!({
+                    "@type":"Card", "uid":uid, "name":{"full":"John Doe","components":[
+                        {"kind":"surname","value":"Doe"},{"kind":"given","value":"John"}
+                    ]}, "phones":{"default":{"number":"111"}}, "mix:rawVCard":raw
+                });
+                c.execute("INSERT INTO contacts(id,account_id,addressbook_id,uid,data,full_name,email,company) VALUES (?1,1,?2,?3,?4,'John Doe',?5,?6)",
+                    rusqlite::params![uuid::Uuid::new_v4().to_string(), b, uid, data.to_string(),
+                    raw.contains("EMAIL;").then_some("alice@example.com"), raw.contains("ORG:").then_some("Example Co")]).unwrap();
+            }
+        } else {
+            for (uid, raw, _) in &cases {
+                assert_eq!(put(&f, &url(&f, &b, uid), raw.clone()).await.status(), 201);
+            }
+        }
+        if legacy {
+            db.migrate().await.unwrap();
+        }
+        for (uid, raw, stored_version) in cases {
+            let endpoint = url(&f, &b, &uid);
+            let get_version = |version: &str| f.client.get(&endpoint)
+                .basic_auth("alice@example.com", Some("password"))
+                .header("Accept", format!("text/vcard; version={version}")).send();
+            let without_phone = |body: &str| body.split_inclusive('\n')
+                .filter(|line| !line.starts_with("TEL")).collect::<String>();
+            let mut old_number = "111";
+            for (version, next) in [("3.0", "222"), ("4.0", "333")] {
+                let response = get_version(version).await.unwrap().error_for_status().unwrap();
+                let tag = response.headers()["etag"].clone();
+                let view = response.text().await.unwrap();
+                assert!(view.contains(&format!("VERSION:{version}")), "{uid}: {view}");
+                let edit = view.replace(&format!(":{old_number}\r\n"), &format!(":{next}\r\n"));
+                assert_ne!(edit, view, "{uid}");
+                assert_eq!(put_matched(&f, &endpoint, &tag, edit).await.status(), 204, "{uid}");
+                let stored = get_version(stored_version).await.unwrap().text().await.unwrap();
+                assert_eq!(without_phone(&stored), without_phone(&raw), "{uid}");
+                assert!(stored.contains(&format!(":{next}\r\n")), "{uid}: {stored}");
+                old_number = next;
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn exact_etag_allows_deletions_from_either_vcard_view() {
     use davproto::vcard::{Version, convert_version, parse_vcf};
 

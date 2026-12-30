@@ -524,7 +524,46 @@ pub fn patch_dav_card(
     for name in ["FN", "N"] {
         patched = replace_view_lines(&patched, incoming, complete, 1, |line| line.name == name);
     }
-    Ok(apply_dav_types(&patched, incoming))
+    Ok(restore_line_bytes(raw, apply_dav_types(&patched, incoming)))
+}
+
+fn restore_line_bytes(raw: &str, patched: String) -> String {
+    if raw == patched {
+        return patched;
+    }
+    let ending = if raw.lines().next().is_some_and(|first| raw.get(first.len()..).is_some_and(|rest| rest.starts_with("\r\n"))) {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let mut originals: HashMap<_, VecDeque<_>> = HashMap::new();
+    let mut lines = raw.split_inclusive('\n').peekable();
+    let mut start = 0;
+    while let Some(first) = lines.next() {
+        let mut end = start + first.len();
+        while lines.peek().is_some_and(|line| line.starts_with([' ', '\t'])) {
+            end += lines.next().map_or(0, str::len);
+        }
+        let physical = &raw[start..end];
+        let logical = unfold(physical);
+        let key = logical.strip_suffix("\r\n").or_else(|| logical.strip_suffix('\n')).unwrap_or(&logical);
+        originals.entry(key.to_owned()).or_default().push_back(physical);
+        start = end;
+    }
+    let mut out = String::with_capacity(patched.len());
+    let mut lines = patched.lines().peekable();
+    while let Some(line) = lines.next() {
+        if let Some(physical) = originals.get_mut(line).and_then(VecDeque::pop_front) {
+            out.push_str(physical);
+            if !physical.ends_with('\n') && lines.peek().is_some() {
+                out.push_str(ending);
+            }
+        } else {
+            out.push_str(line);
+            out.push_str(ending);
+        }
+    }
+    out
 }
 
 fn apply_dav_types(stored: &str, incoming: &str) -> String {
@@ -1096,8 +1135,8 @@ mod tests {
                 .replace("PREF=1:1", "PREF=1:2")
                 .replace("PREF=1:Alt", "PREF=1:Other");
             let patched = patch_dav_card(raw, &old, &old, &edit, complete).unwrap();
-            assert!(patched.contains("X-FOO;TYPE=PREF:2\r\n"), "{patched}");
-            assert!(patched.contains("N;TYPE=PREF:Other;;;;\r\n"), "{patched}");
+            assert!(patched.contains("X-FOO;TYPE=PREF:2\n"), "{patched}");
+            assert!(patched.contains("N;TYPE=PREF:Other;;;;\n"), "{patched}");
             assert!(!patched.contains(";PREF=1"), "{patched}");
         }
     }
