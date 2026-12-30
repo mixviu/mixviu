@@ -1528,9 +1528,14 @@ impl LayerProgram for Program {
                 if request.release_on_failure {
                     state.release_panel_keyboard(&key);
                 }
-            } else if has_field.is_none() {
+            } else if has_field.is_none()
+                || !snap.mapped
+                || snap.visible_fraction != 1.0
+                || snap.target_fraction != 1.0
+            {
+                // Look again by the deadline, even if nothing else moves.
                 ctx.request_repaint_after(left);
-            } else if snap.mapped && snap.visible_fraction == 1.0 && snap.target_fraction == 1.0 {
+            } else {
                 state
                     .autofocus
                     .insert(key.clone(), PanelAutofocus::Requested(request));
