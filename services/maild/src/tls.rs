@@ -17,11 +17,27 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
+use anyhow::{Context, Result};
 use arc_swap::ArcSwap;
 use rustls::server::ServerConfig;
+use tokio::net::TcpStream;
+use tokio_rustls::{TlsAcceptor, server::TlsStream};
 
 pub use ::config::tls::sni::{SniCertResolver, TlsIdentity, pick_identity};
+
+const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
+
+pub(crate) async fn accept(
+    stream: TcpStream,
+    config: Arc<ServerConfig>,
+) -> Result<TlsStream<TcpStream>> {
+    let acceptor = TlsAcceptor::from(config);
+    Ok(tokio::time::timeout(TLS_HANDSHAKE_TIMEOUT, acceptor.accept(stream))
+        .await
+        .context("TLS handshake timed out")??)
+}
 
 /// Live-swappable TLS resolver slot. The Phase 5a `maild.tls.reload`
 /// command (commit-2) `store`s a freshly-built `Arc<SniCertResolver>`
