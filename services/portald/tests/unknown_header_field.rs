@@ -9,6 +9,10 @@ use zbus::{
     zvariant::{Endian, serialized::Context, serialized::Data},
 };
 
+/// The code of a header field that nothing uses. Not the next free one: `dbus-daemon` 1.16 hangs up
+/// on a 10 that holds a variant.
+const UNKNOWN: u8 = 200;
+
 /// A message under construction. Offsets count from its first byte, as alignment does.
 struct Bytes(Vec<u8>, Endian);
 
@@ -118,7 +122,7 @@ fn a_header_of_known_fields_is_received() {
 #[test]
 fn an_unknown_field_is_ignored_whatever_it_holds() {
     assert_received("byte", |m| {
-        m.field(10, "y");
+        m.field(UNKNOWN, "y");
         m.0.push(1);
     });
     assert_received("highest code, u64", |m| {
@@ -127,15 +131,15 @@ fn an_unknown_field_is_ignored_whatever_it_holds() {
         m.0.extend([1; 8]);
     });
     assert_received("string", |m| {
-        m.field(10, "s");
+        m.field(UNKNOWN, "s");
         m.string("ignored");
     });
     assert_received("signature", |m| {
-        m.field(10, "g");
+        m.field(UNKNOWN, "g");
         m.signature("a{sv}");
     });
     assert_received("structure", |m| {
-        m.field(10, "(yqs)");
+        m.field(UNKNOWN, "(yqs)");
         m.align(8);
         m.0.push(1);
         m.align(2);
@@ -143,7 +147,7 @@ fn an_unknown_field_is_ignored_whatever_it_holds() {
         m.string("three");
     });
     assert_received("array of structures, and a value after it", |m| {
-        m.field(10, "(a(yy)u)");
+        m.field(UNKNOWN, "(a(yy)u)");
         m.align(8);
         m.u32(10);
         m.align(8);
@@ -151,7 +155,7 @@ fn an_unknown_field_is_ignored_whatever_it_holds() {
         m.u32(5);
     });
     assert_received("dictionary with a variant value", |m| {
-        m.field(10, "a{yv}");
+        m.field(UNKNOWN, "a{yv}");
         m.u32(5);
         m.align(8);
         m.0.push(1);
@@ -159,12 +163,12 @@ fn an_unknown_field_is_ignored_whatever_it_holds() {
         m.0.push(2);
     });
     assert_received("empty array of u64, padded all the same", |m| {
-        m.field(10, "at");
+        m.field(UNKNOWN, "at");
         m.u32(0);
         m.align(8);
     });
     assert_received("dictionary whose value is an empty, padded array", |m| {
-        m.field(10, "a{sv}");
+        m.field(UNKNOWN, "a{sv}");
         m.u32(24);
         m.align(8);
         m.string("padding");
@@ -173,7 +177,7 @@ fn an_unknown_field_is_ignored_whatever_it_holds() {
         m.align(8);
     });
     assert_received("variant between other values", |m| {
-        m.field(10, "(yvu)");
+        m.field(UNKNOWN, "(yvu)");
         m.align(8);
         m.0.push(1);
         m.signature("s");
@@ -181,9 +185,9 @@ fn an_unknown_field_is_ignored_whatever_it_holds() {
         m.u32(3);
     });
     assert_received("two unknown fields", |m| {
-        m.field(10, "y");
+        m.field(UNKNOWN, "y");
         m.0.push(1);
-        m.field(11, "u");
+        m.field(UNKNOWN + 1, "u");
         m.u32(2);
     });
 }
@@ -192,7 +196,7 @@ fn an_unknown_field_is_ignored_whatever_it_holds() {
 #[test]
 fn an_unknown_field_that_cannot_be_decoded_is_ignored() {
     assert_received("a file descriptor that didn't come", |m| {
-        m.field(10, "h");
+        m.field(UNKNOWN, "h");
         m.u32(3);
     });
 }
@@ -206,7 +210,7 @@ fn variants_nested_far_past_the_limit_are_refused_or_ignored() {
 
 /// An unknown field that holds `count` variants, each in the one before it.
 fn nested_variants(m: &mut Bytes, count: usize) {
-    m.field(10, "v");
+    m.field(UNKNOWN, "v");
     for _ in 1..count {
         m.signature("v");
     }
@@ -233,7 +237,7 @@ fn a_malformed_header_is_still_an_error() {
 
     // An unknown field first, then a known one of the wrong type.
     let wrong = call(Endian::Little, 0, |m| {
-        m.field(10, "y");
+        m.field(UNKNOWN, "y");
         m.0.push(1);
         m.field(6, "u");
         m.u32(1);
@@ -242,7 +246,7 @@ fn a_malformed_header_is_still_an_error() {
 
     // An unknown field whose string claims to run past the header.
     let long = call(Endian::Little, 0, |m| {
-        m.field(10, "s");
+        m.field(UNKNOWN, "s");
         m.u32(u32::MAX);
     });
     assert!(receive(long, Endian::Little).is_err());
@@ -257,10 +261,10 @@ fn a_variant_signature_must_be_one_complete_type() {
                 for nested in [false, true] {
                     let bytes = message(endian, 0, |m| {
                         if nested {
-                            m.field(10, "v");
+                            m.field(UNKNOWN, "v");
                             m.signature(signature);
                         } else {
-                            m.field(10, signature);
+                            m.field(UNKNOWN, signature);
                         }
                         match signature {
                             "yy" => m.0.extend([1, 2]),
@@ -292,7 +296,7 @@ fn a_variant_signature_must_be_one_complete_type() {
 #[test]
 fn a_malformed_variant_in_an_array_does_no_harm() {
     assert_refused_or_received("variant without a type", |m| {
-        m.field(10, "av");
+        m.field(UNKNOWN, "av");
         m.u32(2);
         m.signature("");
     });
@@ -302,13 +306,13 @@ fn a_malformed_variant_in_an_array_does_no_harm() {
 fn an_unknown_field_can_nest_as_deep_as_the_specification_allows() {
     let arrays = |depth: usize| {
         move |m: &mut Bytes| {
-            m.field(10, &format!("{}y", "a".repeat(depth)));
+            m.field(UNKNOWN, &format!("{}y", "a".repeat(depth)));
             m.u32(0);
         }
     };
     let structures = |depth: usize| {
         move |m: &mut Bytes| {
-            m.field(10, &format!("{}y{}", "(".repeat(depth), ")".repeat(depth)));
+            m.field(UNKNOWN, &format!("{}y{}", "(".repeat(depth), ")".repeat(depth)));
             m.align(8);
             m.0.push(1);
         }
@@ -330,7 +334,7 @@ fn repeated_known_fields_keep_the_last_value() {
                 m.field(3, "s");
                 m.string("Earlier");
             }
-            m.field(10, "y");
+            m.field(UNKNOWN, "y");
             m.0.push(1);
             m.field(3, "s");
             m.string("Last");
@@ -348,7 +352,7 @@ fn an_invalid_known_field_cannot_be_overwritten() {
             m.u32(1);
             m.field(3, "s");
             m.string("Last");
-            m.field(10, "y");
+            m.field(UNKNOWN, "y");
             m.0.push(1);
         });
         assert!(receive(bytes, endian).is_err());
@@ -367,7 +371,7 @@ async fn receive_with_buffered_fd(count: u32) -> (zbus::Result<Message>, usize) 
     impl ReadHalf for Buffered {}
 
     let mut bytes = call(Endian::Little, 0, |m| {
-        m.field(10, "y");
+        m.field(UNKNOWN, "y");
         m.0.push(1);
         m.field(9, "u");
         m.u32(count);
@@ -487,12 +491,12 @@ async fn assert_connection_survives(address: &str) {
     }
     for depth in [31, 32, 33, 34, 64, 65, 100] {
         let arrays = move |m: &mut Bytes| {
-            m.field(10, &format!("{}y", "a".repeat(depth)));
+            m.field(UNKNOWN, &format!("{}y", "a".repeat(depth)));
             m.u32(0);
         };
         cases.push((format!("{depth} arrays"), Box::new(arrays)));
         let structures = move |m: &mut Bytes| {
-            m.field(10, &format!("{}y{}", "(".repeat(depth), ")".repeat(depth)));
+            m.field(UNKNOWN, &format!("{}y{}", "(".repeat(depth), ")".repeat(depth)));
             m.align(8);
             m.0.push(1);
         };
@@ -500,14 +504,14 @@ async fn assert_connection_survives(address: &str) {
     }
     for signature in ["", ")", "yy", "(y", "y)", "a", "()", "{yy}", "a{vy}", "z"] {
         let malformed = move |m: &mut Bytes| {
-            m.field(10, signature);
+            m.field(UNKNOWN, signature);
             m.align(8);
             m.0.extend([0; 8]);
         };
         cases.push((format!("signature {signature:?}"), Box::new(malformed)));
     }
     let untyped = |m: &mut Bytes| {
-        m.field(10, "av");
+        m.field(UNKNOWN, "av");
         m.u32(2);
         m.signature("");
     };
