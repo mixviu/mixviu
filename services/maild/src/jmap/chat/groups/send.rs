@@ -188,7 +188,12 @@ impl Home {
                 return Err(Refusal::InvalidGroup.into());
             }
             let existing = existing.to_string();
-            if let Some(pair) = self.store.chat(account, &existing)? {
+            // Promotion to a group accepts only mailbox pairs.
+            if let Some(pair) = self
+                .store
+                .chat(account, &existing)?
+                .filter(|pair| pair.addresses == PairAddresses::default())
+            {
                 let add = args
                     .add
                     .filter(|v| !v.is_empty())
@@ -293,6 +298,7 @@ impl Home {
             id: id.clone(),
             peer_key: String::new(),
             topic,
+            addresses: Default::default(),
         };
         let raw = message(&chat, &stamp, &args.text, &to.people, last, files)?;
         if raw.len() > self.store.max_message_size {

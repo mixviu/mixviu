@@ -2,7 +2,7 @@
 
 use super::{view::*, *};
 use serde_json::{Map, Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
 #[derive(Serialize)]
@@ -17,6 +17,7 @@ pub(crate) struct PeerSummary {
 pub(crate) const PEER_LOOKUPS: usize = 8;
 
 pub(crate) struct MixedQuery {
+    pub person: Option<BTreeSet<String>>,
     pub inbox: Option<ContainerId>,
     pub text: Option<String>,
     pub sort: EmailSort,
@@ -72,6 +73,68 @@ fn chat_hits(db: &rusqlite::Connection, term: &str) -> mds::Result<HashMap<Strin
     .map_err(sql)?
     .collect::<rusqlite::Result<HashMap<_, _>>>()
     .map_err(sql)
+}
+
+const CONTACT_MAIL: &str = "SELECT DISTINCT item_id FROM mail_addresses
+     WHERE visible AND email IN (SELECT value FROM json_each(?1))";
+
+#[derive(Default)]
+struct ContactHits {
+    mail: HashSet<String>,
+    chats: HashMap<String, i64>,
+}
+
+fn contact_hits(
+    db: &rusqlite::Connection,
+    scope: &str,
+    term: &str,
+    marked: bool,
+    mode: MixedMode,
+) -> mds::Result<ContactHits> {
+    if term.is_empty() {
+        return Ok(ContactHits::default());
+    }
+    let mut sources = Vec::new();
+    if mode != MixedMode::Chats {
+        let exclude = if marked {
+            "WHERE NOT EXISTS(SELECT 1 FROM mail_chat_lines l WHERE l.item_id=m.item_id)"
+        } else {
+            ""
+        };
+        sources.push(format!(
+            "SELECT item_id,NULL,NULL FROM ({CONTACT_MAIL}) m {exclude}"
+        ));
+    }
+    if marked && mode != MixedMode::Mail {
+        sources.push(format!(
+            "SELECT l.item_id,l.chat_id,l.seq FROM mail_chat_lines l WHERE {VISIBLE}"
+        ));
+    }
+    if sources.is_empty() {
+        return Ok(ContactHits::default());
+    }
+
+    // Search once and retain only hits that can appear on the page.
+    let eligible = sources.join(" UNION ALL ");
+    let mut stmt = db
+        .prepare_cached(&format!(
+            "WITH eligible(item_id,chat_id,seq) AS MATERIALIZED ({eligible})
+             SELECT e.item_id,e.chat_id,e.seq FROM mail_search
+             JOIN eligible e USING(item_id) WHERE mail_search MATCH ?2"
+        ))
+        .map_err(sql)?;
+    let mut rows = stmt.query(params![scope, term]).map_err(sql)?;
+    let mut hits = ContactHits::default();
+    while let Some(row) = rows.next().map_err(sql)? {
+        if let Some(chat_id) = row.get::<_, Option<String>>(1).map_err(sql)? {
+            let seq = row.get(2).map_err(sql)?;
+            let latest = hits.chats.entry(chat_id).or_insert(seq);
+            *latest = (*latest).max(seq);
+        } else {
+            hits.mail.insert(row.get(0).map_err(sql)?);
+        }
+    }
+    Ok(hits)
 }
 
 impl SqliteMailStore {
@@ -139,27 +202,57 @@ impl SqliteMailStore {
             let term = query.text.as_deref().map(mds::container::fts_match_expr);
             let mut candidates = Vec::new();
             let mut peer_state = std::collections::hash_map::DefaultHasher::new();
-            if marked {
-                let mut matches = if query.mode == MixedMode::Mail {
-                    None
-                } else {
-                    term.as_deref().map(|term| chat_hits(&db,term)).transpose()?
-                };
+            let headers = if marked {
                 let mut stmt = db.prepare_cached(
-                    "SELECT chat_id,CASE WHEN kind='group' THEN ':'||chat_id ELSE peer_key END,topic,newest_seq FROM mail_chats
+                    "SELECT chat_id,CASE WHEN kind='group' THEN ':'||chat_id ELSE peer_key END,
+                            topic,newest_seq,peer_address FROM mail_chats
                      WHERE archived_seq=0 OR last_seq>archived_seq ORDER BY chat_id",
                 ).map_err(sql)?;
                 let headers = stmt.query_map([], |r| Ok((
-                    r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,i64>(3)?,
+                    r.get::<_,String>(0)?,mailbox_key(r.get(1)?),r.get::<_,String>(2)?,r.get::<_,i64>(3)?,
+                    r.get::<_,Option<String>>(4)?,
                 ))).map_err(sql)?.collect::<rusqlite::Result<Vec<_>>>().map_err(sql)?;
-                if headers.iter().any(|(_,key,_,_)| !asked.contains(key)) {
-                    return Ok(Err(headers.into_iter().map(|(_,key,_,_)| key).collect()));
+                headers
+            } else {
+                Vec::new()
+            };
+            if headers.iter().any(|(_,key,_,_,alias)| alias.is_none() && !asked.contains(key)) {
+                return Ok(Err(headers.into_iter().filter_map(|(_,key,_,_,alias)| alias.is_none().then_some(key)).collect()));
+            }
+            let multiple = query.person.as_ref().is_some_and(|p| p.len() > 1);
+            let (scope,mail_source,mail_where) = match &query.person {
+                Some(person) => {
+                    let available = addresses::available(&db)?;
+                    if multiple {
+                        let scope = if available {
+                            Some(serde_json::to_string(person).map_err(|err| mds::Error::Other(err.to_string()))?)
+                        } else {
+                            None
+                        };
+                        (scope,format!("({CONTACT_MAIL}) m"),String::from("1"))
+                    } else {
+                        (person.first().filter(|_| available).cloned(),
+                         "mail_addresses m".into(), String::from("m.email=?1 AND m.visible"))
+                    }
                 }
-                for (chat_id,peer_key,topic,newest) in headers {
-                    let peer = peer_map.get(&peer_key);
+                None => (inbox,"membership m".into(),String::from("m.container_id=?1")),
+            };
+            let scoped_hits = match (multiple,scope.as_deref(),term.as_deref()) {
+                (true,Some(scope),Some(term)) => Some(contact_hits(&db,scope,term,marked,query.mode)?),
+                _ => None,
+            };
+            let (mail_hits,mut matches) = match scoped_hits {
+                Some(hits) => (Some(hits.mail),(query.mode != MixedMode::Mail).then_some(hits.chats)),
+                None if marked && query.mode != MixedMode::Mail =>
+                    (None,term.as_deref().map(|term| chat_hits(&db,term)).transpose()?),
+                None => (None,None),
+            };
+            if marked {
+                for (chat_id,peer_key,topic,newest,alias) in headers {
+                    let peer = if alias.is_none() { peer_map.get(&peer_key) } else { None };
                     // A folder-wide action compares the state across views.
                     peer_key.hash(&mut peer_state);
-                    peer.map(|p| &p.email).hash(&mut peer_state);
+                    alias.as_ref().or_else(|| peer.map(|p| &p.email)).hash(&mut peer_state);
                     if let Some(group)=peer.and_then(|p|p.group.as_ref()){
                         group.hash(&mut peer_state);
                         if let (Some(text),Some(hits))=(&query.text,&mut matches) {
@@ -173,26 +266,43 @@ impl SqliteMailStore {
                     let match_seq = matches.as_ref().and_then(|hits| hits.get(&chat_id)).copied();
                     if matches.is_some() && match_seq.is_none() { continue; }
                     if let Some((id,seq,at)) = newest_visible(&db,&chat_id,newest)? {
-                        let previous_address = if peer.is_none() { historical_address(&db,&id)? } else { None };
+                        let previous_address = match alias {
+                            Some(alias) => Some(alias),
+                            None if peer.is_none() => historical_address(&db,&id)?,
+                            None => None,
+                        };
                         let sender = peer.map(|p| p.email.as_str()).or(previous_address.as_deref())
                             .unwrap_or_default().to_ascii_lowercase();
+                        if let Some(person) = &query.person {
+                            let included = match peer.and_then(|p| p.group.as_ref()) {
+                                Some(group) => group["left"] == false &&
+                                    group["members"].as_array().is_some_and(|members| members.iter().any(|m|
+                                        m["me"] == false && m["email"].as_str().is_some_and(|s| person.contains(&s.to_lowercase())))),
+                                None => person.contains(&sender.to_lowercase()),
+                            };
+                            if !included { continue; }
+                        }
                         let subject = if topic.is_empty() { sender.clone() } else { topic.to_ascii_lowercase() };
                         candidates.push(Candidate { id,chat_id,peer_key,subject,sender,seq,at,match_seq,previous_address });
                     }
                 }
             }
-
-            let mut mail_where = String::from("m.container_id=?1");
+            let (scope,mail_source,mut mail_where,mail_term) = if let Some(hits) = mail_hits {
+                let scope = serde_json::to_string(&hits).map_err(|err| mds::Error::Other(err.to_string()))?;
+                (Some(scope),"(SELECT value item_id FROM json_each(?1)) m".into(),String::from("1"),None)
+            } else {
+                (scope,mail_source,mail_where,term.as_deref())
+            };
             if marked { mail_where.push_str(" AND NOT EXISTS(SELECT 1 FROM mail_chat_lines l WHERE l.item_id=m.item_id)"); }
-            match term.as_deref() {
+            match mail_term {
                 Some("") => mail_where.push_str(" AND 0"),
                 Some(_) => mail_where.push_str(" AND m.item_id IN (SELECT item_id FROM mail_search WHERE mail_search MATCH ?2)"),
                 None => {}
             }
-            let mail_total: i64 = if query.mode == MixedMode::Chats || inbox.is_none() { 0 } else {
-                db.prepare_cached(&format!("SELECT COUNT(*) FROM membership m WHERE {mail_where}"))
+            let mail_total: i64 = if query.mode == MixedMode::Chats || scope.is_none() { 0 } else {
+                db.prepare_cached(&format!("SELECT COUNT(*) FROM {mail_source} WHERE {mail_where}"))
                     .map_err(sql)?.query_row(
-                        rusqlite::params_from_iter([inbox.as_deref(),term.as_deref()].into_iter().take(if term.as_ref().is_some_and(|t| !t.is_empty()) {2} else {1})),
+                        rusqlite::params_from_iter([scope.as_deref(),mail_term].into_iter().take(if mail_term.is_some_and(|t| !t.is_empty()) {2} else {1})),
                         |r| r.get(0),
                     ).map_err(sql)?
             };
@@ -211,7 +321,7 @@ impl SqliteMailStore {
                 _ => "''",
             };
             let mail_sql = if mail_total == 0 { String::new() } else {
-                format!("UNION ALL SELECT i.id,i.received_at,{key},NULL FROM membership m
+                format!("UNION ALL SELECT i.id,i.received_at,{key},NULL FROM {mail_source}
                     JOIN item i ON i.id=m.item_id {envelope} WHERE {mail_where}")
             };
             let values = serde_json::to_string(&candidates).map_err(|err| mds::Error::Other(err.to_string()))?;
@@ -221,7 +331,7 @@ impl SqliteMailStore {
                    {mail_sql}
                  ) ORDER BY {order} LIMIT ?4 OFFSET ?5"
             )).map_err(sql)?;
-            let page = stmt.query_map(params![inbox,term,values,query.opts.limit,query.opts.offset], |r| {
+            let page = stmt.query_map(params![scope,term,values,query.opts.limit,query.opts.offset], |r| {
                 Ok((r.get::<_,String>(0)?,r.get::<_,Option<i64>>(1)?))
             }).map_err(sql)?;
             let mut ids = Vec::new();
@@ -231,7 +341,7 @@ impl SqliteMailStore {
                 if let Some(n) = ordinal {
                     let c = &candidates[n as usize];
                     if let Some(mut row) = chat_row(&db,&c.chat_id,Some((c.seq,c.at)),c.match_seq,false)? {
-                        let peer = peer_map.get(&c.peer_key);
+                        let peer = if row.addresses.theirs.is_none() { peer_map.get(&c.peer_key) } else { None };
                         row.row["peer"] = json!({
                             "email":peer.map(|p| &p.email).or(c.previous_address.as_ref()),
                             "name":peer.and_then(|p| p.name.as_ref())
