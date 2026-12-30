@@ -160,7 +160,7 @@ fn startup_check($allows, $bin, $helper, $unshare=nil)
   require_ok(len(json_parse(trim($r.stdout))) == len($allows), "The private noded did not list every permanent allow")
 end
 
-fn for_chat($g) = $g.service == "maild" and all($pair_commands, fn($c) = contains($g.commands ?? [], $c))
+fn for_chat($g, $needed=$pair_commands) = $g.service == "maild" and all($needed, fn($c) = contains($g.commands ?? [], $c))
 
 fn report_nodes($allows, $status, $row, $nodes, $started, $mtime)
   $grants = concat($allows, $status.runtime_allows, $status.standing_allows)
@@ -175,6 +175,11 @@ fn report_nodes($allows, $status, $row, $nodes, $started, $mtime)
     print($node .. " permanent " .. yes_no($permanent) .. ", loaded " .. yes_no($loaded) ..
       ", timed " .. (if len($until) == 0 then "no" else join($until, ", ") end) ..
       ", chat_neighbours " .. yes_no($chat) .. ", maild.nodes " .. json_encode($record))
+    $pairs_only = fn($g) = $g.node == $node and for_chat($g) and not for_chat($g, $commands)
+    if any($allows, $pairs_only) or (not $permanent and any($chat_grants, $pairs_only) and
+      not any($chat_grants, fn($g) = $g.node == $node and for_chat($g, $commands))) then
+      print($node .. " pairs only: remove, then add, for groups")
+    end
     $missing = []
     if not $permanent then push($missing, "the config") end
     if not $loaded then push($missing, "loaded permanent allows") end
