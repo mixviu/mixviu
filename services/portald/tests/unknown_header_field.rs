@@ -408,18 +408,19 @@ fn send_as_is(path: &str, bytes: &[u8]) {
         time::Duration,
     };
 
-    const DONE: &str = "org.example.UnknownHeaderFieldDone";
-    let to_bus = |member: &str| {
+    fn to_bus(member: &str) -> zbus::message::Builder<'_> {
         Message::method_call("/org/freedesktop/DBus", member)
             .unwrap()
             .destination("org.freedesktop.DBus")
             .unwrap()
             .interface("org.freedesktop.DBus")
             .unwrap()
-    };
+    }
+    // Another run of this test may be on the same bus.
+    let mark = format!("org.example.Done{}", std::process::id());
     let hello = to_bus("Hello").build(&()).unwrap();
     // The bus tells the owner of a name about it, so the name in the input marks the end.
-    let done = to_bus("RequestName").build(&(DONE, 0u32)).unwrap();
+    let done = to_bus("RequestName").build(&(mark.as_str(), 0u32)).unwrap();
 
     let mut socket = UnixStream::connect(path).unwrap();
     socket
@@ -435,7 +436,7 @@ fn send_as_is(path: &str, bytes: &[u8]) {
 
     let mut input: Vec<u8> = Vec::new();
     let mut chunk = [0; 4096];
-    while !input.windows(DONE.len()).any(|w| w == DONE.as_bytes()) {
+    while !input.windows(mark.len()).any(|w| w == mark.as_bytes()) {
         match socket.read(&mut chunk) {
             Ok(0) => return,
             Ok(len) => input.extend(&chunk[..len]),
