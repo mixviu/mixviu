@@ -177,7 +177,7 @@ pub fn schema() -> PropertySchema {
         FieldSchema {
             name: "chat".into(),
             ty: FieldType::Bool,
-            default: None,
+            default: Some(PropValue::Bool(true)),
             secret: false,
             help: "Whether this mailbox can use chat (defaults to yes)".into(),
             since: None,

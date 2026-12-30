@@ -34,10 +34,10 @@ pub(in crate::jmap) async fn people(
         let conn = conn.lock().map_err(|_| anyhow!("account DB lock poisoned"))?;
         Ok(conn
             .prepare_cached(
-                "SELECT lower(email) FROM accounts WHERE NOT chat
+                "SELECT email FROM accounts WHERE NOT chat
                  UNION SELECT address FROM chat_people WHERE last_answer='unavailable'",
             )?
-            .query_map([], |row| row.get::<_, String>(0))?
+            .query_map([], |row| Ok(row.get::<_, String>(0)?.to_lowercase()))?
             .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?)
     })
     .await??;
@@ -51,9 +51,11 @@ pub(in crate::jmap) async fn people(
         }
         if has_hidden_mailboxes
             && let Some(target) = aliases::chat_target(aliases_store.as_ref(), &address).await?
-            && address_spellings(&target).iter().any(|target| hidden.contains(target))
+            && hidden.contains(&target.to_lowercase())
+            && person(db, aliases, &address).await?
+                .is_some_and(|p| p.mailbox.access == ChatAccess::Off)
         {
-            hidden.insert(address);
+            hidden.insert(address.to_lowercase());
         }
     }
     let store = store.clone();

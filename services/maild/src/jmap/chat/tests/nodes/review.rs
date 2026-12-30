@@ -95,7 +95,17 @@ async fn policy_repairs_without_new_lines() -> Result<()> {
 async fn chat_off_is_unavailable_to_a_peer_without_the_local_hint() -> Result<()> {
     let (a, b, _root) = pair().await?;
     let id = a.send("a", &start(B, "first")).await?["chatId"].clone();
-    b.db().execute("UPDATE accounts SET chat=0 WHERE email=?1", [B])?;
+    let set_chat = |enabled| async {
+        let mut headers = [("namespace".into(), "accounts".into()), ("key".into(), B.into())].into();
+        let account = b.client().call_with_headers("maild", "maild.props.get", &headers, "").await?;
+        headers.insert("if_version".into(), account["version"].to_string());
+        headers.insert("merge".into(), "patch".into());
+        b.client().call_with_headers(
+            "maild", "maild.props.set", &headers, &json!({"chat":enabled}).to_string()
+        ).await?;
+        Ok::<_, anyhow::Error>(())
+    };
+    set_chat(false).await?;
     let lookup = a.api("a", "Chat/lookup", json!({"to":B})).await?;
     let unknown = a.api("a", "Chat/lookup", json!({"to":"nobody@beta.example.com"})).await?;
     assert_eq!(lookup, unknown);
@@ -106,7 +116,7 @@ async fn chat_off_is_unavailable_to_a_peer_without_the_local_hint() -> Result<()
     assert_eq!(stopped["state"], "failed");
     assert_eq!(stopped["reason"]["code"], "unavailable");
     assert!(stopped["reason"]["hint"].is_null());
-    b.db().execute("UPDATE accounts SET chat=1 WHERE email=?1", [B])?;
+    set_chat(true).await?;
     a.send("a", &say(&id, "back on")).await?;
     let lines = b.lines("b", &id).await?;
     assert_eq!(lines.len(), 2);
