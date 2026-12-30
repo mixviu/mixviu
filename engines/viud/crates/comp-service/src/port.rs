@@ -1007,7 +1007,9 @@ trait WorkerClient: Send + Sync + 'static {
     fn close(&self) -> WorkerFuture<'_, ()>;
     /// Subscribe once; the supervised client replays it on every reconnect.
     fn subscribe_topic<'a>(&'a self, topic: &'a str) -> WorkerFuture<'a, Result<(), String>>;
-    /// A request nobody waits on (`type: request`, no reply read).
+    /// A request nobody waits on (`type: request`, no reply read). It carries
+    /// an id all the same: a receiver takes one without an id for an event,
+    /// whose handler has no caller to answer.
     fn send<'a>(
         &'a self,
         to: &'a str,
@@ -1098,7 +1100,13 @@ impl WorkerClient for SupervisedClient {
         body: Value,
     ) -> WorkerFuture<'a, Result<(), String>> {
         Box::pin(async move {
-            SupervisedClient::send(self, to, command, body)
+            // Plain `send` puts no id on it; this one does.
+            let body = if body.is_null() {
+                String::new()
+            } else {
+                body.to_string()
+            };
+            SupervisedClient::send_with_headers(self, to, command, &BTreeMap::new(), &body)
                 .await
                 .map_err(|error| error.to_string())
         })
