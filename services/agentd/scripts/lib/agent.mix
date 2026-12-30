@@ -28,7 +28,12 @@ end
 -- Configuration ------------------------------------------------------------
 
 -- conf: {agents: {NAME: {argv: [..], roots: [..], policy?, permission_timeout_s?,
---   env?: {K: V}, mode?: string, close_on_done?: bool}}, max_live?, log_keep_days?}.
+--   env?: {K: V}, mode?: string, close_on_done?: bool, mcp?: {argv: [..]}}},
+--   max_live?, log_keep_days?}.
+--   mcp replaces mix-mcp as the session's tool server, for an agent that is to
+--   have fewer tools than the whole Bus. It gets the same environment. agentd then
+--   serves the agent no files and no terminals, and attaches no other tool server;
+--   the program's own tools are its argv's business.
 --   close_on_done is listed only; its behaviour comes later. Returns the normalised conf
 --   or raises USAGE.
 $CODEX = require("driver_codex.mix")
@@ -66,6 +71,12 @@ fn check_conf($conf)
     end
     if $a.mode != nil and type($a.mode) != "string" then _usage("agent " .. $name .. " mode must be a string") end
     if $a.close_on_done != nil and type($a.close_on_done) != "bool" then _usage("agent " .. $name .. " close_on_done must be a bool") end
+    if $a.mcp != nil then
+      if (type($a.mcp) != "map" or len(filter(keys($a.mcp), fn($k) = $k != "argv")) > 0 or type($a.mcp.argv) != "list" or len($a.mcp.argv) == 0 or
+        len(filter($a.mcp.argv, fn($v) = type($v) != "string")) > 0 or not starts_with($a.mcp.argv[0], "/")) then
+        _usage("agent " .. $name .. " mcp must be {argv: [\"/absolute/program\", ...]}")
+      end
+    end
     -- driver: how agentd talks to the program. acp (default) speaks ACP on
     -- stdio; claude and codex are the native binaries (stream-JSON and
     -- app-server), translated to ACP at the pipe by lib/driver_<name>.mix.
@@ -75,7 +86,7 @@ fn check_conf($conf)
       _usage("agent " .. $name .. " mode " .. to_string($a.mode) .. " is not a codex mode (read-only, auto, full-access)")
     end
     $out.agents[$name] = {argv: $a.argv, roots: $roots, policy: $policy, permission_timeout_s: $timeout, env: $env,
-      env_file: $a.env_file, mode: $a.mode, close_on_done: $a.close_on_done ?? false, driver: $driver}
+      env_file: $a.env_file, mode: $a.mode, close_on_done: $a.close_on_done ?? false, driver: $driver, mcp: $a.mcp}
   end
   return $out
 end
@@ -509,11 +520,12 @@ fn _frame($id, $method, $params)
   return json_encode($f) .. "\n"
 end
 
-fn initialize_frame($id)
+-- $own_tools: the agent has its own tool server, so agentd offers it nothing besides.
+fn initialize_frame($id, $own_tools = false)
   return _frame($id, "initialize", {
     protocolVersion: $PROTOCOL_VERSION,
     -- fs/* inside the session's directories; terminal/* on pipes (headless).
-    clientCapabilities: {fs: {readTextFile: true, writeTextFile: true}, terminal: true},
+    clientCapabilities: {fs: {readTextFile: not $own_tools, writeTextFile: not $own_tools}, terminal: not $own_tools},
     clientInfo: {name: "mix-agentd", version: "0.1.0"}})
 end
 
@@ -529,10 +541,12 @@ fn bus_env_names()
   return $BUS_ENV_NAMES
 end
 
--- The mix-mcp entry every session gets: the bridge registers on the Bus
--- as mcp-s-<session>-..., so agentd can recognise its agents calling back.
+-- The tool server every session gets, mix-mcp unless the conf names another:
+-- it registers on the Bus as mcp-s-<session>-..., so agentd can recognise its
+-- agents calling back.
 -- $bus_env: {NAME: value} of the set $BUS_ENV_NAMES from agentd's own env.
-fn mcp_entry($mcp_bin, $session, $bus_env)
+-- $mcp_argv: the tool server's program and arguments.
+fn mcp_entry($mcp_argv, $session, $bus_env)
   -- mix-mcp takes its Bus name from MIX_AGENT_SESSION; MIX_AGENTD_SESSION marks
   -- the process as one of agentd's.
   $env = [{name: "MIX_AGENTD_SESSION", value: $session}, {name: "MIX_AGENT_SESSION", value: $session}]
@@ -541,7 +555,7 @@ fn mcp_entry($mcp_bin, $session, $bus_env)
       $env = concat($env, [{name: $n, value: $bus_env[$n]}])
     end
   end
-  return {name: "mix", command: $mcp_bin, args: [], env: $env}
+  return {name: "mix", command: $mcp_argv[0], args: slice($mcp_argv, 1), env: $env}
 end
 
 -- How a logged session can come back, from what its agent advertised at

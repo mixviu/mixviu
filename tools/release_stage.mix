@@ -79,8 +79,8 @@ try
     end
   end
   -- The per-host units take their state directories from this one file. The
-  -- server gets the rows of root and of the accounts its units create.
-  $accounts = concat(["root"], map(glob($server .. "/share/mixviu/units/*.sysusers.conf"), fn($c) = split(basename($c), ".")[0]))
+  -- server gets the rows of root and of the users and groups its units create.
+  $accounts = $layout_rows.accounts(map(glob($server .. "/share/mixviu/units/*.sysusers.conf"), fn($c) = read_file($c)))
   mkdir($server .. "/share/layout", {parents:true})
   write_file($server .. "/share/layout/host.tmpfiles.conf", $layout_rows.rows(read_file("share/layout/host.tmpfiles.conf"), $accounts))
   place($indexd, "services/indexd/examples/config.conf.mix", "share/indexd/examples/config.conf.mix")

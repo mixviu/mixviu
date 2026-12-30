@@ -1,0 +1,780 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! Email/set chat creation and local delivery.
+
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use anyhow::{Result, anyhow};
+use mail_builder::{MessageBuilder, headers::content_type::ContentType, mime::MimePart};
+use mds::{Flags, Mds, Tags};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::Deserialize;
+use serde_json::Value;
+use uuid::Uuid;
+
+use super::{email, types::SetError};
+use crate::{
+    db::Db,
+    files::{self, FileError},
+    mailstore::{
+        EmailImport, MailStore, SqliteMailStore, account_id_to_setid,
+        chat::{Chat, Line, LineState, Refusal, StoredLine},
+        files::{ChatFile, RECORD_TYPE, record},
+    },
+    props::domains,
+};
+
+mod groups;
+pub(super) use groups::LIMIT as GROUP_MEMBERS;
+pub(crate) use groups::peer;
+pub(crate) use groups::{Queues, resume};
+mod methods;
+pub(super) use methods::{call, mixed_query};
+
+pub(super) const PROPERTY: &str = "https://mixviu.ai/jmap/chat";
+const MAX_TEXT_BYTES: usize = 64 * 1024;
+const MAX_TOPIC_CHARS: usize = 200;
+const REFUSAL_FLOOR: Duration = Duration::from_millis(20);
+
+// Serialise sends from the same account across the two store commits.
+// Neither account's store lock is held while entering the other store.
+static SEND_LANES: [Mutex<()>; 64] = [const { Mutex::new(()) }; 64];
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Request {
+    Existing(Existing),
+    Start(Start),
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Existing {
+    id: Uuid,
+    line_id: Uuid,
+    text: String,
+    #[serde(default)]
+    files: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Start {
+    to: String,
+    #[serde(default)]
+    topic: String,
+    line_id: Uuid,
+    text: String,
+    #[serde(default)]
+    files: Value,
+}
+
+#[derive(Clone, PartialEq)]
+struct Member {
+    account: i32,
+    address: String,
+    key: String,
+    quota: u64,
+    allowed: Option<String>,
+    name: Option<String>,
+    locked: bool,
+}
+
+fn member(db: &Connection, lookup: &str, key: impl rusqlite::ToSql) -> Result<Option<Member>> {
+    // The column comes from the caller's fixed set of indexed account keys.
+    let query = format!(
+        "SELECT id,email,chat_key,COALESCE(quota,0),allowed_recipients,name,
+                substr(password,1,1)='!' FROM accounts WHERE {lookup}=?1"
+    );
+    Ok(db
+        .prepare_cached(&query)?
+        .query_row([key], member_row)
+        .optional()?)
+}
+
+fn member_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Member> {
+    let quota: i64 = row.get(3)?;
+    Ok(Member {
+        account: row.get(0)?,
+        address: row.get(1)?,
+        key: row.get(2)?,
+        quota: quota.max(0) as u64,
+        allowed: row.get(4)?,
+        name: row.get(5)?,
+        locked: row.get(6)?,
+    })
+}
+
+fn domain(address: &str) -> &str {
+    address.rsplit_once('@').map_or("", |(_, domain)| domain)
+}
+
+fn full_key(key: &str, address: &str) -> String {
+    format!("{key}@{}", domain(address).to_ascii_lowercase())
+}
+
+async fn group(runtime: &::props::Runtime, domain: &str) -> Result<String> {
+    #[cfg(test)]
+    GROUP_READS.with(|reads| reads.set(reads.get() + 1));
+    let domain = domain.to_ascii_lowercase();
+    let key = ::props::record::RecordKey::collection(domains::namespace_name(), domain.clone());
+    match runtime.store().get(&key).await {
+        Ok(snapshot) => Ok(domains::view(&snapshot.value)?.chat_group.unwrap_or(domain)),
+        Err(::props::store::StoreError::NotFound) => Ok(domain),
+        Err(err) => Err(err.into()),
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static GROUP_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub(super) async fn may_send(runtime: &::props::Runtime, address: &str) -> Result<bool> {
+    Ok(!group(runtime, domain(address)).await?.is_empty())
+}
+
+async fn admitted(
+    runtime: &::props::Runtime,
+    sender: &Member,
+    address: &str,
+    peer: Option<&Member>,
+) -> Result<bool> {
+    let (own_group, peer_group) = tokio::join!(
+        group(runtime, domain(&sender.address)),
+        group(runtime, domain(address)),
+    );
+    admitted_for_groups(sender, address, peer, &own_group?, &peer_group?)
+}
+
+fn admitted_for_groups(
+    sender: &Member,
+    address: &str,
+    peer: Option<&Member>,
+    own_group: &str,
+    peer_group: &str,
+) -> Result<bool> {
+    let allowed = crate::submission_guard::recipients_allowed(
+        sender.allowed.as_deref(),
+        &[address.to_owned()],
+    )?;
+    Ok(!sender.locked
+        && !own_group.is_empty()
+        && own_group == peer_group
+        && allowed
+        && peer.is_some_and(|peer| sender.account != peer.account && !peer.locked))
+}
+
+fn send_lane(account: i32) -> std::sync::MutexGuard<'static, ()> {
+    SEND_LANES[account as usize % SEND_LANES.len()]
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+fn invalid(description: &str) -> SetError {
+    SetError {
+        error_type: "invalidProperties".into(),
+        description: Some(description.into()),
+    }
+}
+
+/// A refused line. Only a fault in `files` names its property.
+#[derive(Debug, serde::Serialize)]
+pub(super) struct Refused {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<Value>,
+    #[serde(flatten)]
+    error: SetError,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    properties: Option<[&'static str; 1]>,
+}
+
+impl From<SetError> for Refused {
+    fn from(error: SetError) -> Self {
+        Self {
+            reason: None,
+            error,
+            properties: None,
+        }
+    }
+}
+
+fn refused(err: anyhow::Error) -> Refused {
+    let files = matches!(
+        err.downcast_ref(),
+        Some(Refusal::Files | Refusal::DifferentFiles | Refusal::RemoteFiles)
+    );
+    Refused {
+        reason: match err.downcast_ref::<Refusal>() {
+            Some(Refusal::Peer(code, node)) => Some(serde_json::json!({"code":code,"node":node})),
+            Some(Refusal::RemoteFiles) => Some(serde_json::json!({"code":"remoteFiles"})),
+            _ => None,
+        },
+        error: classify(err),
+        properties: files.then_some(["files"]),
+    }
+}
+
+fn classify(err: anyhow::Error) -> SetError {
+    let file_error = match err.downcast_ref::<FileError>() {
+        Some(FileError::Unavailable) => Some("serverUnavailable"),
+        Some(FileError::Share | FileError::Space) => Some("overQuota"),
+        _ => None,
+    };
+    if let Some(kind) = file_error {
+        return SetError {
+            error_type: kind.into(),
+            description: Some(err.to_string()),
+        };
+    }
+    let Some(refusal) = err.downcast_ref::<Refusal>() else {
+        tracing::warn!(error = %err, "chat create failed");
+        return SetError {
+            error_type: "serverFail".into(),
+            description: Some("Chat could not be sent.".into()),
+        };
+    };
+    let kind = match refusal {
+        Refusal::Recipient => "forbiddenToSend",
+        Refusal::OverQuota => "overQuota",
+        Refusal::Rate => "tooManyRequests",
+        _ => "invalidProperties",
+    };
+    SetError {
+        error_type: kind.into(),
+        description: Some(refusal.to_string()),
+    }
+}
+
+pub(super) async fn create(
+    db: &Db,
+    store: &Arc<SqliteMailStore>,
+    domains: &::props::Runtime,
+    account: i32,
+    entry: &Value,
+) -> std::result::Result<Value, Refused> {
+    if !entry.as_object().is_some_and(|object| object.len() == 1) {
+        return Err(invalid("Chat create accepts only the chat property.").into());
+    }
+    if let Some(answer) = groups::create(db, store, domains, account, &entry[PROPERTY]).await {
+        return answer;
+    }
+    let request: Request = serde_json::from_value(entry[PROPERTY].clone()).map_err(|_| {
+        invalid("Supply a chat id or a recipient and optional topic, a UUID lineId, and text.")
+    })?;
+    let (line_id, text, named) = match &request {
+        Request::Existing(args) => (args.line_id, &args.text, &args.files),
+        Request::Start(args) => {
+            if args.topic.chars().take(MAX_TOPIC_CHARS + 1).count() > MAX_TOPIC_CHARS {
+                return Err(invalid("A chat topic can have up to 200 characters.").into());
+            }
+            email::header_value(&args.topic).map_err(|_| invalid("Invalid chat topic."))?;
+            (args.line_id, &args.text, &args.files)
+        }
+    };
+    let named = named_files(named).ok_or_else(|| refused(Refusal::Files.into()))?;
+    if text.is_empty() && named.is_empty() {
+        return Err(invalid("A chat line must contain text.").into());
+    }
+    if text.len() > MAX_TEXT_BYTES {
+        return Err(refused(Refusal::TooLarge.into()));
+    }
+
+    let deadline = tokio::time::Instant::now() + REFUSAL_FLOOR;
+    let sent = send(
+        db,
+        store,
+        domains,
+        account,
+        request,
+        line_id.to_string(),
+        named,
+    );
+    match sent.await {
+        Ok(line) => serde_json::to_value(line).map_err(|err| refused(err.into())),
+        Err(err) => {
+            if matches!(err.downcast_ref::<Refusal>(), Some(Refusal::Recipient)) {
+                // Make a refused address's lookup and policy costs unobservable
+                // in the normal request path, including in a batch of creates.
+                tokio::time::sleep_until(deadline).await;
+            }
+            Err(refused(err))
+        }
+    }
+}
+
+/// What a client may send as `files`. It is checked strictly, and every fault
+/// has the same answer.
+fn named_files(value: &Value) -> Option<Vec<files::Named>> {
+    if value.is_null() {
+        return Some(Vec::new());
+    }
+    let entries = value.as_array().filter(|list| list.len() <= files::MAX)?;
+    let named = entries.iter().map(|entry| {
+        let known = ["blob", "name", "type", "size"];
+        let fields = entry.as_object()?;
+        if !fields.keys().all(|key| known.contains(&key.as_str())) {
+            return None;
+        }
+        let name = fields.get("name")?.as_str()?;
+        Some(files::Named {
+            hash: crate::blob_lane::blob_hex(fields.get("blob")?).ok()?.into(),
+            name: files::http::name_ok(name).then(|| name.into())?,
+        })
+    });
+    named.collect()
+}
+
+/// The files of a line on its way, and the pins that keep them meanwhile.
+struct Attached {
+    files: Vec<ChatFile>,
+    pins: Vec<files::Taken>,
+    /// The other person's pins are held too.
+    ready: bool,
+    service: Option<Arc<files::Files>>,
+}
+
+fn files_of(attached: Option<&Attached>) -> &[ChatFile] {
+    attached.map_or(&[], |attached| &attached.files)
+}
+
+/// Pin the files for both people. This comes before the send lock, because
+/// blobd may take its time.
+async fn attach(
+    store: &Arc<SqliteMailStore>,
+    sender: &Member,
+    peer: &Member,
+    stored: Option<StoredLine>,
+    named: Vec<files::Named>,
+) -> Result<Attached> {
+    if let Some(stored) = &stored {
+        if !same_files(
+            &stored.files,
+            named.iter().map(|file| (&file.hash, &file.name)),
+        ) {
+            return Err(Refusal::DifferentFiles.into());
+        }
+        if stored.line.state == LineState::Delivered {
+            return Ok(Attached {
+                files: stored.files.clone(),
+                pins: Vec::new(),
+                ready: true,
+                service: None,
+            });
+        }
+    }
+    let service = store.files().ok_or(FileError::Unavailable)?;
+    let set = account_id_to_setid(sender.account);
+    let owner = files::owner(&sender.key);
+    let (mine, files) = match stored {
+        // The caller's own line is their right to its files.
+        Some(stored) => (service.take(set, owner, &stored.files).await?, stored.files),
+        None => service
+            .claim(set, owner, named)
+            .await?
+            .ok_or(Refusal::Files)?,
+    };
+    let (ms, account) = (store.clone(), peer.account);
+    let set = tokio::task::spawn_blocking(move || ms.account_set(account)).await??;
+    let mut pins = vec![mine];
+    let theirs = service.take(set, files::owner(&peer.key), &files).await;
+    let ready = match theirs {
+        Ok(theirs) => {
+            pins.push(theirs);
+            true
+        }
+        Err(error) => {
+            tracing::warn!(account = peer.account, %error, "chat peer pins failed");
+            false
+        }
+    };
+    Ok(Attached {
+        files,
+        pins,
+        ready,
+        service: Some(service),
+    })
+}
+
+fn same_files<'a>(
+    files: &'a [ChatFile],
+    named: impl Iterator<Item = (&'a String, &'a String)>,
+) -> bool {
+    files.iter().map(|file| (&file.hash, &file.name)).eq(named)
+}
+
+async fn send(
+    db: &Db,
+    store: &Arc<SqliteMailStore>,
+    domains: &::props::Runtime,
+    account: i32,
+    request: Request,
+    line_id: String,
+    named: Vec<files::Named>,
+) -> Result<Line> {
+    let conn = db.conn.clone();
+    let ms = store.clone();
+    let (request, existing, sender, peer) = tokio::task::spawn_blocking(move || {
+        let existing = match &request {
+            Request::Existing(args) => ms.chat(account, &args.id.to_string())?,
+            Request::Start(_) => None,
+        };
+        let db = conn
+            .lock()
+            .map_err(|_| anyhow!("account DB lock poisoned"))?;
+        let sender = member(&db, "id", account)?;
+        let peer = match &request {
+            Request::Start(args) => member(&db, "email", args.to.to_ascii_lowercase())?,
+            Request::Existing(_) => member(
+                &db,
+                "chat_key",
+                existing.as_ref().map(|chat| &chat.peer_key),
+            )?,
+        };
+        Ok::<_, anyhow::Error>((request, existing, sender, peer))
+    })
+    .await??;
+
+    // On the address path both group lookups and the allowlist check use
+    // the requested address even when there was no matching account.
+    let sender = sender.ok_or(Refusal::Recipient)?;
+    let address = match &request {
+        Request::Start(args) => args.to.to_ascii_lowercase(),
+        Request::Existing(_) => peer
+            .as_ref()
+            .map_or_else(String::new, |p| p.address.clone()),
+    };
+    if !admitted(domains, &sender, &address, peer.as_ref()).await? {
+        return Err(Refusal::Recipient.into());
+    }
+    let peer = peer.ok_or(Refusal::Recipient)?;
+
+    let mut outgoing = Outgoing {
+        conn: db.conn.clone(),
+        store: store.clone(),
+        sender,
+        peer,
+        request,
+        existing,
+        line_id,
+        attached: None,
+    };
+    if !named.is_empty() {
+        let stored;
+        (outgoing, stored) = tokio::task::spawn_blocking(move || {
+            let chat = outgoing.chat()?;
+            let stored =
+                outgoing
+                    .store
+                    .chat_retry(outgoing.sender.account, &chat, &outgoing.line_id)?;
+            Ok::<_, anyhow::Error>((outgoing, stored))
+        })
+        .await??;
+        let (sender, peer) = (&outgoing.sender, &outgoing.peer);
+        outgoing.attached = Some(attach(store, sender, peer, stored, named).await?);
+    }
+
+    // The pins go along: they must last until both copies are filed, also
+    // when the client has gone and nobody waits here any more.
+    let (line, attached) = tokio::task::spawn_blocking(move || {
+        let line = outgoing.file();
+        (line, outgoing.attached)
+    })
+    .await?;
+    for pins in attached.into_iter().flat_map(|attached| attached.pins) {
+        pins.finish().await;
+    }
+    line
+}
+
+/// One line between its checks and its two copies.
+struct Outgoing {
+    conn: Arc<Mutex<Connection>>,
+    store: Arc<SqliteMailStore>,
+    sender: Member,
+    peer: Member,
+    request: Request,
+    existing: Option<Chat>,
+    line_id: String,
+    attached: Option<Attached>,
+}
+
+impl Outgoing {
+    fn chat(&self) -> Result<Chat> {
+        match &self.request {
+            Request::Existing(_) => Ok(self.existing.clone().ok_or(Refusal::Recipient)?),
+            Request::Start(args) => {
+                let (account, key) = (self.sender.account, &self.peer.key);
+                let id = if args.topic.is_empty() {
+                    standing_id(&self.sender.key, key)
+                } else {
+                    self.store
+                        .chat_for_first_line(account, Some(key), &args.topic, &self.line_id, None)?
+                        .unwrap_or_else(|| Uuid::new_v4().to_string())
+                };
+                Ok(Chat {
+                    id,
+                    peer_key: key.clone(),
+                    topic: args.topic.clone(),
+                })
+            }
+        }
+    }
+
+    fn file(&self) -> Result<Line> {
+        let _lane = send_lane(self.sender.account);
+        let chat = self.chat()?;
+        let (Request::Existing(Existing { text, .. }) | Request::Start(Start { text, .. })) =
+            &self.request;
+        let (conn, store, sender, peer) = (&self.conn, &self.store, &self.sender, &self.peer);
+        let attached = self.attached.as_ref();
+        let files = files_of(attached);
+        let (mut line, message) =
+            store_sender(conn, store, sender, peer, &chat, &self.line_id, text, files)?;
+        if let Some(service) = attached.and_then(|attached| attached.service.as_ref()) {
+            service.filed("sender filed");
+        }
+        if let Some(message) = message {
+            deliver(
+                conn, store, sender, peer, chat, &mut line, message, attached,
+            )?;
+        }
+        Ok(line)
+    }
+}
+
+fn standing_id(a: &str, b: &str) -> String {
+    let mut keys = [a, b];
+    keys.sort_unstable();
+    Uuid::new_v5(&Uuid::NAMESPACE_OID, keys.join(":").as_bytes()).to_string()
+}
+
+fn reserve(conn: &Mutex<Connection>, account: i32, now: i64) -> Result<i64> {
+    let mut conn = conn
+        .lock()
+        .map_err(|_| anyhow!("account DB lock poisoned"))?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    tx.execute(
+        "DELETE FROM mail_chat_rate WHERE account_id=?1 AND reserved_at<=?2",
+        params![account, now - 60_000],
+    )?;
+    let used: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM mail_chat_rate WHERE account_id=?1",
+        [account],
+        |row| row.get(0),
+    )?;
+    if used >= 60 {
+        return Err(Refusal::Rate.into());
+    }
+    tx.execute(
+        "INSERT INTO mail_chat_rate(account_id,reserved_at) VALUES (?1,?2)",
+        params![account, now],
+    )?;
+    let reservation = tx.last_insert_rowid();
+    tx.commit()?;
+    Ok(reservation)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn store_sender(
+    conn: &Mutex<Connection>,
+    store: &SqliteMailStore,
+    sender: &Member,
+    peer: &Member,
+    chat: &Chat,
+    line_id: &str,
+    text: &str,
+    files: &[ChatFile],
+) -> Result<(Line, Option<EmailImport>)> {
+    let now = datetime::Utc::now();
+    if let Some(stored) = store.chat_retry(sender.account, chat, line_id)? {
+        let raw = store.mds().get_blob(&stored.blob)?;
+        let parsed = parse(&raw)?;
+        let original = parsed
+            .body_text(0)
+            .ok_or_else(|| anyhow!("chat copy has no text body"))?;
+        if original != text {
+            return Err(Refusal::DifferentText.into());
+        }
+        if !same_files(
+            &stored.files,
+            files.iter().map(|file| (&file.hash, &file.name)),
+        ) {
+            return Err(Refusal::DifferentFiles.into());
+        }
+        if stored.line.state == LineState::Delivered {
+            return Ok((stored.line, None));
+        }
+        reserve(conn, sender.account, now.timestamp_millis())?;
+        let message = import(stored.blob, &parsed, now.timestamp_millis());
+        return Ok((stored.line, Some(message)));
+    }
+
+    let raw = compose(sender, peer, &chat.topic, text, files)?;
+    if raw.len() > store.max_message_size {
+        return Err(Refusal::TooLarge.into());
+    }
+    store.chat_sender_space(sender.account, chat, sender.quota, raw.len() as u64)?;
+    let parsed = parse(&raw)?;
+    let reservation = reserve(conn, sender.account, now.timestamp_millis())?;
+    let filed = (|| {
+        let blob = store.put_blob(&raw)?;
+        let mut message = import(blob, &parsed, now.timestamp_millis());
+        message.flags = Flags(Flags::SEEN);
+        let line = store
+            .file_chat_copy(
+                sender.account,
+                sender.quota,
+                chat,
+                line_id,
+                &message,
+                files,
+                true,
+            )?
+            .ok_or_else(|| anyhow!("missing sender copy"))?;
+        message.flags = Flags(0);
+        Ok((line, Some(message)))
+    })();
+    match filed {
+        Ok(result) => Ok(result),
+        Err(err) => {
+            // An unfiled line consumes no slot. A crash can leave a
+            // reservation behind, but the same window expires it.
+            let refund = (|| -> Result<()> {
+                conn.lock().map_err(|_| anyhow!("account DB lock poisoned"))?.execute(
+                    "DELETE FROM mail_chat_rate WHERE rowid=?1 AND account_id=?2 AND reserved_at=?3",
+                    params![reservation, sender.account, now.timestamp_millis()],
+                )?;
+                Ok(())
+            })();
+            if let Err(error) = refund {
+                tracing::warn!(account = sender.account, %error, "chat rate refund failed");
+            }
+            Err(err)
+        }
+    }
+}
+
+fn peer_exists(conn: &Mutex<Connection>, peer: &Member) -> Result<bool> {
+    let db = conn
+        .lock()
+        .map_err(|_| anyhow!("account DB lock poisoned"))?;
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM accounts WHERE id=?1 AND chat_key=?2)",
+        params![peer.account, peer.key],
+        |row| row.get(0),
+    )?)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn deliver(
+    conn: &Mutex<Connection>,
+    store: &SqliteMailStore,
+    sender: &Member,
+    peer: &Member,
+    mut chat: Chat,
+    line: &mut Line,
+    message: EmailImport,
+    attached: Option<&Attached>,
+) -> Result<()> {
+    if !peer_exists(conn, peer)? {
+        return store.finish_chat_line(sender.account, line, LineState::Failed);
+    }
+    chat.peer_key.clone_from(&sender.key);
+    // Without their pins they get no copy, unless an earlier try gave them one.
+    if attached.is_some_and(|attached| !attached.ready)
+        && !store.chat_receipt(peer.account, &chat, &sender.key, &line.line_id)?
+    {
+        return store.finish_chat_line(sender.account, line, LineState::Failed);
+    }
+    let state = match store.file_chat_copy(
+        peer.account,
+        peer.quota,
+        &chat,
+        &line.line_id,
+        &message,
+        files_of(attached),
+        false,
+    ) {
+        Ok(_) => {
+            if let Some(service) = attached.and_then(|attached| attached.service.as_ref()) {
+                service.filed("peer filed");
+            }
+            #[cfg(test)]
+            tests::after_peer_filed(conn, peer.account);
+            // AUTOINCREMENT account IDs are never reused. A matching row
+            // here was present when the peer copy committed.
+            if peer_exists(conn, peer)? {
+                LineState::Delivered
+            } else {
+                LineState::Failed
+            }
+        }
+        Err(error) => {
+            tracing::warn!(account = peer.account, %error, "chat peer copy failed");
+            LineState::Failed
+        }
+    };
+    store.finish_chat_line(sender.account, line, state)
+}
+
+fn encoded_part(kind: ContentType<'static>, text: &str) -> Result<MimePart<'static>> {
+    // Keep the exact bytes for retries, including whitespace and line endings.
+    let mut encoded = Vec::new();
+    mail_builder::encoders::base64::base64_encode_mime(text.as_bytes(), &mut encoded, false)?;
+    Ok(MimePart::new(kind, String::from_utf8(encoded)?).transfer_encoding("base64"))
+}
+
+fn compose(
+    sender: &Member,
+    peer: &Member,
+    topic: &str,
+    text: &str,
+    files: &[ChatFile],
+) -> Result<Vec<u8>> {
+    let mut body = encoded_part(
+        ContentType::new("text/plain").attribute("charset", "utf-8"),
+        text,
+    )?;
+    if !files.is_empty() {
+        let record = encoded_part(ContentType::new(RECORD_TYPE), &record(files))?;
+        body = MimePart::new("multipart/mixed", vec![body, record]);
+    }
+    for address in [&sender.address, &peer.address] {
+        email::header_value(address).map_err(|_| Refusal::Recipient)?;
+        if address.contains(['<', '>', ',', ':', ';', '(', ')']) {
+            return Err(Refusal::Recipient.into());
+        }
+    }
+    let mut raw = Vec::new();
+    let message_id = format!("{}@{}", Uuid::new_v4(), domain(&sender.address));
+    MessageBuilder::new()
+        .from(sender.address.as_str())
+        .to(peer.address.as_str())
+        .subject(if topic.is_empty() { "Chat" } else { topic })
+        .message_id(message_id.as_str())
+        .body(body)
+        .write_to(&mut raw)?;
+    Ok(raw)
+}
+
+fn parse(raw: &[u8]) -> Result<mail_parser::Message<'_>> {
+    mail_parser::MessageParser::default()
+        .parse(raw)
+        .ok_or_else(|| anyhow!("invalid stored chat message"))
+}
+
+fn import(blob: mds::BlobHash, parsed: &mail_parser::Message<'_>, received_at: i64) -> EmailImport {
+    EmailImport {
+        blob,
+        envelope: email::build_envelope(parsed),
+        in_reply_to: Vec::new(),
+        flags: Flags(0),
+        tags: Tags::new(),
+        received_at,
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,24 +1,39 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- The rows of share/layout/host.tmpfiles.conf an archive may carry: those
--- whose user and group are root or an account the archive's units create.
+-- whose user and group are root or made by the archive's sysusers files.
 -- Library for tools/release_stage.mix:
 --
 --   $layout = require("layout_rows.mix")
---   $layout.rows(TEXT, ["root", "webd"])
+--   $layout.rows(TEXT, $layout.accounts([SYSUSERS_TEXT, ...]))
 --
 -- Comments and blank lines are kept. Any other row must read
 -- `d PATH MODE USER GROUP -` in plain ASCII, so no row can leave, or name an
 -- account the archive lacks, without a word, and systemd-tmpfiles reads each
 -- row as it is read here.
+fn accounts($texts)
+  $users = ["root"]
+  $groups = ["root"]
+  for $text in $texts
+    for $line in split($text, "\n")
+      if re_match($line, '^[gu]!?[ \t]') then
+        $name = re_split($line, '[ \t]+')[1]
+        -- A u line makes the group of the same name too.
+        push($groups, $name)
+        if starts_with($line, "u") then push($users, $name) end
+      end
+    end
+  end
+  return {users: $users, groups: $groups}
+end
 fn rows($text, $accounts)
   $kept = []
   for $line in split($text, "\n")
     if not re_match($line, '^[ \t]*(#.*)?$') then
-      if not re_match($line, '^d[ \t]+[A-Za-z0-9@{}/._-]+[ \t]+0[0-7]{3}[ \t]+[a-z_][a-z0-9_-]*[ \t]+[a-z_][a-z0-9_-]*[ \t]+-$') then
+      if not re_match($line, '^d[ \t]+[A-Za-z0-9@{}/._-]+[ \t]+[02][0-7]{3}[ \t]+[a-z_][a-z0-9_-]*[ \t]+[a-z_][a-z0-9_-]*[ \t]+-$') then
         raise("LAYOUT", "share/layout/host.tmpfiles.conf: expected `d PATH MODE USER GROUP -`, not: " .. $line)
       end
       $fields = re_split($line, '[ \t]+')
-      if not contains($accounts, $fields[3]) or not contains($accounts, $fields[4]) then continue end
+      if not contains($accounts.users, $fields[3]) or not contains($accounts.groups, $fields[4]) then continue end
     end
     push($kept, $line)
   end

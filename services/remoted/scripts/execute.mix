@@ -107,7 +107,7 @@ fn change_site($state, $id, $params)
       end
     end
   end
-  return {state: $s.finish($state, $op, $body), body: $body}
+  return {state: $s.finish($state, $op, $body), body: $body, op_id: $op.op_id}
 end
 
 fn connect_site($state, $p, $caller)
@@ -131,7 +131,7 @@ fn connect_site($state, $p, $caller)
       if $known.site_id == $site.site_id and $known.rev == $site.rev then
         if remote_session_live($id) then
           $state = started($state, $op)
-          return {state: $s.finish($state, $op, $known.result), body: $s.ticket($op)}
+          return {state: $s.finish($state, $op, $known.result), body: $s.ticket($op), op_id: $op.op_id}
         end
         $state.sessions = delete($state.sessions, $id)
       end
@@ -143,7 +143,7 @@ fn connect_site($state, $p, $caller)
     pin: $site.pin, review: $site.trust_changed
   }}
   $state = $s.begin_io($state, $op, $request, {rev: $site.rev})
-  return {state: $state, body: $s.ticket($op)}
+  return {state: $state, body: $s.ticket($op), op_id: $op.op_id}
 end
 
 fn session($state, $id)
@@ -193,7 +193,7 @@ fn browse_action($state, $action, $p)
   else
     $state = $s.begin_io($state, $admitted.op, $request, {})
   end
-  return {state: $state, body: $s.ticket($admitted.op)}
+  return {state: $state, body: $s.ticket($admitted.op), op_id: $admitted.op.op_id}
 end
 
 fn challenge_result($state, $op_id, $caller, $connection)
@@ -283,7 +283,8 @@ fn answer($state, $id, $p, $caller, $connection)
     end
   end
   $state = started($state, $op)
-  return {state: $s.finish($state, $op, $result), body: $s.ticket($op)}
+  -- The decision has its own reply ticket. Its receipt follows the connect.
+  return {state: $s.finish($state, $op, $result), body: $s.ticket($op), op_id: $connect.op_id}
 end
 
 fn dispatch($state, $id, $p, $caller, $connection)
@@ -320,7 +321,7 @@ fn dispatch($state, $id, $p, $caller, $connection)
       $receipt.caller = $caller
       $receipt.connection = $connection
     end
-    $admitted.state = $s.save_receipt($admitted.state, $p.request_id, $receipt)
+    $admitted.state = $s.save_receipt($admitted.state, $p.request_id, $admitted.op_id, $receipt)
     $admitted.state = $s.executed($admitted.state, $id)
   end
   return $admitted

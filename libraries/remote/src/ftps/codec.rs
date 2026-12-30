@@ -324,7 +324,11 @@ pub(super) fn list(line: &[u8]) -> Result<Option<ListingEntry>> {
     decimal::<u64>(columns[1])?;
     let mut name = rest.get(1..).ok_or(ProviderError::Protocol)?;
     // Extra padding and a leading whitespace byte in the name are indistinguishable.
-    if name.first().is_some_and(u8::is_ascii_whitespace) {
+    // `is_ascii_whitespace` leaves out the vertical tab.
+    if name
+        .first()
+        .is_some_and(|byte| byte.is_ascii_whitespace() || *byte == 0x0b)
+    {
         return Err(ProviderError::Protocol);
     }
     if matches!(name, b"." | b"..") {

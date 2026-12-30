@@ -22,7 +22,7 @@ $n = require(' .. data_encode(realpath($dir .. "/../../../services/notifyd/scrip
 $runtime = require(' .. data_encode(realpath($dir .. "/../lib/runtime.mix")) .. ')
 $NOTIFY = "notify"
 $ctx = {host: "shell"}
-$state = {ready: true, sequence: 0, offset: 0, settle_until: 0, arm_token: 0, notify: $notifications.empty(true)}
+$state = {ready: true, sequence: 0, offset: 0, settle_until: 0, arm_token: 0, newest: 0, arrivals: 0, notify: $notifications.empty(true)}
 $db = {store: $n.new_state(), seq: 0}
 $calls = []
 $r = {
@@ -111,7 +111,7 @@ check("last page offers only Newer", change_page(1).ok and refresh().ok and
 check("Newer returns to the preceding page", change_page(-1).ok and refresh().ok and ids()[0] == "55")
 check("answer, read and page navigation stay list-free", lists() == 1)
 $state.offset = 0
-$state.featured = 2
+$state.featured = {id: 2}
 check("a featured card can be outside the first page", refresh().ok and ids()[0] == "2")
 $db.store = $n.forget($db.store, {ids: [2]}).state
 deliver("notification.forgotten", {ids: [2]})
