@@ -1,8 +1,11 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
 -- lint: globals active total mail_selection message box mail_sort wire_generations wire_data
+-- lint: globals wire_sessions chat_owner_visible wire_start wire_receipt form_open
 -- Folder-wide selection resolves IDs before asking or writing. A ticket,
 -- connection generation and mailbox fence every page; Escape drops the ticket.
 $mail_everything=false;$bulk_fetches={};$bulk_serial=0
+$selection_chat=require("chat-view.mix")
 fn grouped($n)
   $s=to_string($n);$out=""
   while len($s)>3 $out=","..substr($s,len($s)-3)..$out;$s=substr($s,0,len($s)-3) end
@@ -14,40 +17,126 @@ end
 fn selection_cancel($account,$notice=false)
   global $bulk_fetches,$status
   if $bulk_fetches[$account]!=nil then
+    $f=$bulk_fetches[$account]
     $bulk_fetches=delete($bulk_fetches,$account)
     if $notice then $status="Cancelled: nothing was changed." end
+    selection_receipt($f,{rc:10,body:{error_code:"CANCELLED",message:"Selection cancelled. Nothing was changed."}})
   end
 end
+fn selection_receipt($f,$result)
+  if $f.token!=nil then wire_receipt("finish",$f.token,$result) end
+end
+fn selection_targets($account)
+  $d=$wire_data[$account] ?? {}
+  $ids=if $account==$active then $mail_selection else ($d.table ?? {}).selection ?? [] end
+  if len($ids)==0 then
+    if $account==$active and $selection_chat.availability($wire_sessions[$account]).read and chat_owner_visible() then
+      return {ids:[],skipped:1}
+    end
+    $opened=if $account==$active then $message else $d.message end
+    if $opened!=nil then $ids=[$opened.id] end
+  end
+  return $selection_chat.mail_targets($d.chat_ids ?? {},$ids)
+end
+fn selection_notice($count)
+  global $status
+  if $count>0 then $status="Chats were left alone." end
+end
+fn selection_mail_id($account,$targets)
+  $opened=(($wire_data[$account] ?? {}).message ?? {}).id
+  return if contains($targets.ids,$opened) then $opened else $targets.ids[0] end
+end
+fn selection_rows($account,$rows)
+  return $selection_chat.mail_targets(($wire_data[$account] ?? {}).chat_ids ?? {},map($rows,fn($r)=$r.key)).ids
+end
 fn selection_act($action)
-  global $bulk_fetches,$bulk_serial,$status
   if $bulk_fetches[$active]!=nil then return {rc:0,body:{}} end
-  if not $mail_everything then return selection_apply($active,if len($mail_selection)>0 then $mail_selection elif $message!=nil then [$message.id] else [] end,$action) end
+  if not $mail_everything then
+    $target=selection_targets($active)
+    selection_notice($target.skipped)
+    if len($target.ids)==0 and $target.skipped>0 then return $selection_chat.refusal() end
+    return selection_apply($active,$target.ids,$action)
+  end
+  return selection_folder($action,nil,{},nil)
+end
+fn selection_folder($action,$command,$args,$event)
+  global $bulk_fetches,$bulk_serial,$status
+  if $bulk_fetches[$active]!=nil then return {rc:10,body:{error_code:"BUSY",message:"The selected emails are being listed."}} end
   $count=selection_count()
-  if $count>5000 then $status=grouped($count).." emails is more than 5,000 at once; nothing was changed.";return {rc:0,body:{}} end
+  $data=$wire_data[$active] ?? {}
+  $inbox=$selection_chat.inbox($data.boxes ?? [])
+  $mixed=$box==$inbox and $selection_chat.availability($wire_sessions[$active]).read
+  if $mixed and $data.select_waiting==true then
+    $status="The list is being read again. Try in a moment."
+    return {rc:10,body:{error_code:"BUSY",message:$status}}
+  end
+  if $count>5000 and not $mixed then $status=grouped($count).." emails is more than 5,000 at once; nothing was changed.";return {rc:0,body:{}} end
+  $token=if $event==nil then nil else $event.headers["viu-call"] end
+  if $token!=nil and not wire_receipt("hold",$token,{}) then return {rc:10,body:{error_code:"BUSY",message:"Request receipt unavailable."}} end
   $bulk_serial=$bulk_serial+1
-  $f={ticket:$bulk_serial,account:$active,mailbox:$box,generation:$wire_generations[$active] ?? 0,sort:if $mail_sort.column=="date" then "receivedAt" else $mail_sort.column end,ascending:$mail_sort.order=="ascending",expected:$count,ids:[],action:$action}
+  $f={ticket:$bulk_serial,account:$active,mailbox:$box,generation:$wire_generations[$active] ?? 0,
+    sort:if $mail_sort.column=="date" then "receivedAt" else $mail_sort.column end,ascending:$mail_sort.order=="ascending",
+    expected:$count,ids:[],action:$action,command:$command,arguments:$args,token:$token,
+    queryState:if $mixed then $data.select_state else nil end,query:if $mixed then ($data.list_args ?? {}).query else nil end}
   $bulk_fetches[$active]=$f
-  return selection_page($f)
+  $r=selection_page($f)
+  if $r.rc!=0 then
+    $bulk_fetches=delete($bulk_fetches,$active)
+    selection_receipt($f,$r)
+  end
+  return $r
 end
 fn selection_page($f)
-  return wire_start("email.ids",{account:$f.account,mailbox:$f.mailbox,sort:$f.sort,ascending:$f.ascending,offset:len($f.ids),ticket:$f.ticket},nil,"bulk-ids")
+  return wire_start("email.ids",{account:$f.account,mailbox:$f.mailbox,sort:$f.sort,ascending:$f.ascending,
+    query:$f.query,offset:len($f.ids),ticket:$f.ticket},nil,"bulk-ids")
 end
 fn selection_completed($job,$answer)
   global $bulk_fetches,$status
   $f=$bulk_fetches[$job.account]
   if $f==nil or $f.ticket!=$job.args.ticket or $f.generation!=($wire_generations[$job.account] ?? 0) or ($wire_data[$job.account] ?? {}).box!=$f.mailbox then return end
   if $answer.rc!=0 then
-    selection_cancel($job.account);$status="Could not list the folder's emails: "..$answer.body.message;return
+    $bulk_fetches=delete($bulk_fetches,$job.account)
+    selection_receipt($f,$answer)
+    $status="Could not list the folder's emails: "..$answer.body.message;return
   end
-  $p=$answer.body;$f.expected=$p.total;$f.ids=unique(concat($f.ids,$p.ids))
+  $p=$answer.body
+  if (($f.queryState!=nil and $f.queryState!=$p.queryState) or
+      ($p.queryState!=nil and ($p.position!=len($f.ids) or any($p.ids,fn($id)=contains($f.ids,$id)) or (len($p.ids)==0 and len($f.ids)<$p.total)))) then
+    selection_cancel($job.account);$status="The list changed. Select the emails again.";return
+  end
+  $f.queryState=$p.queryState
+  $f.expected=$p.total;$f.ids=unique(concat($f.ids,$p.ids))
   if max($p.total,len($f.ids))>5000 then
     selection_cancel($job.account);$status=grouped(max($p.total,len($f.ids))).." emails is more than 5,000 at once; nothing was changed.";return
   end
-  if len($p.ids)>0 and len($f.ids)<$p.total then $bulk_fetches[$job.account]=$f;selection_page($f);return end
-  selection_cancel($job.account)
-  selection_apply($job.account,$f.ids,$f.action)
+  if len($p.ids)>0 and len($f.ids)<$p.total then
+    $bulk_fetches[$job.account]=$f
+    $next=selection_page($f)
+    if $next.rc!=0 then
+      $bulk_fetches=delete($bulk_fetches,$job.account)
+      selection_receipt($f,$next)
+    end
+    return
+  end
+  $bulk_fetches=delete($bulk_fetches,$job.account)
+  if $f.command==nil then
+    selection_apply($job.account,$f.ids,$f.action)
+  else
+    $targets=$selection_chat.mail_targets(($wire_data[$job.account] ?? {}).chat_ids ?? {},$f.ids)
+    selection_notice($targets.skipped)
+    if len($targets.ids)==0 then
+      selection_receipt($f,{rc:0,body:{ids:[],done:[],failed:[],partial:false}})
+      return
+    end
+    $args=merge($f.arguments,{account:$job.account,ids:$targets.ids,_selection_token:$f.token})
+    $r=wire_start($f.command,$args,nil,"bulk-mutation")
+    if $r.rc!=0 then selection_receipt($f,$r) end
+  end
 end
 fn selection_apply($account,$ids,$action)
+  $targets=$selection_chat.mail_targets(($wire_data[$account] ?? {}).chat_ids ?? {},$ids)
+  selection_notice($targets.skipped)
+  $ids=$targets.ids
   if len($ids)==0 then return {rc:0,body:{}} end
   if contains(["delete","move"],$action) then return form_open($action,$ids,$account) end
   $a={account:$account,ids:$ids}

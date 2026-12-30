@@ -25,6 +25,11 @@ answers with, except that mix names itself `mix` rather than its crate
 machine-readably (`component`, `version`, `git_sha`, `git_sha_full`,
 `git_dirty`, `build_time`).
 
+A debug build answers all zeros for the sha, `unknown` for the build time and
+`false` for `git_dirty` whatever the tree holds, so that a new commit alone
+rebuilds nothing. Set `MIX_BUILD_STAMP=1` in Cargo's environment to stamp one.
+Release profiles are always stamped.
+
 Release builds can set `MIX_RELEASE_VERSION` in Cargo's environment. After
 trimming, the value can be up to 64 bytes of printable ASCII without spaces
 or quotes. A non-empty value produces

@@ -98,6 +98,14 @@ end
 $advanced=filter($appearance.drawers,fn($d)=$d.id=="advanced")[0]
 if not deep_eq(map($advanced.sections[0].rows,fn($r)=$r.key),["appearance.roundness","appearance.contrast","accessibility.reduced_motion"]) then raise("ADVANCED","Only functional accessibility controls belong in Advanced") end
 if any($n.pages,fn($p)=contains(["accessibility","magnifier","osk"],$p.id) or $p.parent=="accessibility") then raise("SIDEBAR","Accessibility pages must not be listed") end
+-- A control without a widget would show its value and could not be changed.
+for $id in map(filter($n.pages,fn($p)=$p.kind=="sections"),fn($p)=$p.id)
+  for $sec in $pages.browser($pages.open_page($state,$id,nil)).sections
+    for $r in $sec.rows
+      if $r.kind=="info" and not contains([nil,"info"],($r.control ?? {}).control) then raise("WIDGET",$id.."/"..$r.id.." can only be read") end
+    end
+  end
+end
 $alias=$pages.open_page($state,"accessibility",nil)
 if $alias.nav.page!="appearance" or $alias.nav.drawer!="advanced" then raise("ALIAS","accessibility must open Appearance Advanced") end
 if not any($n.search_view($state,"accessibility").hits,fn($h)=$h.page=="appearance" and $h.row=="roundness") then raise("ALIAS","Accessibility search must resolve to Advanced") end
@@ -107,6 +115,12 @@ if not any($groups,fn($g)=$g.page=="appearance" and any($g.sections,fn($sec)=any
 for $query in ["contrast","Reduce motion"]
   if not any($n.search_view($state,$query).hits,fn($h)=$h.page=="appearance" and contains(["contrast","reduced_motion"],$h.row)) then raise("SEARCH","Working Advanced controls must be searchable") end
 end
+-- A row asks for the keyboard on its own page only, and each search command is a new request.
+$opened=$pages.open_page($state,"panel","enabled");$opened.ui.search_serial=2
+$view=$pages.browser($opened)
+if $view.focus_row!="enabled" or $view.search_serial!=2 then raise("FOCUS","An opened row and the search request must reach the widget") end
+$opened.nav.page="dock"
+if $pages.browser($opened).focus_row!=nil then raise("FOCUS","A row must not ask for the keyboard on another page") end
 for $p in $n.pages
   for $sec in $n.row_sections($look.page($state,$p))
     for $r in $sec.rows

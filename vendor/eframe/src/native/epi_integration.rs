@@ -370,7 +370,56 @@ impl EpiIntegration {
             self.can_drag_window = true;
         }
 
-        egui_winit.on_window_event(window, event)
+        self.middle_press(egui_winit, viewport, event)
+            .unwrap_or_else(|| egui_winit.on_window_event(window, event))
+    }
+
+    pub(super) fn middle_press(
+        &self,
+        egui_winit: &mut egui_winit::State,
+        viewport: ViewportId,
+        event: &winit::event::WindowEvent,
+    ) -> Option<EventResponse> {
+        use winit::event::{ElementState, MouseButton, WindowEvent};
+
+        // egui-winit reads PRIMARY synchronously even with shortcuts off.
+        // Give the app the press alone so it can request the selection.
+        if !egui_winit.clipboard_shortcuts()
+            && matches!(
+                event,
+                WindowEvent::MouseInput {
+                    button: MouseButton::Middle,
+                    state: ElementState::Pressed,
+                    ..
+                }
+            )
+        {
+            let events = &mut egui_winit.egui_input_mut().events;
+            let (mut pos, mut modifiers) = self
+                .egui_ctx
+                .input_for(viewport, |i| (i.pointer.latest_pos(), i.modifiers));
+            for event in events.iter() {
+                match event {
+                    egui::Event::PointerMoved(p) => pos = Some(*p),
+                    egui::Event::PointerGone => pos = None,
+                    egui::Event::ModifiersChanged(m) => modifiers = *m,
+                    _ => {}
+                }
+            }
+            if let Some(pos) = pos {
+                events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Middle,
+                    pressed: true,
+                    modifiers,
+                });
+            }
+            return Some(EventResponse {
+                consumed: self.egui_ctx.egui_wants_pointer_input(),
+                repaint: true,
+            });
+        }
+        None
     }
 
     pub fn pre_update(&mut self) {

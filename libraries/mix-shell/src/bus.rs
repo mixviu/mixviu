@@ -1520,7 +1520,9 @@ impl MixServeHandler {
         .await;
         IncomingEvent {
             caller: None,
-            generation: 0,
+            // `$event.generation` says the same as `$event.args.generation`
+            // here, so a script compares deliveries against either.
+            generation,
             command: command.into(),
             headers: BTreeMap::new(),
             body: serde_json::json!({"generation": generation}).to_string(),
@@ -1789,6 +1791,94 @@ emit reader article.changed body={id:42}
         assert_eq!((rc, body.as_str()), (0, "answer"));
         supervised.close().await;
         caller.close().await;
+    }
+
+    #[tokio::test]
+    async fn serve_events_say_which_connection_delivered_them() {
+        use ::bus::native_client::{NodedClient, SupervisedClient};
+        use mix::evaluator::{Evaluator, SharedBuf};
+        use std::{rc::Rc, sync::Arc, time::Duration};
+
+        // `$event.generation` is the count `bus.connected` reports, for that
+        // event and for every delivery: one per connection, across a drop.
+        let mut broker = test_broker::Broker::bounce_stable();
+        let supervised = Arc::new(
+            SupervisedClient::connect_supervised("generation-reader", &broker.url)
+                .await
+                .unwrap(),
+        );
+        let handler = Rc::new(MixServeHandler::new(supervised.clone()));
+        let mut eval =
+            Evaluator::with_output(Box::new(SharedBuf::new()), Box::new(SharedBuf::new()));
+        eval.set_bus_handler(handler.clone());
+        eval.execute_script_source(
+            r#"
+$seen = ""
+on bus.connected
+  global $seen
+  $seen = $seen .. "|connected " .. $event.args.generation .. " as " .. $event.generation
+end
+on article.changed
+  global $seen
+  $seen = $seen .. "|delivery " .. $event.generation
+end
+emit generation-reader article.changed body={id:42}
+"#,
+        )
+        .await
+        .unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let mut delivered = 0;
+        let mut bounced = false;
+        while delivered < 2 {
+            if delivered == 1 && !bounced {
+                // The broker leaves and comes back: a second connection.
+                broker.stop();
+                broker.bounce();
+                bounced = true;
+            }
+            let event = tokio::time::timeout_at(deadline, async {
+                loop {
+                    let event = handler.next_incoming().await.unwrap();
+                    if matches!(event.command.as_str(), "bus.connected" | "article.changed") {
+                        break event;
+                    }
+                }
+            })
+            .await
+            .expect("the connection events arrive");
+            assert_eq!(
+                event.generation,
+                supervised.connection_generation(),
+                "{}",
+                event.command
+            );
+            if event.command == "bus.connected" {
+                let args: serde_json::Value = serde_json::from_str(&event.body).unwrap();
+                assert_eq!(args["generation"].as_u64(), Some(event.generation));
+                if event.generation == 2 {
+                    // The second connection carries the second delivery.
+                    let reader = NodedClient::connect_anonymous(&broker.url).await.unwrap();
+                    let delivery = ::bus::BusMessage::new()
+                        .with_header("type", "event")
+                        .with_header("to", "generation-reader")
+                        .with_header("command", "article.changed")
+                        .with_body(r#"{"id":43}"#);
+                    reader.send_raw(&delivery).await.unwrap();
+                    reader.close().await;
+                }
+            } else {
+                delivered += 1;
+            }
+            eval.dispatch_event(event).await.unwrap();
+        }
+        assert_eq!(
+            eval.get_global("seen"),
+            Some(Value::String(
+                "|connected 1 as 1|delivery 1|connected 2 as 2|delivery 2".to_string()
+            ))
+        );
+        supervised.close().await;
     }
 
     #[tokio::test]

@@ -297,6 +297,97 @@ fn output_resync_wakes_only_for_changed_outputs() {
     assert!(!tip_visible(&mut program, "DP-1"));
 }
 
+fn registry(old: &[&str], new: &[&str], reregistered: &[&str]) -> Value {
+    json!({"path":"services.registered", "old":old, "new":new, "reregistered":reregistered})
+}
+
+#[test]
+fn corner_reregistered_unrelated_leaves_tips_and_previews_alone() {
+    let mut program = panel_tips();
+    let wakes = count_wakes(&mut program);
+    corner(&program, "entered", "human");
+    assert!(!tip_visible(&mut program, "DP-1"));
+    let mut state = program.state.lock().unwrap();
+    state.window_previews = true;
+    // Another service arrived; the field says the compositor did not move.
+    assert!(!state.registry_changed("comp", &registry(&["comp"], &["comp", "other"], &[]), false));
+    assert!(
+        state.window_previews,
+        "nothing is read again, so previews stand"
+    );
+    drop(state);
+    assert!(!tip_visible(&mut program, "DP-1"));
+    assert_eq!(wakes(), 1, "an unrelated registration wakes nothing");
+}
+
+#[test]
+fn corner_reregistered_listed_keeps_a_waiting_tip_hidden() {
+    let mut program = panel_tips();
+    corner(&program, "entered", "human");
+    assert!(!tip_visible(&mut program, "DP-1"));
+    let mut state = program.state.lock().unwrap();
+    state.window_previews = true;
+    // Both lists hold the compositor: a restart inside noded's cap. The
+    // resync decides previews again.
+    assert!(state.registry_changed("comp", &registry(&["comp"], &["comp"], &["comp"]), false));
+    assert!(!state.window_previews);
+    drop(state);
+    assert!(
+        !tip_visible(&mut program, "DP-1"),
+        "a restart with the compositor in both lists keeps the tip hidden, as before"
+    );
+    // Leaving drops what the shell held and sends nothing.
+    let mut state = program.state.lock().unwrap();
+    assert!(!state.registry_changed("comp", &registry(&["comp"], &[], &[]), false));
+    drop(state);
+    assert!(tip_visible(&mut program, "DP-1"));
+}
+
+#[test]
+fn corner_reregistered_roster_judges_arrival_not_old() {
+    let program = panel_tips();
+    let mut state = program.state.lock().unwrap();
+    let present = ["comp", "other"];
+    // The compositor left while this shell watched.
+    assert!(!state.registry_changed("comp", &registry(&["comp"], &["other"], &[]), false));
+    // `old` says it was present all along, a state this subscriber never
+    // saw (one that read mid-burst). Our roster says it left, so it
+    // arrived and must be read again.
+    assert!(state.registry_changed("comp", &registry(&present, &present, &[]), false));
+    // Now it is ours. `old` without it is another such state: nothing moved.
+    assert!(!state.registry_changed("comp", &registry(&["other"], &present, &[]), false));
+    // A gap forgets the roster: the full resync covers every present
+    // service, and the next notice reads `old` until it has one again.
+    assert!(state.registry_changed("comp", &registry(&present, &present, &[]), true));
+    assert!(!state.registry_changed("comp", &registry(&present, &present, &[]), false));
+}
+
+#[test]
+fn corner_reregistered_other_noded_notices_keep_the_roster() {
+    let program = panel_tips();
+    let mut state = program.state.lock().unwrap();
+    let present = ["comp", "other"];
+    // The compositor left while this shell watched, then noded reports
+    // something else, as it does all the time.
+    assert!(!state.registry_changed("comp", &registry(&["comp"], &["other"], &[]), false));
+    let traffic = json!({"path":"bus.activity", "old":1, "new":2});
+    assert!(!state.registry_changed("comp", &traffic, false));
+    // The shell still knows that the compositor had left: it arrived.
+    assert!(state.registry_changed("comp", &registry(&present, &present, &[]), false));
+}
+
+#[test]
+fn corner_reregistered_absent_after_a_resync_has_left() {
+    let program = panel_tips();
+    let mut state = program.state.lock().unwrap();
+    // A resync read the compositor inside a burst: it came and went, so
+    // neither list of the burst's notice holds it.
+    state.forget_roster();
+    state.window_previews = true;
+    assert!(!state.registry_changed("comp", &registry(&["other"], &["other"], &[]), false));
+    assert!(!state.window_previews, "its previews went with it");
+}
+
 #[test]
 fn corner_crossing_without_a_tip_does_not_wake() {
     let mut program = panel_tips();

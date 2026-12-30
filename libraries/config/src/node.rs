@@ -103,6 +103,9 @@ pub struct MaildConfig {
     pub hostname: String,
     /// Disable all outbound SMTP attempts; local delivery continues.
     pub remote_delivery: bool,
+    /// Let people send each other files in chats. This needs blobd on the same
+    /// node, without a lane.
+    pub files: bool,
     pub database: String,
     pub blob_dir: String,
     pub mds_dir: String,
@@ -126,6 +129,7 @@ impl Default for MaildConfig {
             smtps_port: 465,
             hostname: String::new(),
             remote_delivery: true,
+            files: false,
             database: state.join("mail.db").to_string_lossy().into_owned(),
             blob_dir: state.join("blobs").to_string_lossy().into_owned(),
             mds_dir: state.join("mds").to_string_lossy().into_owned(),

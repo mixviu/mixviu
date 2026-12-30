@@ -37,13 +37,21 @@ fn check_release_directory_modes($prefix)
   end
 end
 $layout_rows = require("layout_rows.mix")
+$known = $layout_rows.accounts(["u webd - \"Web service\" -"])
 $kept = "# note\n\nd  @{etc}/webd   0755 root  webd -"
-if $layout_rows.rows($kept .. "\nd @{var}/dlnad 0755 dlnad dlnad -\nd @{var}/x 0750 root dlnad -",["root","webd"]) != $kept then
+if $layout_rows.rows($kept .. "\nd @{var}/dlnad 0755 dlnad dlnad -\nd @{var}/x 0750 root dlnad -",$known) != $kept then
   raise("TEST","an aligned row was lost, or a row kept for an account that is missing")
 end
+$names = $layout_rows.accounts(["# g note\ng blob 522\nu blobd - \"Blob store\" -\nm blobd other\n","u!  webd 502\n"])
+if not deep_eq($names,{users:["root","blobd","webd"],groups:["root","blob","blobd","webd"]}) then raise("TEST","wrong accounts from sysusers files: " .. json_encode($names)) end
+-- Without blobd, maild's own file is enough for the directory they share, and no
+-- row may name a user where only the group exists.
+$alone = lines($layout_rows.rows(read_file("share/layout/host.tmpfiles.conf") .. "\nd @{var}/x 0750 blob blob -",$layout_rows.accounts([read_file("services/maild/units/sysusers.conf")])))
+if not contains($alone,"d @{var}/maild-stage 2750 maild blob -") then raise("TEST","maild alone lost its staging directory") end
+if any($alone,fn($row) = re_match($row,"^d .* blob[a-z]* blob -$")) then raise("TEST","a row names a user that maild's file does not make") end
 for $row in ["d @{var}/webd 0750 webd webd","f @{var}/webd/seed 0644 dlnad dlnad -","d @{var}/web d 0750 webd webd -","d @{var}/webd 0750 root\u{a0}webd -","d @{var}/webd 0750 webd webd -\r","d! @{var}/webd 0750 webd webd -"]
   $refused = false
-  try $layout_rows.rows($row,["root","webd"]) catch $message,$error $refused = $error.code == "LAYOUT" and ends_with($message,$row) end
+  try $layout_rows.rows($row,$known) catch $message,$error $refused = $error.code == "LAYOUT" and ends_with($message,$row) end
   if not $refused then raise("TEST","an unreadable directory rule was accepted: " .. $row) end
 end
 try
@@ -63,8 +71,8 @@ try
   write_file($tmp .. "/bin/mixit", "static bootstrap fixture")
   write_file($tmp .. "/bin/mixit-aarch64", "static aarch64 bootstrap fixture")
   for $b in load_data("tools/release-set.conf.mix").binaries write_file($tmp .. "/bin/" .. $b.name, "fixture " .. $b.name) end
-  -- Include services with plain sysusers snippets and the secret tmpfiles rule.
-  $services = ["maild","monitord","noded","secret","webd"]
+  -- Include services with plain sysusers snippets, blobd's own ones and the secret tmpfiles rule.
+  $services = ["blobd","maild","monitord","noded","secret","webd"]
   write_file($tmp .. "/bin/mixd", "#!" .. $mix .. "\nprint(\"mixd fixture\\n" .. join(map($services,fn($n) = $n .. " fixture"),"\\n") .. "\")\n")
   chmod($tmp .. "/bin/mixd",0o755)
   run_argv_must(["ssh-keygen","-q","-t","ed25519","-N","","-f",$tmp .. "/key"])
@@ -128,10 +136,11 @@ try
     if $profile == "server" then
       $layout = $unpacked .. "/share/layout/host.tmpfiles.conf"
       $rows = if is_file($layout) then lines(read_file($layout)) else [] end
-      for $row in ["d @{var}/noded 0750 noded noded -","d @{var}/log/noded 0700 noded noded -","d @{etc}/maild 0750 root maild -","d @{var}/session 0755 root root -"]
+      for $row in ["d @{var}/noded 0750 noded noded -","d @{var}/log/noded 0700 noded noded -","d @{etc}/maild 0750 root maild -","d @{var}/session 0755 root root -",
+                   "d @{var}/blobd 0710 blobd blob -","d @{var}/blobd/blobs 2750 blobd blob -","d @{var}/maild-stage 2750 maild blob -"]
         if not contains($rows,$row) then raise("TEST","server archive lacks the directory rule " .. $row) end
       end
-      if any($rows,fn($row) = starts_with($row,"d ") and (contains($row," dlnad ") or contains($row," blobd "))) then
+      if any($rows,fn($row) = starts_with($row,"d ") and (contains($row," dlnad ") or contains($row," dnsd "))) then
         raise("TEST","server directory rules name an account the archive cannot create")
       end
     end

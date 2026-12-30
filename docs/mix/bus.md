@@ -55,6 +55,11 @@ supervised connection across script reloads; a reload alone does not emit a new
 connection event. A dropped receive future preserves state readiness. The lazy
 non-serve Bus connection contract is unchanged.
 
+Every later delivery says which connection it came over: `$event.generation`
+is that same count (see [the `$event` map](#the-event-map)). The receiver
+survives a drop, so a delivery queued before one reaches its handler after
+the reconnect with the count of the connection that is gone.
+
 `on bus.disconnected` receives `{generation: N}` once the last delivered
 `bus.connected {N}` connection is lost. It precedes any newer `bus.connected`,
 even when drops and reconnects coalesce: one disconnect for the last delivered
@@ -644,15 +649,46 @@ Legacy `done` still closes `on` (with a deprecation warning); prefer `end`.
 
 ### The `$event` map
 
-Inside a handler, the inbound message is available as `$event`, a map with four
-fields:
+Inside a handler, the inbound message is available as `$event`, a map with
+five fields:
 
 | Field | Type | Access |
 |---|---|---|
 | `$event.command` | string | the inbound command |
 | `$event.headers` | map | scalar headers, e.g. `$event.headers["topic"]` |
 | `$event.body` | string | the raw message body |
+| `$event.generation` | number | the connection the event came over; see below |
 | `$event.args` | parsed body \| nil | the body pre-parsed as JSON, or `nil` |
+
+`$event.generation` is the count of the connection that delivered the event,
+the same number `bus.connected` reports as `$event.args.generation`. It is a
+property of the delivery, never a header a sender could set. Under
+`mix --serve` and in a viu behaviour every delivery of the live connection
+carries that connection's count. The supervised receiver outlives a drop, so
+a delivery that was queued before one and drained after the reconnect carries
+the count of the connection that is gone: compare the two and read again
+rather than apply what it says, where an old notice could undo a fresh read.
+The connection events carry the count they report. An event that came over no
+connection, such as a native event or a local notice, carries `0`, as does a
+delivery on an unsupervised connection. Mix throws nothing away: every
+delivery still reaches its handler, and the handler decides what an old one is
+worth.
+
+```mix
+$connection = 0
+on bus.connected
+  global $connection
+  $connection = $event.args.generation   -- the same number as $event.generation here
+end
+
+-- A registry notice from a connection that is gone says nothing about now.
+on noded.props.changed
+  if $event.args.path == "services.registered" and $event.generation != $connection then
+    read_roster()                        -- read again, never apply the old roster
+    return
+  end
+end
+```
 
 ```mix
 on topic.delivery
