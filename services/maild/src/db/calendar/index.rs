@@ -555,7 +555,15 @@ fn read_page(
     let limit = limit.min(MAX_OCCURRENCES);
     if after < range.after || before > range.before {
         page.pending = false;
-        return read_outside_window(conn, account, filter, cursor, (position, limit), deadline, page);
+        return read_outside_window(
+            conn,
+            account,
+            filter,
+            cursor,
+            (position, limit),
+            deadline,
+            page,
+        );
     }
     if page.pending && indexed {
         return Ok(page);
@@ -757,7 +765,10 @@ fn read_outside_window(
             MAX_OCCURRENCES,
             deadline,
         );
-        limited |= matches!(found.status, ExpansionStatus::Limit | ExpansionStatus::UnknownZone);
+        limited |= matches!(
+            found.status,
+            ExpansionStatus::Limit | ExpansionStatus::UnknownZone
+        );
         if !found.occurrences.is_empty() {
             page.total += 1;
         }
@@ -1228,7 +1239,16 @@ fn calendar_outside_window_measures_one_item_at_all_document_limits() {
     let conn = Mutex::new(conn);
     let conn = conn.lock().unwrap();
     let started = Instant::now();
-    let page = read_page(&conn, 1, &range, &filter, None, (0, 10), started + BATCH_TIME).unwrap();
+    let page = read_page(
+        &conn,
+        1,
+        &range,
+        &filter,
+        None,
+        (0, 10),
+        started + BATCH_TIME,
+    )
+    .unwrap();
     eprintln!(
         "maximum item under the accounts lock: {:?}, recurrenceLimited={}",
         started.elapsed(),

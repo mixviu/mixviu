@@ -194,7 +194,10 @@ impl<'a> Document<'a> {
     pub fn validate_guest_limits(&self) -> Result<()> {
         for component in &self.components {
             let guests = component.properties.iter().filter(|p| p.name == "ATTENDEE");
-            ensure!(guests.take(MAX_GUESTS + 1).count() <= MAX_GUESTS, ItemLimit("guest"));
+            ensure!(
+                guests.take(MAX_GUESTS + 1).count() <= MAX_GUESTS,
+                ItemLimit("guest")
+            );
         }
         Ok(())
     }

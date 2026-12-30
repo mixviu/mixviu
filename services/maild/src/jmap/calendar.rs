@@ -396,8 +396,11 @@ pub async fn event_query(
     if cursor.is_some() && args.get("position").is_some() {
         return Err(JmapMethodError {
             error_type: "invalidArguments".into(),
-            description: Some("Use position to skip rows or cursor to continue a page. Supply only one".into()),
-        }.into());
+            description: Some(
+                "Use position to skip rows or cursor to continue a page. Supply only one".into(),
+            ),
+        }
+        .into());
     }
     let position = args.get("position").and_then(|v| v.as_u64()).unwrap_or(0);
     let cursor = cursor

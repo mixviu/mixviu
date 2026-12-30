@@ -50,17 +50,38 @@ async fn calendar_query_applies_position_to_list_person_and_window() {
         let shift = datetime::Duration::minutes(minute);
         let start = (near + shift).format("%Y%m%dT%H%M%SZ");
         let added = (far + shift).format("%Y%m%dT%H%M%SZ");
-        let raw = format!("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:{uid}\r\nDTSTART:{start}\r\nRDATE:{added}\r\nATTENDEE:mailto:guest@example.org\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n");
-        let db::calendar::EventPutOutcome::Stored { id, .. } = db::calendar::conditional_upsert_event_by_uid(
-            &db.conn, 1, calendar, &uid, &json!({(ical::RAW_ICAL_KEY): raw}), &Default::default(),
-        ).await.unwrap() else { panic!("expected stored event") };
+        let raw = format!(
+            "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:{uid}\r\nDTSTART:{start}\r\nRDATE:{added}\r\nATTENDEE:mailto:guest@example.org\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        );
+        let db::calendar::EventPutOutcome::Stored { id, .. } =
+            db::calendar::conditional_upsert_event_by_uid(
+                &db.conn,
+                1,
+                calendar,
+                &uid,
+                &json!({(ical::RAW_ICAL_KEY): raw}),
+                &Default::default(),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected stored event")
+        };
         last = id;
     }
-    let range = |start: datetime::DateTime<datetime::Utc>| json!({
-        "after":(start - datetime::Duration::minutes(1)).to_rfc3339(),
-        "before":(start + datetime::Duration::hours(1)).to_rfc3339(),
-    });
-    for filter in [json!({}), json!({"calendarId":calendar}), json!({"person":"guest@example.org"}), range(near), range(far)] {
+    let range = |start: datetime::DateTime<datetime::Utc>| {
+        json!({
+            "after":(start - datetime::Duration::minutes(1)).to_rfc3339(),
+            "before":(start + datetime::Duration::hours(1)).to_rfc3339(),
+        })
+    };
+    for filter in [
+        json!({}),
+        json!({"calendarId":calendar}),
+        json!({"person":"guest@example.org"}),
+        range(near),
+        range(far),
+    ] {
         let mut args = json!({"position":50,"limit":50,"filter":filter});
         let page = query_ready(&db, args.clone()).await;
         assert_eq!(page["position"], 50, "{args}");
@@ -74,7 +95,9 @@ async fn calendar_query_applies_position_to_list_person_and_window() {
         assert_eq!(page["total"], 51, "{args}");
     }
     let first = query_ready(&db, json!({"limit":50})).await;
-    let error = event_query(&db, 1, json!({"position":0,"cursor":first["cursor"]})).await.unwrap_err();
+    let error = event_query(&db, 1, json!({"position":0,"cursor":first["cursor"]}))
+        .await
+        .unwrap_err();
     let error = error.downcast_ref::<JmapMethodError>().unwrap();
     assert_eq!(error.error_type, "invalidArguments");
     assert!(error.description.as_deref().unwrap().contains("only one"));
@@ -298,9 +321,15 @@ async fn calendar_indexed_window_reports_unreadable_items() {
 #[tokio::test]
 async fn calendar_window_reports_events_with_unknown_zones() {
     let (_dir, db, calendar) = setup().await;
-    let created = event_set(&db, 1, json!({"create":{"unknown":{"calendarId":calendar,"item":{
-        "start":{"local":"2027-01-02T10:00:00","zone":"Unknown/Zone"},"duration":"PT1H"
-    }}}})).await.unwrap();
+    let created = event_set(
+        &db,
+        1,
+        json!({"create":{"unknown":{"calendarId":calendar,"item":{
+            "start":{"local":"2027-01-02T10:00:00","zone":"Unknown/Zone"},"duration":"PT1H"
+        }}}}),
+    )
+    .await
+    .unwrap();
     let id = created["created"]["unknown"]["id"].as_str().unwrap();
     let now = datetime::Utc::now();
     for date in [now, now + datetime::Duration::days(800)] {
@@ -367,8 +396,9 @@ async fn calendar_get_stops_after_examining_one_thousand_rows() {
         conn.execute(
             "INSERT INTO calendar_events(id,calendar_id,account_id,uid,data,start_dt)
              VALUES(?1,?2,1,'good','{}','2027-01-02T10:00:00Z')",
-            rusqlite::params![id.to_string(),calendar.to_string()],
-        ).unwrap();
+            rusqlite::params![id.to_string(), calendar.to_string()],
+        )
+        .unwrap();
     }
     let capped = event_get(&db, 1, json!({})).await.unwrap();
     assert_eq!(capped["list"], json!([]));
@@ -376,7 +406,11 @@ async fn calendar_get_stops_after_examining_one_thousand_rows() {
     let explicit = event_get(&db, 1, json!({"ids":[id]})).await.unwrap();
     assert_eq!(explicit["list"][0]["id"], id.to_string());
     assert!(explicit.get("hasMore").is_none());
-    db.conn.lock().unwrap().execute("DELETE FROM calendar_events WHERE id='damaged-1'", []).unwrap();
+    db.conn
+        .lock()
+        .unwrap()
+        .execute("DELETE FROM calendar_events WHERE id='damaged-1'", [])
+        .unwrap();
     let finished = event_get(&db, 1, json!({})).await.unwrap();
     assert_eq!(finished["list"][0]["id"], id.to_string());
     assert_eq!(finished["hasMore"], false);
