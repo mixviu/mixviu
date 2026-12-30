@@ -22,6 +22,21 @@ fn apply_text($s,$handle,$text,$native)
   catch $message $s.notice=$message end
   return $s
 end
+$COPYING="Copying to the program in this pane…"
+-- No text on the clipboard: it may hold a picture. A primary selection never does.
+fn wants_picture($pending,$answer)
+  return $pending!=nil and $answer.kind!="copy" and $answer.reason=="Empty" and $pending.primary!=true
+end
+fn files_completed($s,$done,$native)
+  $owner=$done.tag.owner;$body=nil
+  try $body=if type($done.body)=="string" then json_parse($done.body) else $done.body end catch $message end
+  if $s.notice==$COPYING then $s.notice=nil end
+  if $done.rc!=0 or type($body)!="map" then $s.notice="The files could not be pasted"
+  elif $body.message!=nil then $s.notice=$body.message
+  elif $body.text!="" then return apply_text($s,$owner.handle,$body.text,$native)
+  elif not $owner.pointer then $s.notice=notice("Empty") end
+  return $s
+end
 fn completed($s,$answer,$native)
   if $answer.kind=="copy" then
     $message=notice($answer.reason)

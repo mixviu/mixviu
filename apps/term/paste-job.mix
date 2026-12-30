@@ -1,0 +1,99 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+-- Reads a copied picture, or takes dropped files, and answers with paths that
+-- the program in the pane can open. Runs as a job: the window never waits.
+$files=require("paste-files.mix")
+fn private_folder()
+  $root=env("XDG_RUNTIME_DIR","")
+  if $root=="" then raise("FOLDER","There is no private folder for the picture") end
+  $folder=path_join($root,"mix-term-paste")
+  if not is_dir($folder) then mkdir($folder) end
+  chmod($folder,0o700)
+  -- Pictures stay for a day, so a program can still open one it was given.
+  for $name in ls($folder)
+    $path=path_join($folder,$name);$old=stat($path,{follow_symlinks:false})
+    if $old.is_file and $old.mtime<time()-86400 then remove($path) end
+  end
+  return $folder
+end
+fn paste_argv($primary,$rest)
+  return concat(if $primary then ["wl-paste","--primary"] else ["wl-paste"] end,$rest)
+end
+-- The clipboard is read here, not through blobd: a copied screen can show a
+-- password, and nothing of it should outlive this folder.
+fn clipboard_picture($folder,$primary,$token)
+  if env("WAYLAND_DISPLAY","")=="" or which("wl-paste")==nil then return nil end
+  $listed=run_argv(paste_argv($primary,["--list-types"]),{timeout:5,max_output:65536})
+  if not $listed.ok then return nil end
+  $types=split($listed.stdout,"\n");$mime=$files.image_type($types)
+  if $mime==nil or contains($types,"x-kde-passwordManagerHint") then return nil end
+  $path=path_join($folder,"picture-"..$token.."."..$files.IMAGES[$mime])
+  $read=run_argv(paste_argv($primary,["--type",$mime,"--no-newline"]),{timeout:15,stdout:{file:$path,mode:0o600},stderr:"null"})
+  if not $read.ok or stat($path).size==0 then
+    if exists($path) then remove($path) end
+    raise("READ","The copied picture could not be read")
+  end
+  if stat($path).size>$files.MAX_BYTES then remove($path);raise("SIZE","The copied picture is over 64 MiB") end
+  return $path
+end
+fn pane_ssh($pid)
+  if $pid==nil then return nil end
+  try
+    $group=$files.foreground(read_file("/proc/"..to_string($pid).."/stat"))
+    if $group==nil then return nil end
+    $proc="/proc/"..to_string($group)
+    $target=$files.ssh_target(filter(split(read_file($proc.."/cmdline"),chr(0)),fn($w)=$w!=""))
+    if $target!=nil then $target.cwd=read_link($proc.."/cwd") end
+    return $target
+  catch $message
+    -- The program ended while we looked: the pane is local again.
+    return nil
+  end
+end
+fn send_over($target,$path,$folder,$token)
+  $info=stat($path)
+  if not $info.is_file then raise("KIND",basename($path).." is a folder; only files can be copied to "..$target.host) end
+  if $info.size>$files.MAX_BYTES then raise("SIZE",basename($path).." is over 64 MiB; copy it to "..$target.host.." with scp") end
+  -- scp gives the copy the mode of its source, so send a private one.
+  $name=$files.safe_name($path,$token);$staged=path_join($folder,"send-"..$name)
+  try
+    copy($path,$staged);chmod($staged,0o600)
+    $sent=run_argv($files.scp_argv($target,$staged,"/tmp/"..$name),{timeout:120,cwd:$target.cwd,stdin:{null:true}})
+    if not $sent.ok then
+      eprint("term paste: scp to "..$target.host.." failed: "..trim($sent.stderr))
+      raise("COPY","Could not copy to "..$target.host..". Check that ssh "..$target.host.." works without a password")
+    end
+  finally
+    if exists($staged) then remove($staged) end
+  end
+  return "/tmp/"..$name
+end
+on paste.files
+  $a=$event.args
+  try
+    $token=slice(replace(uuid(),"-",""),0,12);$folder=private_folder()
+    $own=nil
+    if $a.paths!=nil then
+      if len($a.paths)>$files.MAX_FILES then raise("COUNT","Drop at most "..to_string($files.MAX_FILES).." files at once") end
+      $paths=$a.paths
+    else
+      $own=clipboard_picture($folder,$a.primary,$token)
+      $paths=if $own==nil then [] else [$own] end
+    end
+    $target=if len($paths)>0 then pane_ssh($a.pid) else nil end
+    if $target!=nil then
+      $sent=[];$n=0
+      try
+        for $path in $paths
+          $n=$n+1;push($sent,send_over($target,$path,$folder,$token.."-"..to_string($n)))
+        end
+      finally
+        if $own!=nil then remove($own) end
+      end
+      $paths=$sent
+    end
+    reply(0,json_encode({text:$files.typed($paths)}))
+  catch $message,$error
+    reply(0,json_encode({text:"",message:$message}))
+  end
+end
