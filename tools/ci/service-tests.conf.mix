@@ -7,6 +7,9 @@ selections: [
   {service: "exportd", pattern: "services/exportd/tests/busctl_test.mix"},
   {service: "exportd", pattern: "services/exportd/tests/cosmic_export_test.mix"},
   {service: "exportd", pattern: "services/exportd/tests/cosmic_test.mix"},
+  {service: "exportd", pattern: "services/exportd/tests/gtkqt_export_test.mix"},
+  {service: "exportd", pattern: "services/exportd/tests/gtkqt_recovery_test.mix"},
   {service: "exportd", pattern: "services/exportd/tests/gtkqt_test.mix"},
+  {service: "exportd", pattern: "services/exportd/tests/kde_test.mix"},
   {service: "notifyd", pattern: "services/notifyd/tests/notify_test.mix"},
 ]
