@@ -596,7 +596,27 @@ fn page_change_to_an_autofocus_page_keeps_the_keyboard() {
 fn press_inside_the_panel_keeps_the_keyboard_across_a_page_change() {
     let mut bar = launcher();
     let (key, _) = grant_launcher_keyboard(&mut bar);
-    note_edge_event(&bar, "scene-launcher", "click", "left");
+    let pos = bar.program.views["test"].1.layout().nodes["tab_craft"].center();
+    bar.draw(vec![egui::Event::PointerMoved(pos)]);
+    let calls: Vec<_> = [true, false]
+        .into_iter()
+        .flat_map(|pressed| {
+            bar.draw(vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }])
+        })
+        .collect();
+    assert!(
+        calls
+            .iter()
+            .any(|(citizen, command, body)| citizen == "scene-launcher"
+                && command == "tab"
+                && body["kind"] == "click"),
+        "{calls:?}"
+    );
     bar.hold("o_test", "left", "scene-calendar", true);
     assert_eq!(bar.page("left").as_deref(), Some("scene-calendar"));
     bar.program.presentation(&bar.ctx, &bar.info);

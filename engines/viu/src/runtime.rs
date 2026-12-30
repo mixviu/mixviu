@@ -3540,7 +3540,9 @@ fn dispatch_inner(
                             deadline,
                             release_on_failure: shared.keyboard_requested.contains(&key),
                         };
-                        shared.autofocus.insert(key.clone(), PanelAutofocus::Reveal(request));
+                        shared
+                            .autofocus
+                            .insert(key.clone(), PanelAutofocus::Reveal(request));
                     } else {
                         if !same_edge_press {
                             shared.release_panel_keyboard(&key);
