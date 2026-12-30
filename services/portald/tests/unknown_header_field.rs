@@ -67,17 +67,32 @@ fn message(endian: Endian, flags: u8, fields: impl FnOnce(&mut Bytes)) -> Vec<u8
 }
 
 /// A call to `org.example.Test.Ping` with the body `u32` 7. `extra` adds fields between its own.
-fn call(endian: Endian, flags: u8, extra: impl FnOnce(&mut Bytes)) -> Vec<u8> {
+fn call(endian: Endian, flags: u8, extra: impl Fn(&mut Bytes)) -> Vec<u8> {
+    call_with(endian, flags, 2, extra)
+}
+
+/// The same call, with the fields of `extra` after the first `place` of its own four.
+fn call_with(endian: Endian, flags: u8, place: usize, extra: impl Fn(&mut Bytes)) -> Vec<u8> {
+    let own = [
+        (1, "o", "/org/example"),
+        (3, "s", "Ping"),
+        (2, "s", "org.example.Test"),
+        (8, "g", "u"),
+    ];
     message(endian, flags, |m| {
-        m.field(1, "o");
-        m.string("/org/example");
-        m.field(3, "s");
-        m.string("Ping");
-        extra(m);
-        m.field(2, "s");
-        m.string("org.example.Test");
-        m.field(8, "g");
-        m.signature("u");
+        for (at, (code, signature, value)) in own.into_iter().enumerate() {
+            if at == place {
+                extra(m);
+            }
+            m.field(code, signature);
+            match signature {
+                "g" => m.signature(value),
+                _ => m.string(value),
+            }
+        }
+        if place == own.len() {
+            extra(m);
+        }
     })
 }
 
@@ -89,8 +104,13 @@ fn receive(bytes: Vec<u8>, endian: Endian) -> zbus::Result<Message> {
 
 /// The call comes through whole: every known field, on both sides of the unknown one, and the body.
 fn assert_received(name: &str, extra: impl Fn(&mut Bytes)) {
+    assert_received_at(2, name, extra);
+}
+
+/// The same, with the unknown field after the first `place` known ones.
+fn assert_received_at(place: usize, name: &str, extra: impl Fn(&mut Bytes)) {
     for endian in [Endian::Little, Endian::Big] {
-        let message = receive(call(endian, 0, &extra), endian)
+        let message = receive(call_with(endian, 0, place, &extra), endian)
             .unwrap_or_else(|e| panic!("{name}, {endian:?}: {e}"));
         let header = message.header();
         assert_eq!(header.path().unwrap().as_str(), "/org/example", "{name}");
@@ -192,6 +212,54 @@ fn an_unknown_field_is_ignored_whatever_it_holds() {
     });
 }
 
+/// The last place matters most: there, a wrong size runs past the end of the fields. A boolean
+/// takes four bytes, like a `u32`.
+#[test]
+fn an_unknown_field_of_any_basic_type_is_ignored_in_any_place() {
+    type Put = fn(&mut Bytes);
+    let eight: Put = |m| {
+        m.align(8);
+        m.0.extend([1; 8]);
+    };
+    let types: [(&str, Put); 16] = [
+        ("y", |m| m.0.push(1)),
+        ("b", |m| m.u32(1)),
+        ("n", |m| m.0.extend([1, 1])),
+        ("q", |m| m.0.extend([1, 1])),
+        ("i", |m| m.u32(1)),
+        ("u", |m| m.u32(1)),
+        ("h", |m| m.u32(0)),
+        ("x", eight),
+        ("t", eight),
+        ("d", eight),
+        ("s", |m| m.string("ignored")),
+        ("o", |m| m.string("/ignored")),
+        ("g", |m| m.signature("a{sv}")),
+        ("ab", |m| {
+            m.u32(4);
+            m.u32(1);
+        }),
+        ("(b)", |m| {
+            m.align(8);
+            m.u32(1);
+        }),
+        ("(yb)", |m| {
+            m.align(8);
+            m.0.push(1);
+            m.u32(1);
+        }),
+    ];
+    for (signature, put) in types {
+        for place in 0..=4 {
+            let name = format!("{signature} after {place} known fields");
+            assert_received_at(place, &name, |m| {
+                m.field(UNKNOWN, signature);
+                put(m);
+            });
+        }
+    }
+}
+
 /// zvariant can't decode this one, so ignoring it can't rest on decoding it.
 #[test]
 fn an_unknown_field_that_cannot_be_decoded_is_ignored() {
@@ -211,6 +279,10 @@ fn variants_nested_far_past_the_limit_are_refused_or_ignored() {
 /// An unknown field that holds `count` variants, each in the one before it.
 fn nested_variants(m: &mut Bytes, count: usize) {
     m.field(UNKNOWN, "v");
+    variants(m, count);
+}
+
+fn variants(m: &mut Bytes, count: usize) {
     for _ in 1..count {
         m.signature("v");
     }
@@ -327,6 +399,15 @@ fn an_unknown_field_can_nest_as_deep_as_the_specification_allows() {
     // The array of the fields, the structure of this one and its own variant count too.
     assert_received("64 containers", |m| nested_variants(m, 61));
     assert_refused_or_received("65 containers", |m| nested_variants(m, 62));
+    let mixed = |count: usize| {
+        move |m: &mut Bytes| {
+            m.field(UNKNOWN, "(v)");
+            m.align(8);
+            variants(m, count);
+        }
+    };
+    assert_received("64 containers, one more a structure", mixed(60));
+    assert_refused_or_received("65 containers, one more a structure", mixed(61));
 }
 
 #[test]
@@ -433,6 +514,9 @@ fn send_as_is(path: &str, bytes: &[u8]) -> String {
     socket
         .set_read_timeout(Some(Duration::from_secs(10)))
         .unwrap();
+    socket
+        .set_write_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
     socket.write_all(b"\0AUTH EXTERNAL\r\nDATA\r\n").unwrap();
     // The answer is `DATA` and then `OK` with the id of the bus, a line each.
     let mut answer: Vec<u8> = Vec::new();
@@ -443,29 +527,33 @@ fn send_as_is(path: &str, bytes: &[u8]) -> String {
     }
     socket.write_all(b"BEGIN\r\n").unwrap();
     socket.write_all(hello.data().bytes()).unwrap();
-    // Read up to `word`, or until the bus hangs up.
+    // Read up to `word`, or until the bus hangs up: then the result is false.
     let mut read_to = |socket: &mut UnixStream, word: &str| {
         let mut chunk = [0; 4096];
         while !answer.windows(word.len()).any(|w| w == word.as_bytes()) {
             match socket.read(&mut chunk) {
-                Ok(0) => break,
+                Ok(0) => return false,
                 Ok(len) => answer.extend(&chunk[..len]),
-                Err(e) if e.kind() == ErrorKind::ConnectionReset => break,
+                Err(e) if e.kind() == ErrorKind::ConnectionReset => return false,
                 Err(e) => panic!("no word from the bus: {e}"),
             }
         }
+        true
     };
     // The last thing that a bus says to a new connection.
-    read_to(&mut socket, "NameAcquired");
-    // These fail if the bus hangs up meanwhile, as it may.
-    let _ = socket.write_all(bytes);
-    let _ = socket.write_all(done.data().bytes());
-    read_to(&mut socket, &mark);
-    String::from_utf8_lossy(&answer).into_owned()
+    let login = read_to(&mut socket, "NameAcquired");
+    assert!(login, "the bus did not let the sender in");
+    // The bus may hang up over the odd message. Then either write can fail, and the name never comes.
+    let odd = socket.write_all(bytes);
+    let end = socket.write_all(done.data().bytes());
+    let kept = read_to(&mut socket, &mark);
+    let said = String::from_utf8_lossy(&answer);
+    format!("sent {odd:?}, end {end:?}, sender kept {kept}, the bus said {said:?}")
 }
 
 /// Sends a connection on the bus at `address` one odd message after another, each from a program of
-/// its own. The connection must still work after each.
+/// its own. The connection must still work after each, whether or not the bus passed it on: a Ping
+/// that did not arrive may have been refused by the bus, or ignored by zbus.
 #[cfg(unix)]
 async fn assert_connection_survives(address: &str) {
     use futures_util::{FutureExt, StreamExt};
@@ -484,8 +572,14 @@ async fn assert_connection_survives(address: &str) {
     let mut stream = zbus::MessageStream::from(&connection);
 
     // Every depth around the limit, as the bus and zbus may each count in their own way.
-    let mut cases: Vec<(String, Box<dyn Fn(&mut Bytes)>)> = Vec::new();
+    type Case = (String, Box<dyn Fn(&mut Bytes)>);
+    let mut cases: Vec<Case> = Vec::new();
     cases.push(("no odd field".into(), Box::new(|_: &mut Bytes| ())));
+    let boolean = |m: &mut Bytes| {
+        m.field(UNKNOWN, "b");
+        m.u32(1);
+    };
+    cases.push(("boolean".into(), Box::new(boolean)));
     for count in (1..=2).chain(50..=80).chain([1_000, 100_000]) {
         let nested = move |m: &mut Bytes| nested_variants(m, count);
         cases.push((format!("{count} variants"), Box::new(nested)));
@@ -556,7 +650,13 @@ async fn assert_connection_survives(address: &str) {
     }
     eprintln!("received: {passed_on:?}");
     // Without these, the messages never came near the connection.
-    for case in ["no odd field", "1 variants", "2 variants", "50 variants"] {
+    for case in [
+        "no odd field",
+        "boolean",
+        "1 variants",
+        "2 variants",
+        "50 variants",
+    ] {
         let answer = answers.iter().find(|(name, _)| name == case);
         assert!(
             passed_on.iter().any(|p| p == case),
