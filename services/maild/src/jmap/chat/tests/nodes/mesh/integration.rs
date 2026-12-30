@@ -192,6 +192,39 @@ async fn a_local_session_failure_does_not_decide_consent() -> Result<()> {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "three loopback brokers"]
+async fn a_home_without_members_refuses_for_a_removed_neighbour() -> Result<()> {
+    use rusqlite::OptionalExtension;
+    let (a, b, c, _tmp) = trio().await?;
+    let id = open(&a, &b, &c).await?;
+    remove(&a, "a", &id, A).await?;
+    until(async || Ok(snapshot(&b, &id)["at"]["revision"] == 2)).await?;
+    a.neighbours(json!(["beta"])).await?;
+    let change = add(&id);
+    b.send("b", &change).await?;
+    let db = a.db();
+    until(async || {
+        let verdict: Option<String> = db
+            .query_row(
+                "SELECT answer FROM chat_mesh_decisions WHERE chat_id=?1 AND line_id=?2",
+                [id.as_str(), change["lineId"].as_str()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(verdict) = verdict else {
+            return Ok(false);
+        };
+        let verdict: Value = serde_json::from_str(&verdict)?;
+        assert_eq!(verdict["reason"], "consent");
+        assert_eq!(verdict["node"], "gamma");
+        Ok(true)
+    })
+    .await?;
+    assert_eq!(snapshot(&a, &id)["at"]["revision"], 2);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "three loopback brokers"]
 async fn a_late_change_ends_after_the_off_recipient_skipped_its_divider() -> Result<()> {
     let (a, mut b, mut c, _tmp) = trio().await?;
     let id = open(&a, &b, &c).await?;
