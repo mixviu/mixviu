@@ -69,6 +69,7 @@ fn send_request()
   return {operation_id:"email-"..fmt("%.0f",random(0,1000000000000)).."-"..fmt("%.0f",random(0,1000000000000)),account:$e.user,to:$recipients,subject:$draft.subject,text:$draft.text}
 end
 include "wire.mix"
+include "held-bus.mix"
 include "push.mix"
 include "people-streams.mix"
 $push_window_open=true

@@ -34,7 +34,7 @@ fn registry($s)
     if $a.id=="view.reader.markdown" then $a.enabled=$s.reading==true and $s.has_text==true and $s.dialog==nil;$a.checked=$s.markdown==true end
     if $a.id=="view.attachments_inline" then $a.checked=$s.attachments_inline!=false end
     if $selection.mixed and $mail[$a.id]!=nil and not any($selection.actions,fn($entry)=$entry.id==$a.id) then $a.enabled=false end
-    if ($selection.counts ?? {}).event!=nil and $mail[$a.id]!=nil and not $selection.mixed then $a.enabled=false end
+    if (($selection.counts ?? {}).event!=nil or ($selection.counts ?? {}).held!=nil) and $mail[$a.id]!=nil and not $selection.mixed then $a.enabled=false end
     $a.reason=if $a.enabled then nil else "disabled" end
     for $axis in [["theme","scheme"],["mode","mode"],["style","style"],["decorations","decorations"],["captions","caption_side"]]
       $prefix="view."..$axis[0].."."
@@ -102,7 +102,8 @@ fn shortcuts($s)
   return $out
 end
 fn event_delete($s)
-  return (($s.selection ?? {}).counts ?? {}).event!=nil and $s.dialog==nil and $s.form==nil
+  $counts=($s.selection ?? {}).counts ?? {}
+  return ($counts.event!=nil or $counts.held!=nil) and $s.dialog==nil and $s.form==nil
 end
 fn menus($s)
   $actions=registry($s);$by={};for $a in $actions $by[$a.id]={id:$a.id,label:choice_label($a,$s),enabled:$a.enabled,checked:$a.checked,shortcut:$a.shortcut} end

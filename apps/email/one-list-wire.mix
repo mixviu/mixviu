@@ -104,6 +104,7 @@ fn project($body,$mail)
   for $m in $mail $by[$m.id]=$m end
   $emails=[];$items=[]
   for $row in side_rows($body)
+    $row.list_now=$body.now
     if $row.kind=="mail" then
       $summary={id:$row.id,subject:$row.title,from:$row.who ?? [],receivedAt:stamp($row.at),keywords:{"$seen":$row.unread!=true}}
       $m=merge($summary,$by[$row.id] ?? {})

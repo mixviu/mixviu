@@ -37,6 +37,7 @@ fn wire_current($job)
 end
 include "wire-items.mix"
 include "one-list-owner.mix"
+include "held-owner.mix"
 fn wire_schedule($command,$args,$event,$purpose,$target)
   global $wire_sequence,$wire_pending,$wire_views,$wire_sessions,$wire_generations,$wire_open_targets,$wire_list_targets,$wire_box_asked,$wire_pim_targets,$wire_waiting
   if type($args)!="map" then return wire_refuse("INVALID_ARGUMENT","arguments must be an object") end
@@ -525,7 +526,7 @@ fn wire_apply_completed($d)
     if $answer.body.mixed!=nil then
       $wire_data[$job.account].chat_ids=$wire_chat_view.remember($wire_data[$job.account].chat_ids ?? {},$job.account,$answer.body.mixed)
     end
-    if $job.command=="email.list" then $wire_data[$job.account].list_items=$answer.body.items end
+    if $job.command=="email.list" then wire_store_query_items($job.account,$answer.body.items) end
     if $answer.body.mailboxes!=nil and wire_boxes_arrived($job) then
       $before=$wire_data[$job.account].boxes ?? []
       $mailboxes=$answer.body.mailboxes
@@ -650,6 +651,7 @@ fn wire_apply_completed($d)
     end
     viu_reply("finish",$job.token,{rc:$answer.rc,body:$public})
   end
+  held_finished($job,$answer)
   if $answer.rc==0 and contains(["email.mark","email.move","email.junk","email.delete","email.mailbox.create","email.mailbox.rename","email.mailbox.delete"],$job.command) then
     if $wire_chat_owner and $wire_chat_view.availability($wire_sessions[$job.account]).people then people_read($job.account,time()) end
     wire_refresh_boxes($job.account)

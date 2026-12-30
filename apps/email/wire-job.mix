@@ -10,6 +10,7 @@ $chat_view=require("chat-view.mix")
 $chat_wire=require("chat-wire.mix")
 $chat_files=require("chat-files.mix")
 $one_list=require("one-list-wire.mix")
+$held=require("held-wire.mix")
 on job.run
   $a=$event.args
   try
@@ -22,6 +23,10 @@ on job.run
     if $e.password_file==nil and $accounts.password($e.id)=="" then raise("NO_PASSWORD","No password is saved for "..$e.user) end
     $s=$a.session ?? $protocol.connect($e)
     $command=$a.command;$p=$a.args
+    if contains(["held.stop","held.change-time"],$command) then
+      $out=$held.execute($e,$s,$command,$p)
+      reply(0,json_encode(merge($out,{session:$protocol.session($s)})));return
+    end
     if $command=="chat.live" then
       $r=$chat_wire.execute($e,$s,"live",$p.args)
       if $r.rc==0 and $r.body.mailbox!=nil then

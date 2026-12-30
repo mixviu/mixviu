@@ -2,6 +2,7 @@
 -- host: viu
 -- lint: globals active total mail_selection message box mail_sort wire_generations wire_data
 -- lint: globals wire_sessions item_open_key wire_start form_open
+-- lint: globals item_is_held
 -- Folder-wide selection resolves IDs before asking or writing. A ticket,
 -- connection generation and mailbox fence every page; Escape drops the ticket.
 $mail_everything=false;$bulk_fetches={};$bulk_serial=0
@@ -40,21 +41,25 @@ fn selection_scope($account,$keys=nil)
   $counts={}
   for $key in $keys
     $item=$selection_key.read($key) ?? {}
-    if $item.account==$account then $counts[$item.kind]=($counts[$item.kind] ?? 0)+1 end
+    if $item.account==$account then
+      $kind=if $item.kind=="mail" and item_is_held($account,$key) then "held" else $item.kind end
+      $counts[$kind]=($counts[$kind] ?? 0)+1
+    end
   end
-  return {count:len($keys),counts:$counts,mixed:len(keys($counts))>1,actions:$selection_kinds.actions($keys)}
+  return {count:len($keys),counts:$counts,mixed:len(keys($counts))>1,actions:if $counts.held!=nil then [] else $selection_kinds.actions($keys) end}
 end
 fn selection_allows($scope,$id)
   return any($scope.actions,fn($action)=$action.id==$id)
 end
 fn selection_check($scope,$action)
-  if $action=="mail.delete" and ($scope.counts.event ?? 0)>0 then return {rc:0,body:{notice:selection_read_only_notice($scope)}} end
+  if $action=="mail.delete" and ($scope.counts.event!=nil or $scope.counts.held!=nil) then return {rc:0,body:{notice:selection_read_only_notice($scope)}} end
   if $scope.mixed and not selection_allows($scope,$action) then
     return {rc:10,body:{error_code:"MIXED_SELECTION",message:"This action is unavailable for the selected kinds. Select only emails or choose a shared action."}}
   end
   if ($scope.counts.event ?? 0)>0 and not selection_allows($scope,$action) then
     return {rc:10,body:{error_code:"READ_ONLY",message:"Events are read-only here. Select an email for this action."}}
   end
+  if $scope.counts.held!=nil then return {rc:10,body:{error_code:"HELD",message:"Open the held email for Stop or Change time."}} end
   return {rc:0,body:{}}
 end
 fn selection_set_notice($notice)
@@ -62,15 +67,18 @@ fn selection_set_notice($notice)
   $status=$notice
 end
 fn selection_read_only_notice($scope)
-  $events=$scope.counts.event ?? 0
-  $text=if $events==1 then "1 event was left alone." else grouped($events).." events were left alone." end
-  if ($scope.counts.chat ?? 0)>0 then $text=$text.." Chats were left alone." end
-  return $text
+  $lines=[]
+  for $kind in [{id:"event",label:"event"},{id:"held",label:"held email"}]
+    $n=$scope.counts[$kind.id] ?? 0
+    if $n>0 then push($lines,grouped($n).." "..$kind.label..(if $n==1 then " was" else "s were" end).." left alone.") end
+  end
+  if ($scope.counts.chat ?? 0)>0 then push($lines,"Chats were left alone.") end
+  return join($lines," ")
 end
 fn selection_targets($account,$keys=nil)
   $d=$wire_data[$account] ?? {}
   $keys=$keys ?? selection_keys($account)
-  $ids=$selection_key.ids($account,"mail",$keys)
+  $ids=$selection_key.ids($account,"mail",filter($keys,fn($key)=not item_is_held($account,$key)))
   if $d.person!=nil then
     $visible=map($d.emails ?? [],fn($m)=$m.id)
     $wanted=filter($ids,fn($id)=contains($visible,$id))

@@ -18,7 +18,7 @@ end
 fn item_open_route($key,$route,$args,$focus)
   $account=$route.args.account
   $data=$wire_data[$account] ?? {}
-  $summary=$owner_list.summary($account,$data.items,$key) ?? $owner_list.summary($account,$data.list_items,$key)
+  $summary=item_summary($account,$key)
   if $route.command=="email.chat.open" then
     if not $wire_chat_owner or not $owner_chat_view.availability($wire_sessions[$account]).read then
       return wire_refuse("DISABLED","This account can’t open chats. Use an email key from this account or select a chat-capable account.")
@@ -42,6 +42,22 @@ fn item_open_route($key,$route,$args,$focus)
   $out=item_open_local($key,$summary)
   if $focus then item_focus_open($key) end
   return $out
+end
+fn item_summary($account,$key)
+  $data=$wire_data[$account] ?? {}
+  return ($owner_list.summary($account,$data.items,$key) ?? $owner_list.summary($account,$data.list_items,$key) ??
+    (if $data.open_key==$key then $data.open_item else nil end))
+end
+fn item_is_held($account,$key)
+  $data=$wire_data[$account] ?? {}
+  return (($data.held_keys ?? {})[$key]==true or ($data.list_held_keys ?? {})[$key]==true or
+    ($data.open_key==$key and ($data.open_item ?? {}).held!=nil))
+end
+fn item_reader()
+  $key=item_open_key()
+  $data=$wire_data[$active] ?? {}
+  if $key==$data.open_key and ($data.open_item ?? {}).held!=nil then return "held" end
+  return ($owner_kinds.open($key) ?? {}).reader
 end
 fn item_open_local($key,$summary)
   global $wire_data,$wire_open_targets,$message,$selected,$mail_everything

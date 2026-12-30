@@ -5,6 +5,7 @@
 -- lint: globals selection_folder request_policy mail_everything selection_notice
 -- lint: globals selection_read_only_notice
 -- lint: globals argument_policy
+-- lint: globals item_is_held
 $wire_targets=require("item-arguments.mix")
 $wire_kinds=require("item-kinds.mix")
 
@@ -30,16 +31,22 @@ fn wire_start($command,$args,$event=nil,$purpose="query")
     $item=$target.items[0]
     if $command=="email.open" then
       $route=$wire_kinds.open($values[0])
-      if $route.command!="email.open" then return item_open_route($values[0],$route,$target.args,$purpose!="row-open") end
+      if $route.command!="email.open" or item_is_held($target.account,$values[0]) then
+        return item_open_route($values[0],$route,$target.args,$purpose!="row-open")
+      end
       $target.args=merge($target.args,$route.args)
     else
-      $mail=filter($target.items,fn($item)=$item.kind=="mail")
+      $mail=[]
+      for $i=0 to len($values)-1
+        if $target.items[$i].kind=="mail" and not item_is_held($target.account,$values[$i]) then push($mail,$target.items[$i]) end
+      end
       if len($mail)<len($values) then
         $scope=selection_scope($target.account,$values)
-        if $command=="email.delete" and ($scope.counts.event ?? 0)>0 then
+        if $command=="email.delete" and ($scope.counts.event!=nil or $scope.counts.held!=nil) then
           $target.notice=selection_read_only_notice($scope)
           selection_set_notice($target.notice)
           if len($mail)==0 then return wire_refuse("READ_ONLY",$target.notice.." Select an email to delete.") end
+        elif $scope.counts.held!=nil then return wire_refuse("HELD","Open the held email for Stop or Change time.")
         elif ($scope.counts.event ?? 0)>0 then return wire_refuse("READ_ONLY","Use email.open to read an event. Use email keys for this action.")
         elif len($mail)==0 then return $wire_chat_view.refusal()
         else return wire_refuse("MIXED_SELECTION","Supply only email keys for this action.") end

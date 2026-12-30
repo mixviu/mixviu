@@ -3,6 +3,7 @@
 -- lint: globals table_cell reader_shown active wire_views wire_start wire_refuse surface_account wire_pending outline_row contacts_table
 $email_dates=require("dates.mix")
 $event_kind=require("kind-event.mix")
+$held_kind=require("kind-mail.mix")
 fn event_title($e)
   return $e.title ?? ($e.data ?? {}).title ?? ""
 end
@@ -55,13 +56,13 @@ fn pim_model($m)
   $m.values["contact-filter"]=$d.contact_filter ?? ""
   $m.pim_table={id:"pim-list",kind:"tree-table",label:"",initial:{key:if $is_event then "events" else "contacts" end,rows:map($items,fn($item)=merge(outline_row($item.id,0,event_title($item),if $is_event then "calendar" else "contact" end),{cells:[table_cell(event_title($item)),table_cell(event_range($item))]})),columns:[{id:"name",label:""},{id:"detail",label:""}],selected_keys:if $open==nil then [] else [$open] end,busy:pim_busy($active,if $is_event then "events" else "contacts" end),empty:"No items",loading:"Loading…"},properties:{style:"sides"}}
   $found=filter($items,fn($p)=$p.id==$open);$item=$found[0]
-  $mixed_event=$m.mail_mode and $m.reader_kind=="event"
+  $mixed_event=$m.mail_mode and contains(["event","held"],$m.reader_kind)
   if $mixed_event then $item=$d.open_item end
   $m.pim_open=$item!=nil
   $m.values["pim-empty"]=if $is_event then "Select an event to see its details." else "Select a contact to see their details." end
   $lines=[];$body=[]
   if $mixed_event and $item!=nil then
-    $detail=$event_kind.detail($item,$parents)
+    $detail=if $m.reader_kind=="held" then $held_kind.held_detail($item) else $event_kind.detail($item,$parents) end
     $m.values["pim-title"]=$detail.title;$lines=$detail.lines;$body=[$detail.body]
   elif $item!=nil then
     $m.values["pim-title"]=event_title($item)

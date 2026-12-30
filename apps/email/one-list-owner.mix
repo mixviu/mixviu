@@ -6,6 +6,7 @@
 $one_list_wire=require("one-list-wire.mix")
 $one_list_page=require("one-list-page.mix")
 $one_list_items=require("item-list.mix")
+$one_list_key=require("item-key.mix")
 
 fn wire_list_arguments($command,$args,$session,$data,$purpose)
   $args=delete($args,"_item_query")
@@ -45,7 +46,20 @@ fn wire_list_arguments($command,$args,$session,$data,$purpose)
 end
 fn wire_store_list($account,$body,$ticket)
   global $wire_data
-  $wire_data[$account]=merge($wire_data[$account],{mixed:$body.mixed,items:$body.items,one_list:$body.one_list,one_list_base:$ticket,ahead_rolled:false})
+  $wire_data[$account]=merge($wire_data[$account],{mixed:$body.mixed,items:$body.items,one_list:$body.one_list,
+    one_list_base:$ticket,ahead_rolled:false,held_keys:one_list_held_keys($account,$body.items)})
+end
+fn one_list_held_keys($account,$items)
+  $held={}
+  for $item in $items ?? []
+    if $item.held!=nil then $held[$one_list_key.make($account,"mail",$item.id)]=true end
+  end
+  return $held
+end
+fn wire_store_query_items($account,$items)
+  global $wire_data
+  $wire_data[$account].list_items=$items
+  $wire_data[$account].list_held_keys=one_list_held_keys($account,$items)
 end
 fn one_list_page_pending($account,$side)
   return any(values($wire_pending),fn($job)=$job.account==$account and $job.purpose=="item-page" and $job.args.item_side==$side and
@@ -98,7 +112,8 @@ fn one_list_page_completed($job,$answer)
   $kept=$one_list_page.retained_mail($merged,$mail_emails,$answer.body.emails)
   $body=$one_list_wire.project($merged,$kept)
   $rolled=$side=="ahead" and any($before.ahead.rows,fn($row)=not any($merged.ahead.rows,fn($item)=$row.kind==$item.kind and $row.id==$item.id))
-  $wire_data[$active]=merge($data,{one_list:$merged,items:$body.items,emails:$body.emails,total:$body.total,ahead_rolled:$data.ahead_rolled==true or $rolled})
+  $wire_data[$active]=merge($data,{one_list:$merged,items:$body.items,emails:$body.emails,total:$body.total,
+    ahead_rolled:$data.ahead_rolled==true or $rolled,held_keys:one_list_held_keys($active,$body.items)})
   $mail_emails=$body.emails;$total=$body.total;$offset=0;$revision=$revision+1
   $rows=$one_list_items.rows($active,nil,gold_rows($mail_emails),fn($stamp)=compact_date($stamp),$body.items)
   return true

@@ -58,7 +58,7 @@ fn address_display($a)
 end
 fn action_context()
   $d=$wire_data[$active] ?? {}
-  $reader=($surface_kinds.open(item_open_key()) ?? {}).reader
+  $reader=item_reader()
   $chat_open=$reader=="chat" or ($wire_chat_owner and ($chat_state.form ?? {}).account==$active)
   $target=filter($mail_emails,fn($m)=$mail_everything or contains($mail_selection,$surface_key.make($active,"mail",$m.id)))
   if len($target)==0 and $message!=nil and len($mail_selection)==0 and not $chat_open then $target=[$message] end
@@ -173,7 +173,7 @@ fn navigation_shown($nav)
 end
 fn surface_model($m)
   $data=$wire_data[$active] ?? {};$state=$wire_views[$active] ?? {};$opened=$message ?? {}
-  $m.reader_kind=($surface_kinds.open(item_open_key()) ?? {}).reader ?? "mail"
+  $m.reader_kind=item_reader() ?? "mail"
   $m.panes_keyboard=$chrome.dialog==nil and $mail_form==nil and $chrome.search!=true;$m.places_ratio=$places_ratio;$m.list_ratio=$list_ratio;$m.pane=$pane;$m.ready=$state.state=="ready"
   $m.reader_fraction=1-$list_ratio;$m.pane_focus=if $pane=="tree" then "left" elif $pane=="reader" then "right" else "center" end
   $nav=navigation_rows();$tree_selected=navigation_shown($nav)
@@ -380,6 +380,7 @@ fn surface_intent($a)
   elif $a.id=="ahead-toggle" then return one_list_toggle()
   elif $a.id=="ahead-more" then return one_list_more("ahead")
   elif $a.id=="past-more" then return one_list_more("past")
+  elif contains(["held-stop","held-time"],$a.id) then return held_intent($a.id)
   elif contains(["emails","emails-ahead"],$a.id) then
     $p=$a.value;$kind=$p.event
     $current=$wire_data[$active] ?? {}
