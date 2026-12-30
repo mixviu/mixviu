@@ -4296,6 +4296,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "242402749acf71e6f32f5857598b7002c4058a4e3c3b22b4c7d51cab9aea754e"
 
 [[package]]
+name = "history"
+version = "0.1.2"
+dependencies = [
+ "datetime",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "uuid",
+]
+
+[[package]]
 name = "hkdf"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6510,6 +6522,7 @@ dependencies = [
  "dirs",
  "ed25519-dalek",
  "glob",
+ "history",
  "indexmap",
  "lib-mix",
  "libc",
@@ -6518,6 +6531,7 @@ dependencies = [
  "paths",
  "props",
  "proptest",
+ "remote",
  "rusqlite",
  "rustyline",
  "serde",

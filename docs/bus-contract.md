@@ -113,6 +113,9 @@ published. The event body (version 2) is:
 
 A watcher sees the same stream whether a person clicked or an agent called.
 
+For `remote.action.executed`, `params` and `result` are always empty
+objects. File names, paths and peer details stay in authorised RPC replies.
+
 ## 6. Bus history
 
 The broker records every message as metadata: direction, source, target,
