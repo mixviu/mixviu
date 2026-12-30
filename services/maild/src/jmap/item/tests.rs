@@ -4,6 +4,23 @@
 use super::*;
 
 #[test]
+fn repeated_mailto_prefixes_use_the_same_address_on_every_page() {
+    let first = Query::parse(
+        1,
+        json!({"person":["mailto:MAILTO:a@example.org"],"limit":1}),
+        100,
+    )
+    .unwrap();
+    let rows = (1..=2)
+        .map(|at| Row::new(Kind::Mail, at.to_string(), at, json!({})))
+        .collect();
+    let reply = page(&first, Side::Past, rows, 2, |row| row.value).unwrap();
+    let second = Query::parse(1, json!({"cursor":reply["cursor"]}), 101).unwrap();
+    assert_eq!(first.filter.person, ["a@example.org"]);
+    assert_eq!(second.filter.person, first.filter.person);
+}
+
+#[test]
 fn query_refuses_misspellings_and_accepts_its_longest_cursors() {
     let error = Query::parse(1, json!({"limt":1}), 1).err().unwrap();
     let response = error.downcast_ref::<InvalidQuery>().unwrap().json();

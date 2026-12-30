@@ -88,7 +88,7 @@ impl Filter {
         }
         for p in &mut self.person {
             let lower = p.trim().to_lowercase();
-            *p = lower.strip_prefix("mailto:").unwrap_or(&lower).into();
+            *p = lower.trim_start_matches("mailto:").into();
             if p.is_empty() || p.len() > 320 || p.chars().any(char::is_control) {
                 return Err(invalid("Invalid address", "Use email addresses in person"));
             }
