@@ -4418,7 +4418,8 @@ mod idle_tests {
                 state.holds.insert(
                     ("example".into(), "top".into()),
                     PanelHold {
-                        owner: "scenes".into(),
+                        // The host drops the hold of a service that is not on the Bus.
+                        owner: "scene-topbar".into(),
                         page: Some(page.into()),
                         anchor: None,
                         opened_at: 1,
