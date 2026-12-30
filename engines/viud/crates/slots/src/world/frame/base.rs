@@ -19,7 +19,6 @@ pub const LAYER_BACKGROUND: Layer = Layer(10);
 pub const LAYER_BOTTOM: Layer = Layer(20);
 pub const WORLD_3D: Layer = Layer(100);
 pub const UI_WORLD: Layer = Layer(200);
-pub const CAPTURE_DIM: Layer = Layer(300);
 pub const CANVAS: Layer = Layer(400);
 // Top/Overlay sit ABOVE windows but below the compositor's own screen UI
 // (UI_SCREEN) — again mirroring the hit-test priority (UI Screen > Overlay > Top).

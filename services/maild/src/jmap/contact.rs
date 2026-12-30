@@ -280,11 +280,21 @@ pub async fn contact_set(
     let mut created_map = std::collections::HashMap::new();
     let mut not_created = serde_json::Map::new();
     let mut updated_map = std::collections::HashMap::new();
+    let mut not_updated = serde_json::Map::new();
     let mut destroyed_list = Vec::new();
 
     if let Some(create) = args.get("create").and_then(|v| v.as_object()) {
         for (client_id, obj) in create {
-            davproto::validate_raw_keys(obj)?;
+            if let Some(field) = obj
+                .as_object()
+                .and_then(|card| card.keys().find(|k| db::contact::internal_card_key(k)))
+            {
+                not_created.insert(
+                    client_id.clone(),
+                    serde_json::json!({"type":"invalidProperties","properties":[field]}),
+                );
+                continue;
+            }
             let addressbook_id = obj
                 .get("addressBookId")
                 .and_then(|v| v.as_str())
@@ -363,6 +373,14 @@ pub async fn contact_set(
                         serde_json::json!({"type":"invalidProperties","properties":["uid"]}),
                     );
                 }
+                Err(e) if e.is::<db::contact::CardTooLarge>() => {
+                    not_created.insert(
+                        client_id.clone(),
+                        serde_json::json!({
+                            "type":"invalidProperties","description":db::contact::CARD_SIZE_ERROR
+                        }),
+                    );
+                }
                 Err(e) => tracing::warn!(error = %e, "Contact create failed"),
             }
         }
@@ -370,7 +388,16 @@ pub async fn contact_set(
 
     if let Some(update) = args.get("update").and_then(|v| v.as_object()) {
         for (id_str, patch) in update {
-            davproto::validate_raw_keys(patch)?;
+            if let Some(field) = patch
+                .as_object()
+                .and_then(|card| card.keys().find(|k| db::contact::internal_card_key(k)))
+            {
+                not_updated.insert(
+                    id_str.clone(),
+                    serde_json::json!({"type":"invalidProperties","properties":[field]}),
+                );
+                continue;
+            }
             let Ok(id) = id_str.parse::<Uuid>() else {
                 continue;
             };
@@ -414,30 +441,94 @@ pub async fn contact_set(
             let email = patch_email.or(cur.email.as_deref());
             let company = patch_company.or(cur.company.as_deref());
 
-            let mut data = cur.data.clone();
-            if let Some(fname) = patch_full {
-                data["name"] = serde_json::json!({ "full": fname });
+            let raw = vcard::raw_vcard(&cur.data)?;
+            let mut prior = cur.data.clone();
+            if !prior.is_object() {
+                prior = serde_json::json!({});
             }
-            if let Some(p) = patch_phone {
-                vcard::set_primary_phone(&mut data, p)?;
+            let slots = [
+                ("emails", "address", cur.email.as_deref(), patch_email),
+                (
+                    "organizations",
+                    "name",
+                    cur.company.as_deref(),
+                    patch_company,
+                ),
+                (
+                    "phones",
+                    "number",
+                    vcard::preferred(&cur.data, "phones", "number"),
+                    patch_phone,
+                ),
+            ];
+            if let Some(raw) = raw
+                && slots
+                    .iter()
+                    .any(|(map, _, _, edit)| edit.is_some() && prior[map].is_null())
+            {
+                let parsed = vcard::inspect_vcf(raw).data;
+                for (map, _, _, edit) in slots {
+                    if edit.is_some() && prior[map].is_null() && parsed[map].is_object() {
+                        prior[map] = parsed[map].clone();
+                    }
+                }
+            }
+            let mut data = prior.clone();
+            if let Some(fname) = patch_full {
+                if !data["name"].is_object() {
+                    data["name"] = serde_json::json!({});
+                }
+                data["name"]["full"] = fname.into();
+            }
+            for (map, field, indexed, edit) in slots {
+                let Some(edit) = edit else { continue };
+                let preferred = indexed.or_else(|| vcard::preferred(&prior, map, field));
+                let key = prior[map]
+                    .as_object()
+                    .and_then(|items| {
+                        items
+                            .iter()
+                            .find(|(_, item)| item[field].as_str() == preferred)
+                            .or_else(|| items.iter().next())
+                            .map(|(key, _)| key.as_str())
+                    })
+                    .unwrap_or("default");
+                if !data[map].is_object() {
+                    data[map] = serde_json::json!({});
+                }
+                if !data[map][key].is_object() {
+                    data[map][key] = serde_json::json!({});
+                }
+                data[map][key][field] = edit.into();
             }
             // Patch only the changed lines of the verbatim vCard, keeping
             // its other lines, so DAV clients see the edit too.
-            if let Some(raw) = vcard::raw_vcard(&data)? {
-                let patched =
-                    vcard::patch_vcf(raw, patch_full, patch_email, patch_company, patch_phone);
-                data[vcard::RAW_VCARD_KEY] = serde_json::Value::String(patched);
-                if let Some(object) = data.as_object_mut() {
-                    object.remove(vcard::LEGACY_VCARD_KEY);
-                }
+            if let Some(raw) = raw {
+                let object = data.as_object_mut().unwrap();
+                object.remove(vcard::RAW_VCARD_KEY);
+                object.remove(vcard::LEGACY_VCARD_KEY);
+                data[vcard::RAW_VCARD_KEY] = vcard::patch_card(raw, &prior, &data)?.into();
             }
-            if db::contact::update_contact(
+            match db::contact::update_contact(
                 &db.conn, account_id, id, &data, full_name, email, company,
             )
-            .await?
+            .await
             {
-                db::changelog::record(&db.conn, account_id, "ContactCard", id, "updated").await?;
-                updated_map.insert(id_str.clone(), serde_json::Value::Null);
+                Ok(true) => {
+                    db::changelog::record(&db.conn, account_id, "ContactCard", id, "updated")
+                        .await?;
+                    updated_map.insert(id_str.clone(), serde_json::Value::Null);
+                }
+                Ok(false) => {}
+                Err(e) if e.is::<db::contact::CardTooLarge>() => {
+                    not_updated.insert(
+                        id_str.clone(),
+                        serde_json::json!({
+                            "type":"invalidProperties","description":db::contact::CARD_SIZE_ERROR
+                        }),
+                    );
+                }
+                Err(e) => return Err(e),
             }
         }
     }
@@ -484,6 +575,9 @@ pub async fn contact_set(
     let mut response = serde_json::to_value(resp)?;
     if !not_created.is_empty() {
         response["notCreated"] = serde_json::Value::Object(not_created);
+    }
+    if !not_updated.is_empty() {
+        response["notUpdated"] = serde_json::Value::Object(not_updated);
     }
     Ok(response)
 }

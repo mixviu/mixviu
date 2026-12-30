@@ -17,7 +17,7 @@
 --   --json                                machine output, with Bus byte counts
 --   --name, --version, --author, --licence, --description   for export
 -- Installed at <prefix>/lib/daylight/theme.mix. Exit 0 done, 1 refused,
--- 2 usage. Environment: MIX_SETTINGS_INSTANCE (default: this node's name),
+-- 2 usage. Environment: MIX_SETTINGS_INSTANCE (default: the hostname),
 -- MIX_SETTINGS_SERVICE (default settingsd).
 
 $t = require("lib/theme.mix")

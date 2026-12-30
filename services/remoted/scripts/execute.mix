@@ -1,0 +1,382 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+
+$s = require("state.mix")
+$policy = require("policy.mix")
+
+fn canonical($id, $params)
+  for $key in ["location", "from", "to"]
+    if $params[$key] != nil then $params[$key].path = remote_path($params[$key].path) end
+  end
+  if $id == "sites.add" then $params.start = remote_path($params.start) end
+  if $id == "sites.edit" and $params.changes.start != nil then
+    $params.changes.start = remote_path($params.changes.start)
+  end
+  return $params
+end
+
+fn validate_site($site)
+  if re_match(lower($site.host), '(@|%(25)*40)') then
+    raise("URL_CREDENTIALS", "Enter a host or SSH alias without URL credentials.")
+  end
+  if (not re_match($site.host, '^[A-Za-z0-9_.:\[\]-]{1,255}$') or len($site.label) == 0
+    or byte_length($site.label) > 512 or byte_length($site.user) > 512
+    or re_match($site.user, '[\x00-\x1f\x7f]') or byte_length($site.auth.profile_ref ?? "") > 4096) then
+    raise("ARGUMENT", "Invalid site details.")
+  end
+  $provider = filter(remote_providers().providers, fn($entry) = $entry.scheme == $site.scheme)[0]
+  if $provider == nil then raise("UNKNOWN_SCHEME", "The remote provider is not registered.") end
+  if not contains($provider.credential_kinds, $site.auth.kind) then
+    raise("ARGUMENT", "The provider does not offer this authentication kind.")
+  end
+end
+
+fn change_endpoint($old, $next)
+  return ($old.scheme != $next.scheme or $old.host != $next.host or $old.port != $next.port
+    or $old.user != $next.user or not deep_eq($old.auth, $next.auth))
+end
+
+fn started($state, $op)
+  $op.state = "running"
+  return $s.phase($state, $op, "started")
+end
+
+fn change_site($state, $id, $params)
+  $old = nil
+  $forget = false
+  if $id == "sites.add" then
+    $site = merge(delete($params, "request_id"), {
+      site_id: uuid(), rev: 1, pin: nil, trust_ref: nil, trust_changed: false
+    })
+    validate_site($site)
+  else
+    $old = $s.site_record($state, $params.site_id, $params.if_rev)
+    $site = $old
+    if $id == "sites.edit" then
+      $site = merge($old, $params.changes)
+      validate_site($site)
+      $site.rev = $old.rev + 1
+      $forget = change_endpoint($old, $site)
+      if $forget then
+        $site.pin = nil
+        $site.trust_ref = nil
+        $site.trust_changed = false
+      end
+    else
+      $forget = true
+    end
+  end
+  $admitted = $s.new_op($state, $id, $site.site_id, nil, nil, true)
+  $op = $admitted.op
+  $state = started($admitted.state, $op)
+  if $forget and $old.auth.kind == "password" and not remote_forget($old.site_id) then
+    $state = $s.finish($state, $op, nil, "SECRET_UNAVAILABLE")
+    return {state: $state, error_code: "SECRET_UNAVAILABLE"}
+  end
+  try
+    if $id == "sites.remove" then
+      sqlexec($state.db, "DELETE FROM sites WHERE id = ?", [$site.site_id])
+      $state.sites = delete($state.sites, $site.site_id)
+      $body = {site_id: $site.site_id, removed: true}
+    else
+      $state = $s.save_site($state, $site)
+      $body = {site_id: $site.site_id, rev: $site.rev}
+    end
+  catch $message
+    $state = $s.finish($state, $op, nil, "IO")
+    return {state: $state, error_code: "IO"}
+  end
+  if $old != nil then
+    if $forget then
+      $state = $s.retire_site($state, $site.site_id)
+    else
+      for $session in keys($state.sessions)
+        if $state.sessions[$session].site_id == $site.site_id then
+          $state.sessions[$session].rev = $site.rev
+          $state.sessions[$session].result.site_rev = $site.rev
+        end
+      end
+      for $question in keys($state.questions)
+        if $state.questions[$question].site_id == $site.site_id then
+          $state.questions[$question].rev = $site.rev
+        end
+      end
+      for $worker in keys($state.jobs)
+        if $state.ops[$state.jobs[$worker].op_id].site_id == $site.site_id then
+          $state.jobs[$worker].rev = $site.rev
+        end
+      end
+    end
+  end
+  return {state: $s.finish($state, $op, $body), body: $body, op_id: $op.op_id}
+end
+
+fn connect_site($state, $p, $caller)
+  $site = $s.site_record($state, $p.site_id, $p.if_rev)
+  for $op in values($state.ops)
+    if $op.action == "connect" and $op.site_id == $site.site_id and contains(["accepted", "running", "waiting"], $op.state) then
+      raise("BUSY", "A connection attempt is already active for this site.")
+    end
+  end
+  $session = $state.run .. "." .. uuid()
+  $admitted = $s.new_op($state, "connect", $site.site_id, $p.pane_generation, $session, false)
+  $state = $admitted.state
+  $op = $admitted.op
+  $op.caller_service = $caller
+  if not $site.trust_changed then
+    for $id in remote_reap()
+      $state = $s.detach($state, $id)
+    end
+    for $id in keys($state.sessions)
+      $known = $state.sessions[$id]
+      if $known.site_id == $site.site_id and $known.rev == $site.rev then
+        if remote_session_live($id) then
+          $state = started($state, $op)
+          return {state: $s.finish($state, $op, $known.result), body: $s.ticket($op), op_id: $op.op_id}
+        end
+        $state.sessions = delete($state.sessions, $id)
+      end
+    end
+  end
+  $request = {op: "connect", session: $session, challenge: uuid(), site: {
+    id: $site.site_id, scheme: $site.scheme, host: $site.host, port: $site.port,
+    user: $site.user, kind: $site.auth.kind, profile_ref: $site.auth.profile_ref,
+    pin: $site.pin, review: $site.trust_changed
+  }}
+  $state = $s.begin_io($state, $op, $request, {rev: $site.rev})
+  return {state: $state, body: $s.ticket($op), op_id: $op.op_id}
+end
+
+fn session($state, $id)
+  if not starts_with($id, $state.run .. ".") then
+    raise("STALE", "The browse session belongs to an obsolete run.")
+  end
+  $browse = $state.sessions[$id]
+  if $browse == nil then raise("DISCONNECTED", "The browse session has ended.") end
+  $s.site_record($state, $browse.site_id, $browse.rev)
+  return $browse
+end
+
+fn verify_location($location, $browse)
+  if not any(remote_providers().providers, fn($item) = $item.scheme == $location.scheme) then
+    raise("UNKNOWN_SCHEME", "The remote provider is not registered.")
+  end
+  if $location.site_id != $browse.site_id or $location.scheme != $browse.scheme then
+    raise("STALE", "The location does not match the browse session.")
+  end
+end
+
+fn browse_action($state, $action, $p)
+  $browse = session($state, $p.session_id)
+  $request = {op: $action, session: $p.session_id}
+  if $action == "rename" then
+    verify_location($p.from, $browse)
+    verify_location($p.to, $browse)
+    $request.from = $p.from.path
+    $request.to = $p.to.path
+  elif $action != "disconnect" then
+    verify_location($p.location, $browse)
+    $request.path = $p.location.path
+  end
+  if $action == "list" then
+    $request = merge($request, {
+      cursor: $p.cursor, limit: $p.limit, next: uuid(), pane_generation: $p.pane_generation
+    })
+  end
+  $must_log = contains(["mkdir", "delete", "rename"], $action)
+  $admitted = $s.new_op($state, $action, $browse.site_id, $p.pane_generation, $p.session_id, $must_log)
+  $state = $admitted.state
+  if $action == "disconnect" then
+    $state = $s.detach($state, $p.session_id)
+    $s.fire_close($p.session_id)
+    $state = started($state, $admitted.op)
+    $state = $s.finish($state, $admitted.op, {session_id: $p.session_id, disconnected: true})
+  else
+    $state = $s.begin_io($state, $admitted.op, $request, {})
+  end
+  return {state: $state, body: $s.ticket($admitted.op), op_id: $admitted.op.op_id}
+end
+
+fn challenge_result($state, $op_id, $caller, $connection)
+  $op = $s.lookup_op($state, $op_id)
+  if $op.action == "connect" and $op.caller_service != $caller then
+    raise("FORBIDDEN", "The trust question belongs to another service.")
+  end
+  $result = $op.result ?? {}
+  $review = $result.review ?? {}
+  if $op.error_code == "TRUST_REQUIRED" or $review.decision == "expired" then
+    raise("CHALLENGE_EXPIRED", "The trust question expired.")
+  end
+  $question = $state.questions[$op.challenge_id]
+  if $question != nil and $question.until <= monotonic() then
+    raise("CHALLENGE_EXPIRED", "The trust question expired.")
+  end
+  if $question == nil or $question.consuming or $op.state != "waiting" then
+    raise("NO_RESULT", "No trust question is pending.")
+  end
+  if $connection == nil then raise("FORBIDDEN", "The dialog has no verified connection.") end
+  if $question.connection != nil and $question.connection != $connection then
+    $state = $s.drop_question($state, $op.challenge_id)
+    return {state: $s.finish($state, $op, nil, "STALE"), error_code: "STALE"}
+  end
+  $state.questions[$op.challenge_id].connection = $connection
+  return {state: $state, body: {
+    challenge_id: $op.challenge_id, op_id: $op_id, site_id: $question.site_id,
+    kind: $question.kind, expires_utc: $question.expires_utc, details: $question.details
+  }}
+end
+
+fn answer($state, $id, $p, $caller, $connection)
+  $question = $state.questions[$p.challenge_id]
+  if $question == nil or $question.until <= monotonic() then
+    raise("CHALLENGE_EXPIRED", "The trust question expired.")
+  end
+  $connect = $state.ops[$question.op_id]
+  if $question.consuming or $connect == nil or $connect.state != "waiting" then
+    raise("STALE", "The trust question was superseded.")
+  end
+  if $connect.caller_service != $caller or $connection == nil or $question.connection != $connection then
+    raise("FORBIDDEN", "The trust question belongs to a different dialog connection.")
+  end
+  $site = $s.site_record($state, $question.site_id, $question.rev)
+  $review = $question.kind == "trust_replace"
+  if $review != ($id == "trust.replace") or ($review and ($p.site_id != $site.site_id or $p.if_rev != $site.rev)) then
+    raise("STALE", "The trust question no longer matches this site.")
+  end
+  $accept = $p.decision == "accept"
+  if $accept and not $question.acceptable then raise("TRUST_INVALID", "This peer identity cannot be accepted.") end
+  $admitted = $s.new_op($state, $id, $site.site_id, nil, nil, $accept)
+  $state = $admitted.state
+  $op = $admitted.op
+  $decision = if $accept then "accepted" else "refused" end
+  $saved = $s.record($state, $op, $decision)
+  if $accept and not $saved then
+    return {state: $s.finish($state, $op, nil, "HISTORY_DEGRADED"), error_code: "HISTORY_DEGRADED"}
+  end
+  if $accept and ($review or $question.pin != nil) then
+    $updated = merge($site, {pin: $question.pin, trust_changed: false,
+      trust_ref: if $question.pin == nil then nil else uuid() end})
+    if $review then $updated.rev = $site.rev + 1 end
+    try
+      $state = $s.save_site($state, $updated)
+    catch $message
+      return {state: $s.finish($state, $op, nil, "IO"), error_code: "IO"}
+    end
+    $site = $updated
+  end
+  $result = {challenge_id: $p.challenge_id, decision: $decision}
+  if $review then
+    $state = $s.drop_question($state, $p.challenge_id)
+    if $accept then
+      $state = $s.retire_site($state, $site.site_id, $connect.op_id)
+      $result = merge($result, {site_rev: $site.rev, requeued: 0})
+    end
+    $state = $s.finish($state, $connect, {session_id: nil, review: {
+      challenge_id: $p.challenge_id, decision: if $accept then "accepted" else "declined" end,
+      site_rev: $site.rev
+    }})
+  else
+    $state.questions[$p.challenge_id].consuming = true
+    $state = $s.begin_io($state, $connect, {op: "answer", challenge: $p.challenge_id, accept: $accept},
+      {rev: $site.rev, answering: $p.challenge_id})
+    if $state.ops[$connect.op_id].state == "failed" then
+      $state = $s.drop_question($state, $p.challenge_id)
+    end
+  end
+  $state = started($state, $op)
+  -- The decision has its own reply ticket. Its receipt follows the connect.
+  return {state: $s.finish($state, $op, $result), body: $s.ticket($op), op_id: $connect.op_id}
+end
+
+fn dispatch($state, $id, $p, $caller, $connection)
+  $p = canonical($id, $p)
+  $digest = nil
+  if $p.request_id != nil then
+    $digest = hash_blake3(json_encode([$id, delete($p, "request_id")]))
+    $old = $state.receipts[$p.request_id]
+    if $old != nil then
+      if $old.digest != $digest then raise("CONFLICT", "The request id is already in use.") end
+      if contains(["trust.answer", "trust.replace"], $id) and ($old.caller != $caller or $old.connection != $connection) then
+        raise("FORBIDDEN", "The trust answer belongs to another dialog.")
+      end
+      return {state: $state, body: $old.body}
+    end
+    $state = $s.reserve_receipt($state)
+  end
+  if $id == "providers" then return {state: $state, body: remote_providers()} end
+  if $id == "sites.list" then return $s.list_sites($state, $p, $caller) end
+  if $id == "op.get" then return {state: $state, body: $s.status_body($s.lookup_op($state, $p.op_id))} end
+  if $id == "challenge.get" then return challenge_result($state, $p.op_id, $caller, $connection) end
+  if starts_with($id, "sites.") then
+    $admitted = change_site($state, $id, $p)
+  elif $id == "connect" then
+    $admitted = connect_site($state, $p, $caller)
+  elif $id == "trust.answer" or $id == "trust.replace" then
+    $admitted = answer($state, $id, $p, $caller, $connection)
+  else
+    $admitted = browse_action($state, $id, $p)
+  end
+  if $p.request_id != nil and $admitted.error_code == nil then
+    $receipt = {digest: $digest, body: $admitted.body}
+    if contains(["trust.answer", "trust.replace"], $id) then
+      $receipt.caller = $caller
+      $receipt.connection = $connection
+    end
+    $admitted.state = $s.save_receipt($admitted.state, $p.request_id, $admitted.op_id, $receipt)
+    $admitted.state = $s.executed($admitted.state, $id)
+  end
+  return $admitted
+end
+
+fn terminal($state, $worker, $data)
+  $job = $state.jobs[$worker]
+  $state.jobs = delete($state.jobs, $worker)
+  $op = if $job == nil then nil else $state.ops[$job.op_id] end
+  $body = $data.result ?? {}
+  if $op == nil or $op.state != "running" then
+    if $body.session_id != nil then $s.fire_close($body.session_id) end
+    if $body.challenge_id != nil then remote_drop_challenge($body.challenge_id) end
+    return $state
+  end
+  if $job.answering != nil then $state = $s.drop_question($state, $job.answering) end
+  $code = $data.code
+  if $code == "WORKER_ABANDONED" then $code = "WORKER_DIED" end
+  if $op.action == "connect" then
+    $site = $state.sites[$op.site_id]
+    if $site == nil or $job.rev != $site.rev then
+      if $body.session_id != nil then $s.fire_close($body.session_id) end
+      if $body.challenge_id != nil then remote_drop_challenge($body.challenge_id) end
+      return $s.finish($state, $op, nil, "STALE")
+    end
+    if $code == "TRUST_CHANGED" and $site.pin != nil then
+      try
+        $state = $s.save_site($state, merge($site, {trust_changed: true}))
+      catch $message
+        return $s.finish($state, $op, nil, "IO")
+      end
+    elif $body.kind != nil then
+      if not $policy.trust_service($op.caller_service) then
+        remote_drop_challenge($body.challenge_id)
+        return $s.finish($state, $op, nil, "TRUST_REQUIRED")
+      end
+      $op.state = "waiting"
+      $op.challenge_id = $body.challenge_id
+      $state.questions[$op.challenge_id] = merge($body, {
+        op_id: $op.op_id, site_id: $site.site_id, rev: $site.rev, until: monotonic() + 120,
+        expires_utc: date_format(time() + 120, "%Y-%m-%dT%H:%M:%SZ", {utc: true}),
+        acceptable: $body.details.acceptable == true, consuming: false
+      })
+      return $s.phase($state, $op, "waiting")
+    elif $body.declined == true then
+      return $s.finish($state, $op, nil, "TRUST_REFUSED")
+    elif $body.session_id != nil then
+      $body = merge($body, {site_id: $site.site_id, site_rev: $site.rev})
+      $state.sessions[$body.session_id] = {site_id: $site.site_id, rev: $site.rev, scheme: $site.scheme, result: $body}
+    end
+  end
+  $state = $s.finish($state, $op, if $code == nil then $body else nil end, $code)
+  if $op.action != "connect" and ($code == "DISCONNECTED" or ($op.action == "list" and $code != nil and $code != "BUSY")) then
+    $s.fire_close($op.session_id)
+    $state = $s.detach($state, $op.session_id)
+  end
+  return $state
+end

@@ -1,0 +1,39 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+
+$contract = require("../scripts/actions.mix")
+$policy = require("../scripts/policy.mix")
+
+fn check($ok, $message)
+  if not $ok then raise("TEST", $message) end
+end
+
+$rows = $contract.discovery()
+$ids = map($rows, fn($row) = $row.id)
+check(len($ids) == 27 and len(unique($ids)) == 27, "every verb is listed once")
+$history = filter($rows, fn($row) = $row.id == "history")[0]
+check($history.command == "remote.history" and deep_eq($history.args_path, []), "history is a direct query")
+check($contract.matches_args({}, $history.schema, {}), "all filters are optional")
+check(not $contract.matches_args({limit: 1001}, $history.schema, {}), "history page limit")
+$stat = filter($rows, fn($row) = $row.id == "stat")[0].schema
+$defs = $stat["$" .. "defs"]
+$query = {session_id: "one", location: {scheme: "r1", site_id: "one", path: {b64: "L3ZpZGVvL/8="}}, pane_generation: nil}
+check($contract.matches_args($query, $stat, $defs), "stat accepts a byte path")
+$query.location.path.utf8 = "/also"
+check(not $contract.matches_args($query, $stat, $defs), "two path forms are refused")
+
+$desktop = {assurance: "local-unix", uid: 1000, service: "dopus"}
+check($policy.allowed("stat", $desktop, 1000), "verified session client browses")
+check(not $policy.allowed("stat", $desktop, 1001), "different UID refused")
+check(not $policy.allowed("stat", {assurance: "local-unix", service: "dopus"}, 1000), "missing UID refused")
+check(not $policy.allowed("stat", merge($desktop, {assurance: "peer-admitted"}), 1000), "mesh caller refused")
+check(not $policy.allowed("stat", nil, 1000), "anonymous caller refused")
+for $name in ["mcp-example", "agent", "agentd"]
+  $agent = merge($desktop, {service: $name})
+  check($policy.allowed("providers", $agent, 1000), "agent provider discovery")
+  check($policy.allowed("actions", $agent, 1000), "agent action discovery")
+  check(not $policy.allowed("stat", $agent, 1000), "agent browse refused")
+end
+check($policy.allowed("trust.answer", $desktop, 1000), "Dopus is eligible to answer trust")
+check(not $policy.allowed("trust.answer", merge($desktop, {service: "other"}), 1000), "other names cannot answer trust")
+print("remote action schemas and caller classification passed")

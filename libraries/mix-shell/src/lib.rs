@@ -41,6 +41,8 @@ mod node_config;
 #[cfg(target_os = "linux")]
 mod parent_death;
 mod paths;
+#[cfg(all(feature = "serve", feature = "service-builtins"))]
+mod remote_service;
 mod repl;
 mod repl_editor;
 mod result_fd;
@@ -2034,6 +2036,8 @@ fn run_serve(script_path: &str, service_name: &str, no_prelude: bool) -> i32 {
                 ).with_bus(supervised.clone()),
             ));
             eval.set_reload_candidate(reload_candidate);
+            #[cfg(feature = "service-builtins")]
+            remote_service::install(service_name, &mut eval);
             #[cfg(all(test, feature = "service-builtins", target_os = "linux"))]
             serve_workers_test::register(&mut eval);
             repl::register_ai_extensions(&mut eval);

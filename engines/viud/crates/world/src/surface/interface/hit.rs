@@ -247,7 +247,7 @@ where
             if item.space() != UiSpace::Screen {
                 continue;
             }
-            // Output-bound surfaces (per-monitor capture overlays) are hit-tested
+            // Output-bound surfaces (per-monitor overlays) are hit-tested
             // only on the monitor the cursor is on; the physical hit point is in
             // that output's local pixels, so an identically-anchored instance
             // bound to another output would otherwise match at the same coords.

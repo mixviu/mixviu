@@ -114,6 +114,8 @@ pub fn install(
         failures: 2,
         retry: Default::default(),
     }));
+    #[cfg(feature = "test-support")]
+    let mut press_snapshot = None;
     state.loop_handle.insert_source(
         Generic::new(socket, Interest::READ, Mode::Level),
         move |_, socket, state| {
@@ -145,6 +147,15 @@ pub fn install(
                 return Ok(PostAction::Continue);
             }
             match command[0] {
+                #[cfg(feature = "test-support")]
+                b'p' => {
+                    // Compare the full record across a Bus call without exposing it.
+                    let press = &state.state.hover.last_press;
+                    let unchanged = press.is_some() && *press == press_snapshot;
+                    press_snapshot = press.clone();
+                    let _ = socket.send(&[u8::from(unchanged)]);
+                    return Ok(PostAction::Continue);
+                }
                 #[cfg(feature = "test-support")]
                 b'e' => {
                     use dispatcher::wire::trait_::surface_event::SurfaceHandle;

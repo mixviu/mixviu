@@ -178,29 +178,30 @@ impl Engine {
 impl Source {
     /// Call after drawing the source. Inside the viewport the normal row
     /// drag, including any same-window drop targets, remains untouched.
+    /// Returns true when the request is queued and an outcome is due.
     pub fn hand_off(
         &self,
         ctx: &egui::Context,
         generation: u64,
         paths: &[String],
         icon: impl FnOnce() -> Option<Icon>,
-    ) {
+    ) -> bool {
         let Some(engine) = self.engine.upgrade() else {
-            return;
+            return false;
         };
         if !self.live() || !engine.ready.load(Ordering::Acquire) || ctx.input(|i| i.any_touches()) {
-            return;
+            return false;
         }
         let Some((press, pos)) = ctx.input(|i| {
             i.pointer
                 .primary_down()
                 .then_some((i.pointer.press_origin()?, i.pointer.latest_pos()?))
         }) else {
-            return;
+            return false;
         };
         let bounds = ctx.viewport_rect();
         if paths.is_empty() || bounds.contains(pos) || !bounds.contains(press) {
-            return;
+            return false;
         }
         let zoom = ctx.zoom_factor();
         let request = Request {
@@ -218,7 +219,9 @@ impl Source {
             ctx.stop_dragging();
             ctx.input_mut(|i| i.pointer = Default::default());
             ctx.request_repaint();
+            return true;
         }
+        false
     }
 
     pub fn outcomes(&self) -> impl Iterator<Item = Outcome> + '_ {

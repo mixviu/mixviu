@@ -27,9 +27,38 @@ SFTP opens a managed OpenSSH subsystem session. Its credential-free enrolment
 child waits for the authorised host-key answer. OpenSSH writes known_hosts
 and verifies the peer on the separate strict working connection. The binding
 carries OpenSSH options and the accepted key's type and fingerprint for display.
+A session relying on an existing OpenSSH entry without a remoted enrolment
+record reports its resolved endpoint and an absent trust binding.
 The session owns the SFTP requests and negotiated limits. READ offsets fit
 the same native sink API. The rename capabilities reflect the semantics
 verified for that session, including any negotiated replacement extension.
+
+The service can register `remote::sftp::SftpProvider::installed()` from
+`mixd`. It uses `/usr/bin/ssh` and its own absolute executable as `SSH_ASKPASS`.
+`mixd` handles these invocations before starting the interpreter. Each
+enrolment has a private Unix socket and token. Only the expected OpenSSH
+child's direct helper can submit the exact endpoint prompt. The service
+owns the site and operation binding and selects which continuation receives
+acceptance.
+
+SFTP requires OpenSSH 8.7 or newer and trusts the person's OpenSSH config and processes running as the same user.
+OpenSSH handles `Match exec`, `Include`, `KnownHostsCommand` and `SendEnv` as it usually does, including for jump hosts.
+`SendEnv` can forward only `HOME`, `USER`, `LOGNAME`, `PATH`, `SHELL` and `XDG_RUNTIME_DIR` from the inherited service environment.
+
+Key-file profiles select one `IdentityFile`. Agent profiles use agent keys
+and refuse profiles that also load identity files. ProxyJump profiles must
+resolve to safe OpenSSH jump settings. An unknown jump peer needs separate
+enrolment outside remoted. Through a jump host, a changed or revoked key of
+the target is reported as `DISCONNECTED`: the jump server's banner reaches the
+same error output, so its text proves nothing about the key. OpenSSH's versioned POSIX rename extension
+enables atomic replacement. Plain rename is available without a verified
+no-clobber guarantee.
+
+The `sftp-fixture` test feature requires OpenSSH 9.8 or newer and Bubblewrap
+with user and PID namespaces. The test binary handles the
+same native askpass entry point as `mixd`, with a private account database,
+temporary SSH files and a fixture agent. It follows the disposable `sshd`
+fixture setup from #1302.
 
 File bytes flow through native sources and sinks. Only typed completion
 evidence reaches the service, including the confirmed server size of a

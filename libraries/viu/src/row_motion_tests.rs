@@ -63,6 +63,8 @@ fn collection_review_sort_headers_hover_and_focus_independently() {
     let stroke = egui::Stroke::new(chrome.style.focus_ring as f32, chrome.palette.accent);
     for (key, cell) in [("table.sort", name), ("table.sort.size", size)] {
         widgets.request_focus(key, None).unwrap();
+        // The fill and the ring are drawn inset, as a row's are.
+        let drawn = |rect: Rect| rect.shrink2(egui::vec2(design::collection::ROW_INSET, 0.0));
         let out = frame(&mut widgets, vec![egui::Event::PointerMoved(cell.center())]);
         let painted = |fill: bool| -> Vec<Rect> {
             out.shapes
@@ -73,7 +75,7 @@ fn collection_review_sort_headers_hover_and_focus_independently() {
                             shape.fill == hover
                         } else {
                             shape.stroke == stroke
-                        }) && (shape.rect == name || shape.rect == size) =>
+                        }) && (shape.rect == drawn(name) || shape.rect == drawn(size)) =>
                     {
                         Some(shape.rect)
                     }
@@ -81,8 +83,8 @@ fn collection_review_sort_headers_hover_and_focus_independently() {
                 })
                 .collect()
         };
-        assert_eq!(painted(true), [cell], "{key} hover");
-        assert_eq!(painted(false), [cell], "{key} focus");
+        assert_eq!(painted(true), [drawn(cell)], "{key} hover");
+        assert_eq!(painted(false), [drawn(cell)], "{key} focus");
         out.drop_without_applying_deltas();
     }
 }
