@@ -347,6 +347,7 @@ impl LayerProgram for Program {
                             .map(|(command, body)| (self.comp.clone(), command, body))
                     };
                     if let Some((citizen, command, body)) = action {
+                        shared.autofocus_events.0.remove(&citizen);
                         let _ = self.send.send(Outgoing::Fire(citizen, command, body));
                     }
                 }
