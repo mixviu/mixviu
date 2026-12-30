@@ -29,7 +29,7 @@ fn forget_read($s)
 end
 fn enqueue($s,$command,$body,$reply,$acting)
   $s.streams.next_ticket=$s.streams.next_ticket+1;$ticket=$s.streams.next_ticket
-  if $acting then $s.streams.error=nil;$s.streams.error_stream=nil;$s.streams.error_ticket=0;$s.streams.acting_ticket=$ticket end
+  if $acting then $s.streams.error=nil;$s.streams.error_stream=nil;$s.streams.acting_ticket=$ticket end
   $s=$work.enqueue($s,{owner:"streams",op:"stream",node:"@local",service:svc(),command:svc().."."..$command,body:$body,timeout:120,ticket:$ticket,reply:$reply,acting:$acting,lane:"streams"})
   return {state:$s,ticket:$ticket}
 end
@@ -44,9 +44,14 @@ fn read_events($s)
   $r=enqueue($s,"status",{stream:$s.streams.selected},nil,false);$s=$r.state;$s.streams.status_ticket=$r.ticket
   return $work.launch($s)
 end
+-- pick is a choice, and takes the reason away; show only turns the page.
 fn pick($s,$id)
+  if $s.streams.selected!=$id then $s.streams.error=nil end
+  return show($s,$id)
+end
+fn show($s,$id)
   if $s.streams.selected==$id then return read_events($s) end
-  $s=forget_read($s);$s.streams.error=nil;$s.streams.selected=$id;$s.streams.events=[];$s.streams.seq=0;$s.streams.status=nil;$s.streams.read_ticket=nil;$s.streams.read_again=false;$s.streams.draft=""
+  $s=forget_read($s);$s.streams.selected=$id;$s.streams.events=[];$s.streams.seq=0;$s.streams.status=nil;$s.streams.read_ticket=nil;$s.streams.read_again=false;$s.streams.draft=""
   return read_events($s)
 end
 fn row($s,$id) $m=filter($s.streams.rows,fn($r)=$r.id==$id);return if len($m)>0 then $m[0] else nil end end
@@ -95,7 +100,8 @@ fn received($s,$task,$d)
   if $task.acting then
     if $transport!=nil then $data={error_code:"UNAVAILABLE",message:$transport};$code=10 end
     -- A success clears nothing: starting the action did, and an older one may have been refused since.
-    -- Replies can come in any order: an older one never replaces the reason of a newer action.
+    -- Replies can come in any order: a refusal older than the last one shown is not news,
+    -- even when that one has been cleared since.
     if $code!=0 and $task.ticket>=$s.streams.error_ticket then
       $s.streams.error=($data.error_code ?? "")..": "..($data.message ?? to_string($body));$s.streams.error_stream=($task.body ?? {}).stream;$s.streams.error_ticket=$task.ticket
     end
@@ -103,7 +109,7 @@ fn received($s,$task,$d)
     -- The new stream is chosen only if nothing was started after it.
     if $code==0 and $task.command==svc()..".new" and type($data.stream)=="string" and $task.ticket>=$s.streams.acting_ticket then
       if not contains($s.expanded,"streams") then $s.expanded=push($s.expanded,"streams") end
-      $s.row_key="stream:"..$data.stream;$s.streams.new_title="";$s=pick($s,$data.stream)
+      $s.row_key="stream:"..$data.stream;$s.streams.new_title="";$s=show($s,$data.stream)
     end
     return refresh($s)
   end
