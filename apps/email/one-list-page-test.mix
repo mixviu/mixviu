@@ -113,6 +113,8 @@ equal([len($kept.ahead.rows),len($kept.past.rows),$kept.past.rows[-1].id],[0,150
 equal(any($kept.past.rows,fn($row)=contains(["12","120"],$row.id)),false)
 $mail_only=$pager.refresh($loaded,$fresh,{"120":true},true)
 equal([$mail_only.past.cursor,$mail_only.past.cursor_now],["p4",$now])
+$at_cap=$pager.refresh($full,merge($fresh,{ahead:$full.ahead,past:merge($full.past,{rows:concat($arrival,slice($full.past.rows,0,49))})}),{},true)
+equal([$pager.size($at_cap),$at_cap.past.rows[0].id,$at_cap.past.rows[-1].id],[1000,"1","999"])
 $in_flight={now:$now,past:{rows:numbered_mail(151,160,$now),cursor:nil}}
 equal($pager.merge_page($kept,$in_flight,"past",$pager.capacity()),nil)
 

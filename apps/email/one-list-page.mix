@@ -1,6 +1,4 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
-$wire=require("one-list-wire.mix")
-
 fn capacity()=1000
 fn size($body)=len(($body.ahead ?? {}).rows ?? [])+len(($body.past ?? {}).rows ?? [])
 fn identity($row)=$row.kind.."/"..$row.id
@@ -61,12 +59,14 @@ fn refresh($before,$fresh,$removed,$stable_past)
     $fresh[$side]=$page
     $incoming={}
     for $row in $page.rows
-      $incoming[identity($row)]=true
+      $incoming[identity($row)]=$row
     end
     $last=$page.rows[-1]
     $tail=[]
     for $row in $old.rows
-      if $incoming[identity($row)]==true or ($row.kind=="mail" and $tombstones[$row.id]==true) then continue end
+      $known=$incoming[identity($row)]
+      if $known!=nil then push($tail,$known);continue end
+      if $row.kind=="mail" and $tombstones[$row.id]==true then continue end
       if $side=="ahead" then
         -- A complete ahead page, or the part of ahead covered by a short
         -- window, tells us which old rows have crossed the line.
