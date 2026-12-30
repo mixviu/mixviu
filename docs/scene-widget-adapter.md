@@ -137,6 +137,7 @@ anything else. For a selected row, viu combines the selected rows in table
 order. An unselected row offers just its own paths. Omit the field or use an
 empty list on any participating row to decline the entire external drag.
 Keys still identify local drops.
+Files can be dragged out of an app's main window only.
 
 A push button takes the same `drag_paths`, with the same rules. It can be a
 scene `button` node, a `button` control's property or a `command-bar` item:

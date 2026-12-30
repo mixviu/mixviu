@@ -53,6 +53,29 @@ try
   write_file($s.preview,"late")
   $s=$events.completed($s,{tag:{id:"screenshot-preview",owner:3},rc:0,body:{rc:0,path:$s.preview}},"screenshot")
   if $s.rendering or exists($s.preview) then raise("DRAG","late render survived close") end
+  -- Touch may fail after a receiver has already got the picture.
+  $s=$states.initial("comp",$root,$root)
+  $s.preview=$held
+  $s=$events.drag_started($s,{paths:[$held]})
+  $saved_path=env("PATH","")
+  try
+    export PATH = "/dev/null"
+    $s=$events.drag_ended($s,{paths:[$held],result:"dropped"})
+  finally
+    export PATH = $saved_path
+  end
+  $s=$states.retire_preview($s)
+  if $s.status!="Picture dropped" or len(keys($s.transfers))!=0 or not contains($s.dragged,$held) or not exists($held) then
+    raise("DRAG","a failed touch lost the drop")
+  end
+  -- Feed prune a listing containing an entry that has already disappeared.
+  $storage_source=read_file(path_join(dirname(script_path()),"storage.mix"))
+  $stale_listing=replace($storage_source,'in ls($root)','in concat(ls($root),["capture-gone.png","preview-gone.png"])')
+  if $stale_listing==$storage_source then raise("DRAG","could not inject the stale listing") end
+  $fixture=path_join($root,"storage.mix")
+  write_file($fixture,$stale_listing)
+  $stale_store=require($fixture)
+  if not contains($stale_store.prune($root),$held) then raise("DRAG","a stale listing lost the retained preview") end
   print("Screenshot keeps the newest twenty drops for a week")
 finally
   if is_dir($root) then remove_dir($root) end

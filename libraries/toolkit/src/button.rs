@@ -499,6 +499,7 @@ pub struct PushButton {
     max_width: f32,
     size: ButtonSize,
     icon: Option<Icon>,
+    hide_label: bool,
 }
 
 impl PushButton {
@@ -510,6 +511,7 @@ impl PushButton {
             max_width: f32::INFINITY,
             size: ButtonSize::default(),
             icon: None,
+            hide_label: false,
         }
     }
 
@@ -521,6 +523,16 @@ impl PushButton {
             max_width: f32::INFINITY,
             size: ButtonSize::default(),
             icon: None,
+            hide_label: false,
+        }
+    }
+
+    /// A square icon control with the secondary push button's frame.
+    /// The label is still exposed to assistive technology.
+    pub fn secondary_icon(icon: Icon, label: impl Into<String>) -> Self {
+        Self {
+            hide_label: true,
+            ..Self::secondary(label).icon(icon)
         }
     }
 
@@ -555,7 +567,7 @@ impl PushButton {
     }
 
     fn icon_only(&self) -> bool {
-        self.icon.is_some() && self.label.is_empty()
+        self.hide_label || (self.icon.is_some() && self.label.is_empty())
     }
 
     fn layout(&self, ui: &Ui) -> (Option<Arc<egui::Galley>>, Vec2) {
@@ -665,7 +677,7 @@ impl Widget for PushButton {
             }
         };
         Face {
-            radius: if self.icon_only() {
+            radius: if self.icon_only() && !self.hide_label {
                 tokens::ICON_RADIUS
             } else {
                 size.y / 2.0

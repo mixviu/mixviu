@@ -209,7 +209,7 @@ fn screenshot_close_before_drag_ended_keeps_the_handed_file() {
 }
 
 #[test]
-fn screenshot_zoom_during_a_drag_keeps_the_press_hit() {
+fn screenshot_zoom_before_the_drag_threshold_keeps_the_press_hit() {
     let mut app = screenshot(false);
     let plain = open_picture(&mut app);
     command(&mut app, "tool.rectangle");
@@ -223,14 +223,55 @@ fn screenshot_zoom_during_a_drag_keeps_the_press_hit() {
     app.frame(vec![]);
     let before = selection(&app);
     // Within six points at press, outside that margin after a 25% zoom.
-    let pos = on_picture(&app, 8., 16.) - egui::vec2(5.5, 0.);
-    begin_drag(&mut app, pos);
+    let pos = on_picture(&app, 24., 16.) + egui::vec2(5.5, 0.);
+    app.frame(vec![egui::Event::PointerMoved(pos)]);
+    app.frame(vec![press(pos, true)]);
     assert!(!egui::DragAndDrop::has_any_payload(&app.ctx));
     command(&mut app, "view.zoom_in");
     app.frame(vec![]);
-    app.frame(vec![press(pos + egui::vec2(40., 0.), false)]);
+    let end = pos + egui::vec2(40., 0.);
+    app.frame(vec![egui::Event::PointerMoved(end)]);
+    assert!(
+        !egui::DragAndDrop::has_any_payload(&app.ctx),
+        "zoom turned an annotation press into a file offer",
+    );
+    app.frame(vec![press(end, false)]);
     assert!(!selection(&app).is_null(), "zoom lost the hit");
     assert_ne!(selection(&app)["points"], before["points"]);
+}
+
+#[test]
+fn screenshot_drag_handle_uses_the_file_buttons_frame() {
+    let mut app = screenshot(false);
+    open_picture(&mut app);
+    let input = egui::RawInput {
+        screen_rect: Some(app.ctx.viewport_rect()),
+        ..Default::default()
+    };
+    let mut output = app.ctx.run_ui(input, |ui| app.host.frame(ui));
+    output.textures_delta.clear();
+    let frame = |id: &str| {
+        let bounds = app.host.view.geometry[id];
+        output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect) if rect.rect == bounds && !rect.stroke.is_empty() => {
+                    Some((rect.stroke, rect.corner_radius, bounds.height()))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{id} has no frame at rest"))
+    };
+    assert_eq!(frame(HANDLE), frame("file_actions.command.file.copy"));
+    assert_eq!(frame(HANDLE), frame("file_actions.command.file.save"));
+    let bounds = app.host.view.geometry[HANDLE];
+    assert_eq!(bounds.width(), bounds.height());
+    app.click(HANDLE);
+    assert_eq!(
+        app.host.model["status_detail"],
+        "Drag this handle onto another app to give it the picture"
+    );
 }
 
 /// The full-size picture at `path`, private, with these pixels.

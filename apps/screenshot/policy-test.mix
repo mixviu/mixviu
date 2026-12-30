@@ -7,6 +7,7 @@ $model=require("model.mix")
 $cli=require("launch-core.mix")
 $journal=require("journal.mix")
 $storage=require("storage.mix")
+$events=require("events.mix")
 $tmp=path_join("/var/tmp","screenshot-policy-"..uuid())
 try
   if $cli.service_name("comp",false)!="screenshot" or $cli.service_name("comp-nested",true)!="screenshot-headless-comp-nested" then raise("LAUNCH","per-compositor namespace differs") end
@@ -41,6 +42,15 @@ try
   $s=$states.initial("comp",path_join($tmp,"saved"),path_join($tmp,"raw"))
   -- A fresh capture can be dragged straight out: only Select lets it leave.
   if $s.ui.tool!="select" then raise("TOOL","Screenshot opens with "..$s.ui.tool) end
+  for $kind in ["capture","open"]
+    $edited=$s
+    $edited.ui.tool="arrow";$edited.ui.colour=[1,2,3,255];$edited.ui.width=8
+    $edited.busy=true;$edited.serial=1;$edited.pending={op:$kind}
+    $out={op:$kind,rc:0,handle:"new",document:{},path:path_join($s.raw,"capture-test.png"),metadata:{mode:"screen"},preview:nil}
+    $fresh=$events.completed($edited,{tag:{id:"screenshot-work",owner:1},rc:0,body:$out},"screenshot")
+    if $fresh.handle!=$out.handle or $fresh.ui.tool!="select" then raise("TOOL",$kind.." did not return to Select") end
+    if not deep_eq($fresh.ui.colour,$edited.ui.colour) or $fresh.ui.width!=$edited.ui.width then raise("TOOL",$kind.." reset the ink settings") end
+  end
   $missing=path_join($tmp,"missing/export.png")
   $refused=false
   try $states.export_path($missing)
@@ -106,6 +116,7 @@ try
   $d.preview=$preview;$d.revision=2;$d.preview_revision=2
   $item=$handle($model.render($d))[0]
   if not $item.enabled or not deep_eq($item.drag_paths,[$preview]) or $item.label!="Drag the picture to another app" then raise("DRAG","a finished picture must be offered: "..json_encode($item)) end
+  if not ($item.icon_only and $item.framed_icon) then raise("DRAG","the handle must be a framed icon button") end
   for $change in [{rendering:true},{revision:3},{preview:nil}]
     $item=$handle($model.render(merge($d,$change)))[0]
     if $item.enabled or len($item.drag_paths)!=0 then raise("DRAG","a picture still being drawn was offered: "..json_encode($change)) end

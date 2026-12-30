@@ -304,21 +304,23 @@ impl Images {
             }
             points.clear();
         } else {
-            let mut offer = false;
-            if response.drag_started_by(egui::PointerButton::Primary) {
+            if response.is_pointer_button_down_on()
+                && ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Primary))
+            {
                 points.clear();
                 if let Some(p) = ui
                     .input(|i| i.pointer.press_origin())
                     .filter(|p| image_rect.contains(*p))
                 {
-                    let p = point(p);
-                    // Away from the annotations the picture itself may leave
-                    // the window; until it does this stays an ordinary drag.
                     press_scale = view.scale;
-                    offer = !on_object(value, p, press_scale);
-                    points.push(p);
+                    points.push(point(p));
                 }
             }
+            // The view may have moved before egui recognised the drag.
+            let offer = response.drag_started_by(egui::PointerButton::Primary)
+                && points
+                    .first()
+                    .is_some_and(|&p| !on_object(value, p, press_scale));
             crate::drag_paths::offer(&response, id, value, offer);
             // A drag handed to another application ends without a release.
             if !response.drag_stopped_by(egui::PointerButton::Primary)

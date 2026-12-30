@@ -78,8 +78,11 @@ fn prune($root)
     $files=[]
     for $name in ls($root)
       if starts_with($name,$prefix) and ends_with($name,".png") then
-        $p=path_join($root,$name);$m=stat($p,{follow_symlinks:false})
-        if $m.is_file and not $m.is_symlink then push($files,{path:$p,mtime:$m.mtime+$m.mtime_nsec/1000000000}) end
+        $p=path_join($root,$name)
+        try
+          $m=stat($p,{follow_symlinks:false})
+          if $m.is_file and not $m.is_symlink then push($files,{path:$p,mtime:$m.mtime+$m.mtime_nsec/1000000000}) end
+        catch $message end
       end
     end
     $files=reverse(sort_by($files,fn($f)=$f.mtime))

@@ -70,7 +70,8 @@ end
 -- Count concurrent transfers separately from completed drops. Cancelling a
 -- second drag of the same picture must preserve the first drop.
 fn retain_drop($s,$path)
-  run_argv_must(["touch","-chm","--",$path])
+  try run_argv_must(["touch","-chm","--",$path])
+  catch $message eprint("Screenshot could not refresh the dropped picture: "..$message) end
   $s.dragged=concat([$path],filter($s.dragged,fn($p)=$p!=$path))
   return $s
 end
@@ -99,6 +100,6 @@ fn replace_document($s,$handle,$doc,$source,$capture,$raw,$preview)
   close_document($s)
   $s=retire_preview($s)
   $s.handle=$handle;$s.document=$doc;$s.source=$source;$s.capture=$capture;$s.capture_file=$raw;$s.saved=nil;$s.preview=$preview
-  $s.ui.selected=nil;$s.ui.zoom=1;$s.ui.pan={x:0,y:0}
+  $s.ui.tool="select";$s.ui.selected=nil;$s.ui.zoom=1;$s.ui.pan={x:0,y:0}
   return $s
 end

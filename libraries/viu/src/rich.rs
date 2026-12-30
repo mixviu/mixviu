@@ -959,6 +959,20 @@ pub(crate) fn draw(
                                     item["enabled"] == true,
                                     toolkit::button::PushButton::primary(text(item, "label")),
                                 )
+                            } else if gold
+                                && item["icon_only"] == true
+                                && item["framed_icon"] == true
+                                && let Some(icon) = item["icon"]
+                                    .as_str()
+                                    .and_then(crate::icons::Icon::from_name)
+                            {
+                                ui.add_enabled(
+                                    item["enabled"] == true,
+                                    toolkit::button::PushButton::secondary_icon(
+                                        icon,
+                                        text(item, "label"),
+                                    ),
+                                )
                             } else if gold && item["icon"].as_str().is_some() {
                                 let icon =
                                     crate::icons::Icon::from_name(item["icon"].as_str().unwrap())
