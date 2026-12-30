@@ -41,10 +41,10 @@ fn files_completed($s,$done,$native)
   elif not $owner.pointer then $s.notice=notice("Empty") end
   return $s
 end
--- A new file paste clears what an earlier one left, but not what its own burst was told.
-fn files_started($s)
-  if ($s.files_running ?? 0)==0 then $s.notice=nil end
-  $s.files_running=($s.files_running ?? 0)+1
+-- Somebody pastes or drops. What an earlier paste left goes, unless one is still being read or
+-- copied: then this one belongs to the same burst, and the notice may be about a paste that was lost.
+fn asked($s)
+  if ($s.files_running ?? 0)==0 and len($s.pastes ?? {})==0 then $s.notice=nil end
   return $s
 end
 fn completed($s,$answer,$native)

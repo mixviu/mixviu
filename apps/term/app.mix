@@ -109,6 +109,7 @@ fn command($s,$name,$args)
   return $out.state
 end
 fn request_paste($s,$handle,$primary,$pointer)
+  $s=$clipboard.asked($s)
   $s.paste_seq=($s.paste_seq ?? 0)+1
   $token="terminal-paste-"..to_string($s.identity.instance).."-"..to_string($s.paste_seq)
   $s.pastes[$token]={handle:$handle,pointer:$pointer,primary:$primary}
@@ -123,7 +124,7 @@ fn paste_files($s,$handle,$paths,$pointer)
   send "viu-local" "jobs.start" id=$id owner={kind:"terminal-files",handle:$handle,pointer:$pointer} path=$path source=read_file($path) timeout_seconds=3000 command="paste.files" args={pid:$native("state",$handle,{}).pid,paths:$paths,primary:false}
   if $rc!=0 then $s.notice=if ($result.error_code ?? "")=="BUSY" then "Term is busy; paste again in a moment" else "The files could not be pasted" end
   else
-    $s=$clipboard.files_started($s)
+    $s.files_running=($s.files_running ?? 0)+1
     viu_timer("terminal-files-slow",800,{kind:"terminal-files-slow"})
   end
   return $s
@@ -356,7 +357,7 @@ on viu.files.dropped
   $handle=$bus.target_handle($state,$bus.active($state))
   -- The last pane can close while the file is still held over the window.
   if not any(values($state.layout.panes),fn($p)=$p.handle==$handle) then return end
-  $state=paste_files($state,$handle,$event.args.paths,false)
+  $state=paste_files($clipboard.asked($state),$handle,$event.args.paths,false)
   $state=publish_term($state)
 end
 on term.tabs
