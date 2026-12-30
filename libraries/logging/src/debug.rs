@@ -3,7 +3,7 @@
 use crate::{LogDefaults, LogError, LogHandle, LogOpts, LogReloadHandle, StatsOpts, TriState};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Write};
 use std::sync::{Mutex, OnceLock};
 use tracing_subscriber::EnvFilter;
 
@@ -22,7 +22,8 @@ pub fn answered(service: &str, command: &str, rc: u8) {
 #[inline]
 pub fn failure(app: &str, error: &impl std::fmt::Display) {
     // Fatal errors are part of the CLI contract, independent of log sinks/levels.
-    eprintln!("{app}: {error}");
+    // A failed write must not replace the exit code with a panic's.
+    let _ = writeln!(std::io::stderr(), "{app}: {error}");
     tracing::error!(target: FAILURE_TARGET, app, %error, "application error");
 }
 
