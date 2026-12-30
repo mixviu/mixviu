@@ -165,10 +165,13 @@ fn read_mail(
          ORDER BY page.at DESC,page.id DESC"
     );
     let mut stmt = db.prepare_cached(&query).map_err(sql)?;
-    let rows = stmt.query_map(named_params! {
+    let bindings = named_params! {
         ":inbox": inbox, ":people": people, ":held": filter.held, ":term": term,
         ":at": at, ":id": id, ":take": filter.take as i64, ":seen": Flags::SEEN,
-    }, |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get::<_, String>(4)?,r.get(5)?)))
+    };
+    #[cfg(all(test, not(debug_assertions)))]
+    crate::jmap::item_query_page_plan(db, "mail past", &query, bindings);
+    let rows = stmt.query_map(bindings, |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get::<_, String>(4)?,r.get(5)?)))
         .map_err(sql)?;
     for row in rows {
         let (id, at, from, title, hash, unread) = row.map_err(sql)?;
@@ -220,17 +223,21 @@ fn read_chats(
             .map_err(sql)?.query_row(common, |r| r.get::<_, i64>(0)).map_err(sql)?;
     }
     let (at, id) = filter.seek("chat");
-    let mut stmt = db.prepare_cached(&format!(
+    let query = format!(
         "{cte} SELECT c.chat_id,c.newest_seq,c.newest_at,CASE
              WHEN c.chat_id IN (SELECT value FROM json_each(:group_hits)) THEN c.newest_seq ELSE h.seq END
          {CHAT_SCOPE} AND (c.newest_at,c.chat_id)<(:at,:id)
          ORDER BY c.newest_at DESC,c.chat_id DESC LIMIT :take"
-    )).map_err(sql)?;
-    let rows = stmt.query_map(named_params! {
+    );
+    let mut stmt = db.prepare_cached(&query).map_err(sql)?;
+    let bindings = named_params! {
         ":people": people, ":groups": filter.groups, ":peers": filter.peer_keys,
         ":group_hits": filter.group_text_hits, ":term": term, ":search": filter.text.is_some(),
         ":at": at, ":id": id, ":take": filter.take as i64,
-    }, |r| Ok((r.get::<_, String>(0)?,r.get::<_, i64>(1)?,r.get::<_, i64>(2)?,r.get::<_, Option<i64>>(3)?)))
+    };
+    #[cfg(all(test, not(debug_assertions)))]
+    crate::jmap::item_query_page_plan(db, "chat past", &query, bindings);
+    let rows = stmt.query_map(bindings, |r| Ok((r.get::<_, String>(0)?,r.get::<_, i64>(1)?,r.get::<_, i64>(2)?,r.get::<_, Option<i64>>(3)?)))
         .map_err(sql)?;
     for row in rows {
         let (id, seq, at, match_seq) = row.map_err(sql)?;

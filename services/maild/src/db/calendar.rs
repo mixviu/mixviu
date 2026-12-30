@@ -15,6 +15,8 @@ pub use index::{Cursor, Filter, Page, StaleCursor, query_index, statuses as recu
 pub(crate) use index::{refresh, set_index_push};
 pub(super) use index::migrate_item_index;
 pub(crate) use index::item::{EventPage, EventRow, EventWindow, event_page, event_window};
+#[cfg(all(test, not(debug_assertions)))]
+pub(crate) use index::item::fill_benchmark_events;
 
 #[derive(Debug, Serialize)]
 pub struct Calendar {

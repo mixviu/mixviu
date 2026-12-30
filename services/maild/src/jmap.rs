@@ -5,6 +5,8 @@
 
 mod account_settings;
 mod item;
+#[cfg(all(test, not(debug_assertions)))]
+pub(crate) use item::benchmark::page_plan as item_query_page_plan;
 pub mod calendar;
 pub(crate) mod chat;
 pub mod contact;

@@ -114,15 +114,19 @@ pub(crate) fn held_page(
         None
     };
     let (at, kind, id) = cursor.unwrap_or((i64::MIN, "", ""));
-    let mut stmt = db.prepare_cached(&format!(
+    let query = format!(
         "{HELD} SELECT email_id,due_ms,send_at,hold_reason,envelope_to,summary FROM held
          WHERE n=1 AND (due_ms,'mail',email_id)>(:at,:kind,:id)
          ORDER BY due_ms,email_id LIMIT :take"
-    ))?;
-    let rows = stmt.query_map(named_params! {
+    );
+    let mut stmt = db.prepare_cached(&query)?;
+    let bindings = named_params! {
         ":account": account, ":people": people, ":text": text,
         ":at": at, ":kind": kind, ":id": id, ":take": take as i64,
-    }, |row| Ok((
+    };
+    #[cfg(all(test, not(debug_assertions)))]
+    crate::jmap::item_query_page_plan(db, "held ahead", &query, bindings);
+    let rows = stmt.query_map(bindings, |row| Ok((
         row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, String>(2)?,
         row.get::<_, Option<String>>(3)?, row.get::<_, String>(4)?, row.get::<_, Option<String>>(5)?,
     )))?.map(|row| {

@@ -428,3 +428,5 @@ pub(super) async fn query(
 
 #[cfg(test)]
 mod tests;
+#[cfg(all(test, not(debug_assertions)))]
+pub(crate) mod benchmark;

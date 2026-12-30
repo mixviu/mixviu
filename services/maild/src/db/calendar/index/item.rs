@@ -117,12 +117,17 @@ pub(crate) fn event_page(
     let (key_at, key_kind, key_id) =
         cursor.unwrap_or((if ahead { i64::MIN } else { i64::MAX }, "", ""));
     let mut statement = conn.prepare_cached(&sql)?;
+    let bindings = named_params! {
+        ":account": account, ":generation": window.generation, ":people": people,
+        ":now": now, ":key_at": key_at, ":key_kind": key_kind, ":key_id": key_id, ":take": take as i64,
+    };
+    #[cfg(all(test, not(debug_assertions)))]
+    crate::jmap::item_query_page_plan(
+        conn, if ahead { "calendar ahead" } else { "calendar past" }, &sql, bindings,
+    );
     let rows = statement
         .query_map(
-            named_params! {
-                ":account": account, ":generation": window.generation, ":people": people,
-                ":now": now, ":key_at": key_at, ":key_kind": key_kind, ":key_id": key_id, ":take": take as i64,
-            },
+            bindings,
             |row| {
                 Ok(EventRow {
                     id: row.get(0)?,
@@ -142,6 +147,35 @@ pub(crate) fn event_page(
         total,
         next_end,
     })
+}
+
+#[cfg(all(test, not(debug_assertions)))]
+pub(crate) fn fill_benchmark_events(conn: &Connection, now: i64, person: &str) -> Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    let window = window(&tx, 1)?;
+    for n in 0..10_000 {
+        let id = format!("event-{n:05}");
+        let (relative, rule) = match n {
+            0..100 => (-120 * super::DAY, "RRULE:FREQ=DAILY;COUNT=725\r\n"),
+            100..3334 => (-75 * super::DAY, "RRULE:FREQ=WEEKLY;COUNT=60\r\n"),
+            _ => (((n % 194) - 97) * super::DAY, ""),
+        };
+        let clock = datetime::DateTime::<datetime::Utc>::from_timestamp(now + relative + n * 47, 0)
+            .unwrap().format("%Y%m%dT%H%M%SZ");
+        let address = if n % 3 == 0 { person } else { "other@example.org" };
+        let raw = format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:{id}\r\nDTSTART:{clock}\r\nDURATION:PT1H\r\n{rule}SUMMARY:Event {n}\r\nATTENDEE:mailto:{address}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        );
+        let data = serde_json::json!({(davproto::ical::RAW_ICAL_KEY):raw}).to_string();
+        tx.prepare_cached(
+            "INSERT INTO calendar_events(id,calendar_id,account_id,uid,data) VALUES(?1,'cal',1,?1,?2)",
+        )?.execute(rusqlite::params![id,data])?;
+        let built = super::prepare(&raw, None, &window, None);
+        super::write_prepared(&tx, 1, "cal", &id, &window, built)?;
+    }
+    tx.execute("UPDATE calendar_item_window SET ready=1 WHERE account_id=1", [])?;
+    tx.commit()?;
+    Ok(())
 }
 
 fn page_sql(series: &str, pick: &str, comparison: &str, order: &str) -> String {
