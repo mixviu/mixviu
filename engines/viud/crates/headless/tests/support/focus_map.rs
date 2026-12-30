@@ -626,9 +626,12 @@ map_test!(placement_focus_40_bar_gives_back, {
         f.pump_for(50);
         f.assert_focus("a");
         if typed {
-            // Window `a` shares the panel client here, so type into `b`.
+            // `a` shares the panel client, so type into `b`. That is the
+            // client of the launched window, which a press there would let
+            // in, so `a` has the keyboard again at the map.
             f.focus("b", true);
             f.type_key();
+            f.focus("a", true);
         }
         f.launch_map(name, token, !typed);
     }
