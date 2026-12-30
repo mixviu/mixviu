@@ -290,6 +290,9 @@ fn related_map(state: &mut Loop, window: &Window) -> bool {
         .and_then(|id| comp.registry.get(id))
         .is_some_and(|r| r.mapped() && !comp.hidden_id(r.id()))
     {
+        state
+            .inner
+            .request_activation(window.clone(), ActivationOrigin::Map);
         return false;
     }
     if state.state.in_popup_grab() || seat::pointer::input::hover::focus_guarded(state) {
@@ -586,6 +589,7 @@ fn _initial_mapped(state: &mut Loop, window: Window) {
         // Preserve first focus and click-to-focus policy. Otherwise a new
         // drawable still maps on top even when it cannot take the keyboard.
         let pointer_focus = decor::window::focus_policy().follows
+            && state.state.hover.target.is_some()
             && state.state.seat.seat.get_pointer().is_some()
             && state
                 .state
