@@ -172,10 +172,10 @@ fn read_mail(
     const INBOX_HITS: &str = "FROM mail_search f CROSS JOIN item i ON i.id=f.item_id
              WHERE mail_search MATCH :term AND EXISTS(
                 SELECT 1 FROM membership m WHERE m.container_id=:inbox AND m.item_id=i.id)";
+    const SMALL_INBOX: i64 = 4_096;
     let (at, id) = filter.seek("mail");
     let multi = filter.people.len() > 1;
     let scope = if inbox.is_some() {
-        const SMALL_INBOX: i64 = 4_096;
         let small = term.is_none() && db.prepare_cached(
             "SELECT count(*) < ?2 FROM (SELECT 1 FROM membership WHERE container_id=?1 LIMIT ?2)",
         ).map_err(sql)?.query_row(params![inbox, SMALL_INBOX], |row| row.get(0)).map_err(sql)?;
@@ -239,20 +239,56 @@ fn read_mail(
             )
             .map_err(sql)?;
     }
-    let query = format!(
-        "WITH page AS MATERIALIZED ({scope} ORDER BY at DESC,id DESC LIMIT :take)
+    let page_query = |with: &str, select: &str| format!(
+        "WITH {with} page AS MATERIALIZED ({select} ORDER BY at DESC,id DESC LIMIT :take)
          SELECT page.id,page.at,COALESCE(e.from_addr,''),COALESCE(e.subject,''),i.blob_hash,
            NOT EXISTS(SELECT 1 FROM membership m WHERE m.item_id=page.id AND m.flags & :seen<>0)
          FROM page JOIN item i ON i.id=page.id LEFT JOIN mail_envelopes e ON e.item_id=page.id
          ORDER BY page.at DESC,page.id DESC"
     );
-    let mut stmt = db.prepare_cached(&query).map_err(sql)?;
     let bindings = named_params! {
         ":inbox": inbox, ":people": people, ":held": filter.held, ":term": term,
         ":at": at, ":id": id, ":take": filter.take as i64, ":seen": Flags::SEEN,
     };
+    if let (Some(_), Some(term)) = (&inbox, term) {
+        let many_hits = db.prepare_cached(
+            "SELECT count(*) >= ?2 FROM (SELECT 1 FROM mail_search WHERE mail_search MATCH ?1 LIMIT ?2)",
+        ).map_err(sql)?.query_row(params![term, SMALL_INBOX], |row| row.get::<_, bool>(0)).map_err(sql)?;
+        if many_hits {
+            // Try the newest eligible Inbox slice before joining or sorting all hits.
+            // A full page proves that no earlier match is needed from beyond the slice.
+            let candidates = format!(
+                "candidates AS MATERIALIZED (
+                     SELECT i.received_at AS at,i.id FROM item i INDEXED BY mail_items_by_time
+                     WHERE :people='[]' AND (i.received_at,i.id)<(:at,:id)
+                       AND EXISTS(SELECT 1 FROM membership m WHERE m.container_id=:inbox AND m.item_id=i.id)
+                       {}
+                     ORDER BY at DESC,id DESC LIMIT 512
+                 ),",
+                excludes.replace("{id}", "i.id"),
+            );
+            let select = "SELECT DISTINCT c.at,c.id FROM mail_search f
+                          CROSS JOIN candidates c ON c.id=f.item_id
+                          WHERE mail_search MATCH :term";
+            let rows = mail_page(db, &page_query(&candidates, select), bindings)?;
+            if rows.len() == filter.take {
+                page.mails = rows;
+                return Ok(());
+            }
+        }
+    }
+    page.mails = mail_page(db, &page_query("", &scope), bindings)?;
+    Ok(())
+}
+
+fn mail_page(
+    db: &rusqlite::Connection,
+    query: &str,
+    bindings: &[(&str, &dyn rusqlite::ToSql)],
+) -> mds::Result<Vec<MailItem>> {
+    let mut stmt = db.prepare_cached(query).map_err(sql)?;
     #[cfg(all(test, not(debug_assertions)))]
-    crate::jmap::item_query_page_plan(db, "mail past", &query, bindings);
+    crate::jmap::item_query_page_plan(db, "mail past", query, bindings);
     let rows = stmt
         .query_map(bindings, |r| {
             Ok((
@@ -265,20 +301,19 @@ fn read_mail(
             ))
         })
         .map_err(sql)?;
-    for row in rows {
+    rows.map(|row| {
         let (id, at, from, title, hash, unread) = row.map_err(sql)?;
         let blob = mds::blob::from_hex(&hash)
             .ok_or_else(|| mds::Error::Other("invalid mail blob hash".into()))?;
-        page.mails.push(MailItem {
+        Ok(MailItem {
             id,
             at,
             from,
             title,
             unread,
             blob,
-        });
-    }
-    Ok(())
+        })
+    }).collect()
 }
 
 const CHAT_SCOPE: &str =

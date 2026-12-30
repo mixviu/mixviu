@@ -30,7 +30,8 @@ occurrence's original local start when the event repeats. An all-day event
 has `start: {date}`. A text search covers mail and chats.
 
 The first page of each side includes a total, capped at 200 for text searches.
-The opaque cursor carries the side, filters and clock for that page. The
+The opaque cursor carries the side, filters and clock for that page. A page
+can have a cursor even if it has fewer rows than requested or no rows. The
 reply includes event index bounds and readiness, push tokens for `Email`,
 `Chat`, `Calendar`, `CalendarEvent` and `EmailSubmission`. The first ahead
 page includes `nextChange` in Unix milliseconds so the client can refresh
@@ -40,6 +41,8 @@ name or `null` to inherit the server zone.
 Held sends use the source Email id for the row and the submission id for
 `held.id`. A Sent copy filed from the snapshot of a destroyed draft has a
 new Email id.
+Mail rows whose previews read only the first 1 MiB carry
+`attachmentsPartial: true` if the attachment list may be incomplete.
 
 Email/set composition from bodyValues supports plain ASCII dot-atom
 `local@domain` addresses, including plus-addressing. Quoted local parts,
