@@ -124,7 +124,8 @@ fn query_answer($r,$args)
     $shape.need($shape.id_ok($id))
   end
   $shape.need(len(unique($r.ids))==len($r.ids))
-  $chats=($r[$cap] ?? {}).chats
+  -- maild answers `mail` without the chat property. Any other view must name its chats.
+  $chats=if $args[$cap].show=="mail" and $r[$cap]==nil then {} else ($r[$cap] ?? {}).chats end
   $shape.need(type($chats)=="map" and len(keys($chats))<=len($r.ids))
   $seen={}
   for $email in keys($chats)
