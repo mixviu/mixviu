@@ -329,7 +329,8 @@ pub(super) fn toggle_from_key(lp: &mut Loop) -> bool {
         return false;
     }
     let keyboard_serial = SERIAL_COUNTER.next_serial();
-    lp.state.focus_keyboard_guarded(&keyboard, None, keyboard_serial);
+    lp.state
+        .focus_keyboard_guarded(&keyboard, None, keyboard_serial);
     let menu = lp.inner.comp.window_menu.as_mut().unwrap();
     menu.keyboard_serial = Some(keyboard_serial);
     // The grab names the window that lent it the keyboard: a session lock that
