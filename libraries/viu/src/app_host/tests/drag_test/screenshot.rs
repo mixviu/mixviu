@@ -111,12 +111,8 @@ fn open_picture(app: &mut HostedApp) -> PathBuf {
 }
 
 fn intent(app: &mut HostedApp, body: Value) {
-    app.host.dispatch(
-        "screenshot.intent".into(),
-        body,
-        Default::default(),
-        None,
-    );
+    app.host
+        .dispatch("screenshot.intent".into(), body, Default::default(), None);
     app.settle();
 }
 
@@ -305,12 +301,8 @@ end
         fixture,
     );
     assert!(crate::drag_paths::offers_files(&app.ctx));
-    app.host.dispatch(
-        "offer.relative".into(),
-        json!({}),
-        Default::default(),
-        None,
-    );
+    app.host
+        .dispatch("offer.relative".into(), json!({}), Default::default(), None);
     let limit = Instant::now() + Duration::from_secs(20);
     while app.host.error.is_empty() || !app.host.inflight.is_empty() {
         app.host.pump(&app.ctx);
