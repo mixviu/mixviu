@@ -86,8 +86,14 @@ map_test!(placement_focus_15_reply_and_agent_keyboard, {
     assert_eq!(agent["id"], f.row("b")["id"]);
     f.type_key();
     assert!(f.a.state.keys > 0);
-    f.reply(true);
+    let child = f.a.another_window("example.reply");
+    f.pump_for(80);
+    assert_eq!(
+        f.keyboard("human"),
+        target(&f.app_row("example.reply").unwrap())
+    );
     assert_eq!(f.keyboard("agent"), agent);
+    f.check_map(child, "example.reply", true);
 });
 
 map_test!(placement_focus_16_stale_press, {
@@ -220,10 +226,23 @@ map_test!(placement_focus_25_lock, {
     let lock = f.b.lock_session();
     f.pump_for(60);
     let before = f.keyboard("human");
-    f.reply(false);
+    // Window listings are redacted while locked. Observe the committed
+    // client directly, including any short-lived keyboard enter.
+    let mut child = f.a.another_window("example.locked");
+    child.roundtrip();
+    f.pump_for(100);
+    child.roundtrip();
+    assert_eq!(child.state.keyboard_enters, 0);
+    assert!(!child.state.activated);
     assert_eq!(f.keyboard("human"), before);
     lock.unlock_and_destroy();
-    f.after_guard();
+    f.b.roundtrip();
+    f.pump_for(100);
+    assert_eq!(f.app_row("example.locked").unwrap()["activated"], false);
+    f.focus("a", true);
+    f.type_key();
+    child.remap();
+    f.check_map(child, "example.locked", true);
 });
 
 map_test!(placement_focus_26_other_workspace, {

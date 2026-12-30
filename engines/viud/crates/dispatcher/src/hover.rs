@@ -137,10 +137,12 @@ fn map_press_tracks_only_the_latest_delivered_human_press() {
     let (b, _peer_b) = UnixStream::pair().unwrap();
     let a = display.handle().insert_client(a, Arc::new(())).unwrap();
     let b = display.handle().insert_client(b, Arc::new(())).unwrap();
-    let mut policy = Hover::default();
     let first = Serial::from(1);
     let next = Serial::from(2);
-    policy.forwarding = Some(Forwarding::Key(KeyState::Pressed, first));
+    let mut policy = Hover {
+        forwarding: Some(Forwarding::Key(KeyState::Pressed, first)),
+        ..Default::default()
+    };
     policy.delivered(true, a.id(), None);
     let press = policy.last_press.clone().expect("key press");
     assert_eq!(press.client, a.id());
