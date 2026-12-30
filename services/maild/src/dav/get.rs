@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use davproto::{etag, ical, vcard};
+use davproto::{etag, vcard};
 
 use axum::body::Body;
 use axum::http::{HeaderMap, StatusCode, header};
@@ -16,7 +16,6 @@ use crate::db;
 use crate::jmap::AppState;
 
 use super::href::Resource;
-use super::parse_stored_dt as parse_dt;
 
 /// Dispatch GET for an object resource (collections/discovery resources
 /// have no GET → 405 is handled by the caller). Returns 404 for a missing
@@ -30,7 +29,7 @@ pub async fn handle(
     let result = match resource {
         Resource::CalendarObject {
             calendar_id, uid, ..
-        } => calendar_object(state, account, calendar_id, uid).await,
+        } => calendar_object(&state.db, account, calendar_id, uid).await,
         Resource::AddressbookObject { book_id, uid, .. } => {
             addressbook_object(state, account, book_id, uid, headers).await
         }
@@ -43,8 +42,8 @@ pub async fn handle(
     })
 }
 
-async fn calendar_object(
-    state: &Arc<AppState>,
+pub(super) async fn calendar_object(
+    database: &db::Db,
     account: i32,
     calendar_id: &str,
     uid: &str,
@@ -52,21 +51,10 @@ async fn calendar_object(
     let Ok(cal_uuid) = calendar_id.parse::<Uuid>() else {
         return Ok(super::not_found());
     };
-    match db::calendar::get_event_by_uid(&state.db.conn, account, cal_uuid, uid).await {
+    match db::calendar::get_event_by_uid(&database.conn, account, cal_uuid, uid).await {
         Ok(Some(ev)) => {
-            let start = ev.start_dt.as_deref().and_then(parse_dt);
-            let end = ev.end_dt.as_deref().and_then(parse_dt);
-            let updated = ev.updated_at.as_deref().and_then(parse_dt);
-            let ics =
-                ical::event_to_ics(&ev.uid, ev.title.as_deref(), start, end, updated, &ev.data)?;
-            let etag = etag::for_event(
-                &ev.uid,
-                ev.title.as_deref(),
-                ev.start_dt.as_deref(),
-                ev.end_dt.as_deref(),
-                ev.updated_at.as_deref(),
-                &ev.data,
-            );
+            let ics = ev.document()?;
+            let etag = ev.etag();
             Ok(body_response(
                 ics.into_bytes(),
                 "text/calendar; charset=utf-8",

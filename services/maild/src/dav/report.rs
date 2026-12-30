@@ -57,6 +57,7 @@ struct Parsed {
     /// body is honoured — clients send a single VEVENT comp-filter.
     time_range: Option<TimeRange>,
     address_data: Result<Option<vcard::Version>, ()>,
+    calendar_kinds: Vec<&'static str>,
     /// `true` if the XML parser hit an error before EOF. A body whose
     /// root we recognised but whose remainder is malformed must NOT run
     /// a query — otherwise a truncated `<calendar-query>…` would trigger
@@ -90,6 +91,22 @@ fn time_range_attrs(e: &quick_xml::events::BytesStart<'_>) -> TimeRange {
         }
     }
     (start, end)
+}
+
+fn calendar_kind_filter(e: &quick_xml::events::BytesStart<'_>, kinds: &mut Vec<&'static str>) {
+    if let Some(kind) = e
+        .attributes()
+        .flatten()
+        .find(|attr| attr.key.as_ref() == b"name")
+        .and_then(|attr| {
+            std::str::from_utf8(attr.value.as_ref())
+                .ok()
+                .and_then(ical::component_kind)
+        })
+        && !kinds.contains(&kind)
+    {
+        kinds.push(kind);
+    }
 }
 
 fn local_name(name: &[u8]) -> String {
@@ -127,6 +144,7 @@ fn parse(body: &[u8]) -> Parsed {
     let mut sync_token = None;
     let mut time_range = None;
     let mut address_data = Ok(None);
+    let mut calendar_kinds = Vec::new();
     let mut malformed = false;
 
     loop {
@@ -152,6 +170,9 @@ fn parse(body: &[u8]) -> Parsed {
                     "address-data" => {
                         address_data = address_data.and_then(|_| address_data_version(&e).map(Some))
                     }
+                    "comp-filter" if kind == Kind::CalendarQuery => {
+                        calendar_kind_filter(&e, &mut calendar_kinds);
+                    }
                     _ => {}
                 }
             }
@@ -160,6 +181,9 @@ fn parse(body: &[u8]) -> Parsed {
                 "time-range" if time_range.is_none() => time_range = Some(time_range_attrs(&e)),
                 "address-data" => {
                     address_data = address_data.and_then(|_| address_data_version(&e).map(Some))
+                }
+                "comp-filter" if kind == Kind::CalendarQuery => {
+                    calendar_kind_filter(&e, &mut calendar_kinds)
                 }
                 _ => {}
             },
@@ -224,6 +248,7 @@ fn parse(body: &[u8]) -> Parsed {
         sync_token,
         time_range,
         address_data,
+        calendar_kinds,
         malformed,
     }
 }
@@ -353,9 +378,7 @@ const TZ_SLACK: datetime::Duration = datetime::Duration::hours(14);
 /// correctness for the current payloads): the filter runs after the
 /// `MAX_COLLECTION_OBJECTS` fetch (a later-range query on a >cap
 /// calendar could miss members — `warn_if_capped` already flags the
-/// truncation), and the captured time-range is not validated against
-/// its comp-filter context (a VTODO-scoped range would filter VEVENTs;
-/// the store holds only VEVENTs in v1).
+/// truncation).
 fn event_in_range(ev: &CalendarEvent, range: &Option<TimeRange>) -> anyhow::Result<bool> {
     let facts = vevent_facts(&ev.data)?;
     let Some((range_start, range_end)) = range else {
@@ -398,24 +421,7 @@ fn event_in_range(ev: &CalendarEvent, range: &Option<TimeRange>) -> anyhow::Resu
 }
 
 fn event_ics_etag(ev: &CalendarEvent) -> anyhow::Result<(String, String)> {
-    let parse_dt = super::parse_stored_dt;
-    let ics = ical::event_to_ics(
-        &ev.uid,
-        ev.title.as_deref(),
-        ev.start_dt.as_deref().and_then(parse_dt),
-        ev.end_dt.as_deref().and_then(parse_dt),
-        ev.updated_at.as_deref().and_then(parse_dt),
-        &ev.data,
-    )?;
-    let etag = etag::for_event(
-        &ev.uid,
-        ev.title.as_deref(),
-        ev.start_dt.as_deref(),
-        ev.end_dt.as_deref(),
-        ev.updated_at.as_deref(),
-        &ev.data,
-    );
-    Ok((ics, etag))
+    Ok((ev.document()?, ev.etag()))
 }
 
 fn contact_vcf_etag(c: &Contact) -> anyhow::Result<(String, String)> {
@@ -785,6 +791,14 @@ async fn calendar_report(
             Ok(events) => {
                 super::warn_if_capped(events.len(), "calendar-query REPORT");
                 for ev in &events {
+                    if !parsed.calendar_kinds.is_empty() {
+                        let kind = ical::raw_ical(&ev.data)?
+                            .and_then(|raw| ical::read_kind(raw).ok())
+                            .unwrap_or("event");
+                        if !parsed.calendar_kinds.contains(&kind) {
+                            continue;
+                        }
+                    }
                     if !event_in_range(ev, &parsed.time_range)? {
                         continue;
                     }
@@ -992,6 +1006,7 @@ mod tests {
             start_dt: start.map(|s| s.to_string()),
             end_dt: end.map(|s| s.to_string()),
             updated_at: None,
+            preserved_etag: None,
         }
     }
 
@@ -1000,6 +1015,69 @@ mod tests {
             parse_caldav_utc("20260601T000000Z"),
             parse_caldav_utc("20260630T000000Z"),
         ))
+    }
+
+    #[tokio::test]
+    async fn calendar_dav_reads_damaged_data_from_columns_without_replacing_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = db::Db::connect(
+            dir.path().join("accounts.sqlite").to_str().unwrap(),
+            dir.path().join("blobs").to_str().unwrap(),
+        )
+        .await
+        .unwrap();
+        db.migrate().await.unwrap();
+        db.conn
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO accounts(id,email,password) VALUES(1,'user@example.org','unused')",
+                [],
+            )
+            .unwrap();
+        let calendar =
+            db::calendar::create_calendar(&db.conn, 1, "Phone", None, None, None, &["event"])
+                .await
+                .unwrap();
+        let damaged = Uuid::new_v4();
+        let good = Uuid::new_v4();
+        for (id, uid, data) in [(damaged, "broken", "{broken"), (good, "good", "{}")] {
+            db.conn.lock().unwrap().execute(
+                "INSERT INTO calendar_events(id,calendar_id,account_id,uid,data,title,start_dt,end_dt)
+                 VALUES(?1,?2,1,?3,?4,'From columns','2026-06-15 09:00:00','2026-06-15 10:00:00')",
+                rusqlite::params![id.to_string(),calendar.to_string(),uid,data],
+            ).unwrap();
+        }
+        let listed = db::calendar::list_events_in_calendar(&db.conn, 1, calendar, 10)
+            .await
+            .unwrap();
+        let sync = db::calendar::get_events_by_ids(&db.conn, 1, &[damaged, good])
+            .await
+            .unwrap();
+        let fetched = db::calendar::get_event_by_uid(&db.conn, 1, calendar, "broken")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(listed.len(), 2);
+        assert_eq!(sync.len(), 2);
+        for row in listed.iter().chain(&sync).chain([&fetched]) {
+            assert!(event_in_range(row, &june_range()).unwrap());
+            let (raw, etag) = event_ics_etag(row).unwrap();
+            assert!(raw.contains("SUMMARY:From columns"));
+            assert!(raw.contains("DTSTART:20260615T090000Z"));
+            assert_eq!(etag, row.etag());
+        }
+        let data: String = db
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT data FROM calendar_events WHERE id=?1",
+                [damaged.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(data, "{broken");
     }
 
     #[test]

@@ -2290,6 +2290,7 @@ dependencies = [
  "blake3",
  "datetime",
  "icalendar",
+ "jiff 0.2.38",
  "serde_json",
 ]
 

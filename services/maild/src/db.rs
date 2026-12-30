@@ -617,6 +617,57 @@ CREATE TABLE IF NOT EXISTS calendar_events (
 
 CREATE INDEX IF NOT EXISTS idx_events_account ON calendar_events (account_id);
 CREATE INDEX IF NOT EXISTS idx_events_range ON calendar_events (calendar_id, start_dt, end_dt);
+CREATE INDEX IF NOT EXISTS idx_calendar_event_get ON calendar_events (account_id, start_dt, id);
+
+CREATE TABLE IF NOT EXISTS calendar_dav_etag (
+    event_id TEXT PRIMARY KEY REFERENCES calendar_events(id) ON DELETE CASCADE,
+    etag TEXT NOT NULL
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS calendar_item_kind_set (
+    calendar_id TEXT PRIMARY KEY REFERENCES calendars(id) ON DELETE CASCADE,
+    kinds INTEGER NOT NULL
+);
+
+-- Rebuildable calendar indexes. The source document and DAV revision stay in calendar_events.
+CREATE TABLE IF NOT EXISTS calendar_item_window (
+    account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+    generation INTEGER NOT NULL,
+    zone_data TEXT NOT NULL,
+    begin_at INTEGER NOT NULL,
+    end_at INTEGER NOT NULL,
+    scan_after TEXT NOT NULL DEFAULT '',
+    ready INTEGER NOT NULL DEFAULT 0,
+    max_duration INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS calendar_item_index (
+    event_id TEXT PRIMARY KEY REFERENCES calendar_events(id) ON DELETE CASCADE,
+    generation INTEGER NOT NULL,
+    expansion TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_calendar_item_expansion
+    ON calendar_item_index(generation, expansion, event_id);
+CREATE TABLE IF NOT EXISTS calendar_item_occurrence (
+    event_id TEXT NOT NULL REFERENCES calendar_events(id) ON DELETE CASCADE,
+    original TEXT NOT NULL,
+    account_id INTEGER NOT NULL,
+    generation INTEGER NOT NULL,
+    calendar_id TEXT NOT NULL,
+    instant INTEGER NOT NULL,
+    end_at INTEGER NOT NULL,
+    PRIMARY KEY(event_id, original)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_calendar_item_instant
+    ON calendar_item_occurrence(account_id, generation, instant, event_id, original, end_at, calendar_id);
+CREATE TABLE IF NOT EXISTS calendar_item_person (
+    event_id TEXT NOT NULL REFERENCES calendar_events(id) ON DELETE CASCADE,
+    address TEXT NOT NULL,
+    account_id INTEGER NOT NULL,
+    PRIMARY KEY(event_id, address)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_calendar_item_person
+    ON calendar_item_person(account_id, address, event_id);
+CREATE INDEX IF NOT EXISTS idx_calendar_item_rebuild ON calendar_events(account_id, id);
 
 -- addressbooks
 CREATE TABLE IF NOT EXISTS addressbooks (

@@ -126,6 +126,12 @@ pub fn calendar_home_self(account: i32) -> String {
 /// REPORT support is deferred to M4, so no `<D:sync-token>` is advertised
 /// here yet (advertising it would invite a REPORT we don't serve).
 pub fn calendar_collection(account: i32, cal: &Calendar, ctag: &str, sync_token: &str) -> String {
+    let components: String = cal
+        .allowed_kinds
+        .iter()
+        .filter_map(|kind| davproto::ical::dav_component(kind))
+        .map(|name| format!("<C:comp name=\"{name}\"/>"))
+        .collect();
     let color = cal
         .color
         .as_deref()
@@ -135,7 +141,7 @@ pub fn calendar_collection(account: i32, cal: &Calendar, ctag: &str, sync_token:
         "<D:response><D:href>/dav/calendars/{account}/{id}/</D:href><D:propstat><D:prop>\
          <D:resourcetype><D:collection/><C:calendar/></D:resourcetype>\
          <D:displayname>{name}</D:displayname>\
-         <C:supported-calendar-component-set><C:comp name=\"VEVENT\"/></C:supported-calendar-component-set>\
+         <C:supported-calendar-component-set>{components}</C:supported-calendar-component-set>\
          <CS:getctag>{ctag}</CS:getctag>\
          <D:sync-token>{sync_token}</D:sync-token>\
          <D:supported-report-set>\
@@ -264,6 +270,7 @@ mod tests {
             default_alerts: None,
             timezone: None,
             sort_order: 0,
+            allowed_kinds: vec!["event"],
         };
         let frag = calendar_collection(3, &cal, "42", "https://mix.invalid/ns/sync/42");
         assert!(frag.contains("<D:displayname>Work &amp; Play</D:displayname>"));
