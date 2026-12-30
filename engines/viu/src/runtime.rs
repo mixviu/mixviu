@@ -4389,20 +4389,10 @@ mod idle_tests {
             .lock()
             .unwrap()
             .input("example", "top", PanelInput::SetMode(PanelMode::Docked));
-        if let Some(page) = page {
-            state.lock().unwrap().holds.insert(
-                ("example".into(), "top".into()),
-                PanelHold {
-                    owner: "scenes".into(),
-                    page: Some(page.into()),
-                    anchor: None,
-                    opened_at: 1,
-                },
-            );
-        }
         let (scene, mut events, scene_forward) = idle_bus::native(&broker, "scene-topbar").await;
         let (client, mut incoming, forward) = idle_bus::native(&broker, "shell").await;
-        // Without a loader on this Bus a registry notice would end the hold.
+        // This Bus has no loader, so the registry would end the hold: open the
+        // page after the first reading, and leave the notices out.
         let (pass, filtered) = tokio::sync::mpsc::unbounded_channel();
         let filter = tokio::spawn(async move {
             while let Some(event) = incoming.recv().await {
@@ -4421,6 +4411,17 @@ mod idle_tests {
             filtered,
         ));
         comp.wait("comp.panel.mode", 1).await;
+        if let Some(page) = page {
+            state.lock().unwrap().holds.insert(
+                ("example".into(), "top".into()),
+                PanelHold {
+                    owner: "scenes".into(),
+                    page: Some(page.into()),
+                    anchor: None,
+                    opened_at: 1,
+                },
+            );
+        }
         send.send(Outgoing::SceneInput(
             "scene-topbar".into(),
             "settings".into(),
