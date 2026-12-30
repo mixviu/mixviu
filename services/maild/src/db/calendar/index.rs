@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::calendar_occurrence::{Expanded, ExpansionStatus, MAX_OCCURRENCES, expand_until};
 
 pub(crate) mod item;
+mod rebuild;
 
 pub(in crate::db) fn migrate_item_index(conn: &mut Connection) -> Result<()> {
     let tx = conn.transaction()?;
@@ -338,126 +339,17 @@ fn query_bounds(range: &Window, filter: &Filter) -> (i64, i64) {
     (after, before)
 }
 
-struct RebuildRow {
-    event: super::CalendarEvent,
-    parsed: davproto::ical::ParsedEvent,
-    built: Prepared,
-    needs_document: bool,
-}
-
-fn prepare_rebuild_row(
-    row: &rusqlite::Row<'_>,
-    range: &Window,
-    deadline: Option<Instant>,
-) -> Result<RebuildRow> {
-    let event = super::row_to_event(row)?;
-    let zone: Option<String> = row.get(10)?;
-    let needs_document = davproto::ical::raw_ical(&event.data)?.is_none();
-    let raw = event.document()?;
-    let parsed = davproto::ical::parse_dav_ics(&raw, zone.as_deref())?;
-    let built = prepare(&raw, zone.as_deref(), range, deadline);
-    Ok(RebuildRow {
-        event,
-        parsed,
-        built,
-        needs_document,
-    })
-}
-
+#[cfg(test)]
 fn scan_batch(
-    tx: &Connection,
+    conn: &Connection,
     account: i32,
     range: &Window,
     deadline: Instant,
     mut expired: impl FnMut() -> bool,
 ) -> Result<()> {
-    let mut stmt = tx.prepare_cached(
-        "SELECT e.id, e.calendar_id, e.account_id, e.uid, e.data, e.title,
-                    e.start_dt, e.end_dt, e.updated_at, NULL, COALESCE(c.timezone,a.zone), i.generation, i.expansion
-             FROM calendar_events e JOIN calendars c ON c.id = e.calendar_id AND c.account_id = e.account_id
-             JOIN accounts a ON a.id=e.account_id
-             LEFT JOIN calendar_item_index i ON i.event_id = e.id
-             WHERE e.account_id = ?1 AND e.id > ?2 ORDER BY e.id LIMIT ?3",
-    )?;
-    let mut rows = stmt.query(params![account, range.scanned, INDEX_BATCH])?;
-    let mut last = range.scanned.clone();
-    let mut ready = false;
-    let mut processed = 0;
-    while processed == 0 || !expired() {
-        let Some(row) = rows.next()? else {
-            // A batch that reaches LIMIT may have more rows.
-            ready = processed < INDEX_BATCH;
-            break;
-        };
-        let id: String = row.get(0)?;
-        let generation: Option<i64> = row.get(11).ok();
-        processed += 1;
-        if generation == Some(range.generation) {
-            last = id;
-            continue;
-        }
-        let rebuilt = prepare_rebuild_row(row, range, (last != range.scanned).then_some(deadline));
-        // Finish one item even if its own expansion hits the budget. A later
-        // item that reaches the deadline gets a fresh budget on the next pass.
-        if expired() && last != range.scanned {
-            break;
-        }
-        let RebuildRow {
-            mut event,
-            parsed,
-            built,
-            needs_document,
-        } = match rebuilt {
-            Ok(rebuilt) => rebuilt,
-            Err(error) => {
-                if row.get_ref(12)?.as_str().ok() != Some("unsupportedRule") {
-                    tracing::warn!(account, event_id = %id, %error, "unreadable calendar item");
-                }
-                write_prepared(
-                    tx,
-                    account,
-                    "",
-                    &id,
-                    range,
-                    Prepared {
-                        expanded: None,
-                        people: None,
-                    },
-                )?;
-                last = id;
-                continue;
-            }
-        };
-        let start = parsed.start.map(|time| time.to_rfc3339());
-        let end = parsed.end.map(|time| time.to_rfc3339());
-        if needs_document || start != event.start_dt || end != event.end_dt {
-            tx.execute(
-                "INSERT OR IGNORE INTO calendar_dav_etag(event_id, etag) VALUES (?1, ?2)",
-                params![id, event.etag()],
-            )?;
-        }
-        if needs_document {
-            if !event.data.is_object() {
-                event.data = serde_json::json!({});
-            }
-            let key = davproto::ical::RAW_ICAL_KEY;
-            event.data[key] = parsed.data[key].clone();
-            tx.execute(
-                "UPDATE calendar_events SET data = ?2 WHERE id = ?1",
-                params![id, serde_json::to_string(&event.data)?],
-            )?;
-        }
-        tx.execute(
-            "UPDATE calendar_events SET start_dt = ?2, end_dt = ?3 WHERE id = ?1",
-            params![id, start, end],
-        )?;
-        write_prepared(tx, account, &event.calendar_id, &id, range, built)?;
-        last = id;
-    }
-    tx.execute(
-        "UPDATE calendar_item_window SET scan_after = ?2, ready = ?3 WHERE account_id = ?1",
-        params![account, last, ready],
-    )?;
+    let source = rebuild::read(conn, account, range, &mut expired)?;
+    let built = rebuild::build(source, range, deadline, expired);
+    rebuild::apply(conn, account, range, built, deadline)?;
     Ok(())
 }
 
@@ -517,23 +409,29 @@ pub(crate) fn refresh(conn: Arc<Mutex<Connection>>, account: i32) {
     tokio::spawn(async move {
         let worker = tokio::task::spawn_blocking(move || -> Result<()> {
             loop {
-                let state = {
+                let (range, source) = {
                     let conn = conn
                         .lock()
                         .map_err(|error| anyhow::anyhow!("lock error: {error}"))?;
                     let deadline = Instant::now() + BATCH_TIME;
-                    let tx = conn.unchecked_transaction()?;
-                    let range = window(&tx, account)?;
+                    let range = window(&conn, account)?;
                     if range.ready {
-                        tx.commit()?;
                         // Release the claim before another writer can invalidate this window.
                         refresh.finish();
                         return Ok(());
                     }
-                    scan_batch(&tx, account, &range, deadline, || {
+                    let source = rebuild::read(&conn, account, &range, || {
                         Instant::now() >= deadline
                     })?;
-                    let state = if read_window(&tx, account)?.ready {
+                    (range, source)
+                };
+                let deadline = Instant::now() + BATCH_TIME;
+                let built = rebuild::build(source, &range, deadline, || Instant::now() >= deadline);
+                let state = {
+                    let conn = conn.lock().map_err(|error| anyhow::anyhow!("lock error: {error}"))?;
+                    let deadline = Instant::now() + BATCH_TIME;
+                    let tx = conn.unchecked_transaction()?;
+                    let state = if rebuild::apply(&tx, account, &range, built, deadline)? {
                         let state = super::super::changelog::record_tx(
                             &tx, account, "CalendarEvent", uuid::Uuid::nil(), "indexReady",
                         )?;
