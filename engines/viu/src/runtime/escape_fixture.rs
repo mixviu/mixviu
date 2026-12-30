@@ -721,15 +721,18 @@ async fn slow_launcher_grant_does_not_block_the_shell_or_outlive_close() {
         incoming,
     ));
     let key = ("test".into(), "left".into());
-    for change in ["close", "reopen", "replace"] {
+    for change in ["close", "replace", "reopen"] {
         activate_apps(&bar, "press");
         hold_launcher(&mut bar, "scene-topbar");
         bar.program.presentation(&bar.ctx, &bar.info);
         bar.program.state.lock().unwrap().started -= Duration::from_secs(1);
         bar.program.presentation(&bar.ctx, &bar.info);
-        let acquire = idle_bus::ready("in-flight acquire", focus_recv.recv())
-            .await
-            .unwrap();
+        let acquire = idle_bus::ready(
+            &format!("in-flight acquire before {change}"),
+            focus_recv.recv(),
+        )
+        .await
+        .unwrap();
         assert_eq!(
             serde_json::from_str::<Value>(&acquire.body).unwrap()["acquire"],
             true
