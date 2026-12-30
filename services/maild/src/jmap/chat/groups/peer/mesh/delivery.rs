@@ -318,7 +318,10 @@ impl Home {
             false,
             |db, seq| stamp.write(db, &id, seq, account),
         );
-        if filed.as_ref().is_err_and(|e| matches!(e.downcast_ref(), Some(Refusal::OverQuota))) {
+        if filed
+            .as_ref()
+            .is_err_and(|e| matches!(e.downcast_ref(), Some(Refusal::OverQuota)))
+        {
             return Ok(answer("later", "mailboxFull", &s.at));
         }
         filed?;

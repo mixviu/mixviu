@@ -54,7 +54,9 @@ fn storage_limit() -> i64 {
             return limit;
         }
         if let Some(limit) = std::env::var_os("MAILD_TEST_ROOT")
-            .and_then(|root| std::fs::read_to_string(std::path::Path::new(&root).join("storage-limit")).ok())
+            .and_then(|root| {
+                std::fs::read_to_string(std::path::Path::new(&root).join("storage-limit")).ok()
+            })
             .and_then(|limit| limit.trim().parse().ok())
         {
             return limit;
@@ -69,7 +71,10 @@ thread_local! {
 }
 
 fn check_storage(db: &Connection, node: &str, kind: &str, before: i64) -> Result<()> {
-    anyhow::ensure!(stored_bytes(db, node, kind)? <= before.max(storage_limit()), StorageFull);
+    anyhow::ensure!(
+        stored_bytes(db, node, kind)? <= before.max(storage_limit()),
+        StorageFull
+    );
     Ok(())
 }
 
@@ -274,11 +279,14 @@ impl Snapshot {
     fn save(&self, db: &Connection, g: &Group) -> Result<()> {
         let id = g.id();
         let snapshot = serde_json::to_string(self)?;
-        let old = db.query_row(
-            "SELECT length(CAST(snapshot AS BLOB)) FROM chat_mesh WHERE chat_id=?1",
-            [&id],
-            |r| r.get::<_, i64>(0),
-        ).optional()?.unwrap_or(0);
+        let old = db
+            .query_row(
+                "SELECT length(CAST(snapshot AS BLOB)) FROM chat_mesh WHERE chat_id=?1",
+                [&id],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?
+            .unwrap_or(0);
         adjust_storage(db, g.node(), "lists", snapshot.len() as i64 - old)?;
         db.execute(
             "INSERT OR REPLACE INTO chat_mesh VALUES(?1,?2,?3,?4,?5,?6)",
@@ -308,12 +316,7 @@ impl Entry {
         let record = serde_json::to_string(self)?;
         if db.execute(
             "INSERT OR IGNORE INTO chat_mesh_log(chat_id,tag,revision,record) VALUES(?1,?2,?3,?4)",
-            params![
-                g.id(),
-                self.at.tag,
-                self.at.revision,
-                record
-            ],
+            params![g.id(), self.at.tag, self.at.revision, record],
         )? == 0
         {
             return Ok(());
@@ -641,7 +644,8 @@ impl Home {
             if stored.is_some() || v.reason.is_none() {
                 let answer = serde_json::to_string(&v)?;
                 let actor = node(&b.actor);
-                let bytes = id.len() + b.actor.key.len() + b.line.len() + digest.len() + answer.len();
+                let bytes =
+                    id.len() + b.actor.key.len() + b.line.len() + digest.len() + answer.len();
                 if actor != b.group.node() {
                     let before = stored_bytes(&tx, actor, "decisions")?;
                     anyhow::ensure!(before + bytes as i64 <= storage_limit(), StorageFull);

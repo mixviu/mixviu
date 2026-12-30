@@ -39,12 +39,14 @@ pub(super) fn known(db: &Connection, id: &str, a: &At) -> Result<bool> {
 }
 pub(super) fn prune_history(db: &Connection, id: &str) -> Result<()> {
     let cut = |keep| -> Result<Option<i64>> {
-        Ok(db.query_row(
-            "SELECT position FROM chat_mesh_log WHERE chat_id=?1
+        Ok(db
+            .query_row(
+                "SELECT position FROM chat_mesh_log WHERE chat_id=?1
              ORDER BY position DESC LIMIT 1 OFFSET ?2",
-            params![id, keep],
-            |r| r.get(0),
-        ).optional()?)
+                params![id, keep],
+                |r| r.get(0),
+            )
+            .optional()?)
     };
     if let Some(soft) = cut(LIST_HISTORY as i64)? {
         let hard = cut(RETAINED_HISTORY)?;
@@ -61,14 +63,23 @@ fn delete_history(db: &Connection, id: &str, soft: i64, hard: Option<i64>) -> Re
     )?.query_map(params![id, soft, hard], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     if !deleted.is_empty() {
-        let home: String = db.query_row("SELECT home FROM chat_mesh WHERE chat_id=?1", [id], |r| r.get(0))?;
-        let mut drop_divider = db.prepare_cached("DELETE FROM chat_mesh_dividers WHERE position=?1")?;
+        let home: String =
+            db.query_row("SELECT home FROM chat_mesh WHERE chat_id=?1", [id], |r| {
+                r.get(0)
+            })?;
+        let mut drop_divider =
+            db.prepare_cached("DELETE FROM chat_mesh_dividers WHERE position=?1")?;
         let mut bytes = 0;
         for (pos, len) in deleted {
             drop_divider.execute([pos])?;
             bytes += len;
         }
-        adjust_storage(db, home.split('.').next().unwrap_or_default(), "lists", -bytes)?;
+        adjust_storage(
+            db,
+            home.split('.').next().unwrap_or_default(),
+            "lists",
+            -bytes,
+        )?;
     }
     Ok(())
 }
@@ -789,11 +800,18 @@ impl Home {
                 .and_then(|local| home.fetch_list(&g, &seen, &local));
             if let Some(line) = waiting {
                 let refusal = match &fetched {
-                    Ok(s) if line.unchecked_sender.as_ref().is_some_and(|sender| {
-                        !s.seats_sender(sender, s.at.revision)
-                    }) => Some("sender"),
+                    Ok(s)
+                        if line
+                            .unchecked_sender
+                            .as_ref()
+                            .is_some_and(|sender| !s.seats_sender(sender, s.at.revision)) =>
+                    {
+                        Some("sender")
+                    }
                     Err(e) => match e.downcast_ref::<Refusal>() {
-                        Some(Refusal::Peer(code, _)) if matches!(code.as_str(), "bounds" | "ended") => {
+                        Some(Refusal::Peer(code, _))
+                            if matches!(code.as_str(), "bounds" | "ended") =>
+                        {
                             Some(code.as_str())
                         }
                         _ => None,
@@ -925,6 +943,9 @@ impl Home {
                 m,
             )
         };
+        if s.ended {
+            return Ok(());
+        }
         let account = m.account;
         if self.store.read_chat(account, |db| {
             db.query_row(
@@ -1491,8 +1512,15 @@ fn mesh_stored_lists_are_bounded_per_home_and_refunded_when_ended() -> Result<()
     let alpha = group("alpha");
     let other = group("gamma");
     let snapshot = |revision| Snapshot {
-        at: At { revision, tag: Uuid::new_v4().to_string() },
-        seats: vec![SeatInfo { who: member.clone(), joined: 1, left: None }],
+        at: At {
+            revision,
+            tag: Uuid::new_v4().to_string(),
+        },
+        seats: vec![SeatInfo {
+            who: member.clone(),
+            joined: 1,
+            left: None,
+        }],
         ..Default::default()
     };
     let entry = |g: &Group, s: &Snapshot| Entry {
@@ -1509,13 +1537,30 @@ fn mesh_stored_lists_are_bounded_per_home_and_refunded_when_ended() -> Result<()
     page.next = Some(first.at.tag.clone());
     let final_entry = entry(&alpha, &tip);
     let group_bytes = serde_json::to_vec(&tip)?.len()
-        + serde_json::to_vec(&page.log[0])?.len() + serde_json::to_vec(&final_entry)?.len();
+        + serde_json::to_vec(&page.log[0])?.len()
+        + serde_json::to_vec(&final_entry)?.len();
     TEST_STORAGE_LIMIT.set(Some(group_bytes as i64));
-    install(&mut db, &alpha, "beta", page, &tip.at, Some(&At::default()), Some("first"))?;
+    install(
+        &mut db,
+        &alpha,
+        "beta",
+        page,
+        &tip.at,
+        Some(&At::default()),
+        Some("first"),
+    )?;
     assert_eq!(stored_bytes(&db, "alpha", "lists")?, 0);
     let mut last = input_page(&tip);
     last.log.push(final_entry);
-    install(&mut db, &alpha, "beta", last, &tip.at, Some(&At::default()), Some("first"))?;
+    install(
+        &mut db,
+        &alpha,
+        "beta",
+        last,
+        &tip.at,
+        Some(&At::default()),
+        Some("first"),
+    )?;
     assert_eq!(stored_bytes(&db, "alpha", "lists")?, group_bytes as i64);
     let newer = snapshot(3);
     let mut page = input_page(&newer);
@@ -1523,24 +1568,47 @@ fn mesh_stored_lists_are_bounded_per_home_and_refunded_when_ended() -> Result<()
     let before = |db: &Connection| -> Result<(i64, i64, i64)> {
         Ok(db.query_row(
             "SELECT (SELECT count(*) FROM chat_mesh), (SELECT count(*) FROM chat_mesh_log),
-                    (SELECT count(*) FROM chat_mesh_dividers)", [],
+                    (SELECT count(*) FROM chat_mesh_dividers)",
+            [],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?)
     };
-    assert!(install(&mut db, &alpha, "beta", page, &newer.at, None, None)
-        .unwrap_err().is::<StorageFull>());
+    assert!(
+        install(&mut db, &alpha, "beta", page, &newer.at, None, None)
+            .unwrap_err()
+            .is::<StorageFull>()
+    );
     assert_eq!(before(&db)?, (1, 2, 2));
     assert_eq!(Snapshot::read(&db, &alpha.id())?.unwrap().at, tip.at);
     assert_eq!(stored_bytes(&db, "alpha", "lists")?, group_bytes as i64);
-    install(&mut db, &other, "beta", input_page(&first), &first.at, None, None)?;
-    let ended = Update { since: At::default(), snapshot: None, log: vec![], next: None };
+    install(
+        &mut db,
+        &other,
+        "beta",
+        input_page(&first),
+        &first.at,
+        None,
+        None,
+    )?;
+    let ended = Update {
+        since: At::default(),
+        snapshot: None,
+        log: vec![],
+        next: None,
+    };
     install(&mut db, &alpha, "beta", ended, &tip.at, Some(&tip.at), None)?;
     assert_eq!(before(&db)?, (2, 0, 0));
     let ended = Snapshot::read(&db, &alpha.id())?.unwrap();
     assert!(ended.ended);
-    assert_eq!(stored_bytes(&db, "alpha", "lists")?, serde_json::to_vec(&ended)?.len() as i64);
+    assert_eq!(
+        stored_bytes(&db, "alpha", "lists")?,
+        serde_json::to_vec(&ended)?.len() as i64
+    );
     crate::db::account::migrate_chat_keys(&mut db)?;
-    assert_eq!(stored_bytes(&db, "alpha", "lists")?, serde_json::to_vec(&ended)?.len() as i64);
+    assert_eq!(
+        stored_bytes(&db, "alpha", "lists")?,
+        serde_json::to_vec(&ended)?.len() as i64
+    );
     TEST_STORAGE_LIMIT.set(None);
     Ok(())
 }
@@ -1548,7 +1616,10 @@ fn mesh_stored_lists_are_bounded_per_home_and_refunded_when_ended() -> Result<()
 #[test]
 fn mesh_blocked_dividers_cannot_retain_more_than_4096_records() -> Result<()> {
     let db = list_test_db()?;
-    let g = Group { home: "alpha.example.com".into(), nonce: Uuid::new_v4() };
+    let g = Group {
+        home: "alpha.example.com".into(),
+        nonce: Uuid::new_v4(),
+    };
     let who = Person {
         key: format!("{}@beta.example.com", Uuid::new_v4()),
         email: "b@beta.example.com".into(),
@@ -1559,19 +1630,31 @@ fn mesh_blocked_dividers_cannot_retain_more_than_4096_records() -> Result<()> {
     // Leave every divider pending, as when the member's mailbox is full.
     for revision in 1..=5000 {
         Entry {
-            at: At { revision, tag: Uuid::new_v4().to_string() },
+            at: At {
+                revision,
+                tag: Uuid::new_v4().to_string(),
+            },
             actor: restore::system(&g),
             line: Uuid::new_v4().to_string(),
             event: None,
             who: vec![who.clone()],
-        }.write(&tx, &g, "beta")?;
+        }
+        .write(&tx, &g, "beta")?;
     }
     prune_history(&tx, &g.id())?;
     let (first, rows, dividers, bytes) = tx.query_row(
         "SELECT min(revision),count(*),(SELECT count(*) FROM chat_mesh_dividers),
                 sum(length(CAST(record AS BLOB)))+(SELECT length(snapshot) FROM chat_mesh)
-         FROM chat_mesh_log", [],
-        |r| Ok((r.get::<_, i64>(0)?,r.get::<_, i64>(1)?,r.get::<_, i64>(2)?,r.get::<_, i64>(3)?)),
+         FROM chat_mesh_log",
+        [],
+        |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, i64>(3)?,
+            ))
+        },
     )?;
     assert_eq!((first, rows, dividers), (905, 4096, 4096));
     assert_eq!(stored_bytes(&tx, "alpha", "lists")?, bytes);

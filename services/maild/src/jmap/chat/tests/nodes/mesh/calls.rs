@@ -285,6 +285,7 @@ async fn rule_07_old_writer_and_rule_04_unknown_tag_passed_home() -> Result<()> 
     join["add"] = json!([B]);
     a.send("a", &join).await?;
     count(&b, "b", &id, 3).await?;
+    until(async || Ok(snapshot(&c, &id)["at"] == snapshot(&a, &id)["at"])).await?;
     b.mail.stop();
     let peer = b.connect("maild").await?;
     v["for"] = greet(&peer, ALPHA).await?;
@@ -414,7 +415,12 @@ async fn test_13_old_list_dropped_across_restart_and_restore() -> Result<()> {
     }
     Ok(())
 }
-pub(super) async fn false_number(a: &Node, b: &mut Node, id: &Value, delta: u64) -> Result<()> {
+pub(super) async fn false_number(
+    a: &Node,
+    b: &mut Node,
+    id: &Value,
+    delta: u64,
+) -> Result<VerifiedConnection> {
     let before = snapshot(a, id);
     let high =
         json!({"revision":before["at"]["revision"].as_u64().unwrap()+delta,"tag":Uuid::new_v4()});
@@ -463,7 +469,7 @@ pub(super) async fn false_number(a: &Node, b: &mut Node, id: &Value, delta: u64)
             .any(|p| p["email"] == B))
     );
 
-    Ok(())
+    Ok(peer)
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -488,9 +494,8 @@ async fn rule_21_removed_node_cannot_restore() -> Result<()> {
             .query_row("SELECT count(*)=0 FROM chat_mesh_owed", [], |r| r.get(0))?)
     })
     .await?;
-    false_number(&a, &mut b, &id, 5).await?;
+    let peer = false_number(&a, &mut b, &id, 5).await?;
     let at = snapshot(&a, &id)["at"].clone();
-    let peer = b.connect("maild").await?;
     let mut v = packet(&a, &b, &id);
     v["for"] = greet(&peer, "maild.gamma").await?;
     v["to"] = json!([who(&c, C)["key"]]);
@@ -835,6 +840,7 @@ async fn a_full_decision_allowance_still_replays_made() -> Result<()> {
         |r| r.get(0),
     )?;
     assert!(bytes > 0);
+    assert_eq!(a.nodes().await?["storedBytes"]["decisions"], bytes);
     fs::write(a.root.join("storage-limit"), bytes.to_string())?;
     let mut new = req.clone();
     new["request"]["line"] = json!(Uuid::new_v4());
@@ -881,7 +887,11 @@ async fn a_rate_refused_list_keeps_its_waiting_line() -> Result<()> {
     let beta = b.connect("maild").await?;
     let mut full = false;
     for _ in 0..9 {
-        if let Err(error) = beta.client().call(ALPHA, HELLO, json!({"v":1,"kind":"pair"})).await {
+        if let Err(error) = beta
+            .client()
+            .call(ALPHA, HELLO, json!({"v":1,"kind":"pair"}))
+            .await
+        {
             assert_eq!(error.to_string(), "rate");
             full = true;
             break;

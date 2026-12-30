@@ -81,15 +81,7 @@ pub(super) fn restore_number(
     if s.includes(caller) && a.revision >= s.at.revision && *a != s.at {
         let who = s.active().cloned().collect();
         s.at.revision = a.revision;
-        commit(
-            db,
-            g,
-            s,
-            system(g),
-            Uuid::new_v4().to_string(),
-            None,
-            who,
-        )?;
+        commit(db, g, s, system(g), Uuid::new_v4().to_string(), None, who)?;
     }
     Ok(())
 }
@@ -194,8 +186,7 @@ impl Home {
             let mut proc = self.process();
             let state = proc.peers.entry(n.into()).or_default();
             state.greeting = false;
-            std::mem::take(&mut state.greet_again)
-                || v.is_some() && result.is_ok() && state.unsure
+            std::mem::take(&mut state.greet_again) || v.is_some() && result.is_ok() && state.unsure
         };
         if again {
             self.hello(n);

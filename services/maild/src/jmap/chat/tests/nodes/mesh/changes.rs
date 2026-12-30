@@ -15,23 +15,46 @@ async fn a_full_group_mailbox_delays_only_its_copy() -> Result<()> {
     fs::write(a.root.join("fast-clock"), "")?;
     fs::write(c.root.join("fast-clock"), "")?;
     for (source, who, text, total) in [(&a, "a", "wait remote", 4), (&c, "d", "wait local", 5)] {
-        c.db().execute("UPDATE accounts SET quota=8192 WHERE email=?1", [C])?;
+        c.db()
+            .execute("UPDATE accounts SET quota=8192 WHERE email=?1", [C])?;
         let request = line(&id, text);
         source.send(who, &request).await?;
         until(async || {
-            Ok(source.lines(who, &id).await?.as_array().unwrap().iter().any(|row| {
-                row["text"] == text && row["copies"]["missing"].as_array().is_some_and(|copies| {
-                    copies.iter().any(|copy| copy["email"] == C && copy["state"] == "waiting"
-                        && copy["reason"]["code"] == "mailboxFull")
-                })
-            }))
-        }).await?;
-        assert_eq!(c.lines("c", &id).await?.as_array().unwrap().len(), total - 1);
-        c.db().execute("UPDATE accounts SET quota=0 WHERE email=?1", [C])?;
+            Ok(source
+                .lines(who, &id)
+                .await?
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| {
+                    row["text"] == text
+                        && row["copies"]["missing"].as_array().is_some_and(|copies| {
+                            copies.iter().any(|copy| {
+                                copy["email"] == C
+                                    && copy["state"] == "waiting"
+                                    && copy["reason"]["code"] == "mailboxFull"
+                            })
+                        })
+                }))
+        })
+        .await?;
+        assert_eq!(
+            c.lines("c", &id).await?.as_array().unwrap().len(),
+            total - 1
+        );
+        c.db()
+            .execute("UPDATE accounts SET quota=0 WHERE email=?1", [C])?;
         count(&c, "c", &id, total).await?;
-        until(async || Ok(source.lines(who, &id).await?.as_array().unwrap().iter().any(|row| {
-            row["text"] == text && row["state"] == "delivered"
-        }))).await?;
+        until(async || {
+            Ok(source
+                .lines(who, &id)
+                .await?
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["text"] == text && row["state"] == "delivered"))
+        })
+        .await?;
     }
     Ok(())
 }
