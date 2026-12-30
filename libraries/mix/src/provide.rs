@@ -75,6 +75,16 @@ const SYNTAX: &[&str] = &["sh", "export"];
 /// The Bus statements.
 const STATEMENTS: &[&str] = &["send", "emit"];
 
+/// Builtins that send one Bus message of their own making. Without an entry of
+/// their own, a fake `send` in the same block gets that message.
+const VIA_SEND: &[&str] = &["publish", "clip_get", "clip_set"];
+
+/// What the evaluator hands a fake `send` or `emit`.
+const MESSAGE_PARAMS: &str = "$target, $command, $args";
+
+/// The form every fake `send` returns.
+const ANSWER: &str = "{rc: 0, result: …, reply: …}";
+
 /// The classes one fake closes. `fs-read` and `env` hold `require`,
 /// `script_path` and `cwd`, and refusing those teaches nothing.
 fn closes(class: CapabilityClass) -> bool {
@@ -182,6 +192,13 @@ fn call_shape(name: &str) -> Option<CallShape> {
             params: (*params).to_string(),
         });
     }
+    if STATEMENTS.contains(&name) {
+        return Some(CallShape {
+            min: 3,
+            max: Some(3),
+            params: MESSAGE_PARAMS.to_string(),
+        });
+    }
     let contract = &builtins::builtin_info_of(name)?.contract;
     let params: Vec<String> = contract
         .args
@@ -274,9 +291,6 @@ pub(crate) fn check_entry(
         EntryShape::Fake(..) if SYNTAX.contains(&name) => fault(format!(
             "'{name}' can't take a fake; write {name}: \"real\" to let it through"
         )),
-        EntryShape::Fake(..) if STATEMENTS.contains(&name) => fault(format!(
-            "'{name}' can't take a fake yet; write {name}: \"real\" to let it through"
-        )),
         EntryShape::Fake(min, max) => match call_shape(name) {
             Some(shape) if *min > shape.min || shape.max.is_some_and(|most| *max < most) => {
                 Err(EntryFault::Arity(format!(
@@ -332,6 +346,42 @@ pub(crate) fn count_fault(name: &str, count: usize, min: usize, max: usize) -> O
         "provide: the fake for '{name}' takes at {bound} {takes} argument(s), and this \
          call passes {count}; {instead} {SEE}"
     ))
+}
+
+/// Read what a fake `send` returned: always all of `rc`, `result` and `reply`,
+/// so an answer reads the same whether the send worked or failed, and a reply
+/// that happens to hold an `rc` field can't be mistaken for one.
+pub(crate) fn read_answer(answer: &Value) -> Result<(i32, Value, Value), String> {
+    let fault = |what: String| {
+        Err(format!(
+            "provide: the fake for 'send' must return {ANSWER}, {what} {SEE}"
+        ))
+    };
+    let Value::Map(fields) = answer else {
+        return fault(format!("got {}", answer.type_name()));
+    };
+    if let Some(extra) = fields
+        .keys()
+        .find(|key| !matches!(key.as_str(), "rc" | "result" | "reply"))
+    {
+        return fault(format!("and nothing else; got '{extra}'"));
+    }
+    let (Some(rc), Some(result), Some(reply)) =
+        (fields.get("rc"), fields.get("result"), fields.get("reply"))
+    else {
+        return fault("with all three".to_string());
+    };
+    match rc {
+        Value::Number(n)
+            if n.fract() == 0.0 && (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(n) =>
+        {
+            Ok((*n as i32, result.clone(), reply.clone()))
+        }
+        other => fault(format!(
+            "with a whole number for rc; got {}",
+            other.to_mix_string()
+        )),
+    }
 }
 
 /// Is this file a test? The rule behind `PROVIDE_TEST_ONLY` and MIX-E1590:
@@ -420,12 +470,21 @@ impl Layer {
     }
 }
 
+/// The fake that answers a call.
+pub(crate) struct Found {
+    /// The layer it belongs to.
+    pub(crate) depth: usize,
+    /// Its key in the map. For `publish` and the clipboard this can be `send`.
+    pub(crate) key: String,
+    pub(crate) func: Rc<MixFunction>,
+}
+
 /// What a call inside the open blocks does.
 pub(crate) enum Verdict {
     /// No block has a say: run the real thing.
     Real,
-    /// Run this fake, which belongs to the layer at this depth.
-    Fake(usize, Rc<MixFunction>),
+    /// Run this fake.
+    Fake(Found),
     /// Refuse, with this message. The depth is that of the layer that caused
     /// it, and `None` when any open block would have.
     Refused(Option<usize>, String),
@@ -480,9 +539,11 @@ impl ProvideStack {
     }
 
     #[must_use]
-    pub(crate) fn enter_fake(self: &Rc<Self>, depth: usize, name: &str) -> Restore {
+    pub(crate) fn enter_fake(self: &Rc<Self>, found: &Found) -> Restore {
         let floor = self.depth();
-        self.running.borrow_mut().push((depth, name.to_string()));
+        self.running
+            .borrow_mut()
+            .push((found.depth, found.key.clone()));
         Restore {
             stack: Rc::clone(self),
             floor,
@@ -534,26 +595,38 @@ impl ProvideStack {
         let mut refusal = None;
         let mut let_through = false;
         for (depth, layer) in layers.iter().enumerate().rev() {
-            match layer.entries.get(name) {
-                Some(Entry::Fake(func)) => {
+            let entry = match layer.entries.get(name) {
+                None if VIA_SEND.contains(&name) => layer
+                    .entries
+                    .get("send")
+                    .filter(|entry| matches!(entry, Entry::Fake(_)))
+                    .map(|entry| ("send", entry)),
+                own => own.map(|entry| (name, entry)),
+            };
+            match entry {
+                Some((key, Entry::Fake(func))) => {
                     if self
                         .running
                         .borrow()
                         .iter()
-                        .any(|(at, running)| *at == depth && running == name)
+                        .any(|(at, running)| *at == depth && running == key)
                     {
                         return Verdict::Refused(
                             Some(depth),
                             format!(
-                                "{shown}: the fake for '{name}' calls {shown}, which would run the \
+                                "{shown}: the fake for '{key}' calls {shown}, which would run the \
                                  same fake again, and the real one is closed inside the provide \
                                  block {SEE}"
                             ),
                         );
                     }
-                    return Verdict::Fake(depth, Rc::clone(func));
+                    return Verdict::Fake(Found {
+                        depth,
+                        key: key.to_string(),
+                        func: Rc::clone(func),
+                    });
                 }
-                Some(Entry::Real) => let_through = true,
+                Some((_, Entry::Real)) => let_through = true,
                 None if refusal.is_some() => {}
                 None if is_extension => {
                     refusal = layer.closes_anything().map(|fake| {

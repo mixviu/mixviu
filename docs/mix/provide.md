@@ -25,6 +25,7 @@ key (`{provide: 1}`).
   network, databases, the environment.
 - `time`, `now_iso`, `monotonic`, `uuid`, `random`, `random_password` and
   `sleep`. Each is separate: with only `time` faked, `now_iso` is real.
+- The statements `send` and `emit`: see [Bus messages](#bus-messages).
 
 Any other name raises `PROVIDE_NAME`, with the nearest real name, before the
 body runs. So does a value that is not a function or `"real"`. `exit` and
@@ -88,6 +89,35 @@ Each call is checked against the real builtin's contract, for the number of
 arguments and their types. Checks on a value, such as a number's range, belong
 to the real builtin and are not repeated.
 
+## Bus messages
+
+A fake `send` gets the target, the command and the map of arguments, and always
+returns `{rc, result, reply}`. The script reads them back as `$rc`, `$result`
+and `$reply`, as it does after a real send. No Bus is needed.
+
+```mix
+provide {send: fn($target, $command, $args) = {rc: 0, result: 14, reply: {size: 14}}}
+  send "settingsd" settings.get key="font.size"
+  print($rc .. " " .. $reply.size)      -- 0 14
+end
+```
+
+- A failed send is an answer too: `{rc: 10, result: "no such key", reply: nil}`,
+  or `rc: -3` for a host with no Bus.
+- Anything else, a missing field included, raises `PROVIDE_REPLY`, and fails the
+  block even if it is caught, as a refusal does. A `raise`
+  in the fake is an error in the test, not a failed send.
+- `timeout=` is taken out before the fake sees the arguments.
+- Lines in an `address` block go to the same fake. So do `publish`, `clip_get`
+  and `clip_set`, as the message they would send: `publish` arrives as
+  `("noded", "topic.publish", {name, retain, body})`, and the clipboard as
+  `("clipd", "clipboard.get", {body})`. An entry of their own wins:
+  `clip_get: fn($selection_or_mime = nil, $mime = nil) = "text"`.
+- `emit` has an entry of its own, with the same three parameters. What it
+  returns is ignored.
+- `bus_call`, `port_exists`, `subscribe`, `unsubscribe`, `reply`,
+  `noded_register` and `bus_reconnect` need their own entries.
+
 ## Recording calls
 
 A fake can `push` to a list at the script's top level:
@@ -149,9 +179,10 @@ raises `PROVIDE_TEST_ONLY`. `mix lint` applies the same rule to the same file.
 | `PROVIDE_NAME` | Not a map, a name that can't be swapped, or a value that isn't a function or `"real"` | `MIX-E1591` |
 | `PROVIDE_ARITY` | The fake can't take every call the builtin takes | `MIX-E1592` |
 | `PROVIDE_UNFAKED` | A real call that the block closed, raised at the call and, if caught there, as the block ends | |
+| `PROVIDE_REPLY` | A fake `send` returned something other than `{rc, result, reply}` | |
 | `PROVIDE_TEST_ONLY` | The file isn't a test, or the script runs under `--serve` or a policy | `MIX-E1590` |
 
 ## See also
 
 - [errors](errors.md) · [functions](functions.md) · [modules](modules.md) ·
-  [capabilities](capabilities.md) for the classes · [lint](lint.md)
+  [Bus messaging](bus.md) · [capabilities](capabilities.md) for the classes · [lint](lint.md)
