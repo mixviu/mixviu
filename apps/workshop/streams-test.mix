@@ -24,7 +24,8 @@ check(any($tree.rows($s),fn($r)=$r.key=="streams"),"Streams appears in the Works
 -- service absent: a clear row, no error spam
 $s3=$m.initial();$s3=$st.refresh($s3)
 $s3=$st.received($s3,{owner:"streams",command:$svc..".list",ticket:$s3.streams.list_ticket,acting:false},{rc:0,body:{rc:10,body:"Service 'stream-lab' not found"}})
-check($s3.streams.available==false and $s3.streams.error==nil,"absent service is a state, not an error")
+check($s3.streams.available==false and $st.problem($s3)==nil,"absent service is a state, not an error")
+check(not any($st.tree($s3).children,fn($c)=$c.key=="streams:error"),"and has no error row")
 check(any($st.tree($s3).children,fn($c)=$c.kind=="streams_down"),"absent service row")
 -- select reads events and status; events append in seq order
 $s=$st.pick($s,"s-a");check($s.streams.read_ticket!=nil and $s.streams.status_ticket!=nil,"select reads")
@@ -108,6 +109,18 @@ $r2=list_answers($st.refresh($r),12,{error_code:"BUSY",message:"the list is busy
 check(contains($e,"UNPUSHED") and contains($e,"the list is busy"),"both are shown: "..$e)
 $r2=list_answers($st.refresh($r2),0,{streams:$list});$e=$ui.project($r2).stream_error
 check(contains($e,"UNPUSHED") and not contains($e,"busy"),"the list's own error goes: "..$e)
+-- a read that fails, and a service that goes away and comes back, leave the reason too
+$r2=$st.read_events($r);$r2=$st.received($r2,{owner:"streams",command:$svc..".read",ticket:$r2.streams.read_ticket,acting:false},reply_of(12,{error_code:"BUSY",message:"the read is busy"}));$e=$ui.project($r2).stream_error
+check(contains($e,"UNPUSHED") and contains($e,"the read is busy"),"a failed read is shown with it: "..$e)
+$r2=$st.refresh($r2);$r2=$st.received($r2,{owner:"streams",command:$svc..".list",ticket:$r2.streams.list_ticket,acting:false},{rc:0,body:{rc:10,body:"Service 'stream' not found"}})
+check($r2.streams.available==false and contains($st.problem($r2),"UNPUSHED") and not contains($st.problem($r2),"busy"),"the service went away: "..to_string($st.problem($r2)))
+$r2=list_answers($st.refresh($r2),0,{streams:$list});check(starts_with($st.problem($r2),"UNPUSHED") and not contains($st.problem($r2),"busy"),"and came back")
+-- a refusal that comes after another stream was chosen names its own, and a later success leaves it
+$two=concat($list,[{id:"s-b",title:"Other work",branch:"ws/other-work",path:"/home/user/Projects/mixviu-ws-other-work",base:"origin/main",state:"open",session:nil,build:nil}])
+$r3=$st.pick(list_answers($st.refresh($r),0,{streams:$two}),"s-b")
+$r3=$st.received($r3,{owner:"streams",command:$svc..".close",ticket:101,acting:true,reply:nil,body:{stream:"s-a"}},reply_of(15,{error_code:"UNPUSHED",message:"1 commit(s)"}))
+$r3=$st.received($r3,{owner:"streams",command:$svc..".agent",ticket:102,acting:true,reply:nil,body:{stream:"s-b"}},reply_of(0,{stream:"s-b",session:"x"}))
+check($st.problem($r3)=="Fix tab cells: UNPUSHED: 1 commit(s)","a late refusal names its stream: "..to_string($st.problem($r3)))
 -- the next action, or another stream, takes the reason away
 check($ui.project($ui.intent($r,{id:"stream-close"},{})).stream_error=="","the next action clears it")
 check($ui.project($st.pick($r,"s-c")).stream_error=="","another stream clears it")
