@@ -412,7 +412,7 @@ finally
   if $bus != nil then $pb.stop($bus) end
   run_argv_must(["rm", "-rf", "--", $tmp])
 end
--- Our own workers hold the time limit. A shared GitHub runner took 4.8 and 6.4 s
--- for the same work; there only the 120 s of mix_services_test.mix applies.
+-- Each case above is a real launch or refusal: 4.5 s in all on a quiet worker and up to
+-- 6.4 s on a GitHub runner. The limit is for a hang or a test that has grown threefold.
 $took = monotonic() - $began
-check($took <= 5 or env("GITHUB_ACTIONS") == "true", "standalone budget exceeded: " .. to_string($took) .. " s")
+check($took <= 15, "took " .. to_string($took) .. " s, the limit is 15 s")
