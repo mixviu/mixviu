@@ -6,7 +6,7 @@ $release = require("release_set.mix")
 $roots = {prefix: "/srv/mixtest", etc: "/srv/mixtest/etc", var: "/srv/mixtest/var", run: "/srv/mixtest/run", cache: "/srv/mixtest/cache", share: "/srv/mixtest/share", lib: "/srv/mixtest/lib"}
 $guard.check_sources()
 $scripts = $guard.service_scripts(lines(trim(run_argv_must(["git", "ls-files"]))))
-for $svc in ["agentd", "agentmail", "clipd", "daylight", "dlnad", "exportd", "maild", "notifyd", "peersd", "releasesd", "scoutd", "sound", "streamd"]
+for $svc in ["agentd", "agentmail", "clipd", "daylight", "dlnad", "exportd", "maild", "noded", "notifyd", "peersd", "releasesd", "remoted", "scoutd", "sound", "streamd", "toolsd"]
   if not any($scripts, fn($p) = starts_with($p, "services/" .. $svc .. "/scripts/")) then raise("HOST_ROOT_TEST", "bundled service missing from source scan: " .. $svc) end
 end
 $quickstart = "share/quickstart/try-mixviu.mix"
