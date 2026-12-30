@@ -281,13 +281,13 @@ impl Widget {
         let kind = field("kind")?.to_owned();
         let label = field("label")?.to_owned();
         let object = value.as_object_mut().expect("widget fields are named");
-        let mut widget = Self::new(
+        let widget = Self {
             id,
             kind,
             label,
-            object.remove("initial").unwrap_or(Value::Null),
-        );
-        widget.properties = object.remove("properties").unwrap_or_else(|| json!({}));
+            initial: object.remove("initial").unwrap_or(Value::Null),
+            properties: object.remove("properties").unwrap_or_else(|| json!({})),
+        };
         if widget.id.is_empty() || !widget.properties.is_object() {
             return Err("widget requires a non-empty ID and object properties".into());
         }
