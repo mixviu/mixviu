@@ -21,7 +21,7 @@ check($bars.topbar.enabled and $bars.topbar.edge=="top" and not $bars.panel.enab
 $bars=$p.delta($bars,{removed:["topbar"]})
 check($bars.topbar==nil and $bars.panel!=nil,"a removed top bar is gone, the taskbar stays")
 -- A read that failed after a gap: a notice about either bar asks for a new one and unblocks nothing.
-for $change in [{removed:["topbar"]},{scenes:[{name:"topbar",enabled:true}]},{scenes:[{name:"panel",enabled:false}]}]
+for $change in [{removed:["topbar"]},{scenes:[{name:"topbar",enabled:true}]},{scenes:[{name:"topbar",mounted:true}]},{scenes:[{name:"panel",enabled:false}]}]
   $lost=$p.refreshed({panel:{enabled:true},topbar:{enabled:true}},20,nil)
   $lost=$p.delta($lost,$change)
   check($lost.panel_error!=nil and $lost.panel_refresh_at!=nil,"a notice after a failed read asks again and keeps the switches off")
@@ -101,4 +101,6 @@ $row=$pages.page_view($s,"panel").sections[1].rows[0]
 check($row.value==nil and $row.blocked==$nav.text_for("topbar-unavailable"),"A desk without a top bar says so")
 $s=$p.refreshed($s,0,$inventory);$s.connected=false
 check($pages.page_view($s,"panel").sections[1].rows[0].blocked==$nav.text_for("store-disconnected"),"Without the Bus the switch says so")
+$s=$p.refreshed($s,20,nil)
+check($s.panel_error!=nil and $pages.page_view($s,"panel").sections[1].rows[0].blocked==$nav.text_for("store-disconnected"),"An older failed read does not hide that the Bus is gone")
 print("prefs panel: page follows live taskbar state and capabilities")

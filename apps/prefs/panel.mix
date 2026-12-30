@@ -43,11 +43,11 @@ fn delta($s,$change)
     end
     for $row in $change.scenes ?? []
       if $row.name!=$name then continue end
+      $heard=true
       $fields=filter(["enabled","edge","position_supported"],fn($field)=has_key($row,$field))
       if len($fields)>0 then
         $s[$name]=$s[$name] ?? {}
         for $field in $fields $s[$name][$field]=$row[$field] end
-        $heard=true
       end
     end
   end
