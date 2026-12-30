@@ -312,6 +312,31 @@ async fn deferred_local_delivery_keeps_its_cause_from_the_sender() -> Result<()>
 }
 
 #[tokio::test]
+async fn chat_off_mailbox_still_receives_and_submits_mail() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (built, tls) = fixture(&tmp, None).await?;
+    let alice = account(&built, "alice@example.com").await?;
+    let bob = account(&built, "bob@example.com").await?;
+    built.app_state.domains_runtime.set(
+        RecordKey::collection(maild::props::domains::namespace_name(), "example.com"),
+        maild::props::domains::defaults_value("example.com"),
+        opts(Version::zero()),
+    ).await?;
+    built.app_state.db.conn.lock().unwrap().execute(
+        "UPDATE accounts SET chat=0 WHERE id=?1", [alice],
+    )?;
+    send(&built, "alice@example.com").await?;
+    assert_eq!(inbox_count(&built, alice)?, 1);
+    let mut io = authenticated(&built, &tls, "alice@example.com").await?;
+    command(&mut io, "MAIL FROM:<alice@example.com>", "250").await?;
+    command(&mut io, "RCPT TO:<bob@example.com>", "250").await?;
+    command(&mut io, "DATA", "354").await?;
+    command(&mut io, "From: alice@example.com\r\nTo: bob@example.com\r\nSubject: still mail\r\n\r\nHello\r\n.", "250").await?;
+    assert_eq!(inbox_count(&built, bob)?, 1);
+    Ok(())
+}
+
+#[tokio::test]
 async fn jmap_submission_settled_changes() -> Result<()> {
     use maild::{db::changelog, jmap::submission, smtp::queue};
 
