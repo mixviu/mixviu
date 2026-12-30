@@ -362,7 +362,9 @@ impl Home {
             home,
             nonce: nonce.parse()?,
         };
-        let local = self.local_node()?;
+        // The authored copy already identifies its node. The broker may be
+        // unavailable when we reach the dispatch checks below.
+        let local = node(actor);
         let n = domain(key).split('.').next().unwrap_or_default();
         let sender = member(&*self.conn()?, "id", account)?
             .filter(|m| person(m).key == actor.key && m.address == actor.email);
@@ -414,12 +416,16 @@ impl Home {
         let result = if let Some((state, reason)) = blocked {
             Err((state, reason))
         } else if n == local {
-            if !flight.count_call()? {
-                return Ok((false, false));
+            if !self.local_node().is_ok_and(|node| node == local) {
+                Err(("later", "later"))
+            } else {
+                if !flight.count_call()? {
+                    return Ok((false, false));
+                }
+                let mut body = body;
+                body["for"] = json!(self.sid());
+                Ok(self.receive_group(&g, body, local, local)?)
             }
-            let mut body = body;
-            body["for"] = json!(self.sid());
-            Ok(self.receive_group(&g, body, &local, &local)?)
         } else {
             self.bound(n, "maild.peer.line", body, || flight.count_call())
                 .map_err(|error| match error {
