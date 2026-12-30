@@ -535,7 +535,6 @@ fn compose(context: &mut WinitRenderContext, state: &mut Loop) -> ComposedFrame 
                 &context.output,
                 damage.as_deref(),
             ));
-
         }
     }
 

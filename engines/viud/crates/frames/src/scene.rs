@@ -590,8 +590,7 @@ fn prepare_at(
         reg.set_dealloc_enabled(dealloc);
     }
 
-    let (surfaces, surfaces_screen) =
-        world::surface::draw::scene::scene(state, renderer, size);
+    let (surfaces, surfaces_screen) = world::surface::draw::scene::scene(state, renderer, size);
 
     // UI backing lifecycle: release the dmabuf of any World surface not
     // actually visible in some pane (fully off-screen or fully obstructed), and
