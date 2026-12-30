@@ -7,10 +7,100 @@ use crate::mailstore::{
     chat::{ChatPatch, LineWindow, MixedMode, MixedQuery, PatchError, PeerSummary},
 };
 use serde_json::{Map, json};
+
 use std::{
     collections::{BTreeSet, HashMap},
     hash::{DefaultHasher, Hash, Hasher},
 };
+
+pub(in crate::jmap) async fn people(
+    db: &Db,
+    store: &Arc<SqliteMailStore>,
+    aliases: &Arc<::props::Runtime>,
+    account: i32,
+    args: Value,
+) -> Result<Value> {
+    let limit = args
+        .get("limit")
+        .map_or(Some(20), Value::as_u64)
+        .filter(|n| (1..=100).contains(n))
+        .ok_or_else(|| arguments("limit must be between 1 and 100."))? as usize;
+    let primary = crate::db::account::get_by_id(&db.conn, account)
+        .await?
+        .ok_or(Refusal::Recipient)?;
+    let mut own = std::collections::HashSet::from([primary.email.to_ascii_lowercase()]);
+    let conn = db.conn.clone();
+    let (local_hidden, mut hidden) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let conn = conn
+            .lock()
+            .map_err(|_| anyhow!("account DB lock poisoned"))?;
+        let mut local = std::collections::HashSet::new();
+        let mut remote = std::collections::HashSet::new();
+        let mut stmt = conn.prepare_cached(
+            "SELECT email,1 FROM accounts WHERE NOT chat
+             UNION ALL SELECT address,0 FROM chat_people WHERE last_answer='unavailable'",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let set = if row.get::<_, bool>(1)? {
+                &mut local
+            } else {
+                &mut remote
+            };
+            set.insert(row.get::<_, String>(0)?.to_lowercase());
+        }
+        Ok((local, remote))
+    })
+    .await??;
+    hidden.extend(local_hidden.iter().cloned());
+    use crate::props::aliases;
+    let aliases_store = aliases.store();
+    for record in aliases_store.list(&aliases::namespace_name()).await?.value {
+        let address = aliases::canon(&record.key.key);
+        if aliases::sender_authorized(aliases, &address, &primary.email).await {
+            own.insert(address.clone());
+        }
+        if !local_hidden.is_empty()
+            && let Some(target) = aliases::chat_target(aliases_store.as_ref(), &address).await?
+            && local_hidden.contains(&target.to_lowercase())
+            && person(db, aliases, &address)
+                .await?
+                .is_some_and(|p| p.mailbox.access == ChatAccess::Off)
+        {
+            hidden.insert(address.to_lowercase());
+        }
+    }
+    let store = store.clone();
+    let conn = db.conn.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut people = store.people(account, &own, &hidden, limit, |key| {
+            let conn = conn
+                .lock()
+                .map_err(|_| anyhow!("account DB lock poisoned"))?;
+            if key.contains('@') {
+                return Ok(remote_person(&conn, key)?);
+            }
+            Ok(member(&conn, "chat_key", key)?.map(|p| (p.address, p.name)))
+        })?;
+        let more = people.len() > limit;
+        people.truncate(limit);
+        Ok(json!({"accountId":account.to_string(),"people":people,"more":more}))
+    })
+    .await?
+}
+
+/// The address and name that a person of another server last gave.
+fn remote_person(
+    conn: &rusqlite::Connection,
+    key: &str,
+) -> rusqlite::Result<Option<(String, Option<String>)>> {
+    conn.query_row(
+        "SELECT address,name FROM chat_people WHERE full_key=?1",
+        [key],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
+}
 
 pub(super) fn error(kind: &str, description: &str) -> anyhow::Error {
     JmapMethodError {
@@ -39,6 +129,13 @@ pub(in crate::jmap) async fn call(
         "Chat/lookup" => lookup(db, store, domains, account, args).await,
         _ => Err(error("unknownMethod", "Unknown Chat method.")),
     }
+    .map_err(|err| {
+        if err.is::<AliasUnavailable>() {
+            error("serverUnavailable", &err.to_string())
+        } else {
+            err
+        }
+    })
 }
 
 async fn get(
@@ -58,39 +155,103 @@ async fn get(
     }
     let rule = store.groups.settings.0.borrow().clone();
     let store = store.clone();
-    let db = db.conn.clone();
-    let (view, viewer, peers, lists) = tokio::task::spawn_blocking(move || {
-        let view = store.chat_rows(account, ids)?;
-        let keys = serde_json::to_string(&view.peer_keys)?;
-        let conn = db.lock().map_err(|_| anyhow!("account DB lock poisoned"))?;
-        let viewer = member(&conn, "id", account)?.ok_or(Refusal::Recipient)?;
-        let peers = conn
-            .prepare_cached(
-                "SELECT id,email,chat_key,COALESCE(quota,0),allowed_recipients,name,
-                    substr(password,1,1)='!' FROM accounts
-             WHERE chat_key IN (SELECT value FROM json_each(?1))
-             UNION ALL SELECT 0,address,full_key,0,NULL,name,last_answer IS 'gone'
-             FROM chat_people WHERE full_key IN (SELECT value FROM json_each(?1))",
+    let view = tokio::task::spawn_blocking(move || store.chat_rows(account, ids)).await??;
+    let distinct_aliases: BTreeSet<_> = view
+        .alias_pairs
+        .iter()
+        .flat_map(|(_, addresses)| [&addresses.mine, &addresses.theirs].into_iter().flatten())
+        .collect();
+    let mut targets = HashMap::new();
+    for alias in distinct_aliases {
+        let target = crate::props::aliases::chat_target(domains.store().as_ref(), alias)
+            .await
+            .ok()
+            .flatten();
+        targets.insert(alias.clone(), target);
+    }
+    let conn = db.conn.clone();
+    let (view, viewer, peers, lists, alias_owners) = tokio::task::spawn_blocking(move || {
+        let keys = view
+            .peer_keys
+            .iter()
+            .chain(view.alias_pairs.iter().map(|(key, _)| key))
+            .collect::<BTreeSet<_>>();
+        let emails: BTreeSet<_> = targets
+            .iter()
+            .flat_map(|(alias, target)| std::iter::once(alias).chain(target))
+            .flat_map(|address| address_spellings(address))
+            .collect();
+        let conn = conn
+            .lock()
+            .map_err(|_| anyhow!("account DB lock poisoned"))?;
+        let accounts = conn
+            .prepare_cached(&format!(
+                "SELECT {MEMBER_COLUMNS} FROM accounts
+                 WHERE chat_key IN (SELECT value FROM json_each(?1))
+                    OR email IN (SELECT value FROM json_each(?2)) OR id=?3
+                 UNION ALL SELECT 0,address,full_key,0,NULL,name,
+                    last_answer IS 'gone',1
+                 FROM chat_people WHERE full_key IN (SELECT value FROM json_each(?1))",
+            ))?
+            .query_map(
+                params![
+                    serde_json::to_string(&keys)?,
+                    serde_json::to_string(&emails)?,
+                    account
+                ],
+                member_row,
             )?
-            .query_map([keys], member_row)?
-            .map(|row| row.map(|peer| (peer.key.clone(), peer)))
-            .collect::<rusqlite::Result<HashMap<_, _>>>()?;
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let by_email: HashMap<_, _> = accounts
+            .iter()
+            .filter(|member| !member.key.contains('@'))
+            .map(|member| (member.address.as_str(), &member.key))
+            .collect();
+        let owner = |address: &str| {
+            address_spellings(address)
+                .iter()
+                .find_map(|address| by_email.get(address.as_str()).copied())
+                .cloned()
+        };
+        let alias_owners: HashMap<_, _> = targets
+            .into_iter()
+            .filter_map(|(alias, target)| {
+                let key = owner(&alias).or_else(|| target.as_deref().and_then(owner))?;
+                Some((alias, key))
+            })
+            .collect();
+        let viewer = accounts
+            .iter()
+            .find(|member| member.account == account)
+            .cloned()
+            .ok_or(Refusal::Recipient)?;
+        let peers = accounts
+            .into_iter()
+            .filter(|member| keys.contains(&member.key))
+            .map(|member| (member.key.clone(), member))
+            .collect::<HashMap<_, _>>();
         let mut lists = HashMap::new();
         for key in &view.peer_keys {
             if let Some(id) = key.strip_prefix(':') {
                 lists.insert(id.to_string(), groups::summary(&conn, account, id)?);
             }
         }
-        Ok::<_, anyhow::Error>((view, viewer, peers, lists))
+        Ok::<_, anyhow::Error>((view, viewer, peers, lists, alias_owners))
     })
     .await??;
 
-    let own = domain(&viewer.address).to_ascii_lowercase();
+    let own = group_domain(domain(&viewer.address));
     let mut groups = HashMap::new();
     if !peers.is_empty() {
         let names: BTreeSet<_> = peers
             .values()
-            .map(|peer| domain(&peer.address).to_ascii_lowercase())
+            .map(|peer| group_domain(domain(&peer.address)))
+            .chain(view.alias_pairs.iter().flat_map(|(_, addresses)| {
+                [&addresses.mine, &addresses.theirs]
+                    .into_iter()
+                    .flatten()
+                    .map(|address| group_domain(domain(address)))
+            }))
             .chain([own.clone()])
             .collect();
         for name in names {
@@ -109,13 +270,13 @@ async fn get(
         }
         let peer = peers.get(key);
         let can_chat = if key.contains('@') {
-            peer.is_some_and(|p| !p.locked)
+            peer.is_some_and(|p| p.access.is_open())
                 && !rule.unreadable
                 && rule
                     .node(domain(key))
                     .is_some_and(|node| rule.neighbours.contains(node))
         } else if let Some(peer) = peer {
-            let peer_domain = domain(&peer.address).to_ascii_lowercase();
+            let peer_domain = group_domain(domain(&peer.address));
             admitted_for_groups(
                 &viewer,
                 &peer.address,
@@ -130,6 +291,38 @@ async fn get(
             .hash(&mut digest);
         available.insert(key.as_str(), can_chat);
     }
+    let mut alias_available = HashMap::new();
+    for (key, addresses) in &view.alias_pairs {
+        let peer = peers.get(key);
+        let mut can_chat = false;
+        if let Some(peer) = peer {
+            let to = addresses.theirs.as_deref().unwrap_or(&peer.address);
+            let own_group = &groups[&own];
+            let group_of = |address| &groups[&group_domain(domain(address))];
+            can_chat = admitted_for_groups(&viewer, to, Some(peer), own_group, group_of(to))?
+                && group_of(&peer.address) == own_group
+                && addresses
+                    .mine
+                    .as_deref()
+                    .is_none_or(|from| group_of(from) == own_group)
+                && addresses
+                    .mine
+                    .as_ref()
+                    .is_none_or(|from| alias_owners.get(from) == Some(&viewer.key))
+                && addresses
+                    .theirs
+                    .as_ref()
+                    .is_none_or(|to| alias_owners.get(to) == Some(&peer.key));
+        }
+        key.hash(&mut digest);
+        addresses.hash(&mut digest);
+        if addresses.theirs.is_none() {
+            peer.map(|peer| (&peer.address, &peer.name))
+                .hash(&mut digest);
+        }
+        can_chat.hash(&mut digest);
+        alias_available.insert((key.as_str(), addresses), can_chat);
+    }
     let state = format!("{}:{}", view.revision, digest.finish());
 
     let mut list = Vec::new();
@@ -139,14 +332,25 @@ async fn get(
             for field in ["members", "peer", "left"] {
                 row.row[field] = lists[&id][field].clone();
             }
+            if !lists[&id]["home"].is_null() {
+                for field in ["home", "ended", "revision", "tag"] {
+                    row.row[field] = lists[&id][field].clone()
+                }
+            }
             list.push(row.row);
             continue;
         }
         let peer = peers.get(&row.peer_key);
+        let can_chat = if row.addresses == PairAddresses::default() {
+            available[&row.peer_key.as_str()]
+        } else {
+            alias_available[&(row.peer_key.as_str(), &row.addresses)]
+        };
+        row.row["myAddress"] = json!(row.addresses.mine.as_ref().unwrap_or(&viewer.address));
         row.row["peer"] = json!({
-            "email":peer.map(|peer| &peer.address).or(row.previous_address.as_ref()),
-            "name":peer.and_then(|peer| peer.name.as_ref()),
-            "available":available[&row.peer_key.as_str()]
+            "email":row.addresses.theirs.as_ref().or_else(|| peer.map(|peer| &peer.address)).or(row.previous_address.as_ref()),
+            "name":peer.filter(|_| row.addresses.theirs.is_none()).and_then(|peer| peer.name.as_ref()),
+            "available":can_chat
         });
         list.push(row.row);
     }
@@ -263,9 +467,23 @@ async fn set(
         let db_conn = db.conn.clone();
         let ms = store.clone();
         let chat_id = id.clone();
+        let runtime = domains.clone();
         let result = tokio::task::spawn_blocking(move || {
-            let _lane = patch.discard.map(|_| send_lane(account));
-            apply_patch_locked(&db_conn, &ms, account, &chat_id, &patch)
+            let result = {
+                let _lane = patch.discard.map(|_| send_lane(account));
+                apply_patch_locked(&db_conn, &ms, account, &chat_id, &patch)?
+            };
+            if matches!(result, Ok(Some("mayHaveArrived"))) {
+                let h = groups::Home {
+                    db: db_conn,
+                    store: ms.clone(),
+                    domains: runtime,
+                };
+                h.withdraw_pending(account, &chat_id)?;
+                let discard: ChatPatch = serde_json::from_value(json!({"discard":patch.discard}))?;
+                return ms.patch_chat(account, &chat_id, &discard, None, Some(&[]));
+            }
+            Ok(result)
         })
         .await?;
         match result {
@@ -355,8 +573,11 @@ pub(super) fn apply_patch_locked(
             )
         };
         if let (Some(sender), Some(peer)) = (sender, peer) {
-            let delivered =
-                store.chat_receipt(peer.account, &chat, &sender.key, &line_id.to_string())?;
+            let delivered = store.chat_receipt(
+                peer.account,
+                &chat.for_peer(&sender.key),
+                &line_id.to_string(),
+            )?;
             if delivered || peer_exists(db, &peer)? {
                 receipt = Some(delivered);
             }
@@ -373,12 +594,23 @@ async fn lookup(
     args: Value,
 ) -> Result<Value> {
     if args["to"].is_array() {
+        // Group lookup accepts mailbox addresses only.
         return groups::lookup(db, store, domains, account, args).await;
     }
-    let address = args["to"]
-        .as_str()
-        .ok_or_else(|| arguments("Supply the recipient in to."))?
-        .to_ascii_lowercase();
+    let address = crate::props::aliases::canon(
+        args["to"]
+            .as_str()
+            .ok_or_else(|| arguments("Supply the recipient in to."))?,
+    );
+    let from = match args.get("from") {
+        None | Some(Value::Null) => None,
+        Some(value) => {
+            Some(crate::props::aliases::canon(value.as_str().ok_or_else(
+                || arguments("from must be an email address."),
+            )?))
+        }
+    };
+    let deadline = tokio::time::Instant::now() + REFUSAL_FLOOR;
     if args.get("topic").is_some() || args.get("lineId").is_some() {
         let topic = args["topic"]
             .as_str()
@@ -389,86 +621,181 @@ async fn lookup(
             .and_then(|id| id.parse::<Uuid>().ok())
             .ok_or_else(|| arguments("Supply a topic and UUID lineId together."))?
             .to_string();
-        let store = store.clone();
         let conn = db.conn.clone();
-        return tokio::task::spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || {
+            let conn = conn
+                .lock()
+                .map_err(|_| anyhow!("account DB lock poisoned"))?;
+            require_lookup_slot(&conn, account, datetime::Utc::now().timestamp_millis())
+        })
+        .await??;
+        let store = store.clone();
+        let key = person(db, domains, &address).await.map(|peer| {
+            peer.filter(|peer| peer.address == peer.mailbox.address)
+                .map(|peer| peer.mailbox.key)
+        });
+        let conn = db.conn.clone();
+        let id = tokio::task::spawn_blocking(move || {
             // An outstanding send can be between its two account commits.
             let _lane = send_lane(account);
-            let peer = {
+            let sender = if from.is_some() {
                 let conn = conn
                     .lock()
                     .map_err(|_| anyhow!("account DB lock poisoned"))?;
-                member(&conn, "email", &address)?
+                member(&conn, "id", account)?
+            } else {
+                None
             };
-            let key = peer.as_ref().map(|peer| peer.key.as_str());
-            let id = match store.chat_for_first_line(account, key, &topic, &line_id, Some(&address))
-            {
-                Err(err) if matches!(err.downcast_ref(), Some(Refusal::AmbiguousLine)) => None,
-                result => result?,
+            let from = from.filter(|from| {
+                sender.is_none_or(|sender| !address_spellings(from).contains(&sender.address))
+            });
+            let found = match key.and_then(|key| {
+                store.chat_for_first_line(
+                    account,
+                    key.as_deref(),
+                    &topic,
+                    &line_id,
+                    &address,
+                    from.as_deref(),
+                )
+            }) {
+                Err(err) if matches!(err.downcast_ref(), Some(Refusal::AmbiguousLine)) => Ok(None),
+                result => result,
             };
-            Ok(json!({"chatId":id}))
+            if !matches!(found, Ok(Some(_))) {
+                let mut conn = conn
+                    .lock()
+                    .map_err(|_| anyhow!("account DB lock poisoned"))?;
+                reserve_lookup(&mut conn, account)?;
+            }
+            found
         })
-        .await?;
+        .await??;
+        if id.is_none() {
+            tokio::time::sleep_until(deadline).await;
+        }
+        return Ok(json!({"chatId":id}));
     }
-    let deadline = tokio::time::Instant::now() + REFUSAL_FLOOR;
     let conn = db.conn.clone();
-    let to = address.clone();
     let remote = {
         let rule = store.groups.settings.0.borrow();
         rule.node(domain(&address))
             .is_some_and(|n| rule.neighbours.contains(n))
     };
-    let (sender, peer) = tokio::task::spawn_blocking(move || {
+    let sender = tokio::task::spawn_blocking(move || {
         let mut conn = conn
             .lock()
             .map_err(|_| anyhow!("account DB lock poisoned"))?;
-        let tx = conn.transaction()?;
-        let now = datetime::Utc::now().timestamp_millis();
-        tx.execute(
-            "DELETE FROM mail_chat_lookup_rate WHERE account_id=?1 AND looked_up_at<=?2",
-            params![account, now - 60_000],
-        )?;
-        let used = tx.query_row(
-            "SELECT COUNT(*) FROM mail_chat_lookup_rate WHERE account_id=?1",
-            [account],
-            |r| r.get::<_, i64>(0),
-        )?;
-        if used >= 30 {
-            return Err(error(
-                "rateLimit",
-                "Chat lookup is limited to 30 requests a minute.",
-            ));
-        }
-        tx.execute(
-            "INSERT INTO mail_chat_lookup_rate(account_id,looked_up_at) VALUES (?1,?2)",
-            params![account, now],
-        )?;
-        let members = (
-            member(&tx, "id", account)?,
-            if remote {
-                None
-            } else {
-                member(&tx, "email", to)?
-            },
-        );
-        tx.commit()?;
-        Ok::<_, anyhow::Error>(members)
+        reserve_lookup(&mut conn, account)?;
+        member(&conn, "id", account)
     })
     .await??;
     let sender = sender.ok_or(Refusal::Recipient)?;
     if remote {
-        let remote = groups::peer::lookup(db, store, domains, sender, address).await?;
+        // Chat between machines takes mailbox addresses only, on both sides.
+        let answer = if from
+            .as_deref()
+            .is_none_or(|from| address_spellings(from).contains(&sender.address))
+        {
+            groups::peer::lookup(db, store, domains, sender, address).await?
+        } else {
+            json!({"available":false,"chatId":null})
+        };
         tokio::time::sleep_until(deadline).await;
-        return Ok(remote);
+        return Ok(answer);
     }
-    if !admitted(domains, &sender, &address, peer.as_ref()).await? {
+    let peer = person(db, domains, &address).await?;
+    let address = peer.as_ref().map_or(address.as_str(), |peer| &peer.address);
+    let from = match from_address(db, domains, &sender, from.as_deref()).await {
+        Err(err) if err.is::<Refusal>() => {
+            tokio::time::sleep_until(deadline).await;
+            return Ok(json!({"available":false,"chatId":null}));
+        }
+        result => result?,
+    };
+    if !address_access(
+        domains,
+        &sender,
+        from.as_deref(),
+        address,
+        peer.as_ref().map(|p| &p.mailbox),
+    )
+    .await?
+    .is_some_and(ChatAccess::is_open)
+    {
         tokio::time::sleep_until(deadline).await;
         return Ok(json!({"available":false,"chatId":null}));
     }
-    let key = peer.ok_or(Refusal::Recipient)?.key;
+    let peer = peer.ok_or(Refusal::Recipient)?;
     let store = store.clone();
-    let id = tokio::task::spawn_blocking(move || store.standing_chat(account, &key)).await??;
+    let id = tokio::task::spawn_blocking(move || {
+        let addresses = PairAddresses {
+            mine: from,
+            theirs: (peer.address != peer.mailbox.address).then_some(peer.address),
+        };
+        store.standing_chat(account, &peer.mailbox.key, &addresses)
+    })
+    .await??;
     Ok(json!({"available":true,"chatId":id}))
+}
+
+fn reserve_lookup(conn: &mut Connection, account: i32) -> Result<()> {
+    let tx = conn.transaction()?;
+    let now = datetime::Utc::now().timestamp_millis();
+    tx.execute(
+        "DELETE FROM mail_chat_lookup_rate WHERE account_id=?1 AND looked_up_at<=?2",
+        params![account, now - 60_000],
+    )?;
+    require_lookup_slot(&tx, account, now)?;
+    tx.execute(
+        "INSERT INTO mail_chat_lookup_rate(account_id,looked_up_at) VALUES (?1,?2)",
+        params![account, now],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn require_lookup_slot(conn: &Connection, account: i32, now: i64) -> Result<()> {
+    let used = conn.query_row(
+        "SELECT COUNT(*) FROM mail_chat_lookup_rate WHERE account_id=?1 AND looked_up_at>?2",
+        params![account, now - 60_000],
+        |r| r.get::<_, i64>(0),
+    )?;
+    if used >= 30 {
+        return Err(error(
+            "rateLimit",
+            "Chat lookup is limited to 30 requests a minute.",
+        ));
+    }
+    Ok(())
+}
+
+fn person_addresses(value: &Value) -> Result<BTreeSet<String>> {
+    let values = match value {
+        Value::String(_) => std::slice::from_ref(value),
+        Value::Array(values) if (1..=10).contains(&values.len()) => values.as_slice(),
+        _ => {
+            return Err(arguments(
+                "person must be an email address or a list of 1 to 10.",
+            ));
+        }
+    };
+    values
+        .iter()
+        .map(|value| {
+            value
+                .as_str()
+                .filter(|s| crate::smtp::envelope::valid_address(s, false))
+                .map(str::to_lowercase)
+                .ok_or_else(|| arguments("Each person address must be a valid email address."))
+        })
+        .collect::<Result<Vec<_>>>()
+        .map(|addresses| {
+            addresses
+                .iter()
+                .flat_map(|address| address_spellings(address))
+                .collect()
+        })
 }
 
 pub(in crate::jmap) async fn mixed_query(
@@ -482,7 +809,7 @@ pub(in crate::jmap) async fn mixed_query(
 ) -> Result<Value> {
     let selection = args[PROPERTY]
         .as_object()
-        .filter(|arg| arg.len() == 1)
+        .filter(|arg| arg.keys().all(|k| matches!(k.as_str(), "show" | "person")))
         .and_then(|arg| arg.get("show"))
         .and_then(Value::as_str);
     let mode = match selection {
@@ -497,12 +824,17 @@ pub(in crate::jmap) async fn mixed_query(
     };
     let store = store.clone();
     let conn = db.conn.clone();
+    let person = args[PROPERTY]
+        .get("person")
+        .map(person_addresses)
+        .transpose()?;
     let position = opts.offset;
     let page = tokio::task::spawn_blocking(move || {
         store.mixed_page(
             account,
             MixedQuery {
                 inbox: filter.in_mailbox,
+                person,
                 text: filter.text,
                 sort,
                 opts,
@@ -541,22 +873,17 @@ pub(in crate::jmap) async fn mixed_query(
                         continue;
                     }
                     if key.contains('@') {
-                        if let Some(peer) = conn
-                            .query_row(
-                                "SELECT address,name FROM chat_people WHERE full_key=?1",
-                                [key],
-                                |r| {
-                                    Ok(PeerSummary {
-                                        email: r.get(0)?,
-                                        name: r.get(1)?,
-                                        group: None,
-                                    })
-                                },
-                            )
-                            .optional()
+                        if let Some((email, name)) = remote_person(&conn, key)
                             .map_err(|e| mds::Error::Other(e.to_string()))?
                         {
-                            peers.insert(key.clone(), peer);
+                            peers.insert(
+                                key.clone(),
+                                PeerSummary {
+                                    email,
+                                    name,
+                                    group: None,
+                                },
+                            );
                         }
                         continue;
                     }

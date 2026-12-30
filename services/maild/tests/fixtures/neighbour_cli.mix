@@ -1,0 +1,63 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Invoked only by neighbour_test.mix on a scratch broker.
+$ops = require("../../scripts/neighbour_ops.mix")
+$action = args()[0]
+$node = args()[1]
+if $action == "set" then
+  send maild maild.props.set namespace=chat_neighbours merge=replace body={suffix:"example.com", chat_group:"mesh", neighbours:[]} timeout=2
+  print(json_encode($reply))
+  exit($rc)
+elif $action == "snapshot" then
+  send maild maild.props.get namespace=chat_neighbours timeout=2
+  if $rc != 0 then exit($rc) end
+  $settings = $reply
+  print(json_encode({settings:$settings, status:$ops.broker("noded.remote.status"), nodes:$ops.mail_nodes()}))
+  exit(0)
+end
+$stop = args()[3] ?? ""
+$opts = {transport:if args()[5] == "" then nil else args()[5] end, account:args()[4]}
+if $opts.account == "" then $opts.account = nil end
+$cut = fn($step)
+  if $step == $stop then exit(79) end
+  if "error:" .. $step == $stop then raise("INJECTED", $step) end
+  if $stop == "other-grant" and $step == "add.check" then
+    $body = {node:$node, account:"daemon", service:"maild", agent:"deny", transport:"ws-d2",
+      commands:["maild.peer.hello", "maild.peer.line", "maild.peer.person", "maild.peer.withdraw"], note:"mail-neighbour ws-d2 2026-12-28"}
+    run_argv_must([realpath("/proc/self/exe"), "-"], {stdin:'$body = ' .. data_encode($body) .. "\n" ..
+      'send noded noded.execute body={id:"allow.grant", params:$body} timeout=2; exit($rc)'})
+  end
+  -- A writer that read the config before our change and renames its copy after it.
+  if $stop == "other-writer" then
+    $config = env("MIX_NODE_CONFIG")
+    if contains(["add.check", "remove.maild"], $step) then write_file($config .. ".other", read_file($config)) end
+    if contains(["add.maild", "remove.permanent"], $step) then
+      write_file($config, read_file($config .. ".other"))
+      remove($config .. ".other")
+    end
+  end
+  if $stop == "other-setting" and $step == "add.permanent" then
+    run_argv_must([realpath("/proc/self/exe"), "-"], {stdin:'$node = ' .. data_encode($node) .. "\n" ..
+      'send maild maild.props.set namespace=chat_neighbours merge=replace body={suffix:"example.com", chat_group:"mesh", neighbours:[$node]} timeout=2; exit($rc)'})
+  end
+end
+$rpc = fn($op, $body, $version)
+  if $op == "grant" and $stop == "other-grant-refused" then
+    $other = $ops.mutation("grant", merge($body, {note:"mail-neighbour ws-d2 2026-12-28"}))
+    if $other.rc != 0 then raise("INJECTED", "Could not write the competing grant") end
+    return {rc:10, message:"duplicate grant"}
+  end
+  $r = $ops.mutation($op, $body, $version)
+  if $r.rc == 0 and $stop == "grant-timeout" and $op == "grant" then
+    $other = $ops.mutation("grant", merge($body, {note:"mail-neighbour ws-d2 2026-12-28"}))
+    if $other.rc != 0 then raise("INJECTED", "Could not write the competing grant") end
+    return {rc:-2, message:"reply timed out"}
+  end
+  if $r.rc == 0 and $stop == "setting-timeout" and $op == "setting" then return {rc:-2, message:"reply timed out"} end
+  return $r
+end
+$read_nodes = fn()
+  if $stop == "error:add.report" then raise("INJECTED", "maild.nodes reply timed out") end
+  return $ops.mail_nodes()
+end
+$ops.run_neighbour($action, $node, $opts, env("MIX_NODE_CONFIG"), args()[2],
+  dirname(realpath($0)) .. "/../../scripts/neighbour_probe.mix", $cut, $rpc, $read_nodes)

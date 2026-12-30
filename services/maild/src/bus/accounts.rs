@@ -54,7 +54,7 @@ const RC_ERROR: u8 = 10;
 /// verbatim behind the prefix, which is what makes `unlock` lossless. (Prefixing
 /// beats overwriting the hash: an overwrite would force a password RESET to undo,
 /// turning a reversible suspend into a destructive one.)
-const LOCK_PREFIX: &str = "!";
+pub(crate) const LOCK_PREFIX: &str = "!";
 
 /// Dispatch a `maild.accounts.*` command. Returns `(rc, body_json)`.
 pub async fn dispatch(

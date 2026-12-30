@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use super::review::until;
 use super::*;
 
 impl Node {
@@ -109,6 +110,64 @@ async fn kill_each_commit_and_lose_answers() -> Result<()> {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "two loopback brokers"]
+async fn switching_the_sender_off_preserves_waiting_peer_lines() -> Result<()> {
+    let (mut a, mut b, _root) = pair().await?;
+    let id = a.send("a", &start(B, "first")).await?["chatId"].clone();
+    b.start("peer-filed").await?;
+    let lost = start(B, "receipt lost");
+    let (result, paused) = tokio::join!(a.send("a", &lost), b.paused("peer-filed"));
+    paused?;
+    assert_eq!(result?["state"], "waiting");
+    until(async || Ok(a.nodes().await?["reasons"]["away"] == 1)).await?;
+
+    set_sender_chat(&a, false)?;
+    until(async || Ok(a.nodes().await?["reasons"]["locked"] == 1)).await?;
+    assert_eq!(a.nodes().await?["waiting"], 1);
+    b.start("").await?;
+    assert_eq!(b.lines("b", &id).await?.as_array().unwrap().len(), 2);
+    set_sender_chat(&a, true)?;
+    a.send("a", &lost).await?;
+    a.drained().await?;
+    assert_eq!(a.lines("a", &id).await?[1]["state"], "delivered");
+    assert_eq!(b.lines("b", &id).await?.as_array().unwrap().len(), 2);
+
+    // Commit the next line and stop the sender before it starts the route.
+    a.start("filed").await?;
+    let unsent = start(B, "still here");
+    tokio::select! {
+        seen = until(async || Ok(a.root.join("paused").exists())) => seen?,
+        result = a.send("a", &unsent) => anyhow::bail!("line did not pause: {result:?}"),
+    }
+    a.mail.stop();
+    set_sender_chat(&a, false)?;
+    a.start("").await?;
+    until(async || Ok(a.nodes().await?["reasons"]["locked"] == 1)).await?;
+    assert_eq!(a.nodes().await?["waiting"], 1);
+    assert_eq!(b.lines("b", &id).await?.as_array().unwrap().len(), 2);
+    set_sender_chat(&a, true)?;
+    a.send("a", &unsent).await?;
+    a.drained().await?;
+    assert_eq!(a.lines("a", &id).await?[2]["state"], "delivered");
+    let lines = b.lines("b", &id).await?;
+    assert_eq!(lines.as_array().unwrap().len(), 3);
+    assert_eq!(lines[1]["text"], "receipt lost");
+    assert_eq!(lines[2]["text"], "still here");
+    Ok(())
+}
+
+fn set_sender_chat(node: &Node, enabled: bool) -> Result<()> {
+    assert_eq!(
+        node.db().execute(
+            "UPDATE accounts SET chat=?1 WHERE email=?2",
+            params![enabled, A],
+        )?,
+        1
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "two loopback brokers"]
 async fn discard_before_during_and_after() -> Result<()> {
     let (a, mut b, _root) = pair().await?;
     let id = a.send("a", &start(B, "first")).await?["chatId"].clone();
@@ -136,9 +195,11 @@ async fn discard_before_during_and_after() -> Result<()> {
     b.start("").await?;
     a.drained().await?;
     assert_eq!(b.lines("b", &id).await?.as_array().unwrap().len(), 2);
-    let mine = a.lines("a", &id).await?;
-    assert_eq!(mine.as_array().unwrap().len(), 3);
-    assert_eq!(mine[2]["reason"]["code"], "mayHaveArrived");
+    let until = Instant::now() + Duration::from_secs(10);
+    while a.lines("a", &id).await?.as_array().unwrap().len() != 2 {
+        anyhow::ensure!(Instant::now() < until, "withdraw not settled");
+        sleep(Duration::from_millis(50)).await;
+    }
     Ok(())
 }
 

@@ -3,7 +3,7 @@ use serde_json::json;
 use toolkit::file_drag::Source;
 
 impl super::Host {
-    /// Only windows with file rows or a registered drop handler need a device.
+    /// Only windows that offer files or register a drop handler need a device.
     pub(super) fn bind_file_drag(&mut self, ctx: &egui::Context) {
         let id = ctx.viewport_id();
         self.connect_file_drag(ctx, || {
@@ -23,7 +23,7 @@ impl super::Host {
     ) {
         let generation = self.runtime.file_receiver();
         if self.file_drag.as_ref().is_none_or(|s| !s.live())
-            && (generation != 0 || crate::tree_table::offers_files(ctx))
+            && (generation != 0 || crate::drag_paths::offers_files(ctx))
         {
             self.file_drag = connect();
         }

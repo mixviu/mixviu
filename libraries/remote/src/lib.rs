@@ -15,6 +15,7 @@ use remote::fake::FakeProvider;
 )]
 
 mod error;
+pub mod ftps;
 mod path;
 mod provider;
 mod trust;
@@ -32,5 +33,6 @@ pub use trust::*;
 /// let _provider = FakeProvider::new("example-protocol");
 /// ```
 pub mod fake;
+pub mod sftp;
 #[cfg(test)]
 mod tests;

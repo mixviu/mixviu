@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Temporary test authority for two loopback brokers.
+-- Temporary test authority for loopback brokers.
 $inputs = args()
 $root = $inputs[0]
 $database = $root .. "/fixture.db"
@@ -7,9 +7,10 @@ $signer = [which("mix"), "mesh", "--secrets-db", $database, "--mesh", "example.c
 run_argv_must(concat($signer, ["genesis"]))
 $public = trim(run_argv_must(concat($signer, ["pubkey"])))
 $members = []
-for $i in [0,1]
-    $node = ["alpha","beta"][$i]
-    $ip = ["127.0.0.2","127.0.0.3"][$i]
+$nodes = if len($inputs) == 4 then ["alpha","beta","gamma"] else ["alpha","beta"] end
+for $i in range(0,len($nodes)-1)
+    $node = $nodes[$i]
+    $ip = ["127.0.0.2","127.0.0.3","127.0.0.4"][$i]
     $port = json_parse($inputs[$i+1])
     $base = $root .. "/" .. $node
     for $dir in ["etc/noded","var/noded","run","home","log"]
@@ -32,6 +33,6 @@ end
 $inventory = {unsigned:true,schema_version:1,mesh:"example.com",subnet:"127.0.0.0/24",epoch:1,hub:["alpha"],members:$members}
 write_file($root .. "/inventory.mix",json_encode({inventory:$inventory}))
 run_argv_must(concat($signer,["sign",$root .. "/inventory.mix","--out",$root .. "/inventory.signed"]))
-for $node in ["alpha","beta"]
+for $node in $nodes
     write_file($root .. "/" .. $node .. "/var/noded/inventory.signed",read_file($root .. "/inventory.signed"))
 end

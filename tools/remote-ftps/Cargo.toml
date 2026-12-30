@@ -15,3 +15,11 @@ workspace = true
 rustix = { version = "1.1", features = ["process"] }
 rustls.workspace = true
 time.workspace = true
+
+[dev-dependencies]
+base64.workspace = true
+log = "0.4"
+rcgen.workspace = true
+remote = { path = "../../libraries/remote", features = ["test-support"] }
+rustls = { workspace = true, features = ["logging"] }
+tempfile.workspace = true

@@ -1,0 +1,85 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- What the reviews found, each as its own check. Run as root.
+$dir = dirname(realpath($0))
+$scripts = $dir .. "/../../scripts"
+$file = require("../../scripts/neighbour_file.mix")
+$ops = require("../../scripts/neighbour_ops.mix")
+$mix = realpath("/proc/self/exe")
+$root = trim(run_argv_must(["mktemp", "-d"]))
+$noded = args()[0] ?? "/opt/mix/bin/noded"
+
+fn check($name, $ok)
+  if not $ok then raise("REVIEW", $name) end
+  print("ok " .. $name)
+end
+
+fn refusal($call, $message)
+  try $call() catch $err return contains($err, $message) end
+  return false
+end
+
+try
+  $first = {node:"alpha"}
+  $last = {node:"beta"}
+  for $entries in [[$first], [$first, {node:"gamma"}]]
+    $before = "{noded: {remote: {allow: " .. json_encode($entries) .. "}}}\n"
+    $after = "{noded: {remote: {allow: " .. json_encode(concat($entries, [$last])) .. "}}}\n"
+    check("the last of " .. (len($entries) + 1) .. " goes with its comma", $file.edit_rule($after, $last, false) == $before)
+  end
+  $braced = "# opening comment\n{noded: {remote: {allow: []}}}\n"
+  check("a comment before the braces", starts_with($file.edit_rule($braced, $last, true), "# opening comment\n{"))
+  check("a config without noded names what is missing",
+    refusal(fn() = $file.edit_rule("node: \"alpha\"\n", $last, true), "Set noded"))
+
+  $path = $root .. "/node.conf.mix"
+  write_file($path, $braced)
+  $meta = stat($path)
+  $changed = $file.edit_rule($braced, $last, true)
+  check("a mode changed since the read",
+    refusal(fn() = $file.write_rule($path, $braced, $changed, $meta, fn() = chmod($path, 0o640)), "changed during the edit"))
+  chmod($root, 0o777)
+  check("a folder others can write", refusal(fn() = $file.check_file($path), "root-owned config folder"))
+  chmod($root, 0o700)
+
+  $probe = $scripts .. "/neighbour_probe.mix"
+  $allow = {node:"beta", account:"daemon", service:"probe", commands:["probe.count"], note:"ordinary allow"}
+  $loaded = merge($allow, {transport:"ws-d2"})
+  check("an allow without transport", refusal(fn() = $ops.startup_check([$allow], $noded, $probe), "Add transport"))
+  check("no private room", refusal(fn() = $ops.startup_check([$loaded], $noded, $probe, "/usr/bin/false"), "private startup room"))
+
+  $env = {MIX_NODE_CONFIG:$root .. "/missing-config", MIX_BUS_SOCKET:$root .. "/no-live-socket", MIX_NODED_URL:"unix://" .. $root .. "/no-live-socket"}
+  for $option in [["--account", "invalid account"], ["--transport", "bogus"]]
+    $r = run_argv(concat([$mix, $scripts .. "/neighbour.mix", "add", "beta"], $option), {env:$env, clear_env:true, timeout:6})
+    check("a wrong " .. $option[0] .. " before the Bus is asked", contains($r.stderr, "Invalid " .. $option[0]))
+  end
+  $ops.startup_check([$loaded], $noded, $probe)
+  print("ok the private start")
+
+  $r = run_argv([$mix, $scripts .. "/neighbour.mix", "list"], {env:$env, clear_env:true, timeout:6})
+  check("a missing config is named with the way out", contains($r.stderr, "No node config at " .. $env.MIX_NODE_CONFIG) and contains($r.stderr, "sudo MIX_NODE_CONFIG="))
+  -- An installation's own config is found without any variable.
+  $own = $root .. "/prefix"
+  mkdir($own .. "/lib/maild")
+  mkdir($own .. "/etc")
+  for $name in ["neighbour.mix", "neighbour_ops.mix", "neighbour_file.mix", "neighbour_probe.mix"]
+    write_file($own .. "/lib/maild/" .. $name, read_file($scripts .. "/" .. $name))
+  end
+  write_file($own .. "/etc/node.conf.mix", "{node: \"alpha\"}\n")
+  $bare = {MIX_BUS_SOCKET:$env.MIX_BUS_SOCKET, MIX_NODED_URL:$env.MIX_NODED_URL}
+  $r = run_argv([$mix, $own .. "/lib/maild/neighbour.mix", "list"], {env:$bare, clear_env:true, timeout:6})
+  check("the installation's own config is found", $r.exit_code == 1 and contains($r.stderr, "noded.ping failed"))
+
+  $say = $root .. "/report.mix"
+  write_file($say, '$ops = require(args()[0])
+$g = {node:"beta", account:"daemon", service:"maild", commands:["maild.peer.hello", "maild.peer.line", "maild.peer.person", "maild.peer.withdraw"], agent:"deny", transport:"tls", note:"x"}
+$loaded = if args()[1] == "loaded" then [$g] else [] end
+$ops.report_nodes([$g], {runtime_allows:[], standing_allows:$loaded}, {fields:{neighbours:["beta"]}}, [{node:"beta"}], 0, 0)
+')
+  $on = run_argv_must([$mix, $say, $scripts .. "/neighbour_ops.mix", "loaded"])
+  check("a loaded permanent allow alone is the normal state", not contains($on, "missing") and not contains($on, "is off"))
+  $gone = run_argv_must([$mix, $say, $scripts .. "/neighbour_ops.mix", "ended"])
+  check("an ended allow says that chat is off", contains($gone, "Chat with beta is off"))
+finally
+  chmod($root, 0o700)
+  remove_dir($root)
+end

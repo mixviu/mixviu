@@ -595,10 +595,13 @@ fn sftp_login_requires_the_expected_or_already_trusted_host_key() {
         Ok(ConnectOutcome::Connected(_))
     ));
     request.trust = None;
-    assert!(matches!(
-        provider.connect(&request, &credentials, &step()),
-        Ok(ConnectOutcome::Connected(_))
-    ));
+    let ConnectOutcome::Connected(session) =
+        provider.connect(&request, &credentials, &step()).unwrap()
+    else {
+        panic!("expected OpenSSH to verify the existing key");
+    };
+    assert_eq!(session.identity().endpoint, endpoint);
+    assert_eq!(session.identity().trust, None);
     request.trust = Some(&changed);
     assert!(matches!(
         provider.connect(&request, &credentials, &step()),

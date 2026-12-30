@@ -1,0 +1,22 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+-- Only the registered settingsd can publish the reserved topic. Reuse
+-- snapshots taken from the authority after it has released its name.
+-- bus-metadata: 2
+$answer = nil
+on settings.get
+  if $answer == nil then
+    reply(10, json_encode({error_code: "BUSY"}))
+  else
+    reply(0, json_encode($answer))
+  end
+end
+on fixture.answer
+  global $answer
+  $answer = if len($event.args) == 0 then nil else $event.args end
+  reply(0, "{}")
+end
+on fixture.replay
+  $rc_publish = publish("settingsd.desktop.keys.default.scouts", json_encode($event.args))
+  reply($rc_publish, "{}")
+end

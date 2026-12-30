@@ -690,7 +690,7 @@ impl FileChooser {
                             .with_tooltip(own("file-chooser-modified"));
                         }
                         if response.has_focus() {
-                            collection::focus(ui, rect, design::collection::ROW_RADIUS);
+                            collection::row_focus(ui, rect);
                         }
                         self.row_ids.insert(response.id);
                         if self.scroll_to_cursor && self.selection.cursor == Some(at) {

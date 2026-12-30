@@ -3,14 +3,14 @@
 -- No sleeps: this also runs within the app-test five-second budget.
 $root = realpath(dirname(script_path()) .. "/../..")
 $src = read_file($root .. "/share/scenes/toast/behaviour.mix")
-for $marker in ["$FLASH_S = ", "\non refresh async", "fn disarm()", "\non toast.arm_end async", "fn press(", "\non toast.press0 async"]
+for $marker in ["$FLASH_S = ", "\non refresh async", "fn disarm()", "\non toast.arm_end async", "fn press(", "\non toast.open async"]
   if not contains($src, $marker) then
     raise("TOAST_GUARD", "missing behaviour marker: " .. json_encode($marker))
   end
 end
 $code = "$p = require(" .. json_encode($root .. "/share/scenes/lib/plain.mix") .. ")\n" .. "$FLASH_S = " .. before(after($src, "$FLASH_S = "), "\non refresh async")
 $code = $code .. "\nfn disarm()" .. before(after($src, "fn disarm()"), "\non toast.arm_end async")
-$code = $code .. "\nfn press(" .. before(after($src, "fn press("), "\non toast.press0 async")
+$code = $code .. "\nfn press(" .. before(after($src, "fn press("), "\non toast.open async")
 $code = $code .. "\nfn notification_event(" .. before(after($src, "fn notification_event("), "\non \"topic.*\"")
 $code = $code .. "\nfn dismiss_toast()\n" .. before(after($src, "on toast.dismiss async\n"), "\nfn registry_changed(")
 $code = replace(replace($code, "time()", "clock()"), "task_start(", "start_timer(")
@@ -23,7 +23,7 @@ $reenter = false
 $reply_rc = 0
 $panel = {visible: false, page: "scene-notes"}
 $note = {id: 1, summary: "Restart?", actions: [{id: "ok", label: "Restart now", confirm: true}, {id: "cancel", label: "Cancel"}]}
-$ctx = {host: "shell", name: "toast", citizen: "scene-toast"}
+$ctx = {host: "shell", loader: "scenes", name: "toast", citizen: "scene-toast"}
 $NOTIFY = "notify"
 fn clock() = $now
 fn check($ok, $why)
@@ -32,8 +32,16 @@ end
 fn start_timer($name, $body)
   push($timers, json_parse($body))
 end
+-- What the toast shows by the time the panel is open, if something else.
+$meanwhile = nil
 fn rpc($to, $cmd, $body)
+  global $note, $meanwhile
   push($calls, {command: $cmd, body: $body})
+  if $cmd == "scenes.open" and $meanwhile != nil then
+    $note = $meanwhile
+    $meanwhile = nil
+    relist()
+  end
   if $cmd == "notify.action" and $reenter then
     $again = press(0, 103)
     check(not $again.ok and $again.code == "not_shown" and $state.armed == nil, "press during action RPC cannot re-arm")
@@ -165,6 +173,52 @@ check($top.note.id == 20 and $top.more == 1, "without a critical card the oldest
 $alarm = {id: 19, app: "MixViu", urgency: "critical", actions: []}
 $top = pick(concat([$alarm], concat($mail, [$ask])), nil, $now)
 check($top.note.id == 22 and $top.more == 3, "an answerable critical question outranks an older buttonless critical card")
+-- A click on the card itself opens the panel, which then gets this card first.
+$reply_rc = 0
+$panel = {visible: false, page: "scene-notes"}
+$note = {id: 30, urgency: "critical", summary: "Look here", actions: [{id: "ok", label: "OK"}]}
+$now = 1000
+relist()
+$before = len($calls)
+check(open_notes(nil, 1000.5).ok and len($calls) == $before, "a click on a card that has just changed is ignored")
+$answered = len(answers())
+check(open_notes("o_test", 1001).ok, "a click on the card is accepted")
+check($calls[len($calls)-1].command == "scenes.open" and deep_eq($calls[len($calls)-1].body, {name: "notes", output: "o_test"}), "it opens the Notifications panel on that output")
+check(len(answers()) == $answered and $state.shown_id == 30, "it answers nothing and keeps the card until the panel shows")
+$panel.visible = true
+refresh()
+$featured = filter($calls, fn($c) = $c.command == "notes.feature")
+check($featured[len($featured)-1].body.id == 30 and not $state.visible, "the open panel gets this card as its first")
+check($state.opened == nil, "the hand-over is done once")
+fn last_featured()
+  $all = filter($calls, fn($c) = $c.command == "notes.feature")
+  return $all[len($all)-1].body.id
+end
+fn show_card($id)
+  global $note, $now
+  $panel.visible = false
+  $now = $now + 100
+  $note = {id: $id, urgency: "critical", summary: "Card " .. to_string($id), actions: []}
+  relist()
+  $now = $now + 2
+end
+show_card(31)
+$meanwhile = {id: 32, urgency: "critical", summary: "Newer", actions: []}
+check(open_notes(nil, $now).ok and $state.shown_id == 32, "another card takes the toast while the panel opens")
+$panel.visible = true
+refresh()
+check(last_featured() == 31, "the panel still gets the clicked card first")
+show_card(33)
+$reply_rc = 10
+check(not open_notes(nil, $now).ok and $state.opened == nil, "a panel that did not open leaves nothing behind")
+$reply_rc = 0
+check(open_notes(nil, $now).ok, "a click whose panel never shows")
+show_card(34)
+$panel.visible = true
+refresh()
+check(last_featured() == 34, "is forgotten: the bell later gets the card on show")
+$before = len($calls)
+check(not open_notes(nil, 1100).ok and len($calls) == $before, "no card, no panel")
 print("toast guard: OK")
 '
 -- require() runs in this test host, so the app pool needs no child process

@@ -17,8 +17,8 @@ mod shapes;
 pub(super) const MAX_MEDIA_BYTES: usize = 1024 * 1024;
 const CONTACT_ROWS_SQL: &str = "SELECT id,addressbook_id,uid,
             CASE WHEN NOT json_valid(data) THEN '{}'
-                 WHEN ?2 THEN json_remove(data,?4,?5)
-                 ELSE json_remove(data,?4,?5,'$.media') END
+                 WHEN ?2 THEN json_remove(data,?4,?5,?6,?7,?8,?9)
+                 ELSE json_remove(data,?4,?5,?6,?7,?8,?9,'$.media') END
      FROM contacts WHERE account_id=?1 AND (?3 IS NULL OR id IN (SELECT value FROM json_each(?3)))
      ORDER BY id";
 
@@ -34,6 +34,10 @@ fn contact_rows_query<'stmt>(
         ids,
         format!("$.{}", davproto::vcard::RAW_VCARD_KEY),
         format!("$.{}", davproto::vcard::RETIRED_VCARD_KEY),
+        format!("$.{}", davproto::vcard::LEGACY_VCARD_KEY),
+        format!("$.{}", db::contact::PENDING_MEMBERS),
+        format!("$.{}", davproto::etag::PREVIOUS_CONTACT_ETAG),
+        format!("$.{}", davproto::vcard::COLUMN_ORDER_KEY),
     ])
 }
 
@@ -587,7 +591,6 @@ fn validate(v: &Value, books: bool) -> std::result::Result<(), String> {
         {
             return Err("addressBookIds".into());
         }
-        davproto::validate_raw_keys(v).map_err(|_| "vCard".to_owned())?;
     }
     Ok(())
 }
@@ -853,10 +856,10 @@ fn set(
                 } else {
                     &["id"][..]
                 };
-                if let Some(k) = properties
-                    .keys()
-                    .find(|k| readonly.contains(&k.split('/').next().unwrap()))
-                {
+                if let Some(k) = properties.keys().find(|k| {
+                    readonly.contains(&k.split('/').next().unwrap())
+                        || (!books && db::contact::internal_card_key(k))
+                }) {
                     fail(
                         &mut r,
                         errors,
@@ -903,21 +906,7 @@ fn set(
                     fail(&mut r, errors, key, "invalidProperties", &field);
                     continue;
                 }
-                if !books {
-                    let bytes = serde_json::to_string(&v)?.len();
-                    if bytes > MAX_CARD_BYTES
-                        && current
-                            .map(serde_json::to_string)
-                            .transpose()?
-                            .is_none_or(|old| bytes > old.len())
-                    {
-                        r[errors][key] = json!({
-                            "type": "invalidProperties",
-                            "description": "ContactCard exceeds maxSizeContactCard"
-                        });
-                        continue;
-                    }
-                }
+                let mut dav_visible = true;
                 let result = if books {
                     if op == "create" {
                         let default = !has_default_book;
@@ -960,39 +949,79 @@ fn set(
                     }
                     let mut data = v.clone();
                     if op == "update" {
-                        let raw: String = c.query_row(
-                            "SELECT data FROM contacts WHERE account_id=?1 AND id=?2",
+                        if current == Some(&v) {
+                            r[bucket][key] = Value::Null;
+                            continue;
+                        }
+                        let (raw, old_name, old_email, old_company): (String, Option<String>, Option<String>, Option<String>) = c.query_row(
+                            "SELECT data,full_name,email,company FROM contacts WHERE account_id=?1 AND id=?2",
                             params![a, id],
-                            |r| r.get(0),
+                            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                         )?;
                         let old: Value = serde_json::from_str(&raw)?;
                         if let Some(raw) = davproto::vcard::raw_vcard(&old)? {
-                            let mut patched = davproto::vcard::patch_vcf(
-                                raw,
-                                v["name"]["full"].as_str(),
-                                primary(&v, "emails", "address"),
-                                primary(&v, "organizations", "name"),
-                                primary(&v, "phones", "number"),
-                            );
-                            if old["name"]["components"] != v["name"]["components"] {
-                                patched = davproto::vcard::patch_name(&patched, &v);
-                            }
+                            let patched = davproto::vcard::patch_card(raw, &old, &v)?;
                             data[davproto::vcard::RAW_VCARD_KEY] = patched.into();
+                        }
+                        if let Some(order) = old.get(davproto::vcard::COLUMN_ORDER_KEY) {
+                            data[davproto::vcard::COLUMN_ORDER_KEY] = order.clone();
+                        }
+                        if let Some(pending) = old[db::contact::PENDING_MEMBERS].as_object() {
+                            let pending: serde_json::Map<_, _> = pending
+                                .iter()
+                                .filter(|(uri, _)| v["members"][*uri] == true)
+                                .map(|(uri, uid)| (uri.clone(), uid.clone()))
+                                .collect();
+                            if !pending.is_empty() {
+                                data[db::contact::PENDING_MEMBERS] = pending.into();
+                            }
+                        }
+                        use davproto::vcard;
+                        let previous = vcard::contact_to_vcf(
+                            uid,
+                            old_name.as_deref(),
+                            old_email.as_deref(),
+                            old_company.as_deref(),
+                            &old,
+                        )?;
+                        let next = vcard::contact_to_vcf(
+                            uid,
+                            v["name"]["full"].as_str(),
+                            primary(&v, "emails", "address"),
+                            primary(&v, "organizations", "name"),
+                            &data,
+                        )?;
+                        dav_visible = previous != next
+                            || current
+                                .is_some_and(|old| old["addressBookIds"] != v["addressBookIds"]);
+                        if previous == next
+                            && let Some(tag) = old.get(davproto::etag::PREVIOUS_CONTACT_ETAG)
+                        {
+                            data[davproto::etag::PREVIOUS_CONTACT_ETAG] = tag.clone();
                         }
                     }
                     data.as_object_mut().unwrap().remove("id");
                     data.as_object_mut().unwrap().remove("addressBookIds");
-                    c.execute("INSERT INTO contacts(id,account_id,addressbook_id,uid,data,full_name,email,company) VALUES(?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(id) DO UPDATE SET addressbook_id=excluded.addressbook_id,data=excluded.data,full_name=excluded.full_name,email=excluded.email,company=excluded.company,updated_at=datetime('now')",params![id,a,book,uid,data.to_string(),v["name"]["full"].as_str(),primary(&v,"emails","address"),primary(&v,"organizations","name")])
+                    let Ok(stored) = db::contact::serialise_card(&data) else {
+                        r[errors][key] = json!({
+                            "type": "invalidProperties",
+                            "description": db::contact::CARD_SIZE_ERROR
+                        });
+                        continue;
+                    };
+                    c.execute("INSERT INTO contacts(id,account_id,addressbook_id,uid,data,full_name,email,company) VALUES(?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(id) DO UPDATE SET addressbook_id=excluded.addressbook_id,data=excluded.data,full_name=excluded.full_name,email=excluded.email,company=excluded.company,updated_at=datetime('now')",params![id,a,book,uid,stored,v["name"]["full"].as_str(),primary(&v,"emails","address"),primary(&v,"organizations","name")])
                 };
                 match result {
                     Ok(_) => {
-                        let change_id = record(
-                            c,
-                            a,
-                            kind,
-                            &id,
-                            if op == "create" { "created" } else { "updated" },
-                        )?;
+                        if !books && op == "create" {
+                            db::contact::resolve_arriving_member(c, a, v["uid"].as_str().unwrap())?;
+                        }
+                        let change = if op == "create" { "created" } else { "updated" };
+                        let change_id = if books {
+                            record(c, a, kind, &id, change)?
+                        } else {
+                            db::contact::record_card_change(c, a, id.parse()?, change, dav_visible)?
+                        };
                         if !books
                             && let Some(before) =
                                 current.and_then(|card| card["addressBookIds"].as_object())
@@ -1181,7 +1210,7 @@ fn query_changes(c: &Connection, a: i32, args: &Value) -> Result<Value> {
     Ok(r)
 }
 fn primary<'a>(v: &'a Value, field: &str, key: &str) -> Option<&'a str> {
-    v[field].as_object()?.values().next()?[key].as_str()
+    davproto::vcard::preferred(v, field, key)
 }
 
 pub async fn call(
@@ -1270,6 +1299,13 @@ fn copy(
             .collect::<Vec<_>>();
         let all = selected_rows(c, a, false, true, Some(&ids))?;
         for (key, p) in entries {
+            if let Some(field) = p
+                .as_object()
+                .and_then(|patch| patch.keys().find(|k| db::contact::internal_card_key(k)))
+            {
+                errors[key] = json!({"type":"invalidProperties","properties":[field]});
+                continue;
+            }
             if let Some(v) = all.iter().find(|v| v["id"] == p["id"]) {
                 if p.get("uid").is_none() || p["uid"] == v["uid"] {
                     errors[key] = json!({"type":"alreadyExists","existingId":v["id"]});

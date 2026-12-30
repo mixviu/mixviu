@@ -110,6 +110,14 @@ equal(run_wire("query",$q,"Email/query",merge($q,{calculateTotal:true}),$query).
 $only_mail=merge($query,{ids:["ordinary"],total:1})
 $only_mail[$cap]={chats:{}}
 equal(run_wire("query",$q,"Email/query",merge($q,{calculateTotal:true}),$only_mail).body.ids,["ordinary"])
+-- maild leaves the chat property out of an answer for mail alone.
+$only_mail=delete($only_mail,$cap)
+$r=run_wire("query",$q,"Email/query",merge($q,{calculateTotal:true}),$only_mail)
+equal($r,{rc:0,body:{ids:["ordinary"],chats:{},queryState:"q",position:0,total:1}})
+$q[$cap].show="all"
+equal(run_wire("query",$q,"Email/query",merge($q,{calculateTotal:true}),$only_mail).body.error_code,"CHAT_REPLY")
+$q[$cap].show="mail"
+equal(run_wire("query",$q,"Email/query",merge($q,{calculateTotal:true}),$only_mail).body.ids,["ordinary"])
 
 $session.raw.capabilities["urn:ietf:params:jmap:core"]={maxCallsInRequest:2}
 $calls=[]

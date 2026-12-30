@@ -1,0 +1,60 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$files=require("paste-files.mix");$clipboard=require("clipboard.mix")
+fn check($ok,$message) if not $ok then raise("TEST",$message) end end
+check($files.image_type(["image/jpeg","image/png"])=="image/png" and $files.image_type(["text/html","image/bmp"])==nil,"a lossless picture comes first; unknown kinds are left alone")
+
+check($files.foreground("10 (mix) S 1 10 10 34816 77 4194304 0")==77,"the terminal's owner is read from stat")
+check($files.foreground("10 (a) b) S 1 10 10 34816 77 4194304 0")==77,"a program name may hold brackets")
+check($files.foreground("10 (mix) S 1 10 10 0 -1 4194304 0")==nil and $files.foreground("")==nil,"no terminal, no owner")
+
+fn target($argv,$host,$options,$why)
+  $t=$files.ssh_target($argv)
+  check($t!=nil and $t.host==$host and deep_eq($t.options,$options),$why..": "..json_encode($t))
+end
+target(["ssh","node.example"],"node.example",[],"a bare host")
+target(["ssh","-t","node.example","tmux","new","-A","-s","main"],"node.example",[],"a remote command is not an option")
+target(["/usr/bin/ssh","-p","2222","-luser","node.example"],"node.example",["-o","Port=2222","-o","User=user"],"scp spells port and user differently")
+target(["ssh","-p","2200","-p","2222","node.example"],"node.example",["-o","Port=2200","-o","Port=2222"],"the first port stays first, as ssh reads it")
+target(["ssh","-tti","key","-J","jump.example","user@node.example","-4"],"user@node.example",["-i","key","-J","jump.example","-4"],"grouped flags, and options after the host")
+target(["ssh","-L","8080:localhost:80","-S","/run/ctl","node.example"],"node.example",["-o","ControlPath=/run/ctl"],"tunnels are not opened again")
+target(["ssh","-b192.0.2.5","-c","aes256-ctr","node.example"],"node.example",["-o","BindAddress=192.0.2.5","-o","Ciphers=aes256-ctr"],"the connection options go along")
+target(["ssh","-P","prod","node.example"],"node.example",["-o","Tag=prod"],"a tag picks the same settings for the copy")
+target(["ssh","--","node.example"],"node.example",[],"the end of options")
+for $argv in [[],["ssh"],["ssh","-p","22"],["mix"],["tmux","attach"],["ssh-add","-l"],["ssh","--","-oProxyCommand=x"]]
+  check($files.ssh_target($argv)==nil,"not a host: "..json_encode($argv))
+end
+
+$argv=$files.scp_argv({host:"user@2001:db8::1",options:["-o","ForwardAgent=yes"]},"/run/a.png","/tmp/a.png")
+check(deep_eq(slice($argv,len($argv)-5),["-o","ForwardAgent=yes","--","/run/a.png","user@[2001:db8::1]:/tmp/a.png"]),"an IPv6 address is bracketed")
+check(index_of($argv,"ForwardAgent=no")<index_of($argv,"ForwardAgent=yes") and contains($argv,"BatchMode=yes") and contains($argv,"RemoteCommand=none"),"a copy never asks, lends the agent or runs the pane's command")
+check(deep_eq(slice($argv,0,3),["prlimit","--core=0","scp"]),"a copy leaves no core file")
+
+check($files.safe_name("/home/user/My shot; rm.png","ab")=="term-ab-My-shot-rm.png","a remote name is plain")
+check(len($files.safe_name("/x/"..repeat("a",300)..".png","ab"))<100 and ends_with($files.safe_name("/x/"..repeat("a",300)..".png","ab"),".png"),"a long name keeps its ending")
+check($files.typed(["/tmp/a.png","/home/user/My shot.png"])=="/tmp/a.png '/home/user/My shot.png'","only a path that needs quotes gets them")
+check($files.typed([])=="" and $files.typed(["-rf"])==shell_quote("-rf"),"nothing to type; only absolute paths stay plain")
+check($clipboard.files_completed({layout:{panes:{}},notice:$clipboard.COPYING,files_running:1},{rc:0,body:"{\"text\":\"/tmp/a.png\"}",tag:{owner:{handle:"vt-1",pointer:false}}},fn($op,$handle,$args)=nil).notice==$clipboard.COPYING,"the notice stays while another copy runs")
+
+check($clipboard.wants_picture({handle:"vt-1",primary:false},{id:"a",reason:"Empty"}),"no text: look for a picture")
+check(not $clipboard.wants_picture({handle:"vt-1",primary:true},{id:"a",reason:"Empty"}),"a selection is never a picture")
+check(not $clipboard.wants_picture({handle:"vt-1",primary:false},{id:"a",text:"x"}) and not $clipboard.wants_picture(nil,{id:"a",reason:"Empty"}) and not $clipboard.wants_picture({handle:"vt-1",primary:false},{id:"a",reason:"TimedOut"}),"text, strangers and failures keep their old path")
+
+fn pasted($op,$handle,$args)
+  check($op=="paste" and $handle=="vt-1" and $args.text=="/tmp/a.png","the path goes to the pane that asked")
+  return nil
+end
+fn forbidden($op,$handle,$args) raise("TEST","nothing may be pasted") end
+$yes=fn($op,$handle,$args)=pasted($op,$handle,$args)
+$no=fn($op,$handle,$args)=forbidden($op,$handle,$args)
+$s={layout:{panes:{"1":{handle:"vt-1"},"2":{handle:"vt-2"}}},notice:$clipboard.COPYING}
+fn finished($body,$pointer) return {rc:0,body:json_encode($body),tag:{owner:{kind:"terminal-files",handle:"vt-1",pointer:$pointer}}} end
+check($clipboard.files_completed($s,finished({text:"/tmp/a.png"},false),$yes).notice==nil,"a paste clears its notice")
+check($clipboard.files_completed($s,finished({text:""},false),$no).notice=="Nothing to paste","an empty clipboard still says so")
+check($clipboard.files_completed($s,finished({text:""},true),$no).notice==nil,"an empty click is silent")
+check($clipboard.files_completed($s,finished({text:"",message:"Could not copy"},true),$no).notice=="Could not copy","a refusal is always shown")
+check($clipboard.files_completed($s,{rc:20,body:{},tag:{owner:{handle:"vt-1",pointer:false}}},$no).notice=="The files could not be pasted","a failed job is shown")
+$two=$s;$two.files_running=1
+check($clipboard.files_completed($two,finished({text:"/tmp/a.png"},false),$yes).notice==$clipboard.COPYING,"a paste that lands does not hide a copy still running")
+$gone=$s;$gone.layout.panes=delete($gone.layout.panes,"1")
+check($clipboard.files_completed($gone,finished({text:"/tmp/a.png"},false),$no).notice==nil,"a closed pane never hands its paste to a sibling")
+print("term paste files: ssh targets, copies, names, notices and pane ownership checked")

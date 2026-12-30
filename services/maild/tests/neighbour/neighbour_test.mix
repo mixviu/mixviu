@@ -1,0 +1,433 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Run as root on the CBC worker, with freshly built noded and maild test binary.
+$mix = realpath("/proc/self/exe")
+$noded = realpath(args()[0])
+$maild = realpath(args()[1])
+$dir = dirname(realpath($0))
+$fixture = $dir .. "/../../src/jmap/chat/tests/fixtures/inventory.mix"
+$cli = $dir .. "/../fixtures/neighbour_cli.mix"
+$jmap = "https://mixviu.ai/jmap/chat"
+$root = trim(run_argv_must(["mktemp", "-d", "/tmp/mail-neighbour.XXXXXXXX"]))
+chmod($root, 0o711)
+$baseline = $root .. "/baseline"
+
+fn expect($ok, $message)
+  if not $ok then raise("PROOF", $message) end
+end
+
+fn retry_bus($n, $source)
+  $last = nil
+  for $i = 1 to 140
+    $last = run_argv([$mix, "-"], {env:$n.env, clear_env:true, stdin:$source, timeout:0.7})
+    if $last.ok then return $last.stdout end
+    sleep(0.1)
+  end
+  raise("BUS", $n.name .. " did not become ready: " .. json_encode($last))
+end
+
+fn start_broker($n)
+  $n.broker = spawn([$noded, "serve", "--no-log", "--no-monitor"],
+    {env:$n.env, clear_env:true, stderr:{file:$n.base .. "/noded.log"}, die_with_parent:true})
+  retry_bus($n, 'send noded noded.ping timeout=0.3; exit($rc)')
+  return $n
+end
+
+fn start_mail($n)
+  $env = $n.env
+  $env.CHAT_FIXTURE = $n.name
+  $env.MAILD_TEST_ROOT = $n.base .. "/mail"
+  $n.maild = spawn(["/usr/sbin/runuser", "-p", "-u", "daemon", "--", $maild,
+      "--ignored", "--exact", "jmap::chat::tests::nodes::server", "--nocapture"],
+    {cwd:$env.MAILD_TEST_ROOT, env:$env, clear_env:true, stderr:{file:$n.base .. "/maild.log"}, die_with_parent:true})
+  retry_bus($n, 'send maild maild.nodes timeout=0.3; exit($rc)')
+  for $i = 1 to 100
+    if is_file($env.MAILD_TEST_ROOT .. "/ready") then break end
+    sleep(0.05)
+  end
+  $n.http = read_json($env.MAILD_TEST_ROOT .. "/ready")
+  return $n
+end
+
+fn tool($n, $action, $step="", $account="", $bin=$noded, $transport="ws-d2", $driver=$cli)
+  return run_argv([$mix, $driver, $action, $n.other, $bin, $step, $account, $transport],
+    {env:$n.env, clear_env:true, timeout:12})
+end
+
+fn succeeds($result)
+  expect($result.ok, $result.stdout .. $result.stderr)
+  return $result.stdout
+end
+
+fn snapshot($n)
+  $snap = json_parse(succeeds(tool($n, "snapshot")))
+  $snap.file = read_file($n.env.MIX_NODE_CONFIG)
+  return $snap
+end
+
+fn registration($n)
+  $services = json_parse(retry_bus($n, 'send noded noded.list timeout=0.3; if $rc != 0 then exit($rc) end; print(json_encode($reply))'))
+  $maild = filter($services, fn($s) = $s.name == "maild")[0]
+  return $maild.meta["noded.registration_id"]
+end
+
+fn stable_parts($snap)
+  return {file:$snap.file, timed:$snap.status.runtime_allows, loaded:$snap.status.standing_allows, settings:$snap.settings.fields}
+end
+
+fn prepare_baseline()
+  mkdir($baseline)
+  for $name in ["neighbour_ops", "neighbour_file", "neighbour_probe"]
+    $text = run_argv_must(["git", "show", "93ff25ae0:services/maild/scripts/" .. $name .. ".mix"])
+    if $name == "neighbour_ops" then
+      -- Faults are injected at the reply boundary. Leave the rollback intact.
+      $text = replace($text, 'return broker("noded.execute", {id:"allow." .. $name, params:$params})',
+        '$answer = broker("noded.execute", {id:"allow." .. $name, params:$params})
+  if $name == "grant" and args()[3] == "other-grant-refused" then raise("INJECTED", "duplicate grant") end
+  if $name == "grant" and args()[3] == "grant-timeout" then
+    broker("noded.execute", {id:"allow.grant", params:$params})
+    raise("INJECTED", "reply timed out")
+  end
+  return $answer')
+      $text = replace($text, '      $now = mail_nodes()', '      $checkpoint("add.report")
+      $now = mail_nodes()')
+      $text = replace($text, '  return $reply
+end
+
+fn account_name', '  if args()[3] == "setting-timeout" then raise("INJECTED", "reply timed out") end
+  return $reply
+end
+
+fn account_name')
+    end
+    write_file($baseline .. "/" .. $name .. ".mix", $text)
+  end
+  $driver = split(read_file($cli), '$rpc = fn')[0]
+  $driver = replace($driver, '../../scripts/neighbour_ops.mix', 'neighbour_ops.mix')
+  $driver = $driver .. '$ops.run_neighbour($action, $node, $opts, env("MIX_NODE_CONFIG"), args()[2], dirname(realpath($0)) .. "/neighbour_probe.mix", $ops.mail_account, $cut)'
+  write_file($baseline .. "/cli.mix", $driver)
+end
+
+fn restore_fixture($n, $initial)
+  for $rule in snapshot($n).status.runtime_allows
+    $input = '$id = ' .. data_encode($rule.id) .. "\n" .. 'send noded noded.execute body={id:"allow.revoke", params:{id:$id}} timeout=2; exit($rc)'
+    retry_bus($n, $input)
+  end
+  succeeds(tool($n, "set"))
+  write_file($n.env.MIX_NODE_CONFIG, $initial.file)
+end
+
+fn api($n, $who, $method, $args)
+  $args.accountId = $n.http[$who].id
+  $response = http_post($n.http.url, json_encode({using:["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail", $jmap],
+    methodCalls:[[$method, $args, "call"]]}), {"content-type":"application/json", authorization:"Bearer " .. $n.http[$who].token})
+  expect($response.status == 200, $response.body)
+  $reply = json_parse($response.body).methodResponses[0]
+  expect($reply[0] == $method, $response.body)
+  return $reply[1]
+end
+
+fn chat_line($n, $fields, $text)
+  $line = merge($fields, {text:$text, lineId:trim(run_argv_must(["cat", "/proc/sys/kernel/random/uuid"]))})
+  $message = {}
+  $message[$jmap] = $line
+  return api($n, "a", "Email/set", {create:{line:$message}})
+end
+
+fn delivered($n, $chat, $total)
+  for $i = 1 to 100
+    $lines = api($n, "b", "Chat/lines", {chatId:$chat, limit:200}).lines
+    if len($lines) == $total then return nil end
+    sleep(0.1)
+  end
+  raise("PROOF", "Expected " .. $total .. " lines on " .. $n.name)
+end
+
+fn group_copy($n, $group, $recipient, $text, $state, $reason)
+  $line = nil
+  for $i = 1 to 100
+    $lines = api($n, "a", "Chat/lines", {chatId:$group, limit:200}).lines
+    $line = filter($lines, fn($l) = $l.text == $text)[0]
+    if $line != nil and any($line.copies.missing ?? [], fn($copy) = $copy.email == $recipient and
+      $copy.state == $state and $copy.reason.code == $reason) then
+      return nil
+    end
+    sleep(0.1)
+  end
+  raise("PROOF", $n.name .. " group copy for " .. $recipient .. " did not reach " .. $state .. "/" .. $reason .. ": " .. json_encode($line))
+end
+
+$a = nil
+$b = nil
+try
+  prepare_baseline()
+  copy($noded, $root .. "/noded")
+  $noded = $root .. "/noded"
+  copy($maild, $root .. "/maild-fixture")
+  $maild = $root .. "/maild-fixture"
+  $ah = tcp_listen("127.0.0.2", 0)
+  $bh = tcp_listen("127.0.0.3", 0)
+  $ap = tcp_local_addr($ah).port
+  $bp = tcp_local_addr($bh).port
+  $_ = tcp_close($ah)
+  $_ = tcp_close($bh)
+  run_argv_must([$mix, $fixture, $root, to_string($ap), to_string($bp)])
+  $nodes = []
+  for $name in ["alpha", "beta"]
+    $base = $root .. "/" .. $name
+    $env = {MIX_ETC:$base .. "/etc", MIX_VAR:$base .. "/var", MIX_RUN:$base .. "/run",
+      MIX_NODE_CONFIG:$base .. "/etc/node.conf.mix", MIX_BUS_SOCKET:$base .. "/run/bus.sock", HOME:$base .. "/home",
+      LOGS_DIRECTORY:$base .. "/log"}
+    mkdir($base .. "/mail")
+    run_argv_must(["chown", "daemon", $base .. "/mail", $base .. "/home"])
+    push($nodes, {name:$name, other:if $name == "alpha" then "beta" else "alpha" end, base:$base, env:$env})
+  end
+  $a = start_broker($nodes[0])
+  $a = start_mail($a)
+  succeeds(tool($a, "set"))
+  succeeds(tool($a, "add"))
+  $offline = snapshot($a)
+  expect(not any($offline.status.links, fn($l) = $l.node == "beta" and len($l.admitted) > 0), "Fixture has a live link")
+  succeeds(tool($a, "add", "", "", $noded, ""))
+  expect(deep_eq(stable_parts($offline), stable_parts(snapshot($a))), "Offline repeat changed the allow")
+  $mismatch = tool($a, "add", "", "someone", $noded, "tls")
+  expect(not $mismatch.ok and contains($mismatch.stderr, "daemon. Requested someone"), $mismatch.stderr)
+  $mismatch = tool($a, "add", "", "", $noded, "tls")
+  expect(not $mismatch.ok and contains($mismatch.stderr, "ws-d2. Requested tls"), $mismatch.stderr)
+  succeeds(tool($a, "remove"))
+  succeeds(tool($a, "add", "", "", $noded, "ws-d2", $baseline .. "/cli.mix"))
+  $old = tool($a, "add", "", "", $noded, "", $baseline .. "/cli.mix")
+  expect(not $old.ok and contains($old.stderr, "single live link"), "Baseline did not reproduce the offline failure: " .. $old.stderr)
+  $pairs_only = snapshot($a)
+  $advice = "beta pairs only: remove, then add, for groups"
+  $listed = succeeds(tool($a, "list"))
+  expect(contains($listed, $advice), $listed)
+  succeeds(tool($a, "add"))
+  expect(deep_eq(stable_parts($pairs_only), stable_parts(snapshot($a))), "Add widened a pairs-only allow")
+  expect(kill($a.broker, 9), "Could not stop alpha's scratch noded")
+  while process_alive($a.broker) sleep(0.05) end
+  $a = start_broker($a)
+  retry_bus($a, 'send maild maild.nodes timeout=0.3; exit($rc)')
+  expect(len(snapshot($a).status.standing_allows[0].commands) == 4, "Pairs-only grant was not loaded")
+  write_file($a.env.MIX_NODE_CONFIG, $offline.file)
+  $listed = succeeds(tool($a, "list"))
+  expect(contains($listed, "beta needs a noded restart to load the grant for groups."), $listed)
+  expect(contains($listed, "Groups with beta are off") and not contains($listed, $advice), $listed)
+  for $grant in snapshot($a).status.runtime_allows
+    retry_bus($a, '$id = ' .. data_encode($grant.id) .. "\n" ..
+      'send noded noded.execute body={id:"allow.revoke", params:{id:$id}} timeout=2; exit($rc)')
+  end
+  $full_grant = load_data($a.env.MIX_NODE_CONFIG).noded.remote.allow[0]
+  $params = merge($full_grant, {seconds:3600})
+  retry_bus($a, '$params = ' .. data_encode($params) .. "\n" ..
+    'send noded noded.execute body={id:"allow.grant", params:$params} timeout=2; exit($rc)')
+  $listed = succeeds(tool($a, "list"))
+  expect(contains($listed, "beta has at most seven days left") and not contains($listed, "Groups with beta are off"), $listed)
+  succeeds(tool($a, "remove"))
+  $added = succeeds(tool($a, "add"))
+  expect(contains($added, "Restart noded before then"), $added)
+  succeeds(tool($a, "remove"))
+  expect(kill($a.broker, 9), "Could not clear alpha's loaded grant")
+  while process_alive($a.broker) sleep(0.05) end
+  $a = start_broker($a)
+  retry_bus($a, 'send maild maild.nodes timeout=0.3; exit($rc)')
+  print("Offline repeat used the recorded account and transport. Conflicting values were refused. The repeat failed on 93ff25ae0.")
+  $b = start_broker($nodes[1])
+  $b = start_mail($b)
+  succeeds(tool($b, "set"))
+  $initial = snapshot($a)
+  succeeds(tool($a, "list", "", "", "/missing-noded"))
+  $config = load_data($a.env.MIX_NODE_CONFIG)
+  $config.noded.remote = {allow:[{node:"beta", account:"daemon", service:"probe", commands:["probe.count"], note:"example allow"}]}
+  write_file($a.env.MIX_NODE_CONFIG, data_encode($config))
+  $missing = snapshot($a)
+  $r = tool($a, "add")
+  expect(not $r.ok and contains($r.stderr, "Add transport") and contains($r.stderr, "example allow"), $r.stderr)
+  expect(deep_eq(stable_parts($missing), stable_parts(snapshot($a))), "A transport-less entry did not stop all changes")
+  write_file($a.env.MIX_NODE_CONFIG, $initial.file)
+  for $fault in ["other-setting", "other-grant", "other-grant-refused", "grant-timeout", "setting-timeout", "error:add.report"]
+    $old = tool($a, "add", $fault, "", $noded, "ws-d2", $baseline .. "/cli.mix")
+    $state = snapshot($a)
+    if $fault == "other-setting" then
+      expect(not $old.ok and not contains($state.settings.fields.neighbours, "beta"), "Expected the baseline to undo the other client")
+    elif $fault == "other-grant" then
+      expect($old.ok and len($state.status.runtime_allows) == 2, "Expected the baseline to accept concurrent timed grants")
+    elif $fault == "other-grant-refused" then
+      expect(not $old.ok and len($state.status.runtime_allows) == 0, "Expected the baseline to revoke the competing timed grant")
+    elif $fault == "grant-timeout" then
+      expect(not $old.ok and len($state.status.runtime_allows) == 2, "Expected the baseline to leave its unknown grant alongside the other grant")
+    else
+      expect(not $old.ok and deep_eq(stable_parts($state), stable_parts($initial)), "Expected the baseline to undo a finished add on a reporting error")
+    end
+    print($fault .. " failed the revised invariant on 93ff25ae0")
+    restore_fixture($a, $initial)
+  end
+  $socket = stat($a.env.MIX_BUS_SOCKET).ino
+  $connection = registration($a)
+  $inventory = read_file($a.env.MIX_VAR .. "/noded/inventory.signed")
+  $old = $root .. "/old-noded"
+  write_file($old, '#!/opt/mix/bin/mix
+$config = load_data(env("MIX_NODE_CONFIG"))
+if starts_with($config.noded.remote.allow[0].commands[0], "maild.peer.") then
+  eprint("Error: Broker failed to start: invalid standing allow")
+  exit(1)
+end
+exit(2)
+')
+  chmod($old, 0o755)
+  $legacy = tool($a, "add", "", "", $old)
+  expect(not $legacy.ok and contains($legacy.stderr, "invalid standing allow"), $legacy.stderr)
+  expect(deep_eq(stable_parts($initial), stable_parts(snapshot($a))), "An old broker refusal changed live state or config")
+  expect(stat($a.env.MIX_BUS_SOCKET).ino == $socket, "The private probe touched the live socket")
+  expect($connection != nil and registration($a) == $connection, "The private probe disturbed maild's live connection")
+  expect(read_file($a.env.MIX_VAR .. "/noded/inventory.signed") == $inventory, "The private probe changed live inventory")
+  print("Old broker stand-in refused the permanent entry. Live files, socket and allows stayed intact.")
+  $slow = $root .. "/slow-noded"
+  write_file($slow, '#!/opt/mix/bin/mix
+sleep(30)
+')
+  chmod($slow, 0o755)
+  $stopped = spawn([$mix, $cli, "add", "beta", $slow, "", "", "ws-d2"],
+    {env:$a.env, clear_env:true, die_with_parent:true})
+  $seen = false
+  for $i = 1 to 25
+    if contains(run_argv_must(["ps", "-eo", "args="]), "/opt/mix/bin/mix /opt/mix/bin/noded serve --no-monitor --no-log") then
+      $seen = true
+      break
+    end
+    sleep(0.08)
+  end
+  expect($seen, "The cancel proof never reached noded startup")
+  expect(kill($stopped, 9), "Could not stop add in the private probe")
+  sleep(0.5)
+  expect(not contains(run_argv_must(["ps", "-eo", "args="]), $slow), "Probe process survived SIGKILL")
+  expect(not contains(run_argv_must(["ps", "-eo", "args="]), "/opt/mix/bin/mix /opt/mix/bin/noded serve --no-monitor --no-log"), "Private noded survived SIGKILL")
+  expect(not exists("/dev/shm/scratch"), "Probe left a host folder")
+  expect(deep_eq(stable_parts($initial), stable_parts(snapshot($a))), "Interrupted add changed files or live settings")
+  print("SIGKILL during private startup left no broker or scratch folder.")
+  $bad_account = tool($a, "add", "", "invalid account")
+  expect(not $bad_account.ok and contains($bad_account.stderr, "Invalid --account invalid account"), $bad_account.stderr)
+  expect(deep_eq(stable_parts($initial), stable_parts(snapshot($a))), "Invalid account changed state")
+  for $failure in ["other-setting", "other-grant", "other-grant-refused", "grant-timeout", "setting-timeout"]
+    $r = tool($a, "add", $failure)
+    expect(not $r.ok, "Expected add to stop at " .. $failure)
+    $now = snapshot($a)
+    expect($now.file == $initial.file, "Permanent config changed at " .. $failure)
+    expect(contains($now.settings.fields.neighbours, "beta") == contains(["other-setting", "setting-timeout"], $failure),
+      "chat_neighbours at " .. $failure .. ": " .. $r.stderr)
+    expect(len($now.status.runtime_allows) == (if contains(["other-grant", "other-grant-refused", "grant-timeout"], $failure) then 1 else 0 end), "Timed state at " .. $failure .. ": " .. $r.stderr)
+    if $failure == "grant-timeout" then expect(contains($r.stderr, "Found this run's timed allow"), $r.stderr) end
+    if $failure == "setting-timeout" then expect(contains($r.stderr, "writer cannot be identified"), $r.stderr) end
+    succeeds(tool($a, "remove"))
+  end
+  $r = tool($a, "add", "other-writer")
+  expect(not $r.ok and contains($r.stderr, "Another program changed") and contains($r.stderr, "the permanent allow is missing") and
+    not contains($r.stdout, "Added beta"), "A lost permanent allow was reported as added: " .. $r.stdout .. $r.stderr)
+  succeeds(tool($a, "add"))
+  $r = tool($a, "remove", "other-writer")
+  expect(not $r.ok and contains($r.stderr, "its permanent allow is back in the file"), $r.stdout .. $r.stderr)
+  expect(not contains(snapshot($a).settings.fields.neighbours, "beta"), "maild still takes the removed neighbour")
+  succeeds(tool($a, "remove"))
+  expect(deep_eq(stable_parts($initial), stable_parts(snapshot($a))), "The other writer left something behind")
+  $r = tool($a, "add", "error:add.report")
+  expect($r.ok and contains($r.stderr, "Could not read maild.nodes"), $r.stderr)
+  $done = snapshot($a)
+  expect($done.file != $initial.file and len($done.status.runtime_allows) == 1 and contains($done.settings.fields.neighbours, "beta"),
+    "The reporting failure undid the add")
+  succeeds(tool($a, "remove"))
+  print("Concurrent writes, unknown replies and failed reporting passed.")
+  for $step in ["check", "timed", "permanent", "maild"]
+    if $step != "maild" then
+      $r = tool($a, "add", "error:add." .. $step)
+      expect(not $r.ok and contains($r.stderr, "add." .. $step), $r.stderr)
+      expect(deep_eq(stable_parts($initial), stable_parts(snapshot($a))), "Add rollback failed at " .. $step)
+    end
+    expect(tool($a, "add", "add." .. $step).exit_code == 79, "Did not stop after add." .. $step)
+    $progress = succeeds(tool($a, "list"))
+    if $step == "timed" then expect(contains($progress, "missing from the config, loaded permanent allows, chat_neighbours"), $progress) end
+    if $step == "permanent" then expect(contains($progress, "missing from loaded permanent allows, chat_neighbours"), $progress) end
+    $said = succeeds(tool($a, "add"))
+    expect(contains($said, "Added beta with account") and contains($said, "The allow in use ends at 20"), $said)
+    expect(stat(dirname($a.env.MIX_NODE_CONFIG) .. "/.mail-neighbour.lock").perm == 0o600, "The lock is open to others")
+    $full = snapshot($a)
+    succeeds(tool($a, "add"))
+    expect(deep_eq(stable_parts($full), stable_parts(snapshot($a))), "Repeated add changed state")
+    succeeds(tool($a, "remove"))
+  end
+  for $step in ["maild", "timed", "permanent"]
+    succeeds(tool($a, "add"))
+    expect(tool($a, "remove", "remove." .. $step).exit_code == 79, "Did not stop after remove." .. $step)
+    $progress = succeeds(tool($a, "list"))
+    if $step == "maild" then expect(contains($progress, "missing from loaded permanent allows, chat_neighbours"), $progress) end
+    if $step == "timed" then expect(contains($progress, "missing from loaded permanent allows, the timed store, chat_neighbours"), $progress) end
+    succeeds(tool($a, "remove"))
+    $empty = snapshot($a)
+    succeeds(tool($a, "remove"))
+    expect(deep_eq(stable_parts($empty), stable_parts(snapshot($a))), "Repeated remove changed state")
+  end
+  print("Add rollback and interrupted add/remove recovery passed at every step.")
+  print(succeeds(tool($a, "add")))
+  succeeds(tool($b, "add"))
+  $listed = succeeds(tool($a, "list"))
+  expect(not contains($listed, $advice), $listed)
+  print($listed)
+  print("List identified the pairs-only grant and cleared the advice after remove and add.")
+  $first = chat_line($a, {to:"b@beta.example.com"}, "first line")
+  $chat = (($first.created ?? {}).line ?? {}).chatId
+  expect($chat != nil, json_encode($first))
+  delivered($b, $chat, 1)
+  expect(snapshot($b).nodes[0].incoming == "timed", "First line did not use the timed allow")
+  expect(kill($b.broker, 9), "Could not stop beta's scratch noded")
+  while process_alive($b.broker) sleep(0.05) end
+  $b = start_broker($b)
+  retry_bus($b, 'send maild maild.nodes timeout=0.3; exit($rc)')
+  chat_line($a, {id:$chat}, "after noded restarted")
+  delivered($b, $chat, 2)
+  expect(snapshot($b).nodes[0].incoming == "standing", "The restarted noded did not use its permanent allow")
+  $started = chat_line($a, {to:["a@beta.example.com", "b@beta.example.com"]}, "group before removal")
+  $start_line = ($started.created ?? {}).line ?? {}
+  $group = $start_line.chatId
+  expect($group != nil, json_encode($started))
+  -- A recipient's divider can be visible before the home has both receipts.
+  $filed = 0
+  for $i = 1 to 100
+    $lines = api($a, "a", "Chat/lines", {chatId:$group, limit:200}).lines
+    $sent = filter($lines, fn($l) = $l.lineId == $start_line.lineId)[0]
+    $filed = $sent.copies.delivered ?? 0
+    if $filed == 2 then break end
+    sleep(0.1)
+  end
+  expect($filed == 2, "Both starting group copies must be filed before removal")
+  print(succeeds(tool($b, "remove")))
+  $last = chat_line($a, {id:$chat}, "after removal")
+  $created = ($last.created ?? {}).line
+  expect(($created != nil and $created.state != "delivered") or ($last.notCreated ?? {}).line != nil, json_encode($last))
+  delivered($b, $chat, 2)
+  expect(len(snapshot($b).status.standing_allows) == 1, "Remove affected the loaded standing allow")
+  print("Two real brokers and maild exchanged lines before and after noded restart, then refused the removed neighbour.")
+  $alpha_copy = chat_line($a, {id:$group}, "alpha after group removal")
+  expect((($alpha_copy.created ?? {}).line ?? {}).chatId == $group, json_encode($alpha_copy))
+  group_copy($a, $group, "a@beta.example.com", "alpha after group removal", "waiting", "notAllowed")
+  $beta_copy = chat_line($b, {id:$group}, "beta after group removal")
+  expect((($beta_copy.created ?? {}).line ?? {}).chatId == $group, json_encode($beta_copy))
+  group_copy($b, $group, "a@alpha.example.com", "beta after group removal", "dropped", "removed")
+  succeeds(tool($a, "remove"))
+  group_copy($a, $group, "a@beta.example.com", "alpha after group removal", "dropped", "removed")
+  delivered($b, $group, 2)
+  $lines = api($a, "a", "Chat/lines", {chatId:$group, limit:200}).lines
+  expect(len($lines) == 2, "Beta filed a group line at the removed node")
+  expect(len(snapshot($a).settings.fields.neighbours) == 0 and len(snapshot($b).settings.fields.neighbours) == 0,
+    "A neighbour remained in chat_neighbours")
+  print("Group copies settled on both servers after neighbour remove.")
+finally
+  for $n in [$a, $b]
+    if $n != nil then
+      for $child in [$n.broker, $n.maild]
+        if $child != nil then $_ = kill($child) end
+      end
+      for $log in ["noded.log", "maild.log"]
+        if is_file($n.base .. "/" .. $log) then print(read_file($n.base .. "/" .. $log)) end
+      end
+    end
+  end
+  remove_dir($root)
+end

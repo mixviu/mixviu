@@ -7,10 +7,17 @@ $actions=require("actions.mix")
 $state=$core.initial();$ctx=viu_context()
 fn publish_bustap($s)
   if $s.window_close then $s=close_observer($s) end
-  $model=$view.project($s)
-  if not deep_eq($model,$s.last_model) then
-    send "viu-local" "scenes.model" body={generation:$ctx.generation,value:$model}
-    $s.last_model=$model
+  $signature=$view.signature($s)
+  if not deep_eq($signature,$s.signature) then
+    -- With no new message the picture can be the same after all (a filter, a clear),
+    -- and that is rare enough to compare in full.
+    $quiet=$s.signature!=nil and $s.signature[0]==$s.seen
+    $s.shown=$view.shown($s.shown,$s);$s.signature=$signature
+    $model=$view.project($s,$s.shown.rows)
+    if not $quiet or not deep_eq($model,$s.last_model) then
+      send "viu-local" "scenes.model" body={generation:$ctx.generation,value:$model}
+      $s.last_model=$model
+    end
   end
   return $s
 end
@@ -78,7 +85,10 @@ on viu.tick
     if $core.stop_warning($state) then $state.error="Retired subscriptions could not be stopped"
     elif $state.subscription_id!=nil and $state.status=="Live" then $state.error=nil end
   end
-  $state=publish_bustap($state)
+  -- Nobody sees a hidden window: it catches up on the first tick after it shows.
+  if ($event.args ?? {}).hidden!=true then $state=publish_bustap($state) end
+  $state=$core.settle($state)
+  reply(0,json_encode({rest:$state.rested}))
 end
 on bustap.pause
   if type($event.args.on)!="bool" then reply(10,json_encode({error_code:"ARGUMENT",message:"on must be bool"}));return end

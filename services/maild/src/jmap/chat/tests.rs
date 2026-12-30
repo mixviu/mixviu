@@ -143,6 +143,18 @@ impl Fixture {
             .unwrap();
     }
 
+    fn set_chat(&self, account: i32, enabled: bool) {
+        self.db
+            .conn
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE accounts SET chat=?2 WHERE id=?1",
+                params![account, enabled],
+            )
+            .unwrap();
+    }
+
     /// Stop immediately after the sender commit, as if the process crashed there.
     fn waiting(&self) -> (Line, Chat, EmailImport) {
         let sender = self.account(self.alice);
@@ -151,6 +163,7 @@ impl Fixture {
             id: standing_id(&sender.key, &peer.key),
             peer_key: peer.key.clone(),
             topic: String::new(),
+            addresses: Default::default(),
         };
         let (line, message) = store_sender(
             &self.db.conn,
@@ -213,11 +226,95 @@ fn retry(line: &Line) -> Value {
     json!({"id":line.chat_id, "lineId":line.line_id, "text":"waiting"})
 }
 
+#[tokio::test]
+async fn chat_off_settles_a_waiting_pair_without_replaying_it() {
+    let f = Fixture::new().await;
+    let first = f.send(f.alice, start(BOB, "already delivered")).await;
+    let (waiting, chat, _) = f.waiting();
+    assert_eq!(first["chatId"], chat.id);
+    let lines = |account| f.chat_call(account, "Chat/lines", json!({"chatId":chat.id}));
+    let before = lines(f.bob).await.unwrap();
+    let mut events = f.push.subscribe_types(f.alice, true).unwrap();
+    f.set_chat(f.bob, false);
+    let stopped = f.send(f.alice, retry(&waiting)).await;
+    assert_eq!(stopped["state"], "failed");
+    assert_eq!(stopped["reason"]["code"], "chatDisabled");
+    let event = events.try_recv().unwrap().chat.remove(0);
+    assert_eq!(
+        (event.what, event.seq, event.chat_id),
+        ("state", waiting.seq, chat.id.clone())
+    );
+    assert_eq!(lines(f.bob).await.unwrap(), before);
+    assert_eq!(
+        lines(f.alice).await.unwrap()["lines"][1]["reason"]["code"],
+        "chatDisabled"
+    );
+    f.set_chat(f.bob, true);
+    assert_eq!(f.send(f.alice, retry(&waiting)).await, stopped);
+    f.send(f.alice, start(BOB, "new line")).await;
+    let after = lines(f.bob).await.unwrap();
+    assert_eq!(after["lines"].as_array().unwrap().len(), 2);
+    assert_eq!(after["lines"][0], before["lines"][0]);
+    assert_eq!(after["lines"][1]["text"], "new line");
+}
+
+#[tokio::test]
+async fn chat_disabled_pair_line_can_be_discarded() {
+    let f = Fixture::new().await;
+    let (waiting, chat, _) = f.waiting();
+    f.set_chat(f.bob, false);
+    assert_eq!(f.send(f.alice, retry(&waiting)).await["state"], "failed");
+    let reply = f
+        .chat_call(
+            f.alice,
+            "Chat/set",
+            json!({"update":{(&chat.id):{"discard":waiting.line_id}}}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reply["updated"][&chat.id]["discard"], "discarded");
+    assert!(f.store_items(f.alice).is_empty());
+    assert!(f.store_items(f.bob).is_empty());
+}
+
+#[tokio::test]
+async fn chat_disabled_retry_checks_files_and_leaves_the_line_alone() {
+    let f = Fixture::new().await;
+    let (waiting, _, _) = f.waiting();
+    f.set_chat(f.bob, false);
+    let mut different = retry(&waiting);
+    different["files"] = json!([{"blob":format!("b3:{}", "a".repeat(64)),"name":"different.txt"}]);
+    assert_eq!(
+        f.refuse(f.alice, different.clone()).await["description"],
+        Refusal::DifferentFiles.to_string()
+    );
+    let stopped = f.send(f.alice, retry(&waiting)).await;
+    f.store
+        .mds()
+        .with_set_tx(&account_id_to_setid(f.alice), |tx| {
+            tx.tx()
+                .execute_batch(
+                    "CREATE TRIGGER reject_repeat BEFORE UPDATE OF state ON mail_chat_lines
+                     BEGIN SELECT RAISE(ABORT, 'rewrote a terminal line'); END;",
+                )
+                .unwrap();
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(f.send(f.alice, retry(&waiting)).await, stopped);
+    assert_eq!(
+        f.refuse(f.alice, different).await["description"],
+        Refusal::DifferentFiles.to_string()
+    );
+}
+
 fn item(value: &Value) -> ItemId {
     ItemId(value.as_str().unwrap().parse().unwrap())
 }
 
+mod aliases_cases;
 mod attached;
+mod people;
 mod small_groups;
 
 impl Fixture {
@@ -273,11 +370,11 @@ async fn chat_additions_lookup_recovers_only_the_callers_filed_line() {
             json!({"to":to,"topic":topic,"lineId":line_id}),
         )
     };
-    // The recovery form remains usable after the standard lookup limit.
+    // Leave room for Alice's three misses and later recovery hits.
     {
         let conn = f.db.conn.lock().unwrap();
         let now = datetime::Utc::now().timestamp_millis();
-        for _ in 0..30 {
+        for _ in 0..26 {
             conn.execute(
                 "INSERT INTO mail_chat_lookup_rate VALUES (?1,?2)",
                 params![f.alice, now],
@@ -354,7 +451,7 @@ async fn chat_additions_lookup_recovers_only_the_callers_filed_line() {
                 |r| r.get(0),
             )
             .unwrap();
-    assert_eq!(rate, 30);
+    assert_eq!(rate, 29);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -377,6 +474,7 @@ async fn chat_additions_lookup_waits_for_a_send_to_finish() {
             id: Uuid::new_v4().to_string(),
             peer_key: peer.key.clone(),
             topic: "Lunch".into(),
+            addresses: Default::default(),
         };
         let (mut line, message) = store_sender(
             &sending.db.conn,
@@ -742,6 +840,7 @@ async fn mixed_page_while_chats_arrive(
         reader.store.mixed_page(
             reader.alice,
             crate::mailstore::chat::MixedQuery {
+                person: None,
                 inbox: None,
                 text: None,
                 sort: Default::default(),
@@ -952,6 +1051,61 @@ async fn mixed_list_paginates_sorts_searches_and_follows_visible_lines() {
     );
     update(json!({"trashTo":3})).await.unwrap();
     assert_eq!(query(args).await.unwrap()["total"], 1);
+}
+
+#[tokio::test]
+async fn chat_order_time_follows_the_newest_visible_sequence_and_repairs() {
+    let f = Fixture::new().await;
+    let first = f.send(f.alice, start(BOB, "first")).await;
+    let last = f.send(f.alice, start(BOB, "last")).await;
+    assert_eq!(first["chatId"], last["chatId"]);
+    let set = account_id_to_setid(f.alice);
+    let write_times = |first_ms, last_ms| {
+        f.store
+            .mds()
+            .with_set_tx(&set, |tx| {
+                for (line, at) in [(&first, first_ms), (&last, last_ms)] {
+                    tx.tx()
+                        .execute(
+                            "UPDATE item SET received_at=?1 WHERE id=?2",
+                            rusqlite::params![at, line["id"].as_str().unwrap()],
+                        )
+                        .unwrap();
+                }
+                Ok(())
+            })
+            .unwrap();
+    };
+    let newest = || {
+        f.store
+            .mds()
+            .with_set_read(&set, |db| {
+                Ok(db
+                    .query_row("SELECT newest_seq,newest_at FROM mail_chats", [], |row| {
+                        Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+                    })
+                    .unwrap())
+            })
+            .unwrap()
+    };
+    write_times(9000, 2000);
+    f.store.mds().with_set_tx(&set, |tx| {
+        tx.tx().execute_batch("DROP INDEX mail_chats_newest_at; ALTER TABLE mail_chats DROP COLUMN newest_at;").unwrap();
+        Ok(())
+    }).unwrap();
+    f.store.upgrade_chats().unwrap();
+    assert_eq!(newest(), (2, 2000));
+    write_times(9000, 3000);
+    let restarted = SqliteMailStore::new(
+        Arc::new(SqliteCasMds::open(f.root.path().join("mds")).unwrap()),
+        "example.com",
+    );
+    restarted
+        .with_mail_tx(f.alice, false, &set, |_| Ok(()))
+        .unwrap();
+    assert_eq!(newest(), (2, 3000));
+    f.store.delete_email(f.alice, item(&last["id"])).unwrap();
+    assert_eq!(newest(), (1, 9000));
 }
 
 #[tokio::test]

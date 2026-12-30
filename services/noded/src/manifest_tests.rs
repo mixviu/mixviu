@@ -787,7 +787,11 @@ async fn allowlisted_mix_citizen_publishes_handlers_without_changing_help() {
             "HELP",
             None,
             "",
-            &[("example.read", Some("Example authored description"))],
+            &[mix::evaluator::HelpCommand {
+                name: "example.read",
+                doc: Some("Example authored description"),
+                read_only: false,
+            }],
             true,
         )
         .unwrap();

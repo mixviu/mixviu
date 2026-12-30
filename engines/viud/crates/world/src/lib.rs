@@ -10,7 +10,6 @@ extern crate model;
 pub mod bus;
 pub mod camera;
 pub mod canvas;
-pub mod capture;
 pub mod comp;
 pub mod driver;
 pub mod environment;

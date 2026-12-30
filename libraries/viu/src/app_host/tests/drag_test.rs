@@ -4,6 +4,7 @@
 //! feature layer and run this lib-viu test with --ignored.
 use super::HostedApp;
 mod relay;
+mod screenshot;
 use raw_window_handle::{
     RawDisplayHandle, RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle,
 };
@@ -48,56 +49,90 @@ impl Dispatch<wl_callback::WlCallback, ()> for Window {
     }
 }
 
+/// The window's Wayland connection, and the toolkit test process that serves
+/// it and receives the drag as another client.
+struct Outside {
+    peer: std::process::Child,
+    window: Connection,
+    surface: WlSurface,
+    guard: toolkit::file_drag::SurfaceGuard,
+    woken: mpsc::Receiver<()>,
+}
+
+impl Outside {
+    /// The peer presses at `pos`, and a receiving peer expects `path`.
+    fn new(app: &mut HostedApp, test: &str, pos: egui::Pos2, path: &std::path::Path) -> Self {
+        let (server, client) = UnixStream::pair().unwrap();
+        let window = Connection::from_socket(client).unwrap();
+        let peer = Command::new(std::env::var_os("MIX_TEST_DRAG_EXE").unwrap())
+            .args(["--ignored", "--exact", test])
+            .stdin(Stdio::from(OwnedFd::from(server)))
+            .env(
+                "MIX_TEST_DRAG_ROW",
+                serde_json::json!([pos.x, pos.y, path]).to_string(),
+            )
+            .spawn()
+            .unwrap();
+        let (globals, mut queue) = registry_queue_init::<Window>(&window).unwrap();
+        let qh = queue.handle();
+        let compositor: WlCompositor = globals.bind(&qh, 1..=1, ()).unwrap();
+        let surface = compositor.create_surface(&qh, ());
+        surface.frame(&qh, ());
+        surface.commit();
+        let (tx, woken) = mpsc::channel();
+        // SAFETY: the source is dropped before surface and window.
+        let guard = unsafe {
+            toolkit::file_drag::register_surface(
+                &app.ctx,
+                egui::ViewportId::ROOT,
+                relay::window(&surface),
+                relay::display(&window),
+            )
+            .unwrap()
+        };
+        app.host.file_drag = toolkit::file_drag::Source::for_viewport(
+            &app.ctx,
+            egui::ViewportId::ROOT,
+            Arc::new(move || {
+                let _ = tx.send(());
+            }),
+        );
+        let mut state = Window::default();
+        while !state.0 {
+            queue.blocking_dispatch(&mut state).unwrap();
+        }
+        Self {
+            peer,
+            window,
+            surface,
+            guard,
+            woken,
+        }
+    }
+
+    /// The peer checks what it saw and exits once the window is gone.
+    fn close(mut self, app: &mut HostedApp) {
+        app.host.file_drag = None;
+        drop(self.guard);
+        self.surface.destroy();
+        self.window.flush().unwrap();
+        assert!(self.peer.wait().unwrap().success());
+    }
+}
+
 #[test]
 #[ignore = "needs the toolkit --lib test executable with layer"]
 fn dopus_drag_to_another_wayland_client() {
-    let (server, client) = UnixStream::pair().unwrap();
-    let window = Connection::from_socket(client).unwrap();
     let mut app = HostedApp::dopus();
-    assert!(crate::tree_table::offers_files(&app.ctx));
+    assert!(crate::drag_paths::offers_files(&app.ctx));
     let pos = app.host.view.geometry["left-tree.row.1"].center();
     let path = app.fixture.path().join("left/b");
-    let mut peer = Command::new(std::env::var_os("MIX_TEST_DRAG_EXE").unwrap())
-        .args([
-            "--ignored",
-            "--exact",
-            "file_drag::tests::receive_dopus_drag",
-        ])
-        .stdin(Stdio::from(OwnedFd::from(server)))
-        .env(
-            "MIX_TEST_DRAG_ROW",
-            serde_json::json!([pos.x, pos.y, path]).to_string(),
-        )
-        .spawn()
-        .unwrap();
-    let (globals, mut queue) = registry_queue_init::<Window>(&window).unwrap();
-    let qh = queue.handle();
-    let compositor: WlCompositor = globals.bind(&qh, 1..=1, ()).unwrap();
-    let surface = compositor.create_surface(&qh, ());
-    surface.frame(&qh, ());
-    surface.commit();
-    let (tx, rx) = mpsc::channel();
-    // SAFETY: the source is dropped before surface and window.
-    let guard = unsafe {
-        toolkit::file_drag::register_surface(
-            &app.ctx,
-            egui::ViewportId::ROOT,
-            relay::window(&surface),
-            relay::display(&window),
-        )
-        .unwrap()
-    };
-    app.host.file_drag = toolkit::file_drag::Source::for_viewport(
-        &app.ctx,
-        egui::ViewportId::ROOT,
-        Arc::new(move || {
-            let _ = tx.send(());
-        }),
+    let outside = Outside::new(
+        &mut app,
+        "file_drag::tests::receive_hosted_drag",
+        pos,
+        &path,
     );
-    let mut state = Window::default();
-    while !state.0 {
-        queue.blocking_dispatch(&mut state).unwrap();
-    }
     app.frame(vec![egui::Event::PointerMoved(pos)]);
     app.frame(vec![egui::Event::PointerButton {
         pos,
@@ -129,7 +164,7 @@ fn dopus_drag_to_another_wayland_client() {
     }
     app.frame(vec![egui::Event::PointerMoved(egui::pos2(1100., pos.y))]);
     assert!(!app.ctx.input(|i| i.pointer.primary_down()));
-    rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    outside.woken.recv_timeout(Duration::from_secs(5)).unwrap();
     app.host.file_drag_events();
     resume.send(()).unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -139,10 +174,6 @@ fn dopus_drag_to_another_wayland_client() {
     }
     app.settle();
     assert_eq!(app.host.model["info"], "Dropped 1 item");
-    app.host.file_drag = None;
-    drop(guard);
-    surface.destroy();
-    window.flush().unwrap();
-    assert!(peer.wait().unwrap().success());
+    outside.close(&mut app);
     assert!(path.exists());
 }

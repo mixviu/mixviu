@@ -21,7 +21,7 @@ use std::rc::Rc;
 use mix::ast::{Stmt, StmtKind};
 use mix::error::{MixError, MixResult};
 use mix::evaluator::{
-    BusHandler, Evaluator, IncomingEvent, ReservedOutcome, ServeRuntime, SharedBuf,
+    BusHandler, Evaluator, HelpCommand, IncomingEvent, ReservedOutcome, ServeRuntime, SharedBuf,
 };
 use mix::lexer::Lexer;
 use mix::parser::Parser;
@@ -206,10 +206,10 @@ impl BusHandler for ChannelHandler {
 }
 
 /// A serve runtime with a fixed service name that records the handler
-/// listing HELP receives.
+/// listing HELP receives: name, doc and `read_only` per command.
 struct NamedRuntime {
     name: &'static str,
-    help: RefCell<Vec<(String, Option<String>)>>,
+    help: RefCell<Vec<(String, Option<String>, bool)>>,
 }
 
 impl ServeRuntime for NamedRuntime {
@@ -218,7 +218,7 @@ impl ServeRuntime for NamedRuntime {
         command: &str,
         _args_header: Option<&str>,
         _req_body: &str,
-        handler_commands: &[(&str, Option<&str>)],
+        handler_commands: &[HelpCommand],
         _correlated: bool,
     ) -> Option<ReservedOutcome> {
         if command != "HELP" {
@@ -226,7 +226,7 @@ impl ServeRuntime for NamedRuntime {
         }
         *self.help.borrow_mut() = handler_commands
             .iter()
-            .map(|(c, d)| (c.to_string(), d.map(str::to_string)))
+            .map(|c| (c.name.to_string(), c.doc.map(str::to_string), c.read_only))
             .collect();
         Some(ReservedOutcome {
             rc: 0,
@@ -315,7 +315,7 @@ end
         .help
         .borrow()
         .iter()
-        .map(|(c, _)| c.clone())
+        .map(|(c, _, _)| c.clone())
         .collect();
     names.sort();
     names.dedup();
@@ -325,9 +325,59 @@ end
             .help
             .borrow()
             .iter()
-            .any(|(c, d)| c == "photo.call" && d.as_deref() == Some("Forward a call")),
+            .any(|(c, d, _)| c == "photo.call" && d.as_deref() == Some("Forward a call")),
         "HELP carries the doc under the resolved name: {:?}",
         runtime.help.borrow()
+    );
+}
+
+/// `kind "query"` on a placeholder handler reaches HELP under the resolved
+/// service name, exactly like the command and its doc.
+#[tokio::test(flavor = "current_thread")]
+async fn a_query_placeholder_handler_is_read_only_under_the_serve_name() {
+    let source = r#"
+on @.status kind "query" desc "Report status"
+  reply("ok")
+end
+on @.stop kind "intent"
+  reply("ok")
+end
+on @.plain
+  reply("ok")
+end
+"#;
+    let mut eval = Evaluator::new();
+    let (tx, rx) = mpsc::unbounded_channel::<IncomingEvent>();
+    eval.set_bus_handler(Rc::new(ChannelHandler {
+        rx: RefCell::new(Some(rx)),
+    }));
+    let runtime = Rc::new(NamedRuntime {
+        name: "photo",
+        help: RefCell::new(Vec::new()),
+    });
+    eval.set_serve_runtime(runtime.clone());
+    eval.execute(&parse(source)).await.unwrap();
+
+    tx.send(event("HELP", "")).unwrap();
+    drop(tx);
+    eval.run_event_pump().await.unwrap();
+
+    let help = runtime.help.borrow();
+    let read_only_of = |name: &str| {
+        help.iter()
+            .find(|(c, _, _)| c == name)
+            .map(|(_, _, r)| *r)
+            .unwrap_or_else(|| panic!("no {name} in HELP: {help:?}"))
+    };
+    assert!(read_only_of("photo.status"), "a query is read_only");
+    assert!(!read_only_of("photo.stop"), "an intent is not read_only");
+    assert!(
+        !read_only_of("photo.plain"),
+        "no declaration is not read_only"
+    );
+    assert!(
+        !help.iter().any(|(c, _, _)| c.starts_with('@')),
+        "the placeholder never reaches HELP: {help:?}"
     );
 }
 

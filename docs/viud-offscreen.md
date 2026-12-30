@@ -13,8 +13,8 @@ on every switch away. A discovered connector keeps its normal output identity;
 when discovery is unavailable the desk starts with `headless-0`.
 
 The first activation opens libseat and attaches KMS. The render-node GLES
-renderer moves into the native GPU manager, preserving its EGL context, UI
-textures and capture registries. The logical output and windows survive this
+renderer moves into the native GPU manager, preserving its EGL context and
+UI textures. The logical output and windows survive this
 handover. Later libseat pause events release KMS and suspend physical input;
 the headless frame path borrows the same renderer to present offscreen again.
 The VT watcher blocks on sysfs notifications, with no polling or console switch.
@@ -33,17 +33,15 @@ requests `cursor: true`. Physical input is unavailable while the seat is paused.
 `comp.session.get` reports `active` and `render_state` (`active` or `offscreen`).
 `comp.capture.frame` supports output and window targets in either state; its
 reply reports `source: offscreen` for inactive captures. The renderer continues
-to service the existing scene/capture registry hooks while inactive.
+to draw the scene while inactive.
 A purely headless desk also reports `render_state: offscreen`, even though
 its session is active.
 
-The legacy GPU recorder is stopped and discarded before any KMS buffer or
-plane release. This is separate from PR #101's Bus recorder. Frame captures
-finish GPU synchronisation and synchronous readback on the event-loop thread
-before replying; their owned CPU pixels retain no KMS buffer reference. The
-Bus recorder consumes those independent frames, so a later pause can release
-scanout without invalidating an encoder's pixels. No native/Bus capture API
-returns a borrowed KMS framebuffer.
+Frame captures finish GPU synchronisation and synchronous readback on the
+event-loop thread before replying; their owned CPU pixels retain no KMS buffer
+reference. The Bus recorder consumes those independent frames, so a later pause
+can release scanout without invalidating an encoder's pixels. No native/Bus
+capture API returns a borrowed KMS framebuffer.
 
 The inactive-seat integration fixture deliberately prevents any seat open. It
 maps a real Wayland client and captures output/window frames over an owned

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `services/maild/scripts/neighbour.mix` manages a chat neighbour in noded and
+  maild. Before going back to a noded without permanent maild peer allows,
+  run `mix /opt/mix/lib/maild/neighbour.mix remove NODE` for each neighbour added by the tool
+  or the older broker will fail to start.
 - Treat DKIM `rsa-sha1` signatures as neutral. A message with only those
   signatures has a DKIM verdict of `none`.
 - Align the Authentication-Results DMARC result word with maild's verdict,

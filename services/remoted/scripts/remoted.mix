@@ -1,0 +1,148 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: mixd
+-- bus-metadata: 2
+-- version: 0.1.0
+
+$contract = require("actions.mix")
+$policy = require("policy.mix")
+$s = require("state.mix")
+$execute = require("execute.mix")
+$rows = $contract.discovery()
+$session_uid = uid()
+$state = nil
+if not is_reload_candidate() then
+  $state = $s.initialise()
+  timer_once(1, "remote-housekeeping")
+end
+
+on lifecycle.commit
+  $state = $s.initialise()
+  timer_once(1, "remote-housekeeping")
+end
+
+on timer.tick
+  if $event.args.tag == "remote-housekeeping" then
+    $state = $s.expire($state)
+    timer_once(1, "remote-housekeeping")
+  end
+end
+
+on worker.terminal
+  $state = $execute.terminal($state, $event.args.worker, $event.args.data)
+end
+
+fn refusal($error_code, $message, $hint = nil)
+  $body = {error_code: $error_code, message: $message}
+  if $hint != nil then $body.hint = $hint end
+  reply(10, json_encode($body))
+end
+
+fn forbidden($caller)
+  $hint = nil
+  if type($caller) == "map" and type($caller.service) == "string" and $policy.agent_client($caller) then
+    $hint = "Drive Dopus."
+  end
+  refusal("FORBIDDEN", "This action needs an authorised session client.", $hint)
+end
+
+fn note_call($state, $action, $kind, $code)
+  $key = $action .. "/" .. $code
+  $now = monotonic()
+  if ($state.refusals[$key] ?? -60) + 60 <= $now then
+    if $s.record($state, {op_id: uuid(), site_id: nil, action: $action, error_code: $code}, $kind) then
+      $state.refusals[$key] = monotonic()
+    end
+  end
+  return $state
+end
+
+fn known_action($id)
+  if type($id) == "string" and any($rows, fn($row) = $row.id == $id) then return $id end
+  return "unknown"
+end
+
+fn action_error($code)
+  $messages = {
+    ARGUMENT: "Invalid remote arguments.", HISTORY_DEGRADED: "Remote history storage is unavailable.",
+    STALE: "The site, session or challenge was superseded.", UNKNOWN_SCHEME: "The remote provider is not registered.",
+    DISCONNECTED: "The browse session has ended.", NOT_FOUND: "The remote record does not exist.",
+    NO_RESULT: "The requested result is no longer available.", CURSOR_EXPIRED: "The page cursor expired.",
+    BUSY: "The site or session is busy.", CONFLICT: "The request id is already in use.",
+    CHALLENGE_EXPIRED: "The trust question expired.", TRUST_INVALID: "The peer identity cannot be accepted.",
+    URL_CREDENTIALS: "Enter a host or SSH alias without URL credentials.",
+    SECRET_UNAVAILABLE: "The store cannot remove the site's credential.",
+    IO: "Remote state could not be saved."
+  }
+  refusal($code, $messages[$code] ?? "The remote operation could not be admitted.")
+end
+
+on remote.actions
+  if $event.headers.topic != nil or not $policy.allowed("actions", $event.caller, $session_uid) then
+    $state = note_call($state, "actions", "forbidden", "FORBIDDEN")
+    forbidden($event.caller)
+  elif not deep_eq($event.args, {}) then
+    $state = note_call($state, "actions", "refused", "ARGUMENT")
+    refusal("ARGUMENT", "Expected an empty action discovery request.")
+  else
+    reply(0, json_encode({actions: $rows}))
+  end
+end
+
+on remote.execute
+  $args = $event.args
+  if type($args) != "map" or len(keys($args)) != 2 or type($args.id) != "string" or type($args.params) != "map" then
+    $state = note_call($state, "unknown", "refused", "ARGUMENT")
+    refusal("ARGUMENT", "Expected id and params.")
+  elif $event.headers.topic != nil or not $policy.allowed($args.id, $event.caller, $session_uid) then
+    $state = note_call($state, known_action($args.id), "forbidden", "FORBIDDEN")
+    forbidden($event.caller)
+  else
+    $row = filter($rows, fn($row) = $row.id == $args.id)[0]
+    if $row == nil or $row.id == "history" then
+      $state = note_call($state, "unknown", "refused", "UNKNOWN_ACTION")
+      refusal("UNKNOWN_ACTION", "Unknown remote action.")
+    elif not $contract.matches_args($args.params, $row.schema, $row.schema["$" .. "defs"] ?? {}) then
+      $state = note_call($state, $row.id, "refused", "ARGUMENT")
+      refusal("ARGUMENT", "Invalid action arguments.")
+    elif $row.id == "queue.add" and byte_length(json_encode($args.params.entries)) > 262144 then
+      $state = note_call($state, $row.id, "refused", "ARGUMENT")
+      refusal("ARGUMENT", "The entries exceed the queue request budget.")
+    elif starts_with($row.id, "queue.") or $row.id == "overwrite.answer" then
+      $state = note_call($state, $row.id, "refused", "UNSUPPORTED")
+      refusal("UNSUPPORTED", $row.reason)
+    else
+      try
+        $result = $execute.dispatch($state, $row.id, $args.params, $event.caller.service, $event.headers.broker_connection)
+        $state = $result.state
+        if $result.error_code != nil then
+          action_error($result.error_code)
+        else
+          reply(0, json_encode($result.body))
+        end
+      catch $message, $error
+        $code = $error.code
+        if $code == nil or $code == "" then $code = "ARGUMENT" end
+        if $code != "HISTORY_DEGRADED" then $state = note_call($state, $row.id, "refused", $code) end
+        action_error($code)
+      end
+    end
+  end
+end
+
+on remote.history
+  $row = filter($rows, fn($row) = $row.id == "history")[0]
+  if $event.headers.topic != nil or not $policy.allowed("history", $event.caller, $session_uid) then
+    $state = note_call($state, "history", "forbidden", "FORBIDDEN")
+    forbidden($event.caller)
+  elif not $contract.matches_args($event.args, $row.schema, {}) then
+    $state = note_call($state, "history", "refused", "ARGUMENT")
+    refusal("ARGUMENT", "Invalid history filters.")
+  else
+    try
+      $page = remote_history_store($state.dir .. "/history", "query", $event.args)
+      reply(0, json_encode($page))
+    catch $message, $error
+      action_error($error.code)
+    end
+  end
+end
