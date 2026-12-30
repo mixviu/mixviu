@@ -128,7 +128,8 @@ async fn a_local_off_seat_explains_the_dropped_copy_only_to_the_author() -> Resu
     a.send("a", &change).await?;
     count(&a, "d", &id, 1).await?;
     fixture_chat(&a, local, false)?;
-    a.send("a", &line(&id, "local copy off")).await?;
+    let sent = line(&id, "local copy off");
+    a.send("a", &sent).await?;
     until(async || {
         Ok(a.lines("a", &id).await?[2]["copies"]["missing"]
             == json!([{"email":local,"state":"dropped","reason":chat_disabled_reason()}]))
@@ -138,6 +139,8 @@ async fn a_local_off_seat_explains_the_dropped_copy_only_to_the_author() -> Resu
     let remote = b.lines("b", &id).await?;
     assert_eq!(remote[2]["text"], "local copy off");
     assert!(remote[2]["copies"].is_null());
+    // The refusal is final: this copy did not arrive, so nothing is withdrawn.
+    assert_eq!(a.discard(&id, &sent).await?, "delivered");
     Ok(())
 }
 

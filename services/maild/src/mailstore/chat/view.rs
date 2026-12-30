@@ -527,7 +527,7 @@ impl SqliteMailStore {
                         "UPDATE mail_chat_attempts SET flight=NULL,reason='mayHaveArrived'
                          WHERE chat_id=?1 AND seq=?2 AND tries>0 AND reason IS NOT 'mayHaveArrived'
                          -- An earlier try can still arrive after a final refusal.
-                         AND NOT (tries=1 AND (reason IS 'tooLarge' OR reason IS 'gone' OR reason IS 'unavailable'))",params![id,seq]).map_err(sql)?!=0;
+                         AND NOT (tries=1 AND (reason IS 'tooLarge' OR reason IS 'gone' OR reason IS 'unavailable' OR reason IS 'chatDisabled'))",params![id,seq]).map_err(sql)?!=0;
                     if newly_uncertain {tx.tx().execute("INSERT OR IGNORE INTO mail_chat_withdrawals SELECT chat_id,seq,member_key FROM mail_chat_attempts WHERE chat_id=?1 AND seq=?2 AND reason='mayHaveArrived'",params![id,seq]).map_err(sql)?;}
                     let uncertain=tx.tx().query_row("SELECT EXISTS(SELECT 1 FROM mail_chat_attempts WHERE chat_id=?1 AND seq=?2 AND reason='mayHaveArrived')",params![id,seq],|r|r.get::<_,bool>(0)).map_err(sql)?;
                     if uncertain {Some("mayHaveArrived")}else if delivered || changed {Some("delivered")}else{
