@@ -298,14 +298,15 @@ fn scan($source,$file = "fixture.mix",$json = false,$prefix = [],$bound_port="",
   return $normal
 end
 
+-- `files` holds what was read, for scan_all() to compare.
 fn scan_files($root,$files)
-  $rows=[]
+  $rows=[]; $done=[]
   for $p in $files
-    $source=read_file(path_join($root,$p))
+    $source=read_file(path_join($root,$p)); push($done,$p)
     if ends_with($p,".json") and not re_match($source,'"widget"\s*:') then continue end
     for $r in scan($source,$p,ends_with($p,".json")); push($rows,$r); end
   end
-  return $rows
+  return {files:$done,rows:$rows}
 end
 
 -- Each file is scanned on its own and inventory() sorts the rows, so a large
@@ -315,7 +316,7 @@ end
 -- given, fails the check.
 fn scan_all($root,$files)
   $jobs=6; $script=script_path() ?? ""
-  if len($files)<$jobs*8 or not ends_with($script,"/scene_literals.mix") then return scan_files($root,$files) end
+  if len($files)<$jobs*8 or not ends_with($script,"/scene_literals.mix") then return scan_files($root,$files).rows end
   $parts=map(range(0,$jobs-1),fn($i)=[]); $n=0
   for $p in sort_by($files,fn($p)=stat(path_join($root,$p)).size)
     $at=$n%$jobs; $parts[$at]=push($parts[$at],$p); $n=$n+1
@@ -325,7 +326,7 @@ fn scan_all($root,$files)
   $results=run_parallel($specs,{max:$jobs}); $rows=[]
   for $i=0 to $jobs-1
     $r=$results[$i]
-    if not $r.ok then raise("SCENE_SCAN","scan process " .. to_string($i) .. " failed: " .. $r.stderr .. $r.stdout) end
+    if not $r.ok or $r.stdout_truncated then raise("SCENE_SCAN","scan process " .. to_string($i) .. " failed: " .. ($r.error ?? "") .. " " .. $r.stderr) end
     $reply=json_parse($r.stdout)
     if not deep_eq($reply.files,$parts[$i]) then raise("SCENE_SCAN","scan process " .. to_string($i) .. " read other files than it was given") end
     $rows=concat($rows,$reply.rows)
@@ -412,8 +413,7 @@ fn main($argv,$root=".")
   $mode=$argv[0] ?? ""
   -- For scan_all() only: the files on stdin, their rows on stdout.
   if $mode=="--scan-files" and len($argv)==2 then
-    $files=json_parse(read_stdin())
-    print(json_encode({files:$files,rows:scan_files($argv[1],$files)})); return 0
+    print(json_encode(scan_files($argv[1],json_parse(read_stdin())))); return 0
   end
   if len($argv)!=1 or not contains(["--check","--report","--baseline"],$mode) then eprint("Usage: mix tools/ci/scene_literals.mix --check|--report|--baseline"); return 2 end
   $rows=inventory($root,load_data(path_join($root,"tools/ci/scene-literals.conf.mix")).allow)

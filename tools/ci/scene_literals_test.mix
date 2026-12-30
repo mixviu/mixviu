@@ -150,7 +150,7 @@ try
   verify(len($split)>100 and deep_eq($split,json_parse(json_encode($alone))),"several processes find what one finds")
   write_file($temp .. "/apps/a/part7.mix",'root:{widget:"row",gap:7]')
   $r=many()
-  verify($r.exit_code==1 and contains($r.stderr,"apps/a/part7.mix"),"a file that can't be read as a scene fails the scan and is named")
+  verify($r.exit_code==1 and contains($r.stderr,"scan process") and contains($r.stderr,"apps/a/part7.mix"),"several processes ran, and a file that can't be read as a scene fails the scan and is named")
 finally
   remove_dir($temp)
 end
