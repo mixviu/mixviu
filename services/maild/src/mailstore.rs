@@ -1676,6 +1676,7 @@ pub struct SqliteMailStore {
     delivery_results: Option<String>,
     pub(crate) max_message_size: usize,
     push: Arc<std::sync::RwLock<Option<crate::jmap::StateChannels>>>,
+    item_states: Arc<std::sync::RwLock<std::collections::HashMap<SetId, (u64, i64)>>>,
     pub(crate) groups: Arc<crate::jmap::chat::Queues>,
     files: Arc<arc_swap::ArcSwapOption<crate::files::Files>>,
 }
@@ -1763,6 +1764,7 @@ impl SqliteMailStore {
         delivery: bool,
         chat: chat::ChatChanges,
     ) {
+        self.remember_item_states(account_id_to_setid(account), after.0, chat.state.unwrap_or(0));
         let push = self.push.read().unwrap_or_else(|error| {
             self.push.clear_poison();
             crate::jmap::recover_push_lock("SqliteMailStore::push", error)
@@ -2018,6 +2020,7 @@ impl SqliteMailStore {
             delivery_results: None,
             max_message_size: 25 * 1024 * 1024,
             push: Arc::default(),
+            item_states: Arc::default(),
             groups: Arc::default(),
             files: Arc::default(),
         }
@@ -2036,6 +2039,7 @@ impl SqliteMailStore {
             delivery_results: Some(results),
             max_message_size: self.max_message_size,
             push: Arc::clone(&self.push),
+            item_states: Arc::clone(&self.item_states),
             groups: self.groups.clone(),
             files: Arc::clone(&self.files),
         }

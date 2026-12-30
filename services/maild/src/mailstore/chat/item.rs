@@ -60,6 +60,19 @@ pub(crate) struct PastItems {
 }
 
 impl SqliteMailStore {
+    pub(in crate::mailstore) fn remember_item_states(&self, set: SetId, email: u64, chat: i64) {
+        let mut states = self.item_states.write().unwrap_or_else(|e| e.into_inner());
+        let (last_email, last_chat) = states.entry(set).or_default();
+        *last_email = (*last_email).max(email);
+        *last_chat = (*last_chat).max(chat);
+    }
+
+    pub(crate) fn item_push_states(&self, account: AccountId) -> PastItems {
+        let states = self.item_states.read().unwrap_or_else(|e| e.into_inner());
+        let (email_state, chat_state) = states.get(&account_id_to_setid(account)).copied().unwrap_or_default();
+        PastItems { email_state, chat_state, ..Default::default() }
+    }
+
     pub(crate) fn item_chat_state(&self, account: AccountId) -> Result<i64> {
         let set = account_id_to_setid(account);
         match self.mds.with_set_read(&set, |db| {
@@ -92,7 +105,11 @@ impl SqliteMailStore {
         });
         match page {
             Err(mds::Error::SetNotFound(_)) => Ok(PastItems::default()),
-            result => Ok(result?),
+            result => {
+                let page = result?;
+                self.remember_item_states(set, page.email_state, page.chat_state);
+                Ok(page)
+            }
         }
     }
 }

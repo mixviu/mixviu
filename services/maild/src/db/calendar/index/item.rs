@@ -20,9 +20,10 @@ pub(crate) fn event_window(
     conn: &Connection,
     account: i32,
     people: &str,
+    events: bool,
 ) -> Result<EventWindow> {
     let range = window(conn, account)?;
-    let limited = conn.query_row(
+    let limited = events && conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM calendar_item_index i JOIN calendar_events e ON e.id=i.event_id
          WHERE e.account_id=?1 AND i.generation=?2 AND i.expansion IN ('limit','unsupportedRule','unknownZone')
          AND (?3='[]' OR EXISTS(SELECT 1 FROM calendar_item_person p
@@ -239,7 +240,7 @@ fn combined_list_seeks_each_side_of_a_long_series() {
         Some(std::time::Instant::now() + std::time::Duration::from_secs(2)),
     );
     super::write_prepared(&conn, 1, "cal", "series", &range, built).unwrap();
-    let scope = event_window(&conn, 1, "[]").unwrap();
+    let scope = event_window(&conn, 1, "[]", true).unwrap();
     let same_day = range.before - 24 * 3600;
     let now = (same_day + 1800) * 1000 + 500;
     let ahead = event_page(&conn, 1, &scope, "[]", now, true, (None, 2)).unwrap();

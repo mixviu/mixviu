@@ -50,6 +50,11 @@ async fn combined_query_keeps_accounts_separate_and_uses_the_chat_push_token() {
     let mut push = f.push.subscribe_types(b, true).unwrap();
     let shared = f.send(a, first(&[BOB, C])).await["chatId"].clone();
     let alice_only = f.send(a, first(&[D, E])).await["chatId"].clone();
+    let inbox = f.mailbox(b, "Inbox", Some("\\Inbox"));
+    let raw = compose(&f.account(a), &f.account(b), "An update", "See you tomorrow.", &[]).unwrap();
+    let blob = f.store.put_blob(&raw).unwrap();
+    let mail = f.store.append_emails(b, inbox, vec![import(blob, &parse(&raw).unwrap(), 1)])
+        .unwrap()[0].0.0.to_string();
     let start = (datetime::Utc::now() + datetime::Duration::hours(1))
         .format("%Y-%m-%dT%H:%M:%S").to_string();
     let mut event_ids = Vec::new();
@@ -78,8 +83,9 @@ async fn combined_query_keeps_accounts_separate_and_uses_the_chat_push_token() {
     assert_eq!(alice["ahead"]["rows"][0]["id"], event_ids[0]);
     assert_eq!(bob["ahead"]["rows"][0]["id"], event_ids[1]);
     assert!(alice["past"]["rows"].as_array().unwrap().iter().any(|row| row["id"] == alice_only));
-    assert_eq!(bob["past"]["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(bob["past"]["rows"].as_array().unwrap().len(), 2);
     assert_eq!(bob["past"]["rows"][0]["id"], shared);
+    assert_eq!(bob["past"]["rows"][1]["id"], mail);
     let mut last = None;
     while let Ok(frame) = push.try_recv() {
         if let Some(chat) = frame.changed.get("Chat") {
@@ -87,6 +93,36 @@ async fn combined_query_keeps_accounts_separate_and_uses_the_chat_push_token() {
         }
     }
     assert_eq!(bob["states"]["Chat"], last.unwrap());
+    println!("ITEM_EXAMPLE {bob}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn combined_ahead_reads_no_mail_set_even_for_its_push_tokens() {
+    let f = Fixture::new().await;
+    let [a, _, _, _, _, _] = f.six();
+    let inbox = f.mailbox(a, "Inbox", Some("\\Inbox"));
+    let raw = compose(&f.account(a), &f.account(a), "An update", "Body", &[]).unwrap();
+    let blob = f.store.put_blob(&raw).unwrap();
+    f.store.append_emails(a, inbox, vec![import(blob, &parse(&raw).unwrap(), 1)]).unwrap();
+    let email = f.store.email_state(a).unwrap().to_string();
+    let store = f.store.clone();
+    let (locked, started) = tokio::sync::oneshot::channel();
+    let (release, wait) = std::sync::mpsc::channel();
+    let held = tokio::task::spawn_blocking(move || {
+        store.mds().with_set_read(&account_id_to_setid(a), |_| {
+            locked.send(()).unwrap();
+            wait.recv_timeout(Duration::from_secs(5)).unwrap();
+            Ok(())
+        }).unwrap();
+    });
+    started.await.unwrap();
+    let reply = tokio::time::timeout(
+        Duration::from_secs(1),
+        crate::jmap::item::query(&f.db, &f.store, a, json!({"sides":["ahead"]})),
+    ).await;
+    release.send(()).unwrap();
+    held.await.unwrap();
+    assert_eq!(reply.unwrap().unwrap()["states"]["Email"], email);
 }
 
 #[tokio::test]

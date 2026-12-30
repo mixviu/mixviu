@@ -649,9 +649,12 @@ impl SqliteMailStore {
         for set in self.mds.list_sets()? {
             if let Err(err) = self.upgrade_chats_of(&set).and_then(|()| {
                 self.mds.with_set_read(&set, |db| {
+                    let (email, _) = Self::mail_states_at(db, &set)?;
                     if !has_schema(db)? {
+                        self.remember_item_states(set, email, 0);
                         return Ok(());
                     }
+                    self.remember_item_states(set, email, view::chat_revision(db)?);
                     let mut stmt = db
                         .prepare(
                             "SELECT DISTINCT json_extract(i.sender,'$.account'),i.chat_id

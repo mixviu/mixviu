@@ -159,8 +159,8 @@ impl Query {
             return Err(invalid("Account unavailable", "Use the accountId from your signed-in session"));
         }
         let limit = input.limit.unwrap_or(50);
-        if !(1..=MAX_ROWS).contains(&limit) {
-            return Err(invalid("Limit out of range", "Use a limit from 1 to 200"));
+        if limit > MAX_ROWS {
+            return Err(invalid("Limit out of range", "Use a limit of 200 or less"));
         }
         let filter = input.filter.checked()?;
         if let Some(token) = input.cursor {
@@ -236,7 +236,9 @@ fn read_accounts(
 ) -> Result<AccountPage> {
     let account = query.account;
     let person = serde_json::to_string(&query.filter.person)?;
-    let window = calendar::event_window(conn, account, &person)?;
+    let ahead_events = query.ahead && query.filter.shows(Kind::Event);
+    let past_events = query.past && query.filter.past_events();
+    let window = calendar::event_window(conn, account, &person, ahead_events || past_events)?;
     let cursor = query.last.as_ref().map(SortKey::parts);
     let take = query.limit + 1;
     let (held, held_total) = if query.ahead && query.filter.shows(Kind::Mail) {
@@ -249,8 +251,8 @@ fn read_accounts(
         enabled.then(|| calendar::event_page(conn, account, &window, &person,
             query.now, ahead, (cursor, take))).transpose()
     };
-    let ahead = events(query.ahead && query.filter.shows(Kind::Event), true)?;
-    let past = events(query.past && query.filter.past_events(), false)?;
+    let ahead = events(ahead_events, true)?;
+    let past = events(past_events, false)?;
     let past_chats = super::chat::item::scope(conn, account, &query.filter.person,
         query.filter.text.as_deref(), query.past && query.filter.shows(Kind::Chat))?;
     let held_ids = if query.past && query.filter.shows(Kind::Mail) {
@@ -328,7 +330,10 @@ fn page(query: &Query, side: Side, mut rows: Vec<Row>, total: i64) -> Result<Val
         Side::Ahead => a.key.cmp(&b.key),
         Side::Past => b.key.cmp(&a.key),
     });
-    let cursor = if rows.len() > query.limit {
+    let cursor = if query.limit == 0 {
+        rows.clear();
+        None
+    } else if rows.len() > query.limit {
         rows.truncate(query.limit);
         let last = rows.last().context("item page is empty")?.key.clone();
         Some(URL_SAFE_NO_PAD.encode(serde_json::to_vec(&Cursor {
@@ -399,18 +404,24 @@ pub(super) async fn query(
         let (mut ahead, ahead_total) = event_rows(accounts.ahead, &mut limited);
         ahead.extend(accounts.held.into_iter().map(held_value));
         let (mut past, past_total) = event_rows(accounts.past, &mut limited);
-        let mail = mailstore.item_past(account, &PastFilter {
-            mail: query.past && query.filter.shows(Kind::Mail),
-            chat: query.past && query.filter.shows(Kind::Chat),
-            people: &accounts.past_chats.addresses,
-            peer_keys: &accounts.past_chats.peers,
-            groups: &accounts.past_chats.groups,
-            group_text_hits: &accounts.past_chats.group_text_hits,
-            held: &accounts.held_ids,
-            text: query.filter.text.as_deref(),
-            cursor: query.last.as_ref().map(SortKey::parts),
-            take: query.limit+1,
-        })?;
+        let include_mail = query.past && query.filter.shows(Kind::Mail);
+        let include_chat = query.past && query.filter.shows(Kind::Chat);
+        let mail = if include_mail || include_chat {
+            mailstore.item_past(account, &PastFilter {
+                mail: include_mail,
+                chat: include_chat,
+                people: &accounts.past_chats.addresses,
+                peer_keys: &accounts.past_chats.peers,
+                groups: &accounts.past_chats.groups,
+                group_text_hits: &accounts.past_chats.group_text_hits,
+                held: &accounts.held_ids,
+                text: query.filter.text.as_deref(),
+                cursor: query.last.as_ref().map(SortKey::parts),
+                take: query.limit+1,
+            })?
+        } else {
+            mailstore.item_push_states(account)
+        };
         let (email_state, chat_state, mail_total) = (mail.email_state, mail.chat_state, mail.total);
         past.extend(past_rows(&conn, account, &mailstore, mail)?);
         let mut reply = json!({
