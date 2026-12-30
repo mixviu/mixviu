@@ -56,18 +56,21 @@ fn forget_capture($root,$path)
     catch $message end
   end
 end
+-- Captures, and the previews kept for a drop or left by a crash: the newest
+-- twenty of each, for a week.
 fn prune($root)
-  $files=[]
-  for $name in ls($root)
-    $p=path_join($root,$name)
-    if raw_capture($root,$p) then
-      $m=stat($p,{follow_symlinks:false})
-      if $m.is_file and not $m.is_symlink then push($files,{path:$p,mtime:$m.mtime}) end
+  for $prefix in ["capture-","preview-"]
+    $files=[]
+    for $name in ls($root)
+      if starts_with($name,$prefix) and ends_with($name,".png") then
+        $p=path_join($root,$name);$m=stat($p,{follow_symlinks:false})
+        if $m.is_file and not $m.is_symlink then push($files,{path:$p,mtime:$m.mtime}) end
+      end
     end
-  end
-  $files=reverse(sort_by($files,fn($f)=$f.mtime))
-  for $i=0 to len($files)-1
-    if $i>=20 or $files[$i].mtime<time()-604800 then forget_capture($root,$files[$i].path) end
+    $files=reverse(sort_by($files,fn($f)=$f.mtime))
+    for $i=0 to len($files)-1
+      if $i>=20 or $files[$i].mtime<time()-604800 then try remove($files[$i].path) catch $message end end
+    end
   end
 end
 fn recent($state,$limit)

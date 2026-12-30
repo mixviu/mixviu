@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 0.1.0
 $frame=require("../../libraries/viu/mix/gold-frame.mix")
-$registry=require("registry.mix")
+$registry=require("registry.mix");$states=require("state.mix")
 fn combo($id,$label,$choices,$labels,$width,$enabled)
   return {id:$id,kind:"combo",label:$label,initial:$choices[0],properties:{choices:$choices,choice_labels:$labels,width:$width,native:true,enabled:$enabled}}
 end
@@ -53,6 +53,10 @@ fn render($s)
     $item=delete($registry.item($s,$id,false),"icon")
     if $id=="file.copy" then $item.label="Copy" end
     push($files,$item)
+  end
+  if $has then
+    $drag=$states.drag_file($s);$label="Drag the picture to another app"
+    push($files,{id:"file.drag",label:$label,icon:"grip-horizontal",icon_only:true,enabled:$drag!=nil and $editable and not $s.busy and not $s.quitting,drag_paths:if $drag==nil then [] else [$drag] end})
   end
   $window_choices=[];$window_labels={}
   for $w in $s.windows

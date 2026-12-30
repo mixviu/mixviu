@@ -653,6 +653,9 @@ impl Widget {
         }) {
             return Err("control context must be a string of 1 to 128 bytes".into());
         }
+        if self.kind == "button" {
+            crate::drag_paths::validate(self.properties.get("drag_paths"))?;
+        }
         if self.kind == "network-map" {
             return crate::network_map::validate(value);
         }
@@ -2149,6 +2152,7 @@ impl Widgets {
                 } else {
                     ui.add(widget.push_button())
                 };
+                let r = crate::drag_paths::button(r, &widget.properties);
                 let r = if let Some(tip) = widget.properties["tooltip"].as_str() {
                     let shortcut = widget.properties["shortcut"]
                         .as_str()

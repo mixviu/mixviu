@@ -13,8 +13,8 @@ fn completed($s,$d,$service)
     $s.rendering=false
     if $d.rc==0 and $d.body.rc==0 then
       if $s.handle==$s.render_handle and $s.revision==$s.render_revision then
-        if $s.preview!=nil then try remove($s.preview) catch $m end end
-        $s.preview=$d.body.path
+        $s=$states.retire_preview($s)
+        $s.preview=$d.body.path;$s.preview_revision=$s.revision
       else try remove($d.body.path) catch $m end end
     end
     if $s.handle!=nil and $s.revision!=$s.render_revision then $s=$op.render($s) end
@@ -28,6 +28,7 @@ fn completed($s,$d,$service)
     if contains(["capture","open"],$out.op) then
       $s=$states.replace_document($s,$out.handle,$out.document,$out.path,if $out.op=="capture" then $out.metadata else nil end,if $out.op=="capture" then $out.path else nil end,$out.preview)
       $s.revision=($s.revision ?? 0)+1
+      $s.preview_revision=$s.revision
       $s.status=if $out.op=="capture" then "Screenshot ready" else "Ready" end
     elif $out.op=="export" then
       $doc=viu_document("saved",{handle:$s.handle});$s.document=$doc.document
@@ -104,7 +105,9 @@ end
 fn intent($s,$a)
   $s.origin=if $a.id=="gold-menu" then $a.value.origin ?? "menu" else "ui" end
   try
-    if $a.action=="command" then $r=$op.execute($s,$a.value.command,nil,false);$s=$r.state
+    -- The drag handle is not an action: a click only says what it is for.
+    if $a.action=="command" and $a.value.command=="file.drag" then $s.status="Drag this handle onto another app to give it the picture"
+    elif $a.action=="command" then $r=$op.execute($s,$a.value.command,nil,false);$s=$r.state
     elif $a.id=="preview" then $s=canvas($s,$a)
     elif $a.id=="macros" then $s.ui.macros_open=false
     elif $a.id=="dialog" then
@@ -124,6 +127,13 @@ fn intent($s,$a)
   catch $message
     $s.status=$message
   end
+  return $s
+end
+fn drag_ended($s,$a)
+  if $a.result=="dropped" then
+    for $path in $a.paths $s.dragged=push($s.dragged,$path) end
+    $s.status="Picture dropped"
+  else $s.status="Drag cancelled" end
   return $s
 end
 fn key($s,$a)
