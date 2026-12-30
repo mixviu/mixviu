@@ -291,7 +291,7 @@ impl AutofocusEvents {
         } else if edge
             && matches!(
                 body["kind"].as_str(),
-                Some("click" | "submit" | "context" | "change")
+                Some("click" | "submit" | "context")
             )
         {
             let now = Instant::now();
