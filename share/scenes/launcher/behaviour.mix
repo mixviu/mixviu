@@ -38,15 +38,7 @@ end
 
 fn set_open($open)
   if $open != $state.open then new_series() end
-  $closed = $state.open and not $open
   $state.open = $open
-  -- The next search starts empty: typed text would go behind the old one.
-  -- A late close must not take the search that came with a new opening.
-  if $closed and not $state.asked and $state.query != "" then
-    $state.query = ""
-    $state.selected = ""
-    publish_view()
-  end
 end
 
 -- What was lost before a gap can be a new icon theme, a program or the opening
@@ -608,7 +600,14 @@ on scenes.changed
   $open = $r.popup_event($ctx, $event)
   if $open == nil then return end
   $opened = $open and not $state.open
+  $closed = $state.open and not $open
   set_open($open)
+  -- The next search starts empty: typed text would go behind the old one.
+  -- A late close must not take the search that came with a new opening.
+  if $closed and not $state.asked and $state.query != "" then
+    $state.query = ""
+    publish_view()
+  end
   if $opened then schedule() end
 end
 on releases.changed
