@@ -4902,7 +4902,10 @@ mod idle_tests {
         }
         assert!(receive.try_recv().is_err());
         paint_bar(&mut bar, true, false);
-        assert!(matches!(receive.try_recv().unwrap(), Outgoing::Register(..)));
+        assert!(matches!(
+            receive.try_recv().unwrap(),
+            Outgoing::Register(..)
+        ));
         assert!(matches!(
             receive.try_recv().unwrap(),
             Outgoing::PanelKeyboard(key, None) if key == top
@@ -4944,7 +4947,10 @@ mod idle_tests {
             let (mut bar, mut receive) = bar_with_calendar();
             page_hold(&mut bar.state.lock().unwrap(), json!({"held":false}));
             paint_bar(&mut bar, false, agent);
-            assert!(matches!(receive.try_recv().unwrap(), Outgoing::Register(..)));
+            assert!(matches!(
+                receive.try_recv().unwrap(),
+                Outgoing::Register(..)
+            ));
             assert!(receive.try_recv().is_err());
             paint_bar(&mut bar, true, agent);
             assert!(receive.try_recv().is_err());
@@ -4962,7 +4968,10 @@ mod idle_tests {
             assert!(state.page_keyboard_returns.is_empty());
         }
         paint_bar(&mut bar, true, false);
-        assert!(matches!(receive.try_recv().unwrap(), Outgoing::Register(..)));
+        assert!(matches!(
+            receive.try_recv().unwrap(),
+            Outgoing::Register(..)
+        ));
         assert!(receive.try_recv().is_err());
     }
 
