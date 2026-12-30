@@ -100,9 +100,13 @@ impl Bar {
         let _ = toolkit::drive::logic(&self.ctx);
         let mut calls = Vec::new();
         while let Ok(message) = self.receive.try_recv() {
+            if let Outgoing::SceneInput(citizen, _, body, input, panel) = &message {
+                self.program.state.lock().unwrap().autofocus_events.note(citizen, input, body, panel.is_some());
+            }
             match message {
+                // A key supplied by this fixture must never be classified as Bus input.
                 Outgoing::Fire(service, command, args)
-                | Outgoing::SceneInput(service, command, args, "physical" | "bus") => {
+                | Outgoing::SceneInput(service, command, args, "physical", _) => {
                     calls.push((service, command, args))
                 }
                 Outgoing::Mode(output, edge, mode) => self.program.state.lock().unwrap().input(
@@ -110,6 +114,9 @@ impl Bar {
                     &edge,
                     PanelInput::SetMode(PanelMode::parse(&mode).unwrap()),
                 ),
+                Outgoing::SceneInput(service, command, args, "bus", ..) => {
+                    calls.push((service, command, args))
+                }
                 _ => panic!("unexpected outgoing message"),
             }
         }

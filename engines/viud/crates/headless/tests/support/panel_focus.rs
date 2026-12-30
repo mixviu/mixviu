@@ -384,6 +384,7 @@ fn sibling_touch_up_emulating_a_click_does_not_transfer() {
     fixture.report_bottom(&reporter);
     let _left = fixture.map_left();
     fixture.report_left(&reporter);
+    expect_fixture_ack(&fixture.process, b"t", "pointer-mode tap with a deferred press");
     let buttons = fixture.bottom.state.pointer_buttons;
     for action in [b't', b'e'] {
         let [y0, y1] = 700u16.to_le_bytes();

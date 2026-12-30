@@ -285,10 +285,10 @@ const AUTOFOCUS_EVENT_AGE: Duration = Duration::from_secs(3);
 struct AutofocusEvents(BTreeMap<String, Instant>);
 
 impl AutofocusEvents {
-    fn note(&mut self, ctx: &egui::Context, citizen: &str, event: &Value, edge: bool) {
-        if toolkit::drive::input_request(ctx).is_some() || toolkit::layer::other_seat_input(ctx) {
+    fn note(&mut self, citizen: &str, input: &str, body: &Value, edge: bool) {
+        if input == "bus" {
             self.0.remove(citizen);
-        } else if edge && matches!(event["kind"].as_str(), Some("click" | "submit" | "context")) {
+        } else if edge && matches!(body["kind"].as_str(), Some("click" | "submit" | "context" | "change")) {
             let now = Instant::now();
             self.0.retain(|_, deadline| *deadline > now);
             self.0.insert(citizen.into(), now + AUTOFOCUS_EVENT_AGE);
@@ -978,7 +978,13 @@ enum Outgoing {
     #[cfg(test)]
     Checkpoint(tokio::sync::oneshot::Sender<()>),
     Fire(String, String, Value),
-    SceneInput(String, String, Value, &'static str),
+    SceneInput(
+        String,
+        String,
+        Value,
+        &'static str,
+        Option<(String, String)>,
+    ),
     Register(String, String),
     PanelKeyboard(Key, Option<u64>),
     #[cfg(test)]
@@ -988,14 +994,26 @@ enum Outgoing {
 }
 
 // Classify at the event's egui pass, before the Bus task drains the channel.
-fn scene_input(ctx: &egui::Context, to: &str, command: &str, body: Value) -> Outgoing {
+fn scene_input(
+    ctx: &egui::Context,
+    to: &str,
+    command: &str,
+    body: Value,
+    panel: Option<(&str, &str)>,
+) -> Outgoing {
     let input =
         if toolkit::drive::input_request(ctx).is_some() || toolkit::layer::other_seat_input(ctx) {
             "bus"
         } else {
             "physical"
         };
-    Outgoing::SceneInput(to.into(), command.into(), body, input)
+    Outgoing::SceneInput(
+        to.into(),
+        command.into(),
+        body,
+        input,
+        panel.map(|(output, edge)| (output.into(), edge.into())),
+    )
 }
 
 #[test]
@@ -1006,8 +1024,9 @@ fn scene_input_follows_the_pass_that_clicked_the_button() {
     for frame in 0..12 {
         ctx.run_ui(egui::RawInput::default(), |ui| {
             if ui.button("Choose").clicked() {
-                let event = scene_input(ui.ctx(), "scene", "choose", json!({}));
-                assert!(matches!(event, Outgoing::SceneInput(_, _, _, "bus")));
+                let event =
+                    scene_input(ui.ctx(), "scene", "choose", json!({}), Some(("out", "top")));
+                assert!(matches!(event, Outgoing::SceneInput(_, _, _, "bus", _)));
                 clicked = true;
             }
         })
@@ -1019,8 +1038,11 @@ fn scene_input_follows_the_pass_that_clicked_the_button() {
         }
     }
     assert!(clicked);
-    let event = scene_input(&ctx, "scene", "choose", json!({}));
-    assert!(matches!(event, Outgoing::SceneInput(_, _, _, "physical")));
+    let event = scene_input(&ctx, "scene", "choose", json!({}), Some(("out", "top")));
+    assert!(matches!(
+        event,
+        Outgoing::SceneInput(_, _, _, "physical", _)
+    ));
 }
 
 struct Program {
@@ -1667,9 +1689,14 @@ impl LayerProgram for Program {
                 continue;
             }
             if let Some((to, command, mut body)) = view::event_of(&message) {
-                self.state.lock().unwrap().autofocus_events.note(ui.ctx(), to, &body, true);
                 stamp_output(&mut body, &self.state.lock().unwrap(), &output);
-                let _ = self.send.send(scene_input(ui.ctx(), to, command, body));
+                let _ = self.send.send(scene_input(
+                    ui.ctx(),
+                    to,
+                    command,
+                    body,
+                    Some((&output, &self.edge)),
+                ));
             }
             if matches!(message, SceneMessage::EscapeEdge) {
                 let close = self
@@ -2928,7 +2955,8 @@ async fn worker_connected(
                     #[cfg(test)]
                     Outgoing::Checkpoint(checkpoint)=>{outgoing_checkpoints.push(checkpoint);}
                     Outgoing::Fire(to,command,body)=>{let _=client.send(&to,&command,body).await;}
-                    Outgoing::SceneInput(to,command,body,input)=>{
+                    Outgoing::SceneInput(to,command,body,input,panel)=>{
+                        state.lock().unwrap().autofocus_events.note(&to, input, &body, panel.is_some());
                         let headers = BTreeMap::from([("viu_input".into(), input.into())]);
                         let _ = client.send_with_headers(&to, &command, &headers, &body.to_string()).await;
                     }

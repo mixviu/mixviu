@@ -461,6 +461,12 @@ pub fn install(
                     return Ok(PostAction::Continue);
                 }
                 #[cfg(feature = "test-support")]
+                b't' => {
+                    state.inner.touch.tool_mode = world::seat::gesture::touch::TouchMode::Pointer;
+                    let _ = socket.send(b"t");
+                    return Ok(PostAction::Continue);
+                }
+                #[cfg(feature = "test-support")]
                 b'w' => {
                     decor::window::install_focus_policy(decor::window::FocusPolicy {
                         follows: false,
