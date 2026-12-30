@@ -399,9 +399,9 @@ async fn claiming_more_fds_than_buffered_is_an_error() {
 }
 
 /// Connects to the bus at `path` and sends it `bytes` as they are. Returns once the bus has dealt
-/// with them, whether it passed them on or hung up.
+/// with them, whether it passed them on or hung up. The result is what the bus said.
 #[cfg(unix)]
-fn send_as_is(path: &str, bytes: &[u8]) {
+fn send_as_is(path: &str, bytes: &[u8]) -> String {
     use std::{
         io::{ErrorKind, Read, Write},
         os::unix::net::UnixStream,
@@ -427,8 +427,16 @@ fn send_as_is(path: &str, bytes: &[u8]) {
         .set_read_timeout(Some(Duration::from_secs(10)))
         .unwrap();
     socket
-        .write_all(b"\0AUTH EXTERNAL\r\nDATA\r\nBEGIN\r\n")
+        .write_all(b"\0AUTH EXTERNAL\r\nDATA\r\n")
         .unwrap();
+    // The answer is `DATA` and then `OK` with the id of the bus, a line each.
+    let mut answer = Vec::new();
+    while answer.iter().filter(|byte| **byte == b'\n').count() < 2 {
+        let mut byte = [0];
+        socket.read_exact(&mut byte).unwrap();
+        answer.push(byte[0]);
+    }
+    socket.write_all(b"BEGIN\r\n").unwrap();
     socket.write_all(hello.data().bytes()).unwrap();
     // These fail if the bus hangs up meanwhile, as it may.
     let _ = socket.write_all(bytes);
@@ -438,12 +446,14 @@ fn send_as_is(path: &str, bytes: &[u8]) {
     let mut chunk = [0; 4096];
     while !input.windows(mark.len()).any(|w| w == mark.as_bytes()) {
         match socket.read(&mut chunk) {
-            Ok(0) => return,
+            Ok(0) => break,
             Ok(len) => input.extend(&chunk[..len]),
-            Err(e) if e.kind() == ErrorKind::ConnectionReset => return,
+            Err(e) if e.kind() == ErrorKind::ConnectionReset => break,
             Err(e) => panic!("no word from the bus: {e}"),
         }
     }
+    answer.extend(input);
+    String::from_utf8_lossy(&answer).into_owned()
 }
 
 /// Sends a connection on the bus at `address` one odd message after another, each from a program of
@@ -500,6 +510,7 @@ async fn assert_connection_survives(address: &str) {
     cases.push(("array of an untyped variant".into(), Box::new(untyped)));
 
     let mut passed_on = Vec::new();
+    let mut answers = Vec::new();
     for (case, extra) in cases {
         let bytes = call(Endian::Little, 1, |m| {
             m.field(6, "s");
@@ -507,9 +518,10 @@ async fn assert_connection_survives(address: &str) {
             extra(m);
         });
         let path = path.to_owned();
-        tokio::task::spawn_blocking(move || send_as_is(&path, &bytes))
+        let answer = tokio::task::spawn_blocking(move || send_as_is(&path, &bytes))
             .await
             .unwrap();
+        answers.push((case.clone(), answer));
 
         let bus = Some("org.freedesktop.DBus");
         let reply = connection.call_method(bus, "/org/freedesktop/DBus", bus, "GetId", &());
@@ -533,7 +545,11 @@ async fn assert_connection_survives(address: &str) {
     eprintln!("received: {passed_on:?}");
     // Without these, the messages never came near the connection.
     for case in ["1 variants", "2 variants", "50 variants"] {
-        assert!(passed_on.iter().any(|p| p == case), "{case} did not arrive");
+        let answer = answers.iter().find(|(name, _)| name == case);
+        assert!(
+            passed_on.iter().any(|p| p == case),
+            "{case} did not arrive: {answer:?}"
+        );
     }
 }
 
