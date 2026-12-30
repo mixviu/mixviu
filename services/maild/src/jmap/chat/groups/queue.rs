@@ -508,7 +508,7 @@ impl Home {
             let Some(r)=rows.next().map_err(sql)? else{return Ok(None)};
             let seq=r.get(1).map_err(sql)?;
             Ok(Some(Parcel{
-                chat:Chat{id:id.clone(),topic:r.get(0).map_err(sql)?,peer_key:r.get(8).map_err(sql)?},
+                chat:Chat{id:id.clone(),topic:r.get(0).map_err(sql)?,peer_key:r.get(8).map_err(sql)?,addresses:Default::default()},
                 seq,actor:serde_json::from_str(&r.get::<_,String>(2).map_err(sql)?).map_err(sql)?,
                 sent:r.get(3).map_err(sql)?,revision:r.get(4).map_err(sql)?,
                 event:r.get::<_,Option<String>>(5).map_err(sql)?.as_deref().map(serde_json::from_str).transpose().map_err(sql)?,

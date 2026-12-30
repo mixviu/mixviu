@@ -312,14 +312,15 @@ impl Home {
         };
         let request: Request =
             serde_json::from_value(value.clone()).map_err(|_| Refusal::Recipient)?;
-        let (text, topic, line, files) = match request {
+        let (text, topic, line, files, from) = match request {
             Request::Existing(a) => (
                 a.text,
                 existing.as_ref().ok_or(Refusal::Recipient)?.topic.clone(),
                 a.line_id,
                 a.files,
+                None,
             ),
-            Request::Start(a) => (a.text, a.topic, a.line_id, a.files),
+            Request::Start(a) => (a.text, a.topic, a.line_id, a.files, a.from),
         };
         if !files.is_null() && files != json!([]) {
             return Err(Refusal::RemoteFiles.into());
@@ -331,6 +332,11 @@ impl Home {
         email::header_value(&topic).map_err(|_| Refusal::Recipient)?;
         let line = line.to_string();
         let sender = member(&*self.conn()?, "id", account)?.ok_or(Refusal::Recipient)?;
+        // Between machines a chat has mailbox addresses only. Never fall back to
+        // the mailbox when the line asked to go out from an alias.
+        if from.is_some_and(|from| !address_spellings(&from).contains(&sender.address)) {
+            return Err(Refusal::Recipient.into());
+        }
         let peer = if let Some(chat) = &existing {
             let (name, answer): (Option<String>, Option<String>) = self.conn()?.query_row(
                 "SELECT name,last_answer FROM chat_people WHERE full_key=?1",
@@ -378,6 +384,7 @@ impl Home {
             },
             peer_key: peer.key.clone(),
             topic,
+            addresses: Default::default(),
         });
         let raw = compose(&sender, &remote_member(&peer), &chat.topic, &text, &[])?;
         let now = now_ms();
