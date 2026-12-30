@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
-//! recorder: the screen-capture session. Ties the capture registry to the
-//! compositor: the overlay UIs, the region and window capture modes, the
-//! per-frame projection of the capture region, and video encoding.
-
-#[macro_use]
-extern crate model;
+//! recorder: the overlay-free recording core behind `comp.record.*` ([`bus`])
+//! and the window-only element builder Bus captures draw with ([`render`]).
 
 pub mod bus;
-pub mod interface;
+pub mod render;

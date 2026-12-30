@@ -78,11 +78,10 @@ pub fn take_deadline() -> Option<std::time::Instant> {
     deadline().lock().ok().and_then(|mut slot| slot.take())
 }
 
-// The same, for screen capture's time-based work (round-1 finding D): a video
-// recording on a static screen gets no frames — a truly empty frame has nothing
-// to encode — so its keep-alive (the "still recording?" prompt and its
-// countdown) offers the instant it next needs a frame. A separate slot so the
-// backend attributes the frame to `Capture`, not `UI`.
+// The same, for screen capture's time-based work (round-1 finding D): a static
+// screen gets no frames, so a capture with a deadline offers the instant it next
+// needs one. A separate slot so the backend attributes the frame to `Capture`,
+// not `UI`.
 
 fn capture_deadline() -> &'static std::sync::Mutex<Option<std::time::Instant>> {
     static SLOT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);

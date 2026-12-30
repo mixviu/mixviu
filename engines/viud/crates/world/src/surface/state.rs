@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
-use std::sync::mpsc;
 use ui_surface::UiSurfaces;
 
 pub struct SurfaceState {
@@ -10,12 +9,6 @@ pub struct SurfaceState {
 
     pub test_dmabuf_done: bool,
     pub test_example_done: bool,
-
-    pub surface_message_buffer: Vec<crate::surface::protocol::SurfaceMessage>,
-    pub surface_message_buffer_channel: (
-        mpsc::Sender<crate::surface::protocol::SurfaceMessage>,
-        mpsc::Receiver<crate::surface::protocol::SurfaceMessage>,
-    ),
 }
 
 impl Default for SurfaceState {
@@ -27,8 +20,6 @@ impl Default for SurfaceState {
 impl SurfaceState {
     pub fn new() -> Self {
         Self {
-            surface_message_buffer: vec![],
-            surface_message_buffer_channel: mpsc::channel(),
             registry: None,
             test_dmabuf_done: false,
             test_example_done: false,

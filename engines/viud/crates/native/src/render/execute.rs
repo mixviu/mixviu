@@ -13,9 +13,6 @@
 //! Completion-pass semantics:
 //! - frame flags come from the plane policy (`scanout.plane/plane.direct`),
 //!   not a hardcoded DEFAULT;
-//! - the post-scene tap fires only when the PLAN places it AND a subscriber
-//!   is active (`ctx.tap_subscriptions`), which is also when the capture
-//!   registry is consulted;
 //! - queue failures panic outside the session-resume window (see
 //!   `scanout.flip/flip.queue`);
 //! - the executor reports a `FrameOutcome` so the pacing layer (`wire.frame`)
@@ -30,8 +27,7 @@ pub(crate) mod late_latch;
 
 use crate::context::render::NativeRenderContext;
 use frames::draw::plan::frame::{FramePass, plan};
-use frames::draw::plan::tap::POST_SCENE;
-use graphics::capture::registry::OutputId;
+use graphics::output_id::OutputId;
 use render_gles::element::wrap::GlesElementWrapper;
 use smithay::backend::renderer::Bind;
 use smithay::backend::renderer::element::{Element, Id};
@@ -319,7 +315,7 @@ fn capture_windows_offscreen(ctx_rc: &Rc<RefCell<NativeRenderContext>>, state: &
                     })?
                 };
                 if recording {
-                    recorder::interface::render::bus_window_elements(renderer, &window, scale)
+                    recorder::render::bus_window_elements(renderer, &window, scale)
                 } else {
                     world::window::draw::frame::scene::capture(renderer, &window, scale)
                 }
@@ -440,21 +436,7 @@ pub fn execute(
     let mut binding = gpu_binding.borrow_mut();
     let StateDRMBinding { gpus, primary } = &mut *binding;
 
-    // The capture registry is pre-created at startup (loader prewarm) from the
-    // shared bevy context — never built mid-render. Its tap subscription, by
-    // contrast, lives on this backend's render context (created during render),
-    // so subscribe exactly once here: registry presence IS the tap (Law 5).
-    if state
-        .inner
-        .kernel
-        .get(&world::driver::capture::base::CAPTURE_REGISTRY)
-        .is_some()
-        && !ctx_ref.tap_subscriptions.is_active(POST_SCENE)
-    {
-        ctx_ref.tap_subscriptions.subscribe(POST_SCENE);
-    }
-
-    // Wrap the renderer in Rc<RefCell> so capture closures can defer borrow
+    // Wrap the renderer in Rc<RefCell> to defer borrow
     // tracking to runtime, sidestepping the bind+blit double-borrow problem
     // at compile time.
     let gles_renderer = Rc::new(RefCell::new(gpus.single_renderer(primary).unwrap()));
@@ -709,34 +691,15 @@ pub fn execute(
         // read `current`); `render_output` above already drives the draw accessors.
         state.inner.output_views_mut().ensure(&output_key);
 
-        // ---- set_output_size: scoped borrow_mut ----
-        if let Some(registry) = &state
-            .inner
-            .kernel
-            .get(&world::driver::capture::base::CAPTURE_REGISTRY)
-        {
-            let mut r = gles_renderer.borrow_mut();
-            let _ = registry.set_output_size(
-                state.inner.environment.gpu.as_str(),
-                r.as_mut(),
-                output_id,
-                size,
-            );
-            drop(r);
-        }
-
-        // The compositor decides what this frame contains (Law 5): the plan
-        // places the tap; the subscription set says whether anyone is listening.
+        // The compositor decides what this frame contains (Law 5).
         // The session lock and picker passes are not part of this plan, and there is
-        // no shader pipeline: the plan is the scene pass (+ its tap) and the renderer
+        // no shader pipeline: the plan is the scene pass and the renderer
         // keeps its default (no-bundle) facts.
         let frame_plan = plan(&state.inner.status);
         let render_scene = frame_plan.has_pass(FramePass::Scene);
         if !render_scene {
             let _skip = ledger::frame_trace::span("kms_skip_empty_plan", trace_output);
         }
-        let tap_post_scene =
-            frame_plan.has_tap(POST_SCENE) && ctx_ref.tap_subscriptions.is_active(POST_SCENE);
 
         // Connector property pass: colorimetry + link bit depth, once per pipe, after
         // smithay's first modeset has bound the connector (gated on a seen vblank so
@@ -1089,86 +1052,6 @@ pub fn execute(
                             .state
                             .redraw
                             .request_gated(protocols::redraw::schedule::RedrawReason::Rearm);
-                    }
-                }
-
-                // ---- Tap (post-scene): capture blit, inline with r held. ----
-                // The safe pattern (carried from the original): extract everything
-                // we need from scene_result BEFORE dropping r, perform the capture
-                // INSIDE the same scope as r, then drop both together — a fresh
-                // borrow_mut while scene_result is alive would alias.
-                if tap_post_scene {
-                    if let Some(job) = recorder::interface::render::window_render_job(state) {
-                        // Window / world-region capture: render the captured windows
-                        // directly into the entry (off-screen capable, chrome-free)
-                        // with the GLES renderer that holds their buffers.
-                        if let Some(mut dmabuf) = state
-                            .inner
-                            .kernel
-                            .get(&world::driver::capture::base::CAPTURE_REGISTRY)
-                            .as_ref()
-                            .and_then(|reg| reg.entry_dmabuf(job.entry_id))
-                        {
-                            recorder::interface::render::draw_windows_into(
-                                &mut *r,
-                                &mut dmabuf,
-                                job.size,
-                                &job.windows,
-                                job.scale,
-                            );
-                        }
-                    } else if let Some(registry) = &mut state
-                        .inner
-                        .kernel
-                        .get(&world::driver::capture::base::CAPTURE_REGISTRY)
-                    {
-                        let entries = registry.entries_for_output(output_id);
-                        let full_src = Rectangle::<i32, Physical>::from_size(size);
-
-                        for (entry_id, mut entry_tex, entry_size, src_override) in entries {
-                            // Region captures blit their sub-rect of the composed
-                            // scene; full captures blit the whole framebuffer.
-                            let src = src_override.unwrap_or(full_src);
-                            if let Some(intermediate) = &hdr_copy {
-                                let copied = r
-                                    .bind(&mut entry_tex)
-                                    .map_err(|e| e.to_string())
-                                    .and_then(|mut entry_fb| {
-                                        render_gles::color::hdr::pass::copy_sdr(
-                                            r.as_mut(),
-                                            intermediate,
-                                            entry_fb.as_mut(),
-                                            src,
-                                            entry_size,
-                                        )
-                                        .map(|_| ())
-                                    });
-                                if let Err(e) = copied {
-                                    warn!("HDR capture copy failed: entry_id={entry_id:?} err={e}");
-                                }
-                                continue;
-                            }
-                            let result: Result<(), _> = (|| {
-                                let mut entry_fb = r
-                                    .bind(&mut entry_tex)
-                                    .map_err(graphics::capture::registry::BlitErr::Bind)?;
-                                scene_result
-                                    .blit_frame_result(
-                                        entry_size,
-                                        smithay::utils::Transform::Normal,
-                                        Scale::from(output_scale),
-                                        &mut *r,
-                                        &mut entry_fb,
-                                        [src],
-                                        std::iter::empty::<Id>(),
-                                    )
-                                    .map(|_sync| ())
-                                    .map_err(graphics::capture::registry::BlitErr::Blit)
-                            })();
-                            if let Err(e) = result {
-                                warn!("capture blit failed: entry_id={entry_id:?} err={e:?}");
-                            }
-                        }
                     }
                 }
 

@@ -44,7 +44,6 @@ pub fn register(
             match event {
                 smithay::backend::session::Event::PauseSession => {
                     handover::pause(|| {
-                    kms::seat::lifecycle::pause::release(state, recorder::interface::stop_and_discard, |state| {
                     if let Some(primary) = ctx_ref.outputs.first() {
                         headless::wire::follow_output(primary.output.clone());
                     }
@@ -66,10 +65,6 @@ pub fn register(
                     // Drain copies already waiting behind a flip that can no
                     // longer complete, through the capture-only render path.
                     state.state.redraw.wake();
-
-                    // The legacy GPU recorder may own scanout-backed entries.
-                    // Retire it BEFORE any KMS buffer/plane release. Bus recording
-                    // (recorder::bus in the recording feature) owns copied frames.
 
                     // The keys-up for anything held at switch time will be
                     // consumed by the other VT — release keys and buttons now.
@@ -120,7 +115,6 @@ pub fn register(
                     if let Some(token) = state.inner.kernel.get_mut(&drivers::resume::base::RESUME_WATCHDOG_MUT).take() {
                         state.loop_handle.remove(token);
                     }
-                    });
                     });
                 }
                 smithay::backend::session::Event::ActivateSession => {

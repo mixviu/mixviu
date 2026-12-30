@@ -49,7 +49,7 @@ pub const TEXTURE_USAGE: wgpu::TextureUsages = wgpu::TextureUsages::RENDER_ATTAC
     .union(wgpu::TextureUsages::COPY_DST);
 
 /// Wrap `texture` (a 2D GL texture on the renderer's context) as a
-/// `wgpu::Texture` UI can render into and capture can copy from. The GL
+/// `wgpu::Texture` UI can render into. The GL
 /// context must be current (see `wgpu_context`).
 pub fn wrap_gles_texture(
     ctx: &WgpuGlContext,

@@ -509,7 +509,7 @@ fn process_vblank_inner(
                 Some(false) => "kms_latch_miss",
                 None => "kms_latch_unknown",
             },
-            graphics::capture::registry::OutputId::from_key(&key).0,
+            graphics::output_id::OutputId::from_key(&key).0,
             Some(target.vblank),
             budget_used,
         );
@@ -575,7 +575,7 @@ fn process_vblank_inner(
         // belong at the deadline, not at flip-handler arrival.
         let mut ctx = ctx_rc.borrow_mut();
         let trace_output = if ledger::frame_trace::enabled() {
-            graphics::capture::registry::OutputId::from_key(&key).0
+            graphics::output_id::OutputId::from_key(&key).0
         } else {
             0
         };
