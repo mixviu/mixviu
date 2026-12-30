@@ -300,17 +300,21 @@ fn the_text_of_a_bash_heredoc_never_runs() {
         "X=1\necho THIS RAN",
         "for x in y\n\necho THIS RAN",
     ] {
-        for head in ["cat <<'EOF'", "true && cat <<EOF | wc -l"] {
+        for head in [
+            "cat <<'EOF'",
+            "true && cat <<EOF | wc -l",
+            "cd / && cat <<EOF",
+        ] {
             let source = format!("{head}\n{text}\nEOF");
             let (code, out, err) = run(&["-c", &source]);
-            assert_eq!(code, 2, "{source}: {err}");
+            assert_eq!(code, 1, "{source}: {err}");
             assert_eq!(out, "", "{source}");
             assert!(err.contains("line 1: `<<` after a program"), "{err}");
             assert!(err.contains("{stdin: TEXT}"), "{err}");
         }
     }
     let (code, _, err) = run(&["-c", "cat <<< hello"]);
-    assert_eq!(code, 2, "{err}");
+    assert_eq!(code, 1, "{err}");
     assert!(err.contains("here-string"), "{err}");
     // A Mix heredoc is a value, and one inside `$(...)` is for the shell.
     for (source, wanted) in [

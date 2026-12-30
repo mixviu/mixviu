@@ -17,9 +17,10 @@
   script's own handler got them, or nobody answered. Accepted `QUIT` and
   `RELOAD` requests take effect when control reaches the event pump.
 
-- A bash heredoc (`cat <<EOF`) or here-string (`<<<`) in `mix -c` or at the
-  prompt is refused as a whole, with the Mix form. It was read as a missing
-  input file, and then each line of the text ran as a command.
+- A bash heredoc (`cat <<EOF`) or here-string (`<<<`) in `mix -c` is refused as
+  a whole, with the Mix form. It was read as a missing input file, and then
+  each line of the text ran as a command. At the prompt only its first line is
+  refused.
 
 - A web call that waits for long looks for an interrupt ten times a second
   instead of a hundred. An idle event stream used 0.7% of a core for it.

@@ -1537,12 +1537,6 @@ fn run_command_line(
                 }
             }
             shell::InputKind::ExternalCommand(command) => {
-                // Before the split: quotes or a blank line in the text of a
-                // heredoc must not fail first, nor its lines run.
-                if let Err(msg) = exec::refuse_bash_heredoc(&command) {
-                    eprintln!("mix: {msg}");
-                    return 2;
-                }
                 // Split control ops (&&/||/;) on the LITERAL line STRUCTURALLY
                 // (no resolver, no expansion) — so a variable's value can never
                 // inject a control operator (no command injection), and a

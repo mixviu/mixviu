@@ -234,6 +234,9 @@ pub fn parse_command_list(
     // callers passing `NoVars`, or single-shot uses — execution paths with a
     // live resolver must use `split_command_list` + `execute_command_list_outcome`
     // so a `$(...)` in a short-circuited branch never runs.
+    // Before the split: quotes, a bash assignment or a blank line in the text
+    // of a heredoc must not fail first.
+    refuse_bash_heredoc(line)?;
     let items = split_command_list(line)?;
     if let Some(refusal) = items
         .iter()
@@ -585,9 +588,8 @@ fn bare_dollar_question(piece: &str) -> Option<usize> {
 /// Refuse a bash heredoc (`cat <<EOF`) or here-string (`cat <<< text`) on a
 /// shell line. Read as redirects they name a missing file, and each line of
 /// the text then runs as a command of its own. The scan stops at the opener,
-/// so quotes and assignments in the text cannot fail first when the caller
-/// passes the whole source, before splitting it. A `$(...)` span is skipped:
-/// its text belongs to the command inside.
+/// so nothing in the text can fail first. A `$(...)` span is skipped: its text
+/// belongs to the command inside.
 pub fn refuse_bash_heredoc(source: &str) -> Result<(), String> {
     let bytes = source.as_bytes();
     let mut in_single = false;
