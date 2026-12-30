@@ -2,7 +2,7 @@
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 use super::*;
-use crate::mailstore::{EmailEnvelope, EmailImport, account_id_to_setid};
+use crate::mailstore::{EmailEnvelope, EmailImport, MailStore, account_id_to_setid};
 use mds::{BlobHash, ContainerAttrs, ContainerId, Flags, Tags};
 use rusqlite::{Connection, ToSql, params};
 use std::sync::{

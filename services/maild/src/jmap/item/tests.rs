@@ -119,12 +119,12 @@ async fn text_search_omits_events_from_both_sides_and_the_timer() {
 #[tokio::test]
 async fn an_unreadable_event_row_does_not_end_paging() {
     let (_dir, db, store, cal) = event_fixture().await;
-    let now = datetime::Utc::now().date_naive();
+    let now = datetime::Utc::now();
     let first = create_item_event(
         &db,
         cal,
         json!({
-            "date":(now + datetime::Duration::days(1)).to_string()
+            "date":(now + datetime::Duration::days(1)).date_naive().to_string()
         }),
     )
     .await;
@@ -132,7 +132,7 @@ async fn an_unreadable_event_row_does_not_end_paging() {
         &db,
         cal,
         json!({
-            "date":(now + datetime::Duration::days(2)).to_string()
+            "date":(now + datetime::Duration::days(2)).date_naive().to_string()
         }),
     )
     .await;
