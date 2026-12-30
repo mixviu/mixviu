@@ -1007,20 +1007,31 @@ async fn held_send_reuses_the_email_id_when_the_draft_has_two_mailboxes() {
     let (_dir, built) = fixture().await;
     let state = &built.app_state;
     let source = draft(state);
-    let inbox = state.mailstore.mailbox_by_role(1, MailboxRole::Inbox).unwrap().unwrap();
-    state.mailstore.add_memberships(1, source, &[inbox]).unwrap();
+    let inbox = state
+        .mailstore
+        .mailbox_by_role(1, MailboxRole::Inbox)
+        .unwrap()
+        .unwrap();
+    state
+        .mailstore
+        .add_memberships(1, source, &[inbox])
+        .unwrap();
     let (_, due) = hold(state, request(source, "300", &["bob@example.com"])).await;
-    let ahead = crate::jmap::item::query(
-        &state.db, &state.mailstore, 1, json!({"sides":["ahead"]}),
-    ).await.unwrap();
+    let ahead =
+        crate::jmap::item::query(&state.db, &state.mailstore, 1, json!({"sides":["ahead"]}))
+            .await
+            .unwrap();
     assert_eq!(ahead["ahead"]["rows"][0]["id"], source.0.to_string());
     assert!(ahead["ahead"]["rows"][0]["held"].is_object());
-    assert_eq!(release_due(state, move || due).await.unwrap(), Outcome::Released);
+    assert_eq!(
+        release_due(state, move || due).await.unwrap(),
+        Outcome::Released
+    );
     finish_filing(state).await.unwrap();
     assert_eq!(items(state, 1, MailboxRole::Sent), vec![source]);
-    let past = crate::jmap::item::query(
-        &state.db, &state.mailstore, 1, json!({"sides":["past"]}),
-    ).await.unwrap();
+    let past = crate::jmap::item::query(&state.db, &state.mailstore, 1, json!({"sides":["past"]}))
+        .await
+        .unwrap();
     assert_eq!(past["past"]["rows"][0]["id"], source.0.to_string());
     assert!(past["past"]["rows"][0].get("held").is_none());
 }
