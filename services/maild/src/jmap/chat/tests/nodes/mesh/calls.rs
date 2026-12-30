@@ -803,7 +803,10 @@ async fn fix_10_closed_list_hides_later_topic_name_and_text() -> Result<()> {
     let payload = reply.to_string();
     assert!(!payload.contains("private"), "{reply}");
     assert!(!payload.contains(&json!(later).to_string()), "{reply}");
-    assert!(!payload.contains(&who(&c, later)["key"].to_string()), "{reply}");
+    assert!(
+        !payload.contains(&who(&c, later)["key"].to_string()),
+        "{reply}"
+    );
     Ok(())
 }
 
