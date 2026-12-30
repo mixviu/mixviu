@@ -867,7 +867,10 @@ pub fn validate_canvas(value: &Value) -> Result<(), String> {
     validate_fill(value)?;
     crate::drag_paths::validate(value.get("drag_paths"))?;
     if !value["objects"].is_null() {
-        for object in value["objects"].as_array().ok_or("objects must be a list")? {
+        for object in value["objects"]
+            .as_array()
+            .ok_or("objects must be a list")?
+        {
             crate::annotation::document::Shape::deserialize(object)
                 .map_err(|e| e.to_string())?
                 .validate()?;

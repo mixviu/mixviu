@@ -280,7 +280,11 @@ fn on_picture(app: &HostedApp, x: f32, y: f32) -> egui::Pos2 {
         1.0,
         Point { x: 0., y: 0. },
     );
-    rect.min + egui::vec2(view.origin.x + x * view.scale, view.origin.y + y * view.scale)
+    rect.min
+        + egui::vec2(
+            view.origin.x + x * view.scale,
+            view.origin.y + y * view.scale,
+        )
 }
 
 /// A picture redacted from pixel 8 to 24, then `tool`. Returns the redacted
@@ -350,7 +354,10 @@ fn screenshot_select_drags_the_picture_from_an_empty_part() {
     assert_eq!(selection(&app), selected);
     let stroke = egui::Id::unique(("canvas-points", "preview"));
     let left = app.ctx.data(|data| data.get_temp::<Vec<Point>>(stroke));
-    assert!(left.is_none_or(|points| points.is_empty()), "a stroke is left");
+    assert!(
+        left.is_none_or(|points| points.is_empty()),
+        "a stroke is left"
+    );
     outside.close(&mut app);
     assert_picture(&path, &[(16, INK), (40, WHITE)]);
 }
