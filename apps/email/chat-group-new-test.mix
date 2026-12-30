@@ -1,0 +1,41 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+include "chat-group-owner-fixture.mix"
+equal(chat_owner_command("email.chat.new",{}).rc,0)
+equal(show_chat().address.label,"Addresses, separated by commas")
+for $case in [["me@example.com,b@example.com","own address"],["a@example.com,bad","Check"],["a@example.com, A@example.com","twice"],
+    [repeat("a@example.com,",5).."b@example.com","five"]]
+  click_chat("address",$case[0],"set")
+  click_chat("start")
+  equal(contains(show_chat().new_note.initial,$case[1]),true)
+  equal(len($calls),0)
+end
+$to=[$ann.email,$bob.email,"c@example.com","d@example.com","e@example.com"]
+click_chat("address",join($to,", "),"set")
+click_chat("start")
+equal(latest().args,{to:$to})
+respond({available:false})
+equal(show_chat().show_new_email,true)
+click_chat("start")
+chat_owner_answer(latest(),{rc:10,body:{error_code:"RATE"}})
+equal(contains(show_chat().new_note.initial,"shortly"),true)
+click_chat("start")
+$answer=$wire.execute({},$session,"lookup",latest().args,fn($packet)={status:200,body:json_encode({methodResponses:[["Chat/lookup",{available:true},"chat-0"]]})})
+equal($answer.rc,0)
+chat_owner_answer(latest(),$answer)
+equal(show_chat().pane,true)
+click_chat("editor","Hello","set")
+click_chat("send")
+equal(latest().args.to,$to)
+chat_owner_answer(latest(),{rc:10,body:{error_code:"QUOTA"}})
+equal(show_chat().address.initial,join($to,", "))
+equal(contains(show_chat().new_note.initial,"Make room"),true)
+click_chat("start")
+respond({available:true})
+equal(show_chat().editor.initial,"Hello")
+click_chat("send")
+repeat_send()
+respond({id:"e",lineId:latest().args.lineId,chatId:"g",state:"waiting",seq:1})
+equal(chat_owner_pane().id,"g")
+print("New Chat validates recipients, checks the whole set and retries the same first line")

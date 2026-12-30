@@ -5,7 +5,8 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::{LazyLock, RwLock};
 
 use crate::{Diagnostic, MAX_ROWS};
 
@@ -85,8 +86,30 @@ const fn pn(n: &'static str, r: bool, m: Option<f64>) -> Port {
     }
 }
 
-/// The ports of family `f`, or `None` for an unknown family.
-pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
+/// The ports of family `f`, or `None` for an unknown family. Every lookup of
+/// a port comes through here, also when a binding changes, so the list of a
+/// family is built once and kept. Unknown names are not kept: the table never
+/// grows past the families there are.
+pub(crate) fn schema(f: &str) -> Option<&'static [Port]> {
+    static BUILT: LazyLock<RwLock<HashMap<String, &'static [Port]>>> =
+        LazyLock::new(Default::default);
+    const WHOLE: &str = "nothing panics while it holds this table";
+    let kept = BUILT.read().expect(WHOLE).get(f).copied();
+    if kept.is_some() {
+        return kept;
+    }
+    // Built before the lock is taken. If another thread was first, its list
+    // stays and this one is dropped.
+    let ports = build(f)?;
+    let mut table = BUILT.write().expect(WHOLE);
+    Some(
+        *table
+            .entry(f.to_owned())
+            .or_insert_with(|| Vec::leak(ports)),
+    )
+}
+
+fn build(f: &str) -> Option<Vec<Port>> {
     static EDGE: &[&str] = &["right", "left", "top", "bottom"];
     static ALIGN: &[&str] = &["start", "center", "end", "stretch"];
     static TONE: &[&str] = &["normal", "danger", "primary"];
@@ -344,6 +367,7 @@ pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
         ports.push(profile);
     }
     if f == "text" {
+        ports.push(p("fit", "object", false, None));
         ports.push(pn("letter_spacing", false, Some(-100.0)));
         ports.push(pn("line_height", false, Some(0.1)));
         ports.push(p("font", "string", false, None));
@@ -404,6 +428,7 @@ pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
     // and canonical resolved documents. A window is edge metadata, not a
     // flex child.
     if f != "window" {
+        ports.push(p("optional", "bool", false, None));
         ports.extend([
             p("enter", "motion", false, None),
             p("exit", "motion", false, None),
@@ -576,6 +601,15 @@ pub(crate) fn port_for(family: &str, name: &str) -> Option<Port> {
     schema(family)?.iter().find(|p| p.name == name).copied()
 }
 
+/// The authored logical pixel bounds of a single-line text fit.
+pub fn text_fit_range(value: &JsonValue) -> Option<(f32, f32)> {
+    let range = value.as_object()?;
+    let min = range.get("min")?.as_f64()?;
+    let max = range.get("max")?.as_f64()?;
+    (range.len() == 2 && min as f32 > 0.0 && min <= max && max <= 1e6)
+        .then_some((min as f32, max as f32))
+}
+
 pub(crate) fn check_port_value(
     id: &str,
     line: usize,
@@ -584,6 +618,14 @@ pub(crate) fn check_port_value(
     out: &mut Vec<Diagnostic>,
 ) {
     let k = p.name;
+    if k == "fit" && p.ty == "object" && text_fit_range(v).is_none() {
+        out.push(Diagnostic::error(
+            "text-fit-range",
+            line,
+            format!("{id}: invalid text fit range. Use {{min, max}} with positive pixel sizes and min at most max"),
+        ));
+        return;
+    }
     if matches!(
         k,
         "padding"
@@ -941,6 +983,35 @@ fn validate_rows(value: &JsonValue, line: usize, o: &mut Vec<Diagnostic>) {
                 ));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod schema_tests {
+    use super::*;
+
+    #[test]
+    fn a_port_list_is_kept_and_is_the_same_as_a_new_one() {
+        for family in [
+            "window", "column", "row", "text", "drawing", "grid", "field",
+        ] {
+            let kept = schema(family).unwrap();
+            assert!(std::ptr::eq(kept, schema(family).unwrap()), "{family}");
+            let shown = |ports: &[Port]| -> Vec<String> {
+                ports
+                    .iter()
+                    .map(|p| {
+                        format!(
+                            "{} {} {} {:?} {:?} {:?}",
+                            p.name, p.ty, p.required, p.default, p.enum_values, p.min
+                        )
+                    })
+                    .collect()
+            };
+            assert_eq!(shown(kept), shown(&build(family).unwrap()), "{family}");
+        }
+        assert!(schema("no such family").is_none());
+        assert!(schema("no such family").is_none());
     }
 }
 

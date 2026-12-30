@@ -501,6 +501,38 @@ mod tests {
     use std::path::Path;
 
     #[test]
+    fn registry_eleven_keeps_preferences_and_design_on_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let values = registry::Values::from([
+            ("shell.panels.bottom.mode".into(), json!("overlay")),
+            ("shell.panels.bottom.autohide".into(), json!(true)),
+            ("shell.panels.top.mode".into(), json!("overlay")),
+            ("ced.editor.light".into(), json!(true)),
+        ]);
+        let mut record = Accepted::initial(old(registry::Values::new()).binding, values).unwrap();
+        record.registry_version = 11;
+        record.seal().unwrap();
+        let table = t::declared();
+        let steps = t::chain(11, 12, &table).unwrap();
+        assert_eq!(t::historical(&record.values, &steps), record.values);
+        let original = encode(&record).unwrap();
+        crate::store::create_directory(dir.path()).unwrap();
+        std::fs::write(dir.path().join(PRIMARY), &original).unwrap();
+
+        let (store, next) = Store::open(dir.path(), &record.binding).unwrap();
+        assert_eq!(next.registry_version, registry::REGISTRY_VERSION);
+        assert_eq!(next.values, record.values);
+        assert_eq!(next.design_revision, record.design_revision);
+        assert_eq!(next.effective_map, record.effective_map);
+        assert_eq!(next.embedded_source, record.embedded_source);
+        assert_eq!(next.incarnation, record.incarnation);
+        assert_eq!(
+            store.read("desktop.format6.registry11.conf.mix").unwrap(),
+            original
+        );
+    }
+
+    #[test]
     fn registry_seven_gap_defaults_become_auto_once_on_open() {
         use settings::view::{Panels, View, Window};
         for explicit in [false, true] {

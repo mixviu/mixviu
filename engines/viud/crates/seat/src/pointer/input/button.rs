@@ -2,8 +2,8 @@
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 use crate::pointer::input::native_press;
 use smithay::backend::input::{ButtonState, Device, Event, InputBackend, PointerButtonEvent};
-use smithay::input::pointer::ButtonEvent;
-use smithay::utils::{Physical, Point, SERIAL_COUNTER, Serial};
+use smithay::input::pointer::{ButtonEvent, ClickGrab};
+use smithay::utils::{IsAlive, Physical, Point, SERIAL_COUNTER, Serial};
 use world::state::CoordinateTrait;
 use world::state::{Loop, Transform};
 use world::surface::interface::hit::surface_under_filtered;
@@ -55,6 +55,29 @@ pub fn button_on<I: InputBackend>(
     // focused this seat's pointer.
     if let Some(handle) = world::comp::injection::seat(_loop, seat) {
         _loop.state.keep_seat_off_clients(&handle);
+        // A second button can arrive before either motion or release.
+        // The ordinary press refresh skips grabs, including a dead one.
+        // Explicit grabs must handle the button or cancel before any
+        // motion can introduce a new drop target.
+        if let Some(pointer) = handle.get_pointer()
+            && pointer.current_focus().is_some_and(|s| !s.alive())
+            && pointer
+                .with_grab(|_, grab| grab.is::<ClickGrab<dispatcher::state::Dispatch>>())
+                .unwrap_or(true)
+        {
+            let location = pointer.current_location();
+            super::native_motion::dispatch::dispatch_on(
+                _loop,
+                event.time_msec(),
+                None,
+                pointer,
+                location,
+                None,
+                false,
+                seat,
+                None,
+            );
+        }
     }
     if seat == surfaces::SeatKind::Agent {
         agent_button::<I>(event, _loop, seat);
@@ -131,43 +154,32 @@ pub fn button_on<I: InputBackend>(
         return;
     }
 
+    let pointer = &_loop.state.seat.seat.get_pointer().unwrap();
+    let seat_button = ButtonEvent {
+        button: event.button_code(),
+        state: event.state(),
+        serial,
+        time: event.time_msec(),
+    };
     // A popup grab (a menu) owns the pointer: forward the raw button so smithay's popup
     // grab routes it into the menu chain (or dismisses on an outside press), then STOP —
     // the world bus + native_press must not fight it. Scoped by `in_popup_grab` so the
     // DnD grab keeps its own path; the live popup stack also sees dismissal by key.
-    {
-        let pointer = _loop.state.seat.seat.get_pointer().unwrap();
-        if _loop.state.in_popup_grab() && pointer.is_grabbed() {
-            let keyboard = _loop.state.seat.seat.get_keyboard();
-            let before = keyboard
-                .as_ref()
-                .and_then(|keyboard| keyboard.current_focus());
-            pointer.button(
-                &mut _loop.state,
-                &ButtonEvent {
-                    button: event.button_code(),
-                    state: event.state(),
-                    serial,
-                    time: event.time_msec(),
-                },
-            );
-            if keyboard.and_then(|keyboard| keyboard.current_focus()) != before {
-                _loop.state.note_keyboard_focus(serial);
-            }
-            pointer.frame(&mut _loop.state);
-            return;
+    if _loop.state.in_popup_grab() && pointer.is_grabbed() {
+        let keyboard = _loop.state.seat.seat.get_keyboard();
+        let before = keyboard
+            .as_ref()
+            .and_then(|keyboard| keyboard.current_focus());
+        world::seat::send_button(pointer, &mut _loop.state, &seat_button);
+        if keyboard.and_then(|keyboard| keyboard.current_focus()) != before {
+            _loop.state.note_keyboard_focus(serial);
         }
+        pointer.frame(&mut _loop.state);
+        return;
     }
 
-    // Viewport separator drag: a press on a separator bar starts a resize; the
-    // matching release ends it. Both consume the event (no window/canvas routing).
-    let cursor_world = _loop
-        .state
-        .seat
-        .seat
-        .get_pointer()
-        .unwrap()
-        .current_location();
+    // Viewport drags consume their presses before window/canvas routing.
+    let cursor_world = pointer.current_location();
     let cursor_phys: Point<f64, Physical> = {
         let t: Transform = ((cursor_world.x, cursor_world.y), _loop.focus_pane_context()).into();
         t.into()
@@ -211,12 +223,18 @@ pub fn button_on<I: InputBackend>(
             }
         }
         ButtonState::Released => {
-            if _loop.inner.output_views().separator_drag.is_some() {
-                world::viewport::interaction::end_separator(_loop.inner.output_views_mut());
-                return;
-            }
-            if _loop.inner.output_views().floating_drag.is_some() {
-                world::viewport::interaction::end_floating(_loop.inner.output_views_mut());
+            // Neither drag records its starting button. The release ending
+            // it may belong to a button the client was already holding.
+            let views = _loop.inner.output_views_mut();
+            if views.separator_drag.is_some() || views.floating_drag.is_some() {
+                if views.separator_drag.is_some() {
+                    world::viewport::interaction::end_separator(views);
+                } else {
+                    world::viewport::interaction::end_floating(views);
+                }
+                if world::seat::send_button(pointer, &mut _loop.state, &seat_button) {
+                    pointer.frame(&mut _loop.state);
+                }
                 return;
             }
         }
@@ -228,6 +246,8 @@ pub fn button_on<I: InputBackend>(
         let under_cursor = _loop.inner.viewports().pointer;
         _loop.inner.viewports_mut().active = under_cursor;
         let device = event.device().id();
+        let keyboard = _loop.state.seat.seat.get_keyboard();
+        let focus = keyboard.and_then(|keyboard| keyboard.current_focus());
         if super::window_actions::press(
             _loop,
             &device,
@@ -235,11 +255,11 @@ pub fn button_on<I: InputBackend>(
             serial,
             event.time_msec(),
         ) {
+            _loop.state.press_taken(focus.as_ref());
             return;
         }
     }
 
-    let pointer = &_loop.state.seat.seat.get_pointer().unwrap();
     {
         // World input bus first (phase 3); Pass falls through to legacy routing.
         let location = pointer.current_location();
@@ -339,7 +359,8 @@ fn agent_button<I: InputBackend>(
             Some(pointer.current_location()),
         );
     }
-    pointer.button(
+    world::seat::send_button(
+        &pointer,
         &mut lp.state,
         &ButtonEvent {
             serial: SERIAL_COUNTER.next_serial(),

@@ -1,0 +1,140 @@
+-- host: viu
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- The account tree starts folded, and choosing an address shows its inbox.
+-- Stand-ins for plain mix. Inside the viu host its own functions run instead.
+-- lint: ignore MIX-W2313
+fn viu_app_dirs($app)
+  return {config:"/nonexistent",state:"/nonexistent"}
+end
+-- lint: ignore MIX-W2401
+source dirname(script_path()).."/surface.mix"
+source dirname(script_path()).."/navigation.mix"
+source dirname(script_path()).."/persistence.mix"
+$asked=[]
+fn equal($got,$want,$what)
+  if not deep_eq($got,$want) then raise("TEST",$what..": expected "..json_encode($want)..", got "..json_encode($got)) end
+end
+fn gold_rows($emails)
+  return map($emails,fn($m)={key:$m.id})
+end
+fn selection_cancel($account,$notice=false)
+end
+fn wire_refuse($code,$message)
+  return {rc:10,body:{error_code:$code,message:$message}}
+end
+fn wire_start($command,$args,$event,$purpose)
+  global $asked
+  if $wire_sessions[$args.account ?? $active]==nil then return wire_refuse("NOT_CONNECTED","Not connected") end
+  push($asked,[$command,$args.account ?? $active,$args.mailbox,$purpose,$args.query,$args.sort])
+  return {rc:0,body:{}}
+end
+fn keys_shown()
+  return map(navigation_rows(),fn($r)=$r.key)
+end
+fn click($key,$action="select")
+  global $asked
+  $asked=[]
+  return surface_intent({id:"account-tree",action:$action,value:{key:$key}})
+end
+$entries=[{id:"a",name:"A",enabled:true},{id:"b",name:"B",enabled:true}]
+$folders=[{id:"in",name:"Inbox",role:"inbox"},{id:"work",name:"Work"},{id:"old",name:"Old",parentId:"work"},{id:"sent",name:"Sent",role:"sent"}]
+$wire_views={a:{state:"ready"},b:{state:"ready"}};$wire_sessions={a:{},b:{}};$wire_pending={};$wire_list_targets={}
+$wire_data={a:{boxes:$folders,box:"in",list_args:{mailbox:"in"},emails:[{id:"m1"}],total:1,calendars:[{id:"c1",name:"Home"}],calendar:"c1",events:[],books:[{id:"k1",name:"People"}],book:"k1",contacts:[]},b:{boxes:$folders}}
+$mail_settings={page_size:100,reader:{},composer:{}};$fixture=false;$message=nil;$mail_everything=false;$connected=true
+$active="a";$boxes=$folders;$box="in";$rows=[{key:"m1"}];$mail_emails=[{id:"m1"}];$total=1;$offset=0;$revision=0
+
+-- Folded to begin with; opening one address shows its folders and folded groups.
+equal(keys_shown(),["a","b"],"only the addresses show at first")
+equal([navigation_selected(),navigation_shown(navigation_rows())],["a/mailbox/in","a"],"the address is highlighted for its hidden inbox")
+click("a","expand")
+equal(keys_shown(),["a","a/mailbox/in","a/mailbox/sent","a/mailbox/work","a/calendars","a/books","b"],"subfolders, calendars and address books stay folded")
+equal(navigation_shown(navigation_rows()),"a/mailbox/in","a row that shows is highlighted itself")
+$box="old"
+equal(navigation_shown(navigation_rows()),"a/mailbox/work","a folded subfolder is highlighted through its parent")
+$box="in";$mode="calendar"
+equal(navigation_shown(navigation_rows()),"a/calendars","and a calendar through its group")
+$mode="mail"
+equal(config_value().ui.expanded,{a:true},"the opened row is saved")
+$tree_cursor="a";navigation_key("ArrowLeft")
+equal([keys_shown(),config_value().ui.expanded],[["a","b"],{}],"Left folds it again")
+navigation_key("ArrowRight")
+equal($tree_open,["a"],"and Right opens it")
+click("a","expand")
+equal($tree_open,[],"as the arrow beside it does")
+
+-- Choosing an address opens its inbox, whatever it showed last.
+$box="sent";$wire_data.a.box="sent";$search_text="invoice"
+click("a")
+equal([$box,$mode,$asked,$search_text],["in","mail",[["email.list","a","in","list",nil,nil]],""],"from Sent, without the search made there")
+$message={id:"m1"};$rows=[{key:"m1"}];$wire_data.a.message=$message;$wire_data.a.emails=[{id:"m1"}];$wire_data.a.list_args={mailbox:"in"};$mail_selection=["m1"];$mail_everything=true
+click("a")
+equal([$box,$message,len($rows),$asked],["in",{id:"m1"},1,[]],"an inbox already on screen stays as it is")
+equal([$mail_selection,$mail_everything],[["m1"],true],"with what was selected in it")
+$mail_selection=[];$mail_everything=false
+click("a/calendars")
+equal($mode,"calendar","the calendar opens")
+click("a")
+equal([$mode,$box,$message,$asked],["mail","in",{id:"m1"},[]],"and the address goes back to the inbox")
+click("b")
+equal([$active,$box,$asked],["b","in",[["email.list","b","in","list",nil,nil]]],"an address not shown before loads its inbox")
+click("a")
+equal([$active,$box,$message,$asked],["a","in",{id:"m1"},[]],"the first one's inbox comes back as it was left")
+click("b")
+equal([$active,$asked],["b",[["email.list","b","in","refresh-list",nil,nil]]],"an inbox whose list never came is asked for again")
+click("a")
+$whole=[["email.list","a","in","refresh-list",nil,"from"]]
+$wire_data.a.list_args={mailbox:"in",query:"invoice",sort:"from",offset:100};$search_text="invoice";$mail_selection=["m1"];$mail_everything=true
+click("a")
+equal([$asked,$search_text],[$whole,""],"a search in the inbox gives way to the whole inbox")
+equal([$message,$mail_selection,$mail_everything],[{id:"m1"},["m1"],false],"the open message and selection stay, but not everything")
+$wire_data.a.list_args={mailbox:"in"};$wire_list_targets.a="s";$wire_pending.s={args:{mailbox:"in",query:"invoice",sort:"from"}}
+click("a")
+equal([$asked,$message],[$whole,{id:"m1"}],"so does a search still on its way")
+$wire_pending.s={args:{mailbox:"in"}};$wire_data.a.list_args={mailbox:"work",query:"invoice"}
+click("a")
+equal($asked,[],"the inbox already on its way is not asked for twice")
+$wire_pending={};$wire_list_targets={};$wire_data.a.list_args={mailbox:"in"}
+click("a")
+equal($asked,[],"nor one that is there")
+click("a/mailbox/work")
+equal([$box,$asked],["work",[["email.list","a","work","list",nil,nil]]],"a folder still opens itself")
+
+-- The inbox was listed before, but not since it was chosen again.
+$wire_data.a.list_args={mailbox:"in"}
+click("a/mailbox/work");click("a");click("b");click("a")
+equal($asked,[["email.list","a","in","refresh-list",nil,nil]],"a dropped list is asked for again, listed before or not")
+
+-- Offline: the inbox takes the folder's place, and the open message stays readable.
+$wire_sessions=delete($wire_sessions,"a");$message={id:"w1"};$wire_data.a.message=$message;$wire_list_targets.a="late"
+$box="work";$wire_data.a.box="work";$search_text="invoice"
+click("a")
+equal($search_text,"","offline too, a search in another folder is over")
+equal([$box,$wire_data.a.box,$message,$wire_data.a.message,$asked],["in","in",{id:"w1"},{id:"w1"},[]],"offline keeps the open message")
+equal($wire_list_targets.a,nil,"and forgets the folder still on its way")
+$wire_data.a.list_args={mailbox:"in",query:"invoice"};$search_text="invoice"
+click("a")
+equal([$search_text,$message],["invoice",{id:"w1"}],"and the search its list still shows")
+
+-- Not connected yet: nothing is asked for, and connecting opens the inbox.
+$wire_sessions=delete($wire_sessions,"b")
+$wire_data=delete($wire_data,"b");$wire_views.b={state:"connecting"}
+click("b")
+equal([$active,$box,$mode,$asked],["b","","mail",[]],"an address still connecting is only selected")
+equal(surface_address("gone").body.error_code,"UNKNOWN_ACCOUNT","an unknown address is refused")
+equal($active,"b","and changes nothing")
+
+-- Saved files: only opened rows count, so the old lists of folded rows open nothing.
+-- lint: ignore MIX-W2313
+fn viu_read_optional($path,$limit)
+  return {found:true,text:read_file($path)}
+end
+fn load_saved($expanded)
+  write_file($config_path,json_encode({schema_version:2,ui:{expanded:$expanded},cache:{}}))
+  config_load();remove($config_path)
+end
+$config_path=path_join(env("TMPDIR","/tmp"),"email-tree-test-"..uuid()..".conf.mix")
+$tree_open=["b"];load_saved({"a":false,"a/calendars":false})
+equal([$config_save_allowed,$tree_open],[true,[]],"an older file starts folded")
+load_saved({"a":true,"a/calendars":false})
+equal($tree_open,["a"],"a newer one opens what was open")
+print("email tree: folded start, highlight, saved rows and address to inbox pass")

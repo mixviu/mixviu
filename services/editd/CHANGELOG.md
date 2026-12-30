@@ -2,6 +2,9 @@
 
 ## 0.3.0
 
+- `edit.open` refuses a named pipe, socket or device with `bad_path` and a
+  hint. A pipe with no writer used to keep the call waiting for good.
+
 - `editd@.service` wants the session broker instead of requiring and binding
   to it, and also orders after the node's system broker. A session that uses
   the system broker, with `noded@N` masked, now starts editd. Before, every

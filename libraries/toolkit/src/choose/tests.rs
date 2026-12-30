@@ -132,6 +132,7 @@ fn chosen_preserves_paths_filter_and_choice_defaults() {
     );
     let Outcome::Chosen {
         paths,
+        replace,
         choices,
         current_filter,
     } = outcome
@@ -139,14 +140,33 @@ fn chosen_preserves_paths_filter_and_choice_defaults() {
         panic!("not chosen")
     };
     assert_eq!(path_bytes(&paths[0]), b"/tmp/\xff.md");
+    assert!(!replace);
     assert_eq!(choices["encoding"], "utf8");
     assert_eq!(choices["readonly"], "false");
     assert_eq!(current_filter, request.current_filter);
     assert!(final_outcome(&Some(Outcome::Chosen {
         paths,
+        replace,
         choices,
         current_filter
     })));
+}
+
+#[test]
+fn a_save_reports_replacement_only_when_the_requester_says_it_was_agreed() {
+    let request = request(r#"{"mode":"save"}"#).unwrap();
+    // This file exists, which alone is not an agreement to replace it.
+    let uri = format!("file://{}", std::env::current_exe().unwrap().display());
+    for (reply, expected) in [
+        (json!({"response":0,"uris":[uri],"replace":true}), true),
+        (json!({"response":0,"uris":[uri],"replace":false}), false),
+        (json!({"response":0,"uris":[uri]}), false),
+    ] {
+        let Outcome::Chosen { replace, .. } = decode_outcome(&request, &reply) else {
+            panic!("not chosen")
+        };
+        assert_eq!(replace, expected, "{reply}");
+    }
 }
 
 #[test]

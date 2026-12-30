@@ -1822,6 +1822,7 @@ mod tests {
         db::Db {
             conn: Arc::new(Mutex::new(conn)),
             migration: Arc::new(tokio::sync::Semaphore::new(1)),
+            queue_wake: Default::default(),
             sieve_external_domains: Arc::new(Vec::new()),
             sieve_vacation_external: true,
             sieve_hostname: Arc::new("localhost".into()),

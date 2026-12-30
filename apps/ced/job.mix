@@ -3,6 +3,7 @@
 -- version: 0.2.0
 $ced_mail=require("mail.mix")
 $ced_session=require("session.mix")
+$ced_light=require("light.mix")
 $action_io=require("action-io.mix")
 $show=require("../../libraries/viu/mix/window-show.mix")
 fn compositor($service,$command,$body)
@@ -13,12 +14,14 @@ $macros=require("../../libraries/viu/mix/macro-policy.mix");$app_call=require(".
 fn load_session()
   $dirs=viu_app_dirs("ced");$path=if $dirs!=nil then path_join($dirs.state,"session.json") else nil end
   $empty={version:1,active:nil,tabs:[],recent:[]};$value=$empty
+  $unreadable=$path==nil
   try
     if $path!=nil then
       if exists($path) then
+        $unreadable=true
         $v=json_parse(read_file($path))
         if $v.version==1 and type($v.tabs)=="list" and type($v.recent)=="list" and all($v.recent,fn($p)=type($p)=="string") and all($v.tabs,fn($t)=type($t)=="map" and ($t.path==nil or type($t.path)=="string") and ($t.recovery_id==nil or type($t.recovery_id)=="string") and type($t.caret)=="number" and $t.caret>=0 and floor($t.caret)==$t.caret and type($t.first_line)=="number" and $t.first_line>=0 and floor($t.first_line)==$t.first_line) then
-          $value=$v;$value.recent=slice($value.recent,0,20)
+          $unreadable=false;$value=$v;$value.recent=slice($value.recent,0,20)
           if type($value.active)!="number" or $value.active<0 or floor($value.active)!=$value.active or $value.active>=len($value.tabs) then $value.active=nil end
         end
       end
@@ -26,7 +29,7 @@ fn load_session()
   catch $message
     $value=$empty
   end
-  return {path:$path,value:$value}
+  return {path:$path,value:$value,unreadable:$unreadable}
 end
 fn open_recovery($a)
   $missing=false
@@ -58,6 +61,9 @@ end
 on job.run
   $job=$event.args;$a=$job.payload
   if $job.kind=="action-publish" then publish("ced.action.executed",json_encode($a.body));reply(0,"{}");return
+  elif contains(["light-apply","light-import"],$job.kind) then
+    $answer=$ced_light.submit($job)
+    reply($answer.rc,json_encode($answer.body));return
   elif contains(["choose","choose-result"],$job.kind) then
     $command=if $job.kind=="choose" then "files.choose" else "files.choose.result" end
     $body=if $job.kind=="choose" then $a else {request:$a.request} end

@@ -57,11 +57,44 @@ reject mesh origin with rc 10 `forbidden` (`error_code: FORBIDDEN`).
 validates before resolution: at most 8192 bytes, no bytes 0x00–0x20 or 0x7f,
 and an ASCII scheme beginning with a letter, followed by letters, digits,
 `+`, `.` or `-` and a colon. HTTP(S) requires `//` and a non-empty host.
-`file:` is always refused; local files belong to the future OpenFile path.
+`file:` returns rc 10 with a hint to use `path`.
 Invalid URIs or tokens return rc 10 `invalid_request`. Tokens must be at
 most 256 printable ASCII bytes; they reach the child as
 `XDG_ACTIVATION_TOKEN`. There is no caller-directed compositor focus.
 `ask`, `writable` and `parent_window` are ignored and grant no authority.
+
+`apps.open {"path":"/home/user/notes.md","source":"user","activation_token":"..."}`
+opens a local file or directory. Supply exactly one of `path` and `uri`.
+Paths must be absolute UTF-8 strings of at most 4096 bytes without NUL.
+The service follows symlinks and uses the resolved path as one literal
+argument. It accepts regular files and directories.
+
+Omit `source` for strict mode, as Email does when opening attachments.
+Strict mode refuses files with any execute bit, desktop launchers,
+script and executable MIME types and their descendants, and files
+starting with ELF or `#!` bytes, even when the name identifies another
+type. Use `source: "user"` when a person selects a file. In this mode
+text scripts, executable text and desktop launchers use the
+`text/plain` default, and an execute bit alone doesn't stop a picture or
+a PDF. A file counts as a launcher by its name, its type or its content; by
+content only if nothing but comments, blank lines and a byte order mark
+stands before `[Desktop Entry]`. Binary programs are refused in both modes, including a Windows
+program under another name (`MZ` at the start and a NUL). An executable
+text file with a NUL in its first 64 KiB is refused as well, unless it is
+marked as UTF-16. JSON is
+treated as data, although the MIME database derives it from JavaScript.
+
+Files and directories require an explicit `[Default Applications]` handler
+in `mimeapps.list`. A kind of text without its own default, such as a log,
+CSV or SVG file, uses the default for `text/plain`. The handler's Exec must contain exactly one standalone
+`%f`, `%F`, `%u` or `%U` and pass the expanded argv checks below.
+`Terminal=true` entries are excluded. Success returns the START reply plus
+`mime`. A refusal includes `error_code`, `message` and `hint`. The
+`no_default` refusal names in `message` an installed application that can
+open the file, if there is one. It also returns `mime`, `candidates` (installed desktop
+ids declaring it) and `mimeapps_line` for the default setting. The open
+history records the MIME type, handler id and handle. The pathname stays
+out of history and the service journal.
 
 `apps.open_schemes` defaults to `["http","https","mailto"]`. Read it through
 `apps.props.watch`; change it through the existing local-only
@@ -77,8 +110,8 @@ then each XDG data directory's `applications/`; non-absolute XDG config
 entries are ignored. Desktop-prefixed files supply defaults only: `[Added
 Associations]` and `[Removed Associations]` are read from plain
 `mimeapps.list`, and within one file Added is processed before Removed.
-Defaults take precedence, then added associations, then entries declaring
-the MIME type. A default counts only when its desktop file is associated
+For schemes, defaults take precedence, then added associations, then
+entries declaring the MIME type. A default counts only when its desktop file is associated
 with the type, and a removal in a config directory voids it; the user's
 remedy is their own `[Added Associations]`. Schemes use
 `x-scheme-handler/<lowercase-scheme>`. Desktop filenames map to registry
@@ -132,6 +165,30 @@ then reports `reason: "exit"`. Success means the handler spawned, not that a
 tab opened. Cold Firefox remains managed under its id and can be stopped.
 Exited transient handles free their slots. Only an activation token may
 request focus; there is no special Firefox focus call.
+
+## Registry lifetime
+
+During a desktop session, apps keep running across a registry RELOAD, restart
+or crash. `apps.running` lists adopted apps with their original handles.
+`apps.stop` accepts those handles and still signals the app's process group.
+Stopping just the registry leaves its apps running until the registry returns
+or the session ends.
+
+The registry keeps a private live table in the compositor's session runtime
+directory. Each row records the PID and its kernel start time so the registry
+can identify survivors even if a PID has been reused. Adoption publishes no
+start event. A stale row publishes `apps.exited` with `reason: "lost"` and nil
+`exit_code`, `signal` and `ran_ms`. An adopted process that exits after a
+registry restart has nil `exit_code` and `signal` because the registry is no
+longer its parent. After a RELOAD in the same process, the exit status is
+still available.
+
+If an adopted app's leader exits on its own, helpers can remain running
+until session shutdown sweeps the app service's cgroup. At normal session
+stop, the registry saves window places before the compositor sweeps; the
+compositor also sweeps after a crash and clears the live table.
+
+## Window activation
 
 `<app>.show` asks an application's Mix worker to activate its own native
 window through the compositor. Callers must check both the return code and

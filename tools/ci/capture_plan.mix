@@ -1,5 +1,5 @@
 -- The libtest inventory is authoritative, including tests in support modules.
--- Match the old unignored pass plus its three ignored substring filters.
+-- Match the old unignored pass plus its four ignored substring filters.
 fn inventory($ordinary, $ignored)
   $selected = []
   for $line in lines($ordinary)
@@ -8,7 +8,7 @@ fn inventory($ordinary, $ignored)
   for $line in lines($ignored)
     if ends_with($line, ": test") then
       $name = substr($line, 0, len($line) - 6)
-      if any(["review_", "placement_", "moved_window_clip"], fn($f) = contains($name, $f)) then
+      if any(["review_", "placement_", "moved_window_clip", "window_menu"], fn($f) = contains($name, $f)) then
         push($selected, $name)
       end
     end

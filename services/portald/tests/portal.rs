@@ -37,8 +37,23 @@ fn bare_portald(prefix: &std::path::Path) -> Command {
         .env_remove(paths::env::PORTALD_PIPEWIRE_REMOTE)
         .env_remove(paths::env::PIPEWIRE_REMOTE)
         .env_remove(paths::env::STATE_DIRECTORY)
+        .env_remove(paths::env::SETTINGS_PROFILE)
         .stdin(Stdio::null());
     command
+}
+
+#[test]
+fn a_profile_flag_cannot_override_the_session_profile() {
+    let prefix = tempfile::tempdir().unwrap();
+    let output = bare_portald(prefix.path())
+        .args(["serve", "--instance", "fixture", "--profile", "foreign"])
+        .env(paths::env::SETTINGS_PROFILE, "selected")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let diagnostic = String::from_utf8_lossy(&output.stderr);
+    assert!(diagnostic.contains("--profile must match the session profile \"selected\""));
+    assert!(diagnostic.contains("Set MIX_SETTINGS_PROFILE for the session"));
 }
 
 #[cfg(not(feature = "screencast"))]
@@ -744,12 +759,16 @@ async fn production_process_answers_read_within_250_ms_with_a_silent_authority()
         let proxy = portal_proxy(&connection).await?;
         let mut command = Command::new(env!("CARGO_BIN_EXE_portald"));
         command
-            .args(["serve", "--instance", "host", "--profile", profile])
+            .args(["serve", "--instance", "host"])
             .env("DBUS_SESSION_BUS_ADDRESS", &bus.address)
             .env(paths::env::NODED_URL, &broker.url)
             .env("XDG_CONFIG_HOME", &gtk_home)
             .env_remove(paths::env::STATE_DIRECTORY)
+            .env_remove(paths::env::SETTINGS_PROFILE)
             .stdin(Stdio::null());
+        if profile != settings::session::DEFAULT_PROFILE {
+            command.env(paths::env::SETTINGS_PROFILE, profile);
+        }
         if cache {
             command.arg("--state-dir").arg(dir.path());
         }
@@ -779,6 +798,8 @@ async fn production_process_answers_read_within_250_ms_with_a_silent_authority()
             .await?
             .ok_or_else(|| anyhow::anyhow!("authority receiver ended"))?;
         assert_eq!(request.command, portald::service::FETCH_COMMAND);
+        let body: serde_json::Value = serde_json::from_str(&request.body)?;
+        assert_eq!(body["binding"]["profile"], profile);
         // The authority deliberately never responds.
         let report = tokio::time::timeout(
             Duration::from_millis(250),
@@ -834,11 +855,12 @@ async fn losing_the_session_bus_exits_non_zero_for_the_restart() -> anyhow::Resu
     let proxy = portal_proxy(&connection).await?;
     let mut process = Process(
         Command::new(env!("CARGO_BIN_EXE_portald"))
-            .args(["serve", "--instance", "host", "--profile", "default"])
+            .args(["serve", "--instance", "host"])
             .env("DBUS_SESSION_BUS_ADDRESS", &bus.address)
             .env(paths::env::NODED_URL, &broker.url)
             .env_remove("XDG_CONFIG_HOME")
             .env_remove(paths::env::STATE_DIRECTORY)
+            .env_remove(paths::env::SETTINGS_PROFILE)
             .stdin(Stdio::null())
             .spawn()?,
     );

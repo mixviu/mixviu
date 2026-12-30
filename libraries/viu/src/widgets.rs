@@ -4,7 +4,7 @@
 use egui::text::{CCursor, CCursorRange};
 use egui::{Color32, Id, Rect, Sense, Vec2};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use toolkit::tooltip::TooltipResponse;
 
 pub(crate) fn multiline_page_keys(
@@ -70,6 +70,85 @@ fn page_key_range(
     } else {
         CCursorRange::one(primary)
     })
+}
+
+fn bounded_editor(
+    ui: &mut egui::Ui,
+    id: Id,
+    edit: egui::TextEdit<'_>,
+    plain: bool,
+    rows: usize,
+    max_rows: u64,
+) -> egui::Response {
+    let style: egui::widget_style::TextEditStyle =
+        ui.widget_style(id, &egui::class::Classes::default());
+    let font = if plain {
+        style.atom_layout.text_style.font_id
+    } else {
+        egui::TextStyle::Monospace.resolve(ui.style())
+    };
+    let line_height = ui.fonts_mut(|f| f.row_height(&font)) + ui.spacing().extra_text_line_spacing;
+    let margin = style.atom_layout.frame.total_margin().sum().y;
+    let height = |rows: f32| (rows * line_height + margin).max(style.atom_layout.min_size.y);
+    let limit = height(max_rows as f32);
+    let follow_key = id.with("editor-follow-caret");
+    let output = egui::ScrollArea::vertical()
+        .id_salt((id, "editor-scroll"))
+        .content_margin(egui::Margin::ZERO)
+        .min_scrolled_height(height(rows as f32))
+        .max_height(limit)
+        .auto_shrink([false, true])
+        .animated(false)
+        .show_viewport(ui, |ui, viewport| {
+            let (output, text) = edit.show_returning_text(ui);
+            let response = &output.response.response;
+            let measuring = ui.is_sizing_pass();
+            let follow = !measuring
+                && ui
+                    .data_mut(|data| data.remove_temp::<bool>(follow_key))
+                    .unwrap_or(false);
+            if !measuring
+                && (response.has_focus() || follow)
+                && let Some(caret) = output.state.cursor.char_range().map(|range| range.primary)
+            {
+                // When typing replaces the hint, the text edit can return the
+                // old empty layout with the new caret. Follow after relayout.
+                if (response.changed() || follow) && caret.index > output.galley.end().index {
+                    ui.data_mut(|data| data.insert_temp(follow_key, true));
+                    ui.ctx().request_repaint();
+                } else if follow {
+                    let rect = output.galley.pos_from_cursor(caret).translate(
+                        output.galley_pos.to_vec2() - egui::vec2(output.galley.rect.left(), 0.0),
+                    );
+                    ui.scroll_to_rect(rect, None);
+                }
+            }
+            (
+                multiline_page_keys(ui, output, text.as_str()),
+                viewport.min.y,
+            )
+        });
+    let (mut response, painted_offset) = output.inner;
+    if !ui.is_sizing_pass() {
+        let natural_height = output.content_size.y.min(limit);
+        let previous = ui.data_mut(|data| {
+            let key = id.with("editor-height");
+            let previous = data.get_temp::<f32>(key);
+            data.insert_temp(key, natural_height);
+            previous
+        });
+        // The measured footer and caret use the editor's latest layout.
+        if previous.is_some_and(|height| (natural_height - height).abs() > 0.5)
+            || (output.state.unclamped_offset().y - painted_offset).abs() > 1.0
+        {
+            ui.ctx().request_discard("bounded editor layout");
+            if !ui.ctx().will_discard() {
+                ui.ctx().request_repaint();
+            }
+        }
+    }
+    response.rect = response.rect.intersect(output.inner_rect);
+    response
 }
 
 pub(crate) fn focus_key() -> Id {
@@ -220,6 +299,33 @@ impl Widget {
     pub fn encode(&self) -> Value {
         json!({"id":self.id,"kind":self.kind,"label":self.label,"initial":self.initial,"properties":self.properties})
     }
+    /// A child of a validated `widget-row`, with the row's context unless it
+    /// has its own, so a text control starts fresh when the row's changes.
+    fn row_child(&self, item: &Value) -> Widget {
+        let mut child = Widget::decode(item).expect("validated row child");
+        let context = &self.properties["context"];
+        if context.is_string() && child.properties["context"].is_null() {
+            child.properties["context"] = context.clone();
+        }
+        child
+    }
+    pub(crate) fn encode_intent(&self, intent: &Intent, model: &Value) -> Value {
+        let mut body = intent.encode();
+        let child_context = if self.kind == "widget-row" && intent.id != self.id {
+            let row = self.value(model);
+            ["left", "right"]
+                .into_iter()
+                .flat_map(|side| row[side].as_array().into_iter().flatten())
+                .find(|child| child["id"] == intent.id)
+                .and_then(|child| child["properties"]["context"].as_str())
+        } else {
+            None
+        };
+        if let Some(context) = child_context.or_else(|| self.properties["context"].as_str()) {
+            body["context"] = json!(context);
+        }
+        body
+    }
     pub fn with_properties(mut self, properties: Value) -> Self {
         self.properties = properties;
         self
@@ -338,100 +444,43 @@ impl Widget {
             return Ok(self.combo_width(ui) + 2.0 * ui.spacing().button_padding.x);
         }
         if self.kind == "menubar" && self.properties["style"] == "gold" {
-            let c = toolkit::chrome::Chrome::of(ui.ctx());
-            let form = toolkit::menu::form(ui.ctx());
-            if form["hosted"] == true {
-                return Ok(0.0);
-            }
-            let width = if form["effective"] == "bar" {
-                self.value(model)
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|menu| {
-                        ui.painter()
-                            .layout_no_wrap(
-                                menu["label"].as_str().unwrap_or("").into(),
-                                toolkit::chrome::Chrome::menu_font(ui.style()),
-                                c.palette.text,
-                            )
-                            .size()
-                            .x
-                            + 2.0 * c.metrics.menu_title_padding.x
-                    })
-                    .sum()
-            } else {
-                c.style.icon_button as f32
-            };
-            let mark = if crate::window_frame::client_of(ui.ctx())
-                && self.properties["header_icon"].is_string()
-            {
-                c.metrics.mark + c.metrics.mark_gap
-            } else {
-                0.0
-            };
-            return Ok(width
-                + mark
-                + if c.menu_side != design::MenuSide::Center {
-                    c.metrics.title_bar_margin
-                } else {
-                    0.0
-                });
+            let form = toolkit::menu::effective(ui.ctx());
+            return Ok(self.gold_menu_width(ui, model, form));
         }
         if self.kind == "command-bar" && self.properties["style"] == "gold" {
             if self.properties["hostable"] == false {
                 let items = self.value(model);
                 let items = items.as_array().ok_or("command bar list required")?;
                 let chrome = toolkit::chrome::Chrome::of(ui.ctx());
-                let font = toolkit::fonts::bound(
-                    ui.ctx(),
-                    toolkit::fonts::medium(chrome.style.push_label_size as f32),
-                );
                 return Ok(items
                     .iter()
-                    .map(|item| {
-                        if item["separator"] == true {
-                            9.0
-                        } else if item["icon"].is_string() && item["primary"] != true {
-                            chrome.style.icon_button as f32
-                        } else {
-                            ui.painter()
-                                .layout_no_wrap(
-                                    item["label"].as_str().unwrap_or("").into(),
-                                    font.clone(),
-                                    egui::Color32::PLACEHOLDER,
-                                )
-                                .size()
-                                .x
-                                + chrome.style.button_push_padding as f32
-                        }
-                    })
+                    .map(|item| command_width(ui, &chrome, item))
                     .sum::<f32>()
                     + ui.spacing().item_spacing.x * items.len().saturating_sub(1) as f32);
             }
             if toolkit::titlebar::hosting::hosted(ui.ctx()) {
                 return Ok(0.0);
             }
-            let n = model["values"]
+            let items = model["values"]
                 .get(&self.id)
                 .unwrap_or(&self.initial)
                 .as_array()
-                .ok_or("command bar list required")?
-                .len() as f32;
+                .ok_or("command bar list required")?;
             let c = toolkit::chrome::Chrome::of(ui.ctx());
-            return Ok(
-                n * (c.style.icon_button as f32 + c.style.title_control_spacing as f32)
-                    + if c.band.actions.alignment() == design::title_band::Alignment::Center {
-                        0.0
-                    } else if crate::window_frame::client_of(ui.ctx())
-                        && c.band.actions.alignment()
-                            == c.captions.alignment(design::title_band::Alignment::Right)
-                    {
-                        c.metrics.caption_gap
-                    } else {
-                        c.metrics.title_bar_margin
-                    },
-            );
+            return Ok(items
+                .iter()
+                .map(|item| command_width(ui, &c, item) + c.style.title_control_spacing as f32)
+                .sum::<f32>()
+                + if c.band.actions.alignment() == design::title_band::Alignment::Center {
+                    0.0
+                } else if crate::window_frame::client_of(ui.ctx())
+                    && c.band.actions.alignment()
+                        == c.captions.alignment(design::title_band::Alignment::Right)
+                {
+                    c.metrics.caption_gap
+                } else {
+                    c.metrics.title_bar_margin
+                });
         }
         self.validate_model(model)?;
         if self.kind == "navigation-list" {
@@ -519,9 +568,45 @@ impl Widget {
             })
     }
 
+    fn gold_menu_width(&self, ui: &egui::Ui, model: &Value, form: design::MenuStyle) -> f32 {
+        let c = toolkit::chrome::Chrome::of(ui.ctx());
+        let width = match form {
+            design::MenuStyle::Titlebar => return 0.0,
+            // The menu button is a plain icon button, not a title bar control.
+            design::MenuStyle::Button => {
+                toolkit::button::IconButton::side_of(ui.ctx(), Default::default())
+            }
+            design::MenuStyle::Bar => crate::native_menu::row_width(
+                ui,
+                self.value(model)
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|menu| menu["label"].as_str().unwrap_or("")),
+            ),
+        };
+        let mark = if crate::window_frame::client_of(ui.ctx())
+            && self.properties["header_icon"].is_string()
+        {
+            c.metrics.mark + c.metrics.mark_gap
+        } else {
+            0.0
+        };
+        let pad = if c.menu_side != design::MenuSide::Center {
+            c.metrics.title_bar_margin
+        } else {
+            0.0
+        };
+        width + mark + pad
+    }
+
     /// The native header keeps its standard tail while optional actions give
     /// up room. Measure that tail with the current theme, just like its icons.
     pub fn minimum_width(&self, ui: &egui::Ui, model: &Value) -> Result<f32, String> {
+        if self.kind == "menubar" && self.properties["style"] == "gold" {
+            let compact = self.gold_menu_width(ui, model, design::MenuStyle::Button);
+            return Ok(self.intrinsic_width(ui, model)?.min(compact));
+        }
         if self.kind == "command-bar"
             && self.properties["style"] == "gold"
             && self.properties["hostable"] != false
@@ -561,8 +646,18 @@ impl Widget {
         self.properties[key].as_str().unwrap_or("")
     }
     pub fn validate(&self, value: &Value) -> Result<(), String> {
+        if self.properties.get("context").is_some_and(|context| {
+            context
+                .as_str()
+                .is_none_or(|text| text.is_empty() || text.len() > 128)
+        }) {
+            return Err("control context must be a string of 1 to 128 bytes".into());
+        }
         if self.kind == "network-map" {
             return crate::network_map::validate(value);
+        }
+        if self.kind == "block-list" {
+            return crate::data_panels::validate_block_list(&self.properties, value);
         }
         if crate::data_panels::KINDS.contains(&self.kind.as_str()) {
             return crate::data_panels::validate(&self.kind, value);
@@ -702,6 +797,33 @@ impl Widget {
                 v.len() == 3 && v.iter().all(|c| whole(c).is_some_and(|c| c <= 255))
             }),
             "editor" | "markdown" => {
+                if self.kind == "editor" {
+                    let chord = &self.properties["submit_chord"];
+                    if !chord.is_null()
+                        && !matches!(chord.as_str(), Some("Shift+Enter" | "Ctrl+Enter"))
+                    {
+                        return Err("editor submit_chord must be Shift+Enter or Ctrl+Enter".into());
+                    }
+                    if (chord == "Shift+Enter" || self.properties.get("max_rows").is_some())
+                        && (self.properties["native_document"] == true
+                            || self.properties["read_only"] == true)
+                    {
+                        return Err(
+                            "editor Shift+Enter and max_rows require an editable text buffer"
+                                .into(),
+                        );
+                    }
+                    if let Some(max) = self.properties.get("max_rows")
+                        && whole(max).is_none_or(|n| {
+                            !(whole(&self.properties["rows"]).unwrap_or(24)..=100).contains(&n)
+                        })
+                    {
+                        return Err(
+                            "editor max_rows requires a whole number from rows (default 24) to 100"
+                                .into(),
+                        );
+                    }
+                }
                 let handle = self.properties["native_document"] == true
                     && value["document"]
                         .as_str()
@@ -864,7 +986,11 @@ impl Widget {
             return vec!["set", "node", "edge", "inspect"];
         }
         if self.kind == "block-list" {
-            return vec!["set", "choose"];
+            let mut actions = vec!["set", "choose"];
+            if self.properties["report_scroll"] == true && self.properties["scroll"] != false {
+                actions.push("scroll");
+            }
+            return actions;
         }
         if self.kind == "form-grid" {
             return vec!["set", "edit"];
@@ -977,6 +1103,14 @@ impl Widget {
         {
             return Err("activation requires an icon name".into());
         }
+        if self.kind == "block-list"
+            && action == "scroll"
+            && !value.as_object().is_some_and(|edges| {
+                edges.len() == 2 && value["at_bottom"].is_boolean() && value["at_top"].is_boolean()
+            })
+        {
+            return Err("block-list scroll requires at_bottom and at_top booleans".into());
+        }
         Ok(())
     }
     pub fn admit(&self, model: &Value, action: &str, value: &Value) -> Result<(), String> {
@@ -1016,6 +1150,9 @@ impl Widget {
             return crate::dashboard::admit(self.value(model), action, value);
         }
         self.validate_action(action, value)?;
+        if self.kind == "block-list" && action == "set" {
+            return crate::data_panels::validate_block_list(&self.properties, value);
+        }
         if self.kind == "navigation-list" {
             return crate::navigation_list::admit(self.value(model), value);
         }
@@ -1023,6 +1160,9 @@ impl Widget {
             return crate::network_map::admit(self.value(model), action, value);
         }
         if crate::data_panels::KINDS.contains(&self.kind.as_str()) {
+            if self.kind == "block-list" && action == "scroll" {
+                return Ok(());
+            }
             return crate::data_panels::admit(&self.kind, self.value(model), action, value);
         }
         if self.kind == "window-controls" && self.value(model)["enabled"] != true {
@@ -1155,10 +1295,120 @@ impl Intent {
     }
 }
 
+#[derive(Clone)]
+struct TextEdits {
+    owner: String,
+    pending: VecDeque<String>,
+    // The next draft starts at submit. Keep it even if the owner echoes its
+    // edits before publishing the clear for the submitted text.
+    next_draft: Option<String>,
+}
+
+impl TextEdits {
+    fn new(owner: &str) -> Self {
+        Self {
+            owner: owner.into(),
+            pending: VecDeque::new(),
+            next_draft: None,
+        }
+    }
+
+    fn accept(&mut self, owner: &str) -> bool {
+        if self.owner == owner {
+            return false;
+        }
+        self.owner = owner.into();
+        if owner.is_empty()
+            && let Some(draft) = self.next_draft.take()
+        {
+            if draft.is_empty() {
+                self.pending.clear();
+            } else {
+                if self.pending.back() != Some(&draft) {
+                    self.push(&draft);
+                }
+                return true;
+            }
+        } else if let Some(at) = self.pending.iter().position(|text| text == owner) {
+            self.pending.drain(..=at);
+        } else {
+            self.pending.clear();
+            self.next_draft = None;
+        }
+        false
+    }
+
+    fn push(&mut self, text: &str) {
+        if let Some(draft) = &mut self.next_draft {
+            *draft = text.into();
+        }
+        self.pending.push_back(text.into());
+        if self.pending.len() > 256 {
+            self.pending.pop_front();
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+struct EditorEnter {
+    composing: bool,
+    deferred: Vec<egui::Event>,
+}
+
+impl EditorEnter {
+    fn pressed(ui: &egui::Ui, id: Id) -> bool {
+        use egui::{Event, ImeEvent, Key, Modifiers};
+
+        let state_key = id.with("editor-enter");
+        if !ui.is_enabled() || !ui.memory(|memory| memory.has_focus(id)) {
+            ui.data_mut(|data| data.remove_temp::<Self>(state_key));
+            return false;
+        }
+        let mut state = ui
+            .data_mut(|data| data.remove_temp::<Self>(state_key))
+            .unwrap_or_default();
+        let submit = ui.input_mut(|input| {
+            input.events.splice(0..0, state.deferred.drain(..));
+            // A backend can report the commit on either side of the Enter
+            // that accepted it, or in the next input batch.
+            let ime = state.composing || input.events.iter().any(|event| {
+                matches!(event, Event::Ime(ImeEvent::Preedit { text, .. } | ImeEvent::Commit(text)) if !text.is_empty())
+            });
+            let mut submit = false;
+            input.events.retain(|event| {
+                if submit && matches!(event, Event::Key { .. } | Event::Text(_) | Event::Ime(_)
+                    | Event::Copy | Event::Cut | Event::Paste(_))
+                {
+                    state.deferred.push(event.clone());
+                    return false;
+                }
+                #[allow(deprecated)]
+                match event {
+                    Event::Ime(ImeEvent::Preedit { text, .. }) => state.composing = !text.is_empty(),
+                    Event::Ime(ImeEvent::Commit(_) | ImeEvent::Disabled) => state.composing = false,
+                    Event::Key { key: Key::Enter, pressed: true, modifiers, repeat, .. }
+                        if *modifiers == Modifiers::SHIFT || (ime && *modifiers == Modifiers::NONE) => {
+                        submit = !ime && !repeat && *modifiers == Modifiers::SHIFT;
+                        return false;
+                    }
+                    _ => {}
+                }
+                true
+            });
+            submit
+        });
+        if state.composing || !state.deferred.is_empty() {
+            ui.data_mut(|data| data.insert_temp(state_key, state));
+        }
+        submit
+    }
+}
+
 #[derive(Default)]
 pub struct Widgets {
     dialogs: crate::dialog_form::Dialogs,
-    edits: BTreeMap<String, (String, std::collections::VecDeque<String>)>,
+    edits: BTreeMap<String, TextEdits>,
+    text_contexts: BTreeMap<String, String>,
     native_menu: crate::native_menu::NativeMenu,
     gold_menus: bool,
     pub geometry: BTreeMap<String, Rect>,
@@ -1363,6 +1613,22 @@ impl Widgets {
         events: &mut Vec<Intent>,
     ) {
         let id = &widget.id;
+        let context_changed = if matches!(widget.kind.as_str(), "field" | "multiline" | "editor") {
+            let context = widget.properties["context"].as_str();
+            let changed = self.text_contexts.get(id).map(String::as_str) != context;
+            if changed && !ui.is_sizing_pass() {
+                if let Some(context) = context {
+                    self.text_contexts.insert(id.clone(), context.into());
+                } else {
+                    self.text_contexts.remove(id);
+                }
+                self.edits.remove(id);
+                self.editors.forget(id);
+            }
+            changed
+        } else {
+            false
+        };
         if widget.kind == "dialog-form" && value["open"] != true {
             return;
         }
@@ -1384,7 +1650,7 @@ impl Widgets {
             "widget-row" => {
                 let mut row = |ui: &mut egui::Ui| {
                     for item in value["left"].as_array().unwrap() {
-                        let child = Widget::decode(item).expect("validated row child");
+                        let child = widget.row_child(item);
                         if child.kind == "tabs" {
                             let selected = model["values"].get(&child.id).unwrap_or(&child.initial);
                             for option in child.choices() {
@@ -1400,7 +1666,7 @@ impl Widgets {
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         for item in value["right"].as_array().unwrap() {
-                            let child = Widget::decode(item).expect("validated row child");
+                            let child = widget.row_child(item);
                             events.extend(self.widget(ui, &child, model));
                         }
                     });
@@ -1924,9 +2190,12 @@ impl Widgets {
                         selection,
                         events,
                         &mut self.document_focus,
+                        context_changed,
                     )
                 } else {
-                    let response = self.editors.draw(ui, widget, value, selection, events);
+                    let response =
+                        self.editors
+                            .draw(ui, widget, value, selection, events, context_changed);
                     self.text_input_active |= response.has_focus();
                     response
                 }
@@ -1945,12 +2214,19 @@ impl Widgets {
                     .id_salt((id, "read-only"))
                     .max_height(height)
                     .show(ui, |ui| {
+                        let reset = context_changed && !ui.is_sizing_pass();
+                        if reset {
+                            reset_text_edit(ui, ui.make_persistent_id(egui::IdSalt::new(id)), text);
+                        }
                         let output = egui::TextEdit::multiline(&mut text)
                             .code_editor()
                             .desired_rows(rows as usize)
                             .desired_width(ui.available_width())
                             .id_salt(id)
                             .show(ui);
+                        if reset {
+                            ui.scroll_to_rect(output.text_clip_rect, Some(egui::Align::BOTTOM));
+                        }
                         multiline_page_keys(ui, output, text)
                     });
                 let mut response = output.inner;
@@ -1959,24 +2235,34 @@ impl Widgets {
                 response
             }
             "field" | "multiline" | "editor" => {
-                let owner = value.as_str().unwrap_or_default().to_owned();
-                if let Some((base, pending)) = self.edits.get_mut(id) {
-                    if let Some(at) = pending.iter().position(|text| text == &owner) {
-                        pending.drain(..=at);
-                        *base = owner.clone();
-                    } else if *base != owner {
-                        pending.clear();
-                    }
-                    if pending.is_empty() {
+                let owner = value.as_str().unwrap_or_default();
+                let mut measurement = None;
+                let sizing = ui.is_sizing_pass();
+                let edits = if context_changed {
+                    None
+                } else if sizing {
+                    measurement = self.edits.get(id).cloned();
+                    measurement.as_mut()
+                } else {
+                    self.edits.get_mut(id)
+                };
+                let mut restore_draft = false;
+                if let Some(edits) = edits {
+                    restore_draft = edits.accept(owner);
+                    if !sizing && edits.pending.is_empty() && edits.next_draft.is_none() {
                         self.edits.remove(id);
                     }
                 }
-                let mut text = self
-                    .edits
-                    .get(id)
-                    .and_then(|(_, pending)| pending.back())
-                    .cloned()
-                    .unwrap_or_else(|| owner.clone());
+                let mut text = if context_changed {
+                    None
+                } else if sizing {
+                    measurement.as_ref()
+                } else {
+                    self.edits.get(id)
+                }
+                .and_then(|edits| edits.next_draft.as_ref().or_else(|| edits.pending.back()))
+                .cloned()
+                .unwrap_or_else(|| owner.to_owned());
                 if self.focus.as_deref() == Some(id)
                     && let Some(range) = &mut self.focus_selection
                 {
@@ -1993,6 +2279,22 @@ impl Widgets {
                     && (widget.kind == "editor" || ui.is_enabled());
                 let password = widget.properties["password"] == true;
                 let weak = widget.properties["weak"] == true;
+                let submit_chord =
+                    widget.kind == "editor" && widget.properties["submit_chord"] == "Shift+Enter";
+                let edit_id = ui.make_persistent_id(egui::IdSalt::new(id));
+                if context_changed && !sizing {
+                    reset_text_edit(ui, edit_id, owner);
+                    if widget.properties.get("max_rows").is_some() {
+                        let scroll_id =
+                            ui.make_persistent_id(egui::IdSalt::new((edit_id, "editor-scroll")));
+                        ui.data_mut(|data| {
+                            data.remove::<egui::scroll_area::State>(scroll_id);
+                            data.insert_temp(edit_id.with("editor-follow-caret"), true);
+                        });
+                    }
+                }
+                let submit_on_enter =
+                    submit_chord && interactive && !sizing && EditorEnter::pressed(ui, edit_id);
                 let r = if widget.kind == "editor" {
                     let edit = egui::TextEdit::multiline(&mut text)
                         .desired_rows(rows)
@@ -2001,14 +2303,15 @@ impl Widgets {
                         .hint_text(hint)
                         .interactive(interactive)
                         .password(password)
-                        .id_salt(id);
-                    let edit = if widget.properties["plain"] == true {
-                        edit
+                        .id(edit_id);
+                    let plain = widget.properties["plain"] == true;
+                    let edit = if plain { edit } else { edit.code_editor() };
+                    if let Some(max_rows) = whole(&widget.properties["max_rows"]) {
+                        bounded_editor(ui, edit_id, edit, plain, rows, max_rows)
                     } else {
-                        edit.code_editor()
-                    };
-                    let output = edit.show(ui);
-                    multiline_page_keys(ui, output, &text)
+                        let output = edit.show(ui);
+                        multiline_page_keys(ui, output, &text)
+                    }
                 } else if widget.properties["field_style"] == "legacy" {
                     // An approved legacy field keeps its plain face even if search is set.
                     let edit = egui::TextEdit::singleline(&mut text)
@@ -2087,15 +2390,13 @@ impl Widgets {
                         && ui.input(|i| {
                             i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Escape)
                         }));
-                if r.changed() {
-                    let (_, pending) = self
-                        .edits
+                if r.changed() && !sizing {
+                    self.edits
                         .entry(id.clone())
-                        .or_insert_with(|| (owner, Default::default()));
-                    pending.push_back(text.clone());
-                    if pending.len() > 256 {
-                        pending.pop_front();
-                    }
+                        .or_insert_with(|| TextEdits::new(owner))
+                        .push(&text);
+                }
+                if !sizing && (r.changed() || restore_draft) {
                     // Preserve native edit-before-submit/cancel ordering when
                     // a single input pass contains both text and a key.
                     events.push(Intent::set(id, json!(text)));
@@ -2110,11 +2411,28 @@ impl Widgets {
                         action: "cancel".into(),
                         value: Value::Null,
                     });
-                } else if (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                } else if (submit_on_enter && r.has_focus())
+                    || (!submit_chord
+                        && r.lost_focus()
+                        && ui.input(|i| i.key_pressed(egui::Key::Enter)))
                     || (r.has_focus()
                         && widget.properties["submit_chord"] == "Ctrl+Enter"
                         && ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.command))
                 {
+                    if submit_on_enter {
+                        self.edits
+                            .entry(id.clone())
+                            .or_insert_with(|| TextEdits::new(owner))
+                            .next_draft = Some(String::new());
+                        if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), r.id) {
+                            state
+                                .cursor
+                                .set_char_range(Some(CCursorRange::one(CCursor::new(0))));
+                            state.clear_undoer();
+                            state.store(ui.ctx(), r.id);
+                        }
+                        ui.ctx().request_repaint();
+                    }
                     events.push(Intent {
                         id: id.clone(),
                         action: "submit".into(),
@@ -2144,7 +2462,7 @@ impl Widgets {
                         )
                     } else if widget.properties["style"] == "selectable" {
                         let response = toolkit::selectable(ui, checked, widget.text("text"));
-                        if response.clicked() {
+                        if toolkit::toggle::flipped(&response) {
                             checked = !checked;
                         }
                         response
@@ -2155,7 +2473,7 @@ impl Widgets {
                         ))
                     }
                 };
-                if r.changed() || r.clicked() {
+                if checked != value.as_bool().unwrap_or(false) {
                     changed = Some(json!(checked));
                 }
                 r
@@ -2404,7 +2722,7 @@ impl Widgets {
                             metrics,
                             column == 0,
                         );
-                        if header.clicked() {
+                        if toolkit::toggle::flipped(&header) {
                             events.push(Intent {
                                 id: id.clone(),
                                 action: "sort".into(),
@@ -2451,7 +2769,7 @@ impl Widgets {
                         collection::focus(ui, rect, design::collection::ROW_RADIUS);
                     }
                     self.remember(ui, &format!("{id}.expand"), &header);
-                    if header.clicked() {
+                    if toolkit::toggle::flipped(&header) {
                         events.push(Intent {
                             id: id.clone(),
                             action: "expand".into(),
@@ -2590,7 +2908,7 @@ impl Widgets {
                 if open {
                     ui.small(widget.text("body"));
                 }
-                if r.clicked() {
+                if toolkit::toggle::flipped(&r) {
                     open = !open;
                     changed = Some(json!(open));
                 }
@@ -2626,24 +2944,29 @@ impl Widgets {
                     changed = Some(json!(true));
                 }
                 if value.as_bool() == Some(true) {
-                    egui::Window::new(widget.text("title"))
-                        .id(Id::unique(id))
-                        .collapsible(false)
-                        .resizable(false)
-                        .show(ui.ctx(), |ui| {
-                            ui.label(widget.text("body"));
-                            for choice in ["Accept", "Cancel"] {
-                                let r = ui.button(choice);
-                                self.remember(ui, &format!("{id}.{choice}"), &r);
-                                if r.clicked() {
-                                    events.push(Intent {
-                                        id: id.clone(),
-                                        action: choice.to_lowercase(),
-                                        value: Value::Null,
-                                    });
-                                }
-                            }
+                    use toolkit::dialog::{Choice, Dialog, Role};
+                    let choices = [("Accept", Role::Default), ("Cancel", Role::Cancel)];
+                    let shown = Dialog::new(Id::unique(id), widget.text("title"))
+                        .enabled(ui.is_enabled())
+                        .buttons(choices.map(|(name, role)| Choice::new(name, role)).into())
+                        .show(ui.ctx(), |ui| ui.label(widget.text("body")));
+                    for (at, rect) in shown.buttons {
+                        self.geometry
+                            .insert(format!("{id}.{}", choices[at].0), rect);
+                    }
+                    for (at, button) in shown.button_ids {
+                        if self.focus.as_ref() == Some(&format!("{id}.{}", choices[at].0)) {
+                            ui.memory_mut(|m| m.request_focus(button));
+                            self.focus = None;
+                        }
+                    }
+                    if let Some(at) = shown.chosen {
+                        events.push(Intent {
+                            id: id.clone(),
+                            action: choices[at].0.to_lowercase(),
+                            value: Value::Null,
                         });
+                    }
                 }
                 r
             }
@@ -2753,18 +3076,17 @@ impl Widgets {
                 }
             }
             "toolbar" => {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     for item in widget.properties["items"].as_array().into_iter().flatten() {
                         if let Some(icon) = item["icon"]
                             .as_str()
                             .and_then(crate::icons::Icon::from_name)
                         {
-                            let r = crate::icons::button(
+                            let r = crate::icons::button_in_wrapped_row(
                                 ui,
                                 icon,
                                 item["text"].as_str().unwrap_or(""),
                                 16.0,
-                                None,
                                 item["enabled"] == true,
                                 value == &item["id"],
                             );
@@ -2791,6 +3113,23 @@ impl Widgets {
         if let Some(value) = changed {
             events.push(Intent::set(id, value));
         }
+    }
+}
+
+fn reset_text_edit(ui: &egui::Ui, id: Id, text: &str) {
+    let mut state = egui::text_edit::TextEditState::default();
+    state
+        .cursor
+        .set_char_range(Some(CCursorRange::one(CCursor::new(text.chars().count()))));
+    state.store(ui.ctx(), id);
+    ui.data_mut(|data| data.remove::<EditorEnter>(id.with("editor-enter")));
+    if ui.memory(|memory| memory.has_focus(id)) {
+        ui.memory_mut(|memory| memory.interrupt_ime());
+        ui.input_mut(|input| {
+            input
+                .events
+                .retain(|event| !matches!(event, egui::Event::Ime(_)))
+        });
     }
 }
 
@@ -2878,6 +3217,18 @@ fn label_text(ui: &egui::Ui, widget: &Widget, value: &Value) -> egui::RichText {
         ));
     }
     text
+}
+
+/// The width a gold command bar draws `item` at: a divider, an icon button, or
+/// a push button around its label.
+fn command_width(ui: &egui::Ui, chrome: &toolkit::chrome::Chrome, item: &Value) -> f32 {
+    if item["separator"] == true {
+        return chrome.style.divider_slot as f32;
+    }
+    if item["icon"].is_string() && item["primary"] != true {
+        return chrome.style.icon_button as f32;
+    }
+    toolkit::button::PushButton::secondary(item["label"].as_str().unwrap_or("")).width(ui)
 }
 
 #[test]

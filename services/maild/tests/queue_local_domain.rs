@@ -58,7 +58,7 @@ async fn recovery_with_snapshot_failure(fail_list: bool) -> anyhow::Result<()> {
         .id;
     let retired_hash = ms.put_blob(b"From: sender@example.net\r\n\r\nterminal crash leftover")?;
     let retired = queue::enqueue_submission(
-        &db.conn,
+        db,
         "",
         &["old@example.net".into()],
         retired_hash,
@@ -94,7 +94,7 @@ async fn recovery_with_snapshot_failure(fail_list: bool) -> anyhow::Result<()> {
         .await?;
     let bad_hash = ms.put_blob(b"From: sender@example.net\r\n\r\ncorrupt policy held content")?;
     let bad = queue::enqueue_submission(
-        &db.conn,
+        db,
         "",
         &["unknown@broken.example.org".into()],
         bad_hash,
@@ -115,7 +115,7 @@ async fn recovery_with_snapshot_failure(fail_list: bool) -> anyhow::Result<()> {
     let mixed_hash =
         ms.put_blob(b"From: sender@example.net\r\nSubject: mixed\r\n\r\nlocal success")?;
     let mixed = queue::enqueue_submission(
-        &db.conn,
+        db,
         "",
         &[
             "alice@example.org".into(),
@@ -134,6 +134,7 @@ async fn recovery_with_snapshot_failure(fail_list: bool) -> anyhow::Result<()> {
         )?;
         conn.execute("UPDATE smtp_delivery SET target='alice@example.org' WHERE queue_id=?1 AND recipient IN ('alice@example.org','second@example.org')",[mixed])?;
     }
+    queue::flush(db).await?;
     tokio::time::timeout(Duration::from_secs(45),async {
         loop {
             let done: bool = db.conn.lock().unwrap().query_row("SELECT status='delivered' FROM smtp_delivery WHERE queue_id=?1 AND recipient='alice@example.org'",[mixed],|r|r.get(0))?;
@@ -215,7 +216,7 @@ async fn remote_off_holds_queue_while_local_retries_run() -> anyhow::Result<()> 
     db.conn.lock().unwrap().execute_batch("INSERT INTO smtp_queue_audit(id,queue_id,actor,action) VALUES(1,999,'test','cancel'); INSERT INTO smtp_cancel_payload(audit_id,blob_hash) VALUES(1,'poison');")?;
     for _ in 0..60 {
         queue::enqueue_submission(
-            &db.conn,
+            &db,
             "",
             &["remote@example.net".into()],
             mds::BlobHash([1; 32]),
@@ -224,7 +225,7 @@ async fn remote_off_holds_queue_while_local_retries_run() -> anyhow::Result<()> 
         .await?;
     }
     let local = queue::enqueue_submission(
-        &db.conn,
+        &db,
         "",
         &["gone@example.org".into()],
         mds::BlobHash([1; 32]),
@@ -365,7 +366,7 @@ async fn unknown_authoritative(remote_delivery: bool) -> anyhow::Result<()> {
         .mailstore
         .put_blob(b"From: sender@example.net\r\n\r\nbody")?;
     let id = queue::enqueue_submission(
-        &built.app_state.db.conn,
+        &built.app_state.db,
         "alice@example.org",
         &["unknown@example.org".into()],
         hash,
@@ -375,7 +376,7 @@ async fn unknown_authoritative(remote_delivery: bool) -> anyhow::Result<()> {
     let held = if !remote_delivery {
         Some(
             queue::enqueue_submission(
-                &built.app_state.db.conn,
+                &built.app_state.db,
                 "",
                 &[
                     "unknown@example.org".into(),
@@ -396,7 +397,7 @@ async fn unknown_authoritative(remote_delivery: bool) -> anyhow::Result<()> {
         for recipient in ["unknown@example.org.", "unparseable"] {
             invalid.push(
                 queue::enqueue_submission(
-                    &built.app_state.db.conn,
+                    &built.app_state.db,
                     "alice@example.org",
                     &[recipient.into()],
                     hash,
@@ -511,7 +512,7 @@ async fn cancel_waits_for_hanging_mx_and_protects_terminal_receipts() -> anyhow:
     let store = built.app_state.mailstore.clone();
     let hash = store.put_blob(b"From: alice@example.org\r\n\r\nnever sent")?;
     let id = queue::enqueue_submission(
-        &db.conn,
+        &db,
         "",
         &["remote@example.net".into()],
         hash,
@@ -594,7 +595,7 @@ async fn transient_local_delivery_exhausts_attempts() -> anyhow::Result<()> {
     // A real account with a missing CAS payload produces a transient local
     // error, rather than the permanent missing-account refusal.
     let id = queue::enqueue_submission(
-        &db.conn,
+        db,
         "",
         &["retry@example.org".into()],
         mds::BlobHash([7; 32]),
@@ -612,6 +613,7 @@ async fn transient_local_delivery_exhausts_attempts() -> anyhow::Result<()> {
             [id],
         )?;
     }
+    queue::flush(db).await?;
     tokio::time::timeout(Duration::from_secs(75), async {
         loop {
             let rows = queue::list(&db.conn, 10).await?;
@@ -624,7 +626,7 @@ async fn transient_local_delivery_exhausts_attempts() -> anyhow::Result<()> {
                     )?,
                     "local retry must set backoff"
                 );
-                queue::flush(&db.conn).await?;
+                queue::flush(db).await?;
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;

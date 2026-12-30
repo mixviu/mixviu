@@ -38,14 +38,17 @@
 --   update?, stop?}, agent.session.ended {session, exit_code, signal},
 --   agent.permission.requested {session, request, title, options}.
 -- Replies: rc 0 JSON; rc 10 bad request (USAGE, OUTSIDE_ROOTS, UNKNOWN_AGENT);
--- rc 14 UNKNOWN_SESSION; rc 15 AGENT_RUNNING, not ready, COMMAND_INTERRUPTED
--- or AGENT_NOT_RESUMABLE; rc 16 AGENT_LIMIT or AGENT_DEPTH; rc 17 AGENT_SELF.
+-- rc 14 UNKNOWN_SESSION; rc 15 AGENT_RUNNING, not ready, COMMAND_INTERRUPTED,
+-- EXPIRED or AGENT_NOT_RESUMABLE; rc 16 AGENT_LIMIT or AGENT_DEPTH; rc 17 AGENT_SELF.
 -- Errors use {error_code, message}.
 --
 -- Conf: $MIX_AGENTD_CONF, else <etc>/agent.conf.mix (strict data):
 --   agents: {claude: {argv: [...], roots: ["/home/user/src"],
 --     policy: "ask", permission_timeout_s: 300, driver: "acp"}}, max_live: 4,
 --   log_keep_days: 30
+-- An instance may set mcp: {argv: ["/absolute/program", ...]}, to have that as its
+-- sessions' tool server in place of mix-mcp, which offers the whole Bus. agentd
+-- then serves them no fs/* and no terminal/*, and attaches no other tool server.
 -- An instance may set env_file: an absolute .conf.mix strict-data map of
 -- uppercase environment names to strings, owned by this uid, mode 0600 or
 -- 0400, with no symlinks. Read afresh at each spawn and merged over env;
@@ -143,16 +146,18 @@ for each $id in $restart_ended
 end
 $log.expire($DB, time() - $CONF.log_keep_days * 86400)
 
--- One map holds everything; handlers run one at a time, so it is the only
--- copy. sessions[id] = {id, agent, cwd, parent, sender, watch, acp, status,
+-- One map holds live state. Gap reads yield to ordinary handlers while
+-- waiting on another service. sessions[id] = {id, agent, cwd, parent, sender, watch, acp, status,
 -- seq, turn, queued, pending: {rpc -> {kind}}, perms: {key -> {..}},
 -- created_at}. status: starting | ready | running | waiting | ended. Events live in
 -- the log, not here. cmd is the acting command being answered, if any.
 -- terms[tid] = {session, watch, tail: {lines, bytes, truncated}, limit,
 -- exit: nil | {exitCode, signal}, waiters: [rpc ids]}; tid = "t<n>".
 $S = {sessions: {}, rpc: 0, notify: {}, cmd: nil, terms: {}, term_seq: 0,
-  await_deadline: nil, await_clock: nil, await_timer: nil}
+  await_deadline: nil, await_clock: nil, await_timer: nil, gap_topics: {}, reading_gap: false}
 
+-- Timers of open permission requests: id -> {session, request, token}.
+$S.permission_timers = {}
 subscribe("notify.changed")
 
 fn body()
@@ -180,7 +185,7 @@ end
 fn fail($code, $message)
   $rc = 10
   if $code == "UNKNOWN_SESSION" then $rc = 14
-  elif contains(["AGENT_RUNNING", "AGENT_NOT_READY", "COMMAND_INTERRUPTED", "AGENT_NOT_RESUMABLE"], $code) then $rc = 15
+  elif contains(["AGENT_RUNNING", "AGENT_NOT_READY", "COMMAND_INTERRUPTED", "AGENT_NOT_RESUMABLE", "EXPIRED"], $code) then $rc = 15
   elif contains(["AGENT_LIMIT", "AGENT_DEPTH"], $code) then $rc = 16
   elif $code == "AGENT_SELF" then $rc = 17
   end
@@ -358,12 +363,13 @@ end
 
 -- Commands -----------------------------------------------------------------
 
-on agent.agents desc "configured agents: name, argv[0], roots, policy"
+on agent.agents desc "configured agents: name, argv[0], roots, policy, own tool server"
   $out = []
   for each $name in keys($CONF.agents)
     $c = $CONF.agents[$name]
     push($out, {agent: $name, program: $c.argv[0], roots: $c.roots, policy: $c.policy,
-      env_file: $c.env_file, mode: $c.mode, close_on_done: $c.close_on_done, driver: $c.driver})
+      env_file: $c.env_file, mode: $c.mode, close_on_done: $c.close_on_done, driver: $c.driver,
+      mcp_program: if $c.mcp != nil then $c.mcp.argv[0] else nil end})
   end
   reply(0, json_encode({agents: $out, live: live_count(), max_live: $CONF.max_live}))
 end
@@ -373,6 +379,9 @@ end
 -- a new session); $reopen is nil, or {via, acp, prior} for a resume.
 fn spawn_agent($id, $req, $parent, $sender, $created_at, $seq, $reopen)
   $c = $CONF.agents[$req.agent]
+  if $c.mcp != nil and len($req.mcp ?? []) > 0 then
+    raise("USAGE", "agent " .. $req.agent .. " has its own tool server; no other can be attached")
+  end
   $private = $a.instance_env($c)
   $env = $private.env
   $env.MIX_AGENTD_SESSION = $id
@@ -401,7 +410,7 @@ fn spawn_agent($id, $req, $parent, $sender, $created_at, $seq, $reopen)
     secrets: $private.secrets, driver: $c.driver, drv: $drv, inbox: []}
   $rpc = next_rpc()
   $S.sessions[$id].pending[to_string($rpc)] = {kind: "initialize"}
-  write_frame($id, $a.initialize_frame($rpc))
+  write_frame($id, $a.initialize_frame($rpc, $c.mcp != nil))
 end
 
 on agent.session.new desc "start an agent session {agent, cwd, mode?, additional_dirs?}; replies {session} at once"
@@ -704,18 +713,27 @@ on agent.session.prompt desc "send a prompt {session, content}; replies {session
   end
 end
 
+-- Retire the timer and both links together. A later turn can
+-- use the same ACP id, but never inherits the previous timer or its token.
+fn take_permission($id, $key)
+  $p = $S.sessions[$id].perms[$key]
+  $S.sessions[$id].perms = delete($S.sessions[$id].perms, $key)
+  if $p.notify != nil then $S.notify = delete($S.notify, to_string($p.notify)) end
+  cancel_timer($p.timer)
+  $S.permission_timers = delete($S.permission_timers, $p.timer)
+  return $p
+end
+
 -- Answer every open permission request of a session with one outcome.
 fn settle_all_permissions($id, $outcome_option)
   for each $key in keys($S.sessions[$id].perms)
-    $p = $S.sessions[$id].perms[$key]
+    $p = take_permission($id, $key)
     write_frame($id, $a.response_frame($p.rpc, $a.permission_result($outcome_option)))
     emit_event($id, {kind: "permission_answered", request: $key, option: $outcome_option})
     if $p.notify != nil then
       send notify notify.close body=json_encode({id: $p.notify}) timeout=5
-      $S.notify = delete($S.notify, to_string($p.notify))
     end
   end
-  $S.sessions[$id].perms = {}
 end
 
 on agent.session.cancel desc "cancel the running turn {session}; pending permission requests are answered cancelled"
@@ -815,11 +833,55 @@ on agent.session.read desc "a session and its logged events after seq {session, 
 end
 
 fn answer_permission($id, $key, $option)
-  $p = $S.sessions[$id].perms[$key]
+  $p = take_permission($id, $key)
   write_frame($id, $a.response_frame($p.rpc, $a.permission_result($option)))
-  $S.sessions[$id].perms = delete($S.sessions[$id].perms, $key)
-  if $p.notify != nil then $S.notify = delete($S.notify, to_string($p.notify)) end
   emit_event($id, {kind: "permission_answered", request: $key, option: $option})
+end
+
+-- One-way: a notifyd that hangs must not hold up every session. Its own
+-- timeout closes the card if this message is lost.
+fn withdraw_card($notify)
+  if $notify == nil then return end
+  try
+    emit notify notify.close body=json_encode({id: $notify})
+  catch $m
+    eprint("agentd: notification " .. to_string($notify) .. " not withdrawn: " .. $m)
+  end
+end
+
+-- Out of time: the usual rejection, whatever notifyd is doing.
+fn expire_permission($id, $key)
+  $p = $S.sessions[$id].perms[$key]
+  answer_permission($id, $key, $a.timeout_answer({options: $p.options}))
+  withdraw_card($p.notify)
+end
+
+fn arm_permission($id, $key, $expires)
+  $token = uuid()
+  $timer = timer_once(max(0.001, $expires - time()), $token)
+  $S.permission_timers[$timer] = {session: $id, request: $key, token: $token}
+  $S.sessions[$id].perms[$key].timer = $timer
+end
+
+on timer.tick
+  $tick = body()
+  $link = $S.permission_timers[$tick.id]
+  if $link == nil then
+    await_tick($tick)
+    return
+  end
+  if $tick.tag != $link.token then return end
+  $id = $link.session
+  $key = $link.request
+  $p = $S.sessions[$id].perms[$key]
+  if $p == nil or $p.timer != $tick.id then return end
+  if time() < $p.card.expires_at then
+    -- A monotonic timer can wake before the wall deadline after a clock change.
+    $S.permission_timers = delete($S.permission_timers, $tick.id)
+    arm_permission($id, $key, $p.card.expires_at)
+  else
+    expire_permission($id, $key)
+  end
 end
 
 on agent.permission.respond desc "answer a permission request {session, request, option}"
@@ -831,16 +893,20 @@ on agent.permission.respond desc "answer a permission request {session, request,
     if $p == nil then
       fail("UNKNOWN_SESSION", "no open permission request " .. $key .. " on " .. $id)
     elif body().cancelled == true then
-      if $p.notify != nil then send notify notify.close body=json_encode({id: $p.notify}) timeout=5 end
       answer_permission($id, $key, nil)
+      withdraw_card($p.notify)
       answer(0, json_encode({session: $id, request: $key, cancelled: true}))
+    elif time() >= $p.card.expires_at then
+      -- The timer can still be waiting its turn, or be behind a clock change.
+      expire_permission($id, $key)
+      fail("EXPIRED", "This permission request has expired")
     elif not contains(map($p.options, fn($o) = $o.optionId), body().option) then
       fail("USAGE", "option must be one the agent offered")
     elif filter($p.options, fn($o) = $o.optionId == body().option)[0].kind == "allow_always" then
       fail("USAGE", "allow_always is never answered through agentd")
     else
-      if $p.notify != nil then send notify notify.close body=json_encode({id: $p.notify}) timeout=5 end
       answer_permission($id, $key, body().option)
+      withdraw_card($p.notify)
       answer(0, json_encode({session: $id, request: $key, option: body().option}))
     end
   end
@@ -882,6 +948,7 @@ fn on_reply($id, $msg)
       -- A refused setting still releases the prompt waiting behind it; the
       -- error event says what was refused.
       run_queued($id)
+      await_idle($id)
     end
     return nil
   end
@@ -892,7 +959,7 @@ fn on_reply($id, $msg)
     $S.sessions[$id].agent_info = $res.agentInfo
     $rpc = next_rpc()
     $s = $S.sessions[$id]
-    $mcp = $a.mcp_entry($MCP_BIN, $id, $BUS_ENV)
+    $mcp = $a.mcp_entry(($CONF.agents[$s.agent].mcp ?? {argv: [$MCP_BIN]}).argv, $id, $BUS_ENV)
     $extra_mcp = $s.extra_mcp
     for $server in $extra_mcp
       if $server.type == "http" and ($res.agentCapabilities.mcpCapabilities ?? {}).http != true then
@@ -960,6 +1027,7 @@ fn on_reply($id, $msg)
       emit_event($id, {kind: "config_option_update", update: {sessionUpdate: "config_option_update", configOptions: $res.configOptions}})
     end
     run_queued($id)
+    await_idle($id)
   end
 end
 
@@ -969,21 +1037,20 @@ fn ask_human($id, $key, $params)
   $title = (if type($params.toolCall) == "map" then $params.toolCall.title else nil end) ?? "a tool call"
   $req = {summary: slice($S.sessions[$id].agent .. " wants: " .. $title, 0, 120),
     body: slice("Session " .. $id .. " in " .. $S.sessions[$id].cwd, 0, 500),
-    app: "agentd", source: "agent." .. $id,
+    app: "agentd", source: "agent." .. $id, human_only: true,
     actions: map($buttons, fn($b) = {id: $b.id, label: $b.label}),
     timeout_ms: $c.permission_timeout_s * 1000, request_id: $id .. "-" .. $key}
   $req.summary = $a.redact($req.summary, $S.sessions[$id].secrets ?? [])
   $req.body = $a.redact($req.body, $S.sessions[$id].secrets ?? [])
   $req.actions = map($req.actions, fn($b) = {id: $b.id, label: $a.redact($b.label, $S.sessions[$id].secrets ?? [])})
   send notify notify.send body=json_encode($req) timeout=5
-  if $rc == 0 and type($result) == "map" and $result.id != nil then
+  if $rc == 0 and type($result) == "map" and type($result.id) == "number" then
     $S.sessions[$id].perms[$key].notify = $result.id
     $S.sessions[$id].perms[$key].buttons = $buttons
     $S.notify[to_string($result.id)] = {session: $id, request: $key}
   else
-    -- No human reachable: no answer is never yes.
-    eprint("agentd: " .. $id .. ": notifyd unavailable (rc " .. to_string($rc) .. "); rejecting")
-    answer_permission($id, $key, $a.timeout_answer($params))
+    -- The card is still answerable through agent.permission.respond.
+    eprint("agentd: " .. $id .. ": notifyd unavailable (rc " .. to_string($rc) .. "); permission still open")
   end
 end
 
@@ -999,8 +1066,9 @@ fn on_request($id, $msg)
     -- copy directly; view() returns it without going through emit_event.
     $card = $a.redact_envelope($a.permission_topic($id, $key, $msg.params), $S.sessions[$id].secrets ?? [])
     $card.asked_at = time()
-    $card.expires_at = time() + $CONF.agents[$S.sessions[$id].agent].permission_timeout_s
+    $card.expires_at = $card.asked_at + $CONF.agents[$S.sessions[$id].agent].permission_timeout_s
     $S.sessions[$id].perms[$key] = {rpc: $msg.id, options: $msg.params.options ?? [], notify: nil, card: $card}
+    arm_permission($id, $key, $card.expires_at)
     publish("agent.permission.requested", json_encode($card),
       {command: "agent.permission.requested"})
     $auto = $a.auto_answer($CONF.agents[$S.sessions[$id].agent].policy, $msg.params)
@@ -1009,9 +1077,9 @@ fn on_request($id, $msg)
     else
       ask_human($id, $key, $msg.params)
     end
-  elif $msg.method == "fs/read_text_file" or $msg.method == "fs/write_text_file" then
+  elif $CONF.agents[$S.sessions[$id].agent].mcp == nil and ($msg.method == "fs/read_text_file" or $msg.method == "fs/write_text_file") then
     serve_fs($id, $msg)
-  elif starts_with(to_string($msg.method), "terminal/") then
+  elif $CONF.agents[$S.sessions[$id].agent].mcp == nil and starts_with(to_string($msg.method), "terminal/") then
     serve_terminal($id, $msg)
   else
     write_frame($id, $a.error_frame($msg.id, -32601, "agentd does not serve " .. to_string($msg.method)))
@@ -1252,14 +1320,12 @@ fn session_exited($id, $exit_code, $signal, $error_code)
       term_release($k)
     end
     for each $key in keys($S.sessions[$id].perms)
-      $p = $S.sessions[$id].perms[$key]
+      $p = take_permission($id, $key)
       if $p.notify != nil then
         send notify notify.close body=json_encode({id: $p.notify}) timeout=5
-        $S.notify = delete($S.notify, to_string($p.notify))
       end
       emit_event($id, {kind: "permission_answered", request: $key, option: nil})
     end
-    $S.sessions[$id].perms = {}
     $failed_reopen = $S.sessions[$id].reopen != nil and not $S.sessions[$id].reopen.done
     if not $S.sessions[$id].explicit_close and not $failed_reopen then
       await_crashed($id)
@@ -1323,6 +1389,8 @@ end
 
 -- notifyd answers. answered: a button; closed: dismissed, expired or
 -- withdrawn, which is never yes.
+-- The record must come from notifyd: a publication that passed
+-- `notify_published`, or the reply to a request that agentd sent to it.
 fn notify_settled($record, $answered)
   $link = $S.notify[to_string($record.id)]
   if $link == nil then return nil end
@@ -1330,27 +1398,86 @@ fn notify_settled($record, $answered)
   $key = $link.request
   if $S.sessions[$id] == nil or $S.sessions[$id].perms[$key] == nil then return nil end
   $p = $S.sessions[$id].perms[$key]
-  $option = nil
-  if $answered and $record.outcome != nil then
-    for each $b in $p.buttons ?? []
-      if $b.id == $record.outcome.action then $option = $b.option end
+  if not $answered or time() >= $p.card.expires_at then
+    answer_permission($id, $key, $a.timeout_answer({options: $p.options}))
+    return
+  end
+  -- Older notifyd versions accept the request but can't attest the press.
+  -- Missing information is no answer, including for a rejection button.
+  if not deep_eq($record.human_only, true) then return end
+  if $record.request_id != $id .. "-" .. $key or $record.id != $p.notify then return end
+  if $record.status != "done" or type($record.outcome) != "map" or $record.outcome.kind != "action" then return end
+  if type($record.outcome.action) != "string" then return end
+  $press = $record.outcome.press
+  if type($press) != "map" or $press.broker_origin != "local" or $press.viu_input != "physical" then return end
+  if not contains(["scene-toast", "scene-notes"], $press.from) then return end
+  for each $b in $p.buttons ?? []
+    if $b.id == $record.outcome.action then
+      answer_permission($id, $key, $b.option)
+      return
     end
   end
-  if $option == nil then $option = $a.timeout_answer({options: $p.options}) end
-  answer_permission($id, $key, $option)
+end
+
+-- Only noded's reserved topic carries the owner's stamp. A directed
+-- command with the same name and a plausible body is not a publication.
+fn notify_published()
+  $h = $event.headers ?? {}
+  return $h.topic == "notify.changed" and $h.broker_service == "notify" and ($h.broker_peer ?? "") == ""
 end
 
 on notification.answered
-  notify_settled(body(), true)
+  if notify_published() and $event.headers.broker_origin == "local" then notify_settled(body(), true) end
 end
 
 on notification.closed
-  notify_settled(body(), false)
+  if notify_published() then notify_settled(body(), false) end
+end
+
+fn notify_gap()
+  for $id in keys($S.notify)
+    $link = $S.notify[$id]
+    if $link == nil then continue end
+    send notify notify.get body=json_encode({id: to_number($id)}) timeout=5
+    if not deep_eq($link, $S.notify[$id]) then continue end
+    if type($reply) != "map" then continue end
+    if $rc == 0 and $reply.status == "done" and $reply.request_id == $link.session .. "-" .. $link.request then
+      notify_settled($reply, $reply.outcome.kind == "action")
+    elif $reply.error_code == "NOT_FOUND" then
+      -- Forgotten notifications can no longer be answered.
+      notify_settled({id: $id}, false)
+    end
+  end
 end
 
 -- The await handlers share the citizen scope, so they are included, not required.
 -- lint: ignore MIX-W2401
 include "lib/awaits.mix"
+
+on bus.gap async
+  $topic = $event.headers.topic
+  if $topic != "notify.changed" and not ends_with($topic, ".op.done") then return nil end
+  $S.gap_topics[$topic] = true
+  if $S.reading_gap then return nil end
+  $S.reading_gap = true
+  while len($S.gap_topics) > 0
+    $topics = keys($S.gap_topics)
+    $S.gap_topics = {}
+    for $topic in $topics
+      try
+        if $topic == "notify.changed" then notify_gap() else await_gap($topic) end
+      catch $message
+        try
+          eprint("agentd: could not recover " .. $topic .. ": " .. $message)
+        catch $unwritten
+          -- `eprint` raises when stderr is full. The pass must reach its end.
+        end
+      end
+    end
+  end
+  $S.reading_gap = false
+end
+
 for each $id in $restart_ended
   publish("agent.session.ended", json_encode({session: $id, error_code: "agentd_restart"}), {command: "agent.session.ended"})
   op_finished($id)

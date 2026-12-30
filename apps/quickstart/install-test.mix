@@ -208,6 +208,16 @@ fn fake_upgrade_run($argv,$timeout)
   $cmd = slice($argv,6)
   $out = ""
   if $cmd[0] == "/opt/mix/bin/mix" then
+    $settings = "/etc/mix/settingsd"
+    if contains($cmd[3],$settings) then
+      expect($fixture.steps[0] == "verify","Guest settings accessed before release verification")
+      if $fixture.settings_answer != nil then return {ok:true,stdout:$fixture.settings_answer,stderr:""} end
+      -- Under app_mix /proc/self/exe is the Rust test host, so CI names Mix.
+      $r = run_argv([env("MIX_TEST_MIX_EXE",realpath("/proc/self/exe")),$cmd[1],$cmd[2],
+        replace($cmd[3],$settings,$fixture.settings_root)],{timeout:$timeout})
+      $r.stderr = replace($r.stderr,$fixture.settings_root,$settings)
+      return $r
+    end
     expect(contains($cmd[3],"/opt/mix/.mixviu-install"),"Upgrade did not read the installed version")
     expect($fixture.steps[0] == "verify","Guest accessed before release verification")
     $out = json_encode({profile:"desktop",version:$fixture.installed})
@@ -250,7 +260,7 @@ fn fake_upgrade_run($argv,$timeout)
   return {ok:true,stdout:$out}
 end
 
-fn signed_upgrade_fixture($base,$version,$root)
+fn signed_upgrade_fixture($base,$version,$root,$registry=nil)
   $dir = $base .. "/release set"
   $key = $base .. "/fixture-key"
   $trust = $base .. "/allowed_signers"
@@ -260,7 +270,9 @@ fn signed_upgrade_fixture($base,$version,$root)
   write_file($trust,'release@mixviu namespaces="mixviu-release" ' .. $pub .. "\n")
   write_file($dir .. "/revoked_signers","")
   write_file($base .. "/revoked_signers","# no local revocations\n")
-  write_file($dir .. "/MANIFEST.conf.mix",data_encode({version:$version},true))
+  $manifest = {version:$version}
+  if $registry != nil then $manifest.settings_registry = $registry end
+  write_file($dir .. "/MANIFEST.conf.mix",data_encode($manifest,true))
   write_file($dir .. "/install.mix","-- signed fixture\n")
   write_file($dir .. "/mix-" .. $version .. "-x86_64-linux","fixture binary")
   $server = $base .. "/server"
@@ -324,6 +336,93 @@ fn test_install_revocations($base,$argv,$version,$root)
   write_file($beside,"# no local revocations")
 end
 
+fn test_upgrade_settings($base,$root,$legacy_args,$io)
+  $release = $base .. "/with-registry"
+  mkdir($release)
+  $known_args = concat(["--id","246","--yes","upgrade"],signed_upgrade_fixture($release,$fixture.release,$root,10))
+  $rollback = "sudo pct rollback 246 before-upgrade"
+  $failures = []
+  for $case in [
+    {name:"newer store in dry run",versions:[9,12],dry:true,blocked:true},
+    {name:"newer store in real run",versions:[9,12],blocked:true},
+    {name:"force with older release and newer store",versions:[12],force:true,blocked:true},
+    {name:"equal registry",versions:[10],dry:true},
+    {name:"older registry",versions:[9]},
+    {name:"legacy manifest",versions:[12],legacy:true,dry:true},
+    {name:"no store",versions:[],dry:true},
+    {name:"malformed store",versions:[],malformed:true,dry:true,blocked:true},
+    {name:"unreadable store",versions:[],unreadable:true,blocked:true},
+    {name:"store that is a broken link",versions:[],broken:"store",dry:true,blocked:true},
+    {name:"profile that is a broken link",versions:[10],broken:"profile",blocked:true},
+    {name:"empty answer",versions:[12],answer:"",dry:true,blocked:true},
+    {name:"answer that is not a number",versions:[12],answer:"{}",blocked:true}
+  ]
+    $fixture.settings_root = trim(run_argv_must(["mktemp","-d",$base .. "/profiles.XXXXXX"]))
+    for $i,$version in $case.versions
+      $profile = $fixture.settings_root .. "/profile" .. $i
+      mkdir($profile)
+      write_file($profile .. "/desktop.conf.mix",data_encode({registry_version:$version},true))
+    end
+    $bad_file = $fixture.settings_root .. "/bad/desktop.conf.mix"
+    if $case.malformed or $case.unreadable then
+      mkdir(dirname($bad_file))
+      if $case.malformed then write_file($bad_file,"{ broken")
+      else symlink("missing.conf.mix",$bad_file) end
+    end
+    if $case.broken == "profile" then symlink("missing",$fixture.settings_root .. "/old") end
+    if $case.broken == "store" then
+      $fixture.settings_root = $fixture.settings_root .. "/store"
+      symlink("missing",$fixture.settings_root)
+    end
+    $fixture.settings_answer = $case.answer
+    $fixture.commands = []
+    $fixture.steps = []
+    $fixture.lines = []
+    $fixture.installed = if $case.force then "1.0.0" else "1.0.0-preview.9" end
+    $argv = if $case.legacy then $legacy_args else $known_args end
+    if $case.dry then push($argv,"--dry-run") end
+    if $case.force then push($argv,"--force") end
+    $upgrade = install_parse($argv)
+    $call = fn()=install_execute($upgrade,"example.org",$io)
+    try
+      if $case.blocked then
+        if $case.malformed or $case.unreadable then
+          rejected($call,"SETTINGS","/etc/mix/settingsd/bad/desktop.conf.mix")
+        elif $case.broken != nil then
+          rejected($call,"SETTINGS",if $case.broken == "store" then "/etc/mix/settingsd must be a directory" else "/etc/mix/settingsd/old is a broken link" end)
+        elif $case.answer != nil then
+          rejected($call,"SETTINGS","no usable answer")
+        else
+          $message = rejected($call,"SETTINGS","sudo pct listsnapshot 246")
+          expect(contains($message,"registry 12") and contains($message,"supports registry 10") and
+            contains($message,"Nothing has changed, and --force does not skip this check") and contains($message,"takes the whole guest back"),$message)
+        end
+      else
+        $call()
+        $plan = join($fixture.lines,"\n")
+        if $case.legacy then
+          $warnings = filter($fixture.lines,fn($line)=contains($line,"may refuse"))
+          expect(len($warnings) == 1 and contains($warnings[0],$rollback),"Missing settings warning with rollback command")
+        else
+          expect(not contains($plan,"registry"),"Unexpected settings warning")
+        end
+        $done = if $case.dry then "Dry run: no changes made" else "desktop ready after upgrade" end
+        expect(contains($plan,$done),"Upgrade did not complete")
+      end
+      if $case.blocked then
+        expect(not any($fixture.commands,fn($argv)=$argv[1] == "push" or deep_eq(slice($argv,6,8),["systemctl","stop"])),"Settings refusal reached push or stop")
+      end
+      print("Install upgrade settings: " .. $case.name .. " PASS")
+    catch $message
+      $pushed = any($fixture.commands,fn($argv)=$argv[1] == "push")
+      push($failures,$case.name .. ": " .. $message .. " (steps " .. join($fixture.steps,", ") .. ", push " .. to_string($pushed) .. ")")
+    end
+  end
+  if len($failures) > 0 then raise("TEST",join($failures,"\n")) end
+  $fixture.settings_root = $base .. "/no-settings-root"
+  $fixture.settings_answer = nil
+end
+
 $scratch = env("MIXIT_INSTALL_TEST_SCRATCH","/var/tmp")
 $base = trim(run_argv_must(["mktemp","-d",$scratch .. "/mixit-install-test.XXXXXX"]))
 try
@@ -332,6 +431,7 @@ try
   $fixture.commands = []
   $fixture.steps = []
   $fixture.lines = []
+  $fixture.settings_root = $base .. "/no-settings-root"
   $upgrade_local = signed_upgrade_fixture($base,$fixture.release,$root)
   test_install_revocations($base,$upgrade_local,$fixture.release,$root)
   $upgrade_args = concat(["--id","246","--yes"],concat($upgrade_local,["upgrade"]))
@@ -360,6 +460,8 @@ try
   $plan = join($fixture.lines,"\n")
   expect(contains($plan,"from " .. $fixture.release .. " to " .. $fixture.release) and contains($plan,"pipewire@.service, session@.target, viud@.service") and
     contains($plan,"Stop session@6.target") and contains($plan,"scale 2.5"),"Upgrade dry run lost the plan")
+  expect(not contains($plan,"settings registry"),"Legacy manifest warned for a guest without a settings store")
+  test_upgrade_settings($base,$root,$upgrade_args,$upgrade_io)
   $fixture.installed = "1.0.0-preview.9"
   $fixture.steps = []
   install_execute($upgrade,"example.org",$upgrade_io)
@@ -394,8 +496,26 @@ try
     contains($message,"step: probe") and contains($message,"Top bar missing"),"Failed probe did not record its step and rollback")
   expect(not any($fixture.commands,fn($argv)=$argv[1] == "rollback"),"Upgrade rolled back the guest itself")
   $fixture.steps = []
+  -- A release folder downloaded whole holds a revocation list too.
+  $inside = concat($upgrade_local,["--revoked-file",$upgrade_local[1] .. "/revoked_signers"])
+  $create = install_parse(concat(["--id","246","--yes"],$inside))
+  $stage = $base .. "/inside"
+  mkdir($stage)
+  for $call in [
+    fn()=install_execute(install_parse(concat(["--id","246","--yes","upgrade"],$inside)),"example.org",$upgrade_io),
+    fn()=install_provision({opts:$create.opts,version:$fixture.release},$upgrade_io.run,$base,$stage,$root .. "/share/quickstart",$upgrade_io.download_revocations)
+  ]
+    $message = rejected($call,"TRUST","--revoked-file /path/to/revoked_signers")
+    expect(contains($message,"save the current one from " .. published_revocations_url()) and
+      len(split($message,$install_command)) == 2 and not contains($message,"Retry with"),"Expected one install command: " .. $message)
+  end
+  expect(len($fixture.steps) == 0,"A refused revocation list reached the guest")
   write_file($upgrade_local[1] .. "/install.mix","tampered\n")
-  rejected(fn()=install_execute($upgrade,"example.org",$upgrade_io),"RELEASE","invalid signed asset install.mix")
+  $message = rejected(fn()=install_execute($upgrade,"example.org",$upgrade_io),"RELEASE","invalid signed asset install.mix")
+  expect(contains($message,"Retry with " .. $install_command),"A refusal without a command lost its retry line")
+  $create = install_parse(concat(["--id","246","--yes"],$upgrade_local))
+  $message = rejected(fn()=install_provision({opts:$create.opts,version:$fixture.release},$upgrade_io.run,$base,$stage,$root .. "/share/quickstart",$upgrade_io.download_revocations),"RELEASE","invalid signed asset install.mix")
+  expect(contains($message,"Retry with " .. $install_command),"Create lost its retry line")
   expect(len($fixture.steps) == 0,"A tampered release reached the guest")
 finally
   remove_dir($base)

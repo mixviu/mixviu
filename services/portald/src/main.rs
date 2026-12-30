@@ -17,14 +17,27 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Serve the login collection on the session bus.
+    Secrets {
+        /// Require the broker for this system unit's instance.
+        #[arg(
+            long,
+            conflicts_with = "allow_unbound_test_broker",
+            required_unless_present = "allow_unbound_test_broker"
+        )]
+        require_broker_unit: bool,
+        /// Permit an unbound test broker on a private synthetic session.
+        #[arg(long)]
+        allow_unbound_test_broker: bool,
+    },
     /// Serve org.freedesktop.portal.Desktop on the session bus.
     Serve {
         #[arg(long)]
         instance: String,
-        /// The settings profile followed. Defaults to the desktop profile
-        /// every settings client follows.
-        #[arg(long, default_value = settings::follow::PROFILE)]
-        profile: String,
+        /// Assert the settings profile matches the session. Defaults to
+        /// the profile selected by MIX_SETTINGS_PROFILE.
+        #[arg(long)]
+        profile: Option<String>,
         /// Holds the validated appearance cache. Defaults to $STATE_DIRECTORY;
         /// without either the portal runs cache-less.
         #[arg(long)]
@@ -79,6 +92,15 @@ fn screencast_config(
 
 fn main() -> anyhow::Result<()> {
     buildinfo::exit_on_version!();
+    let command = Cli::parse().command;
+    if let Command::Secrets {
+        require_broker_unit,
+        allow_unbound_test_broker,
+    } = command
+    {
+        // Never install environment-selected dependency tracing in this process.
+        return portald::secret_service::run(require_broker_unit, allow_unbound_test_broker);
+    }
     let _ = tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .with_writer(std::io::stderr)
@@ -90,7 +112,10 @@ fn main() -> anyhow::Result<()> {
         screencast,
         screencast_consent,
         screencast_max_framerate,
-    } = Cli::parse().command;
+    } = command
+    else {
+        unreachable!()
+    };
     anyhow::ensure!(
         !screencast || cfg!(feature = "screencast"),
         "built without the screencast feature"
@@ -103,7 +128,18 @@ fn main() -> anyhow::Result<()> {
     } else {
         None
     };
-    let binding = Binding { instance, profile };
+    let session_profile =
+        settings::session::profile().map_err(|diagnostic| anyhow::anyhow!(diagnostic.message))?;
+    anyhow::ensure!(
+        profile
+            .as_ref()
+            .is_none_or(|profile| profile == &session_profile),
+        "--profile must match the session profile {session_profile:?}. Set MIX_SETTINGS_PROFILE for the session before starting portald, or omit --profile."
+    );
+    let binding = Binding {
+        instance,
+        profile: session_profile,
+    };
     binding
         .validate()
         .map_err(|diagnostic| anyhow::anyhow!(diagnostic.message))?;
@@ -136,9 +172,12 @@ mod tests {
             ..
         } = Cli::try_parse_from(["portald", "serve", "--instance", "test"])
             .unwrap()
-            .command;
+            .command
+        else {
+            panic!("expected the serve command")
+        };
         assert_eq!(screencast_max_framerate, None);
-        assert_eq!(profile, settings::follow::PROFILE);
+        assert_eq!(profile, None);
         assert_eq!(
             "30".parse::<portald::screencast::MaxFramerate>()
                 .unwrap()

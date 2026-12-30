@@ -86,6 +86,84 @@ fn measured_rows_share_remaining_width_with_fill_children() {
 }
 
 #[test]
+fn a_fill_leaves_room_for_the_siblings_after_it() {
+    for (row, kids, fills) in [
+        ("", r#""fill","fixed""#, 1),
+        ("", r#""fill","gone","fixed""#, 1),
+        ("", r#""fixed","fill","last""#, 1),
+        ("", r#""fill","label""#, 1),
+        (r#"align:"end","#, r#""fixed","fill""#, 1),
+        (r#"align:"end","#, r#""fill","fixed""#, 1),
+        (r#"justify:"between","#, r#""fill","fixed""#, 1),
+        (r#"justify:"between","#, r#""fixed","fill","other""#, 2),
+        (r#"justify:"between","#, r#""fill","other","fixed""#, 2),
+    ] {
+        let g = geometry(&format!(
+            r#"{{root:{{widget:"row",fill:true,gap:10,{row}children:[{kids}]}},fill:{{widget:"column",fill:true,height:20,children:[]}},other:{{widget:"column",fill:true,height:20,children:[]}},gone:{{widget:"column",hidden:true,min_width:300,height:30,children:[]}},fixed:{{widget:"column",min_width:100,height:30,children:[]}},last:{{widget:"column",min_width:60,height:30,children:[]}},label:{{widget:"text",text:"Label"}}}}"#
+        ));
+        let case = format!("{row}{kids} {g:?}");
+        let drawn: Vec<_> = kids
+            .split(',')
+            .map(|kid| kid.trim_matches('"'))
+            .filter(|kid| *kid != "gone")
+            .collect();
+        for pair in drawn.windows(2) {
+            assert!(
+                (g[pair[1]].left() - g[pair[0]].right() - 10.).abs() < 1.,
+                "{case}"
+            );
+        }
+        let last = drawn[drawn.len() - 1];
+        assert!(g[last].width() > 10., "{case}");
+        assert!((g[last].right() - g["root"].right()).abs() < 1., "{case}");
+        if fills == 2 {
+            assert!(
+                (g["fill"].width() - g["other"].width()).abs() < 1.,
+                "{case}"
+            );
+        }
+    }
+}
+
+#[test]
+fn rows_that_leave_room_keep_their_places() {
+    // The children stay centred in the row, or in the height it asks for.
+    for (row, kids, height) in [
+        ("", r#""fill","fixed""#, 30.),
+        ("height:100,", r#""fill","fixed""#, 100.),
+        (r#"align:"end","#, r#""fixed","fill""#, 30.),
+    ] {
+        let g = geometry(&format!(
+            r#"{{root:{{widget:"column",children:["row","next"]}},row:{{widget:"row",fill:true,{row}children:[{kids}]}},fill:{{widget:"column",fill:true,height:20,children:[]}},fixed:{{widget:"column",min_width:100,height:30,children:[]}},next:{{widget:"text",text:"Following"}}}}"#
+        ));
+        assert!((g["row"].height() - height).abs() < 1., "{row} {g:?}");
+        for id in ["fill", "fixed"] {
+            let off = g[id].center().y - g["row"].center().y;
+            assert!(off.abs() < 1., "{row} {id} {g:?}");
+        }
+        assert!(g["next"].top() >= g["row"].bottom(), "{row} {g:?}");
+    }
+    // A child whose slot is not shown draws nothing, so the fill has the row.
+    let g = geometry(
+        r#"{root:{widget:"dock",children:["header","row"],placements:{header:{edge:"top",size:20},row:{edge:"fill"}}},header:{widget:"column",window_slot:"host.side",children:[]},row:{widget:"row",fill:true,gap:10,children:["fill","unshown"]},fill:{widget:"column",fill:true,height:20,children:[]},unshown:{widget:"column",slot_only:"host.side",min_width:100,height:30,children:[]}}"#,
+    );
+    assert!((g["fill"].width() - g["row"].width()).abs() < 1., "{g:?}");
+    assert!(g["row"].width() > 900., "{g:?}");
+    // A child's own width comes before its fill, so the row keeps its natural width.
+    for own in [
+        r#"widget:"column",min_width:40,height:20,children:[]"#,
+        r#"widget:"column",max_width:40,height:20,children:[]"#,
+        r#"widget:"text",text:"X",min_width:40"#,
+    ] {
+        let g = geometry(&format!(
+            r#"{{root:{{widget:"column",children:["row"]}},row:{{widget:"row",gap:10,children:["own","fixed"]}},own:{{fill:true,{own}}},fixed:{{widget:"column",min_width:100,height:30,children:[]}}}}"#
+        ));
+        assert!((g["row"].width() - 150.).abs() < 1., "{own} {g:?}");
+        assert!((g["fixed"].left() - 50.).abs() < 1., "{own} {g:?}");
+    }
+}
+
+#[test]
 fn shrink_and_basis_stretch_rows_keep_children_at_top() {
     for flex in ["shrink:1", "basis:120"] {
         let g = geometry(&format!(

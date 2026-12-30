@@ -366,6 +366,12 @@ fn install_local_release($p,$action)
   return local_release_source($p.opts,$hint)
 end
 
+-- A refusal that already names the install command to run is complete.
+fn refuse_release($message,$error,$hint)
+  if $error.code == "QUICKSTART_REFUSAL" and contains($message,$install_command) then raise($error.code,$message) end
+  refuse("RELEASE",$message .. ". Retry with " .. $hint)
+end
+
 fn install_stage_release($p,$stage,$source_dir,$action="create",$download=nil)
   $local = if $p.opts["release-dir"] != nil then install_local_release($p,$action) else nil end
   $metadata = nil
@@ -526,6 +532,60 @@ fn install_upgrade_rollback($io,$node,$id)
   return "Select a pre-upgrade snapshot with sudo pct listsnapshot " .. $id .. ", then run sudo pct rollback " .. $id .. " SNAPNAME"
 end
 
+fn install_upgrade_settings($io,$exec,$node,$id,$manifest)
+  -- Strict walks distinguish an absent store from a directory we cannot inspect.
+  $guest_store = "/etc/mix/settingsd"
+  $source = '$root = "' .. $guest_store .. '"
+$highest = nil
+if exists($root,{follow_symlinks:false}) then
+  if not is_dir($root) then raise("SETTINGS",$root .. " must be a directory, or a link to one") end
+  $entries = {max_depth:0,include_dirs:true,strict:true}
+  for $profile in walk($root,$entries)
+    if realpath($profile) == nil then raise("SETTINGS",$profile .. " is a broken link") end
+    if not is_dir($profile) then continue end
+    $path = $profile .. "/desktop.conf.mix"
+    if not contains(walk($profile,$entries),$path) then continue end
+    if not stat($path,{follow_symlinks:false}).is_file then
+      raise("SETTINGS",$path .. " must be a regular file")
+    end
+    $store = load_data($path)
+    $version = if type($store) == "map" then $store.registry_version else nil end
+    if type($version) != "number" or $version < 1 or $version > 4294967295 or floor($version) != $version then
+      raise("SETTINGS",$path .. " must record an integer registry_version")
+    end
+    $highest = max($highest ?? $version,$version)
+  end
+end
+print(json_encode($highest))'
+  $run = $io.run
+  $probe = $run(concat($exec,["/opt/mix/bin/mix","--no-prelude","-c",$source]),30)
+  if not $probe.ok then
+    $detail = trim(($probe.stderr ?? "") .. "\n" .. ($probe.stdout ?? ""))
+    if $detail == "" then $detail = $probe.error ?? "guest Mix failed" end
+    refuse("SETTINGS","Cannot read the settings of CT " .. $id .. ". Nothing has changed. Inspect with sudo pct exec " .. $id .. " -- ls -lR " .. $guest_store .. "\n" .. $detail)
+  end
+  $answer = trim($probe.stdout ?? "")
+  if $answer == "null" then return end
+  if not re_match($answer,'^[1-9][0-9]{0,9}$') then
+    refuse("SETTINGS","CT " .. $id .. " gave no usable answer about its settings registry. Nothing has changed. Inspect with sudo pct exec " .. $id .. " -- ls -lR " .. $guest_store)
+  end
+  $stored = to_number($answer)
+  $supported = $manifest.settings_registry
+  if not has_key($manifest,"settings_registry") then
+    $rollback = install_upgrade_rollback($io,$node,$id)
+    $io.say("Warning: MixViu " .. $manifest.version .. " does not declare a settings registry version. Its settingsd may refuse the guest store. A rollback takes the whole guest back. " .. $rollback)
+    return
+  end
+  if type($supported) != "number" or $supported < 1 or $supported > 4294967295 or floor($supported) != $supported then
+    refuse("SETTINGS","The manifest of MixViu " .. $manifest.version .. " has an invalid settings_registry (" .. to_string($supported) .. "). Nothing has changed.")
+  end
+  if $stored > $supported then
+    refuse("SETTINGS","CT " .. $id .. " has settings registry " .. $stored .. ", but MixViu " .. $manifest.version ..
+      " supports registry " .. $supported .. ". Nothing has changed, and --force does not skip this check. Install a release that supports registry " .. $stored ..
+      ", or first restore a snapshot from before the settings reached it, which takes the whole guest back. List them with sudo pct listsnapshot " .. $id)
+  end
+end
+
 fn install_upgrade($opts,$node,$io)
   $id = $opts.id
   $owner = install_owner($opts,$node,$io)
@@ -548,8 +608,8 @@ fn install_upgrade($opts,$node,$io)
       if $requested == nil then refuse("VERSION","Expected a release version such as " .. $install_version) end
       install_stage_release({opts:$opts,version:$version},$stage,$io.source_dir,"upgrade",$io.download_revocations)
       $io.say("Verified MixViu " .. $version)
-    catch $message
-      refuse("RELEASE",$message .. ". Retry with " .. $hint)
+    catch $message,$error
+      refuse_release($message,$error,$hint)
     end
     if trim($pct(["status",$id],30)) != "status: running" then
       refuse("CT","CT " .. $id .. " must be running to read its session. Run sudo pct start " .. $id .. ", then " .. $hint)
@@ -561,6 +621,7 @@ fn install_upgrade($opts,$node,$io)
     if $desk.indexd then
       refuse("SESSION","CT " .. $id .. " has an indexd overlay. This upgrade only stages the desktop profile. Inspect with sudo pct exec " .. $id .. " -- cat /opt/mix/.mixviu-install")
     end
+    install_upgrade_settings($io,$exec,$node,$id,load_data($stage .. "/MANIFEST.conf.mix"))
     for $profile in ["server","desktop"]
       tar_unpack($stage .. "/mixviu-" .. $profile .. "-" .. $version .. "-x86_64.tar.zst",$stage .. "/" .. $profile,{numeric_owner:false})
     end
@@ -664,7 +725,7 @@ fn install_upgrade($opts,$node,$io)
   end
 end
 
-fn install_provision($p,$run,$state,$stage,$source_dir)
+fn install_provision($p,$run,$state,$stage,$source_dir,$download=nil)
   $o = $p.opts
   $id = $o.id
   $status = "Inspect with " .. install_hint({node:$o.node,id:$id},"status")
@@ -672,9 +733,9 @@ fn install_provision($p,$run,$state,$stage,$source_dir)
   $in = fn($args,$t)=$pct(concat(["exec",$id,"--keep-env","0","--"],$args),$t)
   print("Verify MixViu " .. $p.version)
   try
-    install_stage_release($p,$stage,$source_dir)
+    install_stage_release($p,$stage,$source_dir,"create",$download)
   catch $message,$error
-    refuse("RELEASE",$message .. ". Retry with " .. install_hint($o,"create"))
+    refuse_release($message,$error,install_hint($o,"create"))
   end
   $guest = $guest_source
   if $guest == nil then
@@ -836,7 +897,9 @@ catch $message,$error
 end
 if not $install_module then
   try
-    install_main(args(),dirname(script_path()))
+    -- mixit runs this embedded, with no script file and nothing beside it.
+    $script = script_path()
+    install_main(args(),if $script == nil then nil else dirname($script) end)
   catch $message,$error
     if $error.code != "QUICKSTART_REFUSAL" then raise($error.code,$message) end
     eprint($message)

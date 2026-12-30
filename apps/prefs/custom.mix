@@ -8,6 +8,7 @@ $actions=require("actions.mix")
 $email=require("email.mix")
 $seat=require("agent-seat.mix")
 $catalog=require("catalog.mix")
+$writes=require("write-policy.mix")
 fn agent_seat($s)
   $l=$s.agent_seat ?? $seat.initial();$v=$seat.shown($l)
   $blocked=if $v==nil or not $s.connected or $s.ui.dialog!=nil or $s.quitting then $n.text_for("busy") else nil end
@@ -29,18 +30,18 @@ fn agent_seat($s)
 end
 fn value_of($s,$key)
   $default=$catalog.definition($s,$key).default
-  $value=$s.values[$key] ?? $default
-  if contains(keys($s.queue_changes ?? {}),$key) then $value=$s.queue_changes[$key] ?? $default
-  elif contains(keys($s.inflight_changes ?? {}),$key) then $value=$s.inflight_changes[$key] ?? $default end
-
-  return $value
+  if has_key($s.queue_changes ?? {},$key) then return $s.queue_changes[$key] ?? $default end
+  if has_key($s.inflight_changes ?? {},$key) then return $s.inflight_changes[$key] ?? $default end
+  return $s.values[$key] ?? $default
 end
 fn row($s,$key,$title,$kind,$options)
   $meta=$catalog.definition($s,$key)
   if $meta.variants!=nil or $meta.known_values!=nil or ($meta.domain ?? {}).enum!=nil or ($meta.domain ?? {}).names!=nil then
     $options.choices=$n.described_choices($s,$key)
   end
-  return merge({id:$key,key:$key,title:$n.text_for($title),kind:$kind,inline:true,shown:true,value:value_of($s,$key),blocked:if $s.revision==nil or not $s.connected or $s.busy or $s.ui.dialog!=nil or $s.quitting then $n.text_for("busy") else nil end,min:$meta.min ?? ($meta.domain ?? {}).minimum,max:$meta.max ?? ($meta.domain ?? {}).maximum,step:1},$options)
+  -- set_prefs queues stored edits while busy. Disabling the row drops keyboard focus.
+  $blocked=not $s.connected or $writes.unsettled($s) or $s.ui.dialog!=nil or $s.quitting
+  return merge({id:$key,key:$key,title:$n.text_for($title),kind:$kind,inline:true,shown:true,value:value_of($s,$key),blocked:if $blocked then $n.text_for("busy") else nil end,min:$meta.min ?? ($meta.domain ?? {}).minimum,max:$meta.max ?? ($meta.domain ?? {}).maximum,step:1},$options)
 end
 fn choices($values,$labels)
   $out=[]

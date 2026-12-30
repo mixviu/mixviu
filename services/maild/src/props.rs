@@ -12,7 +12,25 @@ mod account_guard_store;
 pub mod account_overrides;
 pub mod accounts;
 pub mod aliases;
+pub(crate) mod chat_neighbours;
 pub mod domains;
 pub mod engine_config;
 pub mod retention;
 pub mod tls_identities;
+
+/// Refuse to make a mailbox or an alias with the name of a private token address
+/// that was given out: it would take over the mail sent to the token.
+async fn refuse_issued_token(
+    vtokens: &crate::vtoken::VtokenStore,
+    address: &str,
+) -> Result<(), ::props::hooks::HookError> {
+    match vtokens.is_issued(address).await {
+        Ok(false) => Ok(()),
+        Ok(true) => Err(::props::hooks::HookError::validation(format!(
+            "{address} is already a private token address; choose another name"
+        ))),
+        Err(e) => Err(::props::hooks::HookError::hook(format!(
+            "token registry read failed: {e}"
+        ))),
+    }
+}

@@ -1105,6 +1105,41 @@ impl<'a> SqliteSetTx<'a> {
         container::store_item_flags_in_tx(&self.tx, &mut self.events, &self.set, item_id, flags)
     }
 
+    /// Replace flags and tags across all memberships in this transaction.
+    pub fn store_item_keywords(
+        &mut self,
+        item: &ItemId,
+        flags: Flags,
+        tags: &Tags,
+    ) -> Result<Vec<(ContainerId, ChangeToken)>> {
+        container::store_item_keywords_in_tx(
+            &self.tx,
+            &mut self.events,
+            &self.set,
+            item,
+            flags,
+            tags,
+        )
+    }
+
+    /// Replace flags and tags on one membership in this transaction.
+    pub fn store_membership_keywords(
+        &mut self,
+        item: &ItemId,
+        mailbox: &ContainerId,
+        flags: Flags,
+        tags: &Tags,
+    ) -> Result<ChangeToken> {
+        container::store_membership_keywords_in_tx(
+            &self.tx,
+            &mut self.events,
+            &self.set,
+            item,
+            mailbox,
+            container::Keywords { flags, tags },
+        )
+    }
+
     /// IMAP STORE per-mailbox flags-only write, in-tx variant.
     /// Mutates exactly the `(item_id, container_id)` membership row;
     /// sibling memberships of the same item in other containers are
@@ -1597,16 +1632,8 @@ impl Mds for SqliteCasMds {
         flags: Flags,
         tags: Tags,
     ) -> Result<ChangeToken> {
-        self.with_conn_mut(set, |c| {
-            container::store_membership_keywords(
-                c,
-                &self.notifier,
-                &self.event_sink,
-                set,
-                id,
-                container_id,
-                container::Keywords { flags, tags: &tags },
-            )
+        self.with_set_tx(set, |tx| {
+            tx.store_membership_keywords(id, container_id, flags, &tags)
         })
     }
     fn store_item_keywords(
@@ -1616,17 +1643,7 @@ impl Mds for SqliteCasMds {
         flags: Flags,
         tags: Tags,
     ) -> Result<Vec<(ContainerId, ChangeToken)>> {
-        self.with_conn_mut(set, |c| {
-            container::store_item_keywords(
-                c,
-                &self.notifier,
-                &self.event_sink,
-                set,
-                id,
-                flags,
-                &tags,
-            )
-        })
+        self.with_set_tx(set, |tx| tx.store_item_keywords(id, flags, &tags))
     }
     fn item_memberships(
         &self,

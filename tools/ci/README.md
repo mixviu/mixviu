@@ -35,8 +35,8 @@ with `backend-native,test-support` (`ci-capture-viud` or `viud`), and a host bui
 with `viu/test-support` as `viu` (the OSD fixture checks that executable name).
 The host's echo-hold fixture
 is checked before the suite. Its ordinary tests and the ignored
-`review_`, `placement_` and `moved_window_clip` filters run serially, as in
-`all`. `--base REF` also controls this selection; `--base HEAD` selects no
+`review_`, `placement_`, `moved_window_clip` and `window_menu` filters run
+serially, as in `all`. `--base REF` also controls this selection; `--base HEAD` selects no
 capture. The final line reports total, without-capture and capture times.
 Build those helpers from the checkout being tested. A capture harness from
 the build-unit layout runs from a temporary copy in `deps/` so it can find

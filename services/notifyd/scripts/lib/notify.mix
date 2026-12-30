@@ -8,8 +8,8 @@
 --
 -- State: {schema: 1, seq, records: [record, ...]} oldest first.
 -- Record: {id, summary, body, app, source, actions: [{id, label, confirm?}], thread,
---   request_id, urgency, presented, created_at, created_t, deadline_t, outcome}
--- Outcome: nil while open, else {kind, action, at}; kind is one of
+--   request_id, human_only?, urgency, presented, created_at, created_t, deadline_t, outcome}
+-- Outcome: nil while open, else {kind, action, at, press?}; kind is one of
 --   action (a button; action is its id), dismissed (the human closed it
 --   without choosing), expired (its timeout passed), closed (the sender or
 --   the Notifications page withdrew it). Expiry never means yes.
@@ -22,6 +22,7 @@ $OPEN_ACTIONABLE_MAX = 8
 $RECORDS_MAX = 200
 $TIMEOUT_MAX_MS = 86400000
 $KINDS = ["action", "dismissed", "expired", "closed"]
+$human_hint = "Use the notification toast or the Notifications panel at the desk."
 
 fn new_state()
   return {schema: 1, seq: 0, records: []}
@@ -124,6 +125,9 @@ fn add($state, $args, $now, $now_iso)
   $thread = _text($args, "thread", $TEXT_MAX, false)
   $request_id = _text($args, "request_id", $TEXT_MAX, false)
   $actions = _actions($args)
+  if has_key($args, "human_only") and type($args.human_only) != "bool" then
+    _usage("human_only must be a bool")
+  end
   $deadline = nil
   if $args.timeout_ms != nil then
     $t = $args.timeout_ms
@@ -145,6 +149,7 @@ fn add($state, $args, $now, $now_iso)
   $rec = {id: $state.seq, summary: $summary, body: $body, app: $app, source: $source,
     actions: $actions, thread: $thread, request_id: $request_id, urgency: $urgency, presented: {},
     created_at: $now_iso, created_t: $now, deadline_t: $deadline, outcome: nil}
+  if has_key($args, "human_only") then $rec.human_only = $args.human_only end
   $records = $state.records
   push($records, $rec)
   $state.records = $records
@@ -155,7 +160,7 @@ end
 
 -- Give record $id its one outcome. $action is the button id for kind
 -- "action", else nil. Returns {state, record}.
-fn settle($state, $id, $kind, $action, $now_iso)
+fn settle($state, $id, $kind, $action, $now_iso, $press = nil, $now = time())
   if not contains($KINDS, $kind) then _usage("unknown outcome " .. to_string($kind)) end
   if type($id) != "number" or floor($id) != $id then _usage("id must be a whole number") end
   $found = nil
@@ -163,15 +168,30 @@ fn settle($state, $id, $kind, $action, $now_iso)
   for each $r in $state.records
     if $r.id == $id then
       if not is_open($r) then
+        if $kind == "action" and $r.outcome.kind == "expired" then
+          raise("EXPIRED", "This notification has expired")
+        end
         raise("ALREADY_ANSWERED", "notification " .. to_string($id) .. " already has an outcome: " .. $r.outcome.kind)
       end
+      -- The expiry task may still be waiting to run, including after restore.
+      if $kind == "action" and $r.deadline_t != nil and $now >= $r.deadline_t then
+        $kind = "expired"
+      end
       if $kind == "action" then
+        if $r.human_only == true and (type($press) != "map" or $press.broker_origin != "local" or
+            not contains(["scene-toast", "scene-notes"], $press.from) or $press.viu_input != "physical") then
+          raise("HUMAN_ONLY", "This notification needs a person at the desk",
+            {hint: $human_hint})
+        end
         if type($action) != "string" or not contains(map($r.actions, fn($a) = $a.id), $action) then
           _usage("notification " .. to_string($id) .. " has no action " .. to_string($action))
         end
       end
       $r.outcome = {kind: $kind, action: if $kind == "action" then $action else nil end, at: $now_iso}
-      if $kind == "action" then $r.read = true end
+      if $kind == "action" then
+        $r.read = true
+        if $press != nil then $r.outcome.press = $press end
+      end
       $r.presented = {}
       $found = $r
     end
@@ -189,11 +209,13 @@ end
 
 -- What callers see: the record without the internal clock fields.
 fn view($r)
-  return {id: $r.id, summary: $r.summary, body: $r.body, app: $r.app, source: $r.source,
+  $record = {id: $r.id, summary: $r.summary, body: $r.body, app: $r.app, source: $r.source,
     actions: $r.actions, thread: $r.thread, request_id: $r.request_id,
     created_at: $r.created_at, status: if is_open($r) then "open" else "done" end,
     outcome: $r.outcome, read: $r.read ?? ($r.outcome != nil),
     urgency: $r.urgency ?? "normal", presented: $r.presented ?? {}}
+  if has_key($r, "human_only") then $record.human_only = $r.human_only end
+  return $record
 end
 
 -- Reading keeps the outcome and creation order intact.
@@ -318,6 +340,9 @@ fn restore($text)
   for each $r in $v.records
     if type($r) != "map" or type($r.id) != "number" or type($r.summary) != "string" or type($r.actions) != "list" then
       raise("STATE_INVALID", "state file has a malformed record")
+    end
+    if has_key($r, "human_only") and type($r.human_only) != "bool" then
+      raise("STATE_INVALID", "record has a malformed human_only flag")
     end
     if $r.deadline_t != nil and type($r.deadline_t) != "number" then
       raise("STATE_INVALID", "record " .. to_string($r.id) .. " has a malformed deadline")

@@ -88,7 +88,7 @@ pub enum Deferred {
         layer: WlrLayer,
         namespace: String,
     },
-    LayerDestroyed(LayerSurface),
+    LayerDestroyed(WlSurface),
     /// A pointer-constraint restoration token: warp the pointer back to `at` once the
     /// constraint it belongs to is no longer holding it.
     PointerRestore {

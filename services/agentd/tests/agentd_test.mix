@@ -6,7 +6,7 @@ $test_bins = require("../../../tests/lib/binaries.mix")
 -- - A private noded broker, the real notifyd, a topic listener and agentd.
 -- - Covers start, ready, a prompt turn's streamed text and stop reason, the
 --   mix-mcp session env, a 2 MiB frame, a busy turn and cancel, a
---   permission answered by the human through notifyd, an allow_once
+--   permission answered directly while notifyd holds it, an allow_once
 --   auto-policy, the AGENT_SELF refusal (an impostor registered under the
 --   session's mcp-s- name), the live-session cap, roots, close, command
 --   ids (a retry replays its receipt, never re-runs), paged reads, and an
@@ -94,12 +94,13 @@ try
   $conf = {max_live: 2, agents: {
     fake: {argv: [$mix, $fake], roots: [$tmp .. "/ws"], permission_timeout_s: 5},
     auto: {argv: [$mix, $fake], roots: [$tmp .. "/ws"], policy: "allow_once"},
+    own_tools: {argv: [$mix, $fake], roots: [$tmp .. "/ws"], mcp: {argv: ["/bin/true"]}},
     broken: {argv: [$tmp .. "/no-such-agent"], roots: [$tmp .. "/ws"]}}}
   write_file($tmp .. "/agent.conf.mix", data_encode($conf))
   push($pids, citizen($listener, "agentlisten", merge($env, {AGENT_EVENTS: $tmp .. "/events"}), "listener.log"))
   push($pids, citizen($notifyd, "notify", $env, "notifyd.log"))
   $agentd_env = merge($env, {MIX_AGENTD_CONF: $tmp .. "/agent.conf.mix",
-    MIX_AGENTD_MCP_EXE: "/bin/true", MIX_AGENTD_DB: $tmp .. "/state/sessions.db"})
+    MIX_AGENTD_MCP_EXE: "/bin/true", MIX_AGENTD_MCP_DIR: $tmp .. "/mcp", MIX_AGENTD_DB: $tmp .. "/state/sessions.db"})
   $agentd_pid = citizen($agentd, "agent", $agentd_env, "agentd.log")
   push($pids, $agentd_pid)
   $up = false
@@ -114,7 +115,7 @@ try
   -- Topic subscriptions confirm asynchronously.
   sleep(3)
   $ag = agent("agent.agents", {})
-  check("the configured agents are listed", len($ag.v.agents) == 3 and $ag.v.max_live == 2)
+  check("the configured agents are listed", len($ag.v.agents) == 4 and $ag.v.max_live == 2)
   $broken = agent("agent.session.new", {agent: "broken", cwd: $tmp .. "/ws"})
   check("an agent that cannot start is refused", $broken.rc != 0)
   $bl = filter(agent("agent.session.list", {}).v.sessions, fn($x) = $x.end_reason == "spawn_failed")
@@ -245,7 +246,7 @@ try
   sleep(0.3)
   sleep(0.3)
 
-  -- Permission answered by the human through notifyd.
+  -- The direct response path remains available alongside the notification.
   agent("agent.session.prompt", {session: $s, content: "PERMISSION"})
   check("permission request published", saw("permission " .. $s, ""))
   $nid = nil
@@ -265,7 +266,7 @@ try
   check("the card never offers allow_always", len(filter($card.options, fn($o) = $o.kind == "allow_always")) == 0 and len($card.options) == 2)
   $labels = if $nid != nil then map(call("notify", "notify.get", {id: $nid}).v.actions, fn($x) = $x.id) else [] end
   check("allow_always is never offered as a button", not contains($labels, "always") and contains($labels, "deny"))
-  call("notify", "notify.action", {id: $nid, action: "deny"})
+  agent("agent.permission.respond", {session: $s, request: $card.request, option: "deny"})
   check("the human's answer reached the agent", saw("updated " .. $s .. " ", "agent_message_chunk perm:deny"))
 
   -- The session's own agent cannot act on it (sender mcp-s-<id>-...).
@@ -351,6 +352,29 @@ try
   sqlclose($db)
   $cut = agent("agent.session.prompt", {session: $s, content: "x", id: "cut-off"})
   check("a NULL rc still answers COMMAND_INTERRUPTED", $cut.rc == 15 and code($cut.v) == "COMMAND_INTERRUPTED")
+
+  -- An agent with its own tool server has those tools and no others.
+  $few = agent("agent.session.new", {agent: "own_tools", cwd: $tmp .. "/ws/project"}).v.session
+  check("an agent with its own tool server becomes ready", wait_ready($few))
+  fn few_turn($t, $want)
+    agent("agent.session.prompt", {session: $few, content: $t})
+    $ok = saw("updated " .. $few .. " ", "agent_message_chunk " .. $want)
+    saw("updated " .. $few .. " ", "stop end_turn")
+    sleep(0.3)
+    return $ok
+  end
+  $kept = realpath($tmp .. "/ws/project")
+  write_file($kept .. "/kept.txt", "k1")
+  check("agentd reads no file for it", few_turn("FSREAD " .. $kept .. "/kept.txt", "fserr:-32601"))
+  check("and writes none", few_turn("FSWRITE " .. $kept .. "/made.txt|m1", "fserr:-32601") and not is_file($kept .. "/made.txt"))
+  check("and starts no program", few_turn("TERMOUT", "termerr:-32601"))
+  agent("agent.session.close", {session: $few})
+  sleep(1)
+  mkdir($tmp .. "/mcp", {parents: true})
+  chmod($tmp .. "/mcp", 0o700)
+  write_new($tmp .. "/mcp/acp-extra-0001.json", json_encode([{name: "more", command: "/bin/true", args: [], env: []}]), 0o600)
+  $more = agent("agent.session.new", {agent: "own_tools", cwd: $tmp .. "/ws/project", mcp_ref: "acp-extra-0001.json"})
+  check("another tool server for it is refused", $more.rc == 10 and code($more.v) == "USAGE" and contains($more.v.message, "its own tool server"))
 finally
   for each $p in $pids
     try

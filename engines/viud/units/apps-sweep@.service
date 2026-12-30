@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Gives the apps time to exit while Wayland is still there. It stops after
+# apps@, which has saved the window places by then, and before viud@.
+#
+# This cannot be an ExecStop= of viud@. systemd sets up every command of a unit
+# with that unit's terminal, and viud@ has TTYVHangup=yes: the hangup ended
+# viud at once, with no teardown, and the apps lost their display unasked.
+# Keep this unit free of TTY settings.
+[Unit]
+Description=MixViu application sweep for session %i
+Requires=viud@%i.service
+After=viud@%i.service
+BindsTo=viud@%i.service
+Before=apps@%i.service
+PartOf=session@%i.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=mix
+ExecStop=-@{prefix}/bin/mix @{share}/viud/scripts/apps_sweep.mix %i
+TimeoutStopSec=10

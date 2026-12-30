@@ -11,8 +11,7 @@ fn publish_viewer()
   $picture={canvas:true,navigation:true,phase:if $im==nil then "none" else "ready" end,colour:"design.base",fit:"fit",enabled:$im!=nil,actual:$s.actual,zoom:$s.zoom,pan:$s.pan,empty_text:$s.message}
   if $im!=nil then $picture.handle=$im.handle;$picture.width=$im.original_size[0];$picture.height=$im.original_size[1] end
   $title=if $s.path==nil then "Viewer" else basename($s.path).." — Viewer" end
-  $details=if $im==nil then "" else to_string($im.original_size[0]).." × "..to_string($im.original_size[1]).." · "..to_string($im.file_bytes).." bytes · "..$im.format end
-  if $im!=nil and ($im.text_not_rendered ?? false) then $details=$details.." · text not rendered" end
+  $details=$core.details($im)
   if len($s.files)>0 then $details=$details.." · "..to_string($s.index+1).." / "..to_string(len($s.files)) end
   $toolbar=filter($core.actions(),fn($a)=contains(["prev","next","fit","actual","fullscreen"],$a.id))
   $m=$frame.apply({native_header:true,native_status:true,native_menus:true,keyboard_events:true,message:$s.message,viewer_state:$s,fullscreen:$s.fullscreen ?? false,values:{picture:$picture,"gold-actions":$core.actions()}},{icon:"camera",title:$title,native_title:$title,menus:[],toolbar:$toolbar,status:{left:$details,right:[],icon:nil}})
@@ -108,7 +107,7 @@ on viu.key
   if $a.key=="Enter" and not ($a.ctrl or $a.alt or $a.shift) then $out=execute_viewer("fullscreen",{});return end
   if $a.key=="Escape" and ($state.fullscreen ?? false) then $out=execute_viewer("fullscreen",{});return end
   if $a.typing or $a.ctrl or $a.alt or ($a.shift and not contains(["Plus","Equals"],$a.key)) then return end
-  $id={ArrowLeft:"prev",ArrowRight:"next",Home:"first",End:"last",Plus:"zoom",Equals:"zoom",Minus:"zoom"}[$a.key]
+  $id={ArrowLeft:"prev",ArrowRight:"next",Home:"first",End:"last",F:"fit","1":"actual",Plus:"zoom",Equals:"zoom",Minus:"zoom"}[$a.key]
   if $id!=nil then $out=execute_viewer($id,{factor:if $a.key=="Minus" then 0.8 else 1.25 end}) end
 end
 on viu.frame.close

@@ -792,6 +792,7 @@ backend-hostd-power-profiles = hostd power profiles
 backend-hostd-upower = hostd battery reading (UPower)
 backend-hostd-suspend = hostd idle and suspend
 store-unread = Reading settings…
+store-retargeted = The settings target changed. Unsaved edits were discarded. Check the new values before editing again.
 store-disconnected = Not connected to the Bus, so changes cannot be saved.
 store-stale = This desk's settings mirror cannot confirm the host's settings, so changes are off until it can.
 store-unreachable = The host's settings service cannot be reached, so changes are off until it is back.

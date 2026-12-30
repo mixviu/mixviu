@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Calendar and address-book presentation policy, copied from pinned gold.
+-- lint: globals table_cell reader_shown
 $email_dates=require("dates.mix")
 fn contact_name($c)
   return $c.full_name ?? (($c.data ?? {}).name ?? {}).full ?? ""
@@ -57,10 +58,10 @@ fn pim_model($m)
   $d=$wire_data[$active] ?? {};$is_event=$mode=="calendar";$items=$d[if $is_event then "events" else "contacts" end] ?? []
   $open=$d[if $is_event then "open_event" else "open_contact" end]
   $parents=$d[if $is_event then "calendars" else "books" end] ?? [];$parent=$d[if $is_event then "calendar" else "book" end]
-  $found=filter($parents,fn($p)=$p.id==$parent);$m.pim_titles=[if len($found)>0 then $found[0].name elif $is_event then "Calendar" else "Contacts" end]
+  $found=filter($parents,fn($p)=$p.id==$parent);$m.pim_titles=[if len($found)>0 then table_cell($found[0].name) elif $is_event then "Calendar" else "Contacts" end]
   $m.mail_mode=$mode=="mail";$m.pim_mode=$mode!="mail";$m.contacts_mode=$mode=="contacts"
   $m.values["contact-filter"]=$d.contact_filter ?? ""
-  $m.pim_table={id:"pim-list",kind:"tree-table",label:"",initial:{key:if $is_event then "events" else "contacts" end,rows:map($items,fn($item)=merge(outline_row($item.id,0,if $is_event then event_title($item) else contact_name($item) end,if $is_event then "calendar" else "contact" end),{cells:[if $is_event then event_title($item) else contact_name($item) end,if $is_event then event_range($item) else contact_email($item) end]})),columns:[{id:"name",label:""},{id:"detail",label:""}],selected_keys:if $open==nil then [] else [$open] end,busy:pim_busy($active,if $is_event then "events" else "contacts" end),empty:"No items",loading:"Loading…"},properties:{style:"sides"}}
+  $m.pim_table={id:"pim-list",kind:"tree-table",label:"",initial:{key:if $is_event then "events" else "contacts" end,rows:map($items,fn($item)=merge(outline_row($item.id,0,if $is_event then event_title($item) else contact_name($item) end,if $is_event then "calendar" else "contact" end),{cells:[table_cell(if $is_event then event_title($item) else contact_name($item) end),table_cell(if $is_event then event_range($item) else contact_email($item) end)]})),columns:[{id:"name",label:""},{id:"detail",label:""}],selected_keys:if $open==nil then [] else [$open] end,busy:pim_busy($active,if $is_event then "events" else "contacts" end),empty:"No items",loading:"Loading…"},properties:{style:"sides"}}
   $found=filter($items,fn($p)=$p.id==$open);$item=$found[0];$m.pim_open=$item!=nil
   $m.values["pim-empty"]=if $is_event then "Select an event to see its details." else "Select a contact to see their details." end
   $lines=[];$body=[]
@@ -86,6 +87,6 @@ fn pim_model($m)
     $m.values["pim-line-"..to_string($i)]=$lines[$i] ?? ""
     $m["pim_line_"..to_string($i)]=$lines[$i]!=nil
   end
-  $m.values["pim-body"]=join($body,"\n")
+  $m.values["pim-body"]=reader_shown(join($body,"\n"))
   return $m
 end

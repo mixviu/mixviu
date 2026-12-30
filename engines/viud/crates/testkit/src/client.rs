@@ -108,6 +108,8 @@ pub struct ClientState {
     pub globals: Vec<(u32, String, u32)>,
     /// `wl_display.sync` callbacks that have come back.
     pub syncs: u64,
+    pub frame_callbacks: u64,
+    pub close_requests: Vec<u32>,
     /// `xdg_popup.popup_done` events received, on any popup.
     pub popup_dones: u64,
     /// Configures acked (xdg_surface and layer surface together).
@@ -128,6 +130,11 @@ pub struct ClientState {
     pub popup_repositioned: Vec<(u32, u32)>,
     /// The serial of the last `wl_pointer.enter`, on any bound seat.
     pub enter_serial: Option<u32>,
+    pub pointer_enters: Vec<(u32, f64, f64)>,
+    pub pointer_leaves: Vec<u32>,
+    pub pointer_motions: usize,
+    /// Focus transitions and frame boundaries by seat, in wire order.
+    pub pointer_events: Vec<(usize, &'static str)>,
     /// Every `wl_pointer.button` received: `(serial, button, pressed, seat)`, with
     /// `seat` an index into the client's bound seats ([`TestClient::seat`]). The
     /// serial and that seat are what `xdg_toplevel.move` / `.resize` must name.
@@ -149,10 +156,30 @@ pub struct ClientState {
     /// Every `wl_keyboard.key` received after [`TestClient::bind_keyboards`]:
     /// `(evdev key, pressed)`.
     pub keys: Vec<(u32, bool)>,
+    /// Every `wl_keyboard` event but the keymap and repeat info, after
+    /// [`TestClient::bind_keyboards`], and every selection announced, in wire
+    /// order.
+    pub keyboard_log: Vec<KeyboardEvent>,
     /// `(width, height)` of every lock surface configure, acked as it arrives.
     pub lock_configure_sizes: Vec<(u32, u32)>,
     /// Clipboard offers, selections and served pastes ([`crate::clipboard`]).
     pub clipboard: crate::clipboard::ClipboardState,
+}
+
+/// One entry of [`ClientState::keyboard_log`]. Keys are evdev codes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KeyboardEvent {
+    /// The keys the enter listed as held.
+    Enter(Vec<u32>),
+    Leave,
+    Key(u32, bool),
+    /// The depressed modifier mask.
+    Modifiers(u32),
+    /// A clipboard selection was announced on a bound data device, with an
+    /// offer or with none.
+    Clipboard(bool),
+    /// The same for the primary selection.
+    Primary(bool),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -518,13 +545,22 @@ impl TestClient {
     /// `surface` becomes a 100x30 layer surface on the top layer, output left
     /// to the compositor.
     pub fn layer(&mut self, surface: &WlSurface, namespace: &str) -> ZwlrLayerSurfaceV1 {
+        self.layer_on_output(surface, namespace, None)
+    }
+
+    pub fn layer_on_output(
+        &self,
+        surface: &WlSurface,
+        namespace: &str,
+        output: Option<&WlOutput>,
+    ) -> ZwlrLayerSurfaceV1 {
         let layer = self
             .layer_shell
             .as_ref()
             .expect("globals bound")
             .get_layer_surface(
                 surface,
-                None,
+                output,
                 zwlr_layer_shell_v1::Layer::Top,
                 namespace.to_string(),
                 &self.qh,
@@ -532,6 +568,17 @@ impl TestClient {
             );
         layer.set_size(100, 30);
         layer
+    }
+
+    pub fn bind_output(&self, index: usize) -> WlOutput {
+        let &(name, _, version) = self
+            .state
+            .globals
+            .iter()
+            .filter(|(_, interface, _)| interface == "wl_output")
+            .nth(index)
+            .expect("advertised output");
+        self.registry.bind(name, version.min(4), &self.qh, ())
     }
 
     pub fn subsurface(&self, child: &WlSurface, parent: &WlSurface) -> WlSubsurface {
@@ -561,6 +608,11 @@ impl TestClient {
         surface.commit();
     }
 
+    pub fn request_frame(&self, surface: &WlSurface) {
+        surface.frame(&self.qh, Frame);
+        surface.commit();
+    }
+
     pub fn set_opaque_rect(&self, surface: &WlSurface, rect: Option<(i32, i32, i32, i32)>) {
         if let Some((x, y, width, height)) = rect {
             let region = self
@@ -573,6 +625,17 @@ impl TestClient {
             region.destroy();
         } else {
             surface.set_opaque_region(None);
+        }
+    }
+
+    pub fn set_empty_input_region(&self, surface: &WlSurface, empty: bool) {
+        let compositor = self.compositor.as_ref().unwrap();
+        if empty {
+            let region = compositor.create_region(&self.qh, ());
+            surface.set_input_region(Some(&region));
+            region.destroy();
+        } else {
+            surface.set_input_region(None);
         }
     }
 
@@ -894,6 +957,21 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for ClientState {
     }
 }
 
+struct Frame;
+
+impl Dispatch<WlCallback, Frame> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &WlCallback,
+        _: wayland_client::protocol::wl_callback::Event,
+        _: &Frame,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        state.frame_callbacks += 1;
+    }
+}
+
 impl Dispatch<WlCallback, ()> for ClientState {
     fn event(
         state: &mut Self,
@@ -952,7 +1030,11 @@ impl Dispatch<XdgToplevel, ()> for ClientState {
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
     ) {
-        if let wayland_protocols::xdg::shell::client::xdg_toplevel::Event::Configure {
+        use wayland_protocols::xdg::shell::client::xdg_toplevel::Event;
+        if let Event::Close = event {
+            state.close_requests.push(protocol_id(toplevel));
+        }
+        if let Event::Configure {
             width,
             height,
             states,
@@ -1008,7 +1090,24 @@ impl Dispatch<WlPointer, usize> for ClientState {
         _qh: &QueueHandle<Self>,
     ) {
         match event {
-            wl_pointer::Event::Enter { serial, .. } => state.enter_serial = Some(serial),
+            wl_pointer::Event::Enter {
+                serial,
+                surface,
+                surface_x,
+                surface_y,
+            } => {
+                state.enter_serial = Some(serial);
+                state
+                    .pointer_enters
+                    .push((protocol_id(&surface), surface_x, surface_y));
+                state.pointer_events.push((*seat, "enter"));
+            }
+            wl_pointer::Event::Leave { surface, .. } => {
+                state.pointer_leaves.push(protocol_id(&surface));
+                state.pointer_events.push((*seat, "leave"));
+            }
+            wl_pointer::Event::Motion { .. } => state.pointer_motions += 1,
+            wl_pointer::Event::Frame => state.pointer_events.push((*seat, "frame")),
             wl_pointer::Event::Button {
                 serial,
                 button,
@@ -1042,6 +1141,26 @@ impl Dispatch<WlKeyboard, ()> for ClientState {
         if let wl_keyboard::Event::Enter { serial, .. } = &event {
             state.keyboard_enter_serial = Some(*serial);
         }
+        let logged = match &event {
+            wl_keyboard::Event::Enter { keys, .. } => Some(KeyboardEvent::Enter(
+                keys.chunks_exact(4)
+                    .map(|key| u32::from_ne_bytes(key.try_into().unwrap()))
+                    .collect(),
+            )),
+            wl_keyboard::Event::Leave { .. } => Some(KeyboardEvent::Leave),
+            wl_keyboard::Event::Key { key, state, .. } => Some(KeyboardEvent::Key(
+                *key,
+                matches!(
+                    state,
+                    wayland_client::WEnum::Value(wl_keyboard::KeyState::Pressed)
+                ),
+            )),
+            wl_keyboard::Event::Modifiers { mods_depressed, .. } => {
+                Some(KeyboardEvent::Modifiers(*mods_depressed))
+            }
+            _ => None,
+        };
+        state.keyboard_log.extend(logged);
         if let wl_keyboard::Event::Key {
             key,
             state: pressed,

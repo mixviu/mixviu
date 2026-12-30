@@ -5,7 +5,7 @@ use crate::state::{Orchestrator, StateDRMBinding};
 use crate::window::interface::record::data::{DiscardPlaceholder, WindowData};
 use crate::window::lifecycle::event::WindowLifecycleEvent;
 use dispatcher::state::{Dispatch, PopupWindowBounds};
-use dispatcher::wire::trait_::surface_event::{InteractiveOp, SurfaceEvent};
+use dispatcher::wire::trait_::surface_event::{InteractiveOp, SurfaceEvent, SurfaceHandle};
 use dispatcher::wire::trait_::wire_trait::{ActivationOrigin, WireTrait};
 use protocols::window::find;
 use protocols::window::ident;
@@ -18,6 +18,55 @@ use smithay::wayland::compositor::with_states;
 use smithay::wayland::shell::xdg::ToplevelSurface;
 use smithay::xwayland::X11Surface;
 use std::sync::Mutex;
+use surfaces::SurfaceRole;
+
+impl Orchestrator {
+    fn capture_closing_place(&mut self, handle: &SurfaceHandle) {
+        let Some(record) = self
+            .comp
+            .registry
+            .id_for_handle(handle)
+            .and_then(|id| self.comp.registry.get(id))
+        else {
+            return;
+        };
+        if record.role() != SurfaceRole::Toplevel || !record.mapped() {
+            return;
+        }
+        let Some(app_id) = record
+            .app_id()
+            .filter(|id| id.len() <= 256)
+            .and_then(|_| crate::comp::ordinary_app(record))
+        else {
+            self.comp.closed_places.discard(record.id());
+            return;
+        };
+        let mut closed = std::mem::take(&mut self.comp.closed_places);
+        closed.capture(record.id(), app_id, |app_id| {
+            // The protocol objects may already be dead. The Space still owns the
+            // element, and its last drawn shape lives on the Window.
+            let (space, window) = self.all_world_spaces().into_iter().find_map(|space| {
+                let window = space
+                    .state
+                    .elements()
+                    .find(|window| SurfaceHandle::of_window(window).as_ref() == Some(handle))?;
+                Some((space, window))
+            })?;
+            let drawn = crate::comp::input_geometry::last_drawn(window)?;
+            let location = space.state.element_location(window)?;
+            Some(crate::comp::place_row(
+                &self.comp,
+                record,
+                window,
+                space,
+                drawn.size(),
+                app_id,
+                Some(drawn.bounds_at(location)),
+            ))
+        });
+        self.comp.closed_places = closed;
+    }
+}
 
 impl WireTrait for Orchestrator {
     fn host_space(&self) -> &protocols::space::state::SpaceState {
@@ -375,16 +424,30 @@ impl WireTrait for Orchestrator {
         {
             registry.set_keyboard_focus(None);
         }
-        if let SurfaceEvent::Interactive {
+        if let SurfaceEvent::Dormant(handle)
+        | SurfaceEvent::Destroyed(handle)
+        | SurfaceEvent::Buffer {
+            handle,
+            attached: false,
+        } = &event
+        {
+            self.capture_closing_place(handle);
+        }
+        let dropped_grab = if let SurfaceEvent::Interactive {
             handle,
             op: InteractiveOp::Abandon,
         } = &event
             && let Some(grab) = self.comp.interactive
             && self.comp.registry.id_for_handle(handle) == Some(grab.id)
         {
-            self.close_interactive_resize(grab);
-        }
+            Some(grab)
+        } else {
+            None
+        };
         self.comp.apply(event);
+        if let Some(grab) = dropped_grab {
+            self.finish_dropped_grab(grab);
+        }
     }
 
     fn committed_input_geometry(&mut self, surface: &WlSurface) {
@@ -399,6 +462,10 @@ impl WireTrait for Orchestrator {
         if let Some(window) = find::in_space(space, &root) {
             comp.observe_committed_window(space, &window, surface);
         }
+    }
+
+    fn layer_input_geometry_changed(&mut self) {
+        self.comp.mark_input_geometry_dirty();
     }
 
     fn forget_withdrawn_x11(&mut self, surface: &X11Surface) {
@@ -641,20 +708,35 @@ impl WireTrait for Orchestrator {
 }
 
 impl Orchestrator {
-    /// A dropped grab skips the interactive geometry step that normally
-    /// clears Resizing. Close the configure sequence if the window is mapped.
-    pub(crate) fn close_interactive_resize(&self, grab: crate::comp::Interactive) {
-        if grab.edges != 0
-            && let Some(record) = self
-                .comp
-                .registry
-                .get(grab.id)
-                .filter(|record| record.mapped())
+    /// Settle the window's minimum and resize configure after clearing a grab.
+    /// The caller clears it first: a window still grabbed is left alone.
+    pub(crate) fn finish_dropped_grab(&mut self, grab: crate::comp::Interactive) {
+        use protocols::window::shell;
+
+        debug_assert!(
+            self.comp
+                .interactive
+                .as_ref()
+                .is_none_or(|live| live.id != grab.id),
+            "the dropped grab must be cleared first"
+        );
+        if let Some(record) = self
+            .comp
+            .registry
+            .get(grab.id)
+            .filter(|record| record.mapped())
             && let Some(window) =
                 crate::comp::window_for_handle(&self.comp, self.all_world_spaces(), record.handle())
+            && let Some(owner) = self.world_of_window(&window)
         {
-            protocols::window::shell::unstage_resizing(&window);
-            protocols::window::shell::send_pending(&window);
+            let (comp, space) = self.comp_space_of_mut(owner);
+            if grab.edges != 0 {
+                shell::unstage_resizing(&window);
+            }
+            let grew = crate::comp::geometry::apply_floating_minimum(comp, space, &window);
+            if grab.edges != 0 && !grew {
+                shell::send_pending(&window);
+            }
         }
     }
 

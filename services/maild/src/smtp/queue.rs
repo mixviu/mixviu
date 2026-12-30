@@ -12,12 +12,15 @@
 use std::{
     os::unix::fs::MetadataExt,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use anyhow::Result;
 use mds::BlobHash;
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
+
+use crate::db::Db;
 
 #[derive(Debug)]
 pub struct QueueEntry {
@@ -248,35 +251,26 @@ pub(crate) async fn cleanup_cancelled(
 
 /// Enqueue a message for outbound delivery, addressed by CAS hash.
 pub async fn enqueue(
-    conn: &Arc<Mutex<Connection>>,
+    db: &Db,
     from_addr: &str,
     to_addrs: &[String],
     blob_hash: BlobHash,
 ) -> Result<i64> {
-    enqueue_entry(conn, from_addr, to_addrs, blob_hash, None, None, None).await
+    enqueue_message(db, from_addr, to_addrs, blob_hash, None).await
 }
 
 pub async fn enqueue_submission(
-    conn: &Arc<Mutex<Connection>>,
+    db: &Db,
     from_addr: &str,
     to_addrs: &[String],
     blob_hash: BlobHash,
     submission: Uuid,
 ) -> Result<i64> {
-    enqueue_entry(
-        conn,
-        from_addr,
-        to_addrs,
-        blob_hash,
-        Some(submission),
-        None,
-        None,
-    )
-    .await
+    enqueue_message(db, from_addr, to_addrs, blob_hash, Some(submission)).await
 }
 
-pub(crate) async fn enqueue_local(
-    conn: &Arc<Mutex<Connection>>,
+pub(crate) fn enqueue_local(
+    tx: &rusqlite::Transaction<'_>,
     from_addr: &str,
     recipient: &str,
     target: &str,
@@ -286,64 +280,99 @@ pub(crate) async fn enqueue_local(
     error: &str,
 ) -> Result<i64> {
     enqueue_entry(
-        conn,
+        tx,
         from_addr,
         &[recipient.to_string()],
         blob_hash,
         Some(submission),
-        Some((account_id, target.to_string())),
-        Some(error.to_string()),
+        Some((account_id, target)),
+        Some(error),
     )
-    .await
 }
 
-async fn enqueue_entry(
-    conn: &Arc<Mutex<Connection>>,
+async fn enqueue_message(
+    db: &Db,
     from_addr: &str,
     to_addrs: &[String],
     blob_hash: BlobHash,
     submission: Option<Uuid>,
-    local: Option<(i32, String)>,
-    error: Option<String>,
 ) -> Result<i64> {
-    let conn = conn.clone();
     let from_addr = from_addr.to_string();
-    let to_addrs_json = serde_json::to_string(to_addrs)?;
-    let blob_hash_hex = mds::blob::hex(&blob_hash);
+    let to_addrs = to_addrs.to_vec();
+    let (id, from_addr) = enqueue_transaction(db, move |tx| {
+        let id = enqueue_entry(tx, &from_addr, &to_addrs, blob_hash, submission, None, None)?;
+        Ok(((id, from_addr), true))
+    })
+    .await?;
+    // Key values inline: the journald sink emits structured fields
+    // as journal FIELDS, invisible in default journalctl output.
+    tracing::info!(
+        queue_id = id,
+        from = from_addr.as_str(),
+        "Message queued for delivery: queue_id={id} from=<{}>",
+        crate::maillog::sanitize(&from_addr),
+    );
+    Ok(id)
+}
+
+/// Publish queue rows and their owning records together. The closure returns
+/// whether it inserted work so submissions that filed locally need no wake.
+pub(crate) async fn enqueue_transaction<T: Send + 'static>(
+    db: &Db,
+    insert: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<(T, bool)> + Send + 'static,
+) -> Result<T> {
+    let conn = db.conn.clone();
+    let wake = db.queue_wake.clone();
     tokio::task::spawn_blocking(move || {
         let mut conn = conn
             .lock()
             .map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
         let tx = conn.transaction()?;
-        let retired_path: Option<String> = tx.query_row(
+        let (result, queued) = insert(&tx)?;
+        tx.commit()?;
+        if queued {
+            wake.notify_one();
+        }
+        Ok(result)
+    })
+    .await?
+}
+
+pub(crate) fn enqueue_entry(
+    tx: &rusqlite::Transaction<'_>,
+    from_addr: &str,
+    to_addrs: &[String],
+    blob_hash: BlobHash,
+    submission: Option<Uuid>,
+    local: Option<(i32, &str)>,
+    error: Option<&str>,
+) -> Result<i64> {
+    let to_addrs_json = serde_json::to_string(to_addrs)?;
+    let blob_hash_hex = mds::blob::hex(&blob_hash);
+    let retired_path: Option<String> = tx.query_row(
             "SELECT cas_path FROM smtp_cancel_payload WHERE blob_hash=?1 AND cas_path IS NOT NULL ORDER BY audit_id DESC LIMIT 1",
             [&blob_hash_hex], |r| r.get(0)).optional()?;
-        anyhow::ensure!(retired_path.is_none_or(|p| std::path::Path::new(&p).is_file()), "payload cancelled before enqueue; store it again");
-        tx.execute(
+    anyhow::ensure!(
+        retired_path.is_none_or(|p| std::path::Path::new(&p).is_file()),
+        "payload cancelled before enqueue; store it again"
+    );
+    tx.execute(
             "INSERT INTO smtp_queue (from_addr,to_addrs,blob_hash,local_account_id,next_retry,last_error,attempts) VALUES (?1,?2,?3,?4,CASE WHEN ?5 IS NULL THEN datetime('now') ELSE datetime('now','+1 minute') END,?5,CASE WHEN ?5 IS NULL THEN 0 ELSE 1 END)",
             params![from_addr, to_addrs_json, blob_hash_hex,local.as_ref().map(|l| l.0),error],
         )?;
-        let id = tx.last_insert_rowid();
-        for recipient in serde_json::from_str::<Vec<String>>(&to_addrs_json)? {
-            tx.execute(
+    let id = tx.last_insert_rowid();
+    for recipient in to_addrs {
+        tx.execute(
                 "INSERT INTO smtp_delivery(queue_id,submission_id,recipient,target,status,last_reply) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(queue_id,recipient,target) DO NOTHING",
-                params![id,submission.map(|s| s.to_string()),recipient,local.as_ref().map(|l| l.1.as_str()).unwrap_or(""),if error.is_some() {"deferred"} else {"queued"},error],
+                params![id,submission.map(|s| s.to_string()),recipient,local.map(|l| l.1).unwrap_or(""),if error.is_some() {"deferred"} else {"queued"},error],
             )?;
-            let domain = recipient_domain(&recipient);
-            tx.execute("UPDATE smtp_delivery SET recipient_domain=?3 WHERE queue_id=?1 AND recipient=?2", params![id,recipient,domain])?;
-        }
-        tx.commit()?;
-        // Key values inline: the journald sink emits structured fields
-        // as journal FIELDS, invisible in default `journalctl` output.
-        tracing::info!(
-            queue_id = id,
-            from = from_addr.as_str(),
-            "Message queued for delivery: queue_id={id} from=<{}>",
-            crate::maillog::sanitize(&from_addr),
-        );
-        Ok(id)
-    })
-    .await?
+        let domain = recipient_domain(recipient);
+        tx.execute(
+            "UPDATE smtp_delivery SET recipient_domain=?3 WHERE queue_id=?1 AND recipient=?2",
+            params![id, recipient, domain],
+        )?;
+    }
+    Ok(id)
 }
 
 /// Recipients still owed this message. Terminal results are never retried.
@@ -369,13 +398,43 @@ pub async fn recipient_result(
     status: &str,
     reply: &str,
 ) -> Result<()> {
+    set_recipient_result(conn, id, recipient, status, reply, None).await
+}
+
+pub(crate) async fn recipient_accepted(
+    conn: &Arc<Mutex<Connection>>,
+    id: i64,
+    recipient: &str,
+    data_reply: &str,
+    rcpt_reply: &str,
+) -> Result<()> {
+    set_recipient_result(
+        conn,
+        id,
+        recipient,
+        "delivered",
+        data_reply,
+        Some(rcpt_reply),
+    )
+    .await
+}
+
+async fn set_recipient_result(
+    conn: &Arc<Mutex<Connection>>,
+    id: i64,
+    recipient: &str,
+    status: &str,
+    reply: &str,
+    rcpt_reply: Option<&str>,
+) -> Result<()> {
     let conn = conn.clone();
     let recipient = recipient.to_string();
     let status = status.to_string();
     let reply = reply.to_string();
+    let rcpt_reply = rcpt_reply.map(str::to_string);
     tokio::task::spawn_blocking(move || {
         let conn = conn.lock().map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
-        conn.execute("UPDATE smtp_delivery SET status=?3,last_reply=?4,updated_at=datetime('now') WHERE queue_id=?1 AND recipient=?2 AND status IN ('queued','deferred')", params![id, recipient, status, reply])?;
+        conn.execute("UPDATE smtp_delivery SET status=?3,last_reply=?4,rcpt_reply=?5,updated_at=datetime('now') WHERE queue_id=?1 AND recipient=?2 AND status IN ('queued','deferred')", params![id, recipient, status, reply, rcpt_reply])?;
         Ok(())
     }).await?
 }
@@ -397,22 +456,48 @@ pub async fn fetch_ready_for_delivery(
             .map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
         let sql = format!(
             "SELECT {SELECT_COLS} FROM smtp_queue \
-             WHERE next_retry <= datetime('now') AND attempts < 10 \
-             AND (?2 IS NULL OR EXISTS (SELECT 1 FROM smtp_delivery d \
-                 WHERE d.queue_id=smtp_queue.id AND d.status IN ('queued','deferred') \
-                 AND ((smtp_queue.local_account_id IS NOT NULL AND d.target<>'') \
-                      OR d.recipient_domain IS NULL \
-                      OR d.recipient_domain IN (SELECT value FROM json_each(?2))))) \
-             ORDER BY next_retry LIMIT ?1"
+             WHERE next_retry <= datetime('now') AND {DELIVERY_ELIGIBLE} \
+             ORDER BY next_retry LIMIT ?2"
         );
         let mut stmt = conn.prepare(&sql)?;
         let domains = local_domains
             .as_ref()
             .map(serde_json::to_string)
             .transpose()?;
-        let rows = stmt.query_map(params![limit, domains], row_to_entry)?;
+        let rows = stmt.query_map(params![domains, limit], row_to_entry)?;
         let entries = rows.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(entries)
+    })
+    .await?
+}
+
+// Both scans must agree on which rows are actionable while remote mail is held.
+const DELIVERY_ELIGIBLE: &str = "attempts < 10 \
+    AND (?1 IS NULL OR EXISTS (SELECT 1 FROM smtp_delivery d \
+        WHERE d.queue_id=smtp_queue.id AND d.status IN ('queued','deferred') \
+        AND ((smtp_queue.local_account_id IS NOT NULL AND d.target<>'') \
+             OR d.recipient_domain IS NULL \
+             OR d.recipient_domain IN (SELECT value FROM json_each(?1)))))";
+
+pub(crate) async fn next_retry_delay(
+    conn: &Arc<Mutex<Connection>>,
+    local_domains: Option<Vec<String>>,
+) -> Result<Option<Duration>> {
+    let conn = conn.clone();
+    tokio::task::spawn_blocking(move || {
+        let conn = conn
+            .lock()
+            .map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
+        let domains = local_domains
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
+        let sql = format!(
+            "SELECT unixepoch(MIN(next_retry)) - unixepoch('now','subsec') \
+             FROM smtp_queue WHERE next_retry IS NOT NULL AND {DELIVERY_ELIGIBLE}"
+        );
+        let seconds: Option<f64> = conn.query_row(&sql, [domains], |row| row.get(0))?;
+        Ok(seconds.map(|seconds| Duration::from_secs_f64(seconds.max(0.0))))
     })
     .await?
 }
@@ -536,8 +621,9 @@ pub async fn list(conn: &Arc<Mutex<Connection>>, limit: i64) -> Result<Vec<Queue
 }
 
 /// Flush (retry now) all queued messages.
-pub async fn flush(conn: &Arc<Mutex<Connection>>) -> Result<u64> {
-    let conn = conn.clone();
+pub async fn flush(db: &Db) -> Result<u64> {
+    let conn = db.conn.clone();
+    let wake = db.queue_wake.clone();
     tokio::task::spawn_blocking(move || {
         let conn = conn
             .lock()
@@ -546,13 +632,16 @@ pub async fn flush(conn: &Arc<Mutex<Connection>>) -> Result<u64> {
             "UPDATE smtp_queue SET next_retry = datetime('now') WHERE attempts < 10",
             [],
         )?;
+        if changes > 0 {
+            wake.notify_one();
+        }
         Ok(changes as u64)
     })
     .await?
 }
 
-pub(crate) async fn record_local(
-    conn: &Arc<Mutex<Connection>>,
+pub(crate) fn record_local(
+    tx: &rusqlite::Transaction<'_>,
     submission: Uuid,
     recipient: &str,
     target: &str,
@@ -560,20 +649,19 @@ pub(crate) async fn record_local(
     status: &str,
     reply: &str,
 ) -> Result<()> {
-    let conn = conn.clone();
-    let (recipient, target, status, reply) = (
-        recipient.to_string(),
-        target.to_string(),
-        status.to_string(),
-        reply.to_string(),
-    );
-    tokio::task::spawn_blocking(move || {
-        let conn = conn.lock().map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
-        conn.execute("INSERT INTO smtp_delivery(queue_id,submission_id,recipient,target,status,last_reply) VALUES(?1,?2,?3,?4,COALESCE((SELECT status FROM smtp_delivery WHERE queue_id=?1 LIMIT 1),?5),COALESCE((SELECT last_reply FROM smtp_delivery WHERE queue_id=?1 LIMIT 1),?6)) ON CONFLICT(submission_id,recipient,target) DO NOTHING",
+    tx.execute("INSERT INTO smtp_delivery(queue_id,submission_id,recipient,target,status,last_reply) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(submission_id,recipient,target) DO NOTHING",
             params![queue_id,submission.to_string(),recipient,target,status,reply])?;
-        Ok(())
-    }).await?
+    Ok(())
 }
+
+/// One reply for every completed local delivery: the sender must not learn
+/// whether the recipient's filter filed, moved or discarded the message.
+const LOCAL_DELIVERED_REPLY: &str = "250 2.0.0 Local delivery completed";
+/// The cause of a local failure goes to the log, never to the sender.
+pub(crate) const LOCAL_DEFERRED_REPLY: &str = "451 4.3.0 Local delivery deferred";
+pub(crate) const LOCAL_FAILED_REPLY: &str = "554 5.3.0 Local delivery failed";
+pub(crate) const IO_REPLY: &str = "451 4.3.0 The message could not be read from the store";
+pub(crate) const IO_FAILED_REPLY: &str = "554 5.3.0 The message could not be read from the store";
 
 /// The same local delivery operation serves initial submission and queue retries.
 pub(crate) async fn deliver_local(
@@ -583,7 +671,7 @@ pub(crate) async fn deliver_local(
     blob_hash: BlobHash,
     from: &str,
     to: &str,
-) -> Result<()> {
+) -> Result<&'static str> {
     use mds::{Mds, Tags};
     let account = crate::db::account::get_by_id(&db.conn, account_id)
         .await?
@@ -611,7 +699,7 @@ pub(crate) async fn deliver_local(
         },
     )
     .await?;
-    Ok(())
+    Ok(LOCAL_DELIVERED_REPLY)
 }
 
 pub(crate) async fn local_result(
@@ -679,7 +767,7 @@ mod cleanup_regressions {
             )?;
         }
         let hash = store.mds().put_blob(b"after poison backlog")?;
-        let id = enqueue(&db.conn, "", &["remote@example.net".into()], hash).await?;
+        let id = enqueue(&db, "", &["remote@example.net".into()], hash).await?;
         assert!(cancel(&db, &store, id, "test").await?);
         assert_eq!(
             db.conn.lock().unwrap().query_row(
@@ -713,7 +801,7 @@ mod cleanup_regressions {
         ));
         db.conn.lock().unwrap().execute_batch("INSERT INTO smtp_queue_audit(id,queue_id,actor,action) VALUES(1,999,'test','cancel'); INSERT INTO smtp_cancel_payload(audit_id,blob_hash) VALUES(1,'poison');")?;
         let hash = store.mds().put_blob(b"good cleanup")?;
-        let id = enqueue(&db.conn, "", &["remote@example.net".into()], hash).await?;
+        let id = enqueue(&db, "", &["remote@example.net".into()], hash).await?;
         assert!(
             cancel(&db, &store, id, "test").await?,
             "cleanup failure must not fail durable cancellation"
@@ -735,7 +823,7 @@ mod cleanup_regressions {
         db.conn.lock().unwrap().execute("INSERT INTO accounts(id,email,password,spam_enabled) VALUES(1,'fresh@example.org','unused',0)",[])?;
         for _ in 0..60 {
             let id = enqueue_submission(
-                &db.conn,
+                &db,
                 "",
                 &["remote@example.net".into(), "fresh@example.org".into()],
                 hash,
@@ -764,7 +852,7 @@ mod cleanup_regressions {
             .mds()
             .put_blob(b"From: alice@example.net\r\nSubject: local\r\n\r\nbody")?;
         let fresh = enqueue_submission(
-            &db.conn,
+            &db,
             "",
             &["fresh@example.org".into()],
             fresh_hash,
@@ -903,7 +991,7 @@ mod ndr_intent_tests {
         db.migrate().await?;
         let to = vec!["remote@example.net".to_string()];
         let id = enqueue_submission(
-            &db.conn,
+            &db,
             "sender@example.org",
             &to,
             BlobHash([1; 32]),
@@ -968,7 +1056,7 @@ mod round7_tests {
             "mail.example.org",
         ));
         let to = vec!["same@example.net".into()];
-        let old = enqueue_submission(&db.conn, "", &to, BlobHash([1; 32]), Uuid::new_v4()).await?;
+        let old = enqueue_submission(&db, "", &to, BlobHash([1; 32]), Uuid::new_v4()).await?;
         recipient_result(&db.conn, old, &to[0], "delivered", "250 old").await?;
         retire_terminal(&db, &store).await?;
         // Simulate the historical plain-rowid queue being empty on upgrade,
@@ -976,7 +1064,7 @@ mod round7_tests {
         db.conn.lock().unwrap().execute_batch("DROP TABLE smtp_queue; CREATE TABLE smtp_queue (id INTEGER PRIMARY KEY,from_addr TEXT NOT NULL,to_addrs TEXT NOT NULL DEFAULT '[]',blob_id TEXT,blob_hash TEXT,local_account_id INTEGER,attempts INTEGER DEFAULT 0,next_retry TEXT DEFAULT (datetime('now')),last_error TEXT,created_at TEXT DEFAULT (datetime('now')));")?;
         db.migrate().await?;
 
-        let new = enqueue_submission(&db.conn, "", &to, BlobHash([2; 32]), Uuid::new_v4()).await?;
+        let new = enqueue_submission(&db, "", &to, BlobHash([2; 32]), Uuid::new_v4()).await?;
         assert!(new > old, "retired queue ids must never be reused");
         assert_eq!(
             pending(&db.conn, new).await?,
@@ -1012,7 +1100,7 @@ mod round7_tests {
         .await?;
         db.migrate().await?;
         let id = enqueue_submission(
-            &db.conn,
+            &db,
             "",
             &["one@example.net".into()],
             BlobHash([1; 32]),

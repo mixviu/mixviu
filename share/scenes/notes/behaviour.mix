@@ -5,7 +5,7 @@ $m = require($LIB .. "/models.mix")
 $notifications = require($LIB .. "/notify-cache.mix")
 $ctx = $r.scene_context("notes")
 $NOTIFY = env("NOTIFY_SERVICE", "notify")
-$state = {notes: [], offset: 0, sequence: 0, queued: false, ready: false, model: $m.notes([]), snapshot: "", rendered: "", settle_until: 0, armed: nil, arm_token: 0, live: false, panel_visible: false}
+$state = {notes: [], offset: 0, sequence: 0, queued: false, ready: false, model: $m.notes([]), snapshot: "", rendered: "", settle_until: 0, armed: nil, arm_token: 0, live: false, panel_visible: false, newest: 0, arrivals: 0}
 $state.notify = $notifications.empty(true)
 
 fn schedule()
@@ -49,15 +49,29 @@ fn refresh()
   if not $out.ok then return $out end
   if not $state.ready or $sequence != $state.sequence then return $r.failure("superseded", "A newer notification event replaced this snapshot") end
   $rows = reverse($notifications.ordered($state.notify))
+  $newest = len($rows) > 0 ? $rows[0].id : 0
+  if $newest > $state.newest then
+    -- No toast shows beside the open panel, so a new card takes its top,
+    -- whatever page or place the panel was at.
+    $offset = 0
+    $state.arrivals = $state.arrivals + 1
+  end
+  $state.newest = $newest
   while $offset > 0 and $offset >= len($rows)
     $offset = $offset - $m.NOTES_PAGE_SIZE
   end
   $window = slice($rows, $offset, $offset + $m.NOTES_PAGE_SIZE + 1)
   $page = slice($window, 0, $m.NOTES_PAGE_SIZE)
   if $visible and $offset == 0 and $state.featured != nil then
-    $featured = $state.notify.rows[to_string($state.featured)]
+    -- Later means later than every card known by now and than the card itself,
+    -- which may not have been read yet.
+    if $state.featured.newest == nil then $state.featured.newest = max($newest, $state.featured.id) end
+    $featured = $state.notify.rows[to_string($state.featured.id)]
     if $featured != nil then
-      $page = concat([$featured], filter($page, fn($n) = $n.id != $state.featured))
+      -- It is first in the first page that shows it. Cards that come later go
+      -- above it; it stays, however old it is.
+      $others = filter($page, fn($n) = $n.id != $state.featured.id)
+      $page = concat(filter($others, fn($n) = $n.id > $state.featured.newest), [$featured], filter($others, fn($n) = $n.id <= $state.featured.newest))
     end
   end
   $snapshot = json_encode(filter($page, fn($n) = $n.outcome == nil))
@@ -66,6 +80,10 @@ fn refresh()
   $state.offset = $offset
   $state.notes = $page
   $state.model = $m.notes($window, $state.armed, $offset, $page)
+  -- The panel starts at its top whenever this changes: for another page, a new
+  -- card, or the card of a toast. On the same page, a card that goes or is
+  -- read leaves it alone.
+  $state.model.place = to_string($offset) .. "/" .. to_string($state.arrivals)
   $rendered = json_encode($state.model)
   $changed = $snapshot != $state.snapshot or $rendered != $state.rendered
   $state.live = false
@@ -103,7 +121,7 @@ fn find_note($id)
   return nil
 end
 
-fn press($id, $index, $now = time())
+fn press($id, $index, $now = time(), $input = "bus")
   $n = find_note($id)
   if not $state.live or $n == nil or $n.outcome != nil or $index >= length($n.actions ?? []) then return $r.failure("not_shown", "No button showing") end
   if $now < $state.settle_until then return {ok: true, rc: 0, value: {ignored: "settling"}} end
@@ -120,20 +138,20 @@ fn press($id, $index, $now = time())
   end
   disarm()
   $state.live = false
-  $out = $r.call($NOTIFY, "notify.action", {id: $n.id, action: $a.id})
+  $out = $r.call($NOTIFY, "notify.action", {id: $n.id, action: $a.id, viu_input: $input})
   schedule()
   if $out.rc == 15 then return {ok: true, rc: 0, value: {}} end
   return $out
 end
 
-fn read_note($id, $now = time())
+fn read_note($id, $now = time(), $input = "bus")
   $n = find_note($id)
   if not $state.live or $n == nil then return $r.failure("not_shown", "No card showing") end
   if $now < $state.settle_until then return {ok: true, rc: 0, value: {ignored: "settling"}} end
   if $n.outcome == nil then
     $actions = $n.actions ?? []
     for $i = 0 to length($actions) - 1
-      if $actions[$i].id == "default" then return press($id, $i, $now) end
+      if $actions[$i].id == "default" then return press($id, $i, $now, $input) end
     end
   end
   if $n.read == true then return {ok: true, rc: 0, value: {}} end
@@ -181,7 +199,7 @@ on note_close async
   $r.respond(close_note($r.item_id($event)))
 end
 on note_body async
-  $r.respond(read_note($r.item_id($event)))
+  $r.respond(read_note($r.item_id($event), time(), $r.scene_input($ctx, $event)))
 end
 on notes_older
   $r.respond(change_page(1))
@@ -190,16 +208,16 @@ on notes_newer
   $r.respond(change_page(-1))
 end
 on notes.press0 async
-  $r.respond(press($r.item_id($event), 0))
+  $r.respond(press($r.item_id($event), 0, time(), $r.scene_input($ctx, $event)))
 end
 on notes.press1 async
-  $r.respond(press($r.item_id($event), 1))
+  $r.respond(press($r.item_id($event), 1, time(), $r.scene_input($ctx, $event)))
 end
 on notes.press2 async
-  $r.respond(press($r.item_id($event), 2))
+  $r.respond(press($r.item_id($event), 2, time(), $r.scene_input($ctx, $event)))
 end
 on notes.press3 async
-  $r.respond(press($r.item_id($event), 3))
+  $r.respond(press($r.item_id($event), 3, time(), $r.scene_input($ctx, $event)))
 end
 -- Clear the list while keeping open questions available.
 on notes_clear async
@@ -213,8 +231,9 @@ end
 on notes.feature
   $id = $r.event_args($event).id
   if $event.headers.from == "scene-toast" and type($id) == "number" and $id > 0 then
-    $state.featured = $id
+    $state.featured = {id: $id}
     $state.offset = 0
+    $state.arrivals = $state.arrivals + 1
     $state.live = false
     schedule()
   end

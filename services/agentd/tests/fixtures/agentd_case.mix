@@ -33,7 +33,7 @@ fn citizen($t, $script, $name, $env)
     {detach: true, env: $env, stdout: {file: $t.tmp .. "/" .. $name .. ".log", append: true}, stderr: "stdout"})
 end
 
-fn start($child_env = {}, $secrets = {})
+fn start($child_env = {}, $secrets = {}, $notify = "services/notifyd/scripts/notifyd.mix", $timeout = 300)
   $tmp = env("TMPDIR", "/tmp") .. "/agentd-case-" .. uuid()
   $t = {tmp: $tmp, private: $private.make(), pids: [], bus: nil,
     ws: $tmp .. "/token-88", db: $tmp .. "/sessions.db"}
@@ -44,10 +44,12 @@ fn start($child_env = {}, $secrets = {})
   $t.bus = $pb.start({dir: $tmp .. "/bus", name: "agentd-case", noded: $bins.binary("noded")})
   $env = merge($pb.client_env($t.bus), {HOME: $tmp .. "/home", MIX_NOTIFYD_STATE: $tmp .. "/notify.json"})
   $conf = {agents: {fake: {argv: [$mix, $root .. "/services/agentd/tests/fixtures/fake_acp_agent.mix", "resume"],
-    roots: [$t.ws], env: $child_env, env_file: $t.private .. "/env.conf.mix"}}}
+    roots: [$t.ws], permission_timeout_s: $timeout, env: $child_env, env_file: $t.private .. "/env.conf.mix"}}}
   write_file($tmp .. "/agent.conf.mix", data_encode($conf))
   $t.pids = concat($t.pids, [citizen($t, "services/agentd/tests/fixtures/agent_listener.mix", "agentlisten", merge($env, {AGENT_EVENTS: $tmp .. "/events", AGENT_RAW_EVENTS: $tmp .. "/raw-events"}))])
-  $t.pids = concat($t.pids, [citizen($t, "services/notifyd/scripts/notifyd.mix", "notify", $env)])
+  if $notify != nil then
+    $t.pids = concat($t.pids, [citizen($t, $notify, "notify", merge($env, $pb.client_env_unix($t.bus)))])
+  end
   $t.pids = concat($t.pids, [citizen($t, "services/agentd/scripts/agentd.mix", "agent", merge($env, {
     MIX_AGENTD_CONF: $tmp .. "/agent.conf.mix", MIX_AGENTD_DB: $t.db, MIX_AGENTD_MCP_EXE: "/bin/true"}))])
   $up = false

@@ -1,8 +1,15 @@
 -- host: viu
 -- version: 0.1.0
 -- SPDX-License-Identifier: MIT OR Apache-2.0
+$dopus=require("../core.mix")
 fn initial()
   return {path:nil,files:[],index:0,image:nil,busy:false,serial:0,actual:false,zoom:1,pan:{x:0,y:0},message:"Open an image or drop a file or folder here."}
+end
+-- The status line about the open image, in the units and names Dopus uses.
+fn details($im)
+  if $im==nil then return "" end
+  $format=if $im.format=="WebP" then "WebP" else upper($im.format) end
+  return to_string($im.original_size[0]).." × "..to_string($im.original_size[1]).." · "..$dopus.dp_size($im.file_bytes).." · "..$format..(if $im.text_not_rendered ?? false then " · text not rendered" else "" end)
 end
 -- Leading dots are part of the name, not an extension (.hidden has none).
 fn extension($path)
@@ -61,7 +68,7 @@ fn destination($s,$id)
   return $s.files[$i]
 end
 fn actions()
-  return [{id:"open",label:"Open file or folder",enabled:true},{id:"prev",label:"Previous",shortcut:"ArrowLeft",enabled:true},{id:"next",label:"Next",shortcut:"ArrowRight",enabled:true},{id:"first",label:"First",shortcut:"Home",enabled:true},{id:"last",label:"Last",shortcut:"End",enabled:true},{id:"fit",label:"Fit",enabled:true},{id:"actual",label:"1:1",enabled:true},{id:"zoom",label:"Zoom",enabled:true},{id:"fullscreen",label:"Fullscreen",shortcut:"Enter",enabled:true},{id:"state",label:"State",enabled:true}]
+  return [{id:"open",label:"Open file or folder",enabled:true},{id:"prev",label:"Previous",shortcut:"ArrowLeft",enabled:true},{id:"next",label:"Next",shortcut:"ArrowRight",enabled:true},{id:"first",label:"First",shortcut:"Home",enabled:true},{id:"last",label:"Last",shortcut:"End",enabled:true},{id:"fit",label:"Fit",shortcut:"F",enabled:true},{id:"actual",label:"1:1",shortcut:"1",enabled:true},{id:"zoom",label:"Zoom",enabled:true},{id:"fullscreen",label:"Fullscreen",shortcut:"Enter",enabled:true},{id:"state",label:"State",enabled:true}]
 end
 
 fn paths($r)

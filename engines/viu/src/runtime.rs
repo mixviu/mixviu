@@ -201,6 +201,19 @@ struct PanelFit {
     minimum: f32,
 }
 
+/// The names of a `services.registered` list.
+fn roster_of(names: &Value) -> BTreeSet<String> {
+    names
+        .as_array()
+        .map(|names| {
+            names
+                .iter()
+                .filter_map(|name| name.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 struct State {
     bus_connected: Option<bool>,
     bus_outage_warned: bool,
@@ -208,6 +221,9 @@ struct State {
     window_menu_wake: Option<Arc<dyn Fn() + Send + Sync>>,
     panel_seats: BTreeMap<Key, String>,
     window_previews: bool,
+    /// The `new` roster of the last `services.registered` notice that
+    /// carried `reregistered`, or none since a reconnect or a gap.
+    roster: Option<BTreeSet<String>>,
     thumbnails: crate::thumbnails::Shared,
     panel_generation: String,
     panel_revision: u64,
@@ -217,6 +233,10 @@ struct State {
     mode_writes: Vec<mode::Pending>,
     mode_flight: Option<mode::Flight>,
     mode_refresh: bool,
+    mode_seq: u64,
+    scene_mode_owner: Option<String>,
+    scene_modes: BTreeMap<String, PanelMode>,
+    scene_mode_flight: Option<mode::Pending>,
     panel_pending: bool,
     store: SceneStore,
     panels: BTreeMap<Key, PanelStateMachine>,
@@ -334,6 +354,7 @@ impl State {
             window_menu_wake: None,
             panel_seats: BTreeMap::new(),
             window_previews: false,
+            roster: None,
             thumbnails: Default::default(),
             panel_generation: std::fs::read_to_string("/proc/sys/kernel/random/uuid")
                 .expect("random host incarnation token")
@@ -346,6 +367,10 @@ impl State {
             mode_writes: Vec::new(),
             mode_flight: None,
             mode_refresh: false,
+            mode_seq: 0,
+            scene_mode_owner: None,
+            scene_modes: BTreeMap::new(),
+            scene_mode_flight: None,
             panel_pending: false,
             store: SceneStore::default(),
             panels: BTreeMap::new(),
@@ -415,8 +440,25 @@ impl State {
         }
     }
 
+    /// A `services.registered` notice. True when the compositor must be read
+    /// again in full.
+    ///
+    /// noded's `reregistered` names the present services that registered
+    /// again since its last notice. A restart inside its cap leaves the
+    /// compositor in both lists, so only the field shows it; with the field
+    /// the compositor is read again only if it arrived or is listed. Arrival
+    /// is judged against the roster the shell itself last applied, never the
+    /// notice's `old`: a subscriber that read mid-burst never saw that state.
+    /// Until a notice follows a reconnect or a gap there is no such roster,
+    /// and `old` stands in: the full resync covered everything. Without the
+    /// field (an older noded), or with a gap, every notice is a resync, as
+    /// before.
     fn registry_changed(&mut self, comp: &str, body: &Value, gap: bool) -> bool {
         let registered = body["path"] == "services.registered";
+        if !registered && !gap {
+            // Another noded property: it says nothing about the roster.
+            return false;
+        }
         if registered && let Some(names) = body["new"].as_array() {
             self.release_absent_holders(names);
         }
@@ -425,9 +467,37 @@ impl State {
                 .as_array()
                 .is_some_and(|names| names.iter().any(|name| name == comp))
         };
-        let was_present = registered && contains(&body["old"]);
         let present = registered && contains(&body["new"]);
-        if present || was_present {
+        let again = if gap || !registered {
+            None
+        } else {
+            body["reregistered"].as_array()
+        };
+        let (was_present, resync) = match again {
+            Some(again) => {
+                // Until a notice follows a reconnect or a gap there is no
+                // roster of the shell's own: `old` stands in for it. An
+                // absent compositor then counts as one that left, as the
+                // resync may have read it inside a burst `old` never shows.
+                let was_present = match &self.roster {
+                    Some(names) => names.contains(comp),
+                    None => !present || contains(&body["old"]),
+                };
+                self.roster = Some(roster_of(&body["new"]));
+                (
+                    was_present,
+                    present && (!was_present || again.iter().any(|name| name == comp)),
+                )
+            }
+            None => {
+                self.forget_roster();
+                let was_present = registered && contains(&body["old"]);
+                (was_present, present || gap)
+            }
+        };
+        // A resync decides previews again; a departure drops them. A listed
+        // restart resyncs, and an unrelated registration touches nothing.
+        if resync || (was_present && !present) {
             self.window_previews = false;
         }
         // A coalesced restart looks like an unrelated registration when the
@@ -436,7 +506,13 @@ impl State {
         if gap || present != was_present {
             self.update_corners(BTreeMap::clear);
         }
-        present || gap
+        resync
+    }
+
+    /// A reconnect or a gap: the full resync covers every present service,
+    /// and the next notice has no roster of the shell's own to judge by.
+    fn forget_roster(&mut self) {
+        self.roster = None;
     }
 
     fn sync_outputs(&mut self, outputs: Value) {
@@ -480,18 +556,16 @@ impl State {
         }
     }
     fn panel(&mut self, output: &str, edge: &str) -> &mut PanelStateMachine {
-        let geometry = self.output_geometry(output);
-        self.panels
-            .entry((output.into(), edge.into()))
-            .or_insert_with(|| Self::fresh_panel(&self.preferences, edge, geometry))
+        let key = (output.into(), edge.into());
+        if !self.panels.contains_key(&key) {
+            let panel = self.fresh_panel(edge, self.output_geometry(output));
+            self.panels.insert(key.clone(), panel);
+        }
+        self.panels.get_mut(&key).unwrap()
     }
-    fn fresh_panel(
-        preferences: &crate::preferences::Preferences,
-        edge: &str,
-        geometry: Option<edges::LogicalSize>,
-    ) -> PanelStateMachine {
+    fn fresh_panel(&self, edge: &str, geometry: Option<edges::LogicalSize>) -> PanelStateMachine {
         let pref = shell_edge(edge)
-            .and_then(|edge| preferences.record(edge))
+            .and_then(|edge| self.preferences.record(edge))
             .map(|r| r.preference);
         let thickness = Self::requested_thickness(pref, edge, geometry);
         let mut model = PanelStateMachine::new(
@@ -508,7 +582,7 @@ impl State {
         model
             .apply(
                 Duration::ZERO,
-                PanelInput::SetMode(pref.map_or(PanelMode::Hidden, |p| p.mode())),
+                PanelInput::SetMode(self.stored_mode(edge).unwrap_or(PanelMode::Hidden)),
             )
             .unwrap();
         model
@@ -592,9 +666,21 @@ impl State {
         }
     }
     fn input(&mut self, output: &str, edge: &str, input: PanelInput) {
-        self.input_at(output, edge, input, None);
+        self.input_at(output, edge, input, Some(mode::Source::human()));
     }
-    fn input_at(&mut self, output: &str, edge: &str, input: PanelInput, revision: Option<&Value>) {
+    fn input_at(
+        &mut self,
+        output: &str,
+        edge: &str,
+        input: PanelInput,
+        source: Option<mode::Source>,
+    ) {
+        let explicit = mode::explicit(input);
+        let page = explicit.then(|| self.edge_page(output, edge)).flatten();
+        let page_output = page.as_ref().map_or(output, |(name, _)| name.as_str());
+        if explicit && self.holds.contains_key(&(page_output.into(), edge.into())) {
+            return;
+        }
         let before = self.panel(output, edge).snapshot();
         let now = self.started.elapsed();
         let _ = self.panel(output, edge).apply(now, input);
@@ -611,16 +697,23 @@ impl State {
             self.panel_seats
                 .insert((output.into(), edge.into()), "human".into());
         }
-        if before != after
-            && !matches!(
+        if (before != after
+            || (matches!(
                 input,
-                PanelInput::Reveal
-                    | PanelInput::ToggleShown
-                    | PanelInput::HolderReveal
-                    | PanelInput::HolderConceal
-            )
+                PanelInput::SetMode(_) | PanelInput::Pin | PanelInput::Dock
+            ) && self.stored_mode(edge) != Some(after)
+                && !self.protected_mode(edge)
+                && !self
+                    .mode_flight
+                    .as_ref()
+                    .is_some_and(|f| f.saves(edge, after))))
+            && explicit
+            && let Some(source) = source
+            && (self.mode_owner(edge) != mode::Owner::Scenes || page.is_some())
+            && let Some(id) = self.resolve_output(Some(output))
         {
-            mode::queue(self, edge, before, after, revision);
+            let page = page.map_or_else(String::new, |(_, page)| page);
+            mode::queue(self, edge, id, page, before, after, source);
         }
         self.observe_panels();
         self.bus_wake.notify_one();
@@ -800,12 +893,50 @@ enum Outgoing {
     #[cfg(test)]
     Checkpoint(tokio::sync::oneshot::Sender<()>),
     Fire(String, String, Value),
+    SceneInput(String, String, Value, &'static str),
     Register(String, String),
     #[cfg(test)]
     Mode(String, String, String),
     Presented(String, String, u64),
     Frame(String, u32),
 }
+
+// Classify at the event's egui pass, before the Bus task drains the channel.
+fn scene_input(ctx: &egui::Context, to: &str, command: &str, body: Value) -> Outgoing {
+    let input =
+        if toolkit::drive::input_request(ctx).is_some() || toolkit::layer::other_seat_input(ctx) {
+            "bus"
+        } else {
+            "physical"
+        };
+    Outgoing::SceneInput(to.into(), command.into(), body, input)
+}
+
+#[test]
+fn scene_input_follows_the_pass_that_clicked_the_button() {
+    let ctx = egui::Context::default();
+    toolkit::drive::install(&ctx, "shell");
+    let mut clicked = false;
+    for frame in 0..12 {
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            if ui.button("Choose").clicked() {
+                let event = scene_input(ui.ctx(), "scene", "choose", json!({}));
+                assert!(matches!(event, Outgoing::SceneInput(_, _, _, "bus")));
+                clicked = true;
+            }
+        })
+        .drop_without_applying_deltas();
+        let _answers = toolkit::drive::logic(&ctx);
+        if frame == 2 {
+            let args = json!({"label": "Choose"});
+            assert!(toolkit::drive::request(&ctx, 1, "ui.click", &args).is_none());
+        }
+    }
+    assert!(clicked);
+    let event = scene_input(&ctx, "scene", "choose", json!({}));
+    assert!(matches!(event, Outgoing::SceneInput(_, _, _, "physical")));
+}
+
 struct Program {
     edge: String,
     state: Shared,
@@ -1416,11 +1547,9 @@ impl LayerProgram for Program {
                 }
                 continue;
             }
-            if let Some((service, command, mut body)) = view::event_of(&message) {
+            if let Some((to, command, mut body)) = view::event_of(&message) {
                 stamp_output(&mut body, &self.state.lock().unwrap(), &output);
-                let _ = self
-                    .send
-                    .send(Outgoing::Fire(service.into(), command.into(), body));
+                let _ = self.send.send(scene_input(ui.ctx(), to, command, body));
             }
             if matches!(message, SceneMessage::EscapeEdge) {
                 let close = self
@@ -2310,7 +2439,7 @@ async fn worker_connected(
     mut outgoing: tokio::sync::mpsc::UnboundedReceiver<Outgoing>,
     mut incoming: tokio::sync::mpsc::UnboundedReceiver<bus::IncomingCommand>,
 ) -> Result<(), String> {
-    let scenes = std::env::var("SCENES_SERVICE").unwrap_or_else(|_| "scenes".into());
+    let scenes = mode::loader_service();
     let scenes_topic = if scenes == "scenes" {
         "scenes.changed".to_owned()
     } else {
@@ -2356,6 +2485,8 @@ async fn worker_connected(
     let mut comp_retry = None;
     let mut comp_delay = Duration::from_secs(1);
     let mut panel_publish = PanelPublish::new();
+    let mut scene_mode_write = None;
+    let mut scene_mode_reply = None::<(u64, bus::IncomingCommand, Value)>;
     // Boot inventory is advisory, just like later refreshes. Poll it beside
     // commands so a silent scenes service cannot delay first validation.
     let mut scenes_refresh = None;
@@ -2368,6 +2499,11 @@ async fn worker_connected(
     let mut checkpoints: Vec<bus::IncomingCommand> = Vec::new();
     #[cfg(test)]
     let mut outgoing_checkpoints: Vec<tokio::sync::oneshot::Sender<()>> = Vec::new();
+    // The first delivery of a new connection can be taken before the loop has
+    // seen that connection. It is newer than all the shell knows, so it waits
+    // for the sync above it and is not dropped as an old one. Nothing behind
+    // it is taken in the meantime.
+    let mut early: Option<bus::IncomingCommand> = None;
     loop {
         panel_publish
             .attempt(&state, &service, |notice| {
@@ -2391,6 +2527,7 @@ async fn worker_connected(
         if let Some(live) = settings::native::live_generation(&client) {
             if generation != Some(live) {
                 // The connection watch can coalesce a disconnect and reconnect.
+                state.lock().unwrap().forget_roster();
                 state.lock().unwrap().update_corners(BTreeMap::clear);
                 pending_scene_deltas.clear();
                 scene_floor = None;
@@ -2486,8 +2623,6 @@ async fn worker_connected(
             let mut shared = state.lock().unwrap();
             if let Ok(preferences) = preferences {
                 mode::adopted(&mut shared, &snapshot);
-                let protected: Vec<_> = shared.mode_writes.iter().map(|p| p.edge.clone()).collect();
-                let now = shared.started.elapsed();
                 for ((_, edge), panel) in &mut shared.panels {
                     if let Some(record) = shell_edge(edge).and_then(|e| preferences.record(e))
                         && record.preference.thickness() > 0.0
@@ -2495,17 +2630,15 @@ async fn worker_connected(
                         let _ = panel.restore_thickness(record.preference.thickness());
                     }
                 }
-                {
-                    for ((_, edge), panel) in &mut shared.panels {
-                        if let Some(record) = shell_edge(edge).and_then(|e| preferences.record(e))
-                            && !protected.contains(edge)
-                        {
-                            let _ = panel.apply(now, PanelInput::SetMode(record.preference.mode()));
-                        }
-                    }
-                }
+                let previous = mode::EDGES.map(|edge| shared.mode_owner(edge));
                 shared.preferences = preferences;
                 shared.settings_snapshot = Some(snapshot.clone());
+                for (edge, old) in mode::EDGES.into_iter().zip(previous) {
+                    let owner = shared.mode_owner(edge);
+                    if owner == mode::Owner::Settings || owner != old {
+                        shared.apply_stored_mode(edge);
+                    }
+                }
             }
             shared.panel_preferences =
                 serde_json::to_value(&snapshot.values).expect("accepted preference values");
@@ -2516,6 +2649,15 @@ async fn worker_connected(
             }
         }
         let _ = mode::flush(&state, &client).await;
+        if scene_mode_write.is_none()
+            && let Some((owner, args)) = mode::start_scene_write(&mut state.lock().unwrap())
+        {
+            let client = client.clone();
+            scene_mode_write = Some(tokio::spawn(async move {
+                let seq = args["seq"].as_u64().unwrap();
+                (seq, mode::submit_scene(&client, owner, args).await)
+            }));
+        }
         // Compare all local transitions, including UI deadlines and Bus commands.
         // An unchanged panel generates no RPC. Reconnect clears the cache.
         if client.is_connected() && !comp_dirty {
@@ -2588,6 +2730,32 @@ async fn worker_connected(
             }
         }
         tokio::select! {
+            result=async {
+                match scene_mode_write.as_mut() {
+                    Some(write)=>write.await,
+                    None=>std::future::pending().await,
+                }
+            }=>{
+                scene_mode_write=None;
+                let (seq, (rc, reply)) = result.expect("panel mode task");
+                let stored = mode::finish_scene_write(&mut state.lock().unwrap(), rc, &reply);
+                if scene_mode_reply.as_ref().is_some_and(|(waiting, _, _)| *waiting <= seq)
+                    && let Some((waiting, command, mut receipt)) = scene_mode_reply.take()
+                {
+                    receipt.as_object_mut().unwrap().remove("pending");
+                    receipt["persisted"] = json!(stored && waiting == seq);
+                    let (rc, body) = if waiting != seq {
+                        receipt["reason"] = json!("SUPERSEDED");
+                        receipt["hint"] = json!("Read shell.panel.state for the newer mode");
+                        (0, receipt)
+                    } else if stored {
+                        (0, receipt)
+                    } else if rc == 0 && reply["hint"].is_null() {
+                        (10, mode::scene_mode_reply_error())
+                    } else { (10, reply) };
+                    let _=client.respond_parts(command.generation,&command.from,&command.command,command.id.as_deref(),rc,&body.to_string()).await;
+                }
+            }
             body=async {
                 match scenes_refresh.as_mut() {
                     Some(refresh)=>refresh.await,
@@ -2635,6 +2803,10 @@ async fn worker_connected(
                         });
                     }
                     Outgoing::Fire(to,command,body)=>{let _=client.send(&to,&command,body).await;}
+                    Outgoing::SceneInput(to,command,body,input)=>{
+                        let headers = BTreeMap::from([("viu_input".into(), input.into())]);
+                        let _ = client.send_with_headers(&to, &command, &headers, &body.to_string()).await;
+                    }
                     Outgoing::Register(output,edge)=>{state.lock().unwrap().panel(&output,&edge);reported.remove(&(output,edge));}
                     #[cfg(test)]
                     Outgoing::Mode(output,edge,mode)=>{if let Some(mode)=PanelMode::parse(&mode) {state.lock().unwrap().input(&output,&edge,PanelInput::SetMode(mode));}}
@@ -2645,16 +2817,30 @@ async fn worker_connected(
                     }
                 }
             }
-            command=incoming.recv()=>{
+            command=async {
+                match early.take() {
+                    Some(command)=>Some(command),
+                    None=>incoming.recv().await,
+                }
+            }, if early.as_ref().is_none_or(|command| generation.is_some_and(|live| live>=command.generation))=>{
                 let Some(command)=command else {break;};
                 #[cfg(test)]
                 if command.command == "test.checkpoint" { checkpoints.push(command); continue; }
+                if command.is_topic_delivery() && generation.is_none_or(|live| command.generation>live) {
+                    early=Some(command);
+                    continue;
+                }
                 if command.is_topic_delivery() {
+                    // The receiver outlives a drop, so a delivery queued on the
+                    // connection before can be drained after the reconnect's
+                    // read. It must not overwrite that read: not the outputs,
+                    // nor the roster the shell judges its own arrivals by.
                     if command.topic()==Some("noded.props.changed") && command.header("broker_service")==Some("noded") && command.header("broker_origin")==Some("local")
+                        && generation==Some(command.generation)
                         && let Ok(body)=serde_json::from_str::<Value>(&command.body) {
-                            // Names-only native registry hints cannot identify
-                            // which incarnation changed. Re-sync per delivery
-                            // until native discovery carries registration ids.
+                            // A notice that carries `reregistered` says
+                            // which present service registered again; one
+                            // without it (an older noded) is read as before.
                             let gap = body["gap"] == true || command.header("gap")==Some("true");
                             if state.lock().unwrap().registry_changed(&comp, &body, gap) {comp_dirty=true;comp_retry=None;comp_delay=Duration::from_secs(1);reported.clear();}
                     }
@@ -2689,12 +2875,15 @@ async fn worker_connected(
                     if command.header("broker_service")==Some(comp.as_str()) && command.header("broker_origin")==Some("local")
                         && let Ok(body)=serde_json::from_str::<Value>(&command.body) {
                             let name = command.topic().unwrap_or("");
-                            let gap = body["gap"]==true || command.header("gap")==Some("true");
-                            if name == format!("{comp}.props.changed") && gap {comp_dirty=true;comp_retry=None;comp_delay=Duration::from_secs(1);reported.clear();}
-                            if matches!(name.strip_prefix(&comp), Some(".corner.entered" | ".corner.left"))
-                                && generation != Some(command.generation) {
+                            if generation != Some(command.generation) {
+                                // The same fence for everything the compositor
+                                // says, corners as much as properties: a scale
+                                // queued before the drop must not undo the
+                                // outputs read after the reconnect.
                                 continue;
                             }
+                            let gap = body["gap"]==true || command.header("gap")==Some("true");
+                            if name == format!("{comp}.props.changed") && gap {comp_dirty=true;comp_retry=None;comp_delay=Duration::from_secs(1);reported.clear();}
                             topic(&state,&comp,name,&body,gap);
                     }
                     if let Some(next)=consumer.native_delivery(&command) {work=Some(next);}
@@ -2714,6 +2903,7 @@ async fn worker_connected(
                     }
                     continue;
                 }
+                let previous_seq = state.lock().unwrap().mode_seq;
                 let (mut rc,mut body)=if SceneCommand::parse(&service, &command.command) == Some(SceneCommand::WindowMenu)
                     && command.header("broker_origin") != Some("mesh") {
                     match window_menu::drive(&state,&comp,&args) {
@@ -2737,13 +2927,54 @@ async fn worker_connected(
                 } else if SceneCommand::parse(&service, &command.command) == Some(SceneCommand::PanelOrder) {
                     order::apply(&state, &client, &command, &args).await
                 } else { dispatch(&state,&service,&command,&args) };
-                if let Some(failure) = mode::flush(&state, &client).await { (rc,body) = failure; }
+                let settings_seq = {
+                    let shared=state.lock().unwrap();
+                    (rc == 0 && body["pending"] == true && body["mode_owner"] == "settings")
+                        .then(|| shared.mode_writes.iter().find(|p| p.seq > previous_seq && body["edge"] == p.edge).map(|p| p.seq))
+                        .flatten()
+                };
+                let failure = mode::flush(&state, &client).await;
+                if let Some(seq) = settings_seq {
+                    if let Some(failure) = failure {
+                        (rc, body) = failure;
+                    } else if !state.lock().unwrap().mode_writes.iter().any(|p| p.seq == seq) {
+                        body.as_object_mut().unwrap().remove("pending");
+                        body.as_object_mut().unwrap().remove("hint");
+                        body["persisted"] = json!(true);
+                    }
+                }
                 let publications=std::mem::take(&mut state.lock().unwrap().publish);
                 for wire in publications {
                     let mut headers=std::collections::BTreeMap::new();
                     headers.insert("name".into(),format!("{service}.scene.changed"));
                     headers.insert("retain".into(),"false".into());
                     let _=client.call_with_headers_raw("noded","topic.publish",&headers,&wire).await;
+                }
+                let (scene_seq, scene_write) = {
+                    let mut shared = state.lock().unwrap();
+                    let seq = if rc == 0 && command.id.is_some()
+                        && body["pending"] == true && body["mode_owner"] == "scenes"
+                    {
+                        shared.mode_writes.iter().find(|p| p.seq > previous_seq && body["edge"] == p.edge).map(|p| p.seq)
+                    } else { None };
+                    let write = if scene_mode_write.is_none() {
+                        mode::start_scene_write(&mut shared)
+                    } else { None };
+                    (seq, write)
+                };
+                if let Some((owner, args)) = scene_write {
+                    let seq = args["seq"].as_u64().unwrap();
+                    let finalise = scene_seq == Some(seq);
+                    if finalise {
+                        scene_mode_reply = Some((seq, command, body));
+                    } else if command.id.is_some() {
+                        let _=client.respond_parts(command.generation,&command.from,&command.command,command.id.as_deref(),rc,&body.to_string()).await;
+                    }
+                    let client = client.clone();
+                    scene_mode_write = Some(tokio::spawn(async move {
+                        (seq, mode::submit_scene(&client, owner, args).await)
+                    }));
+                    continue;
                 }
                 if command.id.is_some() {let _=client.respond_parts(command.generation,&command.from,&command.command,command.id.as_deref(),rc,&body.to_string()).await;}
             }
@@ -2874,16 +3105,29 @@ fn topic(state: &Shared, comp: &str, topic: &str, body: &Value, gap: bool) {
             Some("right") => PanelInput::DockToggle,
             _ => return,
         };
-        shared.input(&output, edge, input);
-        shared.panel_seats.insert(
-            (output, edge.into()),
-            if body["seat"] == "agent" {
-                "agent"
-            } else {
-                "human"
-            }
-            .into(),
+        let page_output = shared
+            .edge_page(&output, edge)
+            .map_or_else(|| output.clone(), |(name, _)| name);
+        if shared.holds.contains_key(&(page_output, edge.into())) {
+            return;
+        }
+        let seat = if body["seat"] == "agent" {
+            "agent"
+        } else {
+            "human"
+        };
+        shared.input_at(
+            &output,
+            edge,
+            input,
+            Some(mode::Source {
+                seat,
+                revision: None,
+            }),
         );
+        shared
+            .panel_seats
+            .insert((output, edge.into()), seat.into());
     }
 }
 fn dispatch(
@@ -3044,6 +3288,9 @@ fn dispatch_inner(
             snapshot.as_object_mut().unwrap().extend(row);
             snapshot
         }
+        SceneCommand::PanelModesAdopt => {
+            return mode::adopt_table(shared, command, args);
+        }
         SceneCommand::PanelHold => {
             if output.is_empty() {
                 return (10, shared.output_refusal(args["output"].as_str()));
@@ -3112,12 +3359,16 @@ fn dispatch_inner(
                 let hold = shared.holds.remove(&key);
                 if let Some(page) = hold.and_then(|hold| hold.page) {
                     let now = shared.started.elapsed();
-                    let panel = shared.panel(&output, edge);
                     // A popup only borrows visibility. Dismiss the panel live,
                     // even under the pointer. Keep docks and pinned bars.
+                    let base_seated = shared
+                        .page_order(&output, edge)
+                        .iter()
+                        .any(|id| id != &page);
+                    let panel = shared.panel(&output, edge);
                     let mode = panel.snapshot().mode;
-                    dismiss =
-                        mode == PanelMode::Hidden || (mode == PanelMode::Pinned && !is_bar(edge));
+                    dismiss = mode == PanelMode::Hidden
+                        || (mode == PanelMode::Pinned && !is_bar(edge) && !base_seated);
                     if dismiss && mode == PanelMode::Pinned {
                         let _ = panel.apply(now, PanelInput::SetMode(PanelMode::Hidden));
                     }
@@ -3195,13 +3446,15 @@ fn dispatch_inner(
             json!({"accepted":true,"applied":true})
         }
         SceneCommand::PanelMode | SceneCommand::Panel { .. } => {
-            if output.is_empty() {
-                return (10, shared.output_refusal(args["output"].as_str()));
-            }
             let input = match kind {
                 SceneCommand::PanelMode => match args["mode"].as_str().and_then(PanelMode::parse) {
                     Some(mode) => PanelInput::SetMode(mode),
-                    None => return (10, json!({"error_code":"INVALID_ARGS","field":"mode"})),
+                    None => {
+                        return (
+                            10,
+                            json!({"error_code":"INVALID_ARGS","field":"mode","hint":"Use hidden, pinned or docked"}),
+                        );
+                    }
                 },
                 SceneCommand::Panel { kind, .. } => match kind {
                     crate::panels::PanelCommand::Show => PanelInput::Reveal,
@@ -3213,10 +3466,24 @@ fn dispatch_inner(
                 },
                 _ => unreachable!(),
             };
-            if kind == SceneCommand::PanelMode
-                && let Some(hold) = shared.holds.get(&(output.clone(), edge.into()))
-            {
-                let hint = if let Some(scene) = shared.held_scene(&output, edge, hold) {
+            let restore = kind == SceneCommand::PanelMode && args["intent"] == "restore";
+            if kind == SceneCommand::PanelMode && args.get("intent").is_some() && !restore {
+                return (
+                    10,
+                    json!({"error_code":"INVALID_ARGS","field":"intent","hint":"Omit intent for a user choice or use restore for a live-only change"}),
+                );
+            }
+            let legacy_restore = kind == SceneCommand::PanelMode
+                && shared.scene_mode_owner.is_none()
+                && args.get("intent").is_none()
+                && args.get("expected_revision").is_none()
+                && command.header("broker_origin") == Some("local")
+                && command.from == mode::loader_service();
+            let explicit = mode::explicit(input);
+            let page = explicit.then(|| shared.edge_page(&output, edge)).flatten();
+            let page_output = page.as_ref().map_or(output.as_str(), |(name, _)| name);
+            if explicit && let Some(hold) = shared.holds.get(&(page_output.into(), edge.into())) {
+                let hint = if let Some(scene) = shared.held_scene(page_output, edge, hold) {
                     let (command, _) = popup_close(&scene);
                     if scene == "editor" {
                         format!("{command} {{}}")
@@ -3227,7 +3494,7 @@ fn dispatch_inner(
                     format!(
                         "shell.panel.hold {{edge: {}, output: {}, owner: {}, held: false}}",
                         json!(edge),
-                        json!(resolved),
+                        json!(shared.resolve_output(Some(page_output))),
                         json!(hold.owner)
                     )
                 };
@@ -3240,21 +3507,90 @@ fn dispatch_inner(
                     }),
                 );
             }
-            // A disabled record leaves its edge to Quoin's own model: the mode
-            // applies live and is not persisted, as on top.
-            let unmanaged = edge != "top"
-                && shell_edge(edge)
-                    .and_then(|e| shared.preferences.record(e))
-                    .is_none();
-            shared.input_at(&output, edge, input, args.get("expected_revision"));
-            let mode = shared.panel(&output, edge).snapshot().mode.as_str();
-            if edge == "top" {
-                json!({"edge":edge,"mode":mode,"persisted":false,"reason":"TOP_MODE_NOT_PERSISTED"})
-            } else if unmanaged {
-                json!({"edge":edge,"mode":mode,"persisted":false,"reason":"PANEL_NOT_MANAGED"})
+            let revision = if explicit && let Some(value) = args.get("expected_revision") {
+                let Some(snapshot) = shared.settings_snapshot.as_ref() else {
+                    return (10, State::settings_refusal());
+                };
+                match serde_json::from_value(value.clone()) {
+                    Ok(revision) if revision == snapshot.revision => Some(revision),
+                    Ok(_) => {
+                        return (
+                            10,
+                            json!({"error_code":"conflict","hint":"Read shell.panel.state and retry with its settings_revision"}),
+                        );
+                    }
+                    Err(_) => {
+                        return (
+                            10,
+                            json!({"error_code":"INVALID_ARGS","field":"expected_revision","hint":"Use settings_revision from shell.panel.state"}),
+                        );
+                    }
+                }
             } else {
-                json!({"edge":edge,"mode":mode})
+                None
+            };
+            if output.is_empty() {
+                return (10, shared.output_refusal(args["output"].as_str()));
             }
+            let owner = shared.mode_owner(edge);
+            let own_scene = explicit && !restore && {
+                let pages: BTreeSet<_> = shared
+                    .outputs
+                    .as_object()
+                    .into_iter()
+                    .flat_map(|rows| rows.values())
+                    .filter_map(|row| row["name"].as_str())
+                    .flat_map(|name| shared.page_order(name, edge))
+                    .collect();
+                shared.store.scenes().any(|(_, entry)| {
+                    entry.document.citizen == command.from
+                        && pages.contains(&mount::page_id(entry.tree()))
+                })
+            };
+            let mut receipt = json!({"edge":edge,"output":resolved,"mode_owner":owner.as_str(),"persisted":false});
+            if own_scene && shared.scene_mode_owner.is_some() {
+                receipt["mode"] = json!(shared.panel(&output, edge).snapshot().mode.as_str());
+                receipt["applied"] = json!(false);
+                receipt["reason"] = json!("SCENE_SELF_MODE");
+                receipt["hint"] = json!(
+                    "set default_mode in template.conf.mix; the user's choice is stored per edge"
+                );
+                return (0, receipt);
+            }
+            let source = (!restore && !legacy_restore && !own_scene).then_some(mode::Source {
+                seat: "bus",
+                revision,
+            });
+            shared.input_at(&output, edge, input, source);
+            let live = shared.panel(&output, edge).snapshot().mode;
+            receipt["mode"] = json!(live.as_str());
+            if explicit && owner == mode::Owner::Scenes && page.is_none() {
+                receipt["reason"] = json!("EDGE_EMPTY");
+                receipt["hint"] = json!(format!(
+                    "scenes.move {{name, edge:{}}} puts a panel here",
+                    json!(edge)
+                ));
+            } else if restore || legacy_restore || own_scene {
+                receipt["reason"] = json!("LIVE_ONLY");
+                receipt["hint"] = json!("Use a panel control to make a stored choice");
+            } else if explicit {
+                let queued = shared.mode_writes.iter().any(|p| p.edge == edge);
+                if queued {
+                    receipt["pending"] = json!(true);
+                    receipt["hint"] = json!("The panel owner will confirm the queued mode");
+                } else if shared.stored_mode(edge) == Some(live) {
+                    receipt["persisted"] = json!(true);
+                } else {
+                    receipt["reason"] = json!("UNCHANGED");
+                    receipt["hint"] = json!("The panel is already in this mode");
+                }
+            } else if input == PanelInput::Hide && live != PanelMode::Hidden {
+                receipt["hint"] = json!(format!(
+                    "shell.panel.mode {{edge:{}, mode:\"hidden\"}} keeps it hidden",
+                    json!(edge)
+                ));
+            }
+            receipt
         }
         SceneCommand::Frame => match shared
             .store
@@ -3938,7 +4274,11 @@ mod idle_tests {
         comp_failure_backoff("comp.panel.mode").await;
     }
 
-    async fn recovery_hint(kind: &str) {
+    /// One `props.changed` delivery from `owner` on `topic` with `body`, to
+    /// a shell whose compositor is registered and in step. `gap` adds the
+    /// gap header. `resends` says whether the shell then reads the
+    /// compositor again.
+    async fn recovery_hint(owner: &str, topic: &str, body: Value, gap: bool, resends: bool) {
         let broker = test_broker::Broker::start();
         let _settings = idle_bus::Service::start(&broker, "settingsd").await;
         let comp = idle_bus::Service::start(&broker, "comp").await;
@@ -3968,19 +4308,14 @@ mod idle_tests {
         comp.checkpoint("shell").await;
         let watches = comp.count("comp.props.watch");
         let reports = comp.count("comp.panel.mode");
-        let (owner, topic, body) = match kind {
-            "coalesced" => (
-                "noded",
-                "noded.props.changed",
-                json!({"path":"services.registered","old":["comp","shell"],"new":["comp","shell","late-app"]}),
-            ),
-            "alone" => (
-                "noded",
-                "noded.props.changed",
-                json!({"path":"services.registered","old":["comp","shell"],"new":["comp","shell"]}),
-            ),
-            _ => ("comp", "comp.props.changed", json!({"gap":true})),
-        };
+        let mut headers = BTreeMap::from([
+            ("topic".into(), topic.into()),
+            ("broker_service".into(), owner.into()),
+            ("broker_origin".into(), "local".into()),
+        ]);
+        if gap {
+            headers.insert("gap".into(), "true".into());
+        }
         // Deterministic broker delivery shapes: no dependence on the 100ms
         // registration cap or another process winning the reconnect race.
         inject
@@ -3991,33 +4326,254 @@ mod idle_tests {
                 id: None,
                 args: Value::Null,
                 body: body.to_string(),
-                headers: BTreeMap::from([
-                    ("topic".into(), topic.into()),
-                    ("broker_service".into(), owner.into()),
-                    ("broker_origin".into(), "local".into()),
-                ]),
+                headers,
             })
             .unwrap();
-        comp.wait("comp.props.watch", watches + 1).await;
-        comp.wait("comp.panel.mode", reports + 1).await;
+        let again = usize::from(resends);
+        if resends {
+            comp.wait("comp.props.watch", watches + 1).await;
+            comp.wait("comp.panel.mode", reports + 1).await;
+        }
         comp.assert_idle(Duration::from_millis(1200)).await;
-        assert_eq!(comp.count("comp.props.watch"), watches + 1);
-        assert_eq!(comp.count("comp.panel.mode"), reports + 1);
+        assert_eq!(comp.count("comp.props.watch"), watches + again);
+        assert_eq!(comp.count("comp.panel.mode"), reports + again);
         task.abort();
         bridge.abort();
         native_forward.abort();
     }
+    fn registry_notice(reregistered: Option<Value>, late: bool) -> Value {
+        let mut new = vec![json!("comp"), json!("shell")];
+        if late {
+            new.push(json!("late-app"));
+        }
+        let mut body = json!({"path":"services.registered","old":["comp","shell"],"new":new});
+        if let Some(reregistered) = reregistered {
+            body["reregistered"] = reregistered;
+        }
+        body
+    }
+    const REGISTRY: &str = "noded.props.changed";
     #[tokio::test]
-    async fn shell_coalesced_comp_registration_resends_modes() {
-        recovery_hint("coalesced").await;
+    async fn shell_reregistered_listed_resends_modes() {
+        // The compositor registered again inside noded's cap: both lists
+        // read alike and only the field says so.
+        recovery_hint(
+            "noded",
+            REGISTRY,
+            registry_notice(Some(json!(["comp"])), false),
+            false,
+            true,
+        )
+        .await;
     }
     #[tokio::test]
-    async fn shell_comp_reregistration_resends_modes() {
-        recovery_hint("alone").await;
+    async fn shell_reregistered_unrelated_sends_comp_nothing() {
+        // Another service arrived; the compositor is present and unchanged.
+        recovery_hint(
+            "noded",
+            REGISTRY,
+            registry_notice(Some(json!([])), true),
+            false,
+            false,
+        )
+        .await;
+    }
+    #[tokio::test]
+    async fn shell_reregistered_absent_resends_modes() {
+        // An older noded: every notice reads the compositor again, as before.
+        recovery_hint("noded", REGISTRY, registry_notice(None, true), false, true).await;
+    }
+    #[tokio::test]
+    async fn shell_reregistered_gap_resends_modes() {
+        // A gap resends in full, whatever the field says.
+        recovery_hint(
+            "noded",
+            REGISTRY,
+            registry_notice(Some(json!([])), true),
+            true,
+            true,
+        )
+        .await;
     }
     #[tokio::test]
     async fn shell_comp_props_gap_resends_modes() {
-        recovery_hint("gap").await;
+        recovery_hint(
+            "comp",
+            "comp.props.changed",
+            json!({"gap":true}),
+            false,
+            true,
+        )
+        .await;
+    }
+
+    /// One `props.changed` delivery from `owner` on `topic`, as the broker
+    /// stamps it for connection `generation`.
+    fn delivery(topic: &str, owner: &str, generation: u64, body: Value) -> bus::IncomingCommand {
+        bus::IncomingCommand {
+            generation,
+            from: owner.into(),
+            command: "props.changed".into(),
+            id: None,
+            args: Value::Null,
+            body: body.to_string(),
+            headers: BTreeMap::from([
+                ("topic".into(), topic.into()),
+                ("broker_service".into(), owner.into()),
+                ("broker_origin".into(), "local".into()),
+            ]),
+        }
+    }
+    /// A delivery of the connection before, drained after the reconnect's
+    /// read, must not overwrite what that read brought: neither the outputs
+    /// the shell just read, nor the roster it judges arrivals by. The same
+    /// deliveries of the live connection still apply.
+    #[tokio::test]
+    async fn shell_leaves_the_connection_before_behind_after_a_reconnect() {
+        let mut broker = test_broker::Broker::bounce_stable();
+        let _settings = idle_bus::Service::start(&broker, "settingsd").await;
+        let comp = idle_bus::Service::start(&broker, "comp").await;
+        let scaled = |scale: f64| json!({"example": {"name": "example", "scale": scale}});
+        comp.responses
+            .lock()
+            .unwrap()
+            .insert("comp.props.get".into(), scaled(2.0));
+        let state = Arc::new(Mutex::new(State::new()));
+        state.lock().unwrap().panel("example", "bottom");
+        let (client, mut incoming, native_forward) = idle_bus::native(&broker, "shell").await;
+        let before = client.connection_generation();
+        let (inject, receive) = tokio::sync::mpsc::unbounded_channel();
+        let forward = inject.clone();
+        // The broker's own registry notices stay out: one that comes after a
+        // reconnect may name the compositor as new, and the shell then rightly
+        // reads it once more. Only the notices sent below count here.
+        let bridge = tokio::spawn(async move {
+            while let Some(event) = incoming.recv().await {
+                if event.topic() == Some(REGISTRY) {
+                    continue;
+                }
+                if forward.send(event).is_err() {
+                    break;
+                }
+            }
+        });
+        let (_send, recv) = tokio::sync::mpsc::unbounded_channel();
+        let task = tokio::spawn(worker_connected(
+            client,
+            "shell".into(),
+            "comp".into(),
+            state.clone(),
+            recv,
+            receive,
+        ));
+        comp.wait("comp.panel.mode", 1).await;
+        comp.checkpoint("shell").await;
+        // The broker leaves and comes back: the shell reconnects, on its
+        // second connection, and reads the compositor again there.
+        broker.stop();
+        state_ready(&state, "shell disconnected", |state| {
+            state.bus_connected == Some(false)
+        })
+        .await;
+        broker.bounce();
+        state_ready(&state, "shell reconnected", |state| {
+            state.bus_connected == Some(true)
+        })
+        .await;
+        comp.wait("comp.props.watch", 2).await;
+        comp.checkpoint("shell").await;
+        let live = before + 1;
+        assert_eq!(state.lock().unwrap().outputs, scaled(2.0));
+        // A scale change queued on the connection before is delivered now.
+        inject
+            .send(delivery(
+                "comp.props.changed",
+                "comp",
+                before,
+                json!({"path":"outputs.example.scale","old":2.0,"new":1.0}),
+            ))
+            .unwrap();
+        comp.checkpoint("shell").await;
+        assert_eq!(
+            state.lock().unwrap().outputs,
+            scaled(2.0),
+            "the scale of the connection before must not win"
+        );
+        // Nor may a registry notice of that connection say the compositor
+        // left: no notice of this connection has named a roster yet, so none is
+        // kept, and nothing is read again.
+        inject
+            .send(delivery(
+                REGISTRY,
+                "noded",
+                before,
+                json!({"path":"services.registered","old":["comp","shell"],"new":["shell"],"reregistered":[]}),
+            ))
+            .unwrap();
+        comp.checkpoint("shell").await;
+        let after = state.lock().unwrap().roster.clone();
+        assert_eq!(
+            after, None,
+            "a notice from the connection before is not believed"
+        );
+        comp.assert_idle(Duration::from_millis(1200)).await;
+        assert_eq!(comp.count("comp.props.watch"), 2);
+        // The same deliveries of the live connection apply.
+        inject
+            .send(delivery(
+                "comp.props.changed",
+                "comp",
+                live,
+                json!({"path":"outputs.example.scale","old":2.0,"new":3.0}),
+            ))
+            .unwrap();
+        comp.checkpoint("shell").await;
+        assert_eq!(
+            state.lock().unwrap().outputs["example"]["scale"],
+            json!(3.0)
+        );
+        // One of the next connection, taken while the shell is still without
+        // it, waits for that connection: a hover that ended meanwhile must
+        // not stay on the screen.
+        let hover = |generation, hover: Value| {
+            delivery(
+                "comp.chrome.action.hover",
+                "comp",
+                generation,
+                json!({"hover": hover}),
+            )
+        };
+        inject.send(hover(live, json!({"id": 1}))).unwrap();
+        comp.checkpoint("shell").await;
+        assert_eq!(state.lock().unwrap().hover, json!({"id": 1}));
+        broker.stop();
+        state_ready(&state, "shell disconnected again", |state| {
+            state.bus_connected == Some(false)
+        })
+        .await;
+        inject.send(hover(live + 1, Value::Null)).unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        broker.bounce();
+        comp.wait("comp.props.watch", 3).await;
+        comp.checkpoint("shell").await;
+        assert_eq!(state.lock().unwrap().hover, Value::Null);
+        let live = live + 1;
+        inject
+            .send(delivery(
+                REGISTRY,
+                "noded",
+                live,
+                registry_notice(Some(json!(["comp"])), false),
+            ))
+            .unwrap();
+        comp.wait("comp.props.watch", 4).await;
+        comp.checkpoint("shell").await;
+        assert_eq!(comp.count("comp.props.watch"), 4);
+        let roster = BTreeSet::from(["comp".to_string(), "shell".to_string()]);
+        assert_eq!(state.lock().unwrap().roster, Some(roster));
+        task.abort();
+        bridge.abort();
+        native_forward.abort();
     }
 
     #[tokio::test]
@@ -4058,7 +4614,8 @@ mod idle_tests {
         let state = Arc::new(Mutex::new(State::new()));
         state.lock().unwrap().panel("example", "bottom");
         let (client, incoming, forward) = idle_bus::native(&broker, "shell").await;
-        let (send, recv) = tokio::sync::mpsc::unbounded_channel();
+        let (caller, _incoming, caller_forward) = idle_bus::native(&broker, "caller").await;
+        let (_send, recv) = tokio::sync::mpsc::unbounded_channel();
         let task = tokio::spawn(worker_connected(
             client,
             "shell".into(),
@@ -4069,16 +4626,17 @@ mod idle_tests {
         ));
         comp.wait("comp.panel.mode", 1).await;
         assert_eq!(comp.count("comp.props.get"), 1);
-        send.send(Outgoing::Mode(
-            "example".into(),
-            "bottom".into(),
-            "hidden".into(),
-        ))
-        .unwrap();
-        state_ready(&state, "mode refusal recorded", |state| {
-            state.errors.contains_key("panel.mode.bottom")
-        })
-        .await;
+        let error = caller
+            .call(
+                "shell",
+                "shell.panel.mode",
+                json!({
+                    "edge":"bottom","mode":"hidden","expected_revision":"1"
+                }),
+            )
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("SETTINGS_NOT_READY"), "{error}");
         assert_eq!(
             state
                 .lock()
@@ -4088,7 +4646,6 @@ mod idle_tests {
                 .mode,
             PanelMode::Docked
         );
-        assert!(state.lock().unwrap().errors["panel.mode.bottom"].contains("SETTINGS_NOT_READY"));
         assert_eq!(
             comp.count("comp.panel.mode"),
             1,
@@ -4102,6 +4659,125 @@ mod idle_tests {
         .await;
         task.abort();
         forward.abort();
+        caller_forward.abort();
+    }
+
+    #[tokio::test]
+    async fn pending_modes_drain_on_first_snapshots_and_after_echo_timeout() {
+        let broker = test_broker::Broker::start();
+        let settings = idle_bus::Service::start(&broker, "settingsd").await;
+        let comp = idle_bus::Service::start(&broker, "comp").await;
+        let (scenes, mut requests, scenes_forward) =
+            idle_bus::native(&broker, &mode::loader_service()).await;
+        settings
+            .responses
+            .lock()
+            .unwrap()
+            .insert("settings.apply".into(), json!({"receipt":{"revision":"2"}}));
+        let state = Arc::new(Mutex::new(State::new()));
+        {
+            let mut shared = state.lock().unwrap();
+            for (edge, before, after) in [
+                ("bottom", PanelMode::Docked, PanelMode::Pinned),
+                ("top", PanelMode::Hidden, PanelMode::Docked),
+                ("left", PanelMode::Hidden, PanelMode::Docked),
+            ] {
+                mode::queue(
+                    &mut shared,
+                    edge,
+                    "o_example".into(),
+                    "scene-panel".into(),
+                    before,
+                    after,
+                    mode::Source::human(),
+                );
+            }
+        }
+        let (client, incoming, forward) = idle_bus::native(&broker, "shell").await;
+        let (_send, recv) = tokio::sync::mpsc::unbounded_channel();
+        let task = tokio::spawn(worker_connected(
+            client,
+            "shell".into(),
+            "comp".into(),
+            state.clone(),
+            recv,
+            incoming,
+        ));
+        settings.wait("settings.apply", 1).await;
+        assert_eq!(settings.count("settings.get"), 1);
+        assert!(state.lock().unwrap().scene_mode_flight.is_none());
+        {
+            let mut shared = state.lock().unwrap();
+            mode::queue(
+                &mut shared,
+                "bottom",
+                "o_example".into(),
+                "scene-panel".into(),
+                PanelMode::Pinned,
+                PanelMode::Hidden,
+                mode::Source::human(),
+            );
+        }
+        // The authority acknowledges apply but withholds the echo. A later
+        // command leaves the queued intent eligible after the refresh.
+        comp.client
+            .call("shell", "shell.ui.stats", json!({}))
+            .await
+            .unwrap();
+        settings.wait("settings.get", 2).await;
+        settings.wait("settings.apply", 2).await;
+        scenes
+            .call(
+                "shell",
+                "shell.panel.modes.adopt",
+                json!({"modes":{"top":"pinned","left":"pinned"}}),
+            )
+            .await
+            .unwrap();
+        assert!(state.lock().unwrap().scene_mode_flight.is_none());
+        // The settings echo releases the first scene write. Its reply alone
+        // releases the next write, with no other command sent to the worker.
+        settings.settings_changed(2, "first").await;
+        for edge in ["top", "left"] {
+            loop {
+                let request = idle_bus::ready("next queued scene write", requests.recv())
+                    .await
+                    .unwrap();
+                let (reply, submitted) = match request.command.as_str() {
+                    "scenes.list" => (json!({"scenes":[]}), false),
+                    "scenes.edge.mode" => {
+                        assert_eq!(request.args["edge"], edge);
+                        assert_eq!(request.args["mode"], "docked");
+                        (json!({"edge":edge,"mode":"docked","stored":true}), true)
+                    }
+                    command => panic!("unexpected loader command: {command}"),
+                };
+                scenes
+                    .respond_parts(
+                        request.generation,
+                        &request.from,
+                        &request.command,
+                        request.id.as_deref(),
+                        0,
+                        &reply.to_string(),
+                    )
+                    .await
+                    .unwrap();
+                if submitted {
+                    break;
+                }
+            }
+        }
+        state_ready(&state, "both scene modes committed", |s| {
+            ["top", "left"]
+                .iter()
+                .all(|edge| s.scene_modes.get(*edge) == Some(&PanelMode::Docked))
+        })
+        .await;
+        assert!(state.lock().unwrap().mode_writes.is_empty());
+        task.abort();
+        forward.abort();
+        scenes_forward.abort();
     }
 
     #[tokio::test]

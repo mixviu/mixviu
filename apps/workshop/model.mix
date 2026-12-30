@@ -13,7 +13,7 @@ fn initial()
   $s.catalogues={};$s.discovery=nil;$s.jobs={};$s.queue=[];$s.admission_failures=[];$s.job_error=nil;$s.discovery_observations={};$s.generation=0;$s.call=nil;$s.activations=[]
   $s.traffic=[];$s.traffic_bytes=0;$s.dropped=0;$s.traffic_redaction=nil;$s.traffic_generation=uuid();$s.section_revision={tree:0,macro:0,traffic:0};$s.ignored_observations=0;$s.observe="";$s.subscription=nil;$s.traffic_paused=false;$s.traffic_filter=""
   $s.macro_selected=nil;$s.document=nil;$s.macro_draft=nil;$s.macro_saved_text=nil;$s.macro_message="";$s.macro_target="";$s.macro_destination="";$s.macro_new_title="";$s.macro_confirm_delete=false;$s.macro_pending=0;$s.macro_next_ticket=0;$s.macro_latest_open=0;$s.macro_latest_catalogues=0
-  $s.agents={local:"local",nodes:{},selected:nil,filter:{node:nil,agent:nil},transcript:{session:"",events:[],items:[],seq:0,bytes:0,seen:0,evicted:false,gap:false,filling:false},draft:"",error:nil,config_options:nil,modes:nil,new_agent:"",new_cwd:"",read_ticket:nil,next_ticket:0,prompting:false}
+  $s.agents={local:"local",nodes:{},selected:nil,filter:{node:nil,agent:nil},transcript:{session:"",events:[],items:[],seq:0,bytes:0,seen:0,evicted:false,gap:false,filling:false},draft:"",error:nil,config_options:nil,modes:nil,new_agent:"",new_cwd:"",read_ticket:nil,read_again:false,next_ticket:0,prompting:false}
   $s.streams=$streams_model.initial()
   $s.split=share($s.split);$s.split_v=share($s.split_v);$s.dock_width=share($s.dock_width);$s.dock_height=share($s.dock_height)
   return $s

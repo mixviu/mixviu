@@ -80,7 +80,8 @@ impl VideoEncoder {
         if encoder != "vfl" {
             return Err("available encoder: vfl".into());
         }
-        Self::start_worker(width, height, fps, path, max_bytes, || {})
+        let builder = std::thread::Builder::new();
+        Self::start_worker(width, height, fps, path, max_bytes, builder, || {})
     }
     fn start_worker(
         width: u32,
@@ -88,6 +89,7 @@ impl VideoEncoder {
         fps: u32,
         path: Option<PathBuf>,
         max_bytes: Option<u64>,
+        builder: std::thread::Builder,
         before_receive: impl FnOnce() + Send + 'static,
     ) -> Result<Self, String> {
         media_vfl::frame_bytes(width, height, fps).map_err(|e| e.to_string())?;
@@ -128,7 +130,7 @@ impl VideoEncoder {
             queued.clone(),
             error.clone(),
         );
-        let join = std::thread::spawn(move || {
+        let write = move || {
             let result = (|| -> io::Result<()> {
                 let mut log = Writer::new_bounded(worker_path, width, height, fps, max_bytes)?;
                 before_receive();
@@ -162,7 +164,10 @@ impl VideoEncoder {
                 *e.lock().unwrap() = Some(failure.to_string());
             }
             result
-        });
+        };
+        let join = builder.name("viud-vfl".into()).spawn(write).map_err(|e| {
+            format!("busy: cannot start VFL writer ({e}), retry with a new request_id")
+        })?;
         Ok(Self {
             tx: Some(tx),
             join: Some(join),
@@ -305,6 +310,16 @@ impl Drop for VideoEncoder {
 mod tests {
     use super::*;
     #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn writer_thread_start_returns_error() {
+        let builder = std::thread::Builder::new().stack_size(1 << 60);
+        let error = VideoEncoder::start_worker(2, 2, 30, None, None, builder, || {})
+            .err()
+            .unwrap();
+        assert!(error.contains("VFL writer") && error.contains("retry"));
+    }
+
+    #[test]
     fn dropped_final_change_is_written_on_repeat_tick() {
         let encoder = VideoEncoder::start_result(2, 2, 30).unwrap();
         let old = Arc::new(vec![0; 12]);
@@ -354,7 +369,8 @@ mod tests {
     #[test]
     fn bounded_queue_reports_dropped_tail_and_never_waits() {
         let (release, blocked) = std::sync::mpsc::channel();
-        let encoder = VideoEncoder::start_worker(2, 2, 30, None, None, move || {
+        let builder = std::thread::Builder::new();
+        let encoder = VideoEncoder::start_worker(2, 2, 30, None, None, builder, move || {
             blocked
                 .recv_timeout(std::time::Duration::from_secs(5))
                 .unwrap();

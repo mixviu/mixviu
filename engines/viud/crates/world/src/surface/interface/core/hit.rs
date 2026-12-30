@@ -93,10 +93,7 @@ impl<'a> HitCx<'a> {
         self.space_state()
             .state
             .outputs()
-            .find(|o| {
-                let p = o.physical_properties();
-                format!("{} {} {}", p.make, p.model, p.serial_number) == *key
-            })
+            .find(|o| crate::state::output_key(o) == *key)
             .or_else(|| self.space_state().state.outputs().next())
             .unwrap_or_else(|| abort!("no output for hit-test"))
     }
@@ -105,8 +102,7 @@ impl<'a> HitCx<'a> {
     /// output-bound screen surfaces (per-monitor capture overlays) only on the
     /// monitor whose local pixels the screen point was projected into.
     fn current_output_key(&self) -> String {
-        let p = self.current_output().physical_properties();
-        format!("{} {} {}", p.make, p.model, p.serial_number)
+        crate::state::output_key(self.current_output())
     }
 
     fn camera(&self) -> &crate::camera::state::Camera {

@@ -129,6 +129,8 @@ fn read_zone_key()
   $g = rpc("settings.get", {binding: $binding, keys: ["time.zone"]})
   if $g.rc != 0 then raise("SETTINGS", "settings.get time.zone refused (rc " .. to_string($g.rc) .. ")") end
   $S.zone_key = $g.result.values["time.zone"]
+  $rev = to_number(to_string($g.result.revision ?? ""))
+  if $rev != nil then $S.topic = {incarnation: $g.result.incarnation, revision: $rev} end
 end
 
 -- Write the sun's state when it differs from the stored one, clearing the
@@ -244,13 +246,27 @@ on settingsd.desktop.keys.default.time
   reconcile("time")
 end
 
-on bus.connected
+fn recover_zone($why)
   try
     read_zone_key()
   catch $m
     eprint("daylight: " .. $m)
   end
-  reconcile("connected")
+  reconcile($why)
+end
+
+on bus.connected
+  recover_zone("connected")
+end
+
+$gap_pending = false
+on bus.gap async
+  if $event.headers.topic == "settingsd.desktop.keys.default.time" then $gap_pending = true end
+end
+on bus.gap
+  if not $gap_pending then return end
+  $gap_pending = false
+  recover_zone("gap")
 end
 
 on fs.changed

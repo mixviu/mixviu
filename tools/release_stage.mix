@@ -9,6 +9,13 @@ if $g.opts["lab-allowed-signers"] != nil and $g.opts["sign-cmd"] == nil then rai
 $allowed = $g.opts["lab-allowed-signers"] ?? "etc/release/allowed_signers"
 $v = $g.opts.version
 if not re_match($v, '^[0-9][A-Za-z0-9.+-]*$') then raise("VERSION", "invalid version") end
+$registry_source = "libraries/settings/src/registry.rs"
+$registry_rows = re_find(read_file($registry_source), '(?m)^pub const REGISTRY_VERSION: u32 = ([0-9]+);[ \t]*$')
+if len($registry_rows) != 1 then raise("SETTINGS", "Cannot read REGISTRY_VERSION from " .. $registry_source) end
+$settings_registry = to_number($registry_rows[0].groups[0])
+if $settings_registry < 1 or $settings_registry > 4294967295 then
+  raise("SETTINGS", "Invalid REGISTRY_VERSION in " .. $registry_source)
+end
 mkdir($g.opts.out, {parents:true})
 $out = realpath($g.opts.out)
 if len(glob($out .. "/*")) != 0 then raise("OUTPUT", "output directory must be empty") end
@@ -72,8 +79,8 @@ try
     end
   end
   -- The per-host units take their state directories from this one file. The
-  -- server gets the rows of root and of the accounts its units create.
-  $accounts = concat(["root"], map(glob($server .. "/share/mixviu/units/*.sysusers.conf"), fn($c) = split(basename($c), ".")[0]))
+  -- server gets the rows of root and of the users and groups its units create.
+  $accounts = $layout_rows.accounts(map(glob($server .. "/share/mixviu/units/*.sysusers.conf"), fn($c) = read_file($c)))
   mkdir($server .. "/share/layout", {parents:true})
   write_file($server .. "/share/layout/host.tmpfiles.conf", $layout_rows.rows(read_file("share/layout/host.tmpfiles.conf"), $accounts))
   place($indexd, "services/indexd/examples/config.conf.mix", "share/indexd/examples/config.conf.mix")
@@ -131,7 +138,7 @@ try
   for $f in sort(glob($out .. "/*"))
     push($rows, {path:basename($f), archive:nil, size:stat($f).size, sha256:hash_file($f,"sha256")})
   end
-  write_file($out .. "/MANIFEST.conf.mix", data_encode({schema:1, version:$v, commit:$sha, personalities:sort($personalities), members:$rows}, true) .. "\n")
+  write_file($out .. "/MANIFEST.conf.mix", data_encode({schema:1, version:$v, commit:$sha, settings_registry:$settings_registry, personalities:sort($personalities), members:$rows}, true) .. "\n")
   $sums = []
   for $f in sort(glob($out .. "/*")) push($sums, hash_file($f,"sha256") .. "  " .. basename($f)) end
   write_file($out .. "/SHA256SUMS", join($sums,"\n") .. "\n")

@@ -25,7 +25,7 @@
 //! Bus client, fire-and-forget. The keymap is the session user's keymap.v1
 //! file ([`user_keymap_path`]), followed live by an inotify watch.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -68,6 +68,7 @@ pub struct Bindings {
     /// Other services' commands waiting for the comp port.
     bus_fires: VecDeque<(Instant, UserFire)>,
     state: Option<BindingState>,
+    menu_keys: HashSet<u32>,
     /// Window/workspace actions waiting for the Bus pass.
     pending: Vec<BindingAction>,
     /// Print Screen presses waiting for the launcher (viud's executor).
@@ -177,6 +178,7 @@ impl Bindings {
     /// Synthetic human-seat releases ended every held binding and repeat.
     pub fn reset_holds(&mut self) {
         self.user.reset();
+        self.menu_keys.clear();
         if let Some(state) = self.state.as_mut() {
             state.reset_holds();
         }
@@ -198,6 +200,11 @@ impl Bindings {
 
     pub fn state(&self) -> Option<&BindingState> {
         self.state.as_ref()
+    }
+
+    pub fn menu_took(&self, keycode: u32) -> bool {
+        self.menu_keys.contains(&keycode)
+            || self.state().is_some_and(|state| state.menu_took(keycode))
     }
 
     /// Match the native table after the user-key layer. The renderer-free
@@ -494,16 +501,7 @@ pub fn key_on(
     keysym: Option<u32>,
     modifiers: &ModifiersState,
 ) -> bool {
-    let modifiers = Modifiers {
-        ctrl: modifiers.ctrl,
-        alt: modifiers.alt,
-        shift: modifiers.shift,
-        logo: modifiers.logo,
-        iso_level3_shift: modifiers.iso_level3_shift,
-        iso_level5_shift: modifiers.iso_level5_shift,
-        caps_lock: modifiers.caps_lock,
-        num_lock: modifiers.num_lock,
-    };
+    let modifiers = policy_modifiers(modifiers);
     let modifier =
         keysym.is_some_and(|sym| smithay::input::keyboard::Keysym::new(sym).is_modifier_key());
     // Under a session lock only the VT switch stays a binding, and a key no
@@ -548,6 +546,20 @@ pub fn key_on(
         }
         KeyDisposition::Act(action) => action,
     };
+    if action == BindingAction::ToggleWindowMenu
+        && (seat != surfaces::SeatKind::Human || !super::placement_menu::toggle_from_key(lp))
+    {
+        lp.inner
+            .comp
+            .bindings
+            .for_seat_mut(seat)
+            .state
+            .as_mut()
+            .expect("matched table")
+            .decline_menu_press(keycode);
+        return unheld;
+    }
+    let bindings = lp.inner.comp.bindings.for_seat_mut(seat);
     bindings.last_edge = Some(KeyEdge {
         took: true,
         modifier,
@@ -572,6 +584,7 @@ pub fn key_on(
             info!("exit-nested-compositor binding: stopping the loop");
             lp.inner.loader.loop_signal.stop();
         }
+        BindingAction::ToggleWindowMenu => {}
         // The F9 Bus key is opt-in by configuration; viud's table never
         // carries it, and bare F9 is a user key the layer above takes first.
         BindingAction::SendBusKey => {}
@@ -586,6 +599,83 @@ pub fn key_on(
                 .launch(ScreenshotLaunch::new(mode, focused));
         }
         action => bindings.pending.push(action),
+    }
+    true
+}
+
+fn policy_modifiers(modifiers: &ModifiersState) -> Modifiers {
+    Modifiers {
+        ctrl: modifiers.ctrl,
+        alt: modifiers.alt,
+        shift: modifiers.shift,
+        logo: modifiers.logo,
+        iso_level3_shift: modifiers.iso_level3_shift,
+        iso_level5_shift: modifiers.iso_level5_shift,
+        caps_lock: modifiers.caps_lock,
+        num_lock: modifiers.num_lock,
+    }
+}
+
+/// The key-opened menu runs before any other compositor shortcut, but for the
+/// stop of the agent and the VT switch: those close it and run. Keep the
+/// releases of menu input suppressed after the menu has dismissed.
+pub fn menu_key(
+    lp: &mut Loop,
+    keycode: u32,
+    pressed: bool,
+    keysym: Option<u32>,
+    modifiers: &ModifiersState,
+) -> bool {
+    let was_swallowed = lp.inner.comp.bindings.menu_keys.contains(&keycode);
+    if !was_swallowed && !super::placement_menu::keyboard_held(lp) {
+        return false;
+    }
+    let chord = pressed
+        && !was_swallowed
+        && lp
+            .inner
+            .comp
+            .bindings
+            .state()
+            .is_some_and(|state| state.is_window_menu(keysym, &policy_modifiers(modifiers)));
+    if chord && key(lp, keycode, pressed, keysym, modifiers) {
+        return true;
+    }
+    let passes =
+        pressed
+            && !was_swallowed
+            && lp.inner.comp.bindings.state().is_some_and(|state| {
+                state.passes_window_menu(keysym, &policy_modifiers(modifiers))
+            });
+    if passes {
+        // Marked first: the close gives the window its keyboard back, and the
+        // key that is down now is not one that client may hear of.
+        lp.inner.comp.bindings.menu_keys.insert(keycode);
+        super::placement_menu::close(lp);
+        key(lp, keycode, pressed, keysym, modifiers);
+        return true;
+    }
+    let modifier =
+        keysym.is_some_and(|sym| smithay::input::keyboard::Keysym::new(sym).is_modifier_key());
+    let bindings = &mut lp.inner.comp.bindings;
+    // Keep the side-specific modifier and release latches current without firing user rows.
+    bindings.user.edge(keycode, pressed, true);
+    bindings.last_edge = Some(KeyEdge {
+        took: true,
+        modifier,
+    });
+    if !pressed {
+        bindings.menu_keys.remove(&keycode);
+        // A shortcut held since before the menu opened ends here, or its next
+        // plain press would reach the client without a release.
+        if let Some(state) = bindings.state.as_mut() {
+            state.release(keycode);
+        }
+    } else if !was_swallowed {
+        bindings.menu_keys.insert(keycode);
+        if keysym == Some(policy::bindings::keysym::ESCAPE) {
+            super::placement_menu::close(lp);
+        }
     }
     true
 }

@@ -4,13 +4,13 @@
 //! record D3).
 //!
 //! ```text
-//! mix lint [--json | --data] [--deny-warnings] [--require-version] [--fix]
-//!          [--allow-global NAME]... [--allow-function NAME]...
+//! mix lint [--json | --data] [--needs] [--deny-warnings] [--require-version]
+//!          [--fix] [--allow-global NAME]... [--allow-function NAME]...
 //!          FILE...
 //! ```
 //!
 //! Exit codes: 0 = no errors (warnings allowed unless --deny-warnings);
-//! 1 = error diagnostics, or warnings under --deny-warnings; 2 =
+//! 1 = error diagnostics, or warnings other than MIX-W2319 under --deny-warnings; 2 =
 //! invalid usage, unreadable input, or internal analyzer failure.
 //! Diagnostics go to stdout; CLI/internal errors go to stderr.
 //! `-` reads stdin (at most once).
@@ -18,13 +18,13 @@
 use std::io::Read;
 
 use mix::analyzer::{
-    self, Analysis, AnalyzerConfig, Diagnostic, Fix, FunctionDeclaration, HandlerDeclaration,
-    Severity,
+    self, Analysis, AnalyzerConfig, Diagnostic, Fix, FunctionDeclaration, FunctionNeeds,
+    HandlerDeclaration, Severity,
 };
 use mix::error::MixError;
 use mix::token::Token;
 
-const USAGE: &str = "Usage: mix lint [--json | --data] [--deny-warnings] [--agent] \
+const USAGE: &str = "Usage: mix lint [--json | --data] [--needs] [--deny-warnings] [--agent] \
 [--require-version] [--fix] [--allow-global NAME]... [--allow-function NAME]... FILE...";
 
 /// Line/column pair lifted from a lexer/parser span.
@@ -60,6 +60,7 @@ pub fn run_lint(args: &[String], version: &str) -> i32 {
     let mut agent = agent_from_env();
     let mut require_version = false;
     let mut fix = false;
+    let mut show_needs = false;
     let mut cfg = AnalyzerConfig::default();
     let mut files: Vec<String> = Vec::new();
     let mut stdin_used = false;
@@ -83,6 +84,7 @@ pub fn run_lint(args: &[String], version: &str) -> i32 {
             "--agent" => agent = true,
             "--require-version" => require_version = true,
             "--fix" => fix = true,
+            "--needs" => show_needs = true,
             "--allow-global" | "--allow-function" => {
                 let Some(name) = args.get(i + 1) else {
                     eprintln!("mix lint: {} requires a NAME", args[i]);
@@ -118,6 +120,7 @@ pub fn run_lint(args: &[String], version: &str) -> i32 {
     }
 
     cfg.agent = agent;
+    cfg.needs = show_needs;
     // This binary registers these in every mode, so a script linted here
     // may call them, and a function named after one is shadowed.
     cfg.extensions = analyzer::MIX_SHELL_EXTENSIONS
@@ -129,6 +132,7 @@ pub fn run_lint(args: &[String], version: &str) -> i32 {
     let mut capabilities: Vec<&'static str> = Vec::new();
     let mut handlers: Vec<HandlerDeclaration> = Vec::new();
     let mut functions: Vec<FunctionDeclaration> = Vec::new();
+    let mut needs: Vec<FunctionNeeds> = Vec::new();
     let mut strict_data_files: Vec<String> = Vec::new();
     for file in &files {
         let source = if file == "-" {
@@ -190,6 +194,7 @@ pub fn run_lint(args: &[String], version: &str) -> i32 {
                 }
                 handlers.extend(analysis.handlers);
                 functions.extend(analysis.functions);
+                needs.extend(analysis.needs);
             }
             Ok(LintOutcome::StrictData) => strict_data_files.push(file.clone()),
             Err(diag) => all_diags.push(*diag),
@@ -214,7 +219,10 @@ pub fn run_lint(args: &[String], version: &str) -> i32 {
         .iter()
         .filter(|d| d.severity == Severity::Note)
         .count();
-    let denied = deny_warnings && warnings > 0;
+    let denied = deny_warnings
+        && all_diags.iter().any(|d| {
+            d.severity == Severity::Warning && d.code != analyzer::EVENT_ASSIGNMENT_WARNING
+        });
     let summary = LintSummary {
         errors,
         warnings,
@@ -226,6 +234,15 @@ pub fn run_lint(args: &[String], version: &str) -> i32 {
         Format::Human => {
             for file in &strict_data_files {
                 println!("{file}: validated as strict data (not as a script)");
+            }
+            for need in &needs {
+                let file = need.file.as_deref().unwrap_or("<input>");
+                println!(
+                    "{file}:{}: {}: {}",
+                    need.line,
+                    need.title(),
+                    need.describe()
+                );
             }
             for d in &all_diags {
                 let loc = match (&d.file, d.line) {
@@ -264,7 +281,7 @@ pub fn run_lint(args: &[String], version: &str) -> i32 {
             }
         }
         Format::Json | Format::Data => {
-            let report = report_json(
+            let mut report = report_json(
                 version,
                 &files,
                 &strict_data_files,
@@ -274,6 +291,11 @@ pub fn run_lint(args: &[String], version: &str) -> i32 {
                 &functions,
                 &summary,
             );
+            // Left out unless asked for: an empty list would read as "this
+            // file has no functions".
+            if show_needs {
+                report["needs"] = needs_json(&needs);
+            }
             match format {
                 Format::Json => match serde_json::to_string_pretty(&report) {
                     Ok(s) => println!("{s}"),
@@ -870,6 +892,29 @@ fn report_json(
             "denied_warnings": summary.denied_warnings,
         },
     })
+}
+
+/// The `needs` list of a `--needs` report, additive under schema 3.
+fn needs_json(needs: &[FunctionNeeds]) -> serde_json::Value {
+    needs
+        .iter()
+        .map(|n| {
+            serde_json::json!({
+                "kind": n.kind.wire_name(),
+                "name": n.name,
+                "file": n.file,
+                "line": n.line,
+                "classes": n.classes.iter().map(|c| serde_json::json!({
+                    "class": c.class,
+                    "path": c.path,
+                })).collect::<Vec<_>>(),
+                "unknown": n.unknown.as_ref().map(|u| serde_json::json!({
+                    "why": u.why,
+                    "path": u.path,
+                })),
+            })
+        })
+        .collect()
 }
 
 fn diagnostic_json(d: &Diagnostic) -> serde_json::Value {

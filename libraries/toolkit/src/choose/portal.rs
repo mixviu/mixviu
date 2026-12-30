@@ -445,7 +445,14 @@ pub(super) fn decode(request: &Request, code: u32, values: &Options) -> Result<O
             .context("portal returned an unknown filter name")?;
         value["current_filter"] = serde_json::to_value(selected)?;
     }
-    Ok(decode_outcome(request, &value))
+    let mut outcome = decode_outcome(request, &value);
+    // The portal reply has no field for it: a system save dialog asks before
+    // it returns an existing name.
+    if let Outcome::Chosen { paths, replace, .. } = &mut outcome {
+        *replace =
+            request.mode == files::chooser::Mode::Save && paths.iter().any(|path| path.exists());
+    }
+    Ok(outcome)
 }
 
 #[cfg(test)]

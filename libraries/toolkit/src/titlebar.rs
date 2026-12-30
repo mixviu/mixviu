@@ -28,8 +28,8 @@ use design::{CaptionSide, Decorations};
 use egui::emath::GuiRounding;
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{
-    Align, CursorIcon, Frame, Layout, Pos2, Rect, ResizeDirection, Role, Sense, Stroke, StrokeKind,
-    Ui, UiBuilder, ViewportBuilder, ViewportCommand, WidgetInfo, pos2, vec2,
+    Align, CursorIcon, Frame, Id, Layout, Pos2, Rect, ResizeDirection, Role, Sense, Stroke,
+    StrokeKind, Ui, UiBuilder, ViewportBuilder, ViewportCommand, WidgetInfo, pos2, vec2,
 };
 
 fn label(key: &str) -> String {
@@ -302,7 +302,8 @@ pub fn show_with<S>(
         .show_separator_line(!seamless_of(ui.ctx()))
         .frame(Frame::new().fill(p.chrome));
     panel.show(ui, |ui| {
-        header_scope(ui.ctx(), !server);
+        let outer = header_pointer_only(ui.ctx());
+        header_scope(ui.ctx(), !server || outer);
         use design::title_band::{Alignment, Group};
 
         let bar = ui.max_rect();
@@ -535,19 +536,38 @@ pub fn show_with<S>(
                 ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
             }
         }
-        header_scope(ui.ctx(), false);
+        header_scope(ui.ctx(), outer);
     });
     fired
 }
 
+fn header_scope_id(ctx: &egui::Context) -> Id {
+    crate::window_id(ctx.viewport_id(), "header-pointer-only")
+}
+
+fn header_pointer_only(ctx: &egui::Context) -> bool {
+    let key = header_scope_id(ctx);
+    ctx.data(|d| d.get_temp::<bool>(key)).unwrap_or(false)
+}
+
 fn header_scope(ctx: &egui::Context, active: bool) {
-    let key = crate::window_id(ctx.viewport_id(), "header-pointer-only");
+    let key = header_scope_id(ctx);
     ctx.data_mut(|d| d.insert_temp(key, active));
 }
 
-pub(crate) fn sense(ui: &Ui, sense: Sense) -> Sense {
-    let key = crate::window_id(ui.ctx().viewport_id(), "header-pointer-only");
-    if ui.ctx().data(|d| d.get_temp::<bool>(key)).unwrap_or(false) {
+/// Draw controls of a client-side title bar that this module does not draw
+/// itself. As here, they are for the pointer only: Tab does not stop on them.
+pub fn pointer_only<R>(ctx: &egui::Context, client: bool, draw: impl FnOnce() -> R) -> R {
+    let outer = header_pointer_only(ctx);
+    header_scope(ctx, client || outer);
+    let drawn = draw();
+    header_scope(ctx, outer);
+    drawn
+}
+
+/// Keep the control's pointer interaction while skipping the Tab stop in a client title bar.
+pub fn sense(ui: &Ui, sense: Sense) -> Sense {
+    if header_pointer_only(ui.ctx()) {
         sense - Sense::FOCUSABLE
     } else {
         sense

@@ -57,12 +57,13 @@ pub fn draw(
 }
 
 /// The native shortcut grid shares the current, app-owned command catalogue.
-pub fn shortcuts(ui: &mut egui::Ui, commands: &Value, fresh: bool) {
+/// `height` and `width` are those of `Registry::shortcut_grid`.
+pub fn shortcuts(ui: &mut egui::Ui, commands: &Value, fresh: bool, height: f32, width: f32) {
     if fresh {
         toolkit::dialog::rewind(ui, toolkit::action::SHORTCUT_GRID_SCROLL_SALT);
     }
     let (registry, strings) = catalogue(ui.ctx(), commands, false);
-    registry.shortcut_grid(ui, &strings);
+    registry.shortcut_grid(ui, &strings, height, width);
 }
 
 fn catalogue(

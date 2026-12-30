@@ -297,7 +297,6 @@ fn _initial_mapped(state: &mut Loop, window: Window) {
     // area and draw-order policy below require this owner to be current.
     debug_assert_eq!(owner_world, state.inner.worlds.spawn_target());
     let (comp, space) = state.inner.comp_space_of_mut(owner_world);
-    // X11 only: a Wayland window was placed before its first configure.
     world::comp::expected::prepare_map(comp, space, &window);
     // Clients ask for tearing through wp_tearing_control_v1; nothing is
     // inferred from the window's process.

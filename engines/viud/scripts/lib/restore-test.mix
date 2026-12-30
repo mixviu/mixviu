@@ -43,6 +43,15 @@ for $key in ["remembered","keep_above","all_workspaces"]
   if $apps.place_valid($bad) then raise("RESTORE","flag requires a boolean") end
 end
 if launch_place().workspace!=3 or launch_place().geometry.w!=400 or launch_place().ordinal!=1 or launch_place().output!=nil then raise("RESTORE","restore without hint drops stale output") end
+$calls=[]
+$floating=$saved
+$saved={"dev.mix.term":[{workspace:2,placement:"tiled",slot:"bottom_right",output:"DP-1"}]}
+$results=$runner.launch_entries($values,fn($t,$c,$b)=rpc($t,$c,$b))
+$place=launch_place()
+if $results[0].status!="launched" or $place.placement!="tiled" or $place.slot!="bottom_right" or not $apps.start_valid({id:"mix.term.desktop",place:$place}) then
+  raise("RESTORE","a closed tiled app must launch with its saved slot")
+end
+$saved=$floating
 $calls=[];$count=1
 $results=$runner.launch_entries($values,fn($t,$c,$b)=rpc($t,$c,$b))
 if launch_place()!=nil or any($calls,fn($c)=$c.command=="comp.window.expect") or $results[0].status!="launched" then raise("RESTORE","stale workspaces must not prevent launch") end

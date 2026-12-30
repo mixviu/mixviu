@@ -3,14 +3,15 @@
 use std::collections::{BTreeMap, HashSet};
 
 use dispatcher::state::{Dispatch, RedrawReason};
+use dispatcher::wayland::grab::paired::PopupPointerGrab;
 use dispatcher::wayland::{grab, layershell, sessionlock};
 use dispatcher::wire::trait_::surface_event::SurfaceHandle;
-use smithay::desktop::{PopupKeyboardGrab, PopupPointerGrab, PopupUngrabStrategy, Window};
+use smithay::desktop::{PopupKeyboardGrab, PopupUngrabStrategy, Window};
 use smithay::output::{Output, Scale};
 use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Size};
 use uuid::Uuid;
 
-use crate::state::Loop;
+use crate::state::{Loop, Orchestrator};
 use crate::window::interface::record::window::LoopWindow;
 
 pub const HINT: &str = "Use 100, 125, 150, 175, 200, 225, 250, 275 or 300 percent. Reset the key to use the startup scale.";
@@ -24,17 +25,22 @@ pub struct OutputScales {
     /// Refused values already queued, so each is reported once.
     reported: BTreeMap<String, u32>,
     refused: Vec<(String, u32)>,
-    /// Floating windows a scale change had to move, by window.
+    /// Floating windows an output change had to move, by window.
     rescued: BTreeMap<Uuid, Rescue>,
+    /// Output rectangles seen before removal, including changes while dark.
+    before_hotplug: Option<Vec<OutputArea>>,
     /// The human pointer still holds a position from the old scale.
     pub pointer_pending: bool,
 }
 
-/// Where a moved window came from and where it was put, both relative to its
-/// output. While it is still where it was put, nobody has touched it.
+type OutputArea = (String, Rectangle<i32, Logical>);
+
+/// Both places are relative to their respective outputs. Zoom keeps the
+/// destination on the same output, hotplug can put it on another.
 struct Rescue {
     output: String,
     from: Point<i32, Logical>,
+    destination: String,
     to: Point<i32, Logical>,
 }
 
@@ -46,6 +52,7 @@ impl Default for OutputScales {
             reported: BTreeMap::new(),
             refused: Vec::new(),
             rescued: BTreeMap::new(),
+            before_hotplug: None,
             pointer_pending: false,
         }
     }
@@ -69,7 +76,7 @@ impl OutputScales {
             .unwrap_or_else(|| output.name())
     }
 
-    pub fn apply(&self, output: &Output) -> Result<bool, u32> {
+    fn scale_change(&self, output: &Output) -> Result<Option<Scale>, u32> {
         let current = output.current_scale();
         let data = output.user_data();
         data.insert_if_missing(|| StartScale(current));
@@ -80,8 +87,15 @@ impl OutputScales {
         if desired.fractional_scale() == current.fractional_scale()
             && desired.integer_scale() == current.integer_scale()
         {
-            return Ok(false);
+            return Ok(None);
         }
+        Ok(Some(desired))
+    }
+
+    pub fn apply(&self, output: &Output) -> Result<bool, u32> {
+        let Some(desired) = self.scale_change(output)? else {
+            return Ok(false);
+        };
         output.change_current_state(None, None, Some(desired), None);
         layershell::dispatch::wire::output_scale_changed(output);
         Ok(true)
@@ -118,9 +132,29 @@ impl OutputScales {
         self.rescued.remove(&window);
     }
 
-    /// Whether a scale change moved this window and keeps its first place.
+    /// Whether an output change moved this window and keeps its first place.
     pub fn remembers(&self, window: Uuid) -> bool {
         self.rescued.contains_key(&window)
+    }
+
+    /// A move cancels the trip home. The same check covers a window pushed
+    /// inwards on its own output when that output grows again.
+    fn returning(
+        &mut self,
+        window: &Window,
+        at: Point<i32, Logical>,
+        before: &[OutputArea],
+    ) -> Option<&Rescue> {
+        let id = window.uuid()?;
+        let rescue = self.rescued.get(&id)?;
+        let (_, area) = before
+            .iter()
+            .find(|(name, _)| *name == rescue.destination)?;
+        if shift(area.loc, rescue.to, Point::default()) != at {
+            self.forget(id);
+            return None;
+        }
+        self.rescued.get(&id)
     }
 }
 
@@ -146,7 +180,18 @@ struct Placed {
 /// Apply one admitted settings snapshot on the compositor thread. Returns
 /// whether an output resized, and the newly refused settings.
 pub fn apply(lp: &mut Loop, requested: BTreeMap<String, u32>) -> (bool, Vec<(String, u32)>) {
-    let outputs = mapped_outputs(lp);
+    let outputs = mapped_outputs(&mut lp.inner);
+    let scales = &mut lp.inner.output_scales;
+    scales.request(requested);
+    // Zoom carries windows even while dark. Settle pending removals first,
+    // while the saved layout and the windows still use the same coordinates.
+    if scales.before_hotplug.is_some()
+        && outputs
+            .iter()
+            .any(|(output, _)| matches!(scales.scale_change(output), Ok(Some(_))))
+    {
+        settle_hotplug(lp, &outputs);
+    }
     let windows = placed_windows(lp);
     let agent = lp.inner.comp.injection.agent_pointer.and_then(|(x, y)| {
         // The far edges count: a clamped pointer may rest exactly on them.
@@ -157,7 +202,6 @@ pub fn apply(lp: &mut Loop, requested: BTreeMap<String, u32>) -> (bool, Vec<(Str
             .then(|| (output.clone(), local_x, local_y))
         })
     });
-    lp.inner.output_scales.request(requested);
     let mut changed = false;
     for (output, _) in &outputs {
         if lp.inner.output_scales.apply_or_report(output) {
@@ -243,9 +287,9 @@ fn end_popup_grabs(lp: &mut Loop) {
 
 /// Every mapped output once, with its geometry. A world made since the last
 /// hotplug can hold none, so no single world's Space is asked.
-fn mapped_outputs(lp: &mut Loop) -> Vec<(Output, Rectangle<i32, Logical>)> {
+fn mapped_outputs(inner: &mut Orchestrator) -> Vec<(Output, Rectangle<i32, Logical>)> {
     let mut outputs: Vec<(Output, Rectangle<i32, Logical>)> = Vec::new();
-    lp.inner.for_each_space(|_, space| {
+    inner.for_each_space(|_, space| {
         for output in space.outputs() {
             if let Some(geometry) = space.output_geometry(output)
                 && !outputs.iter().any(|(known, _)| known == output)
@@ -316,6 +360,147 @@ fn relocate_outputs(lp: &mut Loop, before: &[(Output, Rectangle<i32, Logical>)])
     }
 }
 
+/// Native reconciliation removes outputs through `unmap_output_everywhere`
+/// before mapping replacements. Keep the first layout for untouched windows
+/// and include later rectangles for windows moved while the display was off.
+pub(crate) fn before_hotplug(inner: &mut Orchestrator, removing: bool) {
+    let scales = &inner.output_scales;
+    if !removing && (scales.before_hotplug.is_some() || scales.rescued.is_empty()) {
+        return;
+    }
+    let outputs = mapped_outputs(inner);
+    let before = inner.output_scales.before_hotplug.get_or_insert_default();
+    for (output, area) in outputs {
+        let entry = (output.name(), area);
+        if !before.contains(&entry) {
+            before.push(entry);
+        }
+    }
+}
+
+fn floating(comp: &super::CompState, window: &Window) -> bool {
+    !window
+        .x11_surface()
+        .is_some_and(|x| x.is_override_redirect())
+        && !SurfaceHandle::of_window(window)
+            .and_then(|handle| comp.registry.id_for_handle(&handle))
+            .is_some_and(|id| comp.placement(id).constrained())
+}
+
+/// Run before constrained windows restore their own saved floats. While
+/// dark, defer floating placement until display-on or a zoom relayout.
+pub fn finish_hotplug(lp: &mut Loop) -> bool {
+    if lp.inner.output_scales.before_hotplug.is_none()
+        || *lp.inner.kernel.get(&drivers::lid::base::DISPLAY_OFF)
+    {
+        return false;
+    }
+    let outputs = mapped_outputs(&mut lp.inner);
+    settle_hotplug(lp, &outputs)
+}
+
+fn settle_hotplug(lp: &mut Loop, outputs: &[(Output, Rectangle<i32, Logical>)]) -> bool {
+    if outputs.is_empty() {
+        return false;
+    }
+    let Some(before) = lp.inner.output_scales.before_hotplug.take() else {
+        return false;
+    };
+    let outputs: BTreeMap<_, _> = outputs
+        .iter()
+        .map(|(output, area)| {
+            let name = output.name();
+            let reserved = lp
+                .inner
+                .comp
+                .reserved
+                .get(&name)
+                .copied()
+                .unwrap_or_default();
+            let usable = super::geometry::usable_area(output, *area, reserved);
+            (name, (*area, usable))
+        })
+        .collect();
+    let mut moved = false;
+    for placed in placed_windows(lp) {
+        let window = placed.window;
+        if !floating(&lp.inner.comp, &window) {
+            continue;
+        }
+        let restore = window.fullscreen();
+        if restore.is_some()
+            && before.iter().any(|(name, old)| {
+                old.loc == placed.location && outputs.get(name).is_none_or(|(area, _)| area != old)
+            })
+        {
+            super::fullscreen::refit(lp, &window);
+        }
+        let (at, size) = match restore {
+            Some(r) => (r.restore_loc, r.restore_size),
+            None => (placed.location, window_size(&window)),
+        };
+        // A different monitor on the same connector counts as a return. Fit it anew.
+        let returning = lp.inner.output_scales.returning(&window, at, &before);
+        let (source, from, destination) = if let Some(r) = returning
+            && let Some((name, _)) = outputs.get_key_value(&r.output)
+        {
+            (name, r.from, name)
+        } else {
+            // A growing survivor can cover the departed monitor's windows.
+            // Leave a frame alone only if it was already within reach here.
+            let in_reach = |area| fit(&window, Point::default(), at, size, area) == at;
+            if outputs.iter().any(|(key, (area, usable))| {
+                in_reach(*usable)
+                    && before.iter().any(|(name, old)| {
+                        name == key && old.loc == area.loc && (old == area || in_reach(*old))
+                    })
+            }) {
+                continue;
+            }
+            let frame = Rectangle::new(at, size);
+            // max_by_key takes the last tie. Prefer the original layout.
+            let Some((name, old)) = before
+                .iter()
+                .rev()
+                .filter_map(|(name, area)| Some((name, area, frame.intersection(*area)?.size)))
+                .max_by_key(|(_, _, shown)| i64::from(shown.w) * i64::from(shown.h))
+                .map(|(name, area, _)| (name, area))
+            else {
+                continue;
+            };
+            let Some((destination, _)) = super::geometry::float_destination(&outputs, name) else {
+                continue;
+            };
+            (name, shift(at, Point::default(), old.loc), destination)
+        };
+        let (area, usable) = outputs[destination];
+        let to = settle(
+            lp,
+            &window,
+            (source, from),
+            destination,
+            size,
+            area.loc,
+            usable,
+        );
+        let location = shift(area.loc, to, Point::default());
+        if let Some(mut restore) = restore {
+            restore.restore_loc = location;
+            window.set_fullscreen(Some(restore));
+        } else {
+            let (_, space) = lp.inner.comp_space_of_mut(placed.world);
+            space.relocate_element(&window, location);
+        }
+        moved |= location != at;
+    }
+    moved
+}
+
+fn window_size(window: &Window) -> Size<i32, Logical> {
+    crate::camera::transform::translate::slot::size_of(window)
+        .unwrap_or_else(|| window.geometry().size)
+}
+
 /// Carry each window with its output, then bring back the floating ones the
 /// new size left out of reach. Maximised and tiled windows follow the usable
 /// area in `refresh_usable`.
@@ -340,13 +525,7 @@ fn settle_windows(lp: &mut Loop, windows: Vec<Placed>) {
         let name = output.name();
         let reserved = comp.reserved.get(&name).copied().unwrap_or_default();
         let usable = super::geometry::usable_area(&output, geometry, reserved);
-        let constrained = SurfaceHandle::of_window(&window)
-            .and_then(|handle| comp.registry.id_for_handle(&handle))
-            .is_some_and(|id| comp.placement(id).constrained());
-        let floating = !constrained
-            && !window
-                .x11_surface()
-                .is_some_and(|x11| x11.is_override_redirect());
+        let floating = floating(comp, &window);
         // Window places are taken as they are, at any i32: every sum saturates.
         let none = Point::default();
         let carried = shift(location, geometry.loc, origin);
@@ -358,18 +537,17 @@ fn settle_windows(lp: &mut Loop, windows: Vec<Placed>) {
                 restore.restore_size,
             );
             if floating {
-                at = settle(lp, &window, &name, at, size, geometry.loc, usable);
+                at = settle(lp, &window, (&name, at), &name, size, geometry.loc, usable);
             }
             restore.restore_loc = shift(geometry.loc, at, none);
             window.set_fullscreen(Some(restore));
             super::fullscreen::refit(lp, &window);
             continue;
         }
-        let size = crate::camera::transform::translate::slot::size_of(&window)
-            .unwrap_or_else(|| window.geometry().size);
+        let size = window_size(&window);
         let to = if floating && size.w > 0 && size.h > 0 {
             let at = shift(location, none, origin);
-            let to = settle(lp, &window, &name, at, size, geometry.loc, usable);
+            let to = settle(lp, &window, (&name, at), &name, size, geometry.loc, usable);
             shift(geometry.loc, to, none)
         } else {
             carried
@@ -387,30 +565,49 @@ fn settle_windows(lp: &mut Loop, windows: Vec<Placed>) {
 fn settle(
     lp: &mut Loop,
     window: &Window,
-    output: &str,
-    at: Point<i32, Logical>,
+    (source, at): (&str, Point<i32, Logical>),
+    destination: &str,
     size: Size<i32, Logical>,
     origin: Point<i32, Logical>,
     usable: Rectangle<i32, Logical>,
 ) -> Point<i32, Logical> {
     let rescued = &mut lp.inner.output_scales.rescued;
-    let from = window
+    let previous = window
         .uuid()
         .and_then(|uuid| rescued.remove(&uuid))
-        .filter(|rescue| rescue.output == output && rescue.to == at)
-        .map_or(at, |rescue| rescue.from);
+        .filter(|rescue| rescue.destination == source && rescue.to == at);
+    let (output, from) = previous
+        .as_ref()
+        .map_or((source, at), |r| (r.output.as_str(), r.from));
+    let to = fit(window, origin, from, size, usable);
+    if (output != destination || to != from)
+        && let Some(uuid) = window.uuid()
+    {
+        rescued.insert(
+            uuid,
+            Rescue {
+                output: output.to_owned(),
+                from,
+                destination: destination.to_owned(),
+                to,
+            },
+        );
+    }
+    to
+}
+
+fn fit(
+    window: &Window,
+    origin: Point<i32, Logical>,
+    from: Point<i32, Logical>,
+    size: Size<i32, Logical>,
+    usable: Rectangle<i32, Logical>,
+) -> Point<i32, Logical> {
     // The chrome sits outside the content the Space places.
     let probe = Rectangle::new((0, 0).into(), (1000, 1000).into());
     let content = decor::window::content_area(window, probe);
     let chrome = Size::from((probe.size.w - content.size.w, probe.size.h - content.size.h));
-    let to = bring_back(origin, from, content.loc, size, chrome, usable);
-    if to != from
-        && let Some(uuid) = window.uuid()
-    {
-        let output = output.to_owned();
-        rescued.insert(uuid, Rescue { output, from, to });
-    }
-    to
+    bring_back(origin, from, content.loc, size, chrome, usable)
 }
 
 /// Where content at `from` on an output at `origin` belongs now. Its frame

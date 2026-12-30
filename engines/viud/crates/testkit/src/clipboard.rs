@@ -34,6 +34,8 @@ use crate::client::{ClientState, TestClient};
 /// What the clipboard handlers record, kept on [`ClientState`].
 #[derive(Default)]
 pub struct ClipboardState {
+    /// Data-device enter, motion and drop events received as a drag target.
+    pub drag_events: usize,
     pub primary_offer_mimes: HashMap<u32, Vec<String>>,
     pub primary_selections: HashMap<usize, Option<ZwpPrimarySelectionOfferV1>>,
     /// PRIMARY reads requested inside the middle-button callback, not after a roundtrip.
@@ -268,6 +270,8 @@ impl Dispatch<ZwpPrimarySelectionDeviceV1, usize> for ClientState {
         _: &QueueHandle<Self>,
     ) {
         if let zwp_primary_selection_device_v1::Event::Selection { id } = event {
+            let logged = crate::client::KeyboardEvent::Primary(id.is_some());
+            state.keyboard_log.push(logged);
             state.clipboard.primary_selections.insert(*seat, id);
         }
     }
@@ -343,8 +347,16 @@ impl Dispatch<WlDataDevice, usize> for ClientState {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wl_data_device::Event::Selection { id } = event {
-            state.clipboard.selections.insert(*seat, id);
+        match event {
+            wl_data_device::Event::Selection { id } => {
+                let logged = crate::client::KeyboardEvent::Clipboard(id.is_some());
+                state.keyboard_log.push(logged);
+                state.clipboard.selections.insert(*seat, id);
+            }
+            wl_data_device::Event::Enter { .. }
+            | wl_data_device::Event::Motion { .. }
+            | wl_data_device::Event::Drop => state.clipboard.drag_events += 1,
+            _ => {}
         }
     }
 

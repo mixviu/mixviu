@@ -27,6 +27,7 @@ pub mod bindings;
 pub mod blank;
 pub mod causes;
 pub mod clock;
+pub mod closed_places;
 pub mod corners;
 pub mod expected;
 pub mod fullscreen;
@@ -60,13 +61,18 @@ use dispatcher::wire::trait_::surface_event::{
 };
 pub use placement::{Placement, TileSlot, TileSplit};
 use policy::workspaces::{DefaultOutput, WorkspaceState};
+use serde_json::{Value, json};
+use smithay::desktop::Window;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Point, Rectangle, Size};
-use surfaces::{Registry, SurfaceId, SurfaceRole};
+use surfaces::{Registry, StackBand, SurfaceId, SurfaceRecord, SurfaceRole};
+
+use crate::window::interface::record::window::LoopWindow;
 
 /// The workspace a fresh `CompState` is on (the default: workspace 1 of
 /// 4). Live code reads [`CompState::current_workspace`].
 pub const CURRENT_WORKSPACE: u32 = 1;
+const MAX_SAVED_TILE_SPLITS: usize = 256;
 
 #[cfg(test)]
 mod placement_marker_tests {
@@ -190,6 +196,86 @@ pub fn live_window_space<'a>(
     window_is_live(comp, &owner.state, window).then_some(owner)
 }
 
+/// The name of an ordinary mapped window's app for the close-save policy.
+pub fn ordinary_app(record: &SurfaceRecord<SurfaceHandle>) -> Option<String> {
+    if !record.is_window_row()
+        || record.band() != StackBand::Normal
+        || record.parent().is_some()
+        || record.transient_for().is_some()
+    {
+        return None;
+    }
+    record
+        .app_id()
+        .filter(|id| !id.is_empty())
+        .map(|id| config::app_id::canonical(id))
+}
+
+/// Prefer the logical slot to the caller's live or last drawn client size.
+/// At close, the last drawn bounds choose the output: the live ones are empty
+/// after a null buffer, and lose the window inset once the toplevel is gone.
+pub fn place_row(
+    comp: &CompState,
+    record: &SurfaceRecord<SurfaceHandle>,
+    window: &Window,
+    space: &protocols::space::state::SpaceState,
+    size: Size<i32, Logical>,
+    app_id: &str,
+    drawn_bounds: Option<Rectangle<i32, Logical>>,
+) -> Value {
+    let location = space.state.element_location(window).unwrap_or_default();
+    let placement = comp.placement(record.id());
+    let saved = placement
+        .constrained()
+        .then(|| comp.float_snapshot(record.id()))
+        .flatten();
+    let output = placement
+        .output()
+        .map(str::to_owned)
+        .or_else(|| saved.as_ref().map(|g| g.output.clone()))
+        .or_else(|| {
+            let bbox = drawn_bounds.or_else(|| space.state.element_bbox(window))?;
+            geometry::stable_output(&space.state, bbox).map(|o| o.name())
+        });
+    let geometry = if placement.constrained() {
+        saved
+            .filter(|g| g.w > 0 && g.h > 0)
+            .map(|g| json!({"x":g.x,"y":g.y,"w":g.w,"h":g.h}))
+    } else {
+        // An automatic slot follows client geometry. At close only the caller
+        // still has that geometry, including any inset from the buffer edge.
+        let size = crate::camera::transform::translate::slot::decided_size(window)
+            .filter(|s| s.w > 0 && s.h > 0)
+            .unwrap_or(size);
+        let (location, size) = window.fullscreen().map_or((location, size), |restore| {
+            (restore.restore_loc, restore.restore_size)
+        });
+        (size.w > 0 && size.h > 0)
+            .then(|| json!({"x":location.x,"y":location.y,"w":size.w,"h":size.h}))
+    };
+    let (kind, slot) = match placement {
+        Placement::Floating => ("floating", None),
+        Placement::Maximized { .. } => ("maximized", None),
+        Placement::Tiled { slot, .. } => ("tiled", Some(slot.name())),
+    };
+    let mut row = json!({
+        "keep_above": record.keep_above(),
+        "all_workspaces": record.all_workspaces(),
+        "app_id": app_id,
+        "workspace": record.workspace(),
+        "placement": kind,
+        "slot": slot,
+        "float_geometry": geometry,
+        "output": output,
+    });
+    // Rules and app preferences have their own storage. Keep a personal choice
+    // even when the compositor is currently drawing no title bar.
+    if let Some(show) = decor::title_bar::choices(window).person {
+        row["title_bar"] = json!(show);
+    }
+    row
+}
+
 /// Renderer surface state is committed protocol state; this imports no pixels.
 /// An X11 map can precede association with a Wayland buffer.
 pub fn initial_map_is_live(
@@ -215,6 +301,9 @@ pub struct FloatGeometry {
     pub size: Size<i32, Logical>,
     /// Output the floating geometry was saved on; never the placement target.
     pub output: String,
+    /// That output's usable area when the geometry was saved: what the
+    /// location was placed against. `None` when that was never known.
+    pub usable: Option<Rectangle<i32, Logical>>,
 }
 
 /// An interactive move/resize in progress: what
@@ -257,6 +346,8 @@ pub struct CompState {
     pub expected: expected::Pending,
     /// When `comp.windows.snapshot` last saved the window places.
     pub places_saved: Option<std::time::Instant>,
+    /// Rows captured before close events retire their registry records.
+    pub closed_places: closed_places::ClosedPlaces,
     expected_workspaces: HashMap<SurfaceId, u32>,
     /// Scene or committed client input shape changed. Retained through grabs,
     /// output loss and parked frames; drained by the owning seat path.
@@ -279,6 +370,9 @@ pub struct CompState {
     placements: HashMap<SurfaceId, (Placement, smithay::desktop::Window)>,
     float_geometries: HashMap<SurfaceId, FloatGeometry>,
     tile_specs: BTreeMap<(String, u32), comp_model::tiling::SplitSpec>,
+    tile_clients: BTreeMap<(String, u32), tile_layout::ClientLayout>,
+    tile_client_revision: Option<(u64, u32)>,
+    tile_inputs: HashMap<SurfaceId, tile_layout::TileInput>,
     tile_views: BTreeMap<(String, u32), serde_json::Value>,
     /// `window.gaps`: pixels between adjacent tiles (none at the screen edge).
     tile_gap: u32,
@@ -311,6 +405,10 @@ pub struct CompState {
     /// layer-shell exclusive zones leave.
     /// Refreshed every Bus pass; maximise and new-window placement use it.
     pub usable: BTreeMap<String, Rectangle<i32, Logical>>,
+    /// Usable bounds before a hidden or grabbed float lost title-bar access to
+    /// a bar that docked meanwhile. A restore record made for that window
+    /// takes the wait over (`geometry::restore_bounds`).
+    deferred_titlebars: HashMap<SurfaceId, (String, Rectangle<i32, Logical>)>,
     /// What docked Mix Scenes panels reserve, by output name: taken out of
     /// the usable area after the layer zones. Set by the scene host's owner
     /// each pass; absent is nothing reserved.
@@ -436,6 +534,7 @@ impl CompState {
                     };
                     let window = self.window_of(id);
                     self.presentation.published(id, window, seq);
+                    tile_layout::on_buffer(self, id);
                 }
                 let Some(role) = self.registry.get(id).map(|record| record.role()) else {
                     return;
@@ -1120,6 +1219,54 @@ impl CompState {
             .unwrap_or_default()
     }
 
+    pub fn saved_tile_splits(&self) -> serde_json::Value {
+        let specs = self
+            .tile_specs
+            .iter()
+            .filter(|((_, workspace), _)| *workspace <= self.workspaces.count);
+        // Keep the live layout first if new splits push the saved set over
+        // the cap. The other rows may belong to displays still to be seen.
+        let splits: Vec<_> = specs
+            .clone()
+            .filter(|((output, _), _)| self.usable.contains_key(output))
+            .chain(specs.filter(|((output, _), _)| !self.usable.contains_key(output)))
+            .take(MAX_SAVED_TILE_SPLITS)
+            .map(|((output, workspace), spec)| {
+                serde_json::json!({"output": output, "workspace": workspace, "spec": spec.body()})
+            })
+            .collect();
+        serde_json::Value::Array(splits)
+    }
+
+    pub fn restore_tile_splits(&mut self, splits: &serde_json::Value) {
+        self.tile_client_revision = None;
+        // Outputs may be mapped in stages or absent for a whole session.
+        // A work-area refresh only retires a split on known removal.
+        for row in splits
+            .as_array()
+            .into_iter()
+            .flatten()
+            .take(MAX_SAVED_TILE_SPLITS)
+        {
+            let Some(output) = row["output"].as_str().filter(|name| {
+                name.len() <= 256 && !name.trim().is_empty() && !name.chars().any(char::is_control)
+            }) else {
+                continue;
+            };
+            let Some(workspace) = row["workspace"]
+                .as_u64()
+                .filter(|index| (1..=u64::from(self.workspaces.count)).contains(index))
+            else {
+                continue;
+            };
+            if let Some(spec) = comp_model::tiling::SplitSpec::parse(&row["spec"]) {
+                self.tile_specs
+                    .entry((output.into(), workspace as u32))
+                    .or_insert(spec);
+            }
+        }
+    }
+
     pub fn has_tile_layout(&self) -> bool {
         !self.tile_views.is_empty()
             || self
@@ -1147,7 +1294,11 @@ impl CompState {
     /// next usable-area refresh, which re-places every tiled window; the
     /// caller runs one at once.
     pub fn set_tile_gap(&mut self, gap: u32) -> bool {
-        std::mem::replace(&mut self.tile_gap, gap) != gap
+        let changed = std::mem::replace(&mut self.tile_gap, gap) != gap;
+        if changed {
+            tile_layout::reset_fit_budgets(self);
+        }
+        changed
     }
 
     /// Whether a layer surface named its output.

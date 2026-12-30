@@ -47,7 +47,29 @@ $non_map = $confirmed.state
 $non_map.records[0].actions = [42]
 refuses("restore refuses non-map action", "STATE_INVALID", fn() = $n.restore(json_encode($non_map)))
 for $bad in [nil, 1, "true", [], {}]
+  refuses("non-bool human_only " .. json_encode($bad), "USAGE", fn() = $n.add($s, {summary: "x", human_only: $bad}, 100, $T))
   refuses("non-bool confirm " .. json_encode($bad), "USAGE", fn() = $n.add($s, {summary: "x", actions: [{id: "ok", label: "OK", confirm: $bad}]}, 100, $T))
+end
+for $flag in [true, false]
+  $note = $n.add($s, {summary: "x", actions: $yes_no, human_only: $flag}, 100, $T)
+  $stored = $n.restore(json_encode($note.state))
+  check("human_only survives restore and view", deep_eq($n.view($stored.records[0]).human_only, $flag))
+  if $flag then
+    refuses("no provenance", "HUMAN_ONLY", fn() = $n.settle($stored, 1, "action", "yes", $T))
+    $remote = {from: "scene-toast", broker_origin: "mesh", viu_input: "physical"}
+    refuses("remote toast", "HUMAN_ONLY", fn() = $n.settle($stored, 1, "action", "yes", $T, $remote))
+    $bus = {from: "scene-notes", broker_origin: "local", viu_input: "bus"}
+    refuses("local Notes Bus input", "HUMAN_ONLY", fn() = $n.settle($stored, 1, "action", "yes", $T, $bus))
+    $other = {from: "other", broker_origin: "local", viu_input: "physical"}
+    refuses("local non-scene physical", "HUMAN_ONLY", fn() = $n.settle($stored, 1, "action", "yes", $T, $other))
+    for $kind in ["expired", "dismissed", "closed"]
+      check($kind .. " stays a non-answer", $n.settle($stored, 1, $kind, nil, $T).record.outcome.action == nil)
+    end
+  else
+    check("false permits ordinary actions", $n.settle($stored, 1, "action", "yes", $T).record.outcome.action == "yes")
+  end
+  $stored.records[0].human_only = 1
+  refuses("restore refuses non-bool human_only", "STATE_INVALID", fn() = $n.restore(json_encode($stored)))
 end
 refuses("restore refuses non-bool confirm", "STATE_INVALID", fn() = $n.restore(json_encode({schema: 1, seq: 1, records: [{id: 1, summary: "x", actions: [{id: "ok", label: "OK", confirm: "true"}]}]})))
 $a = $n.add($s, {summary: "Job done", source: "claude@vt4"}, 100, $T)
@@ -64,6 +86,10 @@ for $level in ["info", "critical", "low", "unknown", 42, {}, nil]
 end
 
 -- Outcomes: first wins, the action must exist.
+$overdue = $n.add($n.new_state(), {summary: "Late", actions: $yes_no, human_only: true, timeout_ms: 1000}, 100, $T)
+$physical = {from: "scene-toast", broker_origin: "local", viu_input: "physical"}
+$late = $n.settle($overdue.state, 1, "action", "yes", $T, $physical, 101)
+check("late press loses even before the expiry task runs", $late.record.outcome.kind == "expired" and $late.record.outcome.action == nil and $late.record.outcome.press == nil)
 check("urgency defaults normal", $a.record.urgency == "normal")
 check("error alias is critical", $n.add($s, {summary: "x", level: "error"}, 1, $T).record.urgency == "critical")
 check("warning alias is normal", $n.add($s, {summary: "x", level: "warning"}, 1, $T).record.urgency == "normal")
@@ -82,10 +108,10 @@ refuses("restore refuses numeric presentation ref", "STATE_INVALID", fn() = $n.r
 $old = $n.new_state()
 $old.records = [{id: 1, summary: "old", actions: [], outcome: nil}]
 check("old state defaults urgency and presentations", $n.restore(json_encode($old)).records[0].urgency == "normal" and deep_eq($n.restore(json_encode($old)).records[0].presented, {}))
-refuses("unknown action", "USAGE", fn() = $n.settle($s, 2, "action", "maybe", $T))
+refuses("unknown action", "USAGE", fn() = $n.settle($s, 2, "action", "maybe", $T, nil, 104))
 refuses("unknown id", "NOT_FOUND", fn() = $n.settle($s, 99, "dismissed", nil, $T))
 refuses("unknown outcome kind", "USAGE", fn() = $n.settle($s, 2, "superseded", nil, $T))
-$c = $n.settle($s, 2, "action", "yes", $T)
+$c = $n.settle($s, 2, "action", "yes", $T, nil, 104)
 $s = $c.state
 check("action recorded", $c.record.outcome.kind == "action" and $c.record.outcome.action == "yes")
 check("settling clears presentations", deep_eq($c.record.presented, {}))

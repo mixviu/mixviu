@@ -585,7 +585,9 @@ fn native_menu(
                         egui::Vec2::ZERO,
                     )),
                 )
-            } else if form["effective"] == "bar" {
+            } else if form["effective"] == "bar"
+                && crate::native_menu::row_fits(ui, menus.iter().map(|menu| menu.title.as_str()))
+            {
                 toolkit::menu::data_picked_with_origin(ui, &menus, search.as_ref(), None)
             } else {
                 let response = ui.add(
@@ -853,6 +855,10 @@ pub(crate) fn draw(
                 }
                 let width = chrome.style.icon_button as f32;
                 for item in value.as_array().unwrap().iter().rev() {
+                    // Keep the whole hit target in the assigned toolbar.
+                    if x - width < bounds.left() - 0.001 {
+                        break;
+                    }
                     let rect = Rect::from_min_max(
                         egui::pos2(x - width, bounds.top()),
                         egui::pos2(x, bounds.bottom()),
@@ -1037,7 +1043,14 @@ pub(crate) fn draw(
                                     );
                                 }
                             }
-                            let response = response.with_tooltip(text(item, "label"));
+                            let shortcut = item["shortcut"]
+                                .as_str()
+                                .and_then(toolkit::keymap::parse_chord)
+                                .map(|key| ui.ctx().format_shortcut(&key));
+                            let response = response.with_tooltip(toolkit::tooltip::text(
+                                text(item, "label"),
+                                shortcut.as_deref(),
+                            ));
                             if item["macro_anchor"] == true {
                                 toolkit::macros::anchor(ui.ctx(), response.rect);
                             }

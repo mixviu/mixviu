@@ -41,6 +41,7 @@ fn text<'a>(path: &str, value: &'a Value) -> Result<&'a str, Diagnostic> {
 
 pub fn check(kind: &Kind, path: &str, value: &Value) -> Result<Value, Diagnostic> {
     match *kind {
+        Kind::ScoutCheck => super::scouts::check(path, value),
         Kind::Bool => value
             .as_bool()
             .map(Value::Bool)
@@ -137,8 +138,10 @@ pub fn check(kind: &Kind, path: &str, value: &Value) -> Result<Value, Diagnostic
                     .map(|()| given.into())
                     .map_err(|why| error(path, why));
             }
-            string(grammar, given)
-                .ok_or_else(|| error(path, format!("Expected a {}", grammar.name())))
+            string(grammar, given).ok_or_else(|| match grammar {
+                Grammar::Topic => error(path, "Use an exact topic without wildcards or spaces"),
+                _ => error(path, format!("Expected a {}", grammar.name())),
+            })
         }
         Kind::Path { directory, images } => {
             let given = text(path, value)?;
@@ -194,6 +197,12 @@ pub fn check(kind: &Kind, path: &str, value: &Value) -> Result<Value, Diagnostic
         Kind::WindowRule => Ok(value.clone()),
         // The domain module checks the whole domain after the write.
         Kind::AppDomain => Ok(value.clone()),
+        Kind::ImportMarker => serde_json::from_value::<crate::import::Marker>(value.clone())
+            .map_err(|error| Diagnostic::new("validation_failed", path, error.to_string()))
+            .and_then(|marker| {
+                serde_json::to_value(marker)
+                    .map_err(|error| Diagnostic::new("validation_failed", path, error.to_string()))
+            }),
         Kind::Tunable => tunable(path, value),
         Kind::Catalogue(_) => Err(Diagnostic::new("live_key", path, "Live host state")),
     }
@@ -260,6 +269,10 @@ fn digits(s: &str, max: usize) -> bool {
 /// The canonical string for `grammar`, or None when `given` is not one.
 fn string(grammar: Grammar, given: &str) -> Option<Value> {
     let ok = match grammar {
+        Grammar::Text => true,
+        Grammar::ScoutId => super::scouts::id(given),
+        Grammar::Command => super::scouts::command(given),
+        Grammar::Topic => super::scouts::topic(given),
         Grammar::Plain => super::plain_name(given),
         Grammar::DirName => {
             !given.is_empty()

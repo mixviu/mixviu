@@ -21,6 +21,9 @@ fn tiles_split_refuses_invalid_specs_with_the_accepted_forms() {
         json!({"slot":"right","px":9.5}),
         json!({"slot":"right","px":2147483648_u64}),
         json!({"slot":"right","aspect":0}),
+        json!({"slot":"right","aspect":"auto"}),
+        json!({"slot":"right","aspect":"client","px":200}),
+        json!({"aspect":"client"}),
         json!({"slot":"right","aspect":0.45,"px":200}),
         json!({"slot":"right","aspect":0.45,"typo":true}),
     ] {

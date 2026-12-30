@@ -27,6 +27,14 @@ use crate::stats::UsageStats;
 use crate::token::StringPart;
 use crate::value::Value;
 
+#[cfg(feature = "native-workers")]
+use crate::native_workers::is_worker_event as is_native_worker_event;
+
+#[cfg(not(feature = "native-workers"))]
+fn is_native_worker_event(_: &str) -> bool {
+    false
+}
+
 impl Evaluator {
     // Its own frame: locals here would otherwise grow every nested call's
     // stack use, and a debug test thread has only 2 MiB.
@@ -243,14 +251,14 @@ pub(crate) fn split_interp_coalesce(spec: &str) -> (&str, Option<(InterpCoalesce
 
 /// One interpolation suffix on a path segment: `[expr]` index or `(args)`
 /// call (09-25 entry — ${a[0]}, ${f()}).
-enum InterpSuffix<'a> {
+pub(crate) enum InterpSuffix<'a> {
     Index(&'a str),
     Call(&'a str),
 }
 
 /// Split an interpolation path on dots that are OUTSIDE `[...]`/`(...)` —
 /// so `m.k[1].x` yields ["m", "k[1]", "x"], not a bogus `k[1` segment.
-fn split_interp_segments(path: &str) -> Vec<&str> {
+pub(crate) fn split_interp_segments(path: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut depth = 0i32;
     let mut start = 0;
@@ -272,7 +280,7 @@ fn split_interp_segments(path: &str) -> Vec<&str> {
 /// Split one segment into its bare base plus trailing `[...]`/`(...)`
 /// suffixes. The segment text inside the delimiters is handed back for
 /// nested evaluation.
-fn split_segment_suffixes(segment: &str) -> (&str, Vec<InterpSuffix<'_>>) {
+pub(crate) fn split_segment_suffixes(segment: &str) -> (&str, Vec<InterpSuffix<'_>>) {
     let mut suffixes = Vec::new();
     let mut base_end = segment.len();
     let bytes = segment.as_bytes();
@@ -347,11 +355,11 @@ pub fn sync_ext(f: impl Fn(Vec<Value>) -> MixResult<Value> + 'static) -> ExtFn {
 
 /// Build the Mix `$event` map value from an `IncomingEvent`.
 ///
-/// Shape: `{ command: <string>, headers: <map>, body: <string>, args: <parsed
-/// body | nil> }`. Handlers access fields via `$event.command`,
-/// `$event.headers["topic"]`, `$event.body`, and `$event.args`. The header map
-/// preserves BTreeMap ordering (stable alphabetical), which is what Mix's Map
-/// iteration expects.
+/// Shape: `{ command: <string>, headers: <map>, body: <string>, generation:
+/// <number>, args: <parsed body | nil> }`. Handlers access fields via
+/// `$event.command`, `$event.headers["topic"]`, `$event.body`,
+/// `$event.generation` and `$event.args`. The header map preserves BTreeMap
+/// ordering (stable alphabetical), which is what Mix's Map iteration expects.
 pub(crate) fn incoming_event_to_mix_value(event: &IncomingEvent) -> Value {
     let mut headers_map: IndexMap<String, Value> = IndexMap::new();
     for (k, v) in &event.headers {
@@ -361,6 +369,15 @@ pub(crate) fn incoming_event_to_mix_value(event: &IncomingEvent) -> Value {
     event_map.insert("command".to_string(), Value::String(event.command.clone()));
     event_map.insert("headers".to_string(), Value::map(headers_map));
     event_map.insert("body".to_string(), Value::String(event.body.clone()));
+    // The connection this delivery came over, as the host's `bus.connected`
+    // counts them: the live one, or one that is gone when the delivery was
+    // queued before a drop and drained after. Zero where the host counts
+    // no connections. Reported, never acted on: a script decides what an
+    // old delivery is worth.
+    event_map.insert(
+        "generation".to_string(),
+        Value::Number(event.generation as f64),
+    );
     if let Some(caller) = &event.caller {
         event_map.insert("caller".into(), caller.clone());
     }
@@ -1124,6 +1141,8 @@ pub struct IncomingEvent {
     /// Caller metadata derived by the host from its verified broker delivery.
     pub caller: Option<Value>,
     /// Local transport generation, captured on delivery; never a wire header.
+    /// For a supervised connection it is the connection's own count, the one
+    /// `bus.connected` reports, and reaches scripts as `$event.generation`.
     pub generation: u64,
     pub command: String,
     pub headers: BTreeMap<String, String>,
@@ -1841,12 +1860,20 @@ pub(crate) struct HandlerEntry {
     /// `true` means the source declared `on <cmd> async` (Class C);
     /// `false` is a plain `on <cmd>` (Class S).
     is_async: bool,
+    /// The file that registered the handler, as `MixFunction::def_file` is
+    /// for a function. The body runs with it as `ctx.current_file`.
+    def_file: Option<std::rc::Rc<str>>,
 }
 
 /// Boxed future returned by `BusHandler` methods. `!Send` because the
 /// evaluator stores the handler behind `Rc<RefCell<…>>` and runs on a
 /// single-thread runtime.
 pub type BusFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
+
+enum BusArrival {
+    AdmissionChanged,
+    Incoming(Option<IncomingEvent>),
+}
 
 /// Boxed future returned by [`DbHandler`] methods. Same shape as
 /// [`BusFuture`] — `!Send`, single-thread runtime.
@@ -2225,7 +2252,8 @@ pub trait BusHandler {
     ///
     /// Implementations must be safe to call repeatedly from a single-thread
     /// evaluator task. Concurrent/reentrant calls from the same thread are
-    /// not supported.
+    /// not supported. Dropping a pending receive must leave the stream
+    /// available and preserve any message that has yet to be returned.
     fn next_incoming<'a>(&'a self) -> BusFuture<'a, Option<IncomingEvent>>;
 
     /// Register (or re-register) the client as a named service on the broker.
@@ -2399,6 +2427,11 @@ pub trait BusHandler {
 /// keeping `mix` core feature-clean per the core/citizen
 /// split — the same shape as [`BusHandler`].
 pub trait ServeRuntime {
+    /// Opt in to the native worker lifecycle implemented by the service host.
+    fn supports_native_workers(&self) -> bool {
+        false
+    }
+
     /// Publish the declared handler set when a serve generation enters its pump.
     fn publish_commands<'a>(
         &'a self,
@@ -5528,6 +5561,8 @@ pub(crate) struct EvaluatorGlobals {
     /// scripts and every committed generation — the serve driver clears it
     /// before the swap commits.
     reload_candidate: bool,
+    /// Shared by the main pump and the sleep yield-point pump.
+    bus_admission_closed: tokio::sync::watch::Sender<bool>,
     /// Exactly-once guard for [`Evaluator::queue_lifecycle_commit`]: one
     /// commit event per generation, refused if a second injection is
     /// attempted.
@@ -5642,6 +5677,7 @@ impl EvaluatorGlobals {
             quit_requested: Arc::new(AtomicBool::new(false)),
             quit_notify: Arc::new(tokio::sync::Notify::new()),
             reload_candidate: false,
+            bus_admission_closed: tokio::sync::watch::Sender::new(false),
             lifecycle_commit_queued: false,
             pending_local: std::collections::VecDeque::new(),
             exit_requested: None,
@@ -6363,7 +6399,128 @@ impl Evaluator {
     /// pre-dispatch — author `on` handlers naming those commands are
     /// shadowed by design (DECIDED §7-Q4: runtime wins).
     pub fn set_serve_runtime(&mut self, runtime: Rc<dyn ServeRuntime>) {
-        self.globals.borrow_mut().serve_runtime = Some(runtime);
+        let mut globals = self.globals.borrow_mut();
+        #[cfg(feature = "native-workers")]
+        if runtime.supports_native_workers() {
+            let candidate = globals.reload_candidate;
+            globals
+                .native_events
+                .workers
+                .get_or_insert_with(Default::default)
+                .set_candidate(candidate);
+        } else if let Some(workers) = globals.native_events.workers.take() {
+            workers.retire();
+        }
+        globals.serve_runtime = Some(runtime);
+    }
+
+    /// Registration is available only to the native host of a Mix service.
+    #[cfg(feature = "native-workers")]
+    pub fn worker_registrar(&self) -> Option<crate::native_workers::WorkerRegistrar> {
+        self.globals
+            .borrow()
+            .native_events
+            .workers
+            .as_ref()
+            .map(|workers| crate::native_workers::WorkerRegistrar(Arc::downgrade(workers)))
+    }
+
+    /// Fence Bus admission, cancel the retiring generation's workers and
+    /// keep dispatching local native events.
+    #[cfg(feature = "native-workers")]
+    pub async fn drain_native_workers(&mut self) {
+        self.globals
+            .borrow()
+            .bus_admission_closed
+            .send_replace(true);
+        let (workers, queue) = {
+            let globals = self.globals.borrow();
+            let Some(workers) = globals.native_events.workers.clone() else {
+                return;
+            };
+            (workers, globals.native_events.queue.clone())
+        };
+        workers.cancel();
+        if workers.is_live() {
+            // A process shutdown signal may have interrupted the old pump.
+            // Terminal handlers need to run against a usable evaluator.
+            self.globals
+                .borrow()
+                .interrupted
+                .store(false, Ordering::Relaxed);
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+            enum DrainArrival {
+                Worker(
+                    Option<(
+                        IncomingEvent,
+                        Option<crate::native_workers::TerminalDelivery>,
+                    )>,
+                ),
+                Native(MixResult<IncomingEvent>),
+            }
+            let drain = async {
+                let mut worker_first = true;
+                loop {
+                    // Even a continuously ready native source must let the
+                    // enclosing timeout run.
+                    tokio::task::consume_budget().await;
+                    // First poll alternates. A busy source can use the other
+                    // source's turn if that source has nothing ready.
+                    let worker = std::pin::pin!(workers.next(true).map(DrainArrival::Worker));
+                    let native = std::pin::pin!(queue.next(None).map(DrainArrival::Native));
+                    use futures_util::future::select;
+                    let arrival = if worker_first {
+                        select(worker, native).await.factor_first().0
+                    } else {
+                        select(native, worker).await.factor_first().0
+                    };
+                    worker_first = !worker_first;
+                    match arrival {
+                        DrainArrival::Worker(record) => {
+                            let Some((event, terminal)) = record else {
+                                break;
+                            };
+                            self.dispatch_worker_event(event, terminal).await?;
+                        }
+                        DrainArrival::Native(event) => {
+                            // The last terminal can finish while a native
+                            // event is ready. Retirement drops that event.
+                            if !workers.is_live() {
+                                break;
+                            }
+                            self.dispatch_event(event?).await?;
+                        }
+                    }
+                }
+                Ok::<_, MixError>(())
+            };
+            if let Ok(Err(error)) = tokio::time::timeout_at(deadline, drain).await {
+                tracing::warn!(%error, "native worker drain failed");
+            }
+        }
+        workers.retire();
+    }
+
+    #[cfg(feature = "native-workers")]
+    async fn dispatch_worker_event(
+        &mut self,
+        event: IncomingEvent,
+        terminal: Option<crate::native_workers::TerminalDelivery>,
+    ) -> MixResult<()> {
+        if let Some(terminal) = terminal {
+            // A shutdown select can drop the pump midway through a dispatch.
+            // Keep a terminal delivery alive independently until it finishes
+            // or the generation's drain deadline aborts it.
+            let mut invocation = self.for_invocation();
+            terminal.start(async move {
+                if let Err(error) = invocation.dispatch_event_inner(event, true).await {
+                    tracing::warn!(%error, "native worker terminal dispatch failed");
+                }
+            });
+            Ok(())
+        } else {
+            self.dispatch_event_inner(event, false).await
+        }
     }
 
     /// Stop HTTP waits before draining a terminating citizen. Does not affect
@@ -6382,12 +6539,36 @@ impl Evaluator {
 
     /// Mark this evaluator as a hot-reload candidate while its init body
     /// executes (SPEC 18 RELOAD, post-commit handover). The serve driver
-    /// sets this on the replacement evaluator BEFORE `execute()` and clears
-    /// it once the init body returned — so `is_reload_candidate()` is true
-    /// exactly during candidate preparation, and false for the initial boot,
-    /// plain scripts and every committed generation.
+    /// sets this before preparation and clears it when the replacement takes
+    /// over. A candidate leaves incoming Bus events in the shared receiver.
     pub fn set_reload_candidate(&mut self, candidate: bool) {
-        self.globals.borrow_mut().reload_candidate = candidate;
+        let mut globals = self.globals.borrow_mut();
+        globals.reload_candidate = candidate;
+        globals.bus_admission_closed.send_replace(candidate);
+        #[cfg(feature = "native-workers")]
+        if let Some(workers) = &globals.native_events.workers {
+            workers.set_candidate(candidate);
+        }
+    }
+
+    /// Leave incoming events in the shared receiver during candidate prep
+    /// and retirement. Outbound calls and replies retain their own access.
+    fn bus_receive(&self) -> Option<BusFuture<'static, BusArrival>> {
+        let globals = self.globals.borrow();
+        let handler = globals.bus_handler.clone()?;
+        let mut admission = globals.bus_admission_closed.subscribe();
+        if *admission.borrow() {
+            return None;
+        }
+        Some(Box::pin(async move {
+            // Invalidate an already pending receive before it can dequeue.
+            // The transport returns its guarded receiver on cancellation.
+            tokio::select! {
+                biased;
+                _ = admission.changed() => BusArrival::AdmissionChanged,
+                event = handler.next_incoming() => BusArrival::Incoming(event),
+            }
+        }))
     }
 
     /// Queue the one post-swap `lifecycle.commit` event for this generation.
@@ -6863,10 +7044,16 @@ impl Evaluator {
         }
         let (handler, mut available) = {
             let g = self.globals.borrow();
+            let native_workers = g
+                .serve_runtime
+                .as_ref()
+                .is_some_and(|runtime| runtime.supports_native_workers());
             let available: Vec<String> = g
                 .handlers
                 .iter()
-                .filter(|(_, entries)| !entries.is_empty())
+                .filter(|(name, entries)| {
+                    !(entries.is_empty() || native_workers && is_native_worker_event(name))
+                })
                 .map(|(cmd, _)| cmd.clone())
                 .collect();
             (g.bus_handler.clone(), available)
@@ -6954,6 +7141,25 @@ impl Evaluator {
     /// continue to be servable. Main-body errors still crash the script
     /// loudly — only handler errors are soft.
     pub async fn dispatch_event(&mut self, event: IncomingEvent) -> MixResult<()> {
+        if is_native_worker_event(&event.command)
+            && self
+                .globals
+                .borrow()
+                .serve_runtime
+                .as_ref()
+                .is_some_and(|runtime| runtime.supports_native_workers())
+        {
+            self.refuse_unknown_command(&event).await;
+            return Ok(());
+        }
+        self.dispatch_event_inner(event, false).await
+    }
+
+    async fn dispatch_event_inner(
+        &mut self,
+        event: IncomingEvent,
+        inline_class_c: bool,
+    ) -> MixResult<()> {
         // Snapshot the handler chain for this command. An empty (or
         // missing) entry list is the fast no-handler path: drop the
         // message on the floor without taking any scheduler permit and
@@ -7117,6 +7323,14 @@ impl Evaluator {
                     let g = self.globals.borrow();
                     (g.task_registry.clone(), g.scheduler.clone())
                 };
+                if inline_class_c {
+                    // The native terminal delivery already runs in a tracked
+                    // task. Hold the worker slot until its async chain ends.
+                    task_eval
+                        .run_handlers_for(event, entries, handle, registration, Some(scheduler))
+                        .await;
+                    return Ok(());
+                }
 
                 // Reserve the task id BEFORE the spawn so the closure
                 // can bake it in (for self-removal on normal
@@ -7178,7 +7392,10 @@ impl Evaluator {
                 globals
                     .handlers
                     .iter()
-                    .filter(|(name, _)| name.as_str() != TOPIC_FALLBACK)
+                    .filter(|(name, _)| {
+                        name.as_str() != TOPIC_FALLBACK
+                            && !(runtime.supports_native_workers() && is_native_worker_event(name))
+                    })
                     .map(|(name, entries)| {
                         // A command is free only if every handler explicitly
                         // declares it a query.
@@ -7268,14 +7485,12 @@ impl Evaluator {
             // The `Rc` keeps the handler alive while the future is
             // suspended; nothing on the shared globals is held across
             // the yield point.
-            let bus_handler = if bus_closed {
-                None
-            } else {
-                self.globals.borrow().bus_handler.clone()
-            };
+            let bus_receive = if bus_closed { None } else { self.bus_receive() };
             let native = self.globals.borrow().native_events.queue.clone();
+            #[cfg(feature = "native-workers")]
+            let workers = self.globals.borrow().native_events.workers.clone();
             let has_native_sources = self.globals.borrow_mut().native_events.has_sources();
-            if bus_handler.is_none() && !has_native_sources {
+            if bus_receive.is_none() && !has_native_sources {
                 break "no_handler";
             }
             // Race the inbound-message wait against a `quit()` wake. A
@@ -7292,12 +7507,30 @@ impl Evaluator {
             let event = tokio::select! {
                 _ = quit_notify.notified() => continue,
                 ev = native.next(None) => Some(ev?),
+                record = async {
+                    #[cfg(feature = "native-workers")]
+                    if let Some(workers) = &workers {
+                        return workers.next(workers.is_live()).await;
+                    }
+                    std::future::pending().await
+                } => {
+                    #[cfg(feature = "native-workers")]
+                    if let Some((event, terminal)) = record {
+                        self.dispatch_worker_event(event, terminal).await?;
+                    }
+                    #[cfg(not(feature = "native-workers"))]
+                    let () = record;
+                    continue;
+                }
                 ev = async {
-                    match &bus_handler {
-                        Some(handler) => handler.next_incoming().await,
+                    match bus_receive {
+                        Some(receive) => receive.await,
                         None => std::future::pending().await,
                     }
-                } => ev,
+                } => match ev {
+                    BusArrival::AdmissionChanged => continue,
+                    BusArrival::Incoming(event) => event,
+                },
             };
 
             match event {
@@ -7345,7 +7578,11 @@ impl Evaluator {
                             let handler_cmds: Vec<(&str, Option<&str>)> = if ev.command == "HELP" {
                                 g.handlers
                                     .iter()
-                                    .filter(|(cmd, _)| cmd.as_str() != TOPIC_FALLBACK)
+                                    .filter(|(cmd, _)| {
+                                        cmd.as_str() != TOPIC_FALLBACK
+                                            && !(rt.supports_native_workers()
+                                                && is_native_worker_event(cmd))
+                                    })
                                     .map(|(cmd, entries)| {
                                         // First documented handler wins.
                                         let doc = entries.iter().find_map(|e| e.doc.as_deref());
@@ -7595,7 +7832,11 @@ impl Evaluator {
             let fn_depth = self.ctx.function_depth;
             let call_frames_floor = self.ctx.call_frames.len();
             let baseline_line = self.ctx.current_line;
-            let baseline_file = self.ctx.current_file.clone();
+            // A new activation has no file of its own. Run the body in the
+            // file that registered it, so that a relative `require` and an
+            // error's position are the same as at the top level.
+            let baseline_file =
+                std::mem::replace(&mut self.ctx.current_file, entry.def_file.clone());
             let slot_len = self.ctx.var_slot_cache.len();
             let slot_f64_len = self.ctx.var_slot_cache_f64.len();
             let address_floor = self.ctx.address_stack.len();
@@ -7734,9 +7975,9 @@ impl Evaluator {
                     // A panic inside a function skips call_function's
                     // line/file restore bracket — rewind both so later
                     // handlers don't inherit the panicked callee's
-                    // context (codex C3 review).
+                    // context (codex C3 review). The file is restored
+                    // below, for every arm.
                     self.ctx.current_line = baseline_line;
-                    self.ctx.current_file = baseline_file;
                     self.ctx.var_slot_cache.truncate(slot_len);
                     self.ctx.var_slot_cache_f64.truncate(slot_f64_len);
                     self.ctx.address_stack.truncate(address_floor);
@@ -7744,6 +7985,8 @@ impl Evaluator {
                     self.ctx.require_stack.truncate(require_floor);
                 }
             }
+
+            self.ctx.current_file = baseline_file;
 
             // Restore the dispatch-scoped global $event (all arms,
             // including panic — the rewind above does not know about it).
@@ -7909,6 +8152,24 @@ impl Evaluator {
             ));
         }
         Ok(())
+    }
+
+    /// The numeric `for` fast path handles a lone mutating builtin inline.
+    /// Lint uses the same shape because only this path applies the event guard.
+    pub(crate) fn numeric_loop_list_mutation(body: &[Stmt]) -> Option<(&str, &str, Option<&Expr>)> {
+        let [stmt] = body else { return None };
+        let StmtKind::Expression(Expr::FunctionCall { name, args }) = &stmt.kind else {
+            return None;
+        };
+        let Some(Expr::Variable(target)) = args.first() else {
+            return None;
+        };
+        let value = match name.as_str() {
+            "push" => Some(args.get(1).filter(|arg| Self::is_expr_sync(arg))?),
+            "pop" | "shift" => None,
+            _ => return None,
+        };
+        Some((name, target, value))
     }
 
     /// Return the RHS of the EXACT `$name = $name .. rhs` shape (the
@@ -9527,44 +9788,7 @@ impl Evaluator {
                     // plus call_mutating_builtin once more — two heap
                     // allocs × 20000 = ~40k Box::pin worth of overhead.
                     // This branch dispatches inline.
-                    let mut_body: Option<(&str, &str, Option<&Expr>)> = if body.len() == 1 {
-                        if let StmtKind::Expression(Expr::FunctionCall {
-                            name: fn_name,
-                            args: fn_args,
-                        }) = &body[0].kind
-                        {
-                            if matches!(fn_name.as_str(), "push" | "pop" | "shift") {
-                                if let Some(Expr::Variable(target)) = fn_args.first() {
-                                    let val_expr = if fn_name.as_str() == "push" {
-                                        fn_args.get(1)
-                                    } else {
-                                        None
-                                    };
-                                    if fn_name.as_str() != "push" || val_expr.is_some() {
-                                        let val_sync = match val_expr {
-                                            Some(e) => Self::is_expr_sync(e),
-                                            None => true,
-                                        };
-                                        if val_sync {
-                                            Some((fn_name.as_str(), target.as_str(), val_expr))
-                                        } else {
-                                            None
-                                        }
-                                    } else {
-                                        None
-                                    }
-                                } else {
-                                    None
-                                }
-                            } else {
-                                None
-                            }
-                        } else {
-                            None
-                        }
-                    } else {
-                        None
-                    };
+                    let mut_body = Self::numeric_loop_list_mutation(body);
 
                     // Fast path 3: body is a single `[IndexAssignment]`
                     // with sync-evaluable index and value. table bench's
@@ -11112,6 +11336,7 @@ impl Evaluator {
                         doc: doc.clone(),
                         kind: *kind,
                         is_async: *is_async,
+                        def_file: self.ctx.current_file.clone(),
                     };
                     if entry.is_async {
                         // Surface Class C registration in the journal so
@@ -14669,22 +14894,11 @@ impl Evaluator {
                             let deadline = tokio::time::Instant::now() + duration;
                             let mut transport_closed = false;
 
-                            // Local enum to carry the `select!` outcome OUT of
-                            // the arm so `dispatch_event` can take `&mut self`
-                            // afterward. Since WS3-C.3 the handler is held as
-                            // an owned `Rc` clone (no `self.globals` borrow
-                            // survives), but the `next_incoming()` future itself
-                            // pins `&handler` for its duration; an inline match
-                            // on `select!` output would keep that future's borrow
-                            // alive into the match arms and still conflict with
-                            // the `&mut self` needed for dispatch. The enum
-                            // carries an owned value out of the tight future
-                            // scope, breaking the chain cleanly.
-                            // Do NOT inline this — collapsing it into a direct
-                            // match reintroduces the borrow conflict.
+                            // Carry the outcome past the receive futures so
+                            // dispatch starts after the receiver is released.
                             enum SleepOutcome {
                                 Deadline,
-                                Event(Option<IncomingEvent>),
+                                Event(BusArrival),
                             }
 
                             loop {
@@ -14711,34 +14925,11 @@ impl Evaluator {
                                     return Ok(Value::Nil);
                                 }
 
-                                // WS3-C.3 clone-out: hold an
-                                // `Rc<dyn BusHandler>` clone in a local
-                                // for the select!. Nothing on
-                                // `self.globals` is borrowed across the
-                                // await; after the block closes only an
-                                // owned `SleepOutcome` and the dropped
-                                // Rc remain, and `self` is free for
-                                // `&mut` methods on the dispatch path.
-                                //
-                                // Cancellation safety (load-bearing invariants):
-                                //   1. tokio::time::sleep_until is a pure timer
-                                //      future; dropping it removes the timer
-                                //      wheel entry with no side effects.
-                                //   2. next_incoming holds the ReceiverGuard
-                                //      (see mix-shell/src/bus.rs), whose drop
-                                //      impl restores the receiver to the slot
-                                //      whether the future completes normally
-                                //      or is cancelled mid-await.
-                                //   3. tokio::sync::mpsc::UnboundedReceiver::
-                                //      recv() is documented cancellation-safe
-                                //      — a dropped recv() future does not
-                                //      lose messages; the next recv() sees
-                                //      the same queue state.
-                                //
-                                // Any refactor that violates any of these three
-                                // properties silently breaks the select! — read
-                                // the comments, don't just rearrange the code.
-                                let handler = { self.globals.borrow().bus_handler.clone() };
+                                let bus_receive = if transport_closed {
+                                    None
+                                } else {
+                                    self.bus_receive()
+                                };
                                 let native = self.globals.borrow().native_events.queue.clone();
                                 let families = {
                                     let g = self.globals.borrow();
@@ -14774,18 +14965,19 @@ impl Evaluator {
                                 };
                                 let outcome: SleepOutcome = tokio::select! {
                                     _ = tokio::time::sleep_until(deadline) => SleepOutcome::Deadline,
-                                    event = native.next_selected(None, families), if families.any() => SleepOutcome::Event(Some(event?)),
+                                    event = native.next_selected(None, families), if families.any() => SleepOutcome::Event(BusArrival::Incoming(Some(event?))),
                                     event = async {
-                                        match &handler {
-                                            Some(h) if !transport_closed => h.next_incoming().await,
-                                            _ => std::future::pending().await,
+                                        match bus_receive {
+                                            Some(receive) => receive.await,
+                                            None => std::future::pending().await,
                                         }
                                     } => SleepOutcome::Event(event),
                                 };
 
                                 match outcome {
                                     SleepOutcome::Deadline => return Ok(Value::Nil),
-                                    SleepOutcome::Event(Some(ev)) => {
+                                    SleepOutcome::Event(BusArrival::AdmissionChanged) => continue,
+                                    SleepOutcome::Event(BusArrival::Incoming(Some(ev))) => {
                                         // dispatch_event takes the scheduler
                                         // admission guard, runs the handler
                                         // body with $event injected,
@@ -14803,7 +14995,7 @@ impl Evaluator {
                                         self.dispatch_event(ev).await?;
                                         // Loop re-enters select with same deadline.
                                     }
-                                    SleepOutcome::Event(None) => {
+                                    SleepOutcome::Event(BusArrival::Incoming(None)) => {
                                         // Disable only the closed transport arm.
                                         // Native sources remain live until the
                                         // original deadline, without a closed-
@@ -15638,11 +15830,9 @@ impl Evaluator {
                             .unwrap_or(Value::Nil));
                     }
 
-                    // is_reload_candidate() — true only while THIS evaluator
-                    // is a hot-reload candidate executing its init body (set
-                    // by the serve driver around the replacement's execute;
-                    // cleared before the swap commits). False in a plain
-                    // script, the initial boot and committed generations, so
+                    // is_reload_candidate() — true during preparation and
+                    // until THIS replacement evaluator takes over. False in
+                    // a plain script, the initial boot and committed generations, so
                     // a loader branches its top-level on it: candidate =
                     // passive preparation, anything else = full boot.
                     if name == "is_reload_candidate" {
@@ -17204,7 +17394,7 @@ impl Evaluator {
                 "{name}: {n} argument(s) not accepted (contract: {})",
                 info.signature()
             );
-            if let Some(hint) = builtins::range_arity_hint(name, n) {
+            if let Some(hint) = builtins::arity_hint(name, n) {
                 msg.push_str(" — ");
                 msg.push_str(hint);
             }
@@ -19754,6 +19944,7 @@ mod chain_class_tests {
             doc: None,
             kind: None,
             is_async,
+            def_file: None,
         }
     }
 
@@ -20143,6 +20334,9 @@ mod invocation_reply_tests {
     /// (which is the load-bearing property reply-once guards).
     struct RecordingReplyHandler {
         generations: RefCell<Vec<(u64, bool)>>,
+        incoming_polls: Cell<usize>,
+        incoming:
+            Option<tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<super::IncomingEvent>>>,
         /// One entry per `reply()` invocation.
         calls: RefCell<Vec<RecordedReply>>,
         /// When `true`, `reply()` returns an error before recording the
@@ -20157,6 +20351,8 @@ mod invocation_reply_tests {
         fn new() -> Rc<Self> {
             Rc::new(Self {
                 generations: RefCell::new(Vec::new()),
+                incoming_polls: Cell::new(0),
+                incoming: None,
                 calls: RefCell::new(Vec::new()),
                 fail: Cell::new(false),
                 stall: Cell::new(false),
@@ -20217,7 +20413,13 @@ mod invocation_reply_tests {
         }
 
         fn next_incoming<'a>(&'a self) -> BusFuture<'a, Option<super::IncomingEvent>> {
-            Box::pin(async { None })
+            Box::pin(async {
+                self.incoming_polls.set(self.incoming_polls.get() + 1);
+                match &self.incoming {
+                    Some(receiver) => receiver.lock().await.recv().await,
+                    None => None,
+                }
+            })
         }
 
         fn reply<'a>(
@@ -20251,6 +20453,244 @@ mod invocation_reply_tests {
                 Ok(())
             })
         }
+    }
+
+    #[cfg(all(feature = "native-workers", feature = "tokio-sleep"))]
+    #[tokio::test]
+    async fn candidate_and_retiring_evaluators_leave_incoming_bus_untouched() {
+        let bus = RecordingReplyHandler::new();
+        let mut eval = super::Evaluator::new();
+        eval.set_bus_handler(bus.clone());
+        eval.execute_script_source("on fixture.request\n  reply(0, {})\nend")
+            .await
+            .unwrap();
+
+        eval.set_reload_candidate(true);
+        eval.execute_script_source("sleep(0.01)").await.unwrap();
+        eval.run_event_pump().await.unwrap();
+        assert_eq!(bus.incoming_polls.get(), 0);
+
+        eval.set_reload_candidate(false);
+        eval.execute_script_source("sleep(0.01)").await.unwrap();
+        let open_polls = bus.incoming_polls.get();
+        assert!(open_polls > 0);
+
+        eval.drain_native_workers().await;
+        eval.execute_script_source("sleep(0.01)").await.unwrap();
+        eval.run_event_pump().await.unwrap();
+        assert_eq!(bus.incoming_polls.get(), open_polls);
+    }
+
+    #[cfg(all(feature = "native-workers", feature = "tokio-sleep"))]
+    #[tokio::test]
+    async fn retirement_cancels_pending_sleep_receive_before_dequeue() {
+        let (send, receive) = tokio::sync::mpsc::unbounded_channel();
+        let mut bus = RecordingReplyHandler::new();
+        Rc::get_mut(&mut bus).unwrap().incoming = Some(tokio::sync::Mutex::new(receive));
+        let mut old = super::Evaluator::new();
+        old.set_bus_handler(bus.clone());
+        old.execute_script_source("on fixture.request\n  reply(0, \"old\")\nend")
+            .await
+            .unwrap();
+
+        let mut retiring = old.for_invocation();
+        let mut sleep = std::pin::pin!(old.execute_script_source("sleep(10)"));
+        let receiver = bus.incoming.as_ref().unwrap();
+        assert!(futures_util::poll!(&mut sleep).is_pending());
+        assert_eq!(bus.incoming_polls.get(), 1);
+        assert!(receiver.try_lock().is_err());
+
+        retiring.drain_native_workers().await;
+        send.send(super::IncomingEvent {
+            generation: 1,
+            command: "fixture.request".into(),
+            headers: [
+                ("type".into(), "request".into()),
+                ("id".into(), "pending".into()),
+            ]
+            .into(),
+            body: "{}".into(),
+            caller: None,
+        })
+        .unwrap();
+        // Both the admission change and request are ready on this poll.
+        // The sleep remains pending, but must release its receive loan.
+        assert!(futures_util::poll!(&mut sleep).is_pending());
+        assert!(receiver.try_lock().is_ok());
+        assert!(bus.calls.borrow().is_empty());
+
+        let mut replacement = super::Evaluator::new();
+        replacement.set_bus_handler(bus.clone());
+        replacement
+            .execute_script_source("on fixture.request\n  reply(0, \"new\")\n  quit()\nend")
+            .await
+            .unwrap();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            replacement.run_event_pump(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let calls = bus.calls.borrow();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].body, "new");
+    }
+
+    #[cfg(all(feature = "native-workers", feature = "tokio-sleep"))]
+    #[tokio::test]
+    async fn retiring_terminal_can_wait_for_native_event_during_progress_flood() {
+        use serde_json::json;
+
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let mut eval = super::Evaluator::new();
+                eval.globals.borrow_mut().native_events.workers = Some(Default::default());
+                let registrar = eval.worker_registrar().unwrap();
+                let terminal = registrar.register().unwrap();
+                let flooding = registrar.register().unwrap();
+                assert!(terminal.finish(json!({"wait": true})));
+                assert!(flooding.progress(json!(0)));
+                let flooding = Rc::new(RefCell::new(Some(flooding)));
+                let requested = Rc::new(Cell::new(false));
+                let progress_after_request = Rc::new(Cell::new(0));
+
+                let queue = eval.globals.borrow().native_events.queue.clone();
+                let requested_event = requested.clone();
+                eval.register(
+                    "proof_request_exit",
+                    super::sync_ext(move |_| {
+                        requested_event.set(true);
+                        queue.child(json!({"pid": 1}));
+                        Ok(Value::Nil)
+                    }),
+                );
+                let refilling = flooding.clone();
+                let count = progress_after_request.clone();
+                eval.register(
+                    "proof_refill_progress",
+                    super::sync_ext(move |_| {
+                        if let Some(worker) = refilling.borrow().as_ref() {
+                            // Refill before returning to the pump, keeping this
+                            // source ready on every selection until proc.exited.
+                            assert!(worker.progress(json!(1)));
+                            if requested.get() {
+                                count.set(count.get() + 1);
+                            }
+                        }
+                        Ok(Value::Nil)
+                    }),
+                );
+                eval.register(
+                    "proof_finish_flood",
+                    super::sync_ext(move |_| {
+                        assert!(
+                            flooding
+                                .borrow_mut()
+                                .take()
+                                .unwrap()
+                                .finish(json!({"wait": false}))
+                        );
+                        Ok(Value::Nil)
+                    }),
+                );
+
+                eval.execute_script_source(
+                    r#"
+$exit_seen = false
+$terminal_done = false
+on worker.progress
+  proof_refill_progress()
+end
+on worker.terminal async
+  if not $event.args.data.wait then return end
+  global $terminal_done
+  proof_request_exit()
+  while not $exit_seen
+    sleep(0.001)
+  end
+  $terminal_done = true
+end
+on proc.exited
+  global $exit_seen
+  $exit_seen = true
+  proof_finish_flood()
+end
+"#,
+                )
+                .await
+                .unwrap();
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(1),
+                    eval.drain_native_workers(),
+                )
+                .await
+                .unwrap();
+                assert!(matches!(
+                    eval.get_global("terminal_done"),
+                    Some(Value::Bool(true))
+                ));
+                assert!(
+                    progress_after_request.get() <= 1,
+                    "native event waited behind {} progress records",
+                    progress_after_request.get()
+                );
+            })
+            .await;
+    }
+
+    #[cfg(all(feature = "native-workers", feature = "tokio-sleep"))]
+    #[tokio::test]
+    async fn drain_ends_with_the_last_terminal_despite_a_ready_native_event() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let mut eval = super::Evaluator::new();
+                eval.globals.borrow_mut().native_events.workers = Some(Default::default());
+                let registrar = eval.worker_registrar().unwrap();
+                let worker = registrar.register().unwrap();
+                assert!(worker.finish(serde_json::json!({})));
+                let queue = eval.globals.borrow().native_events.queue.clone();
+                eval.register(
+                    "proof_child_exit",
+                    super::sync_ext(move |_| {
+                        queue.child(serde_json::json!({"pid": 1}));
+                        Ok(Value::Nil)
+                    }),
+                );
+                eval.execute_script_source(
+                    r#"
+$terminal_done = false
+$late_native = false
+on worker.terminal async
+  global $terminal_done
+  sleep(0.001)
+  proof_child_exit()
+  $terminal_done = true
+end
+on proc.exited
+  global $late_native
+  $late_native = true
+end
+"#,
+                )
+                .await
+                .unwrap();
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(1),
+                    eval.drain_native_workers(),
+                )
+                .await
+                .unwrap();
+                assert!(matches!(
+                    eval.get_global("terminal_done"),
+                    Some(Value::Bool(true))
+                ));
+                assert!(matches!(
+                    eval.get_global("late_native"),
+                    Some(Value::Bool(false))
+                ));
+            })
+            .await;
     }
 
     /// Register a request handle with the given Bus handler and
@@ -20721,6 +21161,33 @@ mod event_args_tests {
                 );
             }
             other => panic!("expected Map, got {other:?}"),
+        }
+    }
+
+    #[cfg(feature = "json")]
+    #[test]
+    fn incoming_event_names_its_connection_generation() {
+        // Every event says which connection delivered it, as a number: the
+        // host's count, or zero where it counts none. Nothing else moves.
+        for generation in [0, 7, u64::MAX] {
+            let ev = IncomingEvent {
+                caller: None,
+                generation,
+                command: "probe.echo".to_string(),
+                headers: BTreeMap::new(),
+                body: r#"{"_0":"hi"}"#.to_string(),
+            };
+            match incoming_event_to_mix_value(&ev) {
+                Value::Map(ref m) => {
+                    assert_eq!(
+                        m.get("generation"),
+                        Some(&Value::Number(generation as f64)),
+                        "generation {generation}"
+                    );
+                    assert_eq!(m.get("command"), Some(&Value::String("probe.echo".into())));
+                }
+                other => panic!("expected Map, got {other:?}"),
+            }
         }
     }
 }

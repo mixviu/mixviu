@@ -23,7 +23,7 @@ struct Profile {
     root: Option<PathBuf>,
     #[arg(long)]
     instance: String,
-    #[arg(long, default_value = "default")]
+    #[arg(long, default_value = settings::session::DEFAULT_PROFILE)]
     profile: String,
 }
 impl Profile {

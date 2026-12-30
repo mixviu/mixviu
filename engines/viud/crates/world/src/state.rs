@@ -538,6 +538,18 @@ impl Orchestrator {
         self.set_spawn_target_world(id);
     }
 
+    /// Apply a live mode and request pointer reconciliation if a layer moved.
+    pub fn change_output_mode(
+        &mut self,
+        output: &smithay::output::Output,
+        mode: smithay::output::Mode,
+    ) {
+        output.change_current_state(Some(mode), None, None, None);
+        if dispatcher::wayland::layershell::dispatch::wire::output_mode_changed(output) {
+            self.comp.mark_input_geometry_dirty();
+        }
+    }
+
     /// Map `output` into EVERY world's Space, not just the hosted one.
     ///
     /// Hotplug is a fact about the machine, but a world only ever learns about it while
@@ -563,6 +575,7 @@ impl Orchestrator {
         output: &smithay::output::Output,
         location: smithay::utils::Point<i32, smithay::utils::Logical>,
     ) {
+        crate::comp::output_scale::before_hotplug(self, false);
         self.output_scales.apply_or_report(output);
         self.for_each_space(|_, space| {
             space.map_output(output, location);
@@ -577,6 +590,7 @@ impl Orchestrator {
     /// from the list, and the retain pass inside `refresh_outputs_with` is what turns
     /// that into `wl_surface.leave`.
     pub fn unmap_output_everywhere(&mut self, output: &smithay::output::Output) {
+        crate::comp::output_scale::before_hotplug(self, true);
         self.for_each_space(|_, space| {
             space.unmap_output(output);
             space.refresh_outputs_with(|_window, _output| Some(unclipped()));

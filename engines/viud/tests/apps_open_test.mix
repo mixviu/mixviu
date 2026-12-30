@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- OpenURI policy and real private-Bus launch. Requires tree-built binaries.
--- Not yet enrolled in tools/ci.mix; enrollment belongs to a tools-only PR.
+-- OpenURI and local-file policy and real private-Bus launch. Requires Mix and noded.
+-- The gate runs it through tools/mix_services_test.mix.
 $a = require("../scripts/lib/apps.mix")
 $pb = require("../../../tests/lib/private_bus.mix")
 $mix = env("MIX_TEST_MIX_EXE")
@@ -20,6 +20,26 @@ end
 fn call($verb, $body)
   send apps $verb timeout=1 body=json_encode($body)
   return {rc: $rc, body: $result}
+end
+fn file_refusal($body, $code)
+  $r = call("apps.open", $body)
+  check($r.rc != 0 and type($r.body) == "map" and $r.body.error_code == $code and ($r.body.message ?? "") != "" and ($r.body.hint ?? "") != "", "file refusal " .. $code .. ": " .. json_encode($r.body))
+  return $r.body
+end
+fn file_open($path, $mime, $source = nil, $target = nil, $id = "mix.ced")
+  $seen = $tmp .. "/seen.json"
+  if is_file($seen) then run_argv_must(["rm", "--", $seen]) end
+  $body = {path: $path, activation_token: "file-token"}
+  if $source != nil then $body.source = $source end
+  $r = call("apps.open", $body)
+  check($r.rc == 0 and $r.body.id == $id and $r.body.mime == $mime, "file opens with the explicit default: " .. json_encode($r.body))
+  for $i = 1 to 100
+    if is_file($seen) and stat($seen).size > 0 then break end
+    sleep(0.005)
+  end
+  $args_seen = json_parse(read_file($seen))
+  check(deep_eq($args_seen.argv, [$target ?? $path]) and $args_seen.token == "file-token", "one literal file argument and token")
+  return $r.body.handle
 end
 try
   chmod($tmp, 0o711)
@@ -121,6 +141,22 @@ try
   for $h in $hostile_handlers
     fixture("data/applications/" .. $h.id .. ".desktop", "[Desktop Entry]\nType=Application\nName=" .. $h.id .. "\nExec=" .. $h.exec .. "\nMimeType=x-scheme-handler/mailto;\n")
   end
+  $repo = realpath(dirname($0) .. "/../../..")
+  $defaults_file = read_file($repo .. "/share/applications/mixviu-mimeapps.list")
+  $defaults = ini_parse($defaults_file)["Default Applications"]
+  for $app in ["ced", "dopus", "viewer"]
+    $desktop = read_file($repo .. "/apps/" .. $app .. "/mix." .. $app .. ".desktop")
+    for $declared in $a.split_semis(ini_parse($desktop)["Desktop Entry"].MimeType ?? "")
+      check($defaults[$declared] == "mix." .. $app .. ".desktop", "shipped default for " .. $declared)
+    end
+    fixture("data/applications/mix." .. $app .. ".desktop", replace($desktop, "/opt/mix/bin/" .. $app, $mix .. " " .. $tmp .. "/record.mix"))
+  end
+  fixture("data/applications/mixviu-mimeapps.list", $defaults_file)
+  fixture("data/applications/declared.desktop", "[Desktop Entry]\nType=Application\nName=Declared\nExec=" .. $mix .. " " .. $tmp .. "/record.mix %f\nMimeType=application/x-open-data;\n")
+  fixture("data/applications/undeclared.desktop", "[Desktop Entry]\nType=Application\nName=Undeclared\nExec=" .. $mix .. " " .. $tmp .. "/record.mix %f\n")
+  fixture("data/applications/a-terminal.desktop", "[Desktop Entry]\nType=Application\nName=Terminal file handler\nTerminal=true\nExec=" .. $mix .. " " .. $tmp .. "/record.mix %F\nMimeType=application/x-open-data;\n")
+  fixture("data/mime/globs2", "50:text/plain:*.txt\n50:text/markdown:*.md\n50:text/x-shellscript:*.sh\n50:application/x-executable:*.elf\n50:text/x-open-child:*.script-child\n50:application/x-open-child:*.prog-child\n50:image/png:*.png\n50:image/svg+xml:*.svg\n50:text/csv:*.csv\n50:application/x-nobody:*.nobody\n50:application/json:*.json\n50:application/geo+json:*.geojson\n50:application/json5:*.json5\n50:text/javascript:*.js\n50:application/x-open-data:*.unhandled\n")
+  fixture("data/mime/subclasses", "image/svg+xml application/xml\napplication/xml text/plain\ntext/x-shellscript application/x-executable\ntext/csv text/plain\napplication/geo+json application/json\napplication/json application/json5\napplication/json5 text/javascript\ntext/javascript application/typescript\napplication/typescript application/x-executable\ntext/javascript text/plain\ntext/x-open-child text/x-script\napplication/x-open-child application/x-executable\n")
   fixture("config/mimeapps.list", "[Default Applications]\nx-scheme-handler/mailto=embedded.desktop;\n")
   $embedded = $a.parse_entry($tmp .. "/data/applications/embedded.desktop", "embedded", "", "MIX")
   $terminal = $a.parse_entry($tmp .. "/data/applications/terminal.desktop", "terminal", "", "MIX")
@@ -130,7 +166,7 @@ try
   $conf = json_parse(read_file($bus.conf))
   $conf.noded.account = trim(run_argv_must(["id", "-un"]))
   write_file($bus.conf, json_encode($conf))
-  $ce = merge($pb.client_env($bus), {HOME: $tmp, PATH: "/usr/bin:/bin", MIX_STATS: "off", XDG_CONFIG_HOME: $tmp .. "/config", XDG_CONFIG_DIRS: $tmp .. "/system", XDG_CURRENT_DESKTOP: "MIX", XDG_DATA_HOME: $tmp .. "/data", XDG_DATA_DIRS: $tmp .. "/empty"})
+  $ce = merge($pb.client_env($bus), {HOME: $tmp, PATH: "/usr/bin:/bin", MIX_STATS: "off", XDG_CONFIG_HOME: $tmp .. "/config", XDG_CONFIG_DIRS: $tmp .. "/system", XDG_CURRENT_DESKTOP: "MIX:MixViu", XDG_DATA_HOME: $tmp .. "/data", XDG_DATA_DIRS: $tmp .. "/empty"})
   $script = realpath(dirname($0) .. "/../scripts/apps.mix")
   $pid = spawn([$mix, "--serve", $script, "--name", "apps"], {detach: true, clear_env: true, env: $ce, stdout: {file: $tmp .. "/log"}, stderr: "stdout"})
   export MIX_NODED_URL="unix://" .. $bus.dir .. "/run/noded/bus.sock"
@@ -200,6 +236,158 @@ try
   check(len($new_rows) >= 6 and all($new_rows, fn($r) = $r.kind == "refused" and $r.data.handle == nil), "unsafe handlers produce only refused history, no launched handles")
   check(not is_file($tmp .. "/injected"), "embedded shell marker never created")
   check(not contains(json_encode($new_rows), $attack) and not contains(read_file($tmp .. "/log"), $attack), "refused attack stays out of history and journal")
+
+  for $name in ["notes.txt", "-a b%é.txt", "notes\nline.txt", "readme.md"]
+    $path = $tmp .. "/documents/" .. $name
+    fixture("documents/" .. $name, "hello")
+    $file_handle = file_open($path, ends_with($name, ".md") ? "text/markdown" : "text/plain")
+    $history = call("apps.history", {}).body.rows
+    $file_row = filter($history, fn($r) = $r.kind == "open" and $r.data.handle == $file_handle)[0]
+    check($file_row.data.id == "mix.ced" and $file_row.data.mime != nil and not contains(json_encode($history), json_encode($path)), "file history records type, handler and handle")
+  end
+  for $code in ["%u", "%U", "%f", "%F"]
+    check($a.file_exec_valid("handler " .. $code), "standalone file code accepted")
+    for $exec in ["handler " .. $code .. " %f", "handler --file=" .. $code, "handler " .. $code .. "%c", $code .. " handler", "handler -c " .. $code]
+      check(not $a.file_exec_valid($exec), "malformed file Exec refused")
+    end
+  end
+  check($a.file_exec_valid("handler %%f %F") and not $a.file_exec_valid("handler %%f"), "file code must be explicit")
+  $path = $tmp .. "/documents/-a b%é.txt"
+  run_argv_must(["ln", "-s", $path, $tmp .. "/alias"])
+  file_open($tmp .. "/alias", "text/plain", nil, $path)
+  fixture("documents/empty", "")
+  file_open($tmp .. "/documents/empty", "text/plain")
+  file_open($tmp .. "/documents", "inode/directory", nil, nil, "mix.dopus")
+  fixture("documents/photo.png", "test")
+  file_open($tmp .. "/documents/photo.png", "image/png", nil, nil, "mix.viewer")
+  file_refusal({path: $tmp .. "/missing"}, "NOT_FOUND")
+  for $bad in ["relative.txt", $tmp .. "/bad\u{0}path", "/" .. repeat("é", 2048)]
+    file_refusal({path: $bad}, "INVALID_PATH")
+  end
+  run_argv_must(["mkfifo", $tmp .. "/fifo"])
+  for $special in [$tmp .. "/fifo", $bus.dir .. "/run/noded/bus.sock"]
+    file_refusal({path: $special}, "UNSUPPORTED_FILE")
+  end
+  file_refusal({}, "INVALID_REQUEST")
+  file_refusal({uri: "https://example.invalid/", path: $path}, "INVALID_REQUEST")
+  file_refusal({path: $path, source: "email"}, "INVALID_SOURCE")
+  file_refusal({path: $path, activation_token: "bad\n"}, "INVALID_REQUEST")
+  check(contains(file_refusal({uri: "file://" .. $path}, "INVALID_REQUEST").hint, "path"), "file URI points callers to path")
+
+  fixture("documents/typed.sh", "echo hello\n")
+  fixture("documents/script.txt", "#!/bin/sh\necho hello\n")
+  fixture("documents/executable.md", "executable text\n")
+  chmod($tmp .. "/documents/executable.md", 0o650)
+  fixture("documents/start.desktop", "[Desktop Entry]\nType=Application\n")
+  fixture("documents/inherited.script-child", "script text\n")
+  for $name in ["typed.sh", "script.txt", "executable.md", "start.desktop", "inherited.script-child"]
+    $file = $tmp .. "/documents/" .. $name
+    file_open($file, "text/plain", "user")
+    file_refusal({path: $file}, "PROGRAM_REFUSED")
+  end
+  -- A FAT disk marks every file executable. A picture is still a picture.
+  chmod($tmp .. "/documents/photo.png", 0o755)
+  file_open($tmp .. "/documents/photo.png", "image/png", "user", nil, "mix.viewer")
+  check(contains(file_refusal({path: $tmp .. "/documents/photo.png"}, "PROGRAM_REFUSED").message, "marked executable"), "the execute bit is named as the reason")
+  check(not contains(file_refusal({path: $tmp .. "/documents/script.txt"}, "PROGRAM_REFUSED").message, "marked executable"), "a script is refused as a script")
+  -- Colour codes and form feeds are ordinary in text. NUL is not.
+  for $name, $body in {"coloured.csv": "\u{1b}[31mred\u{1b}[0m\n", "feed.sh": "#!/bin/sh\n\u{c}\necho hello\n"}
+    fixture("documents/" .. $name, $body)
+    chmod($tmp .. "/documents/" .. $name, 0o755)
+    file_open($tmp .. "/documents/" .. $name, "text/plain", "user")
+  end
+  write_file($tmp .. "/documents/utf16.txt", bytes_from_hex("fffe680069000a00"))
+  chmod($tmp .. "/documents/utf16.txt", 0o755)
+  file_open($tmp .. "/documents/utf16.txt", "text/plain", "user")
+  -- The same text in a file whose name says nothing.
+  write_file($tmp .. "/documents/utf16.dat", bytes_from_hex("fffe680069000a00"))
+  chmod($tmp .. "/documents/utf16.dat", 0o755)
+  file_open($tmp .. "/documents/utf16.dat", "text/plain", "user")
+  write_file($tmp .. "/documents/utf16-control.dat", bytes_from_hex("fffe680001000a00"))
+  chmod($tmp .. "/documents/utf16-control.dat", 0o755)
+  file_refusal({path: $tmp .. "/documents/utf16-control.dat", source: "user"}, "PROGRAM_REFUSED")
+  fixture("documents/payload.sh", "#!/bin/sh\nexit\n\u{0}\u{1}")
+  file_refusal({path: $tmp .. "/documents/payload.sh", source: "user"}, "PROGRAM_REFUSED")
+  fixture("documents/drawing.svg", "<svg/>\n")
+  chmod($tmp .. "/documents/drawing.svg", 0o755)
+  file_open($tmp .. "/documents/drawing.svg", "image/svg+xml", "user", nil, "mix.viewer")
+  -- SVG is also text, so without its own default it opens as text.
+  fixture("data/applications/mixviu-mimeapps.list", join(filter(split($defaults_file, "\n"), fn($line) = not starts_with($line, "image/svg+xml=")), "\n"))
+  file_open($tmp .. "/documents/drawing.svg", "image/svg+xml", "user", nil, "mix.ced")
+  fixture("data/applications/mixviu-mimeapps.list", $defaults_file)
+  write_file($tmp .. "/unknown", "\u{1}\u{2}data")
+  chmod($tmp .. "/unknown", 0o755)
+  file_refusal({path: $tmp .. "/unknown", source: "user"}, "PROGRAM_REFUSED")
+  -- A kind of text without its own default uses the one for plain text. With neither, the reply names the
+  -- application for plain text and the default that would do.
+  fixture("documents/plain.csv", "a,b\n")
+  fixture("data/applications/mixviu-mimeapps.list", join(filter(split($defaults_file, "\n"), fn($line) = not starts_with($line, "text/plain=")), "\n"))
+  $csv = file_refusal({path: $tmp .. "/documents/plain.csv"}, "NO_DEFAULT")
+  check($csv.mime == "text/csv" and $csv.mimeapps_line == "text/plain=mix.ced.desktop;" and $csv.message == "Editor can open this, but no usable default application is set for text/plain.", "a kind of text names the editor: " .. json_encode($csv))
+  fixture("data/applications/mixviu-mimeapps.list", $defaults_file)
+  fixture("documents/table.csv", "a,b\n1,2\n")
+  file_open($tmp .. "/documents/table.csv", "text/csv")
+  file_open($tmp .. "/documents/table.csv", "text/csv", "user")
+  -- JSON descends from JavaScript in the MIME database. It is data all the same.
+  fixture("documents/data.json", "{}\n")
+  fixture("documents/map.geojson", "{}\n")
+  fixture("documents/loose.json5", "{}\n")
+  fixture("documents/page.js", "x()\n")
+  for $source in [nil, "user"]
+    file_open($tmp .. "/documents/data.json", "application/json", $source)
+    file_open($tmp .. "/documents/map.geojson", "application/geo+json", $source)
+    file_open($tmp .. "/documents/loose.json5", "application/json5", $source)
+  end
+  file_refusal({path: $tmp .. "/documents/page.js"}, "PROGRAM_REFUSED")
+  file_open($tmp .. "/documents/page.js", "text/plain", "user")
+  -- Content decides, whatever the name says.
+  fixture("documents/launcher.txt", "# a comment\n[Desktop Entry]\nExec=true\n")
+  file_open($tmp .. "/documents/launcher.txt", "text/plain", "user")
+  file_refusal({path: $tmp .. "/documents/launcher.txt"}, "PROGRAM_REFUSED")
+  for $lead in [repeat("# a comment\n", 200), "\u{feff}"]
+    fixture("documents/launcher.txt", $lead .. "[Desktop Entry]\nExec=true\n")
+    file_refusal({path: $tmp .. "/documents/launcher.txt"}, "PROGRAM_REFUSED")
+  end
+  fixture("documents/about.md", "A launcher looks like this:\n\n[Desktop Entry]\nExec=true\n")
+  file_open($tmp .. "/documents/about.md", "text/markdown")
+  fixture("documents/mz-red.txt", "MZ report\n\u{1b}[31mred\u{1b}[0m\n")
+  file_open($tmp .. "/documents/mz-red.txt", "text/plain")
+  file_open($tmp .. "/documents/mz-red.txt", "text/plain", "user")
+  fixture("documents/mz.txt", "MZ is also how a sentence can start\n")
+  file_open($tmp .. "/documents/mz.txt", "text/plain")
+  for $name in ["windows.txt", "windows.png"]
+    write_file($tmp .. "/" .. $name, "MZ\u{1}\u{0}\u{3}\u{0}")
+    file_refusal({path: $tmp .. "/" .. $name}, "PROGRAM_REFUSED")
+    file_refusal({path: $tmp .. "/" .. $name, source: "user"}, "PROGRAM_REFUSED")
+  end
+  $elf = read_file_bytes($mix, 128)
+  check(bytes_starts_with($elf, "\u{7f}ELF"), "ELF fixture")
+  for $name in ["fake.txt", "program.elf"]
+    write_file($tmp .. "/" .. $name, $elf)
+    file_refusal({path: $tmp .. "/" .. $name}, "PROGRAM_REFUSED")
+    file_refusal({path: $tmp .. "/" .. $name, source: "user"}, "PROGRAM_REFUSED")
+  end
+  fixture("inherited.prog-child", "looks like text\n")
+  file_refusal({path: $tmp .. "/inherited.prog-child"}, "PROGRAM_REFUSED")
+
+  fixture("unhandled.unhandled", "declared")
+  $missing = file_refusal({path: $tmp .. "/unhandled.unhandled"}, "NO_DEFAULT")
+  check($missing.mime == "application/x-open-data" and deep_eq($missing.candidates, ["a-terminal", "declared"]) and contains($missing.hint, "application/x-open-data=declared.desktop;"), "no default lists candidates and a setting that will work")
+  check($missing.message == "Declared can open this, but no usable default application is set for application/x-open-data.", "the message names the application that can: " .. $missing.message)
+  fixture("alone.nobody", "data")
+  $alone = file_refusal({path: $tmp .. "/alone.nobody"}, "NO_DEFAULT")
+  check($alone.message == "No installed application can open this (application/x-nobody)." and $alone.mimeapps_line == "application/x-nobody=your-handler.desktop;", "nothing installed declares the type: " .. json_encode($alone))
+  fixture("config/mimeapps.list", "[Removed Associations]\napplication/x-open-data=declared.desktop;\n")
+  $none = file_refusal({path: $tmp .. "/unhandled.unhandled"}, "NO_DEFAULT")
+  check($none.mimeapps_line == "application/x-open-data=your-handler.desktop;", "a removed app is not suggested")
+  check($none.message == "No usable default application is configured for application/x-open-data.", "a removed app is installed, but not named: " .. $none.message)
+  fixture("config/mimeapps.list", "[Added Associations]\napplication/x-open-data=undeclared.desktop;\n")
+  check(file_refusal({path: $tmp .. "/unhandled.unhandled", source: "user"}, "NO_DEFAULT").mimeapps_line == "application/x-open-data=undeclared.desktop;", "an added app is suggested, though it does not declare the type")
+  fixture("config/mimeapps.list", "[Default Applications]\napplication/x-open-data=a-terminal.desktop;\n")
+  file_refusal({path: $tmp .. "/unhandled.unhandled"}, "NO_DEFAULT")
+  $file_rows = call("apps.history", {}).body.rows
+  check(not any($file_rows, fn($r) = contains(["declared", "a-terminal"], $r.data.id)), "declarations and Terminal=true never launched")
+  check(not contains(json_encode($file_rows), $tmp) and not any(["/documents/", "unhandled.unhandled", "/alias", "/unknown", "fake.txt", "program.elf", "windows.", "/missing", "/fifo"], fn($part) = contains(read_file($tmp .. "/log"), $part)), "paths stay out of history and citizen journal")
   -- A WS URL alone does not force mesh: native auto-discovery prefers the
   -- configured Unix socket. Use a separate client with no discoverable socket.
   fixture("remote/node.conf.mix", json_encode({node: "example-remote", noded: {unix_socket: $tmp .. "/remote/absent.sock"}}))
@@ -215,7 +403,10 @@ try
     if type($r.body) == "string" then $r.body = json_parse($r.body) end
     check($r.rc == 10 and $r.body.error == "forbidden", "mesh origin forbidden")
   end
-  print("PASS apps OpenURI resolver, policy, argv, token, origin, hardening and history")
+  $remote_file = json_parse(run_argv_must([$mix, $tmp .. "/remote.mix", json_encode([{verb: "apps.open", body: {path: $path}}])], {clear_env: true, env: $remote}))[0]
+  if type($remote_file.body) == "string" then $remote_file.body = json_parse($remote_file.body) end
+  check($remote_file.rc == 10 and $remote_file.body.error_code == "FORBIDDEN" and $remote_file.body.message != nil and $remote_file.body.hint != nil, "file open from another node is refused")
+  print("PASS apps open resolver, URI and local-file policy, argv, token, origin and history")
 finally
   if $pid != nil and process_alive($pid) then kill($pid, 15) end
   if $bus != nil then $pb.stop($bus) end

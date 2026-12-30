@@ -24,6 +24,15 @@ pub struct BrokerAccount {
     pub gid: u32,
 }
 
+/// A broker unit requirement derived from the caller's own cgroup.
+pub struct BrokerUnit(String);
+
+impl BrokerUnit {
+    pub fn for_current_instance() -> std::io::Result<Option<Self>> {
+        Ok(crate::unit_peer::current_instance(None)?.map(Self))
+    }
+}
+
 /// Kernel credentials captured from the Unix server at connect time.
 /// They are a snapshot, not a claim about the process at a later instant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,6 +69,7 @@ pub struct UnixConnectOptions {
     /// Require this kernel-reported server PID on every Unix connection.
     /// A pin disables TCP endpoint discovery and all TCP fallback.
     pub expected_server_pid: Option<u32>,
+    required_broker_instance: Option<String>,
     /// Opt-in bounded verified command lane (1..=1024). Excess requests receive a uniform refusal; lifecycle notices
     /// use backpressure rather than being dropped.
     /// Individual retained commands are limited to 64 KiB of envelope/body.
@@ -80,6 +90,7 @@ impl UnixConnectOptions {
             require_native_session: false,
             allow_unverified_tcp_fallback: false,
             expected_server_pid: None,
+            required_broker_instance: None,
             incoming_capacity: None,
         }
     }
@@ -87,6 +98,24 @@ impl UnixConnectOptions {
     /// Ordered explicit/config/environment/system candidates, before ping.
     pub fn endpoint_candidates(&self) -> anyhow::Result<Vec<PathBuf>> {
         crate::client_helpers::unix_endpoint_candidates(self)
+    }
+
+    /// Require a live listener in `noded@<own instance>.service` on every
+    /// connect. Disables TCP discovery and fallback when enabled. Returns
+    /// false outside an instanced system service, or an error if procfs
+    /// cannot be read.
+    pub fn require_broker_unit_for_current_instance(&mut self) -> std::io::Result<bool> {
+        self.required_broker_instance = BrokerUnit::for_current_instance()?.map(|unit| unit.0);
+        Ok(self.required_broker_instance.is_some())
+    }
+
+    /// Apply a requirement captured before resolving the broker configuration.
+    pub fn require_broker_unit(&mut self, unit: BrokerUnit) {
+        self.required_broker_instance = Some(unit.0);
+    }
+
+    pub(crate) fn tcp_allowed(&self) -> bool {
+        self.required_broker_instance.is_none()
     }
 
     pub(crate) fn endpoint_is_pinned(&self) -> bool {
@@ -113,6 +142,10 @@ pub enum ConnectError {
         error: Box<ConnectError>,
     },
     ServerPidMismatch,
+    ServerUnit {
+        instance: String,
+        error: std::io::Error,
+    },
     UnsupportedVersion,
     Io(std::io::Error),
     Protocol(anyhow::Error),
@@ -148,6 +181,12 @@ impl std::fmt::Display for ConnectError {
             }
             Self::Io(error) => return write!(f, "Unix endpoint I/O failed: {error}"),
             Self::Protocol(error) => return write!(f, "broker connection setup failed: {error:#}"),
+            Self::ServerUnit { instance, error } => {
+                return write!(
+                    f,
+                    "Unix listener must be in noded@{instance}.service: {error}"
+                );
+            }
             _ => {}
         }
         f.write_str(match self {
@@ -163,6 +202,7 @@ impl std::fmt::Display for ConnectError {
                 "Unix server credentials do not match configured broker account"
             }
             Self::ServerPidMismatch => "Unix server PID is missing or does not match the pin",
+            Self::ServerUnit { .. } => unreachable!(),
             Self::UnsupportedVersion => "broker does not support native-session version 1",
             Self::Io(_) => "Unix endpoint I/O failed",
             Self::Protocol(_) => "broker connection setup failed",
@@ -173,7 +213,7 @@ impl std::error::Error for ConnectError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Endpoint { error, .. } | Self::PeerIdentity { error, .. } => Some(error.as_ref()),
-            Self::Io(error) => Some(error),
+            Self::Io(error) | Self::ServerUnit { error, .. } => Some(error),
             Self::Protocol(error) => Some(error.as_ref()),
             _ => None,
         }
@@ -608,6 +648,7 @@ impl NodedClient {
             Err(unix_error)
                 if !options.require_native_session
                     && !options.endpoint_is_pinned()
+                    && options.tcp_allowed()
                     && options.allow_unverified_tcp_fallback
                     && matches!(unix_error, ConnectError::CandidatesMissing(_)) =>
             {
@@ -648,6 +689,12 @@ async fn connect_verified(
     if verify_path(path, options.broker_account)? != before {
         return Err(ConnectError::EndpointChanged);
     }
+    if let Some(instance) = &options.required_broker_instance {
+        verify_broker_unit(&socket, pid, instance).map_err(|error| ConnectError::ServerUnit {
+            instance: instance.clone(),
+            error,
+        })?;
+    }
     let (ws, _) = tokio_tungstenite::client_async("ws://localhost/ws", socket)
         .await
         .map_err(|error| ConnectError::Protocol(error.into()))?;
@@ -675,6 +722,17 @@ async fn connect_verified(
         session_lock: tokio::sync::Mutex::new(()),
         session_context: tokio::sync::OnceCell::new(),
     })
+}
+
+fn verify_broker_unit(
+    socket: &impl std::os::fd::AsFd,
+    pid: Option<u32>,
+    instance: &str,
+) -> std::io::Result<()> {
+    let pidfd = crate::unit_peer::peer_pidfd(socket)
+        .map_err(|error| std::io::Error::other(format!("SO_PEERPIDFD failed: {error}")))?;
+    let pid = pid.ok_or_else(|| std::io::Error::other("Unix listener has no usable PID"))?;
+    crate::unit_peer::verify_peer_unit(pid, &pidfd, "noded", instance)
 }
 
 fn verified_server_pid(
@@ -760,6 +818,10 @@ pub(crate) fn principal_header_is_unique(wire: &str) -> bool {
     }
     true
 }
+
+#[cfg(test)]
+#[path = "unix_unit_tests.rs"]
+mod unit_tests;
 
 #[cfg(test)]
 mod tests {

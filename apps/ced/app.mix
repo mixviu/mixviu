@@ -5,6 +5,7 @@
 $app_mode=require("../../libraries/viu/mix/app-mode.mix")
   $ced_core=require("core.mix")
   $ced_session=require("session.mix")
+  $ced_light=require("light.mix")
   $ced_bus=require("bus.mix")
   $ced_actions=require("actions.mix")
   $ced_mail=require("mail.mix")
@@ -18,6 +19,7 @@ $state.classified={};$state.notices={};$state.header_dialog=nil;$state.pastes={}
 $state.macro_panel={epoch:0,serial:0,page:"closed",id:nil,filter:"",form:{open:false,title:"",body:"",field:nil,choices:[]}}
 $state.local_theme={mode:$app_mode.load("ced")};$state.info_commands=json_parse(read_file(path_join(dirname(script_path()),"contract.json"))).info_commands
 $state.tab_modes={}
+$state=$ced_light.startup($state,viu_app_dirs("ced")?.cache)
 $state.startup_done=false;$state.placeholder=nil;$state.replace_owed=false
 $state.recovered=[];$state.recovery_open=false;$state.recovery_checked=false;$state.dialog_call=nil;$state.locations={};$state.save_prompts={};$state.notice_at={}
 try $state.launch=$app_launch catch $why $state.launch={app_id:"mix.ced",comp:env("MIX_COMP_SERVICE","comp")} end
@@ -51,7 +53,7 @@ on ced.intent
   elif $a.id=="tabs" then
     if $a.action=="command" then
       if len($state.tabs)>0 then $state=$ced_core.select_tab($state,$state.active) end
-      $state=$ced_actions.do_action($state,$a.value,{}).state
+      $state=$ced_actions.ui_action($state,$a.value,"ui")
     else
       $i=to_number($a.value)
       if $i<0 or floor($i)!=$i or $i>=len($state.tabs) then raise("TAB","Unknown tab") end
@@ -88,6 +90,9 @@ on viu.job.completed
   $job=$completion.tag.owner
   if $state.running[$job.id]!=nil then
     $state.running=delete($state.running,$job.id)
+    if contains(["light-apply","light-import"],$job.kind) then
+      $state=$ced_light.completed($state,$job,$completion)
+    end
     $state=$ced_mail.mail_completed($state,$job,$completion)
     if contains(["show","diagnostics"],$job.kind) and $job.payload.call!=nil then $state=$ced_bus.finish_call($state,$job.payload.call,$completion.rc,$completion.body) end
     if $job.kind=="macro-panel" and $completion.rc==0 then $state.macro_panel=$completion.body end
@@ -148,7 +153,9 @@ on viu.job.completed
         -- A document whose file is gone is tried again every 30 s, because the
         -- file may come back. Its warning is kept with the document, never in
         -- the shared status, where it would replace a newer message.
-        if $job.kind=="reattach" then $state.reattach_told[$job.payload.document]=$words
+        if $job.kind=="reattach" then
+          $state.reattach_told[$job.payload.document]=$words;$state.reattach_wait[$job.payload.document]=true
+          viu_timer($job.payload.document..":reattach",30000,{kind:"reattach",document:$job.payload.document})
         else $state.status=$words;$state.status_failure=$job.kind end
       end
       if $job.kind=="preview" then $state.preview_requested=delete($state.preview_requested,$job.payload.document) end
@@ -168,7 +175,6 @@ on viu.job.completed
           if $w.kind=="close" and $w.tab==to_number($job.payload.document) then $state=$ced_bus.finish_call($state,$token,10,{error_code:"CONFLICT",message:$body.message ?? "Close refused",reason:if $dirty then "dirty" else "refused" end}) end
         end
       end
-      if $job.kind=="reattach" then $state.reattach_wait[$job.payload.document]=true;viu_timer($job.payload.document..":reattach",30000,{kind:"reattach",document:$job.payload.document}) end
     end
     $state=$ced_core.pump($ced_core.startup_placeholder($state));$ced_core.publish_ced($state)
   end
@@ -199,7 +205,7 @@ on bus.connected
   if not $state.session_loaded and not any(concat($state.queue,values($state.running)),fn($j)=$j.kind=="session-load") then $state=$ced_core.queue_job($state,"session-load",{}) end
   subscribe("edit.changed")
   subscribe("files.chosen")
-  subscribe("noded.props.changed")
+  -- The frame's scoped follower subscribes to noded.props.changed on this connection.
   $state=$ced_session.request_probe($state)
   for $t in $state.tabs $v=viu_document("suspect",$t.document,{}) end
   $state=$ced_core.pump($state);$ced_core.publish_ced($state)
@@ -248,7 +254,9 @@ end
 on viu.session
   $state.keys=$event.args.keymap ?? $state.keys
   $state.look.appearance=$event.args.appearance;if $state.local_theme.mode!=nil then $state.look.appearance.mode=$state.local_theme.mode end;$state.look.revision=$event.args.state.revision
-  if not $event.args.state.lost then $state.look.values=$event.args.state.values end
+  $state=$ced_light.accepted($state,$event.args.state)
+  if len($state.queue)>0 then $state=$ced_core.pump($state)
+  else $state=$ced_session.session_changed($state) end
   $ced_core.publish_ced($state)
 end
 
@@ -263,6 +271,7 @@ on viu.call.cancelled
   end
 end
 on bus.disconnected
+  $state.light_scope=nil;$state.import_sent=nil
   if $state.chooser!=nil then $state=$chooser.clear($state) end
   $state=$chooser.clear_failure($state)
   $state=$ced_bus.close_call_dialog($state,$state.dialog_call?.token)

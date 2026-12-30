@@ -1,0 +1,62 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+include "chat-group-fixture.mix"
+$chat=require("chat.mix")
+$scene=require("chat-scene.mix")
+$s=$chat.new()
+fn apply_chat($e)
+  global $s
+  $out=$chat.update_pane($s,$e,0)
+  $s=$out.state
+  return $out.effects
+end
+fn current_job()
+  return $s.panes[$s.active].running
+end
+fn reply_to($job,$body)
+  return apply_chat({kind:"answer",ticket:$job.ticket,slot:$job.slot,result:{rc:0,body:$body}})
+end
+apply_chat({kind:"open",account:"local",chatId:"g"})
+reply_to(current_job(),{list:[$group]})
+reply_to(current_job(),page_of([$mine]))
+for $n in [3,4]
+  $id="my-"..to_string($n)
+  apply_chat({kind:"submit",text:"Hi",lineId:$id})
+  $job=current_job()
+  equal($job!=nil,true)
+  equal($job.args,{text:"Hi",lineId:$id,id:"g"})
+  $body={chatId:"g",seq:$n,id:$id,lineId:$id,state:"waiting"}
+  equal(map(reply_to($job,$body),fn($e)=$e.kind),["publish"])
+  $before=$s
+  equal(reply_to($job,$body),[])
+  equal($s,$before)
+end
+equal(len(filter($scene.model($s).lines.initial,fn($r)=starts_with($r.id,"who:mine:"))),3)
+apply_chat({kind:"event",account:"local",chatId:"g",what:"state",seq:2})
+$job=current_job()
+equal($job.args.seqs,[2])
+reply_to($job,{chatId:"g",pages:[page_of([merge($mine,{state:"delivered",copies:{of:2,delivered:2,missing:[]}})])]})
+equal($s.panes[$s.active].lines[0].copies.delivered,2)
+-- maild’s receipt has no count. The live event reads the whole line, though the
+-- pane already has it, and that brings the count and who is missing.
+fn status_of($id)
+  return filter($scene.model($s).lines.initial,fn($r)=$r.id=="who:mine:"..$id)[0].text
+end
+apply_chat({kind:"submit",text:"Count",lineId:"count"})
+reply_to(current_job(),{chatId:"g",seq:5,id:"count",lineId:"count",state:"delivered"})
+equal(status_of("count"),"You · Delivered")
+apply_chat({kind:"event",account:"local",chatId:"g",what:"state",seq:5})
+$job=current_job()
+equal($job.args.seqs,[5])
+$full=merge($mine,{seq:5,id:"count",lineId:"count",text:"Count",state:"waiting"})
+reply_to($job,{chatId:"g",pages:[merge(page_of([$full]),{lastSeq:5})]})
+equal(status_of("count"),"You · Delivered to 1 of 2 · waiting for Bob")
+
+apply_chat({kind:"event",account:"local",chatId:"g",what:"chat"})
+$job=current_job()
+apply_chat({kind:"close"})
+$before=$s
+equal(reply_to($job,{chatId:"g",pages:[],meta:{list:[]}}),[])
+equal($s,$before)
+print("Several waiting lines, one event read, late and duplicate replies pass")

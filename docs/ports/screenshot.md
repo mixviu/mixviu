@@ -27,7 +27,9 @@ clipboard, macros and deferred Bus replies. Intra-app traffic stays in process.
 
 Launch: `mix apps/screenshot/launch.mix [OPTIONS] [IMAGE]`. The generic host
 also accepts `viu run apps/screenshot [COMPOSITOR_SERVICE [SAVE_FOLDER
-[RAW_FOLDER]]]` for isolated tests.
+[RAW_FOLDER]]]` for isolated tests, and the forms `bin/screenshot` passes on:
+`--capture MODE [--window ID:GENERATION]`, or an image. An image whose name could be
+a compositor's is given as `./name`.
 
 | Gold feature | Closure evidence |
 | --- | --- |

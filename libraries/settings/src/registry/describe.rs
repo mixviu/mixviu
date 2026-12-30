@@ -21,6 +21,17 @@ fn kind_fields(kind: &Kind, out: &mut Map<String, Value>) {
         out.insert(k.into(), v);
     };
     match *kind {
+        Kind::ScoutCheck => {
+            put("kind", "scout_check".into());
+            put(
+                "fields",
+                json!({
+                    "kind":"match",
+                    "read":{"verb":"command","params":"object"},
+                    "when":{"min_items":1,"max_items":8,"ops":super::scouts::OPS}
+                }),
+            );
+        }
         Kind::Bool => put("kind", "bool".into()),
         Kind::Int { min, max, step } => {
             put("kind", "int".into());
@@ -105,6 +116,7 @@ fn kind_fields(kind: &Kind, out: &mut Map<String, Value>) {
         }
         Kind::WindowRule => put("kind", "window_rule".into()),
         Kind::AppDomain => put("kind", "domain".into()),
+        Kind::ImportMarker => put("kind", "import_marker".into()),
         Kind::Tunable => {
             put("kind", "tunable".into());
             put("catalogue", "tunables".into());

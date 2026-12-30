@@ -22,4 +22,5 @@ pub mod resize {
 
 pub mod interactive;
 pub mod move_;
+pub mod paired;
 pub mod resize_impl;

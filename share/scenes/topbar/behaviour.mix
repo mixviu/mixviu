@@ -109,34 +109,9 @@ $LAUNCH_WAIT_S = 30
 $NOTICE_S = 30
 
 $state = {ready: false, clock_armed: false, ticking: false, themed: {"start-here": "brand:cyclops", "start-here-kde": ""}, icon_due: true, icon_owed: 3, inventory_owed: 0, icon_asks: 0,
-  waiting: {}, arrivals: 0, hosts: {}, armed: nil, armed_at: 0,
+  waiting: {}, arrivals: 0, armed: nil, armed_at: 0,
   notice: {}, bus_activity: {}, clock: $r.CLOCK, gap: false, event_reads: 0, reading: 0,
   updating: false, draw_due: false, inventory_due: false, setting_due: false}
-
--- Topbar lifetime: application policy, not a settingsd top-record revival.
--- Restore once per output/host incarnation, only after our page is seated.
--- Later user hides/docks in the same host lifetime are left alone.
-fn restore_default($snapshot, $call)
-  if type($snapshot) != "map" or type($snapshot.panels) != "map" or type($snapshot.panels.top) != "map" then return end
-  $output = $snapshot.output
-  $generation = $snapshot.generation
-  $top = $snapshot.panels.top
-  if type($output) != "string" or type($generation) != "string" or $generation == "" then return end
-  if $state.hosts[$output] == $generation or $top.page != "scene-" .. $ctx.name then return end
-  if $top.mode == "hidden" then
-    $out = $call($ctx.host, "shell.panel.pin", {edge:"top", output:$output})
-    if not $out.ok then
-      eprint("topbar default visibility refused: " .. json_encode($out.value))
-      return
-    end
-  end
-  $state.hosts[$output] = $generation
-end
-
-fn restore_initial()
-  $out = $r.call($ctx.host, "shell.panel.state", {edge:"top"})
-  if $out.ok then restore_default($out.value, fn($t,$c,$a)=$r.call($t,$c,$a)) end
-end
 
 -- This desk's identity: $MIX_ETC/desk.env, written by the desk installer with
 -- DESK=name and VT=number. Never infer it from hostname or foreground VT.
@@ -504,11 +479,6 @@ on scenes.changed
   end
 end
 
-on "shell.panel.changed"
-  if $event.headers.topic != $ctx.host .. ".panel.changed" then return end
-  restore_default($event.args ?? {}, fn($t,$c,$a)=$r.call($t,$c,$a))
-end
-
 on props.changed
   if $event.headers.topic != $NODED .. ".props.changed" then return end
   $a = $r.event_args($event)
@@ -547,7 +517,6 @@ on bus.connected
   $state.ready = $ready.ok
   sync_popup_inventory()
   push_model()
-  restore_initial()
 end
 
 on "settingsd.desktop.keys.default.time"
@@ -613,7 +582,6 @@ end
 subscribe($APPS .. ".changed")
 subscribe($r.scenes_topic($ctx))
 subscribe($NODED .. ".props.changed")
-subscribe($ctx.host .. ".panel.changed")
 subscribe($r.CLOCK_TOPIC)
 read_bus_activity()
 read_setting()
@@ -623,6 +591,5 @@ $state.ready = $ready.ok
 if $state.ready then
   sync_popup_inventory()
   push_model()
-  restore_initial()
 end
 start_clock()

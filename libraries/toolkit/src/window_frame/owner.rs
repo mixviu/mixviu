@@ -84,7 +84,8 @@ impl FollowerOwner {
             let changed = d.get_temp::<WindowFrameState>(key).unwrap_or_default() != corners;
             d.insert_temp(key, corners);
             d.insert_temp(hidden, hide);
-            !hide && (was_hidden || changed)
+            let shown = crate::decorations::set_window_hidden(d, self.viewport, decision.hidden);
+            !hide && (was_hidden || changed || shown)
         });
         if repaint {
             // A zero delay also asks for a settling frame. One pass can
@@ -384,6 +385,25 @@ pub(super) fn install_hook(ctx: &egui::Context) {
 }
 
 fn bind(
+    ctx: &egui::Context,
+    viewport: egui::ViewportId,
+    window: RawWindowHandle,
+    display: RawDisplayHandle,
+) -> Option<Box<dyn Send + Sync>> {
+    #[cfg(feature = "layer")]
+    {
+        // SAFETY: the painter drops this guard before the wgpu surface.
+        let files = unsafe { crate::file_drag::register_surface(ctx, viewport, window, display) }?;
+        Some(Box::new((
+            files,
+            follow_window(ctx, viewport, window, display),
+        )))
+    }
+    #[cfg(not(feature = "layer"))]
+    follow_window(ctx, viewport, window, display)
+}
+
+fn follow_window(
     ctx: &egui::Context,
     viewport: egui::ViewportId,
     window: RawWindowHandle,
@@ -1433,15 +1453,36 @@ mod tests {
             square: false,
             hidden: true,
         };
+        assert!(!crate::decorations::window_hidden(&ctx));
         owner.publish(hide);
         assert!(!suspended());
+        assert!(
+            crate::decorations::window_hidden(&ctx),
+            "known without the opt-in, which only decides about painting"
+        );
+        assert_eq!(crate::decorations::times_shown(&ctx), 0);
+        // Shown again without the opt-in: an app that rests needs a pass.
+        for _ in 0..12 {
+            ctx.run_ui(egui::RawInput::default(), |_| {})
+                .drop_without_applying_deltas();
+        }
+        assert!(!ctx.has_requested_repaint());
+        owner.publish(Decision {
+            hidden: false,
+            ..hide
+        });
+        assert!(ctx.has_requested_repaint());
+        assert_eq!(crate::decorations::times_shown(&ctx), 1);
+        owner.publish(hide);
         crate::decorations::follow_occlusion(&ctx);
         owner.publish(hide);
         assert!(suspended());
         owner.publish(Decision::default());
         assert!(!suspended());
+        assert!(!crate::decorations::window_hidden(&ctx));
         owner.publish(hide);
         drop(owner);
         assert!(!suspended());
+        assert!(!crate::decorations::window_hidden(&ctx));
     }
 }

@@ -248,7 +248,8 @@ pub fn release_human(state: &mut dispatcher::state::Dispatch, comp: &mut super::
             } else if !tablet_pointer_buttons.contains(&button) {
                 comp.blank.swallowed.insert(Hold::Button(button));
             }
-            pointer.button(
+            crate::seat::send_button(
+                &pointer,
                 state,
                 &ButtonEvent {
                     serial: SERIAL_COUNTER.next_serial(),

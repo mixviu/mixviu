@@ -4,9 +4,8 @@ $s=require("lib/sound.mix")
 -- The shipped shared scene library is the volume-lab audio parser.
 $audio=require(mix_path("share").."/scenes/lib/audio.mix")
 $runtime=env("PIPEWIRE_RUNTIME_DIR",env("XDG_RUNTIME_DIR",""))
-$node=load_data(mix_path("etc").."/node.conf.mix")
-$binding={instance:$node.node,profile:"default"}
-$values={};$seen=nil;$connected=false
+$binding=$s.binding(env("MIX_SETTINGS_INSTANCE",""),hostname())
+$values={};$seen=nil;$connected=false;$refused=false
 $watch=nil;$watch_from=0;$unavailable=false;$retry=$s.retry_none()
 $preferred=nil
 -- What to say in the next sound.changed, and whether its wait is running.
@@ -69,10 +68,17 @@ fn follow()
   return false
 end
 fn reconcile()
-  global $values, $seen
+  global $values, $seen, $refused
   try
     send "settingsd" "settings.get" body={binding:$binding,prefix:"sound"} timeout=3
-    if $rc!=0 or type($reply.values)!="map" then return false end
+    if $rc!=0 or type($reply.values)!="map" then
+      -- Said once: a retry comes every minute.
+      $first=not $refused;$refused=true
+      $status=if type($reply)=="map" then to_string($reply.status ?? "") else "" end
+      if $first then eprint("sound: settingsd gave no settings for "..json_encode($binding.instance)..": rc "..to_string($rc).." "..$status) end
+      return false
+    end
+    $refused=false
     $values=$reply.values;$seen=$reply
     return follow()
   catch $m
@@ -127,6 +133,15 @@ on bus.disconnected
 end
 on settingsd.desktop.keys.default.sound
   if $s.accept($event.headers ?? {},$event.args,$binding,$seen) then start(true) end
+end
+$gap_pending=false
+on bus.gap async
+  if $event.headers.topic=="settingsd.desktop.keys.default.sound" then $gap_pending=true end
+end
+on bus.gap
+  if not $gap_pending then return end
+  $gap_pending=false
+  reconcile()
 end
 on audio.changed
   if len(keys($event.headers ?? {}))!=0 then return end

@@ -40,6 +40,134 @@ fn request(authority: &Authority, id: &str, mode: &str) -> ApplyRequest {
     }
 }
 
+const EDGE: &str = "shell.edges.top.mode";
+const LIGHT: &str = "ced.editor.light";
+
+fn pilot_request(key: &str) -> import::ImportRequest {
+    let (group, source, value) = match key {
+        EDGE => ("panel_modes", "scenes.modes", json!("pinned")),
+        LIGHT => ("ced_light", "ced.session", json!(true)),
+        _ => unreachable!(),
+    };
+    let mut seed = import::ImportRequest {
+        binding: binding(),
+        group: group.into(),
+        source: source.into(),
+        changes: BTreeMap::from([(key.into(), value)]),
+        seed_ambiguous: Default::default(),
+        copy_to_profile: false,
+    };
+    if key == LIGHT {
+        seed.seed_ambiguous.insert(key.into());
+    }
+    seed
+}
+
+#[test]
+fn oversized_import_names_leave_the_store_unchanged_and_allow_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = authority(dir.path());
+    let primary = dir.path().join("desktop.conf.mix");
+    let before = std::fs::read(&primary).unwrap();
+    let long = "x".repeat(registry::MAX_KEY_BYTES + 1);
+    let mut group = pilot_request(EDGE);
+    group.group = "x".repeat(65);
+    let mut source = pilot_request(EDGE);
+    source.source = long.clone();
+    let mut batch = pilot_request(EDGE);
+    batch.changes = (0..registry::MAX_BATCH)
+        .map(|i| (format!("{long}{i}"), json!("hidden")))
+        .collect();
+    for (input, limit) in [(batch, "274"), (source, "274"), (group, "64")] {
+        let error = state.import(input).unwrap_err();
+        assert_eq!(error["status"], "validation_failed");
+        assert!(error["hint"].as_str().unwrap().contains(limit));
+        assert!(state.accepted.values.is_empty());
+        assert_eq!(std::fs::read(&primary).unwrap(), before);
+    }
+    let result = state.import(pilot_request(EDGE)).unwrap();
+    assert_eq!(result["marker"]["imported"], json!([EDGE]));
+}
+
+#[test]
+fn oversized_reset_selector_cannot_become_a_claim() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = authority(dir.path());
+    let mut reset = request(&state, "long-reset", "dark");
+    reset.changes.clear();
+    let segment = "a".repeat(registry::MAX_KEY_BYTES);
+    reset.reset = vec!["ced.*".into(), format!("shell.edges.{segment}.*")];
+    let error = state.apply(reset).unwrap_err();
+    assert_eq!(error["status"], "validation_failed");
+    assert!(error["hint"].as_str().unwrap().contains("274"));
+    assert!(state.accepted.values.is_empty());
+}
+
+#[test]
+fn pilot_imports_only_accept_their_source_and_replay_the_first_seed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = authority(dir.path());
+    for key in [EDGE, LIGHT] {
+        let mut wrong = pilot_request(key);
+        wrong.source = "other".into();
+        let error = state.import(wrong).unwrap_err();
+        assert_eq!(error["status"], "validation_failed");
+        let first = state.import(pilot_request(key)).unwrap();
+        assert_eq!(first["marker"]["imported"], json!([key]));
+        let mut retry = pilot_request(key);
+        assert_eq!(state.accepted.values[key], retry.changes[key]);
+        retry.changes.clear();
+        retry.seed_ambiguous.clear();
+        assert_eq!(state.import(retry).unwrap(), first);
+    }
+}
+
+#[test]
+fn pilot_imports_keep_choices_defaults_and_resets_after_reopen() {
+    for (changes, reset) in [
+        (json!({(EDGE):"hidden", (LIGHT):true}), vec![]),
+        (json!({(EDGE):null, (LIGHT):false}), vec![]),
+        (json!({}), vec![EDGE, LIGHT]),
+        (json!({}), vec!["shell.*", "ced.*"]),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = authority(dir.path());
+        let mut edit = request(&state, "before-import", "dark");
+        edit.changes = serde_json::from_value(changes).unwrap();
+        edit.reset = reset.into_iter().map(String::from).collect();
+        state.apply(edit).unwrap();
+        drop(state);
+
+        let (store, accepted) = Store::open(dir.path(), &binding()).unwrap();
+        let mut state = Authority::new(store, accepted).unwrap();
+        for key in [EDGE, LIGHT] {
+            let mut seed = pilot_request(key);
+            let pending = format!("state.imported.{}", seed.group);
+            assert_eq!(state.accepted.values[&pending]["state"], "pending");
+            let before = state.accepted.values.get(key).cloned();
+            if key == LIGHT && before.is_some() {
+                seed.changes.insert(key.into(), json!(false));
+            }
+            let result = state.import(seed).unwrap();
+            assert_eq!(result["marker"]["kept"], json!([key]));
+            assert_eq!(state.accepted.values.get(key), before.as_ref());
+        }
+    }
+}
+
+#[test]
+fn pilot_ced_light_requires_explicit_opt_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = authority(dir.path());
+    let mut seed = pilot_request(LIGHT);
+    seed.seed_ambiguous.clear();
+    let result = state.import(seed).unwrap();
+    let refusal = &result["marker"]["refused"][LIGHT];
+    assert_eq!(refusal["code"], "ambiguous_requires_opt_in");
+    assert!(refusal["hint"].as_str().unwrap().contains("seed_ambiguous"));
+    assert!(!state.accepted.values.contains_key(LIGHT));
+}
+
 #[test]
 fn unused_design_context_is_refused_before_profile_write() {
     let dir = tempfile::tempdir().unwrap();

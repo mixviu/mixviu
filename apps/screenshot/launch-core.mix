@@ -56,3 +56,28 @@ fn parse_cli($args)
   $out.service=$out.service ?? service_name($out.comp,$out.headless)
   return $out
 end
+-- Each compositor has its own window, under its own service name.
+fn host_options($comp)
+  return ["--host-options",json_encode({service:service_name($comp,false)})]
+end
+-- viu's launch plan for a command line: the app's own arguments, and what a copy
+-- that is already open is asked to do instead. launch.mix and the tests pass the
+-- app's own arguments, which start with a compositor name; those go through, so an
+-- image whose name looks like one is given as ./name.
+-- viu takes --comp out before this runs and says which compositor it is.
+fn plan($args,$comp)
+  if $args[0]=="--host-options" then return {args:$args} end
+  $own=if $args[0]=="--" then slice($args,1) else $args end
+  if valid_service($own[0]) then return {args:concat(host_options($own[0]),$own)} end
+  $a=parse_cli(concat(["--comp",$comp],$args))
+  if $a.headless or $a.debug!=nil then raise("ARGUMENT","--headless and --debug go to apps/screenshot/launch.mix") end
+  if $a.path!=nil and $a.capture!=nil then raise("ARGUMENT","open an image or take a picture, not both") end
+  $calls=[]
+  if $a.path!=nil then push($calls,{command:"screenshot.open",body:{path:$a.path}}) end
+  if $a.capture!=nil then
+    $take={mode:$a.capture,comp:$comp}
+    if $a.window!=nil then $take.window=$a.window end
+    push($calls,{command:"screenshot.take",body:$take})
+  else push($calls,{command:"screenshot.show",body:{}}) end
+  return {args:concat(host_options($comp),[$comp,"--launch",json_encode({path:$a.path,capture:$a.capture,window:$a.window})]),activation:$calls}
+end

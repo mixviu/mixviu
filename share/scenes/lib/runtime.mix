@@ -11,6 +11,16 @@ fn scene_context($default_name)
     loader: env("SCENES_SERVICE", "scenes"), host: env("SCENE_HOST", "shell")}
 end
 
+-- Only a directed event from the local scene host can report desk input.
+-- A caller-supplied body or a direct Bus press cannot do so.
+fn scene_input($ctx, $event)
+  $h = $event.headers ?? {}
+  if $h.broker_origin == "local" and $h.from == $ctx.host and $h.topic == nil then
+    return $h.viu_input ?? "unknown"
+  end
+  return "bus"
+end
+
 fn failure($code, $message)
   return {ok: false, rc: 10, value: {error_code: $code, message: $message}}
 end
@@ -27,6 +37,9 @@ fn call($target, $command, $args)
     end
   end
   if $code != 0 then
+    if $command == "notify.action" and type($body) == "map" and $body.error_code == "HUMAN_ONLY" then
+      eprint(serve_name() .. ": HUMAN_ONLY " .. $body.message .. ". " .. $body.hint)
+    end
     return {ok: false, rc: $code < 0 ? 20 : 21,
       absent: $code == 10 and type($body) == "string" and
         contains(["Service '" .. $target .. "' not found", "Service '" .. $target .. "' disconnected"], $body), value: {
@@ -112,10 +125,28 @@ fn clock_minute($read)
   end
 end
 
--- Whether a props.changed delivery says that $name has just registered.
+-- Whether a props.changed delivery says that $name has just registered: it
+-- is in `new` and was not in `old`, or noded's `reregistered` lists it, so
+-- it registered again inside noded's cap and both lists hold it. Without
+-- the field (an older noded), or when it is not a list, it reads as before.
 fn arrived($a, $name)
   if $a.path != "services.registered" or type($a.new) != "list" then return false end
-  return contains($a.new, $name) and not contains(type($a.old) == "list" ? $a.old : [], $name)
+  $again = type($a.reregistered) == "list" ? $a.reregistered : []
+  return contains($a.new, $name) and (contains($again, $name) or not contains(type($a.old) == "list" ? $a.old : [], $name))
+end
+
+-- The async entry records demand. The plain entry takes it under the
+-- writer lock, so recovery stays serial with the ordinary event handlers.
+fn mark_gap($read)
+  global $gap_reads
+  $gap_reads[$read] = true
+end
+
+fn take_gaps()
+  global $gap_reads
+  $pending = $gap_reads
+  $gap_reads = {}
+  return $pending
 end
 
 fn respond($outcome)

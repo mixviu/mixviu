@@ -110,6 +110,7 @@ struct Card {
     beside: bool,
     fit: Option<Fit>,
     natural_height: u32,
+    controls_height: u32,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -141,11 +142,11 @@ impl Card {
             zoom: ctx.zoom_factor(),
             look_revision: state.look_revision,
         };
-        let height = if let Some(height) = last
+        if let Some(card) = last
             .filter(|card| card.fit == Some(fit) && card.content.revision == self.content.revision)
-            .map(|card| card.natural_height)
         {
-            height
+            self.natural_height = card.natural_height;
+            self.controls_height = card.controls_height;
         } else {
             let mut view = SceneUi::new(self.content.clone());
             if let Some(look) = &state.look {
@@ -162,27 +163,37 @@ impl Card {
                 .entry(egui::ViewportId::ROOT)
                 .or_default()
                 .native_pixels_per_point = Some(fit.scale);
-            let mut height = 0.0;
             measure
                 .run_ui(input, |_| {
-                    height = view.fit_height(&measure, fit.width as f32 / fit.zoom);
+                    let layout = view.fit_layout(&measure, fit.width as f32 / fit.zoom);
+                    let height = |id: &str| layout.nodes.get(id).map_or(0., egui::Rect::height);
+                    let full = height("root");
+                    self.natural_height = (full * fit.zoom).ceil().max(1.) as u32;
+                    if layout.nodes.contains_key("t_actions") {
+                        self.controls_height = ((full - height("t_text")) * fit.zoom).ceil() as u32;
+                    }
                 })
                 .drop_without_applying_deltas();
-            (height * fit.zoom).ceil().max(1.0) as u32
-        };
-        self.fit = Some(fit);
-        self.natural_height = height;
-        if self.is_capped()
-            && let Some(text) = Arc::make_mut(&mut self.content)
-                .tree
-                .nodes
-                .get_mut("t_text")
-        {
-            // Keep the controls visible when the output or authored cap
-            // cannot fit the whole card. Only then reserve a scroll gutter.
-            text.ports.insert("scroll".into(), Value::Bool(true));
         }
-        self.size.1 = self.size.1.min(height);
+        self.fit = Some(fit);
+        self.size.1 = self.size.1.min(self.natural_height);
+        if let Some(id) = self.scroll_target()
+            && let Some(node) = Arc::make_mut(&mut self.content).tree.nodes.get_mut(id)
+        {
+            node.ports.insert("scroll".into(), Value::Bool(true));
+        }
+    }
+
+    // Keep the actions pinned while they fit. If even an empty text area
+    // leaves no room for them, let the whole card scroll to the last action.
+    fn scroll_target(&self) -> Option<&'static str> {
+        if !self.is_capped() {
+            None
+        } else if self.controls_height >= self.size.1 {
+            Some("card")
+        } else {
+            Some("t_text")
+        }
     }
 
     fn is_capped(&self) -> bool {
@@ -229,8 +240,9 @@ fn notes_geometry(
         length("nh", "max_height")?,
         length("root", "gap")?,
     );
-    let snap =
-        State::fresh_panel(&state.preferences, "right", state.output_geometry(output)).snapshot();
+    let snap = state
+        .fresh_panel("right", state.output_geometry(output))
+        .snapshot();
     let mut margin = state
         .panel_layout_for(output, edges::Edge::Right, &snap, true, true)
         .margin;
@@ -326,6 +338,7 @@ fn content(state: &State, output: &str) -> Option<Card> {
         beside: beside.is_some(),
         fit: None,
         natural_height: 0,
+        controls_height: 0,
     })
 }
 
@@ -338,10 +351,12 @@ struct Handover {
     input_passthrough: bool,
 }
 
+type ToastView = (String, SceneUi, u64, Option<&'static str>);
+
 struct ToastProgram {
     state: Shared,
     send: tokio::sync::mpsc::UnboundedSender<Outgoing>,
-    views: BTreeMap<String, (String, SceneUi, u64, bool)>,
+    views: BTreeMap<String, ToastView>,
     handovers: BTreeMap<String, Handover>,
 }
 impl LayerProgram for ToastProgram {
@@ -510,7 +525,7 @@ impl LayerProgram for ToastProgram {
                     .is_some_and(|entry| entry.revision() == card.content.revision);
             (state.look.clone(), state.look_revision, interactive)
         };
-        let capped = card.is_capped();
+        let scroll = card.scroll_target();
         let Card {
             name,
             content,
@@ -521,16 +536,16 @@ impl LayerProgram for ToastProgram {
         let entry = self.views.entry(output.clone()).or_insert_with(|| {
             let mut view = SceneUi::new(content.clone());
             view.setup(ui.ctx());
-            (name.clone(), view, u64::MAX, capped)
+            (name.clone(), view, u64::MAX, scroll)
         });
         if entry.0 != name {
             let mut view = SceneUi::new(content.clone());
             view.setup(ui.ctx());
-            *entry = (name.clone(), view, u64::MAX, capped);
+            *entry = (name.clone(), view, u64::MAX, scroll);
         }
-        if entry.1.revision() != content.revision || entry.3 != capped {
+        if entry.1.revision() != content.revision || entry.3 != scroll {
             entry.1.update(SceneMessage::Replace(content));
-            entry.3 = capped;
+            entry.3 = scroll;
         }
         if entry.2 != look_revision {
             if let Some(look) = look {
@@ -571,9 +586,7 @@ impl LayerProgram for ToastProgram {
         for message in messages.into_iter().filter(|_| interactive) {
             if let Some((to, command, mut body)) = view::event_of(&message) {
                 stamp_output(&mut body, &self.state.lock().unwrap(), &output);
-                let _ = self
-                    .send
-                    .send(Outgoing::Fire(to.into(), command.into(), body));
+                let _ = self.send.send(scene_input(ui.ctx(), to, command, body));
             }
             entry.1.update(message);
         }
@@ -666,6 +679,17 @@ pub(super) mod tests {
         SOURCE.replace(old, &format!("model: {model}"))
     }
 
+    /// The Notifications scene with its model line replaced, whatever fields
+    /// that line has.
+    fn notes_source(model: &Value) -> String {
+        let source = include_str!("../../../../share/scenes/notes/scene.mix");
+        let old = source
+            .lines()
+            .find(|line| line.starts_with("model:"))
+            .unwrap();
+        source.replace(old, &format!("model: {model}"))
+    }
+
     pub(super) fn load(state: &mut State, source: &str) {
         let result = state.store.dispatch(
             SceneCommand::Load,
@@ -702,10 +726,7 @@ pub(super) mod tests {
     }
 
     pub(in crate::runtime) fn load_handover(state: &mut State, row_id: Value) {
-        let notes = include_str!("../../../../share/scenes/notes/scene.mix").replace(
-            "model: {\"count\":0,\"empty\":true,\"rows\":[],\"older\":false,\"newer\":false}",
-            &format!("model: {}", json!({"rows":[{"id":row_id}]})),
-        );
+        let notes = notes_source(&json!({"rows":[{"id":row_id}],"place":""}));
         load(state, &notes);
         show_question(state, 7);
     }
@@ -734,6 +755,71 @@ pub(super) mod tests {
             scale: 1.0,
         };
         (program, ctx, info)
+    }
+
+    #[tokio::test]
+    async fn toast_key_activation_reaches_the_scene_with_its_input_header() {
+        let (mut program, ctx, mut info) = handover_fixture();
+        let (send, outgoing) = tokio::sync::mpsc::unbounded_channel();
+        program.send = send;
+        program.setup(&ctx);
+        toolkit::drive::install(&ctx, "shell");
+        (info.width, info.height) = program.presentation(&ctx, &info).size.unwrap();
+        let size = egui::vec2(info.width as f32, info.height as f32);
+        let draw = |program: &mut ToastProgram, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                events,
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| program.show(ui, &info))
+                .drop_without_applying_deltas();
+            let _answers = toolkit::drive::logic(&ctx);
+        };
+        for _ in 0..3 {
+            draw(&mut program, vec![]);
+        }
+        let layout = program.views["test"].1.layout();
+        let button = layout.placed.iter().find(|item| item.id == "b0").unwrap();
+        let focus = egui::Id::unique(("scene-node", &button.key));
+        ctx.memory_mut(|m| m.request_focus(focus));
+        let enter = egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        draw(&mut program, vec![enter]);
+        ctx.memory_mut(|m| m.request_focus(focus));
+        let key = json!({"key": "Space"});
+        assert!(toolkit::drive::request(&ctx, 1, "ui.key", &key).is_none());
+        for _ in 0..6 {
+            draw(&mut program, vec![]);
+        }
+
+        // Drain after the input passes. Check what the behaviour actually gets.
+        let broker = test_broker::Broker::start();
+        let _settings = idle_bus::Service::start(&broker, "settingsd").await;
+        let _comp = idle_bus::Service::start(&broker, "comp").await;
+        let (_scene, mut events, listener) = idle_bus::native(&broker, "scene-toast").await;
+        let (client, incoming, forward) = idle_bus::native(&broker, "shell").await;
+        let task = tokio::spawn(worker_connected(
+            client,
+            "shell".into(),
+            "comp".into(),
+            Arc::new(Mutex::new(State::new())),
+            outgoing,
+            incoming,
+        ));
+        for input in ["physical", "bus"] {
+            let event = idle_bus::ready("toast", events.recv()).await.unwrap();
+            assert_eq!(event.command, "toast.press0");
+            assert_eq!(event.header("viu_input"), Some(input));
+        }
+        task.abort();
+        forward.abort();
+        listener.abort();
     }
 
     fn open_notes(state: &mut State) {
@@ -1109,14 +1195,11 @@ pub(super) mod tests {
         let look = Arc::new(look);
         state.look = Some(look.clone());
         let model = json!({
-            "count":1, "empty":false, "older":false, "newer":false,
+            "count":1, "empty":false, "older":false, "newer":false, "place":"",
             "rows":[{"id":"1","cells":["Dev ship","Restart?",body],
                      "labels":["Restart now","Cancel","",""],"shown":[true,true,false,false]}],
         });
-        let source = include_str!("../../../../share/scenes/notes/scene.mix").replace(
-            "model: {\"count\":0,\"empty\":true,\"rows\":[],\"older\":false,\"newer\":false}",
-            &format!("model: {model}"),
-        );
+        let source = notes_source(&model);
         load(&mut state, &source);
         load(&mut state, &self::source(body, true));
         state

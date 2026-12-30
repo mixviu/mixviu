@@ -82,6 +82,11 @@ path and forward to `files.choose`, served by `dopus --choose-service` on
 the native Bus. rfd and other portal clients find the interface through the
 Desktop object's D-Bus introspection and `version` property.
 
+`apps@.service` starts every app with the session's `DBUS_SESSION_BUS_ADDRESS`,
+which libdbus clients need to reach portald, and with
+`QT_QPA_PLATFORMTHEME=xdgdesktopportal`, which sends Qt file dialogs here. A
+toolkit that draws its own dialog without asking the portal is out of reach.
+
 Filters, a standalone current filter, choices and byte-array paths follow the
 files contract. Unknown options are ignored;
 validly typed options are adjusted to the native limits, with each adjustment
@@ -256,7 +261,7 @@ The unit is `portald@.service`, owned by `services/portald/units/`. It is part o
 it keeps `DBUS_SESSION_BUS_ADDRESS`. The unit passes `--screencast`.
 
 ```text
-portald serve --instance <name> [--profile default] [--state-dir DIR] [--screencast]
+portald serve --instance <name> [--profile PROFILE] [--state-dir DIR] [--screencast]
     [--screencast-consent prompt|allow] [--screencast-max-framerate 30]
 ```
 
@@ -265,6 +270,10 @@ It needs `DBUS_SESSION_BUS_ADDRESS`. `--state-dir` defaults to
 `--state-dir @{var}/portald`, which `portald.tmpfiles.conf` creates for the
 `mix` user. Settings and FileChooser read no installed setting, so they start
 without `env.mx`.
+
+The settings profile comes from `MIX_SETTINGS_PROFILE` in the session
+environment and falls back to `default`. The optional `--profile` flag
+asserts that binding and rejects a different value.
 
 With `--screencast` it also needs `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR` for
 the compositor, and `PIPEWIRE_RUNTIME_DIR` / `PIPEWIRE_REMOTE` (or

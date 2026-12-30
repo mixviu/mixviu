@@ -50,13 +50,6 @@ pub struct SmtpConfig {
     pub outbound_bind: Vec<std::net::IpAddr>,
     pub max_message_size: usize,
     pub delivery_retention_days: u32,
-    /// Whether opaque vtoken RCPTs (the single-segment HMAC namespace) are
-    /// accepted at RCPT TO. Set at startup by the pre-flight scan
-    /// ([`crate::runtime`]): `false` (fail-safe) if any existing account/alias
-    /// local-part already collides with the opaque token shape, so an opaque
-    /// RCPT can never silently swallow a real mailbox. Segmented vtoken
-    /// acceptance is unaffected by this flag.
-    pub opaque_rcpt_enabled: bool,
     pub dkim_selector: Option<String>,
     pub dkim_private_key: Option<String>,
     /// Per-domain signer built from `[[dkim.domain]]` rows and
@@ -127,7 +120,6 @@ impl Default for SmtpConfig {
             outbound_bind: Vec::new(),
             max_message_size: 25 * 1024 * 1024, // 25 MB
             delivery_retention_days: 30,
-            opaque_rcpt_enabled: true,
             dkim_selector: None,
             dkim_private_key: None,
             mail_auth_signer: Arc::new(ArcSwap::from_pointee(None)),

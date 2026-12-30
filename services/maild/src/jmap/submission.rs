@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use anyhow::Result;
+use rusqlite::OptionalExtension;
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -14,6 +15,7 @@ use crate::db::{self, Db};
 use mds::ItemId;
 
 use crate::mailstore::{MailStore, MailboxRole, SqliteMailStore};
+use crate::smtp::queue;
 
 /// EmailSubmission/set — queue messages for outbound delivery.
 pub async fn set(
@@ -61,6 +63,7 @@ pub async fn set(
                     let kind = match e.downcast_ref::<crate::submission_guard::Refusal>() {
                         Some(crate::submission_guard::Refusal::Recipient) => "forbiddenToSend",
                         Some(crate::submission_guard::Refusal::Rate) => "tooManyRequests",
+                        None if e.is::<ChatSubmission>() => "forbiddenToSend",
                         None => "serverFail",
                     };
                     let description = if kind == "serverFail" {
@@ -118,6 +121,17 @@ pub(crate) async fn create_submission_strict(
     create_submission(db, mailstore, aliases_runtime, account_id, obj, true).await
 }
 
+#[derive(Debug)]
+struct ChatSubmission;
+
+impl std::fmt::Display for ChatSubmission {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("A chat line cannot be submitted as email. Write a new email instead.")
+    }
+}
+
+impl std::error::Error for ChatSubmission {}
+
 async fn create_submission(
     db: &Db,
     mailstore: &Arc<SqliteMailStore>,
@@ -159,11 +173,18 @@ async fn create_submission(
     // smuggling vector to defend against either; the legacy
     // ownership gate has no analogue in the CAS world.
     let ms_for_get = mailstore.clone();
-    let record =
-        tokio::task::spawn_blocking(move || ms_for_get.get_email(account_id, ItemId(email_uuid)))
-            .await
-            .map_err(|e| anyhow::anyhow!("get_email spawn_blocking failed: {e}"))?
-            .map_err(|e| anyhow::anyhow!("get_email failed for {}: {e}", sub.email_id))?;
+    let email_id = sub.email_id;
+    let record = tokio::task::spawn_blocking(move || {
+        let item = ItemId(email_uuid);
+        if ms_for_get.is_chat_item(account_id, item)? {
+            return Err(ChatSubmission.into());
+        }
+        ms_for_get
+            .get_email(account_id, item)
+            .map_err(|e| anyhow::anyhow!("get_email failed for {email_id}: {e}"))
+    })
+    .await
+    .map_err(|e| anyhow::anyhow!("get_email spawn_blocking failed: {e}"))??;
 
     // Determine envelope
     let (from_addr, to_addrs) = if let Some(env) = sub.envelope {
@@ -254,68 +275,66 @@ async fn create_submission(
     }
     // One physical copy per mailbox, with a visible outcome for each envelope
     // recipient/target pair. A failed target gets a durable local queue entry.
-    let mut local_outcomes =
-        std::collections::BTreeMap::<i32, (Option<i64>, String, String)>::new();
+    let mut local_outcomes = std::collections::BTreeMap::new();
+    let mut local_receipts = Vec::new();
     for (addr, accounts) in routes {
         if accounts.is_empty() {
             remote_addrs.push(addr);
             continue;
         }
         for account in accounts {
-            let outcome = if let Some(outcome) = local_outcomes.get(&account.id) {
-                outcome.clone()
-            } else {
-                let outcome = match crate::smtp::queue::deliver_local(
-                    db, mailstore, account.id, blob_hash, &from_addr, &addr,
-                )
-                .await
-                {
-                    Ok(()) => (
-                        None,
-                        "delivered".to_string(),
-                        "250 2.0.0 Local delivery completed".to_string(),
-                    ),
-                    Err(error) => {
-                        let reply = format!("451 4.3.0 Local delivery deferred: {error}");
-                        tracing::error!(recipient=%addr,target=%account.email,error=%error,"Local delivery deferred for retry");
-                        let queue_id = crate::smtp::queue::enqueue_local(
-                            &db.conn,
-                            &from_addr,
-                            &addr,
-                            &account.email,
-                            account.id,
-                            blob_hash,
-                            submission_id,
-                            &reply,
-                        )
-                        .await?;
-                        (Some(queue_id), "deferred".to_string(), reply)
-                    }
-                };
-                local_outcomes.insert(account.id, outcome.clone());
-                outcome
-            };
-            crate::smtp::queue::record_local(
-                &db.conn,
-                submission_id,
-                &addr,
-                &account.email,
-                outcome.0,
-                &outcome.1,
-                &outcome.2,
-            )
-            .await?;
+            if let std::collections::btree_map::Entry::Vacant(entry) =
+                local_outcomes.entry(account.id)
+            {
+                let result =
+                    queue::deliver_local(db, mailstore, account.id, blob_hash, &from_addr, &addr)
+                        .await;
+                entry.insert((result, None));
+            }
+            local_receipts.push((addr.clone(), account));
         }
     }
-    if !remote_addrs.is_empty() {
-        let queue_id = crate::smtp::queue::enqueue_submission(
-            &db.conn,
-            &from_addr,
-            &remote_addrs,
-            blob_hash,
-            submission_id,
-        )
-        .await?;
+    let to_json = serde_json::to_string(&to_addrs)?;
+    // Publish the submission, its initial receipts and queued work together.
+    // A worker can settle a recipient immediately after this commit.
+    let (remote_id, from_addr, remote_addrs) = queue::enqueue_transaction(db, move |tx| {
+        tx.execute(
+            "INSERT INTO email_submissions (id, account_id, email_id, envelope_from, envelope_to, undo_status) \
+             VALUES (?1, ?2, ?3, ?4, ?5, 'final')",
+            rusqlite::params![submission_id.to_string(), account_id, email_uuid.to_string(), from_addr, to_json],
+        )?;
+        db::changelog::record_tx(tx, account_id, "EmailSubmission", submission_id, "created")?;
+        let mut queued = false;
+        for (addr, account) in local_receipts {
+            let (result, queue_id) = local_outcomes.get_mut(&account.id).unwrap();
+            let (status, reply) = match result {
+                Ok(reply) => ("delivered", reply.to_string()),
+                Err(error) => {
+                    let reply = queue::LOCAL_DEFERRED_REPLY.to_string();
+                    if queue_id.is_none() {
+                        tracing::error!(recipient=%addr,target=%account.email,error=%error,"Local delivery deferred for retry");
+                        *queue_id = Some(queue::enqueue_local(
+                            tx, &from_addr, &addr, &account.email, account.id,
+                            blob_hash, submission_id, &reply,
+                        )?);
+                        queued = true;
+                    }
+                    ("deferred", reply)
+                }
+            };
+            queue::record_local(tx, submission_id, &addr, &account.email, *queue_id, status, &reply)?;
+        }
+        let remote_id = if remote_addrs.is_empty() {
+            None
+        } else {
+            queued = true;
+            Some(queue::enqueue_entry(
+                tx, &from_addr, &remote_addrs, blob_hash, Some(submission_id), None, None,
+            )?)
+        };
+        Ok(((remote_id, from_addr, remote_addrs), queued))
+    }).await?;
+    if let Some(queue_id) = remote_id {
         tracing::info!(queue_id,from=%from_addr,to=?remote_addrs,"EmailSubmission queued for remote delivery");
     }
 
@@ -352,34 +371,6 @@ async fn create_submission(
         }
     }
 
-    // Persist submission record
-    let to_json = serde_json::to_string(&to_addrs)?;
-    let sub_conn = db.conn.clone();
-    let sub_id_str = submission_id.to_string();
-    let email_id_str = email_uuid.to_string();
-    let from_clone = from_addr.clone();
-    tokio::task::spawn_blocking(move || {
-        let conn = sub_conn.lock().map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
-        conn.execute(
-            "INSERT INTO email_submissions (id, account_id, email_id, envelope_from, envelope_to, undo_status) \
-             VALUES (?1, ?2, ?3, ?4, ?5, 'final')",
-            rusqlite::params![sub_id_str, account_id, email_id_str, from_clone, to_json],
-        )?;
-        Ok::<_, anyhow::Error>(())
-    }).await??;
-
-    // Wontfix-by-design: EmailSubmission state stream stays on
-    // db::changelog (mds tracks Mail items only). Phase 6 cleanup
-    // preserves the EmailSubmission-typed changelog channel.
-    db::changelog::record(
-        &db.conn,
-        account_id,
-        "EmailSubmission",
-        submission_id,
-        "created",
-    )
-    .await?;
-
     Ok(submission_id)
 }
 
@@ -392,98 +383,188 @@ pub async fn get(db: &Db, account_id: i32, args: serde_json::Value) -> Result<se
         .and_then(|v| serde_json::from_value(v.clone()).ok());
 
     let conn = db.conn.clone();
-    let submissions = tokio::task::spawn_blocking(move || {
+    let (submissions, not_found, state) = tokio::task::spawn_blocking(move || {
         let conn = conn
             .lock()
             .map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
+        let tx = conn.unchecked_transaction()?;
         let mut results = Vec::new();
+        let mut not_found = Vec::new();
+        let read_row = |row: &rusqlite::Row<'_>| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+            ))
+        };
+        let mut append = |(id, email_id, from, to_json, send_at, undo_status): (
+            String,
+            _,
+            _,
+            String,
+            _,
+            _,
+        )|
+         -> Result<()> {
+            let to_addrs: Vec<String> = serde_json::from_str(&to_json).unwrap_or_default();
+            let rcpt_to: Vec<_> = to_addrs
+                .iter()
+                .map(|email| serde_json::json!({"email": email}))
+                .collect();
+            let delivery_status = delivery_status(&tx, &id)?;
+            results.push(serde_json::json!({
+                "id": id,
+                "emailId": email_id,
+                "envelope": {
+                    "mailFrom": {"email": from},
+                    "rcptTo": rcpt_to,
+                },
+                "sendAt": send_at,
+                "undoStatus": undo_status,
+                "deliveryStatus": delivery_status,
+            }));
+            Ok(())
+        };
 
         if let Some(ids) = ids {
-            for id in &ids {
-                let result: rusqlite::Result<(String, String, String, String, String, String)> =
-                    conn.query_row(
-                        "SELECT id, email_id, envelope_from, envelope_to, send_at, undo_status \
-                     FROM email_submissions WHERE id = ?1 AND account_id = ?2",
-                        rusqlite::params![id, account_id],
-                        |row| {
-                            Ok((
-                                row.get(0)?,
-                                row.get(1)?,
-                                row.get(2)?,
-                                row.get(3)?,
-                                row.get(4)?,
-                                row.get(5)?,
-                            ))
-                        },
-                    );
-                if let Ok((id, email_id, from, to_json, send_at, undo_status)) = result {
-                    let to_addrs: Vec<String> = serde_json::from_str(&to_json).unwrap_or_default();
-                    let rcpt_to: Vec<serde_json::Value> = to_addrs
-                        .iter()
-                        .map(|e| serde_json::json!({"email": e}))
-                        .collect();
-                    results.push(serde_json::json!({
-                        "id": id,
-                        "emailId": email_id,
-                        "envelope": {
-                            "mailFrom": {"email": from},
-                            "rcptTo": rcpt_to,
-                        },
-                        "sendAt": send_at,
-                        "undoStatus": undo_status,
-                        "deliveryStatus": {},
-                    }));
+            let mut stmt = tx.prepare(
+                "SELECT id, email_id, envelope_from, envelope_to, send_at, undo_status \
+                 FROM email_submissions WHERE id = ?1 AND account_id = ?2",
+            )?;
+            for id in ids {
+                if let Some(row) = stmt
+                    .query_row(rusqlite::params![id, account_id], read_row)
+                    .optional()?
+                {
+                    append(row)?;
+                } else {
+                    not_found.push(id);
                 }
             }
         } else {
-            let mut stmt = conn.prepare(
+            let mut stmt = tx.prepare(
                 "SELECT id, email_id, envelope_from, envelope_to, send_at, undo_status \
                  FROM email_submissions WHERE account_id = ?1 ORDER BY created_at DESC LIMIT 100",
             )?;
-            let rows = stmt.query_map(rusqlite::params![account_id], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, String>(4)?,
-                    row.get::<_, String>(5)?,
-                ))
-            })?;
-            for row in rows {
-                let (id, email_id, from, to_json, send_at, undo_status) = row?;
-                let to_addrs: Vec<String> = serde_json::from_str(&to_json).unwrap_or_default();
-                let rcpt_to: Vec<serde_json::Value> = to_addrs
-                    .iter()
-                    .map(|e| serde_json::json!({"email": e}))
-                    .collect();
-                results.push(serde_json::json!({
-                    "id": id,
-                    "emailId": email_id,
-                    "envelope": {
-                        "mailFrom": {"email": from},
-                        "rcptTo": rcpt_to,
-                    },
-                    "sendAt": send_at,
-                    "undoStatus": undo_status,
-                    "deliveryStatus": {},
-                }));
+            for row in stmt.query_map([account_id], read_row)? {
+                append(row?)?;
             }
         }
-        Ok::<_, anyhow::Error>(results)
+        let state = db::changelog::current_state_conn(&tx, account_id, "EmailSubmission")?;
+        Ok::<_, anyhow::Error>((results, not_found, state))
     })
     .await??;
-
-    // Wontfix-by-design: EmailSubmission state stream stays on
-    // db::changelog (mds tracks Mail items only).
-    let state = db::changelog::current_state(&db.conn, account_id, "EmailSubmission").await?;
 
     Ok(serde_json::json!({
         "accountId": acct,
         "state": state,
         "list": submissions,
-        "notFound": [],
+        "notFound": not_found,
     }))
+}
+
+fn delivery_status(
+    conn: &rusqlite::Connection,
+    submission_id: &str,
+) -> rusqlite::Result<Option<serde_json::Map<String, serde_json::Value>>> {
+    // For an alias, expose failure first, then a pending target, then an
+    // unconfirmed delivery. All targets must be confirmed to report yes.
+    // A completed local delivery is always yes: whether the recipient's
+    // filter filed the message is theirs to know.
+    let mut stmt = conn.prepare_cached(
+        "SELECT recipient, COALESCE(rcpt_reply, last_reply), CASE
+             WHEN status='bounced' THEN 'no'
+             WHEN status IN ('queued','deferred') THEN 'queued'
+             WHEN status='delivered' AND target<>'' THEN 'yes'
+             ELSE 'unknown' END AS delivered
+         FROM smtp_delivery WHERE submission_id=?1
+         ORDER BY CASE delivered WHEN 'no' THEN 0 WHEN 'queued' THEN 1
+                                 WHEN 'unknown' THEN 2 ELSE 3 END,
+                  updated_at DESC, rowid DESC",
+    )?;
+    let mut rows = stmt.query([submission_id])?;
+    let mut statuses = serde_json::Map::new();
+    while let Some(row) = rows.next()? {
+        let recipient: String = row.get(0)?;
+        let reply: Option<String> = row.get(1)?;
+        let delivered: String = row.get(2)?;
+        statuses.entry(recipient).or_insert_with(|| {
+            serde_json::json!({
+                "smtpReply": smtp_reply(reply.as_deref().unwrap_or_default()),
+                "delivered": delivered,
+                "displayed": "unknown",
+            })
+        });
+    }
+    Ok((!statuses.is_empty()).then_some(statuses))
+}
+
+fn smtp_reply(stored: &str) -> String {
+    fn split_code(text: &str) -> Option<(&str, &str)> {
+        match text.as_bytes() {
+            [b'2'..=b'5', b'0'..=b'9', b'0'..=b'9'] => Some((text, "")),
+            [b'2'..=b'5', b'0'..=b'9', b'0'..=b'9', b' ' | b'-', ..] => {
+                Some((&text[..3], &text[4..]))
+            }
+            _ => None,
+        }
+    }
+
+    let mut lines = stored.lines();
+    let first = lines.next().unwrap_or_default();
+    // Older receipts can contain transport context ahead of the actual reply.
+    let reply = split_code(first).or_else(|| split_code(first.split_once(": ")?.1));
+    let Some((code, first_body)) = reply else {
+        return String::new();
+    };
+    let first_body = first_body.trim_end();
+    let mut result = code.to_string();
+    if !first_body.is_empty() {
+        result.push(' ');
+        result.push_str(first_body);
+    }
+    for line in lines {
+        let mut body = split_code(line)
+            .filter(|(line_code, _)| *line_code == code)
+            .map_or(line, |(_, body)| body);
+        for word in first_body.split_whitespace() {
+            let end = body.find(char::is_whitespace).unwrap_or(body.len());
+            if &body[..end] != word {
+                break;
+            }
+            body = body[end..].trim_start();
+        }
+        let body = body.trim_end();
+        if !body.is_empty() {
+            result.push(' ');
+            result.push_str(body);
+        }
+    }
+    result
+}
+
+#[cfg(test)]
+mod smtp_reply_tests {
+    use super::smtp_reply;
+
+    #[test]
+    fn smtp_reply_normalises_stored_replies() {
+        for (stored, expected) in [
+            (
+                "RCPT TO rejected: 550-5.1.1 Unknown\r\n550 5.1.1 user ",
+                "550 5.1.1 Unknown user",
+            ),
+            ("250", "250"),
+            ("250 ", "250"),
+            ("250-", "250"),
+            ("Peer closed connection: no reply", ""),
+        ] {
+            assert_eq!(smtp_reply(stored), expected, "stored reply {stored:?}");
+        }
+    }
 }
 
 /// EmailSubmission/changes — returns changes since a given state.

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     mpsc,
 };
 use std::thread::JoinHandle;
@@ -54,7 +54,7 @@ pub struct Services {
 
 // Match the native Mix CLI's explicit evaluation-thread stack. Async evaluator
 // frames in debug can overflow the Rust default before Mix's depth guard runs.
-const EVALUATOR_STACK: usize = 64 * 1024 * 1024;
+pub(crate) const EVALUATOR_STACK: usize = 64 * 1024 * 1024;
 pub(crate) struct WorkerPolicy;
 impl mix::evaluator::CapabilityPolicy for WorkerPolicy {
     fn check_builtin(&self, name: &str) -> Result<(), String> {
@@ -216,6 +216,7 @@ enum Request {
         BTreeMap<String, String>,
         Option<Json>,
         Option<NativeContext>,
+        u64,
     ),
     Forget(u64, u64),
 }
@@ -230,6 +231,7 @@ pub enum Refusal {
 /// `Full` means the caller must keep/retry that operation or show a refusal.
 pub struct Runtime {
     queued: Arc<AtomicUsize>,
+    file_receiver: Arc<AtomicU64>,
     capacity: usize,
     tx: Option<mpsc::SyncSender<Request>>,
     rx: Option<mpsc::Receiver<Completion>>,
@@ -266,6 +268,8 @@ impl Runtime {
         let (tx, commands) = mpsc::sync_channel(capacity);
         let queued = Arc::new(AtomicUsize::new(0));
         let worker_queued = queued.clone();
+        let file_receiver = Arc::new(AtomicU64::new(0));
+        let worker_receiver = file_receiver.clone();
         // At most capacity queued requests, one in flight and one initial load.
         let (results, rx) = mpsc::sync_channel(capacity + 2);
         let interrupt = Arc::new(AtomicBool::new(false));
@@ -376,11 +380,13 @@ impl Runtime {
                         eval.register("viu_context", mix::sync_ext(move |_| from_json(context.clone())));
                         #[cfg(test)]
                         if let Some(observe) = &services.registry_observer { observe(eval.extension_names()); }
-                        let outcome = rt.block_on(bounded(&worker_stop, deadline, eval.execute_script_source(&program.source)));
+                        let outcome = rt.block_on(bounded(&worker_stop, deadline, async {
+                            eval.execute_script_source(&program.source).await.map_err(|e| in_file(e, &program.path))
+                        }));
                         current = Some((generation, eval, local, stdout, stderr));
                         (generation, 0, outcome.map(|_| ()))
                     }
-                    Request::Event(generation, sequence, command, body, is_request, mut headers, caller, native) => {
+                    Request::Event(generation, sequence, command, body, is_request, mut headers, caller, native, connection) => {
                         let _native_scope = native.map(|enter| enter());
                         let outcome = match current.as_mut() {
                             Some((active, eval, local, ..)) if *active == generation => {
@@ -390,7 +396,9 @@ impl Runtime {
                                 headers.insert("type".into(),if is_request{"request"}else{"event"}.into());
                                 headers.insert("id".into(),sequence.to_string());
                                 let caller = caller.map(from_json).transpose().unwrap_or_default();
-                                let event = IncomingEvent { caller, generation, command, headers, body };
+                                // The behaviour's own generation fences above; what
+                                // the event carries is the connection it came over.
+                                let event = IncomingEvent { caller, generation: connection, command, headers, body };
                                 let tasks = tokio::task::LocalSet::new();
                                 rt.block_on(bounded(&worker_stop, deadline, async {
                                     tasks.run_until(eval.dispatch_event(event)).await?;
@@ -448,6 +456,10 @@ impl Runtime {
                     #[cfg(feature = "test-support")]
                     cpu_elapsed: crate::app_host::test_support::thread_cpu().saturating_sub(cpu_start),
                     generation, sequence, model, model_revision, model_patch, error: result.err().map(RunFailure::message), refused, elapsed: start.elapsed(), stdout, stderr, behaviour_available: current.is_some(),reply,deferred,answers,deferred_token,deferred_answers };
+                let receiver=current.as_ref().and_then(|(generation,eval,..)| {
+                    eval.handler_is_async("viu.files.dropped",0).map(|_|*generation)
+                });
+                worker_receiver.store(receiver.unwrap_or(0),Ordering::Release);
                 if results.send(completion).is_err() { break; }
                 wake();
             }
@@ -455,6 +467,7 @@ impl Runtime {
         }).expect("start Mix worker");
         Self {
             queued,
+            file_receiver,
             capacity,
             tx: Some(tx),
             rx: Some(rx),
@@ -508,7 +521,7 @@ impl Runtime {
         body: String,
         headers: BTreeMap<String, String>,
     ) -> Result<u64, Refusal> {
-        self.event_with_metadata(command, body, headers, None)
+        self.event_with_metadata(command, body, headers, None, 0)
     }
 
     pub(crate) fn event_with_metadata(
@@ -517,8 +530,9 @@ impl Runtime {
         body: String,
         headers: BTreeMap<String, String>,
         caller: Option<Json>,
+        generation: u64,
     ) -> Result<u64, Refusal> {
-        self.submit_body(command, body, true, headers, (caller, None))
+        self.submit_body(command, body, true, headers, (caller, None), generation)
     }
 
     /// Native Bus topic delivery has no reply obligation. It uses the same
@@ -533,6 +547,24 @@ impl Runtime {
         headers: BTreeMap<String, String>,
     ) -> Result<u64, Refusal> {
         self.submit_event(command, args, false, headers, None)
+    }
+    /// A delivery from the native owner's Bus connection, with the count of
+    /// that connection: it reaches the behaviour as `$event.generation`.
+    pub fn notify_delivery(
+        &mut self,
+        command: String,
+        args: Json,
+        headers: BTreeMap<String, String>,
+        generation: u64,
+    ) -> Result<u64, Refusal> {
+        self.submit_body(
+            command,
+            args.to_string(),
+            false,
+            headers,
+            (None, None),
+            generation,
+        )
     }
 
     fn submit_event(
@@ -549,6 +581,7 @@ impl Runtime {
             is_request,
             headers,
             (None, native),
+            0,
         )
     }
 
@@ -559,6 +592,7 @@ impl Runtime {
         is_request: bool,
         headers: BTreeMap<String, String>,
         (caller, native): (Option<Json>, Option<NativeContext>),
+        connection: u64,
     ) -> Result<u64, Refusal> {
         let sequence = self.sequence.checked_add(1).expect("sequence overflow");
         self.enqueue(Request::Event(
@@ -570,6 +604,7 @@ impl Runtime {
             headers,
             caller,
             native,
+            connection,
         ))?;
         self.sequence = sequence;
         Ok(sequence)
@@ -599,6 +634,14 @@ impl Runtime {
 
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    pub(crate) fn file_receiver(&self) -> u64 {
+        if self.file_receiver.load(Ordering::Acquire) == self.generation {
+            self.generation
+        } else {
+            0
+        }
     }
     pub fn sequence(&self) -> u64 {
         self.sequence
@@ -640,6 +683,19 @@ impl Drop for Runtime {
     fn drop(&mut self) {
         self.shutdown();
     }
+}
+
+/// The parser reads text and does not know its file, so its errors name none.
+fn in_file(mut error: MixError, path: &std::path::Path) -> MixError {
+    if let MixError::LexerError { span, .. }
+    | MixError::ParseError { span, .. }
+    | MixError::IncompleteInput { span, .. }
+    | MixError::AssignmentChainParseError { span, .. } = &mut error
+    {
+        span.file
+            .get_or_insert_with(|| path.to_string_lossy().into_owned());
+    }
+    error
 }
 
 async fn bounded<T>(
@@ -1044,6 +1100,50 @@ impl BusHandler for Local {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_load_error_names_the_app_file_and_its_own_line() {
+        for (behaviour, fault) in [
+            (
+                "-- first line\n$args = $app_args\n$startup = $app_startup\n",
+                None,
+            ),
+            ("$x = [1 2]\n", Some(1)),
+            ("-- first line\n\n$x = [1 2]\n", Some(3)),
+            ("-- first line\n$x = \"never closed\n", Some(2)),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("app.mix"), behaviour).unwrap();
+            std::fs::write(dir.path().join("scene.mix"), "scene").unwrap();
+            let bundle = crate::bundle::Bundle::load(dir.path(), &["a\"b".into()]).unwrap();
+            let file = bundle.program.path.display().to_string();
+            let (tx, wakes) = mpsc::channel();
+            let mut runtime = Runtime::with_deadline(
+                2,
+                Arc::new(move || {
+                    let _ = tx.send(());
+                }),
+                None,
+                Services::default(),
+                Duration::from_secs(5),
+            );
+            runtime.load(bundle.program).unwrap();
+            wakes
+                .recv_timeout(Duration::from_secs(10))
+                .expect("completion wakes the host");
+            let error = runtime.try_completion().expect("a completion").error;
+            match fault {
+                None => assert_eq!(error, None, "{behaviour}"),
+                Some(line) => {
+                    let error = error.expect("a mistake is an error");
+                    assert!(
+                        error.contains(&format!(" error at {file}:{line}:")),
+                        "{behaviour}: {error}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn deadline_is_the_cause_in_later_refusals() {

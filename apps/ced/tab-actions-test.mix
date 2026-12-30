@@ -8,6 +8,15 @@ $rows=$actions.action_rows($s)
 $buttons=$ui.tab_actions($rows,false,"source")
 check(deep_eq(map($buttons,fn($b)=$b.id),["view.text_light","file.new"]),"Empty and plain text tabs have no preview shortcut")
 check($buttons[1].enabled and $buttons[1].shortcut=="Ctrl+N","New tab stays enabled and shows its shortcut")
+$ids=map($rows,fn($r)=$r.id)
+for $id in $actions.repeating check(contains($ids,$id),"A held key repeats a command Ced does not have: "..$id) end
+$s.keys={"edit.paste":["F9"],"edit.undo_any":["F10"],"view.line_numbers":["F11"]}
+$sent=$actions.shortcut_rows($s)
+fn sent_repeats($sent,$id,$want) return (any($sent,fn($r)=$r.id==$id) and not any($sent,fn($r)=$r.id==$id and $r.repeat!=$want)) end
+for $id in ["file.new","file.open","file.close","file.save","file.exit","edit.overwrite","edit.toggle_comment","view.problems","view.line_numbers","search.find"] check(sent_repeats($sent,$id,false),"A held key runs "..$id.." once") end
+for $id in ["edit.undo","edit.redo","edit.undo_other","edit.undo_any","edit.paste","edit.delete_line","edit.move_line_up","edit.delete_word_left","view.zoom_in","tabs.next"] check(sent_repeats($sent,$id,true),"A held key keeps running "..$id) end
+check(not any($sent,fn($r)=contains(["edit.cut","edit.copy"],$r.id)),"The editor keeps its own cut and copy keys")
+$s.keys={}
 $s.tabs=[{document:"1",phase:"live",language:"markdown"}]
 $rows=$actions.action_rows($s)
 $source=$ui.tab_actions($rows,true,"source")
@@ -19,26 +28,28 @@ $s.tabs=[]
 $legacy=$session.restore_session($s,{value:$session.empty_session()})
 check(not $actions.text_light($legacy),"Legacy sessions follow the light text preference")
 for $light in [true,false]
-  $s.text_light=$light
-  $saved=json_parse(json_encode($session.session_value($s)))
+  $saved=merge($session.empty_session(),{text_light:$light})
   $restored=$session.restore_session($legacy,{value:$saved})
-  check($restored.text_light==$light and $ui.tab_actions($actions.action_rows($restored),false,"source")[0].checked==$light,"Both window overrides survive session restore")
+  $restored.look.values["ced.editor.light"]=not $light
+  check($ui.tab_actions($actions.action_rows($restored),false,"source")[0].checked!=$light,"The rollback copy cannot override the setting")
 end
 fn light_checked($s)
   return filter($actions.action_rows($s),fn($r)=$r.id=="view.text_light")[0].checked
 end
-$s.text_light=false
+$s.look.values["ced.editor.light"]=false
 $s.tabs=[{document:"md",phase:"live",language:"markdown"},{document:"txt",phase:"live",language:"text"}]
 $s.tab_modes={md:"light"};$s.active=0
 check(light_checked($s),"A light Markdown tab shows Light text area checked, whatever the window setting")
 $s=$actions.toggle_text_light($s,$s.tabs[$s.active])
-check($s.tab_modes.md=="dark" and $s.text_light==false and not light_checked($s),"On a Markdown tab with its own mode the toggle flips that tab only")
+check($s.tab_modes.md=="dark" and not $actions.text_light($s) and not light_checked($s),"On a Markdown tab with its own mode the toggle flips that tab only")
 $s=$actions.toggle_text_light($s,$s.tabs[$s.active])
-check($s.tab_modes.md=="light" and $s.text_light==false and light_checked($s),"A second toggle brings the Markdown tab back to light")
+check($s.tab_modes.md=="light" and not $actions.text_light($s) and light_checked($s),"A second toggle brings the Markdown tab back to light")
 $s.active=1
 check(not light_checked($s),"A plain tab shows the window setting")
+$s.light_scope={keys:["ced.editor.light"],binding:{instance:"example",profile:"default"},current:{incarnation:"test",revision:"1"}}
+$s.queue=[];$s.serial=0
 $s=$actions.toggle_text_light($s,$s.tabs[$s.active])
-check($s.text_light==true and $s.tab_modes.md=="light" and light_checked($s),"On a plain tab the toggle flips the window setting and leaves the Markdown tab alone")
+check($s.queue[0].payload.request.changes["ced.editor.light"] and $s.tab_modes.md=="light" and not light_checked($s),"A plain tab requests a change and waits for the setting")
 fn tab($document,$path=nil)
   return {document:$document,path:$path,language:"text",dirty:false,phase:"live"}
 end

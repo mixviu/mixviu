@@ -14,7 +14,9 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+mod file_drag;
 mod layout;
+mod links;
 mod osd;
 #[cfg(test)]
 mod startup_tests;
@@ -22,6 +24,21 @@ type Reply = tokio::sync::oneshot::Sender<(u8, Value)>;
 enum SelectionWait {
     Platform(String),
     Osc52(crate::terminal::sessions::PaneClipboardReply),
+}
+/// Give the keyboard to the control that the model names in `native_focus`, once
+/// for each `serial`. Call it when the scene has been drawn. True when it asked.
+pub(crate) fn native_focus(view: &mut SceneView, model: &Value, served: &mut Value) -> bool {
+    let wanted = &model["native_focus"];
+    if wanted["serial"] == *served || !wanted["id"].is_string() {
+        return false;
+    }
+    let mut target = json!({"id":wanted["id"]});
+    if wanted["selection"].is_array() {
+        target["selection"] = wanted["selection"].clone();
+    }
+    let _ = view.request_focus_value(&target);
+    *served = wanted["serial"].clone();
+    true
 }
 pub(crate) fn validate_overlays(model: &Value) -> Result<(), String> {
     if let Some(overlays) = model.get("native_overlays") {
@@ -67,9 +84,8 @@ struct Host {
     deliveries: Vec<Arc<std::sync::atomic::AtomicU8>>,
     platform: crate::platform::Platform,
     native_selection: bool,
-    paste_waits: std::collections::VecDeque<String>,
-    paste_deadline: Option<Instant>,
     selection: crate::terminal::clipboard::Clipboard,
+    file_drag: Option<toolkit::file_drag::Source>,
     selection_sequence: u64,
     selection_waits: BTreeMap<u64, SelectionWait>,
     platform_results: std::collections::VecDeque<Value>,
@@ -173,6 +189,8 @@ struct Host {
     /// The last tick answered `{"rest": true}` and no other event has finished
     /// since.
     tick_rests: bool,
+    /// How many times the window had been shown again at the last tick.
+    tick_shown: u64,
     last_viewport: Option<[f32; 3]>,
     notice_command: Option<String>,
     saved: Option<crate::saved_state::Saved>,
@@ -481,17 +499,18 @@ impl Host {
         headers: BTreeMap<String, String>,
         reply: Option<Reply>,
     ) {
-        self.dispatch_body(command, body, None, (headers, None), reply);
+        self.dispatch_body(command, body, None, (headers, None, 0), reply);
     }
     fn dispatch_body(
         &mut self,
         command: String,
         mut body: Value,
         raw: Option<String>,
-        metadata: (BTreeMap<String, String>, Option<Value>),
+        // Headers, the verified caller and the connection it came over (0: none).
+        metadata: (BTreeMap<String, String>, Option<Value>, u64),
         reply: Option<Reply>,
     ) {
-        let (mut headers, caller) = metadata;
+        let (mut headers, caller, generation) = metadata;
         if reply.is_none()
             && !headers.contains_key("viu-call")
             && body.is_object()
@@ -522,6 +541,7 @@ impl Host {
             raw.unwrap_or_else(|| body.to_string()),
             headers,
             caller,
+            generation,
         );
         match submitted {
             Ok(seq) => {
@@ -595,7 +615,8 @@ impl Host {
                     // window facility for an undeclared headless command.
                     r.headers.insert("viu-unknown-command".into(), r.command);
                     let raw = self.preserve_request_body.then_some(r.body);
-                    self.dispatch_body(handler, r.args, raw, (r.headers, r.caller), Some(r.reply));
+                    let origin = (r.headers, r.caller, r.generation);
+                    self.dispatch_body(handler, r.args, raw, origin, Some(r.reply));
                     return;
                 }
                 let _ = r.reply.send((
@@ -815,7 +836,8 @@ impl Host {
                     let before = self.runtime.sequence();
                     headers.insert("viu-call".into(), token);
                     let raw = self.preserve_request_body.then_some(r.body);
-                    self.dispatch_body(r.command, r.args, raw, (headers, r.caller), None);
+                    let origin = (headers, r.caller, r.generation);
+                    self.dispatch_body(r.command, r.args, raw, origin, None);
                     let after = self.runtime.sequence();
                     if after != before {
                         self.retained.insert(after, r.deferred);
@@ -863,6 +885,7 @@ impl eframe::App for Host {
         }
     }
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        self.selection.input(ctx, raw);
         if self.windows.raw_input(raw) {
             return;
         }
@@ -875,12 +898,7 @@ impl eframe::App for Host {
                 .map(|f| f.path().to_string_lossy().into_owned())
                 .collect::<Vec<_>>();
             if !paths.is_empty() {
-                self.dispatch(
-                    "viu.files.dropped".into(),
-                    json!({"paths":paths}),
-                    BTreeMap::new(),
-                    None,
-                );
+                self.files_dropped(paths);
             }
         }
         if raw.events.contains(&egui::Event::WindowFocused(true)) {
@@ -890,20 +908,6 @@ impl eframe::App for Host {
                 BTreeMap::new(),
                 None,
             );
-        }
-        if self.paste_deadline.is_some() {
-            raw.events.retain(|event| {
-                if let egui::Event::Paste(text) = event
-                    && self.paste_deadline.is_some()
-                    && let Some(id) = self.paste_waits.pop_front()
-                {
-                    self.paste_deadline = None;
-                    self.platform_results
-                        .push_back(json!({"id":id,"text":text}));
-                    return false;
-                }
-                true
-            });
         }
         self.input_awaiting_ui |= self.input.inject(raw);
         let keys = raw
@@ -922,6 +926,7 @@ impl eframe::App for Host {
 }
 impl Host {
     fn pump(&mut self, ctx: &egui::Context) {
+        self.file_drag_events();
         layout::Query::expire(&mut self.layout_queries);
         // A refused first model must still have the accepted file/session
         // surface, fonts and captions, including transparent native windows.
@@ -983,8 +988,10 @@ impl Host {
                     .event(format!("{}.macros.finished", self.app), body);
             }
         }
+        let receiver = self.runtime.file_receiver();
+        self.windows.listen_for_drops(ctx, receiver);
         while self.runtime.has_capacity() {
-            let Some((key, event)) = self.windows.take_one() else {
+            let Some((key, event)) = self.windows.next_event(ctx, receiver) else {
                 break;
             };
             match self.runtime.event(event.command, event.body) {
@@ -1017,13 +1024,8 @@ impl Host {
         }
         self.facilities.prepare(ctx, &self.bus);
         for request in self.platform.take() {
-            if !self.native_selection {
-                if request["kind"] == "copy" {
-                    ctx.copy_text(request["body"]["text"].as_str().unwrap_or("").into());
-                } else {
-                    self.paste_waits
-                        .push_back(request["id"].as_str().unwrap_or("").into());
-                }
+            if !self.native_selection && request["kind"] == "copy" {
+                ctx.copy_text(request["body"]["text"].as_str().unwrap_or("").into());
                 continue;
             }
             if request["kind"] == "copy" {
@@ -1045,20 +1047,6 @@ impl Host {
                     .read(self.selection_sequence, request["body"]["primary"] == true);
             }
         }
-        if self.paste_deadline.is_some_and(|at| at <= Instant::now()) {
-            self.paste_deadline = None;
-            if let Some(id) = self.paste_waits.pop_front() {
-                self.platform_results
-                    .push_back(json!({"id":id,"text":"","reason":"timeout"}));
-            }
-        }
-        if self.paste_deadline.is_none() && !self.paste_waits.is_empty() {
-            self.paste_deadline = Some(Instant::now() + Duration::from_secs(2));
-            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
-        }
-        if let Some(at) = self.paste_deadline {
-            ctx.request_repaint_after(at.saturating_duration_since(Instant::now()));
-        }
         for request in self.terminals.take_clipboard_requests() {
             use crate::terminal::sessions::WindowClipboardRequest;
             match request {
@@ -1076,11 +1064,22 @@ impl Host {
                 }
             }
         }
-        for (sequence, result) in self.selection.take() {
+        // Only native selection owners can get unsolicited write errors.
+        let answers = if self.native_selection || !self.selection_waits.is_empty() {
+            self.selection.take(ctx)
+        } else {
+            Vec::new()
+        };
+        for (sequence, result) in answers {
+            use crate::terminal::selection_worker::ReadError;
             if let Some(owner) = self.selection_waits.remove(&sequence) {
                 match owner {
                     SelectionWait::Platform(id) => self.platform_results.push_back(match result {
                         Ok(text) => json!({"id":id,"text":text}),
+                        // Keep the original timeout spelling for non-Term apps.
+                        Err(ReadError::TimedOut) if !self.native_selection => {
+                            json!({"id":id,"text":"","reason":"timeout"})
+                        }
                         Err(reason) => json!({"id":id,"text":"","reason":format!("{reason:?}")}),
                     }),
                     SelectionWait::Osc52(reply) => match result {
@@ -1815,7 +1814,7 @@ impl Host {
                         toolkit::drive::set_service(ctx, None);
                     }
                     if let Some(session) = &mut self.session {
-                        session.hint(&n.command, &n.args);
+                        session.notice(&n);
                     }
                     let (command, args) = match &self.notice_command {
                         Some(command) => {
@@ -1823,7 +1822,9 @@ impl Host {
                         }
                         None => (n.command, n.args),
                     };
-                    let _ = self.runtime.notify_with_headers(command, args, n.headers);
+                    let _ = self
+                        .runtime
+                        .notify_delivery(command, args, n.headers, n.generation);
                 }
                 Err(_) => break,
             }
@@ -2055,9 +2056,24 @@ impl Host {
                 Err(e) => (10, json!({"error":e})),
             });
         }
+        let hidden = toolkit::decorations::window_hidden(ctx);
+        // Someone looks at the window again: its state is as old as the rest.
+        // Counted, because no pass ran while it was being hidden.
+        let times_shown = toolkit::decorations::times_shown(ctx);
+        let shown = !hidden && self.tick_shown != times_shown;
+        if shown {
+            self.tick_rests = false;
+        }
         if let Some(tick) = self.tick.filter(|_| !self.tick_rests) {
-            if self.ready && Instant::now() >= self.next_tick && self.inflight.is_empty() {
-                self.dispatch("viu.tick".into(), json!({}), BTreeMap::new(), None);
+            if self.ready && (shown || Instant::now() >= self.next_tick) && self.inflight.is_empty()
+            {
+                self.tick_shown = times_shown;
+                self.dispatch(
+                    "viu.tick".into(),
+                    json!({ "hidden": hidden }),
+                    BTreeMap::new(),
+                    None,
+                );
                 self.next_tick = Instant::now() + tick;
             }
             let wait = self.next_tick.saturating_duration_since(Instant::now());
@@ -2069,7 +2085,8 @@ impl Host {
     /// topic, a job, a timer, input) may have given the application work, so
     /// they start again. Events queue behind a running tick: none is missed.
     /// `next_tick` stays, so after a rest the first tick is due at once, and
-    /// ticks never come faster than their period.
+    /// ticks never come faster than their period, except the one for a window
+    /// that is shown again.
     fn rest_or_resume(&mut self, done: &crate::runtime::Completion) {
         self.tick_rests = done.command == "viu.tick"
             && done.error.is_none()
@@ -2125,8 +2142,9 @@ impl Host {
                 use egui::Key::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp, End, Home, Tab};
                 let key = chord.logical_key;
                 let arrow = matches!(key, ArrowDown | ArrowLeft | ArrowRight | ArrowUp);
-                let pressed = ctx.input_mut(|input| {
-                    if arrow || matches!(key, Home | End | Tab) {
+                let (taken, run) = ctx.input_mut(|input| {
+                    let run = crate::shortcuts::runs(&binding, input, &chord);
+                    let taken = if arrow || matches!(key, Home | End | Tab) {
                         // Preserve Shift+Tab traversal and Shift+navigation ranges.
                         let before = input.events.len();
                         input.events.retain(|event| {
@@ -2137,20 +2155,24 @@ impl Host {
                         input.events.len() != before
                     } else {
                         input.consume_shortcut(&chord)
-                    }
+                    };
+                    (taken, run)
                 });
-                if pressed {
+                if taken {
                     // Egui recorded a pending focus move before the frame began.
                     if list_focused && (arrow || key == Tab) {
                         ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
                     }
-                    self.dispatch(command.clone(), json!({"id":id}), BTreeMap::new(), None);
+                    if run {
+                        self.dispatch(command.clone(), json!({"id":id}), BTreeMap::new(), None);
+                    }
                 }
             }
         }
     }
 
     fn frame(&mut self, ui: &mut egui::Ui) {
+        links::install(ui.ctx(), &self.bus);
         // An app-owned modal may claim keys before native widgets consume them.
         // Keep normal editor/widget-first delivery when capture is disabled.
         let captured = (self.model["keyboard_capture"] == true).then(|| {
@@ -2238,7 +2260,19 @@ impl Host {
                 }
                 self.window_frame.content_edges(ui);
             }
-            error_line(ui, &self.error);
+            let link_notice = links::notice(ui.ctx());
+            if !link_notice.is_empty() && !self.error.is_empty() {
+                error_line(ui, &format!("{link_notice}\n{}", self.error));
+            } else {
+                error_line(
+                    ui,
+                    if link_notice.is_empty() {
+                        &self.error
+                    } else {
+                        link_notice
+                    },
+                );
+            }
             let error_shown = self.error.clone();
             let started = Instant::now();
             let mut input_headers = self.facilities.input_headers(ui.ctx());
@@ -2336,7 +2370,12 @@ impl Host {
                     .expect("validated overlay");
                 let command = overlay["command"].as_str().unwrap();
                 for intent in self.overlays.widget(ui, &widget, &self.model) {
-                    self.dispatch(command.into(), intent.encode(), input_headers.clone(), None);
+                    self.dispatch(
+                        command.into(),
+                        widget.encode_intent(&intent, &self.model),
+                        input_headers.clone(),
+                        None,
+                    );
                 }
             }
             self.view.geometry.extend(self.overlays.geometry.clone());
@@ -2367,17 +2406,7 @@ impl Host {
                     None,
                 );
             }
-            if self.model["native_focus"]["serial"] != self.focus_serial
-                && self.model["native_focus"]["id"].is_string()
-            {
-                if let Some(id) = self.model["native_focus"]["id"].as_str() {
-                    let mut target = json!({"id":id});
-                    if self.model["native_focus"]["selection"].is_array() {
-                        target["selection"] = self.model["native_focus"]["selection"].clone();
-                    }
-                    let _ = self.view.request_focus_value(&target);
-                }
-                self.focus_serial = self.model["native_focus"]["serial"].clone();
+            if native_focus(&mut self.view, &self.model, &mut self.focus_serial) {
                 ui.ctx().request_repaint();
             }
             if self.native_drive {
@@ -2445,6 +2474,10 @@ impl Host {
                 );
             }
         }
+        self.bind_file_drag(ui.ctx());
+        if let Some(source) = &self.file_drag {
+            crate::tree_table::hand_off(ui, source, self.runtime.generation());
+        }
         self.windows.show(ui, &self.app);
         self.ui_state.set(
             ui.ctx().content_rect(),
@@ -2472,8 +2505,11 @@ impl Host {
             self.window_frame.show(ui, &self.title, &settings);
             self.window_frame.content_edges(ui);
             ui.add_space(24.0);
-            ui.heading("Could not open application");
-            ui.label(&self.error);
+            // Clear of the resize strips at the window's edges, which would take
+            // a press at the start of the text.
+            egui::Frame::NONE
+                .inner_margin(egui::Margin::same(16))
+                .show(ui, |ui| open_error(ui, &self.error));
             self.window_frame.edges(ui);
             if self.window_frame.close_requested {
                 self.bus
@@ -2529,6 +2565,23 @@ impl Host {
             self.file_theme = candidate;
         }
     }
+}
+
+/// Why the application did not open, as text to select and a button that copies
+/// all of it. A long reason scrolls, so the button stays in the window.
+fn open_error(ui: &mut egui::Ui, message: &str) {
+    ui.heading("Could not open application");
+    if ui
+        .add(toolkit::button::PushButton::secondary("Copy"))
+        .clicked()
+    {
+        ui.ctx().copy_text(message.to_owned());
+    }
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            ui.add(egui::Label::new(message).selectable(true).wrap());
+        });
 }
 
 /// The application's own error, on a line of its own at the foot of the window.
@@ -2894,10 +2947,9 @@ fn create_with_theme(
         no_window: headless,
         deliveries: Vec::new(),
         native_selection: bundle.manifest.native_selection,
-        paste_waits: Default::default(),
-        paste_deadline: None,
         platform,
         selection: crate::terminal::clipboard::Clipboard::none(),
+        file_drag: None,
         selection_sequence: 0,
         selection_waits: BTreeMap::new(),
         platform_results: Default::default(),
@@ -3019,6 +3071,7 @@ fn create_with_theme(
         tick: bundle.manifest.tick_ms.map(Duration::from_millis),
         next_tick: Instant::now(),
         tick_rests: false,
+        tick_shown: 0,
         last_viewport: None,
         notice_command: bundle.manifest.notice_command.clone(),
         saved,
@@ -3485,27 +3538,21 @@ pub fn run_from(mut args: Vec<String>, started: Instant) -> eframe::Result {
         return Ok(());
     }
     let title = bundle.manifest.title.clone();
-    let size = bundle.manifest.size;
     let service = bundle.manifest.app().to_owned();
     let live_service =
         std::env::var("MIX_VIU_SERVICE").unwrap_or_else(|_| bundle.manifest.service.clone());
     let app_id = crate::launch::app_id(&bundle);
-    let mut viewport = egui::ViewportBuilder::default()
-        .with_fullscreen(bundle.manifest.fullscreen)
-        .with_transparent(bundle.manifest.frame.is_some())
-        .with_decorations(bundle.manifest.frame.is_none())
-        .with_inner_size(size)
-        .with_app_id(app_id);
-    if let Some(version) = bundle.manifest.saved_version {
-        viewport = crate::saved_state::Saved::load(bundle.manifest.app(), version, false)
+    let saved = bundle.manifest.saved_version.map(|version| {
+        crate::saved_state::Saved::load(bundle.manifest.app(), version, false)
             .store
             .window
-            .viewport(viewport);
-    }
+    });
+    let viewport = window_viewport(&bundle.manifest, app_id, saved.as_ref());
     let policy_ready = elapsed_ms(started);
     eframe::run_native(
         &title,
         eframe::NativeOptions {
+            clipboard_shortcuts: false,
             viewport,
             ..Default::default()
         },
@@ -3535,17 +3582,7 @@ pub fn run_from(mut args: Vec<String>, started: Instant) -> eframe::Result {
             host.clear_context = Some(cc.egui_ctx.clone());
             crate::appearance::install_theme(&cc.egui_ctx, &host.file_theme)
                 .map_err(std::io::Error::other)?;
-            use raw_window_handle::HasDisplayHandle;
-            // SAFETY: eframe keeps its display alive until after Host drops,
-            // matching the pinned gold window/selection-worker ownership.
-            if host.native_selection {
-                host.selection = unsafe {
-                    crate::terminal::clipboard::Clipboard::new(
-                        cc.display_handle().ok().map(|display| display.as_raw()),
-                        wake,
-                    )
-                };
-            }
+            host.selection = crate::terminal::clipboard::Clipboard::window(cc);
             register_window_stats(
                 &host,
                 &cc.egui_ctx,
@@ -3555,6 +3592,31 @@ pub fn run_from(mut args: Vec<String>, started: Instant) -> eframe::Result {
             Ok(Box::new(host))
         }),
     )
+}
+
+/// The window of a Mix app. It gets the shared least size, or its own first
+/// size on an axis where that is smaller. A saved size below it is raised.
+fn window_viewport(
+    manifest: &crate::bundle::Manifest,
+    app_id: String,
+    saved: Option<&toolkit::saved::Frame>,
+) -> egui::ViewportBuilder {
+    let first = egui::Vec2::from(manifest.size);
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_fullscreen(manifest.fullscreen)
+        .with_transparent(manifest.frame.is_some())
+        .with_decorations(manifest.frame.is_none())
+        .with_inner_size(first)
+        .with_app_id(app_id);
+    if let Some(saved) = saved {
+        viewport = saved.viewport(viewport);
+    }
+    if !manifest.fullscreen {
+        let minimum = first.min(toolkit::window::MIN_SIZE.into());
+        viewport.inner_size = viewport.inner_size.map(|size| size.max(minimum));
+        viewport = viewport.with_min_inner_size(minimum);
+    }
+    viewport
 }
 
 fn elapsed_ms(started: Instant) -> f64 {
@@ -4243,6 +4305,48 @@ pub(crate) fn not_ready(error: &str) -> Value {
 
 #[cfg(test)]
 mod tests {
+    mod drag_test;
+    mod paste;
+    #[test]
+    fn a_mix_app_window_has_the_shared_least_size() {
+        let view = |size, fullscreen, saved: Option<[f32; 2]>| {
+            let manifest = crate::bundle::Manifest {
+                size,
+                fullscreen,
+                ..Default::default()
+            };
+            let saved = saved.map(|size| toolkit::saved::Frame {
+                size: Some(size),
+                ..Default::default()
+            });
+            let view = super::window_viewport(&manifest, "mix.example".into(), saved.as_ref());
+            (
+                view.inner_size.map(<[f32; 2]>::from),
+                view.min_inner_size.map(<[f32; 2]>::from),
+            )
+        };
+        let least = toolkit::window::MIN_SIZE;
+        assert_eq!(
+            view([900.0, 560.0], false, None),
+            (Some([900.0, 560.0]), Some(least))
+        );
+        // An app that opens smaller keeps its own size on that axis.
+        assert_eq!(
+            view([300.0, 560.0], false, None),
+            (Some([300.0, 560.0]), Some([300.0, least[1]]))
+        );
+        // A saved title-bar-sized window opens at the least size again.
+        assert_eq!(
+            view([900.0, 560.0], false, Some([170.0, 28.0])),
+            (Some(least), Some(least))
+        );
+        assert_eq!(
+            view([900.0, 560.0], false, Some([700.0, 500.0])),
+            (Some([700.0, 500.0]), Some(least))
+        );
+        assert_eq!(view([1600.0, 900.0], true, None).1, None);
+    }
+
     struct HostedApp {
         host: super::Host,
         ctx: egui::Context,
@@ -4251,6 +4355,10 @@ mod tests {
 
     impl HostedApp {
         fn dopus() -> Self {
+            Self::dopus_with_handler(false)
+        }
+
+        fn dopus_with_handler(receive: bool) -> Self {
             let fixture = tempfile::tempdir_in("/var/tmp").unwrap();
             let left = fixture.path().join("left");
             let right = fixture.path().join("right");
@@ -4267,7 +4375,13 @@ mod tests {
                 left.to_str().unwrap().into(),
                 right.to_str().unwrap().into(),
             ];
-            Self::new(crate::launch::load(&app, &args).unwrap(), fixture)
+            let mut bundle = crate::launch::load(&app, &args).unwrap();
+            if receive {
+                bundle.program.source.push_str(
+                    "\non viu.files.dropped\n  raise(\"SELF_DROP\",\"self drop\")\nend\n",
+                );
+            }
+            Self::new(bundle, fixture)
         }
 
         fn new(mut bundle: super::Bundle, fixture: tempfile::TempDir) -> Self {
@@ -4320,10 +4434,11 @@ mod tests {
             dispatched
         }
 
-        fn click(&mut self, target: &str) {
+        fn click(&mut self, target: &str) -> usize {
             let pos = self.host.view.geometry[target].center();
+            let mut dispatched = 0;
             for pressed in [true, false] {
-                self.frame(vec![
+                dispatched += self.frame(vec![
                     egui::Event::PointerMoved(pos),
                     egui::Event::PointerButton {
                         pos,
@@ -4333,6 +4448,7 @@ mod tests {
                     },
                 ]);
             }
+            dispatched
         }
 
         fn key(&mut self, key: egui::Key, modifiers: egui::Modifiers) -> usize {
@@ -4424,6 +4540,46 @@ end
     }
 
     #[test]
+    fn a_held_chord_flips_a_dopus_pane_once_and_still_moves_the_selection() {
+        let mut app = HostedApp::dopus();
+        let places = |app: &HostedApp| {
+            app.host.model["actions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|action| action["id"] == "view.toggle-places")
+                .unwrap()["checked"]
+                .as_bool()
+                .unwrap()
+        };
+        let hold = |app: &mut HostedApp, key, modifiers| -> usize {
+            [true, true, true, false]
+                .into_iter()
+                .map(|pressed| {
+                    app.frame(vec![egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed,
+                        repeat: false,
+                        modifiers,
+                    }])
+                })
+                .sum()
+        };
+        let before = places(&app);
+        assert_eq!(hold(&mut app, egui::Key::B, egui::Modifiers::COMMAND), 1);
+        assert_eq!(places(&app), !before);
+        assert_eq!(hold(&mut app, egui::Key::B, egui::Modifiers::COMMAND), 1);
+        assert_eq!(places(&app), before, "a new press flips it back");
+        app.key(egui::Key::Home, egui::Modifiers::NONE);
+        assert_eq!(
+            hold(&mut app, egui::Key::ArrowDown, egui::Modifiers::NONE),
+            3
+        );
+        app.assert_selection(&["d"]);
+    }
+
+    #[test]
     fn host_key_enter_activates_only_the_button() {
         let mut app = keyboard_scene();
         app.key(egui::Key::Tab, egui::Modifiers::NONE);
@@ -4503,23 +4659,36 @@ end
         }
         assert_eq!(app.host.model["values"]["picture"]["phase"], "ready");
         app.frame(vec![]);
-        let actual = app.host.view.geometry["gold-toolbar.command.actual"];
+        assert_eq!(app.key(Key::Num1, Modifiers::NONE), 1);
+        assert_eq!(app.host.model["viewer_state"]["actual"], true);
+        assert_eq!(app.host.model["fullscreen"], false);
+        assert_eq!(app.key(Key::F, Modifiers::SHIFT), 1);
+        assert_eq!(app.host.model["viewer_state"]["actual"], true);
+        assert_eq!(app.key(Key::F, Modifiers::NONE), 1);
+        assert_eq!(app.host.model["viewer_state"]["actual"], false);
+        assert_eq!(app.host.model["fullscreen"], false);
+        assert_eq!(app.click("gold-toolbar.command.actual"), 1);
+        assert_eq!(app.host.model["viewer_state"]["actual"], true);
+        assert_eq!(app.host.model["fullscreen"], false);
+
+        let picture_rect = app.host.view.geometry["picture"];
         let focused_rect = |app: &HostedApp| {
             app.ctx
                 .memory(|m| m.focused())
                 .and_then(|id| app.ctx.read_response(id))
                 .map(|r| r.rect)
         };
-        for _ in 0..24 {
-            app.key(Key::Tab, Modifiers::NONE);
-            if focused_rect(&app) == Some(actual) {
-                break;
+        for modifiers in [Modifiers::NONE, Modifiers::SHIFT] {
+            let mut reached_picture = false;
+            for _ in 0..8 {
+                app.key(Key::Tab, modifiers);
+                if let Some(rect) = focused_rect(&app) {
+                    assert_eq!(rect, picture_rect);
+                    reached_picture = true;
+                }
             }
+            assert!(reached_picture, "{modifiers:?}");
         }
-        assert_eq!(focused_rect(&app), Some(actual));
-        assert_eq!(app.key(Key::Enter, Modifiers::NONE), 1);
-        assert_eq!(app.host.model["viewer_state"]["actual"], true);
-        assert_eq!(app.host.model["fullscreen"], false);
 
         app.host.view.request_focus("picture").unwrap();
         app.frame(vec![]);
@@ -4787,6 +4956,162 @@ end
         let message = long["message"].as_str().unwrap();
         assert_eq!(message.chars().count(), 1001);
         assert!(message.ends_with('…'));
+    }
+
+    /// A window whose application did not open.
+    struct Refused {
+        host: super::Host,
+        ctx: egui::Context,
+    }
+
+    impl Refused {
+        fn new(reason: &str) -> Self {
+            let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/calc");
+            let bundle = super::Bundle::load(&app, &[]).unwrap();
+            let mut host = super::create(bundle, std::sync::Arc::new(|| {}));
+            assert!(host.framed && !host.ready);
+            host.error = reason.into();
+            let ctx = egui::Context::default();
+            toolkit::install(&ctx, &toolkit::Theme::embedded());
+            let mut refused = Self { host, ctx };
+            refused.frame(vec![]);
+            refused.frame(vec![]);
+            refused
+        }
+
+        /// One pass: the texts it painted, each with its place and the area it is
+        /// clipped to, and what it copied.
+        fn frame(
+            &mut self,
+            events: Vec<egui::Event>,
+        ) -> (Vec<(String, egui::Rect, egui::Rect)>, Option<String>) {
+            let mut raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(480.0, 320.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            eframe::App::raw_input_hook(&mut self.host, &self.ctx, &mut raw);
+            let output = self.ctx.run_ui(raw, |ui| self.host.frame(ui));
+            let texts = output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) => Some((
+                        text.galley.text().to_owned(),
+                        text.visual_bounding_rect(),
+                        clipped.clip_rect,
+                    )),
+                    _ => None,
+                })
+                .collect();
+            let copied = output
+                .platform_output
+                .commands
+                .iter()
+                .find_map(|command| match command {
+                    egui::OutputCommand::CopyText(text) => Some(text.clone()),
+                    _ => None,
+                });
+            output.drop_without_applying_deltas();
+            (texts, copied)
+        }
+
+        fn place(&mut self, start: &str) -> egui::Rect {
+            self.place_and_clip(start).0
+        }
+
+        fn place_and_clip(&mut self, start: &str) -> (egui::Rect, egui::Rect) {
+            let texts = self.frame(vec![]).0;
+            let (_, place, clip) = texts
+                .iter()
+                .find(|(text, _, _)| text.starts_with(start))
+                .unwrap_or_else(|| panic!("{start} is not painted: {texts:?}"));
+            (*place, *clip)
+        }
+
+        fn button(&mut self, pos: egui::Pos2, pressed: bool) -> Option<String> {
+            self.frame(vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ])
+            .1
+        }
+    }
+
+    #[test]
+    fn the_reason_an_app_did_not_open_can_be_selected() {
+        let mut refused = Refused::new("unknown widget option");
+        let text = refused.place("unknown widget");
+        refused.button(text.left_center() + egui::vec2(1.0, 0.0), true);
+        let end = text.right_center() - egui::vec2(1.0, 0.0);
+        refused.frame(vec![egui::Event::PointerMoved(end)]);
+        refused.button(end, false);
+        let copied = refused.frame(vec![egui::Event::Copy]).1;
+        assert_eq!(copied.as_deref(), Some("unknown widget option"));
+    }
+
+    #[test]
+    fn the_reason_an_app_did_not_open_has_a_copy_button() {
+        // Longer than the window, so the button must not be pushed out of it.
+        let reason = "unknown widget option\n".repeat(60);
+        let mut refused = Refused::new(&reason);
+        let at = refused.place("Copy").center();
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(480.0, 320.0));
+        assert!(window.contains(at), "{at:?}");
+        refused.button(at, true);
+        assert_eq!(refused.button(at, false).as_deref(), Some(reason.as_str()));
+    }
+
+    #[test]
+    fn a_long_reason_scrolls_to_its_end_under_the_copy_button() {
+        // No line break at the end, so the last line has something to see.
+        let reason = ["unknown widget option"; 60].join("\n");
+        let mut refused = Refused::new(&reason);
+        let button = refused.place("Copy");
+        let (text, clip) = refused.place_and_clip("unknown widget");
+        assert!(text.bottom() > clip.bottom(), "{text:?} {clip:?}");
+        // Clear of the window's bottom edge, where the resize strip is.
+        assert!(clip.bottom() < 320.0, "{clip:?}");
+        refused.frame(vec![
+            egui::Event::PointerMoved(egui::pos2(
+                button.center().x,
+                (button.bottom() + clip.bottom()) / 2.0,
+            )),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -5000.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+            },
+        ]);
+        // The wheel is smoothed over several frames.
+        for _ in 0..120 {
+            refused.frame(vec![]);
+        }
+        // The last line is all inside the scroll area, and just above its end.
+        let (text, clip) = refused.place_and_clip("unknown widget");
+        assert!(text.bottom() <= clip.bottom(), "{text:?} {clip:?}");
+        assert!(text.bottom() > clip.bottom() - 20.0, "{text:?} {clip:?}");
+        assert_eq!(refused.place("Copy"), button);
+    }
+
+    #[test]
+    fn a_reason_without_a_space_stays_inside_the_window() {
+        // A path or a token can be wider than the window with nowhere to wrap.
+        let mut refused = Refused::new(&format!("cannot open {}", "x".repeat(300)));
+        let (text, clip) = refused.place_and_clip("cannot open");
+        assert!(text.right() <= clip.right(), "{text:?} {clip:?}");
+        assert!(text.right() <= 480.0, "{text:?}");
+        assert!(text.height() > 40.0, "it did not wrap: {text:?}");
     }
 
     #[test]

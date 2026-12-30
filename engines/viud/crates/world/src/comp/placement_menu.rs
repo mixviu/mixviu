@@ -2,13 +2,16 @@
 //! Window menu lifetime is tied to the window that supplied the open event.
 use super::CompState;
 use crate::state::Loop;
-use dispatcher::wire::trait_::wire_trait::WireTrait;
+use dispatcher::{state::Dispatch, wire::trait_::wire_trait::WireTrait};
 use serde_json::{Value, json};
 use smithay::{
+    backend::input::KeyState,
     desktop::{Window, WindowSurfaceType, layer_map_for_output},
+    input::keyboard::{GrabStartData, KeyboardGrab, KeyboardInnerHandle, Keycode, ModifiersState},
     reexports::calloop::timer::{TimeoutAction, Timer},
-    reexports::wayland_server::protocol::wl_surface::WlSurface,
-    utils::{IsAlive, Logical, Point, Rectangle, Size},
+    reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface},
+    utils::{IsAlive, Logical, Point, Rectangle, SERIAL_COUNTER, Serial, Size},
+    wayland::input_method::InputMethodSeat as _,
 };
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -31,7 +34,7 @@ struct WindowState {
 
 #[derive(Debug)]
 pub(super) struct Target {
-    serial: u64,
+    popup_serial: u64,
     app: Option<(String, String)>,
     id: SurfaceId,
     window: Window,
@@ -41,11 +44,53 @@ pub(super) struct Target {
     workspace: u32,
     armed: bool,
     map_deadline: Instant,
+    keyboard_serial: Option<Serial>,
+    dismiss_requested: bool,
+}
+
+struct MenuGrab(GrabStartData<Dispatch>);
+
+impl KeyboardGrab<Dispatch> for MenuGrab {
+    fn input(
+        &mut self,
+        _: &mut Dispatch,
+        _: &mut KeyboardInnerHandle<'_, Dispatch>,
+        _: Keycode,
+        _: KeyState,
+        _: Option<ModifiersState>,
+        _: Serial,
+        _: u32,
+    ) {
+    }
+
+    fn set_focus(
+        &mut self,
+        data: &mut Dispatch,
+        handle: &mut KeyboardInnerHandle<'_, Dispatch>,
+        focus: Option<WlSurface>,
+        serial: Serial,
+    ) {
+        // An explicit transfer wins. The menu's service pass sees that its grab ended.
+        handle.unset_grab(self, data, serial, false);
+        handle.set_focus(data, focus, serial);
+    }
+
+    fn start_data(&self) -> &GrabStartData<Dispatch> {
+        &self.0
+    }
+
+    fn unset(&mut self, _: &mut Dispatch) {}
 }
 
 /// Revalidate on the compositor thread, where window and popup replacement
 /// are ordered with action admission.
-pub fn pick_app(lp: &mut Loop, id: SurfaceId, generation: u64, serial: u64, command: &str) -> bool {
+pub fn pick_app(
+    lp: &mut Loop,
+    id: SurfaceId,
+    generation: u64,
+    popup_serial: u64,
+    command: &str,
+) -> bool {
     service(lp);
     let comp = &lp.inner.comp;
     let Some(menu) = comp.window_menu.as_ref() else {
@@ -54,7 +99,7 @@ pub fn pick_app(lp: &mut Loop, id: SurfaceId, generation: u64, serial: u64, comm
     let Some((service, viewport)) = &menu.app else {
         return false;
     };
-    if menu.id != id || menu.state.generation != generation || menu.serial != serial {
+    if menu.id != id || menu.state.generation != generation || menu.popup_serial != popup_serial {
         return false;
     }
     let Ok(record) = comp.registry.resolve_window_target(id.0, Some(generation)) else {
@@ -77,7 +122,7 @@ pub fn pick_app(lp: &mut Loop, id: SurfaceId, generation: u64, serial: u64, comm
         command,
     );
     if queued {
-        dismiss(&mut lp.inner.comp);
+        close(lp);
     }
     queued
 }
@@ -132,10 +177,57 @@ fn mapped(lp: &Loop, output: &str) -> bool {
     })
 }
 
-fn dismiss(comp: &mut CompState) {
+fn take_menu(comp: &mut CompState) -> Option<Target> {
     comp.window_menu_escape = false;
-    if let Some(menu) = comp.window_menu.take() {
-        comp.queue_placement_menu(json!({"open":false,"id":menu.id.0,"serial":menu.serial}));
+    let menu = comp.window_menu.take()?;
+    comp.queue_placement_menu(json!({"open":false,"id":menu.id.0,"serial":menu.popup_serial}));
+    Some(menu)
+}
+
+pub(super) fn close(lp: &mut Loop) {
+    let Some(menu) = take_menu(&mut lp.inner.comp) else {
+        return;
+    };
+    let Some(keyboard_serial) = menu.keyboard_serial else {
+        return;
+    };
+    let Some(keyboard) = lp
+        .state
+        .seat
+        .seat
+        .get_keyboard()
+        .filter(|k| k.has_grab(keyboard_serial))
+    else {
+        return;
+    };
+    keyboard.unset_grab(&mut lp.state);
+    if super::session_lock::active(lp) || super::latch::blocks_window_focus(lp) {
+        return;
+    }
+    let target = menu
+        .focus
+        .filter(|surface| {
+            surface.is_alive()
+                && !lp.inner.comp.hidden_id(menu.id)
+                && lp.inner.comp.registry.get(menu.id).is_some_and(|record| {
+                    record.mapped() && record.generation() == menu.state.generation
+                })
+        })
+        .or_else(|| super::latch::fallback(lp));
+    lp.state
+        .focus_keyboard_guarded(&keyboard, target, SERIAL_COUNTER.next_serial());
+}
+
+fn dismiss(comp: &mut CompState) {
+    if let Some(menu) = comp
+        .window_menu
+        .as_mut()
+        .filter(|menu| menu.keyboard_serial.is_some())
+    {
+        // A pointer press or window teardown may choose a new focus before the next service pass.
+        menu.dismiss_requested = true;
+    } else {
+        take_menu(comp);
     }
 }
 
@@ -171,12 +263,84 @@ pub fn escape(lp: &mut Loop, pressed: bool) -> bool {
         return std::mem::take(&mut lp.inner.comp.window_menu_escape);
     }
     service(lp);
-    let comp = &mut lp.inner.comp;
     // A new press must never inherit the consumed release of an older press.
-    let visible = comp.window_menu.as_ref().is_some_and(|menu| menu.armed);
-    dismiss(comp);
-    comp.window_menu_escape = visible;
+    let visible = lp
+        .inner
+        .comp
+        .window_menu
+        .as_ref()
+        .is_some_and(|menu| menu.armed || menu.keyboard_serial.is_some());
+    close(lp);
+    lp.inner.comp.window_menu_escape = visible;
     visible
+}
+
+pub(super) fn keyboard_held(lp: &mut Loop) -> bool {
+    if lp
+        .inner
+        .comp
+        .window_menu
+        .as_ref()
+        .is_some_and(|menu| menu.keyboard_serial.is_some())
+    {
+        service(lp);
+    }
+    lp.inner
+        .comp
+        .window_menu
+        .as_ref()
+        .is_some_and(|menu| menu.keyboard_serial.is_some())
+}
+
+pub(super) fn toggle_from_key(lp: &mut Loop) -> bool {
+    service(lp);
+    // Any open menu, also one the mouse or the Bus opened.
+    if lp.inner.comp.window_menu.is_some() {
+        close(lp);
+        return true;
+    }
+    let Some(keyboard) = lp.state.seat.seat.get_keyboard() else {
+        return false;
+    };
+    if keyboard.is_grabbed()
+        || lp.state.seat.seat.input_method().keyboard_grabbed()
+        || super::session_lock::active(lp)
+        || super::latch::blocks_window_focus(lp)
+        || lp
+            .inner
+            .surface()
+            .registry
+            .as_ref()
+            .is_some_and(|r| r.keyboard_focus().is_some())
+    {
+        return false;
+    }
+    let Some((id, _)) = super::bindings::focused_window(lp) else {
+        return false;
+    };
+    let id = SurfaceId(id);
+    let Some(window) = lp.inner.comp.registry.get(id).and_then(|r| {
+        super::window_for_handle(&lp.inner.comp, lp.inner.all_world_spaces(), r.handle())
+    }) else {
+        return false;
+    };
+    use crate::window::interface::record::window::LoopWindow;
+    if window.is_fullscreen() || request_for(lp, id, &window, None).is_none() {
+        return false;
+    }
+    let keyboard_serial = SERIAL_COUNTER.next_serial();
+    lp.state.focus_keyboard_guarded(&keyboard, None, keyboard_serial);
+    let menu = lp.inner.comp.window_menu.as_mut().unwrap();
+    menu.keyboard_serial = Some(keyboard_serial);
+    // The grab names the window that lent it the keyboard: a session lock that
+    // is accepted now has no other focus to remember (dispatcher `lock`).
+    let focus = menu.focus.clone();
+    keyboard.set_grab(
+        &mut lp.state,
+        MenuGrab(GrabStartData { focus }),
+        keyboard_serial,
+    );
+    true
 }
 
 pub fn service(lp: &mut Loop) {
@@ -184,7 +348,18 @@ pub fn service(lp: &mut Loop) {
         return;
     };
     let visible = mapped(lp, &menu.output);
-    let reason = if menu.armed && !visible {
+    let focus_changed = match menu.keyboard_serial {
+        Some(keyboard_serial) => lp
+            .state
+            .seat
+            .seat
+            .get_keyboard()
+            .is_none_or(|k| !k.has_grab(keyboard_serial)),
+        None => focus(lp) != menu.focus,
+    };
+    let reason = if menu.dismiss_requested {
+        Some("dismissed")
+    } else if menu.armed && !visible {
         Some("popup unmapped")
     } else if !menu.armed && !visible && Instant::now() >= menu.map_deadline {
         Some("popup did not map")
@@ -192,7 +367,7 @@ pub fn service(lp: &mut Loop) {
         Some("session locked")
     } else if super::latch::active(lp) {
         Some("keyboard modal open")
-    } else if focus(lp) != menu.focus {
+    } else if focus_changed {
         Some("keyboard focus changed")
     } else if lp.inner.comp.workspaces.current_for(Some(&menu.output)) != menu.workspace {
         Some("workspace changed")
@@ -203,7 +378,7 @@ pub fn service(lp: &mut Loop) {
     };
     if let Some(reason) = reason {
         logging::info!(id = menu.id.0, output = %menu.output, reason, "window menu dismissed");
-        dismiss(&mut lp.inner.comp);
+        close(lp);
     } else if visible {
         lp.inner.comp.window_menu.as_mut().unwrap().armed = true;
     }
@@ -335,9 +510,9 @@ fn request_anchored(
     let title_bar_app_reason = title_bar_reason.or_else(|| {
         decor::title_bar::remember_refusal(app.as_deref(), !app_hidden).map(|(reason, _)| reason)
     });
-    static SERIAL: AtomicU64 = AtomicU64::new(0);
-    let serial = SERIAL.fetch_add(1, Ordering::Relaxed) + 1;
-    let mut payload = json!({"open":true,"id":id.0,"generation":state.generation,"serial":serial,
+    static POPUP_SERIAL: AtomicU64 = AtomicU64::new(0);
+    let popup_serial = POPUP_SERIAL.fetch_add(1, Ordering::Relaxed) + 1;
+    let mut payload = json!({"open":true,"id":id.0,"generation":state.generation,"serial":popup_serial,
         "keep_above":state.keep_above,"all_workspaces":state.all_workspaces,
         "title_bar":decor::title_bar::state(window),"title_bar_reason":title_bar_reason,
         "title_bar_hint":refusal.map(|(_, hint)| hint),
@@ -360,6 +535,15 @@ fn request_anchored(
     {
         return refused(id, "could not schedule popup map deadline");
     }
+    if lp
+        .inner
+        .comp
+        .window_menu
+        .as_ref()
+        .is_some_and(|menu| menu.keyboard_serial.is_some())
+    {
+        close(lp);
+    }
     lp.inner.comp.window_menu_escape = false;
     // Resolve locally. Only expanding App Menu in the popup asks the app.
     let app = decor::window::app_menu_target(window);
@@ -367,7 +551,7 @@ fn request_anchored(
         payload["app"] = json!({"service": service, "viewport": viewport});
     }
     lp.inner.comp.window_menu = Some(Target {
-        serial,
+        popup_serial,
         app,
         id,
         window: window.clone(),
@@ -377,6 +561,8 @@ fn request_anchored(
         workspace,
         armed: false,
         map_deadline,
+        keyboard_serial: None,
+        dismiss_requested: false,
     });
     lp.inner.comp.queue_placement_menu(payload.clone());
     Some(payload)

@@ -391,6 +391,10 @@ pub fn register(
 /// while grabs and focused clients can still consume them.
 pub(super) fn release_held(state: &mut world::state::Loop) {
     seat::keyboard::input::keyboard::release_held_keys(state);
+    // The releases of the keys that bindings and a window menu took go to the
+    // other VT, or are lost with the devices. After the call above, which still
+    // has to know that no client saw those keys.
+    state.inner.comp.bindings.reset_holds();
     // A Super/Alt drag ends. The presses the shortcuts took keep their
     // counts: no client saw them, so Smithay holds none of them and the loop
     // below synthesizes no release for them, and a real release after the
@@ -403,7 +407,8 @@ pub(super) fn release_held(state: &mut world::state::Loop) {
     seat::pointer::input::tablet::revoke::flush(state, 0);
     if let Some(pointer) = state.state.seat.seat.get_pointer() {
         for button in pointer.current_pressed() {
-            pointer.button(
+            world::seat::send_button(
+                &pointer,
                 &mut state.state,
                 &smithay::input::pointer::ButtonEvent {
                     serial: smithay::utils::SERIAL_COUNTER.next_serial(),
@@ -417,6 +422,9 @@ pub(super) fn release_held(state: &mut world::state::Loop) {
     }
     seat::modifier::clear::clear_held_modifiers(state);
 }
+
+#[cfg(test)]
+mod button_tests;
 
 #[cfg(test)]
 mod pad_blank_tests {

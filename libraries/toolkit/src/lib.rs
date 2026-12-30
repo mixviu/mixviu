@@ -60,6 +60,8 @@ mod drive_stats;
 pub mod executed;
 pub mod field;
 pub mod file_chooser;
+#[cfg(all(target_os = "linux", feature = "layer"))]
+pub mod file_drag;
 #[cfg(all(target_os = "linux", feature = "shadow"))]
 mod shadow;
 mod window_frame;

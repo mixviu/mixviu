@@ -10,6 +10,10 @@ visual acceptance claim for these application specimens.
 Each tick redraws the window, so a `viu.tick` handler with nothing left to do or
 wait for answers `reply(0, json_encode({rest: true}))`: the ticks stop until
 another event (a topic, a job, a timer or input) has been handled.
+`$event.args.hidden` is true while the compositor says that nobody can see the
+window (minimised, fully covered or on no screen). Leave out what is only for
+the eye, such as reading a service again. When the window is shown again a tick
+comes at once, also after `{rest: true}`, to catch up. It is false when the compositor has not said.
 Arguments arrive as `$app_args`. Behaviour paths stay within the bundle.
 `--service`, `--comp`, `--noded-url`, `--app-id` and `--title` are host
 options removed before application argument parsing. `--` ends host option
@@ -63,7 +67,9 @@ running, viu sends `open` then `activation` to it and exits; otherwise the new
 instance receives the same `open` call from itself as soon as it is
 registered on the Bus, as an ordinary request. The absolute paths are also in
 `$app_launch.paths`. A bundle with its own `host.launch` program keeps full
-control and `host.open` is not used.
+control and `host.open` is not used. With `host.launch_model`, that program gets
+`$app_args` and `$app_launch.comp`, the compositor it is started for; an
+`activation` that acts on a compositor should name it.
 
 Optional `host.startup` names a bundle-relative Mix script evaluated before
 native Bus, PTY, window and persistent runtime owners start. It receives the

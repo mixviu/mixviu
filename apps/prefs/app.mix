@@ -176,7 +176,7 @@ fn execute_origin($s,$id,$params,$origin)
   if not any($actions.registry,fn($a)=$a.id==$id) then raise("UNKNOWN_ACTION",$nav.text_for("unknown-action")) end
   if not $actions.enabled($s,$id) then raise("DISABLED",$nav.text_for("command-disabled")) end
   if $id=="file.quit" then $s.quitting=true
-  elif $id=="view.search" then $s.nav.searching=true;$s.ui.search_focus=true
+  elif $id=="view.search" then $s.nav.searching=true;$s.ui.search_focus=true;$s.ui.search_serial=($s.ui.search_serial ?? 0)+1
   elif $id=="sidebar.toggle" then $s.nav.sidebar=not $s.nav.sidebar
   elif $id=="page.back" then $s=$pages.open_page($s,$nav.page($s.nav.page).parent,nil)
   elif $id=="page.open" then
@@ -755,7 +755,7 @@ on viu.job.completed
     $state.busy=false;$state.read_at=monotonic()
     $pending=$state.pending
     $has_scale=$pending.op=="write" and any(keys($state.inflight_changes),fn($key)=$displays.is_scale($key))
-    $receipt=if $has_scale and type($answer)=="map" then $answer.receipt else nil end
+    $receipt=if $pending.op=="write" and type($answer)=="map" then $answer.receipt else nil end
     if $pending.op=="display-read" then
       $state=complete_display_read($state,$pending,$d.body ?? {})
     elif $d.rc==0 and $d.body.op=="read" then
@@ -788,13 +788,15 @@ on viu.job.completed
     elif $d.rc==0 then
       $scale_only=$core.scale_only(keys($state.inflight_changes))
       $wallpaper_only=all(keys($state.inflight_changes),fn($key)=starts_with($key,"wallpaper."))
-      if $wallpaper_only then $state.values=merge($state.values,$state.inflight_changes) end
-      if $has_scale then
-        $request=$pending.request
-        $state.displays=$displays.confirmed($state.displays,$request,$receipt)
-        if $scale_only and $state.revision==$request.expected_revision and $state.incarnation==$receipt.incarnation then
-          $state.revision=$receipt.revision
-        end
+      -- A successful write outlives its read-back job. Keep the accepted
+      -- values and revision even if that read fails or another edit queues.
+      for $key in keys($state.inflight_changes)
+        if not $displays.is_scale($key) then $state.values[$key]=$state.inflight_changes[$key] end
+      end
+      $request=$pending.request
+      if $has_scale then $state.displays=$displays.confirmed($state.displays,$request,$receipt) end
+      if $displays.receipt_matches($receipt,$request) and $state.revision==$request.expected_revision and $state.incarnation==$receipt.incarnation then
+        $state.revision=$receipt.revision
       end
       $state.inflight_changes={};$state.dirty=false;$state.status="Write accepted; reading authoritative values"
       if $scale_only then $state.status=$nav.text_for("display-scale-saved")
@@ -803,6 +805,14 @@ on viu.job.completed
         $state=start_read($state,$core.tick_read($state))
       else $state=refresh_prefs($state) end
     elif $answer.status=="wrong_target" and not $state.retargeted and ($answer.binding ?? {}).profile=="default" then
+      -- Edits belong to the binding where the user made them.
+      if len(keys($state.queue_changes))+len(keys($state.inflight_changes))>0 then $state.store_error=$nav.text_for("store-retargeted") end
+      -- An account that the accepted values still hold was never removed: its
+      -- absence from the other binding must not forget its password.
+      if ($state.email.removed ?? nil)!=nil and $email.account($state,$state.email.removed.id)!=nil then $state.email.removed=nil end
+      $state.email.added=nil
+      $state.queue_changes={};$state.inflight_changes={};$state.values={};$state.revision=nil
+      $state.displays.recovery=nil
       $state.binding=$answer.binding;$state.catalog=[];$state.catalog_all=[];$state.catalogue_digest=nil;$state.look.catalog=[];$state.incarnation=nil;$state.retargeted=true;$state=refresh_prefs($state)
       $state.displays.other={};$state.displays.other_stamp=nil;$state.displays=$displays.request_read($state.displays,"outputs")
     else

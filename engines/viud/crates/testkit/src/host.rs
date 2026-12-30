@@ -53,7 +53,12 @@ impl world::comp::fullscreen::FullscreenService for TestHost {
             .and_then(|output| space.output_geometry(&output))
             .map(|geo| (geo.loc, geo.size));
         world::window::interface::draw::fullscreen::fullscreen_set_in_space(
-            &self.comp, space, &window, true, target, false,
+            &mut self.comp,
+            space,
+            &window,
+            true,
+            target,
+            false,
         );
     }
 }
@@ -227,7 +232,7 @@ impl TestHost {
                             &mut self.other_space
                         };
                         world::window::interface::draw::fullscreen::fullscreen_set_in_space(
-                            &self.comp,
+                            &mut self.comp,
                             &mut space.state,
                             &window,
                             fullscreen,
@@ -366,7 +371,8 @@ impl WireTrait for TestHost {
         }
     }
     fn prepare_initial_placement(&mut self, window: &Window, dragged: bool) {
-        world::comp::expected::prepare(&mut self.comp, &self.space.state, window, None, dragged);
+        let pid = ident::pid(window, &self.display_handle);
+        world::comp::expected::prepare(&mut self.comp, &self.space.state, window, pid, dragged);
     }
     fn session_restore_size(&self, _surface: &WlSurface) -> Option<Size<i32, Logical>> {
         None

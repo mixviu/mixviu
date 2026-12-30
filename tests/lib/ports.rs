@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
-//! Ports for brokers a test starts as separate processes.
+//! Ports for daemons a test starts as separate processes.
 //!
-//! The test must know a broker's port before the broker binds it, because the
-//! signed inventory names it, so the port is free for a moment in between.
+//! A daemon's port is often needed in its config before it starts, so the
+//! port is free for a moment between dropping the reservation and binding.
 //! Port 0 answers from the kernel's ephemeral range, where any outgoing
 //! connection may take it in that moment. These come from below the range.
 //!
@@ -14,14 +14,14 @@
 use std::{
     collections::BTreeSet,
     io::{self, ErrorKind},
-    net::SocketAddr,
+    net::{SocketAddr, UdpSocket},
     process::{Child, Command, Output, Stdio},
     sync::{Mutex, MutexGuard, PoisonError},
 };
 use tokio::net::TcpSocket;
 
 const FIRST: u16 = 10_000;
-/// Linux starts its ephemeral range at 32768.
+/// Keep the original ceiling when the kernel's range starts higher.
 const END: u16 = 32_000;
 
 static HANDED_OUT: Mutex<BTreeSet<u16>> = Mutex::new(BTreeSet::new());
@@ -34,21 +34,52 @@ fn starting() -> MutexGuard<'static, ()> {
 /// Hold a free port on `ip`. No two calls in one process share a number.
 ///
 /// Another test process may take the port once it is released, so release it
-/// right before the broker starts.
+/// right before the daemon starts.
+#[allow(dead_code, reason = "the DNS prober reserves both protocols")]
 pub fn reserve(ip: &str) -> TcpSocket {
+    reserve_with(ip, hold)
+}
+
+/// Hold the same number for TCP and UDP until the daemon is ready to start.
+#[allow(dead_code, reason = "most callers only need TCP")]
+pub fn reserve_tcp_udp(ip: &str) -> (TcpSocket, UdpSocket) {
+    reserve_with(ip, |address| {
+        Ok((hold(address)?, UdpSocket::bind(address)?))
+    })
+}
+
+/// Try another number if any bind in the reservation finds it in use.
+pub fn reserve_with<T>(ip: &str, bind: impl Fn(SocketAddr) -> io::Result<T>) -> T {
+    let ip = ip.parse().unwrap();
+    let end = if cfg!(target_os = "linux") {
+        std::fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range")
+            .expect("read ephemeral port range")
+            .split_whitespace()
+            .next()
+            .expect("ephemeral port range start")
+            .parse::<u16>()
+            .expect("numeric ephemeral port range start")
+            .min(END)
+    } else {
+        END
+    };
+    assert!(
+        end > FIRST,
+        "no test port range from {FIRST} and below {end}"
+    );
     for _ in 0..200 {
-        let port = FIRST + rand::random::<u16>() % (END - FIRST);
+        let port = FIRST + rand::random::<u16>() % (end - FIRST);
         if !HANDED_OUT.lock().unwrap().insert(port) {
             continue;
         }
-        let address = SocketAddr::new(ip.parse().unwrap(), port);
-        match hold(address) {
+        let address = SocketAddr::new(ip, port);
+        match bind(address) {
             Ok(socket) => return socket,
             Err(error) if error.kind() == ErrorKind::AddrInUse => {}
             Err(error) => panic!("cannot bind {address}: {error}"),
         }
     }
-    panic!("no free port on {ip} from {FIRST} and below {END}");
+    panic!("no free port on {ip} from {FIRST} and below {end}");
 }
 
 /// Bind `address` without listening, so a broker that dials it early is
@@ -62,7 +93,7 @@ pub fn hold(address: SocketAddr) -> io::Result<TcpSocket> {
 }
 
 /// Let go of a held port. It is free when this returns.
-pub fn release(held: TcpSocket) {
+pub fn release<T>(held: T) {
     let _none_starting = starting();
     drop(held);
 }
@@ -71,7 +102,7 @@ pub fn release(held: TcpSocket) {
 /// child runs its program, and by then its copies of our sockets are closed.
 pub trait Start {
     fn start(&mut self) -> io::Result<Child>;
-    #[allow(dead_code, reason = "`efficiency` captures no output")]
+    #[allow(dead_code, reason = "some callers only spawn without capturing output")]
     fn start_for_output(&mut self) -> io::Result<Output>;
 }
 

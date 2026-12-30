@@ -24,7 +24,6 @@ fn show_factory_topbar()
     if $desktop.topbar_ready($inventory) then
       $top = $io.rpc($host,"shell.panel.state",{edge:"top"})
       if $top.page == "scene-topbar" then
-        if $top.mode == "hidden" then $io.rpc($host,"shell.panel.pin",{edge:"top"}) end
         if $top.mapped == true and $top.visible == true then return end
       end
     end

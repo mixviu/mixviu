@@ -45,6 +45,33 @@ use std::net::SocketAddr;
 /// the journal one line at a time.
 const MAX_FIELD: usize = 256;
 
+/// Whether `c` is no control character and still changes how the text around
+/// it reads in a terminal: it reorders text, breaks a line or shows nothing
+/// (Trojan-Source class).
+///
+/// This is Unicode's `Default_Ignorable_Code_Point` set, which holds every
+/// `Bidi_Control`, with the line and paragraph separators and the annotation
+/// marks. Left out: the variation selectors, which emoji use, and the Hangul
+/// fillers, which are letters.
+pub(crate) fn hides_or_reorders(c: char) -> bool {
+    matches!(
+        c,
+        // Soft hyphen, grapheme joiner, Arabic letter mark, Khmer inherent
+        // vowels, Mongolian vowel separator.
+        '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{17B4}' | '\u{17B5}' | '\u{180E}'
+        // Zero-width space and joiners, LRM/RLM, the line separators, the
+        // embeddings and overrides.
+        | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}'
+        // Word joiner, invisible operators, isolates, shaping controls.
+        | '\u{2060}'..='\u{206F}'
+        // BOM/ZWNBSP, annotation marks.
+        | '\u{FEFF}' | '\u{FFF0}'..='\u{FFFB}'
+        // Shorthand and musical format controls, tag characters.
+        | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}'
+        | '\u{E0000}'..='\u{E00FF}'
+    )
+}
+
 /// Escape an untrusted string into a single safe syslog field.
 ///
 /// - / control chars, `DEL`, CR, LF and TAB become `\xNN`
@@ -66,17 +93,10 @@ pub fn sanitize(s: &str) -> String {
                 out.push_str(&format!("\\x{:02X}", ch as u32));
             }
             // controls.
-            '\u{80}'..='\u{9F}'
-            // Soft hyphen, line/paragraph separators, BOM/ZWNBSP.
-            | '\u{00AD}' | '\u{2028}' | '\u{2029}' | '\u{FEFF}'
-            // The Unicode `Bidi_Control` set in full: ALM (U+061C),
-            // LRM/RLM (U+200E/200F), the embedding/override block
-            // (U+202A..U+202E) and the isolates (U+2066..U+2069).
-            | '\u{061C}'
-            | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}'
-            | '\u{2066}'..='\u{2069}'
-            // Zero-width space/non-joiner/joiner + word joiner.
-            | '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{2060}' => {
+            '\u{80}'..='\u{9F}' => {
+                out.push_str(&format!("\\u{{{:04X}}}", ch as u32));
+            }
+            _ if hides_or_reorders(ch) => {
                 out.push_str(&format!("\\u{{{:04X}}}", ch as u32));
             }
             _ => out.push(ch),

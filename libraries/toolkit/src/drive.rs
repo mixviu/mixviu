@@ -92,6 +92,13 @@ fn refusal(id: u64, code: &str, message: &str) -> Answer {
     }
 }
 
+/// Alt+Space belongs to the compositor, except in a fullscreen window, and the
+/// drive only reaches the app. `None` is a host that reports no window state.
+fn compositor_chord(job: &Job, fullscreen: impl FnOnce() -> Option<bool>) -> bool {
+    matches!(job, Job::Key { key: Key::Space, modifiers } if *modifiers == Modifiers::ALT)
+        && fullscreen() == Some(false)
+}
+
 fn not_shown(id: u64, quiet: Duration) -> Answer {
     refusal(
         id,
@@ -1138,6 +1145,17 @@ impl Drive {
             Ok(job) => job,
             Err(message) => return Some(refusal(id, "ARGUMENT", &message)),
         };
+        if compositor_chord(&job, || ctx.input(|i| i.viewport().fullscreen)) {
+            let mut answer = refusal(
+                id,
+                "COMPOSITOR_KEY",
+                "Alt+Space opens the window menu, which the compositor owns: it never reaches the app",
+            );
+            answer.body["hint"] = json!(
+                "Call comp.window.menu {id, generation}; read both from this window's row in comp.windows.list."
+            );
+            return Some(answer);
+        }
         if command_name == "ui.capture"
             && ctx.input(|i| i.viewport().visible() == Some(false))
             && ctx.data(|data| data.get_temp::<bool>(egui::Id::unique("eframe.offscreen_capture")))
@@ -1478,7 +1496,7 @@ impl Drive {
                     ((rect.x0 + rect.x1) / 2.0) as f32,
                     ((rect.y0 + rect.y1) / 2.0) as f32,
                 );
-                let target = self.node_json(id, node, None);
+                let target = self.node_json(&self.nodes(), id, node, None);
                 // The press and its release share one pass, as a quick
                 // hand's do within one frame. Passes can be far apart (a
                 // compositor draws an unfocused window once a second), and
@@ -1776,7 +1794,7 @@ impl Drive {
                             Target::Id(wanted) => *wanted == id,
                             Target::Key(key) => node.author_id() == Some(key.as_str()),
                             Target::Label(text) => {
-                                label(node) == Some(text.as_str())
+                                name(node, &nodes) == Some(text.as_str())
                                     || node.placeholder() == Some(text.as_str())
                             }
                             Target::Scoped { .. } => false,
@@ -1809,18 +1827,18 @@ impl Drive {
                 .collect(),
             Target::Id(id) => nodes.get(id).map(|n| (*id, *n)).into_iter().collect(),
             Target::Label(text) => {
-                let by = |f: fn(&Node) -> Option<&str>| -> Vec<(NodeId, &Node)> {
+                let by = |f: &dyn Fn(&Node) -> bool| -> Vec<(NodeId, &Node)> {
                     let mut hits: Vec<_> = nodes
                         .iter()
-                        .filter(|(_, n)| f(n) == Some(text.as_str()))
+                        .filter(|(_, n)| f(n))
                         .map(|(id, n)| (*id, *n))
                         .collect();
                     hits.sort_by_key(|(id, _)| id.0);
                     hits
                 };
-                let labelled = by(label);
+                let labelled = by(&|n| name(n, &nodes) == Some(text.as_str()));
                 let hits = if labelled.is_empty() {
-                    by(Node::placeholder)
+                    by(&|n| n.placeholder() == Some(text.as_str()))
                 } else {
                     labelled
                 };
@@ -1848,7 +1866,13 @@ impl Drive {
         }
     }
 
-    fn node_json(&self, id: NodeId, node: &Node, depth: Option<usize>) -> Value {
+    fn node_json(
+        &self,
+        nodes: &HashMap<NodeId, &Node>,
+        id: NodeId,
+        node: &Node,
+        depth: Option<usize>,
+    ) -> Value {
         let checked = node.toggled().map(|t| match t {
             Toggled::True => "true",
             Toggled::False => "false",
@@ -1856,7 +1880,7 @@ impl Drive {
         });
         let rect = node.bounds().map(|r| [r.x0, r.y0, r.x1, r.y1]);
         let children: Vec<String> = node.children().iter().map(|c| node_id(*c)).collect();
-        let mut out = json!({"id":node_id(id),"key":node.author_id(),"role":vocabulary::role_name(node.role()),"label":label(node),"value":node.value(),
+        let mut out = json!({"id":node_id(id),"key":node.author_id(),"role":vocabulary::role_name(node.role()),"label":name(node, nodes),"value":node.value(),
             "placeholder":node.placeholder(),"rect":rect,"enabled":!node.is_disabled(),"focused":self.focus() == Some(id),
             "selected":node.is_selected(),"checked":checked,"children":children});
         if let Some(depth) = depth {
@@ -1904,10 +1928,10 @@ impl Drive {
             let Some(node) = nodes.get(&node_id) else {
                 continue;
             };
-            let label_matches = filter.is_none() || label(node).is_some_and(matches_label);
+            let label_matches = filter.is_none() || name(node, &nodes).is_some_and(matches_label);
             let role_matches = role.is_none_or(|r| vocabulary::role_name(node.role()) == r);
             if label_matches && role_matches {
-                out.push(self.node_json(node_id, node, Some(depth)));
+                out.push(self.node_json(&nodes, node_id, node, Some(depth)));
             }
             stack.extend(node.children().iter().rev().map(|c| (*c, depth + 1)));
         }
@@ -1922,7 +1946,7 @@ impl Drive {
         let nodes = self.nodes();
         let focused = self
             .focus()
-            .and_then(|f| nodes.get(&f).map(|n| self.node_json(f, n, None)));
+            .and_then(|f| nodes.get(&f).map(|n| self.node_json(&nodes, f, n, None)));
         let pointer = ctx.input(|i| i.pointer.latest_pos()).map(|p| [p.x, p.y]);
         json!({"menu":menu_state(ctx),"focused":focused,"pointer":pointer})
     }
@@ -1954,6 +1978,19 @@ fn pass_trace(ctx: &Context, events: Vec<String>) -> Value {
     });
     json!({"time":time,"events":events,"clicked":clicked,"drag_started":drag_started,"dragged":dragged,"drag_stopped":drag_stopped,
         "hovered":hovered,"contains_pointer":contains,"pointer":latest,"down":down,"no_longer_a_click":moved_too_much})
+}
+
+/// What `node` is called: its own label, else the text of the label that names
+/// it, as a caption beside a field does. Plain text is only ever its own name,
+/// so a value shown beside a caption does not answer to the caption.
+fn name<'a>(node: &'a Node, nodes: &HashMap<NodeId, &'a Node>) -> Option<&'a str> {
+    label(node).or_else(|| {
+        if node.role() == Role::Label {
+            return None;
+        }
+        let mut named_by = node.labelled_by().iter();
+        named_by.find_map(|id| label(nodes.get(id)?))
+    })
 }
 
 /// Whether a node of `role` is a control a click acts on, as opposed to

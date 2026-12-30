@@ -12,6 +12,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod redact;
 mod video;
 
 const CONVERT: &[&str] = &["--quality", "--max-size", "--size", "--to", "--out"];
@@ -227,6 +228,9 @@ impl Args {
 }
 
 pub fn run(command: &str, raw: &[OsString]) -> Result<u8> {
+    if command == "redact" {
+        return redact::run(raw);
+    }
     let args = parse(command, raw)?;
     match command {
         "convert" => convert(&args),

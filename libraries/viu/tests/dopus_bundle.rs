@@ -1007,6 +1007,19 @@ fn headless_dopus_select_uses_the_live_pane_listing() {
         assert_eq!(invalid.body["error_code"], "INVALID_ARGUMENT");
         assert!(invalid.body["message"].as_str().unwrap().contains(field));
     }
+    // A wrong name used to answer rc 0 and open nothing. The refusal names
+    // the field and shows a body that works; the launcher's empty list stays.
+    let place = call("dopus.state", json!({})).body;
+    let wrong = call("dopus.open", json!({"path":"/"}));
+    assert_eq!(wrong.rc, 10, "{:?}", wrong.body);
+    assert_eq!(wrong.body["error_code"], "INVALID_ARGUMENT");
+    let message = wrong.body["message"].as_str().unwrap();
+    assert!(message.contains("Unknown field: path."), "{message}");
+    assert!(message.contains(r#"{"paths":["/home/user"]}"#), "{message}");
+    assert_eq!(call("dopus.state", json!({})).body, place);
+    let launched = call("dopus.open", json!({"paths":[]}));
+    assert_eq!(launched.rc, 0, "{:?}", launched.body);
+    assert_eq!(launched.body["accepted"], 0);
 
     let args = json!({"pane":1,"glob":".hid*"});
     let refused = call("dopus.select", args.clone());

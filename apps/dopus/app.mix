@@ -85,6 +85,13 @@ on dopus.initialise
   dp_start($event.args)
   reply(0,json_encode({ready:true}))
 end
+fn dp_validate_open($a)
+  $form="Send {\"paths\":[\"/home/user\"]}, with \"pane\" to choose a side"
+  if type($a)!="map" then raise("INVALID_ARGUMENT","body must be an object. "..$form) end
+  for $key in keys($a)
+    if not contains(["paths","pane"],$key) then raise("INVALID_ARGUMENT","Unknown field: "..$key..". "..$form) end
+  end
+end
 fn dp_validate_select($a)
   if type($a)!="map" then raise("INVALID_ARGUMENT","body must be an object") end
   for $key in keys($a)
@@ -106,7 +113,7 @@ fn dp_request($request)
       $profile_start=if $dopus_profile then monotonic() else 0 end
       $a=$request.args;$name=$request.command
       $candidate=$state;$candidate.focus=nil;$candidate.reply={ok:true}
-      $candidate.effect_context={token:$request.token,origin:$request.origin ?? if $name=="dopus.intent" then "ui" else "bus" end}
+      $candidate.effect_context={token:if $name=="dopus.execute" then $request.token else nil end,origin:$request.origin ?? if $name=="dopus.intent" then "ui" else "bus" end}
       $candidate.appearance_reset=nil
       if $name=="dopus.execute" then $candidate=$app.dp_action($candidate,$contract,$a.id,$a.params ?? {})
       elif $name=="dopus.dialog" then
@@ -118,6 +125,7 @@ fn dp_request($request)
         end
       elif $name=="dopus.intent" then $candidate=$app.dp_intent($candidate,$contract,$a)
       elif $name=="dopus.open" then
+        dp_validate_open($a)
         $paths=$a.paths ?? []
         if type($paths)!="list" or any($paths,fn($path)=type($path)!="string") then raise("INVALID_ARGUMENT","paths must contain text") end
         if $a.pane!=nil then
@@ -171,6 +179,7 @@ fn dp_request($request)
         end
         if $candidate.reply.panel=="macros" then $candidate.macros_open=not ($candidate.macros_open ?? false) end
       end
+      $hold_effect=$name=="dopus.execute" and contains(["file.mail","file.open"],$a.id) and $request.token!=nil and $candidate.reply.accepted==true
       if $name=="dopus.execute" and $candidate.reply.error_code==nil then
         $candidate.reply=if $a.id=="app.quit" then {quitting:true} else {id:$a.id,ok:true,result:$candidate.reply.result} end
       elif $name=="dopus.execute" and contains($operations.dp_file_actions,$a.id) then
@@ -195,8 +204,8 @@ fn dp_request($request)
       elif $name=="dopus.intent" and $a.action=="command" and $state.reply.error_code==nil and (viu_context().native_facilities ?? true) then
         send "viu-local" "native.executed" body={id:$a.value.command,origin:"menu",params:nil,result:nil}
       end
-      if $name=="dopus.execute" and $a.id=="file.mail" and $request.token!=nil and $state.reply.error_code==nil then
-        if not viu_reply("hold",$request.token,{}) then raise("CALL","Native mail receipt is unavailable") end
+      if $hold_effect then
+        if not viu_reply("hold",$request.token,{}) then raise("CALL","The application effect receipt is unavailable") end
         -- Complete this evaluator request while the native receipt remains
         -- held for the owned effect. Silence would synthesise NO_REPLY first.
         reply(0,"{}")
@@ -230,12 +239,10 @@ fn dp_job_completed($completion)
     if has_key($state.effect_jobs,$completion.tag.id) then
       $effect=$state.effect_jobs[$completion.tag.id]
       $state.effect_jobs=delete($state.effect_jobs,$completion.tag.id)
-      if $effect.kind=="mail" or $completion.rc!=0 then
-        $state.info=$completion.body.message ?? "Application effect failed"
-        $state.dialog_status=$state.info
-      end
-      if $effect.kind=="mail" and $effect.token!=nil then
-        $body=if $completion.rc==0 then {id:"file.mail",ok:true,result:$completion.body} else $completion.body end
+      $state.info=$completion.body.message ?? (if $completion.rc==0 then $core.dp_idle_info else "Application effect failed" end)
+      $state.dialog_status=$state.info
+      if $effect.token!=nil then
+        $body=if $completion.rc==0 then {id:$effect.action,ok:true,result:$completion.body} else $completion.body end
         $finished=viu_reply("finish",$effect.token,{rc:$completion.rc,body:$body})
       end
     elif $state.job==$completion.tag.id then
@@ -324,9 +331,15 @@ dp_start({app_dir:dirname(script_path()),profile:$profile,paths:$paths})
 $state.headless=$app_launch.headless ?? false
 $state.bindings=[]
 for $action in $contract.actions
-  for $chord in $action.keys $state.bindings=push($state.bindings,{id:$action.id,chord:$chord}) end
+  for $chord in $action.keys $state.bindings=push($state.bindings,$projection.dp_binding($action.id,$chord)) end
 end
 $row_cache=dp_publish($state,$contract,$row_cache)
+end
+on viu.files.drag_ended
+  if not $state.busy and not $state.form.open then
+    $state.info=if $event.args.result=="dropped" then "Dropped "..$core.dp_count(len($event.args.paths)) else "Drag cancelled" end
+    $row_cache=dp_publish($state,$contract,$row_cache)
+  end
 end
 on viu.frame.intent
   dp_request({command:"dopus.execute",origin:$event.args.value.origin ?? "menu",args:{id:$event.args.value.command,params:{}}})
@@ -374,7 +387,7 @@ on viu.keymap.changed
     for $i=0 to len($contract.actions)-1
       $id=$contract.actions[$i].id
       $contract.actions[$i].keys=$reply.bindings[$id].keys
-      for $chord in $reply.bindings[$id].keys $state.bindings=push($state.bindings,{id:$id,chord:$chord}) end
+      for $chord in $reply.bindings[$id].keys $state.bindings=push($state.bindings,$projection.dp_binding($id,$chord)) end
     end
   end
   $row_cache=dp_publish($state,$contract,$row_cache)
@@ -435,6 +448,7 @@ on dopus.info
 end
 fn dp_describe()
   $description=$contract.describe
+  $description.events=["viu.files.drag_ended"]
   $description.version=viu_context().version
   if $state.headless then $description.commands=filter($description.commands,fn($id)=not starts_with($id,"dopus.ui.") and not starts_with($id,"dopus.window")) end
   return $description

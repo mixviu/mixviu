@@ -10,7 +10,7 @@
 --
 -- Commands (bodies are JSON objects):
 --   notify.send     {summary, body?, app?, source?, actions?: [{id, label, confirm?}],
---                    urgency?, timeout_ms?, request_id?, thread?} -> {id, status}
+--                    urgency?, timeout_ms?, request_id?, thread?, human_only?} -> {id, status}
 --                    An action with id "default" is available on the Notes card body.
 --   notify.get      {id}               the record, with its outcome once set
 --   notify.list     {all?, settled_limit?: 0..200} oldest first; limit caps
@@ -20,7 +20,7 @@
 --   notify.forget   {ids?: [number]}   delete settled history; open/unknown ids skipped
 --                                      omitted ids clears all settled records
 --   notify.present  {id, surface, ref} record a local surface's presentation
---   notify.action   {id, action}       the human pressed a button
+--   notify.action   {id, action, viu_input?}  press a button
 --   notify.dismiss  {id}               the human closed it without choosing
 --   notify.close    {id}               the sender or the page withdrew it
 --   notify.close_all {forget?: bool}   close every open record without buttons
@@ -31,10 +31,10 @@
 -- notification.closed (any outcome that is not a button press),
 -- notification.forgotten ({ids}: removed settled IDs).
 -- present records a surface; action, dismiss, close and close_all settle
--- a notification. Every broker-stamped caller, local or mesh, may use them.
+-- a notification. human_only restricts action to physical desk presses.
 -- Replies: rc 0 with JSON; rc 10 bad request;
 -- rc 14 unknown id; rc 15 already answered; rc 16 too many open. Errors use
--- {error_code, message}, and rc 16 adds a hint: what to do instead.
+-- {error_code, message}, with a hint for HUMAN_ONLY and TOO_MANY_OPEN.
 --
 -- State is one JSON file, written atomically on every change:
 -- $MIX_NOTIFYD_STATE, else $XDG_STATE_HOME/mix/notifyd/state.json. After a
@@ -69,17 +69,29 @@ fn body()
   return {}
 end
 
+-- A one-way message has nobody waiting, and reply() raises on it.
+fn answer($rc, $text)
+  if ($event.headers ?? {}).type == "request" then reply($rc, $text) end
+end
+
 fn fail($code, $message, $details = nil)
-  $rc = if $code == "NOT_FOUND" then 14 elif $code == "ALREADY_ANSWERED" then 15 elif $code == "TOO_MANY_OPEN" then 16 else 10 end
+  $rc = if $code == "NOT_FOUND" then 14 elif contains(["ALREADY_ANSWERED", "EXPIRED"], $code) then 15 elif $code == "TOO_MANY_OPEN" then 16 else 10 end
   $answer = {error_code: $code, message: $message}
   if type($details) == "map" and $details.hint != nil then $answer.hint = $details.hint end
-  reply($rc, json_encode($answer))
+  answer($rc, json_encode($answer))
 end
 
 -- Require provenance stamped by the broker. Every honest origin is accepted.
-fn stamped_caller()
+fn stamped_caller($action_id = nil)
   $headers = $event.headers ?? {}
   if type($headers) == "map" and contains(["local", "mesh"], $headers.broker_origin) then return true end
+  if $action_id != nil then
+    $record = $n.find($S, $action_id)
+    if $record != nil and $record.human_only == true then
+      fail("HUMAN_ONLY", "This notification needs a person at the desk", {hint: $n.human_hint})
+      return false
+    end
+  end
   fail("INVALID_ARGUMENT", "notification changes require a broker-stamped caller")
   return false
 end
@@ -104,15 +116,20 @@ end
 
 -- Settle, save, announce and reply. Returns the state to keep (a function
 -- cannot assign the global $S; the handler stores what this returns).
-fn settle_and_reply($id, $kind, $action)
+fn settle_and_reply($id, $kind, $action, $press = nil)
   try
-    $out = $n.settle($S, $id, $kind, $action, now_iso())
+    $out = $n.settle($S, $id, $kind, $action, now_iso(), $press)
     save($out.state)
-    announce(if $kind == "action" then "notification.answered" else "notification.closed" end, $out.record)
-    reply(0, json_encode($n.view($out.record)))
+    $actual = $out.record.outcome.kind
+    announce(if $actual == "action" then "notification.answered" else "notification.closed" end, $out.record)
+    if $kind == "action" and $actual == "expired" then
+      fail("EXPIRED", "This notification has expired")
+    else
+      answer(0, json_encode($n.view($out.record)))
+    end
     return $out.state
   catch $m, $err
-    fail($err.code, $m)
+    fail($err.code, $m, $err.details)
     return $S
   end
 end
@@ -180,8 +197,16 @@ on notify.forget desc "delete settled history {ids?:[number]}; omitted ids clear
   end
 end
 
-on notify.action desc "the human pressed button {action} on notification {id}"
-  if stamped_caller() then $S = settle_and_reply(body().id, "action", body().action) end
+on notify.action desc "press a button {id, action, viu_input?}; human_only requires physical input on a desk surface"
+  $h = $event.headers ?? {}
+  if stamped_caller(body().id) then
+    -- Directed requests carry the registered name in from. Never copy caller
+    -- identity or a future viud proof from the supplied notification.
+    $press = {broker_origin: $h.broker_origin, from: $h.from, broker_peer: $h.broker_peer,
+      broker_service: $h.broker_service, broker_connection: $h.broker_connection, viu_input: "unknown", viud_proof: nil}
+    if contains(["bus", "physical"], body().viu_input) then $press.viu_input = body().viu_input end
+    $S = settle_and_reply(body().id, "action", body().action, $press)
+  end
 end
 
 on notify.present desc "record a local surface reference {id, surface, ref}"

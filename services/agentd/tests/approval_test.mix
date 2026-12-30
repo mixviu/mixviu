@@ -1,0 +1,144 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Real agentd, notifyd, toast and Notes behaviours on a private noded.
+$case = require("fixtures/agentd_case.mix")
+$pb = require("../../../tests/lib/private_bus.mix")
+
+fn rpc($service, $command, $args)
+  send ($service) $command body=json_encode($args) timeout=5
+  if $rc != 0 then raise("TEST", $command .. " failed: " .. to_string($result)) end
+  return $result
+end
+
+fn check($ok, $label)
+  if not $ok then raise("TEST", $label) end
+  print("PASS " .. $label)
+end
+
+fn pending($session, $id)
+  return rpc("notify", "notify.get", {id: $id}).status == "open" and rpc("agent", "agent.session.read", {session: $session}).session.open_permissions == 1
+end
+
+fn refused($press, $label)
+  $error = $press.result
+  if type($error) == "string" then $error = json_parse($error) end
+  if $press.rc == 21 then $error = $error.context.reply end
+  if $press.rc == 0 or $error.error_code != "HUMAN_ONLY" or not contains($error.hint, "panel") then
+    raise("TEST", $label .. " unexpected reply " .. json_encode($press))
+  end
+  check(pending($t.session, $id), $label .. " refused, request open")
+end
+
+fn launch($script, $name, $env)
+  global $t
+  $pid = $case.citizen($t, $script, $name, $env)
+  $t.pids = concat($t.pids, [$pid])
+  for $i = 1 to 50
+    if port_exists($name) then return end
+    sleep(0.1)
+  end
+  raise("TEST", $name .. " did not start")
+end
+
+fn question($session)
+  rpc("agent", "agent.session.prompt", {session: $session, content: "PERMISSION"})
+  for $i = 1 to 50
+    for each $item in rpc("notify", "notify.list", {})
+      if $item.source == "agent." .. $session then return $item.id end
+    end
+    sleep(0.1)
+  end
+  raise("TEST", "no notification")
+end
+
+$t = $case.start()
+try
+  $own = "mcp-s-" .. $t.session .. "-1f2e"
+  $local = merge($pb.client_env_unix($t.bus), {SCENE_GENERATION: "1", SCENES_SERVICE: "test-host", SCENE_HOST: "test-host",
+    SCENES_LIB: realpath("share/scenes/lib"), HOME: $t.tmp .. "/home"})
+  $other = "mcp-s-abcd1234-2e3f"
+  for $name in [$own, $other]
+    launch("services/agentd/tests/fixtures/impostor.mix", $name, $local)
+  end
+  launch("services/agentd/tests/fixtures/approval_host.mix", "test-host", $local)
+  $id = question($t.session)
+  $press = rpc($own, "impostor.call", {service: "notify", command: "notify.action", body: {id: $id, action: "allow"}})
+  if $press.rc == 0 then
+    $answer = $case.wait_event($t, "permission_answered")
+    raise("TEST", "own session accepted: " .. json_encode($answer))
+  end
+  refused($press, "own session")
+  $args = {id: $id, action: "deny", viu_input: "physical", from: "scene-toast"}
+  refused(rpc($other, "impostor.call", {service: "notify", command: "notify.action", body: $args}), "other session")
+  -- TCP clients of the private broker are stamped as mesh.
+  launch("services/agentd/tests/fixtures/impostor.mix", "remote", $pb.client_env($t.bus))
+  refused(rpc("remote", "impostor.call", {service: "notify", command: "notify.action", body: $args}), "mesh")
+  $plain = rpc("notify", "notify.send", {summary: "Plain", actions: [{id: "ok", label: "OK"}]})
+  $done = rpc("remote", "impostor.call", {service: "notify", command: "notify.action", body: {id: $plain.id, action: "ok"}}).result
+  check($done.outcome.action == "ok" and $done.outcome.press.broker_origin == "mesh", "unmarked mesh action")
+
+  for $scene in ["toast", "notes"]
+    if $scene == "notes" then
+      rpc("test-host", "fixture.panel", {})
+      $id = question($t.session)
+    end
+    $name = "scene-" .. $scene
+    launch("share/scenes/" .. $scene .. "/behaviour.mix", $name, $local)
+    rpc($name, "refresh", {})
+    sleep(1.2)
+    $click = {scene: $scene, id: $id, index: $scene == "toast" ? 0 : 1}
+    refused(rpc("test-host", "ui.click", $click), $scene .. " ui.click")
+    check(contains(read_file($t.tmp .. "/" .. $name .. ".log"), "HUMAN_ONLY"), $scene .. " logged refusal")
+    rpc($name, "refresh", {})
+    sleep(1.2)
+    $physical = rpc("test-host", "fixture.physical", $click)
+    check($physical.rc == 0, $scene .. " physical press")
+    $record = rpc("notify", "notify.get", {id: $id})
+    $via = $record.outcome.press
+    check($record.human_only and $via.from == $name and $via.viu_input == "physical" and $via.broker_origin == "local", $scene .. " stored caller")
+    $history = filter(rpc("notify", "notify.list", {all: true}), fn($row) = $row.id == $id)
+    check(deep_eq($history, [$record]), "history matches get")
+    $expected = $scene == "toast" ? "allow" : "deny"
+    $n = $scene == "toast" ? 1 : 2
+    for $i = 1 to 50
+      $events = $case.read_events($t)
+      if len(filter($events, fn($e) = $e.kind == "stop")) == $n then break end
+      sleep(0.1)
+    end
+    $answers = filter($events, fn($e) = $e.kind == "permission_answered")
+    check(len($answers) == $n and $answers[$n - 1].option == $expected, $scene .. " answered once")
+    check(len(filter($events, fn($e) = $e.kind == "agent_message_chunk" and $e.update.content.text == "perm:" .. $expected)) == 1,
+      "ACP received " .. $expected .. " once")
+  end
+  -- Answered somewhere else: the real notifyd closes the card and remembers it.
+  $id = question($t.session)
+  $asked = rpc("agent", "agent.session.read", {session: $t.session}).session.permissions[0]
+  rpc("agent", "agent.permission.respond", {session: $t.session, request: $asked.request, option: "deny"})
+  for $i = 1 to 50
+    $card = rpc("notify", "notify.get", {id: $id})
+    if $card.status != "open" then break end
+    sleep(0.1)
+  end
+  check($card.outcome.kind == "closed", "an answer elsewhere withdraws the card")
+catch $m
+  for $name in ["test-host", "scene-toast", "scene-notes", "notify", "agent"]
+    $log = $t.tmp .. "/" .. $name .. ".log"
+    if is_file($log) then print(read_file($log)) end
+  end
+  raise("TEST", $m)
+finally
+  $case.stop($t)
+end
+
+$t = $case.start({}, {}, "services/agentd/tests/fixtures/legacy_notify.mix")
+try
+  $id = question($t.session)
+  $old = rpc("notify", "notify.action", {id: $id, action: "allow"})
+  check($old.status == "done" and $old.outcome.press == nil, "legacy notifyd accepted the action")
+  sleep(0.5)
+  $session = rpc("agent", "agent.session.read", {session: $t.session}).session
+  check($session.open_permissions == 1, "legacy answer leaves the permission open")
+  rpc("agent", "agent.permission.respond", {session: $t.session, request: $session.permissions[0].request, option: "deny"})
+  check($case.wait_event($t, "permission_answered").option == "deny", "explicit response still works")
+finally
+  $case.stop($t)
+end

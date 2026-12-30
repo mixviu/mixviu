@@ -19,8 +19,11 @@ use ::props::namespace::{
 use ::props::record::RecordKey;
 use ::props::runtime::Runtime;
 use ::props::sqlite::{JsonValuesMapping, SqliteStore};
+use ::props::store::{PropertyStore, StoreError};
 use ::props::value::PropValue;
 use anyhow::Result;
+
+use crate::vtoken::VtokenStore;
 
 /// Unqualified namespace name; fully qualified is `maild.aliases`.
 pub const NAMESPACE: &str = "aliases";
@@ -118,11 +121,15 @@ pub fn spec(hooks: Hooks) -> NamespaceSpec {
 /// `account_overrides` uses to read `accounts`.
 pub struct AliasesHooks {
     accounts_runtime: Arc<Runtime>,
+    vtokens: Arc<VtokenStore>,
 }
 
 impl AliasesHooks {
-    pub fn new(accounts_runtime: Arc<Runtime>) -> Self {
-        Self { accounts_runtime }
+    pub fn new(accounts_runtime: Arc<Runtime>, vtokens: Arc<VtokenStore>) -> Self {
+        Self {
+            accounts_runtime,
+            vtokens,
+        }
     }
 
     /// True if `email` (canonical) has a live `maild.accounts` row.
@@ -169,13 +176,6 @@ impl AliasesHooks {
                 "{field} domain must contain a dot"
             )));
         }
-        // Reserve the opaque vtoken namespace : a 6/10-char Crockford-base32
-        // local-part is a capability-token shape, NOT an alias name.
-        if crate::vtoken::is_opaque_shaped(local) {
-            return Err(HookError::validation(format!(
-                "{field} local-part matches the reserved opaque vtoken shape (6/10 Crockford-base32)"
-            )));
-        }
         Ok(())
     }
 }
@@ -207,6 +207,9 @@ impl HookHandler for AliasesHooks {
                 // A delete (new = None) needs no body validation.
                 return Ok(());
             };
+            if ctx.old.is_none() {
+                super::refuse_issued_token(&self.vtokens, &ctx.key.key).await?;
+            }
             let obj = new
                 .as_object()
                 .ok_or_else(|| HookError::validation("aliases record must be an object"))?;
@@ -287,8 +290,9 @@ pub fn register(
     router: &mut PropsRouter,
     store: &Arc<SqliteStore>,
     accounts_runtime: Arc<Runtime>,
+    vtokens: Arc<VtokenStore>,
 ) -> Result<Arc<Runtime>> {
-    let hooks = Hooks::new(AliasesHooks::new(accounts_runtime));
+    let hooks = Hooks::new(AliasesHooks::new(accounts_runtime, vtokens));
     let spec = spec(hooks);
     store
         .register_namespace(&spec, Arc::new(JsonValuesMapping::new(namespace_name())))
@@ -428,6 +432,41 @@ async fn mailbox_account(
         }
     }
     Ok(None)
+}
+
+/// Whether `addr` itself names a mailbox or an enabled alias; a domain catch-all
+/// does not count. Such an address is never a private token address, even when it
+/// has the shape of one.
+pub async fn is_named(
+    runtime: &Arc<Runtime>,
+    conn: &Arc<std::sync::Mutex<rusqlite::Connection>>,
+    addr: &str,
+) -> Result<bool> {
+    let addr = canon(addr);
+    Ok(mailbox_account(conn, &addr).await?.is_some()
+        || resolve_targets(runtime, &addr).await?.is_some())
+}
+
+/// Whether an account or an alias row, disabled ones included, has this address.
+pub async fn address_in_use(
+    accounts: &Arc<dyn PropertyStore>,
+    aliases: &Arc<dyn PropertyStore>,
+    addr: &str,
+) -> Result<bool> {
+    for spelling in crate::smtp::envelope::mailbox_addresses(&canon(addr)) {
+        for (store, namespace) in [
+            (accounts, crate::props::accounts::namespace_name()),
+            (aliases, namespace_name()),
+        ] {
+            let key = RecordKey::collection(namespace, spelling.clone());
+            match store.get(&key).await {
+                Ok(_) => return Ok(true),
+                Err(StoreError::NotFound) => {}
+                Err(e) => return Err(anyhow::anyhow!("address lookup failed: {e}")),
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// Rewrite-before-lookup helper for the inbound recipient sites: the
@@ -659,7 +698,7 @@ mod tests {
         let store = Arc::new(SqliteStore::new("maild", conn).expect("store"));
         let mut router = PropsRouter::new("maild");
         let accounts_rt = standin_accounts(&store, &mut router, &[]).await;
-        AliasesHooks::new(accounts_rt)
+        AliasesHooks::new(accounts_rt, VtokenStore::for_tests())
     }
 
     #[tokio::test]
@@ -669,15 +708,48 @@ mod tests {
         assert!(h.before_set(&c).await.is_err());
     }
 
-    #[test]
-    fn validate_email_shape_reserves_opaque_vtoken_namespace() {
-        // The opaque vtoken namespace is reserved — an alias address with a
-        // 6/10-char Crockford-base32 local-part is rejected.
-        assert!(AliasesHooks::validate_email_shape("alias address", "k4m9p2@example.org").is_err());
+    #[tokio::test]
+    async fn an_alias_may_look_like_a_token_but_not_be_one() {
+        let rt = fixture().await;
+        let accounts = Arc::new(::props::memory::MemoryStore::new("maild"));
+        let aliases = rt.store().clone();
+        let accounts: Arc<dyn PropertyStore> = accounts;
         assert!(
-            AliasesHooks::validate_email_shape("alias address", "k4m9p2x7qe@example.org").is_err()
+            !address_in_use(&accounts, &aliases, "andrew@example.com")
+                .await
+                .unwrap()
         );
-        assert!(AliasesHooks::validate_email_shape("alias address", "sales@example.org").is_ok());
+        set_alias(&rt, "andrew@example.com", "admin@example.com", false)
+            .await
+            .unwrap();
+        assert!(
+            address_in_use(&accounts, &aliases, "andrew@example.com")
+                .await
+                .unwrap()
+        );
+
+        let h = empty_hooks().await;
+        let token = h
+            .vtokens
+            .mint_opaque(
+                "example.com",
+                "admin@example.com",
+                "mark@example.net",
+                "mark@example.net",
+                "local-auth",
+                "posts",
+                true,
+                |_| async { Ok(false) },
+            )
+            .await
+            .unwrap()
+            .token;
+        let c = ctx(
+            &format!("{token}@example.com"),
+            Some(&body("admin@example.com")),
+        );
+        let e = format!("{}", h.before_set(&c).await.unwrap_err());
+        assert!(e.contains("private token address"), "{e}");
     }
 
     #[tokio::test]
@@ -724,7 +796,8 @@ mod tests {
         let store = Arc::new(SqliteStore::new("maild", conn).expect("store"));
         let mut router = PropsRouter::new("maild");
         let accounts_rt = standin_accounts(&store, &mut router, accounts).await;
-        register(&mut router, &store, accounts_rt).expect("register aliases")
+        register(&mut router, &store, accounts_rt, VtokenStore::for_tests())
+            .expect("register aliases")
     }
 
     /// The common case: `admin@example.com` is the only seeded account.
@@ -743,7 +816,13 @@ mod tests {
         let store = Arc::new(SqliteStore::new("maild", conn).expect("store"));
         let mut router = PropsRouter::new("maild");
         let accounts_rt = standin_accounts(&store, &mut router, accounts).await;
-        let aliases_rt = register(&mut router, &store, accounts_rt.clone()).expect("register");
+        let aliases_rt = register(
+            &mut router,
+            &store,
+            accounts_rt.clone(),
+            VtokenStore::for_tests(),
+        )
+        .expect("register");
         (aliases_rt, accounts_rt)
     }
 

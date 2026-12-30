@@ -216,6 +216,7 @@ fn a_migrated_profile_serves_then_downgrades_by_the_reverse_conversion() {
     let mut authority = Authority::new(store, accepted).unwrap();
     // A change since the migration, with a format-4 home.
     apply(&mut authority, "light", json!({"appearance.mode":"light"}));
+    apply(&mut authority, "claim", json!({"ced.editor.light":false}));
     let served = authority.accepted.clone();
     drop(authority);
     let five = read(dir.path(), PRIMARY);
@@ -226,6 +227,9 @@ fn a_migrated_profile_serves_then_downgrades_by_the_reverse_conversion() {
         settingsd::downgrade::downgrade(dir.path(), &binding(), 4, false, format4_seed).unwrap();
     assert_eq!(report["status"], "downgraded");
     assert_eq!(report["route"], "reverse");
+    let warning = report["warning"].as_str().unwrap();
+    assert!(warning.contains("ced_light"));
+    assert!(!warning.contains("panel_modes"));
     // The live files are the candidate, and the format-4 seed takes them.
     format4_seed(dir.path(), &binding()).unwrap();
     let record: Record = strict::from_str(&read(dir.path(), PRIMARY)).unwrap();
@@ -665,11 +669,25 @@ fn the_command_line_migrates_and_downgrades_through_the_target_binary() {
             "{args:?}: {}",
             String::from_utf8_lossy(&output.stderr)
         );
-        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+        let report = serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap();
+        if args[0] == "downgrade" {
+            let warning = report["warning"].as_str().unwrap();
+            assert!(warning.contains("ced_light, panel_modes"));
+            assert!(warning.contains("overwrite explicit defaults or resets"));
+            assert!(String::from_utf8_lossy(&output.stderr).contains(warning));
+        }
+        report
     };
     assert_eq!(run(&["migrate", "--dry-run"])["status"], "would_migrate");
     assert_eq!(run(&["migrate"])["status"], "migrated");
     assert_eq!(run(&["migrate"])["status"], "current");
+    let (store, accepted) = Store::open(dir.path(), &binding()).unwrap();
+    let mut authority = Authority::new(store, accepted).unwrap();
+    apply(&mut authority, "claim", json!({"ced.editor.light":false}));
+    let skip = json!({"binding":binding(), "group":"panel_modes", "source":"scenes.modes"});
+    let skip = serde_json::from_value(skip).unwrap();
+    authority.import(skip).unwrap();
+    drop(authority);
     // The target here is this binary, whose seed migrates the staged
     // candidate again; the format-4 binary's own seed is S9's acceptance.
     let downgraded = run(&[

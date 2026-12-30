@@ -1,0 +1,93 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Four overlapping five-second deadlines on a private broker.
+$case = require("fixtures/agentd_case.mix")
+$pb = require("../../../tests/lib/private_bus.mix")
+$failed = []
+
+fn check($ok, $label)
+  print(($ok ? "PASS " : "FAIL ") .. $label)
+  if not $ok then push($failed, $label) end
+end
+
+fn agent($command, $args)
+  $r = $case.call($command, $args)
+  if $r.rc != 0 then raise("TEST", $command .. " " .. json_encode($r)) end
+  return $r.v
+end
+
+fn new_session()
+  $id = agent("agent.session.new", {agent: "fake", cwd: $t.ws}).session
+  $case.wait_event({session: $id}, "ready")
+  return $id
+end
+
+fn view($id) = agent("agent.session.read", {session: $id})
+fn answers($id) = filter(view($id).events, fn($e) = $e.kind == "permission_answered")
+
+fn ask($id, $text = "PERMISSION")
+  agent("agent.session.prompt", {session: $id, content: $text})
+  for $i = 1 to 60
+    $cards = view($id).session.permissions
+    if len($cards) == 1 then return $cards[0] end
+    sleep(0.05)
+  end
+  raise("TEST", "no pending permission")
+end
+
+fn timed_out($id, $card)
+  $a = answers($id)
+  return len($a) == 1 and $a[0].option == "deny" and $a[0].at >= $card.expires_at and view($id).session.open_permissions == 0
+end
+
+$t = $case.start({}, {}, nil, 5)
+try
+  $absent = $t.session
+  $early = new_session()
+  $cancel = new_session()
+  $legacy = new_session()
+  check(not port_exists("notify"), "notifyd absent at posting")
+  $missing = ask($absent)
+  $first = ask($early)
+  $cancelled = ask($cancel, "PERMISSION SLOW")
+  agent("agent.session.cancel", {session: $cancel})
+
+  $pid = $case.citizen($t, "services/agentd/tests/fixtures/legacy_notify.mix", "notify", $pb.client_env_unix($t.bus))
+  $t.pids = concat($t.pids, [$pid])
+  for $i = 1 to 50
+    if port_exists("notify") then break end
+    sleep(0.05)
+  end
+  $old = ask($legacy)
+  send notify notify.action body={id: 1, action: "allow"}
+  check($rc == 0 and $result.status == "done" and $result.outcome.press == nil, "legacy notification settled without a press")
+  sleep(max(0, $first.expires_at - time() - 0.8))
+  check(len(answers($absent)) == 0 and len(answers($legacy)) == 0, "neither missing nor unproven means rejection")
+  agent("agent.permission.respond", {session: $early, request: $first.request, option: "allow"})
+  $case.wait_event({session: $early}, "stop")
+  $second = ask($early, "REUSE PERMISSION")
+  check($first.request == $second.request, "later turn reuses the ACP id")
+  $slowest = 0
+  for $i = 1 to 80
+    $asked = monotonic()
+    $settled = time() >= $old.expires_at and len(answers($legacy)) > 0 and len(answers($absent)) > 0
+    $slowest = max($slowest, monotonic() - $asked)
+    if $settled then break end
+    sleep(0.05)
+  end
+  $asked = monotonic()
+  view($legacy)
+  $slowest = max($slowest, monotonic() - $asked)
+  check($slowest < 1.5, "a slow notifyd does not hold up agentd at the deadline")
+  check(timed_out($absent, $missing), "absent notifyd expires at agentd's deadline")
+  check(timed_out($legacy, $old), "legacy answer expires at agentd's deadline")
+  send notify fixture.closed timeout=10
+  check($rc == 0 and deep_eq($result, [1]), "deadline withdraws only the linked notification")
+  $a = answers($early)
+  check(len($a) == 1 and $a[0].option == "allow" and $a[0].at < $first.expires_at, "just-in-time answer wins once")
+  check(view($early).session.open_permissions == 1, "old deadline cannot settle reused id")
+  $a = answers($cancel)
+  check(len($a) == 1 and $a[0].option == nil and view($cancel).session.open_permissions == 0, "cancel has no later answer")
+finally
+  $case.stop($t)
+end
+if len($failed) > 0 then exit(1) end

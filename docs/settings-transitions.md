@@ -1,5 +1,51 @@
 # Registry data migration and integrity rules
 
+Registry 12 → 13 adds `scouts.<id>.*`. Existing profiles have no Scouts.
+The transition preserves authored values and keeps the registry 12 record
+for rollback. A registry 12 settingsd refuses a registry 13 store before
+backup recovery, even with no Scouts. Format 4 cannot represent Scouts,
+so authored Scout keys block reverse conversion.
+
+Registry 11 → 12 adds `shell.edges.<edge>.mode` for top, bottom, left and
+right. Each edge accepts `hidden`, `pinned` or `docked`. Null restores the
+scene default. The `shell.edges` topic lists all four defaults. The key
+stays internal until viu starts applying it.
+
+The transition leaves preferences and design unchanged. It keeps the
+registry 11 record for rollback and writes the usual migration receipt.
+No panel record is moved or retired. Format 4 has no place for an edge
+override, so reverse conversion reports any authored edge mode as blocking.
+An absent mode needs no conversion.
+
+The `panel_modes` group reserves these paths for `scenes.modes`.
+`ced_light` reserves `ced.editor.light` for `ced.session`. Seeding that
+existing key requires explicit opt-in via `seed_ambiguous`. A choice,
+default or reset (including a covering prefix) claims its destination
+before import. As in registry 11, reverse conversion omits the markers.
+
+Before writing, `settingsd downgrade --to 4` names the groups with pending
+claims or completed imports in the profile. When both groups have records
+it warns as follows.
+
+> Downgrading discards import records for ced_light, panel_modes, so imports can run again and overwrite explicit defaults or resets after an upgrade.
+
+Each pending or completed marker is limited to 32 KiB in the encoded
+store, including its key and indentation. The store limit is 2 MiB.
+The longest settings key is 274 bytes, including the 255-byte desktop
+file ID in `apps_startup.place.<desktop_id>`. The same byte limit applies
+to source names and reset selectors. Group IDs follow the registry's
+64-byte limit. Stored refusal codes and hints use at most 32 and 128 bytes
+respectively. An oversized name or marker rejects the batch without
+recording a result. A corrected import can retry.
+
+Registry 10 → 11 introduces `state.imported.<group>`. Existing profiles have
+no migration markers to rewrite. The format-4 reverse omits this
+authority bookkeeping. Imported preference values still follow the ordinary
+reverse checks.
+An older settingsd supporting registry 10 refuses a registry 11 profile
+before attempting backup recovery. The migration keeps the original registry
+10 record for rollback.
+
 Registry 7 → 8 makes absent `window.gaps` and the bottom, left and right
 `shell.panels.<panel>.gap` keys Auto. Stored values equal to the previous
 defaults (0 and false) migrate to absence; other explicit values remain.
@@ -79,6 +125,14 @@ keep the migrated primary separately, and copy
 `desktop.format5.registry2.conf.mix` to `desktop.conf.mix` in the profile
 directory. Start the old binary: it reads the original format-5 seal. Do not
 start the new binary for rollback; it will migrate the restored copy again.
+
+Both `mixit install upgrade` and its dry run check the guest's highest stored
+registry version against the release manifest before stopping the session.
+A release that cannot read the store is refused, with `--force` too. If a guest has
+a store and the manifest omits the registry version, the installer warns that
+settingsd may refuse the store and gives the snapshot rollback command.
+Restoring the older release with its matching settings takes the whole guest
+back to the snapshot.
 
 ### Backup migration and repeated rollback copies
 

@@ -6,4 +6,5 @@ Exec=/opt/mix/bin/ced %F
 Icon=mix.ced-symbolic
 Terminal=false
 Categories=Utility;TextEditor;
+MimeType=text/plain;text/markdown;text/rust;text/x-csrc;text/x-chdr;text/x-c++src;text/x-c++hdr;text/x-csharp;text/x-go;text/x-java;text/x-patch;text/x-mix;text/x-lua;text/x-python;text/x-python2;text/x-python3;text/x-shellscript;text/javascript;text/html;text/x-dbus-service;text/x-systemd-unit;application/json;application/schema+json;application/toml;application/yaml;application/xml;application/rss+xml;application/x-powershell;application/x-ruby;
 StartupWMClass=mix.ced

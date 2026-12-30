@@ -1,3 +1,4 @@
+-- host: mixd
 -- Application registry library for the apps citizen: freedesktop desktop-entry
 -- scanning and icon-theme lookup as pure functions (no `on` handlers, no Bus).
 -- The citizen (../apps.mix) and the unit test (../tests/apps-test.mix) both
@@ -48,7 +49,11 @@ fn token_valid($token)
   return type($token) == "string" and byte_length($token) <= 256 and not re_match($token, "[^\\x20-\\x7e]")
 end
 
-fn start_valid($r)
+fn open_path_valid($path)
+  return type($path) == "string" and starts_with($path, "/") and byte_length($path) <= 4096 and not contains($path, "\u{0}")
+end
+
+fn start_valid($r, $file_open = false)
   if has_key($r, "place") and not place_valid($r.place) then return false end
   if has_key($r, "activation_token") and not token_valid($r.activation_token) then return false end
   $allowed = has_key($r, "id") ? ["id", "uris", "place", "activation_token"] : ["argv", "name", "cwd", "activation_token"]
@@ -72,7 +77,9 @@ fn start_valid($r)
       -- An absolute path takes the OpenURI byte caps: at most 8192 bytes
       -- and none below 0x20 or 0x7f (spaces stay legal). Anything else
       -- must be a URI of the shape uri_scheme accepts.
-      if starts_with($v, "/") then
+      if $file_open then
+        if not open_path_valid($v) then return false end
+      elif starts_with($v, "/") then
         if byte_length($v) > 8192 or re_match($v, "[\\x00-\\x1f\\x7f]") then return false end
       elif uri_scheme($v) == nil then
         return false
@@ -124,10 +131,65 @@ fn running_row($r, $windows)
   return {handle: $r.handle, id: $r.id, name: $r.name, pid: $r.pid, started_utc: $r.started_utc, state: $r.state, windows: map($windows, fn($w) = $w.id)}
 end
 
+fn live_row_valid($r)
+  if type($r) != "map" or type($r.handle) != "string" or $r.handle == "" or type($r.name) != "string" then return false end
+  if $r.id != nil and type($r.id) != "string" then return false end
+  if not is_int($r.pid) or $r.pid < 2 or not is_int($r.start_ticks) or $r.start_ticks < 0 then return false end
+  if not contains(["running", "stopping"], $r.state) or type($r.started_utc) != "string" then return false end
+  try
+    return type(date_parse($r.started_utc)) == "number"
+  catch $bad
+    return false
+  end
+end
+
+-- Damage must never stop the registry: systemd would restart it into the same
+-- file and no app could start for the rest of the session. Skip what cannot be
+-- read; the compositor still ends those apps with the session.
+fn live_table_read($path)
+  if $path == nil or not is_file($path) then return [] end
+  $rows = nil
+  try
+    $rows = json_parse(read_file($path))
+  catch $why
+    eprint("apps: cannot read the live table: " .. $why)
+  end
+  if type($rows) != "list" then
+    eprint("apps: the live table is damaged; no app is adopted")
+    return []
+  end
+  $good = []
+  $seen = {}
+  for $r in $rows
+    -- The same PID with another start time is another process, not a repeat.
+    if not live_row_valid($r) or has_key($seen, "h:" .. $r.handle) or has_key($seen, "p:" .. $r.pid .. ":" .. $r.start_ticks) then
+      eprint("apps: skipping a damaged or repeated live table row")
+      continue
+    end
+    $seen["h:" .. $r.handle] = true
+    $seen["p:" .. $r.pid .. ":" .. $r.start_ticks] = true
+    push($good, $r)
+  end
+  return $good
+end
+
+fn live_table_write($path, $live)
+  if $path == nil then return end
+  $rows = []
+  for $r in values($live)
+    if $r.start_ticks != nil then
+      push($rows, {handle: $r.handle, id: $r.id, name: $r.name, pid: $r.pid,
+        start_ticks: $r.start_ticks, started_utc: $r.started_utc, state: $r.state})
+    end
+  end
+  write_atomic($path, json_encode($rows) .. "\n", {mode: 0o600})
+end
+
 fn history_data($r)
   $data = {handle: $r.handle, id: $r.id, pid: $r.pid, executable: ($r.argv ?? [])[0], argc: len($r.argv ?? []), exit_code: $r.exit_code, signal: $r.signal, reason: $r.reason}
   if has_key($r, "old") then $data = merge($data, {old: $r.old, value: $r.value}) end
   if has_key($r, "scheme") then $data.scheme = $r.scheme end
+  if has_key($r, "mime") then $data.mime = $r.mime end
   return $data
 end
 
@@ -643,7 +705,9 @@ end
 -- Explicit inputs make precedence testable without a Bus or global cache.
 -- Build associations first, then try defaults in search order. A default
 -- must actually be associated with this type, not just name an installed app.
-fn resolve_handler($apps, $mime, $paths)
+-- With $file and not $defaults_only it names the app that would open the file
+-- if it were set as the default.
+fn resolve_handler($apps, $mime, $paths, $defaults_only = false, $file = $defaults_only)
   $removed = []
   $associated = []
   $defaults = []
@@ -684,12 +748,54 @@ fn resolve_handler($apps, $mime, $paths)
   for $entry in $apps
     if contains($entry.mime_types ?? [], $mime) and not contains($removed, canonical_app_id($entry.id .. ".desktop")) then push($associated, canonical_app_id($entry.id .. ".desktop")) end
   end
-  for $value in concat($defaults, $associated)
+  for $value in ($defaults_only ? $defaults : concat($defaults, $associated))
     if not contains($associated, $value) then continue end
     $entry = find_app($apps, strip_suffix($value, ".desktop"))
-    if $entry != nil and not $entry.terminal and uri_exec_valid($entry.exec, $entry, true) then return $entry.id end
+    if $entry == nil or $entry.terminal then continue end
+    if $file ? file_exec_valid($entry.exec, $entry) : uri_exec_valid($entry.exec, $entry, true) then return $entry.id end
   end
   return nil
+end
+
+-- The explicit desktop default is resolved separately from file policy.
+-- Inspect content even when the MIME database settled on a filename glob.
+-- Returns nil for a program, else the type and whether it is a kind of text.
+fn open_file_type($path, $st, $user)
+  if $st.is_dir then return {mime: "inode/directory", text: false} end
+  $type = mime_type($path)
+  if not $type.exists or starts_with($type.mime, "inode/") then
+    raise("FILE_CHANGED", "File changed during lookup")
+  end
+  $sample = read_file_bytes($path, 65536)
+  $types = concat([$type.mime], $type.parents)
+  $text = bytes_to_string($sample, {lossy: true})
+  $control = re_match($text, "[\\x01-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]")
+  -- UTF-16 text has a NUL in most characters; its byte order mark says so.
+  $utf16 = any(["fffe", "feff"], fn($mark) = bytes_starts_with($sample, bytes_from_hex($mark)))
+  $nul = re_match($text, "\\x00") and not $utf16
+  $binary = ["application/x-pie-executable", "application/x-sharedlib", "application/x-ms-dos-executable", "application/x-msdownload"]
+  if bytes_starts_with($sample, "\u{7f}ELF") or (bytes_starts_with($sample, "MZ") and $nul) or $type.mime == "application/x-executable" or any($types, fn($mime) = contains($binary, $mime)) then return nil end
+  -- Shared-mime-info also places textual interpreters under x-executable.
+  $programs = ["application/x-executable", "text/x-script", "application/x-shellscript", "application/x-sh", "text/x-shellscript", "text/x-python", "application/x-python", "application/x-perl", "text/x-ruby", "application/x-ruby", "text/javascript", "application/javascript", "text/x-lua", "application/x-powershell", "text/x-mix"]
+  -- Only comments and blank lines may come before a launcher's first group.
+  $desktop = contains($types, "application/x-desktop") or ends_with(lower($path), ".desktop") or re_match($text, "\\A\\x{FEFF}?(?:[ \\t\\r]*(?:#[^\\n]*)?\\n)*[ \\t]*\\[Desktop Entry\\]")
+  $exec_bit = floor($st.perm / 64) % 2 == 1 or floor($st.perm / 8) % 2 == 1 or $st.perm % 2 == 1
+  -- The database derives JSON from JavaScript, but JSON is data.
+  $json = contains($types, "application/json") or $type.mime == "application/json5"
+  $script = $desktop or bytes_starts_with($sample, "#!") or (not $json and any($types, fn($mime) = contains($programs, $mime)))
+  if not ($script or $exec_bit) then
+    return $type.mime == "application/x-zerosize" ? {mime: "text/plain", text: true} : {mime: $type.mime, text: contains($types, "text/plain")}
+  end
+  if not $user then return nil end
+  -- FAT and network mounts set the execute bit on everything, so on its own
+  -- it doesn't turn a picture or a PDF into a program. SVG is a kind of text too.
+  $data = not contains(["application/octet-stream", "application/x-zerosize"], $type.mime) and (starts_with($type.mime, "image/") or not contains($types, "text/plain"))
+  if not $script and $data then return {mime: $type.mime, text: contains($types, "text/plain")} end
+  -- Coerce text by content, including a script with a misleading extension.
+  -- Logs hold colour codes and sources form feeds: only a NUL, or control
+  -- characters in a file of no known type, make it binary.
+  $opaque = $nul or ($control and $type.mime == "application/octet-stream")
+  return $opaque ? nil : {mime: "text/plain", text: true}
 end
 
 -- Local per-user MRU state, separate from the operator history rows. Saves
@@ -845,7 +951,16 @@ end
 -- at least one sentinel suffices and the spec's implicit append stays.
 -- The flag test is a malformed-entry tripwire, not a security boundary.
 fn uri_exec_valid($exec, $entry = nil, $exact = false)
+  return document_exec_valid($exec, $entry, $exact ? ["%u", "%U"] : [])
+end
+
+fn file_exec_valid($exec, $entry = nil)
+  return document_exec_valid($exec, $entry, ["%f", "%F", "%u", "%U"])
+end
+
+fn document_exec_valid($exec, $entry, $required_codes)
   $entry = $entry ?? {icon: "", name: "", path: ""}
+  $exact = len($required_codes) > 0
   -- First check, raw Exec: the four file/URI codes are whole arguments
   -- only (spec). Only the value-independent file_code flag is read here.
   for $arg in parse_exec($exec)
@@ -857,7 +972,7 @@ fn uri_exec_valid($exec, $entry = nil, $exact = false)
   if $exact then
     $codes = 0
     for $arg in parse_exec($exec)
-      if $arg == "%u" or $arg == "%U" then $codes = $codes + 1 end
+      if contains($required_codes, $arg) then $codes = $codes + 1 end
     end
     if $codes != 1 then return false end
   end

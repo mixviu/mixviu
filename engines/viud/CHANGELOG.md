@@ -2,6 +2,18 @@
 
 ## Unreleased — 2026-10-27
 
+- `comp.tiles.split` accepts `{spec: {slot: "right", aspect: "client", fill: true}}`.
+  Tile the window first. Until its first buffer, the usual half split and
+  lone-window fill apply. viud uses the committed width/height ratio at the
+  usable height, then fits the seam to the client's actual reply. Spare
+  height stays below the window. Top and bottom slots work across the width.
+  The initial request must fit. On later changes, minimums on both sides
+  bound the seam, including quarter tiles, frames and gaps. If neither the
+  fit nor the half split works, viud keeps the last valid layout until the
+  constraints change. Only the named client supplies the ratio.
+  `comp.tiles.get` reports the realised boundary in `split` and keeps the
+  requested rule in `spec`.
+
 - `viud --backends` prints the backends compiled in (`native winit headless`)
   and exits, so an install can refuse a viud built without `native` (KMS).
 - Animate drag tile previews with cubic ease-out and continuous retargeting.

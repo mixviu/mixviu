@@ -179,7 +179,7 @@ fn email_save_suggested_name_appends_extension_and_round_trips_choices() {
         choices,
         current_filter,
         ..
-    } = h.state().0.chosen(vec![path.clone()])
+    } = h.state().0.chosen(vec![path.clone()], false)
     else {
         panic!()
     };

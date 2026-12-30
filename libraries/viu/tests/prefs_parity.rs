@@ -327,7 +327,10 @@ fn settings_fences_appearance_and_navigation_use_the_embedded_native_path() {
                 source: source.into(),
             })
             .unwrap();
-        rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        // As in app_mix.rs. A whole script runs here, and a loaded worker has
+        // taken more than 10 s over one that needs about a second alone.
+        rx.recv_timeout(Duration::from_secs(30))
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
         let done = runtime.try_completion().unwrap();
         assert!(
             done.error.is_none(),

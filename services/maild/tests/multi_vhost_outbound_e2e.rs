@@ -538,7 +538,7 @@ async fn enqueue_outbound_message(
     let hash = tokio::task::spawn_blocking(move || mds.put_blob(&bytes))
         .await
         .map_err(|e| anyhow!("put_blob join: {e}"))??;
-    maild::smtp::queue::enqueue(&built.app_state.db.conn, from, &[to.to_string()], hash)
+    maild::smtp::queue::enqueue(&built.app_state.db, from, &[to.to_string()], hash)
         .await
         .map_err(|e| anyhow!("queue::enqueue: {e}"))?;
     Ok(())
@@ -578,6 +578,7 @@ fn make_outbound_config(root: &std::path::Path, dkim_domains: Vec<DkimDomainConf
         sieve_vacation_external: true,
         smtp_outbound_bind: Vec::new(),
         remote_delivery: true,
+        files: false,
         max_message_size: None,
         delivery_retention_days: None,
         dkim_selector: None,

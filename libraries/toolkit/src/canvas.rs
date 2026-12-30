@@ -167,7 +167,8 @@ fn bar(ui: &mut Ui, id: Id, axis: usize, track: Rect, view: f32, content: f32, o
     };
     let (lane_start, lane_len) = along(lane);
 
-    let response = ui.interact(track, id, Sense::click_and_drag());
+    // For the pointer only: no key moves it, so Tab must not stop here.
+    let response = ui.interact(track, id, Sense::CLICK | Sense::DRAG);
     let mut gesture: Option<Gesture> = ui.data(|d| d.get_temp(id));
     let t = thumb_with_min(
         lane_len,

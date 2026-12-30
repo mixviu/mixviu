@@ -179,10 +179,11 @@ impl FileChooser {
         chooser
     }
 
-    pub(crate) fn chosen(&self, paths: Vec<PathBuf>) -> crate::choose::Outcome {
+    pub(crate) fn chosen(&self, paths: Vec<PathBuf>, replace: bool) -> crate::choose::Outcome {
         let request = self.contract.as_ref().expect("contract chooser");
         crate::choose::Outcome::Chosen {
             paths,
+            replace,
             choices: self.values.clone(),
             current_filter: request.current_filter.clone(),
         }

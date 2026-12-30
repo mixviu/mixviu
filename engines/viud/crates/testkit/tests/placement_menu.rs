@@ -1,9 +1,15 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! App Menu admission through the production compositor control path.
-use comp_model::request::{WindowCommand, WindowOp, parse_window_command};
+use comp_model::{
+    observation::ObservationRecord,
+    request::{WindowCommand, WindowOp, parse_window_command},
+};
 use dispatcher::wire::trait_::wire_trait::WireTrait;
 use serde_json::{Value, json};
-use smithay::utils::IsAlive;
+use smithay::{
+    input::keyboard::ModifiersState,
+    utils::{IsAlive, SERIAL_COUNTER},
+};
 use std::{cell::RefCell, rc::Rc};
 use surfaces::SurfaceRole;
 use testkit::Harness;
@@ -16,6 +22,14 @@ fn open(lp: &mut Loop, id: u64) -> Value {
     assert_eq!(reply["open"], true, "{reply}");
     assert_eq!(reply["app"], json!({"service":"term","viewport":"child"}));
     reply
+}
+
+fn menu_event(lp: &Loop) -> Value {
+    let events = lp.inner.comp.take_placement_events();
+    let [ObservationRecord::PlacementRequested { payload, .. }] = events.as_slice() else {
+        panic!("expected one menu event");
+    };
+    payload.clone()
 }
 
 #[test]
@@ -32,6 +46,7 @@ fn app_pick_revalidates_the_live_window_and_popup() {
 
     for case in [
         "current",
+        "keyboard",
         "serial",
         "generation",
         "live generation",
@@ -52,7 +67,33 @@ fn app_pick_revalidates_the_live_window_and_popup() {
         let mut lp = h.policy_loop();
         std::mem::swap(&mut h.wire.inner.comp, &mut lp.inner.comp);
         lp.inner.comp.registry.set_workspace(id, 1).unwrap();
-        let menu = open(&mut lp, id.0);
+        let keyboard = lp.state.seat.seat.get_keyboard().unwrap();
+        let root = protocols::window::ident::surface(&window).unwrap();
+        let menu = if case == "keyboard" {
+            lp.state.focus_keyboard_guarded(
+                &keyboard,
+                Some(root.clone()),
+                SERIAL_COUNTER.next_serial(),
+            );
+            lp.inner.comp.bindings.ensure("kms-live");
+            assert!(world::comp::bindings::key(
+                &mut lp,
+                57,
+                true,
+                Some(policy::bindings::keysym::SPACE),
+                &ModifiersState {
+                    alt: true,
+                    ..Default::default()
+                },
+            ));
+            assert!(keyboard.is_grabbed());
+            assert!(keyboard.current_focus().is_none());
+            let payload = menu_event(&lp);
+            assert_eq!(payload["open"], true);
+            payload
+        } else {
+            open(&mut lp, id.0)
+        };
         let mut serial = menu["serial"].as_u64().unwrap();
         let mut generation = menu["generation"].as_u64().unwrap();
         match case {
@@ -104,10 +145,18 @@ fn app_pick_revalidates_the_live_window_and_popup() {
             .unwrap()
             .into_wire();
         let body: Value = serde_json::from_str(&body).unwrap();
-        if case == "current" {
+        if matches!(case, "current" | "keyboard") {
             assert_eq!(rc, 0, "{body}");
             assert_eq!(body["queued"], true);
             assert_eq!(*actions.borrow(), [json!(["term", "child", "file.open"])]);
+            if case == "keyboard" {
+                assert!(!keyboard.is_grabbed());
+                assert_eq!(keyboard.current_focus(), Some(root));
+                assert_eq!(
+                    menu_event(&lp),
+                    json!({"open": false, "id": id.0, "serial": serial})
+                );
+            }
         } else {
             assert_eq!(rc, 10, "{case}: {body}");
             assert_eq!(body["error"], "menu_unavailable", "{case}");

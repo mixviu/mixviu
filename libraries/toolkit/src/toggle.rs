@@ -20,11 +20,44 @@
 
 use crate::chrome::{self, Chrome};
 use design::family::style::{Switch as SwitchStyle, Toggle as ToggleStyle};
+use egui::accesskit::Action;
 use egui::emath::GuiRounding;
 use egui::{
-    Color32, Rect, Response, Role, Sense, Stroke, StrokeKind, TextStyle, Ui, Vec2, Widget,
-    WidgetInfo, pos2, vec2,
+    Color32, Event, Key, PointerButton, Rect, Response, Role, Sense, Stroke, StrokeKind, TextStyle,
+    Ui, Vec2, Widget, WidgetInfo, pos2, vec2,
 };
+
+/// Whether this frame's activation should flip a control with two states.
+///
+/// Egui reports a click for every auto-repeat of a Space or Enter held on the
+/// focused control, which would leave it in whichever state the last repeat
+/// gave it. Repeats alone do not count. The first press does, and so does a
+/// click from the pointer or from an accessibility client.
+pub fn flipped(response: &Response) -> bool {
+    response.clicked()
+        && (response.clicked_by(PointerButton::Primary)
+            || response.ctx.input(|i| {
+                if i.has_accesskit_action_request(response.id, Action::Click) {
+                    return true;
+                }
+                let mut held = false;
+                for event in &i.events {
+                    if let Event::Key {
+                        key: Key::Space | Key::Enter,
+                        pressed: true,
+                        repeat,
+                        ..
+                    } = event
+                    {
+                        if !repeat {
+                            return true;
+                        }
+                        held = true;
+                    }
+                }
+                !held
+            }))
+}
 
 /// A checkbox.
 #[must_use = "add it with `ui.add`"]
@@ -114,7 +147,7 @@ impl Widget for Checkbox<'_> {
             *self.checked,
             Role::CheckBox,
         );
-        if response.clicked() {
+        if flipped(&response) {
             *self.checked = !*self.checked;
             response.mark_changed();
         }
@@ -319,7 +352,7 @@ impl Widget for Switch<'_> {
             *self.on,
             Role::Switch,
         );
-        if response.clicked() {
+        if flipped(&response) {
             *self.on = !*self.on;
             response.mark_changed();
         }

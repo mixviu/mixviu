@@ -14,6 +14,8 @@
 //! screen. Esc cancels (the topmost dialog only, and only while no popup is
 //! open); Enter runs the default button while no widget had keyboard focus
 //! when the frame began (a focused button or field takes Enter itself).
+//! Page Up, Page Down, Home and End scroll a body that outgrows the window,
+//! unless the focused control uses them.
 //!
 //! **Button order.** Windows puts the default first. Linux and macOS put it
 //! last, with Cancel beside it and the alternates further left. Buttons are
@@ -168,6 +170,69 @@ pub fn rewind(ui: &Ui, salt: impl egui::AsIdSalt) {
     // The same id as `ScrollArea` makes, which hashes its salt first.
     let id = ui.make_persistent_id(egui::IdSalt::new(salt));
     egui::scroll_area::State::default().store(ui.ctx(), id);
+}
+
+/// Makes contents that scroll fill `width`, so the wheel works beside short
+/// rows and the bar sits at the edge. `available` is the width outside the
+/// scroll area. Call it after drawing the contents.
+pub fn fill_scrolled(ui: &mut Ui, viewport: egui::Rect, available: f32, width: f32) {
+    if ui.min_size().y > viewport.height() {
+        let bar = available - viewport.width();
+        ui.set_min_width((width - bar).max(0.0));
+    }
+}
+
+/// Lets Page Up, Page Down, Home and End scroll the contents of a scroll area
+/// in the topmost dialog. Call it last in the area, with the area's viewport:
+/// the focused control and any area inside have then taken the keys they use.
+/// A key that can't move this area is left for the one around it, and so is
+/// every key while this area is scrolled out of sight.
+pub fn page_keys(ui: &Ui, viewport: egui::Rect) {
+    let room = ui.min_size().y - viewport.height();
+    if room <= 0.0
+        || !ui.is_enabled()
+        || !ui.clip_rect().is_positive()
+        || egui::Popup::is_any_open(ui.ctx())
+        || ui.memory(|m| m.top_modal_layer()) != Some(ui.layer_id())
+    {
+        return;
+    }
+    let from = viewport.top();
+    let page = viewport.height() * 0.9;
+    // A text field moves its caret with Home and End, but doesn't consume them.
+    let in_text = ui.ctx().text_edit_focused();
+    let mut to = from;
+    for (key, target) in [
+        (Key::PageUp, from - page),
+        (Key::PageDown, from + page),
+        (Key::Home, 0.0),
+        (Key::End, room),
+    ] {
+        let target = target.clamp(0.0, room);
+        if (in_text && matches!(key, Key::Home | Key::End)) || (target - from).abs() < 0.5 {
+            continue;
+        }
+        // `consume_key` would take the key with Shift or Alt too.
+        let pressed = |event: &egui::Event| {
+            matches!(event, egui::Event::Key { key: k, pressed: true, modifiers, .. }
+                if *k == key && modifiers.is_none())
+        };
+        let taken = ui.input_mut(|i| {
+            let count = i.events.len();
+            i.events.retain(|event| !pressed(event));
+            i.events.len() < count
+        });
+        if taken {
+            to = target;
+        }
+    }
+    if to != from {
+        // egui's delta is the way the contents move, not the offset.
+        ui.scroll_with_delta_animation(
+            egui::vec2(0.0, from - to),
+            egui::style::ScrollAnimation::none(),
+        );
+    }
 }
 
 /// A modal dialog.
@@ -387,7 +452,7 @@ impl Dialog {
                         .min_scrolled_height(if compact { 0.0 } else { body_max.y })
                         .min_scrolled_width(0.0)
                         .auto_shrink(resize.is_none())
-                        .show(ui, |ui| {
+                        .show_viewport(ui, |ui, viewport| {
                             if compact {
                                 ui.set_max_height(body_max.y);
                                 // Only a resizable body may fill the window. Any
@@ -402,7 +467,9 @@ impl Dialog {
                                 let clip = ui.clip_rect().expand2(egui::vec2(0.0, 3.0));
                                 ui.set_clip_rect(clip);
                             }
-                            body(ui, &mut choices)
+                            let inner = body(ui, &mut choices);
+                            page_keys(ui, viewport);
+                            inner
                         })
                         .inner
                 };
@@ -910,6 +977,170 @@ mod tests {
             after.last, before.last,
             "opened again, it starts at the top"
         );
+    }
+
+    fn press(key: Key) -> Vec<egui::Event> {
+        press_with(key, Modifiers::NONE)
+    }
+
+    fn press_with(key: Key, modifiers: Modifiers) -> Vec<egui::Event> {
+        let event = |pressed| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers,
+        };
+        vec![event(true), event(false)]
+    }
+
+    #[test]
+    fn the_page_keys_scroll_a_tall_body() {
+        let ctx = Context::default();
+        let body = Body::Lines(60);
+        for _ in 0..4 {
+            tall_dialog(&ctx, 720.0, body, vec![]);
+        }
+        let mut after = |key| {
+            tall_dialog(&ctx, 720.0, body, press(key));
+            for _ in 0..3 {
+                tall_dialog(&ctx, 720.0, body, vec![]);
+            }
+            tall_dialog(&ctx, 720.0, body, vec![])
+        };
+        let top = after(Key::Home);
+        assert!(!top.clip.intersects(top.last), "nothing to scroll");
+
+        let page = after(Key::PageDown);
+        let moved = top.last.top() - page.last.top();
+        let height = top.clip.height();
+        assert!(
+            moved > height * 0.8 && moved < height,
+            "{moved} of {height}"
+        );
+        assert_eq!(after(Key::PageUp).last, top.last);
+
+        let end = after(Key::End);
+        assert!(end.clip.contains_rect(end.last), "{:?}", end.last);
+        assert_eq!(after(Key::PageDown).last, end.last, "past the end");
+        assert_eq!(after(Key::Home).last, top.last);
+        assert_eq!(end.dialog.buttons, top.dialog.buttons);
+    }
+
+    #[test]
+    fn a_focused_text_field_keeps_home_and_end() {
+        let ctx = Context::default();
+        let body = Body::Lines(60);
+        for _ in 0..4 {
+            tall_dialog(&ctx, 720.0, body, vec![]);
+        }
+        let top = tall_dialog(&ctx, 720.0, body, vec![]);
+        ctx.memory_mut(|m| m.request_focus(top.field));
+        tall_dialog(&ctx, 720.0, body, vec![]);
+        for (key, scrolls) in [(Key::End, false), (Key::PageDown, true), (Key::Home, false)] {
+            let before = tall_dialog(&ctx, 720.0, body, vec![]);
+            tall_dialog(&ctx, 720.0, body, press(key));
+            tall_dialog(&ctx, 720.0, body, vec![]);
+            let after = tall_dialog(&ctx, 720.0, body, vec![]);
+            assert_eq!(after.last != before.last, scrolls, "{key:?}");
+        }
+    }
+
+    #[test]
+    fn a_list_out_of_sight_leaves_the_page_keys_to_the_body() {
+        let ctx = Context::default();
+        let draw = |events| {
+            let input = egui::RawInput {
+                screen_rect: Some(window(720.0)),
+                events,
+                ..Default::default()
+            };
+            let mut first = egui::Rect::NOTHING;
+            let mut list = f32::NAN;
+            ctx.run_ui(input, |ui| {
+                Dialog::new(Id::unique("nested"), "Nested").show(ui.ctx(), |ui| {
+                    first = ui.label("first").rect;
+                    for line in 0..60 {
+                        ui.label(format!("line {line}"));
+                    }
+                    egui::ScrollArea::vertical()
+                        .id_salt("list")
+                        .max_height(120.0)
+                        .show_viewport(ui, |ui, viewport| {
+                            list = viewport.top();
+                            for row in 0..60 {
+                                ui.label(format!("row {row}"));
+                            }
+                            page_keys(ui, viewport);
+                        });
+                });
+            })
+            .drop_without_applying_deltas();
+            (first.top(), list)
+        };
+        let settle = || {
+            for _ in 0..3 {
+                draw(vec![]);
+            }
+            draw(vec![])
+        };
+        let before = settle();
+        // Shift is up again by the end of the frame: the event still has it.
+        for modifiers in [Modifiers::SHIFT, Modifiers::ALT] {
+            draw(press_with(Key::PageDown, modifiers));
+            assert_eq!(settle(), before, "{modifiers:?} and Page Down");
+        }
+        draw(press(Key::PageDown));
+        let page = settle();
+        assert!(page.0 < before.0, "the body did not move");
+        assert_eq!(page.1, 0.0, "the list moved out of sight");
+
+        // In sight, the list goes first and the body keeps still.
+        for _ in 0..8 {
+            draw(press(Key::PageDown));
+            settle();
+            if settle().1 > 0.0 {
+                break;
+            }
+        }
+        let shown = settle();
+        assert!(shown.1 > 0.0, "the list never took a key");
+        draw(press(Key::PageUp));
+        let back = settle();
+        assert_eq!(back, (shown.0, 0.0), "Page Up in the list");
+    }
+
+    #[test]
+    fn only_the_topmost_dialog_takes_the_page_keys() {
+        let ctx = Context::default();
+        let draw = |events| {
+            let input = egui::RawInput {
+                screen_rect: Some(window(720.0)),
+                events,
+                ..Default::default()
+            };
+            let mut last = [egui::Rect::NOTHING; 2];
+            ctx.run_ui(input, |ui| {
+                for (index, name) in ["under", "over"].into_iter().enumerate() {
+                    Dialog::new(Id::unique(name), name).show(ui.ctx(), |ui| {
+                        for line in 0..60 {
+                            last[index] = ui.label(format!("{name} {line}")).rect;
+                        }
+                    });
+                }
+            })
+            .drop_without_applying_deltas();
+            last
+        };
+        for _ in 0..4 {
+            draw(vec![]);
+        }
+        let before = draw(vec![]);
+        draw(press(Key::PageDown));
+        draw(vec![]);
+        let after = draw(vec![]);
+        assert_eq!(after[0], before[0], "the dialog below moved");
+        assert!(after[1].top() < before[1].top(), "the top dialog did not");
     }
 
     #[test]

@@ -4,6 +4,16 @@ on ops.emit
   publish("ops.op.done", json_encode($event.args), {command: "ops.op.done"})
   reply(0, "{}")
 end
+on ops.fill_queue
+  $body = json_encode({padding: repeat("x", 32768)})
+  for $i = 1 to 384
+    if publish("ops.op.done", $body, {command: "ops.op.done"}) != 0 then
+      reply(10, {message: "operation queue filler was refused"})
+      return
+    end
+  end
+  reply(0, "{}")
+end
 on ops.op.get
   $rows = json_parse(read_file(env("FAKE_OPS")))
   $id = $event.args.op

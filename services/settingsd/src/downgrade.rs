@@ -82,6 +82,21 @@ pub fn seed_with(target: &Path) -> impl Fn(&Path, &Binding) -> anyhow::Result<()
     }
 }
 
+fn import_warning(source: &Accepted) -> Option<String> {
+    let groups: Vec<_> = source
+        .values
+        .keys()
+        .filter_map(|key| key.strip_prefix(import::PREFIX))
+        .collect();
+    if groups.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "Downgrading discards import records for {}, so imports can run again and overwrite explicit defaults or resets after an upgrade.",
+        groups.join(", ")
+    ))
+}
+
 /// Downgrade the profile at `root` to format `to` (only 4 exists), proving
 /// the candidate with `prove` (in production [`seed_with`] the target).
 pub fn downgrade(
@@ -110,6 +125,10 @@ pub fn downgrade(
         KEPT
     };
     let source = format5_source(&store, binding);
+    let warning = match &source {
+        Ok((accepted, _, false)) => import_warning(accepted),
+        _ => None,
+    };
     // The format-5 text to keep, None when it is already kept (a resumed run)
     // or there is none to keep.
     let (candidate, mut report, keep) = if from_kept || store.root().join(kept_name).exists() {
@@ -135,6 +154,10 @@ pub fn downgrade(
     // Refuse locally detectable incompatibilities before creating the stage.
     check_candidate(&candidate, binding)
         .map_err(|e| anyhow::anyhow!("format-4 downgrade candidate refused before staging: {e}"))?;
+    if let Some(warning) = warning {
+        eprintln!("settingsd: warning: {warning}");
+        report["warning"] = warning.into();
+    }
     // Prove it with the target before either live file is touched.
     let stage = store.root().join(STAGE);
     if stage.exists() {

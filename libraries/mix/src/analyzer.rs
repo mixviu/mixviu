@@ -40,11 +40,17 @@ use crate::ast::{
 };
 use crate::builtin_info::{FieldInfo, TypeShape};
 use crate::builtins::{self, CapabilityClass};
-use crate::evaluator::{INLINE_SPECIAL_FORMS, split_interp_coalesce};
+use crate::evaluator::{
+    Evaluator, INLINE_SPECIAL_FORMS, InterpSuffix, split_interp_coalesce, split_interp_segments,
+    split_segment_suffixes,
+};
 use crate::scope::param_arity;
 use crate::token::{StringPart, Token};
 
 include!(concat!(env!("OUT_DIR"), "/viu_extensions.rs"));
+
+mod needs;
+pub use needs::{ClassNeed, FunctionNeeds, NeedsCache, NeedsKind, UnknownNeed};
 
 /// Diagnostic severity — the D3 wire values are lowercase.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -159,6 +165,12 @@ pub struct AnalyzerConfig {
     /// local). Off by default: the fleet's `--deny-warnings` gates run
     /// the ordinary profile.
     pub agent: bool,
+    /// Fill [`Analysis::needs`]. A `-- lint: needs` pragma is checked either
+    /// way.
+    pub needs: bool,
+    /// Modules read for `needs`. Clones of one configuration share it, so a
+    /// run over many files reads each module once.
+    pub needs_cache: NeedsCache,
 }
 
 /// One `on <command>` handler declaration, taken from the parsed AST.
@@ -200,6 +212,10 @@ pub struct Analysis {
     pub handlers: Vec<HandlerDeclaration>,
     /// Named definitions in walker order, from the local AST only.
     pub functions: Vec<FunctionDeclaration>,
+    /// What the top level and each function and handler may touch, in line
+    /// order. Filled by
+    /// [`analyze`] when [`AnalyzerConfig::needs`] asks for it.
+    pub needs: Vec<FunctionNeeds>,
 }
 
 /// Runtime-injected variable names a lint must treat as declared.
@@ -593,6 +609,18 @@ pub fn analyze(stmts: &[Stmt], file: Option<&str>, cfg: &AnalyzerConfig) -> Anal
         }
         _ => analyze_at(stmts, file, cfg, false, false),
     };
+    let declared = pragmas.as_ref().and_then(|p| p.needs.as_ref());
+    if cfg.needs || declared.is_some() {
+        let found = needs::function_needs(stmts, file, cfg);
+        if let Some(declared) = declared {
+            analysis
+                .diagnostics
+                .extend(needs::undeclared(&found, declared, file));
+        }
+        if cfg.needs {
+            analysis.needs = found;
+        }
+    }
     if let Some(pragmas) = pragmas {
         apply_lint_pragmas(pragmas, file, &mut analysis);
     }
@@ -666,6 +694,7 @@ fn analyze_at(
     check_dollar_in_interpolation(stmts, &ctx, &mut a);
     check_bareword_conditions(stmts, &ctx, cfg, &mut a);
     check_value_chains(stmts, &ctx, &mut a);
+    check_event_assignments(stmts, &ctx, &mut a);
     check_scope(
         stmts,
         &ctx,
@@ -2163,7 +2192,7 @@ fn check_expr(
                 // a known reflex shape gets the Mix form named — the
                 // reflex-call table, so a Python/JS/bash hand learns the
                 // Mix spelling at the exact site it guessed wrong.
-                let reflex = builtins::range_arity_hint(name, args.len()).or_else(|| {
+                let reflex = builtins::arity_hint(name, args.len()).or_else(|| {
                     REFLEX_SURPLUS_HINTS
                         .iter()
                         .find(|(n, count, _)| *n == name.as_str() && args.len() == *count)
@@ -4788,6 +4817,169 @@ fn walk_global_frames(stmts: &[Stmt], frame: usize, visit: &mut dyn FnMut(FrameN
     }
 }
 
+/// A warning kept visible in reports and exempt from `--deny-warnings`.
+pub const EVENT_ASSIGNMENT_WARNING: &str = "MIX-W2319";
+
+fn check_event_assignments(stmts: &[Stmt], ctx: &FileContext, a: &mut Analysis) {
+    #[derive(Clone, Copy)]
+    enum Scope {
+        Script,
+        Handler,
+        Function,
+    }
+
+    fn function(
+        params: &[Param],
+        body: &FunctionBody,
+        line: usize,
+        origin: Option<usize>,
+        check: &mut Check<'_>,
+    ) {
+        for default in params.iter().filter_map(|p| p.default.as_ref()) {
+            expr(default, Scope::Function, line, origin, check);
+        }
+        match body {
+            FunctionBody::Block(stmts) => walk(stmts, Scope::Function, origin, check),
+            FunctionBody::Expression(body) => expr(body, Scope::Function, line, origin, check),
+        }
+    }
+
+    fn expr(e: &Expr, scope: Scope, line: usize, origin: Option<usize>, check: &mut Check<'_>) {
+        match e {
+            Expr::FunctionLiteral { params, body } => function(params, body, line, origin, check),
+            Expr::If(i) => {
+                expr(&i.condition, scope, line, origin, check);
+                walk(&i.then_body, scope, origin, check);
+                for (cond, body) in &i.else_ifs {
+                    expr(cond, scope, line, origin, check);
+                    walk(body, scope, origin, check);
+                }
+                if let Some(body) = &i.else_body {
+                    walk(body, scope, origin, check);
+                }
+            }
+            Expr::InterpolatedString(parts) | Expr::Heredoc(parts) => {
+                for part in parts {
+                    if let StringPart::Variable(spec) = part {
+                        interpolation(spec, scope, line, check);
+                    }
+                }
+            }
+            Expr::Send { command, .. } => {
+                expr(command, scope, line, origin, check);
+                walk_expr_children(e, &mut |e| expr(e, scope, line, origin, check));
+            }
+            _ => walk_expr_children(e, &mut |e| expr(e, scope, line, origin, check)),
+        }
+    }
+
+    fn interpolation(spec: &str, scope: Scope, line: usize, check: &mut Check<'_>) {
+        let (path, fallback) = split_interp_coalesce(spec);
+        if let Some((_, src)) = fallback
+            && let Some(stmts) = parse_interp_source(src)
+        {
+            walk(&stmts, scope, Some(line), check);
+        }
+        if !path.contains(['[', '(']) {
+            return;
+        }
+        for segment in split_interp_segments(path) {
+            for suffix in split_segment_suffixes(segment).1 {
+                let (src, index) = match suffix {
+                    InterpSuffix::Index(src) => (src, true),
+                    InterpSuffix::Call(src) => (src, false),
+                };
+                if let Some(stmts) = parse_interp_source(src)
+                    && (!index || stmts.len() == 1)
+                {
+                    for stmt in stmts {
+                        let StmtKind::Expression(e) = stmt.kind else {
+                            break;
+                        };
+                        expr(&e, scope, line, Some(line), check);
+                    }
+                }
+            }
+        }
+    }
+
+    type Check<'a> = dyn FnMut(Scope, usize) + 'a;
+
+    fn walk(stmts: &[Stmt], scope: Scope, origin: Option<usize>, check: &mut Check<'_>) {
+        for stmt in stmts {
+            // Interpolation fragments are parsed from strings without source spans.
+            let line = origin.unwrap_or(stmt.line);
+            match &stmt.kind {
+                StmtKind::Assignment { name, .. }
+                | StmtKind::FieldAssignment { object: name, .. }
+                | StmtKind::IndexAssignment { object: name, .. }
+                | StmtKind::PathAssignment { root: name, .. }
+                    if name == "event" =>
+                {
+                    check(scope, line)
+                }
+                StmtKind::For { body, .. } => {
+                    if matches!(
+                        Evaluator::numeric_loop_list_mutation(body),
+                        Some((_, "event", _))
+                    ) {
+                        check(scope, origin.unwrap_or(body[0].line));
+                    }
+                }
+                StmtKind::On { body, .. } => {
+                    walk(body, Scope::Handler, origin, check);
+                    continue;
+                }
+                StmtKind::FunctionDef { params, body, .. } => {
+                    function(params, body, line, origin, check);
+                    continue;
+                }
+                StmtKind::Chain { left, right, .. } => {
+                    walk(std::slice::from_ref(left.as_ref()), scope, origin, check);
+                    walk(std::slice::from_ref(right.as_ref()), scope, origin, check);
+                    continue;
+                }
+                StmtKind::PipeToExternal { stmt, .. } => {
+                    walk(std::slice::from_ref(stmt.as_ref()), scope, origin, check);
+                    continue;
+                }
+                _ => {}
+            }
+            for body in stmt_bodies(&stmt.kind) {
+                walk(body, scope, origin, check);
+            }
+            walk_stmt_exprs(stmt, &mut |e| expr(e, scope, line, origin, check));
+        }
+    }
+
+    walk(stmts, Scope::Script, None, &mut |scope, line| {
+        let (code, severity, message) = match scope {
+            Scope::Handler => (
+                "MIX-E1515",
+                Severity::Error,
+                "$event is read-only while a handler runs",
+            ),
+            Scope::Function => (
+                EVENT_ASSIGNMENT_WARNING,
+                Severity::Warning,
+                "$event is read-only while a handler runs; this write fails if called from a handler",
+            ),
+            Scope::Script => return,
+        };
+        a.diagnostics.push(diag(
+            ctx,
+            code,
+            severity,
+            line,
+            message.to_string(),
+            Some(
+                r#"use another variable, for example `$copy = merge($event, {command: "..."})`"#
+                    .to_string(),
+            ),
+        ));
+    });
+}
+
 fn check_global_declarations(stmts: &[Stmt], ctx: &FileContext, a: &mut Analysis, agent: bool) {
     fn conditional(stmts: &[Stmt], nested: bool, ctx: &FileContext, a: &mut Analysis) {
         for s in stmts {
@@ -5341,7 +5533,16 @@ fn analyse_remote_body(
     // The body is a program of its own and carries its own `-- lint:`
     // pragmas: its globals join the injected names, and its suppressions
     // apply to its findings before they are mapped into this file.
-    let pragmas = parse_lint_pragmas(src);
+    let mut pragmas = parse_lint_pragmas(src);
+    if let Some(declared) = pragmas.needs.take() {
+        // Nothing checks one here, and silence would read as a pass.
+        pragmas.malformed.push((
+            declared.line,
+            "`-- lint: needs` is not checked in a remote body".to_string(),
+            "remove it: `mix lint --needs` reports what this file touches, not what a program does on another host"
+                .to_string(),
+        ));
+    }
     let mut allow_globals = cfg.allow_globals.clone();
     allow_globals.extend(injected.into_iter().flatten().cloned());
     allow_globals.extend(pragmas.globals.iter().cloned());
@@ -5368,6 +5569,9 @@ fn analyse_remote_body(
         // The agent profile propagates into remote bodies: an agent
         // linting its ssh_mix programs wants the same error strength there.
         agent: cfg.agent,
+        // What a remote program touches, it touches on another host.
+        needs: false,
+        needs_cache: NeedsCache::default(),
     };
     let mut nested = analyze_at(&inner, None, &inner_cfg, true, injected.is_none());
     apply_lint_pragmas(pragmas, None, &mut nested);
@@ -5948,6 +6152,7 @@ pub(crate) fn edit_distance(left: &str, right: &str) -> usize {
 }
 
 const INT_CAVEAT: &str = " (then trunc() or floor() for a whole number: to_number(\"3.7\") is 3.7)";
+const REMOVE_DIR_CAVEAT: &str = " (recursive — removes the directory and its contents)";
 pub(crate) const ARGUMENTS_HINT: &str = "did you mean `args()` or `$1`? (see: mix man from-bash)";
 
 pub(crate) fn value_method_example(name: &str) -> Option<&'static str> {
@@ -6014,6 +6219,13 @@ pub(crate) const FOREIGN_FUNCTION_SYNONYMS: &[(&str, &str, &str)] = &[
     ("uppercase", "upper", ""),
     ("getenv", "env", ""),
     ("file_exists", "exists", ""),
+    ("remove_file", "remove", ""),
+    ("delete_file", "remove", ""),
+    ("unlink", "remove", ""),
+    ("rm", "remove", ""),
+    ("rmdir", "remove_dir", REMOVE_DIR_CAVEAT),
+    ("rmtree", "remove_dir", REMOVE_DIR_CAVEAT),
+    ("remove_tree", "remove_dir", REMOVE_DIR_CAVEAT),
     // Host-injected scoped DB is db_query only (db_open/db_close are NOT
     // builtins); db_open/db_close point at the SQLite-file API — the
     // 09-25 SHA512-CRYPT session called db_open for a secrets.db file.
@@ -6600,38 +6812,46 @@ fn resolve_require_path(path: &str, base_dir: Option<&std::path::Path>) -> std::
 }
 
 /// Read a module's export table. `None` (the checks stand down) when the
-/// file cannot be read or parsed, when a top-level `return` replaces the
-/// auto-export, or when a `source`/`include` can define anything.
+/// file cannot be read or parsed, or as [`module_exports`] says.
 fn read_module_exports(path: &std::path::Path, label: &str) -> Option<ModuleExports> {
+    module_exports(&parse_module(path)?, path, label)
+}
+
+fn parse_module(path: &std::path::Path) -> Option<Vec<Stmt>> {
     let src = std::fs::read_to_string(path).ok()?;
     let tokens = crate::lexer::Lexer::new(&src).tokenize().ok()?;
-    let stmts = crate::parser::Parser::new_speculative(tokens, &src)
+    crate::parser::Parser::new_speculative(tokens, &src)
         .parse_program()
-        .ok()?;
+        .ok()
+}
+
+/// The export table of a parsed module. `None` when a top-level `return`
+/// replaces the auto-export, or when a `source`/`include` can define anything.
+fn module_exports(stmts: &[Stmt], path: &std::path::Path, label: &str) -> Option<ModuleExports> {
     let mut top_level_return = false;
-    walk_module_level(&stmts, &mut |stmt| {
+    walk_module_level(stmts, &mut |stmt| {
         top_level_return |= matches!(stmt.kind, StmtKind::Return(_));
     });
-    if top_level_return || has_dynamic_include(&stmts).0 {
+    if top_level_return || has_dynamic_include(stmts).0 {
         return None;
     }
     // `_` names are private; the frame names are never exported as `$vars`
     // (a function of that name is).
     let private = |name: &str| name.starts_with('_');
     let mut vars = HashSet::new();
-    collect_bound_names(&stmts, false, &mut vars);
+    collect_bound_names(stmts, false, &mut vars);
     vars.retain(|name| !private(name) && !MODULE_FRAME_NAMES.contains(&name.as_str()));
     // Every definition anywhere, and the ones the top level makes
     // unconditionally (a top-level `fn` is hoisted).
     let mut all_defs: HashMap<String, usize> = HashMap::new();
-    walk_every_stmt(&stmts, &mut |stmt| {
+    walk_every_stmt(stmts, &mut |stmt| {
         if let StmtKind::FunctionDef { name, .. } = &stmt.kind {
             *all_defs.entry(name.clone()).or_default() += 1;
         }
     });
     let mut functions = HashMap::new();
     let mut maybe: HashSet<String> = vars.clone();
-    for stmt in &stmts {
+    for stmt in stmts {
         if let StmtKind::FunctionDef { name, params, .. } = &stmt.kind
             && !private(name)
             && all_defs.get(name) == Some(&1)
@@ -6648,7 +6868,7 @@ fn read_module_exports(path: &std::path::Path, label: &str) -> Option<ModuleExpo
             .into_keys()
             .filter(|name| !private(name) && !functions.contains_key(name)),
     );
-    let requires = literal_require_bindings(&stmts, true)
+    let requires = literal_require_bindings(stmts, true)
         .into_iter()
         .filter(|(name, _)| vars.contains(name))
         .collect();
@@ -7619,6 +7839,9 @@ struct LintPragmas {
     /// `-- lint: globals a, b`: names an embedder, `ssh_mix` bindings or a
     /// `source` inject, declared like `--allow-global`.
     globals: Vec<String>,
+    /// `-- lint: needs fs-read, bus` or `needs none`: the classes the file's
+    /// code may reach.
+    needs: Option<needs::Declared>,
     suppressions: Vec<Suppression>,
     /// Malformed pragmas: (line, message, hint), each a MIX-E1601.
     malformed: Vec<(usize, String, String)>,
@@ -7668,6 +7891,7 @@ fn parse_lint_pragmas(source: &str) -> LintPragmas {
     };
     let pipes = positions(|tok| matches!(tok, Token::Pipe));
     let semicolons = positions(|tok| matches!(tok, Token::Semicolon));
+    let mut needs_line: Option<usize> = None;
     for (range, class) in spans {
         if class != crate::lexer::TokenClass::Comment {
             continue;
@@ -7727,6 +7951,45 @@ fn parse_lint_pragmas(source: &str) -> LintPragmas {
                     }
                 }
             }
+            // Only above the first code line. A pragma right above a function
+            // would read as that function's own, which is not a form yet.
+            "needs" => {
+                const HINT: &str =
+                    "write `-- lint: needs none`, or the classes: `-- lint: needs fs-read, bus`";
+                let mut classes: Vec<&'static str> = Vec::new();
+                let mut wrong = Vec::new();
+                for word in &words {
+                    match needs::class_named(word) {
+                        Some(class) if !classes.contains(&class) => classes.push(class),
+                        Some(_) => {}
+                        None if *word == "none" && words.len() == 1 => {}
+                        None if *word == "none" => wrong
+                            .push("`-- lint: needs none` cannot list a class as well".to_string()),
+                        None => wrong.push(format!(
+                            "`-- lint: needs` names `{word}`, which is not a class (one of: {})",
+                            needs::class_list()
+                        )),
+                    }
+                }
+                if words.is_empty() {
+                    wrong.push("`-- lint: needs` names no class".to_string());
+                }
+                if after_code || code_lines.first().is_some_and(|first| *first < line) {
+                    wrong.push(
+                        "`-- lint: needs` covers the whole file, so it goes above the first line of code"
+                            .to_string(),
+                    );
+                }
+                if needs_line.replace(line).is_some() {
+                    wrong.push("a file has one `-- lint: needs`, and this is another".to_string());
+                }
+                if wrong.is_empty() {
+                    out.needs = Some(needs::Declared { line, classes });
+                }
+                for message in wrong {
+                    malformed(message, HINT);
+                }
+            }
             "ignore" | "ignore-file" => {
                 let directive: &'static str = if directive == "ignore" {
                     "ignore"
@@ -7771,7 +8034,7 @@ fn parse_lint_pragmas(source: &str) -> LintPragmas {
             }
             _ => malformed(
                 format!("unknown lint pragma `-- lint: {rest}`"),
-                "the pragmas are `-- lint: globals NAME, …`, `-- lint: ignore CODE` and `-- lint: ignore-file CODE`",
+                "the pragmas are `-- lint: globals NAME, …`, `-- lint: needs CLASS, …`, `-- lint: ignore CODE` and `-- lint: ignore-file CODE`",
             ),
         }
         out.malformed.extend(bad);
@@ -8185,6 +8448,75 @@ mod instructional_error_tests {
             undefined_variable_hint("greetng", &["greeting".to_string()]),
             Some(" — did you mean '$greeting'?".to_string())
         );
+    }
+
+    #[test]
+    fn file_delete_synonyms_suggest_remove_and_remove_dir() {
+        for name in ["remove_file", "delete_file", "unlink", "rm"] {
+            let suggestion =
+                function_suggestion(name, std::iter::empty()).expect("file-delete suggests");
+            assert_eq!(suggestion, "did you mean 'remove'?", "{name}");
+            let runtime = undefined_function_hint(name, &fns(&[])).expect("runtime suggests");
+            let hint = e1102_hint(&format!("{name}(\"/tmp/x\")\n")).expect("E1102 hint");
+            let answer = runtime.trim_start_matches(" — ");
+            assert!(
+                hint.starts_with(answer),
+                "{name}: lint {hint:?} vs runtime {runtime:?}"
+            );
+        }
+        for name in ["rmdir", "rmtree", "remove_tree"] {
+            let suggestion =
+                function_suggestion(name, std::iter::empty()).expect("dir-delete suggests");
+            assert!(
+                suggestion.starts_with("did you mean 'remove_dir'?")
+                    && suggestion.contains("recursive"),
+                "{name}: {suggestion}"
+            );
+            let runtime = undefined_function_hint(name, &fns(&[])).expect("runtime suggests");
+            let hint = e1102_hint(&format!("{name}(\"/tmp/x\")\n")).expect("E1102 hint");
+            let answer = runtime.trim_start_matches(" — ");
+            assert!(
+                hint.starts_with(answer),
+                "{name}: lint {hint:?} vs runtime {runtime:?}"
+            );
+        }
+        let user_src = "fn remove_file($p)\n  return $p\nend\nfn delete_file($p)\n  return $p\nend\nfn unlink($p)\n  return $p\nend\nfn rm($p)\n  return $p\nend\nfn rmdir($p)\n  return $p\nend\nfn rmtree($p)\n  return $p\nend\nfn remove_tree($p)\n  return $p\nend\nprint(remove_file(\"a\"))\nprint(delete_file(\"b\"))\nprint(unlink(\"c\"))\nprint(rm(\"d\"))\nprint(rmdir(\"e\"))\nprint(rmtree(\"f\"))\nprint(remove_tree(\"g\"))\n";
+        let tokens = crate::lexer::Lexer::new(user_src).tokenize().unwrap();
+        let stmts = crate::parser::Parser::new(tokens, user_src)
+            .parse_program()
+            .unwrap();
+        let diags = analyze(&stmts, None, &AnalyzerConfig::default()).diagnostics;
+        assert!(!diags.iter().any(|d| d.code == "MIX-E1102"), "{diags:?}");
+    }
+
+    #[test]
+    fn delete_with_one_argument_hints_at_remove() {
+        for src in ["delete(\"/tmp/x\")\n", "$p = \"/tmp/x\"\ndelete($p)\n"] {
+            let tokens = crate::lexer::Lexer::new(src).tokenize().unwrap();
+            let stmts = crate::parser::Parser::new(tokens, src)
+                .parse_program()
+                .unwrap();
+            let e1201 = analyze(&stmts, None, &AnalyzerConfig::default())
+                .diagnostics
+                .into_iter()
+                .find(|d| d.code == "MIX-E1201")
+                .expect("MIX-E1201 fires for 1-arg delete");
+            let hint = e1201.hint.expect("MIX-E1201 carries a hint");
+            assert!(
+                hint.contains("remove(path)")
+                    && hint.contains("remove_dir(path)")
+                    && hint.contains("recursively")
+                    && hint.contains("contents"),
+                "{src}: {hint}"
+            );
+        }
+        let ok_src = "print(delete({a: 1}, \"a\"))\n";
+        let tokens = crate::lexer::Lexer::new(ok_src).tokenize().unwrap();
+        let stmts = crate::parser::Parser::new(tokens, ok_src)
+            .parse_program()
+            .unwrap();
+        let diags = analyze(&stmts, None, &AnalyzerConfig::default()).diagnostics;
+        assert!(!diags.iter().any(|d| d.code == "MIX-E1201"), "{diags:?}");
     }
 }
 

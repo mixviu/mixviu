@@ -75,6 +75,18 @@ $r = http_stream("POST", "https://api.example.com/messages",
 if $r.status == 0 then print($r.error_code .. ": " .. $r.error) end
 ```
 
+`on_open` in opts is a function that is called once, when the response headers
+are in and before any line, with `{status, headers, final_url}` of the last hop.
+Use it to read what you missed as soon as an event stream is open: reading
+before the call leaves a gap, and a quiet stream may send no line for a long
+time. Return `false` to stop there. It isn't called when the request fails, and
+only `http_stream` takes it.
+
+```mix
+$r = http_stream("GET", $events, fn($line) = heard($line), nil, $headers,
+  {timeout: 0, on_open: fn($r) if $r.status == 200 then catch_up() end end})
+```
+
 The callback receives one UTF-8 line without LF or CRLF, including empty
 lines and a final line without a newline. Framing recognises LF and CRLF;
 a bare CR is not a terminator. SSE event assembly (blank-line

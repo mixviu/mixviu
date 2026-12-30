@@ -6,7 +6,7 @@
 resolver = "3"
 exclude = ["vendor/tungstenite-0.26.2","vendor/tungstenite-0.29.0","vendor/pipewire","vendor", "vendor/smithay", "vendor/eframe", "vendor/egui-wgpu", "vendor/calloop", "vendor/input"]
 # libs/* includes maildoc and every other shared library component.
-members = ["libraries/media/out","libraries/media/quality","services/av","libraries/media/webm","libraries/motion","libraries/datetime","libraries/media/vfl","libraries/media/av1","libraries/media/frame","libraries/media/audio","libraries/media/opus","services/portald","libraries/maildoc","engines/viud/crates/*","libraries/ui","engines/viu","engines/viud","libraries/viu","libraries/svg-image","libraries/fonts","libraries/theme","libraries/toolkit","libraries/thumbs","libraries/action","libraries/icons","libraries/editor","libraries/editor-model","libraries/macros","libraries/syntax","libraries/inputd-core","libraries/inputd-schema","libraries/expr","libraries/scene","libraries/strict","libraries/mix","libraries/bus","libraries/props","libraries/logging","libraries/config","libraries/buildinfo","libraries/paths","libraries/mimedb","libraries/test-broker","libraries/mesh","libraries/mesh-trust","libraries/mix-shell","engines/mix","engines/mixd","services/noded","libraries/design","libraries/settings","libraries/edit","services/settingsd","services/editd","libraries/mds","services/monitord","services/dnsd","services/dnsd/crates/dns-core","services/blobd","services/hostd","services/mixtrayd","libraries/assets","libraries/daemon","libraries/davproto","libraries/files","services/maild","services/maild/crates/maild-auth","services/maild/crates/maild-bayesian","services/maild/crates/maild-rules","services/webd","services/indexd","services/inputd","services/mix-mcp"]
+members = ["libraries/media/out","libraries/media/quality","services/av","libraries/media/webm","libraries/motion","libraries/datetime","libraries/media/vfl","libraries/media/av1","libraries/media/frame","libraries/media/audio","libraries/media/opus","services/portald","libraries/maildoc","engines/viud/crates/*","libraries/ui","engines/viu","engines/viud","libraries/viu","libraries/svg-image","libraries/fonts","libraries/theme","libraries/toolkit","libraries/thumbs","libraries/action","libraries/icons","libraries/editor","libraries/editor-model","libraries/macros","libraries/syntax","libraries/inputd-core","libraries/inputd-schema","libraries/expr","libraries/scene","libraries/strict","libraries/mix","libraries/bus","libraries/props","libraries/logging","libraries/config","libraries/buildinfo","libraries/paths","libraries/mimedb","libraries/test-broker","libraries/mesh","libraries/mesh-trust","libraries/mix-shell","engines/mix","engines/mixd","services/noded","libraries/design","libraries/settings","libraries/edit","services/settingsd","services/editd","libraries/mds","services/monitord","services/dnsd","services/dnsd/crates/dns-core","services/blobd","services/hostd","services/secret","services/mixtrayd","libraries/assets","libraries/daemon","libraries/davproto","libraries/files","libraries/remote","services/maild","services/maild/crates/maild-auth","services/maild/crates/maild-bayesian","services/maild/crates/maild-rules","services/webd","services/indexd","services/inputd","services/mix-mcp","tools/remote-ftps"]
 
 [workspace.package]
 version = "0.1.2"
@@ -168,7 +168,7 @@ futures = "=0.3.34"
 png = "=0.18.1"
 # toolkit::markdown: the parser only (no `html` feature), the version Mix's
 # markdown feature already locks.
-pulldown-cmark = { version = "=0.12.2", default-features = false }
+pulldown-cmark = { version = "=0.13.6", default-features = false }
 
 # Shared libraries (libs/).
 buildinfo = { path = "libraries/buildinfo" }
@@ -195,7 +195,7 @@ wgpu = { version = "=30.0.2", default-features = false, features = ["gles", "par
 egui-wgpu = { version = "=0.37.0", default-features = false }
 bindgen = "=0.71.1"
 bitflags = "=2.13.2"
-cc = "=1.14.0"
+cc = "=1.15.0"
 crossbeam-channel = "=0.5.17"
 drm-ffi = "=0.9.1"
 gbm = "=0.18.0"
@@ -239,6 +239,8 @@ input = { path = "vendor/input" }
 dirs-sys = { path = "vendor/dirs-sys" }
 # maild's MIME depth and part-count limits (MixViu vendor/mail-parser/PATCHES.md).
 mail-parser = { path = "vendor/mail-parser" }
+# RUSTSEC-2026-0724 on the 5.x line, which accesskit still needs (vendor/zbus/PATCHES.md).
+zbus = { path = "vendor/zbus" }
 
 [patch."https://github.com/raphamorim/rio"]
 teletypewriter = { path = "vendor/teletypewriter" }

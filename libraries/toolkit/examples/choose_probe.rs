@@ -140,6 +140,7 @@ async fn main() -> Result<()> {
                     paths,
                     choices,
                     current_filter,
+                    ..
                 } = outcome
                 else {
                     anyhow::bail!("not chosen")

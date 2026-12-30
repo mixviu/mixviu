@@ -1,22 +1,28 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Account navigation and table policy. Native widgets only report intent.+-- lint: globals entries active boxes box rows total offset selected message revision connected wire_views wire_sessions wire_data mail_settings c
 $mail_emails=[];$mail_selection=[];$mail_focus=nil;$mail_sort={column:"date",order:"descending"};$mail_widths={};$mail_hidden_columns=[];$mail_density="compact"
-$pane="list";$places_ratio=0.18;$list_ratio=0.58;$tree_closed=[];$search_text="";$reader_markdown=false;$attachments_inline=true;$attachments_expanded=false
+$pane="list";$places_ratio=0.2;$list_ratio=0.375;$tree_open=[];$search_text="";$reader_markdown=false;$attachments_inline=true;$attachments_expanded=false
 $mode="mail";$attachment_policy=require("attachments.mix");$email_dates=require("dates.mix")
 $reader_detected=false;$reader_auto=true
+$chat_view=require("chat-view.mix")
 include "pim-surface.mix"
 fn surface_info()
   $accounts=[]
   for $a in wire_accounts()
     $d=$wire_data[$a.id] ?? {};$open=$d.message ?? {}; $emails=$d.emails ?? []
     $a.mail={mailboxes:$d.boxes ?? [],selected:$d.box,emails:map($emails,fn($m)={id:$m.id,subject:$m.subject,from:address_display(($m.from ?? [])[0]),date:$m.date ?? $m.receivedAt,read:($m.keywords ?? {})["$seen"]==true,flagged:($m.keywords ?? {})["$flagged"]==true}),total:$d.total ?? 0,open:$open.id,reader:if $open.id==nil then nil else {format:if $reader_markdown then "markdown" else "plain" end,auto:$reader_auto,attachments_expanded:$attachments_expanded,attachments_inline:$attachments_inline,attachments:map($open.attachments ?? [],fn($p)={part:$p.partId,preview:preview_info($a.id,$open,$p)})} end,attachments:if $open.id==nil then nil else reader_attachments($a.id,$open) end,busy:any(values($wire_pending),fn($p)=$p.account==$a.id and contains(["list","refresh-list"],$p.purpose)),selection:{ids:if $a.id==$active then $mail_selection else [] end,count:if $a.id==$active then selection_count() else 0 end,all:$a.id==$active and $mail_everything},sort:$mail_sort.column,order:if $mail_sort.order=="ascending" then "asc" else "desc" end,page:floor(($d.offset ?? 0)/$mail_settings.page_size),page_size:$mail_settings.page_size}
+    if $chat_view.availability($wire_sessions[$a.id]).read then
+      $a.mail.chats=$chat_view.public_rows($a.id,$d.mixed)
+      $a.mail.show=$d.chat_show ?? "all"
+      $a.mail.unread_chats=$d.unread_chats ?? 0
+    end
     $a.calendar={calendars:$d.calendars ?? [],selected:$d.calendar,events:map($d.events ?? [],fn($e)={id:$e.id,title:$e.title ?? ($e.data ?? {}).title ?? "",start:$e.start,end:$e.end}),open:$d.open_event,busy:pim_busy($a.id,"events")}
     $a.contacts={books:$d.books ?? [],selected:$d.book,filter:$d.contact_filter ?? "",contacts:map($d.contacts ?? [],fn($c)={id:$c.id,name:contact_name($c),email:contact_email($c)}),open:$d.open_contact,busy:pim_busy($a.id,"contacts")}
     push($accounts,$a)
   end
-  $expanded={};for $key in $tree_closed $expanded[$key]=false end
-  $selected_node=navigation_selected()
-  return {theme:{mode:$chrome.theme_choice.mode,effective:$chrome.theme_effective},schema:"email.v1",version:$ctx.version,selected:if $active=="" then nil else $active end,mode:$mode,source:$mail_settings.source,status:$status,default_account:$mail_settings.default_account,mail_options:{page_size:$mail_settings.page_size,mark_read_on_open:$mail_settings.mark_read_on_open,confirm_delete:$mail_settings.confirm_delete,quote_on_reply:$mail_settings.quote_on_reply,reply_position:$mail_settings.reply_position},accounts:$accounts,tree:map(navigation_rows(),fn($r)={key:$r.key,depth:$r.depth,label:$r.cells[0],unread:$r.count,expandable:$r.branch,expanded:$r.expanded,selected:$r.key==$selected_node}),compose:nil,compose_windows:[],confirm:nil,drafts_offered:len($compose_restore),form:form_info(),dialog:$chrome.dialog,ui:{places:$places_ratio,reader:1-$list_ratio,cursor:$tree_cursor,expanded:$expanded,theme_effective:$chrome.theme_effective,theme_mode:$chrome.theme_choice.mode},migrating:$config_migration!=nil,exiting:$chrome.window_close,window:nil,owner_closing:$compose_owner_closing,quitting:$compose_quitting}
+  $expanded={};for $key in $tree_open $expanded[$key]=true end
+  $nav=navigation_rows();$selected_node=navigation_shown($nav)
+  return {theme:{mode:$chrome.theme_choice.mode,effective:$chrome.theme_effective},schema:"email.v1",version:$ctx.version,selected:if $active=="" then nil else $active end,mode:$mode,source:$mail_settings.source,status:$status,default_account:$mail_settings.default_account,mail_options:{page_size:$mail_settings.page_size,mark_read_on_open:$mail_settings.mark_read_on_open,confirm_delete:$mail_settings.confirm_delete,quote_on_reply:$mail_settings.quote_on_reply,reply_position:$mail_settings.reply_position},accounts:$accounts,tree:map($nav,fn($r)={key:$r.key,depth:$r.depth,label:$r.cells[0],unread:$r.count,expandable:$r.branch,expanded:$r.expanded,selected:$r.key==$selected_node}),compose:nil,compose_windows:[],confirm:nil,drafts_offered:len($compose_restore),form:form_info(),dialog:$chrome.dialog,ui:{places:$places_ratio,reader:1-$list_ratio,cursor:$tree_cursor,expanded:$expanded,theme_effective:$chrome.theme_effective,theme_mode:$chrome.theme_choice.mode},migrating:$config_migration!=nil,exiting:$chrome.window_close,window:nil,owner_closing:$compose_owner_closing,quitting:$compose_quitting}
 end
 -- Presentation bounds only; keep full server data for reads, replies and exports.
 fn table_cell($value)
@@ -25,6 +31,10 @@ fn table_cell($value)
   -- substr counts Unicode scalars: even four-byte scalars plus ellipsis fit.
   return substr($value,0,1023).."…"
 end
+-- A search box shows its text again, so it must not keep more than it can show.
+fn search_fits($value)
+  return type($value)=="string" and byte_length($value)<=4096
+end
 fn address_display($a)
   if type($a)=="string" then return table_cell($a) end
   if type($a)!="map" then return "" end
@@ -32,10 +42,17 @@ fn address_display($a)
 end
 fn action_context()
   $d=$wire_data[$active] ?? {}
+  $chat_open=$chat_view.availability($wire_sessions[$active]).read and chat_owner_visible()
   $target=filter($mail_emails,fn($m)=$mail_everything or contains($mail_selection,$m.id))
-  if len($target)==0 and $message!=nil and len($mail_selection)==0 then $target=[$message] end
+  if len($target)==0 and $message!=nil and len($mail_selection)==0 and not $chat_open then $target=[$message] end
   if $mode!="mail" then $target=[] end
-  return merge($chrome,{connected:$connected,reading:$mode=="mail" and $message!=nil and not any(values($wire_pending),fn($p)=$p.account==$active and $p.command=="email.open"),targeted:$mode=="mail" and (selection_count()>0 or $message!=nil) and $bulk_fetches[$active]==nil,calendars:len($d.calendars ?? []),books:len($d.books ?? []),form:$mail_form,accounts:len($entries),composable:any($entries,fn($e)=$e.enabled!=false),all_flagged:len($target)>0 and all($target,fn($m)=($m.keywords ?? {})["$flagged"]==true),some_unread:any($target,fn($m)=($m.keywords ?? {})["$seen"]!=true),has_junk:any($boxes,fn($b)=$b.role=="junk"),has_inbox:any($boxes,fn($b)=$b.role=="inbox"),in_junk:(filter($boxes,fn($b)=$b.id==$box)[0] ?? {}).role=="junk",has_text:($message ?? {}).text!=nil,markdown:$reader_markdown,attachments_inline:$attachments_inline,has_attachments:len(($message ?? {}).attachments ?? [])>0,attachments_expanded:$attachments_expanded,save_attachments:any(($message ?? {}).attachments ?? [],fn($p)=not $p.undecodable and $p.blobId!=nil and $p.blobId!="")})
+  $ordinary=if $chat_view.availability($wire_sessions[$active]).read then selection_targets($active) else nil end
+  $open_mail=$message!=nil and not $chat_open and (($d.chat_ids ?? {})[($message ?? {}).id ?? ""]!=true)
+  $reading=$mode=="mail" and ($open_mail or ($ordinary!=nil and len($ordinary.ids)>0)) and not any(values($wire_pending),fn($p)=$p.account==$active and $p.command=="email.open")
+  if $ordinary!=nil and len($ordinary.ids)==0 then $reading=false end
+  $targeted=$mode=="mail" and (if $ordinary!=nil then len($ordinary.ids)>0 or $mail_everything else selection_count()>0 or $message!=nil end) and $bulk_fetches[$active]==nil
+  $chat_actions=if $ordinary!=nil then chat_owner_actions() else {} end
+  return merge($chrome,{chat:$chat_actions,connected:$connected,reading:$reading,send_as_new:$open_mail and ($ordinary==nil or contains($ordinary.ids,$message.id)),targeted:$targeted,calendars:len($d.calendars ?? []),books:len($d.books ?? []),form:$mail_form,accounts:len($entries),composable:any($entries,fn($e)=$e.enabled!=false),all_flagged:len($target)>0 and all($target,fn($m)=($m.keywords ?? {})["$flagged"]==true),some_unread:any($target,fn($m)=($m.keywords ?? {})["$seen"]!=true),has_junk:any($boxes,fn($b)=$b.role=="junk"),has_inbox:any($boxes,fn($b)=$b.role=="inbox"),in_junk:(filter($boxes,fn($b)=$b.id==$box)[0] ?? {}).role=="junk",has_text:$open_mail and ($message ?? {}).text!=nil,markdown:$reader_markdown,attachments_inline:$attachments_inline,has_attachments:$open_mail and len(($message ?? {}).attachments ?? [])>0,attachments_expanded:$attachments_expanded,save_attachments:$open_mail and any(($message ?? {}).attachments ?? [],fn($p)=not $p.undecodable and $p.blobId!=nil and $p.blobId!="")})
 end
 fn surface_toggle_target($flag)
   $ids=if len($mail_selection)>0 then $mail_selection elif $message!=nil then [$message.id] else [] end
@@ -66,7 +83,7 @@ fn gold_rows($emails)
   return rows_project($emails,fn($m,$i)={key:$m.id,depth:0,branch:false,expanded:false,selected:false,focused:false,cells:[$display[$i].subject,$display[$i].sender,$dates[$i]],strong:($m.keywords ?? {})["$seen"]!=true,weak_cells:[false,false,($m.keywords ?? {})["$seen"]==true],markers:[$m.hasAttachment==true ? ((($m.keywords ?? {})["$flagged"]==true) ? ["paperclip","flag"] : ["paperclip"]) : ((($m.keywords ?? {})["$flagged"]==true) ? ["flag"] : []),[],[]]})
 end
 fn outline_row($key,$depth,$label,$icon,$branch=false,$count=0)
-  return {key:$key,depth:$depth,branch:$branch,expanded:$branch and not contains($tree_closed,$key),selected:false,focused:false,cells:[table_cell($label)],disclosure_label:(if contains($tree_closed,$key) then "Expand " else "Collapse " end)..$label,icon:$icon,count:$count,strong:$depth==0}
+  return {key:$key,depth:$depth,branch:$branch,expanded:$branch and contains($tree_open,$key),selected:false,focused:false,cells:[table_cell($label)],disclosure_label:(if contains($tree_open,$key) then "Collapse " else "Expand " end)..$label,icon:$icon,count:$count,strong:$depth==0}
 end
 fn mailbox_icon($role)
   return if $role=="inbox" then "inbox" elif $role=="sent" then "send" elif $role=="drafts" then "file-text" elif $role=="trash" then "trash" elif $role=="junk" then "circle-alert" elif $role=="archive" or $role=="all" then "file-archive" else "folder" end
@@ -80,7 +97,7 @@ fn folder_rows($account,$boxes,$parent,$depth,$seen=[])
     if not contains($seen,$b.id) then
       $key=$account.."/mailbox/"..$b.id;$branch=any($boxes,fn($child)=$child.parentId==$b.id and $child.id!=$b.id)
       push($out,outline_row($key,$depth,$b.name,mailbox_icon($b.role),$branch,$b.unreadEmails))
-      if $branch and not contains($tree_closed,$key) then $out=concat($out,folder_rows($account,$boxes,$b.id,$depth+1,concat($seen,[$b.id]))) end
+      if $branch and contains($tree_open,$key) then $out=concat($out,folder_rows($account,$boxes,$b.id,$depth+1,concat($seen,[$b.id]))) end
     end
   end
   return $out
@@ -91,13 +108,13 @@ fn navigation_rows()
     $view=$wire_views[$e.id] ?? {};$data=$wire_data[$e.id] ?? {};$key=$e.id
     $row=outline_row($key,0,$e.name,if $e.enabled==false then "unplug" elif $view.state=="ready" then "mail" elif contains(["failed","no_password"],$view.state) then "circle-alert" else "loader-circle" end,true,$view.unread ?? 0)
     $row.error=contains(["failed","no_password"],$view.state);$row.weak=$e.enabled==false;push($out,$row)
-    if not contains($tree_closed,$key) and $view.state=="ready" then
+    if contains($tree_open,$key) and $view.state=="ready" then
       $out=concat($out,folder_rows($e.id,$data.boxes ?? [],nil,1))
       for $group in [{kind:"calendars",label:"Calendars",icon:"calendar",items:$data.calendars ?? []},{kind:"books",label:"Address Books",icon:"book-user",items:$data.books ?? []}]
         if len($group.items)==0 then continue end
         $group_key=$e.id.."/"..$group.kind
         push($out,outline_row($group_key,1,$group.label,$group.icon,true))
-        if not contains($tree_closed,$group_key) then for $item in $group.items push($out,outline_row($e.id.."/"..(if $group.kind=="calendars" then "calendar" else "book" end).."/"..$item.id,2,$item.name,$group.icon)) end end
+        if contains($tree_open,$group_key) then for $item in $group.items push($out,outline_row($e.id.."/"..(if $group.kind=="calendars" then "calendar" else "book" end).."/"..$item.id,2,$item.name,$group.icon)) end end
       end
     end
   end
@@ -109,16 +126,37 @@ fn navigation_selected()
   if $mode=="contacts" and $d.book!=nil then return $active.."/book/"..$d.book end
   return if $mode=="mail" and $box!="" then $active.."/mailbox/"..$box else $active end
 end
+-- The row to highlight: what is open or, while its row is folded away, the
+-- nearest row above it.
+fn navigation_shown($nav)
+  $keys=map($nav,fn($r)=$r.key);$key=navigation_selected()
+  if contains($keys,$key) then return $key end
+  if $mode=="mail" then
+    $folders=($wire_data[$active] ?? {}).boxes ?? [];$id=$box
+    for $step=1 to 16
+      $id=(filter($folders,fn($b)=$b.id==$id)[0] ?? {}).parentId
+      if $id==nil then break end
+      if contains($keys,$active.."/mailbox/"..$id) then return $active.."/mailbox/"..$id end
+    end
+  else
+    $group=$active..(if $mode=="calendar" then "/calendars" else "/books" end)
+    if contains($keys,$group) then return $group end
+  end
+  return $active
+end
 fn surface_model($m)
   $data=$wire_data[$active] ?? {};$state=$wire_views[$active] ?? {};$opened=$message ?? {}
   $m.panes_keyboard=$chrome.dialog==nil and $mail_form==nil and $chrome.search!=true;$m.places_ratio=$places_ratio;$m.list_ratio=$list_ratio;$m.pane=$pane;$m.ready=$state.state=="ready"
   $m.reader_fraction=1-$list_ratio;$m.pane_focus=if $pane=="tree" then "left" elif $pane=="reader" then "right" else "center" end
-  $tree_selected=navigation_selected()
-  $nav=navigation_rows()
+  $nav=navigation_rows();$tree_selected=navigation_shown($nav)
   $m.navigation={id:"account-tree",kind:"tree-table",label:"Accounts",initial:{key:"accounts",revision:$revision,rows:$nav,columns:[{id:"name",label:""}],selected_keys:if any($nav,fn($r)=$r.key==$tree_selected) then [$tree_selected] else [] end,focused_key:if any($nav,fn($r)=$r.key==$tree_cursor) then $tree_cursor else nil end},properties:{style:"outline",row_layout:"sides",keyboard:true}}
   $found=filter($boxes,fn($b)=$b.id==$box);$name=if len($found)>0 then $found[0].name else "Mail" end
-  $m.list_titles=concat([$name],if $total>0 then [to_string(len($rows)).." of "..to_string($total)] else [] end)
-  $m.native_table={id:"emails",kind:"tree-table",label:"emails",initial:{key:"emails",revision:$revision,rows:$rows,columns:[{id:"subject",label:"Subject",fraction:0.55,min_width:120},{id:"from",label:"From",remainder:true,min_width:80},{id:"date",label:"Date",samples:["23:58","Wed 23:58","28 May","28/05/2025"],align:"right"}],state:{sort:$mail_sort,page:floor($offset/$mail_settings.page_size),page_size:$mail_settings.page_size,selection:$mail_selection,focus:$mail_focus,widths:$mail_widths,hidden:$mail_hidden_columns,density:$mail_density},total:$total,empty:if any(values($wire_pending),fn($p)=$p.purpose=="list") then "Loading…" else "No emails" end,select_everything:"Select all "..grouped($total).." in folder",everything_done:if $mail_everything then "All "..grouped($total).." selected" else nil end,selected_count:if $mail_everything then selection_count() else nil end,cancel_pending:$bulk_fetches[$active]!=nil,selected_keys:$mail_selection,focused_key:if $mail_focus!=nil then $rows[$mail_focus].key else nil end},properties:{style:"gold"}}
+  $m.list_titles=concat([table_cell($name)],if $total>0 then [to_string(len($rows)).." of "..to_string($total)] else [] end)
+  $focus=$chat_view.focus_index($rows,$mail_focus)
+  -- A chat can be open via the Bus or have moved off this page.
+  $row_keys=map($rows,fn($row)=$row.key)
+  $selected_keys=unique(filter($mail_selection,fn($key)=contains($row_keys,$key)))
+  $m.native_table={id:"emails",kind:"tree-table",label:"emails",initial:{key:"emails",revision:$revision,rows:$rows,columns:[{id:"subject",label:"Subject",fraction:0.55,min_width:60},{id:"from",label:"From",remainder:true,min_width:60},{id:"date",label:"Date",samples:["23:58","Wed 23:58","28 May","28/05/2025"],align:"right"}],state:{sort:$mail_sort,page:floor($offset/$mail_settings.page_size),page_size:$mail_settings.page_size,selection:$selected_keys,focus:$focus,widths:$mail_widths,hidden:$mail_hidden_columns,density:$mail_density},total:$total,empty:if any(values($wire_pending),fn($p)=$p.purpose=="list") then "Loading…" else "No emails" end,select_everything:"Select all "..grouped($total).." in folder",everything_done:if $mail_everything then "All "..grouped($total).." selected" else nil end,selected_count:if $mail_everything then selection_count() else nil end,cancel_pending:$bulk_fetches[$active]!=nil,selected_keys:$selected_keys,focused_key:if $focus!=nil then $mail_focus else nil end},properties:{style:"gold"}}
   if len($mail_selection)==0 and $opened.id!=nil and any($rows,fn($r)=$r.key==$opened.id) then
     $m.native_table.initial.state.selection=[$opened.id];$m.native_table.initial.state.focus=index_of(map($rows,fn($r)=$r.key),$opened.id)
   end
@@ -127,19 +165,51 @@ fn surface_model($m)
   $m.reader_actions=concat(slice($m.reader_actions,0,1),[{id:"reply-options",label:"",icon:"chevron-down",enabled:$can_read,children:map([{id:"mail.reply_quoted",label:"Reply with quote"},{id:"mail.reply_unquoted",label:"Reply without quote"},{id:"mail.reply_all_quoted",label:"Reply All with quote"},{id:"mail.reply_all_unquoted",label:"Reply All without quote"}],fn($a)=merge($a,{enabled:$can_read}))}],slice($m.reader_actions,1,3),[{separator:true}],slice($m.reader_actions,3))
   $m.selection_toolbar=selection_count()>1;$m.values["selection-line"]=if $bulk_fetches[$active]!=nil then "Fetching "..grouped($bulk_fetches[$active].expected).."…" else "Applies to "..grouped(selection_count()).." selected" end
   $m.no_message=$message==nil;$m.message_subject=$opened.subject ?? "";$m.message_from="From: "..address_display(($opened.from ?? [])[0]);$m.message_to="To: "..join(map($opened.to ?? [],fn($a)=$a.email),", ")
-  $m.values["message-body"]=$opened.text ?? $opened.html ?? $opened.unshown ?? "This email has no body.";$m.values["message-markdown"]=$opened.text ?? ""
+  $m.values["message-body"]=reader_shown($opened.text ?? $opened.html ?? $opened.unshown ?? "This email has no body.");$m.values["message-markdown"]=reader_shown($opened.text ?? "")
   $m.html_source=$message!=nil and $opened.text==nil and $opened.html!=nil;$m.markdown=$reader_markdown and $opened.text!=nil
   $m.reader_content=$mail_settings.reader ?? {}
-  $m.message_body={id:"message-body",kind:"label",label:"",initial:"",properties:{wrap:true,mono:$m.html_source,weak:$opened.text==nil and $opened.html==nil}}
+  $m.message_body={id:"message-body",kind:"label",label:"",initial:"",properties:{wrap:true,max_bytes:8388608,mono:$m.html_source,weak:$opened.text==nil and $opened.html==nil}}
   $m.values["message-date"]=""
   if $opened.date!=nil or $opened.receivedAt!=nil then
     -- Like the list, use the session's local zone (including TZ).
     $m.values["message-date"]=$email_dates.display($opened.date ?? $opened.receivedAt,"%b %d %H:%M")
   end
-  $m.account_state=if $state.state=="no_password" then "No password is saved for this account. Open Email Settings to set one." elif $state.state=="failed" then $state.error ?? "Connection failed" elif $state.state=="disabled" then "This account is disabled." else "Connecting…" end
+  $m.account_state=if $state.state=="no_password" then "No password is saved for this account. Open Email Settings to set one." elif $state.state=="failed" then ($state.error ?? "Connection failed")..(if $wire_retry[$active]!=nil then ". Email keeps trying to connect." else "" end) elif $state.state=="disabled" then "This account is disabled." else "Connecting…" end
   $m.values["connection-state"]=$m.account_state;$m.values["message-subject"]=$m.message_subject;$m.values["message-from"]=$m.message_from;$m.values["message-to"]=$m.message_to
   $m.values["search-mail"]=$search_text
-  return reader_files_model(pim_model($m))
+  $m=reader_files_model(pim_model($m))
+  -- Senders, servers and calendars write these, and a label takes 4 kB.
+  for $id in ["connection-state","message-subject","message-from","message-to","pim-title","pim-line-0","pim-line-1","pim-line-2","pim-line-3"]
+    if $m.values[$id]!=nil then $m.values[$id]=table_cell($m.values[$id]) end
+  end
+  if chat_switch_visible() then
+    $m.chat_switch_visible=true
+    $m.chat_switch=$chat_view.switch_model($data.chat_show,$data.unread_chats ?? 0)
+    $m.native_table.initial.select_everything=if $data.chat_show=="chats" then nil else "Select all emails in this view" end
+    if $mail_everything then $m.native_table.initial.everything_done="All emails selected" end
+  end
+  return $chat_view.projection($m,$wire_sessions[$active])
+end
+fn chat_switch_visible()
+  return $chat_view.availability($wire_sessions[$active]).read and $box!="" and $box==$chat_view.inbox($boxes)
+end
+fn surface_list_position($offset,$query=nil,$search=false)
+  $pending=$wire_pending[$wire_list_targets[$active] ?? ""]
+  $current=if $pending!=nil then $pending.args else ($wire_data[$active] ?? {}).list_args ?? {} end
+  $text=if $search then $query elif $current.mailbox==$box then $current.query else nil end
+  return $chat_view.list_position({mailbox:$box,limit:$mail_settings.page_size},$mail_sort,$offset,$text)
+end
+fn surface_list_show($show)
+  global $wire_data,$mail_everything
+  if not chat_switch_visible() then return wire_refuse("DISABLED","Chat views are available in a chat-enabled Inbox.") end
+  if not contains(["all","mail","chats"],$show) then return wire_refuse("INVALID_ARGUMENT","Choose All, Mail or Chats.") end
+  $data=$wire_data[$active]
+  if ($data.chat_show ?? "all")==$show then return {rc:0,body:{show:$show}} end
+  selection_cancel($active)
+  $mail_everything=false
+  $wire_data[$active].chat_show=$show
+  $args=merge($data.list_args ?? {},{account:$active,mailbox:$box,offset:0})
+  return wire_start("email.list",$args,nil,"list")
 end
 fn surface_account($id)
   if $id==nil or $id=="" then return wire_refuse("INVALID_ARGUMENT","id is required") end
@@ -149,9 +219,46 @@ fn surface_account($id)
   if $active!="" and $wire_data[$active]!=nil then $wire_data[$active].table={selection:$mail_selection,focus:$mail_focus,sort:$mail_sort,widths:$mail_widths,hidden:$mail_hidden_columns,density:$mail_density,everything:$mail_everything} end
   $table=($wire_data[$id] ?? {}).table ?? {};selection_cancel($active);$mail_everything=$table.everything ?? false
   $mail_sort=$table.sort ?? {column:"date",order:"descending"};$mail_widths=$table.widths ?? {};$mail_hidden_columns=$table.hidden ?? [];$mail_density=$table.density ?? "compact"
+  if $id!=$active and $chat_view.availability($wire_sessions[$active]).read then chat_owner_close() end
   $active=$id;$d=$wire_data[$id] ?? {};$boxes=$d.boxes ?? [];$box=$d.box ?? "";$mail_emails=$d.emails ?? [];$rows=gold_rows($mail_emails);$total=$d.total ?? 0;$offset=$d.offset ?? 0;$message=$d.message;$mail_selection=[];$mail_focus=nil;$connected=($wire_views[$id] ?? {}).state=="ready";$revision=$revision+1
+  if $d.mixed!=nil and $chat_view.availability($wire_sessions[$id]).read then $rows=$chat_view.rows($id,$d.mixed,$rows,fn($stamp)=compact_date($stamp)) end
   $mail_selection=$table.selection ?? [];$mail_focus=$table.focus
   return {rc:0,body:{id:$id}}
+end
+-- Choosing an address shows its inbox, whatever it showed last. An inbox already
+-- on screen or kept from before stays, with its selection and open message; a
+-- search in it, shown or still on its way, gives way to the whole inbox.
+fn surface_address($id)
+  global $message,$mail_everything,$search_text,$wire_data,$wire_list_targets
+  $r=surface_account($id)
+  if $r.rc!=0 then return $r end
+  surface_mode("mail")
+  $inbox=filter($boxes,fn($b)=$b.role=="inbox")[0]
+  if $inbox==nil then return $r end
+  if $box!=$inbox.id then
+    $kept=$message
+    surface_mailbox($id,$inbox.id);$search_text=""
+    if $wire_sessions[$id]==nil then
+      -- Nothing can replace an open message until the account connects, and an
+      -- answer still on its way must not bring the old folder back.
+      $message=$kept;$wire_data[$id].message=$kept;$wire_list_targets=delete($wire_list_targets,$id)
+    end
+    return $r
+  end
+  $job=$wire_pending[$wire_list_targets[$id] ?? ""]
+  $list=if $job!=nil then $job.args else ($wire_data[$id] ?? {}).list_args ?? {} end
+  $listed=$list.mailbox==$inbox.id
+  -- An answer is dropped when another address was chosen before it came, so the
+  -- inbox can be chosen without having been listed.
+  if not $listed or ($list.query ?? "")!="" then
+    $args=if $listed then delete(delete(delete($list,"query"),"offset"),"_push_epoch") else {limit:$mail_settings.page_size} end
+    if wire_start("email.list",merge($args,{account:$id,mailbox:$inbox.id}),nil,"refresh-list").rc==0 and $listed then
+      $search_text=""
+      -- Chosen in the search, "everything" never means the whole inbox.
+      if ((($wire_data[$id] ?? {}).list_args ?? {}).query ?? "")!="" then $mail_everything=false end
+    end
+  end
+  return $r
 end
 fn surface_mailbox($account,$id)
   if $id==nil or $id=="" then return wire_refuse("INVALID_ARGUMENT","id is required") end
@@ -160,13 +267,14 @@ fn surface_mailbox($account,$id)
   $r=surface_account($account)
   if $r.rc!=0 then return $r end
   if not any($boxes,fn($b)=$b.id==$id) then return wire_refuse("NOT_FOUND","No such mailbox "..to_string($id)) end
+  if $chat_view.availability($wire_sessions[$account]).read then chat_owner_close() end
   $box=$id;$rows=[];$message=nil;$mail_selection=[];$mail_focus=nil;$mail_everything=false;selection_cancel($active);$revision=$revision+1;$mode="mail";$total=0;$offset=0
-  $wire_data[$account]=$wire_data[$account] ?? {};$wire_data[$account].box=$id;$wire_data[$account].message=nil;$wire_data[$account].emails=[];$wire_data[$account].total=0;$wire_data[$account].offset=0
+  $wire_data[$account]=$wire_data[$account] ?? {};$wire_data[$account].box=$id;$wire_data[$account].message=nil;$wire_data[$account].emails=[];$wire_data[$account].total=0;$wire_data[$account].offset=0;$wire_data[$account].list_args={};$wire_data[$account].mixed=nil
   wire_start("email.list",{account:$account,mailbox:$id,limit:$mail_settings.page_size},nil,"list")
   return {rc:0,body:{account:$account,id:$id}}
 end
 fn surface_intent($a)
-  global $tree_cursor,$mail_everything,$pane,$places_ratio,$list_ratio,$tree_closed,$mail_selection,$mail_focus,$mail_sort,$mail_widths,$mail_hidden_columns,$mail_density,$search_text,$wire_data
+  global $tree_cursor,$mail_everything,$pane,$places_ratio,$list_ratio,$tree_open,$mail_selection,$mail_focus,$mail_sort,$mail_widths,$mail_hidden_columns,$mail_density,$search_text,$wire_data
   if $a.id=="workspace" then
     if $a.value.focus!=nil then $pane=if $a.value.focus=="left" then "tree" elif $a.value.focus=="right" then "reader" else "list" end
     else $places_ratio=$a.value.left;$list_ratio=1-$a.value.right end
@@ -176,10 +284,10 @@ fn surface_intent($a)
     if $a.action=="navigate" then navigation_key($a.value.key);return {rc:0,body:{}} end
     $key=$a.value.key
     $tree_cursor=$key
-    if $a.action=="expand" then $tree_closed=if contains($tree_closed,$key) then filter($tree_closed,fn($k)=$k!=$key) else concat($tree_closed,[$key]) end
+    if $a.action=="expand" then $tree_open=if contains($tree_open,$key) then filter($tree_open,fn($k)=$k!=$key) else concat($tree_open,[$key]) end
     else
       $parts=split($key,"/")
-      if len($parts)==1 then surface_account($parts[0])
+      if len($parts)==1 then surface_address($parts[0])
       elif $parts[1]=="mailbox" then surface_mailbox($parts[0],$parts[2])
       elif $parts[1]=="calendar" then surface_parent($parts[0],$parts[2],true)
       elif $parts[1]=="book" then surface_parent($parts[0],$parts[2],false)
@@ -187,20 +295,41 @@ fn surface_intent($a)
       elif $parts[1]=="books" then surface_account($parts[0]);surface_mode("contacts") end
       $pane="tree"
     end
+  elif $a.id=="chat-list-show" then
+    return surface_list_show($a.value)
   elif $a.id=="emails" then
     $p=$a.value;$kind=$p.event
-    if contains(["select","selection","sort","page"],$kind) then selection_cancel($active);$mail_everything=false end
+    if contains(["select","activate","selection","sort","page"],$kind) then selection_cancel($active);$mail_everything=false end
     if $kind=="select" or $kind=="activate" then
-      $mail_focus=index_of(map($rows,fn($r)=$r.key),$p.key)
+      $mail_focus=$p.key
       if $p.toggle==true then $mail_selection=if contains($mail_selection,$p.key) then filter($mail_selection,fn($k)=$k!=$p.key) else concat($mail_selection,[$p.key]) end
-      else $mail_selection=[$p.key];wire_start("email.open",{id:$p.key},nil,"open") end
-    elif $kind=="selection" then $mail_selection=$p.keys;$mail_focus=$p.focus
-    elif $kind=="everything" then $mail_selection=map($rows,fn($r)=$r.key);$mail_everything=true
+      else
+        $mail_selection=[$p.key]
+        $chat_row=$chat_view.selected_chat(($wire_data[$active] ?? {}).mixed,$active,$p.key)
+        if $chat_row!=nil then chat_owner_open($chat_row.id,$chat_row.matchSeq)
+        else wire_start("email.open",{id:$p.key},nil,"open") end
+      end
+    elif $kind=="selection" then $mail_selection=$p.keys;$mail_focus=if $p.focus!=nil then ($rows[$p.focus] ?? {}).key else nil end
+    elif $kind=="everything" then
+      if not chat_switch_visible() or ($wire_data[$active] ?? {}).chat_show!="chats" then
+        if chat_switch_visible() then
+          $mixed=($wire_data[$active] ?? {}).mixed ?? {}
+          $wire_data[$active].select_state=$mixed.queryState
+          $wire_data[$active].select_waiting=$mixed.stale==true
+          if $mixed.stale==true then wire_refresh_list($active) end
+        end
+        $mail_selection=selection_rows($active,$rows);$mail_everything=true
+        selection_notice(len($rows)-len($mail_selection))
+      end
     elif $kind=="cancel" then selection_cancel($active,true)
     elif $kind=="sort" then
       $mail_sort=$p.sort
-      wire_start("email.list",{mailbox:$box,limit:$mail_settings.page_size,sort:if $mail_sort.column=="date" then "receivedAt" else $mail_sort.column end,ascending:$mail_sort.order=="ascending"},nil,"list")
-    elif $kind=="page" then wire_start("email.list",{mailbox:$box,limit:$mail_settings.page_size,offset:$p.page*$mail_settings.page_size},nil,"list")
+      $sort_args=if chat_switch_visible() then surface_list_position(0) else {mailbox:$box,limit:$mail_settings.page_size,sort:if $mail_sort.column=="date" then "receivedAt" else $mail_sort.column end,ascending:$mail_sort.order=="ascending"} end
+      wire_start("email.list",$sort_args,nil,"list")
+    elif $kind=="page" then
+      $position=$p.page*$mail_settings.page_size
+      $page_args=if chat_switch_visible() then surface_list_position($position) else {mailbox:$box,limit:$mail_settings.page_size,offset:$position} end
+      wire_start("email.list",$page_args,nil,"list")
     elif $kind=="width" then $mail_widths[$p.column]=$p.width
     elif $kind=="visible" then $mail_hidden_columns=if $p.visible then filter($mail_hidden_columns,fn($c)=$c!=$p.column) else unique(concat($mail_hidden_columns,[$p.column])) end
     elif $kind=="density" then $mail_density=$p.density
@@ -210,12 +339,49 @@ fn surface_intent($a)
   elif $a.id=="pim-list" then
     $wire_data[$active][if $mode=="calendar" then "open_event" else "open_contact" end]=$a.value.key;$pane="list"
   elif $a.id=="contact-filter" then
+    if not search_fits($a.value) then return wire_refuse("INVALID_ARGUMENT","Search text can be up to 4,096 bytes") end
     $wire_data[$active].contact_filter=$a.value
     wire_start("email.contacts",{filter:$a.value},nil,"contacts")
   elif $a.id=="search-mail" then
+    if not search_fits($a.value) then return wire_refuse("INVALID_ARGUMENT","Search text can be up to 4,096 bytes") end
     $search_text=$a.value
-    if $a.action=="submit" then wire_start("email.list",{mailbox:$box,query:$search_text,limit:$mail_settings.page_size},nil,"list") end
+    if $a.action=="submit" then
+      selection_cancel($active);$mail_everything=false
+      $search_args=if chat_switch_visible() then surface_list_position(0,$search_text,true) else {mailbox:$box,query:$search_text,limit:$mail_settings.page_size} end
+      wire_start("email.list",$search_args,nil,"list")
+    end
   elif contains(["open-settings","open-settings-again"],$a.id) then return execute_email("file.accounts","ui")
   else return wire_refuse("INVALID_ARGUMENT","Unknown mail intent") end
   return {rc:0,body:{}}
+end
+
+fn email_scene_model()
+  $m=$c.model(if $fixture then $rows else [] end,if $fixture then $selected else nil end,$revision,$account,$mailbox,$reader,$draft)
+  $m.fixture=$fixture
+  $m.status=if $fixture then $m.status else $status.." · "..to_string(len($rows)).." / "..to_string($total).." messages · offset "..to_string($offset) end
+  $m.accounts={id:"accounts",kind:"combo",label:"Account",initial:if $active!="" then $active else "No account" end,properties:{choices:if len($entries)>0 then map($entries,fn($e)=$e.id) else ["No account"] end}}
+  $chosen=filter($boxes,fn($b)=$b.id==$box)
+  $m.mailboxes={id:"mailboxes",kind:"combo",label:"Mailbox",initial:if len($chosen)>0 then $chosen[0].choice ?? $chosen[0].name else "Select mailbox" end,properties:{choices:concat(["Select mailbox"],map($boxes,fn($b)=$b.choice ?? $b.name))}}
+  $m.values.view=$view;$m.mail_hidden=$view!="Mail";$m.compose_hidden=$view!="Compose"
+  $m.values["reader-body"]=if $message!=nil then reader_shown($message.text ?? $message.html ?? "") else "" end
+  if not $fixture then $m=surface_model($m) end
+  if $fixture then $m=reader_files_model($m) end
+  $m.chat=$owned_chat_scene.model(if chat_owner_visible() then $chat_state else $owned_chat.new() end)
+  $look=merge(action_context(),{fixture:$fixture,accounts:len($entries),connected:$connected,status:$status})
+  if not $fixture then
+    $current=wire_entry($active);$state=$wire_views[$active] ?? {}
+    $look.status=if $current==nil then "" else $current.name.." — "..(if $current.enabled==false then "Turned off" elif $state.state=="ready" then "Connected" elif $state.state=="connecting" then "Connecting…" else "Not connected" end) end
+    if $status!="" then $look.status=$look.status.." — "..$status end
+    if $push.state=="refused" then $look.status=$look.status.." — Live updates off: sign-in refused" end
+    if $mail_settings.source=="missing" then $look.status=$look.status.." — Settings service not running: showing the saved accounts, read-only" end
+    $look.status=$look.status..wire_boxes_notice($active)
+  end
+  $m=$frame.apply($m,$look)
+  if $chrome.search==true then
+    $choices=$actions.palette(action_context())
+    push($choices,{id:"cancel",label:"Cancel",enabled:true,cancel:true})
+    $m.native_overlays=push($m.native_overlays,{command:"email.search.intent",definition:{id:"email-search",kind:"dialog-form",label:"",initial:{open:true,instance:$chrome.search_serial,title:"Search menus",body:"",choices:$choices},properties:{style:"command-search"}}})
+  end
+  if not $fixture then $m=composer_restore_model(form_model(composer_models($m))) end
+  return $m
 end

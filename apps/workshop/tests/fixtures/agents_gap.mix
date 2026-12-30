@@ -1,0 +1,26 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+-- Run the same marker handler as the app. The test drives its Jobs reply
+-- through the normal transcript fold from an isolated copy of the app.
+$model=require(path_join(dirname(script_path()),"model.mix"))
+$state=$model.initial()
+$dirty=false
+-- lint: ignore MIX-W2401
+include "agent-gap.mix"
+
+$state.agents.selected={node:"local",session:"workshop"}
+$state.agents.transcript.session="workshop"
+$state.agents.transcript.seq=1
+for $id=1 to 15 $state.jobs[to_string($id)]={lane:"fixture"} end
+subscribe("agent.session.updated")
+
+on fixture.transcript
+  for $task in $state.queue
+    if $task.command=="agent.session.read" and $task.ticket==$state.agents.read_ticket then
+      send agent agent.session.read body=json_encode($task.body) timeout=0.25
+      $state=$agents.received($state,$task,{rc:0,body:{rc:$rc,body:json_encode($reply)}})
+      break
+    end
+  end
+  reply(0,$agents.info($state).transcript)
+end

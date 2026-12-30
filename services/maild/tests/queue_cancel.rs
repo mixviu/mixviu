@@ -23,7 +23,7 @@ async fn stale_worker_after_cancel_preserves_terminal_receipts() -> anyhow::Resu
     let hash = store.mds().put_blob(b"cancel before worker lock")?;
     // No submission id: these are exactly the receipts mark_delivered cleans.
     let id = queue::enqueue(
-        &db.conn,
+        &db,
         "",
         &["earlier@example.net".into(), "pending@example.net".into()],
         hash,
@@ -85,7 +85,7 @@ async fn corrupt_hash_cancel_is_durable_with_pending_cleanup() -> anyhow::Result
         "mail.example.org",
     ));
     let hash = store.mds().put_blob(b"corrupt queue hash")?;
-    let id = queue::enqueue(&db.conn, "", &["pending@example.net".into()], hash).await?;
+    let id = queue::enqueue(&db, "", &["pending@example.net".into()], hash).await?;
     db.conn.lock().unwrap().execute(
         "UPDATE smtp_queue SET blob_hash='corrupt' WHERE id=?1",
         [id],
@@ -202,7 +202,7 @@ async fn cancel_preserves_alias(root_alias: bool) -> anyhow::Result<()> {
             added_at: 0,
         }],
     )?;
-    let id = queue::enqueue(&db.conn, "", &["remote@example.net".into()], hash).await?;
+    let id = queue::enqueue(&db, "", &["remote@example.net".into()], hash).await?;
     db.conn.lock().unwrap().execute(
         "UPDATE smtp_queue SET blob_hash=NULL,blob_id=?2 WHERE id=?1",
         rusqlite::params![id, blob.to_string()],
@@ -253,7 +253,7 @@ async fn cancel_is_durable_audited_and_idempotent() -> anyhow::Result<()> {
         "CREATE TRIGGER refuse_cancel BEFORE INSERT ON smtp_queue_audit BEGIN SELECT RAISE(ABORT,'audit unavailable'); END;",
     )?;
     let id = queue::enqueue_submission(
-        &db.conn,
+        &db,
         "sender@example.org",
         &["remote@example.net".into()],
         hash,
@@ -278,7 +278,7 @@ async fn cancel_is_durable_audited_and_idempotent() -> anyhow::Result<()> {
         "cancel must remove unshared payload"
     );
     assert!(
-        queue::enqueue(&db.conn, "", &["other@example.net".into()], hash)
+        queue::enqueue(&db, "", &["other@example.net".into()], hash)
             .await
             .is_err(),
         "a producer must not enqueue content cancelled after its put"
@@ -320,8 +320,8 @@ async fn cancel_preserves_queue_and_stored_message_references() -> anyhow::Resul
         "mail.example.org",
     ));
     let hash = store.mds().put_blob(b"shared queue content")?;
-    let first = queue::enqueue(&db.conn, "", &["one@example.net".into()], hash).await?;
-    let second = queue::enqueue(&db.conn, "", &["two@example.net".into()], hash).await?;
+    let first = queue::enqueue(&db, "", &["one@example.net".into()], hash).await?;
+    let second = queue::enqueue(&db, "", &["two@example.net".into()], hash).await?;
     queue::cancel(&db, &store, first, "operator").await?;
     assert!(
         store.mds().get_blob(&hash).is_ok(),
@@ -331,7 +331,7 @@ async fn cancel_preserves_queue_and_stored_message_references() -> anyhow::Resul
     assert!(store.mds().get_blob(&hash).is_err());
     // Republishing identical bytes after cancellation is allowed.
     assert_eq!(store.mds().put_blob(b"shared queue content")?, hash);
-    let third = queue::enqueue(&db.conn, "", &["three@example.net".into()], hash).await?;
+    let third = queue::enqueue(&db, "", &["three@example.net".into()], hash).await?;
     let set = mds::SetId(uuid::Uuid::new_v4());
     store.mds().create_set(&set)?;
     let inbox = store.mds().create_container(
@@ -375,7 +375,7 @@ async fn interrupted_cleanup_keeps_audited_retry_intent() -> anyhow::Result<()> 
         "mail.example.org",
     ));
     let hash = store.mds().put_blob(b"recover cleanup")?;
-    let id = queue::enqueue(&db.conn, "", &["one@example.net".into()], hash).await?;
+    let id = queue::enqueue(&db, "", &["one@example.net".into()], hash).await?;
     db.conn.lock().unwrap().execute_batch("CREATE TRIGGER interrupt_cleanup BEFORE UPDATE OF done ON smtp_cancel_payload BEGIN SELECT RAISE(ABORT,'crash after unlink'); END;")?;
     assert!(queue::cancel(&db, &store, id, "operator").await?);
     {
@@ -425,8 +425,8 @@ async fn cancel_removes_legacy_payload_after_its_last_queue_reference() -> anyho
     let bytes = b"legacy private content";
     let blob = maild::db::blob::store(&db.conn, &db.blob_dir, 1, bytes).await?;
     let hash = mds::blob::hash_bytes(bytes);
-    let first = queue::enqueue(&db.conn, "", &["one@example.net".into()], hash).await?;
-    let second = queue::enqueue(&db.conn, "", &["two@example.net".into()], hash).await?;
+    let first = queue::enqueue(&db, "", &["one@example.net".into()], hash).await?;
+    let second = queue::enqueue(&db, "", &["two@example.net".into()], hash).await?;
     db.conn.lock().unwrap().execute(
         "UPDATE smtp_queue SET blob_hash=NULL,blob_id=?1",
         [blob.to_string()],
@@ -470,7 +470,7 @@ async fn cancel_removes_legacy_payload_after_its_last_queue_reference() -> anyho
     assert_eq!(store.mds().get_blob(&hash)?, bytes);
     // cas_path guards CAS enqueue, deliberately not the legacy unlink path.
     assert_eq!(store.mds().put_blob(bytes)?, hash);
-    let new = queue::enqueue(&db.conn, "", &["again@example.net".into()], hash).await?;
+    let new = queue::enqueue(&db, "", &["again@example.net".into()], hash).await?;
     assert_eq!(
         queue::pending(&db.conn, new).await?,
         vec!["again@example.net"]

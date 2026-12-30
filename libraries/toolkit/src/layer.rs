@@ -23,11 +23,13 @@
 mod gpu;
 mod input;
 mod kinetic;
+mod origin;
 mod repaint_timer;
 mod scale;
 mod state;
 mod timing;
 
+pub use origin::{other_seat_input, set_other_seat_input};
 pub use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 
 /// Which surfaces the program gets.

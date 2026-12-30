@@ -1,0 +1,236 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Run one citizen against a loopback peer with scripted authority replies.
+$bins = require("lib/binaries.mix")
+$peer = require("lib/gap_peer.mix")
+$root = dirname(dirname(realpath($0)))
+$mix = $bins.binary("mix")
+$cases = ["settings", "workspace-rename", "volume", "network", "kde", "cosmic", "daylight", "sound", "streamd"]
+if len(args()) == 0 then
+  $jobs = []
+  for $case in $cases
+    for $control in [false, true]
+      $argv = [$mix, realpath($0), $case]
+      if $control then push($argv, "--without-handler") end
+      push($jobs, $argv)
+    end
+  end
+  $results = run_parallel($jobs, {max: len($cases), timeout: 15})
+  $failed = false
+  for $i = 0 to len($jobs) - 1
+    $result = $results[$i]
+    if len($jobs[$i]) == 4 and $result.exit_code == 1 and contains($result.stderr, "GAP_NO_RECOVERY:") then
+      print("PASS " .. $jobs[$i][2] .. " fails without its handler (" .. to_string($result.duration_ms) .. " ms)")
+    elif len($jobs[$i]) == 3 and $result.ok then
+      print(trim($result.stdout) .. " (" .. to_string($result.duration_ms) .. " ms)")
+    else
+      $failed = true
+      eprint(json_encode($jobs[$i]) .. ": " .. $result.stdout .. $result.stderr)
+    end
+  end
+  if $failed then exit(1) end
+  exit(0)
+end
+$case = $1
+$tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/mix-gap.XXXXXXXX"]))
+$listener = tcp_listen("127.0.0.1", 0)
+$pid = nil
+$log = $tmp .. "/citizen.log"
+$socket = nil
+$scene = contains(["settings", "workspace-rename", "volume", "network"], $case)
+$ready_case = $scene and $case != "settings"
+$version = 1
+$reads = []
+$binding = {instance: "fixture", profile: "default"}
+$vars = {HOME: $tmp, PATH: "/usr/bin:/bin", MIX_STATS: "off",
+  MIX_NODED_URL: "ws://127.0.0.1:" .. to_string(tcp_local_addr($listener).port) .. "/ws",
+  MIX_SETTINGS_INSTANCE: "fixture", MIX_INSTANCE: "fixture", MIX_ETC: $tmp, MIX_PREFIX: $tmp,
+  SCENES_LIB: $root .. "/share/scenes/lib", SCENE_GENERATION: "1",
+  SCENES_SERVICE: "scene-loader", XDG_CONFIG_HOME: $tmp .. "/config",
+  MIX_EXPORTD_KDE_STATE: $tmp .. "/kde-state", MIX_EXPORTD_STATE: $tmp .. "/cosmic-state",
+  MIX_DAYLIGHT_RESUME: "off", MIX_DAYLIGHT_ZONES: $root .. "/share/daylight/zones.mx",
+  MIX_DAYLIGHT_LOCALTIME: $tmp .. "/localtime", MIX_STREAMD_CONF: $tmp .. "/stream.conf.mix",
+  MIX_STREAMD_DB: $tmp .. "/streams.db"}
+
+fn check($ok, $message)
+  if not $ok then raise("GAP_TEST", $case .. ": " .. $message) end
+end
+
+fn serve_request($request)
+  global $reads
+  $h = $request.headers
+  $command = $h.command
+  if $h.type == "event" then
+    if $command == "refresh" then
+      $peer.write_message($socket, {type: "event", command: "refresh", from: "gap-subject"}, {})
+    end
+    return
+  end
+  check($h.type == "request", "unexpected frame " .. json_encode($h))
+  push($reads, $command)
+  $value = {}
+  $rc = 0
+  if $command == "shell.scene.describe" then
+    $value = [{path: "flow", enum: ["horizontal"]}, {path: "hidden", type: "bool"}]
+    if $ready_case and $version == 1 then $rc = 10 end
+  elif $command == "scenes.list" then
+    check(deep_eq($request.body, {names: [$case], fields: ["open"]}), "popup read must be scoped")
+    $value = {scenes: [{name: $case, open: true}]}
+  elif $command == "comp.props.get" then
+    check($request.body.path == "outputs", "compositor read must be scoped to outputs")
+  elif $command == "settings.status" then
+    $value = {role: "authority"}
+  elif $command == "settings.get" or $command == "settings.palette" then
+    $settings = {"appearance.export_desktop": false, "appearance.scheme": $version == 1 ? "default" : "test",
+      "sound.step_pct": $version, "state.appearance.daylight": true}
+    for $key in ["shell.panels.top.thickness", "shell.panels.bottom.thickness",
+      "shell.panels.left.width_pct", "shell.panels.right.width_pct"]
+      $settings[$key] = 32
+    end
+    if $case == "daylight" then
+      $settings["time.zone"] = $version == 1 ? "Etc/UTC" : "Australia/Brisbane"
+      if $request.body.keys != nil then check(deep_eq($request.body.keys, ["time.zone"]), "time read must be scoped") end
+    elif $case == "sound" then
+      check($request.body.prefix == "sound", "sound read must be scoped")
+    elif $command == "settings.get" then
+      check(len($request.body.keys ?? []) > 0, "settings read must select keys")
+    end
+    $value = {status: "current", binding: $binding, incarnation: "fixture", revision: $version,
+      values: $settings, resolved: {mode: "light"}, palette: {}}
+  elif $command == "buildd.op.get" then
+    check($request.body.op == "job", "build read must name the open job")
+    $value = {state: "done", rc: 0, log: "fixture"}
+  elif $command == "agent.session.list" then
+    check($h.to == "agent-fixture", "session read must use the configured agent service")
+    $value = {sessions: []}
+  else
+    check(contains(["noded.register", "noded.commands.set", "topic.subscribe", "topic.publish",
+      "scenes.ready", "scenes.model", "scenes.model.patch", "settings.apply"], $command), "unexpected RPC " .. $command)
+  end
+  $peer.respond_to($socket, $request, $value, $rc)
+end
+
+-- Only a control expects silence, so only it gives up early.
+$patience = contains(args(), "--without-handler") ? 0.5 : 5
+
+fn wait_for_read($command, $during = nil)
+  for $i = 1 to 30
+    try
+      $request = $peer.read_message($socket, $during == nil ? 5 : $patience)
+    catch $message, $error
+      if $during != nil and $error.code == "GAP_PEER" and $message == "timed out waiting for citizen" then
+        raise("GAP_NO_RECOVERY", "marker did not prompt " .. $command)
+      end
+      raise($error.code, $message)
+    end
+    if $request.headers.command == $command and $during != nil then $during() end
+    serve_request($request)
+    if $request.headers.command == $command then return end
+  end
+  raise("GAP_TEST", "missing " .. $command)
+end
+
+fn probe($id)
+  $peer.write_message($socket, {type: "request", command: "gap.fixture.state", from: "fixture",
+    to: "gap-subject", id: $id}, {})
+  for $i = 1 to 30
+    $msg = $peer.read_message($socket)
+    if $msg.headers.type == "response" and $msg.headers.id == $id then
+      check($msg.headers.rc == "0", "state probe refused")
+      return $msg.body.value
+    end
+    serve_request($msg)
+  end
+  raise("GAP_TEST", "missing state probe reply")
+end
+
+try
+  $exporter = contains(["kde", "cosmic"], $case)
+  $path = if $scene then "share/scenes/" .. $case .. "/behaviour.mix"
+    else "services/" .. ($exporter ? "exportd" : $case) .. "/scripts/" .. $case .. ".mix" end
+  $source = read_file($root .. "/" .. $path)
+  -- The loopback stand-in only speaks the WebSocket edge protocol. Daylight
+  -- uses verified Unix in production. Its marker handler uses topic metadata.
+  $source = replace($source, "-- bus-metadata: 2\n", "")
+  if contains(args(), "--without-handler") then
+    $source = re_replace($source, "(?m)^on bus\\.gap(?: async)?\n(?s:.*?)^end\n", "")
+  end
+  $state_expr = {
+    settings: '$state.read.revision', "workspace-rename": '$state.ready',
+    volume: '$state.ready and $state.open', network: '$state.ready and $state.open',
+    kde: '$status.revision', cosmic: '$S.last.revision',
+    daylight: '$S.zone_key', sound: '$values["sound.step_pct"]',
+    streamd: 'last_build("s-0123456789")?.state'
+  }
+  $fixture = $tmp .. "/subject.mix"
+  write_file($fixture, $source .. "\non gap.fixture.state\n  reply(0, json_encode({value: " .. $state_expr[$case] .. "}))\nend\n")
+  for $name in ["lib", "state.mix"]
+    $dependency = dirname($root .. "/" .. $path) .. "/" .. $name
+    if is_dir($dependency) or is_file($dependency) then symlink($dependency, $tmp .. "/" .. $name) end
+  end
+  symlink($root .. "/share", $tmp .. "/share")
+  write_file($tmp .. "/node.conf.mix", data_encode({node: "fixture"}))
+  write_file($tmp .. "/stream.conf.mix", data_encode({agent_service: "agent-fixture",
+    repos: {demo: {path: $tmp, worktree_root: $tmp .. "/wt", prefix: "demo-ws-"}}}))
+  $pid = spawn([$mix, "--serve", $fixture, "--name", "gap-subject"], {
+    detach: true, clear_env: true, env: $vars, stdout: {file: $log}, stderr: "stdout"})
+  $socket = $peer.accept_peer($listener)
+  wait_for_read("noded.commands.set")
+  $before = probe("before")
+  $initial = $ready_case ? false : ($case == "streamd" ? nil : ($case == "daylight" ? "Etc/UTC" : 1))
+  check($before == $initial, "wrong initial state " .. json_encode($before))
+  $reads = []
+  $version = 2
+  $topic = $scene ? "noded.props.changed" : {
+    kde: "settingsd.desktop.keys.default.window", cosmic: "settingsd.desktop.keys.default.window",
+    daylight: "settingsd.desktop.keys.default.time", sound: "settingsd.desktop.keys.default.sound",
+    streamd: "buildd.op.done"}[$case]
+  if $case == "streamd" then
+    $db = sqlopen($vars.MIX_STREAMD_DB, "rw")
+    sqlexec($db, "INSERT INTO streams (id,repo,title,slug,branch,path,base,session,state,created) VALUES (?,?,?,?,?,?,?,?,?,?)",
+      ["s-0123456789", "demo", "Sample", "sample", "ws/sample", $tmp .. "/absent", "main", "session", "closing", 1])
+    sqlexec($db, "INSERT INTO builds (op,stream,sha,kind,command,submitted) VALUES (?,?,?,?,?,?)",
+      ["job", "s-0123456789", "sha", "check", "fixture", 1])
+    check(probe("still-pending") == nil, "unannounced job must still be pending")
+  end
+  $peer.marker($socket, $topic, $scene ? "props.changed" : $topic, 10)
+  $read = $ready_case ? "scenes.ready" : ($case == "streamd" ? "buildd.op.get" : "settings.get")
+  $while_reading = fn() = nil
+  if $case == "settings" then
+    $while_reading = fn()
+      -- These arrive before the first settings.get answer, so only one
+      -- follow-up is due even though there were several markers.
+      for $seq = 11 to 14
+        $peer.marker($socket, $topic, "props.changed", $seq)
+      end
+    end
+  end
+  wait_for_read($read, $while_reading)
+  if $case == "settings" then wait_for_read($read, fn() = nil) end
+  $after = probe("after")
+  $expected = $ready_case ? true : ($case == "streamd" ? "done" : ($case == "daylight" ? "Australia/Brisbane" : 2))
+  check($after == $expected, "marker did not catch up: " .. json_encode($after))
+  if $case == "settings" then
+    check(len(filter($reads, fn($command) = $command == "settings.get")) == 2, "burst must cost exactly one follow-up read")
+  end
+  if $case == "streamd" then
+    check(not contains($reads, "agent.session.list"), "build marker must not check agent sessions")
+    $reads = []
+    $peer.marker($socket, "agent.session.ended", "agent.session.ended", 11)
+    wait_for_read("agent.session.list")
+    $_ = probe("after-close")
+    $row = sqlexec($db, "SELECT session,state FROM streams WHERE id = ?", ["s-0123456789"])[0]
+    check($row.session == nil and $row.state == "closed", "pending close did not catch up: " .. json_encode($row))
+    check(not contains($reads, "buildd.op.get"), "agent marker must not read builds")
+    sqlclose($db)
+  end
+  print("PASS " .. $case .. " recovered from a drop marker")
+catch $m, $e
+  eprint("RPCs: " .. json_encode($reads))
+  if is_file($log) then eprint(read_file($log)) end
+  raise($e.code, $m)
+finally
+  if $pid != nil and process_alive($pid) then $_ = kill($pid, 9) end
+  if $socket != nil then $_ = tcp_close($socket) end
+  $_ = tcp_close($listener)
+  remove_dir($tmp)
+end

@@ -172,6 +172,22 @@ impl State {
             })
     }
 
+    pub(super) fn edge_page(&self, output: &str, edge: &str) -> Option<(String, String)> {
+        if let Some(page) = self.effective_page(output, edge) {
+            return Some((output.into(), page));
+        }
+        self.outputs
+            .as_object()?
+            .iter()
+            .filter_map(|(id, row)| {
+                let name = row["name"].as_str().filter(|name| *name != output)?;
+                let page = self.effective_page(name, edge)?;
+                Some(((row["default"] != true, id), name, page))
+            })
+            .min_by_key(|(priority, _, _)| *priority)
+            .map(|(_, name, page)| (name.into(), page))
+    }
+
     fn panel_row(&self, id: &str, edge: &str) -> Value {
         let output = self.outputs[id]["name"]
             .as_str()
@@ -184,7 +200,8 @@ impl State {
             .get(&(output.clone(), edge.into()))
             .map(|panel| panel.snapshot())
             .unwrap_or_else(|| {
-                Self::fresh_panel(&self.preferences, edge, self.output_geometry(&output)).snapshot()
+                self.fresh_panel(edge, self.output_geometry(&output))
+                    .snapshot()
             });
         let owner = shell_edge(edge).and_then(|edge| self.preferences.record(edge));
         let gap = owner.map_or(0, |r| r.preference.gap());
@@ -195,6 +212,7 @@ impl State {
             "pages":pages,"page":page,"declared":self.declared(edge),
             "settings_revision":self.settings_snapshot.as_ref().map(|s| s.revision),
             "settings_owner":owner.map(|r| &r.id),
+            "mode_owner":self.mode_owner(edge).as_str(),
             "held":self.holds.contains_key(&(output.clone(), edge.into())),
             "hold_owner":self.holds.get(&(output.clone(), edge.into())).map(|hold| &hold.owner),
             "width_px":p.settled_thickness_px,
@@ -293,6 +311,8 @@ pub(super) fn valid(value: &Value) -> bool {
         && EDGES.into_iter().all(|edge| {
             let row = &value["panels"][edge];
             fields(row, &spec["panel"])
+                && (row["mode_owner"].is_null()
+                    || matches!(row["mode_owner"].as_str(), Some("settings" | "scenes")))
                 && row["output"] == value["output"]
                 && row["edge"] == edge
                 && row["pages"].as_array().is_some_and(|pages| {
@@ -433,9 +453,11 @@ mod tests {
             let mut shared = state.lock().unwrap();
             dispatch_inner(&mut shared, "shell", &command, &hold);
             shared.input("z", "left", PanelInput::SetMode(PanelMode::Docked));
-            assert_eq!(shared.mode_writes.len(), 1);
+            assert!(shared.mode_writes.is_empty());
             shared.release_absent_holders(&[]);
             assert!(shared.holds.is_empty());
+            shared.input("z", "left", PanelInput::SetMode(PanelMode::Docked));
+            assert_eq!(shared.mode_writes.len(), 1);
             assert_eq!(shared.panel("z", "left").snapshot().mode, PanelMode::Docked);
         }
         let pending = state.clone();
@@ -450,6 +472,118 @@ mod tests {
         task.abort();
         forward.abort();
         settings_forward.abort();
+    }
+
+    #[test]
+    fn pinned_base_returns_after_popup_and_corner_hide_has_a_hint() {
+        let mut shared = state();
+        shared.settings_snapshot = Some(idle_bus::snapshot(1, "first"));
+        shared.preferences = Preferences::prepare(&crate::preferences::panels_of(&[(
+            "shell.panels.left.enabled",
+            json!(true),
+        )]))
+        .unwrap();
+        for (index, name) in ["base", "popup"].into_iter().enumerate() {
+            let source = format!(
+                "---\nscene: 1\nname: {name}\ncitizen: scene-{name}\nwindow: {{\"kind\":\"edge\",\"edge\":\"left\"}}\n---\n```mix\nroot: {{widget: text, text: {name}}}\n```\n"
+            );
+            shared
+                .store
+                .request_mounted(
+                    SceneCommand::Load,
+                    "",
+                    &json!({"source":source}),
+                    Some(&SceneMount {
+                        output: "z",
+                        owner: "scenes",
+                        accepted_at: index as u64 + 1,
+                    }),
+                )
+                .unwrap();
+        }
+        let dispatch_as = |shared: &mut State, from: &str, name: &str, args: Value| {
+            let command = bus::IncomingCommand {
+                generation: 0,
+                from: from.into(),
+                command: format!("shell.{name}"),
+                id: None,
+                args: args.clone(),
+                body: args.to_string(),
+                headers: BTreeMap::from([("broker_origin".into(), "local".into())]),
+            };
+            dispatch_inner(shared, "shell", &command, &args)
+        };
+        let call = |shared: &mut State, name: &str, args: Value| {
+            dispatch_as(shared, &mode::loader_service(), name, args)
+        };
+        let (rc, _) = call(
+            &mut shared,
+            "panel.mode",
+            json!({
+                "edge":"left","mode":"pinned","intent":"restore"
+            }),
+        );
+        assert_eq!(rc, 0);
+        let (rc, shown) = call(
+            &mut shared,
+            "panel.hold",
+            json!({
+                "edge":"left","owner":"scenes","held":true,"page":"scene-popup"
+            }),
+        );
+        assert_eq!(rc, 0);
+        assert_eq!(shown["page"], "scene-popup");
+        let (rc, held) = call(&mut shared, "corner.pin", json!({"corner":"tl"}));
+        assert_eq!(rc, 10);
+        assert_eq!(held["error_code"], "PANEL_HELD");
+        assert_eq!(held["hint"], r#"scenes.close {name: "popup"}"#);
+        let (rc, held) = call(
+            &mut shared,
+            "panel.mode",
+            json!({"edge":"left","mode":"hidden","intent":"restore"}),
+        );
+        assert_eq!(rc, 10);
+        assert_eq!(held["error_code"], "PANEL_HELD");
+        assert_eq!(held["hint"], r#"scenes.close {name: "popup"}"#);
+        let (rc, closed) = call(
+            &mut shared,
+            "panel.hold",
+            json!({
+                "edge":"left","owner":"scenes","held":false
+            }),
+        );
+        assert_eq!(rc, 0);
+        assert_eq!(closed["page"], "scene-base");
+        assert_eq!(closed["mode"], "pinned");
+        let (rc, hidden) = call(&mut shared, "corner.hide", json!({"corner":"tl"}));
+        assert_eq!(rc, 0);
+        assert_eq!(hidden["mode"], "pinned");
+        assert!(
+            hidden["hint"]
+                .as_str()
+                .unwrap()
+                .contains("shell.panel.mode")
+        );
+        assert!(shared.mode_writes.is_empty());
+        let (rc, legacy) = call(
+            &mut shared,
+            "panel.mode",
+            json!({"edge":"left","mode":"hidden"}),
+        );
+        assert_eq!(rc, 0);
+        assert_eq!(legacy["mode"], "hidden");
+        assert_eq!(legacy["reason"], "LIVE_ONLY");
+        assert!(shared.mode_writes.is_empty());
+        let (rc, chosen) = dispatch_as(
+            &mut shared,
+            "caller",
+            "panel.mode",
+            json!({"edge":"left","mode":"hidden"}),
+        );
+        assert_eq!(rc, 0);
+        assert_eq!(chosen["pending"], true);
+        assert_eq!(chosen["persisted"], false);
+        assert_eq!(shared.mode_writes.len(), 1);
     }
 
     #[test]

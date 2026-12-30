@@ -12,7 +12,7 @@
 
 use mix::CategoryAllowList;
 use mix::builtins::CapabilityClass;
-use mix::evaluator::{Evaluator, SharedBuf};
+use mix::evaluator::{Evaluator, IncomingEvent, SharedBuf};
 use mix::lexer::Lexer;
 use mix::parser::Parser;
 use std::path::{Path, PathBuf};
@@ -528,6 +528,58 @@ async fn require_follows_symlinked_entry_script() {
         .await
         .expect("symlinked entry must resolve its siblings");
     assert_eq!(stdout.to_string_lossy(), "via-real-dir\n");
+}
+
+// A handler runs in a new activation, which has no file of its own. Its
+// relative paths go by the file that registered it, for both classes and for
+// a handler from an included file in another folder. The working directory of
+// the tests holds none of these files, so the fallback to it can't pass this.
+#[tokio::test(flavor = "current_thread")]
+async fn a_handler_requires_relative_to_the_file_that_registered_it() {
+    let dir = test_dir("handler_relative");
+    std::fs::create_dir_all(dir.join("parts")).unwrap();
+    write_module(&dir, "near.mix", "$name = \"beside main\"\n");
+    write_module(&dir.join("parts"), "near.mix", "$name = \"beside part\"\n");
+    write_module(
+        &dir.join("parts"),
+        "part.mix",
+        "on from.include\n  print(require(\"near.mix\").name)\nend\n",
+    );
+    let main_src = "include(\"parts/part.mix\")\n\
+         on from.main\n  print(require(\"near.mix\").name)\nend\n\
+         on from.async async\n  print(require(\"near.mix\").name)\nend\n";
+    let stmts = Parser::new(Lexer::new(main_src).tokenize().unwrap(), main_src)
+        .parse_program()
+        .unwrap();
+    let stdout = SharedBuf::new();
+    let stderr = SharedBuf::new();
+    let mut eval = Evaluator::with_output(Box::new(stdout.clone()), Box::new(stderr.clone()));
+    let main_path = dir.join("main.mix").to_string_lossy().to_string();
+    eval.set_file(main_path.clone());
+    eval.execute(&stmts).await.unwrap();
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            for command in ["from.main", "from.include", "from.async"] {
+                eval.dispatch_event(IncomingEvent {
+                    caller: None,
+                    generation: 0,
+                    command: command.to_string(),
+                    headers: Default::default(),
+                    body: String::new(),
+                })
+                .await
+                .unwrap();
+            }
+            eval.drain_class_c_for_shutdown(std::time::Duration::from_secs(5), true)
+                .await;
+        })
+        .await;
+    assert_eq!(stderr.to_string_lossy(), "");
+    assert_eq!(
+        stdout.to_string_lossy(),
+        "beside main\nbeside part\nbeside main\n"
+    );
+    assert_eq!(eval.current_file(), Some(main_path.as_str()));
 }
 
 // T17 — MethodCall parity and pinned precedence.

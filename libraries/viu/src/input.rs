@@ -660,9 +660,18 @@ fn owner_events_with_focus(
 }
 
 /// Application-authored shortcuts use native key consumption before widgets.
-pub(crate) fn consume_chord(ctx: &egui::Context, chord: &str) -> bool {
-    toolkit::keymap::parse_chord(chord)
-        .is_some_and(|chord| ctx.input_mut(|i| i.consume_key(chord.modifiers, chord.logical_key)))
+/// Whether `binding` runs now: its chord is taken even when a held key's
+/// repeat does not run it ([`crate::shortcuts::runs`]).
+pub(crate) fn consume_chord(ctx: &egui::Context, binding: &serde_json::Value) -> bool {
+    binding["chord"]
+        .as_str()
+        .and_then(toolkit::keymap::parse_chord)
+        .is_some_and(|chord| {
+            ctx.input_mut(|i| {
+                let run = crate::shortcuts::runs(binding, i, &chord);
+                i.consume_key(chord.modifiers, chord.logical_key) && run
+            })
+        })
 }
 
 #[cfg(test)]
@@ -792,6 +801,54 @@ mod tests {
             assert_eq!(sent[0].1["key"], "Enter");
         })
         .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn host_activation_of_a_scene_row_acts_once_and_keeps_the_key() {
+        for (key, list) in [
+            (egui::Key::Enter, false),
+            (egui::Key::Space, false),
+            (egui::Key::Enter, true),
+            (egui::Key::Space, true),
+        ] {
+            let ctx = egui::Context::default();
+            toolkit::install(&ctx, &toolkit::Theme::embedded());
+            key_focus(&ctx, false);
+            let nodes = if list {
+                "root:{widget:\"list\",on_click:\"test.open\",row:\"row\",row_height:24,rows:[{id:\"one\",cells:[\"Ced\"]}]},row:{widget:\"row\",children:[\"name\"]},name:{widget:\"text\",text:\"{cells[0]}\"}"
+            } else {
+                "root:{widget:\"row\",on_click:\"test.open\",children:[\"name\"]},name:{widget:\"text\",text:\"Open\"}"
+            };
+            let mut view = SceneView::new(&format!(
+                "---\nscene: 1\nname: row-key\ncitizen: test\n---\n```mix\n{{{nodes}}}\n```\n"
+            ))
+            .unwrap();
+            let mut press = |key: Option<egui::Key>| {
+                let mut acted = Vec::new();
+                let mut sent = Vec::new();
+                let input = egui::RawInput {
+                    events: key
+                        .map(|key| key_event(key, true, egui::Modifiers::NONE))
+                        .into_iter()
+                        .collect(),
+                    ..Default::default()
+                };
+                ctx.run_ui(input, |ui| {
+                    acted = view.show(ui);
+                    sent = scene_events(ui.ctx(), true, false, false);
+                })
+                .drop_without_applying_deltas();
+                (acted, sent)
+            };
+            press(None);
+            press(Some(egui::Key::Tab));
+            press(None);
+            assert!(ctx.memory(|m| m.focused()).is_some(), "list {list}");
+            let (acted, sent) = press(Some(key));
+            assert_eq!(acted.len(), 1, "{key:?}, list {list}");
+            assert_eq!(acted[0].command, "test.open");
+            assert!(sent.is_empty(), "{key:?}, list {list}: {sent:?}");
+        }
     }
 
     #[test]

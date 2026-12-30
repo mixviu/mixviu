@@ -774,7 +774,7 @@ async fn enqueue(
     let bytes = crate::smtp::headers::strip_own_results(bytes, ms.authserv_id()).0;
     let hash = tokio::task::spawn_blocking(move || ms.mds().put_blob(&bytes)).await??;
     // The existing queue worker performs normal per-domain DKIM signing.
-    crate::smtp::queue::enqueue(&db.conn, from, &[to.to_string()], hash).await?;
+    crate::smtp::queue::enqueue(db, from, &[to.to_string()], hash).await?;
     Ok(())
 }
 

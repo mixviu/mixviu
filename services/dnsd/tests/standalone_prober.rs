@@ -7,10 +7,8 @@
 //! a temp `zones.mix` + temp state file + a loopback port, then drives
 //! the §8 Layer-2 deterministic query set over **real loopback UDP and
 //! TCP sockets**, decoding every response with the daemon's own codec
-//! (`dns_core::decode`). hickory-proto is the same codec the daemon
-//! already links transitively, so the prober adds **zero external
-//! dependency** to the acceptance path and **MUST NOT be
-//! `#[ignore]`-gated** (prompt §9/§10).
+//! (`dns_core::decode`). The prober uses the daemon's hickory-proto codec
+//! and **MUST NOT be `#[ignore]`-gated** (prompt §9/§10).
 //!
 //! Under `cargo test -p dnsd --no-default-features` the binary
 //! exercised is the standalone build — the goal-(c) path this prober
@@ -50,11 +48,14 @@
 
 #[path = "../../../tools/test-support/load_guard.rs"]
 mod load_guard;
+#[path = "../../../tests/lib/ports.rs"]
+mod ports;
 
 use dns_core::decode;
 use hickory_proto::op::{Message, MessageType, OpCode, Query, ResponseCode};
 use hickory_proto::rr::{DNSClass, Name as HName, RData as HRData, RecordType as HRT};
 use hickory_proto::serialize::binary::BinEncodable;
+use ports::Start as _;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
 use std::process::{Child, Command};
@@ -77,28 +78,6 @@ impl Drop for Daemon {
     }
 }
 
-/// Grab a loopback port the OS currently considers free for *both*
-/// UDP and TCP, then release it. There is an unavoidable tiny TOCTOU
-/// window before the daemon rebinds it; the readiness poll below
-/// fails loudly (with the child's exit status) if the bind lost the
-/// race, so a flake is self-diagnosing rather than silent.
-fn free_loopback_port() -> u16 {
-    // The UDP port the OS hands out can already be taken for TCP by another
-    // process on a busy worker (1 of 104 release gates, 2026-11-02): pick
-    // again rather than panic.
-    for _ in 0..50 {
-        let udp = UdpSocket::bind("127.0.0.1:0").expect("bind udp:0");
-        let port = udp.local_addr().unwrap().port();
-        // Confirm the same port is free for TCP too (daemon binds both).
-        if let Ok(tcp) = std::net::TcpListener::bind(("127.0.0.1", port)) {
-            drop(tcp);
-            drop(udp);
-            return port;
-        }
-    }
-    panic!("no loopback port free for both UDP and TCP after 50 tries");
-}
-
 /// Spawns the daemon and waits for it to answer. Returns `(daemon, ready)`;
 /// `ready` is `false` only when the readiness wait soft-passed under host
 /// load (see [`wait_ready`]) — callers must skip anything that assumes the
@@ -119,19 +98,20 @@ fn spawn_daemon(load: load_guard::LoadSample) -> (Daemon, bool) {
     std::fs::copy(&src, &zones).expect("copy fixture zones.mix");
     let state = tmp.path().join("state");
 
-    let port = free_loopback_port();
-    let listen = format!("127.0.0.1:{port}");
-
-    let child = Command::new(env!("CARGO_BIN_EXE_dnsd"))
+    let reservation = ports::reserve_tcp_udp("127.0.0.1");
+    let address = reservation.0.local_addr().unwrap();
+    let port = address.port();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dnsd"));
+    command
         .arg("--zones")
         .arg(&zones)
         .arg("--state")
         .arg(&state)
         .arg("--listen")
-        .arg(&listen)
-        .env("RUST_LOG", "warn")
-        .spawn()
-        .expect("spawn dnsd");
+        .arg(address.to_string())
+        .env("RUST_LOG", "warn");
+    ports::release(reservation);
+    let child = command.start().expect("spawn dnsd");
 
     let mut d = Daemon {
         child,
@@ -152,8 +132,8 @@ fn spawn_daemon(load: load_guard::LoadSample) -> (Daemon, bool) {
 const READY_DEADLINE: Duration = Duration::from_secs(90);
 
 /// Poll the UDP socket with a real query until the daemon answers, or
-/// fail with the child's exit status (so a bind-race / fatal boot is a
-/// clear failure, not a hang). `load` is sampled once at test start
+/// report the child's exit status if it exits during startup.
+/// `load` is sampled once at test start
 /// (before the daemon was even spawned) so a slow *boot* under load
 /// doesn't itself inflate the sample. In the common case (daemon up in
 /// a few seconds) this returns `true` well inside the deadline and the
