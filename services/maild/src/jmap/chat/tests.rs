@@ -258,6 +258,25 @@ async fn chat_off_settles_a_waiting_pair_without_replaying_it() {
     assert_eq!(after["lines"][1]["text"], "new line");
 }
 
+#[tokio::test]
+async fn chat_disabled_pair_line_can_be_discarded() {
+    let f = Fixture::new().await;
+    let (waiting, chat, _) = f.waiting();
+    f.set_chat(f.bob, false);
+    assert_eq!(f.send(f.alice, retry(&waiting)).await["state"], "failed");
+    let reply = f
+        .chat_call(
+            f.alice,
+            "Chat/set",
+            json!({"update":{(&chat.id):{"discard":waiting.line_id}}}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reply["updated"][&chat.id]["discard"], "discarded");
+    assert!(f.store_items(f.alice).is_empty());
+    assert!(f.store_items(f.bob).is_empty());
+}
+
 fn item(value: &Value) -> ItemId {
     ItemId(value.as_str().unwrap().parse().unwrap())
 }

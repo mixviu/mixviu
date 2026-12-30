@@ -527,7 +527,7 @@ impl SqliteMailStore {
                         "UPDATE mail_chat_attempts SET flight=NULL,reason='mayHaveArrived'
                          WHERE chat_id=?1 AND seq=?2 AND tries>0
                          -- An earlier try can still arrive after a final refusal.
-                         AND NOT (tries=1 AND (reason IS 'tooLarge' OR reason IS 'gone'))",params![id,seq]).map_err(sql)?!=0;
+                         AND NOT (tries=1 AND (reason IS 'tooLarge' OR reason IS 'gone' OR reason IS 'unavailable'))",params![id,seq]).map_err(sql)?!=0;
                     if uncertain {Some("mayHaveArrived")}else if delivered || changed {Some("delivered")}else{
                         if let Some(item)=item {
                             let item=item_id(&item)?;
@@ -544,7 +544,7 @@ impl SqliteMailStore {
                         ).map_err(sql)?;
                         Some("delivered")
                     }
-                    Some(false) if visible && (state == LineState::Failed || (state == LineState::Waiting &&
+                    Some(false) if visible && (matches!(state, LineState::Failed | LineState::ChatDisabled) || (state == LineState::Waiting &&
                         at.is_some_and(|at| at < datetime::Utc::now().timestamp_millis()-WAITING_MS))) => {
                         let item = item_id(item.as_deref().unwrap_or_default())?;
                         for (mailbox, _, _) in tx.item_memberships(&item)? {

@@ -743,7 +743,11 @@ async fn discard_after_a_final_answer_removes_the_line() -> Result<()> {
     let id = a.send("a", &start(B, "first")).await?["chatId"].clone();
     let to = key(&b, B)?;
     let path = b.root.join("line-reply");
-    for (state, reason) in [("dropped", "tooLarge"), ("gone", "gone")] {
+    for (state, reason) in [
+        ("dropped", "tooLarge"),
+        ("dropped", "unavailable"),
+        ("gone", "gone"),
+    ] {
         fs::write(
             &path,
             json!({"revision":0,"to":[{"key":to,"state":state,"reason":reason}]}).to_string(),
