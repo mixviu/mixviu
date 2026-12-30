@@ -434,8 +434,8 @@ pub fn add_sink_to_installed(sink: Arc<dyn StatsSink>) -> bool {
 }
 
 /// Read `/etc/hostname` for the cached `RecorderInner.host` field,
-/// falling back to `"unknown"` (matches the Mix `hostname()`
-/// builtin convention at `mix/src/builtins.rs:3556`).
+/// falling back to `"unknown"`. The Mix `hostname()` builtin gives
+/// the running name first, so the two can differ.
 fn read_kernel_hostname() -> String {
     std::fs::read_to_string("/etc/hostname")
         .unwrap_or_else(|_| "unknown".into())
