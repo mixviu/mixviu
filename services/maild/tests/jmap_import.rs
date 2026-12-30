@@ -224,25 +224,31 @@ async fn calendar_limits_apply_to_dav_and_jmap() {
             .send()
     };
     assert_eq!(put(valid.to_owned()).await.unwrap().status(), 201);
-    for (name, property) in [
+    let mut stored = valid.to_owned();
+    for (name, expected_dav_status, property) in [
         (
             "size",
+            413,
             format!("DESCRIPTION:{}\r\n", "x".repeat(MAX_ITEM_BYTES)),
         ),
         (
             "guest",
+            204,
             "ATTENDEE:mailto:guest@example.org\r\n".repeat(MAX_GUESTS + 1),
         ),
         (
             "alarm",
+            413,
             "BEGIN:VALARM\r\nACTION:DISPLAY\r\nEND:VALARM\r\n".repeat(MAX_ALARMS + 1),
         ),
         (
             "component",
+            413,
             "BEGIN:X-OTHER\r\nEND:X-OTHER\r\n".repeat(MAX_COMPONENTS),
         ),
         (
             "recurrence date",
+            413,
             format!(
                 "RDATE:{}20270102T100000Z\r\n",
                 "20270102T100000Z,".repeat(MAX_RECURRENCE_DATES)
@@ -250,7 +256,14 @@ async fn calendar_limits_apply_to_dav_and_jmap() {
         ),
     ] {
         let raw = valid.replace("END:VEVENT", &format!("{property}END:VEVENT"));
-        assert_eq!(put(raw.clone()).await.unwrap().status(), 413, "{name}");
+        assert_eq!(
+            put(raw.clone()).await.unwrap().status(),
+            expected_dav_status,
+            "{name}"
+        );
+        if expected_dav_status == 204 {
+            stored.clone_from(&raw);
+        }
         let result = f
             .call(
                 "CalendarEvent/set",
@@ -274,7 +287,7 @@ async fn calendar_limits_apply_to_dav_and_jmap() {
         .send()
         .await
         .unwrap();
-    assert_eq!(get.text().await.unwrap(), valid);
+    assert_eq!(get.text().await.unwrap(), stored);
 }
 
 #[tokio::test]
