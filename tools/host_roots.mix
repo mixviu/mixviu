@@ -95,14 +95,15 @@ fn check_text($path, $text)
   if $path == "share/quickstart/install-mixviu.mix" then $text = install_host_text($text) end
   if len(violations($text)) > 0 then raise("HOST_ROOT", "root outside the prefix in " .. $path) end
 end
-fn check_sources()
+-- The test passes its own $read_script to plant a root in a bundled script.
+fn check_sources($read_script=fn($p) = bytes_to_string(read_file_bytes($p), {lossy: true}))
   $history = load_data("tools/host-roots-history.conf.mix").paths
   for $path in $history
     if not starts_with($path, "provenance/") then raise("HOST_ROOT", "only provenance history may be exempt: " .. $path) end
   end
   $tracked = lines(trim(run_argv_must(["git", "ls-files"])))
   for $path in service_scripts($tracked)
-    check_text($path, bytes_to_string(read_file_bytes($path), {lossy: true}))
+    check_text($path, $read_script($path))
   end
   for $path in $tracked
     if shipped_unit($path) or (starts_with($path, "share/layout/") and ends_with($path, ".conf")) then
