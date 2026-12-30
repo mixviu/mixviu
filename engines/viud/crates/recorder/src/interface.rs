@@ -19,7 +19,7 @@ pub mod render;
 
 use dispatcher::state::RedrawReason;
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use smithay::backend::renderer::gles::GlesRenderer;
@@ -28,8 +28,8 @@ use uuid::Uuid;
 use world::scene::layer::base::Layer;
 
 use graphics::capture::encode::{
-    AsyncReadback, OptimizedCodec, ReencodeJob, ReencodeStatus, ffmpeg_format, partial_path,
-    readback, reencode_detached, save_fallback, save_png,
+    AsyncReadback, OptimizedCodec, ReencodeJob, ReencodeStatus, SaveError, SaveResult, ffmpeg_format,
+    partial_path, readback, reencode_detached, save_png, save_recording,
 };
 use graphics::capture::registry::{CaptureSource, OutputId};
 use graphics::capture::vaapi::{
@@ -40,7 +40,7 @@ use graphics::capture::vaapi::{
 use world::camera::transform::translate::slot;
 use world::camera::transform::translate::transform::Transform;
 use world::capture::session::message::{CaptureMedia, CaptureMessage, OverlayRect, TargetKind};
-use world::capture::session::{ActiveState, CapturePhase, CaptureTarget, PendingSave};
+use world::capture::session::{ActiveState, CapturePhase, CaptureState, CaptureTarget, PendingSave};
 use world::state::CoordinateTrait;
 use world::state::Loop;
 use world::surface::draw::handle::{UiSpace, load, load_snapshot};
@@ -156,6 +156,12 @@ pub fn per_frame(state: &mut Loop, renderer: &mut GlesRenderer, _size: Size<i32,
         .is_encoding()
     {
         poll_encoding(state, renderer);
+    }
+    let error = take_save_error(
+        state.inner.kernel.get_mut(&world::driver::capture::base::CAPTURE_MUT),
+    );
+    if let Some(error) = error {
+        show_capture_error(state, renderer, &error);
     }
 }
 
@@ -1058,9 +1064,7 @@ fn discard_saving(state: &mut Loop) {
     teardown(state);
 }
 
-/// Abort a capture before it starts and show a modal error dialog (e.g. no
-/// working hardware video encoder). The dialog's OK button emits `Discard`,
-/// which routes to `teardown` and dismisses it.
+/// Show a capture error dialog. OK emits `Discard`, which dismisses it.
 fn show_capture_error(state: &mut Loop, renderer: &mut GlesRenderer, message: &str) {
     state
         .inner
@@ -1085,7 +1089,97 @@ fn show_capture_error(state: &mut Loop, renderer: &mut GlesRenderer, message: &s
         .kernel
         .get_mut(&world::driver::capture::base::CAPTURE_MUT)
         .save_dialog_id = Some(dlg.untyped());
-    warn!("capture aborted — {message}");
+}
+
+fn take_save_error(capture: &mut CaptureState) -> Option<String> {
+    if capture.save_dialog_id.is_none() {
+        capture.save_errors.pop_front()
+    } else {
+        None
+    }
+}
+
+#[test]
+fn recording_save_failure_waits_for_another_capture_and_its_dialog() {
+    let mut capture = CaptureState::idle();
+    capture.phase = CapturePhase::Setup;
+    capture.setup_id = Some(HandleId(1));
+    capture.save_errors.push_back("save failed".into());
+    assert_eq!(take_save_error(&mut capture), None);
+    assert!(capture.is_setup());
+    assert_eq!(capture.setup_id, Some(HandleId(1)));
+
+    capture.phase = CapturePhase::Idle;
+    capture.setup_id = None;
+    capture.save_dialog_id = Some(HandleId(2));
+    assert_eq!(take_save_error(&mut capture), None);
+    assert_eq!(capture.save_dialog_id, Some(HandleId(2)));
+
+    capture.save_dialog_id = None;
+    assert_eq!(take_save_error(&mut capture).as_deref(), Some("save failed"));
+    assert_eq!(take_save_error(&mut capture), None);
+}
+
+fn finish_video_save(state: &mut Loop, result: SaveResult) {
+    match result {
+        Ok(target) => info!("video saved: {}", target.display()),
+        Err(SaveError { temp, cause }) => {
+            let message = world::strings::with(
+                "capture-save-failed",
+                &[("reason", &cause.to_string()), ("path", &temp.to_string_lossy())],
+            );
+            warn!("{message}");
+            state.inner.kernel
+                .get_mut(&world::driver::capture::base::CAPTURE_MUT)
+                .save_errors.push_back(message);
+            state.schedule_redraw(RedrawReason::Capture);
+        }
+    }
+}
+
+/// One completion wake, using the same calloop ping as other viud workers.
+/// Calloop removes the source when the last ping handle drops.
+fn video_save_reply(
+    state: &mut Loop,
+    temp: &Path,
+    lossless: Option<PathBuf>,
+) -> Option<impl Fn(SaveResult) + Clone + Send + 'static> {
+    use smithay::reexports::calloop::ping::make_ping;
+    let reply = (|| -> std::io::Result<_> {
+        let (ping, source) = make_ping()?;
+        let (tx, rx) = std::sync::mpsc::channel();
+        state.loop_handle.insert_source(source, move |(), _, state| {
+            if let Ok(result) = rx.try_recv() {
+                finish_video_save(state, result);
+            }
+        }).map_err(std::io::Error::other)?;
+        Ok(move |result: SaveResult| {
+            // Retain the original until the optimized file has been placed.
+            if result.is_ok()
+                && let Some(path) = &lossless
+                && let Err(error) = std::fs::remove_file(path)
+            {
+                warn!("cannot remove original recording {}: {error}", path.display());
+            }
+            if tx.send(result).is_ok() {
+                ping.ping();
+            }
+        })
+    })();
+    match reply {
+        Ok(complete) => Some(complete),
+        Err(cause) => {
+            finish_video_save(state, Err(SaveError { temp: temp.to_owned(), cause }));
+            None
+        }
+    }
+}
+
+fn save_video(state: &mut Loop, temp: PathBuf, target: PathBuf, lossless: Option<PathBuf>) {
+    close_save_dialog(state);
+    if let Some(complete) = video_save_reply(state, &temp, lossless) {
+        save_recording(temp, target, complete);
+    }
 }
 
 /// Commit the chosen `target`: save the screenshot, or for video route to the
@@ -1109,10 +1203,6 @@ fn commit_save(state: &mut Loop, renderer: &mut GlesRenderer, target: PathBuf) {
     let CapturePhase::Saving { pending, .. } = phase else {
         return;
     };
-    if let Some(parent) = target.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-
     match pending {
         PendingSave::Image(frame) => {
             match save_png(&frame, &target) {
@@ -1127,15 +1217,15 @@ fn commit_save(state: &mut Loop, renderer: &mut GlesRenderer, target: PathBuf) {
                 if auto {
                     // Background, no progress UI: writes a `.viud-encoding` partial
                     // and renames to `target` when done (lossless fallback on fail).
-                    reencode_detached(temp, target, codec, cfr, capture_render_node());
                     close_save_dialog(state);
+                    if let Some(complete) = video_save_reply(state, &temp, None) {
+                        reencode_detached(temp, target, codec, cfr, capture_render_node(), complete);
+                    }
                 } else {
                     begin_encoding(state, renderer, temp, target, codec, cfr);
                 }
             } else {
-                save_fallback(&temp, &target);
-                info!("video saved: {}", target.display());
-                close_save_dialog(state);
+                save_video(state, temp, target, None);
             }
         }
     }
@@ -1151,6 +1241,10 @@ fn begin_encoding(
     codec: OptimizedCodec,
     cfr: bool,
 ) {
+    // ffmpeg writes its output beside the target while the progress dialog is up.
+    if let Some(parent) = target.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
     let partial = partial_path(&target);
     let job = match ReencodeJob::spawn(
         &temp,
@@ -1163,8 +1257,7 @@ fn begin_encoding(
         Some(j) => j,
         None => {
             warn!("optimized encode could not start — saving lossless");
-            save_fallback(&temp, &target);
-            close_save_dialog(state);
+            save_video(state, temp, target, None);
             return;
         }
     };
@@ -1239,11 +1332,8 @@ fn poll_encoding(state: &mut Loop, renderer: &mut GlesRenderer) {
                 target, lossless, ..
             } = phase
             {
-                save_fallback(&output, &target); // place the finished optimized file
-                let _ = std::fs::remove_file(&lossless);
-                info!("optimized video saved: {}", target.display());
+                save_video(state, output, target, Some(lossless));
             }
-            close_save_dialog(state);
         }
         ReencodeStatus::Failed => {
             let phase = std::mem::replace(

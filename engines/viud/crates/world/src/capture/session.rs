@@ -14,7 +14,7 @@
 
 pub mod message;
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::time::Instant;
@@ -149,6 +149,8 @@ pub struct CaptureState {
     pub stop_hud_ids: Vec<HandleId>,
     pub continue_dialog_id: Option<HandleId>,
     pub save_dialog_id: Option<HandleId>,
+    /// Failed background saves waiting for the capture UI to become available.
+    pub save_errors: VecDeque<String>,
     /// Window uuids the render path must keep rendering (and giving frame
     /// callbacks / presentation feedback) regardless of on-screen visibility.
     pub force_set: HashSet<Uuid>,
@@ -188,6 +190,7 @@ impl CaptureState {
             stop_hud_ids: Vec::new(),
             continue_dialog_id: None,
             save_dialog_id: None,
+            save_errors: VecDeque::new(),
             force_set: HashSet::new(),
             windows_bbox: None,
             setup_selection: Vec::new(),

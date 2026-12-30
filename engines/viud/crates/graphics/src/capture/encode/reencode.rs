@@ -23,6 +23,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread::JoinHandle;
 
+use super::save::{SaveResult, partial_file_path, save_recording};
+
 /// Optimized output codec → software encoder + container. Mirrors the user's
 /// reference presets (AV1 via SVT-AV1, H.265/H.264 via x265/x264). `libx264`/
 /// `libx265` may be absent on a stripped ffmpeg build (then the spawn fails and
@@ -229,17 +231,13 @@ impl ReencodeJob {
     }
 }
 
-/// In-progress filename for `target`: `<stem>.viud-encoding.tmp`. The real media
+/// Unique in-progress filename beside `target` ending in `.viud-encoding.tmp`. The real media
 /// extension is withheld until the encode finishes (the file is renamed to
 /// `target` on success), so a half-written file never looks like a playable one.
 /// Because the name has no media extension, the muxer is forced with `-f`
 /// ([`ffmpeg_format`]).
 pub fn partial_path(target: &Path) -> PathBuf {
-    let stem = target
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("capture");
-    target.with_file_name(format!("{stem}.viud-encoding.tmp"))
+    partial_file_path(target, "encoding")
 }
 
 /// The ffmpeg muxer name to force for `target`'s extension (since the partial
@@ -262,9 +260,10 @@ pub fn reencode_detached(
     codec: OptimizedCodec,
     cfr: bool,
     render_node: String,
+    complete: impl Fn(SaveResult) + Clone + Send + 'static,
 ) {
     let builder = std::thread::Builder::new();
-    start_detached(temp, target, codec, cfr, render_node, builder);
+    start_detached(temp, target, codec, cfr, render_node, builder, complete);
 }
 
 fn start_detached(
@@ -274,40 +273,31 @@ fn start_detached(
     cfr: bool,
     render_node: String,
     builder: std::thread::Builder,
+    complete: impl Fn(SaveResult) + Clone + Send + 'static,
 ) {
     let fallback = (temp.clone(), target.clone());
+    let encode_complete = complete.clone();
     let encode = move || {
+        if let Some(parent) = target.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
         let partial = partial_path(&target);
         let fmt = ffmpeg_format(&target);
         if run_blocking(&temp, &partial, codec, cfr, fmt, &render_node)
             && std::fs::rename(&partial, &target).is_ok()
         {
             let _ = std::fs::remove_file(&temp);
-            info!("reencode(auto): {} done", target.display());
+            encode_complete(Ok(target));
         } else {
             let _ = std::fs::remove_file(&partial);
-            save_fallback(&temp, &target);
-            warn!(
-                "reencode(auto) failed; saved lossless → {}",
-                target.display()
-            );
+            warn!("reencode(auto) failed, saving the original recording");
+            save_recording(temp, target, encode_complete);
         }
     };
     if let Err(e) = builder.name("viud-reencode".into()).spawn(encode) {
+        warn!("Cannot start re-encode ({e}), saving the original recording");
         let (temp, target) = fallback;
-        // This is the compositor's thread: a move is instant, but a copy to another
-        // disk would stop the desk. So the capture stays where it is in that case.
-        match std::fs::rename(&temp, &target) {
-            Ok(()) => warn!(
-                "Cannot start re-encode ({e}), saved lossless to {}",
-                target.display()
-            ),
-            Err(not_moved) => warn!(
-                "Cannot start re-encode ({e}). The lossless capture is kept at {}, as it could not be moved to {} ({not_moved})",
-                temp.display(),
-                target.display()
-            ),
-        }
+        save_recording(temp, target, complete);
     }
 }
 
@@ -330,29 +320,13 @@ fn detached_thread_start_saves_lossless() {
     std::fs::write(&temp, b"original").unwrap();
     let builder = std::thread::Builder::new().stack_size(1 << 60);
     let codec = OptimizedCodec::H264;
-    start_detached(temp, target.clone(), codec, false, String::new(), builder);
+    let (tx, rx) = std::sync::mpsc::channel();
+    start_detached(temp, target.clone(), codec, false, String::new(), builder, move |result| {
+        tx.send(result).unwrap();
+    });
+    assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap().unwrap(), target);
     assert_eq!(std::fs::read(&target).unwrap(), b"original");
-    // A capture that can't be moved stays where it is, and nothing is copied.
-    let nowhere = root.join("missing/output");
-    let builder = std::thread::Builder::new().stack_size(1 << 60);
-    start_detached(
-        target.clone(),
-        nowhere.clone(),
-        codec,
-        false,
-        String::new(),
-        builder,
-    );
-    assert_eq!(std::fs::read(&target).unwrap(), b"original");
-    assert!(!nowhere.exists());
     std::fs::remove_dir_all(root).unwrap();
-}
-
-/// Move (or copy, cross-device) the lossless `temp` to `target` as the final file.
-pub fn save_fallback(temp: &Path, target: &Path) {
-    if std::fs::rename(temp, target).is_err() && std::fs::copy(temp, target).is_ok() {
-        let _ = std::fs::remove_file(temp);
-    }
 }
 
 /// Spawn ffmpeg and block until exit; `true` on success with non-empty output.

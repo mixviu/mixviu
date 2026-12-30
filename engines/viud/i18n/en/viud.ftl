@@ -27,6 +27,7 @@ capture-continue = Continue
 capture-stop-now = Stop
 
 capture-error-title = Capture error
+capture-save-failed = The recording could not be saved ({ $reason }) and is still at { $path }.
 capture-ok = OK
 
 capture-encoding-title = Optimizing recording…

@@ -25,7 +25,6 @@ pub use frame::Frame;
 pub use readback::{AsyncReadback, readback};
 pub use reencode::{
     OptimizedCodec, ReencodeJob, ReencodeStatus, ffmpeg_format, partial_path, reencode_detached,
-    save_fallback,
 };
-pub use save::{default_path, save_png};
+pub use save::{SaveError, SaveResult, default_path, save_png, save_recording};
 pub use vfl::VideoEncoder;

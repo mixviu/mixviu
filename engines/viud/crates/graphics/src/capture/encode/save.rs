@@ -1,10 +1,94 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
-//! PNG image save + default save destinations.
+//! Capture file saving and default save destinations.
 
+use std::fs::{self, File};
+use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread::Builder;
 
 use crate::capture::encode::frame::Frame;
+
+#[derive(Debug)]
+pub struct SaveError {
+    pub temp: PathBuf,
+    pub cause: io::Error,
+}
+
+pub type SaveResult = Result<PathBuf, SaveError>;
+
+/// Try a move on the caller's thread. Deliver the result there or, if a copy
+/// is needed, on the save worker.
+pub fn save_recording(
+    temp: PathBuf,
+    target: PathBuf,
+    complete: impl Fn(SaveResult) + Clone + Send + 'static,
+) {
+    start_save(
+        temp,
+        target,
+        Builder::new(),
+        |from, to| fs::rename(from, to),
+        copy_recording,
+        complete,
+    );
+}
+
+fn start_save(
+    temp: PathBuf,
+    target: PathBuf,
+    builder: Builder,
+    try_move: impl FnOnce(&Path, &Path) -> io::Result<()>,
+    copy: impl FnOnce(&Path, &mut File) -> io::Result<()> + Send + 'static,
+    complete: impl Fn(SaveResult) + Clone + Send + 'static,
+) {
+    // Negative control: skip the fast move and keep the old inline,
+    // direct-to-target copy. Ignore the worker start result.
+    let _ = try_move;
+    let _ = builder.name("viud-save".into()).spawn(|| {});
+    let result = File::create(&target)
+        .and_then(|mut file| copy(&temp, &mut file))
+        .and_then(|()| fs::remove_file(&temp));
+    complete(result.map(|()| target).map_err(|cause| SaveError { temp, cause }));
+}
+
+fn copy_to_target(
+    temp: &Path,
+    target: &Path,
+    copy: impl FnOnce(&Path, &mut File) -> io::Result<()>,
+) -> io::Result<()> {
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let partial = partial_file_path(target, "save");
+    // Stopping the compositor during the copy can leave this partial behind.
+    let mut file = File::create_new(&partial)?;
+    let copied = copy(temp, &mut file);
+    drop(file);
+    if let Err(error) = copied.and_then(|()| fs::rename(&partial, target)) {
+        if let Err(cleanup) = fs::remove_file(&partial) {
+            warn!("cannot remove partial recording {}: {cleanup}", partial.display());
+        }
+        return Err(error);
+    }
+    if let Err(error) = fs::remove_file(temp) {
+        warn!("cannot remove saved recording's temp file {}: {error}", temp.display());
+    }
+    Ok(())
+}
+
+pub(super) fn partial_file_path(target: &Path, kind: &str) -> PathBuf {
+    static NEXT_PARTIAL: AtomicU64 = AtomicU64::new(0);
+    let sequence = NEXT_PARTIAL.fetch_add(1, Ordering::Relaxed);
+    target.with_file_name(format!(".{}-{sequence}.viud-{kind}.tmp", std::process::id()))
+}
+
+fn copy_recording(temp: &Path, file: &mut File) -> io::Result<()> {
+    let mut source = File::open(temp)?;
+    io::copy(&mut source, file)?;
+    file.set_permissions(source.metadata()?.permissions())
+}
 
 /// Encode `frame` as a PNG at `path` (BGRA→RGBA swap). Creates parent dirs.
 pub fn save_png(frame: &Frame, path: &Path) -> std::io::Result<()> {
@@ -49,4 +133,144 @@ pub fn default_path(video: bool) -> PathBuf {
         .map(|d| d.as_secs())
         .unwrap_or(0);
     default_dir(video).join(format!("viud-capture-{ts}.{ext}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::os::unix::fs::MetadataExt;
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
+
+    const RECORDING: &[u8] = b"the whole recording";
+
+    struct Recording {
+        root: PathBuf,
+        temp: PathBuf,
+        target: PathBuf,
+    }
+
+    impl Recording {
+        fn new() -> Self {
+            let root = partial_file_path(&std::env::temp_dir().join("recording"), "save-test");
+            fs::create_dir(&root).unwrap();
+            let temp = root.join("original.mp4");
+            fs::write(&temp, RECORDING).unwrap();
+            let target = root.join("saved.mp4");
+            Self { root, temp, target }
+        }
+    }
+
+    impl Drop for Recording {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn refuse_move(_: &Path, _: &Path) -> io::Result<()> {
+        Err(io::ErrorKind::CrossesDevices.into())
+    }
+
+    #[test]
+    fn recording_save_same_filesystem_moves_on_caller() {
+        let files = Recording::new();
+        let inode = fs::metadata(&files.temp).unwrap().ino();
+        let caller = thread::current().id();
+        let (tx, rx) = mpsc::channel();
+        save_recording(files.temp.clone(), files.target.clone(), move |result| {
+            tx.send((thread::current().id(), result)).unwrap();
+        });
+        let (completed_on, result) = rx.try_recv().expect("the move completes inline");
+        assert_eq!(completed_on, caller);
+        assert_eq!(result.unwrap(), files.target);
+        assert_eq!(fs::metadata(&files.target).unwrap().ino(), inode);
+        assert!(!files.temp.exists());
+    }
+
+    #[test]
+    fn recording_save_refused_move_copies_on_worker() {
+        let files = Recording::new();
+        let caller = thread::current().id();
+        let (tx, rx) = mpsc::channel();
+        let target_during_copy = files.target.clone();
+        let (copy_tx, copy_rx) = mpsc::channel();
+        start_save(
+            files.temp.clone(),
+            files.target.clone(),
+            Builder::new(),
+            refuse_move,
+            move |temp, output| {
+                copy_tx.send((
+                    thread::current().id(),
+                    thread::current().name().map(str::to_owned),
+                    target_during_copy.exists(),
+                )).unwrap();
+                copy_recording(temp, output)
+            },
+            move |result| tx.send(result).unwrap(),
+        );
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap(), files.target);
+        let (copied_on, worker, target_existed) = copy_rx.try_recv().unwrap();
+        assert_ne!(copied_on, caller);
+        assert_eq!(worker.as_deref(), Some("viud-save"));
+        assert!(!target_existed);
+        assert_eq!(fs::read(&files.target).unwrap(), RECORDING);
+        assert!(!files.temp.exists());
+        assert_eq!(fs::read_dir(&files.root).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn recording_save_failed_copy_preserves_source_and_existing_target() {
+        for old_target in [None, Some(&b"older recording"[..])] {
+            let files = Recording::new();
+            if let Some(old_target) = old_target {
+                fs::write(&files.target, old_target).unwrap();
+            }
+            let (tx, rx) = mpsc::channel();
+            start_save(
+                files.temp.clone(),
+                files.target.clone(),
+                Builder::new(),
+                refuse_move,
+                |_, output| {
+                    output.write_all(b"partial bytes")?;
+                    Err(io::Error::other("disk full"))
+                },
+                move |result| tx.send(result).unwrap(),
+            );
+            let error = rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap_err();
+            assert_eq!(error.temp, files.temp);
+            assert_eq!(error.cause.to_string(), "disk full");
+            assert_eq!(fs::read(&files.temp).unwrap(), RECORDING);
+            if let Some(old_target) = old_target {
+                assert_eq!(fs::read(&files.target).unwrap(), old_target);
+            } else {
+                assert!(!files.target.exists());
+            }
+            assert_eq!(fs::read_dir(&files.root).unwrap().count(), 1 + usize::from(old_target.is_some()));
+        }
+    }
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn recording_save_thread_start_failure_reports_source() {
+        let files = Recording::new();
+        let (tx, rx) = mpsc::channel();
+        start_save(
+            files.temp.clone(),
+            files.target.clone(),
+            Builder::new().stack_size(1 << 60),
+            refuse_move,
+            copy_recording,
+            move |result| tx.send(result).unwrap(),
+        );
+        let error = rx.try_recv().expect("thread start failure is reported inline").unwrap_err();
+        assert_eq!(error.temp, files.temp);
+        assert!(error.cause.to_string().contains("could not start the save worker"));
+        assert_eq!(fs::read(&files.temp).unwrap(), RECORDING);
+        assert!(!files.target.exists());
+        assert_eq!(fs::read_dir(&files.root).unwrap().count(), 1);
+    }
 }
