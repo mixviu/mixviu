@@ -106,8 +106,10 @@ fn window(conn: &Connection, account: i32) -> Result<Window> {
     invalidate(conn, account)?;
     // Older versions could put the index arbitrarily far from today.
     let (floor, ceiling) = window_ceiling();
-    let (after, before) = if matches!(range.zone_data.split_once('/'), Some(("3" | "4" | "5" | "6", _)))
-        || (range.after >= floor && range.before <= ceiling)
+    let (after, before) = if matches!(
+        range.zone_data.split_once('/'),
+        Some(("3" | "4" | "5" | "6", _))
+    ) || (range.after >= floor && range.before <= ceiling)
     {
         (range.after, range.before)
     } else {
