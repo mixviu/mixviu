@@ -17,13 +17,15 @@ macro_rules! map_test {
 
 impl Fixture {
     fn type_key(&mut self) {
-        self.bus.call(COMP, "comp.input.key", json!({"seat":"human","key":"r"}));
+        self.bus
+            .call(COMP, "comp.input.key", json!({"seat":"human","key":"r"}));
         self.pump_for(30);
     }
 
     fn keyboard(&self, seat: &str) -> Value {
-        self.bus.call(COMP, "comp.props.get", json!({"path":"input.seats"}))[seat]
-            ["keyboard_focus"].clone()
+        self.bus
+            .call(COMP, "comp.props.get", json!({"path":"input.seats"}))[seat]["keyboard_focus"]
+            .clone()
     }
 
     fn check_map(&mut self, mut child: Pattern, name: &str, grant: bool) {
@@ -64,8 +66,11 @@ impl Fixture {
     }
 
     fn bottom_press(&mut self) {
-        self.bus.call(COMP, "comp.input.pointer.move",
-            json!({"seat":"human","output":"headless-0","x":900,"y":700}));
+        self.bus.call(
+            COMP,
+            "comp.input.pointer.move",
+            json!({"seat":"human","output":"headless-0","x":900,"y":700}),
+        );
         self.click("human");
         self.pump_for(50);
     }
@@ -97,8 +102,11 @@ map_test!(placement_focus_16_stale_press, {
 map_test!(placement_focus_17_agent_only, {
     let mut f = Fixture::new("map-agent", true, 30, "titlebar");
     f.pump_for(550);
-    f.bus.call(COMP, "comp.input.key",
-        json!({"seat":"agent","key":"r","window":target(&f.row("a"))}));
+    f.bus.call(
+        COMP,
+        "comp.input.key",
+        json!({"seat":"agent","key":"r","window":target(&f.row("a"))}),
+    );
     f.pump_for(30);
     assert!(f.a.state.keys > 0);
     f.reply(false);
@@ -115,14 +123,20 @@ map_test!(placement_focus_18_reentered, {
 });
 
 map_test!(placement_focus_19_newer_press_elsewhere, {
-    use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
     let mut f = Fixture::new("map-elsewhere", true, 30, "titlebar");
-    let _panel = f.b.layer("viu-panel-bottom", Layer::Top, 0xff222222);
+    // B holds the implicit pointer grab. A second button reaches B without
+    // moving the keyboard, so only the latest recipient can veto this map.
+    f.motion("human", "b", 50, 80);
+    f.button("human", "press");
+    f.focus("a", true);
     f.type_key();
     let enters = f.a.state.keyboard_enters;
-    f.bottom_press();
-    assert!(f.b.state.pointer_buttons > 0);
+    let buttons = f.b.state.pointer_buttons;
+    right_button(&f, "press");
+    right_button(&f, "release");
+    f.button("human", "release");
     f.assert_focus("a");
+    assert!(f.b.state.pointer_buttons >= buttons + 3);
     assert_eq!(f.a.state.keyboard_enters, enters);
     f.reply(false);
     f.assert_focus("a");
@@ -179,7 +193,10 @@ map_test!(placement_focus_24_layers, {
         zwlr_layer_shell_v1::Layer, zwlr_layer_surface_v1::KeyboardInteractivity,
     };
     let mut f = Fixture::new("map-layers", true, 30, "titlebar");
-    for mode in [KeyboardInteractivity::Exclusive, KeyboardInteractivity::OnDemand] {
+    for mode in [
+        KeyboardInteractivity::Exclusive,
+        KeyboardInteractivity::OnDemand,
+    ] {
         let (surface, role) = f.a.layer("viu-panel-bottom", Layer::Overlay, 0xff222222);
         role.set_keyboard_interactivity(mode);
         surface.commit();
@@ -211,14 +228,37 @@ map_test!(placement_focus_25_lock, {
 
 map_test!(placement_focus_26_other_workspace, {
     let mut f = Fixture::new("map-away", true, 30, "titlebar");
-    f.bus.call(COMP, "comp.workspaces.set_count", json!({"count":2,"persist":false}));
-    f.bus.call(COMP, "comp.window.expect",
-        json!({"app_id":"example.away","workspace":2,"placement":"floating"}));
+    f.bus.call(
+        COMP,
+        "comp.workspaces.set_count",
+        json!({"count":2,"persist":false}),
+    );
+    f.bus.call(
+        COMP,
+        "comp.window.expect",
+        json!({"app_id":"example.away","workspace":2,"placement":"floating"}),
+    );
     f.type_key();
     let away = f.a.another_window("example.away");
+    f.pump_for(80);
+    assert_eq!(f.app_row("example.away").unwrap()["workspace"], 2);
     f.check_map(away, "example.away", false);
     f.assert_focus("a");
     f.reply(true);
+});
+
+map_test!(placement_focus_29_refusal, {
+    let mut f = Fixture::new("map-refused", true, 30, "titlebar");
+    let mut stale = target(&f.row("a"));
+    stale["generation"] = json!(1000000);
+    let refused = f.bus.request(
+        COMP,
+        "comp.input.key",
+        json!({"seat":"human","key":"r","window":stale}),
+    );
+    assert_ne!(refused["rc"], 0);
+    f.reply(false);
+    f.assert_focus("a");
 });
 
 map_test!(placement_focus_27_follow_off, {
@@ -238,13 +278,37 @@ map_test!(placement_focus_28_x11_transient, {
     f.wait_policy(true, 30, "titlebar");
     let map = |f: &mut Fixture, name: &str, parent: Option<u32>| {
         let wid = conn.generate_id().unwrap();
-        conn.create_window(0, wid, conn.setup().roots[screen].root, 0, 0, 260, 180,
-            0, WindowClass::INPUT_OUTPUT, 0, &CreateWindowAux::new()).unwrap();
-        conn.change_property8(PropMode::REPLACE, wid, AtomEnum::WM_CLASS, AtomEnum::STRING,
-            format!("map\0{name}\0").as_bytes()).unwrap();
+        conn.create_window(
+            0,
+            wid,
+            conn.setup().roots[screen].root,
+            0,
+            0,
+            260,
+            180,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            0,
+            &CreateWindowAux::new(),
+        )
+        .unwrap();
+        conn.change_property8(
+            PropMode::REPLACE,
+            wid,
+            AtomEnum::WM_CLASS,
+            AtomEnum::STRING,
+            format!("map\0{name}\0").as_bytes(),
+        )
+        .unwrap();
         if let Some(owner) = parent {
-            conn.change_property32(PropMode::REPLACE, wid, AtomEnum::WM_TRANSIENT_FOR,
-                AtomEnum::WINDOW, &[owner]).unwrap();
+            conn.change_property32(
+                PropMode::REPLACE,
+                wid,
+                AtomEnum::WM_TRANSIENT_FOR,
+                AtomEnum::WINDOW,
+                &[owner],
+            )
+            .unwrap();
         }
         conn.map_window(wid).unwrap().check().unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -256,7 +320,11 @@ map_test!(placement_focus_28_x11_transient, {
         wid
     };
     let parent = map(&mut f, "MapParent", None);
-    f.bus.call(COMP, "comp.window.focus", target(&f.app_row("MapParent").unwrap()));
+    f.bus.call(
+        COMP,
+        "comp.window.focus",
+        target(&f.app_row("MapParent").unwrap()),
+    );
     f.pump_for(100);
     let focus = || conn.get_input_focus().unwrap().reply().unwrap().focus;
     assert_eq!(focus(), parent);

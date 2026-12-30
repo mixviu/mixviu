@@ -51,11 +51,19 @@ impl Hover {
         if !human {
             return;
         }
-        let Some(Forwarding::Key(KeyState::Pressed, serial)
-            | Forwarding::Button(ButtonState::Pressed, serial)) = self.forwarding else {
+        let Some(
+            Forwarding::Key(KeyState::Pressed, serial)
+            | Forwarding::Button(ButtonState::Pressed, serial),
+        ) = self.forwarding
+        else {
             return;
         };
-        self.last_press = Some(Press { client, x11, serial, at: Instant::now() });
+        self.last_press = Some(Press {
+            client,
+            x11,
+            serial,
+            at: Instant::now(),
+        });
     }
 
     pub fn permits_map(&self, focus: &WlSurface, x11: Option<u32>, enter: Serial) -> bool {
@@ -70,14 +78,21 @@ impl Hover {
     pub(crate) fn prune(&mut self, display: &DisplayHandle) {
         if self.last_press.as_ref().is_some_and(|press| {
             press.at.elapsed() > MAP_PRESS_AGE
-                || display.backend_handle().get_client_data(press.client.clone()).is_err()
+                || display
+                    .backend_handle()
+                    .get_client_data(press.client.clone())
+                    .is_err()
         }) {
             self.last_press = None;
         }
     }
 
     pub(crate) fn forget_x11(&mut self, window: u32) {
-        if self.last_press.as_ref().is_some_and(|p| p.x11 == Some(window)) {
+        if self
+            .last_press
+            .as_ref()
+            .is_some_and(|p| p.x11 == Some(window))
+        {
             self.last_press = None;
         }
     }
@@ -85,18 +100,30 @@ impl Hover {
 
 impl crate::state::Dispatch {
     pub(crate) fn note_forwarded_input(&mut self, human: bool, surface: &WlSurface) {
-        let Some(edge) = self.hover.forwarding else { return };
+        let Some(edge) = self.hover.forwarding else {
+            return;
+        };
         if self.session_lock.phase().active() {
             return;
         }
-        let Some(client) = surface.client() else { return };
+        let Some(client) = surface.client() else {
+            return;
+        };
         let seat = &self.seat.seat;
         let bound = match edge {
-            Forwarding::Key(..) => seat.get_keyboard().is_some_and(|k| k.client_keyboards(&client).next().is_some()),
-            Forwarding::Button(..) => seat.get_pointer().is_some_and(|p| p.client_pointers(&client).next().is_some()),
+            Forwarding::Key(..) => seat
+                .get_keyboard()
+                .is_some_and(|k| k.client_keyboards(&client).next().is_some()),
+            Forwarding::Button(..) => seat
+                .get_pointer()
+                .is_some_and(|p| p.client_pointers(&client).next().is_some()),
         };
         if bound {
-            self.hover.delivered(human, client.id(), x11_wm::focus::indexed(surface).map(|w| w.window_id()));
+            self.hover.delivered(
+                human,
+                client.id(),
+                x11_wm::focus::indexed(surface).map(|w| w.window_id()),
+            );
         }
     }
 }

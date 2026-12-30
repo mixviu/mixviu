@@ -268,6 +268,40 @@ fn _apply_toplevel_drag_moves(state: &mut Loop) {
     }
 }
 
+/// Only a recent press since the Human keyboard entered this toplevel can
+/// carry focus to a related window. Pointer position plays no part.
+fn related_map(state: &mut Loop, window: &Window) -> bool {
+    use smithay::reexports::wayland_server::Resource;
+
+    if state.state.in_popup_grab() || seat::pointer::input::hover::focus_guarded(state) {
+        return false;
+    }
+    let Some(keyboard) = state.state.seat.seat.get_keyboard() else {
+        return false;
+    };
+    let (Some(focus), Some(enter)) = (keyboard.current_focus(), keyboard.last_enter()) else {
+        return false;
+    };
+    let Some(owner) = find::in_space(&state.inner.space_state().state, &focus) else {
+        return false;
+    };
+    let x11 = owner.x11_surface().map(|x| x.window_id());
+    if let (Some(top), Some(_)) = (window.toplevel(), owner.toplevel()) {
+        return top.parent().as_ref() == Some(&focus)
+            || top
+                .wl_surface()
+                .client()
+                .zip(focus.client())
+                .is_some_and(|(a, b)| a.id() == b.id());
+    }
+    // Xwayland shares one Wayland connection across unrelated applications.
+    x11.is_some_and(|id| {
+        window
+            .x11_surface()
+            .is_some_and(|x| x.is_transient_for() == Some(id))
+    })
+}
+
 fn _initial_mapped(state: &mut Loop, window: Window) {
     // The window may already be GONE, and mapping it now would RESURRECT it.
     //
@@ -497,9 +531,8 @@ fn _initial_mapped(state: &mut Loop, window: Window) {
             .and_then(|uuid| state.inner.comp.registry.id_for_uuid(uuid))
             .and_then(|id| state.inner.comp.registry.get(id))
             .is_none_or(|r| r.workspace() == Some(current));
-        // Under pointer focus, mapping must not steal an existing keyboard
-        // target. The new drawable still maps on top. Explicit activations
-        // continue through activate_window independently of this map policy.
+        // Preserve first focus and click-to-focus policy. Otherwise a new
+        // drawable still maps on top even when it cannot take the keyboard.
         let pointer_focus = decor::window::focus_policy().follows
             && state.state.seat.seat.get_pointer().is_some()
             && state
@@ -509,7 +542,7 @@ fn _initial_mapped(state: &mut Loop, window: Window) {
                 .get_keyboard()
                 .and_then(|k| k.current_focus())
                 .is_some();
-        if visible && !pointer_focus {
+        if visible && (!pointer_focus || related_map(state, &window)) {
             activate_window(state, window.clone());
         } else if visible {
             world::state::raise_window(state, &window, false);

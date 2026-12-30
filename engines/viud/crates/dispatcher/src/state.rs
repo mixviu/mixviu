@@ -1099,7 +1099,10 @@ impl Dispatch {
 // the input event that caused it reaches the client.
 impl SeatHandler for Dispatch {
     fn surface_input(&mut self, seat: &Seat<Self>, surface: &WlSurface) {
-        self.note_forwarded_input(seat == &self.seat.seat && self.seat.human_input_dispatch, surface);
+        self.note_forwarded_input(
+            seat == &self.seat.seat && self.seat.human_input_dispatch,
+            surface,
+        );
         if seat != &self.seat.seat || !self.seat.human_input_dispatch {
             return;
         }

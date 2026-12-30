@@ -33,7 +33,10 @@ pub fn send_button(
             return false;
         }
     }
-    dispatch.hover.forwarding = Some(dispatcher::hover::Forwarding::Button(event.state, event.serial));
+    dispatch.hover.forwarding = Some(dispatcher::hover::Forwarding::Button(
+        event.state,
+        event.serial,
+    ));
     pointer.button(dispatch, event);
     dispatch.hover.forwarding = None;
     if event.state == ButtonState::Pressed {
