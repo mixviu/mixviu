@@ -2158,11 +2158,25 @@ fn drive_popups_inner($s)
   return $s
 end
 
+fn popup_args($s, $event)
+  $args = $event.args ?? {}
+  $requested = $args.autofocus == true
+  $args = delete($args, "autofocus")
+  if not $requested then return $args end
+  $headers = $event.headers ?? {}
+  $from = $headers.from ?? ""
+  if $headers.broker_origin == "local" and starts_with($from, "scene-") then
+    $scene = $s.scenes[slice($from, 6)]
+    if $scene.ready and $scene.pid != nil then $args.autofocus = $from end
+  end
+  return $args
+end
+
 fn hold_command($s, $edge, $held, $page, $anchor = nil)
   $args = {edge:$edge,owner:$s.me,held:$held}
   if $page != nil then $args.page = $page end
   if $anchor != nil then $args.anchor = $anchor end
-  if $held and $s.open_autofocus != nil and $s.open_autofocus == $s.open then $args.autofocus = true end
+  if $held and $s.open_autofocus != nil and $s.open_autofocus.name == $s.open then $args.autofocus = $s.open_autofocus.citizen end
   if $s.panel_output != nil then $args.output = $s.panel_output end
   $r = $s.io.rpc($s.host, "shell.panel.hold", $args)
   if type($r) != "map" then fail("SCENES_SNAPSHOT", "missing hold receipt", {}) end
@@ -4184,7 +4198,7 @@ fn request_inner($s, $command, $args)
       if $opening then
         $s.open = $name
         $s.open_anchor = $args.anchor
-        $s.open_autofocus = $args.autofocus == true ? $name : nil
+        $s.open_autofocus = type($args.autofocus) == "string" ? {name:$name,citizen:$args.autofocus} : nil
         $s.scenes[$name].pending = true
       elif $s.open == $name then
         $s.open = nil

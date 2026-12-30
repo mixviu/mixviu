@@ -641,21 +641,9 @@ on scenes.upgrade desc "Refresh shipped templates {name?}; a named upgrade reloa
   if $state.editor_first_run_pending then $state = schedule_editor_activation($state) end
 end
 
-fn popup_args($event)
-  $args = $event.args ?? {}
-  if $args.autofocus != true then return $args end
-  $headers = $event.headers ?? {}
-  $from = $headers.from ?? ""
-  if $headers.broker_origin == "local" and starts_with($from, "scene-") then
-    $scene = $state.scenes[slice($from, 6)]
-    if $scene.ready and $scene.pid != nil then return $args end
-  end
-  return delete($args, "autofocus")
-end
-
 on scenes.open desc "Request mutually exclusive popup {name}; completion via scenes.changed"
   settle_rescan()
-  $state = $loader.request($state, "open", popup_args($event))
+  $state = $loader.request($state, "open", $loader.popup_args($state, $event))
   reply($state.rc, json_encode($state.response))
   $state = panel_progress($state)
 end
@@ -669,7 +657,7 @@ end
 
 on scenes.toggle desc "Toggle popup {name}"
   settle_rescan()
-  $state = $loader.request($state, "toggle", popup_args($event))
+  $state = $loader.request($state, "toggle", $loader.popup_args($state, $event))
   reply($state.rc, json_encode($state.response))
   $state = panel_progress($state)
 end

@@ -256,11 +256,10 @@ pub fn note_press(comp: &mut super::CompState, surface: &WlSurface, serial: Seri
 
 fn note_panel_input(comp: &mut super::CompState, surface: &WlSurface, serial: Serial, press: bool) {
     note_delivery(comp, surface, serial);
-    let Some(kind @ (input::Kind::Motion | input::Kind::Deliberate | input::Kind::Operator)) =
-        input::kind()
-    else {
+    let kind = input::kind();
+    if matches!(kind, None | Some(input::Kind::Revoke | input::Kind::Repair)) {
         return;
-    };
+    }
     if let Some(id) = comp.id_for_surface(surface)
         && let Some(record) = comp.registry.get(id)
         && record.mapped()
@@ -276,7 +275,7 @@ fn note_panel_input(comp: &mut super::CompState, surface: &WlSurface, serial: Se
         } else if serial > saved.serial {
             saved.serial = serial;
         }
-        if press && kind != input::Kind::Motion && newer(serial, saved.press) {
+        if press && matches!(kind, Some(input::Kind::Deliberate | input::Kind::Operator)) && newer(serial, saved.press) {
             saved.press = Some(serial);
         }
     }

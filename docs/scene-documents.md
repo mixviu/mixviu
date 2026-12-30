@@ -729,10 +729,13 @@ The scene host requests focus once a press- or key-opened panel finishes
 revealing if the scene specifies a field in `window.autofocus`. On acceptance
 it focuses that field. Hover reveals leave keyboard focus where it is. Closing
 the opened panel restores the prior window, including when a second press on
-the opening panel initiates the close. A local scene behaviour can pass
-`autofocus:true` to `scenes.open` or `scenes.toggle` for a physical activation.
-The loader carries it on the opening `shell.panel.hold` from its own connection.
-The compositor still requires current input authority.
+the opening panel initiates the close or the panel changes pages first. A
+local scene behaviour can pass `autofocus:true` to `scenes.open` or
+`scenes.toggle`. The loader forwards the broker-stamped citizen on the opening
+`shell.panel.hold`. The host checks that citizen's last physical edge activation,
+expires it after three seconds and spends it on one opening. A Bus-driven
+scene event clears the citizen's activation. The page can still open when
+focus is refused. The compositor still requires current input authority.
 
 Authority and saved returns are revoked on layer unmap or role teardown. A new
 role on the same `wl_surface` cannot inherit them. During concurrent destruction,

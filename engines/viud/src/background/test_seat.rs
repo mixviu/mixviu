@@ -461,6 +461,23 @@ pub fn install(
                     return Ok(PostAction::Continue);
                 }
                 #[cfg(feature = "test-support")]
+                b'w' => {
+                    decor::window::install_focus_policy(decor::window::FocusPolicy {
+                        follows: false,
+                        ..decor::window::focus_policy()
+                    });
+                    let _ = socket.send(b"w");
+                    return Ok(PostAction::Continue);
+                }
+                #[cfg(feature = "test-support")]
+                b's' => {
+                    policy_host::panel::service(state, std::time::Instant::now());
+                    let focused = state.inner.comp.focused().expect("opening panel focused");
+                    assert!(state.inner.comp.panels.keyboard_returns.remove(&focused).is_some());
+                    let _ = socket.send(b"s");
+                    return Ok(PostAction::Continue);
+                }
+                #[cfg(feature = "test-support")]
                 b'j' => {
                     use dispatcher::wire::trait_::surface_event::SurfaceEvent;
                     let a = state.inner.comp.focused().expect("panel A focused");

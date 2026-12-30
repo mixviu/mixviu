@@ -849,6 +849,7 @@ fn release_keyboard(lp: &mut Loop, id: SurfaceId) {
     let sibling = world::comp::panels::sibling_close_source(&lp.inner.comp, id);
     lp.inner.comp.panels.sibling_grants.remove(&id);
     if let Some(source) = sibling {
+        world::comp::panels::consume_input(&mut lp.inner.comp, source);
         restore_keyboard(lp, source);
     } else if focus.as_ref() == Some(&surface) {
         restore_keyboard(lp, id);

@@ -97,12 +97,12 @@ impl Bar {
                 |ui| self.program.show(ui, &self.info),
             )
             .drop_without_applying_deltas();
+        let _ = toolkit::drive::logic(&self.ctx);
         let mut calls = Vec::new();
         while let Ok(message) = self.receive.try_recv() {
             match message {
-                // A key supplied by this fixture must never be classified as Bus input.
                 Outgoing::Fire(service, command, args)
-                | Outgoing::SceneInput(service, command, args, "physical") => {
+                | Outgoing::SceneInput(service, command, args, "physical" | "bus") => {
                     calls.push((service, command, args))
                 }
                 Outgoing::Mode(output, edge, mode) => self.program.state.lock().unwrap().input(
@@ -146,7 +146,7 @@ impl Bar {
     }
 
     pub(crate) fn hold(&mut self, output: &str, edge: &str, page: &str, held: bool) {
-        self.hold_with_autofocus(output, edge, page, held, false);
+        self.hold_with_autofocus(output, edge, page, held, None);
     }
 
     fn hold_with_autofocus(
@@ -155,7 +155,7 @@ impl Bar {
         edge: &str,
         page: &str,
         held: bool,
-        autofocus: bool,
+        autofocus: Option<&str>,
     ) {
         let command = bus::IncomingCommand {
             generation: 0,
@@ -233,26 +233,75 @@ impl Bar {
     }
 }
 
+fn launcher() -> Bar {
+    let mut bar = Bar::with_calendar(PanelInput::Hide, "left", "test", "left");
+    bar.info.width = 440;
+    bar.info.height = 864;
+    bar
+}
+
+fn activate_apps(bar: &Bar, activation: &str) {
+    let mut opener = Bar::new(PanelInput::Reveal);
+    opener.program.state = bar.program.state.clone();
+    toolkit::drive::install(&opener.ctx, "shell");
+    opener.draw(vec![]);
+    let layout = opener.program.views["test"].1.layout();
+    let button = layout.placed.iter().find(|item| item.id == "apps_btn").unwrap();
+    let focus = egui::Id::unique(("scene-node", &button.key));
+    let pos = layout.nodes["apps_btn"].center();
+    let calls = match activation {
+        "hover" => opener.draw(vec![egui::Event::PointerMoved(pos)]),
+        "press" => {
+            opener.draw(vec![egui::Event::PointerMoved(pos)]);
+            opener.draw(vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }])
+        }
+        "key" | "bus" => {
+            opener.ctx.memory_mut(|m| m.request_focus(focus));
+            if activation == "key" {
+                opener.draw(vec![egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }])
+            } else {
+                assert!(toolkit::drive::request(&opener.ctx, 1, "ui.key", &json!({"key":"Space"})).is_none());
+                (0..6).flat_map(|_| opener.draw(vec![])).collect()
+            }
+        }
+        _ => unreachable!(),
+    };
+    let (citizen, _, body) = calls.iter().find(|(_, command, body)| {
+        command == if activation == "hover" { "popup_hover" } else { "apps" }
+            && body["node"] == "apps_btn"
+    }).unwrap_or_else(|| panic!("{activation}: {calls:?}"));
+    assert_eq!(citizen, "scene-topbar");
+    assert_eq!(body["activation"] == "pointer", activation == "press");
+}
+
+fn hold_launcher(bar: &mut Bar, citizen: &str) {
+    bar.hold_with_autofocus("o_test", "left", "scene-launcher", true, Some(citizen));
+    assert_eq!(bar.page("left").as_deref(), Some("scene-launcher"));
+    assert_eq!(bar.snapshot("left").target_fraction, 1.0);
+}
+
 #[test]
 fn launcher_autofocus_waits_for_reveal_and_grant() {
-    // A physical button activation and keyboard activation carry the same
-    // directed reveal hint. A hover-driven hold has no such hint.
     for (activation, grants) in [
         ("press", true),
         ("key", true),
         ("hover", false),
         ("refused", false),
     ] {
-        let mut bar = Bar::with_calendar(PanelInput::Hide, "left", "test", "right");
-        bar.info.width = 440;
-        bar.info.height = 864;
-        bar.hold_with_autofocus(
-            "o_test",
-            "left",
-            "scene-launcher",
-            true,
-            activation != "hover",
-        );
+        let mut bar = launcher();
+        activate_apps(&bar, if activation == "refused" { "press" } else { activation });
+        hold_launcher(&mut bar, "scene-topbar");
         assert!(bar.snapshot("left").visible_fraction < 1.0);
         bar.program.presentation(&bar.ctx, &bar.info);
         assert!(matches!(bar.receive.try_recv(), Ok(Outgoing::Register(..))));
@@ -316,4 +365,134 @@ fn launcher_autofocus_waits_for_reveal_and_grant() {
         bar.program.presentation(&bar.ctx, &bar.info);
         assert!(bar.receive.try_recv().is_err());
     }
+}
+
+#[test]
+fn launcher_autofocus_checks_the_scene_and_spends_a_fresh_physical_event() {
+    for denied in ["other citizen", "already used", "expired", "bus event"] {
+        let mut bar = launcher();
+        activate_apps(&bar, "press");
+        match denied {
+            "already used" => {
+                hold_launcher(&mut bar, "scene-topbar");
+                bar.hold("o_test", "left", "scene-launcher", false);
+            }
+            "expired" => {
+                *bar.program.state.lock().unwrap().autofocus_events.0.get_mut("scene-topbar").unwrap() -= AUTOFOCUS_EVENT_AGE;
+            }
+            "bus event" => activate_apps(&bar, "bus"),
+            _ => {}
+        }
+        hold_launcher(&mut bar, if denied == "other citizen" { "scene-calendar" } else { "scene-topbar" });
+        let key = ("test".into(), "left".into());
+        assert!(!bar.program.state.lock().unwrap().autofocus.contains_key(&key), "{denied}");
+    }
+}
+
+#[test]
+fn closing_a_replacement_page_releases_launcher_keyboard() {
+    let mut bar = launcher();
+    activate_apps(&bar, "press");
+    hold_launcher(&mut bar, "scene-topbar");
+    bar.program.presentation(&bar.ctx, &bar.info);
+    bar.program.state.lock().unwrap().started -= Duration::from_secs(1);
+    bar.program.presentation(&bar.ctx, &bar.info);
+    assert!(matches!(bar.receive.try_recv(), Ok(Outgoing::Register(..))));
+    let Ok(Outgoing::PanelKeyboard(key, Some(ticket))) = bar.receive.try_recv() else {
+        panic!("launcher did not ask for keyboard");
+    };
+    finish_panel_autofocus(&mut bar.program.state.lock().unwrap(), key.clone(), ticket, true);
+    bar.draw(vec![]);
+    assert!(bar.ctx.memory(|m| m.has_focus(view::field_id("search"))));
+
+    bar.hold("o_test", "left", "scene-calendar", true);
+    assert_eq!(bar.page("left").as_deref(), Some("scene-calendar"));
+    bar.hold("o_test", "left", "scene-calendar", false);
+    bar.program.presentation(&bar.ctx, &bar.info);
+    assert!(matches!(bar.receive.try_recv(), Ok(Outgoing::PanelKeyboard(released, None)) if released == key));
+}
+
+#[tokio::test]
+async fn slow_launcher_grant_does_not_block_the_shell_or_outlive_close() {
+    let broker = test_broker::Broker::start();
+    let _settings = idle_bus::Service::start(&broker, "settingsd").await;
+    let (comp, mut commands, comp_forward) = idle_bus::native(&broker, "comp").await;
+    let comp = Arc::new(comp);
+    let reply_client = comp.clone();
+    let outputs = launcher().program.state.lock().unwrap().outputs.clone();
+    let (focus_send, mut focus_recv) = tokio::sync::mpsc::unbounded_channel();
+    let comp_task = tokio::spawn(async move {
+        while let Some(command) = commands.recv().await {
+            if command.command == "comp.panel.focus" {
+                focus_send.send(command).unwrap();
+            } else if !command.is_topic_delivery() {
+                let body = if command.command == "comp.props.get" {
+                    outputs.to_string()
+                } else {
+                    "{}".into()
+                };
+                reply_client.respond_parts(
+                    command.generation, &command.from, &command.command,
+                    command.id.as_deref(), 0, &body,
+                ).await.unwrap();
+            }
+        }
+    });
+    let mut bar = launcher();
+    let (shell, incoming, forward) = idle_bus::native(&broker, "shell").await;
+    let (_, receive) = tokio::sync::mpsc::unbounded_channel();
+    let outgoing = std::mem::replace(&mut bar.receive, receive);
+    let task = tokio::spawn(worker_connected(
+        shell, "shell".into(), "comp".into(), bar.program.state.clone(), outgoing, incoming,
+    ));
+    let key = ("test".into(), "left".into());
+    for reopen in [false, true] {
+        activate_apps(&bar, "press");
+        hold_launcher(&mut bar, "scene-topbar");
+        bar.program.presentation(&bar.ctx, &bar.info);
+        bar.program.state.lock().unwrap().started -= Duration::from_secs(1);
+        bar.program.presentation(&bar.ctx, &bar.info);
+        let acquire = idle_bus::ready("in-flight acquire", focus_recv.recv()).await.unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&acquire.body).unwrap()["acquire"], true);
+
+        let receipt = idle_bus::ready("shell while compositor waits", comp.call("shell", "test.checkpoint", json!({}))).await.unwrap();
+        assert_eq!(receipt, json!({"settled":true}));
+        assert!(matches!(bar.program.state.lock().unwrap().autofocus.get(&key), Some(PanelAutofocus::Requested(..))));
+
+        bar.hold("o_test", "left", "scene-launcher", false);
+        bar.program.presentation(&bar.ctx, &bar.info);
+        if reopen {
+            activate_apps(&bar, "hover");
+            hold_launcher(&mut bar, "scene-topbar");
+            bar.program.state.lock().unwrap().started -= Duration::from_secs(1);
+            bar.program.presentation(&bar.ctx, &bar.info);
+        }
+        let acknowledge = |command: bus::IncomingCommand, rc, body: &'static str| {
+            let responder = comp.clone();
+            async move {
+                responder.respond_parts(
+                    command.generation, &command.from, &command.command,
+                    command.id.as_deref(), rc, body,
+                ).await.unwrap();
+            }
+        };
+        if !reopen {
+            acknowledge(acquire, 0, r#"{"accepted":true}"#).await;
+        }
+        // A timed-out reply still leaves an admitted request ahead of release.
+        let release = idle_bus::ready("ordered release", focus_recv.recv()).await.unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&release.body).unwrap()["acquire"], false);
+        acknowledge(release, 10, r#"{"error":"busy"}"#).await;
+        let retry = idle_bus::ready("release retry", focus_recv.recv()).await.unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&retry.body).unwrap()["acquire"], false);
+        acknowledge(retry, 0, r#"{"accepted":true}"#).await;
+
+        bar.draw(vec![]);
+        assert!(!bar.ctx.memory(|m| m.has_focus(view::field_id("search"))));
+        assert!(!bar.program.state.lock().unwrap().autofocus.contains_key(&key));
+    }
+    task.abort();
+    forward.abort();
+    comp_task.abort();
+    comp_forward.abort();
 }
