@@ -33,6 +33,16 @@ generated: by tools/changelog_mirror.mix from libraries/mix/CHANGELOG.md; do not
 
 ### Added
 
+- `provide MAP … end` swaps builtins for fakes inside a test. One fake closes
+  its whole class (`process`, `fs-write`, `network`, `bus`, `db`, `jmap`), so
+  a call the test didn't fake raises `PROVIDE_UNFAKED` and never runs for
+  real, and fails the block even if the code under test catches it. Test files
+  only: `PROVIDE_TEST_ONLY` elsewhere, and MIX-E1590 to
+  MIX-E1592 in lint. `provide` is now a reserved word. See `mix man provide`.
+- A fake `send` or `emit` gets `($target, $command, $args)`, with no Bus
+  needed. A fake `send` returns `{rc, result, reply}`, and `address` lines,
+  `publish`, `clip_get` and `clip_set` go to it as well.
+
 - `http_stream` takes `on_open` in opts: a function called once when the
   response headers are in, before any line, with `{status, headers,
   final_url}`. A listener can catch up at that moment without a gap.

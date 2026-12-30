@@ -1009,6 +1009,7 @@ Sharp edges:
 - [strings](strings.md) — `..` concat for building dynamic targets/commands; `${…}` vs literal `$name`
 - [collections](collections.md) — field access into `$result` / `$event` maps
 - [functions](functions.md) — handler bodies, lambdas, the pass-in/return/reassign state idiom
+- [provide](provide.md#bus-messages) — answer `send` from a fake in a test, with no Bus
 - [running commands](system.md) — `run` / `run_rc` / `ssh_run` for non-Bus I/O
 - [builtins index](builtins.md) — `port_exists`, `subscribe`, `reply`, `bus_reconnect`, `sleep`
 - The [cos repo](https://github.com/markc/mixos) — `noded`, the Bus broker
