@@ -745,6 +745,41 @@ async fn chat_off_omits_the_session_capability() {
 }
 
 #[tokio::test]
+async fn chat_setting_takes_effect_on_the_next_authenticated_request() {
+    use props::{Actor, MergeMode, RecordKey, SetOpts};
+
+    let f = Fixture::new().await;
+    let capability = "https://mixviu.ai/jmap/chat";
+    let send = || async {
+        f.request_with_capability(
+            json!([["Email/set",{"accountId":"1","create":{"a":{(capability):{
+                "to":"bob@example.com","lineId":uuid::Uuid::new_v4(),"text":"hello"
+            }}}},"a"]]),
+            Some(capability),
+        ).await["methodResponses"][0][1].clone()
+    };
+    let first = send().await;
+    assert_eq!(first["created"]["a"]["state"], "delivered", "{first}");
+    let runtime = f.built.accounts_runtime();
+    let key = RecordKey::collection(maild::props::accounts::namespace_name(), "bob@example.com");
+    let prior = runtime.store().get(&key).await.unwrap().value;
+    runtime.set(
+        key,
+        serde_json::from_value(json!({"chat":false})).unwrap(),
+        SetOpts {
+            expected_version: Some(prior.version),
+            merge: MergeMode::Patch,
+            actor: Actor::operator("jmap-test").unwrap(),
+            cause: None,
+            ts_ms: 0,
+        },
+    ).await.unwrap();
+    let after = send().await;
+    assert_eq!(after["notCreated"]["a"]["type"], "forbiddenToSend", "{after}");
+    assert_eq!(after["notCreated"]["a"]["reason"]["code"], "chatDisabled");
+}
+
+#[tokio::test]
 async fn session_and_download_contract() {
     let f = Fixture::new().await;
     let session = || {

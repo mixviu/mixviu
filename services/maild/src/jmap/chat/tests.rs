@@ -229,10 +229,13 @@ async fn chat_off_settles_a_waiting_pair_without_replaying_it() {
     assert_eq!(first["chatId"], chat.id);
     let lines = |account| f.chat_call(account, "Chat/lines", json!({"chatId":chat.id}));
     let before = lines(f.bob).await.unwrap();
+    let mut events = f.push.subscribe_types(f.alice, true).unwrap();
     f.set_chat(f.bob, false);
     let stopped = f.send(f.alice, retry(&waiting)).await;
     assert_eq!(stopped["state"], "failed");
     assert_eq!(stopped["reason"]["code"], "chatDisabled");
+    let event = events.try_recv().unwrap().chat.remove(0);
+    assert_eq!((event.what, event.seq, event.chat_id), ("state", waiting.seq, chat.id.clone()));
     assert_eq!(lines(f.bob).await.unwrap(), before);
     assert_eq!(
         lines(f.alice).await.unwrap()["lines"][1]["reason"]["code"],

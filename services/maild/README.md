@@ -71,6 +71,12 @@ headers never select the origin. A missing or unapproved host falls back to
 
 ## Local chat addresses
 
+Chat is on by default for each mailbox, and an operator can set `accounts.chat`
+to `false` with `maild.props.set` and `merge=patch`.
+The change takes effect immediately, leaves mail and chat history intact, and
+asks local chat senders in the same chat group to use email.
+Set `accounts.chat` back to `true` to resume chat with new lines.
+
 Two people on one maild can chat using their mailbox addresses or exact,
 enabled aliases that each lead to one local mailbox. A mailbox takes
 precedence when an address is also an alias key. Catch-alls, disabled aliases,
