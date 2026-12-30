@@ -1022,6 +1022,12 @@ impl GraphicError {
 }
 
 fn create_graphic_data(cmd: &KittyGraphicsCommand) -> Result<GraphicData, GraphicError> {
+    // MixViu local patch (PATCHES.md): any text printed in the terminal can
+    // send this command, so it must not open, read or remove what it names.
+    if cmd.medium != TransmissionMedium::Direct {
+        return Err(GraphicError::UnsupportedMedium);
+    }
+
     // Early dimension guard — applies to every non-PNG path. PNG
     // commands may transmit without declaring width/height (we pick
     // them up after decoding); we re-check post-decode.
@@ -2310,8 +2316,10 @@ mod tests {
             parse_kitty_graphics_protocol("a=t,t=f,f=32,s=1,v=1,i=1", &encoded_path);
         assert!(result.is_some());
 
+        // MixViu local patch: only direct transmission is accepted.
         let response = result.unwrap();
-        assert!(response.graphic_data.is_some());
+        assert!(response.graphic_data.is_none());
+        assert!(response.response.unwrap().contains("unsupported medium"));
 
         // Cleanup
         let _ = std::fs::remove_file(temp_path);
@@ -2332,12 +2340,14 @@ mod tests {
         let result =
             parse_kitty_graphics_protocol("a=t,t=t,f=32,s=1,v=1,i=1", &encoded_path);
 
-        // File should be deleted after reading
-        assert!(!std::path::Path::new(temp_path).exists());
+        // MixViu local patch: refused, and the file stays.
+        assert!(std::path::Path::new(temp_path).exists());
+        let _ = std::fs::remove_file(temp_path);
 
         assert!(result.is_some());
         let response = result.unwrap();
-        assert!(response.graphic_data.is_some());
+        assert!(response.graphic_data.is_none());
+        assert!(response.response.unwrap().contains("unsupported medium"));
     }
 
     #[test]

@@ -7,28 +7,19 @@ use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::utils::{Physical, Point, Size};
 use ui_surface::{UiRenderElement, UiSpace};
 
-/// Returns `(world, screen, dim)` UI render-element vecs:
+/// Returns `(world, screen)` UI render-element vecs:
 /// - `world`  — `UiSpace::World`, SCENE layer (drawn below windows);
-/// - `screen` — `UiSpace::Screen`, SCENE layer (drawn above windows);
-/// - `dim`    — the `CAPTURE_DIM` layer (the capture backdrop), drawn in its
-///   own pass between windows and the world/background layers.
+/// - `screen` — `UiSpace::Screen`, SCENE layer (drawn above windows).
 pub fn scene(
     _loop: &mut Loop,
     renderer: &mut GlesRenderer,
     size: Size<i32, Physical>,
-) -> (
-    Vec<UiRenderElement>,
-    Vec<UiRenderElement>,
-    Vec<UiRenderElement>,
-) {
+) -> (Vec<UiRenderElement>, Vec<UiRenderElement>) {
     // Right now explicit. Later on render scene when it accepts Gles only.
     // let (ui_elements) = scene_gles::scene_gles(state, gles_renderer);
 
-    let (mut ui_elements, mut ui_elements_screen, mut ui_elements_dim): (
-        Vec<UiRenderElement>,
-        Vec<UiRenderElement>,
-        Vec<UiRenderElement>,
-    ) = (vec![], vec![], vec![]);
+    let (mut ui_elements, mut ui_elements_screen): (Vec<UiRenderElement>, Vec<UiRenderElement>) =
+        (vec![], vec![]);
 
     let scale = _loop.size_ctx_all().scale;
     // Hoist the camera + GPU reads before the surface-registry borrow: surface_mut()
@@ -67,20 +58,6 @@ pub fn scene(
             }
         }
 
-        // Capture-dim pass: rendered separately so the scene builder can place
-        // it BELOW windows (its own z-slot), unlike the screen-space SCENE pass
-        // which sits above them.
-        let dim = registry
-            .render_all(
-                gpu.as_str(),
-                renderer,
-                transform,
-                size.to_f64(),
-                crate::scene::layer::base::Layer::CAPTURE_DIM.bits(),
-            )
-            .unwrap_or_default();
-        ui_elements_dim.extend(dim);
-
         // Any instance still dirty or mid-animation wants another frame.
         wants_frame = registry.wants_frame();
     }
@@ -92,5 +69,5 @@ pub fn scene(
         _loop.schedule_redraw_post_vblank(RedrawReason::Ui);
     }
 
-    (ui_elements, ui_elements_screen, ui_elements_dim)
+    (ui_elements, ui_elements_screen)
 }

@@ -12,6 +12,11 @@
 
 ### Fixed
 
+- `mix --serve` answers reserved Bus commands itself during a top-level
+  `sleep` in start-up, once the script has an `on` handler. Before, the
+  script's own handler got them, or nobody answered. Accepted `QUIT` and
+  `RELOAD` requests take effect when control reaches the event pump.
+
 - A web call that waits for long looks for an interrupt ten times a second
   instead of a hundred. An idle event stream used 0.7% of a core for it.
 
@@ -25,6 +30,16 @@
 
 ### Added
 
+- `provide MAP … end` swaps builtins for fakes inside a test. One fake closes
+  its whole class (`process`, `fs-write`, `network`, `bus`, `db`, `jmap`), so
+  a call the test didn't fake raises `PROVIDE_UNFAKED` and never runs for
+  real, and fails the block even if the code under test catches it. Test files
+  only: `PROVIDE_TEST_ONLY` elsewhere, and MIX-E1590 to
+  MIX-E1592 in lint. `provide` is now a reserved word. See `mix man provide`.
+- A fake `send` or `emit` gets `($target, $command, $args)`, with no Bus
+  needed. A fake `send` returns `{rc, result, reply}`, and `address` lines,
+  `publish`, `clip_get` and `clip_set` go to it as well.
+
 - `http_stream` takes `on_open` in opts: a function called once when the
   response headers are in, before any line, with `{status, headers,
   final_url}`. A listener can catch up at that moment without a gap.
@@ -36,6 +51,14 @@
 - `on bus.gap` takes every marker a broker sends for topic records it had to
   drop, ahead of the handler for the marker's command and `topic.*`. One chain
   runs for each marker. Scripts without it are unchanged.
+
+- Every `HELP` descriptor of a `mix --serve` citizen carries `read_only`:
+  `true` for `HELP`, `INFO` and `<svc>.props.{get,list,describe}`, `false`
+  for `QUIT` and `RELOAD`, and for an authored command `true` exactly when
+  every handler for it declares `kind "query"` — the same reading the broker
+  manifest gets for the names it takes. `kind "intent"`, no declaration or a mixed set give
+  `false`. A caller that only reads can pick a citizen's commands from `HELP`
+  alone; the mark used to be left out. `mix man serve` documents `kind`.
 
 - `$event.generation` on every event: a number naming the connection it came
   over, the same count `bus.connected` reports in `$event.args.generation`.

@@ -830,14 +830,21 @@ impl Pattern {
     }
 
     pub fn remap(&mut self) {
-        self.surface.attach(None, 0, 0);
-        self.surface.commit();
-        self.queue.roundtrip(&mut self.state).unwrap();
+        self.unmap();
+        self.roundtrip();
+        self.map_again();
+    }
+
+    /// Map a window that `unmap` already took down. The first commit after
+    /// an unmap gets the one configure, so `remap` would miss it here.
+    pub fn map_again(&mut self) {
         self.state.configured = false;
         self.state.configured_surface = None;
         self.surface.commit();
+        let deadline = Instant::now() + Duration::from_secs(5);
         while !self.state.configured {
             self.queue.roundtrip(&mut self.state).unwrap();
+            assert!(Instant::now() < deadline, "configure after unmap timed out");
         }
         self.commit(true);
         self.queue.roundtrip(&mut self.state).unwrap();

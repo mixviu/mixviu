@@ -17,6 +17,8 @@ use mds::ItemId;
 use crate::mailstore::{MailStore, MailboxRole, SqliteMailStore};
 use crate::smtp::queue;
 
+pub(crate) mod scheduled;
+
 /// EmailSubmission/set — queue messages for outbound delivery.
 pub async fn set(
     db: &Db,
@@ -25,6 +27,23 @@ pub async fn set(
     account_id: i32,
     args: serde_json::Value,
 ) -> Result<serde_json::Value> {
+    if args["create"]
+        .as_object()
+        .is_some_and(|map| map.values().any(scheduled::requests_hold))
+        || args["update"]
+            .as_object()
+            .is_some_and(|map| !map.is_empty())
+    {
+        return scheduled::set(
+            db,
+            mailstore,
+            aliases_runtime,
+            account_id,
+            args,
+            Default::default(),
+        )
+        .await;
+    }
     let acct = account_id.to_string();
     // Wontfix-by-design: EmailSubmission state stream stays on
     // db::changelog (mds tracks Mail items only). EmailSubmission
@@ -61,7 +80,10 @@ pub async fn set(
                 }
                 Err(e) => {
                     let kind = match e.downcast_ref::<crate::submission_guard::Refusal>() {
-                        Some(crate::submission_guard::Refusal::Recipient) => "forbiddenToSend",
+                        Some(
+                            crate::submission_guard::Refusal::Locked
+                            | crate::submission_guard::Refusal::Recipient,
+                        ) => "forbiddenToSend",
                         Some(crate::submission_guard::Refusal::Rate) => "tooManyRequests",
                         None if e.is::<ChatSubmission>() => "forbiddenToSend",
                         None => "serverFail",
@@ -381,6 +403,16 @@ pub async fn get(db: &Db, account_id: i32, args: serde_json::Value) -> Result<se
     let ids: Option<Vec<String>> = args
         .get("ids")
         .and_then(|v| serde_json::from_value(v.clone()).ok());
+    if ids
+        .as_ref()
+        .is_some_and(|ids| ids.len() > super::MAX_OBJECTS_PER_CALL)
+    {
+        return Err(super::types::JmapMethodError {
+            error_type: "requestTooLarge".into(),
+            description: Some("Too many submission IDs".into()),
+        }
+        .into());
+    }
 
     let conn = db.conn.clone();
     let (submissions, not_found, state) = tokio::task::spawn_blocking(move || {
@@ -398,15 +430,34 @@ pub async fn get(db: &Db, account_id: i32, args: serde_json::Value) -> Result<se
                 row.get::<_, String>(3)?,
                 row.get::<_, String>(4)?,
                 row.get::<_, String>(5)?,
+                row.get::<_, Option<String>>(6)?,
+                row.get::<_, Option<String>>(7)?,
+                row.get::<_, Option<String>>(8)?,
+                row.get::<_, Option<String>>(9)?,
             ))
         };
-        let mut append = |(id, email_id, from, to_json, send_at, undo_status): (
+        let mut append = |(
+            id,
+            email_id,
+            from,
+            to_json,
+            send_at,
+            undo_status,
+            identity,
+            thread,
+            parameters,
+            hold_reason,
+        ): (
             String,
             _,
             _,
             String,
             _,
             _,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
         )|
          -> Result<()> {
             let to_addrs: Vec<String> = serde_json::from_str(&to_json).unwrap_or_default();
@@ -415,7 +466,12 @@ pub async fn get(db: &Db, account_id: i32, args: serde_json::Value) -> Result<se
                 .map(|email| serde_json::json!({"email": email}))
                 .collect();
             let delivery_status = delivery_status(&tx, &id)?;
-            results.push(serde_json::json!({
+            let delivery_status = if undo_status == "pending" {
+                serde_json::json!(delivery_status.unwrap_or_default())
+            } else {
+                serde_json::json!(delivery_status)
+            };
+            let mut item = serde_json::json!({
                 "id": id,
                 "emailId": email_id,
                 "envelope": {
@@ -425,14 +481,25 @@ pub async fn get(db: &Db, account_id: i32, args: serde_json::Value) -> Result<se
                 "sendAt": send_at,
                 "undoStatus": undo_status,
                 "deliveryStatus": delivery_status,
-            }));
+            });
+            if let Some(parameters) = parameters {
+                item["identityId"] = serde_json::json!(identity);
+                item["threadId"] = serde_json::json!(thread);
+                item["envelope"]["mailFrom"]["parameters"] = serde_json::from_str(&parameters)?;
+                if let Some(reason) = hold_reason {
+                    item["holdReason"] = reason.into();
+                }
+            }
+            results.push(item);
             Ok(())
         };
 
         if let Some(ids) = ids {
             let mut stmt = tx.prepare(
-                "SELECT id, email_id, envelope_from, envelope_to, send_at, undo_status \
-                 FROM email_submissions WHERE id = ?1 AND account_id = ?2",
+                "SELECT s.id, s.email_id, s.envelope_from, s.envelope_to, s.send_at, s.undo_status,
+                        s.identity_id,h.thread_id,h.parameters,h.hold_reason
+                 FROM email_submissions s LEFT JOIN scheduled_submissions h USING(id)
+                 WHERE s.id = ?1 AND s.account_id = ?2",
             )?;
             for id in ids {
                 if let Some(row) = stmt
@@ -446,8 +513,13 @@ pub async fn get(db: &Db, account_id: i32, args: serde_json::Value) -> Result<se
             }
         } else {
             let mut stmt = tx.prepare(
-                "SELECT id, email_id, envelope_from, envelope_to, send_at, undo_status \
-                 FROM email_submissions WHERE account_id = ?1 ORDER BY created_at DESC LIMIT 100",
+                "SELECT s.id, s.email_id, s.envelope_from, s.envelope_to, s.send_at, s.undo_status,
+                        s.identity_id,h.thread_id,h.parameters,h.hold_reason
+                 FROM email_submissions s LEFT JOIN scheduled_submissions h USING(id)
+                 WHERE s.account_id = ?1 AND (s.undo_status='pending' OR s.id IN (
+                    SELECT id FROM email_submissions WHERE account_id=?1
+                    ORDER BY created_at DESC LIMIT 100
+                 )) ORDER BY s.created_at DESC",
             )?;
             for row in stmt.query_map([account_id], read_row)? {
                 append(row?)?;

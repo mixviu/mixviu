@@ -1,0 +1,320 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+
+fn initialise()
+  $home = env("XDG_STATE_HOME", env("HOME") .. "/.local/state")
+  $dir = $home .. "/mix/remoted"
+  $path = $dir .. "/sites.db"
+  $db = nil
+  try
+    remote_private_storage($path, true)
+    $db = sqlopen($path, "rw")
+    sqlexec($db, "CREATE TABLE IF NOT EXISTS sites (id TEXT PRIMARY KEY, record TEXT NOT NULL)")
+    remote_private_storage($path, false)
+  catch $message, $error
+    if $db != nil then sqlclose($db) end
+    raise("STORAGE_UNSAFE", "STORAGE_UNSAFE: Remote storage could not be opened privately.")
+  end
+  $sites = {}
+  for $row in sqlexec($db, "SELECT id, record FROM sites")
+    $sites[$row.id] = json_parse($row.record)
+  end
+  return {
+    dir: $dir, db: $db, sites: $sites, run: uuid(), last_id: 0,
+    seq: 0, action_seq: 0, dropped_actions: 0, node: hostname(),
+    ops: {}, completed: [], jobs: {}, receipts: {}, receipt_ops: {}, receipt_limit: 20000, sessions: {},
+    questions: {}, pages: {}, refusals: {}, publish: remote_event_stream()
+  }
+end
+
+fn record($state, $op, $kind)
+  try
+    remote_history_store($state.dir .. "/history", "append", {
+      node: $state.node, kind: $kind, ref: $op.op_id, data: {
+        site_id: $op.site_id, op_id: $op.op_id, action: $op.action,
+        bytes: nil, code: $op.error_code
+      }
+    })
+    return true
+  catch $message, $error
+    return false
+  end
+end
+
+fn checked_record($state, $op, $kind, $required)
+  $saved = record($state, $op, $kind)
+  if $required and not $saved then
+    raise("HISTORY_DEGRADED", "Remote history storage is unavailable.")
+  end
+  return $saved
+end
+
+fn phase($state, $op, $kind, $required = false)
+  $saved = true
+  if not contains(["list", "stat"], $op.action) then
+    $saved = checked_record($state, $op, if $kind == "started" then "start" else $kind end, $required)
+  end
+  $state.seq = $state.seq + 1
+  $op.seq = to_string($state.seq)
+  $state.ops[$op.op_id] = $op
+  if $saved and $state.publish then
+    try
+      publish("remote.op", json_encode({
+        v: 1, run: $state.run, seq: $op.seq, op_id: $op.op_id, item_id: nil,
+        site_id: $op.site_id, attempt: nil, pane_generation: $op.pane_generation,
+        kind: $kind, bytes: nil, total: nil, rate_bps: nil, eta_s: nil,
+        error_code: $op.error_code
+      }), {retain: false})
+    catch $message
+      -- Ticket status and durable history remain available across a Bus gap.
+    end
+  end
+  return $state
+end
+
+fn executed($state, $action)
+  $state.action_seq = $state.action_seq + 1
+  $rc = 10
+  try
+    $rc = publish("remote.action.executed", json_encode({
+      v: 2, run: $state.run, seq: $state.action_seq, at_ms: floor(time() * 1000),
+      id: $action, origin: "bus", params: {}, result: {}, dropped: $state.dropped_actions
+    }), {retain: false})
+  catch $message
+    -- The next event reports the drop.
+  end
+  $state.dropped_actions = if $rc == 0 then 0 else $state.dropped_actions + 1 end
+  return $state
+end
+
+fn ticket($op)
+  return {op_id: $op.op_id, run: $op.run, pane_generation: $op.pane_generation}
+end
+
+fn status_body($op)
+  return merge(ticket($op), {state: $op.state, result: $op.result, error_code: $op.error_code, seq: $op.seq})
+end
+
+fn lookup_op($state, $id)
+  $op = $state.ops[$id]
+  if $op != nil then return $op end
+  $prefix = $state.run .. "."
+  if starts_with($id, $prefix) then
+    $ordinal = substr($id, len($prefix))
+    if re_match($ordinal, "^[1-9][0-9]{0,14}$") and to_number($ordinal) <= $state.last_id then
+      raise("NO_RESULT", "The operation result has expired.")
+    end
+  end
+  raise("NOT_FOUND", "Unknown operation ticket.")
+end
+
+fn new_op($state, $action, $site_id, $pane, $session, $must_log)
+  $state.last_id = $state.last_id + 1
+  $op = {
+    op_id: $state.run .. "." .. to_string($state.last_id), run: $state.run,
+    pane_generation: $pane, action: $action, site_id: $site_id, session_id: $session,
+    state: "accepted", result: nil, error_code: nil, seq: nil
+  }
+  $state = phase($state, $op, "accepted", $must_log)
+  return {state: $state, op: $op}
+end
+
+fn prune_completed($state)
+  $keep = []
+  $now = monotonic()
+  for $item in $state.completed
+    if $now < $item.until then
+      push($keep, $item)
+    else
+      $state.ops = delete($state.ops, $item.id)
+    end
+  end
+  if len($keep) > 1000 then
+    $state.ops = delete($state.ops, $keep[0].id)
+    $keep = slice($keep, 1)
+  end
+  $state.completed = $keep
+  return $state
+end
+
+fn finish($state, $op, $body, $error = nil)
+  $op.state = if $error == nil then "done" elif $error == "CANCELLED" then "cancelled" else "failed" end
+  $op.result = $body
+  $op.error_code = $error
+  $kind = if $error == nil then "finished" elif $error == "CANCELLED" then "cancelled" else "failed" end
+  $state = phase($state, $op, $kind)
+  $until = monotonic() + 600
+  $state.ops[$op.op_id].receipt_until = $until
+  $requests = $state.receipt_ops[$op.op_id]
+  if $requests != nil then
+    for $request in $requests
+      $state.receipts[$request].until = $until
+    end
+    $state.receipt_ops = delete($state.receipt_ops, $op.op_id)
+  end
+  $completed = $state.completed
+  push($completed, {id: $op.op_id, until: $until})
+  $state.completed = $completed
+  return prune_completed($state)
+end
+
+fn reserve_receipt($state)
+  if len(keys($state.receipts)) < $state.receipt_limit then return $state end
+  $now = monotonic()
+  $oldest = nil
+  $until = $now
+  for $id in keys($state.receipts)
+    $expiry = $state.receipts[$id].until
+    if $expiry != nil and $expiry <= $until then
+      $oldest = $id
+      $until = $expiry
+    end
+  end
+  if $oldest == nil then raise("BUSY", "The request receipt limit is reached.") end
+  $state.receipts = delete($state.receipts, $oldest)
+  return $state
+end
+
+fn save_receipt($state, $request, $op_id, $receipt)
+  $receipt.op_id = $op_id
+  $receipt.until = $state.ops[$op_id].receipt_until
+  if $receipt.until == nil then
+    $requests = $state.receipt_ops[$op_id] ?? []
+    push($requests, $request)
+    $state.receipt_ops[$op_id] = $requests
+  end
+  $state.receipts[$request] = $receipt
+  return $state
+end
+
+fn begin_io($state, $op, $request, $extra)
+  $op.state = "running"
+  $state = phase($state, $op, "started")
+  try
+    $handle = remote_submit($request)
+    $state.jobs[$handle] = merge($extra, {op_id: $op.op_id})
+  catch $message, $error
+    $code = if $error.code == "WORKER_LIMIT" then "BUSY" else "WORKER_DIED" end
+    $state = finish($state, $op, nil, $code)
+  end
+  return $state
+end
+
+fn save_site($state, $site)
+  sqlexec($state.db, "INSERT INTO sites (id, record) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET record=excluded.record",
+    [$site.site_id, json_encode($site)])
+  $state.sites[$site.site_id] = $site
+  return $state
+end
+
+fn site_record($state, $site_id, $rev)
+  $site = $state.sites[$site_id]
+  if $site == nil then raise("NOT_FOUND", "Unknown site.") end
+  if $rev != nil and $site.rev != $rev then raise("STALE", "The site revision changed.") end
+  return $site
+end
+
+fn public_site($site)
+  return {
+    site_id: $site.site_id, rev: $site.rev, label: $site.label, scheme: $site.scheme,
+    host: $site.host, port: $site.port, user: $site.user, start: $site.start, trust_ref: $site.trust_ref
+  }
+end
+
+fn list_sites($state, $params, $caller)
+  $cursor = $params.cursor
+  $now = monotonic()
+  if $cursor == nil then
+    $ids = sort(keys($state.sites))
+    $rows = map($ids, fn($id) = public_site($state.sites[$id]))
+  else
+    $snapshot = $state.pages[$cursor]
+    if $snapshot == nil or $snapshot.until <= $now or $snapshot.caller != $caller then
+      raise("CURSOR_EXPIRED", "The site page expired.")
+    end
+    $rows = $snapshot.rows
+    $state.pages = delete($state.pages, $cursor)
+  end
+  $page = []
+  $bytes = 512
+  for $row in slice($rows, 0, $params.limit)
+    $bytes = $bytes + byte_length(json_encode($row)) + 1
+    if $bytes > 262144 then break end
+    push($page, $row)
+  end
+  $next = nil
+  if len($rows) > len($page) then
+    if len(keys($state.pages)) >= 16 then raise("BUSY", "Too many site snapshots.") end
+    $next = uuid()
+    $state.pages[$next] = {rows: slice($rows, len($page)), caller: $caller, until: $now + 60}
+  end
+  return {state: $state, body: {sites: $page, next: $next}}
+end
+
+fn detach($state, $session)
+  $state.sessions = delete($state.sessions, $session)
+  for $op_id in keys($state.ops)
+    $op = $state.ops[$op_id]
+    if $op.session_id == $session and contains(["accepted", "running", "waiting"], $op.state) and $op.action != "disconnect" then
+      if $op.challenge_id != nil then $state = drop_question($state, $op.challenge_id) end
+      $state = finish($state, $op, nil, "CANCELLED")
+    end
+  end
+  return $state
+end
+
+fn fire_close($session)
+  remote_drop_session($session)
+end
+
+fn drop_question($state, $id)
+  remote_drop_challenge($id)
+  $state.questions = delete($state.questions, $id)
+  return $state
+end
+
+fn retire_site($state, $site_id, $keep_op = nil)
+  for $session in keys($state.sessions)
+    if $state.sessions[$session].site_id == $site_id then
+      $state = detach($state, $session)
+      fire_close($session)
+    end
+  end
+  for $id in keys($state.questions)
+    if $state.questions[$id].site_id == $site_id then
+      $state = drop_question($state, $id)
+    end
+  end
+  for $op in values($state.ops)
+    if ($op.action == "connect" and $op.site_id == $site_id and $op.op_id != $keep_op
+      and contains(["accepted", "running", "waiting"], $op.state)) then
+      $state = finish($state, $op, nil, "STALE")
+    end
+  end
+  return $state
+end
+
+fn expire($state)
+  $now = monotonic()
+  $state = prune_completed($state)
+  for $cursor in keys($state.pages)
+    if $state.pages[$cursor].until <= $now then $state.pages = delete($state.pages, $cursor) end
+  end
+  for $id in keys($state.questions)
+    $question = $state.questions[$id]
+    if $question.until <= $now and not $question.consuming then
+      $state = drop_question($state, $id)
+      $op = $state.ops[$question.op_id]
+      if $op == nil or $op.state != "waiting" then continue end
+      record($state, $op, "expired")
+      if $question.kind == "trust_replace" then
+        $state = finish($state, $op, {session_id: nil, review: {challenge_id: $id, decision: "expired", site_rev: $question.rev}})
+      else
+        $state = finish($state, $op, nil, "TRUST_REQUIRED")
+      end
+    end
+  end
+  for $session in remote_reap()
+    $state = detach($state, $session)
+  end
+  return $state
+end

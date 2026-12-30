@@ -395,8 +395,11 @@ try
   end
   check("the fake settingsd answers", $up)
   remove($tmp .. "/fake.log")
-  $dl = start_daylight({MIX_SETTINGS_SERVICE: "fakesd"})
+  -- Without MIX_SETTINGS_INSTANCE it asks for the hostname, as settingsd serves
+  -- it, and not for the name of the Bus node, which is another one here.
+  $dl = start_daylight({MIX_SETTINGS_SERVICE: "fakesd", MIX_SETTINGS_INSTANCE: ""})
   check("beside a mirror daylight exits", exited($dl, 15))
+  check("the instance is the hostname by default", any(fake_log(), fn($l) = $l == "instance " .. hostname()))
   check("having asked settings.status and written nothing", contains(fake_log(), "status") and not any(fake_log(), fn($l) = starts_with($l, "apply")))
   check("and says why", contains(read_file($tmp .. "/daylight.log"), "runs only beside the authority"))
   $dl = nil

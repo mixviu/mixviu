@@ -299,7 +299,12 @@ fn payload(
 ) -> ControlReply {
     let previous = lp.state.seat.human_input_dispatch;
     lp.state.seat.human_input_dispatch = seat == SeatKind::Human;
+    // A multi-edge injection can fail after forwarding an initial modifier.
+    let before = lp.state.hover.last_press.clone();
     let reply = payload_inner(lp, seat, op, target_window);
+    if seat == SeatKind::Human && !matches!(reply, ControlReply::Body(_)) {
+        lp.state.hover.last_press = before;
+    }
     lp.state.seat.human_input_dispatch = previous;
     reply
 }

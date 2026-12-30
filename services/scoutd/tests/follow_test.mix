@@ -1,0 +1,23 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+$t = require("fixtures/case.mix")
+
+fn follow($ctx)
+  $before = $t.execute("scout.list").scouts
+  $t.check(deep_eq(map($before, fn($s) = $s.scout), ["mail", "old"]), "load existing definitions")
+  $bad = $t.apply_patch({"scouts.bad.title": "Incomplete"})
+  $t.check($bad.rc != 0 and contains(json_encode($bad.value), "scouts.bad"), "settings.apply rejects an incomplete Scout")
+  -- The next prefix publication can skip a global revision without a gap.
+  $t.change({"time.applet.show_seconds": true})
+  $t.change(merge($t.record("new"), {"scouts.mail.enabled": false, "scouts.mail.model": "other"}), ["scouts.old.*"])
+  for $i = 1 to 50
+    $after = $t.execute("scout.list").scouts
+    if $after[0].state == "paused" then break end
+    sleep(0.02)
+  end
+  $t.check(deep_eq(map($after, fn($s) = $s.scout), ["mail", "new"]) and $after[0].state == "paused" and
+    $after[0].unconfirmed and $after[1].state == "watching", "one publication adds, changes and removes")
+  $t.check($t.reads() == 1, "one settings.get in all")
+end
+
+$t.run_case(fn($ctx) follow($ctx) end)

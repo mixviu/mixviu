@@ -11,6 +11,9 @@ pub(super) struct Clock {
     due: i64,
     delay: u64,
     timer: Option<Arc<Notify>>,
+    lists: bool,
+    proposals: HashSet<(i32, String)>,
+    withdrawals: HashSet<(i32, String)>,
     routes: HashSet<Route>,
     repeat: HashSet<Route>,
 }
@@ -89,8 +92,37 @@ impl Home {
         for node in removed {
             self.online(&node);
         }
+        self.release_legacy(rule);
     }
 
+    pub(super) fn park_lists(&self, n: &str) -> bool {
+        let mut clocks = self.store.groups.peers.clocks.lock().unwrap();
+        if let Some(clock) = clocks.get_mut(n) {
+            clock.lists = true;
+            return true;
+        }
+        false
+    }
+    pub(super) fn park_withdrawal(&self, n: &str, account: i32, id: &str) -> bool {
+        let mut clocks = self.store.groups.peers.clocks.lock().unwrap();
+        if let Some(clock) = clocks.get_mut(n) {
+            clock.withdrawals.insert((account, id.into()));
+            return true;
+        }
+        false
+    }
+    pub(super) fn park_proposal(&self, n: &str, account: i32, id: &str) -> bool {
+        let mut clocks = self.store.groups.peers.clocks.lock().unwrap();
+        let rule = self.rule();
+        if !rule.unreadable && !rule.neighbours.contains(n) {
+            return false;
+        }
+        if let Some(clock) = clocks.get_mut(n) {
+            clock.proposals.insert((account, id.into()));
+            return true;
+        }
+        false
+    }
     pub(super) fn online(&self, node: &str) {
         let mut clock = self
             .store
@@ -104,12 +136,28 @@ impl Home {
         if let Some(timer) = clock.timer.take() {
             timer.notify_one();
         }
+        if self.greeting_pending(node) && self.rule().neighbours.contains(node) {
+            self.hello(node);
+        }
+        if clock.lists {
+            self.sync_work()
+        }
+        self.wake_proposals(clock.proposals);
+        for (account, id) in clock.withdrawals {
+            let home = self.clone();
+            tokio::task::spawn_blocking(move || {
+                let _ = home.withdraw_pending(account, &id);
+            });
+        }
         for route in clock.routes {
             self.signal(route, None);
         }
     }
 
     pub(super) fn hello(&self, node: &str) {
+        if !self.begin_hello(node) {
+            return;
+        }
         let home = self.clone();
         let node = node.to_owned();
         tokio::spawn(async move {
@@ -161,9 +209,18 @@ impl Home {
         let node = node.to_owned();
         let home = self.clone();
         tokio::spawn(async move {
+            let wait = Duration::from_secs(delay);
+            #[cfg(test)]
+            let wait = if std::env::var_os("MAILD_TEST_ROOT")
+                .is_some_and(|r| std::path::Path::new(&r).join("fast-clock").exists())
+            {
+                wait / 50
+            } else {
+                wait
+            };
             tokio::select! {
                 ()=cancel.notified()=>{},
-                ()=tokio::time::sleep(Duration::from_secs(delay))=>{}
+                ()=tokio::time::sleep(wait)=>{}
             }
             let permit = home.peer_slot(&node).await;
             if !home
@@ -179,7 +236,9 @@ impl Home {
             {
                 return;
             }
-            let answer = home.exchange(&node, "maild.peer.hello", json!({})).await;
+            let answer = home
+                .exchange(&node, "maild.peer.hello", json!({}), || Ok(true))
+                .await;
             drop(permit);
             let routes = {
                 let mut clocks = home.store.groups.peers.clocks.lock().unwrap();
@@ -194,7 +253,7 @@ impl Home {
                     return;
                 }
                 clock.timer = None;
-                if matches!(answer, Err("away" | "unreadable")) {
+                if answer.as_ref().is_err_and(|error| error.retry_clock()) {
                     Vec::new()
                 } else {
                     clock.routes.drain().collect()

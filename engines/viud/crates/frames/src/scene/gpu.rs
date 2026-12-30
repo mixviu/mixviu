@@ -1,19 +1,18 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
-//! The GPU context compositor-owned UI and capture render through, bound to the
-//! scene's GLES phase.
+//! The GPU context compositor-owned UI renders through, bound to the scene's
+//! GLES phase.
 //!
 //! wgpu runs on its GL backend over the renderer's OWN EGL context
 //! (`runtime.surface` `wgpu_context`). That context
 //! can only be wrapped while it is current, so the wgpu context — and the shared
-//! UI renderer, the capture registry and every world's UI registry built from
-//! it — is created here, on the compositor thread, the first time the scene has
-//! the renderer in hand. There is no separate device and no background thread.
+//! UI renderer and every world's UI registry built from it — is created here, on
+//! the compositor thread, the first time the scene has the renderer in hand.
+//! There is no separate device and no background thread.
 //!
 //! Every wgpu call needs the context current (an external GL adapter makes
 //! nothing current itself), so [`begin`] runs at the top of `scene::prepare` and
-//! [`end`] at the bottom; all UI rasterization and capture readback happen
-//! between them.
+//! [`end`] at the bottom; all UI rasterization happens between them.
 
 use std::sync::Arc;
 
@@ -39,7 +38,7 @@ pub fn begin(state: &mut Loop, renderer: &mut GlesRenderer) {
         );
     } else {
         build(state, renderer);
-        info!("wgpu-gl: context, capture registry and UI registries created");
+        info!("wgpu-gl: context and UI registries created");
     }
     // wgpu's vertex array, which `end` unbound last frame (graphics
     // `WgpuGlContext::acquire_gl_state`): without it every wgpu draw is refused.
@@ -89,14 +88,6 @@ fn build(state: &mut Loop, renderer: &mut GlesRenderer) {
         .inner
         .kernel
         .get_mut(&world::surface::system::base::UI_CONTEXT_MUT) = Some(ctx.clone());
-
-    // Capture registry — kernel driver data shared by every backend.
-    *state
-        .inner
-        .kernel
-        .get_mut(&world::driver::capture::base::CAPTURE_REGISTRY_MUT) = Some(
-        graphics::capture::registry::CaptureRegistry::new(ctx.clone()),
-    );
 
     // Every world's UI registry (each no-ops where its slot is absent — e.g. an
     // overlay world without SurfaceSystem). Covers the static worlds AND any
