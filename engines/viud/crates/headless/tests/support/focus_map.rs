@@ -355,4 +355,26 @@ map_test!(placement_focus_28_x11_transient, {
     assert_eq!(focus(), parent);
     let dialog = map(&mut f, "MapDialog", Some(parent));
     assert_eq!(focus(), dialog);
+
+    // X11 readmission, like a returning xdg buffer, retains placement.
+    conn.unmap_window(dialog).unwrap().check().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while f.app_row("MapDialog").is_some() {
+        assert!(Instant::now() < deadline, "dialog did not withdraw");
+        f.pump_for(15);
+    }
+    f.bus.call(
+        COMP,
+        "comp.window.focus",
+        target(&f.app_row("MapParent").unwrap()),
+    );
+    f.pump_for(100);
+    assert_eq!(focus(), parent);
+    f.type_key();
+    conn.map_window(dialog).unwrap().check().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while focus() != dialog {
+        assert!(Instant::now() < deadline, "remapped dialog missed focus");
+        f.pump_for(15);
+    }
 });
