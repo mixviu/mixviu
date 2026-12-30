@@ -136,7 +136,13 @@ async fn calendar_query_applies_position_to_list_person_and_window() {
         assert_eq!(page["total"], 51, "{args}");
     }
     let first = query_ready(&db, json!({"limit":50})).await;
-    let error = event_query(&db, 1, json!({"position":0,"cursor":first["cursor"]}))
+    for position in [serde_json::Value::Null, json!(0)] {
+        let page = query_ready(&db, json!({"position":position,"cursor":first["cursor"],"limit":50})).await;
+        assert_eq!(page["ids"], json!([last]));
+        assert_eq!(page["total"], 51);
+        assert_eq!(page["position"], 0);
+    }
+    let error = event_query(&db, 1, json!({"position":1,"cursor":first["cursor"]}))
         .await
         .unwrap_err();
     let error = error.downcast_ref::<JmapMethodError>().unwrap();

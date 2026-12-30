@@ -394,7 +394,8 @@ pub async fn event_query(
         calendar: calendar_id.map(|id| id.to_string()),
     };
     let cursor = args.get("cursor").filter(|value| !value.is_null());
-    if cursor.is_some() && args.get("position").is_some() {
+    let position = args.get("position").and_then(|v| v.as_u64()).unwrap_or(0);
+    if cursor.is_some() && position > 0 {
         return Err(JmapMethodError {
             error_type: "invalidArguments".into(),
             description: Some(
@@ -403,7 +404,6 @@ pub async fn event_query(
         }
         .into());
     }
-    let position = args.get("position").and_then(|v| v.as_u64()).unwrap_or(0);
     let cursor = cursor
         .map(|v| serde_json::from_value(v.clone()))
         .transpose()?;
