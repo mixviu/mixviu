@@ -142,7 +142,8 @@ pub fn drain_lifecycle(_loop: &mut Loop) {
             continue;
         }
         if let WindowLifecycleEvent::Activate(window, ActivationOrigin::Map) = &item {
-            if world::comp::initial_map_is_live(
+            if decor::window::focus_policy().follows
+                && world::comp::initial_map_is_live(
                     &_loop.inner.comp,
                     &_loop.inner.space_state().state,
                     window,
@@ -347,9 +348,6 @@ fn grant_map_focus(state: &mut Loop, window: &Window) -> bool {
     // No spin: the drain took the queue, this retry requests no redraw
     // and the press expires.
     if ident::surface(window).is_none() {
-        state
-            .inner
-            .request_activation(window.clone(), ActivationOrigin::Map);
         return false;
     }
     activate_window(state, window.clone());
