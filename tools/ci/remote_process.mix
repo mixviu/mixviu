@@ -1,0 +1,71 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Linux fixture processes are also covered by remote-fixture-supervise.
+
+fn spawn_fixture($argv, $stderr, $environment = nil)
+  -- Retain a pidfd for stop() and process_alive(). These scripts do not
+  -- consume proc.exited events, so the registry also guards exited children.
+  $opts = {die_with_parent: true, exit_event: true, stderr: {file: $stderr}}
+  if $environment != nil then
+    $opts.env = $environment
+    $opts.clear_env = true
+  end
+  return spawn($argv, $opts)
+end
+
+fn fresh_port()
+  $socket = tcp_listen("127.0.0.1", 0)
+  $port = tcp_local_addr($socket).port
+  tcp_close($socket)
+  return $port
+end
+
+fn wait_stopped($pid)
+  for $i = 1 to 50
+    if not process_alive($pid) then return true end
+    sleep(0.02)
+  end
+  return false
+end
+
+fn stop($pid)
+  if not process_alive($pid) then return end
+  if not kill($pid, 15) and process_alive($pid) then raise("FIXTURE", "could not terminate PID " .. $pid) end
+  if wait_stopped($pid) then return end
+  if not kill($pid, 9) and process_alive($pid) then raise("FIXTURE", "could not kill PID " .. $pid) end
+  if not wait_stopped($pid) then raise("FIXTURE", "PID " .. $pid .. " survived SIGKILL") end
+end
+
+fn stop_all($children)
+  $failures = []
+  for $pid in $children
+    try
+      stop($pid)
+    catch $error
+      push($failures, "PID " .. $pid .. ": " .. $error)
+    end
+  end
+  if len($failures) > 0 then raise("FIXTURE", join($failures, "\n")) end
+end
+
+fn log_text($path)
+  return if is_file($path) then read_file($path) else "" end
+end
+
+fn listen($argv, $stderr, $startup_log, $marker)
+  $pid = spawn_fixture($argv, $stderr)
+  $deadline = monotonic() + 15
+  while monotonic() < $deadline
+    if not process_alive($pid) then break end
+    if contains(log_text($startup_log), $marker) then return {pid: $pid} end
+    sleep(0.04)
+  end
+  stop($pid)
+  $diagnostic = log_text($stderr)
+  if $startup_log != $stderr then $diagnostic = $diagnostic .. "\n" .. log_text($startup_log) end
+  if contains(lower($diagnostic), "address already in use") then
+    return {diagnostic: $diagnostic}
+  end
+  raise("FIXTURE", "no startup marker '" .. $marker .. "':\n" .. $diagnostic)
+end
+
+{fresh_port: fresh_port, spawn_fixture: spawn_fixture, stop: stop, stop_all: stop_all, log_text: log_text, listen: listen}

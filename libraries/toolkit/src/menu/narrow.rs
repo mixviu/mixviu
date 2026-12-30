@@ -218,7 +218,7 @@ pub(super) fn show(
                             let response = ui.interact(
                                 rects[i],
                                 state_id(ctx).with(("narrow-row", i)),
-                                Sense::click(),
+                                crate::titlebar::sense(ui, Sense::click()),
                             );
                             let model = i
                                 .checked_sub(usize::from(back))

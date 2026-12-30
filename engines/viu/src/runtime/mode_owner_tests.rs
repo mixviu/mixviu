@@ -212,6 +212,55 @@ fn an_owner_that_takes_over_in_flight_applies_its_own_mode() {
 }
 
 #[test]
+fn a_shown_mode_is_saved_unless_that_choice_is_in_flight() {
+    // The bottom edge shows pinned on this display; docked is stored.
+    for (edge, mode, queued) in [
+        ("left", PanelMode::Pinned, 1),
+        ("bottom", PanelMode::Hidden, 1),
+        ("bottom", PanelMode::Pinned, 0),
+    ] {
+        let state = managed_state(false);
+        let mut state = state.lock().unwrap();
+        two_outputs(&mut state);
+        state
+            .panel("first", "bottom")
+            .apply(Duration::ZERO, PanelInput::Pin)
+            .unwrap();
+        assert_eq!(state.stored_mode("bottom"), Some(PanelMode::Docked));
+        state.mode_flight = Some(Flight {
+            choices: vec![(edge.into(), mode)],
+            revision: None,
+            incarnation: "first".into(),
+            deadline: Instant::now() + Duration::from_secs(3),
+        });
+        state.input_at("first", "bottom", PanelInput::Pin, Some(Source::human()));
+        assert_eq!(state.mode_writes.len(), queued, "{edge} {mode:?} in flight");
+    }
+}
+
+#[test]
+fn a_newer_choice_queued_in_flight_survives_both_replies() {
+    for (rc, reply) in [
+        (0, json!({"edge":"left","mode":"pinned","stored":true})),
+        (10, json!({"error_code":"SCENES_WRITE"})),
+    ] {
+        let mut state = scene_state();
+        mount_page(&mut state, "left");
+        state.input_at("first", "left", PanelInput::Pin, Some(Source::human()));
+        start_scene_write(&mut state).expect("first write");
+        state.input_at("first", "left", PanelInput::Dock, Some(Source::human()));
+        assert_eq!(finish_scene_write(&mut state, rc, &reply), rc == 0);
+        assert_eq!(
+            state.panel("first", "left").snapshot().mode,
+            PanelMode::Docked,
+            "after rc {rc}"
+        );
+        let (_, args) = start_scene_write(&mut state).expect("newer write");
+        assert_eq!(args["mode"], "docked");
+    }
+}
+
+#[test]
 fn a_refused_scene_write_leaves_the_other_display_alone() {
     let mut state = scene_state();
     mount_page(&mut state, "left");

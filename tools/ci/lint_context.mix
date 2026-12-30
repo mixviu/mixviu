@@ -16,23 +16,38 @@ fn vocabulary($mix)
       if not contains($installed, $m.groups[0]) then push($native, $m.groups[0]) end
     end
   end
-  return {host: sort(unique($host)), native: sort(unique($native))}
+  -- The remote service registers its own functions for its scripts alone.
+  $remote = []
+  $source = "libraries/mix-shell/src/remote_service.rs"
+  if is_file($source) then
+    -- Both registration forms open with the name: register("x", f) and ("x", f).
+    for $m in re_find(read_file($source), '\(\s*"(remote_[a-z_]+)",')
+      push($remote, $m.groups[0])
+    end
+    if len($remote) == 0 then raise("LINT_CONTEXT", "no remote registrations found") end
+  end
+  return {host: sort(unique($host)), native: sort(unique($native)), remote: sort(unique($remote))}
 end
 
-fn report($mix, $files)
+-- Which engine-registered names a file may call besides the builtins.
+-- $root is the tree the file belongs to; its path there decides.
+fn scope($file, $root)
+  if re_match(read_file($file), '(?m)^-- host: viu\r?$') then return "host" end
+  $path = if starts_with($file, $root .. "/") then substr($file, len($root) + 1) else $file end
+  if re_match($path, '^services/remoted/scripts/[^/]+[.]mix$') then return "remote" end
+  return ""
+end
+
+fn report($mix, $files, $root = cwd())
   $v = vocabulary($mix)
   $result = {diagnostics: []}
   -- CLI allowances apply to the entire invocation: partition by declared host.
-  for $host in [false, true]
-    $selected = []
-    for $file in $files
-      $header = re_match(read_file($file), '(?m)^-- host: viu\r?$')
-      if $header == $host then push($selected, $file) end
-    end
+  for $scope in ["", "host", "remote"]
+    $selected = filter($files, fn($f) = scope($f, $root) == $scope)
+    $local = if $scope == "" then [] else $v[$scope] end
     if len($selected) > 0 then
       $argv = [$mix, "lint", "--json"]
-      $names = if $host then concat($v.native, $v.host) else $v.native end
-      for $name in $names
+      for $name in concat($v.native, $local)
         push($argv, "--allow-function")
         push($argv, $name)
       end
@@ -41,7 +56,7 @@ fn report($mix, $files)
         raise("LINT_FAILED", $r.stderr)
       end
       $part = json_parse($r.stdout)
-      if $host then
+      if len($local) > 0 then
         -- Installed allowances also flow into ssh_mix. Recheck remote bodies
         -- without local host names so that boundary stays independent.
         $remote_argv = [$mix, "lint", "--json"]

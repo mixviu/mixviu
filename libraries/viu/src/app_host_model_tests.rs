@@ -661,6 +661,65 @@ end
     }
 }
 
+#[test]
+fn a_tick_says_whether_anyone_can_see_the_window() {
+    let mut bundle = review_bundle(
+        r#"
+$ctx=viu_context();$revision=1
+send "viu-local" "scenes.model" body={generation:$ctx.generation,revision:1,value:{label:"none"}}
+on viu.tick
+  $revision=$revision+1
+  send "viu-local" "scenes.model" body={generation:$ctx.generation,revision:$revision,value:{label:if $event.args.hidden then "hidden" else "seen" end}}
+end
+"#,
+    );
+    bundle.manifest.tick_ms = Some(100);
+    let mut host = create(bundle, Arc::new(|| {}));
+    let ctx = egui::Context::default();
+    let until = |host: &mut Host, label: &str| {
+        let end = Instant::now() + Duration::from_secs(5);
+        while host.view.model()["label"] != label {
+            host.pump(&ctx);
+            assert!(Instant::now() < end, "never {label}: {}", host.error);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    // Nothing has said that the window is hidden, so it counts as seen.
+    until(&mut host, "seen");
+    let hide = |hidden| {
+        let root = egui::ViewportId::ROOT;
+        ctx.data_mut(|d| toolkit::decorations::set_window_hidden(d, root, hidden));
+    };
+    hide(true);
+    until(&mut host, "hidden");
+    // Shown again, it is told at once, not when the next tick is due.
+    host.tick = Some(Duration::from_secs(60));
+    host.next_tick = Instant::now() + Duration::from_secs(60);
+    // Also when the application had nothing left to do and its ticks rest.
+    host.tick_rests = true;
+    hide(false);
+    until(&mut host, "seen");
+    // Also when its ticks rested before the window was hidden, so that no
+    // tick and no pass ever saw it hidden.
+    settle(&mut host, &ctx);
+    host.tick_rests = true;
+    let revision = host.model_revision;
+    for _ in 0..20 {
+        host.pump(&ctx);
+    }
+    assert_eq!(host.model_revision, revision, "the ticks rest");
+    hide(true);
+    for _ in 0..20 {
+        host.pump(&ctx);
+    }
+    assert_eq!(host.model_revision, revision, "hiding ends no rest");
+    hide(false);
+    host.pump(&ctx);
+    assert!(!host.tick_rests, "shown again");
+    settle(&mut host, &ctx);
+    assert_ne!(host.model_revision, revision, "a tick at once");
+}
+
 fn settle(host: &mut Host, ctx: &egui::Context) {
     let end = Instant::now() + Duration::from_secs(5);
     loop {

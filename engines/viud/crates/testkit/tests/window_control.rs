@@ -658,6 +658,7 @@ fn a_destroyed_window_takes_its_placement_and_float_geometry_with_it() {
         location: Point::from((10, 20)),
         size: Size::from((64, 48)),
         output: "test".into(),
+        usable: None,
     };
     h.wire.inner.comp.save_float_geometry(id, restore.clone());
     let window = h.wire.inner.space.state.elements().next().unwrap().clone();

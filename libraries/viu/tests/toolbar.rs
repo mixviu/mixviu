@@ -34,6 +34,107 @@ citizen: toolbar
 }
 
 #[test]
+fn title_band_tab_order_preserves_pointer_and_menu_commands() {
+    use egui::{Event, Key, Modifiers};
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    let source = r#"---
+scene: 1
+name: title-band
+citizen: toolbar
+---
+```mix
+{root:{widget:"dock",children:["band","content"],placements:{band:{edge:"top",size:38},content:{edge:"fill"}}},
+band:{widget:"band",children:["menu","title-actions"],groups:{
+  menu:{preferred:300,minimum:300,align:"left",order:0},
+  "title-actions":{preferred:120,minimum:120,align:"right",order:1}}},
+menu:{widget:"control",on_intent:"probe.menu",definition:{id:"menu",kind:"menubar",label:"",properties:{style:"gold",header_icon:"monitor"},initial:[
+  {id:"file",label:"File",enabled:true,children:[{id:"file.open",label:"Open",enabled:true}]},
+  {id:"view",label:"View",enabled:true,children:[{id:"view.refresh",label:"Refresh",enabled:true}]}]}},
+"title-actions":{widget:"control",on_intent:"probe.icon",definition:{id:"title-actions",kind:"command-bar",label:"",properties:{style:"gold"},initial:[
+  {id:"sidebar",label:"Title sidebar",enabled:true,icon:"panel-left"},
+  {id:"search",label:"Title search",enabled:true,icon:"search"}]}},
+content:{widget:"control",definition:{id:"content",kind:"command-bar",label:"",properties:{style:"gold"},initial:[
+  {id:"first",label:"Content first",enabled:true,icon:"panel-left"},
+  {id:"second",label:"Content second",enabled:true,icon:"panel-right"}]}}}
+```
+"#;
+
+    for client in [true, false] {
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1040.0, 160.0))
+            .with_context_setup(move |ctx| {
+                viu::appearance::install(ctx);
+                ctx.data_mut(|d| d.insert_temp(egui::Id::unique("viu-window-client"), client));
+            })
+            .build_ui_state(
+                |ui, (view, events): &mut (viu::view::SceneView, Vec<viu::view::Event>)| {
+                    events.extend(view.show(ui));
+                },
+                (viu::view::SceneView::new(source).unwrap(), Vec::new()),
+            );
+        h.run();
+        let mut expected = vec!["Content first", "Content second"];
+        if client {
+            h.get_by_label("Window menu");
+        } else {
+            expected.extend(["File", "View", "Title sidebar", "Title search"]);
+        }
+
+        if client {
+            h.get_by_label("Title sidebar").click();
+            h.run();
+            assert!(h.state().1.iter().any(|event| {
+                event.command == "probe.icon" && event.body["value"]["command"] == "sidebar"
+            }));
+            h.event(Event::ModifiersChanged(Modifiers::ALT));
+            h.run_steps(1);
+            h.event(Event::ModifiersChanged(Modifiers::NONE));
+            h.run();
+            assert_eq!(toolkit::menu::current(&h.ctx).unwrap().menu, "File");
+            for modifiers in [Modifiers::NONE, Modifiers::SHIFT] {
+                for _ in 0..8 {
+                    h.key_press_modifiers(modifiers, Key::Tab);
+                    h.run();
+                    assert!(!h.get_by_label("Open").is_focused(), "{modifiers:?}");
+                }
+            }
+            h.key_press(Key::ArrowRight);
+            h.run();
+            assert_eq!(toolkit::menu::current(&h.ctx).unwrap().menu, "View");
+            h.key_press(Key::ArrowDown);
+            h.run();
+            h.key_press(Key::Enter);
+            h.run();
+            assert!(h.state().1.iter().any(|event| {
+                event.command == "probe.menu" && event.body["value"]["command"] == "view.refresh"
+            }));
+            assert!(!toolkit::menu::is_open(&h.ctx));
+        }
+
+        for modifiers in [Modifiers::NONE, Modifiers::SHIFT] {
+            let mut seen = std::collections::BTreeSet::new();
+            for _ in 0..16 {
+                h.key_press_modifiers(modifiers, Key::Tab);
+                h.run();
+                if h.ctx.memory(|m| m.focused()).is_some() {
+                    let focused = expected
+                        .iter()
+                        .copied()
+                        .find(|label| h.get_by_label(label).is_focused());
+                    seen.insert(focused);
+                }
+            }
+            assert_eq!(
+                seen,
+                expected.iter().copied().map(Some).collect(),
+                "client={client}, modifiers={modifiers:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn toolbar_reserves_end_actions_and_omits_whole_optional_groups() {
     let source = r#"---
 scene: 1
@@ -203,5 +304,73 @@ fn gold_bars_preserve_authored_item_order() {
             "reverse" => assert!(first.left() > second.right()),
             _ => assert!(first.right() < second.left()),
         }
+    }
+}
+
+#[test]
+fn a_title_band_gives_text_buttons_the_width_they_are_drawn_at() {
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    let source = r#"---
+scene: 1
+name: text-band
+citizen: toolbar
+---
+```mix
+{root:{widget:"dock",children:["band","content"],placements:{band:{edge:"top",size:38},content:{edge:"fill"}}},
+band:{widget:"band",children:["actions"],groups:{actions:{preferred:"content",minimum:"content.minimum",align:"right",shrink:1,order:0}}},
+actions:{widget:"control",on_intent:"probe.action",definition:{id:"actions",kind:"command-bar",label:"",properties:{style:"gold"},initial:[
+  {id:"previous",label:"Previous",enabled:true},
+  {id:"next",label:"Next",enabled:true,icon:"search",primary:true},
+  {separator:true},
+  {id:"fit",label:"Fit",enabled:true},
+  {id:"actual",label:"1:1",enabled:true},
+  {id:"zoom.in",label:"In",enabled:true},
+  {id:"zoom.out",label:"Out",enabled:true},
+  {id:"search",label:"Search",enabled:true,icon:"search"},
+  {id:"fullscreen",label:"Fullscreen",enabled:true}]}},
+content:{widget:"text",text:"Content"}}
+```
+"#;
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1040.0, 160.0))
+        .with_context_setup(viu::appearance::install)
+        .build_ui_state(
+            |ui, (view, events): &mut (viu::view::SceneView, Vec<viu::view::Event>)| {
+                events.extend(view.show(ui));
+            },
+            (viu::view::SceneView::new(source).unwrap(), Vec::new()),
+        );
+    h.run();
+    for (label, id) in [
+        ("Previous", "previous"),
+        ("Next", "next"),
+        ("Fit", "fit"),
+        ("1:1", "actual"),
+        ("In", "zoom.in"),
+        ("Out", "zoom.out"),
+        ("Search", "search"),
+        ("Fullscreen", "fullscreen"),
+    ] {
+        h.state_mut().1.clear();
+        // At its left end: a button that loses just an edge still takes a
+        // click in its middle.
+        let pos = h.get_by_label(label).rect().left_center() + egui::vec2(3.0, 0.0);
+        h.event(egui::Event::PointerMoved(pos));
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.run();
+        }
+        assert!(
+            h.state().1.iter().any(|event| {
+                event.command == "probe.action" && event.body["value"]["command"] == id
+            }),
+            "{label} is cut off"
+        );
     }
 }
