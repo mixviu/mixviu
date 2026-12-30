@@ -112,10 +112,7 @@ end
             let model = complete(&runtime, &rx).model.unwrap();
             let returned = started.elapsed();
             assert_eq!(
-                model["values"]["emails"]["rows"]
-                    .as_array()
-                    .unwrap()
-                    .len(),
+                model["values"]["emails"]["rows"].as_array().unwrap().len(),
                 size
             );
             view.apply_model(model).unwrap();
@@ -135,7 +132,9 @@ end
                 started.elapsed().as_secs_f64() * 1000.0,
             ));
         }
-        println!("EMAIL_{size}_MS (email model, page to frame, changed model apply, changed row to frame): {timings:?}");
+        println!(
+            "EMAIL_{size}_MS (email model, page to frame, changed model apply, changed row to frame): {timings:?}"
+        );
     }
 }
 
