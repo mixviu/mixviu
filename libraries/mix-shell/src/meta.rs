@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 use std::env;
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::net::ToSocketAddrs;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -1254,6 +1254,7 @@ fn cmd_doctor(eval: &Evaluator, version: &str) -> i32 {
             println!("  — bus        not configured (no noded endpoint) — standalone mode");
         }
         BusProbe::Reachable => println!("  ✓ bus        reachable at {noded}"),
+        BusProbe::Busy => println!("  ⚠ bus        {noded} busy (socket queue full)"),
         BusProbe::Unreachable(why) => {
             println!(
                 "  ⚠ bus        {noded} unreachable ({why}) — start noded, or ignore if standalone"
@@ -1291,7 +1292,64 @@ fn probe_writable_dir(dir: &Path) -> std::io::Result<()> {
 enum BusProbe {
     NotConfigured,
     Reachable,
+    Busy,
     Unreachable(String),
+}
+
+/// Connect without blocking the kernel when a Unix listener's queue is full.
+/// Return EAGAIN if the queue stays full for the duration of the probe.
+fn connect_unix_with_timeout(path: &Path, timeout: Duration) -> io::Result<UnixStream> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+
+    // SAFETY: an all-zero sockaddr_un is valid to initialise and fill in.
+    let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    let path = path.as_os_str().as_bytes();
+    if path.len() >= addr.sun_path.len() || path.contains(&0) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid Unix socket path",
+        ));
+    }
+    addr.sun_family = libc::AF_UNIX as _;
+    for (out, byte) in addr.sun_path.iter_mut().zip(path) {
+        *out = *byte as _;
+    }
+    // SAFETY: socket takes only integer arguments and returns a new fd on success.
+    let raw = unsafe {
+        libc::socket(
+            libc::AF_UNIX,
+            libc::SOCK_STREAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK,
+            0,
+        )
+    };
+    if raw < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: raw is a newly opened, uniquely owned fd.
+    let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+    let start = Instant::now();
+    loop {
+        // SAFETY: fd is live and addr is initialised for the full supplied length.
+        let result = unsafe {
+            libc::connect(
+                fd.as_raw_fd(),
+                (&addr as *const libc::sockaddr_un).cast(),
+                std::mem::size_of_val(&addr) as _,
+            )
+        };
+        if result == 0 {
+            return Ok(UnixStream::from(fd));
+        }
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() != Some(libc::EAGAIN) {
+            return Err(error);
+        }
+        thread::sleep(Duration::from_millis(10).min(timeout.saturating_sub(start.elapsed())));
+        if start.elapsed() >= timeout {
+            return Err(error);
+        }
+    }
 }
 
 /// A bounded Bus reachability probe — never blocks the caller longer than
@@ -1301,7 +1359,7 @@ enum BusProbe {
 /// thread + `recv_timeout` is what actually guarantees the ceiling (a hung
 /// resolver just leaves the thread parked and we report a timeout). An IP:port
 /// url — the mesh's normal shape — never hits DNS and returns in well under the
-/// 300 ms connect bound.
+/// 200 ms connect bound.
 fn probe_bus(url: &str) -> BusProbe {
     use std::sync::mpsc;
     use std::time::Duration;
@@ -1327,11 +1385,13 @@ fn probe_bus_blocking(url: &str) -> BusProbe {
         .strip_prefix("unix:")
         .or_else(|| (url.starts_with('/') || url.starts_with("./")).then_some(url))
     {
-        if !Path::new(path).exists() {
+        let path = Path::new(path);
+        if !path.exists() {
             return BusProbe::Unreachable("socket path does not exist".into());
         }
-        return match std::os::unix::net::UnixStream::connect(path) {
+        return match connect_unix_with_timeout(path, timeout) {
             Ok(_) => BusProbe::Reachable,
+            Err(e) if e.raw_os_error() == Some(libc::EAGAIN) => BusProbe::Busy,
             Err(e) => BusProbe::Unreachable(e.to_string()),
         };
     }
@@ -2247,29 +2307,32 @@ fn cmd_health(service: Option<&str>) {
         println!("No Bus services found (no socket directory)");
         return;
     };
+    write_health(&dir, service, io::stdout()).unwrap();
+}
 
+fn write_health(dir: &Path, service: Option<&str>, mut out: impl Write) -> io::Result<()> {
     if let Some(name) = service {
         // Check single service
-        check_service_health(&dir, name);
+        check_service_health(dir, name, &mut out)?;
     } else {
         // Check all services
-        let socks = list_sock_files(&dir);
+        let socks = list_sock_files(dir);
         if socks.is_empty() {
-            println!("No Bus services found");
-            return;
+            return writeln!(out, "No Bus services found");
         }
 
-        println!("Service health ({}):", dir.display());
+        writeln!(out, "Service health ({}):", dir.display())?;
         for entry in &socks {
             let name = entry.file_name().to_string_lossy().to_string();
             let service_name = name.trim_end_matches(".sock");
-            check_service_health(&dir, service_name);
+            check_service_health(dir, service_name, &mut out)?;
         }
     }
+    Ok(())
 }
 
 /// Check health of a single Bus service by attempting socket connection.
-fn check_service_health(dir: &std::path::Path, service: &str) {
+fn check_service_health(dir: &Path, service: &str, out: &mut impl Write) -> io::Result<()> {
     let sock_name = if service.ends_with(".sock") {
         service.to_string()
     } else {
@@ -2278,24 +2341,24 @@ fn check_service_health(dir: &std::path::Path, service: &str) {
     let path = dir.join(&sock_name);
 
     if !path.exists() {
-        println!("  {} \x1b[31m✗ not found\x1b[0m", service);
-        return;
+        return writeln!(out, "  {} \x1b[31m✗ not found\x1b[0m", service);
     }
 
-    // Try connecting with a timeout
-    let start = std::time::Instant::now();
-    match UnixStream::connect(&path) {
+    let start = Instant::now();
+    match connect_unix_with_timeout(&path, Duration::from_millis(500)) {
         Ok(_stream) => {
             let latency = start.elapsed();
-            println!(
+            writeln!(
+                out,
                 "  {} \x1b[32m✓ up\x1b[0m ({:.1}ms)",
                 service,
                 latency.as_secs_f64() * 1000.0
-            );
+            )
         }
-        Err(e) => {
-            println!("  {} \x1b[31m✗ down\x1b[0m ({})", service, e);
+        Err(e) if e.raw_os_error() == Some(libc::EAGAIN) => {
+            writeln!(out, "  {} \x1b[33m⚠ busy\x1b[0m (socket queue full)", service)
         }
+        Err(e) => writeln!(out, "  {} \x1b[31m✗ down\x1b[0m ({})", service, e),
     }
 }
 
@@ -3521,6 +3584,97 @@ fn which_command(name: &str) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod health_tests {
+    use super::*;
+    use std::os::unix::net::UnixListener;
+
+    fn within_test_limit<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = tx.send(work());
+        });
+        rx.recv_timeout(Duration::from_millis(900))
+            .expect("socket probe did not finish within the test limit")
+    }
+
+    fn fill_queue(path: PathBuf) -> Vec<UnixStream> {
+        within_test_limit(move || {
+            let mut queued = Vec::new();
+            loop {
+                match connect_unix_with_timeout(&path, Duration::ZERO) {
+                    Ok(stream) => queued.push(stream),
+                    Err(e) if e.raw_os_error() == Some(libc::EAGAIN) => return queued,
+                    Err(e) => panic!("filling the socket queue failed: {e}"),
+                }
+            }
+        })
+    }
+
+    fn health_output(dir: &Path, service: Option<&'static str>) -> String {
+        let dir = dir.to_path_buf();
+        within_test_limit(move || {
+            let mut out = Vec::new();
+            write_health(&dir, service, &mut out).unwrap();
+            String::from_utf8(out).unwrap()
+        })
+    }
+
+    #[test]
+    fn full_queue_is_reported_as_busy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("example.sock");
+        let _listener = UnixListener::bind(&path).unwrap();
+        let _queued = fill_queue(path);
+
+        let out = health_output(dir.path(), Some("example"));
+        assert_eq!(out, "  example \x1b[33m⚠ busy\x1b[0m (socket queue full)\n");
+    }
+
+    #[test]
+    fn services_after_a_busy_one_are_reported_up_and_down() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut listeners = std::collections::HashMap::new();
+        for name in ["one", "two", "three"] {
+            let path = dir.path().join(format!("{name}.sock"));
+            listeners.insert(path.clone(), UnixListener::bind(path).unwrap());
+        }
+        // Use the directory's enumeration order and keep its entries in place.
+        let sockets = list_sock_files(dir.path());
+        let busy = sockets[0].path();
+        let up = sockets[1].path();
+        let down = sockets[2].path();
+        let _queued = fill_queue(busy.clone());
+        drop(listeners.remove(&down).unwrap());
+
+        let out = health_output(dir.path(), None);
+        let mut lines = out.lines().skip(1);
+        for (path, status) in [
+            (busy, "\x1b[33m⚠ busy\x1b[0m (socket queue full)"),
+            (up, "\x1b[32m✓ up\x1b[0m ("),
+            (down, "\x1b[31m✗ down\x1b[0m ("),
+        ] {
+            let name = path.file_stem().unwrap().to_str().unwrap();
+            let expected = format!("  {name} {status}");
+            assert!(lines.next().unwrap().starts_with(&expected), "{out}");
+        }
+    }
+
+    #[test]
+    fn bus_probe_reports_a_full_queue_as_busy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bus.sock");
+        let _listener = UnixListener::bind(&path).unwrap();
+        let _queued = fill_queue(path.clone());
+        let url = format!("unix:{}", path.display());
+
+        assert!(matches!(
+            within_test_limit(move || probe_bus(&url)),
+            BusProbe::Busy
+        ));
+    }
 }
 
 #[cfg(test)]
