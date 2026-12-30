@@ -292,7 +292,7 @@ impl Provider for FakeProvider {
                     _ => return Err(ProviderError::TrustChanged),
                 };
                 if let Some(entry) = ssh.strict(options)? {
-                    session.identity.trust = Some(TrustBinding::KnownHosts(entry));
+                    session.identity.trust = options.map(|_| TrustBinding::KnownHosts(entry));
                     (None, None)
                 } else {
                     (
