@@ -496,8 +496,14 @@ async fn connect_receipt_lifetime(interleave: bool) {
 
     control(client, "hold", json!(true)).await;
     let answer = execute(client, "trust.answer", answer_args.clone()).await;
-    assert_eq!(execute(client, "connect", connect_args.clone()).await, connect);
-    assert_eq!(execute(client, "trust.answer", answer_args.clone()).await, answer);
+    assert_eq!(
+        execute(client, "connect", connect_args.clone()).await,
+        connect
+    );
+    assert_eq!(
+        execute(client, "trust.answer", answer_args.clone()).await,
+        answer
+    );
 
     let requests = [&connect_args["request_id"], &answer_args["request_id"]];
     for request in requests {
@@ -516,8 +522,14 @@ async fn connect_receipt_lifetime(interleave: bool) {
 
     control(client, "hold", json!(false)).await;
     assert_eq!(wait_op(client, &connect, false).await["state"], "done");
-    assert_eq!(execute(client, "connect", connect_args.clone()).await, connect);
-    assert_eq!(execute(client, "trust.answer", answer_args.clone()).await, answer);
+    assert_eq!(
+        execute(client, "connect", connect_args.clone()).await,
+        connect
+    );
+    assert_eq!(
+        execute(client, "trust.answer", answer_args.clone()).await,
+        answer
+    );
     let first = control(client, "receipt", requests[0].clone()).await;
     let second = control(client, "receipt", requests[1].clone()).await;
     assert_eq!(first["op_id"], connect["op_id"]);
@@ -532,8 +544,15 @@ async fn connect_receipt_lifetime(interleave: bool) {
         control(client, "age_receipt", request.clone()).await;
     }
     execute(client, "sites.add", site_args).await;
-    assert!(control(client, "receipt", requests[0].clone()).await.is_null());
-    assert_eq!(control(client, "receipt", requests[1].clone()).await["body"], answer);
+    assert!(
+        control(client, "receipt", requests[0].clone())
+            .await
+            .is_null()
+    );
+    assert_eq!(
+        control(client, "receipt", requests[1].clone()).await["body"],
+        answer
+    );
 }
 
 #[tokio::test]
