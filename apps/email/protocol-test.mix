@@ -144,8 +144,12 @@ for $run in ["call","chained"]
   -- Its own state is no news either, whichever was named last.
   $new=job($new,"three",$run);equal(deep_eq(job($new,"two",$run),$new),true)
   equal([$new.raw.state,deep_eq(job($new,"three",$run),$new),$reads],["two",true,2])
-  -- No answer: the old session stays, and the next answer tries again.
-  $document=nil;equal([job($old,"two",$run),job($old,"two",$run),$reads],[$old,$old,4])
+  -- No answer: the old session stays, and the next try is a minute later, not at every answer.
+  $document=nil;$held=job($old,"two",$run);$pause=$held.retry_at-monotonic()
+  equal([delete($held,"retry_at"),$pause>50 and $pause<=60,$reads],[$old,true,3])
+  $document=serve("two","a");equal([deep_eq(job($held,"two",$run),$held),$reads],[true,3])
+  $held.retry_at=monotonic()-1;$new=job($held,"two",$run)
+  equal([$new.raw.state,$new.retry_at,$reads],["two",nil,4])
   -- Another account behind the same sign-in is not taken over quietly.
   $document=serve("two","b");$new=job($old,"two",$run)
   equal([$new.account,$new.raw,deep_eq(job($new,"two",$run),$new),$reads],["a",$old.raw,true,5])

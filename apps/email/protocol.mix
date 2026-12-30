@@ -25,14 +25,16 @@ fn receipt($e,$s)
   $s=session($s)
   $state=($email_protocol_transport ?? {}).state
   if $state==nil or $email_protocol_transport.wrote==true or contains([$s.seen_state,($s.raw ?? {}).state],$state) then return $s end
+  if ($s.retry_at ?? 0)>monotonic() then return $s end
   try
     $fresh=opened($e,session_answer($e,$s.token),$s.token)
     -- Another account under the same sign-in needs a new connection, not a new session.
     if $fresh.account==$s.account then $s=$fresh end
     $s.seen_state=$state
   catch $ignored
-    -- The answer in hand still counts. The next one names the state again.
-    return $s
+    -- The answer in hand still counts. An answer after a minute's pause tries again, so a
+    -- session page that hangs does not hold up every read.
+    $s.retry_at=monotonic()+60
   end
   return $s
 end
