@@ -27,8 +27,9 @@ fn visible($r,$f)
   if len($f.directions)>0 and not contains($f.directions,$r.direction) then return false end
   return contains(lower($r.from.." "..$r.to.." "..($r.command ?? "")),lower($f.text))
 end
+fn visible_rows($rows,$f) return filter($rows,fn($r)=visible($r,$f)) end
 fn rows($s,$limit=2000)
-  $out=filter($s.rows,fn($r)=visible($r,$s.filter))
+  $out=visible_rows($s.rows,$s.filter)
   return slice($out,max(0,len($out)-$limit))
 end
 fn filter_edit($f,$a)
@@ -172,4 +173,8 @@ fn received($s,$f,$now,$id)
     $s=poison_reply($s,$f,$now)
   end
   return $s
+end
+-- Nothing left for a tick to do: the next message or click starts them again.
+fn rests($s)
+  return $s.connected and $s.subscription_id!=nil and $s.rate==0 and len($s.pending)==0 and len($s.unmatched_replies)==0 and not stop_warning($s)
 end
