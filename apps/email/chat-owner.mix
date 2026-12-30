@@ -255,24 +255,7 @@ fn push_chat_reconnected($account,$epoch)
     chat_owner_update({kind:"reconnect",account:$account,pane_only:true})
   end
 end
-fn push_chat_event($account,$epoch,$event)
-  global $chat_live
-  if $account!=$active then return end
-  $affected=require("item-kinds.mix").affected("chat",merge($event,{account:$account}))
-  if $affected==nil then return end
-  chat_live_scope($account,$epoch)
-  $pane=$chat_state.panes[$chat_state.active ?? ""] ?? {}
-  -- Also behind the Calendar or the New Chat form, or a line would be missing later.
-  if $pane.id!=nil and $owned_chat.key($pane.account,$pane.id)==$affected.open then
-    chat_owner_update(merge($event,{kind:"event",account:$account}))
-  end
-  if $owned_chat_view.availability($wire_sessions[$account]).people then people_read($account,time()) end
-  if ($wire_data[$account] ?? {}).one_list!=nil then return end
-  for $id in require("item-key.mix").ids($account,"chat",$affected.rows)
-    $chat_live.queued=$owned_chat_live.enqueue($chat_live.queued,merge($event,{chatId:$id}))
-  end
-  chat_live_ready()
-end
+include "chat-push-owner.mix"
 fn chat_live_ready()
   global $chat_live
   if ($chat_live.account!=$active or $chat_live.epoch!=$push.epoch or $chat_live.armed or $chat_live.running!=nil or

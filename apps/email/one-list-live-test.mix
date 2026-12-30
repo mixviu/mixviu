@@ -11,11 +11,13 @@ $wire_sessions.one.token="example-token"
 $stream_url=""
 fn push_session()=$wire_sessions.one
 fn push_entry()={id:"one",url:"https://example.com",user:"one@example.com"}
+-- lint: ignore MIX-W2313
 fn viu_http_stream($request)
   global $stream_url
   $stream_url=$request.url
   return "live"
 end
+-- lint: ignore MIX-W2313
 fn viu_http_stream_close($id)
 end
 fn latest_timer()

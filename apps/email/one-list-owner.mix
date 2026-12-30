@@ -8,6 +8,11 @@ $one_list_page=require("one-list-page.mix")
 $one_list_items=require("item-list.mix")
 $one_list_key=require("item-key.mix")
 
+fn wire_list_scope($args,$account,$purpose)
+  if $purpose=="query" and ($args.person!=nil or $args.cursor!=nil) then return $args end
+  $args.mailbox=$args.mailbox ?? ($wire_data[$account] ?? {}).box ?? (if $account==$active then $box else nil end)
+  return $args
+end
 fn wire_list_arguments($command,$args,$session,$data,$purpose)
   $args=delete($args,"_item_query")
   $inbox=$wire_chat_view.inbox($data.boxes ?? [])
@@ -19,12 +24,12 @@ fn wire_list_arguments($command,$args,$session,$data,$purpose)
   end
   $new_args=$args.person!=nil or $args.show!=nil or $args.sides!=nil or $args.text!=nil or $args.cursor!=nil
   $eligible=($command=="email.list" and $offer!=nil and contains(["date","receivedAt"],$args.sort ?? "receivedAt") and
-    ($args.offset ?? 0)==0 and (($inbox!=nil and $args.mailbox==$inbox) or ($args.mailbox==nil and $args.person!=nil)))
+    ($args.offset ?? 0)==0 and (($inbox!=nil and $args.mailbox==$inbox) or ($args.mailbox==nil and ($args.person!=nil or $args.cursor!=nil))))
   if $eligible then
     $people=if $data.person==nil then nil else $data.person_addresses ?? [$data.person] end
     $budget=if contains(["list","refresh-list"],$purpose) then max(1,floor($mail_settings.page_size/2)) else min($mail_settings.page_size,200) end
     if contains(["list","refresh-list"],$purpose) then $args.limit=min($args.limit ?? $budget,$budget) end
-    $query=$one_list_wire.question($args,$offer,$people,$data.chat_show,$budget)
+    $query=$one_list_wire.question($args,$offer,if $args.cursor==nil then $people else nil end,if $args.cursor==nil then $data.chat_show else nil end,$budget)
     return {args:merge($args,{_item_query:$query,_person_view:$data.person})}
   end
   if $new_args and $command=="email.list" and $purpose=="query" then
@@ -47,20 +52,29 @@ fn wire_list_arguments($command,$args,$session,$data,$purpose)
 end
 fn wire_store_list($account,$body,$ticket)
   global $wire_data
+  $open=$wire_data[$account].open_item
+  if $open!=nil and $body.one_list!=nil then
+    $key=$wire_data[$account].open_key
+    $fresh=$one_list_items.summary($account,$body.items,$key)
+    if $fresh!=nil and ($open.kind=="event" or $fresh.held!=nil) then $open=$fresh
+    else $open.list_now=$body.one_list.now end
+    $wire_data[$account].open_item=$open
+  end
   $wire_data[$account]=merge($wire_data[$account],{mixed:$body.mixed,items:$body.items,one_list:$body.one_list,
     one_list_base:$ticket,ahead_rolled:false,held_keys:one_list_held_keys($account,$body.items),one_clock:{mono:monotonic(),wall:time()}})
 end
 fn one_list_held_keys($account,$items)
   $held={}
   for $item in $items ?? []
-    if $item.held!=nil then $held[$one_list_key.make($account,"mail",$item.id)]=true end
+    if $item.kind=="mail" then $held[$one_list_key.make($account,"mail",$item.id)]=$item.held!=nil end
   end
   return $held
 end
 fn wire_store_query_items($account,$items)
   global $wire_data
-  $wire_data[$account].list_items=$items
-  $wire_data[$account].list_held_keys=one_list_held_keys($account,$items)
+  $details=if $items==nil then nil else slice(filter($items,fn($item)=$item.kind!="mail" or $item.held!=nil),0,$mail_settings.page_size) end
+  $wire_data[$account].list_items=$details
+  $wire_data[$account].list_held_keys=one_list_held_keys($account,slice($items ?? [],0,$mail_settings.page_size))
 end
 fn one_list_page_pending($account,$side)
   return any(values($wire_pending),fn($job)=$job.account==$account and $job.purpose=="item-page" and $job.args.item_side==$side and
@@ -93,6 +107,15 @@ fn one_list_toggle()
   if not $now and $data.ahead_rolled==true then wire_refresh_list($active) end
   return {rc:0,body:{}}
 end
+fn one_list_fill_ahead()
+  $data=$wire_data[$active] ?? {}
+  $body=$data.one_list ?? {}
+  $page=$body.ahead ?? {}
+  if $page.cursor==nil then return end
+  $room=$mail_settings.page_size-len(($body.past ?? {}).rows ?? [])
+  $wanted=if $data.ahead_expanded then $room else min(3,$room) end
+  if len($page.rows)<$wanted then one_list_more("ahead") end
+end
 fn one_list_page_completed($job,$answer)
   if $job.purpose!="item-page" then return false end
   global $wire_data,$wire_sessions,$rows,$mail_emails,$total,$offset,$revision,$status
@@ -117,5 +140,6 @@ fn one_list_page_completed($job,$answer)
     ahead_rolled:$data.ahead_rolled==true or $rolled,held_keys:one_list_held_keys($active,$body.items)})
   $mail_emails=$body.emails;$total=$body.total;$offset=0;$revision=$revision+1
   $rows=$one_list_items.rows($active,nil,gold_rows($mail_emails),fn($stamp)=compact_date($stamp),$body.items)
+  if $side=="ahead" then one_list_fill_ahead() end
   return true
 end

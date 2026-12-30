@@ -57,7 +57,7 @@ fn wire_schedule($command,$args,$event,$purpose,$target)
     if $entry==nil then return wire_refuse("UNKNOWN_ACCOUNT",if $id=="" or $id==nil then "No account is selected" else "No account "..to_string($id) end) end
     if $entry.enabled==false then return wire_refuse("NOT_CONNECTED","Not connected") end
     if $command!="email.account.connect" and $wire_sessions[$id]==nil then return wire_refuse("NOT_CONNECTED","Not connected") end
-    if $command=="email.list" then $args.mailbox=$args.mailbox ?? ($wire_data[$id] ?? {}).box ?? (if $id==$active then $box else nil end) end
+    if $command=="email.list" then $args=wire_list_scope($args,$id,$purpose) end
     if contains(["email.list","email.search"],$command) then
       $list=wire_list_arguments($command,$args,$wire_sessions[$id],$wire_data[$id] ?? {},$purpose)
       if $list.result!=nil then return $list.result end
@@ -528,7 +528,7 @@ fn wire_apply_completed($d)
     if $answer.body.mixed!=nil then
       $wire_data[$job.account].chat_ids=$wire_chat_view.remember($wire_data[$job.account].chat_ids ?? {},$job.account,$answer.body.mixed)
     end
-    if $job.command=="email.list" then wire_store_query_items($job.account,$answer.body.items) end
+    if $job.command=="email.list" and $job.purpose=="query" then wire_store_query_items($job.account,$answer.body.items) end
     if $answer.body.mailboxes!=nil and wire_boxes_arrived($job) then
       $before=$wire_data[$job.account].boxes ?? []
       $mailboxes=$answer.body.mailboxes

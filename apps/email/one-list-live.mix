@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- host: viu
 -- lint: globals active mode box wire_data wire_sessions wire_pending wire_list_targets wire_refresh_list
+-- lint: globals one_list_fill_ahead
 
 fn one_list_shown($account)
   $data=$wire_data[$account] ?? {}
@@ -82,7 +83,8 @@ fn one_list_after_first($job,$answer)
   global $wire_data
   if $job.args._item_query==nil or not contains(["list","refresh-list"],$job.purpose) or $job.account!=$active then return end
   $queued=($wire_data[$active] ?? {}).one_list_push ?? {}
-  if $queued.ticket!=$job.id then return end
-  $wire_data[$active].one_list_push=nil
-  if $answer.rc==0 and one_list_shown($active) and one_list_state_differs($answer.body.one_list.states,$queued.tokens) then wire_refresh_list($active) end
+  if $queued.ticket==$job.id then $wire_data[$active].one_list_push=nil end
+  if $answer.rc!=0 or not one_list_shown($active) then return end
+  if $queued.ticket==$job.id and one_list_state_differs($answer.body.one_list.states,$queued.tokens) then wire_refresh_list($active)
+  else one_list_fill_ahead() end
 end

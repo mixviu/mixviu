@@ -50,8 +50,9 @@ fn item_summary($account,$key)
 end
 fn item_is_held($account,$key)
   $data=$wire_data[$account] ?? {}
-  return (($data.held_keys ?? {})[$key]==true or ($data.list_held_keys ?? {})[$key]==true or
-    ($data.open_key==$key and ($data.open_item ?? {}).held!=nil))
+  $known=($data.held_keys ?? {})[$key] ?? ($data.list_held_keys ?? {})[$key]
+  if $known!=nil then return $known end
+  return $data.open_key==$key and ($data.open_item ?? {}).held!=nil
 end
 fn item_reader()
   $key=item_open_key()

@@ -31,6 +31,7 @@ fn apply($model,$data,$rows,$focus)
   $model.native_table.initial.total=($page.past ?? {}).total ?? 0
   $ahead=table($base,$above,$keys,$focus)
   $ahead.id="emails-ahead";$ahead.label="Ahead";$ahead.initial.key="emails-ahead"
+  $ahead.initial.columns=map($ahead.initial.columns,fn($column)=merge($column,{label:"",sortable:false}))
   $ahead.initial.total=($page.ahead ?? {}).total ?? 0
   $ahead.initial.empty=""
   $model.ahead_table=$ahead

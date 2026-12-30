@@ -21,13 +21,13 @@ fn surface_info()
   for $a in wire_accounts()
     $d=$wire_data[$a.id] ?? {};$open=$d.message ?? {}; $emails=$d.emails ?? []
     $a.mail={mailboxes:$d.boxes ?? [],selected:$d.box,emails:map($emails,fn($m)={id:$m.id,subject:$m.subject,from:address_display(($m.from ?? [])[0]),date:$m.date ?? $m.receivedAt,read:($m.keywords ?? {})["$seen"]==true,flagged:($m.keywords ?? {})["$flagged"]==true}),total:$d.total ?? 0,open:$open.id,reader:if $open.id==nil then nil else {format:if $reader_markdown then "markdown" else "plain" end,auto:$reader_auto,attachments_expanded:$attachments_expanded,attachments_inline:$attachments_inline,attachments:map($open.attachments ?? [],fn($p)={part:$p.partId,preview:preview_info($a.id,$open,$p)})} end,attachments:if $open.id==nil then nil else reader_attachments($a.id,$open) end,busy:any(values($wire_pending),fn($p)=$p.account==$a.id and contains(["list","refresh-list"],$p.purpose)),selection:{ids:if $a.id==$active then $mail_selection else [] end,count:if $a.id==$active then selection_count() else 0 end,all:$a.id==$active and $mail_everything},sort:$mail_sort.column,order:if $mail_sort.order=="ascending" then "asc" else "desc" end,page:floor(($d.offset ?? 0)/$mail_settings.page_size),page_size:$mail_settings.page_size}
-    $page=$item_list.public_page($a.id,{emails:$a.mail.emails,mixed:$d.mixed,items:$d.items})
+    $page=$item_list.public_page($a.id,{emails:$a.mail.emails,mixed:$d.mixed,items:$d.items,one_list:$d.one_list})
     $a.mail.emails=$page.emails;$a.mail.rows=$page.rows
     $a.mail.open_key=if $a.id==$active then item_open_key() else $d.open_key end
     $a.mail.selection.keys=$a.mail.selection.ids
     $a.mail.selection.ids=map($a.mail.selection.keys,fn($value)=item_legacy_id($value))
     if $d.person!=nil then $a.mail.person=$d.person end
-    if $chat_view.availability($wire_sessions[$a.id]).read then
+    if $chat_view.availability($wire_sessions[$a.id]).read or $d.one_list!=nil then
       $a.mail.chats=$page.chats ?? []
       $a.mail.show=$d.chat_show ?? "all"
       $a.mail.unread_chats=$d.unread_chats ?? 0
