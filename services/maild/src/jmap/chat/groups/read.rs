@@ -127,7 +127,7 @@ pub(in crate::jmap::chat) async fn lookup(
             for p in &people {
                 policy.load(&home, &p.email)?;
             }
-            check_set(&policy, &*home.conn()?, &people)
+            check_set(&policy, &*home.conn()?, &people, None)
         })();
         match check {
             Ok(())=>Ok(json!({"available":true,"chatId":null})),
