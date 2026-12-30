@@ -71,6 +71,67 @@ fn hover_panel(bus: &Bus, bottom: bool) {
     }
 }
 
+#[test]
+#[ignore = "requires the native compositor and private Bus fixtures"]
+fn press_on_sibling_layer_grants_the_opened_edge() {
+    assert!(inactive_fixture_available());
+    let bus = Bus::start("panel-sibling-focus");
+    let mut process = process::spawn_transitions("panel-sibling-focus", &bus.url);
+    let mut prior = Pattern::named(connect(&mut process), "focus-prior", false);
+    prior.wait_callback(0);
+    let mut bottom = Pattern::named(connect(&mut process), "focus-bottom", false);
+    let (button, role) = bottom.layer("viu-panel-bottom", Layer::Top, 0xff213243);
+    role.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+    button.commit();
+    bottom.roundtrip();
+    bus.ready();
+    activate_panel_fixture(&process);
+    let reporter = Reporter::named(&bus, "panel-sibling-reporter");
+    reporter.call(
+        &bus,
+        "comp.panel.mode",
+        json!({"output":"headless-0","edge":"bottom","surface":"viu-panel-bottom","mode":"docked"}),
+        0,
+    );
+    hover_panel(&bus, true);
+    let window = bus.window_for("focus-prior", &mut [&mut prior, &mut bottom]);
+    bus.call("comp.window.focus", place_args(&window, json!({"raise":false})));
+    pump_patterns(&mut [&mut prior, &mut bottom]);
+    assert_eq!(prior.state.keyboard_focus.as_ref(), Some(&prior.surface));
+    assert_eq!(bottom.state.pointer_focus.as_ref(), Some(&button));
+    let buttons = bottom.state.pointer_buttons;
+    bus.call(
+        "comp.input.pointer.button",
+        json!({"seat":"human","button":"left","action":"click"}),
+    );
+    bottom.roundtrip();
+    assert!(bottom.state.pointer_buttons > buttons);
+
+    let mut left = Pattern::named(connect(&mut process), "focus-left", false);
+    let (search, role) = left.layer("viu-panel-left", Layer::Top, 0xff213243);
+    role.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+    search.commit();
+    left.roundtrip();
+    reporter.call(
+        &bus,
+        "comp.panel.mode",
+        json!({"output":"headless-0","edge":"left","surface":"viu-panel-left","mode":"hidden"}),
+        0,
+    );
+    reporter.call(
+        &bus,
+        "comp.panel.focus",
+        json!({"output":"headless-0","edge":"left","surface":"viu-panel-left","acquire":true}),
+        0,
+    );
+    left.roundtrip();
+    assert_eq!(left.state.keyboard_focus.as_ref(), Some(&search));
+    let keys = left.state.keys;
+    bus.call("comp.input.key", json!({"seat":"human","key":"a"}));
+    left.roundtrip();
+    assert!(left.state.keys > keys);
+}
+
 fn activate_panel_fixture(process: &process::Process) {
     let control = process.control.as_ref().unwrap();
     control
