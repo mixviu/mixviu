@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 const PERSON: &str = "member@example.org";
 const RAW: &[u8] = b"From: member@example.org\r\nTo: owner@example.org\r\nSubject: Inbox message\r\n\r\nThe representative message body.\r\n";
 static PLANS: AtomicBool = AtomicBool::new(false);
+static SPARSE: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn page_plan(db: &Connection, source: &str, query: &str, values: &[(&str, &dyn ToSql)]) {
     if !PLANS.load(Ordering::Relaxed) {
@@ -26,6 +27,71 @@ pub(crate) fn page_plan(db: &Connection, source: &str, query: &str, values: &[(&
         .collect::<rusqlite::Result<Vec<_>>>()
         .unwrap();
     println!("ITEM_PLAN {source} {}", lines.join(" | "));
+    if SPARSE.load(Ordering::Relaxed) && source == "mail past" {
+        assert!(
+            !lines.iter().any(|step| step.contains("mail_items_by_time")),
+            "sparse Inbox page must avoid seeking the account-wide item index"
+        );
+    }
+}
+
+async fn sparse_inbox(db: &Db, root: &std::path::Path, now: i64) {
+    let store = Arc::new(SqliteMailStore::new(
+        Arc::new(mds::SqliteCasMds::open(root.join("sparse")).unwrap()), "example.org",
+    ));
+    let inbox = store.create_mailbox(1, "Inbox", None, ContainerAttrs {
+        special_use: Some("\\Inbox".into()), subscribed: false, extra: json!({}),
+    }).unwrap();
+    let elsewhere = store.create_mailbox(1, "Elsewhere", None, ContainerAttrs::default()).unwrap();
+    let blob = store.put_blob(RAW).unwrap();
+    store.mds().with_set_tx(&account_id_to_setid(1), |tx| {
+        let db = tx.tx();
+        let seed = || -> rusqlite::Result<()> {
+            db.execute(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<101000)
+                 INSERT INTO item(id,blob_hash,size_bytes,received_at)
+                 SELECT printf('%012x',i),?1,?2,?3-i FROM n",
+                params![mds::blob::hex(&blob), RAW.len() as i64, now],
+            )?;
+            db.execute(
+                "INSERT INTO membership(item_id,container_id,seq,change_seq,added_at)
+                 SELECT id,CASE WHEN ?3-received_at>100000 THEN ?1 ELSE ?2 END,
+                 ?3-received_at,?3-received_at,received_at FROM item",
+                params![inbox.0.to_string(), elsewhere.0.to_string(), now],
+            )?;
+            db.execute("INSERT INTO mail_search(item_id, subject)
+                         SELECT id,'rareword' FROM item WHERE ?1-received_at IN (10,100001,100500,101000)", [now])?;
+            db.execute_batch("ANALYZE")
+        };
+        seed().map_err(|e| mds::Error::Other(e.to_string()))
+    }).unwrap();
+    let first = json!({"sides":["past"],"show":["mail"],"limit":50});
+    let mut resume = first.clone();
+    for _ in 0..19 {
+        let reply = query(db, &store, 1, resume).await.unwrap();
+        resume = json!({"limit":50,"cursor":reply["past"]["cursor"]});
+    }
+    let search = json!({"sides":["past"],"show":["mail"],"limit":50,"text":"rareword"});
+    for (case, args, expected) in [("first", first, 50), ("last", resume, 50), ("rare", search, 3)] {
+        let mut elapsed = Vec::new();
+        for _ in 0..25 {
+            let start = Instant::now();
+            let reply = query(db, &store, 1, args.clone()).await.unwrap();
+            elapsed.push(start.elapsed());
+            assert_eq!(reply["past"]["rows"].as_array().unwrap().len(), expected);
+            if case == "last" { assert!(reply["past"]["cursor"].is_null()); }
+        }
+        elapsed.sort_unstable();
+        let (median, p95) = (elapsed[12], elapsed[23]);
+        println!("ITEM_SPARSE {case} median_ms={:.3} p95_ms={:.3}", median.as_secs_f64()*1000.0, p95.as_secs_f64()*1000.0);
+        assert!(median < Duration::from_millis(50) && p95 < Duration::from_millis(100));
+        SPARSE.store(true, Ordering::Relaxed);
+        PLANS.store(true, Ordering::Relaxed);
+        let result = query(db, &store, 1, args).await;
+        PLANS.store(false, Ordering::Relaxed);
+        SPARSE.store(false, Ordering::Relaxed);
+        result.unwrap();
+    }
 }
 
 fn fill_mail(store: &SqliteMailStore, now: i64) -> (ContainerId, BlobHash) {
@@ -237,4 +303,5 @@ async fn combined_list_release_proof() {
             assert!(count > 0);
         }
     }
+    sparse_inbox(&db, dir.path(), now * 1000).await;
 }
