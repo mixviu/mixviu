@@ -271,22 +271,23 @@ impl Widget {
     pub fn decode(value: &Value) -> Result<Self, String> {
         // Scene numbers deliberately resolve as f64. Typed native payloads
         // (RGBA bytes, IDs and pixel extents) still require integral JSON.
-        let value = native_numbers(value);
+        let mut value = native_numbers(value);
         let field = |name| {
             value[name]
                 .as_str()
                 .ok_or_else(|| format!("widget missing {name}"))
         };
+        let id = field("id")?.to_owned();
+        let kind = field("kind")?.to_owned();
+        let label = field("label")?.to_owned();
+        let object = value.as_object_mut().expect("widget fields are named");
         let mut widget = Self::new(
-            field("id")?,
-            field("kind")?,
-            field("label")?,
-            value["initial"].clone(),
+            id,
+            kind,
+            label,
+            object.remove("initial").unwrap_or(Value::Null),
         );
-        widget.properties = value
-            .get("properties")
-            .cloned()
-            .unwrap_or_else(|| json!({}));
+        widget.properties = object.remove("properties").unwrap_or_else(|| json!({}));
         if widget.id.is_empty() || !widget.properties.is_object() {
             return Err("widget requires a non-empty ID and object properties".into());
         }

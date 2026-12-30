@@ -487,7 +487,7 @@ impl SceneView {
                 crate::app_host::test_support::thread_cpu(),
             )
         });
-        let mut set = scene::bindings::BindingSet::from_resolved(&self.tree);
+        let mut set = self.bindings.clone();
         // A full model replacement need not evaluate every binding. Compare
         // the top-level value containing each recorded dependency; whole-model
         // and dynamic reads remain conservative. Validation still runs below.
