@@ -100,7 +100,11 @@ fn check_sources()
   for $path in $history
     if not starts_with($path, "provenance/") then raise("HOST_ROOT", "only provenance history may be exempt: " .. $path) end
   end
-  for $path in lines(trim(run_argv_must(["git", "ls-files"])))
+  $tracked = lines(trim(run_argv_must(["git", "ls-files"])))
+  for $path in service_scripts($tracked)
+    check_text($path, bytes_to_string(read_file_bytes($path), {lossy: true}))
+  end
+  for $path in $tracked
     if shipped_unit($path) or (starts_with($path, "share/layout/") and ends_with($path, ".conf")) then
       check_text($path, read_file($path))
     end
@@ -118,10 +122,13 @@ fn bundle_text($path)
     return not starts_with($path, "apps/gallery-reference/") and not contains($path, "/src/") and not contains($path, "/rust-core/") and not contains(["gate.mix", "capture-build.mix"], basename($path))
   end
   if starts_with($path, "share/") or starts_with($path, "libraries/viu/mix/") or contains(["libraries/settings/mix/scoped.mix", "libraries/settings/mix/default-profile.mix"], $path) or starts_with($path, "engines/viud/scripts/") then return true end
-  for $svc in ["sound", "clipd", "notifyd", "exportd", "dlnad", "agentd", "agentmail", "streamd", "peersd", "releasesd", "daylight", "scoutd"]
-    if starts_with($path, "services/" .. $svc .. "/scripts/") then return true end
-  end
   return false
+end
+-- The bundle ships the whole scripts tree of each service that bundle_services
+-- finds, so the source check asks it too and keeps no list of its own.
+fn service_scripts($paths)
+  $owners = require("bundle_services.mix").discover($paths, ".")
+  return filter($paths, fn($p) = re_match($p, "^services/[^/]+/scripts/") and contains($owners, split($p, "/")[1]))
 end
 fn check_bundle($stage)
   -- Read errors fail closed. Lossy UTF-8 keeps ASCII path spellings intact

@@ -6,7 +6,7 @@ $usage = "Usage: mix neighbour.mix list
 
 Run as root: sudo mix /opt/mix/lib/maild/neighbour.mix COMMAND
 Use the local noded operator socket: set MIX_NODED_URL if it is not the default.
-The config is the one beside this installation, else /etc/mix/node.conf.mix. Set MIX_NODE_CONFIG for another.
+The config is etc/node.conf.mix of this installation. Set MIX_NODE_CONFIG for another.
 Add defaults to the local maild account and the single live link's transport.
 Before going back to an older noded, remove the neighbours you added or it may fail to start."
 $parsed = getopt(args(), {help:{short:"h"}, account:{arg:true}, transport:{arg:true}})
@@ -21,9 +21,8 @@ if (len($parsed.errors) > 0 or not contains(["list", "add", "remove"], $action) 
   exit(64)
 end
 $ops = require("neighbour_ops.mix")
--- Installed as PREFIX/lib/maild/neighbour.mix: that installation's config comes before an old one in /etc/mix.
-$own = dirname(dirname(dirname(realpath($0)))) .. "/etc"
-$etc = if env("MIX_ETC") != "" then env("MIX_ETC") else (if is_file($own .. "/node.conf.mix") then $own else "/etc/mix" end) end
+-- Installed as PREFIX/lib/maild/neighbour.mix. A shipped file names no root outside its prefix (tools/host_roots.mix).
+$etc = if env("MIX_ETC") != "" then env("MIX_ETC") else dirname(dirname(dirname(realpath($0)))) .. "/etc" end
 $path = if env("MIX_NODE_CONFIG") == "" then $etc .. "/node.conf.mix" else env("MIX_NODE_CONFIG") end
 try
   $ops.run_neighbour($action, $node, $parsed.opts, $path, "/opt/mix/bin/noded",
