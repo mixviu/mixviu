@@ -68,17 +68,12 @@ const DIALOG_H: i32 = 170;
 /// The Super+S keybinding asks for setup; the per-frame hook (which has a
 /// renderer) spawns the overlay.
 pub fn request_setup(state: &mut Loop) {
-    if state
+    let capture = state
         .inner
         .kernel
-        .get_mut(&world::driver::capture::base::CAPTURE_MUT)
-        .is_idle()
-    {
-        state
-            .inner
-            .kernel
-            .get_mut(&world::driver::capture::base::CAPTURE_MUT)
-            .pending_setup = true;
+        .get_mut(&world::driver::capture::base::CAPTURE_MUT);
+    if capture.is_idle() && capture.save_dialog_id.is_none() {
+        capture.pending_setup = true;
     }
 }
 
@@ -551,7 +546,7 @@ fn begin_active(state: &mut Loop, renderer: &mut GlesRenderer) {
         }
     };
     if encoder.is_none() {
-        warn!("hardware video encoder unavailable — capture aborted");
+        warn!("Recording unavailable: no working hardware video encoder.");
         drop(capture); // free the registry entry (no Active state will hold it)
         show_capture_error(
             state,
@@ -1092,7 +1087,7 @@ fn show_capture_error(state: &mut Loop, renderer: &mut GlesRenderer, message: &s
 }
 
 fn take_save_error(capture: &mut CaptureState) -> Option<String> {
-    if capture.save_dialog_id.is_none() {
+    if capture.is_idle() && capture.save_dialog_id.is_none() {
         capture.save_errors.pop_front()
     } else {
         None

@@ -43,14 +43,26 @@ fn start_save(
     copy: impl FnOnce(&Path, &mut File) -> io::Result<()> + Send + 'static,
     complete: impl Fn(SaveResult) + Clone + Send + 'static,
 ) {
-    // Negative control: skip the fast move and keep the old inline,
-    // direct-to-target copy. Ignore the worker start result.
-    let _ = try_move;
-    let _ = builder.name("viud-save".into()).spawn(|| {});
-    let result = File::create(&target)
-        .and_then(|mut file| copy(&temp, &mut file))
-        .and_then(|()| fs::remove_file(&temp));
-    complete(result.map(|()| target).map_err(|cause| SaveError { temp, cause }));
+    if try_move(&temp, &target).is_ok() {
+        complete(Ok(target));
+        return;
+    }
+
+    let input = temp.clone();
+    let worker_complete = complete.clone();
+    let worker = move || {
+        let result = copy_to_target(&input, &target, copy);
+        worker_complete(result.map(|()| target).map_err(|cause| SaveError {
+            temp: input,
+            cause,
+        }));
+    };
+    if let Err(error) = builder.name("viud-save".into()).spawn(worker) {
+        complete(Err(SaveError {
+            temp,
+            cause: io::Error::other(format!("could not start the save worker ({error})")),
+        }));
+    }
 }
 
 fn copy_to_target(
