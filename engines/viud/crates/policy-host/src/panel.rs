@@ -49,6 +49,33 @@ pub type PanelCommand = (String, String, String, bool);
 /// resolve the exact namespace on the named output, fence the incarnation by
 /// Wayland client, apply the request, owe the verdict.
 pub fn request(lp: &mut Loop, request: &PanelRequest) -> ControlReply {
+    if request.launch {
+        let refused = |reason, hint| ControlReply::refused(reason, json!({"hint": hint}));
+        if world::comp::session_lock::active(lp) {
+            return refused("locked", "Unlock the session before launching with focus.");
+        }
+        let key = (request.output.clone(), request.edge.clone());
+        let Some(panel) = lp.inner.comp.panels.holders.get(&key) else {
+            return refused("unknown_panel", "Report the panel mode before asking for a token.");
+        };
+        if !keyboard_reporter_matches(panel, request) {
+            return refused("panel_reporter_mismatch", "Use the current panel reporter connection and generation.");
+        }
+        let id = resolve_panel_surface(candidates(lp, &request.surface, &request.output))
+            .ok()
+            .flatten()
+            .filter(|id| panel.id == Some(*id));
+        let Some((true, Some(owner))) = id.and_then(|id| layer_facts(lp, id)) else {
+            return refused("unknown_panel_surface", "Map the reported panel layer before asking for a token.");
+        };
+        if panel.owner.as_ref() != Some(&owner) {
+            return refused("panel_owner_mismatch", "Use the layer bound to the current panel reporter.");
+        }
+        return match lp.state.mint_launch_token(owner) {
+            Some(token) => ControlReply::Body(json!({"token": token})),
+            None => refused("no_launch_press", "Ask once within three seconds of a Human press on this panel."),
+        };
+    }
     // session_lock::enter clears pending panel grants on lock entry.
     if world::comp::session_lock::active(lp)
         && !(request.keyboard && request.acquire == Some(false))

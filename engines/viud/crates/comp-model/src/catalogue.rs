@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
-//! The `comp.*` catalogue: 68 commands in three families and 14 base topics.
+//! The `comp.*` catalogue: 69 commands in three families and 14 base topics.
 
 pub use crate::observation::{
     CORNER_CLICKED_TOPIC_SUFFIX, CORNER_CLICKED_V2_TOPIC_SUFFIX, CORNER_ENTERED_TOPIC_SUFFIX,
@@ -95,6 +95,7 @@ pub fn command_class(command: &str) -> Option<CommandClass> {
         | "comp.region.select"
         | "comp.motion.run"
         | "comp.panel.focus"
+        | "comp.launch.token"
         | "comp.panel.hold"
         | "comp.panel.mode"
         | "comp.windows.snapshot"
@@ -175,6 +176,7 @@ pub const DIRECT_COMMANDS: &[&str] = &[
     "comp.input.sequence",
     "comp.motion.run",
     "comp.panel.focus",
+    "comp.launch.token",
     "comp.panel.hold",
     "comp.panel.mode",
     "comp.info",

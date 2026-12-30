@@ -104,6 +104,8 @@ pub const PANEL_ARGS: &[&str] = &[
 #[derive(Clone, Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PanelRequest {
+    #[serde(skip)]
+    pub launch: bool,
     /// Parsed command kind, never supplied by the caller.
     #[serde(skip)]
     pub keyboard: bool,
@@ -131,16 +133,25 @@ pub struct PanelRequest {
 impl PanelRequest {
     /// Refusals name the offending argument, like the window/input commands.
     pub fn parse(command_name: &str, args: &Value) -> Result<Self, ControlReply> {
-        let invalid = |field: &str| ControlReply::InvalidArgs {
-            field: field.to_owned(),
-            allowed: PANEL_ARGS,
+        const LAUNCH_ARGS: &[&str] = &["output", "edge", "surface", "generation"];
+        let launch = command_name == "comp.launch.token";
+        let allowed = if launch { LAUNCH_ARGS } else { PANEL_ARGS };
+        let invalid = |field: &str| {
+            if launch {
+                ControlReply::refused("invalid_args", serde_json::json!({
+                    "field":field, "allowed":allowed,
+                    "hint":"Send output, edge, surface and generation from the current panel mode report."
+                }))
+            } else {
+                ControlReply::InvalidArgs { field: field.to_owned(), allowed }
+            }
         };
         let Some(object) = args.as_object() else {
             return Err(invalid("args"));
         };
         if let Some(unknown) = object
             .keys()
-            .find(|name| !PANEL_ARGS.contains(&name.as_str()))
+            .find(|name| !allowed.contains(&name.as_str()))
         {
             return Err(invalid(unknown.as_str()));
         }
@@ -154,7 +165,7 @@ impl PanelRequest {
             ("holder", false, Value::is_string),
             ("acquire", false, Value::is_boolean),
             ("mode", false, Value::is_string),
-            ("generation", false, Value::is_u64),
+            ("generation", launch, Value::is_u64),
         ];
         for (name, required, ok) in typed {
             let valid = object
@@ -168,6 +179,7 @@ impl PanelRequest {
         let mut request: Self =
             serde_json::from_value(args.clone()).map_err(|_| invalid("args"))?;
         request.keyboard = command_name == "comp.panel.focus";
+        request.launch = launch;
         let hold = command_name == "comp.panel.hold";
         let bounded = |value: &str| !value.is_empty() && value.len() <= 256;
         let checks = [
@@ -201,7 +213,7 @@ impl PanelRequest {
             ),
             (
                 "mode",
-                if hold || request.keyboard {
+                if hold || request.keyboard || launch {
                     request.mode.is_none()
                 } else {
                     matches!(

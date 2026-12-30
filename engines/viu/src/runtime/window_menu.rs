@@ -347,7 +347,12 @@ impl LayerProgram for Program {
                             .map(|(command, body)| (self.comp.clone(), command, body))
                     };
                     if let Some((citizen, command, body)) = action {
-                        let _ = self.send.send(Outgoing::Fire(citizen, command, body));
+                        let event = if popup.citizen.is_some() {
+                            Outgoing::SceneInput(citizen, command, body, "bus", None)
+                        } else {
+                            Outgoing::Fire(citizen, command, body)
+                        };
+                        let _ = self.send.send(event);
                     }
                 }
             }

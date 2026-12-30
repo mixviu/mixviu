@@ -500,6 +500,19 @@ impl<A: WireTrait + 'static> Wire<A> {
 
     pub fn drain_protocol(&mut self) {
         self.state.hover.prune(&self.state.output.display_handle);
+        self.state.xdg_activation.xdg_activation.retain_tokens(|_, data| {
+            use protocols::xdg::activation::request::ActivationGrant;
+            let Some(grant) = data.user_data.get::<ActivationGrant>().filter(|grant| grant.launch.is_some()) else {
+                return true;
+            };
+            if data.timestamp.elapsed() <= policy::window::ACTIVATION_MAX_AGE {
+                return true;
+            }
+            if !grant.presented() {
+                logging::debug!("xdg.activation launch token expired without presentation");
+            }
+            false
+        });
         // Disconnect hooks run under the Wayland backend lock. Remove their late
         // shell globals here, after dispatch, with no client-map lock held.
         let disconnected: Vec<_> = {

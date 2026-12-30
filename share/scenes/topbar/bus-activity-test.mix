@@ -119,6 +119,7 @@ print(json_encode($pairs))
   write_file($probe, '
 $NODED = "noded"
 $APPS = "apps"
+$ctx = {host:"test-shell"}
 $ctx = {}
 $POPUPS = {launcher:"launcher",calendar:"calendar"}
 $real = require($1 .. "/../lib/runtime.mix")
@@ -348,7 +349,7 @@ fn answer($c, $a)
   if $bus.reply == nil then return {ok:true, rc:0, value:{path:$bus.path}} end
   return {ok:false, rc:21, value:{error_code:"upstream_refused", context:{rc:$bus.rc, reply:$bus.reply}}}
 end
-$r = {call:fn($t,$c,$a) = answer($c,$a), event_args:fn($e) = $e.args}
+$r = {call:fn($t,$c,$a) = answer($c,$a), launch:fn($ctx,$t,$id) = answer("apps.launch",{id:$id}), event_args:fn($e) = $e.args}
 fn waiting($event)
   for $key in keys($state.waiting) waiting_one(merge($event, {args:{key:$key}})) end
 end

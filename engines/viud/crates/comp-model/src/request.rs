@@ -2634,7 +2634,7 @@ pub fn classify(command: &str, args: &Value, malformed: bool) -> Result<Request,
     }
     if matches!(
         command,
-        "comp.panel.hold" | "comp.panel.mode" | "comp.panel.focus"
+        "comp.panel.hold" | "comp.panel.mode" | "comp.panel.focus" | "comp.launch.token"
     ) {
         let parsed = if malformed {
             Err(invalid_argument(

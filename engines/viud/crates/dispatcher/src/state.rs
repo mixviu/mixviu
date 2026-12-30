@@ -2528,6 +2528,11 @@ mod handler_impls {
             let grant = token_data
                 .user_data
                 .get::<protocols::xdg::activation::request::ActivationGrant>();
+            if let Some(grant) = grant.filter(|grant| grant.launch.is_some()) {
+                // The first-map consumer decides whether to spend this grant.
+                grant.note_presented();
+                return;
+            }
             let creator_focused = self
                 .seat
                 .seat
@@ -3137,6 +3142,11 @@ mod handler_impls {
             // PROTOCOL only — buffer handling + popup commit; the world effect is
             // applied at drain via `apply_commit`
             on_commit_buffer_handler::<Dispatch>(surface);
+            if compositor::get_role(surface) == Some(smithay::wayland::shell::xdg::XDG_TOPLEVEL_ROLE)
+                && smithay::backend::renderer::utils::with_renderer_surface_state(surface, |state| state.buffer().is_some()).unwrap_or(false)
+            {
+                protocols::xdg::activation::request::seal_first_map(surface);
+            }
             // Committed colour descriptions reach the composite with their buffer.
             crate::wire::color::on_commit(surface);
             self.popup.state.commit(surface);

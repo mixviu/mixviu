@@ -2,6 +2,7 @@
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 use dispatcher::state::RedrawReason;
 use dispatcher::wire::trait_::wire_trait::{ActivationOrigin, WireTrait};
+use policy::window::LaunchFocus;
 use protocols::window::find;
 use protocols::window::ident;
 use protocols::window::shell;
@@ -149,6 +150,19 @@ pub fn drain_lifecycle(_loop: &mut Loop) {
                     window,
                 )
                 && grant_map_focus(_loop, window)
+            {
+                processed = true;
+            }
+            continue;
+        }
+        if let WindowLifecycleEvent::Activate(window, ActivationOrigin::LaunchMap) = &item {
+            if decor::window::focus_policy().follows
+                && world::comp::initial_map_is_live(
+                    &_loop.inner.comp,
+                    &_loop.inner.space_state().state,
+                    window,
+                )
+                && grant_launch_focus(_loop, window) == LaunchFocus::Grant
             {
                 processed = true;
             }
@@ -357,6 +371,61 @@ fn grant_map_focus(state: &mut Loop, window: &Window) -> bool {
     }
     activate_window(state, window.clone());
     true
+}
+
+fn grant_launch_focus(state: &mut Loop, window: &Window) -> LaunchFocus {
+    use protocols::xdg::activation::request::{ActivationGrant, first_map_activations};
+    use world::window::interface::draw::visible::DrawWindow;
+
+    let Some(top) = window.toplevel() else {
+        return LaunchFocus::Reject;
+    };
+    let entries = first_map_activations(top.wl_surface());
+    if entries.is_empty() {
+        return LaunchFocus::Reject;
+    }
+    let layer_focused = state.state.seat.seat.get_keyboard()
+        .and_then(|keyboard| keyboard.current_focus())
+        .is_some_and(|surface| {
+            smithay::wayland::compositor::get_role(&surface)
+                == Some(smithay::wayland::shell::wlr_layer::LAYER_SURFACE_ROLE)
+        });
+    let guarded = layer_focused
+        || state.state.in_popup_grab()
+        || seat::pointer::input::hover::focus_guarded(state)
+        || world::comp::latch::blocks_window_focus(state);
+    let comp = &state.inner.comp;
+    let visible = window.visible(state) && window.uuid()
+        .and_then(|uuid| comp.registry.id_for_uuid(uuid))
+        .is_some_and(|id| comp.visual(id).visible);
+    for entry in entries {
+        let Some(grant) = entry.token_data.user_data.get::<ActivationGrant>() else {
+            continue;
+        };
+        let Some(launch) = &grant.launch else {
+            continue;
+        };
+        match policy::window::launch_focus(
+            entry.token_data.timestamp.elapsed(),
+            grant.spent(),
+            visible,
+            state.state.hover.launch_press(launch.serial, &launch.owner),
+            launch.lock_generation == state.state.session_lock.generation(),
+            guarded,
+        ) {
+            LaunchFocus::Reject => continue,
+            LaunchFocus::Defer => {
+                state.inner.request_activation(window.clone(), ActivationOrigin::LaunchMap);
+                return LaunchFocus::Defer;
+            }
+            LaunchFocus::Grant => {
+                grant.spend();
+                activate_window(state, window.clone());
+                return LaunchFocus::Grant;
+            }
+        }
+    }
+    LaunchFocus::Reject
 }
 
 fn _initial_mapped(state: &mut Loop, window: Window) {
@@ -590,7 +659,13 @@ fn _initial_mapped(state: &mut Loop, window: Window) {
             .is_none_or(|r| r.workspace() == Some(current));
         // Preserve first focus and click-to-focus policy. Otherwise a new
         // drawable still maps on top even when it cannot take the keyboard.
-        let pointer_focus = decor::window::focus_policy().follows
+        let follows = decor::window::focus_policy().follows;
+        let launch = if follows {
+            grant_launch_focus(state, &window)
+        } else {
+            LaunchFocus::Reject
+        };
+        let pointer_focus = follows
             && state.state.seat.seat.get_pointer().is_some()
             && state
                 .state
@@ -599,9 +674,11 @@ fn _initial_mapped(state: &mut Loop, window: Window) {
                 .get_keyboard()
                 .and_then(|k| k.current_focus())
                 .is_some();
-        if visible && !pointer_focus {
+        if launch == LaunchFocus::Defer {
+            world::state::raise_window(state, &window, false);
+        } else if launch == LaunchFocus::Reject && visible && !pointer_focus {
             activate_window(state, window.clone());
-        } else if visible && !grant_map_focus(state, &window) {
+        } else if launch == LaunchFocus::Reject && visible && !grant_map_focus(state, &window) {
             world::state::raise_window(state, &window, false);
         }
     }

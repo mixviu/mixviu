@@ -891,7 +891,7 @@ enum Outgoing {
     #[cfg(test)]
     Checkpoint(tokio::sync::oneshot::Sender<()>),
     Fire(String, String, Value),
-    SceneInput(String, String, Value, &'static str),
+    SceneInput(String, String, Value, &'static str, Option<(String, String)>),
     Register(String, String),
     #[cfg(test)]
     Mode(String, String, String),
@@ -900,14 +900,14 @@ enum Outgoing {
 }
 
 // Classify at the event's egui pass, before the Bus task drains the channel.
-fn scene_input(ctx: &egui::Context, to: &str, command: &str, body: Value) -> Outgoing {
+fn scene_input(ctx: &egui::Context, to: &str, command: &str, body: Value, panel: (&str, &str)) -> Outgoing {
     let input =
         if toolkit::drive::input_request(ctx).is_some() || toolkit::layer::other_seat_input(ctx) {
             "bus"
         } else {
             "physical"
         };
-    Outgoing::SceneInput(to.into(), command.into(), body, input)
+    Outgoing::SceneInput(to.into(), command.into(), body, input, Some((panel.0.into(), panel.1.into())))
 }
 
 #[test]
@@ -918,8 +918,8 @@ fn scene_input_follows_the_pass_that_clicked_the_button() {
     for frame in 0..12 {
         ctx.run_ui(egui::RawInput::default(), |ui| {
             if ui.button("Choose").clicked() {
-                let event = scene_input(ui.ctx(), "scene", "choose", json!({}));
-                assert!(matches!(event, Outgoing::SceneInput(_, _, _, "bus")));
+                let event = scene_input(ui.ctx(), "scene", "choose", json!({}), ("out", "top"));
+                assert!(matches!(event, Outgoing::SceneInput(_, _, _, "bus", _)));
                 clicked = true;
             }
         })
@@ -931,8 +931,8 @@ fn scene_input_follows_the_pass_that_clicked_the_button() {
         }
     }
     assert!(clicked);
-    let event = scene_input(&ctx, "scene", "choose", json!({}));
-    assert!(matches!(event, Outgoing::SceneInput(_, _, _, "physical")));
+    let event = scene_input(&ctx, "scene", "choose", json!({}), ("out", "top"));
+    assert!(matches!(event, Outgoing::SceneInput(_, _, _, "physical", _)));
 }
 
 struct Program {
@@ -1547,7 +1547,7 @@ impl LayerProgram for Program {
             }
             if let Some((to, command, mut body)) = view::event_of(&message) {
                 stamp_output(&mut body, &self.state.lock().unwrap(), &output);
-                let _ = self.send.send(scene_input(ui.ctx(), to, command, body));
+                let _ = self.send.send(scene_input(ui.ctx(), to, command, body, (&output, &self.edge)));
             }
             if matches!(message, SceneMessage::EscapeEdge) {
                 let close = self
@@ -1917,7 +1917,9 @@ async fn report(
     mode: &str,
     seat: &str,
 ) -> bool {
-    let args = json!({"seat":seat,"output":output,"edge":edge,"surface":format!("viu-panel-{edge}"),"mode":mode,"generation":client.connection_generation()});
+    let mut args = panel_identity(output, edge, client.connection_generation());
+    args["seat"] = json!(seat);
+    args["mode"] = json!(mode);
     #[cfg(feature = "test-support")]
     if let Some(root) = std::env::var_os(paths::env::test::TEST_RECORD_FIXTURE) {
         use std::io::Write;
@@ -1937,6 +1939,87 @@ async fn report(
         .await,
         Ok(Ok(_))
     )
+}
+
+fn panel_identity(output: &str, edge: &str, generation: u64) -> Value {
+    json!({"output":output,"edge":edge,"surface":format!("viu-panel-{edge}"),"generation":generation})
+}
+
+const LAUNCH_EVENT_AGE: Duration = Duration::from_secs(3);
+
+#[derive(Default)]
+struct LaunchEvents(BTreeMap<String, (Instant, String, String)>);
+
+fn launch_refused(error: &str, hint: &str) -> (u8, Value) {
+    (10, json!({"error_code":error,"hint":hint}))
+}
+
+impl LaunchEvents {
+    fn note(&mut self, citizen: &str, input: &str, panel: Option<(String, String)>, now: Instant) {
+        if let Some((output, edge)) = panel.filter(|_| input == "physical") {
+            self.0.retain(|_, (at, _, _)| now.duration_since(*at) <= LAUNCH_EVENT_AGE);
+            self.0.insert(citizen.into(), (now, output, edge));
+        } else {
+            self.0.remove(citizen);
+        }
+    }
+
+    fn take(&mut self, command: &bus::IncomingCommand, args: &Value, now: Instant) -> Result<Value, (u8, Value)> {
+        if command.header("broker_origin") != Some("local") {
+            return Err(launch_refused("FORBIDDEN", "Ask from the local scene behaviour."));
+        }
+        if !args.as_object().is_some_and(|object| object.is_empty()) {
+            return Err(launch_refused("ARGUMENT", "Send an empty object. The host supplies the panel identity."));
+        }
+        let (_, output, edge) = self.0.remove(&command.from)
+            .filter(|(at, _, _)| now.duration_since(*at) <= LAUNCH_EVENT_AGE)
+            .ok_or_else(|| launch_refused("NO_LAUNCH_EVENT", "Ask once within three seconds of a physical edge event for this scene."))?;
+        Ok(panel_identity(&output, &edge, command.generation))
+    }
+}
+
+#[test]
+fn launch_token_requires_an_unused_local_physical_edge_event_for_the_citizen() {
+    let mut events = LaunchEvents::default();
+    let now = Instant::now();
+    let mut request = bus::IncomingCommand {
+        generation: 7,
+        from: "scene-topbar".into(),
+        command: "shell.launch.token".into(),
+        id: Some("launch".into()),
+        args: json!({}),
+        body: "{}".into(),
+        headers: BTreeMap::from([("broker_origin".into(), "local".into())]),
+    };
+    let panel = || Some(("DP-1".into(), "top".into()));
+    assert!(events.take(&request, &request.args, now).is_err());
+    events.note("scene-topbar", "physical", panel(), now);
+    request.from = "scene-launcher".into();
+    assert!(events.take(&request, &request.args, now).is_err());
+    request.from = "scene-topbar".into();
+    request.headers.insert("broker_origin".into(), "mesh".into());
+    assert!(events.take(&request, &request.args, now).is_err());
+    request.headers.insert("broker_origin".into(), "local".into());
+    assert!(events.take(&request, &json!({"edge":"left"}), now).is_err());
+    assert_eq!(events.take(&request, &request.args, now + LAUNCH_EVENT_AGE).unwrap(),
+        json!({"output":"DP-1","edge":"top","surface":"viu-panel-top","generation":7}));
+    assert!(events.take(&request, &request.args, now + LAUNCH_EVENT_AGE).is_err());
+
+    events.note("scene-topbar", "physical", panel(), now);
+    assert!(events.take(&request, &request.args, now + LAUNCH_EVENT_AGE + Duration::from_nanos(1)).is_err());
+    events.note("scene-topbar", "physical", panel(), now);
+    events.note("scene-topbar", "bus", panel(), now);
+    assert!(events.take(&request, &request.args, now).is_err());
+    events.note("scene-topbar", "physical", panel(), now);
+    events.note("scene-topbar", "physical", None, now); // Outside the edge program.
+    assert!(events.take(&request, &request.args, now).is_err());
+}
+
+async fn request_launch_token(client: &bus::SupervisedClient, comp: &str, identity: Value) -> (u8, Value) {
+    match tokio::time::timeout(Duration::from_secs(1), client.call_with_headers_raw(comp, "comp.launch.token", &BTreeMap::new(), &identity.to_string())).await {
+        Ok(Ok((rc, body, _))) => (rc, serde_json::from_str(&body).unwrap_or_else(|_| json!({"message":body}))),
+        _ => launch_refused("COMPOSITOR_UNAVAILABLE", "Launch without a token while the compositor is unavailable."),
+    }
 }
 // Keep this projection aligned with decor::appearance::{build, theme_of} and
 // theme::Overlay::from_appearance: authored framing/source, resolved context,
@@ -2502,6 +2585,7 @@ async fn worker_connected(
     // for the sync above it and is not dropped as an old one. Nothing behind
     // it is taken in the meantime.
     let mut early: Option<bus::IncomingCommand> = None;
+    let mut launch_events = LaunchEvents::default();
     loop {
         panel_publish
             .attempt(&state, &service, |notice| {
@@ -2535,6 +2619,7 @@ async fn worker_connected(
                 generation = Some(live);
                 work = consumer.connected(live);
                 reported.clear();
+                launch_events.0.clear();
                 comp_dirty = true;
                 comp_retry = None;
                 comp_delay = Duration::from_secs(1);
@@ -2790,9 +2875,12 @@ async fn worker_connected(
                     #[cfg(test)]
                     Outgoing::Checkpoint(checkpoint)=>{outgoing_checkpoints.push(checkpoint);}
                     Outgoing::Fire(to,command,body)=>{let _=client.send(&to,&command,body).await;}
-                    Outgoing::SceneInput(to,command,body,input)=>{
+                    Outgoing::SceneInput(to,command,body,input,panel)=>{
                         let headers = BTreeMap::from([("viu_input".into(), input.into())]);
-                        let _ = client.send_with_headers(&to, &command, &headers, &body.to_string()).await;
+                        launch_events.note(&to,input,panel,Instant::now());
+                        if client.send_with_headers(&to, &command, &headers, &body.to_string()).await.is_err() {
+                            launch_events.0.remove(&to);
+                        }
                     }
                     Outgoing::Register(output,edge)=>{state.lock().unwrap().panel(&output,&edge);reported.remove(&(output,edge));}
                     #[cfg(test)]
@@ -2877,6 +2965,21 @@ async fn worker_connected(
                     continue;
                 }
                 let args=serde_json::from_str::<Value>(&command.body).unwrap_or_else(|_|command.args.clone());
+                if SceneCommand::parse(&service, &command.command) == Some(SceneCommand::LaunchToken) {
+                    if command.id.is_some() {
+                        let identity = launch_events.take(&command, &args, Instant::now());
+                        let client = client.clone();
+                        let comp = comp.clone();
+                        tokio::spawn(async move {
+                            let (rc, body) = match identity {
+                                Ok(identity) => request_launch_token(&client, &comp, identity).await,
+                                Err(refusal) => refusal,
+                            };
+                            let _ = client.respond_parts(command.generation, &command.from, &command.command, command.id.as_deref(), rc, &body.to_string()).await;
+                        });
+                    }
+                    continue;
+                }
                 if SceneCommand::parse(&service, &command.command) == Some(SceneCommand::Layout)
                     && command.header("broker_origin") != Some("mesh")
                 {
@@ -3572,6 +3675,7 @@ fn dispatch_inner(
                 "Query the local shell service for layout after the scene is visible.",
             );
         }
+        SceneCommand::LaunchToken => unreachable!("launch token handled by the Bus worker"),
         SceneCommand::ToastShow | SceneCommand::ToastHide => {
             let name = args["scene"].as_str().unwrap_or_default();
             let visible = kind == SceneCommand::ToastShow;

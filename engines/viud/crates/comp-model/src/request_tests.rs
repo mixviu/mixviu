@@ -2245,3 +2245,26 @@ fn placement_flags_have_closed_toggle_contracts_and_discovery_schemas() {
     };
     assert!(spec.keep_above && spec.all_workspaces);
 }
+#[test]
+fn launch_token_routes_as_a_window_intent_and_requires_panel_identity() {
+    use crate::catalogue::{CommandClass, command_class};
+
+    let verb = "comp.launch.token";
+    assert_eq!(command_class(verb), Some(CommandClass::Window));
+    let args = json!({"output":"DP-1","edge":"left","surface":"viu-panel-left","generation":2});
+    let Ok(Request::Panel(panel)) = classify(verb, &args, false) else {
+        panic!("launch token request did not route");
+    };
+    assert!(panel.launch && !panel.keyboard);
+    assert_eq!(panel.generation, Some(2));
+    assert!(panel.sender.is_empty() && panel.sender_connection.is_none());
+    for (field, value) in [
+        ("output", Value::Null), ("edge", json!("centre")), ("surface", json!("")),
+        ("generation", Value::Null), ("seat", json!("human")), ("sender", json!("shell")),
+    ] {
+        let mut bad = args.clone();
+        bad[field] = value;
+        let reply = refused_body(classify(verb, &bad, false).unwrap_err());
+        assert_eq!(reply["field"], field, "{bad}: {reply}");
+    }
+}
