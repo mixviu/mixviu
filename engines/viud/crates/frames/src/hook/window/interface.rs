@@ -409,16 +409,12 @@ fn grant_launch_focus(state: &mut Loop, window: &Window) -> LaunchFocus {
             continue;
         };
         let Some(launch) = &grant.launch else {
-            if grant.refusal.is_none() {
-                activate_window(state, window.clone());
-                return LaunchFocus::Grant;
-            }
             continue;
         };
         match policy::window::launch_focus(
             entry.token_data.timestamp.elapsed(),
             grant.spent(),
-            true,
+            visible,
             state.state.hover.launch_press(launch.serial, &launch.owner),
             launch.lock_generation == state.state.session_lock.generation(),
             guarded,
