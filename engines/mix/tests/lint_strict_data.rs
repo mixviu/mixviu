@@ -157,7 +157,10 @@ fn amp_scene_envelope_lints_as_strict_data() {
     let data = dir.write("plain.conf.mix", "name: \"panel\"\n");
     let out = lint(&data);
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("validated as strict data"), "stdout:\n{stdout}");
+    assert!(
+        stdout.contains("validated as strict data"),
+        "stdout:\n{stdout}"
+    );
     assert!(!stdout.contains(left_out), "stdout:\n{stdout}");
 }
 
