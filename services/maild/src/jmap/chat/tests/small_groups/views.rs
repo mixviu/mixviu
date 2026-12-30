@@ -7,17 +7,35 @@ async fn combined_past_seeks_mail_groups_and_events_for_a_person() {
     let f = Fixture::new().await;
     let [a, b, _, _, _, _] = f.six();
     let inbox = f.mailbox(a, "Inbox", Some("\\Inbox"));
-    let raw = compose(&f.account(b), &f.account(a), "Mail from Bob", "separate mail", &[]).unwrap();
+    let raw = compose(
+        &f.account(b),
+        &f.account(a),
+        "Mail from Bob",
+        "separate mail",
+        &[],
+    )
+    .unwrap();
     let blob = f.store.put_blob(&raw).unwrap();
-    let ordinary = f.store.append_emails(a, inbox, vec![import(blob, &parse(&raw).unwrap(), 1)])
-        .unwrap()[0].0.0.to_string();
+    let ordinary = f
+        .store
+        .append_emails(a, inbox, vec![import(blob, &parse(&raw).unwrap(), 1)])
+        .unwrap()[0]
+        .0
+        .0
+        .to_string();
     let group = f.send(a, first(&[BOB, C])).await["chatId"].clone();
     let start = (datetime::Utc::now() - datetime::Duration::days(2))
-        .format("%Y-%m-%dT%H:%M:%S").to_string();
+        .format("%Y-%m-%dT%H:%M:%S")
+        .to_string();
     let cal = uuid::Uuid::new_v4().to_string();
-    f.db.conn.lock().unwrap().execute(
-        "INSERT INTO calendars(id,account_id,name) VALUES(?1,?2,'Test')", params![cal, a],
-    ).unwrap();
+    f.db.conn
+        .lock()
+        .unwrap()
+        .execute(
+            "INSERT INTO calendars(id,account_id,name) VALUES(?1,?2,'Test')",
+            params![cal, a],
+        )
+        .unwrap();
     let event = crate::jmap::calendar::event_set(&f.db, a, json!({
         "create":{"e":{"calendarId":cal,"item":{"start":{"local":start,"zone":"UTC"},
             "duration":"PT1H","title":"Earlier meeting","guests":[{"address":format!("mailto:{BOB}")}]}}}
@@ -26,20 +44,30 @@ async fn combined_past_seeks_mail_groups_and_events_for_a_person() {
     let query = |args| crate::jmap::item::query(&f.db, &f.store, a, args);
     let inbox = query(json!({"sides":["past"]})).await.unwrap();
     assert_eq!(inbox["past"]["total"], 2);
-    let first = query(json!({"sides":["past"],"person":[BOB],"limit":1})).await.unwrap();
+    let first = query(json!({"sides":["past"],"person":[BOB],"limit":1}))
+        .await
+        .unwrap();
     assert_eq!(first["past"]["total"], 3);
     assert_eq!(first["past"]["rows"][0]["id"], group);
     assert_eq!(first["past"]["rows"][0]["kind"], "chat");
-    let second = query(json!({"cursor":first["past"]["cursor"],"limit":1})).await.unwrap();
+    let second = query(json!({"cursor":first["past"]["cursor"],"limit":1}))
+        .await
+        .unwrap();
     assert_eq!(second["past"]["rows"][0]["id"], event);
-    let third = query(json!({"cursor":second["past"]["cursor"],"limit":1})).await.unwrap();
+    let third = query(json!({"cursor":second["past"]["cursor"],"limit":1}))
+        .await
+        .unwrap();
     assert_eq!(third["past"]["rows"][0]["id"], ordinary);
     assert_eq!(third["past"]["rows"][0]["preview"], "separate mail");
     assert!(third["past"]["cursor"].is_null());
-    let text = query(json!({"sides":["past"],"text":"separate mail","show":["mail"]})).await.unwrap();
+    let text = query(json!({"sides":["past"],"text":"separate mail","show":["mail"]}))
+        .await
+        .unwrap();
     assert_eq!(text["past"]["total"], 1);
     assert_eq!(text["past"]["rows"][0]["id"], ordinary);
-    let events = query(json!({"sides":["past"],"show":["event"]})).await.unwrap();
+    let events = query(json!({"sides":["past"],"show":["event"]}))
+        .await
+        .unwrap();
     assert_eq!(events["past"]["rows"][0]["id"], event);
 }
 
@@ -51,30 +79,62 @@ async fn combined_query_keeps_accounts_separate_and_uses_the_chat_push_token() {
     let shared = f.send(a, first(&[BOB, C])).await["chatId"].clone();
     let alice_only = f.send(a, first(&[D, E])).await["chatId"].clone();
     let inbox = f.mailbox(b, "Inbox", Some("\\Inbox"));
-    let raw = compose(&f.account(a), &f.account(b), "An update", "See you tomorrow.", &[]).unwrap();
+    let raw = compose(
+        &f.account(a),
+        &f.account(b),
+        "An update",
+        "See you tomorrow.",
+        &[],
+    )
+    .unwrap();
     let blob = f.store.put_blob(&raw).unwrap();
-    let mail = f.store.append_emails(b, inbox, vec![import(blob, &parse(&raw).unwrap(), 1)])
-        .unwrap()[0].0.0.to_string();
+    let mail = f
+        .store
+        .append_emails(b, inbox, vec![import(blob, &parse(&raw).unwrap(), 1)])
+        .unwrap()[0]
+        .0
+        .0
+        .to_string();
     let start = (datetime::Utc::now() + datetime::Duration::hours(1))
-        .format("%Y-%m-%dT%H:%M:%S").to_string();
+        .format("%Y-%m-%dT%H:%M:%S")
+        .to_string();
     let mut event_ids = Vec::new();
     for owner in [a, b] {
         let cal = uuid::Uuid::new_v4().to_string();
-        f.db.conn.lock().unwrap().execute(
-            "INSERT INTO calendars(id,account_id,name) VALUES(?1,?2,'Test')", params![cal, owner],
-        ).unwrap();
-        let event = crate::jmap::calendar::event_set(&f.db, owner, json!({
-            "create":{"e":{"calendarId":cal,"uid":"shared-uid","item":{
-                "start":{"local":start,"zone":"UTC"},"duration":"PT1H","title":"Meeting"
-            }}}
-        })).await.unwrap()["created"]["e"]["id"].clone();
+        f.db.conn
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO calendars(id,account_id,name) VALUES(?1,?2,'Test')",
+                params![cal, owner],
+            )
+            .unwrap();
+        let event = crate::jmap::calendar::event_set(
+            &f.db,
+            owner,
+            json!({
+                "create":{"e":{"calendarId":cal,"uid":"shared-uid","item":{
+                    "start":{"local":start,"zone":"UTC"},"duration":"PT1H","title":"Meeting"
+                }}}
+            }),
+        )
+        .await
+        .unwrap()["created"]["e"]["id"]
+            .clone();
         assert!(event.is_string());
         event_ids.push(event);
     }
-    let query = |owner,args| crate::jmap::item::query(&f.db, &f.store, owner, args);
-    let refused = query(b, json!({"accountId":a.to_string()})).await.unwrap_err();
-    assert!(refused.downcast_ref::<crate::jmap::item::InvalidQuery>().unwrap()
-        .json()["hint"].is_string());
+    let query = |owner, args| crate::jmap::item::query(&f.db, &f.store, owner, args);
+    let refused = query(b, json!({"accountId":a.to_string()}))
+        .await
+        .unwrap_err();
+    assert!(
+        refused
+            .downcast_ref::<crate::jmap::item::InvalidQuery>()
+            .unwrap()
+            .json()["hint"]
+            .is_string()
+    );
     let alice = query(a, json!({})).await.unwrap();
     let bob = query(b, json!({})).await.unwrap();
     assert_ne!(event_ids[0], event_ids[1]);
@@ -82,7 +142,13 @@ async fn combined_query_keeps_accounts_separate_and_uses_the_chat_push_token() {
     assert_eq!(bob["ahead"]["rows"].as_array().unwrap().len(), 1);
     assert_eq!(alice["ahead"]["rows"][0]["id"], event_ids[0]);
     assert_eq!(bob["ahead"]["rows"][0]["id"], event_ids[1]);
-    assert!(alice["past"]["rows"].as_array().unwrap().iter().any(|row| row["id"] == alice_only));
+    assert!(
+        alice["past"]["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == alice_only)
+    );
     assert_eq!(bob["past"]["rows"].as_array().unwrap().len(), 2);
     assert_eq!(bob["past"]["rows"][0]["id"], shared);
     assert_eq!(bob["past"]["rows"][1]["id"], mail);
@@ -103,23 +169,29 @@ async fn combined_ahead_reads_no_mail_set_even_for_its_push_tokens() {
     let inbox = f.mailbox(a, "Inbox", Some("\\Inbox"));
     let raw = compose(&f.account(a), &f.account(a), "An update", "Body", &[]).unwrap();
     let blob = f.store.put_blob(&raw).unwrap();
-    f.store.append_emails(a, inbox, vec![import(blob, &parse(&raw).unwrap(), 1)]).unwrap();
+    f.store
+        .append_emails(a, inbox, vec![import(blob, &parse(&raw).unwrap(), 1)])
+        .unwrap();
     let email = f.store.email_state(a).unwrap().to_string();
     let store = f.store.clone();
     let (locked, started) = tokio::sync::oneshot::channel();
     let (release, wait) = std::sync::mpsc::channel();
     let held = tokio::task::spawn_blocking(move || {
-        store.mds().with_set_read(&account_id_to_setid(a), |_| {
-            locked.send(()).unwrap();
-            wait.recv_timeout(Duration::from_secs(5)).unwrap();
-            Ok(())
-        }).unwrap();
+        store
+            .mds()
+            .with_set_read(&account_id_to_setid(a), |_| {
+                locked.send(()).unwrap();
+                wait.recv_timeout(Duration::from_secs(5)).unwrap();
+                Ok(())
+            })
+            .unwrap();
     });
     started.await.unwrap();
     let reply = tokio::time::timeout(
         Duration::from_secs(1),
         crate::jmap::item::query(&f.db, &f.store, a, json!({"sides":["ahead"]})),
-    ).await;
+    )
+    .await;
     release.send(()).unwrap();
     held.await.unwrap();
     assert_eq!(reply.unwrap().unwrap()["states"]["Email"], email);

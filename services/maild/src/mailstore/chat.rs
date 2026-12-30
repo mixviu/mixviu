@@ -7,13 +7,13 @@ use super::*;
 use serde::Serialize;
 
 pub(super) mod addresses;
-mod mixed;
 mod item;
+mod mixed;
 mod people;
 mod recovery;
 mod view;
-pub(crate) use mixed::{MixedMode, MixedQuery, PeerSummary};
 pub(crate) use item::{PastFilter, PastItems};
+pub(crate) use mixed::{MixedMode, MixedQuery, PeerSummary};
 #[cfg(test)]
 pub(crate) use mixed::{MixedPage, PEER_LOOKUPS};
 pub(crate) use view::{ChatPatch, LineWindow, PatchError, utc_date};
@@ -100,19 +100,27 @@ pub(crate) fn create_schema(db: &rusqlite::Connection) -> mds::Result<()> {
 fn has_newest_at(db: &rusqlite::Connection) -> mds::Result<bool> {
     db.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('mail_chats') WHERE name='newest_at')",
-        [], |row| row.get(0),
-    ).map_err(sql)
+        [],
+        |row| row.get(0),
+    )
+    .map_err(sql)
 }
 
 fn ensure_newest_at(db: &rusqlite::Connection) -> mds::Result<()> {
     if !has_newest_at(db)? {
-        db.execute_batch(&format!("ALTER TABLE mail_chats ADD COLUMN newest_at INTEGER;
+        db.execute_batch(&format!(
+            "ALTER TABLE mail_chats ADD COLUMN newest_at INTEGER;
             UPDATE mail_chats SET newest_at=(SELECT i.received_at FROM mail_chat_lines l
                 JOIN item i ON i.id=l.item_id WHERE l.chat_id=mail_chats.chat_id AND {VISIBLE}
-                ORDER BY l.seq DESC LIMIT 1);" )).map_err(sql)?;
+                ORDER BY l.seq DESC LIMIT 1);"
+        ))
+        .map_err(sql)?;
     }
-    db.execute_batch("CREATE INDEX IF NOT EXISTS mail_chats_newest_at ON mail_chats(newest_at,chat_id)
-        WHERE newest_at IS NOT NULL AND (archived_seq=0 OR last_seq>archived_seq)").map_err(sql)
+    db.execute_batch(
+        "CREATE INDEX IF NOT EXISTS mail_chats_newest_at ON mail_chats(newest_at,chat_id)
+        WHERE newest_at IS NOT NULL AND (archived_seq=0 OR last_seq>archived_seq)",
+    )
+    .map_err(sql)
 }
 
 #[cfg(test)]

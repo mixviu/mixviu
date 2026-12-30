@@ -101,7 +101,11 @@ pub struct Page {
 }
 
 fn index_version() -> String {
-    format!("7/{}/{}", zone_data_version(), davproto::ical::system_zone_name().unwrap_or(""))
+    format!(
+        "7/{}/{}",
+        zone_data_version(),
+        davproto::ical::system_zone_name().unwrap_or("")
+    )
 }
 
 fn standard_window() -> (i64, i64) {
@@ -266,9 +270,11 @@ fn write_prepared(
             ])?;
             duration = duration.max(occurrence.end.saturating_sub(occurrence.instant));
             if event {
-                ends = Some(ends.map_or((occurrence.end, occurrence.end), |(first, last)| {
-                    (first.min(occurrence.end), last.max(occurrence.end))
-                }));
+                ends = Some(
+                    ends.map_or((occurrence.end, occurrence.end), |(first, last)| {
+                        (first.min(occurrence.end), last.max(occurrence.end))
+                    }),
+                );
             }
         }
     }
@@ -358,10 +364,7 @@ static REFRESHING: LazyLock<Mutex<HashSet<RefreshKey>>> = LazyLock::new(Mutex::d
 type IndexPush = (Weak<Mutex<Connection>>, crate::jmap::StateChannels);
 static INDEX_PUSH: LazyLock<Mutex<Vec<IndexPush>>> = LazyLock::new(Mutex::default);
 
-pub(crate) fn set_index_push(
-    conn: &Arc<Mutex<Connection>>,
-    push: crate::jmap::StateChannels,
-) {
+pub(crate) fn set_index_push(conn: &Arc<Mutex<Connection>>, push: crate::jmap::StateChannels) {
     if let Ok(mut connections) = INDEX_PUSH.lock() {
         let conn = Arc::downgrade(conn);
         connections.retain(|(old, _)| old.strong_count() > 0 && !old.ptr_eq(&conn));
@@ -372,10 +375,17 @@ pub(crate) fn set_index_push(
 fn index_ready(conn: &Arc<Mutex<Connection>>, account: i32, state: String) {
     let conn = Arc::downgrade(conn);
     let push = INDEX_PUSH.lock().ok().and_then(|connections| {
-        connections.iter().find(|(db, _)| db.ptr_eq(&conn)).map(|(_, push)| push.clone())
+        connections
+            .iter()
+            .find(|(db, _)| db.ptr_eq(&conn))
+            .map(|(_, push)| push.clone())
     });
     if let Some(push) = push {
-        let _ = push.send(crate::jmap::StateChange::single(account, "CalendarEvent".into(), state));
+        let _ = push.send(crate::jmap::StateChange::single(
+            account,
+            "CalendarEvent".into(),
+            state,
+        ));
     }
 }
 
@@ -420,20 +430,25 @@ pub(crate) fn refresh(conn: Arc<Mutex<Connection>>, account: i32) {
                         refresh.finish();
                         return Ok(());
                     }
-                    let source = rebuild::read(&conn, account, &range, || {
-                        Instant::now() >= deadline
-                    })?;
+                    let source =
+                        rebuild::read(&conn, account, &range, || Instant::now() >= deadline)?;
                     (range, source)
                 };
                 let deadline = Instant::now() + BATCH_TIME;
                 let built = rebuild::build(source, &range, deadline, || Instant::now() >= deadline);
                 let state = {
-                    let conn = conn.lock().map_err(|error| anyhow::anyhow!("lock error: {error}"))?;
+                    let conn = conn
+                        .lock()
+                        .map_err(|error| anyhow::anyhow!("lock error: {error}"))?;
                     let deadline = Instant::now() + BATCH_TIME;
                     let tx = conn.unchecked_transaction()?;
                     let state = if rebuild::apply(&tx, account, &range, built, deadline)? {
                         let state = super::super::changelog::record_tx(
-                            &tx, account, "CalendarEvent", uuid::Uuid::nil(), "indexReady",
+                            &tx,
+                            account,
+                            "CalendarEvent",
+                            uuid::Uuid::nil(),
+                            "indexReady",
                         )?;
                         Some(state.to_string())
                     } else {

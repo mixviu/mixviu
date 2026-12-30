@@ -1764,7 +1764,11 @@ impl SqliteMailStore {
         delivery: bool,
         chat: chat::ChatChanges,
     ) {
-        self.remember_item_states(account_id_to_setid(account), after.0, chat.state.unwrap_or(0));
+        self.remember_item_states(
+            account_id_to_setid(account),
+            after.0,
+            chat.state.unwrap_or(0),
+        );
         let push = self.push.read().unwrap_or_else(|error| {
             self.push.clear_poison();
             crate::jmap::recover_push_lock("SqliteMailStore::push", error)

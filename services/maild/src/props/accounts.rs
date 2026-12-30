@@ -130,7 +130,9 @@ pub fn schema() -> PropertySchema {
         },
         FieldSchema {
             name: "zone".into(),
-            ty: FieldType::Option { inner: Box::new(FieldType::String) },
+            ty: FieldType::Option {
+                inner: Box::new(FieldType::String),
+            },
             default: Some(PropValue::Null),
             secret: false,
             help: "IANA time zone for calendars without a zone".into(),
@@ -383,7 +385,10 @@ fn read_guards(conn: &Connection, key: &str, value: &mut PropValue) -> rusqlite:
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
     if let PropValue::Object(obj) = value {
-        obj.insert("zone".into(), zone.map_or(PropValue::Null, PropValue::String));
+        obj.insert(
+            "zone".into(),
+            zone.map_or(PropValue::Null, PropValue::String),
+        );
         if let Some(allowed) = allowed {
             let patterns: Vec<String> = serde_json::from_str(&allowed)
                 .map_err(|e| guard_error("allowed_recipients", &e.to_string()))?;
@@ -777,8 +782,16 @@ impl HookHandler for AccountsHooks {
             .await
             .map_err(|e| HookError::hook(format!("join error: {e}")))??;
 
-            let before = ctx.old.as_ref().and_then(PropValue::as_object).and_then(|v| v.get("zone"));
-            let after = ctx.new.as_ref().and_then(PropValue::as_object).and_then(|v| v.get("zone"));
+            let before = ctx
+                .old
+                .as_ref()
+                .and_then(PropValue::as_object)
+                .and_then(|v| v.get("zone"));
+            let after = ctx
+                .new
+                .as_ref()
+                .and_then(PropValue::as_object)
+                .and_then(|v| v.get("zone"));
             if before != after {
                 crate::db::calendar::refresh(self.db_conn.clone(), id);
             }

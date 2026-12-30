@@ -169,8 +169,12 @@ impl StateChannels {
         {
             let state = StateChange {
                 account_id: change.account_id,
-                changed: change.changed.iter().filter(|(kind, _)| *kind != "Chat")
-                    .map(|(kind, state)| (kind.clone(), state.clone())).collect(),
+                changed: change
+                    .changed
+                    .iter()
+                    .filter(|(kind, _)| *kind != "Chat")
+                    .map(|(kind, state)| (kind.clone(), state.clone()))
+                    .collect(),
                 chat: Vec::new(),
                 only_chat: false,
             };
@@ -545,7 +549,10 @@ pub async fn api(
                 if (method.ends_with("/set")
                     || method.ends_with("/import")
                     || method == "ContactCard/copy")
-                    && !matches!(method.split('/').next(), Some("Email" | "Mailbox" | "Chat" | "Account"))
+                    && !matches!(
+                        method.split('/').next(),
+                        Some("Email" | "Mailbox" | "Chat" | "Account")
+                    )
                 {
                     let object_type = match method.split('/').next().unwrap_or("") {
                         "Contact" => "ContactCard",
@@ -579,7 +586,11 @@ pub async fn api(
             }
             Err(e) => {
                 if let Some(error) = e.downcast_ref::<item::InvalidQuery>() {
-                    responses.push(MethodResponse("error".into(), error.json(), call_id.clone()));
+                    responses.push(MethodResponse(
+                        "error".into(),
+                        error.json(),
+                        call_id.clone(),
+                    ));
                     continue;
                 }
                 // RFC 8620 §3.6.1: method-level errors emit
@@ -1917,7 +1928,14 @@ mod push_tests {
         let frame = event_json(&wire);
         let changed = frame["changed"][receiver.to_string()].as_object().unwrap();
         assert_eq!(changed.len(), 1);
-        assert_eq!(changed["Chat"], state.mailstore.item_chat_state(receiver).unwrap().to_string());
+        assert_eq!(
+            changed["Chat"],
+            state
+                .mailstore
+                .item_chat_state(receiver)
+                .unwrap()
+                .to_string()
+        );
 
         let store = &state.mailstore;
         let chat_box = store
@@ -2744,7 +2762,8 @@ mod push_tests {
         }
     }
 
-    pub(in crate::jmap) async fn push_test_runtime() -> (tempfile::TempDir, crate::runtime::BuiltMaild) {
+    pub(in crate::jmap) async fn push_test_runtime()
+    -> (tempfile::TempDir, crate::runtime::BuiltMaild) {
         let dir = tempfile::tempdir().unwrap();
         let path = |s| dir.path().join(s).to_str().unwrap().to_owned();
         let built = crate::runtime::build_runtime(

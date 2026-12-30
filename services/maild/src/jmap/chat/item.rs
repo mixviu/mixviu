@@ -20,7 +20,10 @@ pub(in crate::jmap) fn scope(
     text: Option<&str>,
     chats: bool,
 ) -> Result<ChatScope> {
-    let mut addresses: Vec<_> = people.iter().flat_map(|person| address_spellings(person)).collect();
+    let mut addresses: Vec<_> = people
+        .iter()
+        .flat_map(|person| address_spellings(person))
+        .collect();
     addresses.sort_unstable();
     addresses.dedup();
     // Keep explicit addresses too, including addr-specs only the mail
@@ -29,7 +32,10 @@ pub(in crate::jmap) fn scope(
         addresses = people.to_vec();
     }
     let mut out = ChatScope {
-        addresses, peers: "[]".into(), groups: "[]".into(), group_text_hits: "[]".into(),
+        addresses,
+        peers: "[]".into(),
+        groups: "[]".into(),
+        group_text_hits: "[]".into(),
     };
     if !chats || out.addresses.is_empty() && text.is_none() {
         return Ok(out);
@@ -42,7 +48,9 @@ pub(in crate::jmap) fn scope(
                  WHERE p.email=a.value AND p.id<>?1
                  UNION SELECT p.full_key FROM chat_people p, json_each(?2) a
                  WHERE p.address=a.value AND EXISTS(SELECT 1 FROM accounts WHERE id=?1)
-             )", params![account, scope], |r| r.get(0),
+             )",
+            params![account, scope],
+            |r| r.get(0),
         )?;
         out.groups = group_matches(conn, account, &scope, None)?;
     }
@@ -52,7 +60,12 @@ pub(in crate::jmap) fn scope(
     Ok(out)
 }
 
-fn group_matches(conn: &Connection, account: i32, people: &str, text: Option<&str>) -> Result<String> {
+fn group_matches(
+    conn: &Connection,
+    account: i32,
+    people: &str,
+    text: Option<&str>,
+) -> Result<String> {
     Ok(conn.query_row(
         "SELECT json_group_array(chat_id) FROM (
              SELECT DISTINCT mine.chat_id FROM accounts viewer
@@ -88,8 +101,12 @@ pub(in crate::jmap) fn decorate(
     let peer = if let Some(address) = known {
         Some((address.to_owned(), None))
     } else if key.contains('@') {
-        conn.query_row("SELECT address,name FROM chat_people WHERE full_key=?1", [key],
-            |r| Ok((r.get(0)?,r.get(1)?))).optional()?
+        conn.query_row(
+            "SELECT address,name FROM chat_people WHERE full_key=?1",
+            [key],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?
     } else {
         member(conn, "chat_key", key)?.map(|member| (member.address, member.name))
     };

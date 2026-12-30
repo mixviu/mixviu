@@ -35,7 +35,12 @@ pub(super) fn read(
          LEFT JOIN calendar_item_index i ON i.event_id=e.id
          WHERE e.account_id=?1 AND e.id>?2 AND i.generation IS NOT ?3 ORDER BY e.id LIMIT ?4",
     )?;
-    let mut records = stmt.query(params![account, range.scanned, range.generation, INDEX_BATCH])?;
+    let mut records = stmt.query(params![
+        account,
+        range.scanned,
+        range.generation,
+        INDEX_BATCH
+    ])?;
     let mut rows = Vec::new();
     while rows.is_empty() || !expired() {
         let Some(row) = records.next()? else {
@@ -50,7 +55,10 @@ pub(super) fn read(
                 .map_err(Into::into),
         });
     }
-    Ok(Source { rows, exhausted: false })
+    Ok(Source {
+        rows,
+        exhausted: false,
+    })
 }
 
 struct BuiltRow {
@@ -74,21 +82,39 @@ pub(super) fn build(
     for row in source.rows {
         let first = rows.is_empty();
         if !first && expired() {
-            return Built { rows, exhausted: false };
+            return Built {
+                rows,
+                exhausted: false,
+            };
         }
         let rebuilt = row.source.and_then(|(event, zone)| {
             let needs_document = davproto::ical::raw_ical(&event.data)?.is_none();
             let raw = event.document()?;
             let parsed = davproto::ical::parse_dav_ics(&raw, zone.as_deref())?;
             let built = prepare(&raw, zone.as_deref(), range, (!first).then_some(deadline));
-            Ok(RebuildRow { event, parsed, built, needs_document })
+            Ok(RebuildRow {
+                event,
+                parsed,
+                built,
+                needs_document,
+            })
         });
         if !first && expired() {
-            return Built { rows, exhausted: false };
+            return Built {
+                rows,
+                exhausted: false,
+            };
         }
-        rows.push(BuiltRow { id: row.id, rebuilt, was_unsupported: row.was_unsupported });
+        rows.push(BuiltRow {
+            id: row.id,
+            rebuilt,
+            was_unsupported: row.was_unsupported,
+        });
     }
-    Built { rows, exhausted: source.exhausted }
+    Built {
+        rows,
+        exhausted: source.exhausted,
+    }
 }
 
 /// If a writer replaced a row while it was being expanded, that write has
@@ -115,7 +141,14 @@ pub(super) fn apply(
              WHERE e.account_id=?1 AND e.id=?2 AND i.generation IS NOT ?3)",
         )?.query_row(params![account, row.id, range.generation], |r| r.get(0))?;
         if current {
-            write_row(tx, account, range, &row.id, row.rebuilt, row.was_unsupported)?;
+            write_row(
+                tx,
+                account,
+                range,
+                &row.id,
+                row.rebuilt,
+                row.was_unsupported,
+            )?;
         }
         last = row.id;
     }
@@ -134,13 +167,28 @@ fn write_row(
     row: Result<RebuildRow>,
     was_unsupported: bool,
 ) -> Result<()> {
-    let RebuildRow { mut event, parsed, built, needs_document } = match row {
+    let RebuildRow {
+        mut event,
+        parsed,
+        built,
+        needs_document,
+    } = match row {
         Ok(row) => row,
         Err(error) => {
             if !was_unsupported {
                 tracing::warn!(account, event_id = %id, %error, "unreadable calendar item");
             }
-            return write_prepared(tx, account, "", id, range, Prepared { expanded: None, people: None });
+            return write_prepared(
+                tx,
+                account,
+                "",
+                id,
+                range,
+                Prepared {
+                    expanded: None,
+                    people: None,
+                },
+            );
         }
     };
     let start = parsed.start.map(|time| time.to_rfc3339());
@@ -183,17 +231,34 @@ fn old_rebuild_work_cannot_overwrite_an_edit_or_a_new_zone() {
     let source = read(&db, 1, &range, || false).unwrap();
     let edited = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:e\r\nDTSTART:20261231T100000Z\r\nSUMMARY:Edited\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
     let expected = serde_json::json!({(davproto::ical::RAW_ICAL_KEY):edited}).to_string();
-    db.execute("UPDATE calendar_events SET data=?1 WHERE id='e' AND account_id=1", [&expected]).unwrap();
+    db.execute(
+        "UPDATE calendar_events SET data=?1 WHERE id='e' AND account_id=1",
+        [&expected],
+    )
+    .unwrap();
     super::write(&db, 1, "cal", "e", edited, None).unwrap();
     let deadline = Instant::now() + Duration::from_secs(2);
     let built = build(source, &range, deadline, || false);
     assert!(apply(&db, 1, &range, built, deadline).unwrap());
-    let actual: String = db.query_row(
-        "SELECT data FROM calendar_events WHERE id='e' AND account_id=1", [], |row| row.get(0),
-    ).unwrap();
+    let actual: String = db
+        .query_row(
+            "SELECT data FROM calendar_events WHERE id='e' AND account_id=1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
     assert_eq!(actual, expected);
     let source = read(&db, 1, &range, || false).unwrap();
     super::invalidate(&db, 1).unwrap();
-    assert!(!apply(&db, 1, &range, build(source, &range, deadline, || false), deadline).unwrap());
+    assert!(
+        !apply(
+            &db,
+            1,
+            &range,
+            build(source, &range, deadline, || false),
+            deadline
+        )
+        .unwrap()
+    );
     assert!(!read_window(&db, 1).unwrap().ready);
 }

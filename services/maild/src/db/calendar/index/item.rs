@@ -96,7 +96,11 @@ pub(crate) fn event_page(
         ":account": account, ":generation": window.generation, ":people": people, ":now": now,
     };
     let total = if cursor.is_none() {
-        Some(conn.query_row(&format!("SELECT COUNT(*) {series}"), scope, |row| row.get(0))?)
+        Some(
+            conn.query_row(&format!("SELECT COUNT(*) {series}"), scope, |row| {
+                row.get(0)
+            })?,
+        )
     } else {
         None
     };
@@ -106,8 +110,11 @@ pub(crate) fn event_page(
              JOIN calendar_item_index i ON i.event_id=o.event_id AND i.generation=o.generation
              WHERE o.account_id=?1 AND o.generation=?2 AND o.end_at>?3 AND i.last_end IS NOT NULL
              ORDER BY o.end_at LIMIT 1",
-            rusqlite::params![account,window.generation,now], |row| row.get::<_,i64>(0),
-        ).optional()?.map(|end| end*1000)
+            rusqlite::params![account, window.generation, now],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()?
+        .map(|end| end * 1000)
     } else if ahead {
         conn.query_row(
             &format!(
@@ -132,24 +139,28 @@ pub(crate) fn event_page(
     };
     #[cfg(all(test, not(debug_assertions)))]
     crate::jmap::item_query_page_plan(
-        conn, if ahead { "calendar ahead" } else { "calendar past" }, &sql, bindings,
+        conn,
+        if ahead {
+            "calendar ahead"
+        } else {
+            "calendar past"
+        },
+        &sql,
+        bindings,
     );
     let rows = statement
-        .query_map(
-            bindings,
-            |row| {
-                Ok(EventRow {
-                    id: row.get(0)?,
-                    at: row.get(1)?,
-                    original: row.get(2)?,
-                    start: row.get(3)?,
-                    duration: row.get(4)?,
-                    calendar: row.get(5)?,
-                    zone: row.get(6)?,
-                    data: row.get(7)?,
-                })
-            },
-        )?
+        .query_map(bindings, |row| {
+            Ok(EventRow {
+                id: row.get(0)?,
+                at: row.get(1)?,
+                original: row.get(2)?,
+                start: row.get(3)?,
+                duration: row.get(4)?,
+                calendar: row.get(5)?,
+                zone: row.get(6)?,
+                data: row.get(7)?,
+            })
+        })?
         .collect::<rusqlite::Result<_>>()?;
     Ok(EventPage {
         rows,
@@ -170,8 +181,13 @@ pub(crate) fn fill_benchmark_events(conn: &Connection, now: i64, person: &str) -
             _ => (((n % 194) - 97) * super::DAY, ""),
         };
         let clock = datetime::DateTime::<datetime::Utc>::from_timestamp(now + relative + n * 47, 0)
-            .unwrap().format("%Y%m%dT%H%M%SZ");
-        let address = if n % 3 == 0 { person } else { "other@example.org" };
+            .unwrap()
+            .format("%Y%m%dT%H%M%SZ");
+        let address = if n % 3 == 0 {
+            person
+        } else {
+            "other@example.org"
+        };
         let raw = format!(
             "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:{id}\r\nDTSTART:{clock}\r\nDURATION:PT1H\r\n{rule}SUMMARY:Event {n}\r\nATTENDEE:mailto:{address}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
         );
@@ -182,7 +198,10 @@ pub(crate) fn fill_benchmark_events(conn: &Connection, now: i64, person: &str) -
         let built = super::prepare(&raw, None, &window, None);
         super::write_prepared(&tx, 1, "cal", &id, &window, built)?;
     }
-    tx.execute("UPDATE calendar_item_window SET ready=1 WHERE account_id=1", [])?;
+    tx.execute(
+        "UPDATE calendar_item_window SET ready=1 WHERE account_id=1",
+        [],
+    )?;
     tx.commit()?;
     Ok(())
 }
@@ -247,18 +266,52 @@ fn combined_list_seeks_each_side_of_a_long_series() {
     assert_eq!(ahead.total, Some(1));
     assert_eq!(ahead.next_end, Some((same_day + 3600) * 1000));
     assert_eq!(ahead.rows[0].at, same_day * 1000);
-    let past = event_page(&conn, 1, &scope, "[\"guest@example.org\"]", now, false, (None, 2)).unwrap();
+    let past = event_page(
+        &conn,
+        1,
+        &scope,
+        "[\"guest@example.org\"]",
+        now,
+        false,
+        (None, 2),
+    )
+    .unwrap();
     assert_eq!(past.total, Some(1));
     assert_eq!(past.rows[0].at, (same_day - 86400) * 1000);
-    let after = event_page(&conn, 1, &scope, "[]", now, true,
-        (Some((same_day * 1000, "event", "series")), 2)).unwrap();
+    let after = event_page(
+        &conn,
+        1,
+        &scope,
+        "[]",
+        now,
+        true,
+        (Some((same_day * 1000, "event", "series")), 2),
+    )
+    .unwrap();
     assert!(after.rows.is_empty());
     assert_eq!(after.total, None);
-    let sql = page_sql(&SERIES.replace("{eligible}", "i.last_end>:now"), FIRST, ">", "ASC");
+    let sql = page_sql(
+        &SERIES.replace("{eligible}", "i.last_end>:now"),
+        FIRST,
+        ">",
+        "ASC",
+    );
     let mut plan = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
-    let steps = plan.query_map(named_params! {
-        ":account": 1, ":generation": 1, ":people": "[]", ":now": now / 1000,
-        ":key_at": 0, ":key_kind": "", ":key_id": "", ":take": 2,
-    }, |row| row.get::<_, String>(3)).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap();
-    assert!(steps.iter().any(|step| step.contains("idx_calendar_series_start") && step.contains("instant>")), "{steps:?}");
+    let steps = plan
+        .query_map(
+            named_params! {
+                ":account": 1, ":generation": 1, ":people": "[]", ":now": now / 1000,
+                ":key_at": 0, ":key_kind": "", ":key_id": "", ":take": 2,
+            },
+            |row| row.get::<_, String>(3),
+        )
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert!(
+        steps
+            .iter()
+            .any(|step| step.contains("idx_calendar_series_start") && step.contains("instant>")),
+        "{steps:?}"
+    );
 }

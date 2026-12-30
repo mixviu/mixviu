@@ -29,7 +29,11 @@ pub(crate) fn migrate_zone(conn: &mut Connection) -> Result<()> {
 }
 
 pub(crate) fn zone(conn: &Connection, account: i32) -> Result<Option<String>> {
-    Ok(conn.query_row("SELECT zone FROM accounts WHERE id=?1", [account], |row| row.get(0))?)
+    Ok(
+        conn.query_row("SELECT zone FROM accounts WHERE id=?1", [account], |row| {
+            row.get(0)
+        })?,
+    )
 }
 
 pub(crate) fn migrate_chat_keys(conn: &mut Connection) -> Result<()> {

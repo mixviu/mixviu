@@ -6,14 +6,18 @@ use super::*;
 #[tokio::test]
 async fn ahead_keeps_overdue_sends_and_pages_events_at_the_same_now() {
     let dir = tempfile::tempdir().unwrap();
-    let db = Db::connect(":memory:", dir.path().to_str().unwrap()).await.unwrap();
+    let db = Db::connect(":memory:", dir.path().to_str().unwrap())
+        .await
+        .unwrap();
     db.migrate().await.unwrap();
     let store = std::sync::Arc::new(SqliteMailStore::new(
         std::sync::Arc::new(mds::SqliteCasMds::open(dir.path().join("mail")).unwrap()),
         "example.org",
     ));
     let now = datetime::Utc::now();
-    let start = (now + datetime::Duration::hours(1)).format("%Y-%m-%dT%H:%M:%S").to_string();
+    let start = (now + datetime::Duration::hours(1))
+        .format("%Y-%m-%dT%H:%M:%S")
+        .to_string();
     {
         let conn = db.conn.lock().unwrap();
         conn.execute_batch(
@@ -30,19 +34,32 @@ async fn ahead_keeps_overdue_sends_and_pages_events_at_the_same_now() {
     }
     // CalendarEvent/set requires a resource UUID.
     let calendar = uuid::Uuid::new_v4().to_string();
-    db.conn.lock().unwrap().execute("UPDATE calendars SET id=?1 WHERE id='c'", [&calendar]).unwrap();
+    db.conn
+        .lock()
+        .unwrap()
+        .execute("UPDATE calendars SET id=?1 WHERE id='c'", [&calendar])
+        .unwrap();
     let created = crate::jmap::calendar::event_set(&db, 1, json!({
         "create":{"e":{"calendarId":calendar,"item":{"start":{"local":start,"zone":"UTC"},"duration":"PT1H",
             "title":"Meeting","rule":"FREQ=DAILY;COUNT=3","guests":[{"address":"mailto:guest@example.org"}]}}}
     })).await.unwrap();
     let id = created["created"]["e"]["id"].as_str().unwrap();
-    let first = query(&db, &store, 1, json!({"sides":["ahead"],"person":["guest@example.org"],"limit":1})).await.unwrap();
+    let first = query(
+        &db,
+        &store,
+        1,
+        json!({"sides":["ahead"],"person":["guest@example.org"],"limit":1}),
+    )
+    .await
+    .unwrap();
     assert_eq!(first["ahead"]["total"], 2);
     assert_eq!(first["ahead"]["rows"][0]["id"], "draft");
     assert_eq!(first["ahead"]["rows"][0]["held"]["reason"], "accountLocked");
     assert_eq!(first["ahead"]["rows"][0]["preview"], "Pending message");
     let token = &first["ahead"]["cursor"];
-    let next = query(&db, &store, 1, json!({"limit":1,"cursor":token})).await.unwrap();
+    let next = query(&db, &store, 1, json!({"limit":1,"cursor":token}))
+        .await
+        .unwrap();
     assert_eq!(next["now"], first["now"]);
     assert!(next["ahead"].get("total").is_none());
     let row = &next["ahead"]["rows"][0];
@@ -51,24 +68,44 @@ async fn ahead_keeps_overdue_sends_and_pages_events_at_the_same_now() {
     assert_eq!(row["occurrence"], start);
     assert_eq!(row["start"], json!({"local":start,"zone":"UTC"}));
     assert_eq!(first["nextChange"], row["at"].as_i64().unwrap() + 3_600_000);
-    let text = query(&db, &store, 1, json!({"sides":["ahead"],"show":["mail"],"text":"pending message"}))
-        .await.unwrap();
+    let text = query(
+        &db,
+        &store,
+        1,
+        json!({"sides":["ahead"],"show":["mail"],"text":"pending message"}),
+    )
+    .await
+    .unwrap();
     assert_eq!(text["ahead"]["total"], 1);
-    db.conn.lock().unwrap().execute(
-        "UPDATE scheduled_submissions SET phase='stopped' WHERE account_id=1 AND id='s'", [],
-    ).unwrap();
-    let again = query(&db, &store, 1, json!({"sides":["ahead"]})).await.unwrap();
+    db.conn
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE scheduled_submissions SET phase='stopped' WHERE account_id=1 AND id='s'",
+            [],
+        )
+        .unwrap();
+    let again = query(&db, &store, 1, json!({"sides":["ahead"]}))
+        .await
+        .unwrap();
     assert_eq!(again["ahead"]["total"], 1);
 }
 
 #[tokio::test]
 async fn index_ready_push_has_the_item_query_token_without_changed_events() {
     let dir = tempfile::tempdir().unwrap();
-    let db = Db::connect(":memory:", dir.path().to_str().unwrap()).await.unwrap();
+    let db = Db::connect(":memory:", dir.path().to_str().unwrap())
+        .await
+        .unwrap();
     db.migrate().await.unwrap();
-    db.conn.lock().unwrap().execute(
-        "INSERT INTO accounts(id,email,password) VALUES(1,'owner@example.org','unused')", [],
-    ).unwrap();
+    db.conn
+        .lock()
+        .unwrap()
+        .execute(
+            "INSERT INTO accounts(id,email,password) VALUES(1,'owner@example.org','unused')",
+            [],
+        )
+        .unwrap();
     let store = std::sync::Arc::new(SqliteMailStore::new(
         std::sync::Arc::new(mds::SqliteCasMds::open(dir.path().join("mail")).unwrap()),
         "example.org",
@@ -76,17 +113,35 @@ async fn index_ready_push_has_the_item_query_token_without_changed_events() {
     let push = crate::jmap::StateChannels::default();
     calendar::set_index_push(&db.conn, push.clone());
     let mut changes = push.subscribe(1).unwrap();
-    let first = query(&db, &store, 1, json!({"sides":["ahead"]})).await.unwrap();
+    let first = query(&db, &store, 1, json!({"sides":["ahead"]}))
+        .await
+        .unwrap();
     assert_eq!(first["indexPending"], true);
     let frame = tokio::time::timeout(std::time::Duration::from_secs(5), changes.recv())
-        .await.unwrap().unwrap();
-    let ready = query(&db, &store, 1, json!({"sides":["ahead"]})).await.unwrap();
+        .await
+        .unwrap()
+        .unwrap();
+    let ready = query(&db, &store, 1, json!({"sides":["ahead"]}))
+        .await
+        .unwrap();
     assert_eq!(ready["indexPending"], false);
-    assert_eq!(ready["states"]["CalendarEvent"], frame.changed["CalendarEvent"]);
-    assert_ne!(first["states"]["CalendarEvent"], ready["states"]["CalendarEvent"]);
-    let changes = crate::jmap::calendar::event_changes(&db, 1, json!({
-        "sinceState":first["states"]["CalendarEvent"]
-    })).await.unwrap();
+    assert_eq!(
+        ready["states"]["CalendarEvent"],
+        frame.changed["CalendarEvent"]
+    );
+    assert_ne!(
+        first["states"]["CalendarEvent"],
+        ready["states"]["CalendarEvent"]
+    );
+    let changes = crate::jmap::calendar::event_changes(
+        &db,
+        1,
+        json!({
+            "sinceState":first["states"]["CalendarEvent"]
+        }),
+    )
+    .await
+    .unwrap();
     assert_eq!(changes["created"], json!([]));
     assert_eq!(changes["updated"], json!([]));
     assert_eq!(changes["destroyed"], json!([]));
@@ -94,7 +149,11 @@ async fn index_ready_push_has_the_item_query_token_without_changed_events() {
 
 #[tokio::test]
 async fn item_query_api_returns_the_foreign_account_hint_and_account_set_accepts_zone() {
-    use crate::jmap::{api, push_tests::{push_test_runtime, stream_account}, types::*};
+    use crate::jmap::{
+        api,
+        push_tests::{push_test_runtime, stream_account},
+        types::*,
+    };
     use axum::{Json, extract::State, http::HeaderMap, response::IntoResponse};
 
     let (_dir, built) = push_test_runtime().await;
@@ -102,23 +161,48 @@ async fn item_query_api_returns_the_foreign_account_hint_and_account_set_accepts
     let account = stream_account(&state, "owner@example.org");
     let other = stream_account(&state, "other@example.org");
     let token = "item-query-test-token";
-    crate::db::token::insert(&state.db.conn, account, &crate::auth::tokens::hash_token(token), None, 120)
-        .await.unwrap();
+    crate::db::token::insert(
+        &state.db.conn,
+        account,
+        &crate::auth::tokens::hash_token(token),
+        None,
+        120,
+    )
+    .await
+    .unwrap();
     let mut headers = HeaderMap::new();
     headers.insert("authorization", format!("Bearer {token}").parse().unwrap());
     let response = api(
-        State(state), headers, Json(JmapRequest {
+        State(state),
+        headers,
+        Json(JmapRequest {
             using: vec![CAPABILITY_CORE.into(), CAPABILITY_PIM.into()],
             created_ids: None,
             method_calls: vec![
-                MethodCall("Item/query".into(), json!({"accountId":other.to_string()}), "foreign".into()),
-                MethodCall("Account/set".into(), json!({"zone":"Australia/Brisbane"}), "zone".into()),
+                MethodCall(
+                    "Item/query".into(),
+                    json!({"accountId":other.to_string()}),
+                    "foreign".into(),
+                ),
+                MethodCall(
+                    "Account/set".into(),
+                    json!({"zone":"Australia/Brisbane"}),
+                    "zone".into(),
+                ),
                 MethodCall("Account/get".into(), json!({}), "read".into()),
-                MethodCall("Item/query".into(), json!({"sides":["ahead"],"limit":0}), "own".into()),
+                MethodCall(
+                    "Item/query".into(),
+                    json!({"sides":["ahead"],"limit":0}),
+                    "own".into(),
+                ),
             ],
         }),
-    ).await.into_response();
-    let bytes = axum::body::to_bytes(response.into_body(), 16_384).await.unwrap();
+    )
+    .await
+    .into_response();
+    let bytes = axum::body::to_bytes(response.into_body(), 16_384)
+        .await
+        .unwrap();
     let value: Value = serde_json::from_slice(&bytes).unwrap();
     let calls = &value["methodResponses"];
     assert_eq!(calls[0][0], "error");

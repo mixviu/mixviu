@@ -32,11 +32,14 @@ pub(crate) struct PastFilter<'a> {
 impl PastFilter<'_> {
     fn seek(&self, kind: &str) -> (i64, &str) {
         self.cursor.map_or((i64::MAX, "~"), |(at, key_kind, id)| {
-            (at, match kind.cmp(key_kind) {
-                std::cmp::Ordering::Less => "~",
-                std::cmp::Ordering::Equal => id,
-                std::cmp::Ordering::Greater => "",
-            })
+            (
+                at,
+                match kind.cmp(key_kind) {
+                    std::cmp::Ordering::Less => "~",
+                    std::cmp::Ordering::Equal => id,
+                    std::cmp::Ordering::Greater => "",
+                },
+            )
         })
     }
 }
@@ -69,28 +72,47 @@ impl SqliteMailStore {
 
     pub(crate) fn item_push_states(&self, account: AccountId) -> PastItems {
         let states = self.item_states.read().unwrap_or_else(|e| e.into_inner());
-        let (email_state, chat_state) = states.get(&account_id_to_setid(account)).copied().unwrap_or_default();
-        PastItems { email_state, chat_state, ..Default::default() }
+        let (email_state, chat_state) = states
+            .get(&account_id_to_setid(account))
+            .copied()
+            .unwrap_or_default();
+        PastItems {
+            email_state,
+            chat_state,
+            ..Default::default()
+        }
     }
 
     pub(crate) fn item_chat_state(&self, account: AccountId) -> Result<i64> {
         let set = account_id_to_setid(account);
         match self.mds.with_set_read(&set, |db| {
-            if has_schema(db)? { chat_revision(db) } else { Ok(0) }
+            if has_schema(db)? {
+                chat_revision(db)
+            } else {
+                Ok(0)
+            }
         }) {
             Err(mds::Error::SetNotFound(_)) => Ok(0),
             result => Ok(result?),
         }
     }
 
-    pub(crate) fn item_past(&self, account: AccountId, filter: &PastFilter<'_>) -> Result<PastItems> {
+    pub(crate) fn item_past(
+        &self,
+        account: AccountId,
+        filter: &PastFilter<'_>,
+    ) -> Result<PastItems> {
         let set = account_id_to_setid(account);
         let page = self.mds.with_set_read(&set, |db| {
             let db = db.unchecked_transaction().map_err(sql)?;
             let (email_state, _) = Self::mail_states_at(&db, &set)?;
             let marked = has_schema(&db)?;
             let chat_state = if marked { chat_revision(&db)? } else { 0 };
-            let mut page = PastItems { email_state, chat_state, ..Default::default() };
+            let mut page = PastItems {
+                email_state,
+                chat_state,
+                ..Default::default()
+            };
             let people = serde_json::to_string(filter.people)
                 .map_err(|error| mds::Error::Other(error.to_string()))?;
             let term = filter.text.map(mds::container::fts_match_expr);
@@ -99,7 +121,13 @@ impl SqliteMailStore {
                 read_mail(&db, &mut page, filter, &people, term.as_deref(), marked)?;
             }
             if filter.chat && marked {
-                read_chats(&db, &mut page, filter, &people, term.as_deref().filter(|t| !t.is_empty()))?;
+                read_chats(
+                    &db,
+                    &mut page,
+                    filter,
+                    &people,
+                    term.as_deref().filter(|t| !t.is_empty()),
+                )?;
             }
             Ok(page)
         });
@@ -123,7 +151,9 @@ fn read_mail(
     marked: bool,
 ) -> mds::Result<()> {
     let inbox = if filter.people.is_empty() {
-        let Some(inbox) = lookup_special_use_container(db, SPECIAL_USE_INBOX)? else { return Ok(()) };
+        let Some(inbox) = lookup_special_use_container(db, SPECIAL_USE_INBOX)? else {
+            return Ok(());
+        };
         Some(inbox.0.to_string())
     } else {
         if !addresses::available(db)? {
@@ -133,9 +163,12 @@ fn read_mail(
     };
     let mail = if marked {
         "AND NOT EXISTS(SELECT 1 FROM mail_chat_lines l WHERE l.item_id={id})"
-    } else { "" };
+    } else {
+        ""
+    };
     let search = "AND (:term IS NULL OR {id} IN (SELECT item_id FROM mail_search WHERE mail_search MATCH :term))";
-    let excludes = format!("{mail} {search} AND {{id}} NOT IN (SELECT value FROM json_each(:held))");
+    let excludes =
+        format!("{mail} {search} AND {{id}} NOT IN (SELECT value FROM json_each(:held))");
     let (at, id) = filter.seek("mail");
     let multi = filter.people.len() > 1;
     let scope = if inbox.is_some() {
@@ -144,7 +177,8 @@ fn read_mail(
         "SELECT i.received_at AS at, i.id FROM item i
          WHERE :people='[]' AND (i.received_at,i.id)<(:at,:id)
            AND EXISTS(SELECT 1 FROM membership m WHERE m.container_id=:inbox AND m.item_id=i.id)"
-            .to_string() + &excludes.replace("{id}", "i.id")
+            .to_string()
+            + &excludes.replace("{id}", "i.id")
     } else {
         let distinct = if multi { "DISTINCT" } else { "" };
         format!(
@@ -168,11 +202,21 @@ fn read_mail(
                 excludes.replace("{id}", "a.item_id"),
             )
         };
-        let cap = if filter.text.is_some() { "LIMIT 200" } else { "" };
-        page.total += db.prepare_cached(&format!("SELECT count(*) FROM ({count} {cap})"))
-            .map_err(sql)?.query_row(named_params! {
-                ":inbox": inbox, ":people": people, ":held": filter.held, ":term": term
-            }, |row| row.get::<_, i64>(0)).map_err(sql)?;
+        let cap = if filter.text.is_some() {
+            "LIMIT 200"
+        } else {
+            ""
+        };
+        page.total += db
+            .prepare_cached(&format!("SELECT count(*) FROM ({count} {cap})"))
+            .map_err(sql)?
+            .query_row(
+                named_params! {
+                    ":inbox": inbox, ":people": people, ":held": filter.held, ":term": term
+                },
+                |row| row.get::<_, i64>(0),
+            )
+            .map_err(sql)?;
     }
     let query = format!(
         "WITH page AS MATERIALIZED ({scope} ORDER BY at DESC,id DESC LIMIT :take)
@@ -188,13 +232,30 @@ fn read_mail(
     };
     #[cfg(all(test, not(debug_assertions)))]
     crate::jmap::item_query_page_plan(db, "mail past", &query, bindings);
-    let rows = stmt.query_map(bindings, |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get::<_, String>(4)?,r.get(5)?)))
+    let rows = stmt
+        .query_map(bindings, |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get::<_, String>(4)?,
+                r.get(5)?,
+            ))
+        })
         .map_err(sql)?;
     for row in rows {
         let (id, at, from, title, hash, unread) = row.map_err(sql)?;
         let blob = mds::blob::from_hex(&hash)
             .ok_or_else(|| mds::Error::Other("invalid mail blob hash".into()))?;
-        page.mails.push(MailItem { id, at, from, title, unread, blob });
+        page.mails.push(MailItem {
+            id,
+            at,
+            from,
+            title,
+            unread,
+            blob,
+        });
     }
     Ok(())
 }
@@ -235,9 +296,18 @@ fn read_chats(
         ":group_hits": filter.group_text_hits, ":term": term, ":search": filter.text.is_some(),
     };
     if filter.cursor.is_none() {
-        let cap = if filter.text.is_some() { "LIMIT 200" } else { "" };
-        page.total += db.prepare_cached(&format!("{cte} SELECT count(*) FROM (SELECT 1 {CHAT_SCOPE} {cap})"))
-            .map_err(sql)?.query_row(common, |r| r.get::<_, i64>(0)).map_err(sql)?;
+        let cap = if filter.text.is_some() {
+            "LIMIT 200"
+        } else {
+            ""
+        };
+        page.total += db
+            .prepare_cached(&format!(
+                "{cte} SELECT count(*) FROM (SELECT 1 {CHAT_SCOPE} {cap})"
+            ))
+            .map_err(sql)?
+            .query_row(common, |r| r.get::<_, i64>(0))
+            .map_err(sql)?;
     }
     let (at, id) = filter.seek("chat");
     let query = format!(
@@ -254,15 +324,29 @@ fn read_chats(
     };
     #[cfg(all(test, not(debug_assertions)))]
     crate::jmap::item_query_page_plan(db, "chat past", &query, bindings);
-    let rows = stmt.query_map(bindings, |r| Ok((r.get::<_, String>(0)?,r.get::<_, i64>(1)?,r.get::<_, i64>(2)?,r.get::<_, Option<i64>>(3)?)))
+    let rows = stmt
+        .query_map(bindings, |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, Option<i64>>(3)?,
+            ))
+        })
         .map_err(sql)?;
     for row in rows {
         let (id, seq, at, match_seq) = row.map_err(sql)?;
         if let Some(mut row) = chat_row(db, &id, Some((seq, at)), match_seq, false)? {
             if row.addresses.theirs.is_none() && row.row["kind"] != "group" {
-                let item = db.prepare_cached("SELECT item_id FROM mail_chat_lines WHERE chat_id=?1 AND seq=?2")
-                    .map_err(sql)?.query_row(params![id, seq], |r| r.get::<_, Option<String>>(0))
-                    .optional().map_err(sql)?.flatten();
+                let item = db
+                    .prepare_cached(
+                        "SELECT item_id FROM mail_chat_lines WHERE chat_id=?1 AND seq=?2",
+                    )
+                    .map_err(sql)?
+                    .query_row(params![id, seq], |r| r.get::<_, Option<String>>(0))
+                    .optional()
+                    .map_err(sql)?
+                    .flatten();
                 if let Some(item) = item {
                     row.previous_address = historical_address(db, &item)?;
                 }

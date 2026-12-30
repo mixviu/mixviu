@@ -77,7 +77,9 @@ impl Zones {
     }
 
     fn parts(&self, name: Option<&str>) -> Option<&[Part]> {
-        self.file.get(&name?.to_ascii_lowercase()).map(Vec::as_slice)
+        self.file
+            .get(&name?.to_ascii_lowercase())
+            .map(Vec::as_slice)
     }
 
     fn zone(name: Option<&str>) -> Option<TimeZone> {

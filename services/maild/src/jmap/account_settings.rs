@@ -10,9 +10,12 @@ use super::types::JmapMethodError;
 pub(super) async fn read_zone(db: &Db, account: i32) -> Result<Option<String>> {
     let conn = db.conn.clone();
     tokio::task::spawn_blocking(move || {
-        let conn = conn.lock().map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
+        let conn = conn
+            .lock()
+            .map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
         db::account::zone(&conn, account)
-    }).await?
+    })
+    .await?
 }
 
 pub(super) async fn call(db: &Db, account: i32, method: &str, args: Value) -> Result<Value> {
@@ -32,13 +35,16 @@ pub(super) async fn call(db: &Db, account: i32, method: &str, args: Value) -> Re
         };
         let conn = db.conn.clone();
         let changed = tokio::task::spawn_blocking(move || -> Result<bool> {
-            let conn = conn.lock().map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
+            let conn = conn
+                .lock()
+                .map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
             let changed = conn.execute(
                 "UPDATE accounts SET zone=?2 WHERE id=?1 AND zone IS NOT ?2",
                 rusqlite::params![account, zone],
             )?;
             Ok(changed != 0)
-        }).await??;
+        })
+        .await??;
         if changed {
             db::calendar::refresh(db.conn.clone(), account);
         }

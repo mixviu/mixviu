@@ -5,7 +5,10 @@ use super::*;
 use crate::mailstore::{EmailEnvelope, EmailImport, account_id_to_setid};
 use mds::{BlobHash, ContainerAttrs, ContainerId, Flags, Tags};
 use rusqlite::{Connection, ToSql, params};
-use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::{Duration, Instant};
 
 const PERSON: &str = "member@example.org";
@@ -17,18 +20,27 @@ pub(crate) fn page_plan(db: &Connection, source: &str, query: &str, values: &[(&
         return;
     }
     let mut stmt = db.prepare(&format!("EXPLAIN QUERY PLAN {query}")).unwrap();
-    let lines = stmt.query_map(values, |row| row.get::<_, String>(3)).unwrap()
-        .collect::<rusqlite::Result<Vec<_>>>().unwrap();
+    let lines = stmt
+        .query_map(values, |row| row.get::<_, String>(3))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
     println!("ITEM_PLAN {source} {}", lines.join(" | "));
 }
 
-fn fill_mail(
-    store: &SqliteMailStore,
-    now: i64,
-) -> (ContainerId, BlobHash) {
-    let inbox = store.create_mailbox(1, "Inbox", None, ContainerAttrs {
-        special_use: Some("\\Inbox".into()), subscribed: false, extra: json!({}),
-    }).unwrap();
+fn fill_mail(store: &SqliteMailStore, now: i64) -> (ContainerId, BlobHash) {
+    let inbox = store
+        .create_mailbox(
+            1,
+            "Inbox",
+            None,
+            ContainerAttrs {
+                special_use: Some("\\Inbox".into()),
+                subscribed: false,
+                extra: json!({}),
+            },
+        )
+        .unwrap();
     let blob = store.put_blob(RAW).unwrap();
     let set = account_id_to_setid(1);
     store.with_mail_tx(1, false, &set, |_| Ok(())).unwrap();
@@ -89,18 +101,38 @@ fn fill_mail(
     (inbox, blob)
 }
 
-fn mail_arrives(store: Arc<SqliteMailStore>, inbox: ContainerId, blob: BlobHash, stop: Arc<AtomicBool>) -> usize {
+fn mail_arrives(
+    store: Arc<SqliteMailStore>,
+    inbox: ContainerId,
+    blob: BlobHash,
+    stop: Arc<AtomicBool>,
+) -> usize {
     let mut count = 0;
     while !stop.load(Ordering::Relaxed) {
         let envelope = EmailEnvelope {
-            from: PERSON.into(), to: vec!["owner@example.org".into()], cc: vec![],
-            bcc: vec![], reply_to: vec![], subject: "Incoming mail".into(),
-            date: 0, message_id: None,
+            from: PERSON.into(),
+            to: vec!["owner@example.org".into()],
+            cc: vec![],
+            bcc: vec![],
+            reply_to: vec![],
+            subject: "Incoming mail".into(),
+            date: 0,
+            message_id: None,
         };
-        store.append_emails(1, inbox, vec![EmailImport {
-            blob, envelope, in_reply_to: Vec::new(), flags: Flags(0), tags: Tags::default(),
-            received_at: datetime::Utc::now().timestamp_millis(),
-        }]).unwrap();
+        store
+            .append_emails(
+                1,
+                inbox,
+                vec![EmailImport {
+                    blob,
+                    envelope,
+                    in_reply_to: Vec::new(),
+                    flags: Flags(0),
+                    tags: Tags::default(),
+                    received_at: datetime::Utc::now().timestamp_millis(),
+                }],
+            )
+            .unwrap();
         count += 1;
         std::thread::sleep(Duration::from_millis(15));
     }
@@ -122,7 +154,9 @@ async fn combined_list_release_proof() {
     let db = Db::connect(
         dir.path().join("accounts.sqlite").to_str().unwrap(),
         dir.path().to_str().unwrap(),
-    ).await.unwrap();
+    )
+    .await
+    .unwrap();
     db.migrate().await.unwrap();
     let store = Arc::new(SqliteMailStore::new(
         Arc::new(mds::SqliteCasMds::open(dir.path().join("mail")).unwrap()),
@@ -139,11 +173,12 @@ async fn combined_list_release_proof() {
              INSERT INTO contacts(id,addressbook_id,account_id,uid,data,full_name,email)
              SELECT printf('person-%d',i),'ab',1,printf('person-%d',i),'{}',
                     printf('Person %d',i),printf('person-%d@example.org',i) FROM n;",
-        ).unwrap();
+        )
+        .unwrap();
         calendar::fill_benchmark_events(&conn, now, PERSON).unwrap();
         conn.execute_batch("ANALYZE").unwrap();
     }
-    let (inbox, blob) = fill_mail(&store, now*1000);
+    let (inbox, blob) = fill_mail(&store, now * 1000);
     println!("ITEM_FILL seconds={:.3}", filling.elapsed().as_secs_f64());
     let mut scenarios = Vec::new();
     for side in ["ahead", "past"] {
@@ -156,7 +191,9 @@ async fn combined_list_release_proof() {
             assert!(!reply["indexPending"].as_bool().unwrap());
             let mut cursor = reply[side]["cursor"].clone();
             for _ in 1..20 {
-                let page = query(&db, &store, 1, json!({"cursor":cursor,"limit":50})).await.unwrap();
+                let page = query(&db, &store, 1, json!({"cursor":cursor,"limit":50}))
+                    .await
+                    .unwrap();
                 assert_eq!(page[side]["rows"].as_array().unwrap().len(), 50);
                 cursor = page[side]["cursor"].clone();
                 assert!(cursor.is_string());
@@ -180,14 +217,17 @@ async fn combined_list_release_proof() {
                     assert_eq!(reply[*side]["rows"].as_array().unwrap().len(), 50);
                 }
                 samples.sort_unstable();
-                let median = samples[samples.len()/2];
-                let p95 = samples[(samples.len()*95).div_ceil(100)-1];
+                let median = samples[samples.len() / 2];
+                let p95 = samples[(samples.len() * 95).div_ceil(100) - 1];
                 println!(
                     "ITEM_PROOF side={side} person={person} depth={depth} incoming={incoming} median_ms={:.3} p95_ms={:.3}",
-                    median.as_secs_f64()*1000.0, p95.as_secs_f64()*1000.0,
+                    median.as_secs_f64() * 1000.0,
+                    p95.as_secs_f64() * 1000.0,
                 );
-                assert!(median < Duration::from_millis(50) && p95 < Duration::from_millis(100),
-                    "{side} person={person} depth={depth} incoming={incoming}: {median:?}, {p95:?}");
+                assert!(
+                    median < Duration::from_millis(50) && p95 < Duration::from_millis(100),
+                    "{side} person={person} depth={depth} incoming={incoming}: {median:?}, {p95:?}"
+                );
             }
         }
         drop(stop);

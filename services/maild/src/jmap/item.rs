@@ -9,7 +9,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::db::{Db, calendar, changelog, item as store};
-use crate::mailstore::{MailStore, SqliteMailStore, chat::{PastFilter, PastItems}};
+use crate::mailstore::{
+    MailStore, SqliteMailStore,
+    chat::{PastFilter, PastItems},
+};
 
 pub(super) const MAX_ROWS: usize = 200;
 pub(super) const MAX_PEOPLE: usize = 50;
@@ -73,7 +76,10 @@ impl Filter {
 
     fn checked(mut self) -> Result<Self> {
         if self.person.len() > MAX_PEOPLE || self.person.iter().any(|p| p.len() > 320) {
-            return Err(invalid("Too many or oversized addresses", "Use up to 50 email addresses"));
+            return Err(invalid(
+                "Too many or oversized addresses",
+                "Use up to 50 email addresses",
+            ));
         }
         for p in &mut self.person {
             let lower = p.trim().to_lowercase();
@@ -88,10 +94,21 @@ impl Filter {
             show.sort_unstable();
             show.dedup();
         }
-        if self.text.as_ref().is_some_and(|t| t.len() > 1024 || t.contains('\0')) {
-            return Err(invalid("Invalid text", "Use up to 1024 bytes of search text"));
+        if self
+            .text
+            .as_ref()
+            .is_some_and(|t| t.len() > 1024 || t.contains('\0'))
+        {
+            return Err(invalid(
+                "Invalid text",
+                "Use up to 1024 bytes of search text",
+            ));
         }
-        self.text = self.text.take().map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+        self.text = self
+            .text
+            .take()
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty());
         Ok(self)
     }
 }
@@ -153,10 +170,17 @@ struct Query {
 impl Query {
     fn parse(account: i32, args: Value, now: i64) -> Result<Self> {
         let explicit_filter = ["person", "show", "text"].map(|key| args.get(key).is_some());
-        let input: Input = serde_json::from_value(args)
-            .map_err(|_| invalid("Invalid query arguments", "Check sides, person, show, text, limit and cursor"))?;
+        let input: Input = serde_json::from_value(args).map_err(|_| {
+            invalid(
+                "Invalid query arguments",
+                "Check sides, person, show, text, limit and cursor",
+            )
+        })?;
         if input.account_id.is_some_and(|id| id != account.to_string()) {
-            return Err(invalid("Account unavailable", "Use the accountId from your signed-in session"));
+            return Err(invalid(
+                "Account unavailable",
+                "Use the accountId from your signed-in session",
+            ));
         }
         let limit = input.limit.unwrap_or(50);
         if limit > MAX_ROWS {
@@ -195,7 +219,9 @@ impl Query {
             return Err(invalid("Invalid sides", "Choose ahead, past, or both"));
         }
         Ok(Self {
-            account, now, filter,
+            account,
+            now,
+            filter,
             ahead: sides.iter().any(|side| matches!(side, Side::Ahead)),
             past: sides.iter().any(|side| matches!(side, Side::Past)),
             limit,
@@ -214,7 +240,10 @@ impl Row {
         value["kind"] = json!(kind);
         value["id"] = json!(id);
         value["at"] = json!(at);
-        Self { key: SortKey { at, kind, id }, value }
+        Self {
+            key: SortKey { at, kind, id },
+            value,
+        }
     }
 }
 
@@ -230,10 +259,7 @@ struct AccountPage {
     held_ids: String,
 }
 
-fn read_accounts(
-    conn: &rusqlite::Connection,
-    query: &Query,
-) -> Result<AccountPage> {
+fn read_accounts(conn: &rusqlite::Connection, query: &Query) -> Result<AccountPage> {
     let account = query.account;
     let person = serde_json::to_string(&query.filter.person)?;
     let ahead_events = query.ahead && query.filter.shows(Kind::Event);
@@ -248,20 +274,42 @@ fn read_accounts(
         (Vec::new(), None)
     };
     let events = |enabled: bool, ahead| -> Result<_> {
-        enabled.then(|| calendar::event_page(conn, account, &window, &person,
-            query.now, ahead, (cursor, take))).transpose()
+        enabled
+            .then(|| {
+                calendar::event_page(
+                    conn,
+                    account,
+                    &window,
+                    &person,
+                    query.now,
+                    ahead,
+                    (cursor, take),
+                )
+            })
+            .transpose()
     };
     let ahead = events(ahead_events, true)?;
     let past = events(past_events, false)?;
-    let past_chats = super::chat::item::scope(conn, account, &query.filter.person,
-        query.filter.text.as_deref(), query.past && query.filter.shows(Kind::Chat))?;
+    let past_chats = super::chat::item::scope(
+        conn,
+        account,
+        &query.filter.person,
+        query.filter.text.as_deref(),
+        query.past && query.filter.shows(Kind::Chat),
+    )?;
     let held_ids = if query.past && query.filter.shows(Kind::Mail) {
         store::held_ids(conn, account)?
     } else {
         "[]".into()
     };
     Ok(AccountPage {
-        window, ahead, past, held, held_total, past_chats, held_ids,
+        window,
+        ahead,
+        past,
+        held,
+        held_total,
+        past_chats,
+        held_ids,
         events_state: changelog::current_state_conn(conn, account, "CalendarEvent")?,
         submissions_state: changelog::current_state_conn(conn, account, "EmailSubmission")?,
     })
@@ -273,25 +321,34 @@ fn event_value(row: calendar::EventRow) -> Result<Row> {
     let item = davproto::ical::item_model_in(raw, row.zone.as_deref())?;
     let patch = &item["changes"][&row.original]["patch"];
     let field = |name: &str| patch.get(name).unwrap_or(&item[name]);
-    let repeats = !item["rule"].is_null() || item["added"].as_array().is_some_and(|a| !a.is_empty())
+    let repeats = !item["rule"].is_null()
+        || item["added"].as_array().is_some_and(|a| !a.is_empty())
         || item["changes"].as_object().is_some_and(|a| !a.is_empty());
     let mut start: Value = serde_json::from_str(&row.start)?;
     if start.get("zone").is_none()
-        && let Some(zone) = row.zone.as_deref().or_else(|| davproto::ical::system_zone_name())
+        && let Some(zone) = row
+            .zone
+            .as_deref()
+            .or_else(|| davproto::ical::system_zone_name())
     {
         start["zone"] = json!(zone);
     }
-    let who: Vec<_> = std::iter::once(field("organiser")).filter(|p| !p.is_null())
+    let who: Vec<_> = std::iter::once(field("organiser"))
+        .filter(|p| !p.is_null())
         .chain(field("guests").as_array().into_iter().flatten())
         .filter_map(|p| {
             let address = p["address"].as_str()?;
-            let email = if address.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("mailto:")) {
+            let email = if address
+                .get(..7)
+                .is_some_and(|s| s.eq_ignore_ascii_case("mailto:"))
+            {
                 &address[7..]
             } else {
                 address
             };
             Some(json!({"email":email,"name":p["name"]}))
-        }).collect();
+        })
+        .collect();
     let mut value = json!({
         "title": field("title").as_str().unwrap_or_default(), "who": who, "unread": false,
         "start": start, "duration": row.duration, "repeats": repeats,
@@ -304,24 +361,39 @@ fn event_value(row: calendar::EventRow) -> Result<Row> {
 }
 
 fn held_value(row: store::HeldRow) -> Row {
-    let who: Vec<_> = row.recipients.into_iter().map(|email| json!({"email":email})).collect();
-    Row::new(Kind::Mail, row.id, row.at, json!({
-        "title": row.summary.title, "who": who, "unread": false,
-        "preview": row.summary.preview, "attachments": row.summary.attachments,
-        "held": {"sendAt": row.send_at, "reason": row.reason}
-    }))
+    let who: Vec<_> = row
+        .recipients
+        .into_iter()
+        .map(|email| json!({"email":email}))
+        .collect();
+    Row::new(
+        Kind::Mail,
+        row.id,
+        row.at,
+        json!({
+            "title": row.summary.title, "who": who, "unread": false,
+            "preview": row.summary.preview, "attachments": row.summary.attachments,
+            "held": {"sendAt": row.send_at, "reason": row.reason}
+        }),
+    )
 }
 
 fn event_rows(page: Option<calendar::EventPage>, limited: &mut bool) -> (Vec<Row>, i64) {
-    let Some(page) = page else { return (Vec::new(), 0) };
-    let rows = page.rows.into_iter().filter_map(|row| match event_value(row) {
-        Ok(row) => Some(row),
-        Err(error) => {
-            tracing::warn!(%error, "unreadable indexed calendar item");
-            *limited = true;
-            None
-        }
-    }).collect();
+    let Some(page) = page else {
+        return (Vec::new(), 0);
+    };
+    let rows = page
+        .rows
+        .into_iter()
+        .filter_map(|row| match event_value(row) {
+            Ok(row) => Some(row),
+            Err(error) => {
+                tracing::warn!(%error, "unreadable indexed calendar item");
+                *limited = true;
+                None
+            }
+        })
+        .collect();
     (rows, page.total.unwrap_or_default())
 }
 
@@ -337,14 +409,23 @@ fn page(query: &Query, side: Side, mut rows: Vec<Row>, total: i64) -> Result<Val
         rows.truncate(query.limit);
         let last = rows.last().context("item page is empty")?.key.clone();
         Some(URL_SAFE_NO_PAD.encode(serde_json::to_vec(&Cursor {
-            account: query.account, now: query.now, side, filter: query.filter.clone(), last,
+            account: query.account,
+            now: query.now,
+            side,
+            filter: query.filter.clone(),
+            last,
         })?))
     } else {
         None
     };
-    let mut page = json!({"rows":rows.into_iter().map(|row| row.value).collect::<Vec<_>>(),"cursor":cursor});
+    let mut page =
+        json!({"rows":rows.into_iter().map(|row| row.value).collect::<Vec<_>>(),"cursor":cursor});
     if query.last.is_none() {
-        page["total"] = json!(if query.filter.text.is_some() { total.min(200) } else { total });
+        page["total"] = json!(if query.filter.text.is_some() {
+            total.min(200)
+        } else {
+            total
+        });
     }
     Ok(page)
 }
@@ -357,23 +438,47 @@ fn past_rows(
 ) -> Result<Vec<Row>> {
     let mut rows = Vec::with_capacity(items.mails.len() + items.chats.len());
     for mail in items.mails {
-        let summary = store.read_blob(mail.blob).ok().and_then(|data|
-            mail_parser::MessageParser::default().parse(&data)
-                .map(|message| store::MailSummary::from_message(&message)))
+        let summary = store
+            .read_blob(mail.blob)
+            .ok()
+            .and_then(|data| {
+                mail_parser::MessageParser::default()
+                    .parse(&data)
+                    .map(|message| store::MailSummary::from_message(&message))
+            })
             .unwrap_or_default();
-        rows.push(Row::new(Kind::Mail, mail.id, mail.at, json!({
-            "title": mail.title,"who":[{"email":mail.from}],"unread":mail.unread,
-            "preview":summary.preview,"attachments":summary.attachments,
-        })));
+        rows.push(Row::new(
+            Kind::Mail,
+            mail.id,
+            mail.at,
+            json!({
+                "title": mail.title,"who":[{"email":mail.from}],"unread":mail.unread,
+                "preview":summary.preview,"attachments":summary.attachments,
+            }),
+        ));
     }
     if !items.chats.is_empty() {
         let conn = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
         for (at, mut chat) in items.chats {
-            let id = chat.row["id"].as_str().context("chat row has no ID")?.to_owned();
-            let who = super::chat::item::decorate(&conn, account, &id, &chat.peer_key,
-                chat.addresses.theirs.as_deref(), chat.previous_address.as_deref(), &mut chat.row)?;
+            let id = chat.row["id"]
+                .as_str()
+                .context("chat row has no ID")?
+                .to_owned();
+            let who = super::chat::item::decorate(
+                &conn,
+                account,
+                &id,
+                &chat.peer_key,
+                chat.addresses.theirs.as_deref(),
+                chat.previous_address.as_deref(),
+                &mut chat.row,
+            )?;
             chat.row["title"] = if chat.row["topic"].as_str() == Some("") {
-                who[0]["name"].as_str().or(who[0]["email"].as_str()).unwrap_or_default().into()
+                who[0]["name"]
+                    .as_str()
+                    .or(who[0]["email"].as_str())
+                    .unwrap_or_default()
+                    .into()
             } else {
                 chat.row["topic"].clone()
             };
@@ -407,18 +512,21 @@ pub(super) async fn query(
         let include_mail = query.past && query.filter.shows(Kind::Mail);
         let include_chat = query.past && query.filter.shows(Kind::Chat);
         let mail = if include_mail || include_chat {
-            mailstore.item_past(account, &PastFilter {
-                mail: include_mail,
-                chat: include_chat,
-                people: &accounts.past_chats.addresses,
-                peer_keys: &accounts.past_chats.peers,
-                groups: &accounts.past_chats.groups,
-                group_text_hits: &accounts.past_chats.group_text_hits,
-                held: &accounts.held_ids,
-                text: query.filter.text.as_deref(),
-                cursor: query.last.as_ref().map(SortKey::parts),
-                take: query.limit+1,
-            })?
+            mailstore.item_past(
+                account,
+                &PastFilter {
+                    mail: include_mail,
+                    chat: include_chat,
+                    people: &accounts.past_chats.addresses,
+                    peer_keys: &accounts.past_chats.peers,
+                    groups: &accounts.past_chats.groups,
+                    group_text_hits: &accounts.past_chats.group_text_hits,
+                    held: &accounts.held_ids,
+                    text: query.filter.text.as_deref(),
+                    cursor: query.last.as_ref().map(SortKey::parts),
+                    take: query.limit + 1,
+                },
+            )?
         } else {
             mailstore.item_push_states(account)
         };
@@ -434,20 +542,26 @@ pub(super) async fn query(
             "indexPending":accounts.window.pending, "recurrenceLimited":limited
         });
         if query.ahead {
-            reply["ahead"] = page(&query, Side::Ahead, ahead, ahead_total + accounts.held_total.unwrap_or_default())?;
+            reply["ahead"] = page(
+                &query,
+                Side::Ahead,
+                ahead,
+                ahead_total + accounts.held_total.unwrap_or_default(),
+            )?;
         }
         if query.past {
             reply["past"] = page(&query, Side::Past, past, past_total + mail_total)?;
         }
         Ok::<_, anyhow::Error>((reply, accounts.window.pending))
-    }).await??;
+    })
+    .await??;
     if pending {
         calendar::refresh(db.conn.clone(), account);
     }
     Ok(reply)
 }
 
-#[cfg(test)]
-mod tests;
 #[cfg(all(test, not(debug_assertions)))]
 pub(crate) mod benchmark;
+#[cfg(test)]
+mod tests;
