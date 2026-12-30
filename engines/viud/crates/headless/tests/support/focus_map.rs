@@ -360,6 +360,23 @@ impl Fixture {
         );
     }
 
+    fn title_bar_press(&mut self, name: &str) {
+        let id = self.row(name)["id"].clone();
+        let truth = self.bus.call(COMP, "viud.truth", json!({}));
+        let bar = &truth["chrome"]["windows"][id.to_string()]["titlebar"];
+        let centre = |origin: usize, extent: usize| {
+            bar[origin].as_f64().unwrap() + bar[extent].as_f64().unwrap() / 2.0
+        };
+        self.bus.call(
+            COMP,
+            "comp.input.pointer.move",
+            json!({"seat":"human","output":"headless-0","x":centre(0, 2),"y":centre(1, 3)}),
+        );
+        self.click("human");
+        self.pump_for(50);
+        assert_eq!(self.keyboard("human")["id"], id);
+    }
+
     fn launch_map(&mut self, name: &str, token: String, grant: bool) {
         let child = self.b.window_with_token(name, token);
         self.check_map(child, name, grant);
@@ -482,6 +499,38 @@ map_test!(placement_focus_34_cancelled, {
     let second = f.a.window_with_token("launch.reused", token);
     f.check_map(second, "launch.reused", false);
     first.destroy_window();
+});
+
+// The compositor draws this title bar, so the press on it reaches no client.
+map_test!(placement_focus_39_title_bar_press, {
+    let mut f = Fixture::new("launch-title-bar", true, 30, "titlebar");
+    let (reporter, _, _) = f.launch_panel(KeyboardInteractivity::None);
+    Fixture::set(&f.bus, json!({"window.decorations":"auto"}));
+    f.pump_for(100);
+    let mut decorated = Pattern::sized(
+        UnixStream::connect(f.process.root.join("wayland-headless-test")).unwrap(),
+        "dev.mix.focusc",
+        (300, 220),
+        true,
+    );
+    decorated.pump();
+    f.pump_for(100);
+    f.place("c", 250, 100);
+    f.pump_for(100);
+
+    f.bottom_press();
+    f.title_bar_press("c");
+    reporter.refused("no_launch_press");
+
+    f.pump_for(600); // The next press must not count as a double click.
+    f.bottom_press();
+    let token = reporter.mint();
+    f.title_bar_press("c");
+    f.launch_map("launch.title-bar", token, false);
+
+    f.bottom_press();
+    let token = reporter.mint();
+    f.launch_map("launch.after", token, true);
 });
 
 map_test!(placement_focus_35_deferred, {

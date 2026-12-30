@@ -78,6 +78,19 @@ impl Hover {
         });
     }
 
+    /// A Human button press that reached no client, such as one on a title bar
+    /// the compositor draws, ends the run: nothing mints from the older press,
+    /// and a launch minted from it stays cancelled. A delivered press has just
+    /// left a record with this serial, which stays as it is.
+    pub fn stray_press(&mut self, serial: Serial) {
+        if let Some(press) = &mut self.last_press
+            && press.serial != serial
+        {
+            press.run = serial;
+            press.minted = true;
+        }
+    }
+
     pub fn permits_map(&self, focus: &WlSurface, x11: Option<u32>, enter: Serial) -> bool {
         self.last_press.as_ref().is_some_and(|press| {
             press.live
@@ -289,4 +302,33 @@ fn a_press_on_another_client_cancels_a_launch_for_good() {
     let again = press(&mut hover, &owner, 4);
     assert!(!hover.launch_press(first, &owner));
     assert!(hover.launch_press(again, &owner));
+}
+
+#[test]
+fn a_press_that_reaches_no_client_ends_the_run() {
+    use smithay::reexports::wayland_server::Display;
+    use std::{os::unix::net::UnixStream, sync::Arc};
+    let display = Display::<()>::new().unwrap();
+    let (stream, _peer) = UnixStream::pair().unwrap();
+    let owner = display
+        .handle()
+        .insert_client(stream, Arc::new(()))
+        .unwrap()
+        .id();
+    let mut hover = Hover::default();
+    let press = |hover: &mut Hover, serial: u32| {
+        let serial = Serial::from(serial);
+        hover.forwarding = Some(Forwarding::Button(ButtonState::Pressed, serial));
+        hover.delivered(true, owner.clone(), None);
+        serial
+    };
+    let first = press(&mut hover, 1);
+    hover.stray_press(Serial::from(2));
+    assert!(!hover.launch_press(first, &owner));
+    assert_eq!(hover.take_launch_press(&owner), None);
+    let again = press(&mut hover, 3);
+    hover.stray_press(again); // The same press, delivered.
+    assert!(!hover.launch_press(first, &owner));
+    assert!(hover.launch_press(again, &owner));
+    assert_eq!(hover.take_launch_press(&owner), Some(again));
 }

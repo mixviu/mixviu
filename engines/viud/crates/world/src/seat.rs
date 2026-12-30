@@ -46,6 +46,11 @@ pub fn send_button(
     pointer.button(dispatch, event);
     dispatch.hover.forwarding = None;
     if event.state == ButtonState::Pressed {
+        if dispatch.seat.human_input_dispatch
+            && dispatch.seat.seat.get_pointer().as_ref() == Some(pointer)
+        {
+            dispatch.hover.stray_press(event.serial);
+        }
         // Popup grabs can restore focus before forwarding the press.
         // Read it after dispatch, including None for a focusless press.
         let owner = pointer.current_focus().and_then(|s| s.client());
