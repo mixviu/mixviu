@@ -296,6 +296,25 @@ async fn calendar_indexed_window_reports_unreadable_items() {
 }
 
 #[tokio::test]
+async fn calendar_window_reports_events_with_unknown_zones() {
+    let (_dir, db, calendar) = setup().await;
+    let created = event_set(&db, 1, json!({"create":{"unknown":{"calendarId":calendar,"item":{
+        "start":{"local":"2027-01-02T10:00:00","zone":"Unknown/Zone"},"duration":"PT1H"
+    }}}})).await.unwrap();
+    let id = created["created"]["unknown"]["id"].as_str().unwrap();
+    let now = datetime::Utc::now();
+    for date in [now, now + datetime::Duration::days(800)] {
+        let page = query_ready(&db, json!({"filter":{
+            "after":date.to_rfc3339(),"before":(date + datetime::Duration::days(1)).to_rfc3339(),
+        }})).await;
+        assert_eq!(page["ids"], json!([]));
+        assert_eq!(page["recurrenceLimited"], true);
+    }
+    let found = event_get(&db, 1, json!({"ids":[id]})).await.unwrap();
+    assert_eq!(found["list"][0]["item"]["recurrenceStatus"], "unknownZone");
+}
+
+#[tokio::test]
 async fn calendar_get_limits_readable_items_and_matches_canonical_uuids() {
     let (_dir, db, calendar) = setup().await;
     {
