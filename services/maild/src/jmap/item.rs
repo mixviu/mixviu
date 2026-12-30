@@ -16,7 +16,8 @@ use page::{Row, page, past_rows};
 
 pub(super) const MAX_ROWS: usize = 200;
 pub(super) const MAX_PEOPLE: usize = 50;
-const MAX_CURSOR: usize = 32_768;
+// JSON can double each accepted address or text byte, before base64 encoding.
+const MAX_CURSOR: usize = 65_536;
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -123,14 +124,16 @@ struct Cursor {
 }
 
 #[derive(Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Input {
     account_id: Option<String>,
     sides: Option<Vec<Side>>,
     limit: Option<usize>,
     cursor: Option<String>,
-    #[serde(flatten)]
-    filter: Filter,
+    #[serde(default)]
+    person: Vec<String>,
+    show: Option<Vec<Kind>>,
+    text: Option<String>,
 }
 
 #[derive(Debug)]
@@ -186,7 +189,7 @@ impl Query {
         if limit > MAX_ROWS {
             return Err(invalid("Limit out of range", "Use a limit of 200 or less"));
         }
-        let filter = input.filter.checked()?;
+        let filter = Filter { person: input.person, show: input.show, text: input.text }.checked()?;
         if let Some(token) = input.cursor {
             let bad_cursor = || invalid("Invalid item cursor", "Start again without a cursor");
             if token.len() > MAX_CURSOR || input.sides.is_some() {
@@ -195,8 +198,6 @@ impl Query {
             let bytes = URL_SAFE_NO_PAD.decode(token).map_err(|_| bad_cursor())?;
             let cursor: Cursor = serde_json::from_slice(&bytes).map_err(|_| bad_cursor())?;
             if cursor.account != account
-                || cursor.now < 0
-                || cursor.now > now
                 || cursor.last.id.len() > 256
                 || explicit_filter[0] && filter.person != cursor.filter.person
                 || explicit_filter[1] && filter.show != cursor.filter.show

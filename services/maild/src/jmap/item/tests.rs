@@ -3,6 +3,22 @@
 
 use super::*;
 
+#[test]
+fn query_refuses_misspellings_and_accepts_its_longest_cursors() {
+    let error = Query::parse(1, json!({"limt":1}), 1).err().unwrap();
+    let response = error.downcast_ref::<InvalidQuery>().unwrap().json();
+    assert_eq!(response["type"], "invalidArguments");
+    assert!(response["hint"].is_string());
+    let people: Vec<_> = (0..50).map(|n| format!("{n:02}{}@example.org", "\"".repeat(306))).collect();
+    let query = Query::parse(1, json!({"person":people,"text":"\"".repeat(1024),"limit":1}), 100).unwrap();
+    let rows = (1..3).map(|n| Row::new(Kind::Mail, n.to_string(), n, json!({}))).collect();
+    let reply = page(&query, Side::Past, rows, 2, |row| row.value).unwrap();
+    assert!(reply["cursor"].as_str().unwrap().len() > 32_768);
+    let next = Query::parse(1, json!({"cursor":reply["cursor"]}), 99).unwrap();
+    assert_eq!(next.now, 100);
+    assert_eq!(next.filter.person, people);
+}
+
 async fn event_fixture() -> (tempfile::TempDir, Db, std::sync::Arc<SqliteMailStore>, uuid::Uuid) {
     let dir = tempfile::tempdir().unwrap();
     let db = Db::connect(":memory:", dir.path().to_str().unwrap()).await.unwrap();
