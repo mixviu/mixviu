@@ -40,7 +40,7 @@ finish_job(last_job(),$one.project(merge($empty,{past:{rows:[],cursor:"past-afte
 equal(page_model().now_list.list_error,false)
 one_list_more("ahead")
 $ahead_job=filter(values($wire_pending),fn($job)=$job.purpose=="item-page" and $job.args.item_side=="ahead")[0]
-equal($ahead_job.args._item_query.cursor,"ahead-one")
+equal($ahead_job.args._item_query,{cursor:"ahead-one",limit:50})
 $event=merge($first.ahead.rows[1],{occurrence:"2026-12-28T12:00:00",at:$now+7200000})
 $next={accountId:"server",now:$now,ahead:{rows:[$event],cursor:nil},states:$first.states}
 finish_job($ahead_job,$one.project($next,[]))
@@ -74,6 +74,9 @@ equal(any($n.past.rows,fn($row)=$row.kind=="mail" and $row.id==$event.id),true)
 $replacement=merge($first.past.rows[0],{title:"Updated subject",at:$now-86400000})
 $updated=$pager.merge_page($first,merge($page,{past:{rows:[$replacement],cursor:nil}}),"past",5)
 equal([len($updated.past.rows),$updated.past.rows[-1].title],[2,"Updated subject"])
+$blank=merge($first,{past:{rows:[],cursor:"next",total:1}})
+$duplicates=$pager.merge_page($blank,merge($page,{past:{rows:[$first.past.rows[0],$replacement],cursor:nil}}),"past",5)
+equal(map($duplicates.past.rows,fn($row)=$row.title),["Updated subject"])
 equal($pager.merge_page($first,merge($empty,{past:{rows:[],cursor:$first.past.cursor}}),"past",100),nil)
 
 surface_account("one")
@@ -107,7 +110,7 @@ $first_rows=filter(numbered_mail(1,50,$now),fn($m)=$m.id!="12")
 $ended=merge($event,{at:$now+1000})
 $fresh={now:$now+2000,ahead:{rows:[],total:0,cursor:nil},
   past:{rows:concat([$ended],concat($arrival,$first_rows)),total:149,cursor:"fresh-next"}}
-$kept=$pager.refresh($loaded,$fresh,{"12":true,"120":true},false)
+$kept=$pager.refresh($loaded,$fresh,{"120":true},false)
 equal(map(slice($kept.past.rows,0,3),fn($row)=$row.id),[$event.id,"0","1"])
 equal([len($kept.ahead.rows),len($kept.past.rows),$kept.past.rows[-1].id],[0,150,"150"])
 equal(any($kept.past.rows,fn($row)=contains(["12","120"],$row.id)),false)
@@ -139,6 +142,8 @@ finish_job($refresh,merge($one.project($fresh,[]),{removed_mail:{"12":true,"120"
 equal([$wire_data.one.one_list.past.rows[0].id,$wire_data.one.one_list.past.rows[-1].id],["0","150"])
 equal(any($wire_data.one.one_list.past.rows,fn($row)=contains(["12","120","151"],$row.id)),false)
 $wire_data.one.one_list=$full
+$wire_data.one.one_list.ahead.cursor="more-ahead"
 $before_jobs=len(keys($wire_pending))
 one_list_more("past")
+one_list_more("ahead")
 equal(len(keys($wire_pending)),$before_jobs)

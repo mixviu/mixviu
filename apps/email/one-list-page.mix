@@ -22,10 +22,10 @@ fn add_rows($old,$new,$room,$side)
   return order_rows(values($by_identity),$side)
 end
 fn appendable($old,$new,$side)
-  if len($old)==0 or len($new)==0 then return true end
-  $edge=$old[-1].at
+  if len($new)==0 then return true end
+  $edge=($old[-1] ?? {}).at
   $first=$new[0].at
-  if (if $side=="past" then $first>=$edge else $first<=$edge end) then return false end
+  if $edge!=nil and (if $side=="past" then $first>=$edge else $first<=$edge end) then return false end
   $keys={}
   for $row in $new $keys[identity($row)]=true end
   if len(keys($keys))!=len($new) then return false end
@@ -72,7 +72,7 @@ fn refresh($before,$fresh,$removed,$stable_past)
         -- window, tells us which old rows have crossed the line.
         if $page.cursor==nil or ($last!=nil and $row.at<$last.at) then continue end
         if any(($fresh.past ?? {}).rows ?? [],fn($item)=$item.kind==$row.kind and $item.id==$row.id and $item.occurrence==$row.occurrence) then continue end
-      elif $page.cursor==nil then continue end
+      elif $page.cursor==nil or ($last!=nil and $row.at>$last.at) then continue end
       push($tail,$row)
     end
     $kept[$side]=$tail
