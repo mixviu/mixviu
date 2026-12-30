@@ -2439,9 +2439,9 @@ pub trait BusHandler {
 /// SPEC 07 §9 conformance, so it falls straight through to author
 /// handlers with no reserved-command interception.
 ///
-/// Consulted by [`Evaluator::run_event_pump`] **before**
-/// [`Evaluator::dispatch_event`]: if a command is reserved the runtime
-/// answers it and the pump `continue`s, so an author `on HELP do` /
+/// Consulted before handler dispatch in both the event pump and the
+/// `sleep()` Bus intake. If a command is reserved the runtime answers
+/// it, so an author `on HELP do` /
 /// `on <svc>.props.get do` can never shadow the runtime command
 /// (SPEC 18 DECIDED §7-Q4 — *runtime wins*; an author override would
 /// let §9(d)/(e) conformance be silently broken). Authors extend the
@@ -2533,6 +2533,16 @@ pub struct ReservedOutcome {
     /// script, swap on success, resume THIS evaluator on failure. Like
     /// `quit`, honored only for a correlated request.
     pub reload: bool,
+}
+
+enum ServeAction {
+    Quit,
+    Reload,
+}
+
+enum ReservedDispatch {
+    Continue,
+    Stop(ServeAction),
 }
 
 /// One author command of a serve citizen, handed to
@@ -5617,12 +5627,10 @@ pub(crate) struct EvaluatorGlobals {
     /// commit event per generation, refused if a second injection is
     /// attempted.
     lifecycle_commit_queued: bool,
-    /// Runtime-synthesized local events (the post-swap `lifecycle.commit`).
-    /// Dispatched by [`Evaluator::run_event_pump`] at the top of every loop
-    /// iteration, BEFORE any transport wait — a local commit must not depend
-    /// on the Bus connection and survives broker loss. Dropped with the
-    /// evaluator on shutdown (drain/close owns the cleanup).
+    /// Runtime-synthesized events dispatched before any transport wait.
     pending_local: std::collections::VecDeque<IncomingEvent>,
+    /// A QUIT or RELOAD acknowledged by a yielding Bus intake.
+    deferred_serve_action: Option<ServeAction>,
     /// Exit requested from a serve handler activation. Handler errors are
     /// normally isolated, and Class C activations run in spawned local tasks,
     /// so they cannot return `ExitRequest` directly to the event pump. The
@@ -5731,6 +5739,7 @@ impl EvaluatorGlobals {
             bus_admission_closed: tokio::sync::watch::Sender::new(false),
             lifecycle_commit_queued: false,
             pending_local: std::collections::VecDeque::new(),
+            deferred_serve_action: None,
             exit_requested: None,
             reload_requested: false,
             trace: false,
@@ -6544,7 +6553,7 @@ impl Evaluator {
                             if !workers.is_live() {
                                 break;
                             }
-                            self.dispatch_event(event?).await?;
+                            self.dispatch_unreserved_event(event?).await?;
                         }
                     }
                 }
@@ -7085,21 +7094,6 @@ impl Evaluator {
         if event.headers.get("type").map(String::as_str) != Some("request") {
             return;
         }
-        // A command the serve runtime reserves (HELP/INFO/QUIT/RELOAD,
-        // `<svc>.props.get|list|describe`) is never "unknown". The event
-        // pump answers those before dispatch; the `sleep()` yield loop calls
-        // dispatch_event directly, and a reserved command arriving there keeps
-        // its old fate (dropped) rather than a false UNKNOWN_COMMAND.
-        // `correlated: false` makes the probe side-effect free (RELOAD skips
-        // its re-read; nothing is sent).
-        let runtime = self.globals.borrow().serve_runtime.clone();
-        if let Some(rt) = runtime
-            && rt
-                .handle_reserved(&event.command, None, "", &[], false)
-                .is_some()
-        {
-            return;
-        }
         let (handler, mut available) = {
             let g = self.globals.borrow();
             let native_workers = g
@@ -7165,6 +7159,10 @@ impl Evaluator {
     /// "Mixed-class-per-event rule — Class C if ANY matching handler is
     /// `async`").
     ///
+    /// With a serve runtime, reserved commands are answered before handler
+    /// dispatch. An accepted `QUIT` or `RELOAD` takes effect on the next
+    /// call to [`Self::run_event_pump`].
+    ///
     /// **Class S (atomic).** Acquires the scheduler writer permit via
     /// [`DispatchScheduler::acquire_writer_dispatch`], builds a
     /// per-invocation activation via [`Evaluator::for_invocation`],
@@ -7199,6 +7197,223 @@ impl Evaluator {
     /// continue to be servable. Main-body errors still crash the script
     /// loudly — only handler errors are soft.
     pub async fn dispatch_event(&mut self, event: IncomingEvent) -> MixResult<()> {
+        self.dispatch_yield_event(event).await.map(|_| ())
+    }
+
+    /// True once the next Bus delivery must wait for the pump to resume.
+    async fn dispatch_yield_event(&mut self, event: IncomingEvent) -> MixResult<bool> {
+        match self.try_handle_reserved(&event).await {
+            Some(ReservedDispatch::Continue) => {}
+            Some(ReservedDispatch::Stop(action)) => {
+                self.globals
+                    .borrow_mut()
+                    .deferred_serve_action
+                    .get_or_insert(action);
+                return Ok(true);
+            }
+            None => self.dispatch_unreserved_event(event).await?,
+        }
+        Ok(false)
+    }
+
+    async fn try_handle_reserved(&self, event: &IncomingEvent) -> Option<ReservedDispatch> {
+        let is_request = event.headers.get("type").is_some_and(|t| t == "request");
+        let reserved = {
+            let g = self.globals.borrow();
+            g.serve_runtime.as_ref().and_then(|runtime| {
+                // Only HELP needs to scan the author registry.
+                let handler_commands: Vec<HelpCommand> = if event.command == "HELP" {
+                    g.handlers
+                        .iter()
+                        .filter(|(cmd, _)| {
+                            cmd.as_str() != TOPIC_FALLBACK
+                                && !(runtime.supports_native_workers()
+                                    && is_native_worker_event(cmd))
+                        })
+                        .map(|(cmd, entries)| HelpCommand {
+                            name: cmd,
+                            doc: entries.iter().find_map(|entry| entry.doc.as_deref()),
+                            read_only: HandlerEntry::declared_kind(entries)
+                                == Some(crate::ast::HandlerKind::Query),
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                runtime.handle_reserved(
+                    &event.command,
+                    event.headers.get("args").map(String::as_str),
+                    &event.body,
+                    &handler_commands,
+                    is_request,
+                )
+            })
+        };
+        let outcome = reserved?;
+
+        // The broker routes replies by id, including when it anonymised
+        // the caller. Topic deliveries are consumed without a reply or
+        // lifecycle action.
+        if !is_request {
+            tracing::warn!(
+                command = %event.command,
+                "serve: reserved command arrived without request correlation; dropped"
+            );
+            return Some(ReservedDispatch::Continue);
+        }
+        let bus_handler = self.globals.borrow().bus_handler.clone();
+        if let Some(handler) = bus_handler {
+            let from = event.headers.get("from").map_or("", String::as_str);
+            let id = event.headers.get("id").map(String::as_str);
+            if let Err(error) = handler
+                .reply_at(
+                    event.generation,
+                    from,
+                    &event.command,
+                    id,
+                    outcome.rc,
+                    &outcome.body,
+                )
+                .await
+            {
+                tracing::error!(command = %event.command, %error, "serve: reserved-command reply failed");
+            }
+        } else {
+            tracing::error!(command = %event.command, "serve: reserved command but no Bus handler to reply");
+        }
+        Some(if outcome.quit {
+            ReservedDispatch::Stop(ServeAction::Quit)
+        } else if outcome.reload {
+            ReservedDispatch::Stop(ServeAction::Reload)
+        } else {
+            ReservedDispatch::Continue
+        })
+    }
+
+    /// Sleep while taking events outside handler admission.
+    ///
+    /// Box this loop once per sleep so its dispatch futures do not enlarge
+    /// the recursive expression evaluator's stack frame.
+    #[cfg(feature = "tokio-sleep")]
+    fn sleep_with_events(
+        &mut self,
+        duration: std::time::Duration,
+    ) -> Pin<Box<dyn Future<Output = MixResult<Value>> + '_>> {
+        Box::pin(async move {
+            // Handlers can use the remaining time without extending the sleep.
+            let deadline = tokio::time::Instant::now() + duration;
+            // An acknowledged lifecycle command is waiting
+            // for the pump. Leave subsequent Bus deliveries
+            // queued, even across consecutive sleeps.
+            let mut bus_paused = self.globals.borrow().deferred_serve_action.is_some();
+
+            // Move the selected event out before borrowing self for dispatch.
+            enum SleepOutcome {
+                Deadline,
+                Native(IncomingEvent),
+                Bus(BusArrival),
+            }
+
+            loop {
+                let now = tokio::time::Instant::now();
+                if now >= deadline {
+                    // Deadline reached (possibly already passed
+                    // if the previous iteration's handler ran
+                    // long). Log overshoot when it's meaningful.
+                    // TODO: the 10ms absolute threshold is a
+                    // first cut. Reconsider with a ratio-based
+                    // policy (e.g. overshoot > duration * 0.05,
+                    // or absolute > 100ms) after observing
+                    // sysmon in production — ratio-based catches
+                    // both "tiny sleep degraded a lot" and "big
+                    // sleep degraded noticeably" without a
+                    // single absolute number dominating both.
+                    let overshoot = now.saturating_duration_since(deadline);
+                    if overshoot > std::time::Duration::from_millis(10) {
+                        tracing::debug!(
+                            overshoot_ms = overshoot.as_millis() as u64,
+                            "sleep deadline passed on re-entry (handler ran longer than remaining)"
+                        );
+                    }
+                    return Ok(Value::Nil);
+                }
+
+                // The timer and both receives are cancellation-safe.
+                // bus_receive leaves the shared receiver untouched while
+                // this generation is preparing or retiring.
+                let bus_receive = if bus_paused { None } else { self.bus_receive() };
+                let native = self.globals.borrow().native_events.queue.clone();
+                let families = {
+                    let g = self.globals.borrow();
+                    crate::native_events::Families {
+                        timers: g.handlers.contains_key("timer.tick"),
+                        processes: ["proc.line", "proc.overflow", "proc.watch_exited"]
+                            .iter()
+                            .any(|name| g.handlers.contains_key(*name)),
+                        filesystem: g.handlers.contains_key("fs.changed"),
+                        children: g.handlers.contains_key("proc.exited"),
+                        net: g.handlers.contains_key("net.changed")
+                            || g.handlers.contains_key("uevent.received"),
+                        audio: g.handlers.contains_key("audio.changed"),
+                        // Socket commands are caller-chosen, so
+                        // the family gate is source presence
+                        // (a live reader or undelivered
+                        // records), not a handler-name lookup.
+                        sockets: {
+                            #[cfg(feature = "ws")]
+                            {
+                                !g.native_events.sockets.is_empty()
+                            }
+                            #[cfg(not(feature = "ws"))]
+                            {
+                                false
+                            }
+                        },
+                    }
+                };
+                let outcome: SleepOutcome = tokio::select! {
+                    _ = tokio::time::sleep_until(deadline) => SleepOutcome::Deadline,
+                    event = native.next_selected(None, families), if families.any() => SleepOutcome::Native(event?),
+                    event = async {
+                        match bus_receive {
+                            Some(receive) => receive.await,
+                            _ => std::future::pending().await,
+                        }
+                    } => SleepOutcome::Bus(event),
+                };
+
+                match outcome {
+                    SleepOutcome::Deadline => return Ok(Value::Nil),
+                    // A socket event named like a reserved command reaches its
+                    // handler here. The idle pump intercepts that name.
+                    SleepOutcome::Native(ev) => self.dispatch_unreserved_event(ev).await?,
+                    SleepOutcome::Bus(BusArrival::AdmissionChanged) => continue,
+                    SleepOutcome::Bus(BusArrival::Incoming(Some(ev))) => {
+                        bus_paused = self.dispatch_yield_event(ev).await?;
+                    }
+                    SleepOutcome::Bus(BusArrival::Incoming(None)) => {
+                        // Disable only the closed transport arm.
+                        // Native sources remain live until the
+                        // original deadline, without a closed-
+                        // receiver busy loop or an extended sleep.
+                        bus_paused = true;
+                    }
+                }
+            }
+        })
+    }
+
+    fn finish_serve_action(&mut self, action: ServeAction) -> &'static str {
+        match action {
+            ServeAction::Quit => "quit",
+            ServeAction::Reload => {
+                self.globals.borrow_mut().reload_requested = true;
+                "reload"
+            }
+        }
+    }
+
+    async fn dispatch_unreserved_event(&mut self, event: IncomingEvent) -> MixResult<()> {
         if is_native_worker_event(&event.command)
             && self
                 .globals
@@ -7520,11 +7735,16 @@ impl Evaluator {
             // the evaluator — durable intent re-derives it on the next boot.
             let local = self.globals.borrow_mut().pending_local.pop_front();
             if let Some(ev) = local {
-                self.dispatch_event(ev).await?;
-                if self.globals.borrow().handlers.is_empty() {
+                self.dispatch_unreserved_event(ev).await?;
+                let g = self.globals.borrow();
+                if g.handlers.is_empty() && g.deferred_serve_action.is_none() {
                     break "handlers_drained";
                 }
                 continue;
+            }
+            let action = self.globals.borrow_mut().deferred_serve_action.take();
+            if let Some(action) = action {
+                break self.finish_serve_action(action);
             }
 
             // Await next incoming message. Cancellation safety: the
@@ -7587,168 +7807,16 @@ impl Evaluator {
             };
 
             match event {
-                Some(ev) => {
-                    // SPEC 18 WS4 / DECIDED §7-Q4 — runtime-reserved
-                    // Ch07 L0+ commands (HELP/INFO/QUIT,
-                    // <svc>.props.{get,list,describe}) are serviced
-                    // PRE-dispatch. An author `on HELP do` /
-                    // `on <svc>.props.get do` must NOT shadow them, else
-                    // §9(d)/(e) conformance is silently breakable. Only
-                    // serve mode installs a ServeRuntime; plain
-                    // `run_source` owes no §9 conformance and falls
-                    // straight through to author handlers.
-                    //
-                    // SPEC 18 Phase 2 WS3-C.3 — `handle_reserved` is a
-                    // synchronous trait method (no `.await` here), so
-                    // borrowing `serve_runtime` and `handlers` across
-                    // the call is sound. The Rc-typed storage is for
-                    // C.5/C.7 symmetry, not because this path crosses
-                    // a yield point.
-                    // Correlation is computed BEFORE servicing so a reserved
-                    // command whose work is expensive (RELOAD re-reads + parses
-                    // the script) can skip it for an uncorrelated delivery —
-                    // a stray `emit RELOAD` is consumed and dropped, never a
-                    // parse on the pump thread (the same availability concern
-                    // the QUIT drop below documents).
-                    let is_request = ev
-                        .headers
-                        .get("type")
-                        .map(|t| t == "request")
-                        .unwrap_or(false);
-                    let reserved = {
-                        let g = self.globals.borrow();
-                        if let Some(rt) = g.serve_runtime.as_ref() {
-                            // Only HELP reads this list, so skip the doc scan
-                            // (and the per-command tuples) on the hot path of
-                            // every other inbound message. The "HELP" literal
-                            // MUST stay in lock-step with the HELP match arm
-                            // in MixServeRuntime::handle_reserved
-                            // (mix-shell/src/serve_runtime.rs) — if that
-                            // side ever gains an alias/case-fold, this gate
-                            // must match, or HELP replies silently lose every
-                            // author command. Locked by the integration test
-                            // event_pump_passes_handler_docs_to_reserved_help_only.
-                            let handler_cmds: Vec<HelpCommand> = if ev.command == "HELP" {
-                                g.handlers
-                                    .iter()
-                                    .filter(|(cmd, _)| {
-                                        cmd.as_str() != TOPIC_FALLBACK
-                                            && !(rt.supports_native_workers()
-                                                && is_native_worker_event(cmd))
-                                    })
-                                    .map(|(cmd, entries)| HelpCommand {
-                                        // First documented handler wins.
-                                        name: cmd.as_str(),
-                                        doc: entries.iter().find_map(|e| e.doc.as_deref()),
-                                        // The same reading the manifest
-                                        // publishes: a query, and only when
-                                        // every handler for it says so.
-                                        read_only: HandlerEntry::declared_kind(entries)
-                                            == Some(crate::ast::HandlerKind::Query),
-                                    })
-                                    .collect()
-                            } else {
-                                Vec::new()
-                            };
-                            rt.handle_reserved(
-                                &ev.command,
-                                ev.headers.get("args").map(|s| s.as_str()),
-                                &ev.body,
-                                &handler_cmds,
-                                is_request,
-                            )
-                        } else {
-                            None
+                Some(ev) => match self.try_handle_reserved(&ev).await {
+                    None => {
+                        self.dispatch_unreserved_event(ev).await?;
+                        if self.globals.borrow().handlers.is_empty() {
+                            break "handlers_drained";
                         }
-                    };
-
-                    if let Some(outcome) = reserved {
-                        // Answer the requester with correlation lifted
-                        // off the inbound headers (the same parts
-                        // run_handlers_for/reply() use). The correlation
-                        // key is `type=request` (the response is routed
-                        // back to the caller by `id` via noded's
-                        // pending_responses map; `from` is empty whenever
-                        // noded anonymized the caller — see
-                        // [`InvocationReplyHandle::from`]). A reserved command that is
-                        // not a request (a topic-delivered HELP/QUIT) is
-                        // logged and dropped — it is still *consumed*,
-                        // never handed to an author handler (reserved is
-                        // reserved).
-                        let from = ev.headers.get("from").cloned().unwrap_or_default();
-                        let id = ev.headers.get("id").cloned();
-                        if is_request {
-                            // WS3-C.5 clone-out: the Ref is dropped at end
-                            // of the `let` statement, well before the
-                            // await; the Rc keeps the handler alive across
-                            // the yield point.
-                            let bus_handler = self.globals.borrow().bus_handler.clone();
-                            match bus_handler {
-                                Some(h) => {
-                                    if let Err(e) = h
-                                        .reply_at(
-                                            ev.generation,
-                                            &from,
-                                            &ev.command,
-                                            id.as_deref(),
-                                            outcome.rc,
-                                            &outcome.body,
-                                        )
-                                        .await
-                                    {
-                                        tracing::error!(
-                                            command = %ev.command,
-                                            error = %e,
-                                            "serve: reserved-command reply failed"
-                                        );
-                                    }
-                                }
-                                None => tracing::error!(
-                                    command = %ev.command,
-                                    "serve: reserved command but no Bus handler to reply"
-                                ),
-                            }
-                            if outcome.quit {
-                                // SPEC 18 §3.5 — QUIT is not a no-op. The
-                                // rc:0 reply is already transmitted to a
-                                // *correlated* requester; break so the
-                                // serve entrypoint runs the shutdown path
-                                // (WS5 wires deregister-before-exit onto
-                                // this same break). Honoring `quit` is
-                                // gated on correlation: an uncorrelated /
-                                // topic-delivered QUIT cannot complete the
-                                // SPEC 02 §3 "reply rc:0 THEN disconnect"
-                                // handshake, so it is dropped (logged
-                                // below) WITHOUT shutting the daemon down —
-                                // a stray `emit QUIT` must not be an
-                                // availability footgun inside the WG trust
-                                // domain.
-                                break "quit";
-                            }
-                            if outcome.reload {
-                                // SPEC 18 hot-reload: the rc:0 reply is
-                                // transmitted; break with the reload flag
-                                // set so the serve driver runs the
-                                // load-beside-swap. Correlation-gated for
-                                // the same reason as QUIT.
-                                self.globals.borrow_mut().reload_requested = true;
-                                break "reload";
-                            }
-                        } else {
-                            tracing::warn!(
-                                command = %ev.command,
-                                "serve: reserved command arrived without request \
-                                 correlation (not type=request); dropped"
-                            );
-                        }
-                        continue;
                     }
-
-                    self.dispatch_event(ev).await?;
-                    if self.globals.borrow().handlers.is_empty() {
-                        break "handlers_drained";
-                    }
-                }
+                    Some(ReservedDispatch::Continue) => {}
+                    Some(ReservedDispatch::Stop(action)) => break self.finish_serve_action(action),
+                },
                 None => {
                     if self.globals.borrow().serve_runtime.is_none() && has_native_sources {
                         bus_closed = true;
@@ -14777,7 +14845,7 @@ impl Evaluator {
                                 "task_start requires a registered async handler",
                             ));
                         }
-                        self.dispatch_event(IncomingEvent {
+                        self.dispatch_unreserved_event(IncomingEvent {
                             caller: None,
                             generation: 0,
                             command: command.clone(),
@@ -14934,7 +15002,7 @@ impl Evaluator {
                             // SPEC 18 Phase 2 WS3-C.7d/C.7e — inside a
                             // held dispatch admission (writer OR any
                             // reader), sleep is a plain timer. The
-                            // select!→dispatch_event arm below would
+                            // event-taking sleep would
                             // deadlock on the writer permit a Class S
                             // body holds for its full duration, and
                             // would bypass the single-pump invariant
@@ -14966,126 +15034,7 @@ impl Evaluator {
                                 return Ok(Value::Nil);
                             }
 
-                            // Yield-point path: capture deadline ONCE so handlers
-                            // that fire during the sleep don't extend its
-                            // duration. Deadline-based (not duration-based) is
-                            // correct for producer loops — the cadence holds
-                            // even under handler load, and a handler that runs
-                            // longer than the remaining time causes the next
-                            // iteration to exit immediately (logged below).
-                            let deadline = tokio::time::Instant::now() + duration;
-                            let mut transport_closed = false;
-
-                            // Carry the outcome past the receive futures so
-                            // dispatch starts after the receiver is released.
-                            enum SleepOutcome {
-                                Deadline,
-                                Event(BusArrival),
-                            }
-
-                            loop {
-                                let now = tokio::time::Instant::now();
-                                if now >= deadline {
-                                    // Deadline reached (possibly already passed
-                                    // if the previous iteration's handler ran
-                                    // long). Log overshoot when it's meaningful.
-                                    // TODO: the 10ms absolute threshold is a
-                                    // first cut. Reconsider with a ratio-based
-                                    // policy (e.g. overshoot > duration * 0.05,
-                                    // or absolute > 100ms) after observing
-                                    // sysmon in production — ratio-based catches
-                                    // both "tiny sleep degraded a lot" and "big
-                                    // sleep degraded noticeably" without a
-                                    // single absolute number dominating both.
-                                    let overshoot = now.saturating_duration_since(deadline);
-                                    if overshoot > std::time::Duration::from_millis(10) {
-                                        tracing::debug!(
-                                            overshoot_ms = overshoot.as_millis() as u64,
-                                            "sleep deadline passed on re-entry (handler ran longer than remaining)"
-                                        );
-                                    }
-                                    return Ok(Value::Nil);
-                                }
-
-                                let bus_receive = if transport_closed {
-                                    None
-                                } else {
-                                    self.bus_receive()
-                                };
-                                let native = self.globals.borrow().native_events.queue.clone();
-                                let families = {
-                                    let g = self.globals.borrow();
-                                    crate::native_events::Families {
-                                        timers: g.handlers.contains_key("timer.tick"),
-                                        processes: [
-                                            "proc.line",
-                                            "proc.overflow",
-                                            "proc.watch_exited",
-                                        ]
-                                        .iter()
-                                        .any(|name| g.handlers.contains_key(*name)),
-                                        filesystem: g.handlers.contains_key("fs.changed"),
-                                        children: g.handlers.contains_key("proc.exited"),
-                                        net: g.handlers.contains_key("net.changed")
-                                            || g.handlers.contains_key("uevent.received"),
-                                        audio: g.handlers.contains_key("audio.changed"),
-                                        // Socket commands are caller-chosen, so
-                                        // the family gate is source presence
-                                        // (a live reader or undelivered
-                                        // records), not a handler-name lookup.
-                                        sockets: {
-                                            #[cfg(feature = "ws")]
-                                            {
-                                                !g.native_events.sockets.is_empty()
-                                            }
-                                            #[cfg(not(feature = "ws"))]
-                                            {
-                                                false
-                                            }
-                                        },
-                                    }
-                                };
-                                let outcome: SleepOutcome = tokio::select! {
-                                    _ = tokio::time::sleep_until(deadline) => SleepOutcome::Deadline,
-                                    event = native.next_selected(None, families), if families.any() => SleepOutcome::Event(BusArrival::Incoming(Some(event?))),
-                                    event = async {
-                                        match bus_receive {
-                                            Some(receive) => receive.await,
-                                            None => std::future::pending().await,
-                                        }
-                                    } => SleepOutcome::Event(event),
-                                };
-
-                                match outcome {
-                                    SleepOutcome::Deadline => return Ok(Value::Nil),
-                                    SleepOutcome::Event(BusArrival::AdmissionChanged) => continue,
-                                    SleepOutcome::Event(BusArrival::Incoming(Some(ev))) => {
-                                        // dispatch_event takes the scheduler
-                                        // admission guard, runs the handler
-                                        // body with $event injected,
-                                        // logs+swallows handler errors
-                                        // internally, and drains any reentrant
-                                        // events that accumulated during the
-                                        // handler's own yield points.
-                                        // The `?` is infallible today (handler
-                                        // errors are swallowed internally), but
-                                        // stays for future error-propagation
-                                        // paths — a future non-handler error
-                                        // in dispatch_event should surface at
-                                        // the sleep site, not be silently
-                                        // swallowed by `let _ = ...`.
-                                        self.dispatch_event(ev).await?;
-                                        // Loop re-enters select with same deadline.
-                                    }
-                                    SleepOutcome::Event(BusArrival::Incoming(None)) => {
-                                        // Disable only the closed transport arm.
-                                        // Native sources remain live until the
-                                        // original deadline, without a closed-
-                                        // receiver busy loop or an extended sleep.
-                                        transport_closed = true;
-                                    }
-                                }
-                            }
+                            return self.sleep_with_events(duration).await;
                         }
                     }
                     if name == "readline" {

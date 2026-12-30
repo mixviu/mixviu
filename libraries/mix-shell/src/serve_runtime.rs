@@ -633,9 +633,8 @@ impl ServeRuntime for MixServeRuntime {
         correlated: bool,
     ) -> Option<ReservedOutcome> {
         // L0 — bare Ch02 universals (routed by `to:`, never prefixed).
-        // The "HELP" literal MUST stay in lock-step with the pump's
-        // `ev.command == "HELP"` gate in mix evaluator.rs
-        // (run_event_pump), which populates `handler_commands` for exactly
+        // The "HELP" literal must match the gate in the evaluator's
+        // `try_handle_reserved`, which populates `handler_commands` for exactly
         // this arm and passes an empty slice otherwise. Adding an alias or
         // case-fold here without matching that gate makes HELP replies
         // silently lose every author command.
