@@ -364,8 +364,8 @@ fn button_label(node: &Node, icon: Option<toolkit::Icon>) -> &str {
 }
 
 /// Optional host metadata: `window: { ..., "autofocus": "search" }` opts an
-/// edge into keyboard focus when its reveal finishes, including pointer reveals.
-/// This explicit opt-in extends §4.3's usual pointer-does-not-focus rule.
+/// edge into a keyboard request after a press or key reveal finishes.
+/// Hover reveals never request keyboard focus.
 pub fn autofocus(tree: &ResolvedScene) -> Option<&str> {
     let id = tree.window.as_ref()?.get("autofocus")?.as_str()?;
     fn visible(tree: &ResolvedScene, id: &str, target: &str, depth: usize) -> bool {
