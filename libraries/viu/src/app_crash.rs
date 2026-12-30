@@ -58,22 +58,15 @@ impl Recent {
     }
 }
 
-/// The place as other programs may see it: our own source as the compiler has
-/// it, a dependency from its crate or checkout on, the standard library from
-/// its crate on. Any other path can name folders of the machine that built the
-/// program, so it has no public place.
+/// The place as other programs may see it: our own source, which the compiler
+/// names by a relative path, and the standard library from its crate on. Any
+/// other path, such as a dependency's, starts with folders of the machine that
+/// built the program, and nothing in it says for certain where those end. It
+/// has no public place.
 fn public_place(at: &str) -> Option<String> {
-    let after = |root: &str| at.split_once(root).map(|(_, rest)| rest);
-    let at = if !at.starts_with('/') {
-        at
-    } else if let Some(rest) = after("/registry/src/index.") {
-        rest.split_once('/')?.1
-    } else if let Some(rest) = after("/git/checkouts/") {
-        rest
-    } else if let Some(rest) = at.strip_prefix("/rustc/") {
-        rest.split_once("/library/")?.1
-    } else {
-        after("/rustlib/src/rust/library/")?
+    let at = match at.strip_prefix("/rustc/") {
+        Some(rest) => rest.split_once("/library/")?.1,
+        None => at,
     };
     is_public_place(at).then(|| at.to_owned())
 }
@@ -304,11 +297,11 @@ mod tests {
             ("libraries/viu/src/run.rs", Some("libraries/viu/src/run.rs")),
             (
                 "/home/user/.cargo/registry/src/index.crates.io-1949/taffy-0.15.1/src/compute/src/mod.rs",
-                Some("taffy-0.15.1/src/compute/src/mod.rs"),
+                None,
             ),
             (
                 "/home/user/.cargo/git/checkouts/rio-0db7/932c1a7/corcovado/src/sys/dlsym.rs",
-                Some("rio-0db7/932c1a7/corcovado/src/sys/dlsym.rs"),
+                None,
             ),
             (
                 "/rustc/20ddd017/library/core/src/option.rs",
@@ -316,12 +309,12 @@ mod tests {
             ),
             (
                 "/home/user/.rustup/toolchains/stable/lib/rustlib/src/rust/library/alloc/src/vec/mod.rs",
-                Some("alloc/src/vec/mod.rs"),
+                None,
             ),
             (longest.as_str(), Some(longest.as_str())),
             (too_long.as_str(), None),
             ("/home/user/src/private-client/secret.rs", None),
-            ("/home/user/private/src/lib.rs", None),
+            ("/home/user/rustc/1/library/private.rs", None),
             ("../private/src/lib.rs", None),
             ("libraries/a private name.rs", None),
             ("", None),

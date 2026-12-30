@@ -20,11 +20,11 @@ On the next launch, the host publishes each pending record on `<app>.history`
 through its native Bus connection. The row envelope is `ts_utc`, `node`,
 `source`, `seq`, `kind: "crash"`, `class: "operator"`, `ref`, `data`;
 data contains the process id and, in `at`, the file, line and column of the
-panic in the program's source (`libraries/viu/src/run.rs:120:9`). A dependency
-is named from its crate or checkout on. A path from anywhere else could name
-folders of the machine that built the program: it stays in the local record,
-and the row has no `at`. No payload, backtrace or document text crosses the
-Bus. Broker acknowledgement marks the local record reported.
+panic in our own source (`libraries/viu/src/run.rs:120:9`) or the standard
+library. Any other path, such as a dependency's, names folders of the machine
+that built the program: it stays in the local record, and the row has no
+`at`. No payload, backtrace or document text crosses the Bus. Broker
+acknowledgement marks the local record reported.
 Failed publications and acknowledgement timeouts leave the record pending
 with a delay before retry. An acknowledgement timeout or a restart before
 marking can repeat a row. Consumers can deduplicate by source, node and seq.
