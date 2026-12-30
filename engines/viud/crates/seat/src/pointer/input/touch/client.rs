@@ -117,8 +117,12 @@ pub fn down(_loop: &mut Loop, id: i32, world: Point<f64, Logical>, time: u32) {
             time,
         },
     );
+    // Smithay installs the implicit tracking grab after delivering the first
+    // down. A grab already in place may intercept the event.
     if !grabbed
-        && !touch.is_grabbed()
+        && touch
+            .with_grab(|started, grab| started == serial && grab.is::<TouchDownGrab<Dispatch>>())
+            .unwrap_or(true)
         && let Some((surface, _)) = touch.current_focus(slot(id))
     {
         world::comp::panels::note_press(&mut _loop.inner.comp, &surface, serial);

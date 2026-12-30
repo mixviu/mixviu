@@ -752,8 +752,9 @@ button/ring/strip/dial. Routing records the serial before blanking, gestures,
 grabs or bindings can consume the event. Delivery confirmation reuses that
 serial; nested pointer/key emulation retains its physical origin and cannot
 promote scroll, touch motion, gestures or tablet motion into authority.
-Native `wl_touch` down/up can grant after confirmed ungrabbed delivery;
-touch motion only confirms delivery. Geometry repair, warps, cursor restores
+Native `wl_touch` down can grant after confirmed delivery, including the first
+down that starts normal touch tracking. Touch up can grant only to its own
+layer, and touch motion only confirms delivery. Geometry repair, warps, cursor restores
 and grab end record nothing. Input and authority serials advance with Smithay's
 wrap-aware ordering and never rewind. A non-granting delivery cannot resurrect
 authority invalidated by earlier input elsewhere.
