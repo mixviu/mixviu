@@ -1407,13 +1407,21 @@ impl LayerProgram for Program {
         if state.keyboard_releases.remove(&key) {
             let _ = self.send.send(Outgoing::PanelKeyboard(key.clone(), None));
         }
-        if snap.mapped && snap.visible_fraction == 1.0 && snap.target_fraction == 1.0
-            && content.as_ref().is_some_and(|(_, c)| view::autofocus(&c.tree).is_some())
+        if snap.mapped
+            && snap.visible_fraction == 1.0
+            && snap.target_fraction == 1.0
+            && content
+                .as_ref()
+                .is_some_and(|(_, c)| view::autofocus(&c.tree).is_some())
             && let Some(autofocus @ PanelAutofocus::Reveal(_)) = state.autofocus.get_mut(&key)
         {
-            let PanelAutofocus::Reveal(ticket) = *autofocus else { unreachable!() };
+            let PanelAutofocus::Reveal(ticket) = *autofocus else {
+                unreachable!()
+            };
             *autofocus = PanelAutofocus::Requested(ticket);
-            let _ = self.send.send(Outgoing::PanelKeyboard(key.clone(), Some(ticket)));
+            let _ = self
+                .send
+                .send(Outgoing::PanelKeyboard(key.clone(), Some(ticket)));
         }
         if !has_content || !snap.mapped {
             state.clear_panel_tip(output, &self.edge);
@@ -2014,7 +2022,6 @@ async fn report(
         Ok(Ok(_))
     )
 }
-
 // Keep this projection aligned with decor::appearance::{build, theme_of} and
 // theme::Overlay::from_appearance: authored framing/source, resolved context,
 // legacy font overlay and text scale. Snapshot fences are not look inputs.
@@ -3374,7 +3381,10 @@ fn dispatch_inner(
                     return (10, json!({"error_code":"BAD_ARGUMENT"}));
                 }
                 let page = page.and_then(Value::as_str);
-                let new_page = !shared.holds.get(&key).is_some_and(|hold| hold.page.as_deref() == page);
+                let new_page = !shared
+                    .holds
+                    .get(&key)
+                    .is_some_and(|hold| hold.page.as_deref() == page);
                 if new_page {
                     shared.autofocus.remove(&key);
                     if page.is_some()
@@ -3382,7 +3392,9 @@ fn dispatch_inner(
                         && command.from == mode::loader_service()
                         && command.header("broker_origin") == Some("local")
                     {
-                        shared.autofocus.insert(key.clone(), PanelAutofocus::Reveal(shared.panel_revision));
+                        shared
+                            .autofocus
+                            .insert(key.clone(), PanelAutofocus::Reveal(shared.panel_revision));
                     }
                 }
                 // An idempotent hold or anchor update keeps its place.
@@ -3412,8 +3424,13 @@ fn dispatch_inner(
                     },
                 );
             } else {
-                if shared.holds.get(&key).is_some_and(|hold| hold.page.is_some())
-                    && shared.content(&output, edge).is_some_and(|(_, content)| view::autofocus(&content.tree).is_some())
+                if shared
+                    .holds
+                    .get(&key)
+                    .is_some_and(|hold| hold.page.is_some())
+                    && shared
+                        .content(&output, edge)
+                        .is_some_and(|(_, content)| view::autofocus(&content.tree).is_some())
                 {
                     shared.keyboard_releases.insert(key.clone());
                 }

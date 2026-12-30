@@ -723,7 +723,9 @@ impl CompState {
     fn end_panel_authority(&mut self, id: SurfaceId) {
         let focused = self.focused == Some(id);
         let sibling = panels::sibling_close_source(self, id);
-        self.panels.sibling_grants.retain(|opened, source| *opened != id && *source != id);
+        self.panels
+            .sibling_grants
+            .retain(|opened, source| *opened != id && *source != id);
         let saved = self.panels.keyboard_returns.remove(&id).or_else(|| {
             if focused {
                 self.panels.queued_panel_return(id)

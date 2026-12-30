@@ -673,12 +673,18 @@ fn keyboard_grant_source(
         return Some(id);
     }
     let current = lp.state.seat.seat.get_keyboard()?.current_focus();
-    let target = comp.panels.holders.get(key).filter(|holder| holder.id == Some(id))?;
+    let target = comp
+        .panels
+        .holders
+        .get(key)
+        .filter(|holder| holder.id == Some(id))?;
     let target_pid = panel_peer_pid(lp, target, surface);
     let (Some(recipient), _) = comp.panels.latest_input.as_ref()? else {
         return None;
     };
-    let source = comp.registry.id_for_handle(&SurfaceHandle::Wl(recipient.clone()))?;
+    let source = comp
+        .registry
+        .id_for_handle(&SurfaceHandle::Wl(recipient.clone()))?;
     if source == id {
         return None;
     }
@@ -687,19 +693,30 @@ fn keyboard_grant_source(
     if !world::comp::panels::sibling_press_is_current(&peer, comp, focus_serial, focused) {
         return None;
     }
-    comp.panels.holders.values().any(|holder| {
-        holder.id == Some(source)
-            && target.sibling_reporter(holder, target_pid, panel_peer_pid(lp, holder, &peer))
-    }).then_some(source)
+    comp.panels
+        .holders
+        .values()
+        .any(|holder| {
+            holder.id == Some(source)
+                && target.sibling_reporter(holder, target_pid, panel_peer_pid(lp, holder, &peer))
+        })
+        .then_some(source)
 }
 
 fn panel_peer_pid(lp: &Loop, holder: &Holders, surface: &WlSurface) -> Option<i32> {
     let client = surface.client()?;
     let owner = holder.owner.as_ref()?;
-    if *owner != client.id() || !client_alive(lp, owner) || !surface.is_alive() || world::comp::panels::concealed(surface) {
+    if *owner != client.id()
+        || !client_alive(lp, owner)
+        || !surface.is_alive()
+        || world::comp::panels::concealed(surface)
+    {
         return None;
     }
-    client.get_credentials(&lp.state.output.display_handle).ok().map(|cred| cred.pid)
+    client
+        .get_credentials(&lp.state.output.display_handle)
+        .ok()
+        .map(|cred| cred.pid)
 }
 
 /// Flush queued events only after preflight, then check the same layer is live.

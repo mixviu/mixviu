@@ -102,7 +102,7 @@ pub struct Panels {
 
 type RoutedInput = (Option<ObjectId>, Serial);
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct InputAuthority {
     generation: u64,
     serial: Serial,
@@ -111,7 +111,11 @@ pub struct InputAuthority {
 
 impl InputAuthority {
     fn new(generation: u64, serial: Serial) -> Self {
-        Self { generation, serial, press: None }
+        Self {
+            generation,
+            serial,
+            press: None,
+        }
     }
 }
 
@@ -344,12 +348,10 @@ pub fn note_protocol_input(comp: &mut super::CompState, serial: Serial) {
     // Protocol delivery can be drained after a newer motion confirmation.
     // That non-granting confirmation must not hide this earlier revocation;
     // genuine newer deliberate input still wins, including across wrap.
-    comp.panels
-        .input_authority
-        .retain(|_, authority| {
-            authority.press = authority.press.filter(|press| *press > serial);
-            authority.serial > serial
-        });
+    comp.panels.input_authority.retain(|_, authority| {
+        authority.press = authority.press.filter(|press| *press > serial);
+        authority.serial > serial
+    });
     let protocol = &mut comp.panels.corner_input.protocol;
     if newer(serial, *protocol) {
         *protocol = Some(serial);
@@ -431,12 +433,10 @@ fn purge_collapsed_authority(panels: &mut Panels, serial: Serial) {
             .as_ref()
             .is_some_and(|(recipient, latest)| recipient.is_none() && *latest == serial)
     {
-        panels
-            .input_authority
-            .retain(|_, authority| {
-                authority.press = authority.press.filter(|press| *press != serial);
-                authority.serial != serial
-            });
+        panels.input_authority.retain(|_, authority| {
+            authority.press = authority.press.filter(|press| *press != serial);
+            authority.serial != serial
+        });
     }
 }
 
@@ -497,7 +497,10 @@ pub fn sibling_press_is_current(
         .is_some_and(|press| newer(press, focus) || (focused && focus == Some(press)))
 }
 
-fn current_input<'a>(surface: &WlSurface, comp: &'a super::CompState) -> Option<&'a InputAuthority> {
+fn current_input<'a>(
+    surface: &WlSurface,
+    comp: &'a super::CompState,
+) -> Option<&'a InputAuthority> {
     use smithay::reexports::wayland_server::Resource;
     let elsewhere = comp
         .panels

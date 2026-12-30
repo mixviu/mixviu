@@ -71,9 +71,12 @@ fn hover_panel(bus: &Bus, bottom: bool) {
     }
 }
 
-const BOTTOM_REPORT: &str = r#"{"output":"headless-0","edge":"bottom","surface":"viu-panel-bottom","mode":"docked"}"#;
-const LEFT_REPORT: &str = r#"{"output":"headless-0","edge":"left","surface":"viu-panel-left","mode":"hidden"}"#;
-const LEFT_ACQUIRE: &str = r#"{"output":"headless-0","edge":"left","surface":"viu-panel-left","acquire":true}"#;
+const BOTTOM_REPORT: &str =
+    r#"{"output":"headless-0","edge":"bottom","surface":"viu-panel-bottom","mode":"docked"}"#;
+const LEFT_REPORT: &str =
+    r#"{"output":"headless-0","edge":"left","surface":"viu-panel-left","mode":"hidden"}"#;
+const LEFT_ACQUIRE: &str =
+    r#"{"output":"headless-0","edge":"left","surface":"viu-panel-left","acquire":true}"#;
 
 struct SiblingFocus {
     bus: Bus,
@@ -99,10 +102,19 @@ impl SiblingFocus {
         activate_panel_fixture(&process);
         hover_panel(&bus, true);
         let window = bus.window_for("focus-prior", &mut [&mut prior, &mut bottom]);
-        bus.call("comp.window.focus", place_args(&window, json!({"raise":false})));
+        bus.call(
+            "comp.window.focus",
+            place_args(&window, json!({"raise":false})),
+        );
         pump_patterns(&mut [&mut prior, &mut bottom]);
         assert_eq!(prior.state.keyboard_focus.as_ref(), Some(&prior.surface));
-        Self { bus, process, prior, bottom, button }
+        Self {
+            bus,
+            process,
+            prior,
+            bottom,
+            button,
+        }
     }
 
     fn press(&mut self) {
@@ -141,15 +153,30 @@ impl SiblingFocus {
     }
 
     fn report_bottom(&self, reporter: &Reporter) {
-        reporter.call(&self.bus, "comp.panel.mode", serde_json::from_str(BOTTOM_REPORT).unwrap(), 0);
+        reporter.call(
+            &self.bus,
+            "comp.panel.mode",
+            serde_json::from_str(BOTTOM_REPORT).unwrap(),
+            0,
+        );
     }
 
     fn report_left(&self, reporter: &Reporter) {
-        reporter.call(&self.bus, "comp.panel.mode", serde_json::from_str(LEFT_REPORT).unwrap(), 0);
+        reporter.call(
+            &self.bus,
+            "comp.panel.mode",
+            serde_json::from_str(LEFT_REPORT).unwrap(),
+            0,
+        );
     }
 
     fn acquire(&self, reporter: &Reporter, rc: i32) {
-        let reply = reporter.call(&self.bus, "comp.panel.focus", serde_json::from_str(LEFT_ACQUIRE).unwrap(), rc);
+        let reply = reporter.call(
+            &self.bus,
+            "comp.panel.focus",
+            serde_json::from_str(LEFT_ACQUIRE).unwrap(),
+            rc,
+        );
         if rc == 10 {
             assert_eq!(reply["body"]["error"], "panel_input_superseded", "{reply}");
         }
@@ -165,13 +192,18 @@ fn press_on_sibling_layer_grants_the_opened_edge() {
         fixture.report_bottom(&reporter);
         if press {
             fixture.press();
-            assert_eq!(fixture.bottom.state.keyboard_focus.as_ref(), Some(&fixture.button));
+            assert_eq!(
+                fixture.bottom.state.keyboard_focus.as_ref(),
+                Some(&fixture.button)
+            );
         }
         let mut left = fixture.map_left();
         fixture.report_left(&reporter);
         fixture.acquire(&reporter, if press { 0 } else { 10 });
         if press {
-            fixture.bus.call("comp.input.key", json!({"seat":"human","key":"a"}));
+            fixture
+                .bus
+                .call("comp.input.key", json!({"seat":"human","key":"a"}));
             roundtrip(&mut left);
             assert!(left.state.keyboard_enter_serial.is_some());
             assert_eq!(left.state.keys, [(30, true), (30, false)]);
@@ -186,15 +218,27 @@ fn hover_on_sibling_layer_grants_nothing() {
     let reporter = Reporter::named(&fixture.bus, "panel-sibling-reporter");
     fixture.report_bottom(&reporter);
     for (command, args) in [
-        ("comp.input.pointer.move", json!({"seat":"human","output":"headless-0","x":600,"y":100})),
-        ("comp.input.pointer.move", json!({"seat":"human","output":"headless-0","x":200,"y":700})),
-        ("comp.input.pointer.move", json!({"seat":"human","output":"headless-0","x":210,"y":700})),
+        (
+            "comp.input.pointer.move",
+            json!({"seat":"human","output":"headless-0","x":600,"y":100}),
+        ),
+        (
+            "comp.input.pointer.move",
+            json!({"seat":"human","output":"headless-0","x":200,"y":700}),
+        ),
+        (
+            "comp.input.pointer.move",
+            json!({"seat":"human","output":"headless-0","x":210,"y":700}),
+        ),
         ("comp.input.pointer.scroll", json!({"seat":"human","dy":10})),
     ] {
         fixture.bus.call(command, args);
     }
     fixture.bottom.roundtrip();
-    assert_eq!(fixture.bottom.state.pointer_focus.as_ref(), Some(&fixture.button));
+    assert_eq!(
+        fixture.bottom.state.pointer_focus.as_ref(),
+        Some(&fixture.button)
+    );
     let _left = fixture.map_left();
     fixture.report_left(&reporter);
     fixture.acquire(&reporter, 10);
@@ -207,7 +251,8 @@ fn foreign_layer_is_not_a_sibling() {
     for different_reporter in [false, true] {
         let mut fixture = SiblingFocus::new();
         let reporter = Reporter::named(&fixture.bus, "panel-sibling-reporter");
-        let other = different_reporter.then(|| Reporter::named(&fixture.bus, "panel-foreign-reporter"));
+        let other =
+            different_reporter.then(|| Reporter::named(&fixture.bus, "panel-foreign-reporter"));
         if let Some(other) = &other {
             fixture.report_bottom(other);
         }
@@ -218,26 +263,55 @@ fn foreign_layer_is_not_a_sibling() {
     }
 
     let mut fixture = SiblingFocus::new();
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
     runtime.block_on(async {
         let url = &fixture.bus._owner.url;
-        let old = NodedClient::connect("panel-sibling-reporter", url).await.unwrap();
+        let old = NodedClient::connect("panel-sibling-reporter", url)
+            .await
+            .unwrap();
         let new = NodedClient::connect_anonymous(url).await.unwrap();
-        old.call("comp-headless", "comp.panel.mode", serde_json::from_str(BOTTOM_REPORT).unwrap()).await.unwrap();
+        old.call(
+            "comp-headless",
+            "comp.panel.mode",
+            serde_json::from_str(BOTTOM_REPORT).unwrap(),
+        )
+        .await
+        .unwrap();
         fixture.press();
         let _left = fixture.map_left();
         // Put the replacement inside one roster notice, where the reporter
         // name remains present but the connection recorded on K is old.
         tokio::time::sleep(Duration::from_millis(110)).await;
-        let _pulse = NodedClient::connect("panel-roster-pulse", &fixture.bus._owner.url).await.unwrap();
+        let _pulse = NodedClient::connect("panel-roster-pulse", &fixture.bus._owner.url)
+            .await
+            .unwrap();
         old.deregister().await.unwrap();
         new.register_as("panel-sibling-reporter").await.unwrap();
-        new.call("comp-headless", "comp.panel.mode", serde_json::from_str(LEFT_REPORT).unwrap()).await.unwrap();
-        let (rc, body, _) = new.call_with_headers_raw_within(
-            "comp-headless", "comp.panel.focus", &Default::default(), LEFT_ACQUIRE, Duration::from_secs(3),
-        ).await.unwrap();
+        new.call(
+            "comp-headless",
+            "comp.panel.mode",
+            serde_json::from_str(LEFT_REPORT).unwrap(),
+        )
+        .await
+        .unwrap();
+        let (rc, body, _) = new
+            .call_with_headers_raw_within(
+                "comp-headless",
+                "comp.panel.focus",
+                &Default::default(),
+                LEFT_ACQUIRE,
+                Duration::from_secs(3),
+            )
+            .await
+            .unwrap();
         assert_eq!(rc, 10, "different reporter connection: {body}");
-        assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["error"], "panel_input_superseded");
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap()["error"],
+            "panel_input_superseded"
+        );
     });
 }
 
@@ -253,12 +327,20 @@ fn sibling_press_is_spent_once() {
     fixture.report_left(&reporter);
     let until = Instant::now() + Duration::from_secs(5);
     while left.state.keyboard_enter_serial.is_none() {
-        assert!(Instant::now() < until, "exclusive layer did not get keyboard focus");
+        assert!(
+            Instant::now() < until,
+            "exclusive layer did not get keyboard focus"
+        );
         roundtrip(&mut left);
     }
     fixture.press();
     roundtrip(&mut left);
-    assert!(!left.state.keyboard_log.contains(&testkit::client::KeyboardEvent::Leave));
+    assert!(
+        !left
+            .state
+            .keyboard_log
+            .contains(&testkit::client::KeyboardEvent::Leave)
+    );
     fixture.acquire(&reporter, 0);
     fixture.acquire(&reporter, 10);
 }
@@ -278,7 +360,10 @@ fn closing_the_opened_edge_returns_the_prior_window() {
         assert!(left.state.keyboard_enter_serial.is_some());
         if second_press {
             fixture.press();
-            assert_eq!(fixture.bottom.state.keyboard_focus.as_ref(), Some(&fixture.button));
+            assert_eq!(
+                fixture.bottom.state.keyboard_focus.as_ref(),
+                Some(&fixture.button)
+            );
         }
         let enters = fixture.prior.state.keyboard_enters;
         if release {
@@ -288,7 +373,10 @@ fn closing_the_opened_edge_returns_the_prior_window() {
             drop(left);
         }
         wait_keyboard_return(&mut [&mut fixture.prior, &mut fixture.bottom], enters);
-        assert_eq!(fixture.prior.state.keyboard_focus.as_ref(), Some(&fixture.prior.surface));
+        assert_eq!(
+            fixture.prior.state.keyboard_focus.as_ref(),
+            Some(&fixture.prior.surface)
+        );
     }
 }
 
