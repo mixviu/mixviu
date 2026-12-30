@@ -4,8 +4,7 @@
 include "people-fixture.mix"
 include "items-fixture.mix"
 $receipts=[]
--- lint: ignore MIX-W2313
-fn viu_reply($step,$token,$answer)
+fn wire_receipt($step,$token,$answer)
   global $receipts
   push($receipts,{step:$step,token:$token,answer:$answer})
   return true

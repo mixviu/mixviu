@@ -147,8 +147,21 @@ fn restart_restores_split_and_slots_with_logical_float_geometry_at_a_new_scale()
     let host = &mut after.wire.inner;
     assert_eq!(host.comp.placement(left), place(TileSlot::Left));
     assert_eq!(host.comp.placement(right), place(TileSlot::Right));
-    assert_eq!(host.comp.float_geometry(left), Some(left_float));
-    assert_eq!(host.comp.float_geometry(right), Some(right_float));
+    // The place comes back as it was; the area it is measured against is the
+    // new output's, so the record as a whole is not the old one.
+    let place_of = |id| {
+        let saved = host.comp.float_geometry(id)?;
+        Some((saved.location, saved.size, saved.output))
+    };
+    for (id, before) in [(left, left_float), (right, right_float)] {
+        let after = place_of(id).unwrap();
+        assert_eq!(
+            (after.0, after.1, after.2.as_str()),
+            (before.location, before.size, before.output.as_str())
+        );
+    }
+    let bounds = host.space.state.output_geometry(&host.output);
+    assert_eq!(host.comp.float_geometry(left).unwrap().usable, bounds);
     geometry::refresh_usable(
         &mut host.comp,
         &mut host.space.state,
@@ -410,6 +423,34 @@ fn restored_title_bar_choice_sizes_the_tile_when_the_app_id_is_early_or_late() {
             "late {late}: {without_bar} against {with_bar}"
         );
     }
+}
+
+/// A place saved at the top of the screen, as `comp.windows.snapshot` writes
+/// it, opens clear of a bar that docked since: the place is applied against
+/// today's usable area.
+#[test]
+fn a_saved_place_opens_clear_of_a_bar_docked_since_it_was_saved() {
+    let mut h = Harness::new();
+    let output = h.wire.inner.output.name();
+    h.wire.inner.comp.reserved.insert(
+        output,
+        world::comp::usable::Reserved {
+            top: 40,
+            ..Default::default()
+        },
+    );
+    policy_host::remember::restore_fields(
+        &mut h.wire.inner.comp,
+        &json!({"example.term": [{"open_at_shutdown": true, "workspace": 1,
+            "float_geometry": {"x": 500, "y": 4, "w": 340, "h": 200}}]}),
+        &json!(null),
+    );
+    let (_, window) = open(&mut h, "example.term");
+    let host = &h.wire.inner;
+    assert_eq!(
+        host.space.state.element_location(&window),
+        Some((500, 40).into())
+    );
 }
 
 #[test]

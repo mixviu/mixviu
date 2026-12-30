@@ -104,6 +104,7 @@ impl Editors {
         }
         let mut view = native_view(ui, widget);
         let before = doc.local.doc().revision;
+        let mut paste = false;
         if let Some(serial) = crate::widgets::whole(&widget.properties["command"]["serial"])
             && serial > doc.command_serial
             && !view.read_only
@@ -111,8 +112,7 @@ impl Editors {
             doc.command_serial = serial;
             let name = widget.properties["command"]["name"].as_str().unwrap_or("");
             if name == "paste" {
-                ui.ctx()
-                    .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                paste = true;
             } else if matches!(name, "cut" | "copy") {
                 let selection = doc.local.selection();
                 let text = doc.local.contents();
@@ -214,6 +214,13 @@ impl Editors {
             .inner_margin(egui::Margin::same(padding))
             .show(ui, |ui| doc.local.show_as(ui, &key, &palette, &view))
             .inner;
+        if paste {
+            // The menu can take focus. Address the next pass's Paste key
+            // to the editor that received the command.
+            out.response.request_focus();
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+        }
         if let Some(error) = doc.local.take_refusal() {
             ui.colored_label(Color32::RED, error.to_string());
         }

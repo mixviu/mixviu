@@ -24,6 +24,14 @@ fn composer_account()
   if $default!=nil and $default.enabled!=false then return $default.id end
   return (filter($entries,fn($e)=$e.enabled!=false)[0] ?? {}).id ?? $active
 end
+-- Where the keyboard starts: the first field to fill in, else the message. The
+-- caret stands where the answer goes, which is after the quote if replies do.
+fn composer_place($c)
+  $quote=$c.reply_quote ?? ""
+  $c.first_field=filter(["to","subject"],fn($f)=trim($c[$f] ?? "")=="")[0]
+  $c.caret=if $c.reply_position=="below" and $quote!="" and starts_with($c.body,$quote) then len($quote)+2 else 0 end
+  return $c
+end
 fn composer_info($c)
   if $c.parked==true then return nil end
   return {account:$c.account,from:$c.from,to:$c.to,cc:$c.cc,bcc:$c.bcc,subject:$c.subject,body:$c.body,attachments:$c.files,attachment_size:$c.attachment_size,attachment_error:$c.attachment_error,attachments_over_limit:$c.attachments_over_limit,sendable:composer_sendable($c),send_origin:$c.send_origin,in_reply_to:$c.in_reply_to,stale:$c.stale,busy:$c.busy,error:$c.error}
@@ -139,7 +147,7 @@ fn composer_open($a,$raw_to=nil,$inline=false,$draft_id=nil)
       if not composer_sendable($c) then return wire_refuse("INVALID_ARGUMENT","Enter an address and subject.") end
       return {rc:0,body:$c}
     end
-    $composers[$key]=$c;composer_focus($key)
+    $composers[$key]=composer_place($c);composer_focus($key)
     return {rc:0,body:{composing:$id,window:$key,compose:composer_info($c)}}
   catch $message,$error return wire_refuse($error.code,$message) end
 end
@@ -204,12 +212,20 @@ end
 fn composer_blank($c)
   if len($c.attachments)>0 or any(["to","cc","bcc","subject"],fn($f)=trim($c[$f] ?? "")!="") then return false end
   $senders=$compose_sending.senders(wire_entry($c.account) ?? {});$sender=filter($senders,fn($s)=$s.id==$c.identity)[0] ?? $senders[0]
+  -- The identity fills in its own Reply-To; another one was typed.
+  $reply_to=trim($c.reply_to ?? "")
+  if $reply_to!="" and $reply_to!=trim($sender.reply_to ?? "") then return false end
   $body=trim($c.body ?? "")
   return $body=="" or $body==trim($compose_quoting.signature($sender.signature ?? ""))
 end
 fn composer_keepable($c)
   if len(keys($c.attempt))>0 then return true end
   return not composer_blank($c) and ($c.revision>0 or $c.restored==true or len($c.attachments)>0)
+end
+-- What the autosave leaves on disk is offered at the next start, so a message
+-- that was cleared again leaves nothing.
+fn composer_autosave($key)
+  if composer_keepable($composers[$key]) then composer_save($key) else composer_draft_remove($composers[$key]) end
 end
 fn composer_retire($key)
   global $composers,$compose_mru,$compose_focused,$chrome
@@ -263,7 +279,7 @@ fn composer_attachments($command,$a)
     if $command=="email.compose.attachment.add" then $c.attachments=unique(concat($c.attachments,$a.paths))
     elif not contains($c.attachments,$a.path) then return wire_refuse("NOT_FOUND","No such attachment")
     else $c.attachments=filter($c.attachments,fn($p)=$p!=$a.path) end
-    $c=composer_files($c,true);$c.revision=$c.revision+1;$composers[$key]=$c;composer_save($key)
+    $c=composer_files($c,true);$c.revision=$c.revision+1;$composers[$key]=$c;composer_autosave($key)
     return {rc:0,body:{compose:composer_info($c)}}
   catch $message,$error return wire_refuse($error.code,$message) end
 end
@@ -357,7 +373,7 @@ fn composer_command($key,$id)
     $composers[$key].chooser=true;$composers[$key].chooser_instance=($composers[$key].chooser_instance ?? 0)+1
     return {rc:0,body:{executed:$id}}
   end
-  if $id=="compose.attachments.clear" then $composers[$key].attachments=[];$composers[$key]=composer_files($composers[$key]);$composers[$key].revision=$composers[$key].revision+1;composer_save($key);return {rc:0,body:{executed:$id}} end
+  if $id=="compose.attachments.clear" then $composers[$key].attachments=[];$composers[$key]=composer_files($composers[$key]);$composers[$key].revision=$composers[$key].revision+1;composer_autosave($key);return {rc:0,body:{executed:$id}} end
   if contains(["compose.undo","compose.redo","compose.cut","compose.copy","compose.paste"],$id) then
     $composers[$key].edit_serial=($composers[$key].edit_serial ?? 0)+1;$composers[$key].edit_command=split($id,".")[1];return {rc:0,body:{executed:$id}}
   end
@@ -434,6 +450,7 @@ fn composer_models($m)
       if contains(["to","cc","bcc","reply_to"],$f.id) then
         $f=$composer_view.recipient_field($f.id,$f.label,$f.value,if ($c.suggest ?? {}).field==$f.id then $c.suggest else nil end,$f.visible)
       else $f.actions=[] end
+      $f.focus=$f.id==$c.first_field
       if $f.id=="from" then
         $f.actions=[{id:"identities",label:"Identities…",icon:nil}]
         if len($senders)>1 then $f.kind="choice";$f.read_only=false;$f.choices=map($senders,fn($s)=$s.label);$f.value=(filter($senders,fn($s)=$s.account==$c.account and $s.sender.id==$c.identity)[0] ?? $senders[0]).label end
@@ -441,11 +458,12 @@ fn composer_models($m)
       if $f.id=="to" then $f.actions=[{id:"show_cc",label:"Show Cc",icon:"copy",selected:$c.show_cc},{id:"show_bcc",label:"Show Bcc",icon:"eye-off",selected:$c.show_bcc},{id:"show_reply_to",label:"Show Reply-To",icon:"reply",selected:$c.show_reply_to}] end
       push($fields,$f)
     end
-    $headers={id:"compose-headers",kind:"header-form",label:"",initial:{native_spacing:true,enabled:not $c.busy,identity:$c.draft_id,fields:$fields,attachments:map($c.files,fn($f)={path:$f.path,text:$f.label.." · "..composer_size($f.size)..(if $f.state!="ready" then " — "..$f.state else "" end),bad:$f.state!="ready"}),attachment_label:"Files",attach_icon:"paperclip",attach_label:"Attach…",remove_label:"Remove attachment",chooser:{open:$c.chooser,instance:$c.chooser_instance ?? 0,title:"Attach files",directory:env("HOME")}},properties:{context:composer_completion_context($c)}}
+    $headers={id:"compose-headers",kind:"header-form",label:"",initial:{native_spacing:true,enabled:not $c.busy,identity:$c.draft_id,focus_instance:$c.draft_id,fields:$fields,attachments:map($c.files,fn($f)={path:$f.path,text:$f.label.." · "..composer_size($f.size)..(if $f.state!="ready" then " — "..$f.state else "" end),bad:$f.state!="ready"}),attachment_label:"Files",attach_icon:"paperclip",attach_label:"Attach…",remove_label:"Remove attachment",chooser:{open:$c.chooser,instance:$c.chooser_instance ?? 0,title:"Attach files",directory:env("HOME")}},properties:{context:composer_completion_context($c)}}
     if $c.document_mode!=nil then $headers.initial.chooser=merge($headers.initial.chooser,{mode:$c.document_mode,instance:$c.chooser_instance,title:if $c.document_mode=="open" then "Open mail document" else "Save mail document as" end,confirm:if $c.document_mode=="open" then "Open" else "Save" end}) end
     $body={id:"compose-body",kind:"editor",label:"Body",initial:$c.body,properties:{native_document:true,prose:true,document:$c.draft_id,language:"text",soft_wrap:true,line_numbers:false,remote_carets:false,read_only:$c.busy,command:{serial:$c.edit_serial ?? 0,name:$c.edit_command ?? ""}}}
     $child={values:{},headers:$headers,body_editor:$body,reader_content:$mail_settings.composer ?? {},native_overlays:[],shortcuts:[],window_close:false}
     $child.parked=$c.parked==true;$child.owner_wait=$child.parked or ($key==$compose_root and $compose_owner_closing)
+    if $c.first_field==nil and not $child.parked then $child.native_focus={id:"compose-body",selection:[$c.caret,$c.caret],serial:$c.draft_id} end
     $child.values["compose-owner-notice"]=if $child.parked then $c.error ?? $c.notice else "Close the other compose windows first. This window owns the Email process and will close when they finish." end
     if $child.parked then $child.headers.initial.fields=[];$child.headers.initial.attachments=[];$child.headers.initial.chooser_only=true end
     $child.reply_visible=$c.reply_quote!=nil;$child.stale_visible=$c.stale!=nil;$child.error_visible=$c.error!=nil;$child.busy=$c.busy
@@ -605,7 +623,7 @@ fn composer_restore_answer($choice)
   end
   $compose_serial=$compose_serial+1;$key="compose-"..to_string($compose_serial)
   $c=merge($d,{draft_id:$d.id,revision:0,restored:true,busy:false,error:nil,attempt:$d.attempt ?? {},confirm:false,show_cc:$d.cc!="",show_bcc:$d.bcc!="",show_reply_to:($d.reply_to ?? "")!="",chooser:false,stale:nil,send_origin:nil})
-  $composers[$key]=composer_files($c);composer_focus($key);$compose_restore=slice($compose_restore,1)
+  $composers[$key]=composer_place(composer_files($c));composer_focus($key);$compose_restore=slice($compose_restore,1)
   return {rc:0,body:{window:$key,compose:composer_info($composers[$key])}}
 end
 fn composer_restore_model($m)

@@ -112,7 +112,10 @@ fn flat_build_fields_preserve_the_shared_provenance_record() {
     let done = next(&runtime, &wakes);
     assert!(done.error.is_none(), "{:?}", done.error);
     let context = done.model.unwrap();
-    assert_ne!(context["build"]["git_sha"], "unknown");
+    assert_eq!(
+        context["build"]["git_sha"],
+        buildinfo::build_info!().git_sha
+    );
     assert_eq!(context["git_sha"], context["build"]["git_sha"]);
     assert_eq!(context["build_time"], context["build"]["build_time"]);
 }
@@ -153,6 +156,38 @@ end
             json!({"body":body,"args":args,"caller":"native-caller"})
         );
     }
+}
+
+#[test]
+fn a_delivery_names_its_connection_and_a_local_event_names_none() {
+    let (mut runtime, wakes) = runtime(4);
+    runtime
+        .load(program(
+            r#"
+$ctx = viu_context()
+on inspect
+  send "viu-local" "scenes.model" body={generation: $ctx.generation, value: {connection: $event.generation}}
+end
+"#,
+        ))
+        .unwrap();
+    assert!(next(&runtime, &wakes).error.is_none());
+    // A delivery of connection 3, then a local notice that came over none.
+    runtime
+        .notify_delivery(
+            "inspect".into(),
+            json!({"path":"outputs"}),
+            Default::default(),
+            3,
+        )
+        .unwrap();
+    let done = next(&runtime, &wakes);
+    assert!(done.error.is_none(), "{:?}", done.error);
+    assert_eq!(done.model.unwrap(), json!({"connection": 3}));
+    runtime.notify("inspect".into(), json!({})).unwrap();
+    let done = next(&runtime, &wakes);
+    assert!(done.error.is_none(), "{:?}", done.error);
+    assert_eq!(done.model.unwrap(), json!({"connection": 0}));
 }
 
 #[test]

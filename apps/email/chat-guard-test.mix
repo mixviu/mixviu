@@ -24,8 +24,7 @@ fn chat_owner_visible()
 end
 fn chat_owner_close()
 end
--- lint: ignore MIX-W2313
-fn viu_reply($step,$token,$answer)
+fn wire_receipt($step,$token,$answer)
   global $receipts
   push($receipts,[$step,$token,$answer])
   return true

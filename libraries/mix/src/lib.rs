@@ -24,6 +24,8 @@ pub mod lint_docs;
 #[cfg(feature = "manual")]
 pub mod manual;
 mod native_events;
+#[cfg(feature = "native-workers")]
+pub mod native_workers;
 mod numeric;
 pub mod parser;
 mod rows;

@@ -156,7 +156,56 @@ async fn buffered(eval: &mut Evaluator, name: &str, args: Vec<Value>) -> MixResu
         }).await??;
         return Ok(outcome.into_value());
     }
-    perform(eval, &method, &url, body.as_ref(), &headers, opts, None).await
+    perform(
+        eval,
+        &method,
+        &url,
+        body.as_ref(),
+        &headers,
+        opts,
+        None,
+        None,
+    )
+    .await
+}
+
+/// `on_open` belongs to http_stream alone, so it leaves the opts map before the
+/// shared parser sees it. It is taken from the opts slot only: the capability
+/// check tells opts in the headers slot by their keys, and must keep doing so.
+fn take_on_open(
+    headers: Option<&Value>,
+    opts: Option<&Value>,
+) -> MixResult<(
+    Option<std::rc::Rc<crate::scope::MixFunction>>,
+    Option<Value>,
+)> {
+    if let Some(Value::Map(map)) = headers
+        && map.contains_key("on_open")
+    {
+        return Err(MixError::structured(
+            "OPTION_INVALID",
+            "http_stream: on_open belongs in opts, the sixth argument: \
+             http_stream(method, url, on_line, body, headers, {on_open: fn($r) = true})",
+        ));
+    }
+    let Some(Value::Map(map)) = opts else {
+        return Ok((None, opts.cloned()));
+    };
+    match map.get("on_open") {
+        None => Ok((None, opts.cloned())),
+        Some(Value::Function(f)) => {
+            let mut rest = (**map).clone();
+            rest.shift_remove("on_open");
+            Ok((Some(f.clone()), Some(Value::map(rest))))
+        }
+        Some(other) => Err(MixError::structured(
+            "OPTION_INVALID",
+            format!(
+                "http_stream: on_open must be a function, got {}",
+                other.type_name()
+            ),
+        )),
+    }
 }
 
 pub(crate) fn stream(eval: &mut Evaluator, args: Vec<Value>) -> Reply<'_> {
@@ -171,8 +220,9 @@ pub(crate) fn stream(eval: &mut Evaluator, args: Vec<Value>) -> Reply<'_> {
                 ));
             }
         };
+        let (on_open, opts) = take_on_open(args.get(4), args.get(5))?;
         let (headers, mut opts) =
-            http_headers_and_timeout("http_stream", args.get(4), args.get(5))?;
+            http_headers_and_timeout("http_stream", args.get(4), opts.as_ref())?;
         opts.idle.get_or_insert(Duration::from_secs(30));
         perform(
             eval,
@@ -182,6 +232,7 @@ pub(crate) fn stream(eval: &mut Evaluator, args: Vec<Value>) -> Reply<'_> {
             &headers,
             opts,
             Some(&callback),
+            on_open.as_deref(),
         )
         .await
     })
@@ -196,11 +247,20 @@ fn failure(map: &mut indexmap::IndexMap<String, Value>, code: &str, error: impl 
 /// Cancellation is sampled independently of the HTTP read, including while
 /// waiting for headers. No blocking syscall occupies the evaluator thread.
 async fn interrupted(flag: std::sync::Arc<std::sync::atomic::AtomicBool>) {
-    loop {
-        if flag.load(std::sync::atomic::Ordering::Relaxed) || crate::interrupt::is_interrupted() {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
+    raised(|| {
+        flag.load(std::sync::atomic::Ordering::Relaxed) || crate::interrupt::is_interrupted()
+    })
+    .await;
+}
+
+/// Signal handlers and hosts store into a bare flag, so there is nothing to
+/// wait on. A short call is looked at every 10 ms; one that holds an event
+/// stream all day settles at ten looks a second.
+async fn raised(check: impl Fn() -> bool) {
+    let mut wait = Duration::from_millis(10);
+    while !check() {
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(Duration::from_millis(100));
     }
 }
 
@@ -262,6 +322,7 @@ fn whole_deadline(started: Instant, timeout_s: u64) -> Option<Instant> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn perform(
     eval: &mut Evaluator,
     method: &str,
@@ -270,6 +331,7 @@ async fn perform(
     headers: &[(String, String)],
     opts: HttpOpts,
     callback: Option<&crate::scope::MixFunction>,
+    on_open: Option<&crate::scope::MixFunction>,
 ) -> MixResult<Value> {
     let started = Instant::now();
     let deadline = whole_deadline(started, opts.timeout_s);
@@ -519,6 +581,27 @@ async fn perform(
             );
         }
         map.insert("headers".into(), Value::map(response_headers));
+        if let Some(on_open) = on_open {
+            // The headers can win against an interrupt or the deadline.
+            if let Some((code, error)) = stop_reason(&flag, deadline) {
+                failure(&mut map, code, error);
+                return Ok(());
+            }
+            let opened = indexmap::IndexMap::from(
+                ["status", "headers", "final_url"].map(|key| (key.into(), map[key].clone())),
+            );
+            let result = eval
+                .call_function_public(on_open, &[Value::map(opened)])
+                .await?;
+            if let Some((code, error)) = stop_reason(&flag, deadline) {
+                failure(&mut map, code, error);
+                return Ok(());
+            }
+            if matches!(result, Value::Bool(false)) {
+                map.insert("stopped".into(), Value::Bool(true));
+                return Ok(());
+            }
+        }
         if response_is_bodyless(method, status) {
             return Ok(());
         }
@@ -664,6 +747,24 @@ mod tests {
         ));
         assert!(source_is_tls(&error));
         assert!(!source_is_tls(&std::io::Error::other("not a TLS error")));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_long_wait_looks_rarely_and_still_stops_promptly() {
+        let started = tokio::time::Instant::now();
+        let looks = std::cell::Cell::new(0);
+        raised(|| {
+            looks.set(looks.get() + 1);
+            started.elapsed() >= Duration::from_secs(10)
+        })
+        .await;
+        assert!(looks.get() <= 110, "{} looks in 10 s", looks.get());
+        assert!(started.elapsed() < Duration::from_millis(10_150));
+
+        // A short call is still stopped at once.
+        let started = tokio::time::Instant::now();
+        raised(|| started.elapsed() >= Duration::from_millis(20)).await;
+        assert!(started.elapsed() <= Duration::from_millis(40));
     }
 
     #[test]

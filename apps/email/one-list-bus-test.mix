@@ -5,8 +5,7 @@ include "people-fixture.mix"
 include "items-fixture.mix"
 $one=require("one-list-wire.mix")
 $reply_log=[]
--- lint: ignore MIX-W2313
-fn viu_reply($step,$id,$answer)
+fn wire_receipt($step,$id,$answer)
   global $reply_log
   push($reply_log,{step:$step,id:$id,answer:$answer})
   return true

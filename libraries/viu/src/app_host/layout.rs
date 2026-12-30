@@ -248,6 +248,7 @@ mod tests {
                 body: "{}".into(),
                 headers: [("broker_origin".into(), "mesh".into())].into(),
                 caller: None,
+                generation: 1,
                 reply,
                 close_after_reply: Default::default(),
                 delivery: Default::default(),

@@ -1377,10 +1377,13 @@ impl SceneView {
                         let context=node.ports.get("scroll_key").and_then(Value::as_str).filter(|s|!s.is_empty());
                         let ready=node.ports.get("scroll_ready").and_then(Value::as_bool)!=Some(false);
                         let after=if node.ports.get("reserve_panel_after").and_then(Value::as_bool)==Some(true){toolkit::chrome::Chrome::of(ui.ctx()).style.panel_card_after as f32}else{0.};
-                        toolkit::saved::widgets::scroll(ui,&key,context,ready,egui::ScrollArea::vertical().auto_shrink(false).max_height(height),|ui|{
+                        let shown=toolkit::saved::widgets::scroll(ui,&key,context,ready,egui::ScrollArea::vertical().auto_shrink(false).max_height(height),|ui|{
                             ui.set_max_height((height-after).max(0.));
                             for child in children(node){self.node(ui,child,nodes,route,depth+1,events);}
-                        }).inner_rect
+                        });
+                        #[cfg(test)]
+                        self.scroll_layouts.push((key.clone(),shown.inner_rect,shown.content_size,shown.state.clamped_offset().y));
+                        shown.inner_rect
                         };
                         let frame = if node.ports.get("native_frame")==Some(&Value::Bool(true)) {
                             toolkit::bars::dock_frame(ui.ctx())
@@ -1412,10 +1415,13 @@ impl SceneView {
                         }
                         let groups=active.iter().map(|(_,group)|*group).collect::<Vec<_>>();
                         let rectangles=design::title_band::layout(area.width(),&groups);
-                        for ((child,_),rect) in active.into_iter().zip(rectangles) {
-                            let rect=egui::Rect::from_min_size(egui::pos2(area.left()+rect.x,area.top()),Vec2::new(rect.width,area.height()));
-                            self.child_rect(ui,child,rect,nodes,route,depth,events);
-                        }
+                        let ctx=ui.ctx().clone();
+                        toolkit::titlebar::pointer_only(&ctx,crate::window_frame::client_of(&ctx),|| {
+                            for ((child,_),rect) in active.into_iter().zip(rectangles) {
+                                let rect=egui::Rect::from_min_size(egui::pos2(area.left()+rect.x,area.top()),Vec2::new(rect.width,area.height()));
+                                self.child_rect(ui,child,rect,nodes,route,depth,events);
+                            }
+                        });
                         ui.allocate_rect(area,Sense::hover());
                     },
                     "split"=>self.split(ui,&key,node,nodes,route,depth,events),

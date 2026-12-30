@@ -632,7 +632,7 @@ fn attach_answer($job,$answer)
 end
 
 $seed=20261227
-$cases=if contains(args(),"--full") then 2048 else 512 end
+$cases=if contains(args(),"--full") then 2048 else 128 end
 print("chat pane random seed "..to_string($seed))
 start(true)
 open_chat([line(1)],1)

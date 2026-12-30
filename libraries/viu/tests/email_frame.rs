@@ -434,7 +434,7 @@ on test.blank
   composer_close($key);$out.cleared={open:$composers[$key]!=nil,draft:exists($path)}
   $key=test_open();$path=test_draft($key);$composers[$key].body=" \n";$composers[$key].to="  "
   composer_close($key);$out.no_signature={open:$composers[$key]!=nil,draft:exists($path)}
-  for $field in ["to","cc","bcc","subject","body"]
+  for $field in ["to","cc","bcc","reply_to","subject","body"]
     $key=test_open();$composers[$key][$field]="x"
     composer_close($key);$out[$field]=$composers[$key].confirm;composer_close($key,"discard")
   end
@@ -451,7 +451,7 @@ on test.blank
   $compose_restore=[];$entries=[{id:"a",name:"Fixture",label:"Fixture",user:"user@example.test",email:"user@example.test",enabled:true,signature:"",identities:[]}]
   $key=test_open();$path=test_draft($key)
   $entries=[];composer_reconcile();$out.aside={offered:len($compose_restore),draft:exists($path)}
-  $entries=[{id:"a",name:"Fixture",label:"Fixture",user:"user@example.test",email:"user@example.test",enabled:true,signature:"",identities:[{id:"one",name:"One",address:"one@example.test",signature:"First",reply_to:nil},{id:"two",name:"Two",address:"two@example.test",signature:"Second",reply_to:nil}]}]
+  $entries=[{id:"a",name:"Fixture",label:"Fixture",user:"user@example.test",email:"user@example.test",enabled:true,signature:"",identities:[{id:"one",name:"One",address:"one@example.test",signature:"First",reply_to:nil},{id:"two",name:"Two",address:"two@example.test",signature:"Second",reply_to:"answers@example.test"}]}]
   $key=composer_open({from:"two@example.test"}).body.window;$composers[$key].revision=1;composer_save($key);$path=test_draft($key)
   $out.second_signature=$composers[$key].body;composer_close($key);$out.second={open:$composers[$key]!=nil,draft:exists($path)}
   publish_email();reply(0,json_encode($out))
@@ -472,6 +472,7 @@ end
         "to",
         "cc",
         "bcc",
+        "reply_to",
         "subject",
         "body",
         "attachment",
@@ -528,6 +529,141 @@ end
             .count();
         assert_eq!(autosaves, usize::from(!gone), "account gone: {gone}");
     }
+}
+
+/// A message can be typed into at once: the first empty field has the keyboard,
+/// or the text when both are filled in, with the caret where an answer goes.
+#[test]
+fn a_message_puts_the_keyboard_where_typing_starts() {
+    let bundle = Bundle::load(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/email"),
+        &["--compose".into()],
+    )
+    .unwrap();
+    let mut program = bundle.program;
+    program.source.push_str(
+        r#"
+fn test_focus($a)=test_focus_in(composer_open($a).body.window)
+fn test_parked($a)
+  global $composers
+  $key=composer_open($a).body.window;$composers[$key].parked=true
+  return test_focus_in($key)
+end
+fn test_restored($d)
+  global $compose_restore
+  $compose_restore=[merge({id:"kept",account:"a",cc:"",bcc:"",body:"Kept",attachments:[]},$d)]
+  return test_focus_in(composer_restore_answer("restore").body.window)
+end
+fn test_focus_in($key)
+  $id=$composers[$key].draft_id
+  $all=[]
+  $m=composer_models({})
+  for $w in filter(concat($m.native_windows,[$m.native_root]),fn($w)=$w!=nil)
+    $h=$w.model.headers.initial
+    if $h.identity==$id then $all=[map(filter($h.fields,fn($f)=$f.focus==true),fn($f)=$f.id),$h.focus_instance==$id];$n=$w.model.native_focus;if $n!=nil then push($all,[$n.id,$n.selection,$n.serial==$id]) end end
+  end
+  composer_close($key,"discard")
+  return $all
+end
+on test.focus
+  $reply={to:["x@example.test"],subject:"Re: Hello",body:"Zoë wrote:\n> Hi\n\n\n",reply_quote:"Zoë wrote:\n> Hi"}
+  $entries=[{id:"a",name:"Fixture",label:"Fixture",user:"user@example.test",email:"user@example.test",enabled:true,signature:"",identities:[]}];$active="a"
+  reply(0,json_encode([test_focus({}),test_focus({to:["x@example.test"]}),test_focus({subject:"Hello"}),test_focus({to:["x@example.test"],subject:"Hello"}),test_focus(merge($reply,{reply_position:"above"})),test_focus(merge($reply,{reply_position:"below"})),test_restored({to:"",subject:"Hello"}),test_restored({to:"x@example.test",subject:"Hello"}),test_parked($reply)]))
+end
+"#,
+    );
+    let (_root, mut runtime, rx) = isolated_runtime();
+    runtime.load(program).unwrap();
+    complete(&runtime, &rx);
+    runtime.event("test.focus".into(), json!({})).unwrap();
+    let body = complete(&runtime, &rx).reply.unwrap().body;
+    assert_eq!(
+        body,
+        json!([
+            [["to"], true],
+            [["subject"], true],
+            [["to"], true],
+            [[], true, ["compose-body", [0, 0], true]],
+            [[], true, ["compose-body", [0, 0], true]],
+            [[], true, ["compose-body", [17, 17], true]],
+            [["to"], true],
+            [[], true, ["compose-body", [0, 0], true]],
+            [[], true]
+        ])
+    );
+}
+
+/// The autosave removes the file of a message whose every field was cleared, so
+/// a crash after that does not offer an empty draft at the next start.
+#[test]
+fn a_cleared_message_leaves_no_autosaved_draft() {
+    let bundle = Bundle::load(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/email"),
+        &["--compose".into()],
+    )
+    .unwrap();
+    let mut program = bundle.program;
+    program.source.push_str(r#"
+$test_key=nil
+on test.edit
+  if $test_key==nil then
+    $entries=[{id:"a",name:"Fixture",label:"Fixture",user:"user@example.test",email:"user@example.test",enabled:true,signature:"",identities:[]}];$active="a"
+    $test_key=composer_open({}).body.window
+  end
+  composer_intent({window:$test_key,id:"compose-body",action:"edit",value:$event.args.body})
+  if $event.args.sending then $composers[$test_key].attempt={submission:"unknown"} end
+  publish_email();reply(0,json_encode({window:$test_key}))
+end
+on test.draft
+  reply(0,json_encode({draft:exists(composer_draft_path($composers[$test_key])),error:$composers[$test_key].error}))
+end
+fn test_draft($key)=exists(composer_draft_path($composers[$key]))
+on test.attachment
+  $path=$event.args.path;$key=composer_open({}).body.window;$out=[]
+  for $how in ["remove","clear"]
+    $rc=composer_attachments("email.compose.attachment.add",{window:$key,paths:[$path]}).rc;$out=concat($out,[$rc,test_draft($key)])
+    $rc=if $how=="remove" then composer_attachments("email.compose.attachment.remove",{window:$key,path:$path}).rc else composer_command($key,"compose.attachments.clear").rc end
+    $out=concat($out,[$rc,test_draft($key)])
+  end
+  reply(0,json_encode({out:$out}))
+end
+"#);
+    let (_root, mut runtime, rx) = isolated_runtime();
+    runtime.load(program).unwrap();
+    complete(&runtime, &rx);
+    for (body, sending, kept) in [
+        ("Hello", false, true),
+        ("", false, false),
+        ("", false, false),
+        ("Again", false, true),
+        // A send whose outcome is not known is kept, whatever the fields say.
+        ("", true, true),
+    ] {
+        runtime
+            .event("test.edit".into(), json!({"body":body,"sending":sending}))
+            .unwrap();
+        let window = complete(&runtime, &rx).reply.unwrap().body["window"].clone();
+        runtime
+            .event(
+                "viu.timer".into(),
+                json!({"timer":"draft","value":{"kind":"draft","window":window}}),
+            )
+            .unwrap();
+        complete(&runtime, &rx);
+        runtime.event("test.draft".into(), json!({})).unwrap();
+        let state = complete(&runtime, &rx).reply.unwrap().body;
+        let expected = json!({"draft":kept,"error":null});
+        assert_eq!(state, expected, "{body:?}, sending: {sending}");
+    }
+    // The only attachment removed, by its own button and by the menu.
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+    runtime
+        .event("test.attachment".into(), json!({"path":path}))
+        .unwrap();
+    assert_eq!(
+        complete(&runtime, &rx).reply.unwrap().body["out"],
+        json!([0, true, 0, false, 0, true, 0, false])
+    );
 }
 
 #[test]

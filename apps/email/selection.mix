@@ -2,7 +2,7 @@
 -- host: viu
 -- lint: globals active total mail_selection message box mail_sort wire_generations wire_data
 -- lint: globals wire_sessions item_open_key wire_start form_open
--- lint: globals item_is_held
+-- lint: globals item_is_held wire_receipt
 -- Folder-wide selection resolves IDs before asking or writing. A ticket,
 -- connection generation and mailbox fence every page; Escape drops the ticket.
 $mail_everything=false;$bulk_fetches={};$bulk_serial=0
@@ -27,7 +27,7 @@ fn selection_cancel($account,$notice=false)
   end
 end
 fn selection_receipt($f,$result)
-  if $f.token!=nil then viu_reply("finish",$f.token,$result) end
+  if $f.token!=nil then wire_receipt("finish",$f.token,$result) end
 end
 fn selection_keys($account)
   $d=$wire_data[$account] ?? {}
@@ -137,7 +137,7 @@ fn selection_folder($action,$command,$args,$event)
   end
   if $count>5000 and not $mixed then $status=grouped($count).." emails is more than 5,000 at once; nothing was changed.";return {rc:0,body:{}} end
   $token=if $event==nil then nil else $event.headers["viu-call"] end
-  if $token!=nil and not viu_reply("hold",$token,{}) then return {rc:10,body:{error_code:"BUSY",message:"Request receipt unavailable."}} end
+  if $token!=nil and not wire_receipt("hold",$token,{}) then return {rc:10,body:{error_code:"BUSY",message:"Request receipt unavailable."}} end
   $bulk_serial=$bulk_serial+1
   $f={ticket:$bulk_serial,account:$active,mailbox:$box,generation:$wire_generations[$active] ?? 0,
     sort:if $mail_sort.column=="date" then "receivedAt" else $mail_sort.column end,ascending:$mail_sort.order=="ascending",
