@@ -62,33 +62,22 @@ pub struct Environment {
     pub desktop_name: String,
     /// Developer-log level spec, e.g. `"info,warn,error"`.
     pub log_level: String,
-    /// Capture encoder: `"mesa"`/`"vaapi"` for VAAPI, else NVENC.
+    // The `capture_*` settings belonged to the removed interactive capture tool
+    // and nothing reads them. They stay because unknown fields are refused, so
+    // dropping them would break existing settings files.
+    /// Unused.
     pub capture_encoder: String,
-    /// Live-capture video codec: `"av1"` | `"h265"` | `"h264"`. Falls back to
-    /// the first available NVENC encoder along av1 → h265 → h264 (VP9 has no
-    /// NVENC; reachable only via the optimized software re-encode).
+    /// Unused.
     pub capture_codec: String,
-    /// Live-capture quality: `"lossless"` (near-lossless, CQ 19) or
-    /// `"optimized"` (smaller, higher CQ — still real-time hardware). Sets the
-    /// live NVENC CQ; independent of the optional software re-encode below.
+    /// Unused.
     pub capture_quality: String,
-    /// Max live-capture frame rate, clamped to `30..=120`.
+    /// Unused.
     pub capture_refresh_rate_max: u32,
-    /// Optional post-capture **software** re-encode (much smaller): `""` = off
-    /// (offer it as an "Optimized encoding" checkbox in the save dialog);
-    /// `"ffmpeg"` = run it automatically in the background after every recording
-    /// (no checkbox; writes a `.viud-encoding.tmp` file renamed to the target on done).
+    /// Unused.
     pub capture_background_encoder: String,
-    /// `false` (default) = a failed NVENC zero-copy start aborts the capture with
-    /// an error dialog. `true` = fall back to the slower GPU→CPU readback encoder
-    /// instead. (The readback path also flips correctly on winit, unlike
-    /// zero-copy — but it's not used unless this is enabled.)
+    /// Unused.
     pub capture_nvenc_allow_readback_fallback: bool,
-    /// `true` = keep the capture's natural variable frame rate (exact timing,
-    /// smallest). `false` = produce a constant frame rate, snapped to a standard
-    /// rate (else nearest 5), for editors/players that reject VFR. CFR is applied
-    /// during the re-encode pass (it can't be done without re-timing frames), so
-    /// `false` forces a re-encode even for an otherwise plain save.
+    /// Unused.
     pub capture_variable_frame_rate: bool,
     /// CPU scheduling boost: `""` (default scheduling), `"auto"` (raise the
     /// compositor's priority — direct nice first, rtkit over D-Bus second — so

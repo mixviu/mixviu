@@ -53,8 +53,8 @@ use crate::surface::error::WgpuContextError;
 /// The wgpu instance/adapter/device/queue over the compositor's GL context.
 ///
 /// Wrapped in `Arc` so it can be shared across the UI engine, every world's
-/// registry and the capture registry. Keep it alive for the whole program, and
-/// drop it only with the GL context current.
+/// registry. Keep it alive for the whole program, and drop it only with the
+/// GL context current.
 pub struct WgpuGlContext {
     pub instance: Instance,
     pub adapter: Adapter,

@@ -935,26 +935,6 @@ dependencies = [
 
 [[package]]
 name = "bindgen"
-version = "0.71.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5f58bf3d7db68cfbac37cfc485a8d711e87e064c3d0fe0435b92f7a407f9d6b3"
-dependencies = [
- "bitflags 2.13.2",
- "cexpr",
- "clang-sys",
- "itertools 0.13.0",
- "log",
- "prettyplease",
- "proc-macro2",
- "quote",
- "regex",
- "rustc-hash 2.1.5",
- "shlex 1.3.0",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "bindgen"
 version = "0.72.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "993776b509cfb49c750f11b8f07a46fa23e0a1386ffc01fb1e7d343efc387895"
@@ -3490,7 +3470,6 @@ dependencies = [
  "graphics",
  "model",
  "protocols",
- "recorder",
  "render-gles",
  "scenegraph",
  "screencopy",
@@ -3981,24 +3960,16 @@ dependencies = [
 name = "graphics"
 version = "0.1.2"
 dependencies = [
- "bindgen 0.71.1",
- "cc",
- "gbm",
  "glow",
- "image",
- "libc",
  "lz4_flex",
  "media-vfl",
  "model",
- "pkg-config",
  "pollster 1.0.3",
  "render-gles",
  "serde_json",
- "slots",
  "smithay",
  "thiserror 2.0.21",
  "wgpu",
- "zbus",
 ]
 
 [[package]]
@@ -5576,7 +5547,7 @@ version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3b6e17bdaf63ed0d5e4144022624032b41fd9733112e8c74ac26fc9bf1291924"
 dependencies = [
- "bindgen 0.72.1",
+ "bindgen",
  "cc",
  "system-deps",
 ]
@@ -7937,7 +7908,7 @@ version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9ce653f53e63e5b93853218092ee9a8906a5d082c92f3f1db26316955dd63ce0"
 dependencies = [
- "bindgen 0.72.1",
+ "bindgen",
  "libspa-sys",
  "system-deps",
 ]
@@ -8193,16 +8164,6 @@ name = "presser"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e8cf8e6a8aa66ce33f63993ffc4ea4271eb5b0530a9002db8455ea6050c77bfa"
-
-[[package]]
-name = "prettyplease"
-version = "0.2.37"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "479ca8adacdd7ce8f1fb39ce9ecccbfe93a3f1344b3d0d97f20bc0196208f62b"
-dependencies = [
- "proc-macro2",
- "syn 2.0.119",
-]
 
 [[package]]
 name = "proc-macro-crate"
@@ -8797,11 +8758,8 @@ dependencies = [
  "dispatcher",
  "graphics",
  "libc",
- "model",
  "serde_json",
  "smithay",
- "ui-surface",
- "uuid",
  "world",
 ]
 
@@ -11481,7 +11439,6 @@ dependencies = [
  "dispatcher",
  "graphics",
  "ledger",
- "serde",
  "smithay",
  "thiserror 2.0.21",
 ]

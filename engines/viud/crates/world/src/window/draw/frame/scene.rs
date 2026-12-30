@@ -290,23 +290,8 @@ where
     }
     // viud: no shader bundle composites windows (compositor.pipeline is cut),
     // so the engine always draws and occludes them itself.
-    // Windows inside an active capture region must keep rendering (and getting
-    // frame callbacks / presentation feedback) even when culled — the capture
-    // force-set overrides every visibility gate below.
-    let force_capture = window
-        .uuid()
-        .map(|id| {
-            state
-                .inner
-                .kernel
-                .get(&crate::driver::capture::base::CAPTURE)
-                .force_set
-                .contains(&id)
-        })
-        .unwrap_or(false);
-
     // Skip drawing windows with their groups collapsed.
-    if !force_capture && !window.visible(state) {
+    if !window.visible(state) {
         return (vec![], Drawn::default());
     }
     let mut drawn = Drawn {
@@ -316,7 +301,7 @@ where
         culled_reach: None,
         opaque: Vec::new(),
     };
-    if !force_capture && !visual_of(window).transformed() {
+    if !visual_of(window).transformed() {
         match placed_on(state, window, size) {
             // Frustum cull: a window whose slot projects outside the pane being
             // drawn contributes nothing — skip its whole scene (surface-tree

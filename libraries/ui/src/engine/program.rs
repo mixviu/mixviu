@@ -21,15 +21,6 @@ pub trait UiProgram: Sized + Send + 'static {
             >,
         ) -> R,
     ) -> R;
-    fn capture_setup(&self) -> Option<ui_surface::capture::CaptureSetup> {
-        None
-    }
-    fn capture_save_choice(&self) -> Option<ui_surface::capture::SaveChoice> {
-        None
-    }
-    fn capture_message(_message: ui_surface::capture::CaptureMessage) -> Option<Self::Message> {
-        None
-    }
     type Message: Clone + Send + std::fmt::Debug + 'static;
 
     /// Draw the UI for this pass into `ui`, the root covering the whole

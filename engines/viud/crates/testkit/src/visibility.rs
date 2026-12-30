@@ -303,7 +303,6 @@ mod render {
             PreparedGles {
                 surfaces: Vec::new(),
                 surfaces_screen: Vec::new(),
-                surfaces_dim: Vec::new(),
                 notify: None,
                 effects: Vec::new(),
             },
