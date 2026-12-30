@@ -35,6 +35,8 @@ reply includes event index bounds and readiness, push tokens for `Email`,
 milliseconds. Use `nextChange` to refresh when the earliest ahead event ends.
 Set the account's default calendar zone through `Account/set` with an IANA
 name or `null` to inherit the server zone.
+Held sends use the source Email id. A Sent copy filed from the snapshot of a
+destroyed draft has a new Email id.
 
 Email/set composition from bodyValues supports plain ASCII dot-atom
 `local@domain` addresses, including plus-addressing. Quoted local parts,

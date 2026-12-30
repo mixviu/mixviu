@@ -1104,6 +1104,7 @@ mod tests {
         m.insert("spam_enabled".into(), PropValue::Bool(false));
         m.insert("spam_threshold".into(), PropValue::Float(0.75));
         m.insert("mfa_enabled".into(), PropValue::Bool(true));
+        m.insert("zone".into(), PropValue::String("Australia/Brisbane".into()));
         let v = PropValue::Object(m);
 
         mapping.upsert(&conn, "a@b.c", &v).unwrap();
@@ -1125,6 +1126,7 @@ mod tests {
         m2.insert("spam_enabled".into(), PropValue::Bool(false));
         m2.insert("spam_threshold".into(), PropValue::Float(0.75));
         m2.insert("mfa_enabled".into(), PropValue::Bool(false));
+        m2.insert("zone".into(), PropValue::Null);
         let v2 = PropValue::Object(m2);
         mapping.upsert(&conn, "a@b.c", &v2).unwrap();
         let back = mapping.read(&conn, "a@b.c").unwrap().unwrap();

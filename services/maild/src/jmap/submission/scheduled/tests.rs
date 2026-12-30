@@ -1003,6 +1003,29 @@ async fn filing_patch_is_bounded_and_cleared_on_terminal_paths() {
 }
 
 #[tokio::test]
+async fn held_send_reuses_the_email_id_when_the_draft_has_two_mailboxes() {
+    let (_dir, built) = fixture().await;
+    let state = &built.app_state;
+    let source = draft(state);
+    let inbox = state.mailstore.mailbox_by_role(1, MailboxRole::Inbox).unwrap().unwrap();
+    state.mailstore.add_memberships(1, source, &[inbox]).unwrap();
+    let (_, due) = hold(state, request(source, "300", &["bob@example.com"])).await;
+    let ahead = crate::jmap::item::query(
+        &state.db, &state.mailstore, 1, json!({"sides":["ahead"]}),
+    ).await.unwrap();
+    assert_eq!(ahead["ahead"]["rows"][0]["id"], source.0.to_string());
+    assert!(ahead["ahead"]["rows"][0]["held"].is_object());
+    assert_eq!(release_due(state, move || due).await.unwrap(), Outcome::Released);
+    finish_filing(state).await.unwrap();
+    assert_eq!(items(state, 1, MailboxRole::Sent), vec![source]);
+    let past = crate::jmap::item::query(
+        &state.db, &state.mailstore, 1, json!({"sides":["past"]}),
+    ).await.unwrap();
+    assert_eq!(past["past"]["rows"][0]["id"], source.0.to_string());
+    assert!(past["past"]["rows"][0].get("held").is_none());
+}
+
+#[tokio::test]
 async fn held_snapshot_survives_draft_deletion_and_files_sent_after_release() {
     let (_dir, built) = fixture().await;
     let state = &built.app_state;
@@ -1024,6 +1047,8 @@ async fn held_snapshot_survives_draft_deletion_and_files_sent_after_release() {
     finish_filing(state).await.unwrap();
     let sent = items(state, 1, MailboxRole::Sent);
     assert_eq!(sent.len(), 1);
+    assert_ne!(sent[0], source);
+    assert!(state.mailstore.get_email(1, source).is_err());
     let copy = state.mailstore.get_email(1, sent[0]).unwrap();
     assert_eq!(state.mailstore.read_blob(copy.blob_hash).unwrap(), MESSAGE);
 

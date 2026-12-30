@@ -394,13 +394,15 @@ async fn file_sent(state: &AppState, work: SentWork) -> Result<()> {
             return Ok(None);
         };
         if let Some(record) = existing {
-            if record.mailbox_ids == [sent] {
+            if record.mailbox_ids.contains(&sent) {
                 return Ok(Some(source));
             }
             if record.mailbox_ids.len() == 1 {
                 store.move_email(account, source, sent)?;
-                return Ok(Some(source));
+            } else {
+                store.add_memberships(account, source, &[sent])?;
             }
+            return Ok(Some(source));
         }
         let message = mail_parser::MessageParser::default()
             .parse(&snapshot)
