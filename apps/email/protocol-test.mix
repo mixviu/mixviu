@@ -112,6 +112,49 @@ for $case in [
   equal($email_protocol_transport.ambiguous,false)
 end
 print("email protocol: unanswered requests pass")
+-- An answer that names another session state makes the job read the session once more.
+$reads=0;$document=nil
+fn session_answer($e,$token)
+  global $reads
+  $reads=$reads+1
+  if $document==nil then raise("HOST",$host_error) end
+  return $document
+end
+fn serve($state,$account)
+  $primary={};$primary["urn:ietf:params:jmap:mail"]=$account
+  return {status:200,body:json_encode({state:$state,apiUrl:"https://example.test/api",uploadUrl:"https://example.test/up",downloadUrl:"https://example.test/down",accounts:{},capabilities:{offered:{}},primaryAccounts:$primary})}
+end
+-- One job: a call whose answer names the state, then the session it hands back.
+fn job($s,$state,$run)
+  global $email_protocol_transport,$answers
+  $email_protocol_transport={tokens:{},ambiguous:true}
+  $answers=[{status:200,body:json_encode({sessionState:$state,methodResponses:[["Email/query",{},"q0"],["Email/get",{},"g0"]]})}]
+  if $run=="call" then $answers[0].body=json_encode({sessionState:$state,methodResponses:[["Email/get",{},"c0"]]}) end
+  if $run=="call" then call($e,$s,"Email/get",{}) else chained($e,$s,"Email",{}) end
+  return receipt($e,$s)
+end
+$old={account:"a",token:"t",using:[],api:"https://example.test/api",raw:{state:"one"}}
+for $run in ["call","chained"]
+  $reads=0;$document=serve("two","a")
+  equal([job($old,"one",$run),job($old,nil,$run),$reads],[$old,$old,0])
+  $new=job($old,"two",$run)
+  equal([$new.raw.state,$new.using,$new.token,$reads],["two",["offered"],"t",1])
+  equal([job($new,"two",$run),$reads],[$new,1])
+  -- A server whose session never names that state is read once for it, not at every answer.
+  -- Its own state is no news either, whichever was named last.
+  $new=job($new,"three",$run);equal(deep_eq(job($new,"two",$run),$new),true)
+  equal([$new.raw.state,deep_eq(job($new,"three",$run),$new),$reads],["two",true,2])
+  -- No answer: the old session stays, and the next answer tries again.
+  $document=nil;equal([job($old,"two",$run),job($old,"two",$run),$reads],[$old,$old,4])
+  -- Another account behind the same sign-in is not taken over quietly.
+  $document=serve("two","b");$new=job($old,"two",$run)
+  equal([$new.account,$new.raw,deep_eq(job($new,"two",$run),$new),$reads],["a",$old.raw,true,5])
+end
+-- A finished write does not wait for it.
+$reads=0;$email_protocol_transport={tokens:{},ambiguous:true}
+$answers=[{status:200,body:json_encode({sessionState:"two",methodResponses:[["Email/set",{},"c0"]]})}]
+call($e,$old,"Email/set",{});equal([receipt($e,$old),$reads],[$old,0])
+print("email protocol: a changed session is read once for each new state")
 $calls=[];$mode="confirm";$email_protocol_transport={tokens:{},ambiguous:true}
 fn call($e,$s,$method,$args)
   global $calls

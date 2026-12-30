@@ -10,7 +10,7 @@ on job.run
   try
     $session=$a.session ?? $chat_protocol.connect($a.entry)
     $answer=$chat_wire.execute($a.entry,$session,$a.op,$a.args)
-    $answer.session=$chat_protocol.session($session)
+    $answer.session=$chat_protocol.receipt($a.entry,$session)
     reply(0,json_encode($answer))
   catch $message
     reply(0,json_encode($chat_wire.failure("CHAT_TRANSPORT")))

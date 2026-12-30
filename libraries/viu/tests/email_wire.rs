@@ -373,6 +373,23 @@ fn gold_writes_accept_missing_error_maps_and_preserve_partial_failures() {
     assert_eq!(body["partial"], true);
 }
 #[test]
+fn an_answer_under_another_session_state_reads_the_session_again() {
+    let (rc, body) = probe_module(
+        vec![
+            json!({"sessionState":"two","methodResponses":[["Mailbox/get",{"list":[]},"c0"]]}),
+            json!({"state":"two","apiUrl":"ORIGIN/api","uploadUrl":"ORIGIN/up","downloadUrl":"ORIGIN/down","accounts":{"1":{"name":"One"}},"primaryAccounts":{"urn:ietf:params:jmap:mail":"1"},"capabilities":{"urn:example:new":{}}}),
+        ],
+        r#"if true then $s={account:"1",api:$e.url,token:"held",using:[],raw:{state:"one"}};$m.call($e,$s,"Mailbox/get",{});$m.receipt($e,$s) end"#,
+        "protocol.mix",
+        vec!["Bearer held", "Bearer held"],
+    );
+    assert_eq!(rc, 0, "{body}");
+    assert_eq!(body["using"], json!(["urn:example:new"]));
+    assert_eq!(body["raw"]["state"], "two");
+    assert_eq!(body["token"], "held");
+}
+
+#[test]
 fn gold_token_session_and_query_preserve_bearer_auth_and_query_order() {
     let session = json!({"apiUrl":"ORIGIN/api/mail","uploadUrl":"ORIGIN/blob/upload/{accountId}","downloadUrl":"ORIGIN/blob/{blobId}","accounts":{"1":{"name":"One"}},"primaryAccounts":{"urn:ietf:params:jmap:mail":"1"},"capabilities":{"urn:ietf:params:jmap:core":{},"urn:ietf:params:jmap:mail":{}}});
     let (rc, body) = probe_module(

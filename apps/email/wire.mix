@@ -475,7 +475,13 @@ fn wire_session($update)
 end
 fn wire_completed($d)
   $push_job=$wire_pending[$d.tag.owner.id]
+  $account=($push_job ?? {}).account ?? "";$held=$wire_sessions[$account]
+  -- A job may only replace the session it started with. Another one has read it again or
+  -- renewed its token meanwhile: that one stays, and the next answer settles the rest.
+  if $held!=nil and $push_job.session!=nil and type($d.body)=="map" and $d.body.session!=nil and not deep_eq($held,$push_job.session) then $d.body.session=$held end
   wire_apply_completed($d)
+  $now=$wire_sessions[$account]
+  if $wire_chat_owner and $held!=nil and $now!=nil and not deep_eq($held.raw,$now.raw) then chat_owner_session($account) end
   if $push_job.args._push_epoch!=nil then push_finished($push_job.args._push_epoch) end
   if $wire_chat_owner then chat_live_ready() end
 end
