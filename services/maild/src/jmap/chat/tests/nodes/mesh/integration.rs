@@ -61,7 +61,7 @@ async fn discard_as_beta(b: &Node, id: &Value, sent: &Value) -> Result<Value> {
         json!({"update":{(id):{"discard":sent["lineId"]}}}),
     )
     .await?["updated"][id]["discard"]
-    .clone())
+        .clone())
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -69,8 +69,7 @@ async fn discard_as_beta(b: &Node, id: &Value, sent: &Value) -> Result<Value> {
 async fn an_unenforced_local_broker_does_not_make_a_try_or_start_the_week() -> Result<()> {
     let (a, mut b, c, _tmp) = trio().await?;
     let group = open(&a, &b, &c).await?;
-    let pair = b.send("b", &json!({"to":[A],"text":"pair start","lineId":Uuid::new_v4()}))
-        .await?["chatId"].clone();
+    let pair = b.send("b", &start(A, "pair start")).await?["chatId"].clone();
     count(&a, "a", &pair, 1).await?;
     until(async || Ok(b.lines("b", &pair).await?[0]["state"] == "delivered")).await?;
 
@@ -103,16 +102,25 @@ async fn an_unenforced_local_broker_does_not_make_a_try_or_start_the_week() -> R
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?)
     };
-    until(async || Ok(settled(&pair_discard)?.0 == 1 && settled(&group_discard)?.0 == 2))
-        .await?;
+    until(async || Ok(settled(&pair_discard)?.0 == 1 && settled(&group_discard)?.0 == 2)).await?;
     assert_eq!(settled(&pair_discard)?.1, 0);
     assert_eq!(settled(&group_discard)?.1, 0);
     assert_eq!(first_refusal(&db, &group)?, None);
     assert_eq!(calls(&b, LINE), 0);
     assert_eq!(calls(&b, CHANGE), 0);
-    assert_eq!(discard_as_beta(&b, &pair, &pair_discard).await?, "discarded");
-    assert_eq!(discard_as_beta(&b, &group, &group_discard).await?, "discarded");
-    assert_eq!(db.query_row("SELECT count(*) FROM mail_chat_withdrawals", [], |r| r.get::<_, i32>(0))?, 0);
+    assert_eq!(
+        discard_as_beta(&b, &pair, &pair_discard).await?,
+        "discarded"
+    );
+    assert_eq!(
+        discard_as_beta(&b, &group, &group_discard).await?,
+        "discarded"
+    );
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM mail_chat_withdrawals", [], |r| r
+            .get::<_, i32>(0))?,
+        0
+    );
     assert_eq!(calls(&b, WITHDRAW), 0);
 
     let pair_waiting = line(&pair, "pair after enforce");
@@ -137,8 +145,18 @@ async fn an_unenforced_local_broker_does_not_make_a_try_or_start_the_week() -> R
     assert_eq!(snapshot(&a, &group)["at"]["revision"], 2);
     assert_eq!(a.lines("a", &pair).await?[1]["text"], pair_waiting["text"]);
     let rows = a.lines("a", &group).await?;
-    assert!(rows.as_array().unwrap().iter().any(|r| r["text"] == group_waiting["text"]));
-    assert!(rows.as_array().unwrap().iter().any(|r| r["text"] == change["text"]));
+    assert!(
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["text"] == group_waiting["text"])
+    );
+    assert!(
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["text"] == change["text"])
+    );
     Ok(())
 }
 
@@ -171,8 +189,8 @@ async fn a_late_change_ends_after_the_off_recipient_skipped_its_divider() -> Res
         )?)
     })
     .await?;
-    switch_chat(&c, C, true).await?;
-    switch_chat(&b, B, true).await?;
+    fixture_chat(&c, C, true)?;
+    fixture_chat(&b, B, true)?;
     until(async || {
         Ok(b.lines("b", &id).await?[1]["copies"]["missing"]
             == json!([{"email":C,"state":"dropped","reason":{"code":"dividerGone","node":"gamma"}}]))
@@ -183,14 +201,21 @@ async fn a_late_change_ends_after_the_off_recipient_skipped_its_divider() -> Res
         |r| r.get::<_, bool>(0)
     )?);
     let db = mail_set(&b, B)?;
-    assert_eq!(db.query_row(
-        "SELECT a.tries FROM mail_chat_attempts a JOIN mail_chat_line_info i USING(chat_id,seq)
+    assert_eq!(
+        db.query_row(
+            "SELECT a.tries FROM mail_chat_attempts a JOIN mail_chat_line_info i USING(chat_id,seq)
          WHERE i.sent_id=?1 AND a.member_key=?2",
-        [change["lineId"].as_str(), key["key"].as_str()],
-        |r| r.get::<_, i64>(0),
-    )?, 1);
+            [change["lineId"].as_str(), key["key"].as_str()],
+            |r| r.get::<_, i64>(0),
+        )?,
+        1
+    );
     assert_eq!(discard_as_beta(&b, &id, &change).await?, "delivered");
-    assert_eq!(db.query_row("SELECT count(*) FROM mail_chat_withdrawals", [], |r| r.get::<_, i64>(0))?, 0);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM mail_chat_withdrawals", [], |r| r
+            .get::<_, i64>(0))?,
+        0
+    );
     b.send("b", &line(&id, "after switching on")).await?;
     count(&c, "c", &id, 2).await?;
     let lines = c.lines("c", &id).await?;
@@ -320,7 +345,8 @@ async fn discarding_an_off_authors_copy_counts_only_real_attempts() -> Result<()
             [attempted["lineId"].as_str()],
             |r| r.get::<_, bool>(0),
         )?)
-    }).await?;
+    })
+    .await?;
     fixture_chat(&a, A, true)?;
     assert_eq!(a.discard(&id, &attempted).await?, "mayHaveArrived");
     Ok(())

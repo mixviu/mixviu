@@ -404,7 +404,8 @@ impl Home {
                         Err(error) => {
                             let code = error.code();
                             let end = match error {
-                                CallError::Local("removed") | CallError::Refused("notNeighbour") => {
+                                CallError::Local("removed")
+                                | CallError::Refused("notNeighbour") => {
                                     Some("homeRemovedMayHaveChanged")
                                 }
                                 CallError::Refused("notAllowed") => {
@@ -437,7 +438,9 @@ impl Home {
                             }
                             if !matches!(
                                 error,
-                                CallError::Refused("actor" | "bounds" | "home" | "differentRequest")
+                                CallError::Refused(
+                                    "actor" | "bounds" | "home" | "differentRequest"
+                                )
                             ) {
                                 return Err(anyhow!(code));
                             }

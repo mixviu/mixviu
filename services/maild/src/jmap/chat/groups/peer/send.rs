@@ -51,7 +51,10 @@ impl CallError {
     }
 
     pub(super) fn retry_clock(self) -> bool {
-        matches!(self, Self::Local("away" | "unreadable") | Self::NoAnswer("away") | Self::Refused("away"))
+        matches!(
+            self,
+            Self::Local("away" | "unreadable") | Self::NoAnswer("away") | Self::Refused("away")
+        )
     }
 }
 
@@ -114,17 +117,28 @@ impl CopyFlight<'_> {
             false,
             &account_id_to_setid(self.account),
             |tx| {
-                Ok(tx.tx().execute(
-                    "UPDATE mail_chat_attempts SET tries=tries+1
+                Ok(tx
+                    .tx()
+                    .execute(
+                        "UPDATE mail_chat_attempts SET tries=tries+1
                      WHERE chat_id=?1 AND seq=?2 AND member_key=?3 AND flight=?4",
-                    params![self.id, self.seq, self.key, self.serial],
-                ).map_err(sql)? != 0)
+                        params![self.id, self.seq, self.key, self.serial],
+                    )
+                    .map_err(sql)?
+                    != 0)
             },
         )?)
     }
 
     pub(super) fn settle(&self, state: &str, reason: &str, answered: bool) -> Result<()> {
-        let CopyFlight { home, account, id, seq, key, serial } = *self;
+        let CopyFlight {
+            home,
+            account,
+            id,
+            seq,
+            key,
+            serial,
+        } = *self;
         let dropped = matches!(state, "dropped" | "gone");
         home.store.with_mail_tx(account, false, &account_id_to_setid(account), |tx| {
             let db = tx.tx();
@@ -162,20 +176,34 @@ impl Home {
         seq: i64,
         key: &'a str,
     ) -> Result<Option<CopyFlight<'a>>> {
-        let serial = self.store.with_mail_tx(account, false, &account_id_to_setid(account), |tx| {
-            tx.tx().query_row(
-                "UPDATE mail_chat_attempts
+        // A blocked attempt still supersedes the previous flight. Include
+        // the old counters for stores created before flight_seq existed.
+        let serial =
+            self.store
+                .with_mail_tx(account, false, &account_id_to_setid(account), |tx| {
+                    tx.tx()
+                        .query_row(
+                            "UPDATE mail_chat_attempts
                  SET flight_seq=max(flight_seq,tries,coalesce(flight,0))+1,
                      flight=max(flight_seq,tries,coalesce(flight,0))+1
                  WHERE chat_id=?1 AND seq=?2 AND member_key=?3 AND EXISTS(
                      SELECT 1 FROM mail_chat_copies WHERE chat_id=?1 AND seq=?2
                      AND member_key=?3 AND state='waiting')
                  RETURNING flight",
-                params![id, seq, key],
-                |r| r.get(0),
-            ).optional().map_err(sql)
-        })?;
-        Ok(serial.map(|serial| CopyFlight { home:self, account, id, seq, key, serial }))
+                            params![id, seq, key],
+                            |r| r.get(0),
+                        )
+                        .optional()
+                        .map_err(sql)
+                })?;
+        Ok(serial.map(|serial| CopyFlight {
+            home: self,
+            account,
+            id,
+            seq,
+            key,
+            serial,
+        }))
     }
 
     pub(super) fn call_peer(
@@ -421,7 +449,9 @@ impl Home {
                         Ok(value)
                     }
                 }
-                Ok(::bus::PortReply::AppError { message, .. }) => Err(CallError::Refused(refusal(command, &message))),
+                Ok(::bus::PortReply::AppError { message, .. }) => {
+                    Err(CallError::Refused(refusal(command, &message)))
+                }
                 _ => Err(CallError::NoAnswer("away")),
             }
         })
@@ -783,7 +813,9 @@ impl Home {
         checkpoint("flight");
         let reply = match blocked {
             Some((_, code)) => Err(CallError::Local(code)),
-            None => self.bound(node.unwrap_or_default(), "maild.peer.line", body, || flight.count_call()),
+            None => self.bound(node.unwrap_or_default(), "maild.peer.line", body, || {
+                flight.count_call()
+            }),
         };
         checkpoint("receipt");
         let (state, reason) = blocked.unwrap_or_else(|| match &reply {

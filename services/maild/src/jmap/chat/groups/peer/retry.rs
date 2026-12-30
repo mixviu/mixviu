@@ -236,7 +236,9 @@ impl Home {
             {
                 return;
             }
-            let answer = home.exchange(&node, "maild.peer.hello", json!({}), || Ok(true)).await;
+            let answer = home
+                .exchange(&node, "maild.peer.hello", json!({}), || Ok(true))
+                .await;
             drop(permit);
             let routes = {
                 let mut clocks = home.store.groups.peers.clocks.lock().unwrap();
