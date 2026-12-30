@@ -55,7 +55,12 @@ fn dp_framed($s,$contract,$cache)
     end
   end
   $search=$s.form.open and $s.reservation.kind=="search"
-  $model.values.palette={open:$search,commands:map($contract.registry_order,fn($id)={id:$id,label:$contract.ui_labels[$id] ?? filter($contract.actions,fn($a)=$a.id==$id)[0].label,enabled:$projection.dp_command($s,$contract,$id).enabled})}
+  $commands=[]
+  for $id in $contract.registry_order
+    $a=$projection.dp_command($s,$contract,$id)
+    push($commands,{id:$id,label:$a.label,enabled:$a.enabled,keys:$a.keys})
+  end
+  $model.values.palette={open:$search,commands:$commands}
   $model.native_overlays=[{definition:{id:"palette",kind:"command-palette",label:"",initial:{open:false,commands:[]}},command:"dopus.palette"}]
   if $search then $model.values.form.open=false end
   $model=$app_mode.project($model,"dopus",$s.appearance_choice,$s.headless ?? false)

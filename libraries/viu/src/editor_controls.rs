@@ -265,9 +265,15 @@ pub fn draw(
                     if item["enabled"] == true
                         && item["id"] != "view.search"
                         && label.to_lowercase().contains(&query.to_lowercase())
-                        && ui.button(label).clicked()
                     {
-                        chosen = Some(item["id"].clone());
+                        let shortcuts = item["keys"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|key| key.as_str().and_then(toolkit::keymap::parse_chord));
+                        if toolkit::search::result_button(ui, label, shortcuts).clicked() {
+                            chosen = Some(item["id"].clone());
+                        }
                     }
                 }
             });
