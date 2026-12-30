@@ -2265,6 +2265,7 @@ fn launch_token_routes_as_a_window_intent_and_requires_panel_identity() {
         ("generation", Value::Null),
         ("seat", json!("human")),
         ("sender", json!("shell")),
+        ("acquire", json!(true)),
     ] {
         let mut bad = args.clone();
         bad[field] = value;

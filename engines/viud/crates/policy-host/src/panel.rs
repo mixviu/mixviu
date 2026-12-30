@@ -84,7 +84,15 @@ pub fn request(lp: &mut Loop, request: &PanelRequest) -> ControlReply {
             );
         }
         return match lp.state.mint_launch_token(owner) {
-            Some(token) => ControlReply::Body(json!({"token": token})),
+            Some(token) => {
+                // In one step with the mint, so no newer press can come between.
+                if request.acquire == Some(false)
+                    && let Some(id) = id
+                {
+                    give_keyboard_back(lp, &key, id);
+                }
+                ControlReply::Body(json!({"token": token}))
+            }
             None => refused(
                 "no_launch_press",
                 "Ask once within three seconds of a Human press on this panel.",
@@ -652,21 +660,7 @@ fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>
     };
     let generation = lp.inner.comp.registry.get(id).unwrap().generation();
     if request.acquire == Some(false) {
-        let live = prepare_keyboard_request(lp, id, generation);
-        lp.inner.comp.panels.focus_owed.remove(&key);
-        lp.inner
-            .comp
-            .panels
-            .corner_focus
-            .retain(|(output, edge, _), _| output != &key.0 || edge != &key.1);
-        if live && surface.is_alive() {
-            world::comp::panels::consume_input(&mut lp.inner.comp, id);
-            if keyboard_guarded(lp) {
-                lp.inner.comp.panels.released_returns.insert(id);
-            } else {
-                release_keyboard(lp, id);
-            }
-        }
+        give_keyboard_back(lp, &key, id);
         return ControlReply::Body(json!({"accepted":true,"surface":request.surface}));
     }
     let Some(keyboard) = lp.state.seat.seat.get_keyboard() else {
@@ -705,6 +699,32 @@ fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>
         );
     }
     ControlReply::Body(json!({"accepted":true,"surface":request.surface}))
+}
+
+/// End the edge layer of a panel as keyboard holder. The caller has checked
+/// that the request came from its reporter.
+fn give_keyboard_back(lp: &mut Loop, key: &(String, String), id: SurfaceId) {
+    let Some(surface) = surface_of(lp, id) else {
+        return;
+    };
+    let Some(generation) = lp.inner.comp.registry.get(id).map(|r| r.generation()) else {
+        return;
+    };
+    let live = prepare_keyboard_request(lp, id, generation);
+    lp.inner.comp.panels.focus_owed.remove(key);
+    lp.inner
+        .comp
+        .panels
+        .corner_focus
+        .retain(|(output, edge, _), _| output != &key.0 || edge != &key.1);
+    if live && surface.is_alive() {
+        world::comp::panels::consume_input(&mut lp.inner.comp, id);
+        if keyboard_guarded(lp) {
+            lp.inner.comp.panels.released_returns.insert(id);
+        } else {
+            release_keyboard(lp, id);
+        }
+    }
 }
 
 /// Flush queued events only after preflight, then check the same layer is live.

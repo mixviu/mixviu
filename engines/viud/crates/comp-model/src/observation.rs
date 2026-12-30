@@ -133,7 +133,8 @@ pub struct PanelRequest {
 impl PanelRequest {
     /// Refusals name the offending argument, like the window/input commands.
     pub fn parse(command_name: &str, args: &Value) -> Result<Self, ControlReply> {
-        const LAUNCH_ARGS: &[&str] = &["output", "edge", "surface", "generation"];
+        // `acquire: false` also gives the keyboard back, as in comp.panel.focus.
+        const LAUNCH_ARGS: &[&str] = &["output", "edge", "surface", "generation", "acquire"];
         let launch = command_name == "comp.launch.token";
         let allowed = if launch { LAUNCH_ARGS } else { PANEL_ARGS };
         let invalid = |field: &str| {
@@ -212,7 +213,11 @@ impl PanelRequest {
             ),
             (
                 "acquire",
-                request.acquire.is_some() == (hold || request.keyboard),
+                if launch {
+                    request.acquire != Some(true)
+                } else {
+                    request.acquire.is_some() == (hold || request.keyboard)
+                },
             ),
             (
                 "mode",

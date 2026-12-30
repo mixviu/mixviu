@@ -612,8 +612,8 @@ map_test!(placement_focus_35_deferred, {
     f.wait_launch_focus(&mut child, "launch.popup");
 });
 
-// The top bar: a click gives it the keyboard, and the shell gives that back
-// as soon as it has the token, long before the app has a window.
+// The top bar: a click gives it the keyboard, and the mint gives that back,
+// long before the app has a window.
 map_test!(placement_focus_40_bar_gives_back, {
     let mut f = Fixture::new("launch-bar", true, 30, "titlebar");
     let (reporter, layer, _) = f.launch_panel(KeyboardInteractivity::OnDemand);
@@ -621,8 +621,13 @@ map_test!(placement_focus_40_bar_gives_back, {
         f.focus("a", true);
         f.bottom_press();
         assert_eq!(f.a.state.keyboard_focus.as_ref(), Some(&layer));
-        let token = reporter.mint();
-        reporter.call("comp.panel.focus", "bottom", json!({"acquire":false}), 0);
+        let reply = reporter.call(
+            "comp.launch.token",
+            "bottom",
+            json!({"acquire":false}),
+            0,
+        );
+        let token = reply["token"].as_str().unwrap().to_owned();
         f.pump_for(50);
         f.assert_focus("a");
         if typed {
