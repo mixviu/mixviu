@@ -1070,7 +1070,7 @@ fn validate_table(value: &Value, gold: bool) -> Result<(), String> {
     let mut keys = BTreeSet::new();
     let state = native_table_state(&value["state"])?;
     let mut items = BTreeSet::new();
-    for field in ["start_key", "after_divider"] {
+    for field in ["start_key", "anchor_key", "after_divider"] {
         if gold
             && value.get(field).is_some()
             && !value[field].is_null()
@@ -2064,7 +2064,8 @@ fn draw_gold(
             .selection(if widget.properties["multi"]==false{SelectionMode::Single}else{SelectionMode::Multi})
             .total(Total::Known(crate::widgets::whole(&value["total"]).unwrap_or(count as u64)))
             .pager(widget.properties["pager"]!=false).empty_text(value["empty"].as_str().unwrap_or("No items"));
-        table = table.viewport(text(value, "key"), value["start_key"].as_str(), value["near_end"] == true);
+        table = table.viewport(text(value, "key"), value["start_key"].as_str(), value["near_end"] == true)
+            .scroll_anchor(value["anchor_key"].as_str());
         if let Some(text) = value["after_divider"].as_str() {
             table = table.empty_tail(text);
         }

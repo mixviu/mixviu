@@ -267,6 +267,7 @@ pub struct DataTable<'a> {
     strings: Option<&'a Strings>,
     column_label: Option<&'a dyn Fn(&str) -> String>,
     viewport: Option<(&'a str, Option<&'a str>, bool)>,
+    scroll_anchor: Option<&'a str>,
     empty_tail: Option<&'a str>,
     allow_unsorted: bool,
     selection: SelectionMode,
@@ -309,6 +310,7 @@ impl<'a> DataTable<'a> {
             strings: None,
             column_label: None,
             viewport: None,
+            scroll_anchor: None,
             empty_tail: None,
             allow_unsorted: false,
             selection: SelectionMode::Single,
@@ -378,6 +380,12 @@ impl<'a> DataTable<'a> {
     /// named row. Near-end notifications are opt-in.
     pub fn viewport(mut self, key: &'a str, start: Option<&'a str>, near_end: bool) -> Self {
         self.viewport = Some((key, start, near_end));
+        self
+    }
+
+    /// Prefer this row to the first visible row if it is already on screen.
+    pub fn scroll_anchor(mut self, key: Option<&'a str>) -> Self {
+        self.scroll_anchor = key;
         self
     }
 
@@ -470,14 +478,17 @@ impl<'a> DataTable<'a> {
             let focus = focus_id(self.id);
             let viewport_id = ui.make_persistent_id("viewport");
             let previous: Viewport = ui.data(|data| data.get_temp(viewport_id)).unwrap_or_default();
-            let scroll_offset = self.viewport.and_then(|(key, start, _)| previous.restore(key, start, &keys, &tops));
+            let scroll_offset = self.viewport.and_then(|(key, start, _)| previous.restore(key, start, self.scroll_anchor, &keys, &tops));
             let action_id = viewport_id.with("action");
             let mut action_focus = ui.data(|data| data.get_temp::<String>(action_id))
                 .and_then(|key| keys.iter().position(|candidate| *candidate == key))
                 .filter(|index| matches!(forms[*index], RowForm::Action { .. }));
             if self.viewport.is_some_and(|(key, _, _)| key != previous.key) {
                 action_focus = None;
-                ui.data_mut(|data| data.remove::<String>(action_id));
+                ui.data_mut(|data| {
+                    data.remove::<String>(action_id);
+                    data.remove::<String>(viewport_id.with("range"));
+                });
             }
             let focused = ui.memory(|m| m.has_focus(focus));
             // The table takes the keyboard from under its rows (registered
@@ -632,7 +643,7 @@ impl<'a> DataTable<'a> {
                     end_sent = true;
                 }
                 ui.data_mut(|data| data.insert_temp(viewport_id, Viewport {
-                    key: key.to_owned(), keys, tops, offset, end_sent,
+                    key: key.to_owned(), keys, tops, offset, height: view_height, end_sent,
                 }));
             }
             self.drag_preview(ui);
