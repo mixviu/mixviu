@@ -122,6 +122,18 @@ transform contract and are outside this command's current scope.
 Window rows also report the active move or resize and the xdg resize state.
 See the [window observation contract](../../docs/docs/spec/bus/window-place.md#interactive-window-state).
 
+With `window.focus_follows_cursor` on, a window that maps or remaps on top
+normally leaves the Human keyboard where it is. A visible window on the
+current workspace can take it from the focused toplevel if both are xdg
+toplevels of the same Wayland client or the new window names the focused
+window as its parent. X11 requires both windows to belong to the same
+X connection and `WM_TRANSIENT_FOR` to name the focused window.
+The latest Human key or button press must have reached that client (that
+window for X11) since keyboard enter and within the last three seconds.
+A session lock, exclusive layer or latch, popup, pointer or keyboard grab
+blocks the grant. An input-method grab is exempt. Agent input never earns
+the grant and the Agent keyboard stays put.
+
 Hidden windows can still be raised; the order applies when they are shown.
 Unregistered same-layer drawables are stacking barriers too. `z` requires a
 JSON integer token (`1.0` is refused).

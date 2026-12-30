@@ -4172,6 +4172,7 @@ dependencies = [
  "settingsd",
  "slots",
  "smithay",
+ "surfaces",
  "tempfile",
  "testkit",
  "theme",
@@ -4180,6 +4181,7 @@ dependencies = [
  "wayland-protocols",
  "wayland-protocols-wlr",
  "world",
+ "x11-wm",
 ]
 
 [[package]]
