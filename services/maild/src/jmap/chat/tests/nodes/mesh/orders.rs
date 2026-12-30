@@ -112,10 +112,21 @@ async fn rule_20_refusal_before_hello_still_asks() -> Result<()> {
     let before = backup(&mut b).await?;
     a.send("a", &add(&id)).await?;
     until(async || Ok(a.lines("a", &id).await?[1]["state"] == "delivered")).await?;
-    let _ = a.send("a", &start(B, "pair")).await?;
+    let pair = a.send("a", &start(B, "pair")).await?["chatId"].clone();
+    // Leave only the new pair line to discover the restored session.
+    until(async || {
+        Ok(a.lines("a", &pair).await?[0]["state"] == "delivered"
+            && a.db().query_row(
+                "SELECT NOT EXISTS(SELECT 1 FROM chat_mesh_owed WHERE chat_id=?1)",
+                [id.as_str()],
+                |r| r.get::<_, bool>(0),
+            )?)
+    })
+    .await?;
     lose(&b, "alpha", HELLO)?;
-    restore(&mut b, &before).await?;
     trace(&a)?;
+    restore(&mut b, &before).await?;
+    assert_eq!(snapshot(&b, &id)["at"]["revision"], 1);
     a.send("a", &start(B, "next")).await?;
     count(&b, "d", &id, 1).await?;
     assert_eq!(calls(&a, HELLO), 1);
