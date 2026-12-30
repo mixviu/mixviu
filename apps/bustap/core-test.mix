@@ -209,3 +209,56 @@ $s=$core.initial({tombstones:1})
 $s.pending.keep={arrival:1};$s.unmatched_replies.keep=1
 $s=$core.remember_reply($s,"other",2)
 check($s.unmatched_replies.keep==1 and len($s.unmatched_replies)==1,"eviction protects pending tombstones")
+
+-- The kept table rows are the ones a fresh drawing gives, whatever happened between.
+$s=$core.initial();$s.limits.history=40;$held=nil;$seen=[]
+fn redraw($what)
+  global $held,$seen
+  $held=$view.shown($held,$s)
+  check(deep_eq($held.rows,$view.shown(nil,$s).rows),"kept rows: "..$what)
+  check(deep_eq($view.project($s,$held.rows),$view.project($s)),"kept model: "..$what)
+  $now=$view.signature($s)
+  check(len($seen)==0 or not deep_eq($now,$seen[len($seen)-1]),"a change shows in the signature: "..$what)
+  push($seen,$now)
+end
+fn more($n)
+  global $s
+  for $i=1 to $n
+    $r=frame(if $s.seen%2==0 then "request" else "response" end,"client"..to_string($s.seen%3),to_string($s.seen))
+    if $s.seen%5==0 then $r.rc=10;$r.outcome="rejected" end
+    $s=$core.observed($s,$r,$s.seen)
+  end
+end
+redraw("empty")
+more(3);redraw("first rows")
+more(30);redraw("more rows")
+more(20);redraw("the oldest leave")
+more(95);redraw("all of them replaced at once")
+$s.selected=to_string($s.rows[20].id);redraw("a row selected")
+more(5);redraw("rows after a selection")
+more(30);check($s.selected==nil,"the selected row left");redraw("the selected row leaves")
+$s.filter.text="client1";redraw("filter text")
+more(9);redraw("rows under a filter")
+$s.filter.hide=["client1"];redraw("nothing passes the filter")
+more(4);redraw("nothing passes it still")
+$s.filter.text="";$s.filter.hide=[];redraw("filter off")
+$s.paused=true;redraw("paused")
+more(6);redraw("messages while paused")
+$s.paused=false;more(2);redraw("going again after a gap")
+$s=$core.clear_rows($s);redraw("cleared")
+check(len($held.rows)==0,"cleared table is empty")
+more(2);redraw("rows after a clear")
+check(len($held.rows)==2,"only the new rows")
+check(deep_eq($view.signature($s),$view.signature($s)),"nothing new, nothing to send")
+
+-- Ticks stop only when nothing waits for one.
+$s=$core.initial();check(not $core.rests($s),"no rest before the Bus answers")
+$s.connected=true;check(not $core.rests($s),"nor without a subscription")
+$s.subscription_id="a";check($core.rests($s),"quiet and subscribed: rest")
+$s=$core.tick_rate($s,1);$s=$core.observed($s,frame("request"),1)
+$s=$core.tick_rate($s,2);check($s.rate==1 and not $core.rests($s),"the rate has to come down first")
+$s=$core.tick_rate($s,3);check(len($s.pending)==1 and $core.rests($s),"then rest, though a request has no answer yet")
+$s=$core.observed($s,frame("response"),40);check($s.rows[1].latency_ms==nil,"an answer after a long rest is too old to pair")
+$s=$core.tick_rate($s,41);$s=$core.tick_rate($s,42);check(len($s.pending)==0 and $core.rests($s),"the next ticks sweep, then rest again")
+$s.retired.b={cursor:0,seq:0,live:true};check(not $core.rests($s),"an old subscription still to stop")
+print("bustap rows: kept rows match a fresh drawing; ticks rest when nothing waits")
