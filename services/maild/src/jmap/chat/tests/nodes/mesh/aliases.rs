@@ -60,9 +60,10 @@ async fn refusal(home: &Node, who: &str, request: &Value) -> Result<Value> {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "three loopback brokers"]
 async fn group_admission_uses_only_mailbox_addresses() -> Result<()> {
-    let (mut a, b, c, _tmp) = trio_fixture(true).await?;
-    let peer = a.connect("maild").await?;
-    let lookup = |address| json!({"address":address,"from":who(&a,A),"kind":"group"});
+    let (a, b, mut c, _tmp) = trio_fixture(true).await?;
+    c.mail.stop();
+    let peer = c.connect("maild").await?;
+    let lookup = |address| json!({"v":1,"address":address,"from":who(&c,C),"kind":"group"});
     set_alias(&b, &[D]).await?;
     for address in [ALIAS, UNKNOWN] {
         let err = peer
@@ -78,6 +79,8 @@ async fn group_admission_uses_only_mailbox_addresses() -> Result<()> {
             .await?,
         who(&b, D)
     );
+    drop(peer);
+    c.start("").await?;
     for (home, actor, invitees) in [(&a, "a", [B, C]), (&b, "b", [A, C])] {
         set_alias(&b, &[D]).await?;
         let first = |address| json!({"to":[address,C],"text":"refused","lineId":Uuid::new_v4()});
