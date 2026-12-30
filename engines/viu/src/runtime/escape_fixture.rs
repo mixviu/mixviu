@@ -553,9 +553,10 @@ fn keyboard_messages(bar: &mut Bar) -> Vec<(Key, bool)> {
 }
 
 #[test]
-fn a_page_mounted_after_its_hold_still_earns_the_keyboard() {
-    for mounted in [true, false] {
+fn a_held_page_that_is_away_for_a_moment_still_earns_the_keyboard() {
+    for back in [true, false] {
         let mut bar = launcher();
+        mount_replacement(&bar);
         let (key, _) = grant_launcher_keyboard(&mut bar);
         activate_apps(&bar, "press");
         bar.hold_with_autofocus(
@@ -565,13 +566,19 @@ fn a_page_mounted_after_its_hold_still_earns_the_keyboard() {
             true,
             Some("scene-topbar"),
         );
+        let hold_page = |bar: &Bar, page: &str| {
+            let mut state = bar.program.state.lock().unwrap();
+            state.holds.get_mut(&key).unwrap().page = Some(page.into());
+        };
+        // A hold names only a page that is there, so take it away afterwards.
+        hold_page(&bar, "scene-away");
         bar.program.presentation(&bar.ctx, &bar.info);
         assert!(
             keyboard_messages(&mut bar).is_empty(),
             "decided without the page"
         );
-        if mounted {
-            mount_replacement(&bar);
+        if back {
+            hold_page(&bar, "scene-replacement");
         } else {
             let mut state = bar.program.state.lock().unwrap();
             let Some(PanelAutofocus::Reveal(request)) = state.autofocus.get_mut(&key) else {
@@ -582,8 +589,8 @@ fn a_page_mounted_after_its_hold_still_earns_the_keyboard() {
         bar.program.presentation(&bar.ctx, &bar.info);
         bar.program.state.lock().unwrap().started -= Duration::from_secs(1);
         bar.program.presentation(&bar.ctx, &bar.info);
-        // A page that came asks; one that never came gives the keyboard back.
-        assert_eq!(keyboard_messages(&mut bar), [(key, mounted)]);
+        // A page that is back asks; one that stays away gives the keyboard back.
+        assert_eq!(keyboard_messages(&mut bar), [(key.clone(), back)]);
     }
 }
 

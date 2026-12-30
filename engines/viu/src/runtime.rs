@@ -1514,7 +1514,7 @@ impl LayerProgram for Program {
         }
         let mut acquire = None;
         if let Some(PanelAutofocus::Reveal(request)) = state.autofocus.get(&key).copied() {
-            // None until the held page is mounted: it may still have a field.
+            // None while the held page is away, as when its scene is loaded again.
             let has_field = content
                 .as_ref()
                 .filter(|(_, c)| {
