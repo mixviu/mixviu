@@ -121,7 +121,7 @@ async fn inbox_text_search_counts_each_mail_once() {
                 tx.tx()
                     .execute(
                         "INSERT INTO item(id,blob_hash,size_bytes,received_at) VALUES(?1,?2,?3,?4)",
-                        rusqlite::params![id, mds::blob::hex(&hash), raw.len(), at],
+                        rusqlite::params![id, mds::blob::hex(&hash), raw.len() as i64, at],
                     )
                     .unwrap();
                 tx.tx()
