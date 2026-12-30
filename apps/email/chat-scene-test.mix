@@ -150,11 +150,15 @@ fn verify_value($control,$value,$where)
     check(bounded_text($value,$p.max_bytes ?? 4096),$where.." needs bounded text")
   end
 end
-fn verify_scene($case)
+fn verify_scene($case,$draw=false,$shows_now=false)
   $model=email_scene_model()
   if $native then
-    send "viu-local" "scene.validate" body={source:$source,model:$model}
+    send "viu-local" "scene.validate" body={source:$source,model:$model,draw:$draw,paint_text:"Now"}
     check($rc==0 and ($reply ?? {}).valid==true,$case..": viu rejected the scene: "..to_string($result))
+    if $draw then
+      check($reply.drawn==true,$case..": the host did not draw the scene")
+      check($reply.painted==$shows_now,$case..": unexpected Now divider on screen")
+    end
   end
   $count=0
   for $id in sort(keys($nodes))
@@ -179,10 +183,20 @@ fn verify_scene($case)
   check($count>=40,"the scene test must cover hidden controls")
 end
 
-verify_scene("no account")
+verify_scene("no account",true)
+if $native then
+  $bad_dock=$nodes
+  $bad_dock["message-list"].children=["old-past-list"]
+  $bad_dock["old-past-list"]={widget:"dock",children:["emails","old-past-more"],
+    placements:{emails:{edge:"fill"},"old-past-more":{edge:"bottom",size:"content"}}}
+  $bad_dock["old-past-more"]={widget:"row",children:[]}
+  $bad_source=before($source,"\x60\x60\x60mix\n").."\x60\x60\x60mix\n"..json_encode($bad_dock).."\n\x60\x60\x60\n"
+  send "viu-local" "scene.validate" body={source:$bad_source,model:email_scene_model(),draw:true}
+  check($rc!=0 and contains(to_string($result),"dock fill must be last"),"the original dock order is refused")
+end
 $entries=[{id:"a",name:"Example",enabled:true}]
 $active="a";$wire_views.a={state:"connecting"}
-verify_scene("connecting")
+verify_scene("connecting",true)
 $active="a";$wire_views.a={state:"ready"};$connected=true
 $boxes=[{id:"inbox",role:"inbox",name:"Inbox",unreadEmails:1}];$box="inbox"
 $wire_data.a={box:$box,boxes:$boxes}
@@ -190,7 +204,7 @@ $wire_sessions.a={account:"a",raw:{capabilities:{},accounts:{a:{accountCapabilit
 $message={id:"mail",subject:"An email",text:"Email body",from:[{email:"person@example.com"}],
   attachments:[{partId:"part",blobId:"blob",name:"note.txt",type:"text/plain",size:7,undecodable:false}]}
 $rows=[{key:$surface_key.make("a","mail","mail"),kind:"mail",depth:0,branch:false,expanded:false,selected:false,focused:false,cells:["An email","person@example.com","Today"]}]
-verify_scene("ordinary mail")
+verify_scene("ordinary mail",true)
 $add=filter(email_scene_model().reader_actions,fn($a)=$a.label=="Add to contacts")[0]
 check(starts_with($add.id,"mail.add_contact."),"an unknown sender has Add to contacts")
 $inbound=$message
@@ -390,7 +404,7 @@ $rows=$item_list.rows("a",nil,fixture_mail_rows($fixture_list.emails),fn($stamp)
 $wire_data.a.one_list=$only_past
 $wire_data.a.items=$fixture_list.items
 check(not any(email_scene_model().native_table.initial.rows,fn($row)=$row.divider!=nil),"nothing ahead hides Now")
-verify_scene("Item/query with only past")
+verify_scene("Item/query with only past",true)
 
 $fixture_list=$mixed_wire.project($one_list,[])
 $rows=$item_list.rows("a",nil,fixture_mail_rows($fixture_list.emails),fn($stamp)="", $fixture_list.items)
@@ -414,11 +428,11 @@ $wire_data.a.one_list=$desk
 $wire_data.a.items=$fixture_list.items
 $shown=email_scene_model().native_table.initial.rows
 check($shown[0].label=="5 more ahead" and $shown[4].divider=="Now" and len($shown)==25,"three ahead, the true count and twenty past in one table")
-verify_scene("Item/query with both sides")
+verify_scene("Item/query with both sides",true,true)
 surface_intent({id:"emails",value:{event:"action",id:"ahead-toggle"}})
 $shown=email_scene_model().native_table.initial.rows
 check($shown[0].label=="Show fewer" and $shown[7].divider=="Now" and len($shown)==28,"expansion stays in memory")
-verify_scene("Item/query with ahead opened")
+verify_scene("Item/query with ahead opened",true,true)
 surface_intent({id:"emails",value:{event:"action",id:"ahead-toggle"}})
 $wire_data.a.one_list.past.rows=[]
 $rows=filter($rows,fn($r)=$r.side=="ahead")
