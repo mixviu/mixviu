@@ -32,8 +32,16 @@ end
 fn start_timer($name, $body)
   push($timers, json_parse($body))
 end
+-- What the toast shows by the time the panel is open, if something else.
+$meanwhile = nil
 fn rpc($to, $cmd, $body)
+  global $note, $meanwhile
   push($calls, {command: $cmd, body: $body})
+  if $cmd == "scenes.open" and $meanwhile != nil then
+    $note = $meanwhile
+    $meanwhile = nil
+    relist()
+  end
   if $cmd == "notify.action" and $reenter then
     $again = press(0, 103)
     check(not $again.ok and $again.code == "not_shown" and $state.armed == nil, "press during action RPC cannot re-arm")
@@ -181,6 +189,34 @@ $panel.visible = true
 refresh()
 $featured = filter($calls, fn($c) = $c.command == "notes.feature")
 check($featured[len($featured)-1].body.id == 30 and not $state.visible, "the open panel gets this card as its first")
+check($state.opened == nil, "the hand-over is done once")
+fn last_featured()
+  $all = filter($calls, fn($c) = $c.command == "notes.feature")
+  return $all[len($all)-1].body.id
+end
+fn show_card($id)
+  global $note, $now
+  $panel.visible = false
+  $now = $now + 100
+  $note = {id: $id, urgency: "critical", summary: "Card " .. to_string($id), actions: []}
+  relist()
+  $now = $now + 2
+end
+show_card(31)
+$meanwhile = {id: 32, urgency: "critical", summary: "Newer", actions: []}
+check(open_notes(nil, $now).ok and $state.shown_id == 32, "another card takes the toast while the panel opens")
+$panel.visible = true
+refresh()
+check(last_featured() == 31, "the panel still gets the clicked card first")
+show_card(33)
+$reply_rc = 10
+check(not open_notes(nil, $now).ok and $state.opened == nil, "a panel that did not open leaves nothing behind")
+$reply_rc = 0
+check(open_notes(nil, $now).ok, "a click whose panel never shows")
+show_card(34)
+$panel.visible = true
+refresh()
+check(last_featured() == 34, "is forgotten: the bell later gets the card on show")
 $before = len($calls)
 check(not open_notes(nil, 1100).ok and len($calls) == $before, "no card, no panel")
 print("toast guard: OK")
