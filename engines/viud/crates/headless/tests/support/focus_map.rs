@@ -281,6 +281,36 @@ map_test!(placement_focus_29_refusal, {
     assert_ne!(refused["rc"], 0);
     f.reply(false);
     f.assert_focus("a");
+
+    // Alt+x reaches A. Alt+Space opens the window menu, so the next
+    // targeted press fails. Closing the menu would cause a new enter
+    // and mask a missing rollback, so compare the record directly.
+    let unchanged = |f: &Fixture| {
+        let control = f.process.control.as_ref().unwrap();
+        control.send(b"p").unwrap();
+        let mut reply = [0];
+        assert_eq!(control.recv(&mut reply).unwrap(), 1);
+        reply[0] == 1
+    };
+    f.bus.call(
+        COMP,
+        "comp.input.key",
+        json!({"seat":"human","key":"Alt_L","action":"press"}),
+    );
+    f.pump_for(30);
+    assert!(!unchanged(&f));
+    assert!(unchanged(&f), "Alt press missing");
+    let before = f.a.state.key_codes.len();
+    let refused = f.bus.request(
+        COMP,
+        "comp.input.key",
+        json!({"seat":"human","window":target(&f.row("a")),"text":"x y"}),
+    );
+    f.pump_for(30);
+    assert_ne!(refused["rc"], 0, "{refused}");
+    assert!(refused.to_string().contains("target_changed"), "{refused}");
+    assert_eq!(&f.a.state.key_codes[before..], &[45, 45], "{refused}");
+    assert!(unchanged(&f), "refused text replaced the Alt press");
 });
 
 map_test!(placement_focus_27_follow_off, {
@@ -293,12 +323,13 @@ map_test!(placement_focus_28_x11_transient, {
     use smithay::reexports::x11rb::{
         connection::Connection,
         protocol::xproto::{AtomEnum, ConnectionExt, CreateWindowAux, PropMode, WindowClass},
+        rust_connection::RustConnection,
         wrapper::ConnectionExt as _,
     };
     let (mut f, conn, screen) = xwayland_fixture("map-x11");
     Fixture::write(&f.bus, true, 30, "titlebar");
     f.wait_policy(true, 30, "titlebar");
-    let map = |f: &mut Fixture, name: &str, parent: Option<u32>| {
+    let map = |f: &mut Fixture, conn: &RustConnection, name: &str, parent: Option<u32>| {
         let wid = conn.generate_id().unwrap();
         conn.create_window(
             0,
@@ -341,7 +372,7 @@ map_test!(placement_focus_28_x11_transient, {
         f.pump_for(100);
         wid
     };
-    let parent = map(&mut f, "MapParent", None);
+    let parent = map(&mut f, &conn, "MapParent", None);
     f.bus.call(
         COMP,
         "comp.window.focus",
@@ -351,9 +382,42 @@ map_test!(placement_focus_28_x11_transient, {
     let focus = || conn.get_input_focus().unwrap().reply().unwrap().focus;
     assert_eq!(focus(), parent);
     f.type_key();
-    map(&mut f, "Unrelated", None);
+    map(&mut f, &conn, "Unrelated", None);
     assert_eq!(focus(), parent);
-    let dialog = map(&mut f, "MapDialog", Some(parent));
+
+    // An ordinary click focuses immediately. Hold W1's implicit grab
+    // across a focus change so the next press goes to W1 with W2 focused.
+    let w1 = target(&f.app_row("Unrelated").unwrap());
+    f.bus.call(
+        COMP,
+        "comp.input.pointer.move",
+        json!({"seat":"human","window":w1,"x":60,"y":90}),
+    );
+    f.button("human", "press");
+    let w2 = target(&f.app_row("MapParent").unwrap());
+    f.bus.call(COMP, "comp.window.focus", w2.clone());
+    f.pump_for(50);
+    assert_eq!(focus(), parent);
+    let press = f.bus.call(
+        COMP,
+        "comp.input.pointer.button",
+        json!({"seat":"human","button":"right","action":"press"}),
+    );
+    assert_eq!(press["target"], w1);
+    right_button(&f, "release");
+    f.button("human", "release");
+    assert_eq!(f.keyboard("human"), w2);
+    map(&mut f, &conn, "WrongRecipient", Some(parent));
+    assert_eq!(focus(), parent, "press in W1 authorised W2's dialog");
+
+    // Both connections belong to this process. Only the parent connection
+    // can use WM_TRANSIENT_FOR to carry the keyboard to its dialog.
+    let x = f.bus.call(COMP, "comp.props.get", json!({"path":"xwayland"}));
+    let (other, _) = smithay::reexports::x11rb::connect(Some(x["display"].as_str().unwrap())).unwrap();
+    f.type_key();
+    map(&mut f, &other, "ForeignDialog", Some(parent));
+    assert_eq!(focus(), parent, "foreign X connection took focus");
+    let dialog = map(&mut f, &conn, "MapDialog", Some(parent));
     assert_eq!(focus(), dialog);
 
     // X11 readmission, like a returning xdg buffer, retains placement.
