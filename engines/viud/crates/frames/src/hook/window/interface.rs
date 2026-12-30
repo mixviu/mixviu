@@ -290,9 +290,6 @@ fn related_map(state: &mut Loop, window: &Window) -> bool {
         .and_then(|id| comp.registry.get(id))
         .is_some_and(|r| r.mapped() && !comp.hidden_id(r.id()))
     {
-        state
-            .inner
-            .request_activation(window.clone(), ActivationOrigin::Map);
         return false;
     }
     if state.state.in_popup_grab() || seat::pointer::input::hover::focus_guarded(state) {
@@ -351,6 +348,9 @@ fn grant_map_focus(state: &mut Loop, window: &Window) -> bool {
     // No spin: the drain took the queue, this retry requests no redraw
     // and the press expires.
     if ident::surface(window).is_none() {
+        state
+            .inner
+            .request_activation(window.clone(), ActivationOrigin::Map);
         return false;
     }
     activate_window(state, window.clone());
