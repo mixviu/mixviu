@@ -962,7 +962,8 @@ impl BusHandler for Local {
                         }
                         json!({"valid":true,"drawn":true,"painted":painted})
                     } else {
-                        crate::view::SceneView::with_model(source, model).map_err(|e| failure(&e))?;
+                        crate::view::SceneView::with_model(source, model)
+                            .map_err(|e| failure(&e))?;
                         json!({"valid":true})
                     }
                 }
