@@ -863,7 +863,7 @@ end
   -- Defer a limit assertion failure until after RELOAD coverage, while the
   -- finally above always retires every admitted fixture.
   if $limit_failure == nil then
-    check($stopped.rc == 0 and len($stopped.result.stopping) == 120, "stop all limit fixtures")
+    check($stopped.rc == 0 and len($stopped.result.stopping) == 120, "stop all limit fixtures: rc " .. to_string($stopped.rc) .. " " .. substr(json_encode($stopped.result), 0, 200))
   end
   $old_app = call("apps", "apps.start", json_encode({id: "hold"})).result
   $old = $old_app.handle
