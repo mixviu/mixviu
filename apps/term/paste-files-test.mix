@@ -55,6 +55,16 @@ check($clipboard.files_completed($s,finished({text:"",message:"Could not copy"},
 check($clipboard.files_completed($s,{rc:20,body:{},tag:{owner:{handle:"vt-1",pointer:false}}},$no).notice=="The files could not be pasted","a failed job is shown")
 $two=$s;$two.files_running=1
 check($clipboard.files_completed($two,finished({text:"/tmp/a.png"},false),$yes).notice==$clipboard.COPYING,"a paste that lands does not hide a copy still running")
+$busy=$s;$busy.files_running=3;$busy.notice="Term is busy; paste again in a moment"
+check($clipboard.files_completed($busy,finished({text:"/tmp/a.png"},false),$yes).notice==$busy.notice,"a picture that lands does not hide the refusal of another")
+check($clipboard.files_started($busy).notice==$busy.notice and $clipboard.files_started($busy).files_running==4,"nor does the next one of the same burst")
+$busy.files_running=0
+check($clipboard.files_completed($busy,finished({text:"/tmp/a.png"},false),$yes).notice==$busy.notice,"the refusal outlasts the last picture of the burst")
+$next=$clipboard.files_started($busy)
+check($next.notice==nil and $next.files_running==1,"a new file paste starts without the old notice")
+check($clipboard.files_completed($s,finished({text:"/tmp/a.png"},false),$no).notice=="nothing may be pasted","a paste the pane refuses is shown")
+check($clipboard.apply_text($two,"vt-1","/tmp/a.png",$yes).notice==$clipboard.COPYING,"a text paste does not hide a copy still running")
+check($clipboard.apply_text($busy,"vt-1","/tmp/a.png",$yes).notice==nil,"a text paste clears an old refusal")
 $gone=$s;$gone.layout.panes=delete($gone.layout.panes,"1")
 check($clipboard.files_completed($gone,finished({text:"/tmp/a.png"},false),$no).notice==nil,"a closed pane never hands its paste to a sibling")
 print("term paste files: ssh targets, copies, names, notices and pane ownership checked")

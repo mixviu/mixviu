@@ -14,15 +14,16 @@ fn notice($reason)
   if $reason=="NoFocus" then return "Not copied: click in the terminal first, then copy again" end
   return "The clipboard could not be read"
 end
+$COPYING="Copying to the program in this pane…"
+fn copying($s)=$s.notice==$COPYING and ($s.files_running ?? 0)>0
 fn apply_text($s,$handle,$text,$native)
   if not any(values($s.layout.panes),fn($p)=$p.handle==$handle) then return $s end
   try
     $result=$native("paste",$handle,{text:$text})
-    $s.notice=nil
+    if not copying($s) then $s.notice=nil end
   catch $message $s.notice=$message end
   return $s
 end
-$COPYING="Copying to the program in this pane…"
 -- No text on the clipboard: it may hold a picture. A primary selection never does.
 fn wants_picture($pending,$answer)
   return $pending!=nil and $answer.kind!="copy" and $answer.reason=="Empty" and $pending.primary!=true
@@ -30,14 +31,20 @@ end
 fn files_completed($s,$done,$native)
   $owner=$done.tag.owner;$body=nil
   try $body=if type($done.body)=="string" then json_parse($done.body) else $done.body end catch $message end
-  $copying=$s.notice==$COPYING and ($s.files_running ?? 0)>0
-  if $s.notice==$COPYING and not $copying then $s.notice=nil end
+  if $s.notice==$COPYING and not copying($s) then $s.notice=nil end
   if $done.rc!=0 or type($body)!="map" then $s.notice="The files could not be pasted"
   elif $body.message!=nil then $s.notice=$body.message
   elif $body.text!="" then
-    $s=apply_text($s,$owner.handle,$body.text,$native)
-    if $copying and $s.notice==nil then $s.notice=$COPYING end
+    -- A notice here is about another paste (one refused as busy, or one that failed): it stays.
+    $other=$s.notice;$s=apply_text($s,$owner.handle,$body.text,$native)
+    if $s.notice==nil then $s.notice=$other end
   elif not $owner.pointer then $s.notice=notice("Empty") end
+  return $s
+end
+-- A new file paste clears what an earlier one left, but not what its own burst was told.
+fn files_started($s)
+  if ($s.files_running ?? 0)==0 then $s.notice=nil end
+  $s.files_running=($s.files_running ?? 0)+1
   return $s
 end
 fn completed($s,$answer,$native)
