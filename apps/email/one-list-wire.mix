@@ -83,7 +83,32 @@ fn check($body,$account,$query)
   end
   return $body
 end
-fn fetch($entry,$session,$query,$transport=nil)
+fn removed_mail($entry,$session,$body,$refresh,$transport)
+  $removed={}
+  if $refresh.email_state==$body.states.Email or $refresh.email_state==nil or len($refresh.loaded)==0 then return $removed end
+  try
+    $changes=$protocol.call($entry,$session,"Email/changes",{sinceState:$refresh.email_state,maxChanges:200},$transport)
+    $loaded={}
+    for $id in $refresh.loaded $loaded[$id]=true end
+    for $id in $changes.destroyed ?? []
+      if $loaded[$id]==true then $removed[$id]=true end
+    end
+    if $refresh.mailbox!=nil then
+      $updated=filter($changes.updated ?? [],fn($id)=$loaded[$id]==true)
+      if len($updated)>0 then
+        $mails=$protocol.slice_get($entry,$session,$updated,["id","mailboxIds"],$transport)
+        for $mail in $mails.list
+          if type($mail.mailboxIds)=="map" and $mail.mailboxIds[$refresh.mailbox]!=true then $removed[$mail.id]=true end
+        end
+      end
+    end
+  catch $error
+    -- Some servers cannot calculate changes from the previous token.
+    -- Preserve the loaded rows until an answer can confirm their removal.
+  end
+  return $removed
+end
+fn fetch($entry,$session,$query,$transport=nil,$refresh=nil)
   try
     $body=check($protocol.call($entry,$session,"Item/query",$query,$transport),$session.account,$query)
   catch $message,$error
@@ -99,7 +124,9 @@ fn fetch($entry,$session,$query,$transport=nil)
     $props=["id","subject","from","to","cc","bcc","receivedAt","sentAt","hasAttachment","keywords"]
     $mail=$protocol.emails($protocol.slice_get($entry,$session,$ids,$props,$transport).list)
   end
-  return {rc:0,body:project($body,$mail)}
+  $out=project($body,$mail)
+  if $refresh!=nil then $out.removed_mail=removed_mail($entry,$session,$body,$refresh,$transport) end
+  return {rc:0,body:$out}
 end
 fn side_rows($body)
   return concat(map(($body.ahead ?? {}).rows ?? [],fn($row)=merge($row,{side:"ahead"})),

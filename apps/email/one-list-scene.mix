@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $list=require("item-list.mix")
+$pages=require("one-list-page.mix")
 
 fn display_rows($rows,$data)
   $page=$data.one_list
@@ -10,8 +11,8 @@ fn display_rows($rows,$data)
   $total=($page.ahead ?? {}).total ?? 0
   $extra=max(0,$total-3)
   $out=[]
-  if $expanded and ($page.ahead ?? {}).cursor!=nil then
-    $remaining=max(0,$total-len($ahead)-($data.ahead_skipped ?? 0))
+  if $expanded and ($page.ahead ?? {}).cursor!=nil and $pages.size($page)<$pages.capacity() then
+    $remaining=max(0,$total-len($ahead))
     push($out,{key:"ahead-more",action:"ahead-more",label:if $remaining>0 then to_string($remaining).." more ahead" else "Load more ahead" end})
   end
   if $extra>0 then
@@ -39,15 +40,17 @@ fn apply($model,$data,$rows,$focus,$account)
   $base.initial.rows=$shown
   $base.initial.selected_keys=filter($base.initial.state.selection ?? [],fn($key)=contains($keys,$key))
   $base.initial.focused_key=if contains($keys,$focus) then $focus else nil end
-  $base.initial.anchor_key=$base.initial.focused_key
   $base.initial.state.selection=$base.initial.selected_keys
   $base.initial.state.focus=$list.focus_index($shown,$base.initial.focused_key)
   $base.initial.total=(($page.ahead ?? {}).total ?? 0)+(($page.past ?? {}).total ?? 0)
-  $base.initial.near_end=($page.past ?? {}).cursor!=nil and $error.message==nil
+  $base.initial.near_end=($page.past ?? {}).cursor!=nil and $error.message==nil and $pages.size($page)<$pages.capacity()
   if (($page.ahead ?? {}).total ?? 0)>0 and not any($items,fn($row)=$row.side=="past") then
     $base.initial.after_divider=if $error.message==nil then $base.initial.empty else "" end
   end
   if $error.message!=nil then $base.initial.empty="" end
+  if $page.at_limit==true then
+    $base.initial.after_divider="Showing the newest 1,000. Search to find older mail."
+  end
   $base.initial.select_everything=nil
   $base.initial.everything_done=nil
   $base.initial.selected_count=nil

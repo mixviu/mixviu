@@ -603,6 +603,7 @@ fn wire_apply_completed($d)
       wire_start("email.list",merge(delete($job.args,"_push_epoch"),{offset:0,account:$job.account}),nil,"refresh-list")
       return
     end
+    $answer.body=one_list_refresh_body($job,$prior,$answer.body)
     $mail_emails=$answer.body.emails;$rows=gold_rows($mail_emails);$total=$answer.body.total;$offset=$answer.body.offset;$box=$job.args.mailbox;$revision=$revision+1
     $rows=require("item-list.mix").rows($job.account,$answer.body.mixed,$rows,fn($stamp)=compact_date($stamp),$answer.body.items)
     wire_store_list($job.account,$answer.body,$id)

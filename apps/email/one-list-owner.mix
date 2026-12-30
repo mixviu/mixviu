@@ -15,6 +15,7 @@ fn wire_list_scope($args,$account,$purpose)
 end
 fn wire_list_arguments($command,$args,$session,$data,$purpose)
   $args=delete($args,"_item_query")
+  $args=delete($args,"_item_refresh")
   $inbox=$wire_chat_view.inbox($data.boxes ?? [])
   $offer=$one_list_wire.support($session)
   if $purpose=="item-page" then
@@ -30,6 +31,11 @@ fn wire_list_arguments($command,$args,$session,$data,$purpose)
     $budget=if contains(["list","refresh-list"],$purpose) then max(1,floor($mail_settings.page_size/2)) else min($mail_settings.page_size,200) end
     if contains(["list","refresh-list"],$purpose) then $args.limit=min($args.limit ?? $budget,$budget) end
     $query=$one_list_wire.question($args,$offer,if $args.cursor==nil then $people else nil end,if $args.cursor==nil then $data.chat_show else nil end,$budget)
+    if $purpose=="refresh-list" and $data.one_list!=nil and deep_eq(delete($query,"limit"),delete(($data.list_args ?? {})._item_query ?? {},"limit")) then
+      $args._item_refresh={mailbox:if $query.person==nil then $args.mailbox else nil end,
+        email_state:$data.one_list.states.Email,
+        loaded:map(filter(($data.one_list.past ?? {}).rows ?? [],fn($row)=$row.kind=="mail"),fn($row)=$row.id)}
+    end
     return {args:merge($args,{_item_query:$query,_person_view:$data.person})}
   end
   if $new_args and $command=="email.list" and $purpose=="query" then
@@ -50,6 +56,13 @@ fn wire_list_arguments($command,$args,$session,$data,$purpose)
   end
   return {args:$args}
 end
+fn one_list_refresh_body($job,$prior,$body)
+  if $job.args._item_refresh==nil or $body.one_list==nil or $prior.one_list==nil then return $body end
+  $q=$job.args._item_query
+  $stable_past=$q.person==nil and not deep_eq($q.show,["event"])
+  $merged=$one_list_page.refresh($prior.one_list,$body.one_list,$body.removed_mail,$stable_past)
+  return $one_list_wire.project($merged,$one_list_page.retained_mail($merged,$prior.emails ?? [],$body.emails))
+end
 fn wire_store_list($account,$body,$ticket)
   global $wire_data
   $open=$wire_data[$account].open_item
@@ -61,7 +74,7 @@ fn wire_store_list($account,$body,$ticket)
     $wire_data[$account].open_item=$open
   end
   $wire_data[$account]=merge($wire_data[$account],{mixed:$body.mixed,items:$body.items,one_list:$body.one_list,
-    one_list_base:$ticket,one_error:nil,ahead_rolled:false,ahead_skipped:0,
+    one_list_base:$ticket,one_error:nil,
     held_keys:one_list_held_keys($account,$body.items),one_clock:{mono:monotonic(),wall:time()}})
 end
 fn one_list_held_keys($account,$items)
@@ -73,9 +86,9 @@ fn one_list_held_keys($account,$items)
 end
 fn wire_store_query_items($account,$items)
   global $wire_data
-  $details=if $items==nil then nil else slice(filter($items,fn($item)=$item.kind!="mail" or $item.held!=nil),0,$mail_settings.page_size) end
+  $details=if $items==nil then nil else filter($items,fn($item)=$item.kind!="mail" or $item.held!=nil) end
   $wire_data[$account].list_items=$details
-  $wire_data[$account].list_held_keys=one_list_held_keys($account,slice($items ?? [],0,$mail_settings.page_size))
+  $wire_data[$account].list_held_keys=one_list_held_keys($account,$items)
 end
 fn one_list_page_pending($account,$side)
   return any(values($wire_pending),fn($job)=$job.account==$account and $job.purpose=="item-page" and $job.args.item_side==$side and
@@ -87,9 +100,9 @@ fn one_list_more($side)
   $body=$data.one_list ?? {}
   $page=$body[$side] ?? {}
   if $page.cursor==nil or $base==nil or $data.one_list_base!=$base or one_list_page_pending($active,$side) then return {rc:0,body:{}} end
-  $other=if $side=="ahead" then "past" else "ahead" end
   $size=max(1,floor($mail_settings.page_size/2))
-  $limit=min($size,max(1,$mail_settings.page_size-len(($body[$other] ?? {}).rows ?? [])))
+  $limit=min($size,$one_list_page.capacity()-$one_list_page.size($body))
+  if $limit<=0 then return {rc:0,body:{}} end
   return wire_start("email.list",{account:$active,mailbox:$box,cursor:$page.cursor,limit:$limit,item_side:$side,item_base:$base},nil,"item-page")
 end
 fn one_list_scene_data($account,$data)
@@ -118,7 +131,6 @@ fn one_list_toggle()
   $now=$data.ahead_expanded!=true
   $wire_data[$active].ahead_expanded=$now
   if $now and ($data.one_list.ahead ?? {}).cursor!=nil then return one_list_more("ahead") end
-  if not $now and $data.ahead_rolled==true then wire_refresh_list($active) end
   return {rc:0,body:{}}
 end
 fn one_list_fill_ahead()
@@ -126,8 +138,7 @@ fn one_list_fill_ahead()
   $body=$data.one_list ?? {}
   $page=$body.ahead ?? {}
   if $page.cursor==nil then return end
-  $room=$mail_settings.page_size-len(($body.past ?? {}).rows ?? [])
-  if $data.ahead_expanded!=true and len($page.rows)<min(3,$room) then one_list_more("ahead") end
+  if $data.ahead_expanded!=true and len($page.rows)<3 then one_list_more("ahead") end
 end
 fn one_list_page_completed($job,$answer)
   if $job.purpose!="item-page" then return false end
@@ -144,13 +155,12 @@ fn one_list_page_completed($job,$answer)
   if $answer.session!=nil then $wire_sessions[$active]=$answer.session end
   $after=$answer.body.one_list
   if $after==nil then return true end
-  $merged=$one_list_page.merge_page($before,$after,$side,$mail_settings.page_size)
+  $merged=$one_list_page.merge_page($before,$after,$side,$one_list_page.capacity())
   if $merged==nil then return true end
   $kept=$one_list_page.retained_mail($merged,$mail_emails,$answer.body.emails)
   $body=$one_list_wire.project($merged,$kept)
-  $dropped=if $side=="ahead" then len(filter($before.ahead.rows,fn($row)=not any($merged.ahead.rows,fn($item)=$row.kind==$item.kind and $row.id==$item.id))) else 0 end
   $wire_data[$active]=merge($data,{one_list:$merged,items:$body.items,emails:$body.emails,total:$body.total,
-    one_error:nil,ahead_rolled:$data.ahead_rolled==true or $dropped>0,ahead_skipped:($data.ahead_skipped ?? 0)+$dropped,
+    one_error:nil,
     held_keys:one_list_held_keys($active,$body.items)})
   $mail_emails=$body.emails;$total=$body.total;$offset=0;$revision=$revision+1
   $rows=$one_list_items.rows($active,nil,gold_rows($mail_emails),fn($stamp)=compact_date($stamp),$body.items)

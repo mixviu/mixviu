@@ -68,8 +68,8 @@ equal($rows,[])
 
 $collision=merge($first.past.rows[0],{id:$event.id})
 $page=merge($empty,{past:{rows:[$collision],cursor:nil}})
-$n=$pager.merge_page($first,$page,"past",4)
-equal(len($n.past.rows)+len($n.ahead.rows),4)
+$n=$pager.merge_page($first,$page,"past",5)
+equal(len($n.past.rows)+len($n.ahead.rows),5)
 equal(any($n.past.rows,fn($row)=$row.kind=="mail" and $row.id==$event.id),true)
 equal($pager.merge_page($first,merge($empty,{past:{rows:[],cursor:$first.past.cursor}}),"past",100),nil)
 
@@ -82,3 +82,33 @@ $held_rows=$rows
 surface_intent({id:"list-retry"})
 equal(last_job().args._item_query.text,"retry me")
 equal($rows,$held_rows)
+
+fn numbered_mail($from,$to,$stamp)
+  return map(range($from,$to),fn($n)={kind:"mail",id:to_string($n),at:$stamp-$n,title:"Mail"})
+end
+$loaded={now:$now,ahead:{rows:[$event],total:1,cursor:nil},past:{rows:numbered_mail(1,50,$now),total:1100,cursor:"p2"}}
+$second_page={now:$now,past:{rows:numbered_mail(51,100,$now),cursor:"p3"}}
+$third_page={now:$now,past:{rows:numbered_mail(101,150,$now),cursor:"p4"}}
+$loaded=$pager.merge_page($pager.merge_page($loaded,$second_page,"past",$pager.capacity()),$third_page,"past",$pager.capacity())
+equal([len($loaded.past.rows),$loaded.past.rows[0].id,$loaded.past.rows[-1].id],[150,"1","150"])
+$deeper={now:$now,past:{rows:numbered_mail(151,1100,$now),cursor:"p5"}}
+$full=$pager.merge_page($loaded,$deeper,"past",$pager.capacity())
+equal([$pager.size($full),$full.past.rows[0].id,$full.past.rows[-1].id,$full.at_limit],[1000,"1","999",true])
+$capped=$projection.apply({values:{},native_table:{initial:{state:{selection:[]}},properties:{}}},{one_list:$full},[],nil,"one")
+equal([$capped.native_table.initial.near_end,$capped.native_table.initial.after_divider],[false,"Showing the newest 1,000. Search to find older mail."])
+
+-- One new first page with the same filter, with the old second and third
+-- pages still on screen. Removal above and below position 30 uses deltas.
+$arrival=numbered_mail(0,0,$now)
+$first_rows=filter(numbered_mail(1,50,$now),fn($m)=$m.id!="12")
+$ended=merge($event,{at:$now+1000})
+$fresh={now:$now+2000,ahead:{rows:[],total:0,cursor:nil},
+  past:{rows:concat([$ended],concat($arrival,$first_rows)),total:149,cursor:"fresh-next"}}
+$kept=$pager.refresh($loaded,$fresh,{"12":true,"120":true},false)
+equal(map(slice($kept.past.rows,0,3),fn($row)=$row.id),[$event.id,"0","1"])
+equal([len($kept.ahead.rows),len($kept.past.rows),$kept.past.rows[-1].id],[0,150,"150"])
+equal(any($kept.past.rows,fn($row)=contains(["12","120"],$row.id)),false)
+$mail_only=$pager.refresh($loaded,$fresh,{"120":true},true)
+equal([$mail_only.past.cursor,$mail_only.past.cursor_now],["p4",$now])
+$in_flight={now:$now,past:{rows:numbered_mail(151,160,$now),cursor:nil}}
+equal($pager.merge_page($kept,$in_flight,"past",$pager.capacity()),nil)

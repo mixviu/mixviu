@@ -77,7 +77,7 @@ on job.run
       $answer={ids:$answer.ids,total:$answer.total}
     elif $command=="email.list" or $command=="email.search" then
       if $p._item_query!=nil then
-        $page=$one_list.fetch($e,$s,$p._item_query)
+        $page=$one_list.fetch($e,$s,$p._item_query,nil,$p._item_refresh)
         reply(0,json_encode(merge($page,{session:$protocol.session($s)})));return
       end
       if $command=="email.search" then $p.query=$arg.required($p,"text")

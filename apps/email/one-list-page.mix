@@ -1,28 +1,96 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $wire=require("one-list-wire.mix")
 
+fn capacity()=1000
+fn size($body)=len(($body.ahead ?? {}).rows ?? [])+len(($body.past ?? {}).rows ?? [])
+fn identity($row)=$row.kind.."/"..$row.id
+fn order_rows($rows,$side)
+  $sorted=sort_by($rows,fn($row)=[$row.at,$row.kind,$row.id])
+  return if $side=="past" then reverse($sorted) else $sorted end
+end
+fn add_rows($old,$new,$room,$side)
+  $by_identity={}
+  for $row in $old
+    $by_identity[identity($row)]=$row
+  end
+  for $row in $new
+    $id=identity($row)
+    if $by_identity[$id]==nil then
+      if $room==0 then continue end
+      $room=$room-1
+    end
+    $by_identity[$id]=$row
+  end
+  return order_rows(values($by_identity),$side)
+end
 fn merge_page($before,$after,$side,$budget)
-  if $after.now!=$before.now or $after[$side]==nil then return nil end
   $old=$before[$side]
+  if $after.now!=($old.cursor_now ?? $before.now) or $after[$side]==nil then return nil end
   $page=$after[$side]
   if $page.cursor!=nil and $page.cursor==$old.cursor then return nil end
-  $other=if $side=="ahead" then "past" else "ahead" end
-  $room=max(0,$budget-len(($before[$other] ?? {}).rows ?? []))
-  $by_identity={}
-  for $row in concat($old.rows,$page.rows)
-    $by_identity[json_encode([$row.kind,$row.id])]=$row
+  $incoming=$page.rows
+  $before[$side]=merge($old,{rows:add_rows($old.rows,$incoming,max(0,$budget-size($before)),$side),cursor:$page.cursor,continued:true})
+  if size($before)>=$budget and ($page.cursor!=nil or ($before.ahead ?? {}).cursor!=nil or ($before.past ?? {}).cursor!=nil or len($incoming)>$budget) then
+    $before.at_limit=true
   end
-  $rows=sort_by(values($by_identity),fn($row)=[$row.at,$row.kind,$row.id])
-  if $side=="past" then $rows=reverse($rows) end
-  $before[$side]=merge($old,{rows:slice($rows,max(0,len($rows)-$room)),cursor:$page.cursor})
   $before.recurrenceLimited=$before.recurrenceLimited==true or $after.recurrenceLimited==true
   return $before
 end
+-- A refresh has a new clock and authoritative first pages. Past mail outside
+-- them stays unless the server confirms it was removed from the view.
+fn refresh($before,$fresh,$removed,$stable_past)
+  $tombstones=$removed ?? {}
+  $budget=capacity()
+  $kept={}
+  for $side in ["ahead","past"]
+    $page=$fresh[$side]
+    $old=$before[$side]
+    if $page==nil or $old==nil then continue end
+    $page.rows=filter($page.rows,fn($row)=$row.kind!="mail" or $tombstones[$row.id]!=true)
+    $fresh[$side]=$page
+    $incoming={}
+    for $row in $page.rows
+      $incoming[identity($row)]=true
+    end
+    $last=$page.rows[-1]
+    $tail=[]
+    for $row in $old.rows
+      if $incoming[identity($row)]==true or ($row.kind=="mail" and $tombstones[$row.id]==true) then continue end
+      if $side=="ahead" then
+        -- A complete ahead page, or the part of ahead covered by a short
+        -- window, tells us which old rows have crossed the line.
+        if $page.cursor==nil or ($last!=nil and $row.at<$last.at) then continue end
+        if any(($fresh.past ?? {}).rows ?? [],fn($item)=$item.kind==$row.kind and $item.id==$row.id and $item.occurrence==$row.occurrence) then continue end
+      elif $row.kind!="mail" and $page.cursor==nil then continue end
+      push($tail,$row)
+    end
+    $kept[$side]=$tail
+    $budget=$budget-len($tail)
+    if $side=="past" and $stable_past and $old.continued==true then
+      $fresh.past=merge($page,{cursor:$old.cursor,cursor_now:$old.cursor_now ?? $before.now,continued:true})
+    end
+  end
+  for $side in ["ahead","past"]
+    if $kept[$side]==nil then continue end
+    $page=$fresh[$side]
+    $tail=$kept[$side]
+    $joined=add_rows($tail,$page.rows,max(0,$budget),$side)
+    $budget=$budget-(len($joined)-len($tail))
+    if len($joined)<len($tail)+len($page.rows) then $fresh.at_limit=true end
+    $fresh[$side].rows=$joined
+  end
+  return $fresh
+end
 fn retained_mail($body,$old,$new)
-  $ids=unique(map(filter($wire.side_rows($body),fn($row)=$row.kind=="mail"),fn($row)=$row.id))
+  $ids={}
+  for $side in ["ahead","past"]
+    for $row in ($body[$side] ?? {}).rows ?? []
+      if $row.kind=="mail" then $ids[$row.id]=true end
+    end
+  end
   $by={}
   for $mail in concat($old,$new)
-    if contains($ids,$mail.id) then $by[$mail.id]=$mail end
+    if $ids[$mail.id]==true then $by[$mail.id]=$mail end
   end
   return values($by)
 end
