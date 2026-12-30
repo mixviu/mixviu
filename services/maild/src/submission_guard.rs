@@ -1,16 +1,18 @@
 //! Shared, durable submission admission. Reservations are deliberately not
 //! refunded: failures and retries consume quota, so crashes cannot reopen it.
-use crate::db::Db;
+use crate::{bus::accounts::LOCK_PREFIX, db::Db};
 use anyhow::Result;
 
 #[derive(Debug)]
 pub enum Refusal {
+    Locked,
     Recipient,
     Rate,
 }
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
+            Self::Locked => "Account is locked",
             Self::Recipient => "recipientNotAllowed",
             Self::Rate => "sendRateExceeded",
         })
@@ -64,6 +66,7 @@ fn reserve_messages(
     messages: usize,
 ) -> Result<()> {
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    refuse_locked(&tx, account)?;
     reserve_on(&tx, account, recipients, now, messages)?;
     tx.commit()?;
     Ok(())
@@ -71,6 +74,27 @@ fn reserve_messages(
 
 /// Caller holds an IMMEDIATE transaction, shared with reply suppression/queueing.
 pub(crate) fn reserve_on(
+    tx: &rusqlite::Connection,
+    account: i32,
+    recipients: &[String],
+    now: i64,
+    messages: usize,
+) -> Result<()> {
+    check_on(tx, account, recipients, now, messages)?;
+    tx.execute(
+        "DELETE FROM submission_rate WHERE account_id=?1 AND reserved_at<=?2",
+        rusqlite::params![account, now - 3600],
+    )?;
+    for _ in 0..messages {
+        tx.execute(
+            "INSERT INTO submission_rate(account_id,reserved_at) VALUES (?1,?2)",
+            rusqlite::params![account, now],
+        )?;
+    }
+    Ok(())
+}
+
+pub(crate) fn check_on(
     tx: &rusqlite::Connection,
     account: i32,
     recipients: &[String],
@@ -91,25 +115,15 @@ pub(crate) fn reserve_on(
         return Err(Refusal::Recipient.into());
     }
     // Keep future timestamps counted too (clock rollback fails closed).
-    tx.execute(
-        "DELETE FROM submission_rate WHERE account_id=?1 AND reserved_at<=?2",
-        rusqlite::params![account, now - 3600],
-    )?;
     if let Some(rate) = rate {
         let used: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM submission_rate WHERE account_id=?1",
-            [account],
+            "SELECT COUNT(*) FROM submission_rate WHERE account_id=?1 AND reserved_at>?2",
+            rusqlite::params![account, now - 3600],
             |r| r.get(0),
         )?;
         if used.checked_add(messages).is_none_or(|total| total > rate) {
             return Err(Refusal::Rate.into());
         }
-    }
-    for _ in 0..messages {
-        tx.execute(
-            "INSERT INTO submission_rate(account_id,reserved_at) VALUES (?1,?2)",
-            rusqlite::params![account, now],
-        )?;
     }
     Ok(())
 }
@@ -126,6 +140,23 @@ pub(crate) fn recipients_allowed(allowed: Option<&str>, recipients: &[String]) -
 
 pub async fn admit(db: &Db, account: i32, recipients: &[String]) -> Result<()> {
     admit_messages(db, account, recipients, 1).await
+}
+
+pub(crate) fn locked_on(conn: &rusqlite::Connection, account: i32) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT instr(password,?2)=1 FROM accounts WHERE id=?1",
+        rusqlite::params![account, LOCK_PREFIX],
+        |r| r.get(0),
+    )?)
+}
+
+/// For mail its owner submits. A locked mailbox still receives, so its
+/// forwarding and automatic replies go on.
+pub(crate) fn refuse_locked(conn: &rusqlite::Connection, account: i32) -> Result<()> {
+    if locked_on(conn, account)? {
+        return Err(Refusal::Locked.into());
+    }
+    Ok(())
 }
 
 pub(crate) fn guarded_on(conn: &rusqlite::Connection, account: i32) -> Result<bool> {
