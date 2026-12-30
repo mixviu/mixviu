@@ -416,6 +416,36 @@ fn closing_a_replacement_page_releases_launcher_keyboard() {
     assert!(matches!(bar.receive.try_recv(), Ok(Outgoing::PanelKeyboard(released, None)) if released == key));
 }
 
+#[test]
+fn launcher_autofocus_waits_for_the_field_to_be_available() {
+    let mut bar = launcher();
+    let source = include_str!("../../../../share/scenes/launcher/scene.mix");
+    let disabled = source.replacen("search: {\"", "search: {\"enabled\":false,\"", 1);
+    let load = |bar: &Bar, source| {
+        bar.program.state.lock().unwrap().store.request_mounted(
+            SceneCommand::Load, source, &Value::Null,
+            Some(&SceneMount { output: "test", owner: "scenes", accepted_at: 1 }),
+        ).unwrap();
+    };
+    load(&bar, &disabled);
+    activate_apps(&bar, "press");
+    hold_launcher(&mut bar, "scene-topbar");
+    bar.program.presentation(&bar.ctx, &bar.info);
+    bar.program.state.lock().unwrap().started -= Duration::from_secs(1);
+    bar.program.presentation(&bar.ctx, &bar.info);
+    assert!(matches!(bar.receive.try_recv(), Ok(Outgoing::Register(..))));
+    let Ok(Outgoing::PanelKeyboard(key, Some(ticket))) = bar.receive.try_recv() else {
+        panic!("launcher did not ask for keyboard");
+    };
+    finish_panel_autofocus(&mut bar.program.state.lock().unwrap(), key, ticket, true);
+    bar.draw(vec![]);
+    assert!(!bar.ctx.memory(|m| m.has_focus(view::field_id("search"))));
+
+    load(&bar, source);
+    bar.draw(vec![]);
+    assert!(bar.ctx.memory(|m| m.has_focus(view::field_id("search"))));
+}
+
 #[tokio::test]
 async fn slow_launcher_grant_does_not_block_the_shell_or_outlive_close() {
     let broker = test_broker::Broker::start();

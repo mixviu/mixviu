@@ -722,8 +722,9 @@ An explicit grant can also spend a button press, key press or touch down from
 a sibling layer. Both layers must have live owners matching their respective
 Wayland clients, equal known Wayland peer PIDs, and the same unstalled reporter
 on the same broker connection. A keyboard move to the sibling on that press
-preserves the press's authority. Enter, motion and scroll cannot supply
-authority to a sibling. A grant spends the sibling's press.
+preserves the press's authority. Motion may confirm delivery to the current
+layer, but enter, motion and scroll cannot record a sibling press. A grant
+spends the sibling's press.
 
 The scene host requests focus once a press- or key-opened panel finishes
 revealing if the scene specifies a field in `window.autofocus`. On acceptance
