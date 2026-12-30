@@ -14,6 +14,8 @@ pub struct Press {
     client: ClientId,
     x11: Option<u32>,
     serial: Serial,
+    /// The first press of the unbroken run on this client.
+    run: Serial,
     at: Instant,
     live: bool,
     minted: bool,
@@ -60,10 +62,16 @@ impl Hover {
         else {
             return;
         };
+        let run = self
+            .last_press
+            .as_ref()
+            .filter(|press| press.client == client)
+            .map_or(serial, |press| press.run);
         self.last_press = Some(Press {
             client,
             x11,
             serial,
+            run,
             at: Instant::now(),
             live: true,
             minted: false,
@@ -80,10 +88,13 @@ impl Hover {
         })
     }
 
+    /// Whether every press since `serial` went to `client`. A press on another
+    /// client cancels the launch for good, even if `client` is pressed again.
     pub fn launch_press(&self, serial: Serial, client: &ClientId) -> bool {
         self.last_press.as_ref().is_some_and(|press| {
-            press.serial == serial
-                || (press.client == *client && press.serial.is_no_older_than(&serial))
+            press.client == *client
+                && press.serial.is_no_older_than(&serial)
+                && serial.is_no_older_than(&press.run)
         })
     }
 
@@ -244,4 +255,38 @@ fn launch_press_mints_once_and_outlives_map_prune_until_lock() {
     assert_eq!(hover.take_launch_press(&owner), None);
     hover.lock();
     assert!(!hover.launch_press(serial, &owner));
+}
+
+#[test]
+fn a_press_on_another_client_cancels_a_launch_for_good() {
+    use smithay::reexports::wayland_server::Display;
+    use std::{os::unix::net::UnixStream, sync::Arc};
+    let display = Display::<()>::new().unwrap();
+    let mut peers = Vec::new();
+    let mut client = || {
+        let (stream, peer) = UnixStream::pair().unwrap();
+        peers.push(peer);
+        display
+            .handle()
+            .insert_client(stream, Arc::new(()))
+            .unwrap()
+            .id()
+    };
+    let (owner, other) = (client(), client());
+    let mut hover = Hover::default();
+    let press = |hover: &mut Hover, to: &ClientId, serial: u32| {
+        let serial = Serial::from(serial);
+        hover.forwarding = Some(Forwarding::Button(ButtonState::Pressed, serial));
+        hover.delivered(true, to.clone(), None);
+        serial
+    };
+    let first = press(&mut hover, &owner, 1);
+    assert!(hover.launch_press(first, &owner));
+    press(&mut hover, &owner, 2);
+    assert!(hover.launch_press(first, &owner));
+    press(&mut hover, &other, 3);
+    assert!(!hover.launch_press(first, &owner));
+    let again = press(&mut hover, &owner, 4);
+    assert!(!hover.launch_press(first, &owner));
+    assert!(hover.launch_press(again, &owner));
 }
