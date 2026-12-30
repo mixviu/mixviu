@@ -279,11 +279,20 @@ fn blocked($p,$enabled,$text)
   if $enabled and any($p.files,fn($f)=$f.state=="adding") then return "Wait for the files to finish adding." end
   return ""
 end
+-- The editor hears about each of its submits. It has few on their way, so the last ones do.
+fn answer_editor($p,$e,$accepted)
+  if $e.submit_id==nil then return $p end
+  $all=concat($p.submit_replies ?? [],[{submit_id:$e.submit_id,accepted:$accepted}])
+  $p.submit_replies=slice($all,max(0,len($all)-16))
+  return $p
+end
 fn submit($p,$enabled,$e,$now)
   $text=$e.text ?? $p.draft
-  if blocked($p,$enabled,$text)!="" or not $shape.id_ok($e.lineId) then return $p end
   $files=if $enabled then map($p.files,fn($f)=$f.file) else [] end
-  if trim($text)=="" and len($files)==0 then return $p end
+  if blocked($p,$enabled,$text)!="" or not $shape.id_ok($e.lineId) or (trim($text)=="" and len($files)==0) then
+    return answer_editor($p,$e,false)
+  end
+  $p=answer_editor($p,$e,true)
   $target=if $p.id==nil then {to:$p.to,topic:$p.topic} else {id:$p.id} end
   if $p.group then $p.sent_files=$p.files end
   if $p.id==nil and $p.group then
@@ -1073,6 +1082,7 @@ fn update_pane($s,$e,$now)
   if $s.picking!=nil and $s.picking.slot!=$s.active then $s.picking=nil end
   if $s.active!=$before[0] and $s.panes[$s.active ?? ""]!=nil then
     $s.panes[$s.active].visit=($s.panes[$s.active].visit ?? 0)+1
+    $s.panes[$s.active].submit_replies=[]
   end
   if ($s.form ?? {}).parentId!=nil and $slot!=nil and ($s.panes[$slot] ?? {}).left and $s.form.parentId==$s.panes[$slot].id then
     $s.form=nil
