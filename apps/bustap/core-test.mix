@@ -265,14 +265,26 @@ $s.retired.b.live=false;check($core.rests($s),"a stopped one is no reason to wai
 $s.error="Observation subscription refused";check(not $core.rests($s),"a tick has to take the error away")
 
 -- The first message after a rest finds room, and a rate of its own.
-$s=$core.initial({pending:4,tombstones:4});$s=$core.tick_rate($s,1)
+fn live($s) $s.connected=true;$s.subscription_id="a";return $s end
+$s=live($core.initial({pending:4,tombstones:4}));$s=$core.tick_rate($s,1)
 for $i=1 to 4 $s=$core.observed($s,frame("request","client","old"..to_string($i)),1.1) end
-$s=$core.tick_rate($s,1.25);$s=$core.tick_rate($s,1.5);check(len($s.pending)==4 and $s.rate==0,"full, and at rest")
+$s=$core.settle($core.tick_rate($s,1.25));$s=$core.settle($core.tick_rate($s,1.5));check(len($s.pending)==4 and $s.rested,"full, and at rest")
+$short=$s
 $s=$core.observed($s,frame("request","client","new"),61.249)
 check(len($s.pending)==1,"expired keys make room at once")
 $s=$core.tick_rate($s,61.25);check($s.rate>3 and $s.rate<5,"the rest does not dilute the rate")
 $s=$core.observed($s,frame("response","client","new","2026-11-15T01:02:03.020Z"),61.27)
 check($s.rows[len($s.rows)-1].latency_ms==20,"and its answer has a latency")
+check(not $s.rested,"one message ends the rest")
+$s=$core.observed($short,frame("request",nil),30.7)
+$s=$core.settle($core.tick_rate($s,30.75));$s=$core.settle($core.tick_rate($s,31));check(len($s.pending)==4 and $s.rested,"still full at a later rest")
+$s=$core.observed($s,frame("request","client","new"),31.3);check(len($s.pending)==1,"keys that end in a short rest make room too")
+
+-- A tick that is only late keeps its whole sample.
+$s=$core.settle($core.tick_rate(live($core.initial()),9.75));$s=$core.observed($s,frame("request"),9.9);$s=$core.settle($core.tick_rate($s,10))
+for $i=1 to 10 $s=$core.observed($s,frame("request","client",to_string($i)),10+$i/100) end
+$s=$core.observed($s,frame("request"),11.5);$s=$core.tick_rate($s,12)
+check($s.rate==5.5,"a late tick counts every message since the one before")
 
 -- Loss seen by an old subscription moves nothing but its own total.
 $s=$core.initial();$s.subscription_id="b";$s.retired.a={cursor:0,seq:0,live:true}
