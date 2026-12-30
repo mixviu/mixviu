@@ -67,8 +67,12 @@ impl Evaluator {
     ) -> BusFuture<'a, MixResult<Value>> {
         Box::pin(async move {
             self.check_capability(name)?;
-            let handler = { self.globals.borrow().bus_handler.clone() }
-                .ok_or_else(|| self.runtime_err("clipboard requires a local Bus connection"))?;
+            // Ahead of the argument checks, so a host with no Bus says so
+            // first. Only a `provide` block can answer without one.
+            let no_bus = "clipboard requires a local Bus connection";
+            if !self.inside_provide() && self.globals.borrow().bus_handler.is_none() {
+                return Err(self.runtime_err(no_bus));
+            }
             let mut params = IndexMap::new();
             let command = if name == "clip_get" {
                 if let Some(first) = eval_args.first() {
@@ -116,8 +120,16 @@ impl Evaluator {
             let body = crate::json::mix_to_json_ordered(&Value::map(params), false)
                 .map_err(|error| self.runtime_err(error.to_string()))?;
             let args = Value::map(IndexMap::from([("body".into(), Value::String(body))]));
-            let future = handler.send_with_reply("clipd", command, &args);
-            let (rc, result, reply) = self.await_with_class_c_yield(future).await??;
+            let (rc, result, reply) =
+                match self.provided_send(name, "clipd", command, &args).await? {
+                    Some(answer) => answer,
+                    None => {
+                        let handler = { self.globals.borrow().bus_handler.clone() }
+                            .ok_or_else(|| self.runtime_err(no_bus))?;
+                        let future = handler.send_with_reply("clipd", command, &args);
+                        self.await_with_class_c_yield(future).await??
+                    }
+                };
             if rc != 0 {
                 return Err(self.runtime_err(format!(
                     "{name}: clipboard unavailable (rc {rc}): {}",
@@ -3778,6 +3790,7 @@ fn expr_mode_construct_name(kind: &StmtKind) -> &'static str {
         StmtKind::Source { .. } => "source statement",
         StmtKind::Include { .. } => "include statement",
         StmtKind::Global(_) => "global declaration",
+        StmtKind::Provide { .. } => "provide block",
         StmtKind::Sh { .. } => "sh statement",
         StmtKind::PipeToExternal { .. } => "pipe statement",
         StmtKind::Chain { .. } => "chained statements",
@@ -3979,6 +3992,7 @@ fn expr_mode_deny_stmt(stmt: &Stmt, depth: usize) -> MixResult<()> {
         StmtKind::Source { .. } => return Err(denied("source statement")),
         StmtKind::Include { .. } => return Err(denied("include statement")),
         StmtKind::Global(_) => return Err(denied("global declaration")),
+        StmtKind::Provide { .. } => return Err(denied("provide block")),
         StmtKind::PipeToExternal { .. } => return Err(denied("pipe statement")),
         // Loops: an if-expression's branches are statement bodies, so a
         // `for`/`while` nested there would execute at evaluation time and
@@ -5556,6 +5570,9 @@ pub(crate) struct EvaluatorGlobals {
     /// any script code runs, so a `chdir()` cannot move it and a
     /// `require()`d module's scope swap cannot hide it.
     entry_script: Option<String>,
+    /// The working directory when `entry_script` was recorded: what a
+    /// relative file name was given against. Read by the `provide` file rule.
+    start_dir: Option<std::path::PathBuf>,
     /// Per-evaluator capability gate for the builtin table. `None` =
     /// fully permissive (the default — every existing caller is
     /// unaffected). Set via [`Evaluator::set_capability_policy`];
@@ -5711,6 +5728,7 @@ impl EvaluatorGlobals {
             native_events: crate::native_events::NativeEvents::default(),
             script_provenance: None,
             entry_script: None,
+            start_dir: None,
             capability_policy: None,
             arity_strict: false,
             limits: EvalLimits::default(),
@@ -6019,6 +6037,10 @@ pub(crate) struct InvocationCtx {
     /// bound, overflowing the native stack. This counter turns that into
     /// a NESTING_LIMIT error past [`MAX_EXPR_DEPTH`] (2026-09-24 entry).
     pub(crate) expr_depth: usize,
+    /// The open `provide` blocks (`crate::provide`). `None` whenever none is
+    /// open, so a builtin call outside a test pays one null check. Never
+    /// copied by `for_invocation`: a handler or task keeps the real builtins.
+    pub(crate) provides: Option<Rc<crate::provide::ProvideStack>>,
 }
 
 impl InvocationCtx {
@@ -6046,6 +6068,7 @@ impl InvocationCtx {
             require_stack: Vec::new(),
             module_fn_frames: Vec::new(),
             expr_depth: 0,
+            provides: None,
         }
     }
 
@@ -6690,7 +6713,9 @@ impl Evaluator {
         } else {
             crate::builtins::canonicalize_path(zero)
         };
-        self.globals.borrow_mut().entry_script = resolved;
+        let mut globals = self.globals.borrow_mut();
+        globals.entry_script = resolved;
+        globals.start_dir = std::env::current_dir().ok();
     }
 
     /// Install a per-evaluator capability gate over the builtin table.
@@ -7943,6 +7968,7 @@ impl Evaluator {
             let address_floor = self.ctx.address_stack.len();
             let prev_sync_self = self.ctx.sync_self_func.clone();
             let require_floor = self.ctx.require_stack.len();
+            let provide_floor = self.ctx.provides.as_ref().map(|stack| stack.depth());
 
             // Push a fresh scope frame, inject $event, run body, pop frame.
             // The frame isolates handler-local variables from the outer
@@ -8084,6 +8110,9 @@ impl Evaluator {
                     self.ctx.address_stack.truncate(address_floor);
                     self.ctx.sync_self_func = prev_sync_self;
                     self.ctx.require_stack.truncate(require_floor);
+                    if let Some(stack) = &self.ctx.provides {
+                        stack.rewind(provide_floor.unwrap_or_default());
+                    }
                 }
             }
 
@@ -11376,6 +11405,8 @@ impl Evaluator {
                     result
                 }
 
+                StmtKind::Provide { fakes, body } => self.exec_provide(fakes, body).await,
+
                 StmtKind::Emit {
                     target,
                     command,
@@ -11389,6 +11420,7 @@ impl Evaluator {
                     is_async,
                     body,
                 } => {
+                    self.refuse_inside_provide("on", "register the handler")?;
                     if self.globals.borrow().handlers_published {
                         return Err(MixError::structured(
                             "MANIFEST_SEALED",
@@ -12954,7 +12986,11 @@ impl Evaluator {
                         expr_vars(v, reads, dynamic);
                     }
                 }
-                StmtKind::Address { target, body } => {
+                StmtKind::Provide {
+                    fakes: target,
+                    body,
+                }
+                | StmtKind::Address { target, body } => {
                     expr_vars(target, reads, dynamic);
                     for st in body {
                         stmt_vars(st, reads, dynamic);
@@ -13361,7 +13397,11 @@ impl Evaluator {
                         expr_reads(v, ps, acc);
                     }
                 }
-                StmtKind::Address { target, body } => {
+                StmtKind::Provide {
+                    fakes: target,
+                    body,
+                }
+                | StmtKind::Address { target, body } => {
                     expr_reads(target, ps, acc);
                     for st in body {
                         stmt_walk(st, ps, nested, acc);
@@ -13546,6 +13586,7 @@ impl Evaluator {
                     | StmtKind::ForEach { body, .. }
                     | StmtKind::While { body, .. }
                     | StmtKind::Loop { body, .. }
+                    | StmtKind::Provide { body, .. }
                     | StmtKind::Address { body, .. } => list(body),
                     StmtKind::TryCatch {
                         try_body,
@@ -14760,6 +14801,14 @@ impl Evaluator {
                         self.check_builtin_args(name, &eval_args, false)?;
                     } else {
                         self.check_builtin_args(name, &eval_args, true)?;
+                    }
+
+                    // Ahead of every inline form and builtin below: inside a
+                    // `provide` block the call may be a fake, or refused.
+                    if self.ctx.provides.is_some()
+                        && let Some(value) = self.provide_call(name, &eval_args).await?
+                    {
+                        return Ok(value);
                     }
 
                     if name == "task_start" {
@@ -16349,6 +16398,11 @@ impl Evaluator {
                     // before user functions: the AI helpers stay reachable,
                     // they just never shadow an export.
                     if let Some(ext_fn) = { self.globals.borrow().extensions.get(field).cloned() } {
+                        if self.ctx.provides.is_some()
+                            && let Some(value) = self.provide_call(field, &ufcs_args).await?
+                        {
+                            return Ok(value);
+                        }
                         let fut = ext_fn(ufcs_args);
                         return self.await_with_class_c_yield(fut).await?;
                     }
@@ -16948,7 +17002,7 @@ impl Evaluator {
         if name == "has_builtin"
             && args.len() == 1
             && let Value::String(target) = &args[0]
-            && self.check_capability(target).is_err()
+            && self.check_policy(target).is_err()
         {
             return Ok(Some(Value::Bool(false)));
         }
@@ -16960,7 +17014,256 @@ impl Evaluator {
         self.call_policy_builtin("exec_argv", args)
     }
 
+    /// `provide MAP … end`. The rules are in `crate::provide`.
+    #[inline(never)]
+    fn exec_provide<'a>(
+        &'a mut self,
+        fakes: &'a Expr,
+        body: &'a [Stmt],
+    ) -> Pin<Box<dyn Future<Output = MixResult<Value>> + 'a>> {
+        Box::pin(async move {
+            self.check_provide_allowed()?;
+            let fakes = self.eval_expr(fakes).await?;
+            let layer = self.provide_layer(&fakes)?;
+            let stack = Rc::clone(self.ctx.provides.get_or_insert_with(Default::default));
+            let restore = stack.open(layer);
+            let result = self.execute_block(body).await;
+            let refusal = stack.take_refusal();
+            drop(restore);
+            if stack.is_empty() {
+                self.ctx.provides = None;
+            }
+            crate::provide::settle(result, refusal)
+        })
+    }
+
+    /// An error that says the test missed something. The code under test may
+    /// catch it, so the block that caused it (`owner`, its depth) keeps it too
+    /// and raises it when it ends.
+    fn provide_refusal(&self, owner: Option<usize>, code: &str, msg: String) -> MixError {
+        let error = self.coded_err(code, msg);
+        if let Some(stack) = &self.ctx.provides {
+            stack.note_refusal(owner, &error);
+        }
+        error
+    }
+
+    /// Tests only: `--serve`, a host policy and a file that is not a test
+    /// all refuse a `provide` block, before its map is evaluated.
+    fn check_provide_allowed(&self) -> MixResult<()> {
+        let globals = self.globals.borrow();
+        let refusal = if globals.serve_runtime.is_some() {
+            "provide is for tests, and can't run under --serve (see: mix man provide)".to_string()
+        } else if globals.capability_policy.is_some() {
+            "provide is for tests, and can't run under a capability policy (see: mix man provide)"
+                .to_string()
+        } else {
+            // A handler carries the file that defined it. One without a file
+            // came from the prompt, `mix -c` or stdin: the entry script answers.
+            let file = self
+                .ctx
+                .current_file
+                .as_deref()
+                .or(globals.entry_script.as_deref());
+            if crate::provide::is_test_file(file, globals.start_dir.as_deref()) {
+                return Ok(());
+            }
+            crate::provide::not_a_test(file.unwrap_or_default())
+        };
+        drop(globals);
+        Err(self.coded_err("PROVIDE_TEST_ONLY", refusal))
+    }
+
+    /// Check the whole map before the body runs.
+    fn provide_layer(&self, fakes: &Value) -> MixResult<crate::provide::Layer> {
+        use crate::provide::{Entry, EntryFault, EntryShape};
+        let Value::Map(fakes) = fakes else {
+            return Err(
+                self.coded_err("PROVIDE_NAME", crate::provide::not_a_map(fakes.type_name()))
+            );
+        };
+        let mut entries = IndexMap::new();
+        for (name, value) in fakes.iter() {
+            let (shape, entry) = match value {
+                Value::Function(func) => {
+                    let (min, max) = crate::scope::param_arity(&func.params);
+                    (EntryShape::Fake(min, max), Entry::Fake(Rc::clone(func)))
+                }
+                Value::String(s) if s == "real" => (EntryShape::Real, Entry::Real),
+                Value::String(s) => (EntryShape::Text(s), Entry::Real),
+                other => (EntryShape::Other(other.type_name()), Entry::Real),
+            };
+            crate::provide::check_entry(name, &shape, self.is_extension(name)).map_err(
+                |fault| match fault {
+                    EntryFault::Name(msg) => self.coded_err("PROVIDE_NAME", msg),
+                    EntryFault::Arity(msg) => self.coded_err("PROVIDE_ARITY", msg),
+                },
+            )?;
+            entries.insert(name.clone(), entry);
+        }
+        Ok(crate::provide::Layer::new(entries))
+    }
+
+    /// A name only the host's extension table answers for.
+    fn is_extension(&self, name: &str) -> bool {
+        !builtins::is_reserved_callable(name) && self.globals.borrow().extensions.contains_key(name)
+    }
+
+    /// One call inside an open `provide` block: the fake's value, `None` for
+    /// "carry on with the real thing", or the refusal.
+    #[inline(never)]
+    fn provide_call<'a>(
+        &'a mut self,
+        name: &'a str,
+        args: &'a [Value],
+    ) -> Pin<Box<dyn Future<Output = MixResult<Option<Value>>> + 'a>> {
+        use crate::provide::Verdict;
+        Box::pin(async move {
+            let Some(stack) = self.ctx.provides.clone() else {
+                return Ok(None);
+            };
+            let found = match stack.decide(name, name, Some(args), self.is_extension(name)) {
+                Verdict::Real => return Ok(None),
+                Verdict::Refused(owner, msg) => {
+                    return Err(self.provide_refusal(owner, "PROVIDE_UNFAKED", msg));
+                }
+                // `publish` or the clipboard, answered by the fake `send`:
+                // the builtin checks its arguments and makes the message,
+                // then hands it over in `provided_send`.
+                Verdict::Fake(found) if found.key != name => return Ok(None),
+                Verdict::Fake(found) => found,
+            };
+            // The real builtin would have checked these itself; the fake
+            // must not let a bad call pass, whatever the arity mode.
+            self.check_builtin_arity(name, args.len())?;
+            self.check_builtin_args(name, args, false)?;
+            if let Some(msg) = crate::provide::reserved_bus_count_fault(name, args.len()) {
+                return Err(self.coded_err("ARITY_MISMATCH", msg));
+            }
+            let (min, max) = crate::scope::param_arity(&found.func.params);
+            if let Some(msg) = crate::provide::count_fault(name, args.len(), min, max) {
+                return Err(self.provide_refusal(Some(found.depth), "PROVIDE_ARITY", msg));
+            }
+            let _running = stack.enter_fake(&found);
+            self.call_function(&found.func, args).await.map(Some)
+        })
+    }
+
+    /// Whether a `provide` block is open. A cancelled one can leave its empty
+    /// stack behind.
+    fn inside_provide(&self) -> bool {
+        self.ctx
+            .provides
+            .as_ref()
+            .is_some_and(|stack| !stack.is_empty())
+    }
+
+    /// The one place where a prepared Bus message can go to a fake: `send`,
+    /// `address` lines, `emit`, `publish` and the clipboard. Called ahead of
+    /// each route's "no Bus here" check, so a test needs no Bus. `None`: carry
+    /// on with the real thing. An error raised by the fake is the test's own
+    /// failure, never a failed send.
+    async fn provided_send(
+        &mut self,
+        route: &str,
+        target: &str,
+        command: &str,
+        args: &Value,
+    ) -> MixResult<Option<(i32, Value, Value)>> {
+        // Every real message passes here, so no future is made for one.
+        if !self.inside_provide() {
+            return Ok(None);
+        }
+        self.answer_send(route, target, command, args).await
+    }
+
+    /// [`Self::provided_send`] inside a block.
+    #[inline(never)]
+    fn answer_send<'a>(
+        &'a mut self,
+        route: &'a str,
+        target: &'a str,
+        command: &'a str,
+        args: &'a Value,
+    ) -> BusFuture<'a, MixResult<Option<(i32, Value, Value)>>> {
+        use crate::provide::Verdict;
+        Box::pin(async move {
+            let Some(stack) = self.ctx.provides.clone() else {
+                return Ok(None);
+            };
+            let found = match stack.decide(route, route, None, false) {
+                Verdict::Real => return Ok(None),
+                Verdict::Refused(owner, msg) => {
+                    return Err(self.provide_refusal(owner, "PROVIDE_UNFAKED", msg));
+                }
+                Verdict::Fake(found) => found,
+            };
+            let message = [
+                Value::String(target.to_string()),
+                Value::String(command.to_string()),
+                args.clone(),
+            ];
+            let _running = stack.enter_fake(&found);
+            let answer = self.call_function(&found.func, &message).await?;
+            if route == "emit" {
+                return Ok(Some((RC_OK, Value::Nil, Value::Nil)));
+            }
+            crate::provide::read_answer(&answer)
+                .map(Some)
+                .map_err(|msg| self.provide_refusal(Some(found.depth), "PROVIDE_REPLY", msg))
+        })
+    }
+
+    /// The backstop behind [`Self::provide_call`]: every real route passes a
+    /// capability gate, and the gate refuses what an open block closed. A
+    /// faked name that still gets here took a route that can't run a fake,
+    /// except the Bus messages on their way to [`Self::provided_send`].
+    #[inline(never)]
+    fn provide_guard(&self, name: &str, shown: &str) -> MixResult<()> {
+        use crate::provide::Verdict;
+        let Some(stack) = &self.ctx.provides else {
+            return Ok(());
+        };
+        let (owner, msg) = match stack.decide(name, shown, None, self.is_extension(name)) {
+            Verdict::Real => return Ok(()),
+            Verdict::Refused(owner, msg) => (owner, msg),
+            Verdict::Fake(found) if matches!(found.key.as_str(), "send" | "emit") => return Ok(()),
+            Verdict::Fake(found) => (
+                Some(found.depth),
+                format!(
+                    "{shown}: '{name}' is faked in this provide block, and this call can't reach \
+                     the fake (see: mix man provide)"
+                ),
+            ),
+        };
+        Err(self.provide_refusal(owner, "PROVIDE_UNFAKED", msg))
+    }
+
+    /// Work that must not start, or load, while fakes are in place: what it
+    /// leaves behind outlives the block.
+    fn refuse_inside_provide(&self, what: &str, instead: &str) -> MixResult<()> {
+        if !self.inside_provide() {
+            return Ok(());
+        }
+        Err(self.provide_refusal(
+            None,
+            "PROVIDE_UNFAKED",
+            format!(
+                "{what}: not inside a provide block; {instead} before the provide block \
+                 (see: mix man provide)"
+            ),
+        ))
+    }
+
     pub(crate) fn check_capability(&self, name: &str) -> MixResult<()> {
+        if self.ctx.provides.is_some() {
+            self.provide_guard(name, name)?;
+        }
+        self.check_policy(name)
+    }
+
+    /// The host's policy alone, without the open `provide` blocks.
+    fn check_policy(&self, name: &str) -> MixResult<()> {
         let policy = { self.globals.borrow().capability_policy.clone() };
         match policy {
             Some(p) => p.check_builtin(name).map_err(|reason| {
@@ -16986,6 +17289,14 @@ impl Evaluator {
         class: crate::builtins::CapabilityClass,
         what: &str,
     ) -> MixResult<()> {
+        if self.ctx.provides.is_some() {
+            let name = match what {
+                "$()" | "pipe" | "shell command" => "sh",
+                "address send" => "send",
+                other => other,
+            };
+            self.provide_guard(name, what)?;
+        }
         let policy = { self.globals.borrow().capability_policy.clone() };
         match policy {
             Some(p) => p.check_class(class).map_err(|reason| {
@@ -18037,6 +18348,11 @@ impl Evaluator {
         }
         let args_map = Value::map(map);
         self.check_collection_size(&args_map)?; // Knob D
+        if let Some((rc, result, reply)) =
+            self.provided_send("send", &target, name, &args_map).await?
+        {
+            return Ok(self.set_send_status(rc, result, reply));
+        }
         // SPEC 18 Phase 2 WS3-C.5 — clone-out before await.
         let handler_opt = self.globals.borrow().bus_handler.clone();
         let handler = match handler_opt {
@@ -18057,12 +18373,7 @@ impl Evaluator {
         // mapped to the rc bands, never aborts.
         let send_fut = handler.send_with_reply(&target, name, &args_map);
         match self.await_with_class_c_yield(send_fut).await? {
-            Ok((rc, result, reply)) => {
-                self.scope.update_or_set("rc", Value::Number(rc as f64));
-                self.scope.update_or_set("result", result.clone());
-                self.scope.update_or_set("reply", reply);
-                Ok(result)
-            }
+            Ok((rc, result, reply)) => Ok(self.set_send_status(rc, result, reply)),
             Err(e) => {
                 self.scope
                     .update_or_set("rc", Value::Number(RC_TRANSPORT as f64));
@@ -18331,6 +18642,15 @@ impl Evaluator {
         args_map.insert("body".to_string(), Value::String(frame));
         let args_value = Value::map(args_map);
 
+        // `$reply` is cleared here as it is below.
+        if let Some((rc, result, _)) = self
+            .provided_send("publish", "noded", "topic.publish", &args_value)
+            .await?
+        {
+            self.set_send_status(rc, result, Value::Nil);
+            return Ok(Value::Number(rc as f64));
+        }
+
         // Same degrade/transport contract as exec_send, without the
         // per-send timeout leg (publish is fire-to-broker; add a
         // timeout option if a real caller ever needs one).
@@ -18403,6 +18723,13 @@ impl Evaluator {
             // [`Self::eval_send_args_and_timeout`].
             let (timeout, args_map) = self.eval_send_args_and_timeout(args).await?;
 
+            if let Some((rc, result, reply)) = self
+                .provided_send("send", &target_str, &command_str, &args_map)
+                .await?
+            {
+                return Ok(self.set_send_status(rc, result, reply));
+            }
+
             // SPEC 18 Phase 2 WS3-C.5 — clone-out so the `Ref` is dropped
             // at end of the `let` statement, before any `.await`.
             let bus_handler = self.globals.borrow().bus_handler.clone();
@@ -18469,10 +18796,7 @@ impl Evaluator {
                     // error, or RC_UNAVAILABLE (-3) for its own no-broker
                     // degrade. Always numeric. `$reply` is the whole parsed
                     // reply body, success or refusal (0.92.0).
-                    self.scope.update_or_set("rc", Value::Number(rc as f64));
-                    self.scope.update_or_set("result", result.clone());
-                    self.scope.update_or_set("reply", reply);
-                    Ok(result)
+                    Ok(self.set_send_status(rc, result, reply))
                 }
                 Err(e) => {
                     // A route/handler existed but the transport failed (lost
@@ -18487,6 +18811,15 @@ impl Evaluator {
                 }
             }
         })
+    }
+
+    /// An answered send binds `$rc`, `$result` and `$reply`; its value is the
+    /// result.
+    fn set_send_status(&mut self, rc: i32, result: Value, reply: Value) -> Value {
+        self.scope.update_or_set("rc", Value::Number(rc as f64));
+        self.scope.update_or_set("result", result.clone());
+        self.scope.update_or_set("reply", reply);
+        result
     }
 
     /// SPEC 18 Phase 2 WS4 — single-pass evaluation of `send` args that
@@ -18593,6 +18926,13 @@ impl Evaluator {
                 });
             }
             let args_map = self.eval_send_args(args).await?;
+            if self
+                .provided_send("emit", &target_str, &command_str, &args_map)
+                .await?
+                .is_some()
+            {
+                return Ok(Value::Nil);
+            }
 
             // FIRE-AND-FORGET is non-fatal on EVERY delivery failure
             // (2026-07-02 audit, Codex-ruled): NO handler registered, a
@@ -18699,6 +19039,7 @@ impl Evaluator {
         if self.globals.borrow().included_files.contains(&key) {
             return Ok(Value::Nil);
         }
+        self.refuse_inside_provide(&format!("include \"{path}\""), "include the file")?;
         // The key is marked inside exec_file_in_scope ONLY once read+parse
         // succeed and just before the body runs — so a failed include is
         // retryable (not silently no-op'd), while a cyclic include (A→B→A)
@@ -18893,6 +19234,7 @@ impl Evaluator {
         if let Some(v) = cached {
             return Ok(v);
         }
+        self.refuse_inside_provide(&format!("require(\"{path}\")"), "require it")?;
         if self.ctx.require_stack.iter().any(|k| k == &key) {
             return Err(self.runtime_err(format!(
                 "require: circular module dependency: {} -> {}",

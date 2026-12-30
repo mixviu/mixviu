@@ -479,7 +479,11 @@ fn collect_interp_sites(stmt: &Stmt, out: &mut Vec<InterpSite>) {
                 collect_interp_in_expr(v, line, out);
             }
         }
-        StmtKind::Address { target, body } => {
+        StmtKind::Provide {
+            fakes: target,
+            body,
+        }
+        | StmtKind::Address { target, body } => {
             visit_expr(target);
             for s in body {
                 collect_interp_sites(s, out);
@@ -627,6 +631,7 @@ fn collect_all_assigns(stmt: &Stmt, out: &mut BTreeSet<String>) {
         }
         StmtKind::While { body, .. }
         | StmtKind::Loop { body, .. }
+        | StmtKind::Provide { body, .. }
         | StmtKind::Address { body, .. } => {
             for s in body {
                 collect_all_assigns(s, out);
@@ -802,7 +807,7 @@ fn visit_stmt_exprs(stmt: &Stmt, f: &mut dyn FnMut(&Expr)) {
                 f(v);
             }
         }
-        StmtKind::Address { target, .. } => f(target),
+        StmtKind::Address { target, .. } | StmtKind::Provide { fakes: target, .. } => f(target),
         StmtKind::FunctionDef { params, body, .. } => {
             for p in params {
                 if let Some(d) = &p.default {

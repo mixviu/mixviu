@@ -28,6 +28,7 @@ mod native_events;
 pub mod native_workers;
 mod numeric;
 pub mod parser;
+pub mod provide;
 mod rows;
 pub mod scope;
 pub mod script_help;

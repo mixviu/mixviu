@@ -499,7 +499,7 @@ const KEYWORD_DESCRIPTIONS: &[(&str, &str)] = &[
     ("else", "Alternative branch in if/select"),
     (
         "end",
-        "Close ANY block (v0.2.2): if, select, function, try, address, for, while, loop, on",
+        "Close ANY block (v0.2.2): if, select, function, try, address, for, while, loop, on, provide",
     ),
     (
         "for",
@@ -553,6 +553,10 @@ const KEYWORD_DESCRIPTIONS: &[(&str, &str)] = &[
     ("address", "Set default Bus target: address PORT ... end"),
     ("emit", "Fire-and-forget Bus message"),
     ("source", "Execute a .mix file in current scope"),
+    (
+        "provide",
+        "Swap builtins for fakes in a test: provide {read_file: fn($path) = \"x\"} ... end",
+    ),
     ("sh", "Execute external shell command"),
     ("and", "Logical AND operator"),
     ("or", "Logical OR operator"),

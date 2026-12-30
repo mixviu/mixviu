@@ -91,6 +91,9 @@ MIX-E1202  user-function arity mismatch     MIX-E1502  discarded pure transform
                                             MIX-E1507  shell command written as a bare string
                                             MIX-E1508  assign-back of an in-place mutator
                                             MIX-E1514  `$` inside an interpolation
+                                            MIX-E1590  `provide` outside a test file
+                                            MIX-E1591  bad name or value in a `provide` map
+                                            MIX-E1592  fake with the wrong parameters
                                             MIX-E1601  malformed `-- lint:` pragma
                                             MIX-W2101  unreachable statement
                                             MIX-W2201  discarded must-use result
@@ -293,7 +296,9 @@ with `global $x`, pass it in and return it, or rename the local.
 
 **MIX-E1515** flags writes to read-only `$event` in an `on` body. **MIX-W2319** warns on the same writes in functions and closures, including ones defined inside `on` and ones with an `$event` parameter. Use `$copy = merge($event, {command: "..."})` or another variable. The warning is exempt from `--deny-warnings` and the CI lint baseline.
 
-Placement checking is textual-order and flow-insensitive, and applies
+**MIX-E1590** to **MIX-E1592** report a [`provide`](provide.md) block that the run time would refuse: outside a test file, with a name that can't be swapped, or with a fake that can't take every call the builtin takes. Lint checks only what is written out in the map.
+
+Placement checking of `global` is textual-order and flow-insensitive, and applies
 independently to functions, lambdas and handlers. `mix explain CODE` gives
 the full explanation. See [variables](variables.md#explicit-program-global-writes)
 for the runtime contract and module behaviour.
@@ -346,6 +351,8 @@ How a class is counted:
   modules or 16 MiB that one run reads.
 - **An option counts where the builtin reads it**: `http_get($u, {ca_file: $p})`
   adds `fs-read`, and the same key in the body of an `http_post` does not.
+- **A call inside a `provide` block counts as the real one**, faked or not. Only
+  tests hold such a block.
 - **A handler's body is its own line.** Registering it costs nothing.
   `task_start("cmd", …)` starts the handlers of that name, so it reaches what
   they touch. It is always `unknown` as well: another file of the program may
