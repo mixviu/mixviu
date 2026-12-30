@@ -706,7 +706,9 @@ holder, its reporter identity and a recent Human press to that layer's
 Wayland client. Each press can mint one token while the session is unlocked.
 The behaviour forwards the token to `apps.launch` and still launches if the
 request is refused. Scene-menu selections use a separate layer and launch
-without token-based focus.
+without token-based focus. A click gives a bar the keyboard, so after a token
+the host releases it with `comp.panel.focus`, unless a page is open on that
+edge: a page releases it when it closes.
 
 The compositor's `comp.panel.focus {output, edge, surface, generation?, acquire}`
 is a one-shot keyboard request (`acquire: true`) or release (`false`). It does
