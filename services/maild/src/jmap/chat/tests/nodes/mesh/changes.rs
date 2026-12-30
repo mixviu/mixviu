@@ -322,6 +322,9 @@ async fn a_notice_refused_by_the_neighbour_is_owed_again_after_a_greeting() -> R
     until(async || Ok(captured(&a, "beta", HELLO).is_some())).await?;
     b.neighbours(json!(["alpha", "gamma"])).await?;
     until(async || Ok(captured(&b, "alpha", &answer).is_some())).await?;
+    // The away timer can also ask Beta. Hold its reply so only the greeting
+    // requested by the pending report can put the owed notices back.
+    fs::write(a.root.join("rearm"), "")?;
     fs::remove_file(stall)?;
     until(async || Ok(captured(&a, "beta", &answer).is_some())).await?;
     assert!(a.db().query_row(
