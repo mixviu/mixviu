@@ -13,7 +13,7 @@ $now=$first.now
 $key=$surface_key.make("one","mail","same")
 equal(wire_start("email.list",{mailbox:"in"},nil,"list").rc,0)
 finish_job(last_job(),$one.project($first,[]))
-table_event({event:"selection",keys:[$key],focus:2})
+table_event({event:"selection",keys:[$key],focus:0})
 $past_job=last_job()
 equal($past_job.args._item_query,{cursor:"maild-past-cursor",limit:50})
 equal(one_list_more("past").rc,0)

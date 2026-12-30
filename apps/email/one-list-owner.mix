@@ -2,6 +2,7 @@
 -- host: viu
 -- lint: globals wire_chat_view mail_settings wire_refuse wire_data wire_pending wire_list_targets wire_current
 -- lint: globals active box rows mail_emails total offset revision wire_start wire_sessions gold_rows compact_date
+-- lint: globals wire_refresh_list status
 $one_list_wire=require("one-list-wire.mix")
 $one_list_page=require("one-list-page.mix")
 $one_list_items=require("item-list.mix")
@@ -44,7 +45,7 @@ fn wire_list_arguments($command,$args,$session,$data,$purpose)
 end
 fn wire_store_list($account,$body,$ticket)
   global $wire_data
-  $wire_data[$account]=merge($wire_data[$account],{mixed:$body.mixed,items:$body.items,one_list:$body.one_list,one_list_base:$ticket})
+  $wire_data[$account]=merge($wire_data[$account],{mixed:$body.mixed,items:$body.items,one_list:$body.one_list,one_list_base:$ticket,ahead_rolled:false})
 end
 fn one_list_page_pending($account,$side)
   return any(values($wire_pending),fn($job)=$job.account==$account and $job.purpose=="item-page" and $job.args.item_side==$side and
@@ -67,6 +68,16 @@ fn one_list_focus_page($key)
   $past=filter($rows,fn($row)=$row.side=="past")
   if any(slice($past,max(0,len($past)-3)),fn($row)=$row.key==$key) then one_list_more("past") end
 end
+fn one_list_toggle()
+  global $wire_data
+  $data=$wire_data[$active] ?? {}
+  if $data.one_list==nil then return {rc:0,body:{}} end
+  $now=$data.ahead_expanded!=true
+  $wire_data[$active].ahead_expanded=$now
+  if $now and ($data.one_list.ahead ?? {}).cursor!=nil then return one_list_more("ahead") end
+  if not $now and $data.ahead_rolled==true then wire_refresh_list($active) end
+  return {rc:0,body:{}}
+end
 fn one_list_page_completed($job,$answer)
   if $job.purpose!="item-page" then return false end
   global $wire_data,$wire_sessions,$rows,$mail_emails,$total,$offset,$revision,$status
@@ -86,7 +97,8 @@ fn one_list_page_completed($job,$answer)
   if $merged==nil then return true end
   $kept=$one_list_page.retained_mail($merged,$mail_emails,$answer.body.emails)
   $body=$one_list_wire.project($merged,$kept)
-  $wire_data[$active]=merge($data,{one_list:$merged,items:$body.items,emails:$body.emails,total:$body.total})
+  $rolled=$side=="ahead" and any($before.ahead.rows,fn($row)=not any($merged.ahead.rows,fn($item)=$row.kind==$item.kind and $row.id==$item.id))
+  $wire_data[$active]=merge($data,{one_list:$merged,items:$body.items,emails:$body.emails,total:$body.total,ahead_rolled:$data.ahead_rolled==true or $rolled})
   $mail_emails=$body.emails;$total=$body.total;$offset=0;$revision=$revision+1
   $rows=$one_list_items.rows($active,nil,gold_rows($mail_emails),fn($stamp)=compact_date($stamp),$body.items)
   return true

@@ -1,0 +1,44 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$list=require("item-list.mix")
+
+fn visible_rows($rows,$expanded,$side)
+  $items=filter($rows,fn($row)=$row.side==$side)
+  if $side=="past" then return $items end
+  return reverse(if $expanded then $items else slice($items,0,3) end)
+end
+fn table($base,$rows,$keys,$focus)
+  $indices=map($rows,fn($row)=$row.key)
+  $selected=filter($keys,fn($key)=contains($indices,$key))
+  $index=$list.focus_index($rows,$focus)
+  $base.initial.rows=$rows
+  $base.initial.selected_keys=$selected;$base.initial.focused_key=if $index==nil then nil else $focus end
+  $base.initial.state.selection=$selected;$base.initial.state.focus=$index
+  $base.initial.select_everything=nil
+  $base.initial.everything_done=nil
+  $base.initial.selected_count=nil
+  $base.properties.pager=false
+  return $base
+end
+fn apply($model,$data,$rows,$focus)
+  if $data.one_list==nil then return $model end
+  $page=$data.one_list
+  $expanded=$data.ahead_expanded==true
+  $above=visible_rows($rows,$expanded,"ahead")
+  $below=visible_rows($rows,$expanded,"past")
+  $keys=$model.native_table.initial.state.selection ?? []
+  $base=$model.native_table
+  $model.native_table=table($base,$below,$keys,$focus)
+  $model.native_table.initial.total=($page.past ?? {}).total ?? 0
+  $ahead=table($base,$above,$keys,$focus)
+  $ahead.id="emails-ahead";$ahead.label="Ahead";$ahead.initial.key="emails-ahead"
+  $ahead.initial.total=($page.ahead ?? {}).total ?? 0
+  $ahead.initial.empty=""
+  $model.ahead_table=$ahead
+  $more=max(0,$ahead.initial.total-3)
+  $model.now_list={line:$ahead.initial.total>0,rows:len($above),scrolled_rows:min(8,len($above)),
+    ahead_toggle:$more>0,more_ahead:$expanded and ($page.ahead ?? {}).cursor!=nil,
+    more_past:($page.past ?? {}).cursor!=nil}
+  $label=if $expanded then "Show fewer" else to_string($more).." more ahead" end
+  $model.ahead_toggle={id:"ahead-toggle",kind:"button",label:$label,initial:"",properties:{text:$label,button_size:"sm"}}
+  return $model
+end

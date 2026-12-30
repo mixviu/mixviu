@@ -370,3 +370,26 @@ $menu=filter($actions.registry(action_context()),fn($a)=$a.id=="mail.delete" or 
 check(all($menu,fn($a)=not $a.enabled),"mixed selection hides mail-only actions")
 check(filter($scene.shortcuts,fn($a)=$a.id=="mail.delete")[0].enabled,"Delete still gives a read-only notice")
 verify_scene("mixed selection")
+
+$one_list=one_list_fixture("a","mail",{kind:"pair",id:"chat-a",peer:{name:"Ann"},topic:"Chat",unread:0})
+$mail_row=$surface_kinds.row("a","mail",{id:"mail",subject:"Email",sender:"Ann",date:"Today",unread:true})
+$fixture_list=require("one-list-wire.mix").project($one_list,[])
+$rows=$item_list.rows("a",nil,[$mail_row],fn($stamp)="", $fixture_list.items)
+$wire_data.a.one_list=$one_list
+$wire_data.a.items=$fixture_list.items
+$mail_selection=[$mail_key];$mail_focus=$mail_key
+$scene=email_scene_model()
+check($scene.now_list.line and $scene.native_table.initial.focused_key==$mail_key,"Now is separate from the rows and focus stays on the mail key")
+check($scene.ahead_table.initial.rows[0].kind=="event" and $scene.native_table.initial.rows[0].kind=="mail","soonest sits just above Now and newest below")
+check(len($scene.ahead_table.initial.selected_keys)==0 and len($scene.native_table.initial.selected_keys)==1,"both controls use one selection")
+verify_scene("Now line")
+$wire_data.a.one_list.ahead.total=8
+check(email_scene_model().ahead_toggle.properties.text=="5 more ahead","the toggle shows the true count")
+surface_intent({id:"ahead-toggle"})
+check(email_scene_model().ahead_toggle.properties.text=="Show fewer","expansion stays in memory")
+surface_intent({id:"ahead-toggle"})
+$wire_data.a.one_list.past.rows=[]
+$rows=filter($rows,fn($r)=$r.side=="ahead")
+check(email_scene_model().now_list.line and len(email_scene_model().native_table.initial.rows)==0,"Now stays with nothing past")
+$wire_data.a.one_list.ahead.total=0
+check(not email_scene_model().now_list.line,"nothing ahead hides Now")

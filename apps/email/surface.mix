@@ -10,6 +10,7 @@ $message_view=require("message-view.mix")
 $chat_view=require("chat-view.mix")
 $surface_key=require("item-key.mix")
 $item_list=require("item-list.mix")
+$now_scene=require("one-list-scene.mix")
 $surface_kinds=require("item-kinds.mix")
 include "pim-surface.mix"
 include "people.mix"
@@ -249,7 +250,7 @@ fn surface_model($m)
     elif len($data.person_addresses ?? [])>10 then $m.native_table.initial.empty="Contact history supports up to 10 addresses." end
   end
   if $data.items!=nil then $m.native_table.initial.select_everything=nil end
-  return $chat_view.projection($m,$wire_sessions[$active])
+  return $now_scene.apply($chat_view.projection($m,$wire_sessions[$active]),$data,$rows,$mail_focus ?? $opened_key)
 end
 fn chat_switch_visible()
   return $chat_view.availability($wire_sessions[$active]).read and $box!="" and $box==$chat_view.inbox($boxes)
@@ -376,9 +377,14 @@ fn surface_intent($a)
     end
   elif $a.id=="chat-list-show" then
     return surface_list_show($a.value)
-  elif $a.id=="emails" then
+  elif $a.id=="ahead-toggle" then return one_list_toggle()
+  elif $a.id=="ahead-more" then return one_list_more("ahead")
+  elif $a.id=="past-more" then return one_list_more("past")
+  elif contains(["emails","emails-ahead"],$a.id) then
     $p=$a.value;$kind=$p.event
-    $keys=map($rows,fn($r)=$r.key)
+    $current=$wire_data[$active] ?? {}
+    $shown=if $current.one_list==nil then $rows else $now_scene.visible_rows($rows,$current.ahead_expanded==true,if $a.id=="emails" then "past" else "ahead" end) end
+    $keys=map($shown,fn($r)=$r.key)
     if contains(["select","activate"],$kind) and not contains($keys,$p.key) then return wire_refuse("STALE","The list changed. Select a row on this page.") end
     if $kind=="selection" then $p.keys=filter($p.keys,fn($key)=contains($keys,$key)) end
     if (($wire_data[$active] ?? {}).person!=nil or ($wire_data[$active] ?? {}).items!=nil) then
@@ -396,7 +402,11 @@ fn surface_intent($a)
         return $out
       end
     elif $kind=="selection" then
-      $mail_selection=$p.keys;$mail_focus=if $p.focus!=nil then ($rows[$p.focus] ?? {}).key else nil end
+      $mail_selection=$p.keys;$mail_focus=if $p.focus!=nil then ($shown[$p.focus] ?? {}).key else nil end
+      if $current.one_list!=nil and len($keys)>0 and len($p.keys)==len($keys) then
+        $shown_ahead=$now_scene.visible_rows($rows,$current.ahead_expanded==true,"ahead")
+        $mail_selection=map(concat($shown_ahead,filter($rows,fn($row)=$row.side=="past")),fn($row)=$row.key)
+      end
       if $mail_focus!=nil then one_list_focus_page($mail_focus) end
     elif $kind=="everything" then
       if not chat_switch_visible() or ($wire_data[$active] ?? {}).chat_show!="chats" then
