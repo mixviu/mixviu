@@ -142,20 +142,17 @@ fn delivered($n, $chat, $total)
   raise("PROOF", "Expected " .. $total .. " lines on " .. $n.name)
 end
 
-fn group_removed_copy($n, $group, $recipient, $text)
-  $sent = chat_line($n, {id:$group}, $text)
-  expect((($sent.created ?? {}).line ?? {}).chatId == $group, json_encode($sent))
+fn group_copy($n, $group, $recipient, $text, $state, $reason)
   for $i = 1 to 100
     $lines = api($n, "a", "Chat/lines", {chatId:$group, limit:200}).lines
     $line = filter($lines, fn($l) = $l.text == $text)[0]
-    if $line != nil and $line.state != "waiting" then
-      expect(any($line.copies.missing ?? [], fn($copy) = $copy.email == $recipient and
-        $copy.state == "dropped" and $copy.reason.code == "removed"), json_encode($line))
+    if $line != nil and any($line.copies.missing ?? [], fn($copy) = $copy.email == $recipient and
+      $copy.state == $state and $copy.reason.code == $reason) then
       return nil
     end
     sleep(0.1)
   end
-  raise("PROOF", "Group copy did not settle on " .. $n.name)
+  raise("PROOF", $n.name .. " group copy for " .. $recipient .. " did not reach " .. $state .. "/" .. $reason)
 end
 
 $a = nil
@@ -361,9 +358,14 @@ sleep(30)
   delivered($b, $chat, 2)
   expect(len(snapshot($b).status.standing_allows) == 1, "Remove affected the loaded standing allow")
   print("Two real brokers and maild exchanged lines before and after noded restart, then refused the removed neighbour.")
+  $alpha_copy = chat_line($a, {id:$group}, "alpha after group removal")
+  expect((($alpha_copy.created ?? {}).line ?? {}).chatId == $group, json_encode($alpha_copy))
+  group_copy($a, $group, "a@beta.example.com", "alpha after group removal", "waiting", "notAllowed")
+  $beta_copy = chat_line($b, {id:$group}, "beta after group removal")
+  expect((($beta_copy.created ?? {}).line ?? {}).chatId == $group, json_encode($beta_copy))
+  group_copy($b, $group, "a@alpha.example.com", "beta after group removal", "dropped", "removed")
   succeeds(tool($a, "remove"))
-  group_removed_copy($a, $group, "a@beta.example.com", "alpha after group removal")
-  group_removed_copy($b, $group, "a@alpha.example.com", "beta after group removal")
+  group_copy($a, $group, "a@beta.example.com", "alpha after group removal", "dropped", "removed")
   delivered($b, $group, 2)
   $lines = api($a, "a", "Chat/lines", {chatId:$group, limit:200}).lines
   expect(len($lines) == 2, "Beta filed a group line at the removed node")
