@@ -199,7 +199,8 @@ impl Home {
             let db = self.conn()?;
             db.prepare_cached(
                 "SELECT full_key,name FROM chat_people WHERE address=?1
-                AND last_answer IS NOT 'gone' ORDER BY answered_at DESC",
+                AND last_answer IS NOT 'gone' AND last_answer IS NOT 'unavailable'
+                ORDER BY answered_at DESC",
             )?
             .query_map([address], |r| {
                 Ok(Person {
@@ -257,7 +258,16 @@ impl Home {
         let reply = match self.call_peer(node, "maild.peer.person", json!({"address":address,"from":from})) {
             Ok(reply) => reply,
             Err("away") if prior.is_some() => return prior.ok_or_else(|| Refusal::Recipient.into()),
-            Err("unavailable") => return Err(Refusal::Recipient.into()),
+            Err("unavailable") => {
+                if let Some(p) = prior {
+                    self.conn()?.execute(
+                        "UPDATE chat_people SET last_answer='unavailable'
+                         WHERE full_key=?1 AND last_answer IS NOT 'gone'",
+                        [&p.key],
+                    )?;
+                }
+                return Err(Refusal::Recipient.into());
+            }
             Err(code) => return Err(Refusal::Peer(code.into(), node.into()).into()),
         };
         let p = Person {
@@ -536,6 +546,7 @@ impl Home {
             && matches!(
                 (state, reason),
                 ("gone", "gone") | ("later", "notAllowed") | ("filed", "ok")
+                    | ("dropped", "unavailable")
             )
         {
             self.conn()?.execute(

@@ -100,6 +100,7 @@ async fn chat_off_is_unavailable_to_a_peer_without_the_local_hint() -> Result<()
     let unknown = a.api("a", "Chat/lookup", json!({"to":"nobody@beta.example.com"})).await?;
     assert_eq!(lookup, unknown);
     assert_eq!(lookup["available"], false);
+    assert_eq!(a.api("a", "Chat/people", json!({})).await?["people"], json!([]));
     let refused = say(&id, "off");
     let stopped = a.send("a", &refused).await?;
     assert_eq!(stopped["state"], "failed");
