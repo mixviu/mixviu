@@ -12,6 +12,30 @@ for $op in ["new","prompt","cancel","close","resume","set","answer"]
   $out=$a.request($s,{command:"workshop.agents."..$op,args:{},headers:{broker_origin:"mesh",from:"plain"},caller:{version:2,agent:{bound:false}}})
   check($out.rc==17 and $out.body.error_code=="USE_AGENT","declared remote agent refused before any dispatch")
 end
+-- The same for the streams: streamd has to see the agent, not Workshop. Looking is open to all.
+$st=require("streams.mix")
+for $op in ["new","agent","prompt","build","close"]
+  for $from in [{headers:{broker_origin:"local",from:"mcp-s-ab12-1234"}},{headers:{broker_origin:"mesh",from:"plain"},caller:{version:2,agent:{bound:false}}}]
+    $out=$st.request($s,merge($from,{command:"workshop.streams."..$op,args:{}}))
+    check($out.rc==17 and $out.body.error_code=="USE_AGENT" and not $out.deferred and contains($out.body.message,"stream."..$op.." ") and len($out.state.queue)==len($s.queue),"streams."..$op.." refuses an agent before any dispatch")
+  end
+end
+$agent={broker_origin:"local",from:"mcp-s-ab12-1234",viu_input:"bus"};$t=$s
+$t.streams.rows=[{id:"s-a",title:"A",branch:"ws/a",path:"/home/user/a",base:"origin/main",state:"open",session:"x",build:nil}]
+check($st.request($t,{command:"workshop.streams",args:{},headers:$agent}).rc==0,"an agent can read the streams")
+check($st.request($t,{command:"workshop.streams.refresh",args:{},headers:$agent}).rc==0,"and refresh them")
+check($st.request($t,{command:"workshop.streams.select",args:{stream:"s-a"},headers:$agent}).rc==0,"and choose one")
+-- The buttons of the page follow the same rule.
+$sui=require("streams-ui.mix");$t.streams.selected="s-a";$t.streams.new_title="New";$t.streams.draft="Hello"
+for $id in ["stream-create","stream-agent","stream-build","stream-close","stream-force-close","stream-send"]
+  $out=$sui.intent($t,{id:$id},$agent)
+  check(len($out.queue)==len($t.queue) and $out.streams.next_ticket==$t.streams.next_ticket and starts_with($out.streams.error,"USE_AGENT"),$id.." refuses an agent")
+  for $person in [{viu_input:"physical"},{viu_input:"bus",broker_origin:"local",from:"plain"}]
+    $out=$sui.intent($t,{id:$id},$person)
+    check($out.streams.next_ticket==$t.streams.next_ticket+1 and $out.streams.error==nil,$id.." works for anybody else")
+  end
+end
+check($sui.intent($t,{id:"stream-composer",action:"change",value:"typed"},$agent).streams.draft=="typed","an agent can fill in a field")
 $s.agents.nodes.local=$a.empty_node();$s.agents.nodes.local.available=true
 $s=$a.update_row($s,"local",$a.session_row({session:"same",agent:"codex",cwd:"/home/user/project",status:"running"},"local"))
 $s.agents.nodes.peer=$a.empty_node();$s.agents.nodes.peer.available=true
