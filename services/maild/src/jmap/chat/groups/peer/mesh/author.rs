@@ -45,9 +45,11 @@ impl Home {
                     .node(domain(&a))
                     .is_some_and(|n| self.rule().neighbours.contains(n))
                 {
-                    self.find_person(sender, &a, true)
+                    self.find_person(sender, &a, Lookup::Group)
                 } else {
-                    Ok(person(&self.group_mailbox(&a)?))
+                    let mailbox = self.group_mailbox(&a)?;
+                    anyhow::ensure!(mailbox.access.is_open(), Refusal::Recipient);
+                    Ok(person(&mailbox))
                 }
             })
             .collect()
@@ -102,7 +104,7 @@ impl Home {
         let changing = args.add.is_some() || args.remove.is_some();
         if args.add.is_some() && args.remove.is_some()
             || args.text.is_empty() && !changing
-            || sender.locked
+            || !sender.access.is_open()
             || !valid_sender(&actor, &local, &rule)
         {
             return Err(Refusal::InvalidGroup.into());

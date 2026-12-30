@@ -14,6 +14,7 @@ pub(super) mod mesh;
 mod retry;
 mod send;
 mod status;
+use send::Lookup;
 
 const PEER_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -41,7 +42,7 @@ pub(in crate::jmap::chat) async fn lookup(
         store: store.clone(),
         domains: domains.clone(),
     };
-    tokio::task::spawn_blocking(move || match home.find_person(&sender, &address, false) {
+    tokio::task::spawn_blocking(move || match home.find_person(&sender, &address, Lookup::LivePair) {
         Ok(p) => {
             Ok(json!({"available":true,"chatId":home.store.standing_chat(sender.account,&p.key,&PairAddresses::default())?}))
         }
@@ -590,7 +591,7 @@ impl Home {
         if body["kind"] == "group" {
             let mailbox = self.group_mailbox(address)?;
             anyhow::ensure!(
-                !mailbox.locked
+                mailbox.access.is_open()
                     && rule.node(domain(&mailbox.address)) == Some(local)
                     && self.policy(&mailbox.address, &from.email)?
             );
@@ -600,7 +601,7 @@ impl Home {
         }
         let db = self.conn()?;
         let person = member(&db, "email", address)?.ok_or(Refusal::Recipient)?;
-        anyhow::ensure!(!person.locked);
+        anyhow::ensure!(person.access.is_open());
         Ok(json!({"key":full_key(&person.key,address),"name":person.name}))
     }
 
@@ -692,7 +693,7 @@ fn remote_member(p: &Person) -> Member {
         quota: 0,
         name: p.name.clone(),
         allowed: None,
-        locked: false,
+        access: ChatAccess::Open,
     }
 }
 
@@ -818,7 +819,7 @@ impl Home {
         {
             return Ok(reject("chat"));
         }
-        if target.locked {
+        if target.access == ChatAccess::Locked {
             return Ok(result("later", "locked"));
         }
         let sender = remote_member(&wire.from);
@@ -848,7 +849,15 @@ impl Home {
         if !self.policy(&target.address, &wire.from.email)? {
             return Ok(result("later", "notAllowed"));
         }
-        if member(&*self.conn()?, "id", target.account)?.as_ref() != Some(&target) {
+        let current = member(&*self.conn()?, "id", target.account)?;
+        // An earlier attempt can still file the line while this one waits for the lane.
+        if current
+            .as_ref()
+            .is_some_and(|m| m.access == ChatAccess::Off)
+        {
+            return Ok(result("dropped", "unavailable"));
+        }
+        if current.as_ref() != Some(&target) {
             return Ok(result("later", "changed"));
         }
         // A retry with a smaller quota must first see an earlier filing.

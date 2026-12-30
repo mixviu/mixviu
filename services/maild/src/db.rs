@@ -333,7 +333,11 @@ impl Db {
                      WHERE s.id=NEW.submission_id;
                  END;",
             )?;
-            for column in ["allowed_recipients TEXT", "send_rate INTEGER"] {
+            for column in [
+                "allowed_recipients TEXT",
+                "send_rate INTEGER",
+                "chat INTEGER NOT NULL DEFAULT 1",
+            ] {
                 if let Err(e) = conn.execute(&format!("ALTER TABLE accounts ADD COLUMN {column}"), [])
                     && !e.to_string().contains("duplicate column name") { return Err(e.into()); }
             }
@@ -477,6 +481,7 @@ CREATE TABLE IF NOT EXISTS accounts (
     mfa_enabled     INTEGER DEFAULT 0,
     allowed_recipients TEXT,
     send_rate INTEGER,
+    chat INTEGER NOT NULL DEFAULT 1,
     chat_key TEXT,
     created_at      TEXT DEFAULT (datetime('now'))
 );
@@ -894,6 +899,28 @@ CREATE INDEX IF NOT EXISTS idx_account_tokens_account ON account_tokens (account
 
 #[cfg(test)]
 mod queue_migration_tests {
+    #[tokio::test]
+    async fn existing_mailboxes_default_to_chat_on() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let db = super::Db::connect(
+            tmp.path().join("mail.db").to_str().unwrap(),
+            tmp.path().to_str().unwrap(),
+        )
+        .await?;
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute_batch(super::SCHEMA)?;
+            conn.execute_batch(
+                "ALTER TABLE accounts DROP COLUMN chat;
+                 INSERT INTO accounts(email,password) VALUES('alice@example.com','hash');",
+            )?;
+        }
+        db.migrate().await?;
+        let conn = db.conn.lock().unwrap();
+        assert!(conn.query_row("SELECT chat FROM accounts", [], |r| r.get::<_, bool>(0))?);
+        Ok(())
+    }
+
     #[tokio::test]
     async fn populated_main_schema_gets_audit_and_index() -> anyhow::Result<()> {
         let tmp = tempfile::tempdir()?;

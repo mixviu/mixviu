@@ -130,6 +130,7 @@ enum Outcome {
     Later,
     Dropped,
     Gone,
+    ChatDisabled,
 }
 
 impl Parcel {
@@ -578,16 +579,25 @@ impl Home {
             };
             let outcome = self.receive(key, &parcel)?;
             checkpoint("receipt");
-            let state = match outcome {
-                Outcome::Filed => None,
+            let (state, reason) = match outcome {
+                Outcome::Filed => (None, None),
                 Outcome::Later => return Ok((true, false)),
-                Outcome::Dropped => Some("dropped"),
-                Outcome::Gone => Some("gone"),
+                Outcome::Dropped => (Some("dropped"), None),
+                Outcome::Gone => (Some("gone"), None),
+                Outcome::ChatDisabled => (Some("dropped"), Some("chatDisabled")),
             };
             self.store.with_mail_tx(*account,false,&account_id_to_setid(*account),|tx|{
                 let db=tx.tx();
                 if let Some(state)=state{
                     db.execute("UPDATE mail_chat_copies SET state=?4 WHERE chat_id=?1 AND member_key=?2 AND seq=?3",params![id,key,parcel.seq,state]).map_err(sql)?;
+                    if let Some(reason)=reason {
+                        db.execute(
+                            "INSERT INTO mail_chat_attempts(chat_id,member_key,seq,reason)
+                             VALUES(?1,?2,?3,?4)
+                             ON CONFLICT(chat_id,member_key,seq) DO UPDATE SET reason=excluded.reason",
+                            params![id,key,parcel.seq,reason],
+                        ).map_err(sql)?;
+                    }
                 }else{
                     db.execute("DELETE FROM mail_chat_copies WHERE chat_id=?1 AND member_key=?2 AND seq=?3",params![id,key,parcel.seq]).map_err(sql)?;
                 }
@@ -639,13 +649,18 @@ impl Home {
         if let Some(outcome) = p.excluded(&list, key) {
             return Ok(outcome);
         }
-        if !tokio::runtime::Handle::current().block_on(admitted(
+        if sender.access == ChatAccess::Off {
+            return Ok(Outcome::Dropped);
+        }
+        match tokio::runtime::Handle::current().block_on(mailbox_pair_access(
             &self.domains,
             &sender,
             &receiver.address,
             Some(&receiver),
         ))? {
-            return Ok(Outcome::Later);
+            Some(ChatAccess::Off) => return Ok(Outcome::ChatDisabled),
+            Some(ChatAccess::Open) => {}
+            _ => return Ok(Outcome::Later),
         }
         let blob = mds::blob::from_hex(hash).ok_or_else(|| anyhow!("bad group message hash"))?;
         if receiver.quota > 0 && self.store.mds().blob_size(&blob)? > receiver.quota {
@@ -707,8 +722,18 @@ impl Home {
             if let Some(outcome) = p.excluded(&list, &receiver.key) {
                 return Ok(outcome);
             }
-            for m in [sender, receiver] {
-                if member(&db, "chat_key", &m.key)?.as_ref() != Some(m) {
+            for (m, disabled) in [
+                (sender, Outcome::Dropped),
+                (receiver, Outcome::ChatDisabled),
+            ] {
+                let current = member(&db, "chat_key", &m.key)?;
+                if current
+                    .as_ref()
+                    .is_some_and(|m| m.access == ChatAccess::Off)
+                {
+                    return Ok(disabled);
+                }
+                if current.as_ref() != Some(m) {
                     return Ok(Outcome::Later);
                 }
             }

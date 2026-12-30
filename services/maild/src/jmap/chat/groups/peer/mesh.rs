@@ -185,7 +185,7 @@ pub(in crate::jmap::chat::groups) fn summary(
     if !left {
         for p in s.active() {
             let available = if node(p) == node(&me) {
-                member(db, "chat_key", bare(&p.key))?.is_some_and(|m| !m.locked)
+                member(db, "chat_key", bare(&p.key))?.is_some_and(|m| m.access.is_open())
             } else {
                 true
             };
@@ -195,7 +195,7 @@ pub(in crate::jmap::chat::groups) fn summary(
     let home = author::lookup_group(db, id)?.unwrap().node().to_owned();
     Ok(Some(
         json!({"members":members,"revision":s.at.revision,"tag":s.at.tag,"left":left,"ended":s.ended,"home":home,
- "peer":{"email":null,"name":null,"available":members.len()>1}}),
+ "peer":{"email":null,"name":null,"available":viewer.access.is_open() && members.len()>1}}),
     ))
 }
 pub(in crate::jmap::chat::groups) fn addresses(
@@ -482,7 +482,7 @@ fn commit(
     prune_history(db, &g.id())
 }
 impl Home {
-    fn consent(&self, local: &str, people: &[Person]) -> Result<bool> {
+    fn consent(&self, local: &str, people: &[Person], joining: Option<&[&str]>) -> Result<bool> {
         let rule = self.rule();
         if rule.unreadable
             || rule.chat_group.is_empty()
@@ -503,7 +503,9 @@ impl Home {
             let Some(m) = member(&*self.conn()?, "chat_key", bare(&p.key))? else {
                 return Ok(false);
             };
-            if m.locked
+            if m.access == ChatAccess::Locked
+                || (m.access == ChatAccess::Off
+                    && joining.is_none_or(|keys| keys.contains(&p.key.as_str())))
                 || m.address != p.email
                 || tokio::runtime::Handle::current()
                     .block_on(group(&self.domains, domain(&p.email)))?
@@ -527,8 +529,16 @@ impl Home {
             Change::Start(ps) | Change::Add(ps) => ps,
             Change::Remove(_) => return Ok(None),
         };
+        // An existing seat does not lose membership when its mailbox turns chat off.
+        let joining: Vec<_> = people
+            .iter()
+            .filter(|p| matches!(b.event, Change::Start(_)) || required.iter().any(|q| q.key == p.key))
+            .map(|p| p.key.as_str())
+            .collect();
         let local = b.group.node();
-        if people.iter().any(|p| node(p) == local) && !self.consent(local, people)? {
+        if people.iter().any(|p| node(p) == local)
+            && !self.consent(local, people, Some(&joining))?
+        {
             return Ok(Some(local.into()));
         }
         let handle = tokio::runtime::Handle::current();
@@ -539,12 +549,13 @@ impl Home {
                     continue;
                 }
                 let rt = handle.clone();
+                let joining = &joining;
                 tasks.push(scope.spawn(move || {
                     let _guard = rt.enter();
                     let answer = self.call_peer(
                         n,
                         "maild.peer.consent",
-                        json!({"kind":"group","group":b.group,"people":people}),
+                        json!({"kind":"group","group":b.group,"people":people,"joining":joining}),
                     );
                     let yes = match answer {
                         Ok(v) => v["yes"] == true,
@@ -869,7 +880,8 @@ impl Home {
                     return Ok(json!({"error":"home"}));
                 }
                 let ps: Vec<Person> = serde_json::from_value(b["people"].clone())?;
-                Ok(json!({"yes":self.consent(local,&ps)?}))
+                let joining = b.get("joining").map(Vec::<&str>::deserialize).transpose()?;
+                Ok(json!({"yes":self.consent(local,&ps,joining.as_deref())?}))
             }
             "maild.peer.group" | "maild.peer.list" => self.list_call(cmd, b, &g, caller, local),
             _ => Ok(json!({"error":"update"})),

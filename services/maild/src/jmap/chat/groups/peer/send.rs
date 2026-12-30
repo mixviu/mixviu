@@ -2,6 +2,12 @@
 
 use super::*;
 
+pub(in crate::jmap::chat::groups) enum Lookup {
+    Pair,
+    LivePair,
+    Group,
+}
+
 fn line_answer(reply: &Value, key: &str) -> Option<(&'static str, &'static str)> {
     let copies = reply["to"].as_array()?;
     if reply["revision"] != 0 || copies.len() != 1 || copies[0]["key"] != key {
@@ -11,6 +17,7 @@ fn line_answer(reply: &Value, key: &str) -> Option<(&'static str, &'static str)>
         ("filed", "ok") => Some(("filed", "ok")),
         ("gone", "gone") => Some(("gone", "gone")),
         ("dropped", "tooLarge") => Some(("dropped", "tooLarge")),
+        ("dropped", "unavailable") => Some(("dropped", "unavailable")),
         ("later", reason) => [
             "later",
             "notAllowed",
@@ -241,6 +248,9 @@ impl Home {
                 if command == "maild.peer.line" && root.join("delay-line").exists() {
                     tokio::time::sleep(Duration::from_millis(800)).await;
                 }
+                if command == "maild.peer.person" {
+                    hold_once("person-before-rule");
+                }
             }
             let rule = self.rule();
             if rule.unreadable {
@@ -286,15 +296,19 @@ impl Home {
         &self,
         sender: &Member,
         address: &str,
-        group: bool,
+        lookup: Lookup,
     ) -> Result<Person> {
+        if !sender.access.is_open() {
+            return Err(Refusal::Recipient.into());
+        }
         let rule = self.rule();
         let node = rule.node(domain(address)).ok_or(Refusal::Recipient)?;
         let known = {
             let db = self.conn()?;
             db.prepare_cached(
                 "SELECT full_key,name FROM chat_people WHERE address=?1
-                AND last_answer IS NOT 'gone' ORDER BY answered_at DESC",
+                AND last_answer IS NOT 'gone' AND last_answer IS NOT 'unavailable'
+                ORDER BY answered_at DESC",
             )?
             .query_map([address], |r| {
                 Ok(Person {
@@ -305,7 +319,9 @@ impl Home {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?
         };
-        for p in known {
+        let mut prior = None;
+        let group = matches!(lookup, Lookup::Group);
+        for p in known.into_iter().filter(|_| !group) {
             if self.store.read_chat(sender.account, |db| {
                 db.query_row(
                     "SELECT EXISTS(SELECT 1 FROM mail_chats WHERE peer_key=?1)",
@@ -326,7 +342,11 @@ impl Home {
                     )
                     .into());
                 }
-                return Ok(p);
+                if matches!(lookup, Lookup::Pair) {
+                    return Ok(p);
+                }
+                prior = Some(p);
+                break;
             }
         }
         if rule.unreadable {
@@ -335,29 +355,36 @@ impl Home {
         if !self.policy(&sender.address, address)? {
             return Err(Refusal::Peer("notAllowed".into(), node.into()).into());
         }
-        if sender.locked
-            || !crate::submission_guard::recipients_allowed(
-                sender.allowed.as_deref(),
-                &[address.to_owned()],
-            )?
-        {
+        if !crate::submission_guard::recipients_allowed(
+            sender.allowed.as_deref(),
+            &[address.to_owned()],
+        )? {
             return Err(Refusal::Recipient.into());
         }
         let mut from = Person::from(sender);
         from.key = full_key(&sender.key, &sender.address);
-        let reply = self
-            .call_peer(
-                node,
-                "maild.peer.person",
-                json!({"address":address,"from":from,"kind":if group{"group"}else{"pair"}}),
-            )
-            .map_err(|code| {
-                if code == "unavailable" {
-                    Refusal::Recipient
-                } else {
-                    Refusal::Peer(code.into(), node.into())
+        let reply = match self.call_peer(
+            node,
+            "maild.peer.person",
+            json!({"address":address,"from":from,"kind":if group{"group"}else{"pair"}}),
+        ) {
+            Ok(reply) => reply,
+            Err("unavailable") => {
+                if let Some(p) = prior {
+                    self.conn()?.execute(
+                        "UPDATE chat_people SET last_answer='unavailable'
+                         WHERE full_key=?1 AND last_answer IS NOT 'gone'",
+                        [&p.key],
+                    )?;
                 }
-            })?;
+                return Err(Refusal::Recipient.into());
+            }
+            Err(code) => {
+                return prior
+                    .filter(|_| code != "removed")
+                    .ok_or_else(|| Refusal::Peer(code.into(), node.into()).into());
+            }
+        };
         let p = Person {
             key: reply["key"].as_str().ok_or(Refusal::Recipient)?.into(),
             email: if group {
@@ -435,7 +462,9 @@ impl Home {
         }
         email::header_value(&topic).map_err(|_| Refusal::Recipient)?;
         let line = line.to_string();
-        let sender = member(&*self.conn()?, "id", account)?.ok_or(Refusal::Recipient)?;
+        let sender = member(&*self.conn()?, "id", account)?
+            .filter(|m| m.access != ChatAccess::Off)
+            .ok_or(Refusal::Recipient)?;
         // Between machines a chat has mailbox addresses only. Never fall back to
         // the mailbox when the line asked to go out from an alias.
         if from.is_some_and(|from| !address_spellings(&from).contains(&sender.address)) {
@@ -457,7 +486,7 @@ impl Home {
                 name,
             }
         } else {
-            self.find_person(&sender, &address, false)?
+            self.find_person(&sender, &address, Lookup::Pair)?
         };
         let _lane = self.store.groups.lane(account);
         if let Some((id, old)) = self.prior(account, &line)? {
@@ -583,7 +612,7 @@ impl Home {
         } else if node.is_none() {
             // The setting names another mail suffix, not another neighbour.
             Some(("later", "later"))
-        } else if sender.as_ref().is_some_and(|s| s.locked) {
+        } else if sender.as_ref().is_some_and(|s| !s.access.is_open()) {
             Some(("later", "locked"))
         } else if !self.policy(&actor.email, key)?
             || !crate::submission_guard::recipients_allowed(
@@ -630,16 +659,8 @@ impl Home {
                 Err(code) => ("later", *code),
             }
         };
-        if reply.is_ok()
-            && matches!(
-                (state, reason),
-                ("gone", "gone") | ("later", "notAllowed") | ("filed", "ok")
-            )
-        {
-            self.conn()?.execute(
-                "UPDATE chat_people SET last_answer=?2 WHERE full_key=?1 AND last_answer IS NOT 'gone'",
-                params![key, if state == "filed" { None } else { Some(reason) }],
-            )?;
+        if reply.is_ok() {
+            self.record_person_answer(key, state, reason)?;
         }
         let waiting = !matches!(state, "filed" | "dropped" | "gone");
         self.store.with_mail_tx(account,false,&set,|tx|{
@@ -657,5 +678,27 @@ impl Home {
         })?;
         checkpoint("settled");
         Ok((waiting, state == "filed"))
+    }
+
+    pub(in crate::jmap::chat::groups::peer) fn record_person_answer(
+        &self,
+        key: &str,
+        state: &str,
+        reason: &str,
+    ) -> Result<()> {
+        if matches!(
+                (state, reason),
+                ("gone", "gone")
+                    | ("later", "notAllowed")
+                    | ("filed", "ok")
+                    | ("dropped", "unavailable")
+            )
+        {
+            self.conn()?.execute(
+                "UPDATE chat_people SET last_answer=?2 WHERE full_key=?1 AND last_answer IS NOT 'gone'",
+                params![key, if state == "filed" { None } else { Some(reason) }],
+            )?;
+        }
+        Ok(())
     }
 }

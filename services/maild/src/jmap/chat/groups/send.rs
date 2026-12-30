@@ -46,7 +46,7 @@ pub(in crate::jmap::chat) async fn create(
         Ok(Ok(answer)) => answer.map(Ok),
         Ok(Err(e)) => {
             if e.downcast_ref::<Refusal>()
-                .is_some_and(|r| matches!(r, Refusal::Recipient))
+                .is_some_and(|r| matches!(r, Refusal::Recipient | Refusal::ChatDisabled))
             {
                 tokio::time::sleep_until(deadline).await;
             }

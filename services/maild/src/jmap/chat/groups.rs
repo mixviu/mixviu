@@ -177,7 +177,12 @@ impl Policy {
     }
 }
 
-fn check_set(policy: &Policy, db: &Connection, people: &[Person]) -> Result<()> {
+fn check_set(
+    policy: &Policy,
+    db: &Connection,
+    people: &[Person],
+    requester: Option<&str>,
+) -> Result<()> {
     if people.len() > LIMIT {
         return Err(Refusal::Full.into());
     }
@@ -190,16 +195,18 @@ fn check_set(policy: &Policy, db: &Connection, people: &[Person]) -> Result<()> 
     }
     for (i, a) in members.iter().enumerate() {
         for (j, b) in members.iter().enumerate() {
-            if i != j
-                && !admitted_for_groups(
+            if i != j {
+                let access = pair_access(
                     a,
                     &b.address,
                     Some(b),
                     policy.get(&a.address)?,
                     policy.get(&b.address)?,
-                )?
-            {
-                return Err(Refusal::Recipient.into());
+                )?;
+                if access == Some(ChatAccess::Off) && requester != Some(a.key.as_str()) {
+                    return Err(Refusal::Recipient.into());
+                }
+                require_recipient(access)?;
             }
         }
     }
@@ -364,7 +371,7 @@ impl Home {
             }
         }
         let sender = member(&tx, "chat_key", &actor.key)?
-            .filter(|m| !m.locked)
+            .filter(|m| m.access.is_open())
             .ok_or(Refusal::Recipient)?;
         if start {
             people.push(Person::from(&sender))
@@ -372,7 +379,7 @@ impl Home {
         match change {
             Some(Change::Start(add) | Change::Add(add)) => {
                 people.extend_from_slice(add);
-                check_set(&policy, &tx, &people)?;
+                check_set(&policy, &tx, &people, Some(&actor.key))?;
             }
             other => {
                 if policy.get(&sender.address)?.is_empty() {

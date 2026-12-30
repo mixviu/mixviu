@@ -204,6 +204,15 @@ impl Home {
         if let Some(code) = note {
             return Ok(answer("dropped", &code, &old));
         }
+        match member(&*self.conn()?, "id", account)?.filter(|m| m.key == target.key) {
+            Some(m) if m.access == ChatAccess::Off => {
+                self.note(key, "unavailable");
+                return Ok(answer("dropped", "unavailable", &old));
+            }
+            Some(m) if m.access == ChatAccess::Locked => return Ok(answer("later", "locked", &old)),
+            Some(m) if m == target => {}
+            _ => return Ok(answer("later", "changed", &old)),
+        }
         if local == g.node() {
             heard(&mut *self.conn()?, g, &at, caller)?;
             self.sync_work()
@@ -222,7 +231,7 @@ impl Home {
             && !s.covers.contains(&at)
             && (s.at.revision < at.revision || s.at.revision == at.revision && s.at.tag != at.tag)
         {
-            if !allowed || target.locked {
+            if !allowed {
                 return Ok(answer("later", "notAllowed", &s.at));
             }
             let seated = s.seats_sender(&wire.from, s.at.revision);
@@ -266,7 +275,7 @@ impl Home {
             self.note(key, reason);
             return Ok(answer("dropped", reason, &s.at));
         }
-        if !allowed || target.locked {
+        if !allowed {
             return Ok(answer("later", "notAllowed", &s.at));
         }
         if changed {
@@ -383,7 +392,7 @@ impl Home {
                 .map_err(sql)
             })?;
             let mut b = json!({"kind":"group","chat":id,"group":g,"to":[key],"line":{"from":actor,"id":line,"text":text,"topic":"","time":time},"at":{"revision":rev,"tag":tag},"change":changed});
-            if m.locked {
+            if !m.access.is_open() {
                 json!({"state":"later","reason":"locked"})
             } else if self.rule().unreadable {
                 json!({"state":"later","reason":"later"})
@@ -422,6 +431,9 @@ impl Home {
         }
         let state = result["state"].as_str().unwrap_or("later");
         let code = result["reason"].as_str().unwrap_or("later");
+        if n != local && result["at"].is_object() {
+            self.record_person_answer(key, state, code)?;
+        }
         self.store.with_mail_tx(account,false,&set,|tx|{
      let db=tx.tx();
      if db.execute("UPDATE mail_chat_attempts SET reason=?5,flight=NULL WHERE chat_id=?1 AND seq=?2 AND member_key=?3 AND flight=?4",params![id,seq,key,flight,code]).map_err(sql)?==0{return Ok(())}

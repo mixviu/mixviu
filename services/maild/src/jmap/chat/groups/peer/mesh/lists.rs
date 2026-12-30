@@ -962,6 +962,13 @@ impl Home {
             return Ok(());
         }
         let account = m.account;
+        let _lane = self.store.groups.lane(account);
+        if member(&*self.conn()?, "id", account)?
+            .is_none_or(|current| current.key != m.key || current.access == ChatAccess::Off)
+        {
+            self.store.group_changed(account, id);
+            return Ok(());
+        }
         if self.store.read_chat(account, |db| {
             db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM mail_chat_dividers WHERE chat_id=?1 AND tag=?2)",
@@ -1003,6 +1010,7 @@ impl Home {
      db.execute("INSERT INTO mail_chat_dividers VALUES(?1,?2,?3)",params![id,e.at.tag,seq]).map_err(sql)?;
      Ok(())
    })?;
+        drop(_lane);
         checkpoint("mesh-divider");
         self.store.group_changed(account, id);
         Ok(())

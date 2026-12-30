@@ -233,10 +233,13 @@ pub async fn session(State(state): State<Arc<AppState>>, headers: HeaderMap) -> 
         .await
         .unwrap_or(false);
     let mut session = session_document(account_id, account.email, base_url, may_send_chat);
-    if people && let Some(own) = session.accounts.get_mut(&account_id.to_string()) {
-        own.account_capabilities
-            .get_mut(chat::PROPERTY)
-            .expect("account chat capability")["people"] = serde_json::json!(true);
+    if people
+        && let Some(capability) = session
+            .accounts
+            .get_mut(&account_id.to_string())
+            .and_then(|own| own.account_capabilities.get_mut(chat::PROPERTY))
+    {
+        capability["people"] = serde_json::json!(true);
     }
     // Live advice like the sending policy, so not in the state token either.
     if let Some(files) = state.mailstore.files()
@@ -250,23 +253,27 @@ pub async fn session(State(state): State<Arc<AppState>>, headers: HeaderMap) -> 
     Json(session).into_response()
 }
 
-async fn session_chat_permission(state: &AppState, account: &db::account::Account) -> bool {
-    if account.password.starts_with('!') {
-        return false;
+async fn session_chat_permission(state: &AppState, account: &db::account::Account) -> Option<bool> {
+    match chat::ChatAccess::for_mailbox(account.password.starts_with('!'), account.chat) {
+        chat::ChatAccess::Off => return None,
+        chat::ChatAccess::Locked => return Some(false),
+        chat::ChatAccess::Open => {}
     }
-    chat::may_send(&state.domains_runtime, &account.email)
-        .await
-        .unwrap_or_else(|error| {
-            tracing::warn!(account = account.id, %error, "chat session permission unavailable");
-            false
-        })
+    Some(
+        chat::may_send(&state.domains_runtime, &account.email)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(account = account.id, %error, "chat session permission unavailable");
+                false
+            }),
+    )
 }
 
 fn session_document(
     account_id: i32,
     username: String,
     base_url: &str,
-    may_send_chat: bool,
+    may_send_chat: Option<bool>,
 ) -> Session {
     session_document_at(
         account_id,
@@ -281,7 +288,7 @@ fn session_document_at(
     account_id: i32,
     username: String,
     base_url: &str,
-    may_send_chat: bool,
+    may_send_chat: Option<bool>,
     now: i64,
 ) -> Session {
     let acct = account_id.to_string();
@@ -304,7 +311,9 @@ fn session_document_at(
     capabilities.insert(CAPABILITY_CONTACTS.into(), serde_json::json!({}));
     capabilities.insert(CAPABILITY_PIM.into(), serde_json::json!({}));
     capabilities.insert(CAPABILITY_MIME_LIMITS.into(), serde_json::json!({}));
-    capabilities.insert(chat::PROPERTY.into(), serde_json::json!({"version":1}));
+    if may_send_chat.is_some() {
+        capabilities.insert(chat::PROPERTY.into(), serde_json::json!({"version":1}));
+    }
 
     let mut account_caps = HashMap::new();
     account_caps.insert(
@@ -351,7 +360,9 @@ fn session_document_at(
         }),
     );
     account_caps.insert(CAPABILITY_MIME_LIMITS.into(), serde_json::json!({}));
-    account_caps.insert(chat::PROPERTY.into(), serde_json::json!({"maySend":false}));
+    if may_send_chat.is_some() {
+        account_caps.insert(chat::PROPERTY.into(), serde_json::json!({"maySend":false}));
+    }
 
     let mut accounts = HashMap::new();
     accounts.insert(
@@ -373,14 +384,16 @@ fn session_document_at(
     // Sending policy is live advice on the session resource. API replies
     // use the same state token without consulting domain settings.
     let state_val = session_state(&username, &accounts, &capabilities);
-    accounts
-        .get_mut(&acct)
-        .expect("the session account was inserted above")
-        .account_capabilities
-        .insert(
-            chat::PROPERTY.into(),
-            serde_json::json!({"maySend":may_send_chat,"groupMembers":chat::GROUP_MEMBERS}),
-        );
+    if let Some(may_send_chat) = may_send_chat {
+        accounts
+            .get_mut(&acct)
+            .expect("the session account was inserted above")
+            .account_capabilities
+            .insert(
+                chat::PROPERTY.into(),
+                serde_json::json!({"maySend":may_send_chat,"groupMembers":chat::GROUP_MEMBERS}),
+            );
+    }
 
     Session {
         capabilities,
@@ -407,14 +420,14 @@ fn future_release_session_state_is_stable_within_utc_day() {
         1,
         "alice@example.com".into(),
         "https://example.com",
-        false,
+        Some(false),
         now,
     );
     let second = session_document_at(
         1,
         "alice@example.com".into(),
         "https://example.com",
-        false,
+        Some(false),
         now + 1,
     );
     assert_eq!(first.state, second.state);
@@ -481,7 +494,13 @@ pub async fn api(
         Ok(Some(account)) => account,
         _ => return (StatusCode::INTERNAL_SERVER_ERROR, "account lookup failed").into_response(),
     };
-    let session_state = session_document(account_id, account.email, &state.base_url, false).state;
+    let session_state = session_document(
+        account_id,
+        account.email,
+        &state.base_url,
+        account.chat.then_some(false),
+    )
+    .state;
 
     let mut responses = Vec::new();
     let report_mime_limits = request
@@ -510,7 +529,7 @@ pub async fn api(
             continue;
         }
 
-        let result = match chat_capability(method, &resolved_args, using_chat) {
+        let result = match chat_capability(method, &resolved_args, account.chat, using_chat) {
             Ok(()) => {
                 mutation::call(&state, account_id, method, resolved_args, &mut created_ids).await
             }
@@ -615,8 +634,9 @@ fn chat_capability(
     method: &str,
     args: &serde_json::Value,
     enabled: bool,
+    requested: bool,
 ) -> Result<(), JmapMethodError> {
-    if enabled {
+    if enabled && requested {
         return Ok(());
     }
     if method.starts_with("Chat/") {
@@ -635,7 +655,14 @@ fn chat_capability(
     if argument && matches!(method, "Email/query" | "Mailbox/get" | "Email/set") {
         return Err(JmapMethodError {
             error_type: "invalidArguments".into(),
-            description: Some("Include the chat capability in using.".into()),
+            description: Some(
+                if enabled {
+                    "Include the chat capability in using."
+                } else {
+                    "Chat is turned off for this mailbox."
+                }
+                .into(),
+            ),
         });
     }
     Ok(())

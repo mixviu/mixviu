@@ -336,6 +336,7 @@ pub(crate) enum Refusal {
     RemoteFiles,
     Peer(String, String),
     Recipient,
+    ChatDisabled,
     Discarded,
     OlderLine,
     DifferentText,
@@ -359,6 +360,7 @@ impl std::fmt::Display for Refusal {
             Self::RemoteFiles => "remoteFiles",
             Self::Peer(code, _) => code,
             Self::Recipient => "Chat is unavailable for this recipient. Write an email instead.",
+            Self::ChatDisabled => "This mailbox has chat turned off. Email still reaches it.",
             Self::Discarded => "This line was discarded.",
             Self::OlderLine => "Only your newest line can be retried.",
             Self::DifferentText => "This lineId is already used with different text.",
@@ -390,6 +392,8 @@ pub(crate) enum LineState {
     Waiting,
     Delivered,
     Failed,
+    #[serde(rename = "failed")]
+    ChatDisabled,
 }
 
 impl LineState {
@@ -398,6 +402,7 @@ impl LineState {
             Self::Waiting => "waiting",
             Self::Delivered => "delivered",
             Self::Failed => "failed",
+            Self::ChatDisabled => "chatDisabled",
         }
     }
 }
@@ -408,6 +413,7 @@ impl rusqlite::types::FromSql for LineState {
             "waiting" => Ok(Self::Waiting),
             "delivered" => Ok(Self::Delivered),
             "failed" => Ok(Self::Failed),
+            "chatDisabled" => Ok(Self::ChatDisabled),
             _ => Err(rusqlite::types::FromSqlError::Other(
                 "invalid chat line state".into(),
             )),
@@ -987,7 +993,7 @@ impl SqliteMailStore {
     ) -> Result<()> {
         line.state = self.with_mail_tx(account, false, &account_id_to_setid(account), |tx| {
             tx.tx().query_row(
-                "UPDATE mail_chat_lines SET state=CASE WHEN state='delivered' THEN state ELSE ?3 END
+                "UPDATE mail_chat_lines SET state=CASE WHEN state IN ('delivered','chatDisabled') THEN state ELSE ?3 END
                  WHERE chat_id=?1 AND seq=?2 AND mine=1 RETURNING state",
                 params![line.chat_id, line.seq, state.as_str()],
                 |row| row.get(0),

@@ -73,6 +73,61 @@ fn quota(node: &Node, bytes: i64) -> Result<()> {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "two loopback brokers"]
+async fn receipt_wins_when_chat_is_switched_off_during_filing() -> Result<()> {
+    let (mut a, b, _root) = pair().await?;
+    let line = packet(&key(&a, A)?, A, &key(&b, B)?);
+    a.mail.stop();
+    let peer = a.connect("maild").await?;
+    let client = peer.client();
+    let target = format!("maild.{}", a.other);
+    let set_chat = |enabled| {
+        b.db().execute(
+            "UPDATE accounts SET chat=?1 WHERE email=?2",
+            params![enabled, B],
+        )
+    };
+    fs::write(b.root.join("filing"), "")?;
+    let (first, second) = tokio::join!(client.call(&target, LINE, line.clone()), async {
+        let filing = held(&b, "filing").await?;
+        assert_eq!(set_chat(false)?, 1);
+        fs::write(b.root.join("size"), "")?;
+        let (reply, released) = tokio::join!(client.call(&target, LINE, line.clone()), async {
+            let retry = held(&b, "size").await;
+            fs::remove_file(filing)?;
+            fs::remove_file(retry?)?;
+            Ok::<_, anyhow::Error>(())
+        });
+        released?;
+        reply
+    });
+    assert_eq!(first?["to"][0]["state"], "filed");
+    assert_eq!(second?["to"][0]["state"], "filed");
+    assert_eq!(set_chat(true)?, 1);
+    assert_eq!(lines_at(&b, "b", &line["chat"]).await?, 1);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "two loopback brokers"]
+async fn known_peer_lookup_refuses_a_neighbour_removed_during_the_call() -> Result<()> {
+    let (a, _b, _root) = pair().await?;
+    a.send("a", &start(B, "known peer")).await?;
+    fs::write(a.root.join("person-before-rule"), "")?;
+    let (lookup, removed) = tokio::join!(a.api("a", "Chat/lookup", json!({"to":B})), async {
+        let marker = held(&a, "person-before-rule").await?;
+        let removed = a.neighbours(json!([])).await;
+        fs::remove_file(marker)?;
+        removed
+    },);
+    removed?;
+    let lookup = lookup?;
+    assert_eq!(lookup["available"], false);
+    assert_eq!(lookup["reason"], json!({"code":"removed","node":"beta"}));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "two loopback brokers"]
 async fn receipt_wins_over_a_smaller_quota_on_retry() -> Result<()> {
     let (a, b, _root) = pair().await?;
     fs::write(b.root.join("filing"), "")?;
