@@ -278,7 +278,8 @@ impl Launch {
 
     fn working(self, step: &Step<'_>) -> Result<Box<dyn Session>> {
         step.check()?;
-        let process = Process::spawn(&mut self.launch_command(false), true)?;
+        let mut process = Process::spawn(&mut self.launch_command(false), true)?;
+        process.routed = self.route.is_some();
         SftpSession::connect(process, self.identity, step)
             .map(|session| Box::new(session) as Box<dyn Session>)
     }
@@ -401,6 +402,7 @@ impl Provider for SftpProvider {
             .env(SOCKET, &listener.path);
         step.check()?;
         let mut process = Process::spawn(&mut command, false)?;
+        process.routed = launch.route.is_some();
         match listener.challenge(&mut process, &launch, step) {
             Ok(Some((stream, checked))) => {
                 let challenge = TrustChallenge::HostKey(checked.identity.clone());
@@ -483,7 +485,19 @@ fn field<'a>(text: &'a str, name: &'a str) -> Option<&'a str> {
 }
 
 pub(super) fn failure(process: &Process) -> ProviderError {
-    diagnostic_failure(process.diagnostics())
+    launch_failure(process.diagnostics(), process.routed)
+}
+
+/// OpenSSH does not pass our log level on to the `ssh` of a jump host, which
+/// prints the banner of its server on the same stderr. That server can spell
+/// any line, so only a direct launch can say that a key changed or is revoked.
+fn launch_failure(bytes: &[u8], routed: bool) -> ProviderError {
+    match diagnostic_failure(bytes) {
+        ProviderError::TrustChanged | ProviderError::TrustRevoked if routed => {
+            ProviderError::Disconnected
+        }
+        error => error,
+    }
 }
 
 const HOST_KEY_BORDER: &str = "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@";
@@ -945,7 +959,14 @@ mod tests {
                 ProviderError::Disconnected,
             ),
         ] {
-            assert_eq!(diagnostic_failure(text.as_bytes()), expected);
+            assert_eq!(launch_failure(text.as_bytes(), false), expected);
+        }
+        for (text, expected) in [
+            (&changed[..], ProviderError::Disconnected),
+            (&revoked[..], ProviderError::Disconnected),
+            (denied, ProviderError::AuthFailed),
+        ] {
+            assert_eq!(launch_failure(text.as_bytes(), true), expected);
         }
         for text in [&changed[..], &revoked[..], denied] {
             let stderr = format!("Received disconnect from example.org: closed\n{text}");

@@ -48,7 +48,9 @@ OpenSSH handles `Match exec`, `Include`, `KnownHostsCommand` and `SendEnv` as it
 Key-file profiles select one `IdentityFile`. Agent profiles use agent keys
 and refuse profiles that also load identity files. ProxyJump profiles must
 resolve to safe OpenSSH jump settings. An unknown jump peer needs separate
-enrolment outside remoted. OpenSSH's versioned POSIX rename extension
+enrolment outside remoted. Through a jump host, a changed or revoked key of
+the target is reported as `DISCONNECTED`: the jump server's banner reaches the
+same error output, so its text proves nothing about the key. OpenSSH's versioned POSIX rename extension
 enables atomic replacement. Plain rename is available without a verified
 no-clobber guarantee.
 
