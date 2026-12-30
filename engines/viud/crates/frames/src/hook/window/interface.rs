@@ -142,13 +142,11 @@ pub fn drain_lifecycle(_loop: &mut Loop) {
             continue;
         }
         if let WindowLifecycleEvent::Activate(window, ActivationOrigin::Map) = &item {
-            if decor::window::focus_policy().follows
-                && world::comp::initial_map_is_live(
-                    &_loop.inner.comp,
-                    &_loop.inner.space_state().state,
-                    window,
-                )
-                && grant_map_focus(_loop, window)
+            if world::comp::initial_map_is_live(
+                &_loop.inner.comp,
+                &_loop.inner.space_state().state,
+                window,
+            ) && grant_map_focus(_loop, window)
             {
                 processed = true;
             }
