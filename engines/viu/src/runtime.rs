@@ -891,7 +891,13 @@ enum Outgoing {
     #[cfg(test)]
     Checkpoint(tokio::sync::oneshot::Sender<()>),
     Fire(String, String, Value),
-    SceneInput(String, String, Value, &'static str, Option<(String, String)>),
+    SceneInput(
+        String,
+        String,
+        Value,
+        &'static str,
+        Option<(String, String)>,
+    ),
     Register(String, String),
     #[cfg(test)]
     Mode(String, String, String),
@@ -900,14 +906,26 @@ enum Outgoing {
 }
 
 // Classify at the event's egui pass, before the Bus task drains the channel.
-fn scene_input(ctx: &egui::Context, to: &str, command: &str, body: Value, panel: (&str, &str)) -> Outgoing {
+fn scene_input(
+    ctx: &egui::Context,
+    to: &str,
+    command: &str,
+    body: Value,
+    panel: (&str, &str),
+) -> Outgoing {
     let input =
         if toolkit::drive::input_request(ctx).is_some() || toolkit::layer::other_seat_input(ctx) {
             "bus"
         } else {
             "physical"
         };
-    Outgoing::SceneInput(to.into(), command.into(), body, input, Some((panel.0.into(), panel.1.into())))
+    Outgoing::SceneInput(
+        to.into(),
+        command.into(),
+        body,
+        input,
+        Some((panel.0.into(), panel.1.into())),
+    )
 }
 
 #[test]
@@ -932,7 +950,10 @@ fn scene_input_follows_the_pass_that_clicked_the_button() {
     }
     assert!(clicked);
     let event = scene_input(&ctx, "scene", "choose", json!({}), ("out", "top"));
-    assert!(matches!(event, Outgoing::SceneInput(_, _, _, "physical", _)));
+    assert!(matches!(
+        event,
+        Outgoing::SceneInput(_, _, _, "physical", _)
+    ));
 }
 
 struct Program {
@@ -1547,7 +1568,13 @@ impl LayerProgram for Program {
             }
             if let Some((to, command, mut body)) = view::event_of(&message) {
                 stamp_output(&mut body, &self.state.lock().unwrap(), &output);
-                let _ = self.send.send(scene_input(ui.ctx(), to, command, body, (&output, &self.edge)));
+                let _ = self.send.send(scene_input(
+                    ui.ctx(),
+                    to,
+                    command,
+                    body,
+                    (&output, &self.edge),
+                ));
             }
             if matches!(message, SceneMessage::EscapeEdge) {
                 let close = self
@@ -1957,23 +1984,42 @@ fn launch_refused(error: &str, hint: &str) -> (u8, Value) {
 impl LaunchEvents {
     fn note(&mut self, citizen: &str, input: &str, panel: Option<(String, String)>, now: Instant) {
         if let Some((output, edge)) = panel.filter(|_| input == "physical") {
-            self.0.retain(|_, (at, _, _)| now.duration_since(*at) <= LAUNCH_EVENT_AGE);
+            self.0
+                .retain(|_, (at, _, _)| now.duration_since(*at) <= LAUNCH_EVENT_AGE);
             self.0.insert(citizen.into(), (now, output, edge));
         } else {
             self.0.remove(citizen);
         }
     }
 
-    fn take(&mut self, command: &bus::IncomingCommand, args: &Value, now: Instant) -> Result<Value, (u8, Value)> {
+    fn take(
+        &mut self,
+        command: &bus::IncomingCommand,
+        args: &Value,
+        now: Instant,
+    ) -> Result<Value, (u8, Value)> {
         if command.header("broker_origin") != Some("local") {
-            return Err(launch_refused("FORBIDDEN", "Ask from the local scene behaviour."));
+            return Err(launch_refused(
+                "FORBIDDEN",
+                "Ask from the local scene behaviour.",
+            ));
         }
         if !args.as_object().is_some_and(|object| object.is_empty()) {
-            return Err(launch_refused("ARGUMENT", "Send an empty object. The host supplies the panel identity."));
+            return Err(launch_refused(
+                "ARGUMENT",
+                "Send an empty object. The host supplies the panel identity.",
+            ));
         }
-        let (_, output, edge) = self.0.remove(&command.from)
+        let (_, output, edge) = self
+            .0
+            .remove(&command.from)
             .filter(|(at, _, _)| now.duration_since(*at) <= LAUNCH_EVENT_AGE)
-            .ok_or_else(|| launch_refused("NO_LAUNCH_EVENT", "Ask once within three seconds of a physical edge event for this scene."))?;
+            .ok_or_else(|| {
+                launch_refused(
+                    "NO_LAUNCH_EVENT",
+                    "Ask once within three seconds of a physical edge event for this scene.",
+                )
+            })?;
         Ok(panel_identity(&output, &edge, command.generation))
     }
 }
@@ -1997,16 +2043,36 @@ fn launch_token_requires_an_unused_local_physical_edge_event_for_the_citizen() {
     request.from = "scene-launcher".into();
     assert!(events.take(&request, &request.args, now).is_err());
     request.from = "scene-topbar".into();
-    request.headers.insert("broker_origin".into(), "mesh".into());
+    request
+        .headers
+        .insert("broker_origin".into(), "mesh".into());
     assert!(events.take(&request, &request.args, now).is_err());
-    request.headers.insert("broker_origin".into(), "local".into());
+    request
+        .headers
+        .insert("broker_origin".into(), "local".into());
     assert!(events.take(&request, &json!({"edge":"left"}), now).is_err());
-    assert_eq!(events.take(&request, &request.args, now + LAUNCH_EVENT_AGE).unwrap(),
-        json!({"output":"DP-1","edge":"top","surface":"viu-panel-top","generation":7}));
-    assert!(events.take(&request, &request.args, now + LAUNCH_EVENT_AGE).is_err());
+    assert_eq!(
+        events
+            .take(&request, &request.args, now + LAUNCH_EVENT_AGE)
+            .unwrap(),
+        json!({"output":"DP-1","edge":"top","surface":"viu-panel-top","generation":7})
+    );
+    assert!(
+        events
+            .take(&request, &request.args, now + LAUNCH_EVENT_AGE)
+            .is_err()
+    );
 
     events.note("scene-topbar", "physical", panel(), now);
-    assert!(events.take(&request, &request.args, now + LAUNCH_EVENT_AGE + Duration::from_nanos(1)).is_err());
+    assert!(
+        events
+            .take(
+                &request,
+                &request.args,
+                now + LAUNCH_EVENT_AGE + Duration::from_nanos(1)
+            )
+            .is_err()
+    );
     events.note("scene-topbar", "physical", panel(), now);
     events.note("scene-topbar", "bus", panel(), now);
     assert!(events.take(&request, &request.args, now).is_err());
@@ -2015,10 +2081,30 @@ fn launch_token_requires_an_unused_local_physical_edge_event_for_the_citizen() {
     assert!(events.take(&request, &request.args, now).is_err());
 }
 
-async fn request_launch_token(client: &bus::SupervisedClient, comp: &str, identity: Value) -> (u8, Value) {
-    match tokio::time::timeout(Duration::from_secs(1), client.call_with_headers_raw(comp, "comp.launch.token", &BTreeMap::new(), &identity.to_string())).await {
-        Ok(Ok((rc, body, _))) => (rc, serde_json::from_str(&body).unwrap_or_else(|_| json!({"message":body}))),
-        _ => launch_refused("COMPOSITOR_UNAVAILABLE", "Launch without a token while the compositor is unavailable."),
+async fn request_launch_token(
+    client: &bus::SupervisedClient,
+    comp: &str,
+    identity: Value,
+) -> (u8, Value) {
+    match tokio::time::timeout(
+        Duration::from_secs(1),
+        client.call_with_headers_raw(
+            comp,
+            "comp.launch.token",
+            &BTreeMap::new(),
+            &identity.to_string(),
+        ),
+    )
+    .await
+    {
+        Ok(Ok((rc, body, _))) => (
+            rc,
+            serde_json::from_str(&body).unwrap_or_else(|_| json!({"message":body})),
+        ),
+        _ => launch_refused(
+            "COMPOSITOR_UNAVAILABLE",
+            "Launch without a token while the compositor is unavailable.",
+        ),
     }
 }
 // Keep this projection aligned with decor::appearance::{build, theme_of} and

@@ -2259,8 +2259,12 @@ fn launch_token_routes_as_a_window_intent_and_requires_panel_identity() {
     assert_eq!(panel.generation, Some(2));
     assert!(panel.sender.is_empty() && panel.sender_connection.is_none());
     for (field, value) in [
-        ("output", Value::Null), ("edge", json!("centre")), ("surface", json!("")),
-        ("generation", Value::Null), ("seat", json!("human")), ("sender", json!("shell")),
+        ("output", Value::Null),
+        ("edge", json!("centre")),
+        ("surface", json!("")),
+        ("generation", Value::Null),
+        ("seat", json!("human")),
+        ("sender", json!("shell")),
     ] {
         let mut bad = args.clone();
         bad[field] = value;

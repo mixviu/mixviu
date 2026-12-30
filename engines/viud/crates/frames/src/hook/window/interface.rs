@@ -384,7 +384,11 @@ fn grant_launch_focus(state: &mut Loop, window: &Window) -> LaunchFocus {
     if entries.is_empty() {
         return LaunchFocus::Reject;
     }
-    let layer_focused = state.state.seat.seat.get_keyboard()
+    let layer_focused = state
+        .state
+        .seat
+        .seat
+        .get_keyboard()
         .and_then(|keyboard| keyboard.current_focus())
         .is_some_and(|surface| {
             smithay::wayland::compositor::get_role(&surface)
@@ -395,9 +399,11 @@ fn grant_launch_focus(state: &mut Loop, window: &Window) -> LaunchFocus {
         || seat::pointer::input::hover::focus_guarded(state)
         || world::comp::latch::blocks_window_focus(state);
     let comp = &state.inner.comp;
-    let visible = window.visible(state) && window.uuid()
-        .and_then(|uuid| comp.registry.id_for_uuid(uuid))
-        .is_some_and(|id| comp.visual(id).visible);
+    let visible = window.visible(state)
+        && window
+            .uuid()
+            .and_then(|uuid| comp.registry.id_for_uuid(uuid))
+            .is_some_and(|id| comp.visual(id).visible);
     for entry in entries {
         let Some(grant) = entry.token_data.user_data.get::<ActivationGrant>() else {
             continue;
@@ -415,7 +421,9 @@ fn grant_launch_focus(state: &mut Loop, window: &Window) -> LaunchFocus {
         ) {
             LaunchFocus::Reject => continue,
             LaunchFocus::Defer => {
-                state.inner.request_activation(window.clone(), ActivationOrigin::LaunchMap);
+                state
+                    .inner
+                    .request_activation(window.clone(), ActivationOrigin::LaunchMap);
                 return LaunchFocus::Defer;
             }
             LaunchFocus::Grant => {

@@ -270,11 +270,11 @@ map_test!(placement_focus_26_other_workspace, {
 });
 
 use ::bus::native_client::NodedClient;
+use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_protocols_wlr::layer_shell::v1::client::{
     zwlr_layer_shell_v1::Layer,
     zwlr_layer_surface_v1::{KeyboardInteractivity, ZwlrLayerSurfaceV1},
 };
-use wayland_client::protocol::wl_surface::WlSurface;
 
 struct LaunchReporter {
     runtime: tokio::runtime::Runtime,
@@ -284,15 +284,34 @@ struct LaunchReporter {
 
 impl LaunchReporter {
     fn new(f: &Fixture, name: &str) -> Self {
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let client = runtime.block_on(NodedClient::connect(name, &f.bus.url)).unwrap();
-        Self { runtime, client, name: name.into() }
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let client = runtime
+            .block_on(NodedClient::connect(name, &f.bus.url))
+            .unwrap();
+        Self {
+            runtime,
+            client,
+            name: name.into(),
+        }
     }
 
     fn call(&self, verb: &str, edge: &str, extra: Value, expected: u8) -> Value {
         let mut args = json!({"output":"headless-0","edge":edge,"surface":format!("viu-panel-{edge}"),"generation":1});
-        args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
-        let (rc, body, _) = self.runtime.block_on(self.client.call_with_headers_raw(COMP, verb, &Default::default(), &args.to_string())).unwrap();
+        args.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let (rc, body, _) = self
+            .runtime
+            .block_on(self.client.call_with_headers_raw(
+                COMP,
+                verb,
+                &Default::default(),
+                &args.to_string(),
+            ))
+            .unwrap();
         assert_eq!(rc, expected, "{} {verb} {args}: {body}", self.name);
         serde_json::from_str(&body).unwrap()
     }
@@ -302,18 +321,27 @@ impl LaunchReporter {
     }
 
     fn mint(&self) -> String {
-        self.call("comp.launch.token", "bottom", json!({}), 0)["token"].as_str().unwrap().into()
+        self.call("comp.launch.token", "bottom", json!({}), 0)["token"]
+            .as_str()
+            .unwrap()
+            .into()
     }
 
     fn refused(&self, code: &str) {
         let reply = self.call("comp.launch.token", "bottom", json!({}), 10);
         assert_eq!(reply["error"], code, "{reply}");
-        assert!(reply["token"].is_null() && reply["hint"].is_string(), "{reply}");
+        assert!(
+            reply["token"].is_null() && reply["hint"].is_string(),
+            "{reply}"
+        );
     }
 }
 
 impl Fixture {
-    fn launch_panel(&mut self, mode: KeyboardInteractivity) -> (LaunchReporter, WlSurface, ZwlrLayerSurfaceV1) {
+    fn launch_panel(
+        &mut self,
+        mode: KeyboardInteractivity,
+    ) -> (LaunchReporter, WlSurface, ZwlrLayerSurfaceV1) {
         let (surface, role) = self.a.layer("viu-panel-bottom", Layer::Overlay, 0xff222222);
         role.set_keyboard_interactivity(mode);
         surface.commit();
@@ -325,7 +353,11 @@ impl Fixture {
     }
 
     fn panel_motion(&self, seat: &str, x: i32, y: i32) {
-        self.bus.call(COMP, "comp.input.pointer.move", json!({"seat":seat,"output":"headless-0","x":x,"y":y}));
+        self.bus.call(
+            COMP,
+            "comp.input.pointer.move",
+            json!({"seat":seat,"output":"headless-0","x":x,"y":y}),
+        );
     }
 
     fn launch_map(&mut self, name: &str, token: String, grant: bool) {
@@ -337,7 +369,10 @@ impl Fixture {
         let wanted = target(&self.app_row(name).unwrap());
         let until = Instant::now() + Duration::from_secs(3);
         while self.keyboard("human") != wanted {
-            assert!(Instant::now() < until, "deferred launch did not focus {name}");
+            assert!(
+                Instant::now() < until,
+                "deferred launch did not focus {name}"
+            );
             self.pump_for(20);
         }
         child.roundtrip();
@@ -384,7 +419,10 @@ map_test!(placement_focus_33_mint_refusals, {
     f.b.roundtrip();
 
     // Reuse the service name from a new connection without a fresh mode report.
-    reporter.runtime.block_on(reporter.client.register_as("retired-reporter")).unwrap();
+    reporter
+        .runtime
+        .block_on(reporter.client.register_as("retired-reporter"))
+        .unwrap();
     let replacement = LaunchReporter::new(&f, "launch-reporter");
     f.bottom_press();
     let reply = replacement.call("comp.launch.token", "bottom", json!({}), 10);
@@ -499,8 +537,16 @@ map_test!(placement_focus_35_deferred, {
 map_test!(placement_focus_36_not_visible, {
     let mut f = Fixture::new("launch-hidden", true, 30, "titlebar");
     let (reporter, _, _) = f.launch_panel(KeyboardInteractivity::None);
-    f.bus.call(COMP, "comp.workspaces.set_count", json!({"count":2,"persist":false}));
-    f.bus.call(COMP, "comp.window.expect", json!({"app_id":"launch.away","workspace":2,"placement":"floating"}));
+    f.bus.call(
+        COMP,
+        "comp.workspaces.set_count",
+        json!({"count":2,"persist":false}),
+    );
+    f.bus.call(
+        COMP,
+        "comp.window.expect",
+        json!({"app_id":"launch.away","workspace":2,"placement":"floating"}),
+    );
     f.bottom_press();
     let child = f.b.window_with_token("launch.away", reporter.mint());
     f.pump_for(80);

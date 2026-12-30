@@ -14,14 +14,25 @@ fn launch_map_decision_table() {
     let age = ACTIVATION_MAX_AGE;
     for (age, spent, visible, current, unlocked, guarded, expected) in [
         (age, false, true, true, true, false, Grant),
-        (age + Duration::from_nanos(1), false, true, true, true, false, Reject),
+        (
+            age + Duration::from_nanos(1),
+            false,
+            true,
+            true,
+            true,
+            false,
+            Reject,
+        ),
         (age, true, true, true, true, false, Reject),
         (age, false, false, true, true, false, Reject),
         (age, false, true, false, true, true, Reject),
         (age, false, true, true, false, true, Reject),
         (age, false, true, true, true, true, Defer),
     ] {
-        assert_eq!(launch_focus(age, spent, visible, current, unlocked, guarded), expected);
+        assert_eq!(
+            launch_focus(age, spent, visible, current, unlocked, guarded),
+            expected
+        );
     }
 }
 use comp_model::snapshot::RectSnapshot;

@@ -308,7 +308,16 @@ impl Pattern {
         Self::from_connection(self.conn.clone(), name, false, false, (200, 160))
     }
     pub fn window_with_token(&self, name: &str, token: String) -> Self {
-        Self::from_connection_requests(self.conn.clone(), name, false, false, (200, 160), &[], false, Some(token))
+        Self::from_connection_requests(
+            self.conn.clone(),
+            name,
+            false,
+            false,
+            (200, 160),
+            &[],
+            false,
+            Some(token),
+        )
     }
     pub fn hide_cursor(&mut self) {
         let (serial, pointer) = self.state.last_enter.clone().expect("cursor enter");

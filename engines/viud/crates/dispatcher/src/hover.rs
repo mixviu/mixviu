@@ -89,7 +89,10 @@ impl Hover {
 
     fn take_launch_press(&mut self, owner: &ClientId) -> Option<Serial> {
         let press = self.last_press.as_mut().filter(|press| {
-            !press.minted && press.live && press.client == *owner && press.at.elapsed() <= MAP_PRESS_AGE
+            !press.minted
+                && press.live
+                && press.client == *owner
+                && press.at.elapsed() <= MAP_PRESS_AGE
         })?;
         press.minted = true;
         Some(press.serial)
@@ -99,7 +102,10 @@ impl Hover {
         if let Some(press) = &mut self.last_press
             && press.live
             && (press.at.elapsed() > MAP_PRESS_AGE
-                || display.backend_handle().get_client_data(press.client.clone()).is_err())
+                || display
+                    .backend_handle()
+                    .get_client_data(press.client.clone())
+                    .is_err())
         {
             press.live = false;
         }
@@ -120,6 +126,7 @@ impl crate::state::Dispatch {
         use smithay::wayland::xdg_activation::XdgActivationTokenData;
 
         let serial = self.hover.take_launch_press(&owner)?;
+        crate::wayland::xdg::activation::dispatch::wire::prune_tokens(self);
         let data = XdgActivationTokenData {
             client_id: Some(owner.clone()),
             ..Default::default()
@@ -131,7 +138,10 @@ impl crate::state::Dispatch {
                 lock_generation: self.session_lock.generation(),
             })
         });
-        let (token, _) = self.xdg_activation.xdg_activation.create_external_token(data);
+        let (token, _) = self
+            .xdg_activation
+            .xdg_activation
+            .create_external_token(data);
         Some(token.clone().into())
     }
 
@@ -208,7 +218,11 @@ fn launch_press_mints_once_and_outlives_map_prune_until_lock() {
     use std::{os::unix::net::UnixStream, sync::Arc};
     let display = Display::<()>::new().unwrap();
     let (stream, _peer) = UnixStream::pair().unwrap();
-    let owner = display.handle().insert_client(stream, Arc::new(())).unwrap().id();
+    let owner = display
+        .handle()
+        .insert_client(stream, Arc::new(()))
+        .unwrap()
+        .id();
     let serial = Serial::from(1);
     let next = Serial::from(2);
     let mut hover = Hover {

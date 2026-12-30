@@ -138,21 +138,24 @@ impl PanelRequest {
         let allowed = if launch { LAUNCH_ARGS } else { PANEL_ARGS };
         let invalid = |field: &str| {
             if launch {
-                ControlReply::refused("invalid_args", serde_json::json!({
-                    "field":field, "allowed":allowed,
-                    "hint":"Send output, edge, surface and generation from the current panel mode report."
-                }))
+                ControlReply::refused(
+                    "invalid_args",
+                    serde_json::json!({
+                        "field":field, "allowed":allowed,
+                        "hint":"Send output, edge, surface and generation from the current panel mode report."
+                    }),
+                )
             } else {
-                ControlReply::InvalidArgs { field: field.to_owned(), allowed }
+                ControlReply::InvalidArgs {
+                    field: field.to_owned(),
+                    allowed,
+                }
             }
         };
         let Some(object) = args.as_object() else {
             return Err(invalid("args"));
         };
-        if let Some(unknown) = object
-            .keys()
-            .find(|name| !allowed.contains(&name.as_str()))
-        {
+        if let Some(unknown) = object.keys().find(|name| !allowed.contains(&name.as_str())) {
             return Err(invalid(unknown.as_str()));
         }
         // A missing required field or a wrong JSON type names that field too.

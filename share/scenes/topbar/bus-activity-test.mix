@@ -119,7 +119,6 @@ print(json_encode($pairs))
   write_file($probe, '
 $NODED = "noded"
 $APPS = "apps"
-$ctx = {host:"test-shell"}
 $ctx = {}
 $POPUPS = {launcher:"launcher",calendar:"calendar"}
 $real = require($1 .. "/../lib/runtime.mix")
@@ -319,6 +318,7 @@ if $state.syncs != 5 then raise("TEST","an answered inventory is not asked again
   write_file($probe, '
 $APPS = "apps"
 $ICON_THEME = ""
+$ctx = {host:"test-shell"}
 $LAUNCH_WAIT_S = 30
 $models = {LAUNCHER_ICON_SIZE:24}
 $LAUNCH = {term:{app:"mix.term"}, files:{app:"mix.dopus"}}

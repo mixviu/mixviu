@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
-use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::backend::ClientId;
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::Serial;
 use smithay::wayland::compositor::with_states;
 use smithay::wayland::xdg_activation::{XdgActivationToken, XdgActivationTokenData};
@@ -33,7 +33,10 @@ impl ActivationGrant {
     }
 
     pub fn launch(launch: LaunchGrant) -> Self {
-        Self { launch: Some(launch), ..Self::new(None) }
+        Self {
+            launch: Some(launch),
+            ..Self::new(None)
+        }
     }
 
     pub fn note_presented(&self) {
@@ -88,7 +91,11 @@ struct ActivationEntries {
 
 impl ActivationLog {
     pub fn entries(&self) -> Vec<ActivationDetails> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).entries.clone()
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entries
+            .clone()
     }
 }
 
@@ -96,8 +103,16 @@ impl ActivationLog {
 /// later requests in the same protocol batch can append tokens.
 pub fn seal_first_map(surface: &WlSurface) {
     with_states(surface, |states| {
-        states.data_map.insert_if_missing_threadsafe(ActivationLog::default);
-        let mut log = states.data_map.get::<ActivationLog>().unwrap().0.lock().unwrap_or_else(|e| e.into_inner());
+        states
+            .data_map
+            .insert_if_missing_threadsafe(ActivationLog::default);
+        let mut log = states
+            .data_map
+            .get::<ActivationLog>()
+            .unwrap()
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if log.first_map_len.is_none() {
             log.first_map_len = Some(log.entries.len());
         }

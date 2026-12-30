@@ -56,24 +56,39 @@ pub fn request(lp: &mut Loop, request: &PanelRequest) -> ControlReply {
         }
         let key = (request.output.clone(), request.edge.clone());
         let Some(panel) = lp.inner.comp.panels.holders.get(&key) else {
-            return refused("unknown_panel", "Report the panel mode before asking for a token.");
+            return refused(
+                "unknown_panel",
+                "Report the panel mode before asking for a token.",
+            );
         };
         if !keyboard_reporter_matches(panel, request) {
-            return refused("panel_reporter_mismatch", "Use the current panel reporter connection and generation.");
+            return refused(
+                "panel_reporter_mismatch",
+                "Use the current panel reporter connection and generation.",
+            );
         }
         let id = resolve_panel_surface(candidates(lp, &request.surface, &request.output))
             .ok()
             .flatten()
             .filter(|id| panel.id == Some(*id));
         let Some((true, Some(owner))) = id.and_then(|id| layer_facts(lp, id)) else {
-            return refused("unknown_panel_surface", "Map the reported panel layer before asking for a token.");
+            return refused(
+                "unknown_panel_surface",
+                "Map the reported panel layer before asking for a token.",
+            );
         };
         if panel.owner.as_ref() != Some(&owner) {
-            return refused("panel_owner_mismatch", "Use the layer bound to the current panel reporter.");
+            return refused(
+                "panel_owner_mismatch",
+                "Use the layer bound to the current panel reporter.",
+            );
         }
         return match lp.state.mint_launch_token(owner) {
             Some(token) => ControlReply::Body(json!({"token": token})),
-            None => refused("no_launch_press", "Ask once within three seconds of a Human press on this panel."),
+            None => refused(
+                "no_launch_press",
+                "Ask once within three seconds of a Human press on this panel.",
+            ),
         };
     }
     // session_lock::enter clears pending panel grants on lock entry.
