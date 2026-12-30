@@ -388,12 +388,12 @@ map_test!(placement_focus_28_x11_transient, {
     // An ordinary click focuses immediately. Hold W1's implicit grab
     // across a focus change so the next press goes to W1 with W2 focused.
     let w1 = target(&f.app_row("Unrelated").unwrap());
-    f.bus.call(
+    let first = f.bus.call(
         COMP,
-        "comp.input.pointer.move",
-        json!({"seat":"human","window":w1,"x":60,"y":90}),
+        "comp.input.pointer.button",
+        json!({"seat":"human","window":w1,"button":"left","action":"press"}),
     );
-    f.button("human", "press");
+    assert_eq!(first["target"], w1);
     let w2 = target(&f.app_row("MapParent").unwrap());
     f.bus.call(COMP, "comp.window.focus", w2.clone());
     f.pump_for(50);
@@ -412,8 +412,11 @@ map_test!(placement_focus_28_x11_transient, {
 
     // Both connections belong to this process. Only the parent connection
     // can use WM_TRANSIENT_FOR to carry the keyboard to its dialog.
-    let x = f.bus.call(COMP, "comp.props.get", json!({"path":"xwayland"}));
-    let (other, _) = smithay::reexports::x11rb::connect(Some(x["display"].as_str().unwrap())).unwrap();
+    let x = f
+        .bus
+        .call(COMP, "comp.props.get", json!({"path":"xwayland"}));
+    let (other, _) =
+        smithay::reexports::x11rb::connect(Some(x["display"].as_str().unwrap())).unwrap();
     f.type_key();
     map(&mut f, &other, "ForeignDialog", Some(parent));
     assert_eq!(focus(), parent, "foreign X connection took focus");
