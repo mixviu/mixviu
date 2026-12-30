@@ -74,6 +74,14 @@ impl MailSummary {
 
 pub(super) fn migrate_held_summaries(conn: &mut Connection) -> Result<()> {
     let tx = conn.transaction()?;
+    tx.execute_batch(
+        "DROP TRIGGER IF EXISTS scheduled_item_summary_release;
+         CREATE TRIGGER IF NOT EXISTS scheduled_item_summary_end
+         AFTER UPDATE OF snapshot ON scheduled_submissions WHEN NEW.snapshot IS NULL
+         BEGIN
+             DELETE FROM scheduled_item_summary WHERE submission_id=NEW.id AND account_id=NEW.account_id;
+         END;",
+    )?;
     let missing = tx
         .prepare(
             "SELECT h.account_id,h.id FROM scheduled_submissions h
