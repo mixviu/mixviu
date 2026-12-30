@@ -9,12 +9,12 @@ pub(super) const HUMAN_SEAT: &str = "seat0";
 
 /// Set the surface's human keyboard focus before presentation.
 pub fn set_human_keyboard(ctx: &egui::Context, focused: bool) {
-    ctx.data_mut(|data| data.insert_temp(egui::Id::new("toolkit-human-keyboard"), focused));
+    ctx.data_mut(|data| data.insert_temp(egui::Id::unique("toolkit-human-keyboard"), focused));
 }
 
 /// Whether the person at the desk owns the keyboard focus on this surface.
 pub fn has_human_keyboard(ctx: &egui::Context) -> bool {
-    ctx.data(|data| data.get_temp(egui::Id::new("toolkit-human-keyboard")))
+    ctx.data(|data| data.get_temp(egui::Id::unique("toolkit-human-keyboard")))
         .unwrap_or(false)
 }
 
