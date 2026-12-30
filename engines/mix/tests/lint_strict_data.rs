@@ -152,7 +152,7 @@ fn amp_scene_envelope_lints_as_strict_data() {
     assert!(out.stderr.is_empty());
     // `align` is no port of a widget here, and `root` names no widget at all:
     // lint says that it did not look. Plain data has nothing left out.
-    let left_out = "its widgets and ports are checked when it opens";
+    let left_out = "widgets and ports were not checked";
     assert!(stdout.contains(left_out), "stdout:\n{stdout}");
     let data = dir.write("plain.conf.mix", "name: \"panel\"\n");
     let out = lint(&data);

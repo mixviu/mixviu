@@ -241,7 +241,7 @@ pub fn run_lint(args: &[String], version: &str) -> i32 {
             for file in &strict_data_files {
                 // Mix does not know the widgets, so it says what it left out.
                 let left_out = if scene_files.contains(&file) {
-                    "; its widgets and ports are checked when it opens"
+                    "; widgets and ports were not checked"
                 } else {
                     ""
                 };
