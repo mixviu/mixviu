@@ -500,12 +500,17 @@ impl Home {
             if node(p) != local {
                 continue;
             }
-            let Some(m) = member(&*self.conn()?, "chat_key", bare(&p.key))? else {
+            let mailbox = member(&*self.conn()?, "chat_key", bare(&p.key))?
+                .filter(|m| m.access != ChatAccess::Off);
+            let Some(m) = mailbox else {
+                // The home can change a list containing an existing seat even
+                // when that seat's mailbox is currently unavailable.
+                if joining.is_some_and(|keys| !keys.contains(&p.key.as_str())) {
+                    continue;
+                }
                 return Ok(false);
             };
-            if m.access == ChatAccess::Locked
-                || (m.access == ChatAccess::Off
-                    && joining.is_none_or(|keys| keys.contains(&p.key.as_str())))
+            if !m.access.is_open()
                 || m.address != p.email
                 || tokio::runtime::Handle::current()
                     .block_on(group(&self.domains, domain(&p.email)))?
