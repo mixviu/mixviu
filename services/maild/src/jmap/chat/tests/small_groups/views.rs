@@ -3,6 +3,47 @@
 use super::*;
 
 #[tokio::test]
+async fn combined_past_seeks_mail_groups_and_events_for_a_person() {
+    let f = Fixture::new().await;
+    let [a, b, _, _, _, _] = f.six();
+    let inbox = f.mailbox(a, "Inbox", Some("\\Inbox"));
+    let raw = compose(&f.account(b), &f.account(a), "Mail from Bob", "separate mail", &[]).unwrap();
+    let blob = f.store.put_blob(&raw).unwrap();
+    let ordinary = f.store.append_emails(a, inbox, vec![import(blob, &parse(&raw).unwrap(), 1)])
+        .unwrap()[0].0.0.to_string();
+    let group = f.send(a, first(&[BOB, C])).await["chatId"].clone();
+    let start = (datetime::Utc::now() - datetime::Duration::days(2))
+        .format("%Y-%m-%dT%H:%M:%S").to_string();
+    let cal = uuid::Uuid::new_v4().to_string();
+    f.db.conn.lock().unwrap().execute(
+        "INSERT INTO calendars(id,account_id,name) VALUES(?1,?2,'Test')", params![cal, a],
+    ).unwrap();
+    let event = crate::jmap::calendar::event_set(&f.db, a, json!({
+        "create":{"e":{"calendarId":cal,"start":{"local":start,"zone":"UTC"},
+            "duration":"PT1H","title":"Earlier meeting","guests":[{"address":BOB}]}}
+    })).await.unwrap()["created"]["e"]["id"].clone();
+    assert!(event.is_string());
+    let query = |args| crate::jmap::item::query(&f.db, &f.store, a, args);
+    let inbox = query(json!({"sides":["past"]})).await.unwrap();
+    assert_eq!(inbox["past"]["total"], 2);
+    let first = query(json!({"sides":["past"],"person":[BOB],"limit":1})).await.unwrap();
+    assert_eq!(first["past"]["total"], 3);
+    assert_eq!(first["past"]["rows"][0]["id"], group);
+    assert_eq!(first["past"]["rows"][0]["kind"], "chat");
+    let second = query(json!({"cursor":first["past"]["cursor"],"limit":1})).await.unwrap();
+    assert_eq!(second["past"]["rows"][0]["id"], event);
+    let third = query(json!({"cursor":second["past"]["cursor"],"limit":1})).await.unwrap();
+    assert_eq!(third["past"]["rows"][0]["id"], ordinary);
+    assert_eq!(third["past"]["rows"][0]["preview"], "separate mail");
+    assert!(third["past"]["cursor"].is_null());
+    let text = query(json!({"sides":["past"],"text":"separate mail","show":["mail"]})).await.unwrap();
+    assert_eq!(text["past"]["total"], 1);
+    assert_eq!(text["past"]["rows"][0]["id"], ordinary);
+    let events = query(json!({"sides":["past"],"show":["event"]})).await.unwrap();
+    assert_eq!(events["past"]["rows"][0]["id"], event);
+}
+
+#[tokio::test]
 async fn all_directions_and_one_lookup_answer() {
     let f = Fixture::new().await;
     let [a, b, _, _, _, _] = f.six();

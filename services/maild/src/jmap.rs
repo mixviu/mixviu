@@ -662,7 +662,7 @@ async fn dispatch(
     match method {
         "Core/echo" => Ok(args),
         "Account/get" | "Account/set" => account_settings::call(db, account_id, method, args).await,
-        "Item/query" => item::query(db, account_id, args).await,
+        "Item/query" => item::query(db, mailstore, account_id, args).await,
 
         "Chat/people" => chat::people(db, mailstore, aliases_runtime, account_id, args).await,
         method if method.starts_with("Chat/") => {

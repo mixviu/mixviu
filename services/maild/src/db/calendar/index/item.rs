@@ -121,7 +121,7 @@ pub(crate) fn event_page(
         .query_map(
             named_params! {
                 ":account": account, ":generation": window.generation, ":people": people,
-                ":now": now, ":key_at": key_at, ":key_kind": key_kind, ":key_id": key_id, ":take": take,
+                ":now": now, ":key_at": key_at, ":key_kind": key_kind, ":key_id": key_id, ":take": take as i64,
             },
             |row| {
                 Ok(EventRow {

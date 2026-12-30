@@ -8,8 +8,12 @@ async fn ahead_keeps_overdue_sends_and_pages_events_at_the_same_now() {
     let dir = tempfile::tempdir().unwrap();
     let db = Db::connect(":memory:", dir.path().to_str().unwrap()).await.unwrap();
     db.migrate().await.unwrap();
+    let store = std::sync::Arc::new(SqliteMailStore::new(
+        std::sync::Arc::new(mds::SqliteCasMds::open(dir.path().join("mail")).unwrap()),
+        "example.org",
+    ));
     let now = datetime::Utc::now();
-    let start = (now + datetime::TimeDelta::hours(1)).format("%Y-%m-%dT%H:%M:%S").to_string();
+    let start = (now + datetime::Duration::hours(1)).format("%Y-%m-%dT%H:%M:%S").to_string();
     {
         let conn = db.conn.lock().unwrap();
         conn.execute_batch(
@@ -32,13 +36,13 @@ async fn ahead_keeps_overdue_sends_and_pages_events_at_the_same_now() {
             "title":"Meeting","rule":"FREQ=DAILY;COUNT=3","guests":[{"address":"mailto:guest@example.org"}]}}
     })).await.unwrap();
     let id = created["created"]["e"]["id"].as_str().unwrap();
-    let first = query(&db, 1, json!({"sides":["ahead"],"person":["guest@example.org"],"limit":1})).await.unwrap();
+    let first = query(&db, &store, 1, json!({"sides":["ahead"],"person":["guest@example.org"],"limit":1})).await.unwrap();
     assert_eq!(first["ahead"]["total"], 2);
     assert_eq!(first["ahead"]["rows"][0]["id"], "draft");
     assert_eq!(first["ahead"]["rows"][0]["held"]["reason"], "accountLocked");
     assert_eq!(first["ahead"]["rows"][0]["preview"], "Pending message");
     let token = &first["ahead"]["cursor"];
-    let next = query(&db, 1, json!({"limit":1,"cursor":token})).await.unwrap();
+    let next = query(&db, &store, 1, json!({"limit":1,"cursor":token})).await.unwrap();
     assert_eq!(next["now"], first["now"]);
     assert!(next["ahead"].get("total").is_none());
     let row = &next["ahead"]["rows"][0];

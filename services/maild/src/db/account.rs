@@ -73,6 +73,8 @@ pub(crate) fn migrate_chat_keys(conn: &mut Connection) -> Result<()> {
              recipients TEXT NOT NULL DEFAULT '[]',
              PRIMARY KEY(chat_id,revision), UNIQUE(chat_id,actor,line_id)
          );
+         CREATE INDEX IF NOT EXISTS chat_group_active_member
+             ON chat_group_members(member_key,chat_id) WHERE left_at IS NULL;
          CREATE TABLE IF NOT EXISTS removed_chat_keys (chat_key TEXT PRIMARY KEY);
          CREATE TABLE IF NOT EXISTS chat_people (
              full_key TEXT PRIMARY KEY, domain TEXT NOT NULL, address TEXT NOT NULL,

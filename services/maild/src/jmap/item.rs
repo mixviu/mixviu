@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::db::{Db, calendar, changelog, item as store};
+use crate::mailstore::{MailStore, SqliteMailStore, chat::{PastFilter, PastItems}};
 
 const MAX_ROWS: usize = 200;
 const MAX_PEOPLE: usize = 50;
@@ -225,6 +226,8 @@ struct AccountPage {
     held_total: Option<i64>,
     events_state: String,
     submissions_state: String,
+    past_chats: super::chat::item::ChatScope,
+    held_ids: String,
 }
 
 fn read_accounts(
@@ -248,8 +251,15 @@ fn read_accounts(
     };
     let ahead = events(query.ahead && query.filter.shows(Kind::Event), true)?;
     let past = events(query.past && query.filter.past_events(), false)?;
+    let past_chats = super::chat::item::scope(conn, account, &query.filter.person,
+        query.filter.text.as_deref(), query.past && query.filter.shows(Kind::Chat))?;
+    let held_ids = if query.past && query.filter.shows(Kind::Mail) {
+        store::held_ids(conn, account)?
+    } else {
+        "[]".into()
+    };
     Ok(AccountPage {
-        window, ahead, past, held, held_total,
+        window, ahead, past, held, held_total, past_chats, held_ids,
         events_state: changelog::current_state_conn(conn, account, "CalendarEvent")?,
         submissions_state: changelog::current_state_conn(conn, account, "EmailSubmission")?,
     })
@@ -324,9 +334,51 @@ fn page(query: &Query, side: Side, mut rows: Vec<Row>, total: i64) -> Result<Val
     Ok(page)
 }
 
-pub(super) async fn query(db: &Db, account: i32, args: Value) -> Result<Value> {
+fn past_rows(
+    conn: &std::sync::Mutex<rusqlite::Connection>,
+    account: i32,
+    store: &SqliteMailStore,
+    items: PastItems,
+) -> Result<Vec<Row>> {
+    let mut rows = Vec::with_capacity(items.mails.len() + items.chats.len());
+    for mail in items.mails {
+        let summary = store.read_blob(mail.blob).ok().and_then(|data|
+            mail_parser::MessageParser::default().parse(&data)
+                .map(|message| store::MailSummary::from_message(&message)))
+            .unwrap_or_default();
+        rows.push(Row::new(Kind::Mail, mail.id, mail.at, json!({
+            "title": mail.title,"who":[{"email":mail.from}],"unread":mail.unread,
+            "preview":summary.preview,"attachments":summary.attachments,
+        })));
+    }
+    if !items.chats.is_empty() {
+        let conn = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        for (at, mut chat) in items.chats {
+            let id = chat.row["id"].as_str().context("chat row has no ID")?.to_owned();
+            let who = super::chat::item::decorate(&conn, account, &id, &chat.peer_key,
+                chat.addresses.theirs.as_deref(), chat.previous_address.as_deref(), &mut chat.row)?;
+            chat.row["title"] = if chat.row["topic"].as_str() == Some("") {
+                who[0]["name"].as_str().or(who[0]["email"].as_str()).unwrap_or_default().into()
+            } else {
+                chat.row["topic"].clone()
+            };
+            chat.row["who"] = who;
+            chat.row["chatKind"] = chat.row["kind"].clone();
+            rows.push(Row::new(Kind::Chat, id, at, chat.row));
+        }
+    }
+    Ok(rows)
+}
+
+pub(super) async fn query(
+    db: &Db,
+    mailstore: &std::sync::Arc<SqliteMailStore>,
+    account: i32,
+    args: Value,
+) -> Result<Value> {
     let query = Query::parse(account, args, datetime::Utc::now().timestamp_millis())?;
     let conn = db.conn.clone();
+    let mailstore = mailstore.clone();
     let (reply, pending) = tokio::task::spawn_blocking(move || {
         let accounts = {
             let conn = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -336,10 +388,25 @@ pub(super) async fn query(db: &Db, account: i32, args: Value) -> Result<Value> {
         let mut limited = accounts.window.limited;
         let (mut ahead, ahead_total) = event_rows(accounts.ahead, &mut limited);
         ahead.extend(accounts.held.into_iter().map(held_value));
-        let (past, past_total) = event_rows(accounts.past, &mut limited);
+        let (mut past, past_total) = event_rows(accounts.past, &mut limited);
+        let mail = mailstore.item_past(account, &PastFilter {
+            mail: query.past && query.filter.shows(Kind::Mail),
+            chat: query.past && query.filter.shows(Kind::Chat),
+            people: &accounts.past_chats.addresses,
+            peer_keys: &accounts.past_chats.peers,
+            groups: &accounts.past_chats.groups,
+            group_text_hits: &accounts.past_chats.group_text_hits,
+            held: &accounts.held_ids,
+            text: query.filter.text.as_deref(),
+            cursor: query.last.as_ref().map(SortKey::parts),
+            take: query.limit+1,
+        })?;
+        let (email_state, chat_state, mail_total) = (mail.email_state, mail.chat_state, mail.total);
+        past.extend(past_rows(&conn, account, &mailstore, mail)?);
         let mut reply = json!({
             "accountId":account.to_string(), "now":query.now, "nextChange":next_change,
             "searched":["mail","chat"],"states":{
+                "Email":email_state.to_string(), "Chat":chat_state.to_string(),
                 "CalendarEvent":accounts.events_state, "EmailSubmission":accounts.submissions_state
             },
             "eventsFrom":accounts.window.from,"eventsTo":accounts.window.to,
@@ -349,7 +416,7 @@ pub(super) async fn query(db: &Db, account: i32, args: Value) -> Result<Value> {
             reply["ahead"] = page(&query, Side::Ahead, ahead, ahead_total + accounts.held_total.unwrap_or_default())?;
         }
         if query.past {
-            reply["past"] = page(&query, Side::Past, past, past_total)?;
+            reply["past"] = page(&query, Side::Past, past, past_total + mail_total)?;
         }
         Ok::<_, anyhow::Error>((reply, accounts.window.pending))
     }).await??;

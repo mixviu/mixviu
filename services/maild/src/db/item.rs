@@ -4,10 +4,11 @@
 //! The held mail projection lives with the submission and its snapshot.
 
 use anyhow::Result;
+use mail_parser::MimeHeaders;
 use rusqlite::{Connection, OptionalExtension, named_params, params};
 use serde::{Deserialize, Serialize};
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Debug, Default, Deserialize, Serialize)]
 pub(crate) struct MailSummary {
     pub title: String,
     pub preview: String,
@@ -120,7 +121,7 @@ pub(crate) fn held_page(
     ))?;
     let rows = stmt.query_map(named_params! {
         ":account": account, ":people": people, ":text": text,
-        ":at": at, ":kind": kind, ":id": id, ":take": take,
+        ":at": at, ":kind": kind, ":id": id, ":take": take as i64,
     }, |row| Ok((
         row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, String>(2)?,
         row.get::<_, Option<String>>(3)?, row.get::<_, String>(4)?, row.get::<_, Option<String>>(5)?,

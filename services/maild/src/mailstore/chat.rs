@@ -8,10 +8,12 @@ use serde::Serialize;
 
 pub(super) mod addresses;
 mod mixed;
+mod item;
 mod people;
 mod recovery;
 mod view;
 pub(crate) use mixed::{MixedMode, MixedQuery, PeerSummary};
+pub(crate) use item::{PastFilter, PastItems};
 #[cfg(test)]
 pub(crate) use mixed::{MixedPage, PEER_LOOKUPS};
 pub(crate) use view::{ChatPatch, LineWindow, PatchError, utc_date};
@@ -149,6 +151,7 @@ pub(crate) const CHAT_EVENT_LIMIT: i64 = 32;
 // TEMP objects belong to the connection, and their writes roll back along
 // with the mail transaction. Old binaries never run these triggers.
 pub(super) fn watch_mutations(db: &rusqlite::Connection) -> mds::Result<()> {
+    item::ensure_order_index(db)?;
     if !has_schema(db)? {
         return Ok(());
     }
@@ -655,6 +658,9 @@ impl SqliteMailStore {
 
     fn upgrade_chats_of(&self, set: &SetId) -> mds::Result<()> {
         let current = self.mds.with_set_read(set, |db| {
+            if !item::has_order_index(db)? {
+                return Ok(None);
+            }
             if !has_schema(db)? {
                 return Ok(Some(true));
             }
@@ -685,6 +691,10 @@ impl SqliteMailStore {
             return Ok(());
         }
         self.mds.with_set_tx(set, |tx| {
+            item::ensure_order_index(tx.tx())?;
+            if !has_schema(tx.tx())? {
+                return Ok(());
+            }
             ensure_newest_at(tx.tx())?;
             tx.tx().execute_batch(GROUP_SCHEMA).map_err(sql)?;
             tx.tx().execute_batch(recovery::INDEX).map_err(sql)?;
