@@ -430,7 +430,7 @@ fn send_as_is(path: &str, bytes: &[u8]) -> String {
         .write_all(b"\0AUTH EXTERNAL\r\nDATA\r\n")
         .unwrap();
     // The answer is `DATA` and then `OK` with the id of the bus, a line each.
-    let mut answer = Vec::new();
+    let mut answer: Vec<u8> = Vec::new();
     while answer.iter().filter(|byte| **byte == b'\n').count() < 2 {
         let mut byte = [0];
         socket.read_exact(&mut byte).unwrap();
@@ -438,21 +438,24 @@ fn send_as_is(path: &str, bytes: &[u8]) -> String {
     }
     socket.write_all(b"BEGIN\r\n").unwrap();
     socket.write_all(hello.data().bytes()).unwrap();
+    // Read up to `word`, or until the bus hangs up.
+    let mut read_to = |socket: &mut UnixStream, word: &str| {
+        let mut chunk = [0; 4096];
+        while !answer.windows(word.len()).any(|w| w == word.as_bytes()) {
+            match socket.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(len) => answer.extend(&chunk[..len]),
+                Err(e) if e.kind() == ErrorKind::ConnectionReset => break,
+                Err(e) => panic!("no word from the bus: {e}"),
+            }
+        }
+    };
+    // The last thing that a bus says to a new connection.
+    read_to(&mut socket, "NameAcquired");
     // These fail if the bus hangs up meanwhile, as it may.
     let _ = socket.write_all(bytes);
     let _ = socket.write_all(done.data().bytes());
-
-    let mut input: Vec<u8> = Vec::new();
-    let mut chunk = [0; 4096];
-    while !input.windows(mark.len()).any(|w| w == mark.as_bytes()) {
-        match socket.read(&mut chunk) {
-            Ok(0) => break,
-            Ok(len) => input.extend(&chunk[..len]),
-            Err(e) if e.kind() == ErrorKind::ConnectionReset => break,
-            Err(e) => panic!("no word from the bus: {e}"),
-        }
-    }
-    answer.extend(input);
+    read_to(&mut socket, &mark);
     String::from_utf8_lossy(&answer).into_owned()
 }
 
@@ -477,6 +480,7 @@ async fn assert_connection_survives(address: &str) {
 
     // Every depth around the limit, as the bus and zbus may each count in their own way.
     let mut cases: Vec<(String, Box<dyn Fn(&mut Bytes)>)> = Vec::new();
+    cases.push(("no odd field".into(), Box::new(|_: &mut Bytes| ())));
     for count in (1..=2).chain(50..=80).chain([1_000, 100_000]) {
         let nested = move |m: &mut Bytes| nested_variants(m, count);
         cases.push((format!("{count} variants"), Box::new(nested)));
@@ -544,7 +548,7 @@ async fn assert_connection_survives(address: &str) {
     }
     eprintln!("received: {passed_on:?}");
     // Without these, the messages never came near the connection.
-    for case in ["1 variants", "2 variants", "50 variants"] {
+    for case in ["no odd field", "1 variants", "2 variants", "50 variants"] {
         let answer = answers.iter().find(|(name, _)| name == case);
         assert!(
             passed_on.iter().any(|p| p == case),
