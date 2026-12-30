@@ -380,6 +380,13 @@ async fn calendar_window_reports_events_with_unknown_zones() {
         assert_eq!(page["ids"], json!([]));
         assert_eq!(page["recurrenceLimited"], true);
     }
+    for filter in [
+        json!({"person":"guest@example.org"}),
+        json!({"person":"guest@example.org","after":now.to_rfc3339()}),
+    ] {
+        let page = query_ready(&db, json!({"filter":filter})).await;
+        assert_eq!(page["recurrenceLimited"], true);
+    }
     let found = event_get(&db, 1, json!({"ids":[id]})).await.unwrap();
     assert_eq!(found["list"][0]["item"]["recurrenceStatus"], "unknownZone");
 }
