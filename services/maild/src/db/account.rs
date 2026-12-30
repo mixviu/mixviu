@@ -48,9 +48,13 @@ fn zone_migration_records_only_the_calendars_it_clears() {
         [], |row| row.get(0),
     ).unwrap();
     assert_eq!(object, "utc");
-    let count: i64 = db.query_row(
-        "SELECT COUNT(*) FROM calendars WHERE account_id=1 AND timezone IS NULL", [], |row| row.get(0),
-    ).unwrap();
+    let count: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM calendars WHERE account_id=1 AND timezone IS NULL",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
     assert_eq!(count, 2);
 }
 

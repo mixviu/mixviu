@@ -445,22 +445,40 @@ async fn reopened_holds_catch_up_at_24_hours_and_expire_after_it() {
 async fn release_returned_to_held_keeps_its_searchable_summary() {
     let (_dir, built) = fixture().await;
     let state = &built.app_state;
-    execute(state, "CREATE TRIGGER scheduled_item_summary_release
+    execute(
+        state,
+        "CREATE TRIGGER scheduled_item_summary_release
         AFTER UPDATE OF phase ON scheduled_submissions WHEN NEW.phase <> 'held'
-        BEGIN DELETE FROM scheduled_item_summary WHERE submission_id=NEW.id; END;");
+        BEGIN DELETE FROM scheduled_item_summary WHERE submission_id=NEW.id; END;",
+    );
     state.db.migrate().await.unwrap();
     for (delay, expected) in [(86_400_001, Outcome::Missed), (0, Outcome::Locked)] {
         let source = draft(state);
         let (_, due) = hold(state, request(source, "300", &["bob@example.com"])).await;
         if delay == 0 {
-            execute(state, "UPDATE accounts SET password='!'||password WHERE id=1");
+            execute(
+                state,
+                "UPDATE accounts SET password='!'||password WHERE id=1",
+            );
         }
-        assert_eq!(release_due(state, move || due + delay).await.unwrap(), expected);
+        assert_eq!(
+            release_due(state, move || due + delay).await.unwrap(),
+            expected
+        );
         let reply = crate::jmap::item::query(
-            &state.db, &state.mailstore, 1, json!({"sides":["ahead"],"show":["mail"],"text":"original body"}),
-        ).await.unwrap();
-        let row = reply["ahead"]["rows"].as_array().unwrap().iter()
-            .find(|row| row["id"] == source.0.to_string()).unwrap();
+            &state.db,
+            &state.mailstore,
+            1,
+            json!({"sides":["ahead"],"show":["mail"],"text":"original body"}),
+        )
+        .await
+        .unwrap();
+        let row = reply["ahead"]["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == source.0.to_string())
+            .unwrap();
         assert_eq!(row["title"], "original");
         assert_eq!(row["preview"], "Original body.");
     }

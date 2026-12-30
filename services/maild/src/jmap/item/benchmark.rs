@@ -37,14 +37,33 @@ pub(crate) fn page_plan(db: &Connection, source: &str, query: &str, values: &[(&
 
 async fn sparse_inbox(db: &Db, root: &std::path::Path, now: i64) {
     let store = Arc::new(SqliteMailStore::new(
-        Arc::new(mds::SqliteCasMds::open(root.join("sparse")).unwrap()), "example.org",
+        Arc::new(mds::SqliteCasMds::open(root.join("sparse")).unwrap()),
+        "example.org",
     ));
-    let inbox = store.create_mailbox(1, "Inbox", None, ContainerAttrs {
-        special_use: Some("\\Inbox".into()), subscribed: false, extra: json!({}),
-    }).unwrap();
-    let elsewhere = store.create_mailbox(1, "Elsewhere", None, ContainerAttrs {
-        special_use: None, subscribed: false, extra: json!({}),
-    }).unwrap();
+    let inbox = store
+        .create_mailbox(
+            1,
+            "Inbox",
+            None,
+            ContainerAttrs {
+                special_use: Some("\\Inbox".into()),
+                subscribed: false,
+                extra: json!({}),
+            },
+        )
+        .unwrap();
+    let elsewhere = store
+        .create_mailbox(
+            1,
+            "Elsewhere",
+            None,
+            ContainerAttrs {
+                special_use: None,
+                subscribed: false,
+                extra: json!({}),
+            },
+        )
+        .unwrap();
     let blob = store.put_blob(RAW).unwrap();
     store.mds().with_set_tx(&account_id_to_setid(1), |tx| {
         let db = tx.tx();
@@ -74,18 +93,28 @@ async fn sparse_inbox(db: &Db, root: &std::path::Path, now: i64) {
         resume = json!({"limit":50,"cursor":reply["past"]["cursor"]});
     }
     let search = json!({"sides":["past"],"show":["mail"],"limit":50,"text":"rareword"});
-    for (case, args, expected) in [("first", first, 50), ("last", resume, 50), ("rare", search, 3)] {
+    for (case, args, expected) in [
+        ("first", first, 50),
+        ("last", resume, 50),
+        ("rare", search, 3),
+    ] {
         let mut elapsed = Vec::new();
         for _ in 0..25 {
             let start = Instant::now();
             let reply = query(db, &store, 1, args.clone()).await.unwrap();
             elapsed.push(start.elapsed());
             assert_eq!(reply["past"]["rows"].as_array().unwrap().len(), expected);
-            if case == "last" { assert!(reply["past"]["cursor"].is_null()); }
+            if case == "last" {
+                assert!(reply["past"]["cursor"].is_null());
+            }
         }
         elapsed.sort_unstable();
         let (median, p95) = (elapsed[12], elapsed[23]);
-        println!("ITEM_SPARSE {case} median_ms={:.3} p95_ms={:.3}", median.as_secs_f64()*1000.0, p95.as_secs_f64()*1000.0);
+        println!(
+            "ITEM_SPARSE {case} median_ms={:.3} p95_ms={:.3}",
+            median.as_secs_f64() * 1000.0,
+            p95.as_secs_f64() * 1000.0
+        );
         assert!(median < Duration::from_millis(50) && p95 < Duration::from_millis(100));
         SPARSE.store(true, Ordering::Relaxed);
         PLANS.store(true, Ordering::Relaxed);

@@ -9,9 +9,18 @@ fn query_refuses_misspellings_and_accepts_its_longest_cursors() {
     let response = error.downcast_ref::<InvalidQuery>().unwrap().json();
     assert_eq!(response["type"], "invalidArguments");
     assert!(response["hint"].is_string());
-    let people: Vec<_> = (0..50).map(|n| format!("{n:02}{}@example.org", "\"".repeat(306))).collect();
-    let query = Query::parse(1, json!({"person":people,"text":"\"".repeat(1024),"limit":1}), 100).unwrap();
-    let rows = (1..3).map(|n| Row::new(Kind::Mail, n.to_string(), n, json!({}))).collect();
+    let people: Vec<_> = (0..50)
+        .map(|n| format!("{n:02}{}@example.org", "\"".repeat(306)))
+        .collect();
+    let query = Query::parse(
+        1,
+        json!({"person":people,"text":"\"".repeat(1024),"limit":1}),
+        100,
+    )
+    .unwrap();
+    let rows = (1..3)
+        .map(|n| Row::new(Kind::Mail, n.to_string(), n, json!({})))
+        .collect();
     let reply = page(&query, Side::Past, rows, 2, |row| row.value).unwrap();
     assert!(reply["cursor"].as_str().unwrap().len() > 32_768);
     let next = Query::parse(1, json!({"cursor":reply["cursor"]}), 99).unwrap();
@@ -19,15 +28,26 @@ fn query_refuses_misspellings_and_accepts_its_longest_cursors() {
     assert_eq!(next.filter.person, people);
 }
 
-async fn event_fixture() -> (tempfile::TempDir, Db, std::sync::Arc<SqliteMailStore>, uuid::Uuid) {
+async fn event_fixture() -> (
+    tempfile::TempDir,
+    Db,
+    std::sync::Arc<SqliteMailStore>,
+    uuid::Uuid,
+) {
     let dir = tempfile::tempdir().unwrap();
-    let db = Db::connect(":memory:", dir.path().to_str().unwrap()).await.unwrap();
+    let db = Db::connect(":memory:", dir.path().to_str().unwrap())
+        .await
+        .unwrap();
     db.migrate().await.unwrap();
     let cal = uuid::Uuid::new_v4();
     {
         let conn = db.conn.lock().unwrap();
         conn.execute("INSERT INTO accounts(id,email,password,zone) VALUES(1,'owner@example.org','unused','Australia/Brisbane')", []).unwrap();
-        conn.execute("INSERT INTO calendars(id,account_id,name) VALUES(?1,1,'Test')", [cal.to_string()]).unwrap();
+        conn.execute(
+            "INSERT INTO calendars(id,account_id,name) VALUES(?1,1,'Test')",
+            [cal.to_string()],
+        )
+        .unwrap();
     }
     let store = std::sync::Arc::new(SqliteMailStore::new(
         std::sync::Arc::new(mds::SqliteCasMds::open(dir.path().join("mail")).unwrap()),
@@ -37,21 +57,34 @@ async fn event_fixture() -> (tempfile::TempDir, Db, std::sync::Arc<SqliteMailSto
 }
 
 async fn create_item_event(db: &Db, calendar: uuid::Uuid, start: Value) -> String {
-    let response = crate::jmap::calendar::event_set(db, 1, json!({
-        "create":{"e":{"calendarId":calendar,"item":{"start":start,"title":"Meeting"}}}
-    })).await.unwrap();
-    response["created"]["e"]["id"].as_str().unwrap_or_else(|| panic!("{response}")).into()
+    let response = crate::jmap::calendar::event_set(
+        db,
+        1,
+        json!({
+            "create":{"e":{"calendarId":calendar,"item":{"start":start,"title":"Meeting"}}}
+        }),
+    )
+    .await
+    .unwrap();
+    response["created"]["e"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{response}"))
+        .into()
 }
 
 #[tokio::test]
 async fn calendar_deletion_changes_the_combined_list_token() {
     let (_dir, db, store, cal) = event_fixture().await;
-    let day = (datetime::Utc::now() + datetime::Duration::days(1)).date_naive().to_string();
+    let day = (datetime::Utc::now() + datetime::Duration::days(1))
+        .date_naive()
+        .to_string();
     let id = create_item_event(&db, cal, json!({"date":day})).await;
     let args = json!({"sides":["ahead"],"show":["event"]});
     let first = query(&db, &store, 1, args.clone()).await.unwrap();
     assert_eq!(first["ahead"]["rows"][0]["id"], id);
-    let deleted = crate::jmap::calendar::set(&db, 1, json!({"destroy":[cal]})).await.unwrap();
+    let deleted = crate::jmap::calendar::set(&db, 1, json!({"destroy":[cal]}))
+        .await
+        .unwrap();
     let second = query(&db, &store, 1, args).await.unwrap();
     assert_eq!(second["ahead"]["total"], 0);
     assert!(first["states"]["Calendar"].is_string());
@@ -63,7 +96,9 @@ async fn calendar_deletion_changes_the_combined_list_token() {
 async fn text_search_omits_events_from_both_sides_and_the_timer() {
     let (_dir, db, store, cal) = event_fixture().await;
     for offset in [-2, 2] {
-        let day = (datetime::Utc::now() + datetime::Duration::days(offset)).date_naive().to_string();
+        let day = (datetime::Utc::now() + datetime::Duration::days(offset))
+            .date_naive()
+            .to_string();
         create_item_event(&db, cal, json!({"date":day})).await;
     }
     let args = json!({"show":["event"]});
@@ -85,20 +120,49 @@ async fn text_search_omits_events_from_both_sides_and_the_timer() {
 async fn an_unreadable_event_row_does_not_end_paging() {
     let (_dir, db, store, cal) = event_fixture().await;
     let now = datetime::Utc::now().date_naive();
-    let first = create_item_event(&db, cal, json!({
-        "date":(now + datetime::Duration::days(1)).to_string()
-    })).await;
-    let second = create_item_event(&db, cal, json!({
-        "date":(now + datetime::Duration::days(2)).to_string()
-    })).await;
-    db.conn.lock().unwrap().execute(
-        "UPDATE calendar_events SET data='{}' WHERE account_id=1 AND id=?1", [first],
-    ).unwrap();
-    let page = query(&db, &store, 1, json!({"sides":["ahead"],"show":["event"],"limit":1})).await.unwrap();
+    let first = create_item_event(
+        &db,
+        cal,
+        json!({
+            "date":(now + datetime::Duration::days(1)).to_string()
+        }),
+    )
+    .await;
+    let second = create_item_event(
+        &db,
+        cal,
+        json!({
+            "date":(now + datetime::Duration::days(2)).to_string()
+        }),
+    )
+    .await;
+    db.conn
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE calendar_events SET data='{}' WHERE account_id=1 AND id=?1",
+            [first],
+        )
+        .unwrap();
+    let page = query(
+        &db,
+        &store,
+        1,
+        json!({"sides":["ahead"],"show":["event"],"limit":1}),
+    )
+    .await
+    .unwrap();
     assert_eq!(page["ahead"]["rows"], json!([]));
     assert_eq!(page["recurrenceLimited"], true);
     assert!(page["ahead"]["cursor"].is_string());
-    let last = query(&db, &store, 1, json!({"cursor":page["ahead"]["cursor"],"limit":1})).await.unwrap();
+    let last = query(
+        &db,
+        &store,
+        1,
+        json!({"cursor":page["ahead"]["cursor"],"limit":1}),
+    )
+    .await
+    .unwrap();
     assert_eq!(last["ahead"]["rows"][0]["id"], second);
     assert!(last["ahead"]["cursor"].is_null());
 }
@@ -196,7 +260,9 @@ async fn ahead_keeps_overdue_sends_and_pages_events_at_the_same_now() {
 #[tokio::test]
 async fn v2_answer_keeps_the_written_date_and_the_submission_id() {
     let (_dir, db, store, cal) = event_fixture().await;
-    let day = (datetime::Utc::now() + datetime::Duration::days(2)).date_naive().to_string();
+    let day = (datetime::Utc::now() + datetime::Duration::days(2))
+        .date_naive()
+        .to_string();
     create_item_event(&db, cal, json!({"date":day})).await;
     {
         let conn = db.conn.lock().unwrap();
@@ -208,14 +274,24 @@ async fn v2_answer_keeps_the_written_date_and_the_submission_id() {
         ).unwrap();
         let raw = b"Subject: Held hello\r\n\r\nSee you soon.\r\n";
         let message = mail_parser::MessageParser::default().parse(raw).unwrap();
-        store::write_held_summary(&conn, 1, "submission-1", &store::MailSummary::for_hold(&message)).unwrap();
+        store::write_held_summary(
+            &conn,
+            1,
+            "submission-1",
+            &store::MailSummary::for_hold(&message),
+        )
+        .unwrap();
     }
-    let first = query(&db, &store, 1, json!({"sides":["ahead"]})).await.unwrap();
+    let first = query(&db, &store, 1, json!({"sides":["ahead"]}))
+        .await
+        .unwrap();
     assert_eq!(first["ahead"]["rows"][0]["id"], "email-1");
     assert_eq!(first["ahead"]["rows"][0]["held"]["id"], "submission-1");
     assert_eq!(first["ahead"]["rows"][1]["start"], json!({"date":day}));
     assert!(first["nextChange"].is_number());
-    let past = query(&db, &store, 1, json!({"sides":["past"]})).await.unwrap();
+    let past = query(&db, &store, 1, json!({"sides":["past"]}))
+        .await
+        .unwrap();
     assert!(past.get("nextChange").is_none());
     println!("ITEM_V2_EXAMPLE {first}");
 }

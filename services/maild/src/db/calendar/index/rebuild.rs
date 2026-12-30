@@ -227,16 +227,21 @@ fn rebuild_includes_a_calendar_event_without_an_index_row() {
          INSERT INTO calendars(id,account_id,name) VALUES('cal',1,'Test');
          INSERT INTO calendar_events(id,calendar_id,account_id,uid,data)
              VALUES('e','cal',1,'e','{}');",
-    ).unwrap();
+    )
+    .unwrap();
     let range = window(&db, 1).unwrap();
     let source = read(&db, 1, &range, || false).unwrap();
     assert_eq!(source.rows.len(), 1);
     let deadline = Instant::now() + Duration::from_secs(2);
     let built = build(source, &range, deadline, || false);
     assert!(apply(&db, 1, &range, built, deadline).unwrap());
-    let indexed: i64 = db.query_row(
-        "SELECT generation FROM calendar_item_index WHERE event_id='e'", [], |row| row.get(0),
-    ).unwrap();
+    let indexed: i64 = db
+        .query_row(
+            "SELECT generation FROM calendar_item_index WHERE event_id='e'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
     assert_eq!(indexed, range.generation);
 }
 

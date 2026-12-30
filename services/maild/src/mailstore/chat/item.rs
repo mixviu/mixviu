@@ -205,7 +205,10 @@ fn read_mail(
     };
     if filter.cursor.is_none() {
         let count = if inbox.is_some() && term.is_some() {
-            format!("SELECT i.id {INBOX_HITS} AND :people='[]' {}", excludes.replace("{id}", "i.id"))
+            format!(
+                "SELECT i.id {INBOX_HITS} AND :people='[]' {}",
+                excludes.replace("{id}", "i.id")
+            )
         } else if inbox.is_some() {
             format!(
                 "SELECT m.item_id FROM membership m WHERE m.container_id=:inbox AND :people='[]' {}",

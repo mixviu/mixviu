@@ -2,8 +2,8 @@
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 use super::*;
-use std::io::Read;
 use crate::mailstore::chat::PastItems;
+use std::io::Read;
 
 pub(super) struct Row {
     key: SortKey,
@@ -13,7 +13,15 @@ pub(super) struct Row {
 
 impl Row {
     pub(super) fn unreadable_event(id: String, at: i64) -> Self {
-        Self { key: SortKey { at, kind: Kind::Event, id }, value: Value::Null, blob: None }
+        Self {
+            key: SortKey {
+                at,
+                kind: Kind::Event,
+                id,
+            },
+            value: Value::Null,
+            blob: None,
+        }
     }
 
     pub(super) fn new(kind: Kind, id: String, at: i64, mut value: Value) -> Self {
@@ -28,7 +36,13 @@ impl Row {
     }
 }
 
-pub(super) fn page(query: &Query, side: Side, mut rows: Vec<Row>, total: i64, render: impl FnMut(Row) -> Value) -> Result<Value> {
+pub(super) fn page(
+    query: &Query,
+    side: Side,
+    mut rows: Vec<Row>,
+    total: i64,
+    render: impl FnMut(Row) -> Value,
+) -> Result<Value> {
     rows.sort_unstable_by(|a, b| match side {
         Side::Ahead => a.key.cmp(&b.key),
         Side::Past => b.key.cmp(&a.key),
@@ -49,8 +63,7 @@ pub(super) fn page(query: &Query, side: Side, mut rows: Vec<Row>, total: i64, re
     } else {
         None
     };
-    let mut page =
-        json!({"rows":rows.into_iter().filter(|row| !row.value.is_null()).map(render).collect::<Vec<_>>(),"cursor":cursor});
+    let mut page = json!({"rows":rows.into_iter().filter(|row| !row.value.is_null()).map(render).collect::<Vec<_>>(),"cursor":cursor});
     if query.last.is_none() {
         page["total"] = json!(if query.filter.text.is_some() {
             total.min(200)
@@ -115,10 +128,14 @@ pub(super) fn past_rows(
 impl Row {
     pub(super) fn with_preview(mut self, mailstore: &SqliteMailStore) -> Value {
         if let Some(hash) = self.blob {
-            let summary = preview_bytes(mailstore, &hash).ok().and_then(|bytes|
-                mail_parser::MessageParser::default().parse(&bytes)
-                    .map(|message| store::MailSummary::from_message(&message))
-            ).unwrap_or_default();
+            let summary = preview_bytes(mailstore, &hash)
+                .ok()
+                .and_then(|bytes| {
+                    mail_parser::MessageParser::default()
+                        .parse(&bytes)
+                        .map(|message| store::MailSummary::from_message(&message))
+                })
+                .unwrap_or_default();
             self.value["preview"] = json!(summary.preview);
             self.value["attachments"] = json!(summary.attachments);
         }
@@ -140,17 +157,21 @@ fn page_cuts_before_preview_and_reads_at_most_one_mib() {
     use crate::mailstore::MailStore;
     let dir = tempfile::tempdir().unwrap();
     let store = SqliteMailStore::new(
-        std::sync::Arc::new(mds::SqliteCasMds::open(dir.path()).unwrap()), "example.org",
+        std::sync::Arc::new(mds::SqliteCasMds::open(dir.path()).unwrap()),
+        "example.org",
     );
     let hash = store.put_blob(&vec![b'x'; 1_048_577]).unwrap();
     assert_eq!(preview_bytes(&store, &hash).unwrap().len(), 1_048_576);
     let query = Query::parse(1, json!({"sides":["past"],"limit":1}), 10).unwrap();
-    let rows = (1..=2).map(|at| Row::new(Kind::Mail, at.to_string(), at, json!({}))).collect();
+    let rows = (1..=2)
+        .map(|at| Row::new(Kind::Mail, at.to_string(), at, json!({})))
+        .collect();
     let mut reads = Vec::new();
     let result = page(&query, Side::Past, rows, 2, |row| {
         reads.push(row.key.at);
         row.value
-    }).unwrap();
+    })
+    .unwrap();
     assert_eq!(reads, [2]);
     assert!(result["cursor"].is_string());
 }

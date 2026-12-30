@@ -71,7 +71,8 @@ impl Filter {
     }
 
     fn past_events(&self) -> bool {
-        self.text.is_none() && self.shows(Kind::Event)
+        self.text.is_none()
+            && self.shows(Kind::Event)
             && (!self.person.is_empty() || self.show.as_deref() == Some(&[Kind::Event]))
     }
 
@@ -189,7 +190,12 @@ impl Query {
         if limit > MAX_ROWS {
             return Err(invalid("Limit out of range", "Use a limit of 200 or less"));
         }
-        let filter = Filter { person: input.person, show: input.show, text: input.text }.checked()?;
+        let filter = Filter {
+            person: input.person,
+            show: input.show,
+            text: input.text,
+        }
+        .checked()?;
         if let Some(token) = input.cursor {
             let bad_cursor = || invalid("Invalid item cursor", "Start again without a cursor");
             if token.len() > MAX_CURSOR || input.sides.is_some() {
@@ -231,7 +237,6 @@ impl Query {
     }
 }
 
-
 struct AccountPage {
     window: calendar::EventWindow,
     ahead: Option<calendar::EventPage>,
@@ -258,7 +263,8 @@ fn chat_scope(conn: &rusqlite::Connection, query: &Query) -> Result<super::chat:
 fn read_accounts(conn: &rusqlite::Connection, query: &Query) -> Result<AccountPage> {
     let account = query.account;
     let person = serde_json::to_string(&query.filter.person)?;
-    let ahead_events = query.ahead && query.filter.text.is_none() && query.filter.shows(Kind::Event);
+    let ahead_events =
+        query.ahead && query.filter.text.is_none() && query.filter.shows(Kind::Event);
     let past_events = query.past && query.filter.past_events();
     let window = calendar::event_window(conn, account, &person, ahead_events || past_events)?;
     let cursor = query.last.as_ref().map(SortKey::parts);
@@ -316,7 +322,8 @@ fn event_value(row: &calendar::EventRow) -> Result<Row> {
         || item["added"].as_array().is_some_and(|a| !a.is_empty())
         || item["changes"].as_object().is_some_and(|a| !a.is_empty());
     let mut start: Value = serde_json::from_str(&row.start)?;
-    if start.get("date").is_none() && start.get("zone").is_none()
+    if start.get("date").is_none()
+        && start.get("zone").is_none()
         && let Some(zone) = row
             .zone
             .as_deref()
@@ -388,7 +395,6 @@ fn event_rows(page: Option<calendar::EventPage>, limited: &mut bool) -> (Vec<Row
     (rows, page.total.unwrap_or_default())
 }
 
-
 pub(super) async fn query(
     db: &Db,
     mailstore: &std::sync::Arc<SqliteMailStore>,
@@ -430,7 +436,10 @@ pub(super) async fn query(
         };
         let mail = if include_mail || include_chat {
             let page = read_past(&accounts.past_chats)?;
-            if include_chat && !query.filter.person.is_empty() && page.chat_state != chat_state_before_scope {
+            if include_chat
+                && !query.filter.person.is_empty()
+                && page.chat_state != chat_state_before_scope
+            {
                 let scope = {
                     let conn = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
                     chat_scope(&conn, &query)?
