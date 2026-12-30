@@ -489,7 +489,31 @@ async fn rule_21_removed_node_cannot_restore() -> Result<()> {
     })
     .await?;
     false_number(&a, &mut b, &id, 5).await?;
+    let at = snapshot(&a, &id)["at"].clone();
+    let peer = b.connect("maild").await?;
+    let mut v = packet(&a, &b, &id);
+    v["for"] = greet(&peer, "maild.gamma").await?;
+    v["to"] = json!([who(&c, C)["key"]]);
+    v["at"] = json!({"revision":8,"tag":Uuid::new_v4()});
+    assert_eq!(
+        peer.client().call("maild.gamma", LINE, v.clone()).await?["state"],
+        "later"
+    );
+    until(async || {
+        let reply = peer.client().call("maild.gamma", LINE, v.clone()).await?;
+        assert_eq!(snapshot(&a, &id)["at"], at);
+        if reply["state"] == "dropped" {
+            assert_eq!(reply["reason"], "sender", "{reply}");
+            Ok(true)
+        } else {
+            assert_eq!(reply["state"], "later", "{reply}");
+            Ok(false)
+        }
+    })
+    .await?;
     count(&a, "a", &id, 3).await?;
+    count(&b, "b", &id, 2).await?;
+    count(&c, "c", &id, 3).await?;
     Ok(())
 }
 

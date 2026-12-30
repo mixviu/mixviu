@@ -205,6 +205,14 @@ impl Snapshot {
     fn has(&self, key: &str) -> bool {
         self.active().any(|p| p.key == key)
     }
+    fn seats_sender(&self, from: &Person, revision: i64) -> bool {
+        self.seats.iter().any(|s| {
+            s.who.key == from.key
+                && s.who.email == from.email
+                && s.left.is_none()
+                && s.joined <= revision
+        })
+    }
     fn save(&self, db: &Connection, g: &Group) -> Result<()> {
         db.execute(
             "INSERT OR REPLACE INTO chat_mesh VALUES(?1,?2,?3,?4,?5,?6)",

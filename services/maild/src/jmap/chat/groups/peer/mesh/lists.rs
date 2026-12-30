@@ -707,7 +707,7 @@ impl Home {
         g: &Group,
         seen: &At,
         caller: &str,
-        waiting: (i32, delivery::Note, Value),
+        waiting: delivery::WaitingLine,
     ) -> Result<(), &'static str> {
         self.queue_list(g, seen, caller, Some(waiting), false)?;
         Ok(())
@@ -717,7 +717,7 @@ impl Home {
         g: &Group,
         seen: &At,
         caller: &str,
-        waiting: Option<(i32, delivery::Note, Value)>,
+        waiting: Option<delivery::WaitingLine>,
         check_tip: bool,
     ) -> Result<Option<At>, &'static str> {
         let Some(reservation) = self.reserve_work(format!("fetch:{}", g.id()), false) else {
@@ -743,7 +743,7 @@ impl Home {
         g: &Group,
         seen: &At,
         caller: &str,
-        waiting: Option<(i32, delivery::Note, Value)>,
+        waiting: Option<delivery::WaitingLine>,
         work: (Reservation, FetchSlot),
     ) {
         let (home, g, seen, caller) = (self.clone(), g.clone(), seen.clone(), caller.to_owned());
@@ -754,15 +754,23 @@ impl Home {
             let fetched = home
                 .local_node()
                 .and_then(|local| home.fetch_list(&g, &seen, &local));
-            if let Some((account, key, sid)) = waiting
-                && let Some(Refusal::Peer(code, _)) = fetched
-                    .as_ref()
-                    .err()
-                    .and_then(|e| e.downcast_ref::<Refusal>())
-                && matches!(code.as_str(), "bounds" | "ended")
-            {
-                let _lane = home.store.groups.lane(account);
-                home.note_in_session(key, code, Some(&sid));
+            if let Some(line) = waiting {
+                let refusal = match &fetched {
+                    Ok(s) if line.unchecked_sender.as_ref().is_some_and(|sender| {
+                        !s.seats_sender(sender, s.at.revision)
+                    }) => Some("sender"),
+                    Err(e) => match e.downcast_ref::<Refusal>() {
+                        Some(Refusal::Peer(code, _)) if matches!(code.as_str(), "bounds" | "ended") => {
+                            Some(code.as_str())
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some(code) = refusal {
+                    let _lane = home.store.groups.lane(line.account);
+                    home.note_in_session(line.key, code, Some(&line.session));
+                }
             }
             let ok = fetched.is_ok();
             drop(reservation);

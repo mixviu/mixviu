@@ -3,6 +3,12 @@ use super::*;
 use crate::jmap::chat::groups::send::message;
 
 pub(super) type Note = (String, String, String, String);
+pub(super) struct WaitingLine {
+    pub account: i32,
+    pub key: Note,
+    pub session: Value,
+    pub unchecked_sender: Option<Person>,
+}
 pub(in crate::jmap::chat::groups::peer) fn budget(
     db: &Connection,
     wire: &WireLine,
@@ -49,13 +55,7 @@ fn excluded(
         }))
         .then_some("record");
     }
-    (!s.seats.iter().any(|m| {
-        m.who.key == from.key
-            && m.who.email == from.email
-            && m.left.is_none()
-            && m.joined <= at.revision
-    }))
-    .then_some("sender")
+    (!s.seats_sender(from, at.revision)).then_some("sender")
 }
 impl Home {
     pub(in crate::jmap::chat::groups::peer) fn bound(
@@ -223,8 +223,19 @@ impl Home {
             if !allowed || target.locked {
                 return Ok(answer("later", "notAllowed", &s.at));
             }
+            let seated = s.seats_sender(&wire.from, s.at.revision);
             let reason = self
-                .request_list(g, &at, caller, (account, key, b["for"].clone()))
+                .request_list(
+                    g,
+                    if seated { &at } else { &s.at },
+                    caller,
+                    WaitingLine {
+                        account,
+                        key,
+                        session: b["for"].clone(),
+                        unchecked_sender: (!seated).then_some(wire.from),
+                    },
+                )
                 .err()
                 .unwrap_or("list");
             return Ok(answer("later", reason, &s.at));
