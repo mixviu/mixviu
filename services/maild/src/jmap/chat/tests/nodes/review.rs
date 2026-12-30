@@ -95,12 +95,13 @@ async fn policy_repairs_without_new_lines() -> Result<()> {
 async fn chat_off_is_unavailable_to_a_peer_without_the_local_hint() -> Result<()> {
     let (a, b, _root) = pair().await?;
     let id = a.send("a", &start(B, "first")).await?["chatId"].clone();
-    let set_chat = |enabled| async {
+    let client = b.client();
+    let set_chat = |enabled| async move {
         let mut headers = [("namespace".into(), "accounts".into()), ("key".into(), B.into())].into();
-        let account = b.client().call_with_headers("maild", "maild.props.get", &headers, "").await?;
+        let account = client.call_with_headers("maild", "maild.props.get", &headers, "").await?;
         headers.insert("if_version".into(), account["version"].to_string());
         headers.insert("merge".into(), "patch".into());
-        b.client().call_with_headers(
+        client.call_with_headers(
             "maild", "maild.props.set", &headers, &json!({"chat":enabled}).to_string()
         ).await?;
         Ok::<_, anyhow::Error>(())
@@ -119,7 +120,7 @@ async fn chat_off_is_unavailable_to_a_peer_without_the_local_hint() -> Result<()
     set_chat(true).await?;
     a.send("a", &say(&id, "back on")).await?;
     let lines = b.lines("b", &id).await?;
-    assert_eq!(lines.len(), 2);
+    assert_eq!(lines.as_array().unwrap().len(), 2);
     assert_eq!(lines[1]["text"], "back on");
     Ok(())
 }
