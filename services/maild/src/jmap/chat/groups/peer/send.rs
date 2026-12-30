@@ -175,7 +175,8 @@ impl Home {
         let step_two = matches!(
             command,
             "maild.peer.change" | "maild.peer.group" | "maild.peer.list"
-        ) || matches!(command, "maild.peer.line" | "maild.peer.person") && body["kind"] == "group";
+        ) || matches!(command, "maild.peer.line" | "maild.peer.person")
+            && body["kind"] == "group";
         if step_two && self.legacy(node) {
             return Err("legacy");
         }

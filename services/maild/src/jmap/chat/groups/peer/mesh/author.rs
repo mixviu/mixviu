@@ -150,7 +150,9 @@ impl Home {
                 ..Default::default()
             };
             let people = if let Some(pair) = pair {
-                if args.to.is_some() || args.remove.is_some() || s.parent.is_some()
+                if args.to.is_some()
+                    || args.remove.is_some()
+                    || s.parent.is_some()
                     || pair.addresses != PairAddresses::default()
                 {
                     return Err(Refusal::InvalidGroup.into());

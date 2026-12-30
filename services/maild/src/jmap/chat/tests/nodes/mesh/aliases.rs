@@ -4,20 +4,36 @@ use super::*;
 const ALIAS: &str = "guest@beta.example.com";
 
 async fn set_alias(b: &Node, targets: &[&str]) -> Result<()> {
-    b.client().call_with_headers(
-        "maild", "maild.props.set",
-        &[("namespace".into(),"aliases".into()), ("key".into(),ALIAS.into()), ("merge".into(),"replace".into())].into(),
-        &json!({"address":ALIAS,"target":targets[0],"targets":targets,"enabled":true}).to_string(),
-    ).await?;
+    b.client()
+        .call_with_headers(
+            "maild",
+            "maild.props.set",
+            &[
+                ("namespace".into(), "aliases".into()),
+                ("key".into(), ALIAS.into()),
+                ("merge".into(), "replace".into()),
+            ]
+            .into(),
+            &json!({"address":ALIAS,"target":targets[0],"targets":targets,"enabled":true})
+                .to_string(),
+        )
+        .await?;
     Ok(())
 }
 
 async fn delete_alias(b: &Node) -> Result<()> {
-    b.client().call_with_headers(
-        "maild", "maild.props.delete",
-        &[("namespace".into(),"aliases".into()), ("key".into(),ALIAS.into())].into(),
-        "",
-    ).await?;
+    b.client()
+        .call_with_headers(
+            "maild",
+            "maild.props.delete",
+            &[
+                ("namespace".into(), "aliases".into()),
+                ("key".into(), ALIAS.into()),
+            ]
+            .into(),
+            "",
+        )
+        .await?;
     Ok(())
 }
 
@@ -28,7 +44,13 @@ fn alias_add(id: &Value) -> Value {
 }
 
 async fn refuse_add(home: &Node, who: &str, request: &Value) -> Result<()> {
-    let result = home.api(who, "Email/set", json!({"create":{"m":{(PROPERTY):request}}})).await?;
+    let result = home
+        .api(
+            who,
+            "Email/set",
+            json!({"create":{"m":{(PROPERTY):request}}}),
+        )
+        .await?;
     assert!(result["notCreated"]["m"].is_object(), "{result}");
     Ok(())
 }
@@ -37,11 +59,14 @@ async fn refuse_add(home: &Node, who: &str, request: &Value) -> Result<()> {
 #[ignore = "three loopback brokers"]
 async fn a_group_alias_names_one_mailbox_on_every_server() -> Result<()> {
     let (a, b, c, _tmp) = trio().await?;
-    for (home, actor, invitees) in [
-        (&a, "a", [B, C]),
-        (&b, "b", [A, C]),
-    ] {
-        let id = home.send(actor, &json!({"to":invitees,"text":"start","lineId":Uuid::new_v4()})).await?["chatId"].clone();
+    for (home, actor, invitees) in [(&a, "a", [B, C]), (&b, "b", [A, C])] {
+        let id = home
+            .send(
+                actor,
+                &json!({"to":invitees,"text":"start","lineId":Uuid::new_v4()}),
+            )
+            .await?["chatId"]
+            .clone();
         count(&c, "c", &id, 1).await?;
         set_alias(&b, &[D, B]).await?;
         refuse_add(home, actor, &alias_add(&id)).await?;
@@ -62,7 +87,10 @@ async fn a_group_alias_names_one_mailbox_on_every_server() -> Result<()> {
             let members = accounts["list"][0]["members"].as_array().unwrap();
             assert_eq!(members.iter().filter(|p| p["email"] == D).count(), 1);
             assert!(!members.iter().any(|p| p["email"] == ALIAS));
-            assert_eq!(list["seats"].as_array().unwrap().last().unwrap()["who"], person);
+            assert_eq!(
+                list["seats"].as_array().unwrap().last().unwrap()["who"],
+                person
+            );
         }
         refuse_add(home, actor, &add(&id)).await?;
         assert_eq!(snapshot(home, &id)["at"], expected["at"]);
@@ -81,7 +109,13 @@ async fn a_group_alias_names_one_mailbox_on_every_server() -> Result<()> {
         remove(&b, "d", &id, D).await?;
         until(async || Ok(c.lines("c", &id).await?[5]["text"] == "left")).await?;
         let s = snapshot(home, &id);
-        assert!(s["seats"].as_array().unwrap().iter().any(|seat| seat["who"] == person && seat["left"] == 4));
+        assert!(
+            s["seats"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|seat| seat["who"] == person && seat["left"] == 4)
+        );
     }
     Ok(())
 }
@@ -103,7 +137,10 @@ async fn a_group_alias_cannot_send_or_raise_the_number() -> Result<()> {
         "for":sid,"at":{"revision":7,"tag":Uuid::new_v4()},"to":[who(&c,C)["key"]],
         "line":{"id":Uuid::new_v4(),"from":actor,"text":"forged alias","topic":"","time":1000}});
     v["line"]["from"]["email"] = json!(ALIAS);
-    assert_eq!(peer.client().call("maild.gamma", LINE, v.clone()).await?["state"], "later");
+    assert_eq!(
+        peer.client().call("maild.gamma", LINE, v.clone()).await?["state"],
+        "later"
+    );
     until(async || {
         let reply = peer.client().call("maild.gamma", LINE, v.clone()).await?;
         assert_eq!(snapshot(&a, &id)["at"], at);
@@ -114,12 +151,16 @@ async fn a_group_alias_cannot_send_or_raise_the_number() -> Result<()> {
             assert_eq!(reply["state"], "later");
             Ok(false)
         }
-    }).await?;
+    })
+    .await?;
     v["at"] = at;
     v["line"]["id"] = json!(Uuid::new_v4());
     v["line"]["from"] = actor;
     v["line"]["text"] = json!("real mailbox");
-    assert_eq!(peer.client().call("maild.gamma", LINE, v).await?["state"], "filed");
+    assert_eq!(
+        peer.client().call("maild.gamma", LINE, v).await?["state"],
+        "filed"
+    );
     count(&c, "c", &id, 3).await?;
     assert_eq!(c.lines("c", &id).await?[2]["text"], "real mailbox");
     Ok(())
