@@ -18832,11 +18832,52 @@ fn walk_recursive(
 // --- System builtins (stdlib) ---
 
 fn builtin_hostname(_args: Vec<Value>) -> MixResult<Option<Value>> {
-    let name = std::fs::read_to_string("/etc/hostname")
-        .unwrap_or_else(|_| "unknown".into())
-        .trim()
-        .to_string();
+    // The running name first, which is systemd's `%H` and what our services are
+    // started with. `/etc/hostname` can be absent, or older than the name that a
+    // container manager or DHCP has set.
+    let name = first_hostname(&["/proc/sys/kernel/hostname", "/etc/hostname"]);
     Ok(Some(Value::String(name)))
+}
+
+/// The first file with a name in it. `(none)` is the kernel's word for no name.
+fn first_hostname(files: &[&str]) -> String {
+    files
+        .iter()
+        .filter_map(|file| std::fs::read_to_string(file).ok())
+        .map(|text| text.trim().to_string())
+        .find(|name| !name.is_empty() && name != "(none)")
+        .unwrap_or_else(|| "unknown".into())
+}
+
+#[test]
+fn hostname_is_the_running_name_with_the_file_as_fallback() {
+    let dir = std::env::temp_dir().join(format!("mix-hostname-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let file = |name: &str, text: &str| {
+        let path = dir.join(name);
+        std::fs::write(&path, text).unwrap();
+        path.to_str().unwrap().to_string()
+    };
+    let running = file("running", "workstation\n");
+    let older = file("older", "old-name\n");
+    let unset = file("unset", "(none)\n");
+    let empty = file("empty", "\n");
+    let absent = dir.join("absent").to_str().unwrap().to_string();
+    assert_eq!(first_hostname(&[&running, &older]), "workstation");
+    for nothing in [&unset, &empty, &absent] {
+        assert_eq!(first_hostname(&[nothing, &older]), "old-name");
+    }
+    assert_eq!(first_hostname(&[&unset, &absent]), "unknown");
+    std::fs::remove_dir_all(dir).unwrap();
+
+    #[cfg(target_os = "linux")]
+    {
+        let kernel = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap();
+        let Ok(Some(Value::String(name))) = builtin_hostname(vec![]) else {
+            panic!("hostname() did not answer with a string");
+        };
+        assert_eq!(name, kernel.trim());
+    }
 }
 
 fn builtin_cwd(_args: Vec<Value>) -> MixResult<Option<Value>> {
