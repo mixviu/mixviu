@@ -34,9 +34,11 @@ pub(crate) async fn accept(
     config: Arc<ServerConfig>,
 ) -> Result<TlsStream<TcpStream>> {
     let acceptor = TlsAcceptor::from(config);
-    Ok(tokio::time::timeout(TLS_HANDSHAKE_TIMEOUT, acceptor.accept(stream))
-        .await
-        .context("TLS handshake timed out")??)
+    Ok(
+        tokio::time::timeout(TLS_HANDSHAKE_TIMEOUT, acceptor.accept(stream))
+            .await
+            .context("TLS handshake timed out")??,
+    )
 }
 
 /// Live-swappable TLS resolver slot. The Phase 5a `maild.tls.reload`

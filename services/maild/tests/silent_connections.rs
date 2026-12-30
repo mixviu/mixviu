@@ -14,7 +14,6 @@ use tokio::{
 };
 
 async fn start() -> Result<(tempfile::TempDir, BuiltMaild)> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
     let dir = tempfile::tempdir()?;
     let path = |name| dir.path().join(name).display().to_string();
     let cert = rcgen::generate_simple_self_signed(vec!["mail.example.com".into()])?;
@@ -107,7 +106,11 @@ mod smtp {
             read_line(io, Duration::from_millis(1010)).await?,
             "421 4.4.2 mail.example.com Timeout, closing connection\r\n"
         );
-        assert!(timeout(Duration::from_secs(1), io.fill_buf()).await??.is_empty());
+        assert!(
+            timeout(Duration::from_secs(1), io.fill_buf())
+                .await??
+                .is_empty()
+        );
         Ok(())
     }
 
