@@ -1,0 +1,132 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- An open panel asks again after a read that failed, a few times and no more.
+$probe = require("tests/probe.mix")
+$root = dirname(dirname(dirname(dirname(realpath(script_path())))))
+$probe.run_case($root, '
+-- A refresh is marked as queued, so that schedule() counts it and sends nothing.
+fn again()
+  $out = refresh()
+  $state.queued = true
+  return $out
+end
+fn waits() = map($calls.tasks, fn($t) = $t.args.wait)
+fn asked($want) = json_encode(waits()) == json_encode($want)
+-- Run the newest retry; $meanwhile happens during its sleep.
+fn wake($meanwhile = nil)
+  $calls.asleep = $meanwhile
+  $at = $state.sequence
+  ui_list_retry({args: $calls.tasks[len($calls.tasks) - 1].args})
+  return $state.sequence - $at
+end
+fn reopen()
+  ui_scenes_changed({opened: false})
+  ui_scenes_changed({opened: true})
+  $calls.tasks = []
+end
+$r.popup_event = fn($c, $e) = $e.opened
+$state.ready = true
+set_open(true)
+check(again().ok and len($state.entries) > 0 and asked([]), "a good read asks for no retry")
+$had = $state.entries
+
+$calls.read_fail = "apps.list"
+check(not again().ok and asked([1]) and $calls.tasks[0].name == "list.retry", "a failed list is asked for again")
+check(deep_eq($state.entries, $had), "the old list stays meanwhile")
+again()
+check(asked([1]), "one retry waits at a time")
+$at = $state.sequence
+ui_list_retry({headers: {from: "other"}, args: $calls.tasks[0].args})
+check($calls.sleeps == nil or len($calls.sleeps) == 0, "nobody else can start a retry")
+check($state.sequence == $at and wake() == 1 and $calls.sleeps[0] == 1, "the retry waits a second and reads the list")
+for $i in range(1, 6)
+  again()
+  if $state.retry.waiting then wake() end
+end
+check(asked([1, 2, 4, 8]), "it gives up after four: " .. json_encode(waits()))
+$calls.tasks = []
+ui_apps_changed({headers: {gap: "true"}})
+again()
+check(asked([]), "an event alone does not start the count again")
+
+reopen()
+again()
+check(asked([1]), "the next opening starts again")
+check(wake(fn() = reopen()) == 1, "a retry from before the panel closed and opened reads nothing")
+again()
+check(asked([1]), "and it costs the new opening nothing")
+$old = $calls.tasks[0].args
+reopen()
+again()
+ui_list_retry({args: $old})
+again()
+check(asked([1]) and $state.retry.waiting, "an old retry leaves the one that waits alone")
+$calls.task_fail = true
+reopen()
+again()
+$calls.task_fail = false
+again()
+check(asked([1]), "a retry that could not start costs no try")
+check(wake(fn() = ui_scenes_changed({opened: false})) == 0, "a panel that closed meanwhile reads nothing")
+
+$r.popup_snapshot = fn($c) = true
+$calls.tasks = []
+ui_apps_changed({headers: {gap: "true"}})
+again()
+check($state.open and asked([1]), "an opening found after a gap starts again")
+$r.popup_snapshot = fn($c) = false
+check(wake(fn() = ui_apps_changed({headers: {gap: "true"}})) == 1 and not $state.open, "a panel found closed after a gap ends its retry")
+set_open(true)
+$calls.tasks = []
+again()
+$r.popup_snapshot = fn($c) = nil
+
+$calls.read_fail = ""
+check(wake(fn() = again()) == 0, "a retry reads nothing after a good read")
+$calls.read_fail = "apps.list"
+$calls.tasks = []
+again()
+check(asked([1]), "a good read starts the count again")
+
+$calls.read_fail = "apps.icon"
+$calls.read_name = "a"
+drop_icons()
+reopen()
+for $i in range(1, 6)
+  check(again().ok, "the list itself is fine")
+  if $state.retry.waiting then wake() end
+end
+check(asked([1, 2, 4, 8]), "one icon that keeps failing stops after four: " .. json_encode(waits()))
+$calls.read_fail = ""
+reopen()
+check(again().ok and asked([]) and $state.icons[":a"] != "", "the icon arrives and nothing is asked again")
+
+$calls.read_fail = "apps.icon"
+$calls.read_rc = 14
+drop_icons()
+check(again().ok and asked([]) and not has_key($state.icons, ":a"), "no such icon is an answer")
+$calls.read_fail = ""
+check(again().ok and $state.icons[":a"] != "", "and it is seen at the next read when it arrives")
+$calls.read_fail = "apps.icon"
+
+$calls.read_rc = 5
+ui_scenes_changed({opened: false})
+drop_icons()
+check(again().ok and asked([]), "a closed panel asks for nothing")
+
+set_open(true)
+$calls.read_fail = ""
+$calls.tasks = []
+$state.icons = {}
+$plain = $r.call
+$r.call = fn($t, $c, $a) = (if $c == "apps.list" and $calls.inside == nil then other_search($t, $c, $a) else $plain($t, $c, $a) end)
+fn other_search($t, $c, $a)
+  $calls.inside = true
+  $calls.read_fail = "apps.icon"
+  ui_launcher_search({args: {query: ""}})
+  $calls.read_fail = ""
+  return $plain($t, $c, $a)
+end
+$state.fresh = -1
+check(again().ok and $calls.inside and asked([]), "a search that misses an icon is not the panel failing")
+print("PASS an open panel reads again after a failure")
+')
