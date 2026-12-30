@@ -275,7 +275,8 @@ pub async fn event_get(
             .filter_map(|id| id.as_str()?.parse::<Uuid>().ok())
             .collect::<Vec<_>>()
     });
-    let events = db::calendar::get_readable_events(&db.conn, account_id, uuids.as_deref()).await?;
+    let (events, has_more) =
+        db::calendar::get_readable_events(&db.conn, account_id, uuids.as_deref()).await?;
 
     let state = db::changelog::current_state(&db.conn, account_id, "CalendarEvent").await?;
     let calendars = db::calendar::get_all(&db.conn, account_id).await?;
@@ -317,7 +318,11 @@ pub async fn event_get(
         list,
         not_found,
     };
-    Ok(serde_json::to_value(resp)?)
+    let mut response = serde_json::to_value(resp)?;
+    if ids.is_none() {
+        response["hasMore"] = serde_json::json!(has_more);
+    }
+    Ok(response)
 }
 
 fn event_response(

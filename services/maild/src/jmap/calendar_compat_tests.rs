@@ -340,6 +340,7 @@ async fn calendar_get_limits_readable_items_and_matches_canonical_uuids() {
     }
     let all = event_get(&db, 1, json!({})).await.unwrap();
     assert_eq!(all["list"].as_array().unwrap().len(), 100);
+    assert_eq!(all["hasMore"], true);
 
     let id = Uuid::from_u128(102);
     let missing = Uuid::from_u128(2).simple().to_string();
@@ -349,6 +350,36 @@ async fn calendar_get_limits_readable_items_and_matches_canonical_uuids() {
     assert_eq!(get["list"].as_array().unwrap().len(), 1);
     assert_eq!(get["list"][0]["id"], id.to_string());
     assert_eq!(get["notFound"], json!([missing]));
+}
+
+#[tokio::test]
+async fn calendar_get_stops_after_examining_one_thousand_rows() {
+    let (_dir, db, calendar) = setup().await;
+    let id = Uuid::new_v4();
+    {
+        let conn = db.conn.lock().unwrap();
+        conn.execute(
+            "WITH RECURSIVE counter(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM counter WHERE n<1000)
+             INSERT INTO calendar_events(id,calendar_id,account_id,uid,data,start_dt)
+             SELECT 'damaged-'||n,?1,1,'damaged-'||n,'{unreadable','2027-01-01T10:00:00Z' FROM counter",
+            [calendar.to_string()],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO calendar_events(id,calendar_id,account_id,uid,data,start_dt)
+             VALUES(?1,?2,1,'good','{}','2027-01-02T10:00:00Z')",
+            rusqlite::params![id.to_string(),calendar.to_string()],
+        ).unwrap();
+    }
+    let capped = event_get(&db, 1, json!({})).await.unwrap();
+    assert_eq!(capped["list"], json!([]));
+    assert_eq!(capped["hasMore"], true);
+    let explicit = event_get(&db, 1, json!({"ids":[id]})).await.unwrap();
+    assert_eq!(explicit["list"][0]["id"], id.to_string());
+    assert!(explicit.get("hasMore").is_none());
+    db.conn.lock().unwrap().execute("DELETE FROM calendar_events WHERE id='damaged-1'", []).unwrap();
+    let finished = event_get(&db, 1, json!({})).await.unwrap();
+    assert_eq!(finished["list"][0]["id"], id.to_string());
+    assert_eq!(finished["hasMore"], false);
 }
 
 #[tokio::test]

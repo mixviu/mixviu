@@ -683,14 +683,14 @@ pub async fn get_events_by_ids(
     account_id: i32,
     ids: &[Uuid],
 ) -> Result<Vec<CalendarEvent>> {
-    read_events(conn, account_id, Some(ids), false).await
+    Ok(read_events(conn, account_id, Some(ids), false).await?.0)
 }
 
 pub async fn get_readable_events(
     conn: &Arc<Mutex<Connection>>,
     account_id: i32,
     ids: Option<&[Uuid]>,
-) -> Result<Vec<CalendarEvent>> {
+) -> Result<(Vec<CalendarEvent>, bool)> {
     read_events(conn, account_id, ids, true).await
 }
 
@@ -699,7 +699,9 @@ async fn read_events(
     account_id: i32,
     ids: Option<&[Uuid]>,
     skip_unreadable: bool,
-) -> Result<Vec<CalendarEvent>> {
+) -> Result<(Vec<CalendarEvent>, bool)> {
+    const GET_LIMIT: usize = 100;
+    const SCAN_LIMIT: i64 = 1000;
     let conn = conn.clone();
     let ids = ids.map(|ids| ids.iter().map(Uuid::to_string).collect::<Vec<_>>());
     tokio::task::spawn_blocking(move || {
@@ -709,28 +711,31 @@ async fn read_events(
         let mut parameters: Vec<&dyn rusqlite::types::ToSql> = vec![&account_id];
         let filter = if let Some(ids) = &ids {
             if ids.is_empty() {
-                return Ok(Vec::new());
+                return Ok((Vec::new(), false));
             }
             parameters.extend(ids.iter().map(|id| id as &dyn rusqlite::types::ToSql));
             format!("AND id IN ({})", vec!["?"; ids.len()].join(", "))
         } else {
-            "ORDER BY start_dt, id".to_owned()
+            parameters.push(&SCAN_LIMIT);
+            "ORDER BY start_dt, id LIMIT ?2".to_owned()
         };
         let sql =
             format!("SELECT {EVENT_COLUMNS} FROM calendar_events WHERE account_id = ?1 {filter}");
         let mut stmt = conn.prepare(&sql)?;
         let mut rows = stmt.query(parameters.as_slice())?;
         let mut events = Vec::new();
+        let mut examined = 0;
         let read_row = if skip_unreadable {
             row_to_event
         } else {
             row_to_dav_event
         };
         while let Some(row) = rows.next()? {
+            examined += 1;
             match read_row(row) {
                 Ok(event) => {
                     events.push(event);
-                    if ids.is_none() && events.len() == 100 {
+                    if ids.is_none() && events.len() == GET_LIMIT {
                         break;
                     }
                 }
@@ -738,7 +743,15 @@ async fn read_events(
                 Err(error) => return Err(error.into()),
             }
         }
-        Ok(events)
+        // Check for remaining candidates using the account index, without reading their data.
+        let has_more = ids.is_none()
+            && (examined == SCAN_LIMIT || events.len() == GET_LIMIT)
+            && conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM calendar_events WHERE account_id = ?1 LIMIT 1 OFFSET ?2)",
+                params![account_id, examined],
+                |row| row.get::<_, bool>(0),
+            )?;
+        Ok((events, has_more))
     })
     .await?
 }
