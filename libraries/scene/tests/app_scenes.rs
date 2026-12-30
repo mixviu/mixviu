@@ -55,8 +55,16 @@ fn every_app_scene_parses_and_resolves() {
     let apps = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps");
     let mut found = Vec::new();
     scenes(&apps, &mut found);
-    for app in ["bustap", "dopus", "email", "prefs", "term"] {
-        let path = apps.join(app).join("scene.mix");
+    // The composer's name is not a scene's, so only its first line makes it one.
+    for name in [
+        "bustap/scene.mix",
+        "dopus/scene.mix",
+        "email/scene.mix",
+        "email/composer-scene.mix",
+        "prefs/scene.mix",
+        "term/scene.mix",
+    ] {
+        let path = apps.join(name);
         assert!(
             found.iter().any(|(p, _)| *p == path),
             "{} was not found as a scene",
@@ -111,5 +119,9 @@ fn a_damaged_header_and_a_conflict_in_bound_values_are_errors() {
         refused.iter().any(|d| d.code == "layout-conflict"),
         "{refused:?}"
     );
-    assert!(!errors(&scene("scne: 1")).is_empty());
+    let refused = errors(&scene("scne: 1"));
+    assert!(
+        refused.iter().any(|d| d.code == "missing-header"),
+        "{refused:?}"
+    );
 }
