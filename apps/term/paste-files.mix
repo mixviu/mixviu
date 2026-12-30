@@ -1,0 +1,80 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+-- Pictures and files given to a terminal become paths typed into it. A pane
+-- that runs ssh gets a copy on the far side, because only a path that exists
+-- there is of use to the program that reads it.
+$MAX_BYTES=67108864
+$MAX_FILES=16
+$IMAGES={"image/png":"png","image/jpeg":"jpg","image/webp":"webp","image/gif":"gif"}
+-- The ssh options that take a value, and those a copy must share.
+$VALUED=split("B b c D E e F I i J L l m O o P p Q R S W w"," ")
+fn image_type($types)
+  for $mime in ["image/png","image/jpeg","image/webp","image/gif"]
+    if contains($types,$mime) then return $mime end
+  end
+  return nil
+end
+-- The process group that owns the pane's terminal, from /proc/PID/stat. The
+-- program name may itself hold spaces and brackets, so read after the last one.
+fn foreground($stat)
+  $found=re_find(trim($stat),"^.*\\) (.*)$")
+  if len($found)==0 then return nil end
+  $group=to_number(split($found[0].groups[0]," ")[5] ?? "")
+  return if $group!=nil and $group>0 then $group else nil end
+end
+fn shared_option($letter,$value)
+  if $letter=="p" then return ["-P",$value] end
+  if $letter=="l" then return ["-o","User="..$value] end
+  if $letter=="S" then return ["-o","ControlPath="..$value] end
+  if contains(["F","i","J","o"],$letter) then return ["-"..$letter,$value] end
+  return []
+end
+-- Where an ssh command line goes: {host, options for scp}, or nil if it is not
+-- ssh. Options may stand before and after the host; the first other word after
+-- it starts the remote command.
+fn ssh_target($argv)
+  if len($argv)<2 or basename($argv[0])!="ssh" then return nil end
+  $host=nil;$options=[];$i=1
+  while $i<len($argv)
+    $word=$argv[$i];$i=$i+1
+    if $word=="--" then
+      if $host==nil then $host=$argv[$i] end
+      break
+    elif starts_with($word,"-") and len($word)>1 then
+      $at=1
+      while $at<len($word)
+        $letter=slice($word,$at,$at+1);$at=$at+1
+        if contains($VALUED,$letter) then
+          $value=slice($word,$at)
+          if $value=="" then $value=$argv[$i] ?? "";$i=$i+1 end
+          $options=concat($options,shared_option($letter,$value))
+          break
+        elif contains(["4","6"],$letter) then push($options,"-"..$letter) end
+      end
+    elif $host==nil then $host=$word
+    else break end
+  end
+  if $host==nil or $host=="" or starts_with($host,"-") then return nil end
+  return {host:$host,options:$options}
+end
+-- scp reads a bare IPv6 address as host:path.
+fn scp_host($host)
+  $at=split($host,"@");$name=$at[len($at)-1]
+  if not contains($name,":") or starts_with($name,"[") then return $host end
+  return slice($host,0,len($host)-len($name)).."["..$name.."]"
+end
+-- ssh uses the first value it reads, so these win over the pane's own: a copy
+-- never asks, runs the pane's remote command or opens its tunnels again.
+fn scp_argv($target,$from,$to)
+  $fixed=["scp","-q","-o","BatchMode=yes","-o","ConnectTimeout=10","-o","RemoteCommand=none","-o","RequestTTY=no","-o","ClearAllForwardings=yes","-o","PermitLocalCommand=no"]
+  return concat(concat($fixed,$target.options),["--",$from,scp_host($target.host)..":"..$to])
+end
+fn safe_name($path,$token)
+  $name=re_replace(basename($path),"[^A-Za-z0-9._-]+","-")
+  if len($name)>80 then $name=slice($name,len($name)-80) end
+  return "term-"..$token.."-"..$name
+end
+-- One line of input: plain paths stay plain, others are quoted for a shell.
+fn typed($paths)
+  return join(map($paths,fn($p)=if re_match($p,"^[A-Za-z0-9_./:@%+=,-]+$") then $p else shell_quote($p) end)," ")
+end
