@@ -606,7 +606,10 @@ fn person_line(name: &str, person: &Value) -> Result<String> {
     Ok(format!("{head}:{address}"))
 }
 
-fn edit_fields(patch: &Value) -> Result<Vec<(&'static str, Vec<String>)>> {
+fn edit_fields(
+    patch: &Value,
+    component: Option<&Component>,
+) -> Result<Vec<(&'static str, Vec<String>)>> {
     let fields = patch.as_object().context("expected calendar item object")?;
     let recurrence_dates = ["excluded", "added"]
         .into_iter()
@@ -668,7 +671,12 @@ fn edit_fields(patch: &Value) -> Result<Vec<(&'static str, Vec<String>)>> {
                 "organiser" => lines.push(person_line(property, value)?),
                 "guests" => {
                     let guests = value.as_array().context("expected calendar guests")?;
-                    ensure!(guests.len() <= MAX_GUESTS, ItemLimit("guest"));
+                    if guests.len() > MAX_GUESTS {
+                        let previous = component.map_or(0, |component| {
+                            component.properties.iter().filter(|p| p.name == "ATTENDEE").count()
+                        });
+                        ensure!(guests.len() <= previous, ItemLimit("guest"));
+                    }
                     for value in guests {
                         lines.push(person_line(property, value)?);
                     }
@@ -764,7 +772,7 @@ pub fn patch_item_in(raw: &str, patch: &Value, zone: Option<&str>) -> Result<Str
             "calendar item UID cannot change"
         );
     }
-    let mut edits = edit_fields(patch)?;
+    let mut edits = edit_fields(patch, Some(master))?;
     if patch.get("start").is_some() {
         check_start_form_change(&doc, master, patch)?;
     }
@@ -821,9 +829,7 @@ pub fn patch_item_in(raw: &str, patch: &Value, zone: Option<&str>) -> Result<Str
         patch_changes(&doc, master, &zones, patch, &edits, &mut spans)?;
     }
     let result = doc.splice(spans);
-    let updated = Document::parse(&result)?;
-    updated.master()?;
-    updated.validate_guest_limits()?;
+    Document::parse(&result)?.master()?;
     Ok(result)
 }
 
@@ -935,7 +941,7 @@ fn patch_changes(
         let mut edits = if cancel {
             vec![("STATUS", vec!["STATUS:CANCELLED".to_owned()])]
         } else {
-            edit_fields(patch.context("expected recurrence patch or cancellation")?)?
+            edit_fields(patch.context("expected recurrence patch or cancellation")?, component)?
         };
         if let Some(component) = component {
             preserve_end(component, zones, &mut edits)?;
@@ -1019,6 +1025,21 @@ mod tests {
             ),
             exception
         )
+    }
+
+    #[test]
+    fn calendar_override_may_shrink_its_oversized_guest_list() {
+        let raw = series(&format!(
+            "BEGIN:VEVENT\r\nUID:a\r\nRECURRENCE-ID;TZID=Australia/Sydney:20260102T090000\r\n{}END:VEVENT\r\n",
+            "ATTENDEE:mailto:guest@example.org\r\n".repeat(MAX_GUESTS + 2)
+        ));
+        let key = "2026-01-02T09:00:00";
+        let edit = |number| json!({"changes":{(key):{"patch":{"guests":vec![json!({"address":"mailto:guest@example.org"}); number]}}}});
+        let reduced = patch_item(&raw, &edit(MAX_GUESTS + 1)).unwrap();
+        let item = item_model(&reduced).unwrap();
+        assert_eq!(item["changes"][key]["patch"]["guests"].as_array().unwrap().len(), MAX_GUESTS + 1);
+        let error = patch_item(&reduced, &edit(MAX_GUESTS + 2)).unwrap_err();
+        assert_eq!(error.downcast_ref::<ItemLimit>().unwrap().0, "guest");
     }
 
     #[test]
