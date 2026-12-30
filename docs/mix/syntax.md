@@ -522,7 +522,7 @@ The order of checks (from `shell.rs`):
 4. **First word is a REPL shell builtin** (`cd pushd popd history exit exec which type unalias jobs fg bg mix`) → **shell dispatch**. (A plain foreground `cd` also works inside `&&`/`||`/`;` chains — `cd /tmp && pwd` is intercepted in-process; see [shell-mode](shell-mode.md).)
 5. **First word is a tight-hyphenated command shape** (`mix-comp`, `systemd-nspawn`, `weston-simple-dmabuf-egl`) → **external command**, whether or not it is on `$PATH`. This applies only to the statement head: it must start with an ASCII letter or `_`, contain a `-` with no surrounding whitespace, end with an ASCII letter/digit/`_`, and otherwise contain only ASCII letters/digits/`_`/`-`.
 6. **First word is found on `$PATH` or is a path** (`/`, `./`, `~/…`) → **external command** (the shell-first principle). If the head is a real program but the command line is malformed (e.g. a bad redirect), the shell tokenizer's error is surfaced.
-7. **Otherwise** → try to parse as **Mix**. If that parse succeeds it's Mix code; if it fails, a tie-break decides whether to surface the real Mix lex/parse error or report "command not found".
+7. **Otherwise** → try to parse as **Mix**. If that parse succeeds it's Mix code, unless the line is only [a missing program and its arguments](#a-missing-program); if it fails, a tie-break decides whether to surface the real Mix lex/parse error or report "command not found".
 
 So the `$` sigil isn't decoration — it is what routes assignment to the Mix
 evaluator instead of the shell:
@@ -595,6 +595,23 @@ command* with an env var set for it:
 $ mix -c 'FOO=bar printenv FOO'
 bar
 ```
+
+### A missing program
+
+A bare word is a string in Mix, and `--` starts a comment, so `nosuchcmd --x`
+is valid Mix that does nothing. At `mix -c` and the prompt, such a line is a
+program that is not there. It says so and exits 127:
+
+```text
+$ mix -c 'nosuchcmd --check src/main.rs'
+mix: nosuchcmd: No such file or directory (os error 2)
+```
+
+This holds for the name alone, with plain or quoted arguments, in a pipeline of
+such commands, and with `--` and a letter or digit after the name, whatever
+follows. With a space after `--` the rest is a comment and the line stays Mix.
+So do `nosuchcmd # note` and `nosuchcmd && print(1)`: neither reports the
+missing name. Script files are not affected.
 
 ### The tie-break: real Mix error vs "command not found"
 
