@@ -57,11 +57,14 @@ $two=$s;$two.files_running=1
 check($clipboard.files_completed($two,finished({text:"/tmp/a.png"},false),$yes).notice==$clipboard.COPYING,"a paste that lands does not hide a copy still running")
 $busy=$s;$busy.files_running=3;$busy.notice="Term is busy; paste again in a moment"
 check($clipboard.files_completed($busy,finished({text:"/tmp/a.png"},false),$yes).notice==$busy.notice,"a picture that lands does not hide the refusal of another")
-check($clipboard.files_started($busy).notice==$busy.notice and $clipboard.files_started($busy).files_running==4,"nor does the next one of the same burst")
+check($clipboard.asked($busy).notice==$busy.notice,"nor does the next one of the same burst")
 $busy.files_running=0
 check($clipboard.files_completed($busy,finished({text:"/tmp/a.png"},false),$yes).notice==$busy.notice,"the refusal outlasts the last picture of the burst")
-$next=$clipboard.files_started($busy)
-check($next.notice==nil and $next.files_running==1,"a new file paste starts without the old notice")
+$reading=$busy;$reading.pastes={next:{handle:"vt-1",pointer:false}}
+check($clipboard.asked($reading).notice==$busy.notice,"a read still under way belongs to the burst, also when every copy has ended")
+check($clipboard.asked($busy).notice==nil,"a new paste starts without the old notice")
+$refused=$clipboard.completed($reading,{id:"next",reason:"Busy"},$no)
+check($refused.notice=="A paste is still being read" and $clipboard.files_completed($refused,finished({text:"/tmp/a.png"},false),$yes).notice==$refused.notice,"a picture that lands does not hide a read that was refused")
 check($clipboard.files_completed($s,finished({text:"/tmp/a.png"},false),$no).notice=="nothing may be pasted","a paste the pane refuses is shown")
 check($clipboard.apply_text($two,"vt-1","/tmp/a.png",$yes).notice==$clipboard.COPYING,"a text paste does not hide a copy still running")
 check($clipboard.apply_text($busy,"vt-1","/tmp/a.png",$yes).notice==nil,"a text paste clears an old refusal")
