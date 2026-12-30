@@ -518,8 +518,7 @@ impl Session {
                 return home.withdraw(&node, &local, &body).map_err(|_| "invalid");
             }
             if body["v"] == 1 && body["kind"] == "group" {
-                return home
-                    .mesh_handle(&command, body, &node, &local)
+                return home.log_storage_full(&node, home.mesh_handle(&command, body, &node, &local))
                     .map_err(|e| match e.to_string().as_str() {
                         "bounds" => "bounds",
                         "later" => "later",

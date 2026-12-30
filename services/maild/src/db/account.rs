@@ -64,6 +64,13 @@ pub(crate) fn migrate_chat_keys(conn: &mut Connection) -> Result<()> {
              chat_id TEXT NOT NULL, actor TEXT NOT NULL, line_id TEXT NOT NULL,
              digest TEXT NOT NULL, answer TEXT NOT NULL, PRIMARY KEY(chat_id,actor,line_id)
          );
+         CREATE TABLE IF NOT EXISTS chat_mesh_stored (
+             node TEXT NOT NULL, kind TEXT NOT NULL, bytes INTEGER NOT NULL,
+             PRIMARY KEY(node,kind)
+         );
+         CREATE TABLE IF NOT EXISTS chat_mesh_reported (
+             chat_id TEXT NOT NULL, member_key TEXT NOT NULL, PRIMARY KEY(chat_id,member_key)
+         );
          CREATE TABLE IF NOT EXISTS chat_mesh_owed (
              chat_id TEXT NOT NULL, node TEXT NOT NULL, revision INTEGER NOT NULL,
              tag TEXT NOT NULL, closed_at INTEGER, PRIMARY KEY(chat_id,node)
@@ -133,6 +140,27 @@ pub(crate) fn migrate_chat_keys(conn: &mut Connection) -> Result<()> {
              VALUES (OLD.chat_key,{domain});
          END;"
     ))?;
+    tx.execute_batch(
+        "DELETE FROM chat_mesh_stored;
+         INSERT INTO chat_mesh_stored
+         WITH lists(home,bytes) AS (
+             SELECT home,length(CAST(snapshot AS BLOB)) FROM chat_mesh
+             UNION ALL
+             SELECT home,length(CAST(record AS BLOB)) FROM chat_mesh_log JOIN chat_mesh USING(chat_id)
+         )
+         SELECT substr(home,1,instr(home||'.','.')-1) AS node,'lists',sum(bytes)
+         FROM lists GROUP BY node;
+         INSERT INTO chat_mesh_stored
+         WITH decisions(home,bytes) AS (
+             SELECT substr(actor,instr(actor,'@')+1),
+                    length(CAST(chat_id AS BLOB))+length(CAST(actor AS BLOB))+
+                    length(CAST(line_id AS BLOB))+length(CAST(digest AS BLOB))+
+                    length(CAST(answer AS BLOB))
+             FROM chat_mesh_decisions
+         )
+         SELECT substr(home,1,instr(home||'.','.')-1) AS node,'decisions',sum(bytes)
+         FROM decisions GROUP BY node;",
+    )?;
     tx.commit()?;
     Ok(())
 }

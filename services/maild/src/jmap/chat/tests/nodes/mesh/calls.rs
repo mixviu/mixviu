@@ -815,3 +815,50 @@ async fn made_change_survives_a_setting_that_invalidates_the_proposal() -> Resul
     assert_eq!(snapshot(&a, &id)["at"]["revision"], 2);
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "three loopback brokers"]
+async fn a_full_decision_allowance_still_replays_made() -> Result<()> {
+    let (a, mut b, c, _tmp) = trio().await?;
+    let id = open(&a, &b, &c).await?;
+    let mut req = proposal(&a, &b, &id);
+    req["request"]["event"] = json!({"remove":[who(&c, C)]});
+    b.mail.stop();
+    let peer = b.connect("maild").await?;
+    req["for"] = greet(&peer, ALPHA).await?;
+    let made = peer.client().call(ALPHA, CHANGE, req.clone()).await?;
+    assert_eq!(made["at"]["revision"], 2);
+    assert!(made["reason"].is_null());
+    let bytes: i64 = a.db().query_row(
+        "SELECT bytes FROM chat_mesh_stored WHERE node='beta' AND kind='decisions'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert!(bytes > 0);
+    fs::write(a.root.join("storage-limit"), bytes.to_string())?;
+    let mut new = req.clone();
+    new["request"]["line"] = json!(Uuid::new_v4());
+    new["request"]["seen"] = json!({"revision":5,"tag":Uuid::new_v4()});
+    for _ in 0..2 {
+        reject(&peer, CHANGE, new.clone(), "later").await;
+    }
+    assert_eq!(peer.client().call(ALPHA, CHANGE, req).await?, made);
+    assert_eq!(snapshot(&a, &id)["at"], made["at"]);
+    assert_eq!(
+        a.db().query_row(
+            "SELECT count(*) FROM chat_mesh_decisions WHERE actor LIKE '%@beta.example.com'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )?,
+        1
+    );
+    assert_eq!(
+        a.db().query_row(
+            "SELECT count(*) FROM chat_peer_history WHERE node='beta' AND reason='full'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )?,
+        1
+    );
+    Ok(())
+}

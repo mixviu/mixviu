@@ -91,8 +91,7 @@ async fn a_removal_report_ends_before_its_list_fetch() -> Result<()> {
     assert_eq!(snapshot(&b, &id)["at"]["revision"], 1);
     assert!(b.db().query_row(
         "SELECT NOT EXISTS(SELECT 1 FROM chat_mesh_removed WHERE chat_id=?1) AND EXISTS(
-         SELECT 1 FROM chat_mesh,json_each(snapshot,'$.reportedRemovals')
-         WHERE chat_id=?1 AND value=?2)",
+         SELECT 1 FROM chat_mesh_reported WHERE chat_id=?1 AND member_key=?2)",
         [chat, key],
         |r| r.get::<_, bool>(0)
     )?);

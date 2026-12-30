@@ -67,20 +67,30 @@ pub(super) fn heard(db: &mut Connection, g: &Group, a: &At, caller: &str) -> Res
         return Ok(());
     };
     anyhow::ensure!(a.valid(s.at.revision), "bounds");
+    restore_number(&tx, g, &mut s, a, caller)?;
+    tx.commit()?;
+    Ok(())
+}
+pub(super) fn restore_number(
+    db: &Connection,
+    g: &Group,
+    s: &mut Snapshot,
+    a: &At,
+    caller: &str,
+) -> Result<()> {
     if s.includes(caller) && a.revision >= s.at.revision && *a != s.at {
         let who = s.active().cloned().collect();
         s.at.revision = a.revision;
         commit(
-            &tx,
+            db,
             g,
-            &mut s,
+            s,
             system(g),
             Uuid::new_v4().to_string(),
             None,
             who,
         )?;
     }
-    tx.commit()?;
     Ok(())
 }
 impl Neighbour {
@@ -406,6 +416,8 @@ impl Home {
        JOIN removed_chat_keys k ON j.value->>'$.who.key'=k.chat_key||'@'||k.domain
        WHERE j.value->>'$.left' IS NULL AND NOT EXISTS(
           SELECT 1 FROM json_each(snapshot,'$.reportedRemovals') WHERE value=j.value->>'$.who.key')
+       AND NOT EXISTS(
+          SELECT 1 FROM chat_mesh_reported x WHERE x.chat_id=chat_mesh.chat_id AND x.member_key=j.value->>'$.who.key')
        AND NOT EXISTS(
           SELECT 1 FROM chat_mesh_removed x WHERE x.chat_id=chat_mesh.chat_id AND x.member_key=j.value->>'$.who.key')",[])?;
             db.prepare(

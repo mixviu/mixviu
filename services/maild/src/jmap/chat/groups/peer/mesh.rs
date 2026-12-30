@@ -14,6 +14,64 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 const LIST_CALLS_PER_ROUND: usize = 32;
 const LIST_SEATS: usize = 1024;
+const STORED_BYTES: i64 = 64 * 1024 * 1024;
+
+#[derive(Debug)]
+pub(super) struct StorageFull;
+impl std::fmt::Display for StorageFull {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("later")
+    }
+}
+impl std::error::Error for StorageFull {}
+
+pub(super) fn stored_bytes(db: &Connection, node: &str, kind: &str) -> Result<i64> {
+    Ok(db
+        .query_row(
+            "SELECT bytes FROM chat_mesh_stored WHERE node=?1 AND kind=?2",
+            params![node, kind],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(0))
+}
+
+fn adjust_storage(db: &Connection, node: &str, kind: &str, delta: i64) -> Result<()> {
+    if delta != 0 {
+        db.execute(
+            "INSERT INTO chat_mesh_stored VALUES(?1,?2,?3)
+             ON CONFLICT(node,kind) DO UPDATE SET bytes=bytes+excluded.bytes",
+            params![node, kind, delta],
+        )?;
+    }
+    Ok(())
+}
+
+fn storage_limit() -> i64 {
+    #[cfg(test)]
+    {
+        if let Some(limit) = TEST_STORAGE_LIMIT.get() {
+            return limit;
+        }
+        if let Some(limit) = std::env::var_os("MAILD_TEST_ROOT")
+            .and_then(|root| std::fs::read_to_string(std::path::Path::new(&root).join("storage-limit")).ok())
+            .and_then(|limit| limit.trim().parse().ok())
+        {
+            return limit;
+        }
+    }
+    STORED_BYTES
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_STORAGE_LIMIT: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
+}
+
+fn check_storage(db: &Connection, node: &str, kind: &str, before: i64) -> Result<()> {
+    anyhow::ensure!(stored_bytes(db, node, kind)? <= before.max(storage_limit()), StorageFull);
+    Ok(())
+}
 
 pub(super) fn failure(v: &Value) -> Option<&'static str> {
     if v["error"] == "session" {
@@ -214,15 +272,23 @@ impl Snapshot {
         })
     }
     fn save(&self, db: &Connection, g: &Group) -> Result<()> {
+        let id = g.id();
+        let snapshot = serde_json::to_string(self)?;
+        let old = db.query_row(
+            "SELECT length(CAST(snapshot AS BLOB)) FROM chat_mesh WHERE chat_id=?1",
+            [&id],
+            |r| r.get::<_, i64>(0),
+        ).optional()?.unwrap_or(0);
+        adjust_storage(db, g.node(), "lists", snapshot.len() as i64 - old)?;
         db.execute(
             "INSERT OR REPLACE INTO chat_mesh VALUES(?1,?2,?3,?4,?5,?6)",
             params![
-                g.id(),
+                id,
                 g.home,
                 g.nonce.to_string(),
                 self.at.revision,
                 self.at.tag,
-                serde_json::to_string(self)?
+                snapshot
             ],
         )?;
         Ok(())
@@ -239,19 +305,21 @@ struct Entry {
 }
 impl Entry {
     fn write(&self, db: &Connection, g: &Group, local: &str) -> Result<()> {
+        let record = serde_json::to_string(self)?;
         if db.execute(
             "INSERT OR IGNORE INTO chat_mesh_log(chat_id,tag,revision,record) VALUES(?1,?2,?3,?4)",
             params![
                 g.id(),
                 self.at.tag,
                 self.at.revision,
-                serde_json::to_string(self)?
+                record
             ],
         )? == 0
         {
             return Ok(());
         }
         let pos = db.last_insert_rowid();
+        adjust_storage(db, g.node(), "lists", record.len() as i64)?;
         for p in self.who.iter().filter(|p| node(p) == local) {
             db.execute(
                 "INSERT INTO chat_mesh_dividers VALUES(?1,?2)",
@@ -494,7 +562,7 @@ impl Home {
         let digest = blake3::hash(&serde_json::to_vec(b)?).to_hex().to_string();
         loop {
             let mut s = {
-                let mut db = self.conn()?;
+                let db = self.conn()?;
                 if let Some(v) = decision(&db, b, &digest)? {
                     return Ok(v);
                 }
@@ -513,15 +581,8 @@ impl Home {
                 let s = stored.unwrap_or_default();
                 if !never && !matches!(b.proposed(&s), Err("left")) {
                     anyhow::ensure!(b.seen.valid(s.at.revision), "bounds");
-                    if b.seen.revision >= s.at.revision && b.seen != s.at {
-                        heard(&mut db, &b.group, &b.seen, node(&b.actor))?;
-                        Snapshot::read(&db, &id)?.unwrap_or_default()
-                    } else {
-                        s
-                    }
-                } else {
-                    s
                 }
+                s
             };
             let proposed = b.proposed(&s);
             let mut n = b.group.node().to_owned();
@@ -545,6 +606,9 @@ impl Home {
             let stored = Snapshot::read(&tx, &id)?;
             if stored.as_ref().map(|s| &s.at).unwrap_or(&At::default()) != &s.at {
                 continue;
+            }
+            if !never && !matches!(&proposed, Err("left")) {
+                restore::restore_number(&tx, &b.group, &mut s, &b.seen, node(&b.actor))?;
             }
             let mut to = Vec::new();
             if reason.is_none() {
@@ -575,9 +639,17 @@ impl Home {
                 node: n,
             };
             if stored.is_some() || v.reason.is_none() {
+                let answer = serde_json::to_string(&v)?;
+                let actor = node(&b.actor);
+                let bytes = id.len() + b.actor.key.len() + b.line.len() + digest.len() + answer.len();
+                if actor != b.group.node() {
+                    let before = stored_bytes(&tx, actor, "decisions")?;
+                    anyhow::ensure!(before + bytes as i64 <= storage_limit(), StorageFull);
+                }
+                adjust_storage(&tx, actor, "decisions", bytes as i64)?;
                 tx.execute(
                     "INSERT INTO chat_mesh_decisions VALUES(?1,?2,?3,?4,?5)",
-                    params![id, b.actor.key, b.line, digest, serde_json::to_string(&v)?],
+                    params![id, b.actor.key, b.line, digest, answer],
                 )?;
             }
             tx.commit()?;
@@ -758,6 +830,13 @@ impl Home {
         let proc = self.process();
         (b["for"] != proc.id).then(|| json!({"error":"session","session":proc.id}))
     }
+    pub(super) fn log_storage_full<T>(&self, node: &str, result: Result<T>) -> Result<T> {
+        if result.as_ref().is_err_and(|e| e.is::<StorageFull>()) {
+            self.history(node, "storage", "full");
+        }
+        result
+    }
+
     pub(super) fn mesh_handle(
         &self,
         cmd: &str,

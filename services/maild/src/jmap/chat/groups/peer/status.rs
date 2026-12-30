@@ -126,6 +126,10 @@ impl Home {
                 [&node],
                 |r| r.get::<_, i64>(0)
             )?);
+            row["storedBytes"] = json!({
+                "lists": mesh::stored_bytes(&db, &node, "lists")?,
+                "decisions": mesh::stored_bytes(&db, &node, "decisions")?,
+            });
             row["node"] = json!(node);
             row["waiting"] = json!(reasons.values().sum::<i64>());
             row["reasons"] = json!(reasons);

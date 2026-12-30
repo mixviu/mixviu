@@ -9,6 +9,7 @@ const STAGED_LIST_BYTES: usize = 32 * 1024 * 1024;
 // Serve the most recent 2,048 records of a long history. Even with all
 // seats and names at their limits this takes fewer than 64 pages.
 const LIST_HISTORY: usize = 2048;
+const RETAINED_HISTORY: i64 = 4096;
 const NEW_GROUPS_PER_MINUTE: usize = 120;
 const LIVE_GROUPS_PER_HOME: i64 = 5_000;
 const LIST_PAGES: usize = 64;
@@ -37,12 +38,38 @@ pub(super) fn known(db: &Connection, id: &str, a: &At) -> Result<bool> {
     )?)
 }
 pub(super) fn prune_history(db: &Connection, id: &str) -> Result<()> {
-    db.execute(
-        "DELETE FROM chat_mesh_log AS l WHERE chat_id=?1 AND position <= (
-             SELECT position FROM chat_mesh_log WHERE chat_id=?1 ORDER BY position DESC LIMIT 1 OFFSET ?2
-         ) AND NOT EXISTS(SELECT 1 FROM chat_mesh_dividers d WHERE d.position=l.position)",
-        params![id, LIST_HISTORY as i64],
-    )?;
+    let cut = |keep| -> Result<Option<i64>> {
+        Ok(db.query_row(
+            "SELECT position FROM chat_mesh_log WHERE chat_id=?1
+             ORDER BY position DESC LIMIT 1 OFFSET ?2",
+            params![id, keep],
+            |r| r.get(0),
+        ).optional()?)
+    };
+    if let Some(soft) = cut(LIST_HISTORY as i64)? {
+        let hard = cut(RETAINED_HISTORY)?;
+        delete_history(db, id, soft, hard)?;
+    }
+    Ok(())
+}
+
+fn delete_history(db: &Connection, id: &str, soft: i64, hard: Option<i64>) -> Result<()> {
+    let deleted = db.prepare(
+        "DELETE FROM chat_mesh_log AS l WHERE chat_id=?1 AND position<=?2 AND (
+             position<=?3 OR NOT EXISTS(SELECT 1 FROM chat_mesh_dividers d WHERE d.position=l.position)
+         ) RETURNING position,length(CAST(record AS BLOB))",
+    )?.query_map(params![id, soft, hard], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if !deleted.is_empty() {
+        let home: String = db.query_row("SELECT home FROM chat_mesh WHERE chat_id=?1", [id], |r| r.get(0))?;
+        let mut drop_divider = db.prepare_cached("DELETE FROM chat_mesh_dividers WHERE position=?1")?;
+        let mut bytes = 0;
+        for (pos, len) in deleted {
+            drop_divider.execute([pos])?;
+            bytes += len;
+        }
+        adjust_storage(db, home.split('.').next().unwrap_or_default(), "lists", -bytes)?;
+    }
     Ok(())
 }
 
@@ -294,6 +321,7 @@ fn install(
     u.validate(g, local)?;
     let id = g.id();
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let before = stored_bytes(&tx, g.node(), "lists")?;
     let old = Snapshot::read(&tx, &id)?;
     if old.is_none() {
         if !has_local_seat(&tx, u.snapshot.as_ref(), local)? {
@@ -327,6 +355,7 @@ fn install(
         {
             if answer && closed && !old.includes(local) {
                 old.save(&tx, g)?;
+                check_storage(&tx, g.node(), "lists", before)?;
                 tx.commit()?;
             }
             return Ok(old.at);
@@ -378,6 +407,7 @@ fn install(
             }
             prune_history(&tx, &id)?;
             if s.at == old.at && !(answer && closed && old.includes(local)) {
+                check_storage(&tx, g.node(), "lists", before)?;
                 tx.commit()?;
                 return Ok(old.at);
             }
@@ -405,9 +435,12 @@ fn install(
         s.covers.clear();
     }
     if s.ended {
-        s.seats.clear()
+        s.seats.clear();
+        delete_history(&tx, &id, i64::MAX, Some(i64::MAX))?;
     }
+    tx.execute("DELETE FROM chat_mesh_reported WHERE chat_id=?1", [&id])?;
     s.save(&tx, g)?;
+    check_storage(&tx, g.node(), "lists", before)?;
     tx.commit()?;
     Ok(s.at)
 }
@@ -831,7 +864,7 @@ impl Home {
                     id: Uuid::new_v4().to_string(),
                 });
             }
-            install(
+            let installed = install(
                 &mut *self.conn()?,
                 g,
                 local,
@@ -839,7 +872,8 @@ impl Home {
                 seen,
                 Some(&fetch.at),
                 staging.as_ref().map(|rows| rows.id.as_str()),
-            )?;
+            );
+            self.log_storage_full(g.node(), installed)?;
             if done {
                 break;
             }
@@ -1165,8 +1199,8 @@ impl Home {
                 return Ok(false);
             }
             let received = page.snapshot.as_ref().map(|snapshot| snapshot.at.clone());
-            if page.next.is_none()
-                && let Ok(installed) = install(
+            let installed = if page.next.is_none() {
+                let installed = install(
                     &mut *self.conn()?,
                     g,
                     local,
@@ -1174,8 +1208,12 @@ impl Home {
                     &list.at,
                     Some(&list.at),
                     None,
-                )
-            {
+                );
+                self.log_storage_full(g.node(), installed).ok()
+            } else {
+                None
+            };
+            if let Some(installed) = installed {
                 reported = received.filter(|at| at == &installed);
                 self.sync_work();
                 None
@@ -1190,12 +1228,10 @@ impl Home {
             // Until the ordinary fetch installs a new list, discovery still
             // sees the removed seat in this one.
             tx.execute(
-                "UPDATE chat_mesh SET snapshot=json_set(snapshot,'$.reportedRemovals',
-                    json_insert(COALESCE(snapshot->'$.reportedRemovals','[]'),'$[#]',?4))
-                 WHERE chat_id=?1 AND revision=?2 AND tag=?3
+                "INSERT OR IGNORE INTO chat_mesh_reported
+                 SELECT chat_id,?4 FROM chat_mesh WHERE chat_id=?1 AND revision=?2 AND tag=?3
                      AND EXISTS(SELECT 1 FROM json_each(snapshot,'$.seats')
-                         WHERE value->>'$.who.key'=?4 AND value->>'$.left' IS NULL)
-                     AND NOT EXISTS(SELECT 1 FROM json_each(snapshot,'$.reportedRemovals') WHERE value=?4)",
+                         WHERE value->>'$.who.key'=?4 AND value->>'$.left' IS NULL)",
                 params![id, previous.revision, previous.tag, key],
             )?;
         }
@@ -1437,6 +1473,110 @@ fn input_page(snapshot: &Snapshot) -> Update {
         log: vec![],
         next: None,
     }
+}
+
+#[test]
+fn mesh_stored_lists_are_bounded_per_home_and_refunded_when_ended() -> Result<()> {
+    let mut db = list_test_db()?;
+    let member = Person {
+        key: format!("{}@beta.example.com", Uuid::new_v4()),
+        email: "b@beta.example.com".into(),
+        name: Some("Zoë".into()),
+    };
+    list_test_mailbox(&db, &member)?;
+    let group = |node| Group {
+        home: format!("{node}.example.com"),
+        nonce: Uuid::new_v4(),
+    };
+    let alpha = group("alpha");
+    let other = group("gamma");
+    let snapshot = |revision| Snapshot {
+        at: At { revision, tag: Uuid::new_v4().to_string() },
+        seats: vec![SeatInfo { who: member.clone(), joined: 1, left: None }],
+        ..Default::default()
+    };
+    let entry = |g: &Group, s: &Snapshot| Entry {
+        at: s.at.clone(),
+        actor: restore::system(g),
+        line: Uuid::new_v4().to_string(),
+        event: None,
+        who: vec![member.clone()],
+    };
+    let first = snapshot(1);
+    let tip = snapshot(2);
+    let mut page = input_page(&tip);
+    page.log.push(entry(&alpha, &first));
+    page.next = Some(first.at.tag.clone());
+    let final_entry = entry(&alpha, &tip);
+    let group_bytes = serde_json::to_vec(&tip)?.len()
+        + serde_json::to_vec(&page.log[0])?.len() + serde_json::to_vec(&final_entry)?.len();
+    TEST_STORAGE_LIMIT.set(Some(group_bytes as i64));
+    install(&mut db, &alpha, "beta", page, &tip.at, Some(&At::default()), Some("first"))?;
+    assert_eq!(stored_bytes(&db, "alpha", "lists")?, 0);
+    let mut last = input_page(&tip);
+    last.log.push(final_entry);
+    install(&mut db, &alpha, "beta", last, &tip.at, Some(&At::default()), Some("first"))?;
+    assert_eq!(stored_bytes(&db, "alpha", "lists")?, group_bytes as i64);
+    let newer = snapshot(3);
+    let mut page = input_page(&newer);
+    page.log.push(entry(&alpha, &newer));
+    let before = |db: &Connection| -> Result<(i64, i64, i64)> {
+        Ok(db.query_row(
+            "SELECT (SELECT count(*) FROM chat_mesh), (SELECT count(*) FROM chat_mesh_log),
+                    (SELECT count(*) FROM chat_mesh_dividers)", [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?)
+    };
+    assert!(install(&mut db, &alpha, "beta", page, &newer.at, None, None)
+        .unwrap_err().is::<StorageFull>());
+    assert_eq!(before(&db)?, (1, 2, 2));
+    assert_eq!(Snapshot::read(&db, &alpha.id())?.unwrap().at, tip.at);
+    assert_eq!(stored_bytes(&db, "alpha", "lists")?, group_bytes as i64);
+    install(&mut db, &other, "beta", input_page(&first), &first.at, None, None)?;
+    let ended = Update { since: At::default(), snapshot: None, log: vec![], next: None };
+    install(&mut db, &alpha, "beta", ended, &tip.at, Some(&tip.at), None)?;
+    assert_eq!(before(&db)?, (2, 0, 0));
+    let ended = Snapshot::read(&db, &alpha.id())?.unwrap();
+    assert!(ended.ended);
+    assert_eq!(stored_bytes(&db, "alpha", "lists")?, serde_json::to_vec(&ended)?.len() as i64);
+    crate::db::account::migrate_chat_keys(&mut db)?;
+    assert_eq!(stored_bytes(&db, "alpha", "lists")?, serde_json::to_vec(&ended)?.len() as i64);
+    TEST_STORAGE_LIMIT.set(None);
+    Ok(())
+}
+
+#[test]
+fn mesh_blocked_dividers_cannot_retain_more_than_4096_records() -> Result<()> {
+    let db = list_test_db()?;
+    let g = Group { home: "alpha.example.com".into(), nonce: Uuid::new_v4() };
+    let who = Person {
+        key: format!("{}@beta.example.com", Uuid::new_v4()),
+        email: "b@beta.example.com".into(),
+        name: None,
+    };
+    let tx = db.unchecked_transaction()?;
+    Snapshot::default().save(&tx, &g)?;
+    // Leave every divider pending, as when the member's mailbox is full.
+    for revision in 1..=5000 {
+        Entry {
+            at: At { revision, tag: Uuid::new_v4().to_string() },
+            actor: restore::system(&g),
+            line: Uuid::new_v4().to_string(),
+            event: None,
+            who: vec![who.clone()],
+        }.write(&tx, &g, "beta")?;
+    }
+    prune_history(&tx, &g.id())?;
+    let (first, rows, dividers, bytes) = tx.query_row(
+        "SELECT min(revision),count(*),(SELECT count(*) FROM chat_mesh_dividers),
+                sum(length(CAST(record AS BLOB)))+(SELECT length(snapshot) FROM chat_mesh)
+         FROM chat_mesh_log", [],
+        |r| Ok((r.get::<_, i64>(0)?,r.get::<_, i64>(1)?,r.get::<_, i64>(2)?,r.get::<_, i64>(3)?)),
+    )?;
+    assert_eq!((first, rows, dividers), (905, 4096, 4096));
+    assert_eq!(stored_bytes(&tx, "alpha", "lists")?, bytes);
+    tx.commit()?;
+    Ok(())
 }
 
 #[test]
