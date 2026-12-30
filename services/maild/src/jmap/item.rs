@@ -301,7 +301,7 @@ fn read_accounts(conn: &rusqlite::Connection, query: &Query) -> Result<AccountPa
     })
 }
 
-fn event_value(row: calendar::EventRow) -> Result<Row> {
+fn event_value(row: &calendar::EventRow) -> Result<Row> {
     let data = serde_json::from_str(&row.data)?;
     let raw = davproto::ical::raw_ical(&data)?.context("indexed event has no document")?;
     let item = davproto::ical::item_model_in(raw, row.zone.as_deref())?;
@@ -343,7 +343,7 @@ fn event_value(row: calendar::EventRow) -> Result<Row> {
     if repeats {
         value["occurrence"] = json!(row.original);
     }
-    Ok(Row::new(Kind::Event, row.id, row.at, value))
+    Ok(Row::new(Kind::Event, row.id.clone(), row.at, value))
 }
 
 fn held_value(row: store::HeldRow) -> Row {
@@ -371,12 +371,12 @@ fn event_rows(page: Option<calendar::EventPage>, limited: &mut bool) -> (Vec<Row
     let rows = page
         .rows
         .into_iter()
-        .filter_map(|row| match event_value(row) {
-            Ok(row) => Some(row),
+        .map(|row| match event_value(&row) {
+            Ok(row) => row,
             Err(error) => {
                 tracing::warn!(%error, "unreadable indexed calendar item");
                 *limited = true;
-                None
+                Row::unreadable_event(row.id, row.at)
             }
         })
         .collect();

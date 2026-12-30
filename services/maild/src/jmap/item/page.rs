@@ -12,6 +12,10 @@ pub(super) struct Row {
 }
 
 impl Row {
+    pub(super) fn unreadable_event(id: String, at: i64) -> Self {
+        Self { key: SortKey { at, kind: Kind::Event, id }, value: Value::Null, blob: None }
+    }
+
     pub(super) fn new(kind: Kind, id: String, at: i64, mut value: Value) -> Self {
         value["kind"] = json!(kind);
         value["id"] = json!(id);
@@ -46,7 +50,7 @@ pub(super) fn page(query: &Query, side: Side, mut rows: Vec<Row>, total: i64, re
         None
     };
     let mut page =
-        json!({"rows":rows.into_iter().map(render).collect::<Vec<_>>(),"cursor":cursor});
+        json!({"rows":rows.into_iter().filter(|row| !row.value.is_null()).map(render).collect::<Vec<_>>(),"cursor":cursor});
     if query.last.is_none() {
         page["total"] = json!(if query.filter.text.is_some() {
             total.min(200)

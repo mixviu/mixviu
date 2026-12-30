@@ -66,6 +66,28 @@ async fn text_search_omits_events_from_both_sides_and_the_timer() {
 }
 
 #[tokio::test]
+async fn an_unreadable_event_row_does_not_end_paging() {
+    let (_dir, db, store, cal) = event_fixture().await;
+    let now = datetime::Utc::now().date_naive();
+    let first = create_item_event(&db, cal, json!({
+        "date":(now + datetime::Duration::days(1)).to_string()
+    })).await;
+    let second = create_item_event(&db, cal, json!({
+        "date":(now + datetime::Duration::days(2)).to_string()
+    })).await;
+    db.conn.lock().unwrap().execute(
+        "UPDATE calendar_events SET data='{}' WHERE account_id=1 AND id=?1", [first],
+    ).unwrap();
+    let page = query(&db, &store, 1, json!({"sides":["ahead"],"show":["event"],"limit":1})).await.unwrap();
+    assert_eq!(page["ahead"]["rows"], json!([]));
+    assert_eq!(page["recurrenceLimited"], true);
+    assert!(page["ahead"]["cursor"].is_string());
+    let last = query(&db, &store, 1, json!({"cursor":page["ahead"]["cursor"],"limit":1})).await.unwrap();
+    assert_eq!(last["ahead"]["rows"][0]["id"], second);
+    assert!(last["ahead"]["cursor"].is_null());
+}
+
+#[tokio::test]
 async fn ahead_keeps_overdue_sends_and_pages_events_at_the_same_now() {
     let dir = tempfile::tempdir().unwrap();
     let db = Db::connect(":memory:", dir.path().to_str().unwrap())
