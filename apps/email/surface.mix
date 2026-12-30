@@ -240,7 +240,7 @@ fn surface_model($m)
   end
   if chat_switch_visible() then
     $m.chat_switch_visible=true
-    $m.chat_switch=$chat_view.switch_model($data.chat_show,$data.unread_chats ?? 0)
+    $m.chat_switch=one_list_switch_model($data)
     $m.native_table.initial.select_everything=if $data.chat_show=="chats" then nil else "Select all emails in this view" end
     if $mail_everything then $m.native_table.initial.everything_done="All emails selected" end
   end
@@ -252,27 +252,7 @@ fn surface_model($m)
   if $data.items!=nil then $m.native_table.initial.select_everything=nil end
   return $now_scene.apply($chat_view.projection($m,$wire_sessions[$active]),$data,$rows,$mail_focus ?? $opened_key)
 end
-fn chat_switch_visible()
-  return $chat_view.availability($wire_sessions[$active]).read and $box!="" and $box==$chat_view.inbox($boxes)
-end
-fn surface_list_position($offset,$query=nil,$search=false)
-  $pending=$wire_pending[$wire_list_targets[$active] ?? ""]
-  $current=if $pending!=nil then $pending.args else ($wire_data[$active] ?? {}).list_args ?? {} end
-  $text=if $search then $query elif $current.mailbox==$box then $current.query else nil end
-  return $chat_view.list_position({mailbox:$box,limit:$mail_settings.page_size},$mail_sort,$offset,$text)
-end
-fn surface_list_show($show)
-  global $wire_data,$mail_everything
-  if not chat_switch_visible() then return wire_refuse("DISABLED","Chat views are available in a chat-enabled Inbox.") end
-  if not contains(["all","mail","chats"],$show) then return wire_refuse("INVALID_ARGUMENT","Choose All, Mail or Chats.") end
-  $data=$wire_data[$active]
-  if ($data.chat_show ?? "all")==$show then return {rc:0,body:{show:$show}} end
-  selection_cancel($active)
-  $mail_everything=false
-  $wire_data[$active].chat_show=$show
-  $args=merge(surface_list_position(0),{account:$active})
-  return wire_start("email.list",$args,nil,"list")
-end
+include "one-list-ui.mix"
 fn surface_account($id,$restore=true)
   if $id==nil or $id=="" then return wire_refuse("INVALID_ARGUMENT","id is required") end
   if type($id)!="string" then return wire_refuse("INVALID_ARGUMENT","id must be a string") end
@@ -451,7 +431,7 @@ fn surface_intent($a)
     if $a.action=="submit" then
       selection_cancel($active);$mail_everything=false
       $search_args=if chat_switch_visible() then surface_list_position(0,$search_text,true) else {mailbox:$box,query:$search_text,limit:$mail_settings.page_size} end
-      wire_start("email.list",$search_args,nil,"list")
+      return wire_start("email.list",$search_args,nil,"list")
     end
   elif contains(["open-settings","open-settings-again"],$a.id) then return execute_email("file.accounts","ui")
   else return wire_refuse("INVALID_ARGUMENT","Unknown mail intent") end

@@ -383,6 +383,11 @@ check($scene.now_list.line and $scene.native_table.initial.focused_key==$mail_ke
 check($scene.ahead_table.initial.rows[0].kind=="event" and $scene.native_table.initial.rows[0].kind=="mail","soonest sits just above Now and newest below")
 check(len($scene.ahead_table.initial.selected_keys)==0 and len($scene.native_table.initial.selected_keys)==1,"both controls use one selection")
 verify_scene("Now line")
+$wire_data.a.one_list.indexPending=true
+$wire_data.a.one_list.recurrenceLimited=true
+$wire_data.a.list_args={_item_query:{text:"planning",show:["mail","chat","event"]}}
+$notices=email_scene_model().now_list
+check($notices.index_pending and $notices.recurrence_limited and $notices.search_mail_and_chat,"the list and reader get maild's notices")
 $wire_data.a.one_list.ahead.total=8
 check(email_scene_model().ahead_toggle.properties.text=="5 more ahead","the toggle shows the true count")
 surface_intent({id:"ahead-toggle"})

@@ -35,3 +35,16 @@ for $args in [{mailbox:"archive"},{mailbox:"in",sort:"subject"},{mailbox:"in",so
 end
 show_person($ann.email)
 equal(last_job().args._item_query.person,[$ann.email])
+equal(one_list_switch_model($wire_data.one).properties.choices,["all","mail","chats","events"])
+equal(surface_list_show("events").rc,0)
+equal(last_job().args._item_query.show,["event"])
+equal(surface_intent({id:"search-mail",action:"submit",value:"planning"}).rc,0)
+equal([last_job().args._item_query.text,last_job().args._item_query.show],["planning",["event"]])
+equal(surface_intent({id:"search-mail",action:"submit",value:repeat("x",1025)}).body.error_code,"INVALID_ARGUMENT")
+$view=require("one-list-scene.mix")
+equal($view.search_note(last_job().args._item_query),true)
+equal($view.search_note({text:"planning",show:["mail"]}),false)
+$wire_sessions.one.raw.capabilities=delete($wire_sessions.one.raw.capabilities,$cap)
+equal(one_list_switch_model($wire_data.one).properties.choices,["all","mail","events"])
+$wire_sessions.one=$session
+equal(one_list_switch_model($wire_data.one).properties.choices,["all","mail","chats"])

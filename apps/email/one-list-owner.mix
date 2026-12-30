@@ -32,8 +32,9 @@ fn wire_list_arguments($command,$args,$session,$data,$purpose)
   end
   $args.limit=$args.limit ?? $mail_settings.page_size
   $args=delete(delete($args,"chat_show"),"person")
-  $args=$wire_chat_view.list_args($args,$session,$inbox,$data.chat_show ?? "all")
-  if $data.person!=nil and $args.mailbox==nil then $args.mailbox=$data.box;$args.chat_show=$data.chat_show end
+  $show=if $data.chat_show=="events" then "all" else $data.chat_show ?? "all" end
+  $args=$wire_chat_view.list_args($args,$session,$inbox,$show)
+  if $data.person!=nil and $args.mailbox==nil then $args.mailbox=$data.box;$args.chat_show=$show end
   if $data.person!=nil and $args.mailbox==$data.box then
     $addresses=$data.person_addresses ?? [$data.person]
     if not $wire_chat_view.availability($session).people or $args.chat_show==nil or len($addresses)>10 then

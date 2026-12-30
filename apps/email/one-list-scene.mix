@@ -37,8 +37,12 @@ fn apply($model,$data,$rows,$focus)
   $more=max(0,$ahead.initial.total-3)
   $model.now_list={line:$ahead.initial.total>0,rows:len($above),scrolled_rows:min(8,len($above)),
     ahead_toggle:$more>0,more_ahead:$expanded and ($page.ahead ?? {}).cursor!=nil,
-    more_past:($page.past ?? {}).cursor!=nil}
+    more_past:($page.past ?? {}).cursor!=nil,index_pending:$page.indexPending==true,
+    recurrence_limited:$page.recurrenceLimited==true,search_mail_and_chat:search_note(($data.list_args ?? {})._item_query)}
   $label=if $expanded then "Show fewer" else to_string($more).." more ahead" end
   $model.ahead_toggle={id:"ahead-toggle",kind:"button",label:$label,initial:"",properties:{text:$label,button_size:"sm"}}
   return $model
+end
+fn search_note($question)
+  return $question!=nil and trim($question.text ?? "")!="" and ($question.show==nil or contains($question.show,"event"))
 end
