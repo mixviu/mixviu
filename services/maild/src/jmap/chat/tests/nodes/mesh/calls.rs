@@ -862,3 +862,60 @@ async fn a_full_decision_allowance_still_replays_made() -> Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "three loopback brokers"]
+async fn a_rate_refused_list_keeps_its_waiting_line() -> Result<()> {
+    let (a, mut b, mut c, _tmp) = trio().await?;
+    let id = open(&a, &b, &c).await?;
+    fs::write(a.root.join("capture"), "")?;
+    for cmd in [GROUP, LINE] {
+        fs::write(a.root.join(format!("lose-beta-{cmd}")), "")?;
+    }
+    a.send("a", &add(&id)).await?;
+    count(&c, "c", &id, 2).await?;
+    assert_eq!(snapshot(&b, &id)["at"]["revision"], 1);
+    b.mail.stop();
+    let budget = a.root.join("small-call-budget");
+    fs::write(&budget, "")?;
+    let beta = b.connect("maild").await?;
+    let mut full = false;
+    for _ in 0..9 {
+        if let Err(error) = beta.client().call(ALPHA, HELLO, json!({"v":1,"kind":"pair"})).await {
+            assert_eq!(error.to_string(), "rate");
+            full = true;
+            break;
+        }
+    }
+    assert!(full);
+    drop(beta);
+    b.start("").await?;
+    let mut packet = packet(&a, &b, &id);
+    packet["line"]["from"] = who(&c, C);
+    packet["to"] = json!([who(&b, B)["key"]]);
+    c.mail.stop();
+    let gamma = c.connect("maild").await?;
+    packet["for"] = greet(&gamma, BETA).await?;
+    let send = || gamma.client().call(BETA, LINE, packet.clone());
+    assert_eq!(send().await?["state"], "later");
+    until(async || {
+        Ok(b.db().query_row(
+            "SELECT EXISTS(SELECT 1 FROM chat_peer_history
+             WHERE node='alpha' AND action=?1 AND reason='rate')",
+            [LIST],
+            |r| r.get(0),
+        )?)
+    })
+    .await?;
+    assert_eq!(send().await?["state"], "later");
+    fs::remove_file(budget)?;
+    until(async || {
+        let reply = send().await?;
+        assert_ne!(reply["state"], "dropped", "{reply}");
+        Ok(reply["state"] == "filed")
+    })
+    .await?;
+    count(&b, "b", &id, 3).await?;
+    assert_eq!(send().await?["state"], "filed");
+    Ok(())
+}
