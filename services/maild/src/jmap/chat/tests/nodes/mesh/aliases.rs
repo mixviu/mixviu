@@ -94,9 +94,15 @@ async fn group_admission_uses_only_mailbox_addresses() -> Result<()> {
             .clone();
         count(&c, "c", &id, 1).await?;
         let unknown = refusal(home, actor, &add_address(&id, UNKNOWN)).await?;
-        assert_eq!(refusal(home, actor, &add_address(&id, ALIAS)).await?, unknown);
+        assert_eq!(
+            refusal(home, actor, &add_address(&id, ALIAS)).await?,
+            unknown
+        );
         set_alias(&b, &[D, B]).await?;
-        assert_eq!(refusal(home, actor, &add_address(&id, ALIAS)).await?, unknown);
+        assert_eq!(
+            refusal(home, actor, &add_address(&id, ALIAS)).await?,
+            unknown
+        );
         assert_eq!(snapshot(home, &id)["at"]["revision"], 1);
         set_alias(&b, &[D]).await?;
         let mut duplicate = add(&id);
@@ -154,8 +160,10 @@ async fn a_group_alias_cannot_send_or_raise_the_number() -> Result<()> {
     let id = open(&a, &b, &c).await?;
     set_alias(&b, &[D]).await?;
     a.send("a", &add(&id)).await?;
+    count(&a, "a", &id, 2).await?;
     count(&c, "c", &id, 2).await?;
-    let at = snapshot(&a, &id)["at"].clone();
+    let before = snapshot(&a, &id);
+    let at = before["at"].clone();
     let actor = who(&b, D);
     b.mail.stop();
     let peer = b.connect("maild").await?;
@@ -180,6 +188,19 @@ async fn a_group_alias_cannot_send_or_raise_the_number() -> Result<()> {
         }
     })
     .await?;
+    let mut high = v.clone();
+    high["for"] = greet(&peer, ALPHA).await?;
+    high["to"] = json!([who(&a, A)["key"]]);
+    high["at"] = json!({"revision":at["revision"].as_i64().unwrap()+1001,"tag":Uuid::new_v4()});
+    high["line"]["id"] = json!(Uuid::new_v4());
+    high["line"]["from"] = actor.clone();
+    high["line"]["text"] = json!("number beyond the window");
+    assert_eq!(
+        peer.client().call(ALPHA, LINE, high).await?["error"],
+        "bounds"
+    );
+    assert_eq!(snapshot(&a, &id), before);
+    assert_eq!(a.lines("a", &id).await?.as_array().unwrap().len(), 2);
     v["at"] = at;
     v["line"]["id"] = json!(Uuid::new_v4());
     v["line"]["from"] = actor;

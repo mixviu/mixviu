@@ -521,9 +521,7 @@ impl Session {
                 && command == "maild.peer.person"
                 && matches!(body["kind"].as_str(), Some("pair" | "group"))
             {
-                return home
-                    .person(&body, &node, &local)
-                    .map_err(|_| "unavailable");
+                return home.person(&body, &node, &local).map_err(|_| "unavailable");
             }
             if body["v"] == 1 && body["kind"] == "group" {
                 return home
