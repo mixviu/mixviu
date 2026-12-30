@@ -288,6 +288,13 @@ end
     $call={command:"ced.execute",args:{id:"file.close"},headers:merge($case[0],{"viu-call":"close-call"})}
     verify($bus.bus_command($closing,$call).close_prompt==$case[1],"Close asks only the person at this desk: "..json_encode($case[0]))
   end
+  -- The dialog of a menu pick stays until it is answered: no call waits that would time out and close it.
+  $menu_call={command:"ced.execute",args:{id:"file.save"},headers:{broker_origin:"local",from:"comp","viu-call":"menu-save"}}
+  $naming=merge($s,{actions:[{id:"file.save"},{id:"file.save_as"}],tabs:[{document:"1",idle:true,phase:"live"}],queue:[],waits:{}})
+  $named=$bus.bus_command($naming,$menu_call)
+  $program=merge($menu_call,{headers:{broker_origin:"local",from:"example","viu-call":"program-save"}})
+  verify($named.save_dialog and $named.dialog_call==nil and len(keys($named.waits))==0,"Save from the window menu opens a name dialog that no call closes")
+  verify($bus.bus_command($naming,$program).dialog_call.token=="program-save","A program's Save still holds its call")
   -- The Find bar: with an empty field its buttons do nothing; with a pattern they search.
   $finding=merge($s,{find:{open:true,pattern:"",replacement:"",replace:true,regex:false,case:false}})
   for $action in ["next","prev","replace","replace-all"]

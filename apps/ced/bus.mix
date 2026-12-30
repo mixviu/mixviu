@@ -174,6 +174,13 @@ fn bus_command($s,$e)
     $discover={command:"ced.actions",body:{},reason:"Choose an action id from ced.actions"}
     if type($a.id)!="string" then return refused($s,"INVALID_ARGUMENT","id must be an action id string","bad_args",$discover) end
     if not any($s.actions,fn($row)=$row.id==$a.id) then return refused($s,"UNKNOWN_ACTION","Unknown action "..$a.id,"unknown_action",$discover) end
+    -- The window menu and the title bar icons are the person at the desk, as is
+    -- a click in the app's own menu: ask that person, and hold no call open that
+    -- would close the dialog again. The compositor passes nothing on for another machine.
+    if $e.headers.broker_origin=="local" and $e.headers.from=="comp" then
+      $s=$ced_actions.ui_action($s,$a.id,"menu")
+      reply(0,json_encode({id:$a.id,ok:true,result:nil}));return $s
+    end
     if $a.params!=nil and type($a.params)!="map" then
       return refused($s,"INVALID_ARGUMENT","params must be an object. "..$action_io.expected($a.id),"bad_args",$action_io.execute_hint($a.id,{}))
     end
@@ -196,10 +203,7 @@ fn bus_command($s,$e)
       $s=$ced_core.queue_job($s,"action-publish",{body:viu_action_event($a.id,"bus",$a.params,nil)})
       return $ced_core.pump(hold_call($ced_core.begin_exit($s),$e,{kind:"quit",action:$a.id,timeout_ms:30000}))
     end
-    -- Nil is the person at the desk, as for a click in the app. A window menu or a
-    -- title bar icon is that person too; the compositor only passes it on.
-    $who=if $e.headers.broker_origin=="local" and $e.headers.from=="comp" then nil else caller($e.headers) end
-    try $out=$ced_actions.do_action($s,$a.id,$params.args ?? {},$who,$index,$e.headers["viu-call"],if $who==nil then "menu" else "bus" end,$a.params)
+    try $out=$ced_actions.do_action($s,$a.id,$params.args ?? {},caller($e.headers),$index,$e.headers["viu-call"],"bus",$a.params)
     catch $message,$error return refused($s,if contains(["INVALID_ARGUMENT","NOT_FOUND","UNKNOWN_ACTION"],$error.code) then $error.code else "CONFLICT" end,$message) end
     $s=$out.state
     if $out.kind=="light-apply" then return hold_call($s,$e,{kind:"job",timeout_ms:10000}) end
