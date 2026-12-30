@@ -270,7 +270,9 @@ impl Home {
                 }
                 return Err(Refusal::Recipient.into());
             }
-            Err(code) => return prior.ok_or_else(|| Refusal::Peer(code.into(), node.into()).into()),
+            Err(code) => {
+                return prior.ok_or_else(|| Refusal::Peer(code.into(), node.into()).into());
+            }
         };
         let p = Person {
             key: reply["key"].as_str().ok_or(Refusal::Recipient)?.into(),

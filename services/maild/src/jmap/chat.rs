@@ -673,7 +673,10 @@ impl Outgoing {
         ) {
             return Err(Refusal::DifferentFiles.into());
         }
-        if matches!(stored.line.state, LineState::Delivered | LineState::ChatDisabled) {
+        if matches!(
+            stored.line.state,
+            LineState::Delivered | LineState::ChatDisabled
+        ) {
             return Ok(stored.line);
         }
         let received = self.store.chat_receipt(

@@ -655,11 +655,14 @@ fn chat_capability(
     if argument && matches!(method, "Email/query" | "Mailbox/get" | "Email/set") {
         return Err(JmapMethodError {
             error_type: "invalidArguments".into(),
-            description: Some(if enabled {
-                "Include the chat capability in using."
-            } else {
-                "Chat is turned off for this mailbox."
-            }.into()),
+            description: Some(
+                if enabled {
+                    "Include the chat capability in using."
+                } else {
+                    "Chat is turned off for this mailbox."
+                }
+                .into(),
+            ),
         });
     }
     Ok(())

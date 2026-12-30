@@ -42,7 +42,11 @@ pub(in crate::jmap) async fn people(
         )?;
         let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {
-            let set = if row.get::<_, bool>(1)? { &mut local } else { &mut remote };
+            let set = if row.get::<_, bool>(1)? {
+                &mut local
+            } else {
+                &mut remote
+            };
             set.insert(row.get::<_, String>(0)?.to_lowercase());
         }
         Ok((local, remote))

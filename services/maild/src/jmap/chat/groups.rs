@@ -177,7 +177,12 @@ impl Policy {
     }
 }
 
-fn check_set(policy: &Policy, db: &Connection, people: &[Person], requester: Option<&str>) -> Result<()> {
+fn check_set(
+    policy: &Policy,
+    db: &Connection,
+    people: &[Person],
+    requester: Option<&str>,
+) -> Result<()> {
     if people.len() > LIMIT {
         return Err(Refusal::Full.into());
     }
