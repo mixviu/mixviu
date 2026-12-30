@@ -396,11 +396,12 @@ fn a_chat_read_reads_a_changed_session_again_and_a_chat_write_does_not_wait() {
         json!({"sessionState":"two","methodResponses":[["Chat/set",{"accountId":"1"},"chat-0"]]});
     let page = json!({"state":"two","apiUrl":"ORIGIN/api","uploadUrl":"ORIGIN/up","downloadUrl":"ORIGIN/down","accounts":{},"primaryAccounts":{"urn:ietf:params:jmap:mail":"1"},"capabilities":{}});
     for (write, replies) in [(true, vec![answer.clone()]), (false, vec![answer, page])] {
-        let auth = vec!["Bearer held"; replies.len()];
+        // The second request is the session page, at the address JMAP gives it.
+        let expected = ["Bearer held", "GET /.well-known/jmap HTTP/1.1"][..replies.len()].to_vec();
         let call = format!(
             r#"if true then $p=require("protocol.mix");$s={{account:"1",api:$e.url,token:"held",using:[],raw:{{state:"one"}}}};$m.exchange($e,$s,[["Chat/set",{{}}]],{write},1024,nil);$p.receipt($e,$s) end"#
         );
-        let (rc, body) = probe_module(replies, &call, "chat-wire.mix", auth);
+        let (rc, body) = probe_module(replies, &call, "chat-wire.mix", expected);
         assert_eq!(rc, 0, "{body}");
         assert_eq!(body["raw"]["state"], if write { "one" } else { "two" });
         // A page that was asked for in vain would leave a time for the next try.
