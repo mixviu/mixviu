@@ -1,12 +1,20 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- host: viu
--- lint: globals wire_chat_view mail_settings wire_refuse wire_data
+-- lint: globals wire_chat_view mail_settings wire_refuse wire_data wire_pending wire_list_targets wire_current
+-- lint: globals active box rows mail_emails total offset revision wire_start wire_sessions gold_rows compact_date
 $one_list_wire=require("one-list-wire.mix")
+$one_list_page=require("one-list-page.mix")
+$one_list_items=require("item-list.mix")
 
 fn wire_list_arguments($command,$args,$session,$data,$purpose)
   $args=delete($args,"_item_query")
   $inbox=$wire_chat_view.inbox($data.boxes ?? [])
   $offer=$one_list_wire.support($session)
+  if $purpose=="item-page" then
+    if $offer==nil then return {result:wire_refuse("DISABLED","Open the Inbox again to start a new list.")} end
+    $query=$one_list_wire.question({cursor:$args.cursor,limit:$args.limit},$offer,nil,nil,$mail_settings.page_size)
+    return {args:merge($args,{_item_query:$query})}
+  end
   $new_args=$args.person!=nil or $args.show!=nil or $args.sides!=nil or $args.text!=nil or $args.cursor!=nil
   $eligible=($command=="email.list" and $offer!=nil and contains(["date","receivedAt"],$args.sort ?? "receivedAt") and
     ($args.offset ?? 0)==0 and (($inbox!=nil and $args.mailbox==$inbox) or ($args.mailbox==nil and $args.person!=nil)))
@@ -34,7 +42,52 @@ fn wire_list_arguments($command,$args,$session,$data,$purpose)
   end
   return {args:$args}
 end
-fn wire_store_list($account,$body)
+fn wire_store_list($account,$body,$ticket)
   global $wire_data
-  $wire_data[$account]=merge($wire_data[$account],{mixed:$body.mixed,items:$body.items,one_list:$body.one_list})
+  $wire_data[$account]=merge($wire_data[$account],{mixed:$body.mixed,items:$body.items,one_list:$body.one_list,one_list_base:$ticket})
+end
+fn one_list_page_pending($account,$side)
+  return any(values($wire_pending),fn($job)=$job.account==$account and $job.purpose=="item-page" and $job.args.item_side==$side and
+    $job.args.item_base==$wire_list_targets[$account])
+end
+fn one_list_more($side)
+  $data=$wire_data[$active] ?? {}
+  $base=$wire_list_targets[$active]
+  $body=$data.one_list ?? {}
+  $page=$body[$side] ?? {}
+  if $page.cursor==nil or $base==nil or $data.one_list_base!=$base or one_list_page_pending($active,$side) then return {rc:0,body:{}} end
+  $other=if $side=="ahead" then "past" else "ahead" end
+  $size=max(1,floor($mail_settings.page_size/2))
+  $limit=min($size,max(1,$mail_settings.page_size-len(($body[$other] ?? {}).rows ?? [])))
+  return wire_start("email.list",{account:$active,mailbox:$box,cursor:$page.cursor,limit:$limit,item_side:$side,item_base:$base},nil,"item-page")
+end
+fn one_list_focus_page($key)
+  $data=$wire_data[$active] ?? {}
+  if $data.one_list==nil then return end
+  $past=filter($rows,fn($row)=$row.side=="past")
+  if any(slice($past,max(0,len($past)-3)),fn($row)=$row.key==$key) then one_list_more("past") end
+end
+fn one_list_page_completed($job,$answer)
+  if $job.purpose!="item-page" then return false end
+  global $wire_data,$wire_sessions,$rows,$mail_emails,$total,$offset,$revision,$status
+  if $job.account!=$active or $job.args.mailbox!=$box or not wire_current($job) or $job.args.item_base!=$wire_list_targets[$active] then return true end
+  $data=$wire_data[$active]
+  $before=$data.one_list
+  $side=$job.args.item_side
+  if $before==nil or $before[$side].cursor!=$job.args.cursor then return true end
+  if $answer.rc!=0 then
+    $status=$answer.body.message ?? "Could not read more. Reopen the Inbox to start again."
+    return true
+  end
+  if $answer.session!=nil then $wire_sessions[$active]=$answer.session end
+  $after=$answer.body.one_list
+  if $after==nil then return true end
+  $merged=$one_list_page.merge_page($before,$after,$side,$mail_settings.page_size)
+  if $merged==nil then return true end
+  $kept=$one_list_page.retained_mail($merged,$mail_emails,$answer.body.emails)
+  $body=$one_list_wire.project($merged,$kept)
+  $wire_data[$active]=merge($data,{one_list:$merged,items:$body.items,emails:$body.emails,total:$body.total})
+  $mail_emails=$body.emails;$total=$body.total;$offset=0;$revision=$revision+1
+  $rows=$one_list_items.rows($active,nil,gold_rows($mail_emails),fn($stamp)=compact_date($stamp),$body.items)
+  return true
 end

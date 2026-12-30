@@ -460,6 +460,7 @@ fn wire_apply_completed($d)
   wire_pump()
   $entry=wire_entry($job.account)
   $answer=if $d.rc==0 then $d.body else {rc:10,body:{error_code:"SERVER",message:"Mail worker failed"}} end
+  if one_list_page_completed($job,$answer) then return end
   if contains(["list","refresh-list"],$job.purpose) and ($job.args.person!=nil or ($wire_data[$job.account] ?? {}).person!=nil) then
     if $job.account!=$active or $wire_list_targets[$job.account]!=$id or $job.args._person_view!=($wire_data[$job.account] ?? {}).person then return end
   end
@@ -599,7 +600,7 @@ fn wire_apply_completed($d)
     end
     $mail_emails=$answer.body.emails;$rows=gold_rows($mail_emails);$total=$answer.body.total;$offset=$answer.body.offset;$box=$job.args.mailbox;$revision=$revision+1
     $rows=require("item-list.mix").rows($job.account,$answer.body.mixed,$rows,fn($stamp)=compact_date($stamp),$answer.body.items)
-    wire_store_list($job.account,$answer.body)
+    wire_store_list($job.account,$answer.body,$id)
     if $wire_data[$job.account].select_waiting==true then
       $wire_data[$job.account].select_waiting=false
       $wire_data[$job.account].select_state=($answer.body.mixed ?? {}).queryState

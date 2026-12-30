@@ -1,0 +1,58 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+include "people-fixture.mix"
+include "items-fixture.mix"
+$one=require("one-list-wire.mix")
+$pager=require("one-list-page.mix")
+$wire_sessions.one=one_list_offer($session)
+$first=one_list_fixture("server","same",$group)
+$first.ahead.cursor="ahead-one"
+$first.past.total=50
+$now=$first.now
+$key=$surface_key.make("one","mail","same")
+equal(wire_start("email.list",{mailbox:"in"},nil,"list").rc,0)
+finish_job(last_job(),$one.project($first,[]))
+table_event({event:"selection",keys:[$key],focus:2})
+$past_job=last_job()
+equal($past_job.args._item_query,{cursor:"maild-past-cursor",limit:50})
+equal(one_list_more("past").rc,0)
+equal(last_job().id,$past_job.id)
+$empty={accountId:"server",now:$now,past:{rows:[],cursor:"past-next"},states:$first.states}
+finish_job($past_job,$one.project($empty,[]))
+equal([$wire_data.one.one_list.past.total,$wire_data.one.one_list.past.cursor,$wire_data.one.one_list.ahead.cursor],[50,"past-next","ahead-one"])
+equal([$mail_focus,$mail_selection],[$key,[$key]])
+one_list_more("ahead")
+$ahead_job=last_job()
+equal($ahead_job.args._item_query.cursor,"ahead-one")
+$event=merge($first.ahead.rows[1],{occurrence:"2026-12-28T12:00:00",at:$now+7200000})
+$next={accountId:"server",now:$now,ahead:{rows:[$event],cursor:nil},states:$first.states}
+finish_job($ahead_job,$one.project($next,[]))
+equal([$wire_data.one.one_list.ahead.rows[1].occurrence,$wire_data.one.one_list.ahead.total,len($rows)],[$event.occurrence,2,4])
+equal($wire_data.one.one_list.nextChange,$first.nextChange)
+
+one_list_more("past")
+$stale=last_job()
+wire_start("email.list",{mailbox:"in",query:"new"},nil,"list")
+$new=last_job()
+finish_job($stale,$one.project(merge($empty,{past:{rows:[$first.past.rows[0]],cursor:nil}}),[]))
+equal($wire_data.one.one_list.past.cursor,"past-next")
+$second=merge($first,{now:$now+1234})
+finish_job($new,$one.project($second,[]))
+one_list_more("past")
+$wrong_clock=last_job()
+finish_job($wrong_clock,$one.project($empty,[]))
+equal($wire_data.one.one_list.past.cursor,"maild-past-cursor")
+one_list_more("past")
+$other=last_job()
+surface_account("two")
+finish_job($other,$one.project(merge($empty,{now:$second.now}),[]))
+equal($wire_data.one.one_list.past.cursor,"maild-past-cursor")
+equal($rows,[])
+
+$collision=merge($first.past.rows[0],{id:$event.id})
+$page=merge($empty,{past:{rows:[$collision],cursor:nil}})
+$n=$pager.merge_page($first,$page,"past",4)
+equal(len($n.past.rows)+len($n.ahead.rows),4)
+equal(any($n.past.rows,fn($row)=$row.kind=="mail" and $row.id==$event.id),true)
+equal($pager.merge_page($first,merge($empty,{past:{rows:[],cursor:$first.past.cursor}}),"past",100),nil)

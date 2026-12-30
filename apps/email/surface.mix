@@ -345,7 +345,7 @@ fn surface_mailbox($account,$id)
     $mail_emails=[]
   end
   $box=$id;$rows=[];$message=nil;$mail_selection=[];$mail_focus=nil;$mail_everything=false;selection_cancel($active);$revision=$revision+1;$mode="mail";$total=0;$offset=0
-  $wire_data[$account]=merge($wire_data[$account] ?? {},{box:$id,message:nil,open_key:nil,open_item:nil,emails:[],total:0,offset:0,list_args:{},mixed:nil,items:nil})
+  $wire_data[$account]=merge($wire_data[$account] ?? {},{box:$id,message:nil,open_key:nil,open_item:nil,emails:[],total:0,offset:0,list_args:{},mixed:nil,items:nil,one_list:nil})
   wire_start("email.list",{account:$account,mailbox:$id,limit:$mail_settings.page_size},nil,"list")
   return {rc:0,body:{account:$account,id:$id}}
 end
@@ -391,9 +391,13 @@ fn surface_intent($a)
       else
         $mail_selection=[$p.key]
         $pane="list"
-        return item_open($p.key)
+        $out=item_open($p.key)
+        one_list_focus_page($p.key)
+        return $out
       end
-    elif $kind=="selection" then $mail_selection=$p.keys;$mail_focus=if $p.focus!=nil then ($rows[$p.focus] ?? {}).key else nil end
+    elif $kind=="selection" then
+      $mail_selection=$p.keys;$mail_focus=if $p.focus!=nil then ($rows[$p.focus] ?? {}).key else nil end
+      if $mail_focus!=nil then one_list_focus_page($mail_focus) end
     elif $kind=="everything" then
       if not chat_switch_visible() or ($wire_data[$active] ?? {}).chat_show!="chats" then
         if chat_switch_visible() then
@@ -411,6 +415,7 @@ fn surface_intent($a)
       $sort_args=if chat_switch_visible() then surface_list_position(0) else {mailbox:$box,limit:$mail_settings.page_size,sort:if $mail_sort.column=="date" then "receivedAt" else $mail_sort.column end,ascending:$mail_sort.order=="ascending"} end
       wire_start("email.list",$sort_args,nil,"list")
     elif $kind=="page" then
+      if ($wire_data[$active] ?? {}).one_list!=nil then return one_list_more("past") end
       $position=$p.page*$mail_settings.page_size
       $page_args=if chat_switch_visible() then surface_list_position($position) else {mailbox:$box,limit:$mail_settings.page_size,offset:$position} end
       wire_start("email.list",$page_args,nil,"list")

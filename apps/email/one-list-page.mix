@@ -1,0 +1,28 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$wire=require("one-list-wire.mix")
+
+fn merge_page($before,$after,$side,$budget)
+  if $after.now!=$before.now or $after[$side]==nil then return nil end
+  $old=$before[$side]
+  $page=$after[$side]
+  if $page.cursor!=nil and $page.cursor==$old.cursor then return nil end
+  $other=if $side=="ahead" then "past" else "ahead" end
+  $room=max(0,$budget-len(($before[$other] ?? {}).rows ?? []))
+  $by_identity={}
+  for $row in concat($old.rows,$page.rows)
+    $by_identity[json_encode([$row.kind,$row.id])]=$row
+  end
+  $rows=sort_by(values($by_identity),fn($row)=[$row.at,$row.kind,$row.id])
+  if $side=="past" then $rows=reverse($rows) end
+  $before[$side]=merge($old,{rows:slice($rows,max(0,len($rows)-$room)),cursor:$page.cursor})
+  $before.recurrenceLimited=$before.recurrenceLimited==true or $after.recurrenceLimited==true
+  return $before
+end
+fn retained_mail($body,$old,$new)
+  $ids=unique(map(filter($wire.side_rows($body),fn($row)=$row.kind=="mail"),fn($row)=$row.id))
+  $by={}
+  for $mail in concat($old,$new)
+    if contains($ids,$mail.id) then $by[$mail.id]=$mail end
+  end
+  return values($by)
+end

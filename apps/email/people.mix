@@ -159,7 +159,7 @@ fn person_show($id,$address)
   $box=$inbox;$rows=[];$message=nil;$mail_emails=[];$mail_selection=[];$mail_focus=nil;$mail_everything=false
   $revision=$revision+1;$total=0;$offset=0
   $wire_data[$id]=merge($wire_data[$id],{box:$box,person:$primary,person_to:$to,person_addresses:$addresses,person_name:$name,
-    chat_show:"all",mixed:nil,emails:[],message:nil,total:0,offset:0,list_args:{},select_waiting:false,select_state:nil})
+    chat_show:"all",mixed:nil,items:nil,one_list:nil,emails:[],message:nil,open_key:nil,open_item:nil,total:0,offset:0,list_args:{},select_waiting:false,select_state:nil})
   message_new({},true)
   -- One lookup once the clicking stops: the timer is shared, and maild allows 30 a minute.
   if ($chat_state.form ?? {}).deferred and $chat_state.form.text=="" then message_check(true) end

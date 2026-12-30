@@ -30,13 +30,16 @@ fn blended_rows($account,$items,$mail,$date)
     if not $kinds.supported($summary.kind) then continue end
     if $summary.kind=="mail" then
       $row=$mail_by_key[$key.make($account,"mail",$summary.id)]
-      if $row!=nil then push($out,$row) end
+      if $row!=nil then push($out,with_side($row,$summary)) end
     else
       if $summary.kind=="chat" then $summary.date=$date($summary.data.startedAt ?? $summary.data.newestAt) end
-      push($out,$kinds.row($account,$summary.kind,$summary))
+      push($out,with_side($kinds.row($account,$summary.kind,$summary),$summary))
     end
   end
   return $out
+end
+fn with_side($row,$summary)
+  return if $summary.side==nil then $row else merge($row,{side:$summary.side}) end
 end
 fn summary($account,$items,$item_key)
   return filter($items ?? [],fn($item)=$key.make($account,$item.kind,$item.id,$item.occurrence)==$item_key)[0]
