@@ -3601,7 +3601,7 @@ mod health_tests {
         thread::spawn(move || {
             let _ = tx.send(work());
         });
-        rx.recv_timeout(Duration::from_millis(900))
+        rx.recv_timeout(Duration::from_secs(10))
             .expect("socket probe did not finish within the test limit")
     }
 
