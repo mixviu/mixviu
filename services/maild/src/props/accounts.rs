@@ -175,6 +175,16 @@ pub fn schema() -> PropertySchema {
             validators: Vec::new(),
         },
         FieldSchema {
+            name: "chat".into(),
+            ty: FieldType::Bool,
+            default: None,
+            secret: false,
+            help: "Whether this mailbox can use chat (defaults to yes)".into(),
+            since: None,
+            until: None,
+            validators: Vec::new(),
+        },
+        FieldSchema {
             name: "mfa_enabled".into(),
             ty: FieldType::Bool,
             default: Some(PropValue::Bool(false)),
@@ -325,9 +335,14 @@ impl SqliteTableMapping for AccountsMapping {
                 ));
             }
         };
+        let chat = match obj.get("chat") {
+            None => true,
+            Some(PropValue::Bool(enabled)) => *enabled,
+            _ => return Err(guard_error("chat", "must be a boolean")),
+        };
         conn.execute(
-            "UPDATE accounts SET allowed_recipients=?2, send_rate=?3 WHERE email=?1",
-            params![key, allowed, rate],
+            "UPDATE accounts SET allowed_recipients=?2, send_rate=?3, chat=?4 WHERE email=?1",
+            params![key, allowed, rate, chat],
         )?;
         // NOTE: the positive Basic-credential cache is invalidated POST-commit in
         // `AccountsHooks::after_set`, NOT here. Clearing inside this BEGIN IMMEDIATE
@@ -362,10 +377,10 @@ fn guard_error(field: &str, reason: &str) -> rusqlite::Error {
 }
 
 fn read_guards(conn: &Connection, key: &str, value: &mut PropValue) -> rusqlite::Result<()> {
-    let (allowed, rate): (Option<String>, Option<i64>) = conn.query_row(
-        "SELECT allowed_recipients, send_rate FROM accounts WHERE email=?1",
+    let (allowed, rate, chat): (Option<String>, Option<i64>, bool) = conn.query_row(
+        "SELECT allowed_recipients, send_rate, chat FROM accounts WHERE email=?1",
         [key],
-        |r| Ok((r.get(0)?, r.get(1)?)),
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
     if let PropValue::Object(obj) = value {
         if let Some(allowed) = allowed {
@@ -379,6 +394,7 @@ fn read_guards(conn: &Connection, key: &str, value: &mut PropValue) -> rusqlite:
         if let Some(rate) = rate {
             obj.insert("send_rate".into(), PropValue::Int(rate));
         }
+        obj.insert("chat".into(), PropValue::Bool(chat));
     }
     Ok(())
 }
@@ -1005,6 +1021,7 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(crate::db::SCHEMA).unwrap();
         for (field, value, reason) in [
+            ("chat", PropValue::String("no".into()), "boolean"),
             ("send_rate", PropValue::Int(-1), "non-negative"),
             ("allowed_recipients", PropValue::Bool(true), "list or null"),
             (
@@ -1069,6 +1086,7 @@ mod tests {
         m.insert("spam_enabled".into(), PropValue::Bool(false));
         m.insert("spam_threshold".into(), PropValue::Float(0.75));
         m.insert("mfa_enabled".into(), PropValue::Bool(true));
+        m.insert("chat".into(), PropValue::Bool(false));
         let v = PropValue::Object(m);
 
         mapping.upsert(&conn, "a@b.c", &v).unwrap();
@@ -1090,6 +1108,7 @@ mod tests {
         m2.insert("spam_enabled".into(), PropValue::Bool(false));
         m2.insert("spam_threshold".into(), PropValue::Float(0.75));
         m2.insert("mfa_enabled".into(), PropValue::Bool(false));
+        m2.insert("chat".into(), PropValue::Bool(true));
         let v2 = PropValue::Object(m2);
         mapping.upsert(&conn, "a@b.c", &v2).unwrap();
         let back = mapping.read(&conn, "a@b.c").unwrap().unwrap();

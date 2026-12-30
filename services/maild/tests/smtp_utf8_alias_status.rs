@@ -348,6 +348,44 @@ async fn jmap_submission_settled_changes() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mailbox_chat_setting_defaults_on_and_survives_password_replace() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (built, _) = fixture(&tmp, None).await?;
+    account(&built, "alice@example.com").await?;
+    let runtime = built.accounts_runtime();
+    let key = RecordKey::collection(
+        maild::props::accounts::namespace_name(),
+        "alice@example.com",
+    );
+    let prior = runtime.store().get(&key).await?.value;
+    assert_eq!(prior.value.as_object().unwrap()["chat"], PropValue::Bool(true));
+    runtime
+        .set(
+            key.clone(),
+            serde_json::from_value(json!({"chat":false}))?,
+            SetOpts {
+                merge: MergeMode::Patch,
+                ..opts(prior.version)
+            },
+        )
+        .await?;
+    let off = runtime.store().get(&key).await?.value;
+    assert_eq!(off.value.as_object().unwrap()["chat"], PropValue::Bool(false));
+    runtime
+        .set(
+            key.clone(),
+            serde_json::from_value(json!({
+                "email":"alice@example.com", "password":bcrypt::hash("rotated-password", 4)?
+            }))?,
+            opts(off.version),
+        )
+        .await?;
+    let after = runtime.store().get(&key).await?.value;
+    assert_eq!(after.value.as_object().unwrap()["chat"], PropValue::Bool(false));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn doorway_replace_preserves_omitted_guards_and_explicit_null_clears() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let (built, _) = fixture(&tmp, None).await?;
