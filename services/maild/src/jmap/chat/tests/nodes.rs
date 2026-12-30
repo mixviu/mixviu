@@ -72,6 +72,7 @@ async fn server() -> Result<()> {
     }
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let mut access = json!({"url":format!("http://{}/jmap",listener.local_addr()?)});
+    let props_accounts = base.join("props-accounts").exists();
     for name in ["a", "b", "c", "d"]
         .into_iter()
         .map(String::from)
@@ -79,9 +80,30 @@ async fn server() -> Result<()> {
     {
         let address = format!("{name}@{}", cfg.hostname);
         let existing = member(&db.conn.lock().unwrap(), "email", &address)?;
-        let account = existing
-            .map(|m| m.account)
-            .unwrap_or_else(|| create_account(db, &address));
+        let account = if let Some(m) = existing {
+            m.account
+        } else if props_accounts && matches!(name.as_str(), "b" | "d") {
+            // Alias administration requires a live accounts namespace record.
+            let fields = PropValue::Object(
+                [
+                    ("email".into(), PropValue::String(address.clone())),
+                    ("password".into(), PropValue::String("unused".into())),
+                ]
+                .into(),
+            );
+            mail.accounts_runtime()
+                .set(
+                    RecordKey::collection(crate::props::accounts::namespace_name(), &address),
+                    fields,
+                    opts(Version::zero()),
+                )
+                .await?;
+            member(&db.conn.lock().unwrap(), "email", &address)?
+                .ok_or_else(|| anyhow!("fixture account was not created"))?
+                .account
+        } else {
+            create_account(db, &address)
+        };
         let token = Uuid::new_v4().to_string();
         crate::db::token::insert(
             &db.conn,

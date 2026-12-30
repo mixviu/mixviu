@@ -150,10 +150,17 @@ async fn restore(n: &mut Node, dir: &tempfile::TempDir) -> Result<()> {
 const C: &str = "c@gamma.example.com";
 const D: &str = "d@beta.example.com";
 async fn trio() -> Result<(Node, Node, Node, tempfile::TempDir)> {
+    trio_fixture(false).await
+}
+
+async fn trio_fixture(props_accounts: bool) -> Result<(Node, Node, Node, tempfile::TempDir)> {
     let (mut ns, tmp) = fixture(true).await?;
     let mut c = ns.pop().unwrap();
     let mut b = ns.pop().unwrap();
     let mut a = ns.pop().unwrap();
+    if props_accounts {
+        fs::write(b.root.join("props-accounts"), "")?;
+    }
     tokio::try_join!(
         a.broker_with("enforce", false),
         b.broker_with("enforce", false),

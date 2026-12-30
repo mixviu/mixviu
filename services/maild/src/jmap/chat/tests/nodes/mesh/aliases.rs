@@ -3,27 +3,6 @@ use super::*;
 
 const ALIAS: &str = "guest@beta.example.com";
 
-async fn register_alias_targets(b: &Node, addresses: &[&str]) -> Result<()> {
-    // The node fixture inserts mailbox rows directly. Alias administration
-    // checks the accounts namespace, which also needs the props record.
-    for address in addresses {
-        b.client()
-            .call_with_headers(
-                "maild",
-                "maild.props.set",
-                &[
-                    ("namespace".into(), "accounts".into()),
-                    ("key".into(), (*address).into()),
-                    ("merge".into(), "replace".into()),
-                ]
-                .into(),
-                &json!({"email":address,"password":"unused"}).to_string(),
-            )
-            .await?;
-    }
-    Ok(())
-}
-
 async fn set_alias(b: &Node, targets: &[&str]) -> Result<()> {
     b.client()
         .call_with_headers(
@@ -79,8 +58,7 @@ async fn refuse_add(home: &Node, who: &str, request: &Value) -> Result<()> {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "three loopback brokers"]
 async fn a_group_alias_names_one_mailbox_on_every_server() -> Result<()> {
-    let (a, b, c, _tmp) = trio().await?;
-    register_alias_targets(&b, &[B, D]).await?;
+    let (a, b, c, _tmp) = trio_fixture(true).await?;
     for (home, actor, invitees) in [(&a, "a", [B, C]), (&b, "b", [A, C])] {
         let id = home
             .send(
@@ -145,8 +123,7 @@ async fn a_group_alias_names_one_mailbox_on_every_server() -> Result<()> {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "three loopback brokers"]
 async fn a_group_alias_cannot_send_or_raise_the_number() -> Result<()> {
-    let (a, mut b, c, _tmp) = trio().await?;
-    register_alias_targets(&b, &[D]).await?;
+    let (a, mut b, c, _tmp) = trio_fixture(true).await?;
     let id = open(&a, &b, &c).await?;
     set_alias(&b, &[D]).await?;
     a.send("a", &alias_add(&id)).await?;
