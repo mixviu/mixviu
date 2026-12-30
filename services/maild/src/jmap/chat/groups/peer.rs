@@ -678,10 +678,8 @@ impl Home {
         {
             return Ok(reject("chat"));
         }
-        match target.access {
-            ChatAccess::Open => {}
-            ChatAccess::Locked => return Ok(result("later", "locked")),
-            ChatAccess::Off => return Ok(result("dropped", "unavailable")),
+        if target.access == ChatAccess::Locked {
+            return Ok(result("later", "locked"));
         }
         let sender = remote_member(&wire.from);
         let raw = compose(&sender, &target, &chat.topic, &wire.text, &[])?;
@@ -697,6 +695,7 @@ impl Home {
             return Ok(result("later", "notAllowed"));
         }
         let current = member(&*self.conn()?, "id", target.account)?;
+        // An earlier attempt can still file the line while this one waits for the lane.
         if current
             .as_ref()
             .is_some_and(|m| m.access == ChatAccess::Off)
