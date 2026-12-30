@@ -392,7 +392,8 @@ fn an_answer_under_another_session_state_reads_the_session_again() {
 /// Over the host's own HTTP: a script's `viu_http` does not replace it inside a module.
 #[test]
 fn a_chat_read_reads_a_changed_session_again_and_a_chat_write_does_not_wait() {
-    let answer = json!({"sessionState":"two","methodResponses":[["Chat/set",{"accountId":"1"},"chat-0"]]});
+    let answer =
+        json!({"sessionState":"two","methodResponses":[["Chat/set",{"accountId":"1"},"chat-0"]]});
     let page = json!({"state":"two","apiUrl":"ORIGIN/api","uploadUrl":"ORIGIN/up","downloadUrl":"ORIGIN/down","accounts":{},"primaryAccounts":{"urn:ietf:params:jmap:mail":"1"},"capabilities":{}});
     for (write, replies) in [(true, vec![answer.clone()]), (false, vec![answer, page])] {
         let auth = vec!["Bearer held"; replies.len()];

@@ -351,8 +351,7 @@ fn session_document_at(
     // `maySend` is always false here, as the state below must not depend on it.
     // `people` is in the state: a client learns from it that the index of old mail is done.
     let chat_caps = |may_send: bool| {
-        let mut caps =
-            serde_json::json!({"maySend":may_send,"groupMembers":chat::GROUP_MEMBERS});
+        let mut caps = serde_json::json!({"maySend":may_send,"groupMembers":chat::GROUP_MEMBERS});
         if people {
             caps["people"] = serde_json::json!(true);
         }
