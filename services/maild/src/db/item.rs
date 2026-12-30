@@ -19,6 +19,14 @@ pub(crate) struct MailSummary {
 
 impl MailSummary {
     pub(crate) fn from_message(message: &mail_parser::Message<'_>) -> Self {
+        Self::project(message, false)
+    }
+
+    pub(crate) fn for_hold(message: &mail_parser::Message<'_>) -> Self {
+        Self::project(message, true)
+    }
+
+    fn project(message: &mail_parser::Message<'_>, searchable: bool) -> Self {
         let title: String = message.subject().unwrap_or_default().chars().take(1024).collect();
         let body = message.body_text(0).unwrap_or_default();
         let mut words = body.split_whitespace();
@@ -29,8 +37,12 @@ impl MailSummary {
         let attachments = message.attachments().take(128)
             .map(|part| part.attachment_name().unwrap_or("").chars().take(255).collect())
             .collect();
-        let search_text = title.chars().chain(std::iter::once(' '))
-            .chain(body.chars().take(16_384)).flat_map(char::to_lowercase).collect();
+        let search_text = if searchable {
+            title.chars().chain(std::iter::once(' '))
+                .chain(body.chars().take(16_384)).flat_map(char::to_lowercase).collect()
+        } else {
+            String::new()
+        };
         Self { title, preview, attachments, search_text }
     }
 }
@@ -50,7 +62,7 @@ pub(super) fn migrate_held_summaries(conn: &mut Connection) -> Result<()> {
         )?;
         let summary = bytes.as_deref()
             .and_then(|bytes| mail_parser::MessageParser::default().parse(bytes))
-            .map(|message| MailSummary::from_message(&message))
+            .map(|message| MailSummary::for_hold(&message))
             .unwrap_or_default();
         write_held_summary(&tx, account, &id, &summary)?;
     }

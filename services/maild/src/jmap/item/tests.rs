@@ -26,7 +26,7 @@ async fn ahead_keeps_overdue_sends_and_pages_events_at_the_same_now() {
         ).unwrap();
         let bytes = b"From: owner@example.org\r\nTo: guest@example.org\r\nSubject: A draft\r\n\r\nPending message\r\n";
         let message = mail_parser::MessageParser::default().parse(bytes).unwrap();
-        store::write_held_summary(&conn, 1, "s", &store::MailSummary::from_message(&message)).unwrap();
+        store::write_held_summary(&conn, 1, "s", &store::MailSummary::for_hold(&message)).unwrap();
     }
     // CalendarEvent/set requires a resource UUID.
     let calendar = uuid::Uuid::new_v4().to_string();
@@ -51,6 +51,14 @@ async fn ahead_keeps_overdue_sends_and_pages_events_at_the_same_now() {
     assert_eq!(row["occurrence"], start);
     assert_eq!(row["start"], json!({"local":start,"zone":"UTC"}));
     assert_eq!(first["nextChange"], row["at"].as_i64().unwrap() + 3_600_000);
+    let text = query(&db, &store, 1, json!({"sides":["ahead"],"show":["mail"],"text":"pending message"}))
+        .await.unwrap();
+    assert_eq!(text["ahead"]["total"], 1);
+    db.conn.lock().unwrap().execute(
+        "UPDATE scheduled_submissions SET phase='stopped' WHERE account_id=1 AND id='s'", [],
+    ).unwrap();
+    let again = query(&db, &store, 1, json!({"sides":["ahead"]})).await.unwrap();
+    assert_eq!(again["ahead"]["total"], 1);
 }
 
 #[tokio::test]

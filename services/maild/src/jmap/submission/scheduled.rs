@@ -260,7 +260,7 @@ async fn authorize(
             .into());
         }
     }
-    Ok(crate::db::item::MailSummary::from_message(&message))
+    Ok(crate::db::item::MailSummary::for_hold(&message))
 }
 
 async fn prepare(

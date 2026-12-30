@@ -813,6 +813,11 @@ CREATE TABLE IF NOT EXISTS scheduled_item_summary (
     summary TEXT NOT NULL,
     search_text TEXT NOT NULL
 );
+CREATE TRIGGER IF NOT EXISTS scheduled_item_summary_release
+AFTER UPDATE OF phase ON scheduled_submissions WHEN NEW.phase <> 'held'
+BEGIN
+    DELETE FROM scheduled_item_summary WHERE submission_id=NEW.id AND account_id=NEW.account_id;
+END;
 
 -- Payload lifetime follows the existing queue, including operator cancellation.
 CREATE TABLE IF NOT EXISTS scheduled_queue_payloads (
