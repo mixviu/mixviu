@@ -352,7 +352,10 @@ on viu.platform.completed
 end
 on viu.files.dropped
   if $state.closed or len($event.args.paths)==0 then return end
-  $state=paste_files($state,$bus.target_handle($state,$bus.active($state)),$event.args.paths,false)
+  $handle=$bus.target_handle($state,$bus.active($state))
+  -- The last pane can close while the file is still held over the window.
+  if not any(values($state.layout.panes),fn($p)=$p.handle==$handle) then return end
+  $state=paste_files($state,$handle,$event.args.paths,false)
   $state=publish_term($state)
 end
 on term.tabs
