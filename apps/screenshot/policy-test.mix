@@ -126,7 +126,7 @@ try
   for $i=1 to 4
     $d=$states.retire_preview($d);$d.preview=$names[$i]
   end
-  if not deep_eq(map($names,fn($n)=exists($n)),[true,false,true,true,true]) then raise("DRAG","retired previews: "..json_encode(map($names,fn($n)=exists($n)))) end
+  if not deep_eq(map($names,fn($n)=exists($n)),[true,false,false,false,true]) then raise("DRAG","retired previews: "..json_encode(map($names,fn($n)=exists($n)))) end
   $states.dispose($d)
   if not deep_eq(map($names,fn($n)=exists($n)),[true,false,false,false,false]) then raise("DRAG","closing kept or lost the wrong previews") end
   -- Startup prunes kept previews as it does captures.

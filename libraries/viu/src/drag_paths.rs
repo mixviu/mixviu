@@ -8,7 +8,10 @@ use serde_json::Value;
 
 /// A button's or a canvas's drag. Table rows carry theirs with their local drop keys.
 #[derive(Clone)]
-struct Files(Vec<String>);
+struct Files {
+    source: Id,
+    paths: Vec<String>,
+}
 
 /// Refuse a `drag_paths` that is not absolute local paths. Absent and null
 /// offer nothing.
@@ -53,7 +56,7 @@ pub(crate) fn offers_files(ctx: &egui::Context) -> bool {
 
 /// Let a button offer `item`'s files. A press that does not move stays a
 /// click, and a disabled button offers nothing.
-pub(crate) fn button(response: Response, item: &Value) -> Response {
+pub(crate) fn button(response: Response, id: &str, item: &Value) -> Response {
     if !item["drag_paths"].is_array() {
         return response;
     }
@@ -62,30 +65,59 @@ pub(crate) fn button(response: Response, item: &Value) -> Response {
         return response;
     }
     let response = response.interact(Sense::drag());
-    offer(&response, item);
+    offer(&response, id, item, true);
     response
 }
 
-/// Offer `item`'s files with the drag that starts on `response` this frame.
-pub(crate) fn offer(response: &Response, item: &Value) {
-    if response.drag_started_by(egui::PointerButton::Primary)
-        && let Some(paths) = of(item)
-    {
-        response.dnd_set_drag_payload(Files(paths.collect()));
+/// Only the starting control can renew the offer, with the original paths.
+pub(crate) fn offer(response: &Response, id: &str, item: &Value, start: bool) {
+    if !response.enabled() || item["enabled"] == false {
+        return;
     }
+    let ctx = &response.ctx;
+    let source = response.id.with((id, item["id"].as_str()));
+    if start && response.drag_started_by(egui::PointerButton::Primary) {
+        let Some(paths) = of(item) else { return };
+        response.dnd_set_drag_payload(Files {
+            source,
+            paths: paths.collect(),
+        });
+    } else if !egui::DragAndDrop::payload::<Files>(ctx).is_some_and(|held| {
+        held.source == source && of(item).is_some_and(|paths| paths.eq(held.paths.iter().cloned()))
+    }) {
+        return;
+    }
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|data| data.insert_temp(source, pass));
 }
 
-/// Call after drawing: hand the drag in progress, if it offers files, to the
-/// window's data device.
-pub(crate) fn hand_off(ui: &Ui, source: &toolkit::file_drag::Source, generation: u64) {
-    let paths = egui::DragAndDrop::payload::<Files>(ui.ctx())
-        .map(|files| files.0.clone())
-        .or_else(|| crate::tree_table::dragged_paths(ui.ctx()));
-    if let Some(paths) = paths {
-        source.hand_off(ui.ctx(), generation, &paths, || {
+/// Check every pass, even inside the window. A withdrawn offer stays withdrawn.
+pub(crate) fn hand_off(
+    ui: &Ui,
+    source: Option<&toolkit::file_drag::Source>,
+    generation: u64,
+    ready: bool,
+) -> Option<Vec<String>> {
+    let ctx = ui.ctx();
+    if let Some(files) = egui::DragAndDrop::payload::<Files>(ctx) {
+        let seen = ctx.data(|data| data.get_temp::<u64>(files.source));
+        if seen != Some(ctx.cumulative_pass_nr()) {
+            egui::DragAndDrop::clear_payload(ctx);
+        } else if ready
+            && source?.hand_off(ctx, generation, &files.paths, || {
+                crate::drag_label::icon(ui, &files.paths)
+            })
+        {
+            return Some(files.paths.clone());
+        }
+    } else if let Some(source) = source
+        && let Some(paths) = crate::tree_table::dragged_paths(ctx)
+    {
+        source.hand_off(ctx, generation, &paths, || {
             crate::drag_label::icon(ui, &paths)
         });
     }
+    None
 }
 
 #[cfg(test)]
@@ -143,7 +175,7 @@ mod tests {
                 ..Default::default()
             };
             ctx.run_ui(input, |ui| {
-                let response = button(ui.button("Offer"), item);
+                let response = button(ui.button("Offer"), "offer", item);
                 rect = response.rect;
                 clicked = response.clicked();
                 dragging = egui::DragAndDrop::payload::<Files>(ui.ctx()).is_some();

@@ -252,7 +252,10 @@ impl Images {
             );
         }
         let gesture_id = egui::Id::unique(("canvas-points", id));
-        let mut points = ui.data_mut(|d| d.get_temp::<Vec<Point>>(gesture_id).unwrap_or_default());
+        let (mut points, mut press_scale) = ui.data(|d| {
+            d.get_temp::<(Vec<Point>, f32)>(gesture_id)
+                .unwrap_or_default()
+        });
         let panning = ui.input(|i| {
             i.pointer.button_down(egui::PointerButton::Middle) || i.key_down(egui::Key::Space)
         });
@@ -273,7 +276,7 @@ impl Images {
             crate::drag_paths::declare(ui.ctx());
         }
         if value["enabled"] != true {
-            ui.data_mut(|d| d.remove::<Vec<Point>>(gesture_id));
+            ui.data_mut(|d| d.remove::<(Vec<Point>, f32)>(gesture_id));
             return response;
         }
         if response.hovered() {
@@ -301,6 +304,7 @@ impl Images {
             }
             points.clear();
         } else {
+            let mut offer = false;
             if response.drag_started_by(egui::PointerButton::Primary) {
                 points.clear();
                 if let Some(p) = ui
@@ -310,12 +314,12 @@ impl Images {
                     let p = point(p);
                     // Away from the annotations the picture itself may leave
                     // the window; until it does this stays an ordinary drag.
-                    if !on_object(value, p, view.scale) {
-                        crate::drag_paths::offer(&response, value);
-                    }
+                    press_scale = view.scale;
+                    offer = !on_object(value, p, press_scale);
                     points.push(p);
                 }
             }
+            crate::drag_paths::offer(&response, id, value, offer);
             // A drag handed to another application ends without a release.
             if !response.drag_stopped_by(egui::PointerButton::Primary)
                 && !ui.input(|i| i.pointer.primary_down())
@@ -335,7 +339,7 @@ impl Images {
                 }
                 emit(
                     "gesture",
-                    serde_json::json!({"points":points,"scale":view.scale}),
+                    serde_json::json!({"points":points,"scale":press_scale}),
                 );
                 points.clear();
             }
@@ -381,7 +385,7 @@ impl Images {
                 }
             }
         }
-        ui.data_mut(|d| d.insert_temp(gesture_id, points));
+        ui.data_mut(|d| d.insert_temp(gesture_id, (points, press_scale)));
         response
     }
     fn draw_internal(
@@ -865,6 +869,9 @@ fn on_object(value: &Value, p: crate::annotation::document::Point, scale: f32) -
 }
 pub fn validate_canvas(value: &Value) -> Result<(), String> {
     validate_fill(value)?;
+    if value["navigation"] == true && !value["drag_paths"].is_null() {
+        return Err("navigation uses canvas drags for panning. Put drag_paths on a button or set navigation to false".into());
+    }
     crate::drag_paths::validate(value.get("drag_paths"))?;
     if !value["objects"].is_null() {
         for object in value["objects"]
@@ -1091,6 +1098,19 @@ pub(crate) fn decode_document(path: &std::path::Path) -> Option<egui::ColorImage
 #[cfg(test)]
 mod retained_tests {
     use super::*;
+
+    #[test]
+    fn navigation_canvas_refuses_drag_paths() {
+        let mut value = serde_json::json!({
+            "phase":"ready", "path":"/home/user/picture.png", "canvas":true,
+            "navigation":true, "enabled":true, "zoom":1, "pan":{"x":0,"y":0},
+            "width":16, "height":16, "colour":"design.canvas", "fit":"fit"
+        });
+        validate_canvas(&value).unwrap();
+        value["drag_paths"] = serde_json::json!(["/home/user/picture.png"]);
+        let error = validate_canvas(&value).unwrap_err();
+        assert!(error.contains("drag_paths") && error.contains("button"));
+    }
 
     #[test]
     fn successful_surface_retry_clears_previous_decode_error() {
