@@ -86,7 +86,7 @@ equal($rows,$held_rows)
 fn numbered_mail($from,$to,$stamp)
   return map(range($from,$to),fn($n)={kind:"mail",id:to_string($n),at:$stamp-$n,title:"Mail"})
 end
-$loaded={now:$now,ahead:{rows:[$event],total:1,cursor:nil},past:{rows:numbered_mail(1,50,$now),total:1100,cursor:"p2"}}
+$loaded={now:$now,states:{Email:"e1"},ahead:{rows:[$event],total:1,cursor:nil},past:{rows:numbered_mail(1,50,$now),total:1100,cursor:"p2"}}
 $second_page={now:$now,past:{rows:numbered_mail(51,100,$now),cursor:"p3"}}
 $third_page={now:$now,past:{rows:numbered_mail(101,150,$now),cursor:"p4"}}
 $loaded=$pager.merge_page($pager.merge_page($loaded,$second_page,"past",$pager.capacity()),$third_page,"past",$pager.capacity())
@@ -112,3 +112,23 @@ $mail_only=$pager.refresh($loaded,$fresh,{"120":true},true)
 equal([$mail_only.past.cursor,$mail_only.past.cursor_now],["p4",$now])
 $in_flight={now:$now,past:{rows:numbered_mail(151,160,$now),cursor:nil}}
 equal($pager.merge_page($kept,$in_flight,"past",$pager.capacity()),nil)
+
+wire_start("email.list",{mailbox:"in"},nil,"list")
+finish_job(last_job(),$one.project($loaded,[]))
+one_list_more("past")
+$late=last_job()
+one_list_push_state("one",{Email:"e2"})
+$refresh=last_job()
+equal($refresh.purpose,"refresh-list")
+equal(len($refresh.args._item_refresh.loaded),150)
+finish_job($late,$one.project($in_flight,[]))
+equal(len($wire_data.one.one_list.past.rows),150)
+$fresh.states=merge($loaded.states ?? {},{Email:"e2"})
+$fresh.past.rows=filter($fresh.past.rows,fn($row)=$row.kind=="mail")
+finish_job($refresh,merge($one.project($fresh,[]),{removed_mail:{"12":true,"120":true}}))
+equal([$wire_data.one.one_list.past.rows[0].id,$wire_data.one.one_list.past.rows[-1].id],["0","150"])
+equal(any($wire_data.one.one_list.past.rows,fn($row)=contains(["12","120","151"],$row.id)),false)
+$wire_data.one.one_list=$full
+$before_jobs=len(keys($wire_pending))
+one_list_more("past")
+equal(len(keys($wire_pending)),$before_jobs)

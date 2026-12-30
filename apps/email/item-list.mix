@@ -41,7 +41,7 @@ fn blended_rows($account,$items,$mail,$date)
   return $out
 end
 fn with_side($row,$summary)
-  return if $summary.side==nil then $row else merge($row,{side:$summary.side,at:$summary.at}) end
+  return if $summary.side==nil then $row else merge($row,{side:$summary.side,at:$summary.at,id:$summary.id}) end
 end
 fn summary($account,$items,$item_key)
   return filter($items ?? [],fn($item)=$key.make($account,$item.kind,$item.id,$item.occurrence)==$item_key)[0]

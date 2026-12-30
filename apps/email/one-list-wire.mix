@@ -97,6 +97,7 @@ fn removed_mail($entry,$session,$body,$refresh,$transport)
       $updated=filter($changes.updated ?? [],fn($id)=$loaded[$id]==true)
       if len($updated)>0 then
         $mails=$protocol.slice_get($entry,$session,$updated,["id","mailboxIds"],$transport)
+        for $id in $mails.notFound $removed[$id]=true end
         for $mail in $mails.list
           if type($mail.mailboxIds)=="map" and $mail.mailboxIds[$refresh.mailbox]!=true then $removed[$mail.id]=true end
         end

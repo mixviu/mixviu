@@ -42,7 +42,7 @@ on test.stream
     $mail_emails=$body.emails
     $rows=$one_list_items.rows($active,nil,gold_rows($mail_emails),fn($stamp)=compact_date($stamp),$body.items)
   else
-    $job={account:"desk",generation:1,purpose:"item-page",args:{mailbox:"in",item_base:"stream",item_side:"past",cursor:$event.args.cursor}}
+    $job={account:"desk",entry:$entries[0],generation:1,purpose:"item-page",args:{mailbox:"in",item_base:"stream",item_side:"past",cursor:$event.args.cursor}}
     one_list_page_completed($job,{rc:0,body:$one_list_wire.project($page,[])})
   end
   publish_email()

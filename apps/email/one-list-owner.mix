@@ -157,13 +157,14 @@ fn one_list_page_completed($job,$answer)
   if $after==nil then return true end
   $merged=$one_list_page.merge_page($before,$after,$side,$one_list_page.capacity())
   if $merged==nil then return true end
-  $kept=$one_list_page.retained_mail($merged,$mail_emails,$answer.body.emails)
-  $body=$one_list_wire.project($merged,$kept)
-  $wire_data[$active]=merge($data,{one_list:$merged,items:$body.items,emails:$body.emails,total:$body.total,
-    one_error:nil,
-    held_keys:one_list_held_keys($active,$body.items)})
-  $mail_emails=$body.emails;$total=$body.total;$offset=0;$revision=$revision+1
-  $rows=$one_list_items.rows($active,nil,gold_rows($mail_emails),fn($stamp)=compact_date($stamp),$body.items)
+  $body=$answer.body
+  $new_rows=$one_list_items.rows($active,nil,gold_rows($body.emails),fn($stamp)=compact_date($stamp),$body.items)
+  $display=$one_list_page.page_display($merged,$data,$rows,$body,$new_rows)
+  $total=(($merged.ahead ?? {}).total ?? 0)+(($merged.past ?? {}).total ?? 0)
+  $wire_data[$active]=merge($data,{one_list:$merged,items:$display.items,emails:$display.emails,total:$total,
+    one_error:nil,held_keys:$display.held_keys})
+  $mail_emails=$display.emails;$offset=0;$revision=$revision+1
+  $rows=$display.rows
   if $side=="ahead" then one_list_fill_ahead()
   elif ($merged.past.cursor!=nil and
       deep_eq(map($before.past.rows,fn($row)=[$row.kind,$row.id]),map($merged.past.rows,fn($row)=[$row.kind,$row.id]))) then
