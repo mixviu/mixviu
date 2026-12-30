@@ -87,7 +87,7 @@ end
 
 -- The live settings.get answer's shape (contract 1.0.0, 2026-11-01), with values.
 fn get_answer($vals, $resolved_mode, $revision)
-  return {binding: {instance: "test", profile: "default"}, changed_at: $revision, incarnation: "test-incarnation",
+  return {binding: {instance: hostname(), profile: "default"}, changed_at: $revision, incarnation: "test-incarnation",
     publication_pending: false, recovering: false, resolved: {accent: "#3584E4", mode: $resolved_mode},
     restored_from_backup: false, revision: $revision, status: "current", values: $vals}
 end
@@ -97,7 +97,7 @@ fn authority($dir, $mode, $gate, $revision, $accent)
   $vals["appearance.export_desktop"] = $gate
   $vals = filter_keys($vals)
   write_file($dir .. "/get.json", json_encode(get_answer($vals, $mode, $revision)))
-  write_file($dir .. "/palette.json", json_encode({status: "current", binding: {instance: "test", profile: "default"}, incarnation: "test-incarnation", revision: $revision, palette: palette($accent)}))
+  write_file($dir .. "/palette.json", json_encode({status: "current", binding: {instance: hostname(), profile: "default"}, incarnation: "test-incarnation", revision: $revision, palette: palette($accent)}))
 end
 
 -- The values a real answer carries (no test-only keys).
@@ -360,13 +360,14 @@ try
   end
   $live = $tmp .. "/live"
   $kenv = merge($env, {XDG_CONFIG_HOME: $live .. "/config", XDG_DATA_HOME: $live .. "/data",
-    MIX_EXPORTD_KDE_STATE: $live .. "/state", MIX_EXPORTD_KDE_RECONFIGURE: "0", MIX_SETTINGS_INSTANCE: "test", MIX_SETTINGS_SERVICE: "authority",
+    MIX_EXPORTD_KDE_STATE: $live .. "/state", MIX_EXPORTD_KDE_RECONFIGURE: "0", MIX_SETTINGS_INSTANCE: "", MIX_SETTINGS_SERVICE: "authority",
     MIX_EXPORTD_KDE_KWRITECONFIG: json_encode($KWRITE)})
   $script = realpath($here .. "/../scripts/kde.mix")
   $citizen = spawn([$mix, "--serve", $script, "--name", "exportd-kde"], {detach: true, env: $kenv, stdout: {file: $tmp .. "/kde.log"}, stderr: "stdout"})
   push($procs, $citizen)
   check("reconciles at start", eventually(fn() = scheme_now($live .. "/config/kdeglobals") == "Mix-Dark"))
   check("citizen ready", eventually(fn() = call("exportd-kde", "exportd.kde.status", {}).rc == 0))
+  check("the instance is the hostname by default, not the name of the Bus node", call("exportd-kde", "exportd.kde.status", {}).v.binding.instance == hostname())
   sleep(1.5)
   $c = call("authority", "fake.calls", {}).v
   check("one reconcile for the start and its four retained topics", $c.get == 1 and $c.palette == 1)

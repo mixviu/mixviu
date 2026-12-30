@@ -57,13 +57,14 @@ try
   $bus = $pb.start({dir: $tmp .. "/bus", name: "toolkit-test"})
   $base = merge($pb.client_env($bus), {MIX_STATS: "off", HOME: $tmp .. "/home", XDG_CONFIG_HOME: $cfg,
     XDG_DATA_HOME: $tmp .. "/data", XDG_DATA_DIRS: $tmp .. "/none", MIX_EXPORTD_STATE: $tmp .. "/state",
-    MIX_SETTINGS_INSTANCE: "toolkit-test", PATH: "/nonexistent"})
+    MIX_SETTINGS_INSTANCE: "", PATH: "/nonexistent"})
   push($pids, spawn([$mix, "--serve", $here .. "/fixtures/gtkqt_settingsd.mix", "--name", "settingsd"],
     {detach: true, env: $base, stdout: {file: $tmp .. "/settingsd.log"}, stderr: "stdout"}))
   check("stand-in settingsd ready", eventually(fn() = call("settingsd", "settings.get", {binding: {}, keys: []}).rc == 0))
   push($pids, spawn([$mix, "--serve", $script, "--name", "exportd-gtkqt"],
     {detach: true, env: $base, stdout: {file: $tmp .. "/export.log"}, stderr: "stdout"}))
   check("first reconcile writes", eventually(fn() = status().outcome == "written"))
+  check("the instance is the hostname by default, not the name of the Bus node", status().binding.instance == hostname())
   $registry = load_data(realpath($here .. "/../../../docs/docs/spec/bus/commands.conf.mix"))
   $expected = sort(map(filter($registry.commands, fn($r) = $r.owner == "exportd" and starts_with($r.name, "exportd.gtkqt.")), fn($r) = $r.name))
   $help = call("exportd-gtkqt", "HELP", {}).v
