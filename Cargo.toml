@@ -154,7 +154,7 @@ tracing-subscriber = { version = "=0.3.24", features = ["env-filter"] }
 uuid = { version = "=1.29.3", features = ["fast-rng", "serde", "v7"] }
 # D-Bus for the session portal (services/portald). Pinned to the version the
 # lock already resolves; the tokio backend only, no async-io or blocking API.
-zbus = { version = "=5.19.0", default-features = false, features = ["tokio"] }
+zbus = { version = "=5.19.2", default-features = false, features = ["tokio"] }
 
 # GUI (AGENTS.md §4.1): egui on wgpu from crates.io, one version of each.
 eframe = { version = "=0.37.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "wayland", "wgpu"] }
@@ -239,8 +239,6 @@ input = { path = "vendor/input" }
 dirs-sys = { path = "vendor/dirs-sys" }
 # maild's MIME depth and part-count limits (MixViu vendor/mail-parser/PATCHES.md).
 mail-parser = { path = "vendor/mail-parser" }
-# RUSTSEC-2026-0724 on the 5.x line, which accesskit still needs (vendor/zbus/PATCHES.md).
-zbus = { path = "vendor/zbus" }
 
 [patch."https://github.com/raphamorim/rio"]
 teletypewriter = { path = "vendor/teletypewriter" }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! RUSTSEC-2026-0724: any program on the bus may send portald a message with a header field or a
-//! flag that zbus doesn't know. The specification requires both to be ignored; upstream 5.19.0
-//! stops reading from the bus instead. Guards the patch in `vendor/zbus`.
+//! flag that zbus doesn't know. The specification requires both to be ignored; zbus 5.19.0
+//! stopped reading from the bus instead. Guards the zbus version that we take.
 
 use zbus::{
     Message,
