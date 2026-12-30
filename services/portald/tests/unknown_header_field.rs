@@ -520,7 +520,11 @@ async fn assert_connection_survives(address: &str) {
         while let Some(message) = stream.next().now_or_never() {
             let message = message.unwrap_or_else(|| panic!("{case}: the stream ended"));
             let message = message.unwrap_or_else(|e| panic!("{case}: {e}"));
-            if message.header().member().is_some_and(|m| m.as_str() == "Ping") {
+            if message
+                .header()
+                .member()
+                .is_some_and(|m| m.as_str() == "Ping")
+            {
                 passed_on.push(case.clone());
             }
         }
