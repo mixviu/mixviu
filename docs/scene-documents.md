@@ -723,13 +723,16 @@ a sibling layer. Both layers must have live owners matching their respective
 Wayland clients, equal known Wayland peer PIDs, and the same unstalled reporter
 on the same broker connection. A keyboard move to the sibling on that press
 preserves the press's authority. Enter, motion and scroll cannot supply
-authority to a sibling. The reporter consumes the sibling's grant once.
+authority to a sibling. A grant spends the sibling's press.
 
 The scene host requests focus once a press- or key-opened panel finishes
 revealing if the scene specifies a field in `window.autofocus`. On acceptance
 it focuses that field. Hover reveals leave keyboard focus where it is. Closing
 the opened panel restores the prior window, including when a second press on
-the opening panel initiates the close.
+the opening panel initiates the close. A local scene behaviour can pass
+`autofocus:true` to `scenes.open` or `scenes.toggle` for a physical activation.
+The loader carries it on the opening `shell.panel.hold` from its own connection.
+The compositor still requires current input authority.
 
 Authority and saved returns are revoked on layer unmap or role teardown. A new
 role on the same `wl_surface` cannot inherit them. During concurrent destruction,

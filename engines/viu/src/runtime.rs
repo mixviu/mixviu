@@ -283,6 +283,43 @@ struct PanelHold {
     opened_at: u64,
 }
 
+async fn panel_keyboard(
+    state: &Shared,
+    client: &bus::SupervisedClient,
+    comp: &str,
+    key: Key,
+    ticket: Option<u64>,
+) {
+    if ticket.is_some_and(|ticket| {
+        state.lock().unwrap().autofocus.get(&key) != Some(&PanelAutofocus::Requested(ticket))
+    }) {
+        return;
+    }
+    let (output, edge) = &key;
+    let args = json!({"output":output,"edge":edge,"surface":format!("viu-panel-{edge}"),
+        "acquire":ticket.is_some(),"generation":client.connection_generation()});
+    let granted = matches!(tokio::time::timeout(
+        Duration::from_secs(1), client.call(comp, "comp.panel.focus", args),
+    ).await, Ok(Ok(reply)) if reply["accepted"] == true);
+    if let Some(ticket) = ticket {
+        finish_panel_autofocus(&mut state.lock().unwrap(), key, ticket, granted);
+    }
+}
+
+fn finish_panel_autofocus(state: &mut State, key: Key, ticket: u64, granted: bool) {
+    if state.autofocus.get(&key) != Some(&PanelAutofocus::Requested(ticket)) {
+        return;
+    }
+    if granted {
+        state.autofocus.insert(key.clone(), PanelAutofocus::Granted);
+        if let Some(ctx) = state.contexts.get(&key) {
+            ctx.request_repaint();
+        }
+        state.wake();
+    } else {
+        state.autofocus.remove(&key);
+    }
+}
 fn is_bar(edge: &str) -> bool {
     matches!(edge, "top" | "bottom")
 }
@@ -1536,9 +1573,15 @@ impl LayerProgram for Program {
         content_ui.set_clip_rect(ui.clip_rect().intersect(content_rect));
         let origin = self.surface_origins.get(&output).copied();
         let key = (output.clone(), self.edge.clone());
-        let autofocus = view::autofocus(&content.tree).filter(|_| {
-            self.state.lock().unwrap().autofocus.get(&key) == Some(&PanelAutofocus::Granted)
-        });
+        let autofocus = {
+            let mut state = self.state.lock().unwrap();
+            if state.autofocus.get(&key) == Some(&PanelAutofocus::Granted) {
+                state.autofocus.remove(&key);
+                view::autofocus(&content.tree)
+            } else {
+                None
+            }
+        };
         let focused = autofocus.is_some_and(|field| entry.1.focus_field(ui.ctx(), field));
         readback::paint(
             &self.state,
@@ -1549,8 +1592,8 @@ impl LayerProgram for Program {
             &mut messages,
             (info, || origin),
         );
-        if focused || autofocus.is_some_and(|field| entry.1.focus_field(ui.ctx(), field)) {
-            self.state.lock().unwrap().autofocus.remove(&key);
+        if !focused && let Some(field) = autofocus {
+            entry.1.focus_field(ui.ctx(), field);
         }
         if let Some(error) = self.state.lock().unwrap().errors.get(&name)
             && crate::dev_loop::error_strip(
@@ -1972,43 +2015,6 @@ async fn report(
     )
 }
 
-async fn panel_keyboard(
-    state: &Shared,
-    client: &bus::SupervisedClient,
-    comp: &str,
-    key: Key,
-    ticket: Option<u64>,
-) {
-    if ticket.is_some_and(|ticket| {
-        state.lock().unwrap().autofocus.get(&key) != Some(&PanelAutofocus::Requested(ticket))
-    }) {
-        return;
-    }
-    let (output, edge) = &key;
-    let args = json!({"output":output,"edge":edge,"surface":format!("viu-panel-{edge}"),
-        "acquire":ticket.is_some(),"generation":client.connection_generation()});
-    let granted = matches!(tokio::time::timeout(
-        Duration::from_secs(1), client.call(comp, "comp.panel.focus", args),
-    ).await, Ok(Ok(reply)) if reply["accepted"] == true);
-    if let Some(ticket) = ticket {
-        finish_panel_autofocus(&mut state.lock().unwrap(), key, ticket, granted);
-    }
-}
-
-fn finish_panel_autofocus(state: &mut State, key: Key, ticket: u64, granted: bool) {
-    if state.autofocus.get(&key) != Some(&PanelAutofocus::Requested(ticket)) {
-        return;
-    }
-    if granted {
-        state.autofocus.insert(key.clone(), PanelAutofocus::Granted);
-        if let Some(ctx) = state.contexts.get(&key) {
-            ctx.request_repaint();
-        }
-        state.wake();
-    } else {
-        state.autofocus.remove(&key);
-    }
-}
 // Keep this projection aligned with decor::appearance::{build, theme_of} and
 // theme::Overlay::from_appearance: authored framing/source, resolved context,
 // legacy font overlay and text scale. Snapshot fences are not look inputs.

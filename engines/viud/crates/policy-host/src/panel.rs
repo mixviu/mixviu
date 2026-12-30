@@ -673,7 +673,7 @@ fn keyboard_grant_source(
         return Some(id);
     }
     let current = lp.state.seat.seat.get_keyboard()?.current_focus();
-    let target = comp.panels.holders.get(key)?;
+    let target = comp.panels.holders.get(key).filter(|holder| holder.id == Some(id))?;
     let target_pid = panel_peer_pid(lp, target, surface);
     let (Some(recipient), _) = comp.panels.latest_input.as_ref()? else {
         return None;
@@ -695,8 +695,8 @@ fn keyboard_grant_source(
 
 fn panel_peer_pid(lp: &Loop, holder: &Holders, surface: &WlSurface) -> Option<i32> {
     let client = surface.client()?;
-    let owner = holder.owner.as_ref().filter(|owner| **owner == client.id())?;
-    if !client_alive(lp, owner) || !surface.is_alive() || world::comp::panels::concealed(surface) {
+    let owner = holder.owner.as_ref()?;
+    if *owner != client.id() || !client_alive(lp, owner) || !surface.is_alive() || world::comp::panels::concealed(surface) {
         return None;
     }
     client.get_credentials(&lp.state.output.display_handle).ok().map(|cred| cred.pid)

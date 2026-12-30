@@ -115,10 +115,13 @@ impl SiblingFocus {
         );
         self.bottom.roundtrip();
         assert!(self.bottom.state.pointer_buttons > buttons);
-        assert_eq!(self.bottom.state.keyboard_focus.as_ref(), Some(&self.button));
     }
 
     fn map_left(&mut self) -> TestClient {
+        self.map_left_with_keyboard(KeyboardInteractivity::OnDemand)
+    }
+
+    fn map_left_with_keyboard(&mut self, interactivity: KeyboardInteractivity) -> TestClient {
         use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Anchor;
         let mut left = TestClient::new(connect(&mut self.process));
         roundtrip(&mut left);
@@ -129,7 +132,7 @@ impl SiblingFocus {
         role.set_anchor(Anchor::Top | Anchor::Bottom | Anchor::Left);
         role.set_size(40, 0);
         role.set_exclusive_zone(-1);
-        role.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+        role.set_keyboard_interactivity(interactivity);
         left.commit(&search);
         pump(&mut left, |left| !left.state.layer_configures.is_empty());
         left.attach(&search, 40, 720);
@@ -162,6 +165,7 @@ fn press_on_sibling_layer_grants_the_opened_edge() {
         fixture.report_bottom(&reporter);
         if press {
             fixture.press();
+            assert_eq!(fixture.bottom.state.keyboard_focus.as_ref(), Some(&fixture.button));
         }
         let mut left = fixture.map_left();
         fixture.report_left(&reporter);
@@ -243,14 +247,19 @@ fn sibling_press_is_spent_once() {
     let mut fixture = SiblingFocus::new();
     let reporter = Reporter::named(&fixture.bus, "panel-sibling-reporter");
     fixture.report_bottom(&reporter);
-    fixture.press();
-    let _left = fixture.map_left();
+    // Keep L on the keyboard during the press. Both requests use the same
+    // focus serial, so only spending K's press can refuse the second one.
+    let mut left = fixture.map_left_with_keyboard(KeyboardInteractivity::Exclusive);
     fixture.report_left(&reporter);
+    let until = Instant::now() + Duration::from_secs(5);
+    while left.state.keyboard_enter_serial.is_none() {
+        assert!(Instant::now() < until, "exclusive layer did not get keyboard focus");
+        roundtrip(&mut left);
+    }
+    fixture.press();
+    roundtrip(&mut left);
+    assert!(!left.state.keyboard_log.contains(&testkit::client::KeyboardEvent::Leave));
     fixture.acquire(&reporter, 0);
-    fixture.acquire(&reporter, 10);
-    // Restore keyboard only; an earlier grant must also remove K's press.
-    reporter.call(&fixture.bus, "comp.panel.focus",
-        json!({"output":"headless-0","edge":"left","surface":"viu-panel-left","acquire":false}), 0);
     fixture.acquire(&reporter, 10);
 }
 
@@ -269,6 +278,7 @@ fn closing_the_opened_edge_returns_the_prior_window() {
         assert!(left.state.keyboard_enter_serial.is_some());
         if second_press {
             fixture.press();
+            assert_eq!(fixture.bottom.state.keyboard_focus.as_ref(), Some(&fixture.button));
         }
         let enters = fixture.prior.state.keyboard_enters;
         if release {

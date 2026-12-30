@@ -50,6 +50,17 @@ for $missing in [false,true]
   check($out.ok and not $calls.open)
   check($calls.rows[len($calls.rows)-1].args.autofocus == nil)
 end
+for each $event in [
+  {kind:"click",source:"physical",activation:"pointer",focus:true},
+  {kind:"click",source:"physical",focus:true},
+  {kind:"hover",source:"physical",focus:false},
+  {kind:"click",source:"bus",focus:false}
+]
+  $calls.open=false
+  $calls.rows=[]
+  $out=toggle_popup("launcher",$event)
+  check($out.ok and ($calls.rows[0].args.autofocus == true) == $event.focus)
+end
 print("PASS Settings toggles quoin-settings; first click installs template settings")
 print("PASS launcher logos toggle the same left panel, including first install")
 '
