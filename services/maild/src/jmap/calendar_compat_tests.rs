@@ -853,7 +853,7 @@ async fn calendar_index_finds_people_occurrences_and_rebuilds_without_dav_change
         first["occurrences"][0]["originalLocalStart"],
         "2026-12-30T09:00:00"
     );
-    assert_eq!(first["total"], 1);
+    assert_eq!(first["total"], 3);
     paged["cursor"] = first["cursor"].clone();
     let second = event_query(&db, 1, paged.clone()).await.unwrap();
     assert_eq!(
@@ -865,6 +865,7 @@ async fn calendar_index_finds_people_occurrences_and_rebuilds_without_dav_change
         .await
         .unwrap();
     assert_eq!(by_organiser["ids"], json!([id]));
+    assert_eq!(by_organiser["total"], 1);
     {
         let conn = db.conn.lock().unwrap();
         conn.execute("UPDATE calendar_item_window SET zone_data = 'old'", [])
