@@ -288,12 +288,7 @@ impl AutofocusEvents {
     fn note(&mut self, ctx: &egui::Context, citizen: &str, body: &Value, edge: bool) {
         if toolkit::drive::input_request(ctx).is_some() || toolkit::layer::other_seat_input(ctx) {
             self.0.remove(citizen);
-        } else if edge
-            && matches!(
-                body["kind"].as_str(),
-                Some("click" | "submit" | "context")
-            )
-        {
+        } else if edge && matches!(body["kind"].as_str(), Some("click" | "submit" | "context")) {
             let now = Instant::now();
             self.0.retain(|_, deadline| *deadline > now);
             self.0.insert(citizen.into(), now + AUTOFOCUS_EVENT_AGE);
