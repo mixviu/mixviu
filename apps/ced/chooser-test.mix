@@ -20,7 +20,12 @@ fn queue_job($s,$kind,$payload)
   $s.queue=push($s.queue,{kind:$kind,payload:$payload})
   return $s
 end
+fn lone_placeholder($s) = false
 fn operation($s,$op,$a)
+  if $op==\"close\" then
+    $s.close_prompt=$a.prompt
+    return $s
+  end
   $s.opened=push($s.opened,$a.path)
   $s.last_open=to_string(len($s.tabs)+len($s.opened))
   return $s
@@ -277,6 +282,12 @@ end
   $saved=$mail.mail_completed($saving,$mail_job,{rc:0,body:{text:"saved",hash:"body"}})
   $mail_receipt=json_parse(read_file($receipt))
   verify($saved.waits["mail-save"]==nil and $mail_receipt.token=="mail-save" and $mail_receipt.rc==0 and $mail_receipt.body.result.message=="Saved","Mail completion releases the held call with the save outcome")
+  -- A window menu pick is the person, who is asked about unsaved changes; a program is refused instead.
+  $closing=merge($s,{actions:[{id:"file.close",enabled:true}],queue:[],waits:{}})
+  for $case in [[{broker_origin:"local",from:"comp"},true],[{broker_origin:"local",from:"example"},false],[{broker_origin:"mesh",from:"comp",broker_service:"comp",broker_peer:"example"},false]]
+    $call={command:"ced.execute",args:{id:"file.close"},headers:merge($case[0],{"viu-call":"close-call"})}
+    verify($bus.bus_command($closing,$call).close_prompt==$case[1],"Close asks only the person at this desk: "..json_encode($case[0]))
+  end
   -- The Find bar: with an empty field its buttons do nothing; with a pattern they search.
   $finding=merge($s,{find:{open:true,pattern:"",replacement:"",replace:true,regex:false,case:false}})
   for $action in ["next","prev","replace","replace-all"]

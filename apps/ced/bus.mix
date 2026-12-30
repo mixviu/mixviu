@@ -23,8 +23,11 @@ fn tab_index($s,$a)
   end
   return -1
 end
+-- Nil is the person at the desk, as for a click in the app. A window menu or a
+-- title bar icon is that person too; the compositor only passes it on.
 fn caller($headers)
   if $headers.broker_origin=="local" then
+    if $headers.from=="comp" then return nil end
     if $headers.from!="" then return "local:"..$headers.from end
     if $headers.broker_connection!=nil and $headers.broker_connection!="" then return "local:connection:"..$headers.broker_connection end
   elif $headers.broker_origin=="mesh" then return "mesh:"..($headers.broker_service ?? "unknown").."@"..($headers.broker_peer ?? "unknown") end
@@ -196,7 +199,8 @@ fn bus_command($s,$e)
       $s=$ced_core.queue_job($s,"action-publish",{body:viu_action_event($a.id,"bus",$a.params,nil)})
       return $ced_core.pump(hold_call($ced_core.begin_exit($s),$e,{kind:"quit",action:$a.id,timeout_ms:30000}))
     end
-    try $out=$ced_actions.do_action($s,$a.id,$params.args ?? {},caller($e.headers),$index,$e.headers["viu-call"],"bus",$a.params)
+    $who=caller($e.headers)
+    try $out=$ced_actions.do_action($s,$a.id,$params.args ?? {},$who,$index,$e.headers["viu-call"],if $who==nil then "menu" else "bus" end,$a.params)
     catch $message,$error return refused($s,if contains(["INVALID_ARGUMENT","NOT_FOUND","UNKNOWN_ACTION"],$error.code) then $error.code else "CONFLICT" end,$message) end
     $s=$out.state
     if $out.kind=="light-apply" then return hold_call($s,$e,{kind:"job",timeout_ms:10000}) end
