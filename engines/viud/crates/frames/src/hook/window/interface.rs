@@ -316,12 +316,16 @@ fn related_map(state: &mut Loop, window: &Window) -> bool {
                 .zip(focus.client())
                 .is_some_and(|(a, b)| a.id() == b.id());
     }
-    // Xwayland shares one Wayland connection across unrelated applications.
-    x11.is_some_and(|id| {
-        window
-            .x11_surface()
-            .is_some_and(|x| x.is_transient_for() == Some(id))
-    })
+    // Xwayland shares one Wayland connection. WM_TRANSIENT_FOR alone
+    // can name another X client's window, so also compare resource bases.
+    let (Some(child), Some(parent)) = (window.x11_surface(), owner.x11_surface()) else {
+        return false;
+    };
+    child.is_transient_for() == Some(parent.window_id())
+        && child
+            .x_client_base()
+            .zip(parent.x_client_base())
+            .is_some_and(|(a, b)| a == b)
 }
 
 fn grant_map_focus(state: &mut Loop, window: &Window) -> bool {
@@ -331,6 +335,8 @@ fn grant_map_focus(state: &mut Loop, window: &Window) -> bool {
     // Xwayland can map a transient before it has a surface. Keep the
     // parent's keyboard until surface_associated indexes the X11 target
     // for focus_changed. Its redraw retries all guards, including expiry.
+    // No spin: the drain took the queue, this retry requests no redraw
+    // and the press expires.
     if ident::surface(window).is_none() {
         state
             .inner

@@ -126,7 +126,8 @@ With `window.focus_follows_cursor` on, a window that maps or remaps on top
 normally leaves the Human keyboard where it is. A visible window on the
 current workspace can take it from the focused toplevel if both are xdg
 toplevels of the same Wayland client or the new window names the focused
-window as its parent. X11 requires an explicit `WM_TRANSIENT_FOR`.
+window as its parent. X11 requires both windows to belong to the same
+X connection and `WM_TRANSIENT_FOR` to name the focused window.
 The latest Human key or button press must have reached that client (that
 window for X11) since keyboard enter and within the last three seconds.
 A session lock, exclusive layer or latch, popup, pointer or keyboard grab
