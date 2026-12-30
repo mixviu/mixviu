@@ -26,7 +26,8 @@ fn one_thousand_messages_page_and_redraw() {
     let bundle = Bundle::load(
         &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/email"),
         &[],
-    ).unwrap();
+    )
+    .unwrap();
     let mut program = bundle.program;
     program.source.push_str(r#"
 on test.stream
@@ -51,48 +52,81 @@ end
     let (_home, mut runtime, rx) = isolated_runtime();
     runtime.load(program).unwrap();
     complete(&runtime, &rx);
-    let mail = |n: usize, title: &str| json!({
-        "id": format!("mail-{n}"), "kind": "mail", "at": 1_798_610_000_000u64 - n as u64 * 60_000,
-        "title": title, "who": [{"name":"Alex Example","email":"alex@example.test"}], "unread": n % 3 == 0
-    });
-    let reply = |rows: Vec<Value>, cursor: &str| json!({
-        "accountId":"server","now":1_798_610_000_000u64,"past":{"rows":rows,"cursor":cursor,"total":1200},
-        "ahead":{"rows":[],"total":0},"states":{"Email":"1"}
-    });
+    let mail = |n: usize, title: &str| {
+        json!({
+            "id": format!("mail-{n}"), "kind": "mail", "at": 1_798_610_000_000u64 - n as u64 * 60_000,
+            "title": title, "who": [{"name":"Alex Example","email":"alex@example.test"}], "unread": n % 3 == 0
+        })
+    };
+    let reply = |rows: Vec<Value>, cursor: &str| {
+        json!({
+            "accountId":"server","now":1_798_610_000_000u64,"past":{"rows":rows,"cursor":cursor,"total":1200},
+            "ahead":{"rows":[],"total":0},"states":{"Email":"1"}
+        })
+    };
     let ctx = egui::Context::default();
     viu::appearance::install(&ctx);
     viu::icons::install(&ctx);
     let draw = |view: &mut viu::view::SceneView| {
-        let mut output = ctx.run_ui(egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 740.0))),
-            ..Default::default()
-        }, |ui| { view.show(ui); });
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 740.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                view.show(ui);
+            },
+        );
         ctx.tessellate(std::mem::take(&mut output.shapes), output.pixels_per_point);
         output.drop_without_applying_deltas();
         assert!(view.current_revision_drawn());
     };
     let mut timings = Vec::new();
     for run in 0..7 {
-        let warm = reply((0..950).map(|n| mail(n,"Team meeting notes")).collect(), "next");
-        runtime.event("test.stream".into(),json!({"setup":true,"page":warm})).unwrap();
-        let model = complete(&runtime,&rx).model.unwrap();
-        let mut view = viu::gold_frame::mount(&bundle.scene,model).unwrap();
+        let warm = reply(
+            (0..950).map(|n| mail(n, "Team meeting notes")).collect(),
+            "next",
+        );
+        runtime
+            .event("test.stream".into(), json!({"setup":true,"page":warm}))
+            .unwrap();
+        let model = complete(&runtime, &rx).model.unwrap();
+        let mut view = viu::gold_frame::mount(&bundle.scene, model).unwrap();
         draw(&mut view);
-        let next = reply((950..1000).map(|n| mail(n,"Team meeting notes")).collect(), "older");
+        let next = reply(
+            (950..1000).map(|n| mail(n, "Team meeting notes")).collect(),
+            "older",
+        );
         let started = std::time::Instant::now();
-        runtime.event("test.stream".into(),json!({"cursor":"next","page":next})).unwrap();
-        let model = complete(&runtime,&rx).model.unwrap();
+        runtime
+            .event("test.stream".into(), json!({"cursor":"next","page":next}))
+            .unwrap();
+        let model = complete(&runtime, &rx).model.unwrap();
         let returned = started.elapsed();
-        assert_eq!(model["native_table"]["initial"]["rows"].as_array().unwrap().len(),1000);
+        assert_eq!(
+            model["native_table"]["initial"]["rows"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1000
+        );
         view.apply_model(model).unwrap();
         draw(&mut view);
         let page = started.elapsed();
         let mut changed = view.model().clone();
-        changed["native_table"]["initial"]["rows"][2]["cells"][0] = json!(format!("Updated meeting notes {run}"));
+        changed["native_table"]["initial"]["rows"][2]["cells"][2] =
+            json!(format!("Tomorrow 18:{:02}", 50 + run));
         let started = std::time::Instant::now();
         view.apply_model(changed).unwrap();
         draw(&mut view);
-        timings.push((returned.as_secs_f64()*1000.0, page.as_secs_f64()*1000.0, started.elapsed().as_secs_f64()*1000.0));
+        timings.push((
+            returned.as_secs_f64() * 1000.0,
+            page.as_secs_f64() * 1000.0,
+            started.elapsed().as_secs_f64() * 1000.0,
+        ));
     }
     println!("EMAIL_1000_MS (email model, page to frame, changed row to frame): {timings:?}");
 }
