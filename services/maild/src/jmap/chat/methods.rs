@@ -181,7 +181,7 @@ async fn get(
                  WHERE chat_key IN (SELECT value FROM json_each(?1))
                     OR email IN (SELECT value FROM json_each(?2)) OR id=?3
                  UNION ALL SELECT 0,address,full_key,0,NULL,name,
-                    last_answer IS 'gone' OR last_answer IS 'unavailable',1
+                    last_answer IS 'gone',1
                  FROM chat_people WHERE full_key IN (SELECT value FROM json_each(?1))",
             ))?
             .query_map(

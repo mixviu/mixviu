@@ -123,6 +123,8 @@ async fn chat_off_is_unavailable_to_a_peer_without_the_local_hint() -> Result<()
         a.api("a", "Chat/people", json!({})).await?["people"],
         json!([])
     );
+    let chat = a.api("a", "Chat/get", json!({"ids":[id]})).await?;
+    assert_eq!(chat["list"][0]["peer"]["available"], true);
     let refused = say(&id, "off");
     let stopped = a.send("a", &refused).await?;
     assert_eq!(stopped["state"], "failed");
@@ -130,6 +132,7 @@ async fn chat_off_is_unavailable_to_a_peer_without_the_local_hint() -> Result<()
     assert!(stopped["reason"]["hint"].is_null());
     assert_eq!(set_chat(true)?, 1);
     a.send("a", &say(&id, "back on")).await?;
+    assert_eq!(answer(&a, B)?, None);
     let lines = b.lines("b", &id).await?;
     assert_eq!(lines.as_array().unwrap().len(), 2);
     assert_eq!(lines[1]["text"], "back on");
