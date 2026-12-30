@@ -260,9 +260,6 @@ impl Home {
             json!({"address":address,"from":from}),
         ) {
             Ok(reply) => reply,
-            Err("away") if prior.is_some() => {
-                return prior.ok_or_else(|| Refusal::Recipient.into());
-            }
             Err("unavailable") => {
                 if let Some(p) = prior {
                     self.conn()?.execute(
@@ -273,7 +270,7 @@ impl Home {
                 }
                 return Err(Refusal::Recipient.into());
             }
-            Err(code) => return Err(Refusal::Peer(code.into(), node.into()).into()),
+            Err(code) => return prior.ok_or_else(|| Refusal::Peer(code.into(), node.into()).into()),
         };
         let p = Person {
             key: reply["key"].as_str().ok_or(Refusal::Recipient)?.into(),

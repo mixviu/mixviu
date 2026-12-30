@@ -92,6 +92,17 @@ async fn policy_repairs_without_new_lines() -> Result<()> {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "two loopback brokers"]
+async fn known_peer_lookup_survives_a_nonfinal_reply() -> Result<()> {
+    let (a, b, _root) = pair().await?;
+    let id = a.send("a", &start(B, "first")).await?["chatId"].clone();
+    rule(&b, "different").await?;
+    let lookup = a.api("a", "Chat/lookup", json!({"to":B})).await?;
+    assert_eq!(lookup, json!({"available":true,"chatId":id}));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "two loopback brokers"]
 async fn chat_off_is_unavailable_to_a_peer_without_the_local_hint() -> Result<()> {
     let (a, b, _root) = pair().await?;
     let id = a.send("a", &start(B, "first")).await?["chatId"].clone();
