@@ -600,7 +600,7 @@ bar
 
 A bare word is a string in Mix, and `--` starts a comment, so `nosuchcmd --x`
 is valid Mix that does nothing. At `mix -c` and the prompt, such a line is a
-program that is not there. It says so and exits 127:
+program that is not there. Mix says so, and `mix -c` exits 127:
 
 ```text
 $ mix -c 'nosuchcmd --check src/main.rs'
@@ -615,7 +615,7 @@ To pipe a text, quote it: `"hello" | wc -c`.
 With a space after `--` and more words, the rest is a comment and the line stays
 Mix. So do `nosuchcmd # note`, `nosuchcmd && print(1)` and a pipeline with a path
 in a later command (`nosuchcmd | cat a/b`): none of these reports the missing
-name. Script files are not affected.
+name. Script files and `mix -` are not affected.
 
 ### The tie-break: real Mix error vs "command not found"
 
