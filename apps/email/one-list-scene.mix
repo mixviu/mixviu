@@ -4,6 +4,7 @@ $pages=require("one-list-page.mix")
 fn display_rows($rows,$data)
   $page=$data.one_list
   if $page==nil then return $rows end
+  if (($page.ahead ?? {}).total ?? 0)==0 then return $rows end
   $ahead_count=len(($page.ahead ?? {}).rows ?? [])
   $ahead=slice($rows,0,$ahead_count)
   $past=slice($rows,$ahead_count)
@@ -32,15 +33,16 @@ fn apply($model,$data,$rows,$focus,$account)
   end
   $page=$data.one_list
   $shown=display_rows($rows,$data)
-  $keys=rows_project($shown,fn($row)=$row.key)
   $question=($data.list_args ?? {})._item_query ?? {}
   $base=$model.native_table
   $base.initial.key=json_encode([$account,$data.box,$data.person,$question.person,$question.show,$question.text])
   $base.initial.rows=$shown
-  $base.initial.selected_keys=filter($base.initial.state.selection ?? [],fn($key)=contains($keys,$key))
-  $base.initial.focused_key=if contains($keys,$focus) then $focus else nil end
+  $selection=$base.initial.state.selection ?? []
+  $keys=if len($selection)>0 or $focus!=nil then rows_project($shown,fn($row)=$row.key) else [] end
+  $base.initial.selected_keys=filter($selection,fn($key)=contains($keys,$key))
   $base.initial.state.selection=$base.initial.selected_keys
-  $index=index_of($keys,$base.initial.focused_key)
+  $index=index_of($keys,$focus)
+  $base.initial.focused_key=if $index<0 then nil else $focus end
   $base.initial.state.focus=if $index<0 then nil else $index end
   $base.initial.total=(($page.ahead ?? {}).total ?? 0)+(($page.past ?? {}).total ?? 0)
   $base.initial.near_end=($page.past ?? {}).cursor!=nil and $error.message==nil and $pages.size($page)<$pages.capacity()
