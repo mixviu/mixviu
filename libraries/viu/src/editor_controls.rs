@@ -719,6 +719,54 @@ pub fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_search_paints_optional_keys_and_emits_the_selected_id() {
+        use egui_kittest::{Harness, kittest::Queryable};
+
+        let value = json!({"open": true, "items": [
+            {"id": "tab.new", "label": "New Tab", "enabled": true, "keys": ["Ctrl+Shift+T", "Alt+T"]},
+            {"id": "help.macros", "label": "Macros", "enabled": true}
+        ]});
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(800.0, 600.0))
+            .with_context_setup(|ctx| ctx.all_styles_mut(|style| style.animation_time = 0.0))
+            .build_ui_state(
+                move |ui, events| {
+                    draw(ui, "term-search", "command-search", &value, events);
+                },
+                Vec::new(),
+            );
+        h.run();
+        let painted = |name| {
+            let row = h.get_by_label(name).rect();
+            h.output()
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if row.contains(text.pos) => {
+                        assert!(!text.galley.elided);
+                        Some(text.galley.text())
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let keys = ["Ctrl+Shift+T", "Alt+T"]
+            .map(|key| h.ctx.format_shortcut(&toolkit::keymap::parse_chord(key).unwrap()))
+            .join(", ");
+        assert_eq!(painted("New Tab"), ["New Tab", keys.as_str()]);
+        assert_eq!(painted("Macros"), ["Macros"]);
+        h.get_by_label("New Tab").click();
+        h.run();
+        let [intent] = h.state().as_slice() else {
+            panic!("expected one command intent, got {:?}", h.state());
+        };
+        assert_eq!(intent.id, "term-search");
+        assert_eq!(intent.action, "command");
+        assert_eq!(intent.value, json!({"command": "tab.new", "origin": "palette"}));
+    }
+
     #[test]
     fn a_tab_marked_not_closable_can_be_selected_but_not_closed() {
         let tab = |closable: Value| {
