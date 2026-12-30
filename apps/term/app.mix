@@ -302,7 +302,9 @@ on term.intent
     if len($target)==1 then
       $kind=$a.value.kind
       if $kind=="read" then
+        $previous_notice=$state.notice
         $state=request_paste($state,$a.value.handle,$a.value.primary==true,true)
+        if $previous_notice!=$state.notice then $state=publish_term($state) end
       else
         $action=$clipboard.intent_action($kind,$bus.target_handle($state,$bus.active($state))==$a.value.handle)
         if $action==nil then return end
