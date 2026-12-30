@@ -228,17 +228,26 @@ fn attachment_count_and_unreadable_mail_mark_both_projections_partial() {
         std::sync::Arc::new(mds::SqliteCasMds::open(dir.path()).unwrap()),
         "example.org",
     );
-    let mut raw = String::from("Subject: Many files\r\nContent-Type: multipart/mixed; boundary=x\r\n\r\n");
+    let mut raw =
+        String::from("Subject: Many files\r\nContent-Type: multipart/mixed; boundary=x\r\n\r\n");
     for n in 0..129 {
         raw.push_str(&format!("--x\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename={n}.bin\r\n\r\ncontent\r\n"));
     }
     raw.push_str("--x--\r\n");
-    let message = mail_parser::MessageParser::default().parse(raw.as_bytes()).unwrap();
+    let message = mail_parser::MessageParser::default()
+        .parse(raw.as_bytes())
+        .unwrap();
     let summary = store::MailSummary::for_hold(&message);
     let held = super::held_value(store::HeldRow {
-        id: "mail".into(), submission_id: "held".into(), at: 1, send_at: String::new(),
-        reason: None, recipients: Vec::new(), summary,
-    }).value;
+        id: "mail".into(),
+        submission_id: "held".into(),
+        at: 1,
+        send_at: String::new(),
+        reason: None,
+        recipients: Vec::new(),
+        summary,
+    })
+    .value;
     assert_eq!(held["attachmentsPartial"], true);
     assert_eq!(held["attachments"].as_array().unwrap().len(), 128);
 

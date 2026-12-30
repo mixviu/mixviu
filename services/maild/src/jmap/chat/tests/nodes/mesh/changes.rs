@@ -93,8 +93,13 @@ async fn deleting_a_mailbox_settles_its_waiting_group_copy_and_seat() -> Result<
     let items = json!({"sides":["past"],"show":["chat"]});
     let before = c.api("c", "Item/query", items.clone()).await?;
     assert_eq!(before["past"]["rows"][0]["id"], id);
-    assert!(before["past"]["rows"][0]["members"].as_array().unwrap().iter()
-        .any(|seat| seat["email"] == B));
+    assert!(
+        before["past"]["rows"][0]["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|seat| seat["email"] == B)
+    );
     fs::write(c.root.join("fast-clock"), "")?;
     b.client()
         .call_with_headers(
@@ -127,8 +132,13 @@ async fn deleting_a_mailbox_settles_its_waiting_group_copy_and_seat() -> Result<
     assert_ne!(after["states"]["Chat"], before["states"]["Chat"]);
     assert_eq!(after["past"]["total"], 1);
     assert_eq!(after["past"]["rows"][0]["id"], id);
-    assert!(!after["past"]["rows"][0]["members"].as_array().unwrap().iter()
-        .any(|seat| seat["email"] == B));
+    assert!(
+        !after["past"]["rows"][0]["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|seat| seat["email"] == B)
+    );
     Ok(())
 }
 

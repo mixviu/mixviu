@@ -395,11 +395,12 @@ fn guard_error(field: &str, reason: &str) -> rusqlite::Error {
 }
 
 fn read_guards(conn: &Connection, key: &str, value: &mut PropValue) -> rusqlite::Result<()> {
-    let (allowed, rate, chat, zone): (Option<String>, Option<i64>, bool, Option<String>) = conn.query_row(
-        "SELECT allowed_recipients, send_rate, chat, zone FROM accounts WHERE email=?1",
-        [key],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-    )?;
+    let (allowed, rate, chat, zone): (Option<String>, Option<i64>, bool, Option<String>) = conn
+        .query_row(
+            "SELECT allowed_recipients, send_rate, chat, zone FROM accounts WHERE email=?1",
+            [key],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
     if let PropValue::Object(obj) = value {
         obj.insert(
             "zone".into(),
@@ -780,9 +781,15 @@ impl HookHandler for AccountsHooks {
             crate::auth::basic::clear_verify_cache();
             let email = ctx.key.key.clone();
             let chat_enabled = |value: &PropValue| {
-                !matches!(value.as_object().and_then(|fields| fields.get("chat")), Some(PropValue::Bool(false)))
+                !matches!(
+                    value.as_object().and_then(|fields| fields.get("chat")),
+                    Some(PropValue::Bool(false))
+                )
             };
-            let chat_changed = ctx.old.as_ref().zip(ctx.new.as_ref())
+            let chat_changed = ctx
+                .old
+                .as_ref()
+                .zip(ctx.new.as_ref())
                 .is_some_and(|(old, new)| chat_enabled(old) != chat_enabled(new));
             let db_conn = self.db_conn.clone();
             let mailstore = self.mailstore.clone();

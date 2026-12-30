@@ -655,13 +655,16 @@ impl SqliteMailStore {
             (0, String::new()),
             false,
             ChatChanges {
-                events: id.map(|id| ChatEvent {
-                    account_id: account.to_string(),
-                    chat_id: id.into(),
-                    seq: 0,
-                    what: "chat",
-                    notify: false,
-                }).into_iter().collect(),
+                events: id
+                    .map(|id| ChatEvent {
+                        account_id: account.to_string(),
+                        chat_id: id.into(),
+                        seq: 0,
+                        what: "chat",
+                        notify: false,
+                    })
+                    .into_iter()
+                    .collect(),
                 only_chat: true,
                 released: false,
                 state,

@@ -417,7 +417,9 @@ impl Home {
                             let code = error.to_string();
                             let end = match code.as_str() {
                                 "removed" | "notNeighbour" => Some("homeRemovedMayHaveChanged"),
-                                "notAllowed" if now_ms().saturating_sub(tried) >= HOME_REFUSAL_LIMIT_MS => {
+                                "notAllowed"
+                                    if now_ms().saturating_sub(tried) >= HOME_REFUSAL_LIMIT_MS =>
+                                {
                                     Some("homeRefusedMayHaveChanged")
                                 }
                                 _ => None,

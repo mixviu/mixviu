@@ -22,7 +22,13 @@ async fn switch_chat(n: &Node, address: &str, enabled: bool) -> Result<()> {
 #[ignore = "three loopback brokers"]
 async fn an_off_member_keeps_the_list_without_replaying_lines() -> Result<()> {
     let (a, b, _c, _tmp) = trio_fixture(true).await?;
-    let id = a.send("a", &json!({"to":[B,D],"text":"start","lineId":Uuid::new_v4()})).await?["chatId"].clone();
+    let id = a
+        .send(
+            "a",
+            &json!({"to":[B,D],"text":"start","lineId":Uuid::new_v4()}),
+        )
+        .await?["chatId"]
+        .clone();
     count(&b, "b", &id, 1).await?;
     count(&b, "d", &id, 1).await?;
     until(async || Ok(a.lines("a", &id).await?[0]["state"] == "delivered")).await?;
@@ -30,12 +36,14 @@ async fn an_off_member_keeps_the_list_without_replaying_lines() -> Result<()> {
     a.send("a", &line(&id, "while off")).await?;
     count(&b, "d", &id, 2).await?;
     until(async || {
-        Ok(a.lines("a", &id).await?[1]["copies"]["missing"] ==
-            json!([{"email":B,"state":"dropped","reason":{"code":"unavailable","node":"beta"}}]))
-    }).await?;
+        Ok(a.lines("a", &id).await?[1]["copies"]["missing"]
+            == json!([{"email":B,"state":"dropped","reason":{"code":"unavailable","node":"beta"}}]))
+    })
+    .await?;
     assert!(a.db().query_row(
         "SELECT last_answer='unavailable' FROM chat_people WHERE address=?1",
-        [B], |r| r.get::<_,bool>(0)
+        [B],
+        |r| r.get::<_, bool>(0)
     )?);
     let new_seat = "d@alpha.example.com";
     let mut change = add(&id);
@@ -46,16 +54,26 @@ async fn an_off_member_keeps_the_list_without_replaying_lines() -> Result<()> {
     switch_chat(&b, B, true).await?;
     let list = b.api("b", "Chat/get", json!({"ids":[id]})).await?;
     assert_eq!(list["list"][0]["revision"], 2);
-    assert!(list["list"][0]["members"].as_array().unwrap().iter().any(|p| p["email"] == new_seat));
+    assert!(
+        list["list"][0]["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["email"] == new_seat)
+    );
     a.send("a", &line(&id, "after switching on")).await?;
     count(&b, "b", &id, 2).await?;
     let lines = b.lines("b", &id).await?;
     assert_eq!(lines[0]["text"], "start");
     assert_eq!(lines[1]["text"], "after switching on");
-    until(async || Ok(a.db().query_row(
-        "SELECT last_answer IS NULL FROM chat_people WHERE address=?1",
-        [B], |r| r.get::<_,bool>(0)
-    )?)).await?;
+    until(async || {
+        Ok(a.db().query_row(
+            "SELECT last_answer IS NULL FROM chat_people WHERE address=?1",
+            [B],
+            |r| r.get::<_, bool>(0),
+        )?)
+    })
+    .await?;
     Ok(())
 }
 
@@ -73,25 +91,49 @@ async fn an_off_author_waits_to_send_but_the_home_settles_the_change() -> Result
     let change = add(&id);
     b.send("b", &ordinary).await?;
     b.send("b", &change).await?;
-    until(async || Ok(captured(&b, "alpha", LINE).is_some() && captured(&b, "alpha", CHANGE).is_some())).await?;
+    until(async || {
+        Ok(captured(&b, "alpha", LINE).is_some() && captured(&b, "alpha", CHANGE).is_some())
+    })
+    .await?;
     switch_chat(&b, B, false).await?;
     trace(&b)?;
     fs::remove_file(line_loss)?;
     fs::remove_file(change_loss)?;
-    until(async || Ok(snapshot(&a, &id)["at"]["revision"] == 2 && b.nodes().await?["reasons"]["locked"].as_i64().unwrap_or(0) > 0)).await?;
+    until(async || {
+        Ok(snapshot(&a, &id)["at"]["revision"] == 2
+            && b.nodes().await?["reasons"]["locked"].as_i64().unwrap_or(0) > 0)
+    })
+    .await?;
     assert_eq!(calls(&b, LINE), 0);
     let held = a.lines("a", &id).await?;
-    assert!(!held.as_array().unwrap().iter().any(|r| r["text"] == "from the author"));
+    assert!(
+        !held
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["text"] == "from the author")
+    );
     until(async || Ok(snapshot(&c, &id)["at"]["revision"] == 2)).await?;
     switch_chat(&b, B, true).await?;
     b.send("b", &ordinary).await?;
     until(async || {
         let lines = a.lines("a", &id).await?;
-        Ok(["from the author", "added"].iter().all(|text| lines.as_array().unwrap().iter().any(|r| r["text"] == *text)))
-    }).await?;
+        Ok(["from the author", "added"]
+            .iter()
+            .all(|text| lines.as_array().unwrap().iter().any(|r| r["text"] == *text)))
+    })
+    .await?;
     let lines = a.lines("a", &id).await?;
     for text in ["from the author", "added"] {
-        assert_eq!(lines.as_array().unwrap().iter().filter(|r| r["text"] == text).count(), 1);
+        assert_eq!(
+            lines
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|r| r["text"] == text)
+                .count(),
+            1
+        );
     }
     Ok(())
 }
@@ -106,10 +148,19 @@ async fn item_query_orders_mesh_chats_once_and_marks_an_off_mailbox() -> Result<
     let on = b.api("b", "Item/query", args.clone()).await?;
     let rows = on["past"]["rows"].as_array().unwrap();
     assert_eq!(on["past"]["total"], 2);
-    assert_eq!(rows.iter().map(|r| &r["id"]).collect::<Vec<_>>(), [&newer, &older]);
+    assert_eq!(
+        rows.iter().map(|r| &r["id"]).collect::<Vec<_>>(),
+        [&newer, &older]
+    );
     assert!(rows[0]["at"].as_i64().unwrap() > rows[1]["at"].as_i64().unwrap());
-    let latest = b.lines("b", &newer).await?[0]["at"].as_str().unwrap().to_owned();
-    assert_eq!(rows[0]["at"], datetime::DateTime::parse_from_rfc3339(&latest)?.timestamp_millis());
+    let latest = b.lines("b", &newer).await?[0]["at"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        rows[0]["at"],
+        datetime::DateTime::parse_from_rfc3339(&latest)?.timestamp_millis()
+    );
     assert_eq!(rows[0]["peer"]["available"], true);
     switch_chat(&b, B, false).await?;
     let off = b.api("b", "Item/query", args).await?;
@@ -139,7 +190,8 @@ async fn a_home_refusal_ends_at_a_week_but_an_in_time_decision_counts() -> Resul
         let refusals = |node: &Node| -> Result<i64> {
             Ok(node.db().query_row(
                 "SELECT count(*) FROM chat_peer_history WHERE action=?1 AND reason='notAllowed'",
-                [CHANGE], |r| r.get(0)
+                [CHANGE],
+                |r| r.get(0),
             )?)
         };
         until(async || Ok(refusals(&b)? > 0)).await?;
@@ -156,10 +208,18 @@ async fn a_home_refusal_ends_at_a_week_but_an_in_time_decision_counts() -> Resul
             until(async || Ok(b.lines("b", &id).await?[1]["state"] == "delivered")).await?;
         } else {
             fs::write(clock, (3_600_000 + week + 10_000).to_string())?;
-            until(async || Ok(b.lines("b", &id).await?[1]["reason"]["code"] == "homeRefusedMayHaveChanged")).await?;
+            until(async || {
+                Ok(b.lines("b", &id).await?[1]["reason"]["code"] == "homeRefusedMayHaveChanged")
+            })
+            .await?;
             let row = b.lines("b", &id).await?[1].clone();
             assert_eq!(row["lineId"], sent["lineId"]);
-            assert!(row["reason"]["message"].as_str().unwrap().contains("may already have made"));
+            assert!(
+                row["reason"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("may already have made")
+            );
         }
         assert_eq!(snapshot(&a, &id)["at"]["revision"], 2);
     }

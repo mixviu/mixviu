@@ -78,24 +78,31 @@ pub(in crate::jmap::chat) fn decorate(
             .public(id)
     }
     if let Some(total) = copies {
-        let missing=db.prepare_cached(
-            "SELECT c.member_key,c.state,a.reason FROM mail_chat_copies c
+        let missing = db
+            .prepare_cached(
+                "SELECT c.member_key,c.state,a.reason FROM mail_chat_copies c
              LEFT JOIN mail_chat_attempts a USING(chat_id,seq,member_key)
-             WHERE c.chat_id=?1 AND c.seq=?2 ORDER BY c.rowid").map_err(sql)?
-            .query_map(params![id,seq],|r|{
-                 let key = r.get::<_,String>(0)?;
-                 let email = data["destinations"][&key].as_str().or_else(||addresses.get(&key).map(String::as_str));
-                 let mut copy = json!({"email":email,"state":r.get::<_,String>(1)?});
-                 if let Some(code) = r.get::<_, Option<String>>(2)? {
-                     copy["reason"] = if code == "chatDisabled" {
-                         chat_disabled_reason()
-                     } else {
-                         json!({"code":code,"node":domain(&key).split('.').next()})
-                     };
+             WHERE c.chat_id=?1 AND c.seq=?2 ORDER BY c.rowid",
+            )
+            .map_err(sql)?
+            .query_map(params![id, seq], |r| {
+                let key = r.get::<_, String>(0)?;
+                let email = data["destinations"][&key]
+                    .as_str()
+                    .or_else(|| addresses.get(&key).map(String::as_str));
+                let mut copy = json!({"email":email,"state":r.get::<_,String>(1)?});
+                if let Some(code) = r.get::<_, Option<String>>(2)? {
+                    copy["reason"] = if code == "chatDisabled" {
+                        chat_disabled_reason()
+                    } else {
+                        json!({"code":code,"node":domain(&key).split('.').next()})
+                    };
                 }
                 Ok(copy)
             })
-            .map_err(sql)?.collect::<rusqlite::Result<Vec<_>>>().map_err(sql)?;
+            .map_err(sql)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(sql)?;
         row["copies"] =
             json!({"of":total,"delivered":total-missing.len() as i64,"missing":missing});
     }

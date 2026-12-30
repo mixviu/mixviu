@@ -532,7 +532,9 @@ impl Home {
         // An existing seat does not lose membership when its mailbox turns chat off.
         let joining: Vec<_> = people
             .iter()
-            .filter(|p| matches!(b.event, Change::Start(_)) || required.iter().any(|q| q.key == p.key))
+            .filter(|p| {
+                matches!(b.event, Change::Start(_)) || required.iter().any(|q| q.key == p.key)
+            })
             .map(|p| p.key.as_str())
             .collect();
         let local = b.group.node();

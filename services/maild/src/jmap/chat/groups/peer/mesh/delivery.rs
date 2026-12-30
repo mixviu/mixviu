@@ -211,7 +211,9 @@ impl Home {
                 self.note(key, "unavailable");
                 return Ok(answer("dropped", "unavailable", &old));
             }
-            Some(m) if m.access == ChatAccess::Locked => return Ok(answer("later", "locked", &old)),
+            Some(m) if m.access == ChatAccess::Locked => {
+                return Ok(answer("later", "locked", &old));
+            }
             Some(m) if m == target => {}
             _ => return Ok(answer("later", "changed", &old)),
         }

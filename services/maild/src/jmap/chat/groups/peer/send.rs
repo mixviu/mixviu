@@ -687,13 +687,12 @@ impl Home {
         reason: &str,
     ) -> Result<()> {
         if matches!(
-                (state, reason),
-                ("gone", "gone")
-                    | ("later", "notAllowed")
-                    | ("filed", "ok")
-                    | ("dropped", "unavailable")
-            )
-        {
+            (state, reason),
+            ("gone", "gone")
+                | ("later", "notAllowed")
+                | ("filed", "ok")
+                | ("dropped", "unavailable")
+        ) {
             self.conn()?.execute(
                 "UPDATE chat_people SET last_answer=?2 WHERE full_key=?1 AND last_answer IS NOT 'gone'",
                 params![key, if state == "filed" { None } else { Some(reason) }],
