@@ -863,8 +863,30 @@ end
   -- Defer a limit assertion failure until after RELOAD coverage, while the
   -- finally above always retires every admitted fixture.
   if $limit_failure == nil then
-    check($stopped.rc == 0 and len($stopped.result.stopping) == 120, "stop all limit fixtures: rc " .. to_string($stopped.rc) .. " " .. substr(json_encode($stopped.result), 0, 200))
+    check($stopped.rc == 0 and len($stopped.result.stopping) == 120, "stop all limit fixtures: rc " .. to_string($stopped.rc) .. " " .. substr(json_encode($stopped.result ?? {}), 0, 200))
   end
+  -- A folder in the place of the open segment: no row can be written, also as
+  -- root. The apps are stopped all the same, and the reply says what is missing.
+  $kept = map([1, 2], fn($i) = call("apps", "apps.start", json_encode({id: "hold"})).result)
+  $segment = nil
+  for $path in glob($citizen_env.MIX_VAR .. "/apps/history/*.jsonl")
+    if contains(read_file($path), $kept[1].handle) then $segment = $path end
+  end
+  check($segment != nil, "no history segment names the new app")
+  rename($segment, $segment .. ".kept")
+  mkdir($segment)
+  try
+    $stopped = call("apps", "apps.stop", json_encode({id: "hold", mode: "force"}))
+  finally
+    remove_dir($segment)
+    rename($segment .. ".kept", $segment)
+  end
+  check($stopped.rc == 0 and len($stopped.result.stopping) == 2 and $stopped.result.history_error != nil, "a stop without history must say so: rc " .. to_string($stopped.rc) .. " " .. json_encode($stopped.result ?? {}))
+  $limit = monotonic() + 1
+  while any($kept, fn($app) = process_alive($app.pid)) and monotonic() < $limit
+    sleep(0.02)
+  end
+  check(not any($kept, fn($app) = process_alive($app.pid)), "an app survived a stop without history")
   $old_app = call("apps", "apps.start", json_encode({id: "hold"})).result
   $old = $old_app.handle
   $ticks = proc_start_ticks($old_app.pid)

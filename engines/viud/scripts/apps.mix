@@ -508,8 +508,8 @@ fn stop_apps($request)
   if len($marked) > 0 then save_live() end
   $unrecorded = nil
   for $handle in $marked
-    -- Every marked app is stopped, also when history cannot take its row; the
-    -- caller hears of that at the end.
+    -- Every marked app is stopped, also when history cannot take its row. The
+    -- reply says so: an error would read as if nothing had been stopped.
     try
       record_row("stop_request", $live[$handle])
     catch $why
@@ -543,8 +543,9 @@ fn stop_apps($request)
       end
     end
   end
-  if $unrecorded != nil then raise("APPS_HISTORY", $unrecorded) end
-  return {rc: 0, body: {stopping: $stopping}}
+  if $unrecorded == nil then return {rc: 0, body: {stopping: $stopping}} end
+  eprint("apps.stop: not in the history: " .. $unrecorded)
+  return {rc: 0, body: {stopping: $stopping, history_error: $unrecorded}}
 end
 
 fn adopt_live()
