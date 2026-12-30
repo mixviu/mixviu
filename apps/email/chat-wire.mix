@@ -55,7 +55,9 @@ fn exchange($entry,$session,$calls,$write,$max_bytes,$transport)
   if $reply.status>=400 and $reply.status<500 and $reply.status!=408 then raise("REFUSED","Chat request refused.") end
   if $reply.status!=200 then raise("CHAT_TRANSPORT","The mail server did not answer.") end
   $shape.need($shape.string_ok($reply.body,$max_bytes))
-  $responses=json_parse($reply.body).methodResponses
+  $answer=json_parse($reply.body)
+  $protocol.note_state($answer)
+  $responses=$answer.methodResponses
   $shape.need(type($responses)=="list" and len($responses)==len($methods))
   $out=[]
   for $i=0 to len($methods)-1

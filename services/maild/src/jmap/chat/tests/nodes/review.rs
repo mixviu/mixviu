@@ -92,6 +92,55 @@ async fn policy_repairs_without_new_lines() -> Result<()> {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "two loopback brokers"]
+async fn known_peer_lookup_survives_a_nonfinal_reply() -> Result<()> {
+    let (a, b, _root) = pair().await?;
+    let id = a.send("a", &start(B, "first")).await?["chatId"].clone();
+    rule(&b, "different").await?;
+    let lookup = a.api("a", "Chat/lookup", json!({"to":B})).await?;
+    assert_eq!(lookup, json!({"available":true,"chatId":id}));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "two loopback brokers"]
+async fn chat_off_is_unavailable_to_a_peer_without_the_local_hint() -> Result<()> {
+    let (a, b, _root) = pair().await?;
+    let id = a.send("a", &start(B, "first")).await?["chatId"].clone();
+    let set_chat = |enabled| {
+        b.db().execute(
+            "UPDATE accounts SET chat=?1 WHERE email=?2",
+            params![enabled, B],
+        )
+    };
+    assert_eq!(set_chat(false)?, 1);
+    let lookup = a.api("a", "Chat/lookup", json!({"to":B})).await?;
+    let unknown = a
+        .api("a", "Chat/lookup", json!({"to":"nobody@beta.example.com"}))
+        .await?;
+    assert_eq!(lookup, unknown);
+    assert_eq!(lookup["available"], false);
+    assert_eq!(
+        a.api("a", "Chat/people", json!({})).await?["people"],
+        json!([])
+    );
+    let chat = a.api("a", "Chat/get", json!({"ids":[id]})).await?;
+    assert_eq!(chat["list"][0]["peer"]["available"], true);
+    let refused = say(&id, "off");
+    let stopped = a.send("a", &refused).await?;
+    assert_eq!(stopped["state"], "failed");
+    assert_eq!(stopped["reason"]["code"], "unavailable");
+    assert!(stopped["reason"]["hint"].is_null());
+    assert_eq!(set_chat(true)?, 1);
+    a.send("a", &say(&id, "back on")).await?;
+    assert_eq!(answer(&a, B)?, None);
+    let lines = b.lines("b", &id).await?;
+    assert_eq!(lines.as_array().unwrap().len(), 2);
+    assert_eq!(lines[1]["text"], "back on");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "two loopback brokers"]
 async fn locked_sender_does_not_block_another_sender() -> Result<()> {
     let (a, b, _root) = pair().await?;
     let id = a.send("a", &start(B, "first")).await?["chatId"].clone();
@@ -369,7 +418,7 @@ async fn denied_target_states_are_indistinguishable() -> Result<()> {
     Ok(())
 }
 
-async fn until(mut condition: impl AsyncFnMut() -> Result<bool>) -> Result<()> {
+pub(super) async fn until(mut condition: impl AsyncFnMut() -> Result<bool>) -> Result<()> {
     let end = Instant::now() + Duration::from_secs(15);
     while !condition().await? {
         anyhow::ensure!(Instant::now() < end, "condition timed out");
@@ -694,7 +743,11 @@ async fn discard_after_a_final_answer_removes_the_line() -> Result<()> {
     let id = a.send("a", &start(B, "first")).await?["chatId"].clone();
     let to = key(&b, B)?;
     let path = b.root.join("line-reply");
-    for (state, reason) in [("dropped", "tooLarge"), ("gone", "gone")] {
+    for (state, reason) in [
+        ("dropped", "tooLarge"),
+        ("dropped", "unavailable"),
+        ("gone", "gone"),
+    ] {
         fs::write(
             &path,
             json!({"revision":0,"to":[{"key":to,"state":state,"reason":reason}]}).to_string(),
