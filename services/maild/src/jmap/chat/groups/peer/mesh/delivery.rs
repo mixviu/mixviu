@@ -308,7 +308,7 @@ impl Home {
             wire.time.clamp(0, now_ms()),
         );
         checkpoint("mesh-before-file");
-        self.store.file_line(
+        let filed = self.store.file_line(
             account,
             target.quota,
             &chat,
@@ -317,7 +317,11 @@ impl Home {
             &[],
             false,
             |db, seq| stamp.write(db, &id, seq, account),
-        )?;
+        );
+        if filed.as_ref().is_err_and(|e| matches!(e.downcast_ref(), Some(Refusal::OverQuota))) {
+            return Ok(answer("later", "mailboxFull", &s.at));
+        }
+        filed?;
         checkpoint("mesh-filed");
         Ok(answer("filed", "ok", &s.at))
     }
