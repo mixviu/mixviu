@@ -123,6 +123,14 @@ async fn rule_20_refusal_before_hello_still_asks() -> Result<()> {
             )?)
     })
     .await?;
+    let session_refusals = || {
+        a.db().query_row(
+            "SELECT count(*) FROM chat_peer_history WHERE node='beta' AND action=?1 AND reason='session'",
+            [LINE],
+            |r| r.get::<_, i64>(0),
+        )
+    };
+    let prior_refusals = session_refusals()?;
     lose(&b, "alpha", HELLO)?;
     trace(&a)?;
     restore(&mut b, &before).await?;
@@ -130,13 +138,7 @@ async fn rule_20_refusal_before_hello_still_asks() -> Result<()> {
     a.send("a", &start(B, "next")).await?;
     count(&b, "d", &id, 1).await?;
     assert_eq!(calls(&a, HELLO), 1);
-    assert!(
-        a.client()
-            .call("maild", "maild.history", json!({}))
-            .await?
-            .to_string()
-            .contains("session")
-    );
+    assert_eq!(session_refusals()?, prior_refusals + 1);
     Ok(())
 }
 
