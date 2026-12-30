@@ -956,6 +956,9 @@ impl BusHandler for Local {
                                 output.pixels_per_point,
                             );
                             output.drop_without_applying_deltas();
+                            if view.current_revision_drawn() {
+                                break;
+                            }
                         }
                         if !view.current_revision_drawn() {
                             return Err(failure("scene did not finish drawing"));
