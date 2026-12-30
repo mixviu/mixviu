@@ -56,7 +56,7 @@ fn project($s)
   return {
     show_streams:$s.row_key!=nil and ($s.row_key=="streams" or starts_with($s.row_key,"stream:") or starts_with($s.row_key,"streams:")),
     stream_intro:not $show_new and not $show_stream,stream_new:$show_new,stream_view:$show_stream,stream_open:$open,stream_has_agent:$r!=nil and $r.session!=nil,
-    stream_error:join(filter([$t.error ?? "",$show_stream ? ($t.build_problem ?? "") : ""],fn($m)=$m!="")," · "),stream_title:if $r!=nil then $r.title else "" end,
+    stream_error:join(filter([$streams.problem($s) ?? "",$show_stream ? ($t.build_problem ?? "") : ""],fn($m)=$m!="")," · "),stream_title:if $r!=nil then $r.title else "" end,
     stream_new_form:{id:"stream-new-title",kind:"field",label:"Stream title",initial:$t.new_title,properties:{placeholder:"What this stream is for (becomes branch ws/<slug>)"}},
     stream_create:{id:"stream-create",kind:"button",label:"Create",initial:"",properties:{text:"Create worktree",style:"primary",enabled:trim($t.new_title)!=""}},
     stream_header:{id:"stream-header",kind:"form-grid",label:"Stream",initial:$header},

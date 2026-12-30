@@ -89,6 +89,29 @@ $out=$st.request($s,{command:"workshop.streams.explode",args:{},headers:{}});che
 -- acting reply: error surfaces, success of new selects the stream
 $s=$st.received($s,{owner:"streams",command:$svc..".close",ticket:99,acting:true,reply:nil},reply_of(15,{error_code:"UNPUSHED",message:"1 commit(s) exist only in this worktree"}))
 check(starts_with($s.streams.error,"UNPUSHED"),"refusal shown: "..to_string($s.streams.error))
+-- the refusal reads the list again; that answer, and a wake-up's, leave the reason on the page
+$list=[{id:"s-a",title:"Fix tab cells",branch:"ws/fix-tab-cells",path:"/home/user/Projects/mixviu-ws-fix-tab-cells",base:"origin/main",state:"open",session:nil,build:nil}]
+fn list_answers($s,$rc,$body)
+  while $s.streams.list_ticket!=nil
+    $s=$st.received($s,{owner:"streams",command:$svc..".list",ticket:$s.streams.list_ticket,acting:false},reply_of($rc,$body))
+    if $rc!=0 then return $s end
+  end
+  return $s
+end
+$r=list_answers($s,0,{streams:$list});$r.row_key="stream:s-a";$r.streams.selected="s-a"
+check(contains($ui.project($r).stream_error,"UNPUSHED"),"the reason is still there when the list has answered: "..$ui.project($r).stream_error)
+check(any($st.tree($r).children,fn($c)=$c.key=="streams:error"),"and in the tree")
+$r=list_answers($st.topic($r,{stream:"s-b",seq:9,kind:"x"}),0,{streams:$list})
+$out=$st.request($r,{command:"workshop.streams",args:{},headers:{}});check(starts_with($out.body.error ?? "","UNPUSHED"),"and on the Bus after another stream's event")
+-- a list that fails says so next to it, and only that part goes when a list succeeds
+$r2=list_answers($st.refresh($r),12,{error_code:"BUSY",message:"the list is busy"});$e=$ui.project($r2).stream_error
+check(contains($e,"UNPUSHED") and contains($e,"the list is busy"),"both are shown: "..$e)
+$r2=list_answers($st.refresh($r2),0,{streams:$list});$e=$ui.project($r2).stream_error
+check(contains($e,"UNPUSHED") and not contains($e,"busy"),"the list's own error goes: "..$e)
+-- the next action, or another stream, takes the reason away
+check($ui.project($ui.intent($r,{id:"stream-close"},{})).stream_error=="","the next action clears it")
+check($ui.project($st.pick($r,"s-c")).stream_error=="","another stream clears it")
+check(contains($ui.project($st.pick($r,"s-a")).stream_error,"UNPUSHED"),"the same stream keeps it")
 $s=$st.received($s,{owner:"streams",command:$svc..".new",ticket:100,acting:true,reply:nil},reply_of(0,{stream:"s-c",branch:"ws/retry-scope",path:"/home/user/Projects/mixviu-ws-retry-scope"}))
 check($s.row_key=="stream:s-c" and $s.streams.selected=="s-c" and $s.streams.error==nil,"new stream selected")
 print("streams-test ok")
