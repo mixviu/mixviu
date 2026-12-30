@@ -891,13 +891,7 @@ enum Outgoing {
     #[cfg(test)]
     Checkpoint(tokio::sync::oneshot::Sender<()>),
     Fire(String, String, Value),
-    SceneInput(
-        String,
-        String,
-        Value,
-        &'static str,
-        Option<PressedEdge>,
-    ),
+    SceneInput(String, String, Value, &'static str, Option<PressedEdge>),
     Register(String, String),
     #[cfg(test)]
     Mode(String, String, String),

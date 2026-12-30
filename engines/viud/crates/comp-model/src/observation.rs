@@ -136,13 +136,7 @@ pub struct PanelRequest {
 impl PanelRequest {
     /// Refusals name the offending argument, like the window/input commands.
     pub fn parse(command_name: &str, args: &Value) -> Result<Self, ControlReply> {
-        const LAUNCH_ARGS: &[&str] = &[
-            "output",
-            "edge",
-            "surface",
-            "generation",
-            "release_serial",
-        ];
+        const LAUNCH_ARGS: &[&str] = &["output", "edge", "surface", "generation", "release_serial"];
         let launch = command_name == "comp.launch.token";
         let allowed = if launch { LAUNCH_ARGS } else { PANEL_ARGS };
         let invalid = |field: &str| {
