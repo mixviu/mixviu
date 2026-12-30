@@ -1,4 +1,4 @@
--- version: 0.4.1
+-- version: 0.4.2
 -- One Applications panel. Registry and releasesd own the applications;
 -- this scene owns only the active tab, search, selection and progress.
 $LIB = env("SCENES_LIB", env("XDG_DATA_HOME", env("HOME") .. "/.local/share") .. "/mix/scenes/lib")
@@ -11,7 +11,8 @@ $prefix = env("MIX_PREFIX", "/opt/mix")
 $share = env("MIX_SHARE", $prefix .. "/share")
 $state = {query: "", tab: "mixviu", variant: "A", entries: [], icons: {}, icon_run: 0, selected: "", busy: "", phase: "", note: "", result: "",
   open: false, sequence: 0, fresh: -1, queued: false, ready: false, errors: {},
-  op: "", batch: nil, catalogue: [], checking: false, check_due: 0, unchecked: []}
+  op: "", batch: nil, catalogue: [], checking: false, check_due: 0, unchecked: [],
+  misses: 0, missed: false, retries: 0, retrying: false}
 $tabs = ["mixviu", "craft", "other"]
 
 fn running_ids()
@@ -50,6 +51,7 @@ fn icon_path($name, $theme = "")
     -- No such icon (14) is an answer to keep. A failed call, an answer without
     -- a path, or one asked for before the icons were dropped is not.
     if ($path != "" or $hit.rc == 14) and $run == $state.icon_run then $state.icons[$key] = $path end
+    if $path == "" and $hit.rc != 14 then $state.misses = $state.misses + 1 end
     return $path
   end
   return $state.icons[$key]
@@ -193,11 +195,31 @@ fn schedule()
   end
 end
 
+-- Nothing announces that a read which failed would work now. An open panel asks
+-- again after 1, 2, 4 and 8 seconds, then waits for an event or the next opening.
+fn read_again($missed)
+  $state.missed = $missed
+  if not $missed then
+    $state.retries = 0
+    return
+  end
+  if not $state.open or $state.retrying or $state.retries >= 4 then return end
+  $state.retrying = true
+  try
+    task_start("list.retry", "{}")
+  catch $message
+    $state.retrying = false
+    eprint("launcher: retry not scheduled: " .. to_string($message))
+  end
+end
+
 fn refresh()
   if not ready_now() then return $r.failure("scene_not_ready", "Waiting for loader readiness") end
   $sequence = $state.sequence
+  $misses = $state.misses
   $got = collect()
   if $sequence != $state.sequence then return $r.failure("superseded", "A newer request replaced this result") end
+  read_again(not $got.ok or $state.misses != $misses)
   if not $got.ok then return $got end
   $state.entries = $got.value.entries
   -- An app that is gone was not missed, also when it is installed again.
@@ -347,6 +369,16 @@ on refresh async
   $state.queued = false
   $out = $r.refresh_result(fn() = refresh())
   if $event.headers.type == "request" then $r.respond($out) end
+end
+on list.retry async
+  if len(keys($event.headers)) != 0 then return end
+  try
+    sleep([1, 2, 4, 8][$state.retries])
+    $state.retries = $state.retries + 1
+  finally
+    $state.retrying = false
+  end
+  if $state.missed and $state.open then schedule() end
 end
 on check_updates async
   $out = check_updates()
@@ -548,6 +580,7 @@ on scenes.changed
   $open = $r.popup_event($ctx, $event)
   if $open == nil then return end
   if $open and not $state.open then
+    $state.retries = 0
     schedule()
   end
   $state.open = $open

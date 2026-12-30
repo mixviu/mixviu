@@ -1,0 +1,66 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- An open panel asks again after a read that failed, a few times and no more.
+$probe = require("tests/probe.mix")
+$root = dirname(dirname(dirname(dirname(realpath(script_path())))))
+$probe.run_case($root, '
+-- A refresh is marked as queued, so that schedule() counts it and sends nothing.
+fn again()
+  $out = refresh()
+  $state.queued = true
+  return $out
+end
+fn asked($tasks, $sleeps) = deep_eq($calls.tasks, $tasks) and deep_eq($calls.sleeps, $sleeps)
+$r.popup_event = fn($c, $e) = $e.opened
+$state.ready = true
+$state.open = true
+check(again().ok and len($state.entries) > 0 and asked([], []), "a good read asks for no retry")
+$had = $state.entries
+
+$calls.read_fail = "apps.list"
+check(not again().ok and asked(["list.retry"], []), "a failed list is asked for again")
+check(deep_eq($state.entries, $had), "the old list stays meanwhile")
+again()
+check(asked(["list.retry"], []), "one retry waits at a time")
+
+$at = $state.sequence
+ui_list_retry({headers:{from:"other"}})
+check(asked(["list.retry"], []) and $state.sequence == $at, "nobody else can start a retry")
+ui_list_retry({})
+check(asked(["list.retry"], [1]) and $state.sequence == $at + 1, "the retry reads the list")
+for $i in range(1, 6)
+  again()
+  if $state.retrying then ui_list_retry({}) end
+end
+check(deep_eq($calls.sleeps, [1, 2, 4, 8]) and len($calls.tasks) == 4, "it gives up after four: " .. json_encode($calls.sleeps))
+
+ui_scenes_changed({opened:false})
+check(not $state.open, "the panel closed")
+ui_scenes_changed({opened:true})
+again()
+check(len($calls.tasks) == 5 and $state.retries == 0, "the next opening starts again")
+$calls.read_fail = ""
+$at = $state.sequence
+check(again().ok and not $state.missed, "the list is back")
+ui_list_retry({})
+check($state.sequence == $at, "a retry that waited reads nothing after a good read")
+
+$calls.tasks = []
+$calls.read_fail = "apps.icon"
+drop_icons()
+check(again().ok and len($calls.tasks) == 1, "a failed icon is asked for again")
+$calls.read_fail = ""
+ui_list_retry({})
+$calls.tasks = []
+check(again().ok and len($calls.tasks) == 0 and any(values($state.icons), fn($p) = $p != ""), "the icon arrives and the retries end")
+
+$calls.read_fail = "apps.icon"
+$calls.read_rc = 14
+drop_icons()
+check(again().ok and len($calls.tasks) == 0, "no such icon is an answer")
+
+$calls.read_rc = 21
+$state.open = false
+drop_icons()
+check(again().ok and $state.missed and len($calls.tasks) == 0, "a closed panel asks for nothing")
+print("PASS an open panel reads again after a failure")
+')
