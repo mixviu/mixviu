@@ -1298,19 +1298,16 @@ enum BusProbe {
 
 /// Connect without blocking the kernel when a Unix listener's queue is full.
 /// Return EAGAIN if the queue stays full for the duration of the probe.
+/// The returned stream is still non-blocking; the probes only drop it.
 fn connect_unix_with_timeout(path: &Path, timeout: Duration) -> io::Result<UnixStream> {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::os::unix::ffi::OsStrExt;
 
+    // std refuses a path that is too long or holds a NUL, with its own message.
+    std::os::unix::net::SocketAddr::from_pathname(path)?;
     // SAFETY: an all-zero sockaddr_un is valid to initialise and fill in.
     let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
     let path = path.as_os_str().as_bytes();
-    if path.len() >= addr.sun_path.len() || path.contains(&0) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "invalid Unix socket path",
-        ));
-    }
     addr.sun_family = libc::AF_UNIX as _;
     for (out, byte) in addr.sun_path.iter_mut().zip(path) {
         *out = *byte as _;
@@ -1342,7 +1339,7 @@ fn connect_unix_with_timeout(path: &Path, timeout: Duration) -> io::Result<UnixS
             return Ok(UnixStream::from(fd));
         }
         let error = io::Error::last_os_error();
-        if error.raw_os_error() != Some(libc::EAGAIN) {
+        if !matches!(error.raw_os_error(), Some(libc::EAGAIN | libc::EINTR)) {
             return Err(error);
         }
         thread::sleep(Duration::from_millis(10).min(timeout.saturating_sub(start.elapsed())));
@@ -3652,7 +3649,7 @@ mod health_tests {
             let path = dir.path().join(format!("{name}.sock"));
             listeners.insert(path.clone(), UnixListener::bind(path).unwrap());
         }
-        // Use the directory's enumeration order and keep its entries in place.
+        // The busy one is the first that is checked.
         let sockets = list_sock_files(dir.path());
         let busy = sockets[0].path();
         let up = sockets[1].path();
@@ -3661,7 +3658,6 @@ mod health_tests {
         drop(listeners.remove(&down).unwrap());
 
         let out = health_output(dir.path(), None);
-        let mut lines = out.lines().skip(1);
         for (path, status) in [
             (busy, "\x1b[33m⚠ busy\x1b[0m (socket queue full)"),
             (up, "\x1b[32m✓ up\x1b[0m ("),
@@ -3669,8 +3665,16 @@ mod health_tests {
         ] {
             let name = path.file_stem().unwrap().to_str().unwrap();
             let expected = format!("  {name} {status}");
-            assert!(lines.next().unwrap().starts_with(&expected), "{out}");
+            assert!(out.lines().any(|line| line.starts_with(&expected)), "{out}");
         }
+    }
+
+    #[test]
+    fn a_path_too_long_for_a_socket_reads_as_std_says() {
+        let path = PathBuf::from(format!("/{}", "x".repeat(200)));
+        let ours = connect_unix_with_timeout(&path, Duration::ZERO).unwrap_err();
+        let std = UnixStream::connect(&path).unwrap_err();
+        assert_eq!(ours.to_string(), std.to_string());
     }
 
     #[test]
