@@ -137,7 +137,7 @@ async fn dispatch(State(state): State<Arc<AppState>>, req: Request) -> Response 
             let depth = depth_header(&parts.headers);
             propfind::handle(&state, account_id, &resource, depth).await
         }
-        "GET" => get::handle(&state, account_id, &resource).await,
+        "GET" => get::handle(&state, account_id, &resource, &parts.headers).await,
         "REPORT" => {
             let bytes = match axum::body::to_bytes(body, MAX_BODY_BYTES).await {
                 Ok(b) => b,

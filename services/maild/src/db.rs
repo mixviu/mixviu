@@ -96,6 +96,7 @@ fn weak_eq(tag: &str, current: &str) -> bool {
 pub enum UpsertOutcome {
     Created(uuid::Uuid),
     Updated(uuid::Uuid),
+    Unchanged,
     /// An `If-Match`/`If-None-Match` guard failed → 412.
     PreconditionFailed,
     /// The target collection doesn't exist for this account → 404.
@@ -381,7 +382,9 @@ impl Db {
                      ALTER TABLE dav_contact_moves_multi RENAME TO dav_contact_moves;",
                 )?;
             }
+            contact::migrate_carddav(&tx)?;
             tx.commit()?;
+            contact::recover_legacy_cards(&mut conn)?;
             // (email-2FA): per-account opt-in second-factor flag. Pre-existing
             // accounts tables lack the column, so the COALESCE(mfa_enabled, 0)
             // SELECTs in props/accounts.rs would fail without it; an additive

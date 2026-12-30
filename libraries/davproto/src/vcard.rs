@@ -5,7 +5,22 @@
 //! Mapped fields include the structured name; unmapped properties survive
 //! DAV PUTs in the verbatim vCard stash.
 
+use serde_json::{Map, Value, json};
 use std::collections::HashSet;
+
+mod binary;
+mod edits;
+mod properties;
+mod version;
+pub use edits::{
+    merge_dav_edit, patch_card, patch_dav_card, preserve_unmapped, recover_legacy_properties,
+};
+use properties::{
+    ContentLine, MAPS, map_property, member_uri, parse_item, property_lines, timestamp,
+    wire_timestamp,
+};
+pub use properties::{decode_uri_component, local_member_uid};
+pub use version::{Version, convert_version};
 
 /// Key under which a DAV PUT stashes the client's **verbatim** vCard in
 /// the stored JSContact `data`, for a lossless GET round-trip. JMAP-
@@ -13,6 +28,9 @@ use std::collections::HashSet;
 pub const RAW_VCARD_KEY: &str = "mix:rawVCard";
 /// Previous storage spelling, accepted by readers during the rename.
 pub const LEGACY_VCARD_KEY: &str = "mixos:rawVCard";
+/// Fields materialised from columns that used to appear before the other
+/// properties of a generated vCard. Keep their position through the upgrade.
+pub const COLUMN_ORDER_KEY: &str = "mix:davColumnOrder";
 
 /// Retired wire key, used only to reject data that needs migration.
 // Legacy key name, kept verbatim: stored objects written under it are refused
@@ -55,6 +73,28 @@ pub fn contact_to_vcf(
     company: Option<&str>,
     data: &serde_json::Value,
 ) -> anyhow::Result<String> {
+    render_contact(uid, full_name, email, company, data, false)
+}
+
+/// The representation from before complete CardDAV projection, for upgrades.
+pub fn legacy_contact_to_vcf(
+    uid: &str,
+    full_name: Option<&str>,
+    email: Option<&str>,
+    company: Option<&str>,
+    data: &Value,
+) -> anyhow::Result<String> {
+    render_contact(uid, full_name, email, company, data, true)
+}
+
+fn render_contact(
+    uid: &str,
+    full_name: Option<&str>,
+    email: Option<&str>,
+    company: Option<&str>,
+    data: &Value,
+    legacy: bool,
+) -> anyhow::Result<String> {
     if let Some(raw) = raw_vcard(data)? {
         return Ok(raw.to_string());
     }
@@ -69,14 +109,71 @@ pub fn contact_to_vcf(
         lines.push(format!("N:{name}"));
     }
 
-    if let Some(e) = email {
-        lines.push(format!("EMAIL:{}", esc(e)));
+    for (field, prop, column) in [
+        ("emails", "EMAIL", email),
+        ("organizations", "ORG", company),
+    ] {
+        if legacy || !data[field].is_object() {
+            if let Some(value) = column {
+                lines.push(format!("{prop}:{}", esc(value)));
+            }
+        } else if data[COLUMN_ORDER_KEY][field] == true
+            && let Some(items) = data[field].as_object()
+        {
+            lines.extend(items.values().filter_map(|item| property_lines(prop, item)));
+        }
     }
-    if let Some(c) = company {
-        lines.push(format!("ORG:{}", esc(c)));
+    if legacy {
+        if let Some(phone) = data["phones"]
+            .as_object()
+            .and_then(|map| map.values().next())
+            .and_then(|phone| phone["number"].as_str())
+            .filter(|number| !number.is_empty())
+        {
+            lines.push(format!("TEL:{}", esc(phone)));
+        }
+        lines.push("END:VCARD".into());
+        return Ok(lines.join("\r\n") + "\r\n");
     }
-    if let Some(ph) = primary_phone(data)? {
-        lines.push(format!("TEL:{}", esc(&ph)));
+    if let Some(kind) = data["kind"].as_str() {
+        lines.push(format!("KIND:{}", esc(kind)));
+        if kind == "group"
+            && let Some(members) = data["members"].as_object()
+        {
+            lines.extend(
+                members
+                    .iter()
+                    .filter(|(_, value)| **value == true)
+                    .map(|(key, _)| format!("MEMBER:{}", member_uri(key))),
+            );
+        }
+    }
+    for (key, prop) in [("prodId", "PRODID"), ("language", "LANGUAGE")] {
+        if let Some(value) = data[key].as_str() {
+            lines.push(format!("{prop}:{}", esc(value)));
+        }
+    }
+    for (key, prop) in [("created", "CREATED"), ("updated", "REV")] {
+        if let Some(value) = data[key].as_str().and_then(wire_timestamp) {
+            lines.push(format!("{prop}:{value}"));
+        }
+    }
+    if let Some(keywords) = data["keywords"].as_object() {
+        let values = keywords
+            .iter()
+            .filter(|(_, value)| **value == true)
+            .map(|(key, _)| esc(key))
+            .collect::<Vec<_>>();
+        if !values.is_empty() {
+            lines.push(format!("CATEGORIES:{}", values.join(",")));
+        }
+    }
+    for (field, prop, _) in MAPS {
+        if data[COLUMN_ORDER_KEY][field] != true
+            && let Some(items) = data[field].as_object()
+        {
+            lines.extend(items.values().filter_map(|item| property_lines(prop, item)));
+        }
     }
     lines.push("END:VCARD".to_string());
     let mut out = lines.join("\r\n");
@@ -102,6 +199,26 @@ fn unfold(vcf: &str) -> String {
         .replace("\r\n\t", "")
         .replace("\n ", "")
         .replace("\n\t", "")
+}
+
+/// Unfold before decoding when a sender splits a UTF-8 code point at a fold.
+/// Well-formed UTF-8 is passed through verbatim for the raw vCard stash.
+pub fn parse_vcf_bytes(bytes: &[u8]) -> anyhow::Result<ParsedContact> {
+    if let Ok(vcf) = std::str::from_utf8(bytes) {
+        return parse_vcf(vcf);
+    }
+    let mut unfolded = Vec::with_capacity(bytes.len());
+    for (i, &byte) in bytes.iter().enumerate() {
+        if matches!(byte, b' ' | b'\t') && i > 0 && bytes[i - 1] == b'\n' {
+            unfolded.pop();
+            if unfolded.last() == Some(&b'\r') {
+                unfolded.pop();
+            }
+        } else {
+            unfolded.push(byte);
+        }
+    }
+    parse_vcf(std::str::from_utf8(&unfolded)?)
 }
 
 /// Unescape a vCard text value (inverse of [`esc`]).
@@ -242,53 +359,81 @@ pub fn patch_name(raw: &str, data: &serde_json::Value) -> String {
     out.join("\r\n") + "\r\n"
 }
 
-/// Parse an incoming vCard, extracting UID / FN / EMAIL / ORG (first of
-/// each) and stashing the verbatim body under [`RAW_VCARD_KEY`]. Only the
-/// mapped fields are interpreted; everything else survives via the raw
-/// stash. Hand-parsed (the field set is tiny and the grammar is simple).
+/// Parse the shared contact properties and retain the original card.
 pub fn parse_vcf(vcf: &str) -> anyhow::Result<ParsedContact> {
+    let mut parsed = inspect_vcf(vcf);
+    anyhow::ensure!(parsed.full_name.is_some(), "vCard missing required FN");
+    parsed.data[RAW_VCARD_KEY] = vcf.into();
+    Ok(parsed)
+}
+
+/// Extract readable properties from previously imported cards, including
+/// those with no FN. PUT still requires FN and retains the original body.
+pub fn inspect_vcf(vcf: &str) -> ParsedContact {
     let unfolded = unfold(vcf);
     let mut uid = None;
     let mut full_name = None;
-    let mut email = None;
-    let mut company = None;
-    let mut phone = None;
     let mut name = None;
+    let mut kind = None;
+    let mut members = Map::new();
+    let mut data = json!({"@type":"Card"});
 
-    for raw_line in unfolded.lines() {
-        let line = raw_line.trim_end_matches('\r');
-        let Some(colon) = line.find(':') else {
+    for line in unfolded.lines() {
+        let Some(line) = ContentLine::parse(line) else {
             continue;
         };
-        let (name_and_params, rest) = line.split_at(colon);
-        let value = &rest[1..];
-        // Property name is up to the first ';' (parameters), upper-cased.
-        let prop = name_and_params
-            .split(';')
-            .next()
-            .and_then(|name| name.rsplit('.').next())
-            .unwrap_or("")
-            .to_ascii_uppercase();
-        match prop.as_str() {
+        let value = line.value;
+        match line.name.as_str() {
             "UID" if uid.is_none() => uid = Some(unesc(value)),
             "FN" if full_name.is_none() => full_name = Some(unesc(value)),
             "N" if name.is_none() => name = Some(parse_name(value)),
-            "EMAIL" if email.is_none() => email = Some(unesc(value)),
-            // ORG is `;`-structured (Company;Unit;…); take the first field.
-            "ORG" if company.is_none() => {
-                let first = value.split(';').next().unwrap_or(value);
-                company = Some(unesc(first));
+            "KIND" => kind = Some(value.to_ascii_lowercase()),
+            "X-ADDRESSBOOKSERVER-KIND" if kind.is_none() => kind = Some(value.to_ascii_lowercase()),
+            "MEMBER" | "X-ADDRESSBOOKSERVER-MEMBER" if !value.is_empty() => {
+                members.insert(value.into(), json!(true));
             }
-            "TEL" if phone.is_none() => phone = Some(unesc(value)),
-            _ => {}
+            "PRODID" => data["prodId"] = json!(unesc(value)),
+            "LANGUAGE" => data["language"] = json!(unesc(value)),
+            "CREATED" | "REV" => {
+                if let Some(value) = timestamp(value) {
+                    data[if line.name == "CREATED" {
+                        "created"
+                    } else {
+                        "updated"
+                    }] = json!(value);
+                }
+            }
+            "CATEGORIES" => {
+                for category in split_escaped(value, ',') {
+                    data["keywords"][unesc(category)] = json!(true);
+                }
+            }
+            _ => {
+                if let Some((map, field)) = map_property(&line.name) {
+                    if binary::inline_media(&line) {
+                        continue;
+                    }
+                    let item = parse_item(&line, field);
+                    if item.is_null() {
+                        continue;
+                    }
+                    if data[map].is_null() {
+                        data[map] = json!({});
+                    }
+                    let Some(items) = data[map].as_object_mut() else {
+                        continue;
+                    };
+                    let key = if items.is_empty() {
+                        "default".into()
+                    } else {
+                        format!("p{:07}", items.len())
+                    };
+                    items.insert(key, item);
+                }
+            }
         }
     }
 
-    if full_name.is_none() {
-        return Err(anyhow::anyhow!("vCard missing required FN"));
-    }
-
-    let mut data = serde_json::json!({ "@type": "Card" });
     if let Some(u) = &uid {
         data["uid"] = serde_json::Value::String(u.clone());
     }
@@ -298,19 +443,37 @@ pub fn parse_vcf(vcf: &str) -> anyhow::Result<ParsedContact> {
     if let Some(components) = name.filter(|components| !components.is_empty()) {
         data["name"]["components"] = serde_json::json!(components);
     }
-    if let Some(p) = &phone {
-        // JSContact phones map, so primary_phone() finds it structurally.
-        data["phones"] = serde_json::json!({ "default": { "number": p } });
+    if let Some(kind) = kind {
+        if kind == "group" {
+            data["members"] = Value::Object(members);
+        }
+        data["kind"] = json!(kind);
     }
-    data[RAW_VCARD_KEY] = serde_json::Value::String(vcf.to_string());
+    let email = preferred(&data, "emails", "address").map(str::to_owned);
+    let company = preferred(&data, "organizations", "name").map(str::to_owned);
 
-    Ok(ParsedContact {
+    ParsedContact {
         uid,
         full_name,
         email,
         company,
         data,
-    })
+    }
+}
+
+/// Lowest explicit preference wins, with property order resolving ties.
+pub fn preferred<'a>(data: &'a Value, map: &str, field: &str) -> Option<&'a str> {
+    data[map]
+        .as_object()?
+        .values()
+        .filter_map(|item| {
+            Some((
+                item["pref"].as_u64().unwrap_or(u64::MAX),
+                item[field].as_str()?,
+            ))
+        })
+        .min_by_key(|(pref, _)| *pref)
+        .map(|(_, value)| value)
 }
 
 /// Patch the `FN` / `EMAIL` / `ORG` values of an existing vCard in place,
@@ -396,28 +559,13 @@ pub fn patch_vcf(
 /// phone lives only in the raw vCard) surface a number too.
 pub fn primary_phone(data: &serde_json::Value) -> anyhow::Result<Option<String>> {
     let raw = raw_vcard(data)?;
-    if let Some(num) = data
-        .get("phones")
-        .and_then(|v| v.as_object())
-        .and_then(|m| m.values().next())
-        .and_then(|p| p.get("number"))
-        .and_then(|n| n.as_str())
-        && !num.is_empty()
-    {
+    if let Some(num) = preferred(data, "phones", "number").filter(|num| !num.is_empty()) {
         return Ok(Some(num.to_string()));
     }
     if let Some(raw) = raw {
-        for line in unfold(raw).lines() {
-            let l = line.trim_end_matches('\r');
-            let prop = l
-                .split([';', ':'])
-                .next()
-                .unwrap_or("")
-                .to_ascii_uppercase();
-            if prop == "TEL"
-                && let Some(i) = l.find(':')
-            {
-                let v = unesc(l[i + 1..].trim());
+        for line in unfold(raw).lines().filter_map(ContentLine::parse) {
+            if line.name == "TEL" {
+                let v = unesc(line.value.trim());
                 if !v.is_empty() {
                     return Ok(Some(v));
                 }
@@ -432,11 +580,13 @@ pub fn primary_phone(data: &serde_json::Value) -> anyhow::Result<Option<String>>
 /// first entry's `number`, or creates a `default` entry if none exist.
 pub fn set_primary_phone(data: &mut serde_json::Value, number: &str) -> anyhow::Result<()> {
     crate::validate_raw_keys(data)?;
+    anyhow::ensure!(data.is_object(), "contact is not an object");
     if let Some(map) = data.get_mut("phones").and_then(|v| v.as_object_mut()) {
-        if let Some(k) = map.keys().next().cloned() {
-            if let Some(obj) = map.get_mut(&k) {
-                obj["number"] = serde_json::Value::String(number.to_string());
+        if let Some(obj) = map.values_mut().next() {
+            if !obj.is_object() {
+                *obj = serde_json::json!({});
             }
+            obj["number"] = serde_json::Value::String(number.to_string());
         } else {
             map.insert("default".into(), serde_json::json!({ "number": number }));
         }
@@ -456,6 +606,71 @@ fn jscontact_full_name(data: &serde_json::Value) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_legacy_groups_quoted_parameters_and_a_utf8_fold() {
+        let mut card = b"BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Name\r\nN:".to_vec();
+        card.extend("山田;Zo".as_bytes());
+        card.extend(b"\xc3\r\n \xab;;;\r\nEMAIL;X-TEST=\"test:a;b\";TYPE=\"work,PREF\":a@example.com\r\nEMAIL:b@example.com\r\nX-ADDRESSBOOKSERVER-KIND:group\r\nX-ADDRESSBOOKSERVER-MEMBER:urn:uuid:a%20b\r\nEND:VCARD\r\n");
+        let parsed = parse_vcf_bytes(&card).unwrap();
+        assert_eq!(parsed.data["name"]["components"][1]["value"], "Zoë");
+        assert_eq!(
+            parsed.data["emails"]["default"],
+            json!({"address":"a@example.com","contexts":{"work":true},"pref":1})
+        );
+        assert_eq!(parsed.data["emails"].as_object().unwrap().len(), 2);
+        assert_eq!(parsed.data["kind"], "group");
+        assert_eq!(parsed.data["members"], json!({"urn:uuid:a%20b": true}));
+        assert_eq!(
+            local_member_uid("urn:uuid:a%2520b").as_deref(),
+            Some("a%20b")
+        );
+        assert_eq!(local_member_uid("https://example.com/a%20b"), None);
+    }
+
+    #[test]
+    fn renders_all_card_properties_and_member_uris() {
+        let data = serde_json::json!({
+            "kind":"group", "members":{"a":true,"a b":true,"a%20b":true,"é":true,
+                "ABCDEF12-3456-7890-ABCD-EF1234567890":true,
+                "urn:uuid:fedcba98-7654-3210-fedc-ba9876543210":true,
+                "https://example.com/a%20b":true},
+            "emails":{"a":{"address":"a@example.com"},
+                "b":{"address":"b@example.com","contexts":{"private":true},"pref":1},
+                "c":{"address":"c@example.com","contexts":{"work":true}}},
+            "phones":{"a":{"number":"111"},"b":{"number":"tel:+123;ext=4",
+                "contexts":{"work":true},"features":{"mobile":true},"pref":1}},
+            "organizations":{"a":{"name":"First, Inc.","units":[{"name":"Lab"}]},
+                "b":{"name":"Second"}},
+            "notes":{"a":{"note":"line\nEND:VCARD"}}
+        });
+        let card = contact_to_vcf("a", Some("Group"), None, None, &data).unwrap();
+        for line in [
+            "UID:a",
+            "KIND:group",
+            "MEMBER:urn:uuid:a",
+            "MEMBER:urn:uuid:a%20b",
+            "MEMBER:urn:uuid:a%2520b",
+            "MEMBER:urn:uuid:%C3%A9",
+            "MEMBER:urn:uuid:ABCDEF12-3456-7890-ABCD-EF1234567890",
+            "MEMBER:urn:uuid:fedcba98-7654-3210-fedc-ba9876543210",
+            "MEMBER:https://example.com/a%20b",
+            "EMAIL:a@example.com",
+            "EMAIL;TYPE=home;PREF=1:b@example.com",
+            "EMAIL;TYPE=work:c@example.com",
+            "TEL:111",
+            "TEL;TYPE=work,cell;PREF=1;VALUE=uri:tel:+123;ext=4",
+            "ORG:First\\, Inc.;Lab",
+            "ORG:Second",
+            "NOTE:line\\nEND:VCARD",
+        ] {
+            assert!(
+                card.lines().any(|actual| actual == line),
+                "missing {line}: {card}"
+            );
+        }
+        assert_eq!(card.lines().filter(|line| *line == "END:VCARD").count(), 1);
+    }
 
     #[test]
     fn large_name_preserves_component_order_and_extended_values() {
