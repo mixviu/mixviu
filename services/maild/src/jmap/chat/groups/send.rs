@@ -4,15 +4,15 @@ use super::*;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Args {
-    id: Option<Uuid>,
-    parent_id: Option<Uuid>,
-    topic: Option<String>,
-    to: Option<Vec<String>>,
-    add: Option<Vec<String>>,
-    remove: Option<Vec<Uuid>>,
-    line_id: Uuid,
-    text: String,
+pub(super) struct Args {
+    pub(super) id: Option<Uuid>,
+    pub(super) parent_id: Option<Uuid>,
+    pub(super) topic: Option<String>,
+    pub(super) to: Option<Vec<String>>,
+    pub(super) add: Option<Vec<String>>,
+    pub(super) remove: Option<Vec<Uuid>>,
+    pub(super) line_id: Uuid,
+    pub(super) text: String,
     #[serde(default, rename = "files")]
     _files: Value,
 }
@@ -91,6 +91,12 @@ impl Home {
             })? {
                 return Ok(None);
             }
+        }
+        if prior.is_none()
+            && let Some(id) = self.mesh_submit(account, &value, &hash)?
+        {
+            self.wake(account, &id);
+            return self.answer(account, &id, &line).map(Some);
         }
         let (pins, files) = if prior.is_none() {
             let named = named_files(&value["files"]).ok_or(Refusal::Files)?;
@@ -340,7 +346,7 @@ impl Home {
     }
 }
 
-fn message(
+pub(super) fn message(
     chat: &Chat,
     stamp: &Stamp<'_>,
     text: &str,

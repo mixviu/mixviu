@@ -93,7 +93,7 @@ async fn receipt_wins_over_a_smaller_quota_on_retry() -> Result<()> {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "two loopback brokers"]
-async fn size_refusal_cannot_cancel_a_delayed_original() -> Result<()> {
+async fn size_refusal_cancels_a_delayed_original() -> Result<()> {
     let (a, b, _root) = pair().await?;
     quota(&b, 1)?;
     fs::write(b.root.join("unopened"), "")?;
@@ -105,9 +105,9 @@ async fn size_refusal_cannot_cancel_a_delayed_original() -> Result<()> {
     let discarded = a.discard(&id, &line).await?;
     quota(&b, 0)?;
     fs::remove_file(original)?;
-    until(async || Ok(b.api("b", "Chat/get", json!({})).await?["list"][0].is_object())).await?;
-    assert_eq!(lines_at(&b, "b", &id).await?, 1);
-    assert_eq!(discarded, "mayHaveArrived");
+    sleep(Duration::from_millis(300)).await;
+    assert_eq!(b.api("b", "Chat/get", json!({})).await?["list"], json!([]));
+    assert_eq!(discarded, "discarded");
     Ok(())
 }
 

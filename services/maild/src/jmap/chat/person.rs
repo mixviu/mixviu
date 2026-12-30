@@ -27,8 +27,16 @@ pub(super) async fn person(
     domains: &::props::Runtime,
     address: &str,
 ) -> Result<Option<Person>> {
+    person_in(&db.conn, domains, address).await
+}
+
+pub(super) async fn person_in(
+    conn: &std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>,
+    domains: &::props::Runtime,
+    address: &str,
+) -> Result<Option<Person>> {
     let spellings = address_spellings(address);
-    if let Some(mailbox) = mailbox(db, spellings.clone()).await? {
+    if let Some(mailbox) = mailbox(conn.clone(), spellings.clone()).await? {
         return Ok(Some(Person {
             address: mailbox.address.clone(),
             mailbox,
@@ -41,7 +49,7 @@ pub(super) async fn person(
             .map_err(|_| AliasUnavailable)?
         {
             // A target must be a mailbox on this maild. There is no remote delivery.
-            let mailbox = mailbox(db, address_spellings(&target)).await?;
+            let mailbox = mailbox(conn.clone(), address_spellings(&target)).await?;
             return Ok(mailbox.map(|mailbox| Person { address, mailbox }));
         }
     }
@@ -68,8 +76,10 @@ pub(super) async fn from_address(
     Ok((from.address != sender.address).then_some(from.address))
 }
 
-async fn mailbox(db: &Db, addresses: Vec<String>) -> Result<Option<Member>> {
-    let conn = db.conn.clone();
+async fn mailbox(
+    conn: std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>,
+    addresses: Vec<String>,
+) -> Result<Option<Member>> {
     tokio::task::spawn_blocking(move || {
         let conn = conn
             .lock()

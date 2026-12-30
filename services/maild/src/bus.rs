@@ -345,6 +345,30 @@ pub fn command_manifest() -> Vec<::bus::CommandDescriptor> {
             false,
         ),
         CommandDescriptor::new(
+            "maild.peer.change",
+            &["v", "kind", "group"],
+            "Group change",
+            false,
+        ),
+        CommandDescriptor::new(
+            "maild.peer.consent",
+            &["v", "kind", "group"],
+            "Group consent",
+            false,
+        ),
+        CommandDescriptor::new(
+            "maild.peer.list",
+            &["v", "kind", "group"],
+            "Group list",
+            false,
+        ),
+        CommandDescriptor::new(
+            "maild.peer.group",
+            &["v", "kind", "group"],
+            "Group group",
+            false,
+        ),
+        CommandDescriptor::new(
             "maild.peer.withdraw",
             &["v", "kind", "chat", "line", "to"],
             "Reserved for withdrawal",

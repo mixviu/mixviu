@@ -49,6 +49,50 @@ pub(crate) fn migrate_chat_keys(conn: &mut Connection) -> Result<()> {
              recipients TEXT NOT NULL DEFAULT '[]',
              PRIMARY KEY(chat_id,revision), UNIQUE(chat_id,actor,line_id)
          );
+         -- Older writers insert positional values into the group tables.
+         -- Keep their shape. A restored home can reuse a revision number.
+         CREATE TABLE IF NOT EXISTS chat_mesh (
+             chat_id TEXT PRIMARY KEY, home TEXT NOT NULL, nonce TEXT NOT NULL,
+             revision INTEGER NOT NULL, tag TEXT NOT NULL, snapshot TEXT NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS chat_mesh_home ON chat_mesh(home);
+         CREATE TABLE IF NOT EXISTS chat_mesh_log (
+             position INTEGER PRIMARY KEY, chat_id TEXT NOT NULL, tag TEXT NOT NULL,
+             revision INTEGER NOT NULL, record TEXT NOT NULL, UNIQUE(chat_id,tag)
+         );
+         CREATE TABLE IF NOT EXISTS chat_mesh_decisions (
+             chat_id TEXT NOT NULL, actor TEXT NOT NULL, line_id TEXT NOT NULL,
+             digest TEXT NOT NULL, answer TEXT NOT NULL, PRIMARY KEY(chat_id,actor,line_id)
+         );
+         CREATE TABLE IF NOT EXISTS chat_mesh_stored (
+             node TEXT NOT NULL, kind TEXT NOT NULL, bytes INTEGER NOT NULL,
+             PRIMARY KEY(node,kind)
+         );
+         CREATE TABLE IF NOT EXISTS chat_mesh_reported (
+             chat_id TEXT NOT NULL, member_key TEXT NOT NULL, PRIMARY KEY(chat_id,member_key)
+         );
+         CREATE TABLE IF NOT EXISTS chat_mesh_owed (
+             chat_id TEXT NOT NULL, node TEXT NOT NULL, revision INTEGER NOT NULL,
+             tag TEXT NOT NULL, closed_at INTEGER, PRIMARY KEY(chat_id,node)
+         );
+         CREATE TABLE IF NOT EXISTS chat_mesh_dividers (
+             position INTEGER NOT NULL, member_key TEXT NOT NULL, PRIMARY KEY(position,member_key)
+         );
+         CREATE TABLE IF NOT EXISTS chat_mesh_removed (
+             chat_id TEXT NOT NULL, member_key TEXT NOT NULL, PRIMARY KEY(chat_id,member_key)
+         );
+         CREATE TEMP TABLE IF NOT EXISTS chat_mesh_admissions (
+             chat_id TEXT PRIMARY KEY, home TEXT NOT NULL, admitted_at INTEGER NOT NULL
+         );
+         CREATE TEMP TABLE IF NOT EXISTS chat_mesh_list_entries (
+             position INTEGER PRIMARY KEY, fetch_id TEXT NOT NULL, record TEXT NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS temp.chat_mesh_list_entries_fetch
+             ON chat_mesh_list_entries(fetch_id,position);
+         CREATE TABLE IF NOT EXISTS chat_mesh_rate (
+             sender TEXT NOT NULL, line_id TEXT NOT NULL, received INTEGER NOT NULL,
+             PRIMARY KEY(sender,line_id)
+         );
          CREATE TABLE IF NOT EXISTS removed_chat_keys (chat_key TEXT PRIMARY KEY);
          CREATE TABLE IF NOT EXISTS chat_people (
              full_key TEXT PRIMARY KEY, domain TEXT NOT NULL, address TEXT NOT NULL,
@@ -96,7 +140,47 @@ pub(crate) fn migrate_chat_keys(conn: &mut Connection) -> Result<()> {
              VALUES (OLD.chat_key,{domain});
          END;"
     ))?;
+    tx.execute_batch(
+        "DELETE FROM chat_mesh_stored;
+         INSERT INTO chat_mesh_stored
+         WITH lists(home,bytes) AS (
+             SELECT home,length(CAST(snapshot AS BLOB)) FROM chat_mesh
+             UNION ALL
+             SELECT home,length(CAST(record AS BLOB)) FROM chat_mesh_log JOIN chat_mesh USING(chat_id)
+         )
+         SELECT substr(home,1,instr(home||'.','.')-1) AS node,'lists',sum(bytes)
+         FROM lists GROUP BY node;
+         INSERT INTO chat_mesh_stored
+         WITH decisions(home,bytes) AS (
+             SELECT substr(actor,instr(actor,'@')+1),
+                    length(CAST(chat_id AS BLOB))+length(CAST(actor AS BLOB))+
+                    length(CAST(line_id AS BLOB))+length(CAST(digest AS BLOB))+
+                    length(CAST(answer AS BLOB))
+             FROM chat_mesh_decisions
+         )
+         SELECT substr(home,1,instr(home||'.','.')-1) AS node,'decisions',sum(bytes)
+         FROM decisions GROUP BY node;",
+    )?;
     tx.commit()?;
+    Ok(())
+}
+
+#[test]
+fn chat_mesh_upgrade_preserves_old_writers_and_reused_numbers() -> Result<()> {
+    let mut db = Connection::open_in_memory()?;
+    db.execute_batch("CREATE TABLE accounts(id INTEGER PRIMARY KEY);")?;
+    migrate_chat_keys(&mut db)?;
+    db.execute_batch(
+        "INSERT INTO chat_groups VALUES('local',1);
+         INSERT INTO chat_mesh_log(chat_id,tag,revision,record)
+         VALUES('remote','one',1,'{}'),('remote','two',1,'{}');",
+    )?;
+    migrate_chat_keys(&mut db)?;
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM chat_mesh_log", [], |r| r
+            .get::<_, i64>(0))?,
+        2
+    );
     Ok(())
 }
 

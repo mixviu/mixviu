@@ -38,10 +38,10 @@ fn validate_lists(args: &Value) -> std::result::Result<(), Refusal> {
 }
 
 #[derive(Clone)]
-struct Home {
-    db: Arc<Mutex<Connection>>,
-    store: Arc<SqliteMailStore>,
-    domains: ::props::Runtime,
+pub(super) struct Home {
+    pub(super) db: Arc<Mutex<Connection>>,
+    pub(super) store: Arc<SqliteMailStore>,
+    pub(super) domains: ::props::Runtime,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -584,7 +584,8 @@ impl Home {
     fn complete(&self, account: i32, id: &str) -> Result<()> {
         let pending=self.store.read_chat(account,|db|{
             db.prepare_cached("SELECT seq,sender,sent_id,event FROM mail_chat_line_info JOIN mail_chats USING(chat_id)
-                WHERE kind='group' AND chat_id=?1 AND request IS NOT NULL AND revision IS NULL AND reason IS NULL ORDER BY seq")
+                WHERE kind='group' AND chat_id=?1 AND request IS NOT NULL AND revision IS NULL AND reason IS NULL
+                AND NOT EXISTS(SELECT 1 FROM mail_chat_mesh x WHERE x.chat_id=?1 AND x.seq=mail_chat_line_info.seq) ORDER BY seq")
                 .map_err(sql)?.query_map([id],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?)))
                 .map_err(sql)?.collect::<rusqlite::Result<Vec<_>>>().map_err(sql)
         })?;
@@ -645,7 +646,7 @@ pub(super) fn discard(
             .query_map(params![id,line],|r|r.get::<_,String>(0)).map_err(sql)?.collect::<rusqlite::Result<Vec<_>>>().map_err(sql)?;
         Ok(Some(keys))
     })? else{return Ok(Err(PatchError::NotFound))};
-    if keys.is_empty() {
+    if keys.is_empty() || keys.iter().any(|k| k.contains('@')) {
         return store.patch_chat(account, id, patch, None, Some(&[]));
     }
     let receipt = {

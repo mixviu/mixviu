@@ -30,6 +30,13 @@ fn line_answer(reply: &Value, key: &str) -> Option<(&'static str, &'static str)>
 fn refusal(command: &str, message: &str) -> &'static str {
     match message {
         "unavailable" if command == "maild.peer.person" => "unavailable",
+        "actor" if command == "maild.peer.change" => "actor",
+        "notNeighbour" if matches!(command, "maild.peer.change" | "maild.peer.group") => {
+            "notNeighbour"
+        }
+        "bounds" if matches!(command, "maild.peer.change" | "maild.peer.list") => "bounds",
+        "home" if command == "maild.peer.change" => "home",
+        "differentRequest" if command == "maild.peer.change" => "differentRequest",
         "rate" => "rate",
         "Service 'maild' not found" | "Service 'maild' disconnected" => "away",
         // These broker replies describe failure before any peer answer.
@@ -53,25 +60,38 @@ impl Home {
         command: &str,
         body: Value,
     ) -> Result<Value, &'static str> {
+        let mesh = body["kind"] == "group";
         let key = body["to"][0].as_str().unwrap_or_default().to_owned();
         let person_address = body["address"].as_str().unwrap_or_default().to_owned();
         let answer = tokio::runtime::Handle::current()
             .block_on(self.exchange(node, command, body))
             .and_then(|value| {
-                let valid = match command {
-                    "maild.peer.line" => line_answer(&value, &key).is_some(),
-                    "maild.peer.person" => serde_json::from_value::<Person>(json!({
-                        "key":value["key"], "email":person_address, "name":value["name"]
-                    }))
-                    .is_ok_and(|person| valid_sender(&person, node, &self.rule())),
-                    "maild.peer.hello" => value["allowed"] == true,
-                    _ => false,
-                };
+                let valid = value["error"] == "session"
+                    || match command {
+                        "maild.peer.withdraw" => {
+                            matches!(value["state"].as_str(), Some("filed" | "noted"))
+                        }
+                        "maild.peer.line" if mesh => value["state"].is_string(),
+                        "maild.peer.line" => line_answer(&value, &key).is_some(),
+                        "maild.peer.person" => serde_json::from_value::<Person>(json!({
+                            "key":value["key"], "email":if mesh { value["email"].clone() } else { json!(person_address) }, "name":value["name"]
+                        }))
+                        .is_ok_and(|person| valid_sender(&person, node, &self.rule())),
+                        "maild.peer.hello" => value["allowed"] == true,
+                        "maild.peer.consent" => value["yes"].is_boolean(),
+                        "maild.peer.change" | "maild.peer.group" => value.is_object(),
+                        "maild.peer.list" => true,
+                        _ => false,
+                    };
                 if valid { Ok(value) } else { Err("update") }
             });
         self.record_answer(node, command, &answer);
         // A setting that can't be read says nothing about the node: callers wait.
-        answer.map_err(|code| if code == "unreadable" { "later" } else { code })
+        answer.map_err(|code| match code {
+            "unreadable" => "later",
+            "legacy" => "update",
+            _ => code,
+        })
     }
 
     /// A setting that can't be read ends a call before any was made, and
@@ -84,10 +104,42 @@ impl Home {
         command: &str,
         answer: &Result<Value, &'static str>,
     ) {
+        if matches!(answer, Err("legacy")) {
+            return;
+        }
+        if command == "maild.peer.hello"
+            && let Err(e) = self.greeted(node, answer.as_ref().ok())
+        {
+            tracing::warn!(%e,"chat greeting failed");
+            if e.to_string() == "bounds" {
+                self.history(node, command, "bounds");
+            } else {
+                self.retry_greeting(node);
+            }
+            return;
+        }
+        #[cfg(test)]
+        if command == "maild.peer.hello"
+            && let Ok(reply) = answer
+            && let Some(root) = std::env::var_os("MAILD_TEST_ROOT")
+        {
+            let root = std::path::Path::new(&root);
+            if root.join("capture").exists() {
+                let _ = std::fs::write(
+                    root.join(format!("{node}-{command}.answer")),
+                    reply.to_string(),
+                );
+            }
+        }
         if !matches!(answer, Err("unreadable")) {
             self.contact(node, None, answer.as_ref().err().copied());
             if let Err(code) = &answer {
                 self.history(node, command, code);
+            }
+            if let Ok(value) = answer
+                && let Some(code) = mesh::failure(value)
+            {
+                self.history(node, command, code)
             }
             if let Ok(value) = &answer
                 && command == "maild.peer.line"
@@ -120,6 +172,13 @@ impl Home {
         if !rule.neighbours.contains(node) {
             return Err("removed");
         }
+        let step_two = matches!(
+            command,
+            "maild.peer.change" | "maild.peer.group" | "maild.peer.list"
+        ) || matches!(command, "maild.peer.line" | "maild.peer.person") && body["kind"] == "group";
+        if step_two && self.legacy(node) {
+            return Err("legacy");
+        }
         let session = self
             .store
             .groups
@@ -129,9 +188,14 @@ impl Home {
             .unwrap()
             .upgrade()
             .ok_or("away")?;
+        if command == "maild.peer.hello" {
+            body["mine"] = json!(self.sid());
+        }
         body["v"] = json!(1);
-        body["kind"] = json!("pair");
-        tokio::time::timeout(Duration::from_secs(2), async {
+        if body.get("kind").is_none() {
+            body["kind"] = json!("pair");
+        }
+        tokio::time::timeout(PEER_TIMEOUT, async {
             let _permit = if command == "maild.peer.person" {
                 Some(self.peer_slot(node).await)
             } else {
@@ -144,6 +208,22 @@ impl Home {
             #[cfg(test)]
             if let Some(root) = std::env::var_os("MAILD_TEST_ROOT") {
                 let root = std::path::Path::new(&root);
+                if command == "maild.peer.change"
+                    && let Ok(code) = std::fs::read_to_string(root.join("change-refusal"))
+                {
+                    if code == "bounds" {
+                        body["request"]["seen"]["revision"] = json!(1005);
+                    } else if code != "made" && body["orNever"] != true {
+                        return Err(refusal(command, &code));
+                    }
+                }
+                if root.join("capture").exists() {
+                    let name = format!("{node}-{command}");
+                    let _ = std::fs::write(root.join(&name), body.to_string());
+                    if root.join(format!("lose-{name}")).exists() {
+                        return Err("later");
+                    }
+                }
                 if root.join("trace-calls").exists() {
                     use std::io::Write;
                     if let Ok(mut log) = std::fs::OpenOptions::new()
@@ -153,6 +233,9 @@ impl Home {
                     {
                         let _ = writeln!(log, "{command}");
                     }
+                }
+                if root.join(format!("stall-{node}-{command}")).exists() {
+                    tokio::time::sleep(Duration::from_secs(3)).await;
                 }
                 if command == "maild.peer.line" && root.join("delay-line").exists() {
                     tokio::time::sleep(Duration::from_millis(800)).await;
@@ -165,10 +248,25 @@ impl Home {
             if !rule.neighbours.contains(node) {
                 return Err("removed");
             }
+            if step_two && self.legacy(node) {
+                return Err("legacy");
+            }
             let target = format!("maild.{node}");
+            #[cfg(test)]
+            let hide_made = command == "maild.peer.change"
+                && body["orNever"] != true
+                && std::env::var_os("MAILD_TEST_ROOT").is_some_and(|dir| {
+                    std::fs::read_to_string(std::path::Path::new(&dir).join("change-refusal"))
+                        .as_deref()
+                        .is_ok_and(|s| s == "made")
+                });
             let request = session.bus.client().call_typed(&target, command, body);
             match request.await {
                 Ok(::bus::PortReply::Ok { value, .. }) => {
+                    #[cfg(test)]
+                    if hide_made && value["error"].is_null() {
+                        return Err("bounds");
+                    }
                     if command == "maild.peer.hello" && value["allowed"] != true {
                         Err("update")
                     } else {
@@ -183,10 +281,11 @@ impl Home {
         .unwrap_or(Err("away"))
     }
 
-    pub(in crate::jmap::chat) fn find_person(
+    pub(in crate::jmap::chat::groups) fn find_person(
         &self,
         sender: &Member,
         address: &str,
+        group: bool,
     ) -> Result<Person> {
         let rule = self.rule();
         let node = rule.node(domain(address)).ok_or(Refusal::Recipient)?;
@@ -249,7 +348,7 @@ impl Home {
             .call_peer(
                 node,
                 "maild.peer.person",
-                json!({"address":address,"from":from}),
+                json!({"address":address,"from":from,"kind":if group{"group"}else{"pair"}}),
             )
             .map_err(|code| {
                 if code == "unavailable" {
@@ -260,7 +359,11 @@ impl Home {
             })?;
         let p = Person {
             key: reply["key"].as_str().ok_or(Refusal::Recipient)?.into(),
-            email: address.into(),
+            email: if group {
+                reply["email"].as_str().ok_or(Refusal::Recipient)?.into()
+            } else {
+                address.into()
+            },
             name: reply["name"].as_str().map(str::to_owned),
         };
         if !valid_sender(&p, node, &rule) {
@@ -353,7 +456,7 @@ impl Home {
                 name,
             }
         } else {
-            self.find_person(&sender, &address)?
+            self.find_person(&sender, &address, false)?
         };
         let _lane = self.store.groups.lane(account);
         if let Some((id, old)) = self.prior(account, &line)? {
@@ -514,7 +617,7 @@ impl Home {
         checkpoint("flight");
         let reply = match blocked {
             Some((_, code)) => Err(code),
-            None => self.call_peer(node.unwrap_or_default(), "maild.peer.line", body),
+            None => self.bound(node.unwrap_or_default(),"maild.peer.line",body,||Ok(self.store.read_chat(account,|db|db.query_row("SELECT EXISTS(SELECT 1 FROM mail_chat_attempts WHERE chat_id=?1 AND member_key=?2 AND seq=?3 AND flight=?4)",params![id,key,seq,flight],|r|r.get(0)).map_err(sql))?)).map_err(|e|match e.to_string().as_str(){"removed"=>"removed","away"=>"away","update"=>"update","notAllowed"=>"notAllowed","rate"=>"rate",_=>"later"}),
         };
         checkpoint("receipt");
         let (state, reason) = if let Some(outcome) = blocked {

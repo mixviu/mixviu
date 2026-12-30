@@ -17,6 +17,17 @@ pub(crate) use mixed::{MixedPage, PEER_LOOKUPS};
 pub(crate) use view::{ChatPatch, LineWindow, PatchError, utc_date};
 
 const GROUP_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS mail_chat_mesh (
+    chat_id TEXT NOT NULL, seq INTEGER NOT NULL, home TEXT NOT NULL, nonce TEXT NOT NULL,
+    tag TEXT NOT NULL, request TEXT, created INTEGER NOT NULL, PRIMARY KEY(chat_id,seq)
+);
+CREATE TABLE IF NOT EXISTS mail_chat_dividers (
+    chat_id TEXT NOT NULL, tag TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY(chat_id,tag)
+);
+CREATE TABLE IF NOT EXISTS mail_chat_withdrawals (
+    chat_id TEXT NOT NULL, seq INTEGER NOT NULL, member_key TEXT NOT NULL,
+    PRIMARY KEY(chat_id,seq,member_key)
+);
 CREATE TABLE IF NOT EXISTS mail_chat_links (
     chat_id TEXT PRIMARY KEY, parent_id TEXT NOT NULL
 );
@@ -604,7 +615,7 @@ impl SqliteMailStore {
                         .prepare(
                             "SELECT DISTINCT json_extract(i.sender,'$.account'),i.chat_id
                     FROM mail_chat_line_info i JOIN mail_chat_lines l USING(chat_id,seq)
-                    WHERE l.mine=1 AND l.state='waiting'",
+                    WHERE l.mine=1 AND (l.state='waiting' OR EXISTS(SELECT 1 FROM mail_chat_withdrawals w WHERE w.chat_id=i.chat_id AND w.seq=i.seq))",
                         )
                         .map_err(sql)?;
                     for row in stmt
@@ -637,8 +648,9 @@ impl SqliteMailStore {
                 || !recovery::indexed(db)?
                 || !db
                     .query_row(
-                        "SELECT count(*)=5 FROM sqlite_schema WHERE type='table' AND name IN
-                 ('mail_chat_links','mail_chat_line_info','mail_chat_copies','mail_chat_attempts','mail_chat_peer_notifications')",
+                        "SELECT count(*)=8 FROM sqlite_schema WHERE type='table' AND name IN
+                 ('mail_chat_mesh','mail_chat_dividers','mail_chat_withdrawals',
+                  'mail_chat_links','mail_chat_line_info','mail_chat_copies','mail_chat_attempts','mail_chat_peer_notifications')",
                         [],
                         |r| r.get::<_, bool>(0),
                     )

@@ -10,9 +10,12 @@ use ::bus::{
 use std::sync::{RwLock, Weak};
 use tokio::sync::OnceCell;
 
+pub(super) mod mesh;
 mod retry;
 mod send;
 mod status;
+
+const PEER_TIMEOUT: Duration = Duration::from_secs(2);
 
 fn now_ms() -> i64 {
     let now = datetime::Utc::now().timestamp_millis();
@@ -38,7 +41,7 @@ pub(in crate::jmap::chat) async fn lookup(
         store: store.clone(),
         domains: domains.clone(),
     };
-    tokio::task::spawn_blocking(move || match home.find_person(&sender, &address) {
+    tokio::task::spawn_blocking(move || match home.find_person(&sender, &address, false) {
         Ok(p) => {
             Ok(json!({"available":true,"chatId":home.store.standing_chat(sender.account,&p.key,&PairAddresses::default())?}))
         }
@@ -94,9 +97,11 @@ impl People {
 
 #[derive(Default)]
 pub(crate) struct Peers {
+    process: Arc<Mutex<mesh::Process>>,
     people: Mutex<People>,
     slots: Mutex<std::collections::HashMap<String, Weak<tokio::sync::Semaphore>>>,
     calls: Mutex<std::collections::HashMap<String, std::collections::VecDeque<i64>>>,
+    stale_calls: Mutex<std::collections::HashMap<String, std::collections::VecDeque<i64>>>,
     session: RwLock<Weak<Session>>,
     clocks: Mutex<std::collections::HashMap<String, retry::Clock>>,
 }
@@ -204,6 +209,8 @@ impl Session {
     pub(crate) async fn watch(self: Arc<Self>) {
         let mut settings = self.home.store.groups.settings.0.subscribe();
         let mut previous = Rule::default();
+        let mut checked = 0_i64;
+        let mut tick = tokio::time::interval(Duration::from_secs(3));
         let mut unreadable = false;
         loop {
             let rule = settings.borrow_and_update().clone();
@@ -229,6 +236,9 @@ impl Session {
                 }
             }
             self.home.release_removed(&rule);
+            if previous.neighbours != rule.neighbours {
+                self.home.sync_work();
+            }
             // A node that came back while the setting could not be read was
             // turned away, so its timer still runs. Ask each one again.
             let asked = std::mem::take(&mut unreadable);
@@ -239,8 +249,37 @@ impl Session {
             }
             self.home.refresh_routes();
             previous = rule;
-            if settings.changed().await.is_err() {
-                break;
+            loop {
+                tokio::select! {
+                    changed=settings.changed()=>{if changed.is_err(){return} break}
+                    _=self.home.store.groups.account_removed.notified(),if !previous.neighbours.is_empty()=>{}
+                    _=tick.tick(),if !previous.neighbours.is_empty()=>{}
+                }
+                // Other writers can delete an account without running our hook.
+                // The removal log is append-only. Inspect seats only for new keys.
+                let home = self.home.clone();
+                if let Ok(Ok((last, needed))) = tokio::task::spawn_blocking(move || {
+                    let db = home.conn()?;
+                    Ok::<_, anyhow::Error>(db.query_row(
+                        "SELECT COALESCE(MAX(rowid),0),EXISTS(
+                         SELECT 1 FROM removed_chat_keys k CROSS JOIN chat_mesh m
+                         CROSS JOIN json_each(m.snapshot,'$.seats') j
+                         WHERE k.rowid>?1 AND j.value->>'$.who.key'=k.chat_key||'@'||k.domain
+                         AND j.value->>'$.left' IS NULL AND NOT EXISTS(
+                            SELECT 1 FROM chat_mesh_removed r WHERE r.chat_id=m.chat_id
+                            AND r.member_key=j.value->>'$.who.key'))
+                       FROM removed_chat_keys",
+                        [checked],
+                        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(1)?)),
+                    )?)
+                })
+                .await
+                {
+                    checked = last;
+                    if needed {
+                        self.home.sync_work()
+                    }
+                }
             }
         }
     }
@@ -248,8 +287,19 @@ impl Session {
     pub(crate) async fn dispatch(&self, cmd: VerifiedCommand) {
         let command = &cmd.command().command;
         let deadline = tokio::time::Instant::now() + REFUSAL_FLOOR;
-        let result = if self.over_limit(&cmd.caller()) {
-            Err("rate")
+        let caller = cmd.caller();
+        let result = if self.over_limit(&caller, false) {
+            // Reserve a few replies so an in-flight call can learn the new ID.
+            if matches!(command.as_str(), "maild.peer.line" | "maild.peer.change")
+                && !self.over_limit(&caller, true)
+            {
+                match self.handle(&cmd, true).await {
+                    Ok(reply) if reply["error"] == "session" => Ok(reply),
+                    _ => Err("rate"),
+                }
+            } else {
+                Err("rate")
+            }
         } else if matches!(command.as_str(), "maild.nodes" | "maild.history") {
             if matches!(cmd.caller(), Caller::Local(_)) {
                 let home = self.home.clone();
@@ -262,7 +312,7 @@ impl Session {
                 Err("localOnly")
             }
         } else {
-            self.handle(&cmd).await
+            self.handle(&cmd, false).await
         };
         let answer = match result {
             Ok(value) => value,
@@ -282,9 +332,15 @@ impl Session {
         if command == "maild.peer.person" {
             tokio::time::sleep_until(deadline).await;
         }
-        let rc = if answer.get("error").is_some() { 10 } else { 0 };
+        let rc = if answer.get("error").is_some() && answer["error"] != "session" {
+            10
+        } else {
+            0
+        };
+        let problem = mesh::failure(&answer);
         if answer["error"] != "rate"
             && (rc != 0
+                || problem.is_some()
                 || answer["to"][0]["state"]
                     .as_str()
                     .is_some_and(|s| s != "filed"))
@@ -298,6 +354,10 @@ impl Session {
                 "maild.peer.person" => "maild.peer.person",
                 "maild.peer.line" => "maild.peer.line",
                 "maild.peer.hello" => "maild.peer.hello",
+                "maild.peer.change" => "maild.peer.change",
+                "maild.peer.consent" => "maild.peer.consent",
+                "maild.peer.group" => "maild.peer.group",
+                "maild.peer.list" => "maild.peer.list",
                 "maild.peer.withdraw" => "maild.peer.withdraw",
                 "maild.nodes" => "maild.nodes",
                 "maild.history" => "maild.history",
@@ -305,6 +365,7 @@ impl Session {
             };
             let reason = answer["error"]
                 .as_str()
+                .or(problem)
                 .or(answer["to"][0]["reason"].as_str())
                 .unwrap_or("invalid")
                 .to_owned();
@@ -320,13 +381,29 @@ impl Session {
         .await;
     }
 
-    /// Counts every call from another node, before any other work for it.
-    fn over_limit(&self, caller: &Caller) -> bool {
+    fn over_limit(&self, caller: &Caller, reserve: bool) -> bool {
         let Caller::Remote(peer) = caller else {
             return false;
         };
         let now = now_ms();
-        let mut calls = self.home.store.groups.peers.calls.lock().unwrap();
+        let peers = &self.home.store.groups.peers;
+        let (calls, limit) = if reserve {
+            (&peers.stale_calls, 16)
+        } else {
+            (&peers.calls, 600)
+        };
+        #[cfg(test)]
+        let limit = if !reserve
+            && std::env::var_os("MAILD_TEST_ROOT").is_some_and(|root| {
+                std::path::Path::new(&root)
+                    .join("small-call-budget")
+                    .exists()
+            }) {
+            8
+        } else {
+            limit
+        };
+        let mut calls = calls.lock().unwrap();
         let cutoff = now - 60_000;
         calls.retain(|_, times| times.back().is_some_and(|last| *last > cutoff));
         if calls.len() >= 1024 && !calls.contains_key(&peer.node) {
@@ -336,14 +413,14 @@ impl Session {
         while times.front().is_some_and(|first| *first <= cutoff) {
             times.pop_front();
         }
-        if times.len() >= 600 {
+        if times.len() >= limit {
             return true;
         }
         times.push_back(now);
         false
     }
 
-    async fn handle(&self, cmd: &VerifiedCommand) -> Result<Value, &'static str> {
+    async fn handle(&self, cmd: &VerifiedCommand, reserve: bool) -> Result<Value, &'static str> {
         let rule = self.home.rule();
         if rule.unreadable {
             return Err("later");
@@ -375,6 +452,41 @@ impl Session {
             return Err("allow");
         }
         let body = crate::bus::try_resolve_args(cmd.command()).map_err(|_| "invalid");
+        // A pair packet with only its kind changed has no group protocol version.
+        if let Ok(b) = &body
+            && cmd.command().command == "maild.peer.line"
+            && b["kind"] == "group"
+            && b.get("group").is_none()
+            && b.get("for").is_none()
+        {
+            return Err("update");
+        }
+        #[cfg(test)]
+        if matches!(
+            cmd.command().command.as_str(),
+            "maild.peer.change" | "maild.peer.line"
+        ) {
+            tokio::task::spawn_blocking(|| hold_once("before-session"))
+                .await
+                .unwrap();
+        }
+        // Identity resolution can yield while the neighbour setting changes.
+        let current = self.home.rule();
+        if current.unreadable {
+            return Err("later");
+        }
+        if !current.neighbours.contains(&peer.node) {
+            return Err("notNeighbour");
+        }
+        if let Ok(b) = &body
+            && b["v"] == 1
+            && let Some(reply) = self.home.stale(&cmd.command().command, b)
+        {
+            return Ok(reply);
+        }
+        if reserve {
+            return Err("rate");
+        }
         let node = peer.node.clone();
         let incoming = if peer.allow.as_deref().unwrap().starts_with("standing-") {
             "standing"
@@ -392,16 +504,43 @@ impl Session {
             if !rule.neighbours.contains(&node) {
                 return Err("notNeighbour");
             }
+            if let Ok(b) = &body
+                && b["v"] == 1
+                && let Some(reply) = home.stale(&command, b)
+            {
+                return Ok(reply);
+            }
             home.contact(&node, Some(incoming), None);
             home.online(&node);
             // Whatever it asks, the node is back.
             let body = body?;
+            if body["v"] == 1 && command == "maild.peer.withdraw" && body.get("line").is_some() {
+                return home.withdraw(&node, &local, &body).map_err(|_| "invalid");
+            }
+            if body["v"] == 1
+                && command == "maild.peer.person"
+                && matches!(body["kind"].as_str(), Some("pair" | "group"))
+            {
+                return home.person(&body, &node, &local).map_err(|e| {
+                    if e.is::<AliasUnavailable>() { "later" } else { "unavailable" }
+                });
+            }
+            if body["v"] == 1 && body["kind"] == "group" {
+                return home
+                    .log_storage_full(&node, home.mesh_handle(&command, body, &node, &local))
+                    .map_err(|e| match e.to_string().as_str() {
+                        "bounds" => "bounds",
+                        "later" => "later",
+                        "differentRequest" => "differentRequest",
+                        "actor" => "actor",
+                        _ => "invalid",
+                    });
+            }
             if body["v"] != 1 || body["kind"] != "pair" {
                 return Err("update");
             }
             match command.as_str() {
-                "maild.peer.hello" => Ok(json!({"allowed":true})),
-                "maild.peer.person" => home.person(&body, &node, &local).map_err(|_| "unavailable"),
+                "maild.peer.hello" => home.greeting(&node, &body).map_err(|_| "later"),
                 "maild.peer.line" => home.receive_pair(body, &node, &local).map_err(|e| {
                     tracing::warn!(%e,"peer filing failed");
                     "later"
@@ -450,10 +589,26 @@ impl Home {
         if !self.policy(address, &from.email)? {
             return Ok(json!({"error":"notAllowed"}));
         }
+        if body["kind"] == "group" {
+            let mailbox = self.group_mailbox(address)?;
+            anyhow::ensure!(
+                !mailbox.locked
+                    && rule.node(domain(&mailbox.address)) == Some(local)
+                    && self.policy(&mailbox.address, &from.email)?
+            );
+            return Ok(json!({"key":full_key(&mailbox.key,&mailbox.address),"email":mailbox.address,"name":mailbox.name}));
+        }
         let db = self.conn()?;
         let person = member(&db, "email", address)?.ok_or(Refusal::Recipient)?;
         anyhow::ensure!(!person.locked);
         Ok(json!({"key":full_key(&person.key,address),"name":person.name}))
+    }
+
+    fn group_mailbox(&self, address: &str) -> Result<Member> {
+        tokio::runtime::Handle::current()
+            .block_on(crate::jmap::chat::person::person_in(&self.db, &self.domains, address))?
+            .map(|p| p.mailbox)
+            .ok_or_else(|| Refusal::Recipient.into())
     }
 }
 
@@ -607,22 +762,9 @@ impl Home {
         }
         let (target, full, _claim) = {
             let db = self.conn()?;
-            db.execute(
-                "DELETE FROM chat_peer_rate WHERE received<=?1",
-                [now - 60_000],
-            )?;
-            if db.query_row(
-                "SELECT count(*) FROM chat_peer_rate WHERE sender=?1 AND received>?2",
-                params![wire.from.key, now - 60_000],
-                |r| r.get::<_, i64>(0),
-            )? >= 60
-            {
+            if !mesh::budget(&db, &wire, now)? {
                 return Ok(too_many());
             }
-            db.execute(
-                "INSERT INTO chat_peer_rate(sender,received) VALUES(?1,?2)",
-                params![wire.from.key, now],
-            )?;
             // Before the target is looked at, so the time taken tells nothing.
             if !allowed {
                 return Ok(result("later", "notAllowed"));
@@ -686,6 +828,20 @@ impl Home {
         #[cfg(test)]
         hold_once("size");
         let _lane = self.store.groups.lane(target.account);
+        let binding = body.get("for").is_some();
+        let note = (
+            chat.id.clone(),
+            chat.peer_key.clone(),
+            line.clone(),
+            to.to_string(),
+        );
+        if binding {
+            match self.noted(&note, &body) {
+                Err(reply) => return Ok(reply),
+                Ok(Some(code)) => return Ok(result("dropped", &code)),
+                Ok(None) => {}
+            }
+        }
         if self.store.chat_receipt(target.account, &chat, &line)? {
             let _people = self.people();
             remember(&*self.conn()?, &wire.from)?;
@@ -701,6 +857,9 @@ impl Home {
         if raw.len() > self.store.max_message_size
             || (target.quota > 0 && raw.len() as u64 > target.quota)
         {
+            if binding {
+                self.note(note, "tooLarge")
+            }
             return Ok(result("dropped", "tooLarge"));
         }
         checkpoint("peer-before-file");

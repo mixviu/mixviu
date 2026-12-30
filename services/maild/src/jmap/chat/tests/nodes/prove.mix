@@ -17,13 +17,18 @@ $filter = args()[1] ?? ""
 $run = profile(if $mode == "release" then "release" else "debug" end)
 $scope = "jmap::chat::tests::nodes::"
 $opts = ["--","--ignored","--nocapture","--skip","nodes::server","--test-threads=1"]
-if $mode == "all" then
-    $rc = verify(concat($run.test,[$scope],$opts,["--skip","latency"]),$run.env)
+if $mode == "all" or $mode == "pairs" then
+    $selection = if $mode == "pairs" then concat($opts,["--skip","nodes::mesh::"]) else $opts end
+    $rc = verify(concat($run.test,[$scope],$selection,["--skip","latency"]),$run.env)
+    if $mode != "all" then exit($rc) end
     $release = profile("release")
     $time_rc = verify(concat($release.test,[$scope .. "timing::"],$opts,["--skip","hour_away"]),$release.env)
-    exit(max($rc,$time_rc))
+    $group_rc = verify(concat($release.test,[$scope .. "mesh::load::six_people"],$opts),$release.env)
+    exit(max($rc,max($group_rc,$time_rc)))
 end
-if $filter == "random_four_people" then
+if $mode == "groups" or $filter == "mesh::" then
+    $filter = "mesh::"
+elif $filter == "random_four_people" then
     $filter = "random::" .. $filter
 elif $filter == "hour_away" then
     $filter = "timing::" .. $filter

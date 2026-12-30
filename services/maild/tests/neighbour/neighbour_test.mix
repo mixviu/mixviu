@@ -142,6 +142,22 @@ fn delivered($n, $chat, $total)
   raise("PROOF", "Expected " .. $total .. " lines on " .. $n.name)
 end
 
+fn group_removed_copy($n, $group, $recipient, $text)
+  $sent = chat_line($n, {id:$group}, $text)
+  expect((($sent.created ?? {}).line ?? {}).chatId == $group, json_encode($sent))
+  for $i = 1 to 100
+    $lines = api($n, "a", "Chat/lines", {chatId:$group, limit:200}).lines
+    $line = filter($lines, fn($l) = $l.text == $text)[0]
+    if $line != nil and $line.state != "waiting" then
+      expect(any($line.copies.missing ?? [], fn($copy) = $copy.email == $recipient and
+        $copy.state == "dropped" and $copy.reason.code == "removed"), json_encode($line))
+      return nil
+    end
+    sleep(0.1)
+  end
+  raise("PROOF", "Group copy did not settle on " .. $n.name)
+end
+
 $a = nil
 $b = nil
 try
@@ -334,6 +350,10 @@ sleep(30)
   chat_line($a, {id:$chat}, "after noded restarted")
   delivered($b, $chat, 2)
   expect(snapshot($b).nodes[0].incoming == "standing", "The restarted noded did not use its permanent allow")
+  $started = chat_line($a, {to:["a@beta.example.com", "b@beta.example.com"]}, "group before removal")
+  $group = (($started.created ?? {}).line ?? {}).chatId
+  expect($group != nil, json_encode($started))
+  delivered($b, $group, 1)
   print(succeeds(tool($b, "remove")))
   $last = chat_line($a, {id:$chat}, "after removal")
   $created = ($last.created ?? {}).line
@@ -341,6 +361,15 @@ sleep(30)
   delivered($b, $chat, 2)
   expect(len(snapshot($b).status.standing_allows) == 1, "Remove affected the loaded standing allow")
   print("Two real brokers and maild exchanged lines before and after noded restart, then refused the removed neighbour.")
+  succeeds(tool($a, "remove"))
+  group_removed_copy($a, $group, "a@beta.example.com", "alpha after group removal")
+  group_removed_copy($b, $group, "a@alpha.example.com", "beta after group removal")
+  delivered($b, $group, 2)
+  $lines = api($a, "a", "Chat/lines", {chatId:$group, limit:200}).lines
+  expect(len($lines) == 2, "Beta filed a group line at the removed node")
+  expect(len(snapshot($a).settings.fields.neighbours) == 0 and len(snapshot($b).settings.fields.neighbours) == 0,
+    "A neighbour remained in chat_neighbours")
+  print("Group copies settled on both servers after neighbour remove.")
 finally
   for $n in [$a, $b]
     if $n != nil then

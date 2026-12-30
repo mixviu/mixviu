@@ -31,6 +31,7 @@ impl Queues {
 
 #[derive(Default)]
 pub(crate) struct Queues {
+    pub(crate) account_removed: Notify,
     pub(crate) peers: peer::Peers,
     pub(crate) settings: crate::props::chat_neighbours::Settings,
     lanes: [Mutex<()>; 32],
@@ -359,6 +360,8 @@ impl Home {
         };
         let mut waiting = false;
         for id in chats {
+            self.finish_proposals(account, &id);
+            let _ = self.withdraw_pending(account, &id);
             let lane = self.store.groups.lane(account);
             let result = self.routes_in_lane(account, &id);
             drop(lane);
@@ -529,17 +532,34 @@ impl Home {
                 if self.park(route) {
                     return Ok((false, quiet));
                 }
-                let (waiting, filed) = self.forward(
-                    *account,
-                    key,
-                    &p.chat,
-                    p.seq,
-                    &p.actor,
-                    &p.sent,
-                    p.hash.as_deref(),
-                    quiet,
-                )?;
+                let (waiting, filed) = if p.chat.peer_key.is_empty() {
+                    self.forward_group(
+                        *account,
+                        key,
+                        id,
+                        p.seq,
+                        &p.actor,
+                        &p.sent,
+                        p.hash.as_deref(),
+                        p.revision,
+                        p.event.is_some(),
+                    )?
+                } else {
+                    self.forward(
+                        *account,
+                        key,
+                        &p.chat,
+                        p.seq,
+                        &p.actor,
+                        &p.sent,
+                        p.hash.as_deref(),
+                        quiet,
+                    )?
+                };
                 if waiting {
+                    if p.chat.peer_key.is_empty() && self.park_legacy_route(route) {
+                        return Ok((false, quiet));
+                    }
                     return Ok((!self.park(route), quiet));
                 }
                 quiet |= filed;
