@@ -167,39 +167,56 @@ fn read_mail(
         ""
     };
     let search = "AND (:term IS NULL OR {id} IN (SELECT item_id FROM mail_search WHERE mail_search MATCH :term))";
-    let excludes =
-        format!("{mail} {search} AND {{id}} NOT IN (SELECT value FROM json_each(:held))");
+    let excludes = format!("{mail} AND {{id}} NOT IN (SELECT value FROM json_each(:held))");
+    let matches = format!("{excludes} {search}");
+    const INBOX_HITS: &str = "FROM mail_search f CROSS JOIN item i ON i.id=f.item_id
+             WHERE mail_search MATCH :term AND EXISTS(
+                SELECT 1 FROM membership m WHERE m.container_id=:inbox AND m.item_id=i.id)";
     let (at, id) = filter.seek("mail");
     let multi = filter.people.len() > 1;
     let scope = if inbox.is_some() {
-        // Seek the item index directly for a page. Count from the Inbox's
-        // membership key, so the first page does not read message bodies.
-        "SELECT i.received_at AS at, i.id FROM item i
-         WHERE :people='[]' AND (i.received_at,i.id)<(:at,:id)
-           AND EXISTS(SELECT 1 FROM membership m WHERE m.container_id=:inbox AND m.item_id=i.id)"
-            .to_string()
-            + &excludes.replace("{id}", "i.id")
+        const SMALL_INBOX: i64 = 4_096;
+        let small = term.is_none() && db.prepare_cached(
+            "SELECT count(*) < ?2 FROM (SELECT 1 FROM membership WHERE container_id=?1 LIMIT ?2)",
+        ).map_err(sql)?.query_row(params![inbox, SMALL_INBOX], |row| row.get(0)).map_err(sql)?;
+        let source = if term.is_some() {
+            // Selective FTS searches should touch only the matched item IDs.
+            INBOX_HITS
+        } else if small {
+            "FROM membership m CROSS JOIN item i ON i.id=m.item_id
+             WHERE m.container_id=:inbox"
+        } else {
+            "FROM item i WHERE EXISTS(
+                SELECT 1 FROM membership m WHERE m.container_id=:inbox AND m.item_id=i.id)"
+        };
+        format!(
+            "SELECT i.received_at AS at,i.id {source}
+             AND :people='[]' AND (i.received_at,i.id)<(:at,:id) {}",
+            if term.is_some() { &excludes } else { &matches }.replace("{id}", "i.id")
+        )
     } else {
         let distinct = if multi { "DISTINCT" } else { "" };
         format!(
             "SELECT {distinct} a.at,a.item_id AS id FROM mail_addresses a
              WHERE :inbox IS NULL AND a.email IN (SELECT value FROM json_each(:people))
              AND a.visible AND (a.at,a.item_id)<(:at,:id) {}",
-            excludes.replace("{id}", "a.item_id"),
+            matches.replace("{id}", "a.item_id"),
         )
     };
     if filter.cursor.is_none() {
-        let count = if inbox.is_some() {
+        let count = if inbox.is_some() && term.is_some() {
+            format!("SELECT i.id {INBOX_HITS} AND :people='[]' {}", excludes.replace("{id}", "i.id"))
+        } else if inbox.is_some() {
             format!(
                 "SELECT m.item_id FROM membership m WHERE m.container_id=:inbox AND :people='[]' {}",
-                excludes.replace("{id}", "m.item_id"),
+                matches.replace("{id}", "m.item_id"),
             )
         } else {
             let distinct = if multi { "DISTINCT" } else { "" };
             format!(
                 "SELECT {distinct} a.item_id FROM mail_addresses a WHERE :inbox IS NULL AND a.visible
                  AND a.email IN (SELECT value FROM json_each(:people)) {}",
-                excludes.replace("{id}", "a.item_id"),
+                matches.replace("{id}", "a.item_id"),
             )
         };
         let cap = if filter.text.is_some() {
