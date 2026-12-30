@@ -46,8 +46,7 @@ fn local_delivery($e)
   -- the sender writes `from`, so it decides nothing.
   return (type($c) == "map" and type($c.version) == "number" and $c.version == 1 and
     $c.assurance == "local-unix" and type($c.node) == "string" and $c.node == $node and
-    $h.broker_origin == "local" and $h.broker_peer == nil and
-    $c.service == $h.broker_service)
+    $h.broker_origin == "local" and $h.broker_peer == nil)
 end
 
 fn valid_prefix($body)
