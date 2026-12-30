@@ -1613,7 +1613,10 @@ async fn an_app_action_from_another_machine_is_refused() {
     };
     assert!(matches!(admitted.op, WindowOp::Action { .. }));
     assert!(source.try_recv().is_err(), "the other one stops here");
-    let refused = replies.recv().await.expect("a refusal");
+    let refused = tokio::time::timeout(Duration::from_secs(3), replies.recv())
+        .await
+        .expect("the refusal is sent at once")
+        .expect("a refusal");
     assert_eq!(refused.id.as_deref(), Some("2"));
     assert_eq!(refused.rc, 10);
     let body: Value = serde_json::from_str(&refused.body).unwrap();
