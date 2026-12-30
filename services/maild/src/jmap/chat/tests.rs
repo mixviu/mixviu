@@ -144,10 +144,15 @@ impl Fixture {
     }
 
     fn set_chat(&self, account: i32, enabled: bool) {
-        self.db.conn.lock().unwrap().execute(
-            "UPDATE accounts SET chat=?2 WHERE id=?1",
-            params![account, enabled],
-        ).unwrap();
+        self.db
+            .conn
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE accounts SET chat=?2 WHERE id=?1",
+                params![account, enabled],
+            )
+            .unwrap();
     }
 
     /// Stop immediately after the sender commit, as if the process crashed there.
@@ -235,7 +240,10 @@ async fn chat_off_settles_a_waiting_pair_without_replaying_it() {
     assert_eq!(stopped["state"], "failed");
     assert_eq!(stopped["reason"]["code"], "chatDisabled");
     let event = events.try_recv().unwrap().chat.remove(0);
-    assert_eq!((event.what, event.seq, event.chat_id), ("state", waiting.seq, chat.id.clone()));
+    assert_eq!(
+        (event.what, event.seq, event.chat_id),
+        ("state", waiting.seq, chat.id.clone())
+    );
     assert_eq!(lines(f.bob).await.unwrap(), before);
     assert_eq!(
         lines(f.alice).await.unwrap()["lines"][1]["reason"]["code"],

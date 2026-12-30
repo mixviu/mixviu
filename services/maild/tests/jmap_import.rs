@@ -730,17 +730,39 @@ async fn chat_off_omits_the_session_capability() {
         f.client
             .get(format!("{}/.well-known/jmap", f.url))
             .basic_auth("alice@example.com", Some("password"))
-            .send().await.unwrap().error_for_status().unwrap()
-            .json::<Value>().await.unwrap()
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
     };
     let capability = "https://mixviu.ai/jmap/chat";
     let before = session().await;
     assert!(before["capabilities"][capability].is_object());
-    f.built.app_state.db.conn.lock().unwrap()
-        .execute("UPDATE accounts SET chat=0 WHERE id=1", []).unwrap();
+    f.built
+        .app_state
+        .db
+        .conn
+        .lock()
+        .unwrap()
+        .execute("UPDATE accounts SET chat=0 WHERE id=1", [])
+        .unwrap();
     let after = session().await;
-    assert!(!after["capabilities"].as_object().unwrap().contains_key(capability));
-    assert!(!after["accounts"]["1"]["accountCapabilities"].as_object().unwrap().contains_key(capability));
+    assert!(
+        !after["capabilities"]
+            .as_object()
+            .unwrap()
+            .contains_key(capability)
+    );
+    assert!(
+        !after["accounts"]["1"]["accountCapabilities"]
+            .as_object()
+            .unwrap()
+            .contains_key(capability)
+    );
     assert_ne!(before["state"], after["state"]);
 }
 
@@ -756,26 +778,34 @@ async fn chat_setting_takes_effect_on_the_next_authenticated_request() {
                 "to":"bob@example.com","lineId":uuid::Uuid::new_v4(),"text":"hello"
             }}}},"a"]]),
             Some(capability),
-        ).await["methodResponses"][0][1].clone()
+        )
+        .await["methodResponses"][0][1]
+            .clone()
     };
     let first = send().await;
     assert_eq!(first["created"]["a"]["state"], "delivered", "{first}");
     let runtime = f.built.accounts_runtime();
     let key = RecordKey::collection(maild::props::accounts::namespace_name(), "bob@example.com");
     let prior = runtime.store().get(&key).await.unwrap().value;
-    runtime.set(
-        key,
-        serde_json::from_value(json!({"chat":false})).unwrap(),
-        SetOpts {
-            expected_version: Some(prior.version),
-            merge: MergeMode::Patch,
-            actor: Actor::operator("jmap-test").unwrap(),
-            cause: None,
-            ts_ms: 0,
-        },
-    ).await.unwrap();
+    runtime
+        .set(
+            key,
+            serde_json::from_value(json!({"chat":false})).unwrap(),
+            SetOpts {
+                expected_version: Some(prior.version),
+                merge: MergeMode::Patch,
+                actor: Actor::operator("jmap-test").unwrap(),
+                cause: None,
+                ts_ms: 0,
+            },
+        )
+        .await
+        .unwrap();
     let after = send().await;
-    assert_eq!(after["notCreated"]["a"]["type"], "forbiddenToSend", "{after}");
+    assert_eq!(
+        after["notCreated"]["a"]["type"], "forbiddenToSend",
+        "{after}"
+    );
     assert_eq!(after["notCreated"]["a"]["reason"]["code"], "chatDisabled");
 }
 

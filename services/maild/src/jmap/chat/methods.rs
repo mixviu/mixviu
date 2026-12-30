@@ -31,7 +31,9 @@ pub(in crate::jmap) async fn people(
     let mut own = std::collections::HashSet::from([primary.email.to_ascii_lowercase()]);
     let conn = db.conn.clone();
     let mut hidden = tokio::task::spawn_blocking(move || -> Result<_> {
-        let conn = conn.lock().map_err(|_| anyhow!("account DB lock poisoned"))?;
+        let conn = conn
+            .lock()
+            .map_err(|_| anyhow!("account DB lock poisoned"))?;
         Ok(conn
             .prepare_cached(
                 "SELECT email FROM accounts WHERE NOT chat
@@ -52,7 +54,8 @@ pub(in crate::jmap) async fn people(
         if has_hidden_mailboxes
             && let Some(target) = aliases::chat_target(aliases_store.as_ref(), &address).await?
             && hidden.contains(&target.to_lowercase())
-            && person(db, aliases, &address).await?
+            && person(db, aliases, &address)
+                .await?
                 .is_some_and(|p| p.mailbox.access == ChatAccess::Off)
         {
             hidden.insert(address.to_lowercase());
@@ -689,7 +692,8 @@ async fn lookup(
         address,
         peer.as_ref().map(|p| &p.mailbox),
     )
-    .await?.is_some_and(ChatAccess::is_open)
+    .await?
+    .is_some_and(ChatAccess::is_open)
     {
         tokio::time::sleep_until(deadline).await;
         return Ok(json!({"available":false,"chatId":null}));

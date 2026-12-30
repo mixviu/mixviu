@@ -9,16 +9,30 @@ async fn chat_off_group_member_keeps_history_and_waiting_copies_stop() {
     let [a, b, _, _, _, _] = f.six();
     let id = f.send(a, first(&[BOB, C])).await["chatId"].clone();
     let before = f.history(b, &id).await;
-    f.db.conn.lock().unwrap()
-        .execute("UPDATE accounts SET password='!' WHERE id=?1", [b]).unwrap();
-    assert_eq!(f.send(a, say(&id, "waiting")) .await["state"], "waiting");
+    f.db.conn
+        .lock()
+        .unwrap()
+        .execute("UPDATE accounts SET password='!' WHERE id=?1", [b])
+        .unwrap();
+    assert_eq!(f.send(a, say(&id, "waiting")).await["state"], "waiting");
     f.set_chat(b, false);
-    f.db.conn.lock().unwrap()
-        .execute("UPDATE accounts SET password='unused' WHERE id=?1", [b]).unwrap();
+    f.db.conn
+        .lock()
+        .unwrap()
+        .execute("UPDATE accounts SET password='unused' WHERE id=?1", [b])
+        .unwrap();
     let members = f.group_row(a, &id).await["members"].clone();
-    let bob = members.as_array().unwrap().iter().find(|m| m["email"] == BOB).unwrap();
+    let bob = members
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["email"] == BOB)
+        .unwrap();
     assert_eq!(bob["available"], false);
-    assert_eq!(f.refuse(b, say(&id, "can't answer")).await["type"], "forbiddenToSend");
+    assert_eq!(
+        f.refuse(b, say(&id, "can't answer")).await["type"],
+        "forbiddenToSend"
+    );
     let stopped = f.send(a, say(&id, "off")).await;
     let expected = json!([{"email":BOB,"state":"dropped","reason":chat_disabled_reason()}]);
     assert_eq!(stopped["copies"]["missing"], expected);

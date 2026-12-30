@@ -247,17 +247,22 @@ impl Home {
             return Err(Refusal::Peer("notAllowed".into(), node.into()).into());
         }
         if !crate::submission_guard::recipients_allowed(
-                sender.allowed.as_deref(),
-                &[address.to_owned()],
-            )?
-        {
+            sender.allowed.as_deref(),
+            &[address.to_owned()],
+        )? {
             return Err(Refusal::Recipient.into());
         }
         let mut from = Person::from(sender);
         from.key = full_key(&sender.key, &sender.address);
-        let reply = match self.call_peer(node, "maild.peer.person", json!({"address":address,"from":from})) {
+        let reply = match self.call_peer(
+            node,
+            "maild.peer.person",
+            json!({"address":address,"from":from}),
+        ) {
             Ok(reply) => reply,
-            Err("away") if prior.is_some() => return prior.ok_or_else(|| Refusal::Recipient.into()),
+            Err("away") if prior.is_some() => {
+                return prior.ok_or_else(|| Refusal::Recipient.into());
+            }
             Err("unavailable") => {
                 if let Some(p) = prior {
                     self.conn()?.execute(
@@ -545,7 +550,9 @@ impl Home {
         if reply.is_ok()
             && matches!(
                 (state, reason),
-                ("gone", "gone") | ("later", "notAllowed") | ("filed", "ok")
+                ("gone", "gone")
+                    | ("later", "notAllowed")
+                    | ("filed", "ok")
                     | ("dropped", "unavailable")
             )
         {

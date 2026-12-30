@@ -697,7 +697,10 @@ impl Home {
             return Ok(result("later", "notAllowed"));
         }
         let current = member(&*self.conn()?, "id", target.account)?;
-        if current.as_ref().is_some_and(|m| m.access == ChatAccess::Off) {
+        if current
+            .as_ref()
+            .is_some_and(|m| m.access == ChatAccess::Off)
+        {
             return Ok(result("dropped", "unavailable"));
         }
         if current.as_ref() != Some(&target) {

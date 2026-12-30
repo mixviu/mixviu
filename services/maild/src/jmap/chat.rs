@@ -34,8 +34,8 @@ pub(super) use methods::{call, mixed_query, people};
 mod person;
 mod replay;
 use person::{
-    AliasUnavailable, address_access, address_spellings, check_binding, from_address,
-    owns_address, person, refresh_members,
+    AliasUnavailable, address_access, address_spellings, check_binding, from_address, owns_address,
+    person, refresh_members,
 };
 
 pub(super) const PROPERTY: &str = "https://mixviu.ai/jmap/chat";
@@ -203,8 +203,13 @@ fn pair_access(
         &[address.to_owned()],
     )?;
     Ok(peer
-        .filter(|peer| sender.access.is_open() && !own_group.is_empty() && own_group == peer_group
-            && allowed && sender.account != peer.account)
+        .filter(|peer| {
+            sender.access.is_open()
+                && !own_group.is_empty()
+                && own_group == peer_group
+                && allowed
+                && sender.account != peer.account
+        })
         .map(|peer| peer.access))
 }
 
@@ -362,7 +367,10 @@ pub(super) async fn create(
             Ok(answer)
         }
         Err(err) => {
-            if matches!(err.downcast_ref::<Refusal>(), Some(Refusal::Recipient | Refusal::ChatDisabled)) {
+            if matches!(
+                err.downcast_ref::<Refusal>(),
+                Some(Refusal::Recipient | Refusal::ChatDisabled)
+            ) {
                 // Make a refused address's lookup and policy costs unobservable
                 // in the normal request path, including in a batch of creates.
                 tokio::time::sleep_until(deadline).await;
@@ -584,7 +592,8 @@ async fn send(
         let (sender, peer) = refresh_members(db, sender, peer).await?;
         let addresses = &outgoing.addresses;
         let to = addresses.theirs.as_deref().unwrap_or(&peer.address);
-        let access = address_access(domains, &sender, addresses.mine.as_deref(), to, Some(&peer)).await?;
+        let access =
+            address_access(domains, &sender, addresses.mine.as_deref(), to, Some(&peer)).await?;
         stop_pending = access == Some(ChatAccess::Off);
         if !stop_pending {
             require_recipient(access)?;
@@ -596,7 +605,11 @@ async fn send(
     // The pins go along: they must last until both copies are filed, also
     // when the client has gone and nobody waits here any more.
     let (line, attached) = tokio::task::spawn_blocking(move || {
-        let line = if stop_pending { outgoing.stop_pending() } else { outgoing.file() };
+        let line = if stop_pending {
+            outgoing.stop_pending()
+        } else {
+            outgoing.file()
+        };
         (line, outgoing.attached)
     })
     .await?;
@@ -645,17 +658,28 @@ impl Outgoing {
 
     fn stop_pending_in_lane(&self) -> Result<Line> {
         let chat = self.chat()?;
-        let Some(mut stored) = self.store.chat_replay(self.sender.account, &chat, &self.line_id)? else {
+        let Some(mut stored) = self
+            .store
+            .chat_replay(self.sender.account, &chat, &self.line_id)?
+        else {
             return Err(Refusal::ChatDisabled.into());
         };
         let (Request::Existing(Existing { text, .. }) | Request::Start(Start { text, .. })) =
             &self.request;
         replay::check_text(&self.store.mds().get_blob(&stored.blob)?, text)?;
-        let received = self.store.chat_receipt(self.peer.account, &chat.for_peer(&self.sender.key), &self.line_id)?;
+        let received = self.store.chat_receipt(
+            self.peer.account,
+            &chat.for_peer(&self.sender.key),
+            &self.line_id,
+        )?;
         self.store.finish_chat_line(
             self.sender.account,
             &mut stored.line,
-            if received { LineState::Delivered } else { LineState::ChatDisabled },
+            if received {
+                LineState::Delivered
+            } else {
+                LineState::ChatDisabled
+            },
         )?;
         Ok(stored.line)
     }
@@ -813,7 +837,10 @@ fn store_sender(
         ) {
             return Err(Refusal::DifferentFiles.into());
         }
-        if matches!(stored.line.state, LineState::Delivered | LineState::ChatDisabled) {
+        if matches!(
+            stored.line.state,
+            LineState::Delivered | LineState::ChatDisabled
+        ) {
             return Ok((stored.line, None));
         }
         reserve(conn, sender.account, now.timestamp_millis())?;
@@ -880,7 +907,9 @@ fn peer_exists(conn: &Mutex<Connection>, peer: &Member) -> Result<bool> {
 }
 
 fn mailbox_access(conn: &Mutex<Connection>, mailbox: &Member) -> Result<Option<ChatAccess>> {
-    let db = conn.lock().map_err(|_| anyhow!("account DB lock poisoned"))?;
+    let db = conn
+        .lock()
+        .map_err(|_| anyhow!("account DB lock poisoned"))?;
     Ok(member(&db, "id", mailbox.account)?
         .filter(|current| current.key == mailbox.key)
         .map(|current| current.access))
@@ -907,7 +936,11 @@ fn deliver(
         return store.finish_chat_line(
             sender.account,
             line,
-            if received { LineState::Delivered } else { LineState::ChatDisabled },
+            if received {
+                LineState::Delivered
+            } else {
+                LineState::ChatDisabled
+            },
         );
     }
     // Without their pins they get no copy, unless an earlier try gave them one.

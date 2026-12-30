@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::{
-    Chat, ChatAccess, Db, Member, PairAddresses, Refusal, Result, SqliteMailStore, anyhow,
-    domain, group, group_domain, member, pair_access,
+    Chat, ChatAccess, Db, Member, PairAddresses, Refusal, Result, SqliteMailStore, anyhow, domain,
+    group, group_domain, member, pair_access,
 };
 use crate::props::aliases;
 

@@ -234,7 +234,9 @@ pub async fn session(State(state): State<Arc<AppState>>, headers: HeaderMap) -> 
         .unwrap_or(false);
     let mut session = session_document(account_id, account.email, base_url, may_send_chat);
     if people
-        && let Some(capability) = session.accounts.get_mut(&account_id.to_string())
+        && let Some(capability) = session
+            .accounts
+            .get_mut(&account_id.to_string())
             .and_then(|own| own.account_capabilities.get_mut(chat::PROPERTY))
     {
         capability["people"] = serde_json::json!(true);
@@ -257,12 +259,14 @@ async fn session_chat_permission(state: &AppState, account: &db::account::Accoun
         chat::ChatAccess::Locked => return Some(false),
         chat::ChatAccess::Open => {}
     }
-    Some(chat::may_send(&state.domains_runtime, &account.email)
-        .await
-        .unwrap_or_else(|error| {
-            tracing::warn!(account = account.id, %error, "chat session permission unavailable");
-            false
-        }))
+    Some(
+        chat::may_send(&state.domains_runtime, &account.email)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(account = account.id, %error, "chat session permission unavailable");
+                false
+            }),
+    )
 }
 
 fn session_document(
@@ -386,8 +390,8 @@ fn session_document_at(
             .expect("the session account was inserted above")
             .account_capabilities
             .insert(
-            chat::PROPERTY.into(),
-            serde_json::json!({"maySend":may_send_chat,"groupMembers":chat::GROUP_MEMBERS}),
+                chat::PROPERTY.into(),
+                serde_json::json!({"maySend":may_send_chat,"groupMembers":chat::GROUP_MEMBERS}),
             );
     }
 

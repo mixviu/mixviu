@@ -702,9 +702,15 @@ impl Home {
             if let Some(outcome) = p.excluded(&list, &receiver.key) {
                 return Ok(outcome);
             }
-            for (m, disabled) in [(sender, Outcome::Dropped), (receiver, Outcome::ChatDisabled)] {
+            for (m, disabled) in [
+                (sender, Outcome::Dropped),
+                (receiver, Outcome::ChatDisabled),
+            ] {
                 let current = member(&db, "chat_key", &m.key)?;
-                if current.as_ref().is_some_and(|m| m.access == ChatAccess::Off) {
+                if current
+                    .as_ref()
+                    .is_some_and(|m| m.access == ChatAccess::Off)
+                {
                     return Ok(disabled);
                 }
                 if current.as_ref() != Some(m) {

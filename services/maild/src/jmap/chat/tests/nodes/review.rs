@@ -97,21 +97,37 @@ async fn chat_off_is_unavailable_to_a_peer_without_the_local_hint() -> Result<()
     let id = a.send("a", &start(B, "first")).await?["chatId"].clone();
     let client = b.client();
     let set_chat = |enabled| async move {
-        let mut headers = [("namespace".into(), "accounts".into()), ("key".into(), B.into())].into();
-        let account = client.call_with_headers("maild", "maild.props.get", &headers, "").await?;
+        let mut headers = [
+            ("namespace".into(), "accounts".into()),
+            ("key".into(), B.into()),
+        ]
+        .into();
+        let account = client
+            .call_with_headers("maild", "maild.props.get", &headers, "")
+            .await?;
         headers.insert("if_version".into(), account["version"].to_string());
         headers.insert("merge".into(), "patch".into());
-        client.call_with_headers(
-            "maild", "maild.props.set", &headers, &json!({"chat":enabled}).to_string()
-        ).await?;
+        client
+            .call_with_headers(
+                "maild",
+                "maild.props.set",
+                &headers,
+                &json!({"chat":enabled}).to_string(),
+            )
+            .await?;
         Ok::<_, anyhow::Error>(())
     };
     set_chat(false).await?;
     let lookup = a.api("a", "Chat/lookup", json!({"to":B})).await?;
-    let unknown = a.api("a", "Chat/lookup", json!({"to":"nobody@beta.example.com"})).await?;
+    let unknown = a
+        .api("a", "Chat/lookup", json!({"to":"nobody@beta.example.com"}))
+        .await?;
     assert_eq!(lookup, unknown);
     assert_eq!(lookup["available"], false);
-    assert_eq!(a.api("a", "Chat/people", json!({})).await?["people"], json!([]));
+    assert_eq!(
+        a.api("a", "Chat/people", json!({})).await?["people"],
+        json!([])
+    );
     let refused = say(&id, "off");
     let stopped = a.send("a", &refused).await?;
     assert_eq!(stopped["state"], "failed");
