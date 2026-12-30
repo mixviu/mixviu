@@ -1626,6 +1626,16 @@ mod push_tests {
             disabled["accounts"][account.to_string()]["accountCapabilities"][chat::PROPERTY],
             json!({"maySend":false,"groupMembers":6})
         );
+        // The state covers the group size, so a client sees an upgrade, but not `maySend`.
+        assert_eq!(disabled["state"], document["state"]);
+        let mut visible = json!([
+            disabled["username"],
+            disabled["accounts"],
+            disabled["capabilities"]
+        ]);
+        visible.sort_all_objects();
+        let state = blake3::hash(visible.to_string().as_bytes()).to_hex();
+        assert_eq!(disabled["state"], state.as_str());
         for using_chat in [false, true] {
             let using = if using_chat {
                 vec![CAPABILITY_CORE.into(), chat::PROPERTY.into()]
