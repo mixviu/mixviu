@@ -27,15 +27,7 @@ pub(crate) fn draw(
         for p in v["items"].as_array().unwrap() {
             let name = p["name"].as_str().unwrap();
             ui.horizontal(|ui| {
-                let height = ui.text_style_height(&egui::TextStyle::Body);
-                let (short, _) = ui.allocate_exact_size(egui::vec2(height, height), Sense::hover());
-                let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
-                ui.painter()
-                    .hline(short.x_range(), short.center().y, stroke);
                 ui.add(egui::Label::new(name).truncate()).with_tooltip(name);
-                let (line, _) = ui
-                    .allocate_exact_size(egui::vec2(ui.available_width(), height), Sense::hover());
-                ui.painter().hline(line.x_range(), line.center().y, stroke);
             });
             if p["preview"]["phase"] == "ready" {
                 let mut preview = p["preview"].clone();

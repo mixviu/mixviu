@@ -327,26 +327,29 @@ next: {widget:\"text\", text:\"Next row\"}\n```\n";
         scene.apply_appearance(crate::appearance::fixture("dark", scale));
         let ctx = egui::Context::default();
         scene.setup(&ctx);
-        let output = ctx.run_ui(Default::default(), |ui| scene.show(ui, &mut Vec::new()));
+        let mut output = ctx.run_ui(Default::default(), |ui| scene.show(ui, &mut Vec::new()));
+        // Left in place, it would turn a failed assertion into an abort.
+        output.textures_delta.clear();
         for (id, height, next) in [("single", single, "multi"), ("multi", multi, "next")] {
             let reserved = scene.layout.nodes[id];
             assert_eq!(reserved.height(), height, "{id} at {scale}");
+            // The window's own fill starts at the same corner and is painted first.
             let painted = output
                 .shapes
                 .iter()
+                .rev()
                 .find_map(|shape| match &shape.shape {
                     egui::Shape::Rect(rect)
-                        if rect.rect.min == reserved.min && rect.stroke.width > 0.0 =>
+                        if rect.rect.min == reserved.min && rect.fill != Color32::TRANSPARENT =>
                     {
                         Some(rect.rect)
                     }
                     _ => None,
                 })
-                .expect("field border was painted");
+                .expect("field fill was painted");
             assert_eq!(painted, reserved, "{id} at {scale}");
             assert!(painted.bottom() <= scene.layout.nodes[next].top());
         }
-        output.drop_without_applying_deltas();
     }
 }
 

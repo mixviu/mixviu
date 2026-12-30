@@ -82,7 +82,6 @@ pub struct Look {
     pub sidebar_selected: Color32,
     pub card: Color32,
     pub card_hover: Color32,
-    pub divider: Color32,
     pub text: Color32,
     pub icon: Color32,
     pub value: Color32,
@@ -138,7 +137,6 @@ impl Look {
         look.sidebar_selected = tune("row_selected").unwrap_or(look.sidebar_selected);
         look.card = tune("card").unwrap_or(look.card);
         look.card_hover = tune("hover").unwrap_or(look.card_hover);
-        look.divider = tune("separator").unwrap_or(look.divider);
         look.accent = tune("accent").unwrap_or(look.accent);
         look.on_accent = tune("primary_text").unwrap_or(look.on_accent);
         // Standard buttons are secondary, as in toolkit::button::PushButton.
@@ -267,10 +265,10 @@ impl Look {
             }
             _ => Roundness::Round.corner_radii(),
         };
-        // The sidebar is the primary container (five steps over the
+        // In dark the sidebar is the primary container (five steps over the
         // window), a list card the background component (eight): spec 4
         // measures #272727 and #2E2E2E on #1B1B1B (Fable P10).
-        let sidebar = rgba(derived.primary.base);
+        let sidebar = rgba(derived.sidebar());
         let neutral5 = rgba(p.neutral[5]);
         let text = rgba(derived.primary.on);
         Self {
@@ -282,7 +280,6 @@ impl Look {
             card: rgba(derived.background.component.base),
             card_hover: rgba(derived.background.component.hover),
             control: derived.control(5).map_or(rgba(p.neutral[5]), rgba),
-            divider: rgba(derived.primary.divider),
             text,
             icon: text.gamma_multiply(0.95),
             value: rgba(derived.primary.component.on),
@@ -783,11 +780,14 @@ pub(crate) fn draw(
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
             .show(&mut side, |ui| {
                 use toolkit::collection;
-                let metrics = collection::metrics(ui);
+                let metrics = collection::sidebar_metrics(ui);
                 ui.spacing_mut().item_spacing.y = 0.0;
                 for p in array(&value["pages"]).filter(|p| p["parent"].is_null()) {
                     let (rect, r) = ui.allocate_exact_size(
-                        vec2(inner.width(), collection::height(ui, metrics)),
+                        vec2(
+                            inner.width(),
+                            collection::height(ui, collection::metrics(ui)),
+                        ),
                         Sense::click(),
                     );
                     let selected = p["id"] == value["root"];
@@ -812,13 +812,19 @@ pub(crate) fn draw(
                             _ => shared,
                         }
                     };
-                    let mut content = rect.shrink2(vec2(metrics.pad, 0.0));
+                    let mut content = collection::sidebar_content(rect, metrics);
                     if let Some(glyph) = crate::icons::Icon::from_name(text(p, "icon")) {
                         let slot = Rect::from_center_size(
                             content.left_center() + vec2(metrics.icon / 2.0, 0.0),
                             egui::Vec2::splat(metrics.icon),
                         );
-                        crate::icons::image_of(ui.ctx(), glyph, metrics.icon, row_ink(true))
+                        // A chosen icon colour wins over the accent.
+                        let ink = if look.ink.is_some_and(|ink| ink.icon.is_some()) {
+                            row_ink(true)
+                        } else {
+                            collection::sidebar_icon(ui, look.sidebar, selected)
+                        };
+                        crate::icons::image_of(ui.ctx(), glyph, metrics.icon, ink)
                             .paint_at(ui, slot);
                         content.min.x = (slot.right() + metrics.gap).min(content.right());
                     }
@@ -826,12 +832,12 @@ pub(crate) fn draw(
                         ui,
                         content,
                         text(p, "title"),
-                        collection::font(ui, metrics.body),
+                        collection::row_font(ui, metrics.body, selected),
                         row_ink(false),
                         false,
                     );
                     if r.has_focus() {
-                        collection::focus(ui, rect, design::collection::ROW_RADIUS);
+                        collection::row_focus(ui, rect);
                     }
                     record(geometry, id, &format!("page.{}", text(p, "id")), &r);
                     r.widget_info(|| {
@@ -848,22 +854,12 @@ pub(crate) fn draw(
                 }
             });
         content.min.x = area.left() + 296.0;
-        ui.painter().vline(
-            content.left() - 0.5,
-            area.y_range(),
-            ui.visuals().widgets.noninteractive.bg_stroke,
-        );
     }
     if value["drawer"].is_object() {
         let width = (344.0 + 2.0 * look.l).min(content.width());
         let rect = Rect::from_min_max(pos2(content.right() - width, content.top()), content.max);
-        ui.painter().vline(
-            rect.left() + 0.5,
-            rect.y_range(),
-            ui.visuals().widgets.noninteractive.bg_stroke,
-        );
-        // Native right panels reserve one point for their separator before
-        // handing the remaining rectangle to the drawer's own padding.
+        // Native right panels reserve one point at their edge before handing
+        // the remaining rectangle to the drawer's own padding.
         let inner = Rect::from_min_max(pos2(rect.left() + 1.0, rect.top()), rect.max);
         let mut drawer = ui.new_child(
             egui::UiBuilder::new()
@@ -981,13 +977,7 @@ pub(crate) fn draw(
                             json!({"page":group["page"],"row":group["row"]}),
                         );
                     }
-                    ui.add_space(8.0);
-                    ui.painter().hline(
-                        ui.available_rect_before_wrap().x_range(),
-                        ui.cursor().min.y,
-                        Stroke::new(2.0, look.divider),
-                    );
-                    ui.add_space(2.0 + look.xs);
+                    ui.add_space(10.0 + look.xs);
                     for section in array(&group["sections"]) {
                         let before = events.len();
                         ui.horizontal(|ui| {
@@ -1433,12 +1423,6 @@ fn cards(
                     .enumerate()
                 {
                     if index > 0 {
-                        let y = ui.cursor().top();
-                        ui.painter().hline(
-                            ui.min_rect().x_range(),
-                            y,
-                            Stroke::new(1.0, look.divider),
-                        );
                         ui.add_space(1.0);
                     }
                     if quiet {
@@ -1603,16 +1587,10 @@ fn radio_rows(
         egui::Frame::NONE
             .inner_margin(egui::Margin::symmetric(look.row_pad() as i8, 4))
             .show(ui, |ui| browser_notice(ui, look, reason));
-        let y = ui.cursor().top();
-        ui.painter()
-            .hline(ui.min_rect().x_range(), y, Stroke::new(1.0, look.divider));
         ui.add_space(1.0);
     }
     for (index, choice) in array(&row["choices"]).enumerate() {
         if index > 0 {
-            let y = ui.cursor().top();
-            ui.painter()
-                .hline(ui.min_rect().x_range(), y, Stroke::new(1.0, look.divider));
             ui.add_space(1.0);
         }
         let selected = choice["value"] == row["value"];
@@ -2756,12 +2734,6 @@ fn draw_inline_row(
                                     ui.spacing_mut().item_spacing.y = 0.0;
                                     for (position, (index, choice)) in choices.iter().enumerate() {
                                         if position > 0 {
-                                            let y = ui.cursor().top();
-                                            ui.painter().hline(
-                                                ui.min_rect().x_range(),
-                                                y,
-                                                Stroke::new(1.0, look.divider),
-                                            );
                                             ui.add_space(1.0);
                                         }
                                         let (rect, r) = ui.allocate_exact_size(
@@ -2923,7 +2895,7 @@ fn draw_inline_row(
                     if row["split"] == true {
                         toolkit::bars::hairline(ui);
                     }
-                    let shown = ui.horizontal_top(|ui| {
+                    ui.horizontal_top(|ui| {
                         ui.vertical(|ui| {
                             if row["split"] == true {
                                 ui.set_width(220.0);
@@ -2974,14 +2946,6 @@ fn draw_inline_row(
                             });
                         }
                     });
-                    if row["split"] == true {
-                        let rect = shown.response.rect;
-                        ui.painter().vline(
-                            rect.left() + 220.0 + ui.spacing().item_spacing.x * 2.0,
-                            rect.y_range(),
-                            ui.visuals().widgets.noninteractive.bg_stroke,
-                        );
-                    }
                 } else if text(row, "kind") == "buttons" {
                     ui.horizontal_wrapped(|ui| {
                         for (index, item) in array(&row["choices"]).enumerate() {
@@ -3288,9 +3252,6 @@ fn append_list(
             }
             for (position, (index, choice)) in choices.iter().enumerate() {
                 if position > 0 {
-                    let y = ui.cursor().top();
-                    ui.painter()
-                        .hline(ui.min_rect().x_range(), y, Stroke::new(1.0, look.divider));
                     ui.add_space(1.0);
                 }
                 let (rect, _) = ui.allocate_exact_size(
@@ -3512,9 +3473,6 @@ fn draw_ordered(
     let list = ui.add_enabled_ui(row["blocked"].is_null(), |ui| {
         for (index, item) in items.iter().enumerate() {
             if index > 0 {
-                let y = ui.cursor().top();
-                ui.painter()
-                    .hline(ui.min_rect().x_range(), y, Stroke::new(1.0, look.divider));
                 ui.add_space(1.0);
             }
             egui::Frame::NONE
@@ -4138,7 +4096,7 @@ mod look_tests {
             (
                 Mode::Light,
                 [
-                    "f2f2f2ff", "e4e4e4ff", "dadadaff", "36363640", "121212ff", "111111f2",
+                    "f2f2f2ff", "ecececff", "dadadaff", "36363640", "121212ff", "111111f2",
                     "070707ff",
                 ],
             ),
@@ -4219,7 +4177,7 @@ mod look_tests {
     fn preferences_use_served_chrome_colours() {
         let theme = with_text(Color32::BLACK);
         let mut overlay = theme.overlay().clone();
-        for slot in ["card", "field", "hover", "separator", "icon", "accent"] {
+        for slot in ["card", "field", "hover", "icon", "accent"] {
             overlay
                 .chrome
                 .insert(slot.into(), StyleColour(Color32::BLACK.to_array()));
@@ -4235,7 +4193,6 @@ mod look_tests {
         assert_eq!(look.button, p.field);
         assert_eq!(look.card_hover, p.hover);
         assert_eq!(look.button_hover, p.hover);
-        assert_eq!(look.divider, p.separator);
         assert_eq!(look.accent, p.accent);
     }
 }
@@ -4759,6 +4716,32 @@ mod search_input_tests {
         };
         let (a, b) = (luminance(b.blend(a)), luminance(b));
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn prefs_and_the_scenes_share_one_sidebar_in_every_scheme() {
+        for scheme in design::Scheme::REVISION_ONE {
+            for mode in design::Mode::ALL {
+                let theme = toolkit::Theme::for_context(design::DesignContext {
+                    scheme,
+                    mode,
+                    ..Default::default()
+                });
+                let look = Look::of(&theme, &Value::Null);
+                assert_eq!(
+                    look.sidebar,
+                    crate::appearance::sidebar_colour(&theme),
+                    "{scheme:?} {mode:?}"
+                );
+                let selected = toolkit::chrome::Chrome::for_theme(&theme)
+                    .palette
+                    .menu_highlight;
+                assert!(
+                    contrast(selected, look.sidebar) >= 1.19,
+                    "{scheme:?} {mode:?}"
+                );
+            }
+        }
     }
 
     #[test]
