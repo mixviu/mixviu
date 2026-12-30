@@ -76,7 +76,7 @@ fn intent($s,$a,$headers)
   if $a.id=="stream-composer" and $a.action!="submit" then $s.streams.draft=$a.value;return $s end
   -- The same rule as for workshop.streams.*: an agent that drives this window asks streamd itself.
   $caller=$agents.caller_session($headers)
-  if $caller!=nil then $s.streams.error="USE_AGENT: agent session "..$caller.." drove this window; it calls "..$streams.svc()..".* directly";return $s end
+  if $caller!=nil then $s.streams.error="USE_AGENT: agent session "..$caller.." drove this window; it calls "..$streams.svc()..".* directly";$s.streams.error_stream=nil;return $s end
   if $a.id=="stream-create" then
     if trim($s.streams.new_title)=="" then return $s end
     return $streams.act($s,"new",{title:trim($s.streams.new_title)})

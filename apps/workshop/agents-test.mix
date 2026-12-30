@@ -35,6 +35,8 @@ for $id in ["stream-create","stream-agent","stream-build","stream-close","stream
     check($out.streams.next_ticket==$t.streams.next_ticket+1 and $out.streams.error==nil,$id.." works for anybody else")
   end
 end
+$old=$t;$old.streams.error="UNPUSHED: 1";$old.streams.error_stream="s-gone"
+$out=$sui.intent($old,{id:"stream-send"},$agent);check($st.problem($out)==$out.streams.error,"and the refusal doesn't name the stream of an older one")
 check($sui.intent($t,{id:"stream-composer",action:"change",value:"typed"},$agent).streams.draft=="typed","an agent can fill in a field")
 $s.agents.nodes.local=$a.empty_node();$s.agents.nodes.local.available=true
 $s=$a.update_row($s,"local",$a.session_row({session:"same",agent:"codex",cwd:"/home/user/project",status:"running"},"local"))
