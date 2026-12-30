@@ -5,7 +5,7 @@
 $work=require("work.mix");$counter=require("counter.mix")
 fn svc() return "stream" end
 fn initial()
-  return {available:nil,error:nil,error_stream:nil,read_error:nil,rows:[],list_ticket:nil,list_again:false,selected:nil,events:[],seq:0,read_ticket:nil,status:nil,status_ticket:nil,read_again:false,next_ticket:0,new_title:"",draft:"",build_command:"cargo check",build_problem:nil}
+  return {available:nil,error:nil,error_stream:nil,error_ticket:0,acting_ticket:0,read_error:nil,rows:[],list_ticket:nil,list_again:false,selected:nil,events:[],seq:0,read_ticket:nil,status:nil,status_ticket:nil,read_again:false,next_ticket:0,new_title:"",draft:"",build_command:"cargo check",build_problem:nil}
 end
 -- Two reasons, kept apart: `error` is why an action was refused, and stays until
 -- the next action or another stream is chosen. `read_error` is why a list or read
@@ -21,8 +21,8 @@ fn problem($s)
   return if len($m)>0 then join($m," · ") else nil end
 end
 fn enqueue($s,$command,$body,$reply,$acting)
-  if $acting then $s.streams.error=nil end
   $s.streams.next_ticket=$s.streams.next_ticket+1;$ticket=$s.streams.next_ticket
+  if $acting then $s.streams.error=nil;$s.streams.error_stream=nil;$s.streams.error_ticket=0;$s.streams.acting_ticket=$ticket end
   $s=$work.enqueue($s,{owner:"streams",op:"stream",node:"@local",service:svc(),command:svc().."."..$command,body:$body,timeout:120,ticket:$ticket,reply:$reply,acting:$acting,lane:"streams"})
   return {state:$s,ticket:$ticket}
 end
@@ -88,9 +88,13 @@ fn received($s,$task,$d)
   if $task.acting then
     if $transport!=nil then $data={error_code:"UNAVAILABLE",message:$transport};$code=10 end
     -- A success clears nothing: starting the action did, and an older one may have been refused since.
-    if $code!=0 then $s.streams.error=($data.error_code ?? "")..": "..($data.message ?? to_string($body));$s.streams.error_stream=($task.body ?? {}).stream end
+    -- Replies can come in any order: an older one never replaces the reason of a newer action.
+    if $code!=0 and $task.ticket>=$s.streams.error_ticket then
+      $s.streams.error=($data.error_code ?? "")..": "..($data.message ?? to_string($body));$s.streams.error_stream=($task.body ?? {}).stream;$s.streams.error_ticket=$task.ticket
+    end
     $work.answer($task.reply,$code,$data)
-    if $code==0 and $task.command==svc()..".new" and type($data.stream)=="string" then
+    -- The new stream is chosen only if nothing was started after it.
+    if $code==0 and $task.command==svc()..".new" and type($data.stream)=="string" and $task.ticket>=$s.streams.acting_ticket then
       if not contains($s.expanded,"streams") then $s.expanded=push($s.expanded,"streams") end
       $s.row_key="stream:"..$data.stream;$s.streams.new_title="";$s=pick($s,$data.stream)
     end
