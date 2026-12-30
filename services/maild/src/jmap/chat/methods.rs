@@ -676,14 +676,14 @@ async fn lookup(
         }
         result => result?,
     };
-    if !admitted_addresses(
+    if !address_access(
         domains,
         &sender,
         from.as_deref(),
         address,
         peer.as_ref().map(|p| &p.mailbox),
     )
-    .await?
+    .await?.is_some_and(ChatAccess::is_open)
     {
         tokio::time::sleep_until(deadline).await;
         return Ok(json!({"available":false,"chatId":null}));

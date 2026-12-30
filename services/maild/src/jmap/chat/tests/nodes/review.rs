@@ -92,6 +92,29 @@ async fn policy_repairs_without_new_lines() -> Result<()> {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "two loopback brokers"]
+async fn chat_off_is_unavailable_to_a_peer_without_the_local_hint() -> Result<()> {
+    let (a, b, _root) = pair().await?;
+    let id = a.send("a", &start(B, "first")).await?["chatId"].clone();
+    b.db().execute("UPDATE accounts SET chat=0 WHERE email=?1", [B])?;
+    let lookup = a.api("a", "Chat/lookup", json!({"to":B})).await?;
+    let unknown = a.api("a", "Chat/lookup", json!({"to":"nobody@beta.example.com"})).await?;
+    assert_eq!(lookup, unknown);
+    assert_eq!(lookup["available"], false);
+    let refused = say(&id, "off");
+    let stopped = a.send("a", &refused).await?;
+    assert_eq!(stopped["state"], "failed");
+    assert_eq!(stopped["reason"]["code"], "unavailable");
+    assert!(stopped["reason"]["hint"].is_null());
+    b.db().execute("UPDATE accounts SET chat=1 WHERE email=?1", [B])?;
+    a.send("a", &say(&id, "back on")).await?;
+    let lines = b.lines("b", &id).await?;
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[1]["text"], "back on");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "two loopback brokers"]
 async fn locked_sender_does_not_block_another_sender() -> Result<()> {
     let (a, b, _root) = pair().await?;
     let id = a.send("a", &start(B, "first")).await?["chatId"].clone();

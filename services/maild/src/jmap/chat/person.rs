@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::{
-    Chat, Db, Member, PairAddresses, Refusal, Result, SqliteMailStore, admitted_for_groups, anyhow,
-    domain, group, group_domain, member,
+    Chat, ChatAccess, Db, Member, PairAddresses, Refusal, Result, SqliteMailStore, anyhow,
+    domain, group, group_domain, member, pair_access,
 };
 use crate::props::aliases;
 
@@ -121,28 +121,28 @@ pub(super) async fn owns_address(
     }
 }
 
-pub(super) async fn admitted_addresses(
+pub(super) async fn address_access(
     runtime: &::props::Runtime,
     sender: &Member,
     from: Option<&str>,
     to: &str,
     peer: Option<&Member>,
-) -> Result<bool> {
+) -> Result<Option<ChatAccess>> {
     let own = group_domain(domain(&sender.address));
     let other = group_domain(domain(to));
     let (own_group, other_group) = tokio::join!(group(runtime, &own), group(runtime, &other));
     let (own_group, other_group) = (own_group?, other_group?);
-    let admitted = admitted_for_groups(sender, to, peer, &own_group, &other_group)?;
-    let Some(peer) = peer.filter(|_| admitted) else {
-        return Ok(false);
+    let access = pair_access(sender, to, peer, &own_group, &other_group)?;
+    let Some(peer) = peer.filter(|_| access.is_some()) else {
+        return Ok(None);
     };
     for name in [from.map(domain).unwrap_or(&own), domain(&peer.address)] {
         let name = group_domain(name);
         if name != own && name != other && group(runtime, &name).await? != own_group {
-            return Ok(false);
+            return Ok(None);
         }
     }
-    Ok(true)
+    Ok(access)
 }
 
 pub(super) fn check_binding(

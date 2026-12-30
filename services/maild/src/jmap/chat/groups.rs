@@ -190,16 +190,14 @@ fn check_set(policy: &Policy, db: &Connection, people: &[Person]) -> Result<()> 
     }
     for (i, a) in members.iter().enumerate() {
         for (j, b) in members.iter().enumerate() {
-            if i != j
-                && !admitted_for_groups(
+            if i != j {
+                require_recipient(pair_access(
                     a,
                     &b.address,
                     Some(b),
                     policy.get(&a.address)?,
                     policy.get(&b.address)?,
-                )?
-            {
-                return Err(Refusal::Recipient.into());
+                )?)?;
             }
         }
     }

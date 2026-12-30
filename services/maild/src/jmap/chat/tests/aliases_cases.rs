@@ -73,6 +73,23 @@ async fn chat_off_hides_mailbox_and_alias_and_refuses_lines_and_groups() {
 }
 
 #[tokio::test]
+async fn chat_off_explains_the_refusal_only_within_the_local_chat_group() {
+    let f = Fixture::new().await;
+    both_aliases(&f).await;
+    f.set_chat(f.bob, false);
+    for address in [BOB, BOB_ALIAS] {
+        let refusal = f.refuse(f.alice, start(address, "off")).await;
+        assert_eq!(refusal["type"], "forbiddenToSend");
+        assert_eq!(refusal["reason"], json!({
+            "code":"chatDisabled", "hint":"Use email to reach this mailbox."
+        }));
+    }
+    f.set_group("example.net", "separate").await.unwrap();
+    let unavailable = f.refuse(f.alice, start("unknown@example.net", "off")).await;
+    assert_eq!(f.refuse(f.alice, start(BOB_ALIAS, "off")).await, unavailable);
+}
+
+#[tokio::test]
 async fn chat_alias_store_fault_is_retriable_and_files_nothing() {
     let mut f = Fixture::new().await;
     f.domains = Arc::new(Runtime::new(

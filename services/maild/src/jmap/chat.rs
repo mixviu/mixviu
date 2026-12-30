@@ -34,7 +34,7 @@ pub(super) use methods::{call, mixed_query, people};
 mod person;
 mod replay;
 use person::{
-    AliasUnavailable, address_spellings, admitted_addresses, check_binding, from_address,
+    AliasUnavailable, address_access, address_spellings, check_binding, from_address,
     owns_address, person, refresh_members,
 };
 
@@ -188,15 +188,32 @@ fn admitted_for_groups(
     own_group: &str,
     peer_group: &str,
 ) -> Result<bool> {
+    Ok(pair_access(sender, address, peer, own_group, peer_group)?.is_some_and(ChatAccess::is_open))
+}
+
+fn pair_access(
+    sender: &Member,
+    address: &str,
+    peer: Option<&Member>,
+    own_group: &str,
+    peer_group: &str,
+) -> Result<Option<ChatAccess>> {
     let allowed = crate::submission_guard::recipients_allowed(
         sender.allowed.as_deref(),
         &[address.to_owned()],
     )?;
-    Ok(sender.access.is_open()
-        && !own_group.is_empty()
-        && own_group == peer_group
-        && allowed
-        && peer.is_some_and(|peer| sender.account != peer.account && peer.access.is_open()))
+    Ok(peer
+        .filter(|peer| sender.access.is_open() && !own_group.is_empty() && own_group == peer_group
+            && allowed && sender.account != peer.account)
+        .map(|peer| peer.access))
+}
+
+fn require_recipient(access: Option<ChatAccess>) -> Result<()> {
+    match access {
+        Some(ChatAccess::Open) => Ok(()),
+        Some(ChatAccess::Off) => Err(Refusal::ChatDisabled.into()),
+        _ => Err(Refusal::Recipient.into()),
+    }
 }
 
 fn send_lane(account: i32) -> std::sync::MutexGuard<'static, ()> {
@@ -242,11 +259,16 @@ fn refused(err: anyhow::Error) -> Refused {
         reason: match err.downcast_ref::<Refusal>() {
             Some(Refusal::Peer(code, node)) => Some(serde_json::json!({"code":code,"node":node})),
             Some(Refusal::RemoteFiles) => Some(serde_json::json!({"code":"remoteFiles"})),
+            Some(Refusal::ChatDisabled) => Some(chat_disabled_reason()),
             _ => None,
         },
         error: classify(err),
         properties: files.then_some(["files"]),
     }
+}
+
+fn chat_disabled_reason() -> Value {
+    serde_json::json!({"code":"chatDisabled","hint":"Use email to reach this mailbox."})
 }
 
 fn classify(err: anyhow::Error) -> SetError {
@@ -275,7 +297,7 @@ fn classify(err: anyhow::Error) -> SetError {
         };
     };
     let kind = match refusal {
-        Refusal::Recipient => "forbiddenToSend",
+        Refusal::Recipient | Refusal::ChatDisabled => "forbiddenToSend",
         Refusal::OverQuota => "overQuota",
         Refusal::Rate => "tooManyRequests",
         _ => "invalidProperties",
@@ -334,7 +356,7 @@ pub(super) async fn create(
     match sent.await {
         Ok(line) => serde_json::to_value(line).map_err(|err| refused(err.into())),
         Err(err) => {
-            if matches!(err.downcast_ref::<Refusal>(), Some(Refusal::Recipient)) {
+            if matches!(err.downcast_ref::<Refusal>(), Some(Refusal::Recipient | Refusal::ChatDisabled)) {
                 // Make a refused address's lookup and policy costs unobservable
                 // in the normal request path, including in a batch of creates.
                 tokio::time::sleep_until(deadline).await;
@@ -514,9 +536,7 @@ async fn send(
             )
         }
     };
-    if !admitted_addresses(domains, &sender, from.as_deref(), &to, peer.as_ref()).await? {
-        return Err(Refusal::Recipient.into());
-    }
+    require_recipient(address_access(domains, &sender, from.as_deref(), &to, peer.as_ref()).await?)?;
     let peer = peer.ok_or(Refusal::Recipient)?;
     let addresses = PairAddresses {
         mine: from,
@@ -551,10 +571,7 @@ async fn send(
         let (sender, peer) = refresh_members(db, sender, peer).await?;
         let addresses = &outgoing.addresses;
         let to = addresses.theirs.as_deref().unwrap_or(&peer.address);
-        if !admitted_addresses(domains, &sender, addresses.mine.as_deref(), to, Some(&peer)).await?
-        {
-            return Err(Refusal::Recipient.into());
-        }
+        require_recipient(address_access(domains, &sender, addresses.mine.as_deref(), to, Some(&peer)).await?)?;
         verify_addresses(db, domains, &sender, &peer, addresses).await?;
         (outgoing.sender, outgoing.peer) = (sender, peer);
     }
