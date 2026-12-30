@@ -377,6 +377,8 @@ impl Fixture {
         }
         child.roundtrip();
         assert_eq!(child.state.keyboard_focus.as_ref(), Some(&child.surface));
+        assert_eq!(self.app_row(name).unwrap()["activated"], true);
+        assert_eq!(self.row("a")["activated"], false);
         let prior = child.state.keys;
         self.type_key();
         child.roundtrip();
@@ -392,6 +394,7 @@ map_test!(placement_focus_32_launch_token, {
     let control = f.b.another_window("launch.control");
     f.check_map(control, "launch.control", false);
     f.assert_focus("a");
+    f.pump_for(3100); // A slow launch can outlive the three-second mint window.
     f.launch_map("launch.granted", token, true);
 });
 
@@ -557,7 +560,7 @@ map_test!(placement_focus_36_not_visible, {
 
 map_test!(placement_focus_37_agent_and_follow_off, {
     let mut f = Fixture::new("launch-seats", true, 30, "titlebar");
-    let (reporter, _, _) = f.launch_panel(KeyboardInteractivity::None);
+    let (reporter, layer, role) = f.launch_panel(KeyboardInteractivity::None);
     f.motion("agent", "a", 50, 80);
     f.click("agent");
     let agent = f.keyboard("agent");
@@ -568,10 +571,16 @@ map_test!(placement_focus_37_agent_and_follow_off, {
 
     Fixture::write(&f.bus, false, 30, "titlebar");
     f.wait_policy(false, 30, "titlebar");
+    role.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+    layer.commit();
+    f.a.roundtrip();
+    f.bottom_press();
+    assert_eq!(f.a.state.keyboard_focus.as_ref(), Some(&layer));
     let control = f.b.another_window("launch.off-control");
     f.check_map(control, "launch.off-control", true);
     f.focus("a", true);
     f.bottom_press();
+    assert_eq!(f.a.state.keyboard_focus.as_ref(), Some(&layer));
     f.launch_map("launch.off", reporter.mint(), true);
     assert_eq!(f.keyboard("agent"), agent);
 });

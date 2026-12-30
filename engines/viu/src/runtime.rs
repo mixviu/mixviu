@@ -3053,7 +3053,11 @@ async fn worker_connected(
                 let args=serde_json::from_str::<Value>(&command.body).unwrap_or_else(|_|command.args.clone());
                 if SceneCommand::parse(&service, &command.command) == Some(SceneCommand::LaunchToken) {
                     if command.id.is_some() {
-                        let identity = launch_events.take(&command, &args, Instant::now());
+                        let identity = if generation == Some(command.generation) {
+                            launch_events.take(&command, &args, Instant::now())
+                        } else {
+                            Err(launch_refused("STALE_CONNECTION", "Ask from the current Bus connection."))
+                        };
                         let client = client.clone();
                         let comp = comp.clone();
                         tokio::spawn(async move {

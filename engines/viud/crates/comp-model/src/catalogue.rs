@@ -322,7 +322,7 @@ mod tests {
             counts,
             std::collections::BTreeMap::from([
                 ("read", 20),
-                ("window", 36),
+                ("window", 37),
                 ("input", 7),
                 ("capture", 4),
                 ("debug", 1)
@@ -332,12 +332,12 @@ mod tests {
     }
 
     #[test]
-    fn the_surface_is_68_commands_and_14_base_topics() {
-        assert_eq!(DIRECT_COMMANDS.len(), 29);
+    fn the_surface_is_69_commands_and_14_base_topics() {
+        assert_eq!(DIRECT_COMMANDS.len(), 30);
         assert_eq!(WINDOW_COMMANDS.len(), 33);
         assert_eq!(INPUT_COMMANDS.len(), 6);
         let commands = all_commands().collect::<std::collections::BTreeSet<_>>();
-        assert_eq!(commands.len(), 68, "no command is in two families");
+        assert_eq!(commands.len(), 69, "no command is in two families");
         assert!(commands.iter().all(|command| command.starts_with("comp.")));
         assert!(
             READ_COMMANDS
