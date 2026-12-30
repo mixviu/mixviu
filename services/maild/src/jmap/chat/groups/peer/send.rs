@@ -497,8 +497,6 @@ impl Home {
         } else if node.is_none() {
             // The setting names another mail suffix, not another neighbour.
             Some(("later", "later"))
-        } else if sender.as_ref().is_some_and(|s| s.access == ChatAccess::Off) {
-            Some(("dropped", "unavailable"))
         } else if sender.as_ref().is_some_and(|s| !s.access.is_open()) {
             Some(("later", "locked"))
         } else if !self.policy(&actor.email, key)?
