@@ -121,7 +121,7 @@ pub fn down(_loop: &mut Loop, id: i32, world: Point<f64, Logical>, time: u32) {
         && !touch.is_grabbed()
         && let Some((surface, _)) = touch.current_focus(slot(id))
     {
-        world::comp::panels::note_input(&mut _loop.inner.comp, &surface, serial);
+        world::comp::panels::note_press(&mut _loop.inner.comp, &surface, serial);
     }
 }
 

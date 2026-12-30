@@ -2151,6 +2151,7 @@ fn drive_popups_inner($s)
   if $p.held != true or $p.hold_owner != $s.me or $p.page != $e.page or not deep_eq($s.holds[$e.edge].anchor, $s.open_anchor) then
     $s = hold_command($s, $e.edge, true, $e.page, $s.open_anchor)
     $s.holds[$e.edge] = {name:$s.open,anchor:$s.open_anchor}
+    $s.open_autofocus = false
     $p = $s.panels[$e.edge]
   end
   if $p.visible and $p.held then $s.scenes[$s.open].pending = false end
@@ -2161,6 +2162,7 @@ fn hold_command($s, $edge, $held, $page, $anchor = nil)
   $args = {edge:$edge,owner:$s.me,held:$held}
   if $page != nil then $args.page = $page end
   if $anchor != nil then $args.anchor = $anchor end
+  if $held and $s.open_autofocus == true then $args.autofocus = true end
   if $s.panel_output != nil then $args.output = $s.panel_output end
   $r = $s.io.rpc($s.host, "shell.panel.hold", $args)
   if type($r) != "map" then fail("SCENES_SNAPSHOT", "missing hold receipt", {}) end
@@ -4182,6 +4184,7 @@ fn request_inner($s, $command, $args)
       if $opening then
         $s.open = $name
         $s.open_anchor = $args.anchor
+        $s.open_autofocus = $args.autofocus == true
         $s.scenes[$name].pending = true
       elif $s.open == $name then
         $s.open = nil

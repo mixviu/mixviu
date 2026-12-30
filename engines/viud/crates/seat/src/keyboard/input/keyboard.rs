@@ -468,7 +468,11 @@ fn input_event<I: InputBackend>(
             && !_loop.state.seat.seat.input_method().keyboard_grabbed()
             && let Some(surface) = keyboard.current_focus()
         {
-            world::comp::panels::note_input(&mut _loop.inner.comp, &surface, serial);
+            if key_state == KeyState::Pressed {
+                world::comp::panels::note_press(&mut _loop.inner.comp, &surface, serial);
+            } else {
+                world::comp::panels::note_input(&mut _loop.inner.comp, &surface, serial);
+            }
         }
         keyboard.input_forward(
             &mut _loop.state,

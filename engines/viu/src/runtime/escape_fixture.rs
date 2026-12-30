@@ -146,20 +146,24 @@ impl Bar {
     }
 
     pub(crate) fn hold(&mut self, output: &str, edge: &str, page: &str, held: bool) {
+        self.hold_with_autofocus(output, edge, page, held, false);
+    }
+
+    fn hold_with_autofocus(&mut self, output: &str, edge: &str, page: &str, held: bool, autofocus: bool) {
         let command = bus::IncomingCommand {
             generation: 0,
-            from: "scenes".into(),
+            from: mode::loader_service(),
             command: "shell.panel.hold".into(),
             id: None,
             args: json!({}),
             body: "{}".into(),
-            headers: BTreeMap::new(),
+            headers: BTreeMap::from([("broker_origin".into(), "local".into())]),
         };
         let (rc, reply) = dispatch_inner(
             &mut self.program.state.lock().unwrap(),
             "shell",
             &command,
-            &json!({"output":output,"edge":edge,"owner":"scenes","held":held,"page":page}),
+            &json!({"output":output,"edge":edge,"owner":"scenes","held":held,"page":page,"autofocus":autofocus}),
         );
         assert_eq!(rc, 0, "{reply}");
     }
@@ -219,5 +223,52 @@ impl Bar {
             .unwrap()
             .panel(output, edge)
             .snapshot()
+    }
+}
+
+#[test]
+fn launcher_autofocus_waits_for_reveal_and_grant() {
+    // A physical button activation and keyboard activation carry the same
+    // directed reveal hint. A hover-driven hold has no such hint.
+    for (activation, grants) in [("press", true), ("key", true), ("hover", false), ("refused", false)] {
+        let mut bar = Bar::with_calendar(PanelInput::Hide, "left", "test", "right");
+        bar.info.width = 440;
+        bar.info.height = 864;
+        bar.hold_with_autofocus("o_test", "left", "scene-launcher", true, activation != "hover");
+        assert!(bar.snapshot("left").visible_fraction < 1.0);
+        bar.program.presentation(&bar.ctx, &bar.info);
+        assert!(matches!(bar.receive.try_recv(), Ok(Outgoing::Register(..))));
+        assert!(bar.receive.try_recv().is_err(), "{activation} requested before settling");
+
+        bar.program.state.lock().unwrap().started -= Duration::from_secs(1);
+        bar.program.presentation(&bar.ctx, &bar.info);
+        if activation != "hover" {
+            let Ok(Outgoing::PanelKeyboard(key, Some(ticket))) = bar.receive.try_recv() else {
+                panic!("{activation} did not request focus after settling");
+            };
+            assert_eq!(key, ("test".into(), "left".into()));
+            assert!(!bar.ctx.memory(|memory| memory.has_focus(view::field_id("search"))));
+            finish_panel_autofocus(&mut bar.program.state.lock().unwrap(), key, ticket, grants);
+        }
+        bar.program.presentation(&bar.ctx, &bar.info);
+        assert!(bar.receive.try_recv().is_err(), "{activation} generated an extra request");
+        bar.draw(Vec::new());
+        assert_eq!(bar.ctx.memory(|memory| memory.has_focus(view::field_id("search"))), grants);
+        if !grants {
+            let pos = bar.program.views["test"].1.layout().nodes["search"].center();
+            for pressed in [true, false] {
+                bar.draw(vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton {
+                    pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+                }]);
+            }
+        }
+        let events = bar.draw(vec![egui::Event::Text("a".into())]);
+        assert!(events.iter().any(|(_, command, body)| command == "filter" && body["value"] == "a"), "{activation}: {events:?}");
+
+        bar.hold("o_test", "left", "scene-launcher", false);
+        bar.program.presentation(&bar.ctx, &bar.info);
+        assert!(matches!(bar.receive.try_recv(), Ok(Outgoing::PanelKeyboard(_, None))));
+        bar.program.presentation(&bar.ctx, &bar.info);
+        assert!(bar.receive.try_recv().is_err());
     }
 }

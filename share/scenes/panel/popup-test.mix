@@ -32,7 +32,7 @@ fn fake_call($target, $command, $args)
   $calls.open = $command == "scenes.open" ? true : not $calls.open
   return {ok:true,value:{open:$calls.open}}
 end
-$r = {call:fn($t,$c,$a)=fake_call($t,$c,$a), event_args:fn($e)=$e}
+$r = {call:fn($t,$c,$a)=fake_call($t,$c,$a), event_args:fn($e)=$e, scene_input:fn($c,$e)=$e.source}
 fn loader_error($out) = $out.code
 fn schedule() end
 ' .. $toggle .. $apply .. '
@@ -41,12 +41,14 @@ for $missing in [false,true]
   $calls.missing=$missing
   $calls.installed=false
   $calls.open=false
-  $out=toggle_popup("launcher", {output:"o_example"})
+  $out=toggle_popup("launcher", {output:"o_example",kind:"click",source:"physical"})
   check($out.ok and $state.open.launcher)
   check($calls.rows[0].command=="scenes.toggle" and $calls.rows[0].args.name=="launcher")
+  check($calls.rows[0].args.autofocus == true and $calls.rows[len($calls.rows)-1].args.autofocus == true)
   if $missing then check(deep_eq($calls.rows[1].args,{template:"launcher",name:"launcher",enable:true})) end
   $out=toggle_popup("launcher", {})
   check($out.ok and not $calls.open)
+  check($calls.rows[len($calls.rows)-1].args.autofocus == nil)
 end
 print("PASS Settings toggles quoin-settings; first click installs template settings")
 print("PASS launcher logos toggle the same left panel, including first install")

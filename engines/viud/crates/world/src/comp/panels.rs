@@ -71,7 +71,9 @@ pub struct Panels {
     /// Authenticated releases awaiting an unguarded return to panel focus.
     pub released_returns: BTreeSet<SurfaceId>,
     pub ended_return: Option<(SurfaceId, Option<SurfaceId>)>,
-    pub input_authority: BTreeMap<SurfaceId, (u64, Serial)>,
+    pub input_authority: BTreeMap<SurfaceId, InputAuthority>,
+    /// An opened layer and the layer that supplied its press.
+    pub sibling_grants: BTreeMap<SurfaceId, SurfaceId>,
     /// Latest delivered input, including ordinary typing without a focus change.
     pub latest_input: Option<(Option<ObjectId>, Serial)>,
     /// Entry is tentative until the first delivery; nested entries cannot reset it.
@@ -99,6 +101,19 @@ pub struct Panels {
 }
 
 type RoutedInput = (Option<ObjectId>, Serial);
+
+#[derive(Debug)]
+pub struct InputAuthority {
+    generation: u64,
+    serial: Serial,
+    press: Option<Serial>,
+}
+
+impl InputAuthority {
+    fn new(generation: u64, serial: Serial) -> Self {
+        Self { generation, serial, press: None }
+    }
+}
 
 #[derive(Debug, Default)]
 struct CornerInput {
@@ -227,13 +242,21 @@ fn same_target_delivery_cannot_revive_a_corner_click_after_input_elsewhere() {
 
 /// Authority and returns are bound to the registry's current layer generation.
 pub fn note_input(comp: &mut super::CompState, surface: &WlSurface, serial: Serial) {
+    note_panel_input(comp, surface, serial, false);
+}
+
+/// Confirm an ungrabbed button/key press or touch down delivered to a layer.
+pub fn note_press(comp: &mut super::CompState, surface: &WlSurface, serial: Serial) {
+    note_panel_input(comp, surface, serial, true);
+}
+
+fn note_panel_input(comp: &mut super::CompState, surface: &WlSurface, serial: Serial, press: bool) {
     note_delivery(comp, surface, serial);
-    if matches!(
-        input::kind(),
-        None | Some(input::Kind::Revoke | input::Kind::Repair)
-    ) {
+    let Some(kind @ (input::Kind::Motion | input::Kind::Deliberate | input::Kind::Operator)) =
+        input::kind()
+    else {
         return;
-    }
+    };
     if let Some(id) = comp.id_for_surface(surface)
         && let Some(record) = comp.registry.get(id)
         && record.mapped()
@@ -243,9 +266,14 @@ pub fn note_input(comp: &mut super::CompState, surface: &WlSurface, serial: Seri
             .panels
             .input_authority
             .entry(id)
-            .or_insert((record.generation(), serial));
-        if saved.0 != record.generation() || serial > saved.1 {
-            *saved = (record.generation(), serial);
+            .or_insert_with(|| InputAuthority::new(record.generation(), serial));
+        if saved.generation != record.generation() {
+            *saved = InputAuthority::new(record.generation(), serial);
+        } else if serial > saved.serial {
+            saved.serial = serial;
+        }
+        if press && kind != input::Kind::Motion && newer(serial, saved.press) {
+            saved.press = Some(serial);
         }
     }
     // Delivery can collapse before this call inserts its grant at the same serial.
@@ -263,13 +291,13 @@ pub fn note_delivery(comp: &mut super::CompState, surface: &WlSurface, serial: S
     if let Some((recipient, barrier)) = input::preceding()
         && recipient.as_ref() != Some(&surface.id())
         && let Some(id) = comp.id_for_surface(surface)
-        && comp
-            .panels
-            .input_authority
-            .get(&id)
-            .is_some_and(|(_, own)| barrier > *own)
+        && let Some(authority) = comp.panels.input_authority.get_mut(&id)
     {
-        comp.panels.input_authority.remove(&id);
+        if barrier > authority.serial {
+            comp.panels.input_authority.remove(&id);
+        } else if authority.press.is_some_and(|press| barrier > press) {
+            authority.press = None;
+        }
     }
     note_corner_delivery(comp, surface, serial);
     note_latest(&mut comp.panels, Some(surface.id()), serial);
@@ -318,7 +346,10 @@ pub fn note_protocol_input(comp: &mut super::CompState, serial: Serial) {
     // genuine newer deliberate input still wins, including across wrap.
     comp.panels
         .input_authority
-        .retain(|_, (_, authority)| *authority > serial);
+        .retain(|_, authority| {
+            authority.press = authority.press.filter(|press| *press > serial);
+            authority.serial > serial
+        });
     let protocol = &mut comp.panels.corner_input.protocol;
     if newer(serial, *protocol) {
         *protocol = Some(serial);
@@ -332,7 +363,7 @@ fn protocol_revocation_survives_a_cleanup_scope() {
     let authority = smithay::utils::SERIAL_COUNTER.next_serial();
     comp.panels
         .input_authority
-        .insert(SurfaceId(1), (1, authority));
+        .insert(SurfaceId(1), InputAuthority::new(1, authority));
     let _cleanup = input::Scope::repair();
     let injected = smithay::utils::SERIAL_COUNTER.next_serial();
     note_protocol_input(&mut comp, injected);
@@ -352,10 +383,10 @@ fn late_protocol_revocation_cannot_be_hidden_by_motion() {
     let mut comp = super::CompState::default();
     comp.panels
         .input_authority
-        .insert(SurfaceId(1), (1, Serial::from(u32::MAX)));
+        .insert(SurfaceId(1), InputAuthority::new(1, Serial::from(u32::MAX)));
     comp.panels
         .input_authority
-        .insert(SurfaceId(2), (1, Serial::from(2)));
+        .insert(SurfaceId(2), InputAuthority::new(1, Serial::from(2)));
     note_routed_input(&mut comp, Serial::from(3));
     note_protocol_input(&mut comp, Serial::from(1));
     assert!(
@@ -402,7 +433,10 @@ fn purge_collapsed_authority(panels: &mut Panels, serial: Serial) {
     {
         panels
             .input_authority
-            .retain(|_, (_, authority)| *authority != serial);
+            .retain(|_, authority| {
+                authority.press = authority.press.filter(|press| *press != serial);
+                authority.serial != serial
+            });
     }
 }
 
@@ -449,6 +483,21 @@ pub fn input_is_current(
     comp: &super::CompState,
     focus: Option<Serial>,
 ) -> bool {
+    current_input(surface, comp).is_some_and(|input| newer(input.serial, focus))
+}
+
+pub fn sibling_press_is_current(
+    surface: &WlSurface,
+    comp: &super::CompState,
+    focus: Option<Serial>,
+    focused: bool,
+) -> bool {
+    current_input(surface, comp)
+        .and_then(|input| input.press)
+        .is_some_and(|press| newer(press, focus) || (focused && focus == Some(press)))
+}
+
+fn current_input<'a>(surface: &WlSurface, comp: &'a super::CompState) -> Option<&'a InputAuthority> {
     use smithay::reexports::wayland_server::Resource;
     let elsewhere = comp
         .panels
@@ -459,10 +508,30 @@ pub fn input_is_current(
     comp.id_for_surface(surface)
         .and_then(|id| {
             let record = comp.registry.get(id)?;
-            let (generation, input) = comp.panels.input_authority.get(&id)?;
-            (record.mapped() && record.generation() == *generation).then_some(*input)
+            let input = comp.panels.input_authority.get(&id)?;
+            (record.mapped() && record.generation() == input.generation).then_some(input)
         })
-        .is_some_and(|input| newer(input, focus) && newer(input, elsewhere))
+        .filter(|input| newer(input.serial, elsewhere))
+}
+
+/// A second press on the opening layer can move focus there before the close.
+/// Return through that layer only while it still holds that press and focus.
+pub fn sibling_close_source(comp: &super::CompState, opened: SurfaceId) -> Option<SurfaceId> {
+    use dispatcher::wire::trait_::surface_event::SurfaceHandle;
+    let source = *comp.panels.sibling_grants.get(&opened)?;
+    let record = comp.registry.get(source)?;
+    let SurfaceHandle::Wl(object) = record.handle() else {
+        return None;
+    };
+    let input = comp.panels.input_authority.get(&source)?;
+    let (recipient, _) = comp.panels.latest_input.as_ref()?;
+    (comp.focused() == Some(source)
+        && comp.panels.last_focus_change == Some((Some(source.0), Some(opened.0)))
+        && record.mapped()
+        && record.generation() == input.generation
+        && input.press.is_some()
+        && recipient.as_ref() == Some(object))
+    .then_some(source)
 }
 
 fn newer(input: Serial, barrier: Option<Serial>) -> bool {

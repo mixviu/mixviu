@@ -71,65 +71,215 @@ fn hover_panel(bus: &Bus, bottom: bool) {
     }
 }
 
+const BOTTOM_REPORT: &str = r#"{"output":"headless-0","edge":"bottom","surface":"viu-panel-bottom","mode":"docked"}"#;
+const LEFT_REPORT: &str = r#"{"output":"headless-0","edge":"left","surface":"viu-panel-left","mode":"hidden"}"#;
+const LEFT_ACQUIRE: &str = r#"{"output":"headless-0","edge":"left","surface":"viu-panel-left","acquire":true}"#;
+
+struct SiblingFocus {
+    bus: Bus,
+    process: process::Process,
+    prior: Pattern,
+    bottom: Pattern,
+    button: wayland_client::protocol::wl_surface::WlSurface,
+}
+
+impl SiblingFocus {
+    fn new() -> Self {
+        assert!(inactive_fixture_available());
+        let bus = Bus::start("panel-sibling-focus");
+        let mut process = process::spawn_transitions("panel-sibling-focus", &bus.url);
+        let mut prior = Pattern::named(connect(&mut process), "focus-prior", false);
+        prior.wait_callback(0);
+        let mut bottom = Pattern::named(connect(&mut process), "focus-bottom", false);
+        let (button, role) = bottom.layer("viu-panel-bottom", Layer::Top, 0xff213243);
+        role.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+        button.commit();
+        bottom.roundtrip();
+        bus.ready();
+        activate_panel_fixture(&process);
+        hover_panel(&bus, true);
+        let window = bus.window_for("focus-prior", &mut [&mut prior, &mut bottom]);
+        bus.call("comp.window.focus", place_args(&window, json!({"raise":false})));
+        pump_patterns(&mut [&mut prior, &mut bottom]);
+        assert_eq!(prior.state.keyboard_focus.as_ref(), Some(&prior.surface));
+        Self { bus, process, prior, bottom, button }
+    }
+
+    fn press(&mut self) {
+        self.bottom.roundtrip();
+        assert_eq!(self.bottom.state.pointer_focus.as_ref(), Some(&self.button));
+        let buttons = self.bottom.state.pointer_buttons;
+        self.bus.call(
+            "comp.input.pointer.button",
+            json!({"seat":"human","button":"left","action":"click"}),
+        );
+        self.bottom.roundtrip();
+        assert!(self.bottom.state.pointer_buttons > buttons);
+        assert_eq!(self.bottom.state.keyboard_focus.as_ref(), Some(&self.button));
+    }
+
+    fn map_left(&mut self) -> TestClient {
+        use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Anchor;
+        let mut left = TestClient::new(connect(&mut self.process));
+        roundtrip(&mut left);
+        left.bind_globals();
+        left.bind_keyboards();
+        let search = left.create_surface();
+        let role = left.layer(&search, "viu-panel-left");
+        role.set_anchor(Anchor::Top | Anchor::Bottom | Anchor::Left);
+        role.set_size(40, 0);
+        role.set_exclusive_zone(-1);
+        role.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+        left.commit(&search);
+        pump(&mut left, |left| !left.state.layer_configures.is_empty());
+        left.attach(&search, 40, 720);
+        roundtrip(&mut left);
+        left
+    }
+
+    fn report_bottom(&self, reporter: &Reporter) {
+        reporter.call(&self.bus, "comp.panel.mode", serde_json::from_str(BOTTOM_REPORT).unwrap(), 0);
+    }
+
+    fn report_left(&self, reporter: &Reporter) {
+        reporter.call(&self.bus, "comp.panel.mode", serde_json::from_str(LEFT_REPORT).unwrap(), 0);
+    }
+
+    fn acquire(&self, reporter: &Reporter, rc: i32) {
+        let reply = reporter.call(&self.bus, "comp.panel.focus", serde_json::from_str(LEFT_ACQUIRE).unwrap(), rc);
+        if rc == 10 {
+            assert_eq!(reply["body"]["error"], "panel_input_superseded", "{reply}");
+        }
+    }
+}
+
 #[test]
 #[ignore = "requires the native compositor and private Bus fixtures"]
 fn press_on_sibling_layer_grants_the_opened_edge() {
-    assert!(inactive_fixture_available());
-    let bus = Bus::start("panel-sibling-focus");
-    let mut process = process::spawn_transitions("panel-sibling-focus", &bus.url);
-    let mut prior = Pattern::named(connect(&mut process), "focus-prior", false);
-    prior.wait_callback(0);
-    let mut bottom = Pattern::named(connect(&mut process), "focus-bottom", false);
-    let (button, role) = bottom.layer("viu-panel-bottom", Layer::Top, 0xff213243);
-    role.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
-    button.commit();
-    bottom.roundtrip();
-    bus.ready();
-    activate_panel_fixture(&process);
-    let reporter = Reporter::named(&bus, "panel-sibling-reporter");
-    reporter.call(
-        &bus,
-        "comp.panel.mode",
-        json!({"output":"headless-0","edge":"bottom","surface":"viu-panel-bottom","mode":"docked"}),
-        0,
-    );
-    hover_panel(&bus, true);
-    let window = bus.window_for("focus-prior", &mut [&mut prior, &mut bottom]);
-    bus.call("comp.window.focus", place_args(&window, json!({"raise":false})));
-    pump_patterns(&mut [&mut prior, &mut bottom]);
-    assert_eq!(prior.state.keyboard_focus.as_ref(), Some(&prior.surface));
-    assert_eq!(bottom.state.pointer_focus.as_ref(), Some(&button));
-    let buttons = bottom.state.pointer_buttons;
-    bus.call(
-        "comp.input.pointer.button",
-        json!({"seat":"human","button":"left","action":"click"}),
-    );
-    bottom.roundtrip();
-    assert!(bottom.state.pointer_buttons > buttons);
+    for press in [false, true] {
+        let mut fixture = SiblingFocus::new();
+        let reporter = Reporter::named(&fixture.bus, "panel-sibling-reporter");
+        fixture.report_bottom(&reporter);
+        if press {
+            fixture.press();
+        }
+        let mut left = fixture.map_left();
+        fixture.report_left(&reporter);
+        fixture.acquire(&reporter, if press { 0 } else { 10 });
+        if press {
+            fixture.bus.call("comp.input.key", json!({"seat":"human","key":"a"}));
+            roundtrip(&mut left);
+            assert!(left.state.keyboard_enter_serial.is_some());
+            assert_eq!(left.state.keys, [(30, true), (30, false)]);
+        }
+    }
+}
 
-    let mut left = Pattern::named(connect(&mut process), "focus-left", false);
-    let (search, role) = left.layer("viu-panel-left", Layer::Top, 0xff213243);
-    role.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
-    search.commit();
-    left.roundtrip();
-    reporter.call(
-        &bus,
-        "comp.panel.mode",
-        json!({"output":"headless-0","edge":"left","surface":"viu-panel-left","mode":"hidden"}),
-        0,
-    );
-    reporter.call(
-        &bus,
-        "comp.panel.focus",
-        json!({"output":"headless-0","edge":"left","surface":"viu-panel-left","acquire":true}),
-        0,
-    );
-    left.roundtrip();
-    assert_eq!(left.state.keyboard_focus.as_ref(), Some(&search));
-    let keys = left.state.keys;
-    bus.call("comp.input.key", json!({"seat":"human","key":"a"}));
-    left.roundtrip();
-    assert!(left.state.keys > keys);
+#[test]
+#[ignore = "requires the native compositor and private Bus fixtures"]
+fn hover_on_sibling_layer_grants_nothing() {
+    let mut fixture = SiblingFocus::new();
+    let reporter = Reporter::named(&fixture.bus, "panel-sibling-reporter");
+    fixture.report_bottom(&reporter);
+    for (command, args) in [
+        ("comp.input.pointer.move", json!({"seat":"human","output":"headless-0","x":600,"y":100})),
+        ("comp.input.pointer.move", json!({"seat":"human","output":"headless-0","x":200,"y":700})),
+        ("comp.input.pointer.move", json!({"seat":"human","output":"headless-0","x":210,"y":700})),
+        ("comp.input.pointer.scroll", json!({"seat":"human","dy":10})),
+    ] {
+        fixture.bus.call(command, args);
+    }
+    fixture.bottom.roundtrip();
+    assert_eq!(fixture.bottom.state.pointer_focus.as_ref(), Some(&fixture.button));
+    let _left = fixture.map_left();
+    fixture.report_left(&reporter);
+    fixture.acquire(&reporter, 10);
+}
+
+#[test]
+#[ignore = "requires the native compositor and private Bus fixtures"]
+fn foreign_layer_is_not_a_sibling() {
+    use bus::native_client::NodedClient;
+    for different_reporter in [false, true] {
+        let mut fixture = SiblingFocus::new();
+        let reporter = Reporter::named(&fixture.bus, "panel-sibling-reporter");
+        let other = different_reporter.then(|| Reporter::named(&fixture.bus, "panel-foreign-reporter"));
+        if let Some(other) = &other {
+            fixture.report_bottom(other);
+        }
+        fixture.press();
+        let _left = fixture.map_left();
+        fixture.report_left(&reporter);
+        fixture.acquire(&reporter, 10);
+    }
+
+    let mut fixture = SiblingFocus::new();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    runtime.block_on(async {
+        let url = &fixture.bus._owner.url;
+        let old = NodedClient::connect("panel-sibling-reporter", url).await.unwrap();
+        let new = NodedClient::connect_anonymous(url).await.unwrap();
+        old.call("comp-headless", "comp.panel.mode", serde_json::from_str(BOTTOM_REPORT).unwrap()).await.unwrap();
+        fixture.press();
+        let _left = fixture.map_left();
+        // Put the replacement inside one roster notice, where the reporter
+        // name remains present but the connection recorded on K is old.
+        tokio::time::sleep(Duration::from_millis(110)).await;
+        let _pulse = NodedClient::connect("panel-roster-pulse", &fixture.bus._owner.url).await.unwrap();
+        old.deregister().await.unwrap();
+        new.register_as("panel-sibling-reporter").await.unwrap();
+        new.call("comp-headless", "comp.panel.mode", serde_json::from_str(LEFT_REPORT).unwrap()).await.unwrap();
+        let (rc, body, _) = new.call_with_headers_raw_within(
+            "comp-headless", "comp.panel.focus", &Default::default(), LEFT_ACQUIRE, Duration::from_secs(3),
+        ).await.unwrap();
+        assert_eq!(rc, 10, "different reporter connection: {body}");
+        assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["error"], "panel_input_superseded");
+    });
+}
+
+#[test]
+#[ignore = "requires the native compositor and private Bus fixtures"]
+fn sibling_press_is_spent_once() {
+    let mut fixture = SiblingFocus::new();
+    let reporter = Reporter::named(&fixture.bus, "panel-sibling-reporter");
+    fixture.report_bottom(&reporter);
+    fixture.press();
+    let _left = fixture.map_left();
+    fixture.report_left(&reporter);
+    fixture.acquire(&reporter, 0);
+    fixture.acquire(&reporter, 10);
+    // Restore keyboard only; an earlier grant must also remove K's press.
+    reporter.call(&fixture.bus, "comp.panel.focus",
+        json!({"output":"headless-0","edge":"left","surface":"viu-panel-left","acquire":false}), 0);
+    fixture.acquire(&reporter, 10);
+}
+
+#[test]
+#[ignore = "requires the native compositor and private Bus fixtures"]
+fn closing_the_opened_edge_returns_the_prior_window() {
+    for (second_press, release) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut fixture = SiblingFocus::new();
+        let reporter = Reporter::named(&fixture.bus, "panel-sibling-reporter");
+        fixture.report_bottom(&reporter);
+        fixture.press();
+        let mut left = fixture.map_left();
+        fixture.report_left(&reporter);
+        fixture.acquire(&reporter, 0);
+        roundtrip(&mut left);
+        assert!(left.state.keyboard_enter_serial.is_some());
+        if second_press {
+            fixture.press();
+        }
+        let enters = fixture.prior.state.keyboard_enters;
+        if release {
+            reporter.call(&fixture.bus, "comp.panel.focus",
+                json!({"output":"headless-0","edge":"left","surface":"viu-panel-left","acquire":false}), 0);
+        } else {
+            drop(left);
+        }
+        wait_keyboard_return(&mut [&mut fixture.prior, &mut fixture.bottom], enters);
+        assert_eq!(fixture.prior.state.keyboard_focus.as_ref(), Some(&fixture.prior.surface));
+    }
 }
 
 fn activate_panel_fixture(process: &process::Process) {

@@ -634,11 +634,7 @@ fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>
         return ControlReply::refused("keyboard_unavailable", json!({}));
     }
     if request.acquire == Some(true) {
-        if !world::comp::panels::input_is_current(
-            &surface,
-            &lp.inner.comp,
-            lp.state.keyboard_focus_serial,
-        ) {
+        if keyboard_grant_source(lp, &key, id, &surface).is_none() {
             return ControlReply::refused("panel_input_superseded", json!({}));
         }
         if !prepare_keyboard_request(lp, id, generation) || !surface.is_alive() {
@@ -647,14 +643,14 @@ fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>
         if keyboard_guarded(lp) {
             return ControlReply::refused("keyboard_unavailable", json!({}));
         }
-        if !world::comp::panels::input_is_current(
-            &surface,
-            &lp.inner.comp,
-            lp.state.keyboard_focus_serial,
-        ) {
+        let Some(source) = keyboard_grant_source(lp, &key, id, &surface) else {
             return ControlReply::refused("panel_input_superseded", json!({}));
-        }
+        };
         remember_keyboard(lp, id);
+        if source != id {
+            world::comp::panels::consume_input(&mut lp.inner.comp, source);
+            lp.inner.comp.panels.sibling_grants.insert(id, source);
+        }
         world::comp::panels::consume_grant(&mut lp.inner.comp, id);
         lp.state.focus_keyboard(
             &keyboard,
@@ -663,6 +659,47 @@ fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>
         );
     }
     ControlReply::Body(json!({"accepted":true,"surface":request.surface}))
+}
+
+fn keyboard_grant_source(
+    lp: &Loop,
+    key: &(String, String),
+    id: SurfaceId,
+    surface: &WlSurface,
+) -> Option<SurfaceId> {
+    let comp = &lp.inner.comp;
+    let focus_serial = lp.state.keyboard_focus_serial;
+    if world::comp::panels::input_is_current(surface, comp, focus_serial) {
+        return Some(id);
+    }
+    let current = lp.state.seat.seat.get_keyboard()?.current_focus();
+    let target = comp.panels.holders.get(key)?;
+    let target_pid = panel_peer_pid(lp, target, surface);
+    let (Some(recipient), _) = comp.panels.latest_input.as_ref()? else {
+        return None;
+    };
+    let source = comp.registry.id_for_handle(&SurfaceHandle::Wl(recipient.clone()))?;
+    if source == id {
+        return None;
+    }
+    let peer = surface_of(lp, source)?;
+    let focused = current.as_ref() == Some(&peer);
+    if !world::comp::panels::sibling_press_is_current(&peer, comp, focus_serial, focused) {
+        return None;
+    }
+    comp.panels.holders.values().any(|holder| {
+        holder.id == Some(source)
+            && target.sibling_reporter(holder, target_pid, panel_peer_pid(lp, holder, &peer))
+    }).then_some(source)
+}
+
+fn panel_peer_pid(lp: &Loop, holder: &Holders, surface: &WlSurface) -> Option<i32> {
+    let client = surface.client()?;
+    let owner = holder.owner.as_ref().filter(|owner| **owner == client.id())?;
+    if !client_alive(lp, owner) || !surface.is_alive() || world::comp::panels::concealed(surface) {
+        return None;
+    }
+    client.get_credentials(&lp.state.output.display_handle).ok().map(|cred| cred.pid)
 }
 
 /// Flush queued events only after preflight, then check the same layer is live.
@@ -792,7 +829,11 @@ fn release_keyboard(lp: &mut Loop, id: SurfaceId) {
         return;
     };
     let focus = keyboard.current_focus();
-    if focus.as_ref() == Some(&surface) {
+    let sibling = world::comp::panels::sibling_close_source(&lp.inner.comp, id);
+    lp.inner.comp.panels.sibling_grants.remove(&id);
+    if let Some(source) = sibling {
+        restore_keyboard(lp, source);
+    } else if focus.as_ref() == Some(&surface) {
         restore_keyboard(lp, id);
     } else {
         let current = focus.as_ref().and_then(|surface| {
