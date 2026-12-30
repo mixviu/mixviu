@@ -29,6 +29,7 @@ const ALARM_FIELDS: [&str; 6] = [
 ];
 
 pub struct Schedule {
+    pub event: bool,
     pub zones: Zones,
     pub start: Option<WrittenTime>,
     pub duration: Option<String>,
@@ -108,6 +109,7 @@ impl Schedule {
         }
         let duration = duration(master, &zones);
         Ok(Self {
+            event: master.kind == "VEVENT",
             zones,
             start,
             duration,

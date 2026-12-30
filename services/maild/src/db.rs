@@ -169,6 +169,7 @@ impl Db {
             conn.execute_batch(SCHEMA)?;
             account::migrate_chat_keys(&mut conn)?;
             account::migrate_zone(&mut conn)?;
+            calendar::migrate_item_index(&mut conn)?;
             conn.execute_batch(crate::sieve::store::SCHEMA)?;
             // : smtp_queue.blob_hash column for CAS BlobHash
             // (hex-encoded). Pre-existing deploys have only blob_id;
@@ -663,7 +664,10 @@ CREATE TABLE IF NOT EXISTS calendar_item_window (
 CREATE TABLE IF NOT EXISTS calendar_item_index (
     event_id TEXT PRIMARY KEY REFERENCES calendar_events(id) ON DELETE CASCADE,
     generation INTEGER NOT NULL,
-    expansion TEXT NOT NULL
+    expansion TEXT NOT NULL,
+    first_end INTEGER,
+    last_end INTEGER,
+    span INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_calendar_item_expansion
     ON calendar_item_index(generation, expansion, event_id);
@@ -675,10 +679,16 @@ CREATE TABLE IF NOT EXISTS calendar_item_occurrence (
     calendar_id TEXT NOT NULL,
     instant INTEGER NOT NULL,
     end_at INTEGER NOT NULL,
+    written_start TEXT,
+    written_duration TEXT,
     PRIMARY KEY(event_id, original)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS idx_calendar_item_instant
     ON calendar_item_occurrence(account_id, generation, instant, event_id, original, end_at, calendar_id);
+CREATE INDEX IF NOT EXISTS idx_calendar_series_start
+    ON calendar_item_occurrence(account_id, event_id, generation, instant, original);
+CREATE INDEX IF NOT EXISTS idx_calendar_series_end
+    ON calendar_item_occurrence(account_id, event_id, generation, end_at);
 CREATE TABLE IF NOT EXISTS calendar_item_person (
     event_id TEXT NOT NULL REFERENCES calendar_events(id) ON DELETE CASCADE,
     address TEXT NOT NULL,

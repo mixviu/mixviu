@@ -13,6 +13,7 @@ use uuid::Uuid;
 mod index;
 pub use index::{Cursor, Filter, Page, StaleCursor, query_index, statuses as recurrence_statuses};
 pub(crate) use index::refresh;
+pub(super) use index::migrate_item_index;
 
 #[derive(Debug, Serialize)]
 pub struct Calendar {

@@ -21,6 +21,10 @@ pub struct Occurrence {
     pub original_local_start: String,
     pub instant: i64,
     pub end: i64,
+    #[serde(skip)]
+    pub start: WrittenTime,
+    #[serde(skip)]
+    pub duration: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -120,6 +124,8 @@ pub fn expand_until(
                     original_local_start: original,
                     instant,
                     end,
+                    start: time.clone(),
+                    duration: duration.map(str::to_owned),
                 },
             );
             if occurrences.len() > MAX_OCCURRENCES + 1 {

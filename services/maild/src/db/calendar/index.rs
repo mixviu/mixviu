@@ -12,6 +12,28 @@ use serde::{Deserialize, Serialize};
 
 use crate::calendar_occurrence::{Expanded, ExpansionStatus, MAX_OCCURRENCES, expand_until};
 
+mod item;
+
+pub(in crate::db) fn migrate_item_index(conn: &mut Connection) -> Result<()> {
+    let tx = conn.transaction()?;
+    let has_ends: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('calendar_item_index') WHERE name='first_end')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_ends {
+        tx.execute_batch(
+            "ALTER TABLE calendar_item_index ADD COLUMN first_end INTEGER;
+             ALTER TABLE calendar_item_index ADD COLUMN last_end INTEGER;
+             ALTER TABLE calendar_item_index ADD COLUMN span INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE calendar_item_occurrence ADD COLUMN written_start TEXT;
+             ALTER TABLE calendar_item_occurrence ADD COLUMN written_duration TEXT;",
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 const DAY: i64 = 86_400;
 const MAX_WINDOW: i64 = davproto::ical::MAX_DURATION_SECONDS;
 const INDEX_BATCH: i64 = 64;
@@ -78,7 +100,7 @@ pub struct Page {
 }
 
 fn index_version() -> String {
-    format!("6/{}", zone_data_version())
+    format!("7/{}", zone_data_version())
 }
 
 fn standard_window() -> (i64, i64) {
@@ -108,7 +130,7 @@ fn window(conn: &Connection, account: i32) -> Result<Window> {
     let (floor, ceiling) = window_ceiling();
     let (after, before) = if matches!(
         range.zone_data.split_once('/'),
-        Some(("3" | "4" | "5" | "6", _))
+        Some(("3" | "4" | "5" | "6" | "7", _))
     ) || (range.after >= floor && range.before <= ceiling)
     {
         (range.after, range.before)
@@ -185,7 +207,7 @@ fn write_window(
 const UNKNOWN_GUESTS: &str = "UNKNOWN";
 
 struct Prepared {
-    expanded: Option<Expanded>,
+    expanded: Option<(bool, Expanded)>,
     /// `None` when the item's guests could not be read.
     people: Option<Vec<String>>,
 }
@@ -193,13 +215,14 @@ struct Prepared {
 fn prepare(raw: &str, zone: Option<&str>, window: &Window, deadline: Option<Instant>) -> Prepared {
     let people = item_addresses(raw).ok();
     let expanded = Schedule::read(raw, zone).ok().map(|schedule| {
-        expand_until(
+        let expanded = expand_until(
             &schedule,
             window.after,
             window.before,
             MAX_OCCURRENCES,
             deadline.unwrap_or_else(|| Instant::now() + BATCH_TIME),
-        )
+        );
+        (schedule.event, expanded)
     });
     Prepared { expanded, people }
 }
@@ -215,17 +238,18 @@ fn write_prepared(
     let status = built
         .expanded
         .as_ref()
-        .map_or(ExpansionStatus::UnsupportedRule, |found| found.status);
+        .map_or(ExpansionStatus::UnsupportedRule, |(_, found)| found.status);
     tx.execute(
         "DELETE FROM calendar_item_occurrence WHERE event_id = ?1",
         [id],
     )?;
     tx.execute("DELETE FROM calendar_item_person WHERE event_id = ?1", [id])?;
     let mut duration = 0;
-    if let Some(expanded) = built.expanded {
+    let mut ends: Option<(i64, i64)> = None;
+    if let Some((event, expanded)) = built.expanded {
         let mut insert = tx.prepare_cached(
-            "INSERT INTO calendar_item_occurrence(event_id, original, account_id, generation, calendar_id, instant, end_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO calendar_item_occurrence(event_id, original, account_id, generation, calendar_id,
+                 instant, end_at, written_start, written_duration) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         )?;
         for occurrence in expanded.occurrences {
             insert.execute(params![
@@ -235,9 +259,16 @@ fn write_prepared(
                 window.generation,
                 calendar,
                 occurrence.instant,
-                occurrence.end
+                occurrence.end,
+                event.then(|| occurrence.start.json().to_string()),
+                occurrence.duration
             ])?;
             duration = duration.max(occurrence.end.saturating_sub(occurrence.instant));
+            if event {
+                ends = Some(ends.map_or((occurrence.end, occurrence.end), |(first, last)| {
+                    (first.min(occurrence.end), last.max(occurrence.end))
+                }));
+            }
         }
     }
     if duration > window.max_duration {
@@ -259,9 +290,12 @@ fn write_prepared(
         }
     }
     tx.execute(
-        "INSERT INTO calendar_item_index(event_id, generation, expansion) VALUES (?1, ?2, ?3)
-         ON CONFLICT(event_id) DO UPDATE SET generation = excluded.generation, expansion = excluded.expansion",
-        params![id, window.generation, serde_json::to_value(status)?.as_str()],
+        "INSERT INTO calendar_item_index(event_id, generation, expansion, first_end, last_end, span)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(event_id) DO UPDATE SET
+         generation = excluded.generation, expansion = excluded.expansion, first_end = excluded.first_end,
+         last_end = excluded.last_end, span = excluded.span",
+        params![id, window.generation, serde_json::to_value(status)?.as_str(),
+            ends.map(|(first, _)| first), ends.map(|(_, last)| last), duration],
     )?;
     Ok(())
 }
