@@ -1,0 +1,88 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: globals active mode box wire_data wire_sessions wire_pending wire_list_targets wire_refresh_list
+
+fn one_list_shown($account)
+  $data=$wire_data[$account] ?? {}
+  return $account==$active and $mode=="mail" and $data.one_list!=nil and $data.box==$box
+end
+fn one_list_cancel_clock($account)
+  global $wire_data
+  if ($wire_data[$account] ?? {}).one_wake!=nil then
+    viu_timer("email-now",nil,{})
+    $wire_data[$account].one_wake=nil
+  end
+end
+fn one_list_discard($account)
+  global $wire_data
+  if ($wire_data[$account] ?? {}).one_list!=nil then
+    one_list_cancel_clock($account)
+    $wire_data[$account]=merge($wire_data[$account],{one_list:nil,items:nil,held_keys:{},one_list_base:nil,one_list_push:nil})
+  end
+end
+fn one_list_clock_sync($enabled,$mono=monotonic(),$wall=time())
+  global $wire_data
+  $data=$wire_data[$active] ?? {}
+  $next=($data.one_list ?? {}).nextChange
+  if not $enabled or $next==nil or not one_list_shown($active) then
+    one_list_cancel_clock($active)
+    return
+  end
+  if $data.one_list_base!=$wire_list_targets[$active] then
+    one_list_cancel_clock($active)
+    return
+  end
+  $wake=$data.one_wake ?? {}
+  if $wake.ticket==$data.one_list_base and $wake.spent==true then return end
+  $elapsed=max(0,round(($mono-$data.one_clock.mono)*1000))
+  $suspended=round(($wall-$data.one_clock.wall)*1000)-$elapsed
+  $extra=$wake.extra ?? 0
+  if $suspended>$extra+1500 then $extra=$suspended end
+  if $wake.ticket==$data.one_list_base and $wake.extra==$extra then return end
+  $delay=max(1,$next-$data.one_list.now-$elapsed-$extra)
+  $wire_data[$active].one_wake={ticket:$data.one_list_base,extra:$extra,due:$mono+$delay/1000}
+  viu_timer("email-now",$delay,{kind:"one-list-now",account:$active,ticket:$data.one_list_base})
+end
+fn one_list_timer($intent,$mono=monotonic(),$wall=time())
+  if $intent.kind!="one-list-now" then return false end
+  global $wire_data
+  $data=$wire_data[$active] ?? {}
+  $wake=$data.one_wake ?? {}
+  if ($intent.account!=$active or $intent.ticket!=$data.one_list_base or $intent.ticket!=$wire_list_targets[$active] or
+      not one_list_shown($active) or $wake.ticket!=$intent.ticket or $wake.spent==true) then return true end
+  if $mono+0.005<$wake.due then
+    $wire_data[$active].one_wake=nil
+    one_list_clock_sync($wire_sessions[$active]!=nil,$mono,$wall)
+    return true
+  end
+  $wire_data[$active].one_wake.spent=true
+  wire_refresh_list($active)
+  return true
+end
+fn one_list_state_differs($states,$change)
+  return any(keys($change),fn($kind)=$states[$kind]!=nil and type($change[$kind])=="string" and $states[$kind]!=$change[$kind])
+end
+fn one_list_push_state($account,$change)
+  global $wire_data
+  if $account!=$active or $mode!="mail" then return false end
+  $data=$wire_data[$account] ?? {}
+  $pending=$wire_pending[$wire_list_targets[$account] ?? ""]
+  if ($pending ?? {}).args!=nil then
+    if $pending.args._item_query==nil then return false end
+    $kept=$data.one_list_push ?? {}
+    $tokens=if $kept.ticket==$pending.id then $kept.tokens else {} end
+    $wire_data[$account].one_list_push={ticket:$pending.id,tokens:merge($tokens,$change)}
+    return true
+  end
+  if not one_list_shown($account) then return false end
+  if one_list_state_differs($data.one_list.states,$change) then wire_refresh_list($account) end
+  return true
+end
+fn one_list_after_first($job,$answer)
+  global $wire_data
+  if $job.args._item_query==nil or not contains(["list","refresh-list"],$job.purpose) or $job.account!=$active then return end
+  $queued=($wire_data[$active] ?? {}).one_list_push ?? {}
+  if $queued.ticket!=$job.id then return end
+  $wire_data[$active].one_list_push=nil
+  if $answer.rc==0 and one_list_shown($active) and one_list_state_differs($answer.body.one_list.states,$queued.tokens) then wire_refresh_list($active) end
+end

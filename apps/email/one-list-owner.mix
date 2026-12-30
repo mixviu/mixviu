@@ -47,7 +47,7 @@ end
 fn wire_store_list($account,$body,$ticket)
   global $wire_data
   $wire_data[$account]=merge($wire_data[$account],{mixed:$body.mixed,items:$body.items,one_list:$body.one_list,
-    one_list_base:$ticket,ahead_rolled:false,held_keys:one_list_held_keys($account,$body.items)})
+    one_list_base:$ticket,ahead_rolled:false,held_keys:one_list_held_keys($account,$body.items),one_clock:{mono:monotonic(),wall:time()}})
 end
 fn one_list_held_keys($account,$items)
   $held={}

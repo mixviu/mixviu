@@ -38,6 +38,7 @@ end
 include "wire-items.mix"
 include "one-list-owner.mix"
 include "held-owner.mix"
+include "one-list-live.mix"
 fn wire_schedule($command,$args,$event,$purpose,$target)
   global $wire_sequence,$wire_pending,$wire_views,$wire_sessions,$wire_generations,$wire_open_targets,$wire_list_targets,$wire_box_asked,$wire_pim_targets,$wire_waiting
   if type($args)!="map" then return wire_refuse("INVALID_ARGUMENT","arguments must be an object") end
@@ -279,6 +280,7 @@ fn wire_leave_mailbox($id,$gone)
   $job=$wire_pending[$wire_list_targets[$id] ?? ""]
   if $job!=nil and $job.args.mailbox==$gone then $wire_list_targets=delete($wire_list_targets,$id) end
   if ($wire_data[$id] ?? {}).box==$gone then
+    one_list_discard($id)
     $kept=merge($wire_data[$id],{box:"",message:nil,emails:[],total:0,offset:0,list_args:{}})
     -- What was selected in it goes too. The sort and the columns stay.
     if $kept.table!=nil then $kept.table=merge($kept.table,{selection:[],focus:nil,everything:false}) end
@@ -652,6 +654,7 @@ fn wire_apply_completed($d)
     viu_reply("finish",$job.token,{rc:$answer.rc,body:$public})
   end
   held_finished($job,$answer)
+  one_list_after_first($job,$answer)
   if $answer.rc==0 and contains(["email.mark","email.move","email.junk","email.delete","email.mailbox.create","email.mailbox.rename","email.mailbox.delete"],$job.command) then
     if $wire_chat_owner and $wire_chat_view.availability($wire_sessions[$job.account]).people then people_read($job.account,time()) end
     wire_refresh_boxes($job.account)

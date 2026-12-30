@@ -282,6 +282,7 @@ fn surface_account($id,$restore=true)
   $table=($wire_data[$id] ?? {}).table ?? {};selection_cancel($active);$mail_everything=$table.everything ?? false
   $mail_sort=$table.sort ?? {column:"date",order:"descending"};$mail_widths=$table.widths ?? {};$mail_hidden_columns=$table.hidden ?? [];$mail_density=$table.density ?? "compact"
   $switching=$id!=$active
+  if $switching and ($wire_data[$active] ?? {}).one_wake!=nil then one_list_cancel_clock($active) end
   if $switching and $wire_chat_owner then chat_owner_close() end
   $active=$id;$d=$wire_data[$id] ?? {};$boxes=$d.boxes ?? [];$box=$d.box ?? "";$mail_emails=$d.emails ?? [];$rows=gold_rows($mail_emails);$total=$d.total ?? 0;$offset=$d.offset ?? 0;$message=$d.message;$mail_selection=[];$mail_focus=nil;$connected=($wire_views[$id] ?? {}).state=="ready";$revision=$revision+1
   $mixed=if $chat_view.availability($wire_sessions[$id]).read then $d.mixed else nil end

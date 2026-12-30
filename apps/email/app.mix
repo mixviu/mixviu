@@ -26,6 +26,7 @@ fn push_eligible()
   return not $fixture and not $compose_only and $push_window_open and not $chrome.window_close and not $compose_owner_closing and $wire_sessions[$active]!=nil
 end
 fn publish_email()
+  one_list_clock_sync(push_eligible())
   people_streams_sync(not $fixture and not $compose_only and $push_window_open and not $chrome.window_close and not $compose_owner_closing)
   push_sync(if $fixture then nil else $active end,push_eligible(),time())
   $app_mode.save("email",$chrome.theme_choice.mode)
@@ -266,6 +267,7 @@ on email.search.intent
 end
 on viu.timer
   $a=$event.args.value
+  if one_list_timer($a) then return end
   if $a.background!=nil then people_stream_dispatch("timer",$a);return end
   if starts_with($a.kind ?? "","push-") then push_dispatch("timer",$a,time());return end
   if $a.kind=="people" then people_timer($a,time());return end
@@ -304,6 +306,7 @@ on email.compose.attachment.remove
   $out=composer_attachments("email.compose.attachment.remove",$event.args);publish_email();reply($out.rc,json_encode($out.body))
 end
 on viu.window.focused
+  if $event.args.window==nil then one_list_clock_sync(push_eligible()) end
   if $event.args.window==nil and not $fixture then push_rearm(time()) end
   if $event.args.window==nil and chat_owner_visible() then chat_owner_update({kind:"focus",focused:true});publish_email() end
   if $event.args.window!=nil then composer_focus($event.args.window) end
@@ -545,6 +548,7 @@ on email.print
 end
 
 on viu.http.stream
+  if $event.args.id==$push.id then one_list_clock_sync(push_eligible()) end
   if $event.args.id==$push.id then push_dispatch("stream",$event.args,time())
   else people_stream_dispatch("stream",$event.args) end
 end

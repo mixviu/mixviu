@@ -4,12 +4,14 @@
 -- lint: globals push_session push_entry push_start_catchup push_now publish_email viu_http_stream viu_http_stream_close
 -- lint: globals people_read contacts_refresh push_contact_cache wire_start
 -- lint: globals push_chat_event push_chat_reconnected
+-- lint: globals one_list_push_state
 $email_protocol_transport={tokens:{},ambiguous:true}
 $push_contact_cache=require("contact-cache.mix")
 $push_protocol=require("protocol.mix")
 $push_chat_wire=require("chat-wire.mix")
 $push_chat_live=require("chat-live.mix")
 $push_kinds=require("item-kinds.mix")
+$push_item_wire=require("one-list-wire.mix")
 $push={account:nil,state:"off",since:0,opened_at:nil,reconnects:0,catchups:0,last_error:nil,id:nil,epoch:0,wait:5000,retry:0,short:[],refusals:0,auth_wait:false,phase:"idle",remaining:0,again:false,starting:false,chat:false}
 $push_initial=$push
 fn push_deadline($kind,$delay,$args)
@@ -55,8 +57,13 @@ fn push_open($now)
   if len($push.short)>=12 then push_stop("paused",$now);return end
   $push.short=concat($push.short,[$now]);$push.opened_at=nil
   $push.chat=$push_chat_wire.support($s).read
+  $push.item_query=$push_item_wire.support($s)!=nil
   try
     $types=if $push.chat then "Mailbox,Email,EmailDelivery,Chat" else "Mailbox,Email,EmailDelivery" end
+    if $push.item_query and not $push.background then
+      if not $push.chat then $types=$types..",Chat" end
+      $types=$types..",CalendarEvent,Calendar,EmailSubmission"
+    end
     if $push_contact_cache.supported($s) then $types=$types..",ContactCard,AddressBook" end
     $url=$push_protocol.expand_url($s.raw.eventSourceUrl,{types:$types,closeafter:"no",ping:"30"})
     $request=$push_protocol.request($e,$push_protocol.endpoint($e,$url),"GET","",$s.token)
@@ -78,7 +85,7 @@ fn push_sync($account,$enabled,$now)
     if $push.state!="off" or $push.phase!="idle" then push_reset($account,$now) end
     return
   end
-  if $push.id!=nil and $push.chat!=$push_chat_wire.support(push_session()).read then push_reset($account,$now) end
+  if $push.id!=nil and ($push.chat!=$push_chat_wire.support(push_session()).read or $push.item_query!=($push_item_wire.support(push_session())!=nil)) then push_reset($account,$now) end
   if $push.state=="off" then push_open($now) end
 end
 fn push_rearm($now)
@@ -175,7 +182,8 @@ fn push_event($event,$now)
               if $state.AddressBook!=nil then wire_start("contacts.books",{account:$push.account},nil,"parents") end
             end
           end
-          if ($push_kinds.affected("mail",{state:$state}) ?? {}).rows=="page" then
+          $item_push=$push.item_query and not $push.background and one_list_push_state($push.account,$state)
+          if not $item_push and ($push_kinds.affected("mail",{state:$state}) ?? {}).rows=="page" then
             if not $push.background and $push_chat_wire.support(push_session()).people then people_read($push.account,$now) end
             push_catchup()
           end

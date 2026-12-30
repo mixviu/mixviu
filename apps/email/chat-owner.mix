@@ -267,6 +267,7 @@ fn push_chat_event($account,$epoch,$event)
     chat_owner_update(merge($event,{kind:"event",account:$account}))
   end
   if $owned_chat_view.availability($wire_sessions[$account]).people then people_read($account,time()) end
+  if ($wire_data[$account] ?? {}).one_list!=nil then return end
   for $id in require("item-key.mix").ids($account,"chat",$affected.rows)
     $chat_live.queued=$owned_chat_live.enqueue($chat_live.queued,merge($event,{chatId:$id}))
   end
