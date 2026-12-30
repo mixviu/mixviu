@@ -514,8 +514,11 @@ fn diagnostic_failure(bytes: &[u8]) -> ProviderError {
         .map_while(|line| line.strip_suffix('\n'))
         .map(|line| line.strip_suffix('\r').unwrap_or(line))
     {
-        // Every subsequent line may belong to the peer's disconnect text.
-        if line.starts_with("Received disconnect from ") {
+        // Every subsequent line may belong to the peer's disconnect text or
+        // to its list of algorithms, which ssh repeats before it knows the key.
+        if line.starts_with("Received disconnect from ")
+            || line.starts_with("Unable to negotiate with ")
+        {
             break;
         }
         if line == HOST_KEY_BORDER && previous[0] == HOST_KEY_BORDER {
@@ -969,11 +972,16 @@ mod tests {
             assert_eq!(launch_failure(text.as_bytes(), true), expected);
         }
         for text in [&changed[..], &revoked[..], denied] {
-            let stderr = format!("Received disconnect from example.org: closed\n{text}");
-            assert_eq!(
-                diagnostic_failure(stderr.as_bytes()),
-                ProviderError::Disconnected
-            );
+            for start in [
+                "Received disconnect from example.org: closed",
+                "Unable to negotiate with example.org port 22: no match. Their offer: x",
+            ] {
+                let stderr = format!("{start}\n{text}");
+                assert_eq!(
+                    diagnostic_failure(stderr.as_bytes()),
+                    ProviderError::Disconnected
+                );
+            }
         }
     }
 
