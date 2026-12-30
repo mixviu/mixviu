@@ -99,6 +99,8 @@ impl Hover {
     }
 
     pub(crate) fn prune(&mut self, display: &DisplayHandle) {
+        // Expire short-lived map authority while keeping the newest recipient
+        // available to decide a pending launch grant.
         if let Some(press) = &mut self.last_press
             && press.live
             && (press.at.elapsed() > MAP_PRESS_AGE

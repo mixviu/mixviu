@@ -586,7 +586,9 @@ impl LayerProgram for ToastProgram {
         for message in messages.into_iter().filter(|_| interactive) {
             if let Some((to, command, mut body)) = view::event_of(&message) {
                 stamp_output(&mut body, &self.state.lock().unwrap(), &output);
-                let _ = self.send.send(scene_input(ui.ctx(), to, command, body, None));
+                let _ = self
+                    .send
+                    .send(scene_input(ui.ctx(), to, command, body, None));
             }
             entry.1.update(message);
         }

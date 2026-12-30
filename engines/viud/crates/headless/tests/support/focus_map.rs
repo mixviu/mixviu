@@ -391,6 +391,8 @@ map_test!(placement_focus_32_launch_token, {
     let (reporter, _, _) = f.launch_panel(KeyboardInteractivity::None);
     f.bottom_press();
     let token = reporter.mint();
+    // Keep an incumbent to distinguish a grant from the empty-keyboard fallback.
+    f.focus("a", true);
     let control = f.b.another_window("launch.control");
     f.check_map(control, "launch.control", false);
     f.assert_focus("a");
@@ -453,6 +455,7 @@ map_test!(placement_focus_34_cancelled, {
     f.click("human");
     f.b.roundtrip();
     assert_eq!(f.b.state.pointer_focus.as_ref(), Some(&other_layer));
+    f.focus("a", true);
     f.launch_map("launch.other-edge", token, false);
 
     f.bottom_press();
@@ -463,16 +466,19 @@ map_test!(placement_focus_34_cancelled, {
     f.pump_for(70);
     f.focus("a", true);
     f.bottom_press(); // Even a fresh press to the owner cannot undo the lock.
+    f.focus("a", true);
     f.launch_map("launch.locked", token, false);
 
     let token = reporter.mint();
     f.bottom_press(); // A newer press went to the same Wayland client.
+    f.focus("a", true);
     let mut first = f.b.window_with_token("launch.first", token.clone());
     f.pump_for(80);
     f.wait_launch_focus(&mut first, "launch.first");
     // Keep the first window (and its token log) alive, but use a separate
     // connection for the second window so related-map focus cannot mask reuse.
     f.bottom_press();
+    f.focus("b", true);
     let second = f.a.window_with_token("launch.reused", token);
     f.check_map(second, "launch.reused", false);
     first.destroy_window();
@@ -513,6 +519,7 @@ map_test!(placement_focus_35_deferred, {
     f.panel_motion("human", 900, 700);
     f.button("human", "press");
     f.a.roundtrip();
+    f.focus("a", true);
     let mut child = f.b.window_with_token("launch.pointer", reporter.mint());
     f.pump_for(80);
     f.assert_focus("a");
@@ -556,6 +563,7 @@ map_test!(placement_focus_36_not_visible, {
         json!({"app_id":"launch.away","workspace":2,"placement":"floating"}),
     );
     f.bottom_press();
+    f.focus("a", true);
     let child = f.b.window_with_token("launch.away", reporter.mint());
     f.pump_for(80);
     assert_eq!(f.app_row("launch.away").unwrap()["workspace"], 2);
@@ -571,6 +579,7 @@ map_test!(placement_focus_37_agent_and_follow_off, {
     let agent = f.keyboard("agent");
     assert_eq!(agent["id"], f.row("a")["id"]);
     f.bottom_press();
+    f.focus("a", true);
     f.launch_map("launch.human", reporter.mint(), true);
     assert_eq!(f.keyboard("agent"), agent);
 

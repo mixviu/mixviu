@@ -936,7 +936,8 @@ fn scene_input_follows_the_pass_that_clicked_the_button() {
     for frame in 0..12 {
         ctx.run_ui(egui::RawInput::default(), |ui| {
             if ui.button("Choose").clicked() {
-                let event = scene_input(ui.ctx(), "scene", "choose", json!({}), Some(("out", "top")));
+                let event =
+                    scene_input(ui.ctx(), "scene", "choose", json!({}), Some(("out", "top")));
                 assert!(matches!(event, Outgoing::SceneInput(_, _, _, "bus", _)));
                 clicked = true;
             }
