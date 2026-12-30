@@ -32,8 +32,8 @@ $continued=last_job()
 equal($continued.args._item_query.cursor,"past-next")
 wire_completed({rc:0,tag:{owner:{id:$continued.id}},body:{rc:10,body:{message:"Invalid Item/query page."}}})
 $scene=page_model()
-equal([$scene.now_list.list_error,$scene.values["list-error"],$scene.native_table.initial.near_end],[true,"Invalid Item/query page.",false])
-equal($scene.native_table.initial.focused_key,$key)
+equal([$scene.now_list.list_error,$scene.values["list-error"],$scene.values.emails.near_end],[true,"Invalid Item/query page.",false])
+equal($scene.values.emails.focused_key,$key)
 surface_intent({id:"list-retry"})
 equal(last_job().args._item_query.cursor,"past-next")
 finish_job(last_job(),$one.project(merge($empty,{past:{rows:[],cursor:"past-after-retry"}}),[]))
@@ -98,7 +98,7 @@ $deeper={now:$now,past:{rows:numbered_mail(151,1100,$now),cursor:"p5"}}
 $full=$pager.merge_page($loaded,$deeper,"past",$pager.capacity())
 equal([$pager.size($full),$full.past.rows[0].id,$full.past.rows[-1].id,$full.at_limit],[1000,"1","999",true])
 $capped=$projection.apply({values:{},native_table:{initial:{state:{selection:[]}},properties:{}}},{one_list:$full},[],nil,"one")
-equal([$capped.native_table.initial.near_end,$capped.native_table.initial.after_divider],[false,"Showing the newest 1,000. Search to find older mail."])
+equal([$capped.values.emails.near_end,$capped.values.emails.after_divider],[false,"Showing the newest 1,000. Search to find older mail."])
 
 -- One new first page with the same filter, with the old second and third
 -- pages still on screen. Removal above and below position 30 uses deltas.

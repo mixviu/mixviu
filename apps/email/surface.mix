@@ -184,9 +184,9 @@ fn surface_model($m)
     $name=if $card==nil then $data.person_name else contact_display($card) end
   end
   $m.list_titles=concat([table_cell($name)],if $total>0 then [to_string(len($rows)).." of "..to_string($total)] else [] end)
-  $focus=$item_list.focus_index($rows,$mail_focus)
   -- A chat can be open via the Bus or have moved off this page.
-  $row_keys=map($rows,fn($row)=$row.key)
+  $row_keys=rows_project($rows,fn($row)=$row.key)
+  $index=index_of($row_keys,$mail_focus);$focus=if $index<0 then nil else $index end
   $selected_keys=unique(filter($mail_selection,fn($key)=contains($row_keys,$key)))
   $m.native_table={id:"emails",kind:"tree-table",label:"emails",initial:{key:"emails",revision:$revision,rows:$rows,columns:[{id:"subject",label:"Subject",fraction:0.55,min_width:60},{id:"from",label:"From",remainder:true,min_width:60},{id:"date",label:"Date",samples:["23:58","Wed 23:58","28 May","28/05/2025"],align:"right"}],state:{sort:$mail_sort,page:floor($offset/$mail_settings.page_size),page_size:$mail_settings.page_size,selection:$selected_keys,focus:$focus,widths:$mail_widths,hidden:$mail_hidden_columns,density:$mail_density},total:$total,empty:if any(values($wire_pending),fn($p)=$p.purpose=="list") then "Loading…" else "No emails" end,select_everything:"Select all "..grouped($total).." in folder",everything_done:if $mail_everything then "All "..grouped($total).." selected" else nil end,selected_count:if $mail_everything then selection_count() else nil end,cancel_pending:$bulk_fetches[$active]!=nil,selected_keys:$selected_keys,focused_key:if $focus!=nil then $mail_focus else nil end},properties:{style:"gold"}}
   $opened_key=if $m.reader_kind=="chat" then nil else item_open_key() end

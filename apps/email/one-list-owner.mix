@@ -171,8 +171,9 @@ fn one_list_page_completed($job,$answer)
   $mail_emails=$display.emails;$offset=0;$revision=$revision+1
   $rows=$display.rows
   if $side=="ahead" then one_list_fill_ahead()
-  elif ($merged.past.cursor!=nil and
-      deep_eq(map($before.past.rows,fn($row)=[$row.kind,$row.id]),map($merged.past.rows,fn($row)=[$row.kind,$row.id]))) then
+  elif ($merged.past.cursor!=nil and len($before.past.rows)==len($merged.past.rows) and
+      ($append or deep_eq(rows_project($before.past.rows,fn($row)=[$row.kind,$row.id]),
+        rows_project($merged.past.rows,fn($row)=[$row.kind,$row.id])))) then
     -- The native table sees the same row keys. Advance the new cursor here.
     one_list_more("past")
   end

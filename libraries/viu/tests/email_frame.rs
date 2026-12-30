@@ -112,7 +112,7 @@ end
             let model = complete(&runtime, &rx).model.unwrap();
             let returned = started.elapsed();
             assert_eq!(
-                model["native_table"]["initial"]["rows"]
+                model["values"]["emails"]["rows"]
                     .as_array()
                     .unwrap()
                     .len(),
@@ -122,7 +122,7 @@ end
             draw(&mut view);
             let page = started.elapsed();
             let mut changed = view.model().clone();
-            changed["native_table"]["initial"]["rows"][2]["cells"][2] =
+            changed["values"]["emails"]["rows"][2]["cells"][2] =
                 json!(format!("Tomorrow 18:{:02}", 50 + run));
             let started = std::time::Instant::now();
             view.apply_model(changed).unwrap();

@@ -403,7 +403,7 @@ $fixture_list=$mixed_wire.project($only_past,[])
 $rows=$item_list.rows("a",nil,fixture_mail_rows($fixture_list.emails),fn($stamp)="", $fixture_list.items)
 $wire_data.a.one_list=$only_past
 $wire_data.a.items=$fixture_list.items
-check(not any(email_scene_model().native_table.initial.rows,fn($row)=$row.divider!=nil),"nothing ahead hides Now")
+check(not any(email_scene_model().values.emails.rows,fn($row)=$row.divider!=nil),"nothing ahead hides Now")
 verify_scene("Item/query with only past",true)
 
 $fixture_list=$mixed_wire.project($one_list,[])
@@ -412,9 +412,9 @@ $wire_data.a.one_list=$one_list
 $wire_data.a.items=$fixture_list.items
 $mail_selection=[$mail_key];$mail_focus=$mail_key
 $scene=email_scene_model()
-check($scene.native_table.initial.focused_key==$mail_key,"focus stays on the mail key")
-check(deep_eq(map(slice($scene.native_table.initial.rows,0,4),fn($r)=$r.kind ?? $r.divider),["event","mail","Now","mail"]),"soonest sits just above Now and newest below")
-check(deep_eq($scene.native_table.initial.selected_keys,[$mail_key]),"the table has one selection")
+check($scene.values.emails.focused_key==$mail_key,"focus stays on the mail key")
+check(deep_eq(map(slice($scene.values.emails.rows,0,4),fn($r)=$r.kind ?? $r.divider),["event","mail","Now","mail"]),"soonest sits just above Now and newest below")
+check(deep_eq($scene.values.emails.selected_keys,[$mail_key]),"the table has one selection")
 $wire_data.a.one_list.indexPending=true
 $wire_data.a.one_list.recurrenceLimited=true
 $wire_data.a.list_args={_item_query:{text:"planning",show:["mail","chat","event"]}}
@@ -428,18 +428,18 @@ $wire_data.a.one_list=$desk
 $wire_data.a.items=$fixture_list.items
 $wire_data.a.one_list.ahead.total=8
 $wire_data.a.one_list.ahead.cursor="desk-ahead-next"
-check(email_scene_model().native_table.initial.rows[0].label=="5 more ahead","the toggle uses the server total across pages")
+check(email_scene_model().values.emails.rows[0].label=="5 more ahead","the toggle uses the server total across pages")
 $wire_data.a.one_list=$desk
-$shown=email_scene_model().native_table.initial.rows
+$shown=email_scene_model().values.emails.rows
 check($shown[0].label=="3 more ahead" and $shown[4].divider=="Now" and len($shown)==25,"three ahead, the true count and twenty past in one table")
 verify_scene("Item/query with both sides",true,true)
 surface_intent({id:"emails",value:{event:"action",id:"ahead-toggle"}})
-$shown=email_scene_model().native_table.initial.rows
+$shown=email_scene_model().values.emails.rows
 check($shown[0].label=="Show fewer" and $shown[7].divider=="Now" and len($shown)==28,"expansion stays in memory")
 verify_scene("Item/query with ahead opened",true,true)
 if $native then
   $blank_headers=email_scene_model()
-  $blank_headers.native_table.initial.columns=map($blank_headers.native_table.initial.columns,fn($column)=merge($column,{label:""}))
+  $blank_headers.values.emails.columns=map($blank_headers.values.emails.columns,fn($column)=merge($column,{label:""}))
   send "viu-local" "scene.validate" body={source:$source,model:$blank_headers,draw:true,paint_text:"Now"}
   check($rc==0 and $reply.painted==true,"the blank headers from the desk trial draw in the real scene")
 
@@ -453,8 +453,8 @@ surface_intent({id:"emails",value:{event:"action",id:"ahead-toggle"}})
 $wire_data.a.one_list.past.rows=[]
 $rows=filter($rows,fn($r)=$r.side=="ahead")
 $scene=email_scene_model()
-check($scene.native_table.initial.rows[-1].divider=="Now" and $scene.native_table.initial.after_divider=="No emails","Now stays with the empty text when there is nothing past")
+check($scene.values.emails.rows[-1].divider=="Now" and $scene.values.emails.after_divider=="No emails","Now stays with the empty text when there is nothing past")
 $wire_data.a.one_list.ahead={total:0,cursor:nil,rows:[]}
 $wire_data.a.ahead_expanded=true
 $rows=[]
-check(len(email_scene_model().native_table.initial.rows)==0,"nothing ahead also hides the toggle while expanded")
+check(len(email_scene_model().values.emails.rows)==0,"nothing ahead also hides the toggle while expanded")

@@ -1,12 +1,12 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
-$list=require("item-list.mix")
 $pages=require("one-list-page.mix")
 
 fn display_rows($rows,$data)
   $page=$data.one_list
   if $page==nil then return $rows end
-  $ahead=filter($rows,fn($row)=$row.side=="ahead")
-  $past=filter($rows,fn($row)=$row.side=="past")
+  $ahead_count=len(($page.ahead ?? {}).rows ?? [])
+  $ahead=slice($rows,0,$ahead_count)
+  $past=slice($rows,$ahead_count)
   $expanded=$data.ahead_expanded==true
   $total=($page.ahead ?? {}).total ?? 0
   $extra=max(0,$total-3)
@@ -32,8 +32,7 @@ fn apply($model,$data,$rows,$focus,$account)
   end
   $page=$data.one_list
   $shown=display_rows($rows,$data)
-  $items=filter($shown,fn($row)=$row.kind!=nil)
-  $keys=map($items,fn($row)=$row.key)
+  $keys=rows_project($shown,fn($row)=$row.key)
   $question=($data.list_args ?? {})._item_query ?? {}
   $base=$model.native_table
   $base.initial.key=json_encode([$account,$data.box,$data.person,$question.person,$question.show,$question.text])
@@ -41,10 +40,11 @@ fn apply($model,$data,$rows,$focus,$account)
   $base.initial.selected_keys=filter($base.initial.state.selection ?? [],fn($key)=contains($keys,$key))
   $base.initial.focused_key=if contains($keys,$focus) then $focus else nil end
   $base.initial.state.selection=$base.initial.selected_keys
-  $base.initial.state.focus=$list.focus_index($shown,$base.initial.focused_key)
+  $index=index_of($keys,$base.initial.focused_key)
+  $base.initial.state.focus=if $index<0 then nil else $index end
   $base.initial.total=(($page.ahead ?? {}).total ?? 0)+(($page.past ?? {}).total ?? 0)
   $base.initial.near_end=($page.past ?? {}).cursor!=nil and $error.message==nil and $pages.size($page)<$pages.capacity()
-  if (($page.ahead ?? {}).total ?? 0)>0 and not any($items,fn($row)=$row.side=="past") then
+  if (($page.ahead ?? {}).total ?? 0)>0 and len(($page.past ?? {}).rows ?? [])==0 then
     $base.initial.after_divider=if $error.message==nil then $base.initial.empty else "" end
   end
   if $error.message!=nil then $base.initial.empty="" end
@@ -55,6 +55,10 @@ fn apply($model,$data,$rows,$focus,$account)
   $base.initial.everything_done=nil
   $base.initial.selected_count=nil
   $base.properties.pager=false
+  -- The host can read the current value directly. Keeping rows out of the
+  -- definition avoids rebinding and cloning the control on every page.
+  $model.values.emails=$base.initial
+  $base.initial={key:"emails",rows:[],columns:$base.initial.columns}
   $model.native_table=$base
   $model.now_list.index_pending=$page.indexPending==true
   $model.now_list.recurrence_limited=$page.recurrenceLimited==true

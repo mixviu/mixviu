@@ -110,6 +110,6 @@ fn public_item($account,$kind,$item)
 end
 fn focus_index($rows,$key)
   if $key==nil then return nil end
-  $index=index_of(map($rows,fn($r)=$r.key),$key)
+  $index=index_of(rows_project($rows,fn($r)=$r.key),$key)
   return if $index<0 then nil else $index end
 end
