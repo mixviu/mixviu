@@ -494,8 +494,8 @@ pub fn execute_command_list_outcome(
 /// `trap`, `eval`, `command`, `source`, `.`) stay shell-path commands:
 /// `FOO=bar export x || fallback` is a working shell line (semicolon_
 /// process pins it), and a bare `set -e` still fails visibly at 127
-/// instead of silently at 0. The builtin traps get their Mix forms with
-/// the shell-compatibility helpers (P7).
+/// instead of silently at 0. When one of them does not start,
+/// [`launch_error`] names its Mix form ([`BASH_BUILTINS`]).
 const BASH_KEYWORDS: &[(&str, &str)] = &[
     ("for", "write `for $i = 1 to N … end`"),
     ("do", "drop it — blocks close with `end`"),
@@ -2112,8 +2112,27 @@ fn at_stage(segment: &PipeSegment, source: io::Error) -> io::Error {
     io::Error::new(source.kind(), StageError { program, source })
 }
 
+/// The bash builtins that people type out of habit, each with the Mix form of
+/// what they usually want. Not a refusal: a program of that name still runs.
+const BASH_BUILTINS: &[(&str, &str)] = &[
+    ("export", "for one program write `NAME=value program`"),
+    ("unset", "for one program write `env -u NAME program`"),
+    (
+        "set",
+        "to stop at the first failure join the commands with `&&`",
+    ),
+    ("source", "run a script with `mix FILE`"),
+    (".", "run a script with `mix FILE`"),
+    ("local", "write `$name = value`"),
+    ("declare", "write `$name = value`"),
+    ("readonly", "write `$name = value`"),
+    ("command", "to find a program: `print(which(\"NAME\"))`"),
+    ("type", "to find a program: `print(which(\"NAME\"))`"),
+];
+
 /// `PROGRAM: why` for a pipeline that did not start. An error that belongs to no
-/// one program names the first.
+/// one program names the first. A bash builtin that is not installed as a
+/// program is named as one, with its Mix form.
 pub fn launch_error(pipeline: &Pipeline, error: &io::Error) -> String {
     let program = error
         .get_ref()
@@ -2121,6 +2140,14 @@ pub fn launch_error(pipeline: &Pipeline, error: &io::Error) -> String {
         .map(|stage| stage.program.as_str())
         .or_else(|| pipeline.segments.first().map(|s| s.program.as_str()))
         .unwrap_or("command");
+    // `.` is a directory, so the system refuses it with another error.
+    if (error.kind() == io::ErrorKind::NotFound || program == ".")
+        && let Some((_, mix_form)) = BASH_BUILTINS.iter().find(|(name, _)| *name == program)
+    {
+        return format!(
+            "{program}: {error}; `{program}` is a bash builtin, not a program: {mix_form}"
+        );
+    }
     format!("{program}: {error}")
 }
 

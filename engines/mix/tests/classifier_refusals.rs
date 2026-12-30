@@ -86,6 +86,53 @@ fn a_single_typo_stays_a_plain_enoent() {
 }
 
 #[test]
+fn a_bash_builtin_that_does_not_start_names_its_mix_form() {
+    // The exit code and the rest of the list are as before: these words stay
+    // commands, and a program of that name on PATH still runs.
+    for (line, hint) in [
+        (
+            "cd /; export FOO=bar",
+            "`export` is a bash builtin, not a program: for one program write `NAME=value program`",
+        ),
+        ("cd /; set -e", "join the commands with `&&`"),
+        ("cd /; unset FOO", "`env -u NAME program`"),
+        ("cd /; . ./x.sh", "run a script with `mix FILE`"),
+        ("local x=1", "write `$name = value`"),
+        ("command -v ls", "`print(which(\"NAME\"))`"),
+    ] {
+        let (code, out, err) = run(&["-c", line]);
+        assert_eq!((code, out.as_str()), (127, ""), "{line}: {err}");
+        assert!(err.contains(hint), "{line}: {err}");
+    }
+    let (code, out, err) = run(&["-c", "set -e; echo next"]);
+    assert_eq!((code, out.as_str()), (0, "next\n"), "{err}");
+    assert!(err.contains("`set` is a bash builtin"), "{err}");
+    let (code, _, err) = run(&["-c", "typo-command-xyz"]);
+    assert_eq!(code, 127);
+    assert!(!err.contains("bash builtin"), "{err}");
+}
+
+#[test]
+fn a_program_named_like_a_bash_builtin_still_runs() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().expect("temporary directory");
+    let program = dir.path().join("declare");
+    std::fs::write(&program, "#!/bin/sh\necho ran\n").expect("write the program");
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+        .expect("make it executable");
+    let out = Command::new(env!("CARGO_BIN_EXE_mix"))
+        .args(["-c", "declare -a x"])
+        .env("MIX_STATS", "off")
+        .env_remove("MIXRC")
+        .env("PATH", dir.path())
+        .output()
+        .expect("run mix");
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "ran\n");
+    assert!(out.stderr.is_empty());
+}
+
+#[test]
 fn a_let_line_is_named_instead_of_the_mix_shaped_while() {
     // 2026-10-17: the refusal named the `while` (already Mix) while the
     // lines that sent the program to the shell were `let i = 0` and the
