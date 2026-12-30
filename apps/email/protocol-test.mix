@@ -141,7 +141,8 @@ for $run in ["call","chained"]
   equal([$new.raw.state,$new.using,$new.token,$reads],["two",["offered"],"t",1])
   equal([job($new,"two",$run),$reads],[$new,1])
   -- A server whose session never names that state is read once for it, not at every answer.
-  $new=job($new,"three",$run)
+  -- Its own state is no news either, whichever was named last.
+  $new=job($new,"three",$run);equal(deep_eq(job($new,"two",$run),$new),true)
   equal([$new.raw.state,deep_eq(job($new,"three",$run),$new),$reads],["two",true,2])
   -- No answer: the old session stays, and the next answer tries again.
   $document=nil;equal([job($old,"two",$run),job($old,"two",$run),$reads],[$old,$old,4])
@@ -149,6 +150,10 @@ for $run in ["call","chained"]
   $document=serve("two","b");$new=job($old,"two",$run)
   equal([$new.account,$new.raw,deep_eq(job($new,"two",$run),$new),$reads],["a",$old.raw,true,5])
 end
+-- A finished write does not wait for it.
+$reads=0;$email_protocol_transport={tokens:{},ambiguous:true}
+$answers=[{status:200,body:json_encode({sessionState:"two",methodResponses:[["Email/set",{},"c0"]]})}]
+call($e,$old,"Email/set",{});equal([receipt($e,$old),$reads],[$old,0])
 print("email protocol: a changed session is read once for each new state")
 $calls=[];$mode="confirm";$email_protocol_transport={tokens:{},ambiguous:true}
 fn call($e,$s,$method,$args)

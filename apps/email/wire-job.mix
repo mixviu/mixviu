@@ -40,7 +40,7 @@ on job.run
       reply(0,json_encode($chat_files.execute($e,$s,$command,$p)));return
     end
     if $command=="email.send" then
-      $sent=$sending.execute($e,$s,$p);reply(0,json_encode(merge($sent,{session:$protocol.session($s)})));return
+      $sent=$sending.execute($e,$s,$p);reply(0,json_encode(merge($sent,{session:$protocol.receipt($e,$s)})));return
     end
     if $command=="email.preview" then
       try

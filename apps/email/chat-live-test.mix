@@ -279,6 +279,10 @@ equal([$wire_sessions.local,$chat_state.groups],[$grown,true])
 -- A job from before that answer hands back the session it started with.
 answer_with($early,$before)
 equal([$wire_sessions.local,$chat_state.groups],[$grown,true])
+-- Nor does one that read the session itself, or that brings an older token.
+$early=ask();$late=ask();$renewed=merge($grown,{token:"renewed"})
+answer_with($early,$renewed);answer_with($late,merge($before,{token:"older"}))
+equal($wire_sessions.local,$renewed);$grown=$renewed
 -- And the server can take groups back.
 answer_with(ask(),$before)
 equal([$wire_sessions.local,$chat_state.groups],[$before,false])

@@ -20,10 +20,11 @@ fn note_state($reply)
 end
 -- The session a job hands back. If an answer named another state than the one in hand, the
 -- server has changed what it offers: read the session again, once for each new state.
+-- Not after a write: that one is done and must not wait. The next read does it.
 fn receipt($e,$s)
   $s=session($s)
   $state=($email_protocol_transport ?? {}).state
-  if $state==nil or $state==($s.seen_state ?? ($s.raw ?? {}).state) then return $s end
+  if $state==nil or $email_protocol_transport.wrote==true or contains([$s.seen_state,($s.raw ?? {}).state],$state) then return $s end
   try
     $fresh=opened($e,session_answer($e,$s.token),$s.token)
     -- Another account under the same sign-in needs a new connection, not a new session.
@@ -151,6 +152,7 @@ fn post($e,$s,$body,$read=false)
   global $email_protocol_transport
   $email_protocol_transport=$email_protocol_transport ?? {tokens:{},ambiguous:true}
   $email_protocol_transport.ambiguous=true;$s=session($s)
+  if not $read then $email_protocol_transport.wrote=true end
   $r=if $read then http_read($e,$s.api,"POST",$body,$s.token) else http($e,$s.api,"POST",$body,$s.token) end
   if $r.status==401 and $s.token!=nil then
     try $token=exchange($e)
