@@ -766,7 +766,8 @@ async fn projection_upgrade_discards_preexisting_remembered_etags() {
     let f = Fixture::new().await;
     let b = book(&f).await;
     let db = &f.built.app_state.db;
-    let simple = json!({"name":{"full":"Example"}});
+    let raw = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:tag-plain\r\nFN:Example\r\nEND:VCARD\r\n";
+    let simple = json!({"name":{"full":"Example"},"mix:rawVCard":raw});
     let rich = json!({"name":{"full":"Example"},"notes":{"n":{"note":"Rich note"}}});
     let supplied = etag::strong(b"client-supplied tag");
     {
@@ -817,7 +818,8 @@ async fn projection_upgrade_and_noop_put_keep_state_and_etags_in_step() {
         let c = db.conn.lock().unwrap();
         c.execute("DELETE FROM dav_contact_jmap_only WHERE change_id=0", [])
             .unwrap();
-        let simple = json!({"name":{"full":"Simple"}});
+        let raw = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:simple\r\nFN:Simple\r\nEND:VCARD\r\n";
+        let simple = json!({"name":{"full":"Simple"},"mix:rawVCard":raw});
         for (id, uid, data, name, email) in [
             (a, "rich", &rich, "Rich", Some("a@example.com")),
             (plain, "simple", &simple, "Simple", None),
@@ -875,6 +877,30 @@ async fn projection_upgrade_and_noop_put_keep_state_and_etags_in_step() {
     assert_ne!(edit.headers()["etag"], etag);
     assert_ne!(read_state().await["state"], state);
     assert!(sync(&f, &b, &state).await.contains("rich.vcf"));
+}
+
+#[tokio::test]
+async fn upgrade_keeps_the_tag_and_sync_state_of_an_unchanged_vcard_three() {
+    let f = Fixture::new().await;
+    let b = book(&f).await;
+    let db = &f.built.app_state.db;
+    let uid = "old-three";
+    let raw = "BEGIN:VCARD\nVERSION:3.0\nUID:old-three\nFN:Example\nX-KEEP:old\nEND:VCARD\n";
+    let data = json!({"@type":"Card","mix:rawVCard":raw});
+    let id = uuid::Uuid::new_v4();
+    let previous = davproto::etag::legacy_for_contact(uid, Some("Example"), None, None, &data);
+    let state = {
+        let c = db.conn.lock().unwrap();
+        c.execute("DELETE FROM dav_contact_jmap_only WHERE change_id=0", []).unwrap();
+        c.execute("INSERT INTO contacts(id,account_id,addressbook_id,uid,data,full_name) VALUES(?1,1,?2,?3,?4,'Example')",
+            rusqlite::params![id.to_string(), b, uid, data.to_string()]).unwrap();
+        maild::db::changelog::record_tx(&c, 1, "ContactCard", id, "created").unwrap().to_string()
+    };
+    db.migrate().await.unwrap();
+    let response = f.client.get(url(&f, &b, uid)).basic_auth("alice@example.com", Some("password")).send().await.unwrap();
+    assert_eq!(response.headers()["etag"], previous);
+    assert_eq!(response.text().await.unwrap(), raw);
+    assert!(!sync(&f, &b, &state).await.contains("old-three.vcf"));
 }
 
 #[tokio::test]

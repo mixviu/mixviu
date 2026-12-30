@@ -156,7 +156,7 @@ pub(super) fn migrate_carddav(c: &Connection) -> Result<()> {
                 }
             }
             let rendered = vcard::contact_to_vcf(&uid, meta.0, meta.1, meta.2, &enriched)?;
-            if vcard::convert_version(&rendered, vcard::Version::V4).as_ref() == old {
+            if vcard::convert_version(&rendered, vcard::Version::V3).as_ref() == old {
                 let previous = etag::legacy_for_contact(&uid, meta.0, meta.1, meta.2, &data);
                 enriched[etag::PREVIOUS_CONTACT_ETAG] = serde_json::json!({"tag":previous,"fingerprint":etag::strong(rendered.as_bytes())});
                 if data != enriched {
