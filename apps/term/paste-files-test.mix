@@ -18,6 +18,7 @@ target(["ssh","-p","2200","-p","2222","node.example"],"node.example",["-o","Port
 target(["ssh","-tti","key","-J","jump.example","user@node.example","-4"],"user@node.example",["-i","key","-J","jump.example","-4"],"grouped flags, and options after the host")
 target(["ssh","-L","8080:localhost:80","-S","/run/ctl","node.example"],"node.example",["-o","ControlPath=/run/ctl"],"tunnels are not opened again")
 target(["ssh","-b192.0.2.5","-c","aes256-ctr","node.example"],"node.example",["-o","BindAddress=192.0.2.5","-o","Ciphers=aes256-ctr"],"the connection options go along")
+target(["ssh","-P","prod","node.example"],"node.example",["-o","Tag=prod"],"a tag picks the same settings for the copy")
 target(["ssh","--","node.example"],"node.example",[],"the end of options")
 for $argv in [[],["ssh"],["ssh","-p","22"],["mix"],["tmux","attach"],["ssh-add","-l"],["ssh","--","-oProxyCommand=x"]]
   check($files.ssh_target($argv)==nil,"not a host: "..json_encode($argv))

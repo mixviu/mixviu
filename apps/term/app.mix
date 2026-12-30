@@ -119,10 +119,12 @@ end
 fn paste_files($s,$handle,$paths,$pointer)
   $s.files_seq=($s.files_seq ?? 0)+1;$id="terminal-files-"..to_string($s.identity.instance).."-"..to_string($s.files_seq)
   $path=path_join(dirname(script_path()),"paste-job.mix")
-  send "viu-local" "jobs.start" id=$id owner={kind:"terminal-files",handle:$handle,pointer:$pointer} path=$path source=read_file($path) command="paste.files" args={pid:$native("state",$handle,{}).pid,paths:$paths,primary:false}
+  -- Time for every file of a full drop: each may take a minute to read and two to send.
+  send "viu-local" "jobs.start" id=$id owner={kind:"terminal-files",handle:$handle,pointer:$pointer} path=$path source=read_file($path) timeout_seconds=3000 command="paste.files" args={pid:$native("state",$handle,{}).pid,paths:$paths,primary:false}
   if $rc!=0 then $s.notice=if ($result.error_code ?? "")=="BUSY" then "Another paste is still being copied" else "The files could not be pasted" end
   else
     $s.files_running=($s.files_running ?? 0)+1
+    if $s.notice!=$clipboard.COPYING then $s.notice=nil end
     viu_timer("terminal-files-slow",800,{kind:"terminal-files-slow"})
   end
   return $s
@@ -262,7 +264,7 @@ on viu.timer
   if $event.args.value.kind=="terminal-notify-retry" then $state=pump_notifications($state);$state=publish_term($state) end
   if $event.args.value.kind=="terminal-notify-close" then $state.notifications=$notifications.expire($state.notifications);$state=publish_term($state) end
   if $event.args.value.kind=="terminal-font" then $state=font_event($state,{kind:"timer"});$state=publish_term($state) end
-  if $event.args.value.kind=="terminal-files-slow" and ($state.files_running ?? 0)>0 then $state.notice=$clipboard.COPYING;$state=publish_term($state) end
+  if $event.args.value.kind=="terminal-files-slow" and ($state.files_running ?? 0)>0 and $state.notice==nil then $state.notice=$clipboard.COPYING;$state=publish_term($state) end
   if $event.args.value.kind=="terminal-events" then $state=pump_events($state) end
   if $event.args.value.kind=="terminal-events-close" then $state.drain_expired=true;$state.drain_close=false;$state=publish_term($state) end
 end

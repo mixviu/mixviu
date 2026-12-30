@@ -24,7 +24,7 @@ fn foreground($stat)
 end
 fn shared_option($letter,$value)
   -- Named, not as scp flags: ssh keeps the first of two ports, scp -P the last.
-  $named={p:"Port",l:"User",S:"ControlPath",b:"BindAddress",B:"BindInterface",c:"Ciphers",m:"MACs",I:"PKCS11Provider"}
+  $named={p:"Port",l:"User",P:"Tag",S:"ControlPath",b:"BindAddress",B:"BindInterface",c:"Ciphers",m:"MACs",I:"PKCS11Provider"}
   if has_key($named,$letter) then return ["-o",$named[$letter].."="..$value] end
   if contains(["F","i","J","o"],$letter) then return ["-"..$letter,$value] end
   return []
