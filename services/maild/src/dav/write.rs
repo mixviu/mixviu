@@ -414,6 +414,10 @@ mod tests {
         .unwrap();
         assert!(title["updated"].get(id).is_some(), "{title}");
         let expected = edited.replace("SUMMARY:After", "SUMMARY:Web edit");
+        let titled = crate::jmap::calendar::event_get(&db, 1, serde_json::json!({"ids":[id]}))
+            .await
+            .unwrap();
+        assert_eq!(titled["list"][0]["data"][davproto::ical::RAW_ICAL_KEY], expected);
         let mut guests = (1..=300)
             .map(|guest| {
                 serde_json::json!({
