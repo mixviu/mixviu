@@ -402,7 +402,7 @@ async fn file_sent(state: &AppState, work: SentWork) -> Result<()> {
                 let from = memberships
                     .iter()
                     .map(|(id, _, _)| *id)
-                    .find(|id| *id != sent && (memberships.len() == 1 || Some(*id) == drafts));
+                    .find(|id| *id != sent && Some(*id) == drafts);
                 match (in_sent, from) {
                     (true, Some(from)) => tx.remove_membership(&source, &from)?,
                     (true, None) => {}

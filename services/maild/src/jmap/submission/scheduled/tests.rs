@@ -1082,6 +1082,27 @@ async fn held_send_reuses_the_email_id_when_the_draft_has_two_mailboxes() {
 }
 
 #[tokio::test]
+async fn held_send_keeps_its_only_non_drafts_mailbox() {
+    let (_dir, built) = fixture().await;
+    let state = &built.app_state;
+    let source = draft(state);
+    let (_, due) = hold(state, request(source, "300", &["bob@example.com"])).await;
+    let inbox = state
+        .mailstore
+        .mailbox_by_role(1, MailboxRole::Inbox)
+        .unwrap()
+        .unwrap();
+    state.mailstore.move_email(1, source, inbox).unwrap();
+    assert_eq!(
+        release_due(state, move || due).await.unwrap(),
+        Outcome::Released
+    );
+    finish_filing(state).await.unwrap();
+    assert_eq!(items(state, 1, MailboxRole::Inbox), vec![source]);
+    assert_eq!(items(state, 1, MailboxRole::Sent), vec![source]);
+}
+
+#[tokio::test]
 async fn held_snapshot_survives_draft_deletion_and_files_sent_after_release() {
     let (_dir, built) = fixture().await;
     let state = &built.app_state;
