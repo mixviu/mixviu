@@ -56,23 +56,17 @@ fn a_pick_list_has_its_label_and_keeps_its_choice() {
 
 #[test]
 fn an_editor_has_its_label_and_keeps_its_text_and_placeholder() {
-    for (properties, expected, hint) in [
-        (json!({"rows":3,"plain":true}), "Reply", None),
-        (
-            json!({"rows":3,"plain":true,"placeholder":"Ask the agent"}),
-            "Reply",
-            Some("Ask the agent"),
-        ),
-        (json!({"rows":3,"plain":true,"max_rows":6}), "Reply", None),
-        (json!({"rows":3,"accessible_name":"Answer"}), "Answer", None),
-        (json!({"rows":3,"read_only":true}), "Reply", None),
+    for (properties, expected) in [
+        (json!({"rows":3,"plain":true}), "Reply"),
+        (json!({"rows":3,"plain":true,"max_rows":6}), "Reply"),
+        (json!({"rows":3,"accessible_name":"Answer"}), "Answer"),
+        (json!({"rows":3,"read_only":true}), "Reply"),
         (
             json!({"rows":3,"read_only":true,"accessible_name":"Answer"}),
             "Answer",
-            None,
         ),
     ] {
-        let [name, value, placeholder] = control(
+        let [name, value, _] = control(
             "editor",
             "Reply",
             "Draft",
@@ -81,9 +75,19 @@ fn an_editor_has_its_label_and_keeps_its_text_and_placeholder() {
         );
         assert_eq!(name.as_deref(), Some(expected), "{properties}");
         assert_eq!(value.as_deref(), Some("Draft"), "{properties}");
-        if hint.is_some() {
-            assert_eq!(placeholder.as_deref(), hint, "{properties}");
-        }
+    }
+    // AccessKit gives a placeholder only while the box is empty.
+    let properties = json!({"rows":3,"plain":true,"placeholder":"Ask the agent"});
+    for (text, hint) in [("", Some("Ask the agent")), ("Draft", None)] {
+        let [name, _, placeholder] = control(
+            "editor",
+            "Reply",
+            text,
+            &properties,
+            Role::MultilineTextInput,
+        );
+        assert_eq!(name.as_deref(), Some("Reply"), "{text:?}");
+        assert_eq!(placeholder.as_deref(), hint, "{text:?}");
     }
 }
 
