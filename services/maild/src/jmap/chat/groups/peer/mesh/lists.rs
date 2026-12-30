@@ -637,6 +637,16 @@ fn ready_dividers(db: &Connection) -> Result<Vec<Divider>> {
     )
 }
 
+fn clear_divider(db: &Connection, pos: i64, key: &str, id: &str, tag: &str) -> Result<()> {
+    db.execute(
+        "DELETE FROM chat_mesh_dividers WHERE position=?1 AND member_key=?2 AND EXISTS(
+             SELECT 1 FROM chat_mesh_log WHERE position=?1 AND chat_id=?3 AND tag=?4
+         )",
+        params![pos, key, id, tag],
+    )?;
+    Ok(())
+}
+
 impl Home {
     pub(super) fn list_call(
         &self,
@@ -1011,26 +1021,23 @@ impl Home {
         let mut blocked = HashSet::new();
         let mut filed = Vec::new();
         for (pos, k, id, data) in tasks {
-            if blocked.contains(&k)
-                || self
-                    .divider(&id, &k, &serde_json::from_str(&data)?)
-                    .is_err()
-            {
+            if blocked.contains(&k) {
+                continue;
+            }
+            let entry: Entry = serde_json::from_str(&data)?;
+            if self.divider(&id, &k, &entry).is_err() {
                 blocked.insert(k);
                 pass.retry = true;
                 continue;
             }
-            filed.push((pos, k, id));
+            filed.push((pos, k, id, entry.at.tag));
         }
         if !filed.is_empty() {
             let mut db = self.conn()?;
             let tx = db.transaction()?;
             let mut groups = HashSet::new();
-            for (pos, key, id) in filed {
-                tx.execute(
-                    "DELETE FROM chat_mesh_dividers WHERE position=?1 AND member_key=?2",
-                    params![pos, key],
-                )?;
+            for (pos, key, id, tag) in filed {
+                clear_divider(&tx, pos, &key, &id, &tag)?;
                 groups.insert(id);
             }
             for id in groups {
@@ -1334,6 +1341,87 @@ fn list_test_mailbox(db: &Connection, p: &Person) -> Result<()> {
         "INSERT INTO accounts(email,chat_key) VALUES(?1,?2)",
         params![p.email, bare(&p.key)],
     )?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn mesh_finishing_a_divider_preserves_a_reused_position() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let db = crate::db::Db::connect(
+        root.path().join("mail.db").to_str().unwrap(),
+        root.path().join("blobs").to_str().unwrap(),
+    ).await?;
+    db.migrate().await?;
+    let home = Home {
+        db: db.conn,
+        store: Arc::new(SqliteMailStore::new(
+            Arc::new(mds::SqliteCasMds::open(root.path().join("mds"))?),
+            "beta.example.com",
+        )),
+        domains: ::props::Runtime::new(
+            "maild",
+            domains::spec(::props::hooks::Hooks::noop()),
+            Arc::new(::props::memory::MemoryStore::new("maild")),
+        ),
+    };
+    let member = Person {
+        key: format!("{}@beta.example.com", Uuid::new_v4()),
+        email: "b@beta.example.com".into(),
+        name: None,
+    };
+    let account = home.conn()?.query_row(
+        "INSERT INTO accounts(email,password,chat_key) VALUES(?1,'unused',?2) RETURNING id",
+        params![member.email, bare(&member.key)],
+        |r| r.get::<_, i32>(0),
+    )?;
+    let group = || Group { home: "alpha.example.com".into(), nonce: Uuid::new_v4() };
+    let first = group();
+    let second = group();
+    let add = |db: &mut Connection, group: &Group| -> Result<At> {
+        let at = At { revision: 1, tag: Uuid::new_v4().to_string() };
+        let s = Snapshot {
+            at: at.clone(),
+            seats: vec![SeatInfo { who: member.clone(), joined: 1, left: None }],
+            ..Default::default()
+        };
+        let mut page = input_page(&s);
+        page.log.push(Entry {
+            at: at.clone(),
+            actor: restore::system(group),
+            line: Uuid::new_v4().to_string(),
+            event: None,
+            who: vec![member.clone()],
+        });
+        install(db, group, "beta", page, &at, None, None)
+    };
+    let (task, at) = {
+        let mut db = home.conn()?;
+        let at = add(&mut db, &first)?;
+        let old = ready_dividers(&db)?.pop().unwrap();
+        let ended = Update { since: At::default(), snapshot: None, log: vec![], next: None };
+        install(&mut db, &first, "beta", ended, &at, Some(&at), None)?;
+        let at = add(&mut db, &second)?;
+        let new = ready_dividers(&db)?.pop().unwrap();
+        assert_eq!((old.0, &old.1), (new.0, &new.1));
+        assert_eq!(new.2, second.id());
+        (old, at)
+    };
+    let (pos, key, id, record) = task;
+    let entry: Entry = serde_json::from_str(&record)?;
+    home.divider(&id, &key, &entry)?;
+    clear_divider(&*home.conn()?, pos, &key, &id, &entry.at.tag)?;
+    let ready = ready_dividers(&*home.conn()?)?;
+    assert_eq!(ready.len(), 1);
+    let (pos, key, id, record) = &ready[0];
+    let entry: Entry = serde_json::from_str(record)?;
+    assert_eq!(entry.at, at);
+    home.divider(id, key, &entry)?;
+    assert!(home.store.read_chat(account, |db| {
+        db.query_row("SELECT EXISTS(SELECT 1 FROM mail_chat_dividers WHERE chat_id=?1 AND tag=?2)",
+            params![id, at.tag], |r| r.get::<_, bool>(0)).map_err(sql)
+    })?);
+    clear_divider(&*home.conn()?, *pos, key, id, &at.tag)?;
+    assert!(ready_dividers(&*home.conn()?)?.is_empty());
     Ok(())
 }
 
