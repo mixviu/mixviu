@@ -2356,7 +2356,11 @@ fn check_service_health(dir: &Path, service: &str, out: &mut impl Write) -> io::
             )
         }
         Err(e) if e.raw_os_error() == Some(libc::EAGAIN) => {
-            writeln!(out, "  {} \x1b[33m⚠ busy\x1b[0m (socket queue full)", service)
+            writeln!(
+                out,
+                "  {} \x1b[33m⚠ busy\x1b[0m (socket queue full)",
+                service
+            )
         }
         Err(e) => writeln!(out, "  {} \x1b[31m✗ down\x1b[0m ({})", service, e),
     }
