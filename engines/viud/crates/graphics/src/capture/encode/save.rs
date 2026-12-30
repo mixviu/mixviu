@@ -103,7 +103,11 @@ fn copy_to_target(
 /// different file. The rename can leave both paths naming the published file
 /// through different spellings of the same directory.
 pub fn remove_saved_source(source: &Path, published: &Path) -> io::Result<()> {
-    let _ = published;
+    let source_entry = fs::symlink_metadata(source)?;
+    let published_entry = fs::symlink_metadata(published)?;
+    if (source_entry.dev(), source_entry.ino()) == (published_entry.dev(), published_entry.ino()) {
+        return Ok(());
+    }
     fs::remove_file(source)
 }
 

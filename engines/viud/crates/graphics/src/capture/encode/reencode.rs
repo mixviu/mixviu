@@ -72,7 +72,8 @@ pub enum ReencodeStatus {
     Running(f32),
     /// Finished; the optimized file is at this path.
     Done(PathBuf),
-    /// ffmpeg failed / produced nothing. Caller should fall back to the temp.
+    /// ffmpeg failed / produced nothing. Caller cleans up the partial and can
+    /// still fall back to the temp.
     Failed,
 }
 
@@ -206,7 +207,6 @@ impl ReencodeJob {
                     ReencodeStatus::Done(std::mem::take(&mut self.output))
                 } else {
                     warn!("reencode: ffmpeg failed (status={status:?})");
-                    let _ = std::fs::remove_file(&self.output);
                     ReencodeStatus::Failed
                 }
             }
@@ -227,7 +227,6 @@ impl ReencodeJob {
         if let Some(j) = self.join.take() {
             let _ = j.join();
         }
-        let _ = std::fs::remove_file(&self.output);
         self.output
     }
 }
@@ -304,7 +303,10 @@ fn start_detached(
 fn publish_reencode(temp: &Path, partial: &Path, target: &Path) -> std::io::Result<()> {
     std::fs::rename(partial, target)?;
     if let Err(error) = remove_saved_source(temp, target) {
-        warn!("cannot remove original recording {}: {error}", temp.display());
+        warn!(
+            "cannot remove original recording {}: {error}",
+            temp.display()
+        );
     }
     Ok(())
 }
