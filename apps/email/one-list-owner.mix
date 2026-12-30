@@ -155,11 +155,16 @@ fn one_list_page_completed($job,$answer)
   if $answer.session!=nil then $wire_sessions[$active]=$answer.session end
   $after=$answer.body.one_list
   if $after==nil then return true end
-  $merged=$one_list_page.merge_page($before,$after,$side,$one_list_page.capacity())
+  $append=$one_list_page.appendable($before[$side].rows,($after[$side] ?? {}).rows ?? [],$side)
+  $merged=$one_list_page.merge_page($before,$after,$side,$one_list_page.capacity(),$append)
   if $merged==nil then return true end
   $body=$answer.body
   $new_rows=$one_list_items.rows($active,nil,gold_rows($body.emails),fn($stamp)=compact_date($stamp),$body.items)
-  $display=$one_list_page.page_display($merged,$data,$rows,$body,$new_rows)
+  if $append then
+    $take=len($merged[$side].rows)-len($before[$side].rows)
+    $held=one_list_held_keys($active,slice($body.items,0,$take))
+    $display=$one_list_page.append_display($data,$rows,$body,$new_rows,$side,$take,$held)
+  else $display=$one_list_page.page_display($merged,$data,$rows,$body,$new_rows) end
   $total=(($merged.ahead ?? {}).total ?? 0)+(($merged.past ?? {}).total ?? 0)
   $wire_data[$active]=merge($data,{one_list:$merged,items:$display.items,emails:$display.emails,total:$total,
     one_error:nil,held_keys:$display.held_keys})

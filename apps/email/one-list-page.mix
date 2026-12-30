@@ -23,13 +23,26 @@ fn add_rows($old,$new,$room,$side)
   end
   return order_rows(values($by_identity),$side)
 end
-fn merge_page($before,$after,$side,$budget)
+fn appendable($old,$new,$side)
+  if len($old)==0 or len($new)==0 then return true end
+  $edge=$old[-1].at
+  $first=$new[0].at
+  if (if $side=="past" then $first>=$edge else $first<=$edge end) then return false end
+  $keys={}
+  for $row in $new $keys[identity($row)]=true end
+  if len(keys($keys))!=len($new) then return false end
+  return not any($old,fn($row)=$keys[$row.kind.."/"..$row.id]==true)
+end
+fn merge_page($before,$after,$side,$budget,$append=nil)
   $old=$before[$side]
   if $after.now!=($old.cursor_now ?? $before.now) or $after[$side]==nil then return nil end
   $page=$after[$side]
   if $page.cursor!=nil and $page.cursor==$old.cursor then return nil end
   $incoming=$page.rows
-  $before[$side]=merge($old,{rows:add_rows($old.rows,$incoming,max(0,$budget-size($before)),$side),cursor:$page.cursor,continued:true})
+  $room=max(0,$budget-size($before))
+  $append=$append ?? appendable($old.rows,$incoming,$side)
+  $joined=if $append then concat($old.rows,slice($incoming,0,$room)) else add_rows($old.rows,$incoming,$room,$side) end
+  $before[$side]=merge($old,{rows:$joined,cursor:$page.cursor,continued:true})
   $before.at_limit=size($before)>=$budget
   $before.recurrenceLimited=$before.recurrenceLimited==true or $after.recurrenceLimited==true
   return $before
@@ -110,4 +123,16 @@ fn page_display($merged,$old,$visible,$answer,$new_rows)
       emails:[$order[] | select(.kind=="mail") | $mail[.id]],
       held_keys:([$order[] | select(.kind=="mail") |
         {key:$rows[identity].key,value:($items[identity].held != null)}] | from_entries)}')
+end
+fn append_display($old,$visible,$answer,$new_rows,$side,$take,$new_held)
+  $items=slice($answer.items,0,$take)
+  $mail_count=count($items,fn($item)=$item.kind=="mail")
+  $rows=slice($new_rows,0,$take)
+  $emails=slice($answer.emails,0,$mail_count)
+  $at=if $side=="past" then len($visible) else len($old.one_list.ahead.rows) end
+  $mail_at=if $side=="past" then len($old.emails) else count($old.one_list.ahead.rows,fn($row)=$row.kind=="mail") end
+  return {items:concat(slice($old.items,0,$at),concat($items,slice($old.items,$at))),
+    rows:concat(slice($visible,0,$at),concat($rows,slice($visible,$at))),
+    emails:concat(slice($old.emails,0,$mail_at),concat($emails,slice($old.emails,$mail_at))),
+    held_keys:merge($old.held_keys ?? {},$new_held)}
 end
