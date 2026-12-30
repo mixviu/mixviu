@@ -153,7 +153,6 @@ impl Lengths {
         Ok(())
     }
 
-    #[cfg(test)]
     pub fn scene(&self, tree: &mut ResolvedScene) -> Result<(), Diagnostic> {
         for (id, node) in &mut tree.nodes {
             self.node(id, node)?;
