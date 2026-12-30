@@ -21,11 +21,14 @@ async fn switch_chat(n: &Node, address: &str, enabled: bool) -> Result<()> {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "three loopback brokers"]
 async fn an_off_member_keeps_the_list_without_replaying_lines() -> Result<()> {
-    let (a, b, c, _tmp) = trio_fixture(true).await?;
-    let id = open(&a, &b, &c).await?;
+    let (a, b, _c, _tmp) = trio_fixture(true).await?;
+    let id = a.send("a", &json!({"to":[B,D],"text":"start","lineId":Uuid::new_v4()})).await?["chatId"].clone();
+    count(&b, "b", &id, 1).await?;
+    count(&b, "d", &id, 1).await?;
+    until(async || Ok(a.lines("a", &id).await?[0]["state"] == "delivered")).await?;
     switch_chat(&b, B, false).await?;
     a.send("a", &line(&id, "while off")).await?;
-    count(&c, "c", &id, 2).await?;
+    count(&b, "d", &id, 2).await?;
     until(async || {
         Ok(a.lines("a", &id).await?[1]["copies"]["missing"] ==
             json!([{"email":B,"state":"dropped","reason":{"code":"unavailable","node":"beta"}}]))
@@ -34,13 +37,16 @@ async fn an_off_member_keeps_the_list_without_replaying_lines() -> Result<()> {
         "SELECT last_answer='unavailable' FROM chat_people WHERE address=?1",
         [B], |r| r.get::<_,bool>(0)
     )?);
-    a.send("a", &add(&id)).await?;
-    count(&b, "d", &id, 1).await?;
+    let new_seat = "d@alpha.example.com";
+    let mut change = add(&id);
+    change["add"] = json!([new_seat]);
+    a.send("a", &change).await?;
+    count(&a, "d", &id, 1).await?;
     until(async || Ok(snapshot(&b, &id)["at"] == snapshot(&a, &id)["at"])).await?;
     switch_chat(&b, B, true).await?;
     let list = b.api("b", "Chat/get", json!({"ids":[id]})).await?;
     assert_eq!(list["list"][0]["revision"], 2);
-    assert!(list["list"][0]["members"].as_array().unwrap().iter().any(|p| p["email"] == D));
+    assert!(list["list"][0]["members"].as_array().unwrap().iter().any(|p| p["email"] == new_seat));
     a.send("a", &line(&id, "after switching on")).await?;
     count(&b, "b", &id, 2).await?;
     let lines = b.lines("b", &id).await?;
@@ -79,7 +85,10 @@ async fn an_off_author_waits_to_send_but_the_home_settles_the_change() -> Result
     until(async || Ok(snapshot(&c, &id)["at"]["revision"] == 2)).await?;
     switch_chat(&b, B, true).await?;
     b.send("b", &ordinary).await?;
-    count(&a, "a", &id, 3).await?;
+    until(async || {
+        let lines = a.lines("a", &id).await?;
+        Ok(["from the author", "added"].iter().all(|text| lines.as_array().unwrap().iter().any(|r| r["text"] == *text)))
+    }).await?;
     let lines = a.lines("a", &id).await?;
     for text in ["from the author", "added"] {
         assert_eq!(lines.as_array().unwrap().iter().filter(|r| r["text"] == text).count(), 1);
@@ -127,19 +136,19 @@ async fn a_home_refusal_ends_at_a_week_but_an_in_time_decision_counts() -> Resul
         let refusal = b.root.join("change-refusal");
         fs::write(&refusal, "notAllowed")?;
         a.start("").await?;
-        let refusals = || -> Result<i64> {
-            Ok(b.db().query_row(
+        let refusals = |node: &Node| -> Result<i64> {
+            Ok(node.db().query_row(
                 "SELECT count(*) FROM chat_peer_history WHERE action=?1 AND reason='notAllowed'",
                 [CHANGE], |r| r.get(0)
             )?)
         };
-        until(async || Ok(refusals()? > 0)).await?;
-        let prior = refusals()?;
+        until(async || Ok(refusals(&b)? > 0)).await?;
+        let prior = refusals(&b)?;
         let clock = b.root.join("clock");
         let week = 7 * 24 * 60 * 60 * 1000_i64;
         fs::write(&clock, (3_600_000 + week - 10_000).to_string())?;
         b.start("").await?;
-        until(async || Ok(refusals()? > prior)).await?;
+        until(async || Ok(refusals(&b)? > prior)).await?;
         assert_eq!(b.lines("b", &id).await?[1]["state"], "waiting");
         if recover {
             fs::remove_file(refusal)?;

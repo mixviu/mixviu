@@ -212,6 +212,12 @@ try
   $listed = succeeds(tool($a, "list"))
   expect(contains($listed, "beta needs a noded restart to load the grant for groups."), $listed)
   expect(contains($listed, "Groups with beta are off") and not contains($listed, $advice), $listed)
+  $full_grant = load_data($a.env.MIX_NODE_CONFIG).noded.remote.allow[0]
+  $params = merge($full_grant, {seconds:3600})
+  retry_bus($a, '$params = ' .. data_encode($params) .. "\n" ..
+    'send noded noded.execute body={id:"allow.grant", params:$params} timeout=2; exit($rc)')
+  $listed = succeeds(tool($a, "list"))
+  expect(contains($listed, "beta has at most seven days left") and not contains($listed, "Groups with beta are off"), $listed)
   succeeds(tool($a, "remove"))
   expect(kill($a.broker, 9), "Could not clear alpha's loaded grant")
   while process_alive($a.broker) sleep(0.05) end
