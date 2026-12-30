@@ -747,7 +747,11 @@ impl LayerProgram for Program {
             if let Some(items) = &mut self.painted_layout {
                 let (foreground, text, scrim) =
                     paint_bounds(ui.ctx(), layer, if dim { 4 } else { 0 });
-                let layout_box = rect.union(plate.unwrap_or(rect));
+                // Only a plate smaller than the box is pushed to its edge: the
+                // box itself takes the motion alone.
+                let layout_box = moved(&snapshot, rect, rect, &values)
+                    .mul_rect(rect)
+                    .union(transform.mul_rect(plate.unwrap_or(rect)));
                 let zoom = egui::emath::TSTransform::from_scaling(ui.ctx().zoom_factor());
                 let rect_json =
                     |rect: egui::Rect| crate::scene_layout::rect_json(zoom.mul_rect(rect));
@@ -763,7 +767,7 @@ impl LayerProgram for Program {
                 items.insert(
                     id,
                     json!({
-                        "kind":kind, "rect":rect_json(transform.mul_rect(layout_box)),
+                        "kind":kind, "rect":rect_json(layout_box),
                         "drawn_bounds":bounds(foreground.union(scrim)),
                         "foreground_bounds":bounds(foreground),
                         "text_rect":bounds(text), "dim_bounds":bounds(scrim),
@@ -1294,6 +1298,7 @@ mod tests {
                     body: "{}".into(),
                     headers: Default::default(),
                     caller: None,
+                    generation: 1,
                     reply,
                     close_after_reply: Default::default(),
                     delivery: Default::default(),
@@ -1629,7 +1634,8 @@ mod tests {
                 frame.anchor_to_window();
                 let r = frame.drawn();
                 if kind == "title" {
-                    near(r.center(), pos2(860., 264.));
+                    // The ink rounds one device pixel right of the middle.
+                    near(r.center(), pos2(860.4, 264.));
                 } else {
                     near(r.min, pos2(620., 224.));
                 }
@@ -1688,8 +1694,10 @@ mod tests {
                     json!({"kind":"title","text":"Short"}),
                     "top",
                     true,
-                    [810.8, 240.4, 98.8, 47.6],
-                    [823.2, 252.8, 74.4, 22.8],
+                    // One device pixel right of main since each line of a
+                    // title is centred, not only their block.
+                    [811.2, 240.4, 98.8, 47.6],
+                    [823.6, 252.8, 74.4, 22.8],
                 ),
             ] {
                 let mut frame = Frame::new(scene.clone(), edge, 72);
@@ -1825,6 +1833,62 @@ mod tests {
                 }
             }
             assert!(failures.is_empty(), "{}", failures.join("\n"));
+        }
+
+        #[test]
+        fn a_wrapped_title_has_each_line_centred() {
+            let lines = |kind: &str| {
+                let text = "Screen recording started";
+                let mut frame =
+                    Frame::at_text_scale(json!({"kind":kind,"text":text}), "center", 0, 2.);
+                let (_, shapes) = frame.draw_with_shapes();
+                shapes
+                    .iter()
+                    .find_map(|paint| match &paint.shape {
+                        egui::Shape::Text(shape) if shape.galley.job.text == text => Some(
+                            shape
+                                .galley
+                                .rows
+                                .iter()
+                                .map(|row| {
+                                    row.visuals
+                                        .mesh_bounds
+                                        .translate(shape.pos.to_vec2() + row.pos.to_vec2())
+                                })
+                                .collect::<Vec<_>>(),
+                        ),
+                        _ => None,
+                    })
+                    .expect("the text")
+            };
+            let title = lines("title");
+            assert!(title.len() > 1, "{title:?}");
+            for line in &title {
+                let off = line.center().x - title[0].center().x;
+                assert!(off.abs() <= 3., "{title:?}");
+            }
+            assert!(
+                title
+                    .iter()
+                    .any(|line| (line.width() - title[0].width()).abs() > 20.),
+                "lines of one width prove nothing: {title:?}"
+            );
+        }
+
+        #[test]
+        fn the_reported_box_is_where_the_item_was_put() {
+            for edge in ["top", "bottom", "center", "left", "bottom-right"] {
+                let mut frame = Frame::caption(edge, 72);
+                let item = frame.draw();
+                let model = &frame.program.host.as_ref().unwrap().model;
+                let expected =
+                    geometry(&model["items"][0], model, &Frame::surface()).expect("geometry");
+                let rect = bounds(&item["rect"]);
+                near(rect.min, expected.min);
+                near(rect.max, expected.max);
+                let plate = bounds(&item["drawn_bounds"]);
+                assert!(plate.height() < rect.height() - 20., "{edge}: {item}");
+            }
         }
 
         #[test]

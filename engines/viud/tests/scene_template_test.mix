@@ -23,10 +23,10 @@ end
 -- Execute the topbar's real icon fallback and activity policy.
 $topbar_source = read_file($root .. "/share/scenes/topbar/behaviour.mix")
 check(not contains($topbar_source, "shell.panel.pin"), "topbar behaviour must leave the default to the loader")
-check(data_parse(read_file($root .. "/share/scenes/topbar/template.conf.mix")).default_mode == "pinned", "shipped topbar default")
+check(data_parse(read_file($root .. "/share/scenes/topbar/template.conf.mix")).default_mode == "docked", "shipped topbar default is docked")
 $button = "fn button($label, $icon, $tip)" .. before(after($topbar_source, "fn button($label, $icon, $tip)"), "-- Whole seconds left to confirm")
 $activity_read = "fn read_bus_activity()" .. before(after($topbar_source, "fn read_bus_activity()"), "-- The countdown")
-$activity_change = "fn activity_changed($event)" .. before(after($topbar_source, "on props.changed"), "on bus.connected")
+$activity_change = 'fn activity_changed($event)' .. before(after($topbar_source, "on props.changed"), "on bus.connected")
 $probe = trim(run_argv_must(["mktemp", "/tmp/topbar-model.XXXXXXXX.mix"]))
 try
   write_file($probe, '$state={}
@@ -150,7 +150,7 @@ print("PASS 24-hour clock setting reader")
   -- The shipped panel handlers: a switch changed while the panel's own link was
   -- down is read again on reconnect, though settingsd never went away.
   $source = read_file($root .. "/share/scenes/panel/behaviour.mix")
-  $handlers = "fn services_changed($live)" .. before(after($source, "fn services_changed($live)"), "-- ── the clock:")
+  $handlers = 'fn services_changed($live)' .. before(after($source, 'fn services_changed($live)'), "-- ── the clock:")
   $handlers = $handlers .. "fn reconnected()\n" .. before(after($source, "on bus.connected\n  if len(keys($event.headers)) != 0 then return end\n"), "\nend\n") .. "\nend\n"
   $handlers = $handlers .. "fn clock_topic()\n" .. before(after($source, "on \"" .. $clock_topic .. "\"\n"), "\nend\n") .. "\nend\n"
   write_file($tmp_clock .. "/panel.mix", '
@@ -165,7 +165,7 @@ $r={ready:fn($c)={ok:true},read_clock:fn($c)=read($c)}
 -- notification cache where the panel has one.
 $event={headers:{},args:{generation:2}}
 $notifications={reconnect:fn($cache)=$cache}
-$state={ready:true,model:{},services:$seen.live,tray:[],tray_dirty:false,tray_delay:0,tray_rejected:false,icons:{},registry_dirty:false,registry_delay:1,clock:{show_date:true,changed:false}}
+$state={ready:true,model:{},services:$seen.live,tray:[],tray_dirty:false,tray_delay:0,tray_read_no:0,tray_rejected:false,icons:{},icons_resets:0,registry_dirty:false,registry_delay:1,clock:{show_date:true,changed:false}}
 fn empty_icons()={}
 fn fetch_notes() end
 fn start_clock() end
@@ -215,7 +215,7 @@ check(deep_eq($models.calendar($nine_pm, 0, false, "someday"), $models.calendar(
 -- The calendar's own registration handler and minute task: a gap makes no call, and
 -- leaves one read of the clock setting to the next minute.
 $cal_source = read_file($root .. "/share/scenes/calendar/behaviour.mix")
-$cal_handler = "fn delivered($event)" .. before(after($cal_source, "on props.changed"), "subscribe(")
+$cal_handler = 'fn delivered($event)' .. before(after($cal_source, "on props.changed"), "subscribe(")
 $cal_read = "fn read_setting()" .. before(after($cal_source, "fn read_setting()"), "fn start_clock()")
 $cal_refresh = "fn marker_size(" .. before(after($cal_source, "fn marker_size("), "fn read_setting()")
 $cal_connect = 'fn connected($event)' .. before(after($cal_source, "on bus.connected"), 'on "settingsd.desktop.keys.default.time"')
@@ -451,10 +451,10 @@ $tmp_power = trim(run_argv_must(["mktemp", "-d", "/tmp/topbar-power.XXXXXXXX"]))
 try
   $source = read_file($root .. "/share/scenes/topbar/behaviour.mix")
   $identity = "fn identity()" .. before(after($source, "fn identity()"), "fn apps_icon(")
-  $handler = "fn power($key)" .. before(after($source, "fn power($key)"), "on apps\n")
+  $handler = 'fn power($key)' .. before(after($source, 'fn power($key)'), "on apps\n")
   $guard = before(after($handler, "fn power($key)\n"), "  $now = monotonic()")
   check(contains($guard, "identity_unconfigured"), "guard fixture matches")
-  $prefix = "$models=require(" .. json_encode($root .. "/share/scenes/lib/models.mix") .. ")\n"
+  $prefix = '$models=require(' .. json_encode($root .. "/share/scenes/lib/models.mix") .. ")\n"
   $prefix = $prefix .. "$r=require(" .. json_encode($root .. "/share/scenes/lib/runtime.mix") .. ")\n"
   $prefix = $prefix .. '$calls={rows:[]}
 fn fake_hostd($command,$args,$timeout)
@@ -510,6 +510,7 @@ for each $name in ["launcher", "calendar", "notes", "network", "volume", "settin
   $source = read_file($directory .. "/scene.mix")
   $nodes = data_parse(before(after($source, "```mix\n"), "\n```"))
   check($nodes.root.widget == "column", "strict static document: " .. $name)
+  if $name == "notes" then check($nodes.root.scroll and $nodes.root.scroll_key == "= $model.place", "the notes scroll with their place") end
   if $name == "calendar" then
     $cells = 0
     for each $id in keys($nodes)
@@ -669,7 +670,7 @@ fn evaluate($dir, $model, $items, $jobs)
   $src = "$d = json_parse(read_file(" .. json_encode($dir .. "/data.json") .. "))\n$model = $d.model\n$item = nil\n$out = {}\n"
   for each $job in $jobs
     $src = $src .. "$item = " .. ($job[1] < 0 ? "nil" : "$d.items[" .. to_string($job[1]) .. "]") .. "\n"
-    $src = $src .. "$out[" .. json_encode($job[0]) .. "] = (" .. after($job[2], "= ") .. ")\n"
+    $src = $src .. '$out[' .. json_encode($job[0]) .. "] = (" .. after($job[2], "= ") .. ")\n"
   end
   write_file($dir .. "/eval.mix", $src .. "print(json_encode($out))\n")
   $run = run_argv([$MIX, $dir .. "/eval.mix"], {timeout: 60})
@@ -1185,7 +1186,7 @@ finally
 end
 check($nodes.scale_minus.enabled == "= $item.down" and $nodes.scale_minus.on_click == "shell.settings.scale.down" and
   $nodes.scale_plus.enabled == "= $item.up" and $nodes.scale_plus.on_click == "shell.settings.scale.up", "scale controls bind disabled states and actions")
-check($nodes.scales.rows == "= $model.scales", "scale list binds the published rows")
+check($nodes.scales.rows == '= $model.scales', "scale list binds the published rows")
 -- Hover tips (the `tooltip` port). The pager shows numbers; a workspace's
 -- name, its windows and whether it is current are in its tip.
 $wins = [window_row(1, 1, 2, "Inbox - Mail", "example.mail", false, false),
@@ -1426,16 +1427,16 @@ check($net_nodes.n_list.on_click == "net_row" and $net_nodes.e_apply.on_click ==
 check($net_nodes.e_addr.widget == "field" and $net_nodes.e_addr.on_change == "net_edit_addr" and $net_nodes.e_gw.on_change == "net_edit_gw" and $net_nodes.e_dns.on_change == "net_edit_dns", "fields report edits")
 for each $command in ["net_row", "net_mode_dhcp", "net_mode_static", "net_close", "net_apply", "net_undo"]
   $body = before(after($net_behaviour, "on " .. $command), "\nend\n")
-  check(not contains($body, "$event.headers"), "the handler accepts ordinary Bus events: " .. $command)
+  check(not contains($body, '$event.headers'), "the handler accepts ordinary Bus events: " .. $command)
 end
 check(not contains($net_behaviour, "fn from_ui("), "network handlers share one caller-independent path")
 $apply_body = before(after($net_behaviour, "on net_apply\n"), "\nend\n")
 $task_body = before(after($net_behaviour, "on net.write async\n"), "\nend\n")
-check(not contains($apply_body, "$h.call(") and contains($apply_body, "start_write("), "a click is answered at once; hostd runs in the task")
+check(not contains($apply_body, '$h.call(') and contains($apply_body, "start_write("), "a click is answered at once; hostd runs in the task")
 check(contains($task_body, "$state.writing") and contains($task_body, "$state.inflight != $link"), "write tasks serialise concurrent work")
-check(contains($task_body, "$state.inflight != $link") and contains($task_body, "contains($WRITE_COMMANDS, $command)"), "the task only runs the write its click started, and only listed write commands")
+check(contains($task_body, '$state.inflight != $link') and contains($task_body, 'contains($WRITE_COMMANDS, $command)'), "the task only runs the write its click started, and only listed write commands")
 check(contains($net_behaviour, "$WRITE_COMMANDS = [\"net.link.apply\", \"net.wg.apply\", \"net.wifi.connect\", \"hostd.undo\"]"), "the write commands: link, tunnel, Wi-Fi connect, undo")
-check(contains($net_behaviour, "$state.receipts[$link] = $out.body.receipt") and contains($net_behaviour, "$edit.receipt = $state.receipts[$edit.link]"), "the newest receipt is kept per link, outside the editor")
+check(contains($net_behaviour, '$state.receipts[$link] = $out.body.receipt') and contains($net_behaviour, '$edit.receipt = $state.receipts[$edit.link]'), "the newest receipt is kept per link, outside the editor")
 -- ── tunnels and Wi-Fi through hostd ─────────────────────────────────────
 -- Tunnel requests: one peer at most, handshake off only when asked.
 $wg_first = $hostd.wg_request("wgtest", {wg_addresses: "10.77.0.1/32", wg_port: "51830", peer_key: "", handshake: false}).request
@@ -1488,12 +1489,13 @@ check($net_nodes.f_pass.password == true and $net_nodes.f_pass.on_change == nil 
 check(not contains($net_behaviour, "edit.passphrase") and not contains($net_behaviour, "$state.passphrase"), "a passphrase is never kept in state")
 for each $command in ["net_wg_new", "net_wg_handshake", "net_wifi_scan", "net_wifi_pick", "net_wifi_connect"]
   $body = before(after($net_behaviour, "on " .. $command .. "\n"), "\nend\n")
-  check(not contains($body, "$event.headers"), "the handler accepts ordinary Bus events: " .. $command)
+  check(not contains($body, '$event.headers'), "the handler accepts ordinary Bus events: " .. $command)
 end
 check(contains(before(after($net_behaviour, "on net.scan async\n"), "\nend\n"), "$state.edit.scan_gen != $gen"), "scan tasks check generation")
 check(contains(before(after($net_behaviour, "fn typed($event, $field)\n"), "\nend\n"), "$state.edit[$TYPED[$field]] = $v"), "typed text is stored from every caller")
 check($net_nodes.n_newwg.on_click == "net_wg_new" and $net_nodes.f_list.on_click == "net_wifi_pick" and $net_nodes.f_scan.on_click == "net_wifi_scan" and $net_nodes.w_hs.on_click == "net_wg_handshake", "tunnel and Wi-Fi controls are wired")
 check($net_nodes.n_cards.scroll and deep_eq($net_nodes.n_cards.children, ["n_edit", "n_empty", "n_list"]) and $net_nodes.f_list.scroll == false, "editor and Wi-Fi results use the card viewport")
+check($net_nodes.n_cards.scroll_key == "= $model.edit.title", "opening an editor shows it from its top")
 -- Review round 1 (sol): the fixes, pinned.
 check($hostd.wg_request("w", {wg_addresses: "192.0.2.101/32", peer_key: "K", peer_allowed: "192.0.2.102/32", peer_keepalive: "3601"}).error == "net_bad_keepalive" and $hostd.wg_request("w", {wg_addresses: "192.0.2.101/32", peer_key: "K", peer_allowed: "192.0.2.102/32", peer_keepalive: "3600"}).request != nil, "keepalive is 1 to 3600, as hostd takes it")
 $last = $models.wg_form({wg_addresses: "10.77.0.1/32", wg_port: "51820", peer_key: "P=", peer_endpoint: "127.0.0.1:51821", peer_allowed: "10.77.1.1/32", peer_keepalive: "", handshake: true})
@@ -1510,7 +1512,7 @@ $fpre2.pass_hold = true
 $held = $models.editor($fpre2)
 check(not $held.show_pass and $held.pass_value == "held-7", "held: hidden, under a placeholder value")
 check($models.editor(nil).pass_value != "" and $models.editor($models.wifi_prefill("wlan0")).pass_value != "", "closed or unpicked: never the empty value, so the next showing resets the field")
-check($net_nodes.f_pass.value == "= $model.edit.pass_value" and $net_nodes.f_pass.hidden == "= not $model.edit.show_pass", "the field is bound to the reset value")
+check($net_nodes.f_pass.value == '= $model.edit.pass_value' and $net_nodes.f_pass.hidden == '= not $model.edit.show_pass', "the field is bound to the reset value")
 for each $hold in ["on net_wifi_pick\n", "on net_wifi_connect\n"]
   check(contains(before(after($net_behaviour, $hold), "\nend\n"), "hold_pass()"), "the passphrase field is held and reset: " .. trim($hold))
 end
@@ -1693,7 +1695,7 @@ check($fresh_vol.status == "" and not $fresh_vol.has_out, "before the first snap
 -- Every write handler accepts the same event shape from every caller.
 $vol_behaviour = read_file($vol_dir .. "/behaviour.mix")
 for each $fname in ["fn bar_click(", "fn ui_step(", "fn ui_mute(", "fn pick_default(", "on vol_stream_pick\n"]
-  check(not contains(before(after($vol_behaviour, $fname), "\nend\n"), "$event.headers"), "a volume write accepts every caller: " .. $fname)
+  check(not contains(before(after($vol_behaviour, $fname), "\nend\n"), '$event.headers'), "a volume write accepts every caller: " .. $fname)
 end
 $on_names = []
 for each $line in split($vol_behaviour, "\n")
@@ -1702,7 +1704,7 @@ end
 for each $h in $on_names
   if starts_with($h, "vol_") then
     $body = before(after($vol_behaviour, "on " .. $h), "\nend\n")
-    check(contains($body, "bar_click($event") or contains($body, "ui_step($event") or contains($body, "ui_mute($event") or contains($body, "pick_default($event") or contains($body, "$state.selected ="), "handler reaches the shared write path: " .. $h)
+    check(contains($body, 'bar_click($event') or contains($body, 'ui_step($event') or contains($body, 'ui_mute($event') or contains($body, 'pick_default($event') or contains($body, "$state.selected ="), "handler reaches the shared write path: " .. $h)
   end
 end
 check(contains($vol_behaviour, "$state.snap = $a.snapshot($PW_RUNTIME)") and contains(before(after($vol_behaviour, "fn apply($kind, $argv, $done = \"\")"), "\nend\n"), "$a.snapshot("), "every write is read back")

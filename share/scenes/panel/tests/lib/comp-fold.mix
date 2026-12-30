@@ -196,6 +196,14 @@ fn fold_cases($props, $fetch, $read, $confirm, $workspace)
   $seen.during = fn() = close_gone()
   check($fetch() and deep_eq(titles(), ["One"]), "closing a window that the lists already lack does no harm")
   $seen.during = nil
+  -- Queued on the connection before the drop, delivered after the lists of
+  -- the reconnect: it is older than they are.
+  $state.bus_generation = 2
+  $seen.props({generation: 1, headers: {topic: "comp.props.changed"}, args: {path: "windows.s1.title", new: "Stale"}})
+  check(deep_eq(titles(), ["One"]), "a change of the connection before does not undo the lists")
+  $seen.props({generation: 2, headers: {topic: "comp.props.changed", topic_seq: to_string($state.comp_seq + 1)}, args: {path: "windows.s1.title", new: "Live"}})
+  check(deep_eq(titles(), ["Live"]), "one of the live connection is applied")
+  $state.bus_generation = nil
   print("PASS panel applies compositor changes; only a start, a lost record, an unknown window or a dense run lists again")
 end
 

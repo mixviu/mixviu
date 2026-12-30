@@ -34,6 +34,10 @@ impl editor::palette::Theme for Theme<'_> {
 }
 
 impl Editors {
+    pub(crate) fn forget(&mut self, widget: &str) {
+        self.documents.retain(|(id, _), _| id != widget);
+    }
+
     pub fn draw(
         &mut self,
         ui: &mut Ui,
@@ -41,6 +45,7 @@ impl Editors {
         value: &Value,
         selection: Option<[usize; 2]>,
         events: &mut Vec<Intent>,
+        context_changed: bool,
     ) -> Response {
         let text = value.as_str().unwrap_or_default();
         let key = (
@@ -70,6 +75,14 @@ impl Editors {
             }
         }
         let doc = self.documents.get_mut(&key).unwrap();
+        if context_changed && !ui.is_sizing_pass() {
+            let model = doc.local.model_mut();
+            model.sel = editor::Selection {
+                anchor: text.len(),
+                head: text.len(),
+            };
+            model.scroll.first_line = text.bytes().filter(|&byte| byte == b'\n').count() + 1;
+        }
         // A Mix echo acknowledges typing without reconstructing the model or
         // destroying undo, selection, scroll and composition. A different
         // authoritative value is an explicit reload, never a transport write.
@@ -91,6 +104,7 @@ impl Editors {
         }
         let mut view = native_view(ui, widget);
         let before = doc.local.doc().revision;
+        let mut paste = false;
         if let Some(serial) = crate::widgets::whole(&widget.properties["command"]["serial"])
             && serial > doc.command_serial
             && !view.read_only
@@ -98,8 +112,7 @@ impl Editors {
             doc.command_serial = serial;
             let name = widget.properties["command"]["name"].as_str().unwrap_or("");
             if name == "paste" {
-                ui.ctx()
-                    .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                paste = true;
             } else if matches!(name, "cut" | "copy") {
                 let selection = doc.local.selection();
                 let text = doc.local.contents();
@@ -201,6 +214,13 @@ impl Editors {
             .inner_margin(egui::Margin::same(padding))
             .show(ui, |ui| doc.local.show_as(ui, &key, &palette, &view))
             .inner;
+        if paste {
+            // The menu can take focus. Address the next pass's Paste key
+            // to the editor that received the command.
+            out.response.request_focus();
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+        }
         if let Some(error) = doc.local.take_refusal() {
             ui.colored_label(Color32::RED, error.to_string());
         }

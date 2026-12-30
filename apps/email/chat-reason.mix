@@ -1,0 +1,63 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Words for a line, or a person, on another machine's mail server. maild gives a
+-- code and that machine's name; a string is a group's change that wasn't made.
+fn is_map($reason)
+  return type($reason)=="map"
+end
+fn desk($reason,$start=false)
+  $name=trim(re_replace($reason.node ?? "","[\\p{C}\\p{Zl}\\p{Zp}]",""))
+  return if $name!="" then $name elif $start then "The other desk" else "the other desk" end
+end
+fn state_text($line,$fallback)
+  $why=$line.reason
+  if not is_map($why) then return $fallback end
+  $name=desk($why)
+  $words=if $line.state=="waiting" then {
+      away:"Waiting: "..$name.." is away",
+      notAllowed:"Waiting: "..$name.." doesn’t accept chat from this desk",
+      mailboxFull:"Waiting: their mailbox is full",
+      update:"Waiting: "..$name.." needs an update first"}
+    elif $line.state=="failed" then {
+      gone:"Not sent: this person can’t be reached any more",
+      changed:"Not sent: your address has changed",
+      deleted:"Not sent: the line was deleted",
+      tooLarge:"Not sent: too long for "..$name,
+      queueFull:"Not sent: too many lines are waiting",
+      removed:"Not sent: chat with "..$name.." was turned off",
+      mayHaveArrived:"Stopped: it may have arrived"}
+    else {} end
+  return $words[$why.code] ?? $fallback
+end
+fn refused($why)
+  return desk($why,true).." doesn’t accept chat from this desk. Its operator has to allow it."
+end
+-- One sentence for a chat whose lines wait for the other desk's operator.
+fn note($p)
+  $lines=filter($p.lines ?? [],fn($line)=$line.mine)
+  -- The newest such line can be older than the page.
+  $stuck=($p.meta ?? {}).stuck
+  if $stuck!=nil and not any($lines,fn($line)=$line.seq==$stuck.seq) then push($lines,$stuck) end
+  for $line in $lines
+    if $line.state=="waiting" and is_map($line.reason) and $line.reason.code=="notAllowed" then return refused($line.reason) end
+  end
+  return ""
+end
+-- Why my first waiting line waits. The page knows, or the details when that line is older.
+fn cause($p)
+  for $line in $p.lines ?? []
+    if $line.mine and $line.state=="waiting" and is_map($line.reason) then return $line.reason end
+  end
+  return (($p.meta ?? {}).stuck ?? {}).reason
+end
+fn unreachable($why)
+  if is_map($why) then
+    if $why.code=="notAllowed" then return refused($why) end
+    -- The line before it has gone out, and this one is on its way.
+    if $why.code=="queued" then return "Wait for the previous line." end
+    if $why.code=="away" then return desk($why,true).." is away. Try again later or write an email." end
+    if $why.code=="mailboxFull" then return "Their mailbox is full. Try again later." end
+    if $why.code=="update" then return desk($why,true).." needs an update first. Write an email." end
+    if contains(["later","rate"],$why.code) then return desk($why,true).." can’t answer now. Try again shortly." end
+  end
+  return "You can’t reach this person by chat."
+end

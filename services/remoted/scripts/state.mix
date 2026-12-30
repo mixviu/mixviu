@@ -142,13 +142,17 @@ fn finish($state, $op, $body, $error = nil)
   $op.error_code = $error
   $kind = if $error == nil then "finished" elif $error == "CANCELLED" then "cancelled" else "failed" end
   $state = phase($state, $op, $kind)
-  $request = $state.receipt_ops[$op.op_id]
-  if $request != nil then
-    $state.receipts[$request].until = monotonic() + 600
+  $until = monotonic() + 600
+  $state.ops[$op.op_id].receipt_until = $until
+  $requests = $state.receipt_ops[$op.op_id]
+  if $requests != nil then
+    for $request in $requests
+      $state.receipts[$request].until = $until
+    end
     $state.receipt_ops = delete($state.receipt_ops, $op.op_id)
   end
   $completed = $state.completed
-  push($completed, {id: $op.op_id, until: monotonic() + 600})
+  push($completed, {id: $op.op_id, until: $until})
   $state.completed = $completed
   return prune_completed($state)
 end
@@ -170,12 +174,13 @@ fn reserve_receipt($state)
   return $state
 end
 
-fn save_receipt($state, $request, $receipt)
-  $id = $state.run .. "." .. to_string($state.last_id)
-  if contains(["done", "failed", "cancelled"], $state.ops[$id].state) then
-    $receipt.until = monotonic() + 600
-  else
-    $state.receipt_ops[$id] = $request
+fn save_receipt($state, $request, $op_id, $receipt)
+  $receipt.op_id = $op_id
+  $receipt.until = $state.ops[$op_id].receipt_until
+  if $receipt.until == nil then
+    $requests = $state.receipt_ops[$op_id] ?? []
+    push($requests, $request)
+    $state.receipt_ops[$op_id] = $requests
   end
   $state.receipts[$request] = $receipt
   return $state

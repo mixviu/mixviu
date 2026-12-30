@@ -1999,3 +1999,97 @@ fn an_open_menu_holds_back_global_shortcuts() {
 
 #[path = "support/harness.rs"]
 mod test_harness;
+
+/// Three buttons under a menu bar, and a menu that opens at a point. The
+/// state says whether that one is open.
+fn over_buttons<'a>() -> Harness<'a, bool> {
+    let mut h = test_harness::configure(Harness::builder())
+        .with_size(egui::vec2(360.0, 400.0))
+        .build_ui_state(
+            |ui, open: &mut bool| {
+                let menu = || Menu {
+                    title: "File".into(),
+                    entries: ["new", "load", "save"]
+                        .map(|id| Entry::Row(Row::command(id, id, None, true)))
+                        .to_vec(),
+                };
+                ui.horizontal(|ui| menu::bar(ui, &[menu()]));
+                for label in ["First", "Second", "Third"] {
+                    let _ = ui.button(label);
+                }
+                if *open {
+                    let at = egui::Rect::from_min_size(egui::pos2(200.0, 40.0), egui::Vec2::ZERO);
+                    menu::anchored(ui, egui::Id::unique("at a point"), at, open, menu(), &[]);
+                }
+            },
+            false,
+        );
+    toolkit::install(&h.ctx, &fixture::theme(Scheme::Ocean, Mode::Light));
+    h.run();
+    // Without a menu an arrow does move the focus.
+    h.get_by_label("First").focus();
+    h.run();
+    h.key_press(Key::ArrowDown);
+    h.run();
+    assert!(h.get_by_label("Second").is_focused());
+    h.get_by_label("First").focus();
+    h.run();
+    h
+}
+
+#[test]
+fn arrows_in_an_open_title_menu_leave_the_focus_behind_it_alone() {
+    let mut h = over_buttons();
+    menu::open_path(&h.ctx, &["File".into()]).unwrap();
+    h.run();
+    for _ in 0..2 {
+        h.key_press(Key::ArrowDown);
+        h.run_steps(3);
+        assert!(h.get_by_label("First").is_focused(), "the focus moved");
+    }
+    assert_eq!(
+        current(&h).map(|c| c.path),
+        Some(vec![Some("load".to_owned())]),
+        "the highlight moved instead"
+    );
+    // The menu has no use for these, but they are still not the content's.
+    h.key_press_modifiers(Modifiers::SHIFT, Key::ArrowDown);
+    h.run_steps(3);
+    assert!(h.get_by_label("First").is_focused(), "the focus moved");
+}
+
+#[test]
+fn tab_after_the_menu_has_closed_in_the_same_frame_still_moves_the_focus() {
+    let mut h = over_buttons();
+    menu::open_path(&h.ctx, &["File".into()]).unwrap();
+    h.run();
+    for key in [Key::ArrowDown, Key::Enter, Key::Tab] {
+        h.input_mut().events.push(Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        });
+    }
+    h.run_steps(3);
+    assert!(current(&h).is_none(), "Enter closed the menu");
+    assert!(h.get_by_label("Second").is_focused());
+}
+
+#[test]
+fn arrows_in_a_menu_at_a_point_leave_the_focus_behind_it_alone() {
+    let mut h = over_buttons();
+    *h.state_mut() = true;
+    h.run();
+    for _ in 0..2 {
+        h.key_press(Key::ArrowDown);
+        h.run_steps(3);
+        assert!(h.get_by_label("First").is_focused(), "the focus moved");
+    }
+    assert!(*h.state(), "the menu is still open");
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert!(!*h.state(), "Enter ran the highlighted row");
+    assert!(h.get_by_label("First").is_focused(), "the focus moved");
+}

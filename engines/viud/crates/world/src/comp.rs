@@ -301,6 +301,9 @@ pub struct FloatGeometry {
     pub size: Size<i32, Logical>,
     /// Output the floating geometry was saved on; never the placement target.
     pub output: String,
+    /// That output's usable area when the geometry was saved: what the
+    /// location was placed against. `None` when that was never known.
+    pub usable: Option<Rectangle<i32, Logical>>,
 }
 
 /// An interactive move/resize in progress: what
@@ -402,7 +405,9 @@ pub struct CompState {
     /// layer-shell exclusive zones leave.
     /// Refreshed every Bus pass; maximise and new-window placement use it.
     pub usable: BTreeMap<String, Rectangle<i32, Logical>>,
-    /// Usable bounds before a hidden or grabbed float lost title-bar access.
+    /// Usable bounds before a hidden or grabbed float lost title-bar access to
+    /// a bar that docked meanwhile. A restore record made for that window
+    /// takes the wait over (`geometry::restore_bounds`).
     deferred_titlebars: HashMap<SurfaceId, (String, Rectangle<i32, Logical>)>,
     /// What docked Mix Scenes panels reserve, by output name: taken out of
     /// the usable area after the layer zones. Set by the scene host's owner

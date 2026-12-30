@@ -1,0 +1,118 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Offline tests of agentmail's rules: settings, what wakes, what a wake carries.
+$R = require("../scripts/lib/rules.mix")
+$bad = 0
+$n = 0
+fn check($name, $ok)
+  global $bad, $n
+  $n = $n + 1
+  if not $ok then
+    $bad = $bad + 1
+    print("FAIL " .. $name)
+  end
+end
+fn refuses($name, $conf)
+  $code = ""
+  try $R.check_conf($conf) catch $m, $e $code = $e.code end
+  check($name, $code == "USAGE")
+end
+$ONE = {url: "https://mail.example.test/", password_file: "/p"}
+fn boxes($address, $box)
+  $m = {}
+  $m[$address] = $box
+  return {mailboxes: $m}
+end
+
+$c = $R.check_conf(merge(boxes("a@example.test", $ONE), {persons: ["Ann@example.test", "ann@example.test"]}))
+check("defaults", $c.wakes == 12 and $c.day == 200)
+check("a url loses its last slash", $c.mailboxes["a@example.test"].url == "https://mail.example.test")
+check("persons in small letters, once", len($c.persons) == 1 and $c.persons[0] == "ann@example.test")
+refuses("no mailboxes", {})
+refuses("no https", boxes("a@example.test", merge($ONE, {url: "http://mail.example.test"})))
+refuses("no password file", boxes("a@example.test", {url: "https://mail.example.test"}))
+refuses("a password file that isn't absolute", boxes("a@example.test", merge($ONE, {password_file: "p"})))
+refuses("not an address", boxes("a", $ONE))
+refuses("a # in an address", boxes("a#b@example.test", $ONE))
+refuses("a + in a mailbox", boxes("a+b@example.test", $ONE))
+refuses("capitals", boxes("A@example.test", $ONE))
+refuses("an agent without a folder", boxes("a@example.test", merge($ONE, {agent: "x"})))
+refuses("no wakes", merge(boxes("a@example.test", $ONE), {wakes: 0}))
+refuses("half a wake", merge(boxes("a@example.test", $ONE), {wakes: 1.5}))
+refuses("persons not a list", merge(boxes("a@example.test", $ONE), {persons: "ann@example.test"}))
+
+-- Names
+for each $t in ["agent2, are you there?", "Agent2: hi", "ask agent2.", "to agent2@example.test please", "(agent2)", "@agent2 hi", "Agent2@Example.test."]
+  check("names agent2: " .. $t, $R.names($t, "agent2@example.test"))
+end
+for each $t in ["agent21 is late", "myagent2", "agent-2", "nobody", "", "notagent2@example.test", "agent2@other.test"]
+  check("doesn't name agent2: " .. $t, not $R.names($t, "agent2@example.test"))
+end
+
+-- What wakes
+$ME = "agent2@example.test"
+$ALL = ["ann@example.test", "agent2@example.test", "agent3@example.test", "bob@example.test"]
+$P = ["ann@example.test"]
+fn line($from, $text, $more = {})
+  return merge({chat: "c1", topic: "", group: true, from: $from, seq: 1, at: "t", text: $text, members: $ALL}, $more)
+end
+check("between two, any line", $R.wakes($P, $ME, line("bob@example.test", "hi", {group: false})))
+check("no text, no wake", not $R.wakes($P, $ME, line("ann@example.test", nil, {group: false})))
+check("a person's line that names nobody", $R.wakes($P, $ME, line("ann@example.test", "hello all")))
+check("a person's line that names another", not $R.wakes($P, $ME, line("ann@example.test", "agent3, are you there?")))
+check("a person's line that names both", $R.wakes($P, $ME, line("ann@example.test", "agent2 and agent3")))
+check("a person who names themselves names nobody", $R.wakes($P, $ME, line("ann@example.test", "ann here, hello")))
+check("another's line that names nobody", not $R.wakes($P, $ME, line("agent3@example.test", "can anyone help?")))
+check("another's line that names me", $R.wakes($P, $ME, line("agent3@example.test", "agent2, can you help?")))
+
+-- What a wake carries
+$PLENTY = {wakes: 12, today: 200}
+fn many($n, $from, $chat, $size = 5)
+  $out = []
+  for each $i in range(1, $n) push($out, line($from, repeat("x", $size), {group: false, chat: $chat, seq: $i})) end
+  return $out
+end
+check("nothing new", $R.next_wake($P, $ME, [], $PLENTY) == nil)
+check("nothing that wakes", $R.next_wake($P, $ME, [line("agent3@example.test", "hm")], $PLENTY) == nil)
+$w = $R.next_wake($P, $ME, concat([line("agent3@example.test", "hm")], [line("agent3@example.test", "agent2?", {seq: 2})]), $PLENTY)
+check("a line that didn't wake comes along", len($w.lines) == 2 and $w.left == 0 and $w.person == false)
+$w = $R.next_wake($P, $ME, many(45, "bob@example.test", "c1"), $PLENTY)
+check("20 lines at most, oldest first", len($w.lines) == 20 and $w.lines[0].seq == 1 and $w.lines[19].seq == 20 and $w.left == 25)
+$w = $R.next_wake($P, $ME, many(5, "bob@example.test", "c1", 6000), $PLENTY)
+check("16 KiB at most", len($w.lines) == 2 and $w.left == 3)
+$w = $R.next_wake($P, $ME, many(1, "bob@example.test", "c1", 40000), $PLENTY)
+check("a longer line is shortened and says so", len($w.lines) == 1 and len($w.lines[0].text) == 16384 and $w.lines[0].shortened == true)
+$mixed = [line("bob@example.test", repeat("x", 100), {group: false}), line("bob@example.test", repeat("x", 16350), {group: false, seq: 2}), line("bob@example.test", "last", {group: false, seq: 3})]
+$w = $R.next_wake($P, $ME, $mixed, $PLENTY)
+check("no later line of a chat goes before an earlier one", len($w.lines) == 1 and $w.left == 2)
+$w = $R.next_wake($P, $ME, concat(many(30, "bob@example.test", "c1"), [line("ann@example.test", "hi", {group: false, chat: "c2"})]), $PLENTY)
+check("a person's chat goes first", $w.lines[0].chat == "c2" and $w.lines[0].person == true and $w.person == true)
+
+-- Enough
+$other = [line("bob@example.test", "hi", {group: false})]
+check("no wakes left", $R.next_wake($P, $ME, $other, {wakes: 0, today: 5}).hold == "wakes")
+check("none left today", $R.next_wake($P, $ME, $other, {wakes: 5, today: 0}).hold == "day")
+$w = $R.next_wake($P, $ME, [line("ann@example.test", "hi", {group: false})], {wakes: 0, today: 0})
+check("a person always wakes", $w.hold == nil and $w.person == true)
+
+$m = $R.marks([line("a", "x", {seq: 4}), line("a", "x", {seq: 2}), line("a", "x", {chat: "c2", seq: 7})])
+check("the highest line of each chat", $m.c1 == 4 and $m.c2 == 7)
+
+-- What an earlier try wrote
+check("sent", contains($R.already({who: "a", text: "x", sent: true}), "has sent") and contains($R.already({who: "a", text: "x"}), "has sent"))
+check("the mail server never said", contains($R.already({who: "a", text: "x", sent: false}), "may have sent"))
+
+-- What a turn that ended well marks read
+fn read_chats($by, $a) = keys($R.read_after({marks: {c1: 5}, by: $by}, merge({failed: {}, paused: nil}, $a)))
+check("its lines, answered or not", len(read_chats({}, {})) == 1)
+check("not behind a failed turn", len(read_chats({c1: {sent: true}}, {failed: {c1: true}})) == 0)
+check("paused: not without an answer", len(read_chats({}, {paused: "asked"})) == 0)
+check("paused: not when nobody knows if it was sent", len(read_chats({c1: {sent: false}}, {paused: "asked"})) == 0)
+check("paused: what was answered", len(read_chats({c1: {sent: true}}, {paused: "asked"})) == 1)
+
+-- Going on after a pause
+check("goes on when no turn is running", $R.may_resume({paused: "asked", sent: {}}) and $R.may_resume({paused: "failed", sent: {}}))
+check("waits for a running turn", not $R.may_resume({paused: "asked", sent: {w1: {marks: {c1: 6}}}}) and not $R.may_resume({paused: "failed", sent: {w1: {marks: {c1: 6}}}}))
+check("isn't paused: only more wakes", $R.may_resume({paused: nil, sent: {w1: {marks: {c1: 6}}}}))
+
+print(to_string($n - $bad) .. "/" .. to_string($n) .. " passed")
+exit(if $bad == 0 then 0 else 1 end)

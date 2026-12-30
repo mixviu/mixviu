@@ -1,0 +1,121 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
+-- version: 0.1.0
+-- mailbox: maild over JMAP, as any mail client uses it, for one address.
+
+$CHAT = "https://mixviu.ai/jmap/chat"
+$USING = ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail", $CHAT]
+$PAGE = 50
+
+fn password($path)
+  $st = stat($path, {follow_symlinks: false})
+  if not $st.is_file or $st.uid != uid() or not contains([0o600, 0o400], $st.perm) then
+    raise("USAGE", "a password_file must be a plain file of this user, mode 0600 or 0400")
+  end
+  return trim(read_file($path))
+end
+
+fn headers($address, $conf)
+  return {Authorization: "Basic " .. base64_encode($address .. ":" .. password($conf.password_file)), "Content-Type": "application/json"}
+end
+
+fn options($conf, $timeout)
+  $o = {timeout: $timeout, max_redirects: 0}
+  if $conf.ca_file != nil then $o.ca_file = $conf.ca_file end
+  return $o
+end
+
+fn call($box, $calls)
+  $r = http_request("POST", $box.url .. "/jmap", json_encode({using: $USING, methodCalls: $calls}), $box.headers, options($box, 8))
+  if $r.status != 200 then raise("MAILD", "maild gave status " .. to_string($r.status) .. " " .. to_string($r.error_code ?? "")) end
+  $out = json_parse($r.body).methodResponses
+  for each $m in $out
+    if $m[0] == "error" then raise("MAILD", "maild refused: " .. to_string($m[1].type)) end
+  end
+  return map($out, fn($m) = $m[1])
+end
+
+fn open($address, $conf)
+  $box = {address: $address, url: $conf.url, ca_file: $conf.ca_file, headers: headers($address, $conf)}
+  $r = http_request("GET", $conf.url .. "/.well-known/jmap", nil, $box.headers, options($conf, 8))
+  if $r.status != 200 then raise("MAILD", "sign-in of " .. $address .. " gave status " .. to_string($r.status) .. " " .. to_string($r.error_code ?? "")) end
+  $s = json_parse($r.body)
+  if $s.capabilities[$CHAT] == nil then raise("MAILD", "this maild has no chat") end
+  $box.account = $s.primaryAccounts["urn:ietf:params:jmap:mail"]
+  $boxes = call($box, [["Mailbox/get", {accountId: $box.account}, "a"]])[0].list
+  $box.inbox = filter($boxes, fn($b) = $b.role == "inbox")[0].id
+  return $box
+end
+
+fn _chats($box, $position)
+  $q = {accountId: $box.account, filter: {inMailbox: $box.inbox}, sort: [{property: "receivedAt", isAscending: false}], position: $position, limit: $PAGE}
+  $q[$CHAT] = {show: "chats"}
+  return ["Email/query", $q, "q"]
+end
+
+-- The lines first, the count after: a line that lands in between can only bring an
+-- old one along again. The other way round it pushes one out, and that one is lost.
+fn _unread_in($box, $chat, $position)
+  $before = nil
+  $theirs = []
+  loop
+    $ask = {accountId: $box.account, chatId: $chat, limit: 100}
+    if $before != nil then $ask.before = $before end
+    $r = call($box, [["Chat/lines", $ask, "a"], _chats($box, $position)])
+    $page = $r[0].lines
+    $theirs = concat(filter($page, fn($l) = $l.mine != true), $theirs)
+    $row = filter(values($r[1][$CHAT].chats ?? {}), fn($c) = $c.id == $chat)
+    -- Another chat moved it off this page. The caller asks again.
+    if len($row) == 0 then raise("MAILD", "the chats moved while they were read") end
+    $count = $row[0].unread ?? 0
+    if $r[0].more != true or len($page) == 0 or len($theirs) >= $count then return slice($theirs, max(0, len($theirs) - $count)) end
+    $before = $page[0].seq
+  end
+end
+
+-- Unread lines of others after the marks in $given, in chats that aren't muted.
+fn unread($box, $given)
+  $out = []
+  $seen = {}
+  $position = 0
+  loop
+    $page = call($box, [_chats($box, $position)])[0]
+    for each $c in values($page[$CHAT].chats ?? {})
+      if $seen[$c.id] == true then continue end
+      $seen[$c.id] = true
+      if ($c.unread ?? 0) == 0 or $c.muted == true or $c.lastSeq <= ($given[$c.id] ?? 0) then continue end
+      for each $l in _unread_in($box, $c.id, $position)
+        if $l.seq > ($given[$c.id] ?? 0) then
+          push($out, {chat: $c.id, topic: $c.topic, group: $c.kind == "group", from: ($l.from ?? $c.peer).email, seq: $l.seq, at: $l.at, text: $l.text,
+            members: map($c.members ?? [], fn($m) = $m.email)})
+        end
+      end
+    end
+    if len($page.ids) < $PAGE then return $out end
+    $position = $position + $PAGE
+  end
+end
+
+-- $marks: {CHAT: SEQ}
+fn mark_read($box, $marks)
+  if len(keys($marks)) == 0 then return nil end
+  $u = {}
+  for each $chat in keys($marks) $u[$chat] = {readTo: $marks[$chat]} end
+  call($box, [["Chat/set", {accountId: $box.account, update: $u}, "a"]])
+end
+
+-- {lineId, text, id | to, topic} -> the line maild made, or {refused, why}
+fn say($box, $line)
+  $create = {l: {}}
+  $create.l[$CHAT] = $line
+  $r = call($box, [["Email/set", {accountId: $box.account, create: $create}, "a"]])[0]
+  $made = ($r.created ?? {}).l
+  if $made != nil then return $made end
+  $no = ($r.notCreated ?? {}).l ?? {}
+  return {refused: $no.type ?? "unknown", why: $no.description}
+end
+
+fn last_lines($box, $chat, $limit)
+  $r = call($box, [["Chat/lines", {accountId: $box.account, chatId: $chat, limit: $limit}, "a"]])[0]
+  return {more: $r.more, lines: map($r.lines, fn($l) = {seq: $l.seq, at: $l.at, from: ($l.from ?? {}).email, mine: $l.mine, text: $l.text})}
+end

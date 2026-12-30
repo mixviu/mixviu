@@ -51,6 +51,11 @@ fn integer(s: &str) -> Option<u64> {
 
 fn create_options(headers: &HeaderMap) -> Result<UploadCreate> {
     let owner = text_header(headers, "x-mix-owner", true)?.unwrap();
+    if owner.starts_with(crate::core::store::PRIVATE_OWNER_PREFIX) {
+        return Err(StoreError::BadRequest(
+            crate::core::store::PRIVATE_OWNER_HINT.into(),
+        ));
+    }
     let size = text_header(headers, "x-mix-size", true)?
         .and_then(|s| integer(&s))
         .ok_or_else(|| StoreError::BadRequest("invalid X-Mix-Size".into()))?;
