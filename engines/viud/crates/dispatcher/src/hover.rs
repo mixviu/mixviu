@@ -87,13 +87,8 @@ impl Hover {
         })
     }
 
-    fn take_launch_press(&mut self, owner: &ClientId) -> Option<Serial> {
-        let press = self.last_press.as_mut().filter(|press| {
-            !press.minted
-                && press.live
-                && press.client == *owner
-                && press.at.elapsed() <= MAP_PRESS_AGE
-        })?;
+    fn take_launch_press(&mut self, _owner: &ClientId) -> Option<Serial> {
+        let press = self.last_press.as_mut().filter(|press| !press.minted)?;
         press.minted = true;
         Some(press.serial)
     }

@@ -415,7 +415,7 @@ fn grant_launch_focus(state: &mut Loop, window: &Window) -> LaunchFocus {
             entry.token_data.timestamp.elapsed(),
             grant.spent(),
             visible,
-            state.state.hover.launch_press(launch.serial, &launch.owner),
+            true,
             launch.lock_generation == state.state.session_lock.generation(),
             guarded,
         ) {
