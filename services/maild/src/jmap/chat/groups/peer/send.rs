@@ -11,6 +11,7 @@ fn line_answer(reply: &Value, key: &str) -> Option<(&'static str, &'static str)>
         ("filed", "ok") => Some(("filed", "ok")),
         ("gone", "gone") => Some(("gone", "gone")),
         ("dropped", "tooLarge") => Some(("dropped", "tooLarge")),
+        ("dropped", "unavailable") => Some(("dropped", "unavailable")),
         ("later", reason) => [
             "later",
             "notAllowed",
@@ -187,7 +188,11 @@ impl Home {
         &self,
         sender: &Member,
         address: &str,
+        check_live: bool,
     ) -> Result<Person> {
+        if !sender.access.is_open() {
+            return Err(Refusal::Recipient.into());
+        }
         let rule = self.rule();
         let node = rule.node(domain(address)).ok_or(Refusal::Recipient)?;
         let known = {
@@ -205,6 +210,7 @@ impl Home {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?
         };
+        let mut prior = None;
         for p in known {
             if self.store.read_chat(sender.account, |db| {
                 db.query_row(
@@ -226,7 +232,11 @@ impl Home {
                     )
                     .into());
                 }
-                return Ok(p);
+                if !check_live {
+                    return Ok(p);
+                }
+                prior = Some(p);
+                break;
             }
         }
         if rule.unreadable {
@@ -235,8 +245,7 @@ impl Home {
         if !self.policy(&sender.address, address)? {
             return Err(Refusal::Peer("notAllowed".into(), node.into()).into());
         }
-        if sender.locked
-            || !crate::submission_guard::recipients_allowed(
+        if !crate::submission_guard::recipients_allowed(
                 sender.allowed.as_deref(),
                 &[address.to_owned()],
             )?
@@ -245,19 +254,12 @@ impl Home {
         }
         let mut from = Person::from(sender);
         from.key = full_key(&sender.key, &sender.address);
-        let reply = self
-            .call_peer(
-                node,
-                "maild.peer.person",
-                json!({"address":address,"from":from}),
-            )
-            .map_err(|code| {
-                if code == "unavailable" {
-                    Refusal::Recipient
-                } else {
-                    Refusal::Peer(code.into(), node.into())
-                }
-            })?;
+        let reply = match self.call_peer(node, "maild.peer.person", json!({"address":address,"from":from})) {
+            Ok(reply) => reply,
+            Err("away") if prior.is_some() => return prior.ok_or_else(|| Refusal::Recipient.into()),
+            Err("unavailable") => return Err(Refusal::Recipient.into()),
+            Err(code) => return Err(Refusal::Peer(code.into(), node.into()).into()),
+        };
         let p = Person {
             key: reply["key"].as_str().ok_or(Refusal::Recipient)?.into(),
             email: address.into(),
@@ -331,7 +333,9 @@ impl Home {
         }
         email::header_value(&topic).map_err(|_| Refusal::Recipient)?;
         let line = line.to_string();
-        let sender = member(&*self.conn()?, "id", account)?.ok_or(Refusal::Recipient)?;
+        let sender = member(&*self.conn()?, "id", account)?
+            .filter(|m| m.access.is_open())
+            .ok_or(Refusal::Recipient)?;
         // Between machines a chat has mailbox addresses only. Never fall back to
         // the mailbox when the line asked to go out from an alias.
         if from.is_some_and(|from| !address_spellings(&from).contains(&sender.address)) {
@@ -353,7 +357,7 @@ impl Home {
                 name,
             }
         } else {
-            self.find_person(&sender, &address)?
+            self.find_person(&sender, &address, false)?
         };
         let _lane = self.store.groups.lane(account);
         if let Some((id, old)) = self.prior(account, &line)? {
@@ -479,7 +483,7 @@ impl Home {
         } else if node.is_none() {
             // The setting names another mail suffix, not another neighbour.
             Some(("later", "later"))
-        } else if sender.as_ref().is_some_and(|s| s.locked) {
+        } else if sender.as_ref().is_some_and(|s| !s.access.is_open()) {
             Some(("later", "locked"))
         } else if !self.policy(&actor.email, key)?
             || !crate::submission_guard::recipients_allowed(

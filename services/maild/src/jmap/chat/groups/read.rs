@@ -17,7 +17,7 @@ pub(in crate::jmap::chat) fn summary(db: &Connection, account: i32, id: &str) ->
                 members.push(json!({"id":public_id(id,&seat.key),
                     "email":m.as_ref().map(|p|&p.address).unwrap_or(&seat.address),
                     "name":m.as_ref().and_then(|p|p.name.as_ref()),"me":seat.key==viewer.key,
-                    "available":m.is_some_and(|p|!p.locked)}));
+                    "available":m.is_some_and(|p|p.access.is_open())}));
             }
         }
     }

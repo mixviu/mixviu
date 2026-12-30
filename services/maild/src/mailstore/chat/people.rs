@@ -66,6 +66,7 @@ impl SqliteMailStore {
         &self,
         account: AccountId,
         own: &HashSet<String>,
+        hidden: &HashSet<String>,
         limit: usize,
         lookup: impl Fn(&str) -> Result<Option<(String, Option<String>)>>,
     ) -> Result<Vec<Value>> {
@@ -134,7 +135,7 @@ impl SqliteMailStore {
         }
         let mut list = contacts
             .into_iter()
-            .filter(|(_, c)| c.included)
+            .filter(|(email, c)| c.included && !hidden.contains(email))
             .collect::<Vec<_>>();
         list.sort_unstable_by(|(a, x), (b, y)| y.newest.cmp(&x.newest).then_with(|| a.cmp(b)));
         Ok(list

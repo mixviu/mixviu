@@ -724,6 +724,27 @@ async fn push_dav_put_has_one_contact_event() {
 }
 
 #[tokio::test]
+async fn chat_off_omits_the_session_capability() {
+    let f = Fixture::new().await;
+    let session = || async {
+        f.client
+            .get(format!("{}/.well-known/jmap", f.url))
+            .basic_auth("alice@example.com", Some("password"))
+            .send().await.unwrap().error_for_status().unwrap()
+            .json::<Value>().await.unwrap()
+    };
+    let capability = "https://mixviu.ai/jmap/chat";
+    let before = session().await;
+    assert!(before["capabilities"][capability].is_object());
+    f.built.app_state.db.conn.lock().unwrap()
+        .execute("UPDATE accounts SET chat=0 WHERE id=1", []).unwrap();
+    let after = session().await;
+    assert!(!after["capabilities"].as_object().unwrap().contains_key(capability));
+    assert!(!after["accounts"]["1"]["accountCapabilities"].as_object().unwrap().contains_key(capability));
+    assert_ne!(before["state"], after["state"]);
+}
+
+#[tokio::test]
 async fn session_and_download_contract() {
     let f = Fixture::new().await;
     let session = || {

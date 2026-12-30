@@ -29,22 +29,34 @@ pub(in crate::jmap) async fn people(
         .await?
         .ok_or(Refusal::Recipient)?;
     let mut own = std::collections::HashSet::from([primary.email.to_ascii_lowercase()]);
+    let conn = db.conn.clone();
+    let mut hidden = tokio::task::spawn_blocking(move || -> Result<_> {
+        let conn = conn.lock().map_err(|_| anyhow!("account DB lock poisoned"))?;
+        Ok(conn
+            .prepare_cached("SELECT lower(email) FROM accounts WHERE NOT chat")?
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?)
+    })
+    .await??;
     use crate::props::aliases;
-    for record in aliases
-        .store()
-        .list(&aliases::namespace_name())
-        .await?
-        .value
-    {
+    let aliases_store = aliases.store();
+    let has_hidden_mailboxes = !hidden.is_empty();
+    for record in aliases_store.list(&aliases::namespace_name()).await?.value {
         let address = aliases::canon(&record.key.key);
         if aliases::sender_authorized(aliases, &address, &primary.email).await {
-            own.insert(address);
+            own.insert(address.clone());
+        }
+        if has_hidden_mailboxes
+            && let Some(target) = aliases::chat_target(aliases_store.as_ref(), &address).await?
+            && address_spellings(&target).iter().any(|target| hidden.contains(target))
+        {
+            hidden.insert(address);
         }
     }
     let store = store.clone();
     let conn = db.conn.clone();
     tokio::task::spawn_blocking(move || {
-        let mut people = store.people(account, &own, limit, |key| {
+        let mut people = store.people(account, &own, &hidden, limit, |key| {
             let conn = conn
                 .lock()
                 .map_err(|_| anyhow!("account DB lock poisoned"))?;
@@ -156,14 +168,13 @@ async fn get(
             .lock()
             .map_err(|_| anyhow!("account DB lock poisoned"))?;
         let accounts = conn
-            .prepare_cached(
-                "SELECT id,email,chat_key,COALESCE(quota,0),allowed_recipients,name,
-                    substr(password,1,1)='!' FROM accounts
+            .prepare_cached(&format!(
+                "SELECT {MEMBER_COLUMNS} FROM accounts
                  WHERE chat_key IN (SELECT value FROM json_each(?1))
                     OR email IN (SELECT value FROM json_each(?2)) OR id=?3
-                 UNION ALL SELECT 0,address,full_key,0,NULL,name,last_answer IS 'gone'
+                 UNION ALL SELECT 0,address,full_key,0,NULL,name,last_answer IS 'gone',1
                  FROM chat_people WHERE full_key IN (SELECT value FROM json_each(?1))",
-            )?
+            ))?
             .query_map(
                 params![
                     serde_json::to_string(&keys)?,
@@ -241,7 +252,7 @@ async fn get(
         }
         let peer = peers.get(key);
         let can_chat = if key.contains('@') {
-            peer.is_some_and(|p| !p.locked)
+            peer.is_some_and(|p| p.access.is_open())
                 && !rule.unreadable
                 && rule
                     .node(domain(key))

@@ -44,6 +44,35 @@ async fn both_aliases(f: &Fixture) {
 }
 
 #[tokio::test]
+async fn chat_off_hides_mailbox_and_alias_and_refuses_lines_and_groups() {
+    let mut f = Fixture::new().await;
+    f.aliases = Arc::new(Runtime::new("maild", aliases::spec(Hooks::noop()), f.domains.store().clone()));
+    both_aliases(&f).await;
+    for address in [BOB, BOB_ALIAS] {
+        f.send(f.alice, start(address, "before")).await;
+    }
+    let people = || super::super::people(&f.db, &f.store, &f.aliases, f.alice, json!({}));
+    assert_eq!(people().await.unwrap()["people"].as_array().unwrap().len(), 2);
+    let carol = "carol@example.com";
+    create_account(&f.db, carol);
+    f.set_chat(f.bob, false);
+    assert_eq!(people().await.unwrap()["people"], json!([]));
+    for address in [BOB, BOB_ALIAS] {
+        assert_eq!(
+            f.chat_call(f.alice, "Chat/lookup", json!({"to":address})).await.unwrap()["available"],
+            false
+        );
+        assert_eq!(f.refuse(f.alice, start(address, "off")).await["type"], "forbiddenToSend");
+    }
+    assert_eq!(f.refuse(f.bob, start(ALICE, "off")).await["type"], "forbiddenToSend");
+    assert_eq!(
+        f.refuse(f.alice, json!({"to":[BOB,carol],"lineId":Uuid::new_v4(),"text":"group"})).await["type"],
+        "forbiddenToSend"
+    );
+    assert_eq!(f.copies(f.bob).len(), 2);
+}
+
+#[tokio::test]
 async fn chat_alias_store_fault_is_retriable_and_files_nothing() {
     let mut f = Fixture::new().await;
     f.domains = Arc::new(Runtime::new(

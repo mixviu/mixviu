@@ -86,15 +86,36 @@ struct Member {
     quota: u64,
     allowed: Option<String>,
     name: Option<String>,
-    locked: bool,
+    access: ChatAccess,
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ChatAccess {
+    Open,
+    Locked,
+    Off,
+}
+
+impl ChatAccess {
+    pub(super) fn for_mailbox(locked: bool, chat: bool) -> Self {
+        match (locked, chat) {
+            (_, false) => Self::Off,
+            (true, true) => Self::Locked,
+            (false, true) => Self::Open,
+        }
+    }
+
+    pub(super) fn is_open(self) -> bool {
+        self == Self::Open
+    }
+}
+
+const MEMBER_COLUMNS: &str = "id,email,chat_key,COALESCE(quota,0),allowed_recipients,name,
+                              substr(password,1,1)='!',chat";
 
 fn member(db: &Connection, lookup: &str, key: impl rusqlite::ToSql) -> Result<Option<Member>> {
     // The column comes from the caller's fixed set of indexed account keys.
-    let query = format!(
-        "SELECT id,email,chat_key,COALESCE(quota,0),allowed_recipients,name,
-                substr(password,1,1)='!' FROM accounts WHERE {lookup}=?1"
-    );
+    let query = format!("SELECT {MEMBER_COLUMNS} FROM accounts WHERE {lookup}=?1");
     Ok(db
         .prepare_cached(&query)?
         .query_row([key], member_row)
@@ -110,7 +131,7 @@ fn member_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Member> {
         quota: quota.max(0) as u64,
         allowed: row.get(4)?,
         name: row.get(5)?,
-        locked: row.get(6)?,
+        access: ChatAccess::for_mailbox(row.get(6)?, row.get(7)?),
     })
 }
 
@@ -171,11 +192,11 @@ fn admitted_for_groups(
         sender.allowed.as_deref(),
         &[address.to_owned()],
     )?;
-    Ok(!sender.locked
+    Ok(sender.access.is_open()
         && !own_group.is_empty()
         && own_group == peer_group
         && allowed
-        && peer.is_some_and(|peer| sender.account != peer.account && !peer.locked))
+        && peer.is_some_and(|peer| sender.account != peer.account && peer.access.is_open()))
 }
 
 fn send_lane(account: i32) -> std::sync::MutexGuard<'static, ()> {

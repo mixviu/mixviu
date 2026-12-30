@@ -143,6 +143,13 @@ impl Fixture {
             .unwrap();
     }
 
+    fn set_chat(&self, account: i32, enabled: bool) {
+        self.db.conn.lock().unwrap().execute(
+            "UPDATE accounts SET chat=?2 WHERE id=?1",
+            params![account, enabled],
+        ).unwrap();
+    }
+
     /// Stop immediately after the sender commit, as if the process crashed there.
     fn waiting(&self) -> (Line, Chat, EmailImport) {
         let sender = self.account(self.alice);

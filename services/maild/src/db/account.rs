@@ -110,6 +110,7 @@ pub struct Account {
     pub quota: i64,
     pub spam_enabled: bool,
     pub spam_threshold: f64,
+    pub chat: bool,
 }
 
 fn row_to_account(row: &rusqlite::Row<'_>) -> rusqlite::Result<Account> {
@@ -121,6 +122,7 @@ fn row_to_account(row: &rusqlite::Row<'_>) -> rusqlite::Result<Account> {
         quota: row.get(4)?,
         spam_enabled: row.get::<_, i32>(5)? != 0,
         spam_threshold: row.get(6)?,
+        chat: row.get(7)?,
     })
 }
 
@@ -134,7 +136,7 @@ pub async fn get_by_email(conn: &Arc<Mutex<Connection>>, email: &str) -> Result<
         let mut stmt = conn.prepare(
             "SELECT id, email, password, name, quota, \
              COALESCE(spam_enabled, 1) as spam_enabled, \
-             COALESCE(spam_threshold, 0.5) as spam_threshold \
+             COALESCE(spam_threshold, 0.5) as spam_threshold, chat \
              FROM accounts WHERE email = ?1",
         )?;
         let mut rows = stmt.query_map(params![email], row_to_account)?;
@@ -156,7 +158,7 @@ pub async fn list(conn: &Arc<Mutex<Connection>>) -> Result<Vec<Account>> {
         let mut stmt = conn.prepare(
             "SELECT id, email, password, name, quota, \
              COALESCE(spam_enabled, 1) as spam_enabled, \
-             COALESCE(spam_threshold, 0.5) as spam_threshold \
+             COALESCE(spam_threshold, 0.5) as spam_threshold, chat \
              FROM accounts ORDER BY id",
         )?;
         let rows = stmt.query_map([], row_to_account)?;
@@ -179,7 +181,7 @@ pub async fn get_by_id(conn: &Arc<Mutex<Connection>>, account_id: i32) -> Result
         let mut stmt = conn.prepare(
             "SELECT id, email, password, name, quota, \
              COALESCE(spam_enabled, 1) as spam_enabled, \
-             COALESCE(spam_threshold, 0.5) as spam_threshold \
+             COALESCE(spam_threshold, 0.5) as spam_threshold, chat \
              FROM accounts WHERE id = ?1",
         )?;
         let mut rows = stmt.query_map(params![account_id], row_to_account)?;

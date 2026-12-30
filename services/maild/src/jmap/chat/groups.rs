@@ -364,7 +364,7 @@ impl Home {
             }
         }
         let sender = member(&tx, "chat_key", &actor.key)?
-            .filter(|m| !m.locked)
+            .filter(|m| m.access.is_open())
             .ok_or(Refusal::Recipient)?;
         if start {
             people.push(Person::from(&sender))
