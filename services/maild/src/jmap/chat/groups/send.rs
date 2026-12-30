@@ -4,15 +4,15 @@ use super::*;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Args {
-    id: Option<Uuid>,
-    parent_id: Option<Uuid>,
-    topic: Option<String>,
-    to: Option<Vec<String>>,
-    add: Option<Vec<String>>,
-    remove: Option<Vec<Uuid>>,
-    line_id: Uuid,
-    text: String,
+pub(super) struct Args {
+    pub(super) id: Option<Uuid>,
+    pub(super) parent_id: Option<Uuid>,
+    pub(super) topic: Option<String>,
+    pub(super) to: Option<Vec<String>>,
+    pub(super) add: Option<Vec<String>>,
+    pub(super) remove: Option<Vec<Uuid>>,
+    pub(super) line_id: Uuid,
+    pub(super) text: String,
     #[serde(default, rename = "files")]
     _files: Value,
 }
@@ -46,7 +46,7 @@ pub(in crate::jmap::chat) async fn create(
         Ok(Ok(answer)) => answer.map(Ok),
         Ok(Err(e)) => {
             if e.downcast_ref::<Refusal>()
-                .is_some_and(|r| matches!(r, Refusal::Recipient))
+                .is_some_and(|r| matches!(r, Refusal::Recipient | Refusal::ChatDisabled))
             {
                 tokio::time::sleep_until(deadline).await;
             }
@@ -91,6 +91,12 @@ impl Home {
             })? {
                 return Ok(None);
             }
+        }
+        if prior.is_none()
+            && let Some(id) = self.mesh_submit(account, &value, &hash)?
+        {
+            self.wake(account, &id);
+            return self.answer(account, &id, &line).map(Some);
         }
         let (pins, files) = if prior.is_none() {
             let named = named_files(&value["files"]).ok_or(Refusal::Files)?;
@@ -188,7 +194,12 @@ impl Home {
                 return Err(Refusal::InvalidGroup.into());
             }
             let existing = existing.to_string();
-            if let Some(pair) = self.store.chat(account, &existing)? {
+            // Promotion to a group accepts only mailbox pairs.
+            if let Some(pair) = self
+                .store
+                .chat(account, &existing)?
+                .filter(|pair| pair.addresses == PairAddresses::default())
+            {
                 let add = args
                     .add
                     .filter(|v| !v.is_empty())
@@ -293,6 +304,7 @@ impl Home {
             id: id.clone(),
             peer_key: String::new(),
             topic,
+            addresses: Default::default(),
         };
         let raw = message(&chat, &stamp, &args.text, &to.people, last, files)?;
         if raw.len() > self.store.max_message_size {
@@ -334,7 +346,7 @@ impl Home {
     }
 }
 
-fn message(
+pub(super) fn message(
     chat: &Chat,
     stamp: &Stamp<'_>,
     text: &str,

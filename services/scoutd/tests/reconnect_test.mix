@@ -1,0 +1,42 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+$t = require("fixtures/case.mix")
+$pb = require("../../../tests/lib/private_bus.mix")
+
+fn reconnect($ctx)
+  $_ = $t.execute("scout.list")
+  $t.check($t.reads() == 1, "one initial prefix read")
+  -- Keep scoutd off the new broker until the observer and authority
+  -- have reconnected. The service must catch up on its own connection.
+  $t.check(kill($ctx.scout, 19), "hold scoutd during broker restart")
+  $second = $pb.start({dir: $ctx.dir, name: "fixture"})
+  try
+    export MIX_NODED_URL=$ctx.vars.MIX_NODED_URL
+    bus_reconnect()
+    for $i = 1 to 100
+      if port_exists("settingsd") and port_exists("observer") then break end
+      sleep(0.02)
+    end
+    $t.check($t.reads() == 1, "observer reconnected")
+    $t.change({"scouts.mail.title": "While away"})
+    $t.check(kill($ctx.scout, 18), "resume scoutd")
+    for $i = 1 to 150
+      if $t.reads() >= 2 then break end
+      sleep(0.02)
+    end
+    $t.check($t.execute("scout.get", {scout: "mail"}).definition.title == "While away", "caught up after reconnect")
+    $t.check($t.reads() == 2, "one extra settings.get after reconnect")
+    $t.change({"scouts.mail.title": "Later"})
+    for $i = 1 to 150
+      if $t.execute("scout.get", {scout: "mail"}).definition.title == "Later" then break end
+      sleep(0.02)
+    end
+    $t.check($t.execute("scout.get", {scout: "mail"}).definition.title == "Later" and $t.reads() == 2,
+      "the new connection delivers later changes, without a read")
+  finally
+    export MIX_NODED_URL=$second.url
+    $pb.stop($second)
+  end
+end
+
+$t.run_case(fn($ctx) reconnect($ctx) end)

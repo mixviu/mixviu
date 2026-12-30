@@ -68,6 +68,7 @@ pub mod svg_image;
 mod video;
 
 mod drag_label;
+mod drag_paths;
 pub mod lengths;
 pub(crate) mod model_patch;
 pub mod rich;

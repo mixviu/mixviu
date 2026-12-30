@@ -592,6 +592,10 @@ aliases; these two controls no longer read or write settingsd. Other panel
 controls stay disabled until the scene implements them. Missing scenes are
 reported unavailable. Position defaults to the shipped bottom edge.
 
+"Show top bar" on the same page has the key `scenes.topbar.enabled`: it sends
+scenes.enable or scenes.disable for the scene `topbar`, and is not a settingsd
+key. Its pin, dock and hide modes stay on the corner of the bar.
+
 Panel moves store edge in the scene settings.conf.mix, alongside task scope;
 enablement remains in the loader state. Position edits leave template code
 and its digest untouched. Reset carries user settings into the new copy.

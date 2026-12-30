@@ -27,7 +27,7 @@ mod_module_files = "deny"
 [features]
 default = ["backend-all"]
 # Optional compatibility adapters. The native session does not enable these.
-desktop-dbus = ["dep:zbus", "world/desktop-dbus", "graphics/desktop-dbus", "slots/desktop-dbus"]
+desktop-dbus = ["dep:zbus", "world/desktop-dbus", "slots/desktop-dbus"]
 backend-native = ["dep:native", "backend-headless"]
 # All backends in one binary; the backend is picked at runtime (src/cli.rs).
 backend-all = ["backend-native", "backend-winit", "backend-headless"]
@@ -37,9 +37,6 @@ backend-headless = ["dep:headless"]
 wlcs = ["backend-headless", "policy-host/wlcs"]
 # Integration fixture only; normal release builds leave source-order hooks out.
 test-support = ["backend-headless", "headless/test-support", "dep:drivers", "dep:seat", "native?/test-support"]
-# Hardware video capture through libav (VA-API, NVENC). Off by default, so the
-# default binary links no ffmpeg; screenshots work either way.
-capture-ffmpeg = ["graphics/capture-ffmpeg"]
 flip-estimate = ["native?/flip-estimate"]
 mode-synthesize = ["native?/mode-synthesize"]
 modifier-fallback = ["native?/modifier-fallback"]

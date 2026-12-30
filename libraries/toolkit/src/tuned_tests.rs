@@ -64,7 +64,7 @@ fn containers(theme: &Theme) -> [(&'static str, Color32); 3] {
     let c = |colour: design::SrgbColour| crate::style::srgb(colour);
     [
         ("window", c(derived.background.base)),
-        ("sidebar", c(derived.primary.base)),
+        ("sidebar", c(derived.sidebar())),
         ("card", c(derived.background.component.base)),
     ]
 }

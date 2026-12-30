@@ -32,6 +32,8 @@ mix = { workspace = true, features = ["json", "regex", "toml", "datetime", "url"
 # Explicit Rust dependency names, shared by the legacy Bus runtime and native
 # bootstrap. Both packages are siblings in this workspace (bus <- mix).
 bus = { workspace = true, features = ["native"] }
+remote = { path = "../remote", optional = true }
+history = { path = "../history", optional = true }
 config.workspace = true
 buildinfo.workspace = true
 # SPEC 07 §2 read surface so a Mix citizen's
@@ -85,7 +87,7 @@ quickstart = []
 # Fault injection for process tests only; build.rs refuses non-debug profiles.
 test-hooks = []
 # The service profile: builtins only `mixd` carries (engine-split decision).
-service-builtins = ["mix/dkim", "mix/serde", "mix/markdown", "mix/datastar", "mix/xml", "mix/yaml", "mix/mime", "mix/dns", "mix/native-workers"]
+service-builtins = ["mix/dkim", "mix/serde", "mix/markdown", "mix/datastar", "mix/xml", "mix/yaml", "mix/mime", "mix/dns", "mix/native-workers", "dep:remote", "dep:history"]
 # Bus-citizen serving (`mixd serve`, legacy `--serve`). Without it, `mix
 # --serve` re-executes under mixd.
 serve = []
@@ -100,6 +102,7 @@ tracing-subscriber.workspace = true
 proptest = "1"
 tempfile = "3"
 test-broker = { path = "../../libraries/test-broker" }
+remote = { path = "../remote", features = ["test-support"] }
 # A WebSocket peer for the ws_recv SIGTERM test; already in the lock (mix's ws).
 tungstenite = "0.29"
 # The S3 fixture uses Term's actual sealed-fd implementation and pinned PTY hook.

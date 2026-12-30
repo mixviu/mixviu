@@ -27,8 +27,8 @@
 -- polar day or night), or the zone has no place (UTC, Etc/GMT+10: the sun is
 -- unknown, null, which resolves to dark), the timer looks again in a day.
 --
--- Environment: MIX_NODE_CONFIG (the node identity, the authority's
--- instance), MIX_SETTINGS_INSTANCE (overrides it), MIX_SETTINGS_SERVICE
+-- Environment: MIX_SETTINGS_INSTANCE (the authority's instance, default the
+-- hostname, as settingsd's units serve it), MIX_SETTINGS_SERVICE
 -- (the settingsd service, default `settingsd`), MIX_DAYLIGHT_ZONES (the
 -- zone table), MIX_DAYLIGHT_LOCALTIME (default /etc/localtime),
 -- MIX_DAYLIGHT_RESUME=off (no login1 watch). Test hooks, honoured only
@@ -39,12 +39,7 @@
 $sun = require("lib/sun.mix")
 
 $instance = env("MIX_SETTINGS_INSTANCE", "")
-if $instance == "" then
-  $node_config = env("MIX_NODE_CONFIG", mix_path("etc") .. "/node.conf.mix")
-  $node = if is_file($node_config) then load_data($node_config).node else nil end
-  if type($node) != "string" or $node == "" then raise("NODE", "daylight needs the native node identity or MIX_SETTINGS_INSTANCE") end
-  $instance = $node
-end
+if $instance == "" then $instance = hostname() end
 -- Every process on a machine binds the authority's default profile (§5.4);
 -- the topic handler below names that profile.
 $binding = {instance: $instance, profile: "default"}
