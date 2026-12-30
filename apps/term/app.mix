@@ -141,7 +141,7 @@ fn act($s,$id,$args,$origin)
       if $rc==0 then $s.effective=$result end
     elif $effect.kind=="copy" and $effect.text!=nil then viu_platform("copy","terminal-copy",{text:$effect.text})
     elif $effect.kind=="paste" then
-      if $effect.supplied then $s=$clipboard.apply_text($s,$effect.handle,$effect.text,$native)
+      if $effect.supplied then $s=$clipboard.apply_text($clipboard.asked($s),$effect.handle,$effect.text,$native)
       else $s=request_paste($s,$effect.handle,$effect.primary,false) end
     elif $effect.kind=="font" then $s=font_event($s,{kind:if $effect.reset then "reset" else "zoom" end,size:$effect.size}) end
   end
