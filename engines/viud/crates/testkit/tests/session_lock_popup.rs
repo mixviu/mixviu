@@ -1263,7 +1263,13 @@ fn map_focus_guard_blocks_the_window_menu_and_exempts_the_input_method() {
             alt: true,
             ..Default::default()
         };
-        assert!(world::comp::bindings::key(lp, 65, true, Some(KEY_space), &alt));
+        assert!(world::comp::bindings::key(
+            lp,
+            65,
+            true,
+            Some(KEY_space),
+            &alt
+        ));
         let primary = &lp.state.seat.seat;
         assert!(primary.get_keyboard().unwrap().is_grabbed());
         assert!(!primary.get_pointer().unwrap().is_grabbed());

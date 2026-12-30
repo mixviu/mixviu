@@ -333,22 +333,25 @@ map_test!(placement_focus_27_follow_off, {
     f.assert_focus("a");
 });
 
-map_test!(placement_focus_30_background_with_pointer_over_empty_space, {
-    let mut f = Fixture::new("map-empty-pointer", true, 0, "titlebar");
-    f.bus.call(
-        COMP,
-        "comp.input.pointer.move",
-        json!({"seat":"human","output":"headless-0","x":950,"y":610}),
-    );
-    f.focus("a", true);
-    assert!(f.human_pointer()["pointer_focus"].is_null());
-    let keys = f.a.state.keys;
-    f.type_key();
-    assert!(f.a.state.keys > keys);
-    let other = f.b.another_window("example.other");
-    f.check_map(other, "example.other", false);
-    f.assert_focus("a");
-});
+map_test!(
+    placement_focus_30_background_with_pointer_over_empty_space,
+    {
+        let mut f = Fixture::new("map-empty-pointer", true, 0, "titlebar");
+        f.bus.call(
+            COMP,
+            "comp.input.pointer.move",
+            json!({"seat":"human","output":"headless-0","x":950,"y":610}),
+        );
+        f.focus("a", true);
+        assert!(f.human_pointer()["pointer_focus"].is_null());
+        let keys = f.a.state.keys;
+        f.type_key();
+        assert!(f.a.state.keys > keys);
+        let other = f.b.another_window("example.other");
+        f.check_map(other, "example.other", false);
+        f.assert_focus("a");
+    }
+);
 
 map_test!(placement_focus_31_x11_map_retries_only_related_windows, {
     use dispatcher::hover::Forwarding;
@@ -413,7 +416,10 @@ map_test!(placement_focus_31_x11_map_retries_only_related_windows, {
         });
         let window = Window::new_x11_window(x11.clone());
         lp.inner.initialize_surface_data(window.clone());
-        lp.inner.host_space_mut().state.map_element(window.clone(), (0, 0), false);
+        lp.inner
+            .host_space_mut()
+            .state
+            .map_element(window.clone(), (0, 0), false);
         lp.inner.surface_event(SurfaceEvent::Placed(handle));
         window
     };
@@ -440,9 +446,20 @@ map_test!(placement_focus_31_x11_map_retries_only_related_windows, {
     let serial = SERIAL_COUNTER.next_serial();
     lp.state.seat.human_input_dispatch = true;
     lp.state.hover.forwarding = Some(Forwarding::Key(KeyState::Pressed, serial));
-    keyboard.input_forward(&mut lp.state, 27u32.into(), KeyState::Pressed, serial, 0, false);
+    keyboard.input_forward(
+        &mut lp.state,
+        27u32.into(),
+        KeyState::Pressed,
+        serial,
+        0,
+        false,
+    );
     lp.state.hover.forwarding = None;
-    assert!(lp.state.hover.permits_map(&focus, Some(parent.window_id()), serial));
+    assert!(
+        lp.state
+            .hover
+            .permits_map(&focus, Some(parent.window_id()), serial)
+    );
 
     let related = x11();
     related.set_transient_for_offline(Some(parent.window_id()));
@@ -451,8 +468,10 @@ map_test!(placement_focus_31_x11_map_retries_only_related_windows, {
     assert!(related.x11_surface().unwrap().wl_surface().is_none());
     assert!(unrelated.x11_surface().unwrap().wl_surface().is_none());
 
-    lp.inner.request_activation(unrelated, ActivationOrigin::Map);
-    lp.inner.request_activation(related.clone(), ActivationOrigin::Map);
+    lp.inner
+        .request_activation(unrelated, ActivationOrigin::Map);
+    lp.inner
+        .request_activation(related.clone(), ActivationOrigin::Map);
     frames::hook::window::interface::drain_lifecycle(&mut lp);
     let queue = &lp.inner.window_lifecycle_mut().incoming;
     assert!(

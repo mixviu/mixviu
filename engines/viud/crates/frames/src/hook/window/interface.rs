@@ -326,7 +326,9 @@ fn related_map(state: &mut Loop, window: &Window) -> bool {
 }
 
 fn same_x_client_base(child: Option<u32>, parent: Option<u32>) -> bool {
-    child.zip(parent).is_some_and(|(child, parent)| child == parent)
+    child
+        .zip(parent)
+        .is_some_and(|(child, parent)| child == parent)
 }
 
 #[test]
