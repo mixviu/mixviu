@@ -250,18 +250,24 @@ fn screenshot_drag_handle_uses_the_file_buttons_frame() {
     };
     let mut output = app.ctx.run_ui(input, |ui| app.host.frame(ui));
     output.textures_delta.clear();
+    // A fill marks the button; high contrast adds an outline.
     let frame = |id: &str| {
         let bounds = app.host.view.geometry[id];
-        output
+        let painted: Vec<_> = output
             .shapes
             .iter()
-            .find_map(|shape| match &shape.shape {
-                egui::Shape::Rect(rect) if rect.rect == bounds && !rect.stroke.is_empty() => {
-                    Some((rect.stroke, rect.corner_radius, bounds.height()))
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect)
+                    if rect.rect == bounds
+                        && (rect.fill != egui::Color32::TRANSPARENT || !rect.stroke.is_empty()) =>
+                {
+                    Some((rect.fill, rect.stroke, rect.corner_radius))
                 }
                 _ => None,
             })
-            .unwrap_or_else(|| panic!("{id} has no frame at rest"))
+            .collect();
+        assert!(!painted.is_empty(), "{id} has no frame at rest");
+        (painted, bounds.height())
     };
     assert_eq!(frame(HANDLE), frame("file_actions.command.file.copy"));
     assert_eq!(frame(HANDLE), frame("file_actions.command.file.save"));
