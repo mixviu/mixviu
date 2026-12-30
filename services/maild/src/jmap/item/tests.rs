@@ -44,6 +44,28 @@ async fn calendar_deletion_changes_the_combined_list_token() {
 }
 
 #[tokio::test]
+async fn text_search_omits_events_from_both_sides_and_the_timer() {
+    let (_dir, db, store, cal) = event_fixture().await;
+    for offset in [-2, 2] {
+        let day = (datetime::Utc::now() + datetime::Duration::days(offset)).date_naive().to_string();
+        create_item_event(&db, cal, json!({"date":day})).await;
+    }
+    let args = json!({"show":["event"]});
+    let plain = query(&db, &store, 1, args.clone()).await.unwrap();
+    assert_eq!(plain["ahead"]["total"], 1);
+    assert_eq!(plain["past"]["total"], 1);
+    assert!(plain["nextChange"].is_number());
+    let mut args = args;
+    args["text"] = json!("Meeting");
+    let searched = query(&db, &store, 1, args).await.unwrap();
+    for side in ["ahead", "past"] {
+        assert_eq!(searched[side]["total"], 0);
+        assert_eq!(searched[side]["rows"], json!([]));
+    }
+    assert!(searched["nextChange"].is_null());
+}
+
+#[tokio::test]
 async fn ahead_keeps_overdue_sends_and_pages_events_at_the_same_now() {
     let dir = tempfile::tempdir().unwrap();
     let db = Db::connect(":memory:", dir.path().to_str().unwrap())

@@ -70,7 +70,7 @@ impl Filter {
     }
 
     fn past_events(&self) -> bool {
-        self.shows(Kind::Event)
+        self.text.is_none() && self.shows(Kind::Event)
             && (!self.person.is_empty() || self.show.as_deref() == Some(&[Kind::Event]))
     }
 
@@ -263,7 +263,7 @@ struct AccountPage {
 fn read_accounts(conn: &rusqlite::Connection, query: &Query) -> Result<AccountPage> {
     let account = query.account;
     let person = serde_json::to_string(&query.filter.person)?;
-    let ahead_events = query.ahead && query.filter.shows(Kind::Event);
+    let ahead_events = query.ahead && query.filter.text.is_none() && query.filter.shows(Kind::Event);
     let past_events = query.past && query.filter.past_events();
     let window = calendar::event_window(conn, account, &person, ahead_events || past_events)?;
     let cursor = query.last.as_ref().map(SortKey::parts);
