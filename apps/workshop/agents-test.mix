@@ -12,6 +12,15 @@ for $op in ["new","prompt","cancel","close","resume","set","answer"]
   $out=$a.request($s,{command:"workshop.agents."..$op,args:{},headers:{broker_origin:"mesh",from:"plain"},caller:{version:2,agent:{bound:false}}})
   check($out.rc==17 and $out.body.error_code=="USE_AGENT","declared remote agent refused before any dispatch")
 end
+-- The same for the streams: streamd has to see the agent, not Workshop. Looking is open to all.
+$st=require("streams.mix")
+for $op in ["new","agent","prompt","build","close"]
+  for $from in [{headers:{broker_origin:"local",from:"mcp-s-ab12-1234"}},{headers:{broker_origin:"mesh",from:"plain"},caller:{version:2,agent:{bound:false}}}]
+    $out=$st.request($s,merge($from,{command:"workshop.streams."..$op,args:{}}))
+    check($out.rc==17 and $out.body.error_code=="USE_AGENT" and len($out.state.queue)==len($s.queue),"streams."..$op.." refuses an agent before any dispatch")
+  end
+end
+check($st.request($s,{command:"workshop.streams",args:{},headers:{broker_origin:"local",from:"mcp-s-ab12-1234"}}).rc==0,"an agent can read the streams")
 $s.agents.nodes.local=$a.empty_node();$s.agents.nodes.local.available=true
 $s=$a.update_row($s,"local",$a.session_row({session:"same",agent:"codex",cwd:"/home/user/project",status:"running"},"local"))
 $s.agents.nodes.peer=$a.empty_node();$s.agents.nodes.peer.available=true
