@@ -32,8 +32,10 @@ fn wire_list_arguments($command,$args,$session,$data,$purpose)
     if contains(["list","refresh-list"],$purpose) then $args.limit=min($args.limit ?? $budget,$budget) end
     $query=$one_list_wire.question($args,$offer,if $args.cursor==nil then $people else nil end,if $args.cursor==nil then $data.chat_show else nil end,$budget)
     if $purpose=="refresh-list" and $data.one_list!=nil and deep_eq(delete($query,"limit"),delete(($data.list_args ?? {})._item_query ?? {},"limit")) then
-      $args._item_refresh={mailbox:if $query.person==nil then $args.mailbox else nil end,
+      $plain=$query.person==nil and trim($query.text ?? "")=="" and ($query.show==nil or contains($query.show,"mail"))
+      $args._item_refresh={mailbox:if $plain then $args.mailbox else nil end,
         email_state:$data.one_list.states.Email,
+        ahead:map(filter(($data.one_list.ahead ?? {}).rows ?? [],fn($row)=$row.kind=="mail"),fn($row)=$row.id),
         loaded:map(filter(($data.one_list.past ?? {}).rows ?? [],fn($row)=$row.kind=="mail"),fn($row)=$row.id)}
     end
     return {args:merge($args,{_item_query:$query,_person_view:$data.person})}
@@ -57,11 +59,12 @@ fn wire_list_arguments($command,$args,$session,$data,$purpose)
   return {args:$args}
 end
 fn one_list_refresh_body($job,$prior,$body)
-  if $job.args._item_refresh==nil or $body.one_list==nil or $prior.one_list==nil then return $body end
+  if $job.args._item_refresh==nil or $body.one_list==nil or $prior.one_list==nil or ($body.mail_delta ?? {}).reset==true then return $body end
   $q=$job.args._item_query
   $stable_past=$q.person==nil and not deep_eq($q.show,["event"])
-  $merged=$one_list_page.refresh($prior.one_list,$body.one_list,$body.removed_mail,$stable_past)
-  return $one_list_wire.project($merged,$one_list_page.retained_mail($merged,$prior.emails ?? [],$body.emails))
+  $delta=$body.mail_delta ?? {}
+  $merged=$one_list_page.refresh($prior.one_list,$body.one_list,$delta,$stable_past)
+  return $one_list_wire.project($merged,$one_list_page.retained_mail($merged,$prior.emails ?? [],concat($body.emails,$delta.emails ?? [])))
 end
 fn wire_store_list($account,$body,$ticket)
   global $wire_data

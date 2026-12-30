@@ -45,17 +45,24 @@ fn merge_page($before,$after,$side,$budget,$append=nil)
   $before.recurrenceLimited=$before.recurrenceLimited==true or $after.recurrenceLimited==true
   return $before
 end
--- A refresh has a new clock and authoritative first pages. Past mail outside
--- them stays unless the server confirms it was removed from the view.
-fn refresh($before,$fresh,$removed,$stable_past)
-  $tombstones=$removed ?? {}
+fn refreshed_row($row,$patches)
+  if $row.kind!="mail" or $patches[$row.id]==nil then return $row end
+  return merge($row,$patches[$row.id])
+end
+-- A refresh has a new clock and authoritative first pages. Reconcile the
+-- retained past with the Email delta and fill gaps inside the loaded range.
+fn refresh($before,$fresh,$delta,$stable_past)
+  $tombstones=$delta.removed ?? {}
+  $patches=$delta.patches ?? {}
   $budget=capacity()
   $kept={}
+  $has_tail=($fresh.past ?? {}).cursor!=nil
   for $side in ["ahead","past"]
     $page=$fresh[$side]
     $old=$before[$side]
     if $page==nil or $old==nil then continue end
     $page.rows=filter($page.rows,fn($row)=$row.kind!="mail" or $tombstones[$row.id]!=true)
+    if $side=="past" then $page.rows=map($page.rows,fn($row)=refreshed_row($row,$patches)) end
     $fresh[$side]=$page
     $incoming={}
     for $row in $page.rows
@@ -73,7 +80,7 @@ fn refresh($before,$fresh,$removed,$stable_past)
         if $page.cursor==nil or ($last!=nil and $row.at<$last.at) then continue end
         if any(($fresh.past ?? {}).rows ?? [],fn($item)=$item.kind==$row.kind and $item.id==$row.id and $item.occurrence==$row.occurrence) then continue end
       elif $page.cursor==nil or ($last!=nil and $row.at>$last.at) then continue end
-      push($tail,$row)
+      push($tail,if $side=="past" then refreshed_row($row,$patches) else $row end)
     end
     $kept[$side]=$tail
     $budget=$budget-len($tail)
@@ -91,6 +98,12 @@ fn refresh($before,$fresh,$removed,$stable_past)
     $joined=add_rows($tail,$page.rows,max(0,$budget),$side)
     $budget=$budget-(len($joined)-len($tail))
     $fresh[$side].rows=$joined
+  end
+  $past=$before.past.rows ?? []
+  if len($past)>0 and $has_tail and $budget>0 and len($delta.arrivals ?? [])>0 then
+    $newest=$past[0].at;$oldest=$past[-1].at
+    $arrivals=filter($delta.arrivals,fn($row)=$row.at>=$oldest and $row.at<=$newest)
+    $fresh.past.rows=add_rows($fresh.past.rows,order_rows($arrivals,"past"),$budget,"past")
   end
   $fresh.at_limit=size($fresh)>=capacity()
   return $fresh

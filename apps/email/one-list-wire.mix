@@ -83,31 +83,72 @@ fn check($body,$account,$query)
   end
   return $body
 end
-fn removed_mail($entry,$session,$body,$refresh,$transport)
-  $removed={}
-  if $refresh.email_state==$body.states.Email or $refresh.email_state==nil or len($refresh.loaded)==0 then return $removed end
-  try
-    $changes=$protocol.call($entry,$session,"Email/changes",{sinceState:$refresh.email_state,maxChanges:200},$transport)
-    $loaded={}
-    for $id in $refresh.loaded $loaded[$id]=true end
-    for $id in $changes.destroyed ?? []
-      if $loaded[$id]==true then $removed[$id]=true end
+fn list_properties()
+  return ["id","subject","from","to","cc","bcc","receivedAt","sentAt","hasAttachment","keywords","mailboxIds"]
+end
+fn mail_changes($entry,$session,$state,$transport)
+  $changed={};$destroyed={};$visited={}
+  for $part=1 to 5
+    $visited[$state]=true
+    $page=$protocol.call($entry,$session,"Email/changes",{sinceState:$state,maxChanges:200},$transport)
+    if ($page.oldState!=$state or type($page.newState)!="string" or $page.newState=="" or type($page.hasMoreChanges)!="bool") then
+      raise("SERVER","Invalid Email/changes state.")
     end
-    if $refresh.mailbox!=nil then
-      $updated=filter($changes.updated ?? [],fn($id)=$loaded[$id]==true)
-      if len($updated)>0 then
-        $mails=$protocol.slice_get($entry,$session,$updated,["id","mailboxIds"],$transport)
-        for $id in $mails.notFound $removed[$id]=true end
-        for $mail in $mails.list
-          if type($mail.mailboxIds)=="map" and $mail.mailboxIds[$refresh.mailbox]!=true then $removed[$mail.id]=true end
-        end
+    for $field in ["created","updated","destroyed"]
+      if type($page[$field])!="list" or not all($page[$field],fn($id)=type($id)=="string" and $id!="") then
+        raise("SERVER","Invalid Email/changes identities.")
       end
     end
-  catch $error
-    -- Some servers cannot calculate changes from the previous token.
-    -- Preserve the loaded rows until an answer can confirm their removal.
+    for $id in concat($page.created,$page.updated) $changed[$id]=true end
+    for $id in $page.destroyed $destroyed[$id]=true end
+    if not $page.hasMoreChanges then return {changed:$changed,destroyed:$destroyed} end
+    $state=$page.newState
+    if $visited[$state]==true then break end
   end
-  return $removed
+  raise("SERVER","Email/changes did not finish.")
+end
+fn received_millis($stamp)
+  if not utc_text($stamp) then raise("SERVER","Invalid receivedAt in Email/get.") end
+  $fraction=(re_find($stamp,"\\.[0-9]+")[0] ?? {}).match ?? ""
+  return date_parse($stamp)*1000+floor(to_number("0"..$fraction)*1000)
+end
+fn refresh_mail($entry,$session,$body,$refresh,$first_ids,$first,$transport)
+  if $refresh.email_state==$body.states.Email or (len($refresh.loaded)==0 and $refresh.mailbox==nil) then return {} end
+  if $refresh.email_state==nil or $body.states.Email==nil then raise("SERVER","Missing Email state.") end
+  $changes=mail_changes($entry,$session,$refresh.email_state,$transport)
+  $loaded={};$ahead={};$front={}
+  for $id in $refresh.loaded $loaded[$id]=true end
+  for $id in $refresh.ahead ?? [] $ahead[$id]=true end
+  for $id in $first_ids $front[$id]=true end
+  for $row in ($body.ahead ?? {}).rows ?? []
+    if $row.kind=="mail" then $ahead[$row.id]=true end
+  end
+  $ids=filter(keys($changes.changed),fn($id)=$changes.destroyed[$id]!=true and
+    ($loaded[$id]==true or $front[$id]==true or ($refresh.mailbox!=nil and $ahead[$id]!=true)))
+  $more=$protocol.slice_get($entry,$session,filter($ids,fn($id)=$front[$id]!=true),list_properties(),$transport)
+  $by={};$missing={}
+  for $mail in concat($first.list,$more.list) $by[$mail.id]=$mail end
+  for $id in concat($first.notFound,$more.notFound) $missing[$id]=true end
+  $removed=$changes.destroyed;$raw=[];$patches={};$arrivals=[]
+  for $id in $ids
+    if $missing[$id]==true then $removed[$id]=true;continue end
+    $mail=$by[$id]
+    if ($mail==nil or type($mail.keywords)!="map" or type($mail.hasAttachment)!="bool" or
+        ($refresh.mailbox!=nil and type($mail.mailboxIds)!="map")) then
+      raise("SERVER","Incomplete changed mail in Email/get.")
+    end
+    if $refresh.mailbox!=nil and $mail.mailboxIds[$refresh.mailbox]!=true then
+      $removed[$id]=true;continue
+    end
+    $patch={title:$mail.subject ?? "",who:$mail.from ?? [],
+      unread:$mail.keywords["$seen"]!=true,flagged:$mail.keywords["$flagged"]==true}
+    $patches[$id]=$patch
+    push($raw,$mail)
+    if $loaded[$id]!=true and $front[$id]!=true then
+      push($arrivals,merge($patch,{kind:"mail",id:$id,at:received_millis($mail.receivedAt)}))
+    end
+  end
+  return {removed:$removed,emails:$protocol.emails($raw),patches:$patches,arrivals:$arrivals}
 end
 fn fetch($entry,$session,$query,$transport=nil,$refresh=nil)
   try
@@ -120,13 +161,16 @@ fn fetch($entry,$session,$query,$transport=nil,$refresh=nil)
   end
   $rows=side_rows($body)
   $ids=unique(map(filter($rows,fn($row)=$row.kind=="mail" and $row.held==nil),fn($row)=$row.id))
-  $mail=[]
-  if len($ids)>0 then
-    $props=["id","subject","from","to","cc","bcc","receivedAt","sentAt","hasAttachment","keywords"]
-    $mail=$protocol.emails($protocol.slice_get($entry,$session,$ids,$props,$transport).list)
+  $first=$protocol.slice_get($entry,$session,$ids,list_properties(),$transport)
+  $out=project($body,$protocol.emails($first.list))
+  if $refresh!=nil then
+    try
+      $out.mail_delta=refresh_mail($entry,$session,$body,$refresh,$ids,$first,$transport)
+    catch $error
+      -- The fresh first pages are usable, but this token cannot reconcile the tail.
+      $out.mail_delta={reset:true}
+    end
   end
-  $out=project($body,$mail)
-  if $refresh!=nil then $out.removed_mail=removed_mail($entry,$session,$body,$refresh,$transport) end
   return {rc:0,body:$out}
 end
 fn side_rows($body)

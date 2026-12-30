@@ -5,22 +5,6 @@ include "people-fixture.mix"
 include "items-fixture.mix"
 $one=require("one-list-wire.mix")
 $body=one_list_fixture("server","same",$group)
-$reads=[]
-fn reconcile_packet($packet)
-  global $reads
-  $call=$packet.methodCalls[0]
-  push($reads,[$call[0],$call[1]])
-  $result=if $call[0]=="Email/changes" then
-    {oldState:"old",newState:"e1",hasMoreChanges:false,destroyed:["gone","not-loaded"],updated:["moved","kept","unrelated"]}
-  else {list:[{id:"moved",mailboxIds:{archive:true}},{id:"kept",mailboxIds:{in:true}}]} end
-  return {status:200,body:json_encode({methodResponses:[[$call[0],$result,$call[2]]]})}
-end
-$removed=$one.removed_mail({url:"https://example.test"},$session,$body,
-  {email_state:"old",mailbox:"in",loaded:["gone","moved","kept"]},fn($packet)=reconcile_packet($packet))
-equal($removed,{gone:true,moved:true})
-equal(map($reads,fn($call)=$call[0]),["Email/changes","Email/get"])
-equal($reads[0][1].maxChanges,200)
-equal($reads[1][1].ids,["moved","kept"])
 for $bad in [1798611799000,"2026-02-30T06:23:19Z","2026-12-30T06:23:19+00:00"]
   $malformed=$body
   $malformed.ahead.rows[0].held.sendAt=$bad
