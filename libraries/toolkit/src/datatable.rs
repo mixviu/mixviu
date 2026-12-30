@@ -246,6 +246,7 @@ pub struct DataTable<'a> {
     state: &'a TableState,
     total: Total,
     strings: Option<&'a Strings>,
+    column_label: Option<&'a dyn Fn(&str) -> String>,
     allow_unsorted: bool,
     selection: SelectionMode,
     page_sizes: &'a [u32],
@@ -285,6 +286,7 @@ impl<'a> DataTable<'a> {
             state,
             total: Total::Unknown { more: false },
             strings: None,
+            column_label: None,
             allow_unsorted: false,
             selection: SelectionMode::Single,
             page_sizes: &[],
@@ -339,6 +341,13 @@ impl<'a> DataTable<'a> {
     /// The app's catalogue, for the column labels (else the toolkit's).
     pub fn strings(mut self, strings: &'a Strings) -> Self {
         self.strings = Some(strings);
+        self
+    }
+
+    /// Display plain column text supplied by a scene, without compiling it
+    /// as a translation catalogue.
+    pub fn column_labels(mut self, label: &'a dyn Fn(&str) -> String) -> Self {
+        self.column_label = Some(label);
         self
     }
 
@@ -398,7 +407,13 @@ impl<'a> DataTable<'a> {
     pub fn show(mut self, ui: &mut Ui, rows: &dyn Rows) -> Vec<TableEvent> {
         let mut events = Vec::new();
         let mut context = self.context.take();
-        let columns = self.state.visible(self.columns);
+        let mut columns = self.state.visible(self.columns);
+        if columns.is_empty() {
+            let Some(first) = self.columns.first() else {
+                return events;
+            };
+            columns.push(first.clone());
+        }
         let builder = UiBuilder::new().id_salt(("toolkit.datatable", self.id));
         ui.scope_builder(builder, |ui| {
             ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
@@ -588,7 +603,10 @@ impl<'a> DataTable<'a> {
                         .as_ref()
                         .filter(|s| s.column == column.id)
                         .map(|s| s.order);
-                    let label = self.label(column.label);
+                    let label = self.column_label.map_or_else(
+                        || self.label(column.label),
+                        |label| label(column.id),
+                    );
                     let mut whole = Rect::NOTHING;
                     let (_, response) = header.col(|ui| {
                         whole = ui.max_rect();

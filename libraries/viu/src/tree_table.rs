@@ -260,6 +260,31 @@ mod focus_ring_tests {
     use super::*;
 
     #[test]
+    fn gold_draws_plain_column_labels_including_empty_headers() {
+        let ctx = egui::Context::default();
+        crate::appearance::install(&ctx);
+        let mut widget = Widget::new("emails-ahead", "tree-table", "Ahead", json!({}));
+        widget.properties["style"] = json!("gold");
+        let value = json!({
+            "key": "emails-ahead",
+            "columns": [
+                {"id":"subject","label":""},
+                {"id":"from","label":""},
+                {"id":"date","label":"","samples":["Today 14:00"]}
+            ],
+            "rows": (0..6).map(|i| json!({
+                "key": format!("event-{i}"),"depth":0,"branch":false,"expanded":false,
+                "selected":false,"focused":false,"cells":["Planning","Office","Today 14:00"]
+            })).collect::<Vec<_>>()
+        });
+        validate(&value).unwrap();
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            draw(ui, &widget, &value, &mut BTreeMap::new(), &mut Vec::new());
+        })
+        .drop_without_applying_deltas();
+    }
+
+    #[test]
     fn ring_marks_the_cursor_except_on_a_lone_selected_row() {
         // Active table, focused unselected row: the ring is the only cue.
         // The selection check must not run unless it decides the answer.
@@ -1751,14 +1776,10 @@ fn draw_gold(
         }
     }
     let authored = value["columns"].as_array().unwrap();
-    let mut catalogue = String::new();
     let columns = authored
         .iter()
         .enumerate()
         .map(|(index, column)| {
-            // Labels are plain text, never application-supplied Fluent source.
-            let label = text(column, "label").replace(['\r', '\n', '{', '}'], " ");
-            catalogue.push_str(&format!("{} = {}\n", COLUMN_KEYS[index], label));
             let min = number(column, "min_width", 40.0);
             let width = if let Some(width) =
                 sample_width(ui, &widget.id, column, table_rows(value), index)
@@ -1826,14 +1847,22 @@ fn draw_gold(
     let rows = Model {
         rows: table_rows(value),
     };
-    let strings = toolkit::Strings::new(&catalogue);
+    let label = |key: &str| {
+        COLUMN_KEYS
+            .iter()
+            .position(|column| *column == key)
+            .and_then(|index| authored.get(index))
+            .map(|column| text(column, "label"))
+            .unwrap_or_default()
+            .to_owned()
+    };
     ui.scope(|ui| {
         if value["cancel_pending"] == true
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
             emit(events, &widget.id, "table", json!({"event":"cancel"}));
         }
-        let mut table=DataTable::new(&widget.id,&columns,&state).strings(&strings).keeps_tab(true)
+        let mut table=DataTable::new(&widget.id,&columns,&state).column_labels(&label).keeps_tab(true)
             .selection(if widget.properties["multi"]==false{SelectionMode::Single}else{SelectionMode::Multi})
             .total(Total::Known(crate::widgets::whole(&value["total"]).unwrap_or(rows.len() as u64)))
             .pager(widget.properties["pager"]!=false).empty_text(value["empty"].as_str().unwrap_or("No items"));
