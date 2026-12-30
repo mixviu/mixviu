@@ -38,7 +38,7 @@ impl Viewport {
         let visible_anchor = anchor
             .and_then(|anchor| self.keys.iter().position(|key| key == anchor))
             .filter(|row| *row >= first && self.tops[*row] < self.offset + self.height);
-        let restore = |row| {
+        let restore = |row: usize| {
             let top = positions.get(&self.keys[row])?;
             Some((**top + self.offset - self.tops[row]).max(0.0))
         };
