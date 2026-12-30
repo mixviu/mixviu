@@ -151,6 +151,21 @@ list is empty or absent, starts no drag. A button's drag offers files only:
 tables in the same window do not take it as a drop. Items that the title bar
 draws for a hostable command bar cannot be dragged.
 
+An `image-canvas` takes `drag_paths` too, so a picture can be dragged by
+itself. `objects` lists its annotations as shapes and `hit_tolerance` says how
+near one, in screen points, a press still picks it up:
+
+```mix
+{canvas:true, drag_paths:["/home/user/picture.png"], hit_tolerance:6,
+ objects:$shapes}
+```
+
+A drag that starts on the picture, outside every object's box, offers the
+files. One that starts on an object offers nothing. Until it leaves the window
+it is still an ordinary canvas gesture, and one released inside reports as
+before; one that leaves reports no gesture. Give a canvas `drag_paths` only
+while a drag may leave: a drawing tool's stroke must be free to cross the edge.
+
 A target reads a file some time after the drop, so the application must keep
 an offered file in place, even after it has moved on to a newer one or closed.
 

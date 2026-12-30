@@ -2,6 +2,7 @@
 //! Capped PNG preview display. The application chooses a cache entry; decoding
 //! and GPU texture ownership belong to this shared renderer primitive.
 use egui::{TextureHandle, Ui};
+use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 type Key = (String, String);
@@ -267,6 +268,10 @@ impl Images {
             ui.data_mut(|d| d.insert_temp(scale_id, view.scale));
             emit("viewport", serde_json::json!({"scale":view.scale}));
         }
+        // Before the first press, so the host has connected its data device.
+        if value["drag_paths"].is_array() {
+            crate::drag_paths::declare(ui.ctx());
+        }
         if value["enabled"] != true {
             ui.data_mut(|d| d.remove::<Vec<Point>>(gesture_id));
             return response;
@@ -302,8 +307,20 @@ impl Images {
                     .input(|i| i.pointer.press_origin())
                     .filter(|p| image_rect.contains(*p))
                 {
-                    points.push(point(p));
+                    let p = point(p);
+                    // Away from the annotations the picture itself may leave
+                    // the window; until it does this stays an ordinary drag.
+                    if !on_object(value, p, view.scale) {
+                        crate::drag_paths::offer(&response, value);
+                    }
+                    points.push(p);
                 }
+            }
+            // A drag handed to another application ends without a release.
+            if !response.drag_stopped_by(egui::PointerButton::Primary)
+                && !ui.input(|i| i.pointer.primary_down())
+            {
+                points.clear();
             }
             if response.dragged_by(egui::PointerButton::Primary)
                 && !points.is_empty()
@@ -835,8 +852,34 @@ fn draw_guide(
         }
     }
 }
+/// Whether a press at `p`, in picture pixels, picks up one of the canvas's
+/// `objects`. `hit_tolerance` is in screen points.
+fn on_object(value: &Value, p: crate::annotation::document::Point, scale: f32) -> bool {
+    let tolerance = value["hit_tolerance"].as_f64().unwrap_or(0.0) as f32 / scale;
+    value["objects"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|o| crate::annotation::document::Shape::deserialize(o).ok())
+        .any(|shape| shape.hit(p, tolerance))
+}
 pub fn validate_canvas(value: &Value) -> Result<(), String> {
     validate_fill(value)?;
+    crate::drag_paths::validate(value.get("drag_paths"))?;
+    if !value["objects"].is_null() {
+        for object in value["objects"].as_array().ok_or("objects must be a list")? {
+            crate::annotation::document::Shape::deserialize(object)
+                .map_err(|e| e.to_string())?
+                .validate()?;
+        }
+    }
+    if !value["hit_tolerance"].is_null()
+        && value["hit_tolerance"]
+            .as_f64()
+            .is_none_or(|n| !(0.0..=1000.0).contains(&n))
+    {
+        return Err("invalid canvas hit tolerance".into());
+    }
     for key in ["selection", "guide"] {
         if !value[key].is_null() {
             let shape: crate::annotation::document::Shape =
