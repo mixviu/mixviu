@@ -94,7 +94,14 @@ fn clean_contact_metadata(card: &mut serde_json::Map<String, Value>, projection_
 pub(super) fn migrate_carddav(c: &Connection) -> Result<()> {
     use davproto::{etag, vcard};
     c.execute_batch(
-        "CREATE TABLE IF NOT EXISTS dav_contact_jmap_only(change_id INTEGER PRIMARY KEY)",
+        "CREATE TABLE IF NOT EXISTS dav_contact_jmap_only(change_id INTEGER PRIMARY KEY);
+         CREATE TABLE IF NOT EXISTS dav_contact_legacy_hrefs(
+             account_id INTEGER NOT NULL,
+             book_id TEXT NOT NULL REFERENCES addressbooks(id) ON DELETE CASCADE,
+             uid TEXT NOT NULL,
+             decoded TEXT NOT NULL,
+             PRIMARY KEY(account_id,book_id,decoded)
+         )",
     )?;
     let projection_done = c.query_row(
         "SELECT EXISTS(SELECT 1 FROM dav_contact_jmap_only WHERE change_id=0)",
@@ -134,6 +141,18 @@ pub(super) fn migrate_carddav(c: &Connection) -> Result<()> {
                 continue;
             }
             let meta = (name.as_deref(), email.as_deref(), company.as_deref());
+            if vcard::raw_vcard(&data)?.is_some()
+                && uid.contains('%')
+                && uid.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@%".contains(&b))
+                && let Some(decoded) = vcard::decode_uri_component(&uid)
+                && decoded != uid
+            {
+                c.execute(
+                    "INSERT OR IGNORE INTO dav_contact_legacy_hrefs(account_id,book_id,uid,decoded)
+                     SELECT account_id,addressbook_id,uid,?2 FROM contacts WHERE rowid=?1",
+                    params![rowid, decoded],
+                )?;
+            }
             let old = vcard::legacy_contact_to_vcf(&uid, meta.0, meta.1, meta.2, &data)?;
             let mut enriched = data.clone();
             if vcard::raw_vcard(&data)?.is_some()
@@ -913,10 +932,10 @@ pub async fn get_contact_by_uid(
     let uid = uid.to_string();
     tokio::task::spawn_blocking(move || {
         let conn = conn.lock().map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
-        let mut stmt = conn.prepare(
-            "SELECT id, addressbook_id, account_id, uid, data, full_name, email, company, updated_at \
-             FROM contacts WHERE account_id = ?1 AND addressbook_id = ?2 AND uid = ?3",
-        )?;
+        let mut stmt = conn.prepare_cached(&format!(
+            "SELECT id, addressbook_id, account_id, uid, data, full_name, email, company, updated_at
+             FROM contacts WHERE {DAV_CONTACT_UID_MATCH}"
+        ))?;
         let mut rows = stmt.query_map(params![account_id, addressbook_id, uid], row_to_contact)?;
         match rows.next() {
             Some(r) => Ok(Some(r?)),
@@ -924,6 +943,30 @@ pub async fn get_contact_by_uid(
         }
     })
     .await?
+}
+
+// Prefer the decoded UID on a collision. The saved href stays usable when
+// the decoded form does not name a different live card in this collection.
+const DAV_CONTACT_UID_MATCH: &str =
+    "account_id=?1 AND addressbook_id=?2
+     AND uid IN (?3, (SELECT uid FROM dav_contact_legacy_hrefs WHERE account_id=?1 AND book_id=?2 AND decoded=?3))
+     ORDER BY (uid=?3) DESC LIMIT 1";
+
+pub(crate) async fn legacy_dav_uids(
+    conn: &Arc<Mutex<Connection>>,
+    account: i32,
+    book: &str,
+) -> Result<HashSet<String>> {
+    let conn = conn.clone();
+    let book = book.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let conn = conn.lock().map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
+        let mut query = conn.prepare_cached(
+            "SELECT alias.uid FROM dav_contact_legacy_hrefs alias WHERE alias.account_id=?1 AND alias.book_id=?2
+             AND NOT EXISTS(SELECT 1 FROM contacts c WHERE c.account_id=?1 AND c.addressbook_id=?2 AND c.uid=alias.decoded)",
+        )?;
+        Ok(query.query_map(params![account, book], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?)
+    }).await?
 }
 
 /// All contacts in one addressbook (DAV listing + addressbook-query),
@@ -1079,7 +1122,7 @@ pub async fn conditional_upsert_contact_by_uid(
         }
 
         let existing = read_contact_etag_row(&conn, account_id, &ab, &uid)?;
-        let current_etag = existing.as_ref().map(|(_, tag)| tag.as_str());
+        let current_etag = existing.as_ref().map(|(_, _, tag)| tag.as_str());
         if !precond.allows(current_etag, existing.is_some()) {
             return Ok(UpsertOutcome::PreconditionFailed);
         }
@@ -1102,7 +1145,7 @@ pub async fn conditional_upsert_contact_by_uid(
         let tx = conn.unchecked_transaction()?;
         resolve_dav_members(&tx, account_id, &mut data)?;
         let outcome = match existing {
-            Some((id_str, _)) => {
+            Some((id_str, uid, _)) => {
                 let id = id_str.parse::<Uuid>()?;
                 let (old, old_name, old_email, old_company): (String, Option<String>, Option<String>, Option<String>) = tx
                     .query_row(
@@ -1266,7 +1309,7 @@ pub async fn conditional_delete_contact_by_uid(
             .lock()
             .map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
         let existing = read_contact_etag_row(&conn, account_id, &ab, &uid)?;
-        let Some((id_str, current_etag)) = existing else {
+        let Some((id_str, uid, current_etag)) = existing else {
             // Absent: an If-Match guard still applies (RFC 7232 → 412, not
             // 404), so evaluate it against the empty state first.
             return Ok(if precond.allows(None, false) {
@@ -1300,11 +1343,10 @@ fn read_contact_etag_row(
     account_id: i32,
     addressbook_id: &str,
     uid: &str,
-) -> Result<Option<(String, String)>> {
-    let mut stmt = conn.prepare(
-        "SELECT id, full_name, email, company, data FROM contacts \
-         WHERE account_id = ?1 AND addressbook_id = ?2 AND uid = ?3",
-    )?;
+) -> Result<Option<(String, String, String)>> {
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT id, full_name, email, company, data, uid FROM contacts WHERE {DAV_CONTACT_UID_MATCH}"
+    ))?;
     let mut rows = stmt.query_map(params![account_id, addressbook_id, uid], |r| {
         Ok((
             r.get::<_, String>(0)?,
@@ -1312,22 +1354,23 @@ fn read_contact_etag_row(
             r.get::<_, Option<String>>(2)?,
             r.get::<_, Option<String>>(3)?,
             r.get::<_, String>(4)?,
+            r.get::<_, String>(5)?,
         ))
     })?;
     match rows.next() {
         Some(row) => {
-            let (id, full_name, email, company, data_json) = row?;
+            let (id, full_name, email, company, data_json, uid) = row?;
             let data: serde_json::Value =
                 serde_json::from_str(&data_json).unwrap_or(serde_json::json!({}));
             davproto::validate_raw_keys(&data)?;
             let etag = davproto::etag::for_contact(
-                uid,
+                &uid,
                 full_name.as_deref(),
                 email.as_deref(),
                 company.as_deref(),
                 &data,
             );
-            Ok(Some((id, etag)))
+            Ok(Some((id, uid, etag)))
         }
         None => Ok(None),
     }

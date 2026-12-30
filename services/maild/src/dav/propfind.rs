@@ -168,8 +168,9 @@ async fn single_addressbook(
         )
         .await?;
         super::warn_if_capped(contacts.len(), "addressbook PROPFIND listing");
+        let legacy = db::contact::legacy_dav_uids(&state.db.conn, account, book_id).await?;
         for c in &contacts {
-            let href = super::href::card_href(account, book_id, &c.uid);
+            let href = super::href::card_href(account, book_id, &c.uid, legacy.contains(&c.uid));
             let etag = davproto::etag::for_contact(
                 &c.uid,
                 c.full_name.as_deref(),

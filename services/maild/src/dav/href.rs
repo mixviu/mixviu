@@ -11,13 +11,17 @@
 
 use std::fmt::Write;
 
-pub(super) fn card_href(account: i32, book: &str, uid: &str) -> String {
+pub(super) fn card_href(account: i32, book: &str, uid: &str, legacy: bool) -> String {
     let mut path = format!("/dav/addressbooks/{account}/{book}/");
-    for byte in uid.bytes() {
-        if byte.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@".contains(&byte) {
-            path.push(char::from(byte));
-        } else {
-            let _ = write!(path, "%{byte:02X}");
+    if legacy {
+        path.push_str(uid);
+    } else {
+        for byte in uid.bytes() {
+            if byte.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@".contains(&byte) {
+                path.push(char::from(byte));
+            } else {
+                let _ = write!(path, "%{byte:02X}");
+            }
         }
     }
     path.push_str(".vcf");

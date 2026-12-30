@@ -639,11 +639,12 @@ async fn addressbook_sync(
 
     let mut out = String::new();
     let mut live_hrefs = std::collections::HashSet::new();
+    let legacy = db::contact::legacy_dav_uids(&state.db.conn, account, book_id).await?;
     for c in &live {
         if c.addressbook_id != book_id {
             continue;
         }
-        let href = href::card_href(account, book_id, &c.uid);
+        let href = href::card_href(account, book_id, &c.uid, legacy.contains(&c.uid));
         let (vcf, etag) = contact_vcf_etag(c)?;
         if let Ok(Some(version)) = parsed.address_data {
             out.push_str(&xml::object_with_data(
@@ -687,7 +688,7 @@ async fn addressbook_sync(
             }
         }
         for uid in removed {
-            let href = href::card_href(account, book_id, &uid);
+            let href = href::card_href(account, book_id, &uid, legacy.contains(&uid));
             if !live_hrefs.contains(&href) {
                 out.push_str(&xml::object_not_found(&href));
             }
@@ -859,9 +860,10 @@ async fn addressbook_report(
         .await
         {
             Ok(contacts) => {
+                let legacy = db::contact::legacy_dav_uids(&state.db.conn, account, book_id).await?;
                 super::warn_if_capped(contacts.len(), "addressbook-query REPORT");
                 for c in &contacts {
-                    let href = href::card_href(account, book_id, &c.uid);
+                    let href = href::card_href(account, book_id, &c.uid, legacy.contains(&c.uid));
                     let (vcf, etag) = contact_vcf_etag(c)?;
                     out.push_str(&xml::object_with_data(
                         &href,

@@ -995,6 +995,39 @@ async fn upgrade_keeps_the_tag_and_sync_state_of_an_unchanged_vcard_three() {
 }
 
 #[tokio::test]
+async fn legacy_percent_href_stays_live_through_edit_and_sync() {
+    let f = Fixture::new().await;
+    let b = book(&f).await;
+    let db = &f.built.app_state.db;
+    let id = uuid::Uuid::new_v4();
+    let raw = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:a%20b\r\nFN:Example\r\nN:;;;;\r\nEND:VCARD\r\n";
+    let state = {
+        let c = db.conn.lock().unwrap();
+        c.execute("DELETE FROM dav_contact_jmap_only WHERE change_id=0", []).unwrap();
+        c.execute("INSERT INTO contacts(id,account_id,addressbook_id,uid,data,full_name) VALUES (?1,1,?2,'a%20b',?3,'Example')",
+            rusqlite::params![id.to_string(), b, json!({"mix:rawVCard":raw}).to_string()]).unwrap();
+        maild::db::changelog::record_tx(&c, 1, "ContactCard", id, "created").unwrap().to_string()
+    };
+    db.migrate().await.unwrap();
+    let endpoint = url(&f, &b, "a%20b");
+    let old = f.client.get(&endpoint).basic_auth("alice@example.com", Some("password")).send().await.unwrap();
+    assert_eq!(old.status(), 200);
+    let tag = old.headers()["etag"].clone();
+    assert_eq!(old.text().await.unwrap(), raw);
+    assert!(!sync(&f, &b, &state).await.contains("a%"));
+    let edit = raw.replace("FN:Example", "FN:Edited");
+    let updated = put_matched(&f, &endpoint, &tag, edit).await;
+    assert_eq!(updated.status(), 204);
+    let observed = card(&f, "a%20b").await;
+    assert_eq!(observed["id"], id.to_string());
+    assert_eq!(observed["uid"], "a%20b");
+    let delta = sync(&f, &b, &state).await;
+    assert!(delta.contains("/a%20b.vcf") && !delta.contains("a%2520b.vcf"), "{delta}");
+    let alternate = get(&f, &url(&f, &b, "a%2520b")).await;
+    assert!(alternate.contains("FN:Edited"));
+}
+
+#[tokio::test]
 async fn legacy_cards_fill_missing_fields_and_remain_editable() {
     let f = Fixture::new().await;
     let b = book(&f).await;
