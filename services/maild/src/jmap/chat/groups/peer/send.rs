@@ -34,6 +34,27 @@ fn line_answer(reply: &Value, key: &str) -> Option<(&'static str, &'static str)>
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(super) enum CallError {
+    Local(&'static str),
+    NoAnswer(&'static str),
+    Refused(&'static str),
+}
+
+impl CallError {
+    pub(super) fn code(self) -> &'static str {
+        match self {
+            Self::Local("away" | "unreadable" | "notAllowed") => "later",
+            Self::Local("legacy") => "update",
+            Self::Local(code) | Self::NoAnswer(code) | Self::Refused(code) => code,
+        }
+    }
+
+    pub(super) fn retry_clock(self) -> bool {
+        matches!(self, Self::Local("away" | "unreadable") | Self::NoAnswer("away") | Self::Refused("away"))
+    }
+}
+
 fn refusal(command: &str, message: &str) -> &'static str {
     match message {
         "unavailable" if command == "maild.peer.person" => "unavailable",
@@ -60,18 +81,125 @@ fn refusal(command: &str, message: &str) -> &'static str {
     }
 }
 
+fn mark_dispatch(
+    sent: &mut bool,
+    before_call: &mut impl FnMut() -> Result<bool>,
+) -> Result<(), CallError> {
+    match before_call() {
+        Ok(true) => {
+            *sent = true;
+            Ok(())
+        }
+        Ok(false) => Err(CallError::Local("later")),
+        Err(error) => {
+            tracing::warn!(%error, "could not record a chat copy attempt");
+            Err(CallError::Local("later"))
+        }
+    }
+}
+
+pub(super) struct CopyFlight<'a> {
+    home: &'a Home,
+    account: i32,
+    id: &'a str,
+    seq: i64,
+    key: &'a str,
+    serial: i64,
+}
+
+impl CopyFlight<'_> {
+    pub(super) fn count_call(&self) -> Result<bool> {
+        Ok(self.home.store.with_mail_tx(
+            self.account,
+            false,
+            &account_id_to_setid(self.account),
+            |tx| {
+                Ok(tx.tx().execute(
+                    "UPDATE mail_chat_attempts SET tries=tries+1
+                     WHERE chat_id=?1 AND seq=?2 AND member_key=?3 AND flight=?4",
+                    params![self.id, self.seq, self.key, self.serial],
+                ).map_err(sql)? != 0)
+            },
+        )?)
+    }
+
+    pub(super) fn settle(&self, state: &str, reason: &str, answered: bool) -> Result<()> {
+        let CopyFlight { home, account, id, seq, key, serial } = *self;
+        let dropped = matches!(state, "dropped" | "gone");
+        home.store.with_mail_tx(account, false, &account_id_to_setid(account), |tx| {
+            let db = tx.tx();
+            if db.execute(
+                "UPDATE mail_chat_attempts SET flight=NULL,reason=?5,refused=?6
+                 WHERE chat_id=?1 AND seq=?2 AND member_key=?3 AND flight=?4",
+                params![id, seq, key, serial, reason, answered && dropped],
+            ).map_err(sql)? == 0 {
+                return Ok(());
+            }
+            if state == "filed" {
+                for table in ["mail_chat_copies", "mail_chat_attempts"] {
+                    db.execute(
+                        &format!("DELETE FROM {table} WHERE chat_id=?1 AND seq=?2 AND member_key=?3"),
+                        params![id, seq, key],
+                    ).map_err(sql)?;
+                }
+            } else if dropped {
+                db.execute(
+                    "UPDATE mail_chat_copies SET state=?4 WHERE chat_id=?1 AND seq=?2 AND member_key=?3",
+                    params![id, seq, key, state],
+                ).map_err(sql)?;
+            }
+            progress(db, id, seq)
+        })?;
+        Ok(())
+    }
+}
+
 impl Home {
+    pub(super) fn begin_copy<'a>(
+        &'a self,
+        account: i32,
+        id: &'a str,
+        seq: i64,
+        key: &'a str,
+    ) -> Result<Option<CopyFlight<'a>>> {
+        let serial = self.store.with_mail_tx(account, false, &account_id_to_setid(account), |tx| {
+            tx.tx().query_row(
+                "UPDATE mail_chat_attempts
+                 SET flight_seq=max(flight_seq,tries,coalesce(flight,0))+1,
+                     flight=max(flight_seq,tries,coalesce(flight,0))+1
+                 WHERE chat_id=?1 AND seq=?2 AND member_key=?3 AND EXISTS(
+                     SELECT 1 FROM mail_chat_copies WHERE chat_id=?1 AND seq=?2
+                     AND member_key=?3 AND state='waiting')
+                 RETURNING flight",
+                params![id, seq, key],
+                |r| r.get(0),
+            ).optional().map_err(sql)
+        })?;
+        Ok(serial.map(|serial| CopyFlight { home:self, account, id, seq, key, serial }))
+    }
+
     pub(super) fn call_peer(
         &self,
         node: &str,
         command: &str,
         body: Value,
     ) -> Result<Value, &'static str> {
+        self.call_peer_after(node, command, body, || Ok(true))
+            .map_err(CallError::code)
+    }
+
+    pub(super) fn call_peer_after(
+        &self,
+        node: &str,
+        command: &str,
+        body: Value,
+        before_call: impl FnMut() -> Result<bool>,
+    ) -> Result<Value, CallError> {
         let mesh = body["kind"] == "group";
         let key = body["to"][0].as_str().unwrap_or_default().to_owned();
         let person_address = body["address"].as_str().unwrap_or_default().to_owned();
         let answer = tokio::runtime::Handle::current()
-            .block_on(self.exchange(node, command, body))
+            .block_on(self.exchange(node, command, body, before_call))
             .and_then(|value| {
                 let valid = value["error"] == "session"
                     || match command {
@@ -90,28 +218,21 @@ impl Home {
                         "maild.peer.list" => true,
                         _ => false,
                     };
-                if valid { Ok(value) } else { Err("update") }
+                if valid { Ok(value) } else { Err(CallError::Refused("update")) }
             });
         self.record_answer(node, command, &answer);
-        // A setting that can't be read says nothing about the node: callers wait.
-        answer.map_err(|code| match code {
-            "unreadable" => "later",
-            "legacy" => "update",
-            _ => code,
-        })
+        answer
     }
 
-    /// A setting that can't be read ends a call before any was made, and
-    /// nothing is known about the node: its state and the history stay as they
-    /// were, and its timer runs again below. Every other end of a call is
-    /// recorded as it stands, whatever the setting is by now.
+    // Local failures do not describe the remote node. A clock can still
+    // wait for our transport or settings to recover.
     pub(super) fn record_answer(
         &self,
         node: &str,
         command: &str,
-        answer: &Result<Value, &'static str>,
+        answer: &Result<Value, CallError>,
     ) {
-        if matches!(answer, Err("legacy")) {
+        if matches!(answer, Err(CallError::Local("legacy"))) {
             return;
         }
         if command == "maild.peer.hello"
@@ -138,9 +259,18 @@ impl Home {
                 );
             }
         }
-        if !matches!(answer, Err("unreadable")) {
-            self.contact(node, None, answer.as_ref().err().copied());
-            if let Err(code) = &answer {
+        // Keep reporting the broker's local policy in maild.nodes on discovery.
+        let reported = match answer {
+            Err(CallError::Local("notAllowed")) if command == "maild.peer.hello" => {
+                Some(Some("notAllowed"))
+            }
+            Err(CallError::Local(_)) => None,
+            Err(error) => Some(Some(error.code())),
+            Ok(_) => Some(None),
+        };
+        if let Some(reason) = reported {
+            self.contact(node, None, reason);
+            if let Some(code) = reason {
                 self.history(node, command, code);
             }
             if let Ok(value) = answer
@@ -157,27 +287,27 @@ impl Home {
                 self.history(node, command, reason);
             }
         }
-        if matches!(answer, Err("away" | "unreadable")) {
+        if answer.as_ref().is_err_and(|error| error.retry_clock()) {
             self.away(node);
-        } else if !matches!(answer, Err("removed")) {
+        } else if reported.is_some() {
             self.online(node);
         }
     }
 
-    /// Ends with `unreadable` when the setting can't be read, before any call.
-    /// `call_peer` turns that into `later` for its callers.
+    /// Record the dispatch boundary before handing the request to the broker.
     pub(super) async fn exchange(
         &self,
         node: &str,
         command: &str,
         mut body: Value,
-    ) -> Result<Value, &'static str> {
+        mut before_call: impl FnMut() -> Result<bool>,
+    ) -> Result<Value, CallError> {
         let rule = self.rule();
         if rule.unreadable {
-            return Err("unreadable");
+            return Err(CallError::Local("unreadable"));
         }
         if !rule.neighbours.contains(node) {
-            return Err("removed");
+            return Err(CallError::Local("removed"));
         }
         let step_two = matches!(
             command,
@@ -185,7 +315,7 @@ impl Home {
         ) || matches!(command, "maild.peer.line" | "maild.peer.person")
             && body["kind"] == "group";
         if step_two && self.legacy(node) {
-            return Err("legacy");
+            return Err(CallError::Local("legacy"));
         }
         let session = self
             .store
@@ -195,7 +325,7 @@ impl Home {
             .read()
             .unwrap()
             .upgrade()
-            .ok_or("away")?;
+            .ok_or(CallError::Local("away"))?;
         if command == "maild.peer.hello" {
             body["mine"] = json!(self.sid());
         }
@@ -203,15 +333,16 @@ impl Home {
         if body.get("kind").is_none() {
             body["kind"] = json!("pair");
         }
-        tokio::time::timeout(PEER_TIMEOUT, async {
+        let mut sent = false;
+        let result = tokio::time::timeout(PEER_TIMEOUT, async {
             let _permit = if command == "maild.peer.person" {
                 Some(self.peer_slot(node).await)
             } else {
                 None
             };
-            let local = session.identity().await.ok_or("away")?;
+            let local = session.identity().await.ok_or(CallError::Local("away"))?;
             if !local.enforce || local.node == node {
-                return Err("notAllowed");
+                return Err(CallError::Local("notAllowed"));
             }
             #[cfg(test)]
             if let Some(root) = std::env::var_os("MAILD_TEST_ROOT") {
@@ -224,14 +355,15 @@ impl Home {
                     } else if matches!(code.as_str(), "notAllowed" | "later")
                         || code != "made" && body["orNever"] != true
                     {
-                        return Err(refusal(command, &code));
+                        return Err(CallError::Refused(refusal(command, &code)));
                     }
                 }
                 if root.join("capture").exists() {
                     let name = format!("{node}-{command}");
                     let _ = std::fs::write(root.join(&name), body.to_string());
                     if root.join(format!("lose-{name}")).exists() {
-                        return Err("later");
+                        mark_dispatch(&mut sent, &mut before_call)?;
+                        return Err(CallError::NoAnswer("later"));
                     }
                 }
                 if root.join("trace-calls").exists() {
@@ -245,7 +377,9 @@ impl Home {
                     }
                 }
                 if root.join(format!("stall-{node}-{command}")).exists() {
+                    mark_dispatch(&mut sent, &mut before_call)?;
                     tokio::time::sleep(Duration::from_secs(3)).await;
+                    return Err(CallError::NoAnswer("away"));
                 }
                 if command == "maild.peer.line" && root.join("delay-line").exists() {
                     tokio::time::sleep(Duration::from_millis(800)).await;
@@ -256,13 +390,13 @@ impl Home {
             }
             let rule = self.rule();
             if rule.unreadable {
-                return Err("unreadable");
+                return Err(CallError::Local("unreadable"));
             }
             if !rule.neighbours.contains(node) {
-                return Err("removed");
+                return Err(CallError::Local("removed"));
             }
             if step_two && self.legacy(node) {
-                return Err("legacy");
+                return Err(CallError::Local("legacy"));
             }
             let target = format!("maild.{node}");
             #[cfg(test)]
@@ -273,25 +407,32 @@ impl Home {
                         .as_deref()
                         .is_ok_and(|s| s == "made")
                 });
+            mark_dispatch(&mut sent, &mut before_call)?;
             let request = session.bus.client().call_typed(&target, command, body);
             match request.await {
                 Ok(::bus::PortReply::Ok { value, .. }) => {
                     #[cfg(test)]
                     if hide_made && value["error"].is_null() {
-                        return Err("bounds");
+                        return Err(CallError::Refused("bounds"));
                     }
                     if command == "maild.peer.hello" && value["allowed"] != true {
-                        Err("update")
+                        Err(CallError::Refused("update"))
                     } else {
                         Ok(value)
                     }
                 }
-                Ok(::bus::PortReply::AppError { message, .. }) => Err(refusal(command, &message)),
-                _ => Err("away"),
+                Ok(::bus::PortReply::AppError { message, .. }) => Err(CallError::Refused(refusal(command, &message))),
+                _ => Err(CallError::NoAnswer("away")),
             }
         })
-        .await
-        .unwrap_or(Err("away"))
+        .await;
+        result.unwrap_or_else(|_| {
+            Err(if sent {
+                CallError::NoAnswer("away")
+            } else {
+                CallError::Local("away")
+            })
+        })
     }
 
     pub(in crate::jmap::chat::groups) fn find_person(
@@ -592,7 +733,6 @@ impl Home {
         anyhow::ensure!(key == chat.peer_key);
         let rule = self.rule();
         let node = rule.node(domain(key));
-        let set = account_id_to_setid(account);
         let id = &chat.id;
         let sender = member(&*self.conn()?, "id", account)?;
         let address: String = self.conn()?.query_row(
@@ -637,47 +777,25 @@ impl Home {
         } else {
             Value::Null
         };
-        let flight=self.store.with_mail_tx(account,false,&set,|tx|{
-            tx.tx().query_row("UPDATE mail_chat_attempts SET flight=tries+1,tries=tries+?4
-                WHERE chat_id=?1 AND member_key=?2 AND seq=?3 AND EXISTS(
-                 SELECT 1 FROM mail_chat_copies WHERE chat_id=?1 AND member_key=?2 AND seq=?3 AND state='waiting') RETURNING flight",
-                params![id,key,seq,blocked.is_none()],|r|r.get::<_,i64>(0)).optional().map_err(sql)
-        })?;
-        let Some(flight) = flight else {
+        let Some(flight) = self.begin_copy(account, id, seq, key)? else {
             return Ok((false, false));
         };
         checkpoint("flight");
         let reply = match blocked {
-            Some((_, code)) => Err(code),
-            None => self.bound(node.unwrap_or_default(),"maild.peer.line",body,||Ok(self.store.read_chat(account,|db|db.query_row("SELECT EXISTS(SELECT 1 FROM mail_chat_attempts WHERE chat_id=?1 AND member_key=?2 AND seq=?3 AND flight=?4)",params![id,key,seq,flight],|r|r.get(0)).map_err(sql))?)).map_err(|e|match e.to_string().as_str(){"removed"=>"removed","away"=>"away","update"=>"update","notAllowed"=>"notAllowed","rate"=>"rate",_=>"later"}),
+            Some((_, code)) => Err(CallError::Local(code)),
+            None => self.bound(node.unwrap_or_default(), "maild.peer.line", body, || flight.count_call()),
         };
         checkpoint("receipt");
-        let (state, reason) = if let Some(outcome) = blocked {
-            outcome
-        } else {
-            match &reply {
-                Ok(reply) => line_answer(reply, key).unwrap_or(("later", "update")),
-                Err("removed") => ("dropped", "removed"),
-                Err(code) => ("later", *code),
-            }
-        };
+        let (state, reason) = blocked.unwrap_or_else(|| match &reply {
+            Ok(reply) => line_answer(reply, key).unwrap_or(("later", "update")),
+            Err(CallError::Local("removed")) => ("dropped", "removed"),
+            Err(error) => ("later", error.code()),
+        });
         if reply.is_ok() {
             self.record_person_answer(key, state, reason)?;
         }
         let waiting = !matches!(state, "filed" | "dropped" | "gone");
-        self.store.with_mail_tx(account,false,&set,|tx|{
-            let db=tx.tx();
-            if db.execute("UPDATE mail_chat_attempts SET flight=NULL,reason=?5 WHERE chat_id=?1 AND member_key=?2 AND seq=?3 AND flight=?4",
-                params![id,key,seq,flight,reason]).map_err(sql)?==0 {return Ok(());}
-            if state=="filed" {
-                for table in ["mail_chat_copies","mail_chat_attempts"] {
-                    db.execute(&format!("DELETE FROM {table} WHERE chat_id=?1 AND member_key=?2 AND seq=?3"),params![id,key,seq]).map_err(sql)?;
-                }
-            }else if !waiting{
-                db.execute("UPDATE mail_chat_copies SET state=?4 WHERE chat_id=?1 AND member_key=?2 AND seq=?3",params![id,key,seq,state]).map_err(sql)?;
-            }
-            progress(db,id,seq)
-        })?;
+        flight.settle(state, reason, reply.is_ok())?;
         checkpoint("settled");
         Ok((waiting, state == "filed"))
     }

@@ -249,8 +249,8 @@ impl Home {
                     std::thread::sleep(HELLO_PAUSE);
                 }
                 continuation = tokio::runtime::Handle::current()
-                    .block_on(self.exchange(n, "maild.peer.hello", json!({"after":after})))
-                    .map_err(|code| anyhow!(code))?;
+                    .block_on(self.exchange(n, "maild.peer.hello", json!({"after":after}), || Ok(true)))
+                    .map_err(|error| anyhow!(error.code()))?;
                 anyhow::ensure!(continuation["session"] == v["session"], "session");
                 &continuation
             };

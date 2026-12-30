@@ -65,14 +65,11 @@ impl Home {
         n: &str,
         cmd: &str,
         mut body: Value,
-        waiting: impl Fn() -> Result<bool>,
-    ) -> Result<Value> {
-        for turn in 0..2 {
-            if turn == 1 && !waiting()? {
-                break;
-            }
+        mut before_call: impl FnMut() -> Result<bool>,
+    ) -> Result<Value, CallError> {
+        for _ in 0..2 {
             if body["kind"] == "group" && self.rule().neighbours.contains(n) && self.legacy(n) {
-                anyhow::bail!("update");
+                return Err(CallError::Local("legacy"));
             }
             let (legacy, sid) = {
                 let proc = self.process();
@@ -85,19 +82,17 @@ impl Home {
             if !legacy || body["kind"] == "group" {
                 body["for"] = json!(sid)
             }
-            let v = self
-                .call_peer(n, cmd, body.clone())
-                .map_err(|e| anyhow!(e))?;
+            let v = self.call_peer_after(n, cmd, body.clone(), &mut before_call)?;
             if v["error"] != "session" {
                 return Ok(v);
             }
             self.noticed(
                 n,
-                v["session"].as_str().ok_or_else(|| anyhow!("update"))?,
+                v["session"].as_str().ok_or(CallError::Refused("update"))?,
                 true,
             );
         }
-        anyhow::bail!("later")
+        Err(CallError::NoAnswer("later"))
     }
     pub(in crate::jmap::chat::groups::peer) fn note(&self, key: Note, code: &str) {
         self.note_in_session(key, code, None)
@@ -371,16 +366,15 @@ impl Home {
         let n = domain(key).split('.').next().unwrap_or_default();
         let sender = member(&*self.conn()?, "id", account)?
             .filter(|m| person(m).key == actor.key && m.address == actor.email);
-        let set = account_id_to_setid(account);
         let rule = self.rule();
         let legacy = n != local && self.legacy(n);
         let blocked = if let Some(m) = sender.as_ref().filter(|_| hash.is_some()) {
-            if !m.access.is_open() {
-                Some(("later", "locked"))
-            } else if rule.unreadable {
+            if rule.unreadable {
                 Some(("later", "later"))
             } else if n != local && !rule.neighbours.contains(n) {
                 Some(("dropped", "removed"))
+            } else if !m.access.is_open() {
+                Some(("later", "locked"))
             } else if legacy {
                 Some(("later", "update"))
             } else if !crate::submission_guard::recipients_allowed(
@@ -414,52 +408,55 @@ impl Home {
         } else {
             Value::Null
         };
-        let flight=self.store.with_mail_tx(account,false,&set,|tx|tx.tx().query_row("UPDATE mail_chat_attempts SET flight=tries+1,tries=tries+?4 WHERE chat_id=?1 AND seq=?2 AND member_key=?3 AND EXISTS(SELECT 1 FROM mail_chat_copies WHERE chat_id=?1 AND seq=?2 AND member_key=?3 AND state='waiting') RETURNING flight",params![id,seq,key,blocked.is_none()],|r|r.get::<_,i64>(0)).optional().map_err(sql))?;
-        let Some(flight) = flight else {
+        let Some(flight) = self.begin_copy(account, id, seq, key)? else {
             return Ok((false, false));
         };
-        let waiting = || -> Result<bool> {
-            Ok(self.store.read_chat(account,|db|db.query_row("SELECT EXISTS(SELECT 1 FROM mail_chat_attempts WHERE chat_id=?1 AND seq=?2 AND member_key=?3 AND flight=?4)",params![id,seq,key,flight],|r|r.get(0)).map_err(sql))?)
-        };
         let result = if let Some((state, reason)) = blocked {
-            json!({"state":state,"reason":reason})
+            Err((state, reason))
         } else if n == local {
+            if !flight.count_call()? {
+                return Ok((false, false));
+            }
             let mut body = body;
             body["for"] = json!(self.sid());
-            self.receive_group(&g, body, &local, &local)?
+            Ok(self.receive_group(&g, body, &local, &local)?)
         } else {
-            self.bound(n, "maild.peer.line", body, waiting)
-                .unwrap_or_else(|e| json!({"state":"later","reason":e.to_string()}))
+            self.bound(n, "maild.peer.line", body, || flight.count_call())
+                .map_err(|error| match error {
+                    CallError::Local("removed") => ("dropped", "removed"),
+                    error => ("later", error.code()),
+                })
         };
-        if let Ok(a) = serde_json::from_value::<At>(result["at"].clone()) {
+        let reply = result.as_ref().ok();
+        if let Some(reply) = reply {
+        if let Ok(a) = serde_json::from_value::<At>(reply["at"].clone()) {
             if local == g.node() {
                 heard(&mut *self.conn()?, &g, &a, n)?;
                 self.sync_work()
             } else {
                 let snapshot = Snapshot::read(&*self.conn()?, id)?;
                 if snapshot.is_some_and(|s| {
-                    wants_list(&s, &a, n == g.node() && result["reason"] == "sender")
+                    wants_list(&s, &a, n == g.node() && reply["reason"] == "sender")
                 }) {
                     self.want(&g, &a, g.node())
                 }
             }
         }
-        let state = result["state"].as_str().unwrap_or("later");
-        let code = match result["reason"].as_str() {
-            Some("unavailable") if n == local => "chatDisabled",
-            code => code.unwrap_or("later"),
+        }
+        let (state, code) = match &result {
+            Ok(reply) => (
+                reply["state"].as_str().unwrap_or("later"),
+                match reply["reason"].as_str() {
+                    Some("unavailable") if n == local => "chatDisabled",
+                    code => code.unwrap_or("later"),
+                },
+            ),
+            Err(outcome) => *outcome,
         };
-        if n != local && result["at"].is_object() {
+        if n != local && reply.is_some_and(|reply| reply["at"].is_object()) {
             self.record_person_answer(key, state, code)?;
         }
-        self.store.with_mail_tx(account,false,&set,|tx|{
-     let db=tx.tx();
-     if db.execute("UPDATE mail_chat_attempts SET reason=?5,flight=NULL WHERE chat_id=?1 AND seq=?2 AND member_key=?3 AND flight=?4",params![id,seq,key,flight,code]).map_err(sql)?==0{return Ok(())}
-     if state=="filed"{
-       for table in ["mail_chat_copies","mail_chat_attempts"]{db.execute(&format!("DELETE FROM {table} WHERE chat_id=?1 AND seq=?2 AND member_key=?3"),params![id,seq,key]).map_err(sql)?;}
-     }else if matches!(state,"dropped"|"gone"){db.execute("UPDATE mail_chat_copies SET state=?4 WHERE chat_id=?1 AND seq=?2 AND member_key=?3",params![id,seq,key,state]).map_err(sql)?;}
-     progress(db,id,seq)
-   })?;
+        flight.settle(state, code, reply.is_some())?;
         #[cfg(test)]
         hold_once("mesh-forward-settled");
         Ok((

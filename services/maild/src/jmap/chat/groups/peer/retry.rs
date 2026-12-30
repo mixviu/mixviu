@@ -236,7 +236,7 @@ impl Home {
             {
                 return;
             }
-            let answer = home.exchange(&node, "maild.peer.hello", json!({})).await;
+            let answer = home.exchange(&node, "maild.peer.hello", json!({}), || Ok(true)).await;
             drop(permit);
             let routes = {
                 let mut clocks = home.store.groups.peers.clocks.lock().unwrap();
@@ -251,7 +251,7 @@ impl Home {
                     return;
                 }
                 clock.timer = None;
-                if matches!(answer, Err("away" | "unreadable")) {
+                if answer.as_ref().is_err_and(|error| error.retry_clock()) {
                     Vec::new()
                 } else {
                     clock.routes.drain().collect()

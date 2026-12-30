@@ -48,6 +48,7 @@ CREATE TABLE IF NOT EXISTS mail_chat_copies (
 CREATE TABLE IF NOT EXISTS mail_chat_attempts (
     chat_id TEXT NOT NULL, seq INTEGER NOT NULL, member_key TEXT NOT NULL,
     flight INTEGER, tries INTEGER NOT NULL DEFAULT 0, reason TEXT,
+    flight_seq INTEGER NOT NULL DEFAULT 0, refused INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(chat_id,member_key,seq)
 );
 CREATE TABLE IF NOT EXISTS mail_chat_peer_notifications (
@@ -105,7 +106,28 @@ pub(crate) fn create_schema(db: &rusqlite::Connection) -> mds::Result<()> {
     ensure_newest_at(db)?;
     db.execute_batch(STANDING_INDEX).map_err(sql)?;
     db.execute_batch(recovery::INDEX).map_err(sql)?;
-    db.execute_batch(GROUP_SCHEMA).map_err(sql)
+    db.execute_batch(GROUP_SCHEMA).map_err(sql)?;
+    ensure_attempt_provenance(db)
+}
+
+fn ensure_attempt_provenance(db: &rusqlite::Connection) -> mds::Result<()> {
+    if !has_attempt_provenance(db)? {
+        db.execute_batch(
+            "ALTER TABLE mail_chat_attempts ADD COLUMN flight_seq INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE mail_chat_attempts ADD COLUMN refused INTEGER NOT NULL DEFAULT 0;",
+        )
+        .map_err(sql)?;
+    }
+    Ok(())
+}
+
+fn has_attempt_provenance(db: &rusqlite::Connection) -> mds::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('mail_chat_attempts') WHERE name='refused')",
+        [],
+        |row| row.get(0),
+    )
+    .map_err(sql)
 }
 
 fn has_newest_at(db: &rusqlite::Connection) -> mds::Result<bool> {
@@ -724,6 +746,7 @@ impl SqliteMailStore {
             }
             if !has_start_date(db)?
                 || !has_pair_addresses(db)?
+                || !has_attempt_provenance(db)?
                 || !recovery::indexed(db)?
                 || !db
                     .query_row(
@@ -756,6 +779,7 @@ impl SqliteMailStore {
             }
             ensure_newest_at(tx.tx())?;
             tx.tx().execute_batch(GROUP_SCHEMA).map_err(sql)?;
+            ensure_attempt_provenance(tx.tx())?;
             tx.tx().execute_batch(recovery::INDEX).map_err(sql)?;
             if !has_pair_addresses(tx.tx())? {
                 tx.tx()

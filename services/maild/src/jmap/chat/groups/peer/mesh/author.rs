@@ -402,10 +402,12 @@ impl Home {
                             break verdict;
                         }
                         Err(error) => {
-                            let code = error.to_string();
-                            let end = match code.as_str() {
-                                "removed" | "notNeighbour" => Some("homeRemovedMayHaveChanged"),
-                                "notAllowed" => {
+                            let code = error.code();
+                            let end = match error {
+                                CallError::Local("removed") | CallError::Refused("notNeighbour") => {
+                                    Some("homeRemovedMayHaveChanged")
+                                }
+                                CallError::Refused("notAllowed") => {
                                     let now = now_ms();
                                     if first_refusal.is_none() {
                                         self.store.with_mail_tx(account,false,&account_id_to_setid(account),|tx|{
@@ -430,14 +432,14 @@ impl Home {
                                     node: n.into(),
                                 };
                             }
-                            if code == "away" && self.park_proposal(n, account, id) {
+                            if error.retry_clock() && self.park_proposal(n, account, id) {
                                 return Ok(());
                             }
                             if !matches!(
-                                code.as_str(),
-                                "actor" | "bounds" | "home" | "differentRequest"
+                                error,
+                                CallError::Refused("actor" | "bounds" | "home" | "differentRequest")
                             ) {
-                                return Err(error);
+                                return Err(anyhow!(code));
                             }
                             // A different digest cannot have made this request. Otherwise
                             // settle older unanswered attempts before reporting a refusal.
@@ -445,7 +447,7 @@ impl Home {
                                 break Verdict {
                                     at: At::default(),
                                     to: vec![],
-                                    reason: Some(stopped.unwrap_or(code)),
+                                    reason: Some(stopped.unwrap_or_else(|| code.into())),
                                     node: n.into(),
                                 };
                             }
@@ -453,7 +455,7 @@ impl Home {
                                 tx.tx().execute("UPDATE mail_chat_mesh SET request=json_set(request,'$.stopped',?3) WHERE chat_id=?1 AND seq=?2",params![id,seq,code]).map_err(sql)?;
                                 Ok(())
                             })?;
-                            stopped = Some(code);
+                            stopped = Some(code.into());
                         }
                     }
                 }

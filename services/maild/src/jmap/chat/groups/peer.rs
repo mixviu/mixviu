@@ -14,7 +14,7 @@ pub(super) mod mesh;
 mod retry;
 mod send;
 mod status;
-use send::Lookup;
+use send::{CallError, Lookup};
 
 const PEER_TIMEOUT: Duration = Duration::from_secs(2);
 
