@@ -111,6 +111,10 @@ pub trait Rows {
     /// Row `row`'s stable key (the selection holds keys).
     fn key(&self, row: usize) -> String;
 
+    fn form(&self, _row: usize) -> RowForm<'_> {
+        RowForm::Item
+    }
+
     /// Row `row`'s cell in column `column` (a [`Column::id`]).
     fn cell(&self, row: usize, column: &str) -> Cell;
 
@@ -124,6 +128,16 @@ pub trait Rows {
         false
     }
 }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RowForm<'a> {
+    Item,
+    Divider(&'a str),
+    Action { id: &'a str, label: &'a str },
+}
+
+mod viewport;
+use viewport::Viewport;
 
 /// One row of [`TextRows`].
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -236,6 +250,11 @@ struct Pass<'p> {
     body: f32,
     focused: bool,
     scroll_to: Option<usize>,
+    scroll_offset: Option<f32>,
+    forms: &'p [RowForm<'p>],
+    tops: &'p [f32],
+    action_focus: Option<usize>,
+    viewport_id: Id,
 }
 
 /// A table over one page of rows. Build it each frame from the app's
@@ -247,6 +266,8 @@ pub struct DataTable<'a> {
     total: Total,
     strings: Option<&'a Strings>,
     column_label: Option<&'a dyn Fn(&str) -> String>,
+    viewport: Option<(&'a str, Option<&'a str>, bool)>,
+    empty_tail: Option<&'a str>,
     allow_unsorted: bool,
     selection: SelectionMode,
     page_sizes: &'a [u32],
@@ -287,6 +308,8 @@ impl<'a> DataTable<'a> {
             total: Total::Unknown { more: false },
             strings: None,
             column_label: None,
+            viewport: None,
+            empty_tail: None,
             allow_unsorted: false,
             selection: SelectionMode::Single,
             page_sizes: &[],
@@ -348,6 +371,19 @@ impl<'a> DataTable<'a> {
     /// as a translation catalogue.
     pub fn column_labels(mut self, label: &'a dyn Fn(&str) -> String) -> Self {
         self.column_label = Some(label);
+        self
+    }
+
+    /// Keep the viewport by row key. A new table key optionally opens at a
+    /// named row. Near-end notifications are opt-in.
+    pub fn viewport(mut self, key: &'a str, start: Option<&'a str>, near_end: bool) -> Self {
+        self.viewport = Some((key, start, near_end));
+        self
+    }
+
+    /// Empty-state text below the last row, outside the selectable rows.
+    pub fn empty_tail(mut self, text: &'a str) -> Self {
+        self.empty_tail = Some(text);
         self
     }
 
@@ -419,12 +455,30 @@ impl<'a> DataTable<'a> {
             ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
                 node.set_role(Role::Table);
                 node.set_label(self.id);
-                node.set_row_count(rows.len());
+                node.set_row_count((0..rows.len()).filter(|row| rows.form(*row) == RowForm::Item).count());
                 node.set_column_count(columns.len());
             });
             let height = row_height(ui, self.state.density);
             let keys: Vec<String> = (0..rows.len()).map(|row| rows.key(row)).collect();
+            let forms: Vec<_> = (0..rows.len()).map(|row| rows.form(row)).collect();
+            let inline = forms.iter().any(|form| *form != RowForm::Item);
+            let small = row_height(ui, Density::Compact);
+            let mut tops = vec![0.0];
+            for form in &forms {
+                tops.push(tops.last().copied().unwrap_or(0.0) + if *form == RowForm::Item { height } else { small });
+            }
             let focus = focus_id(self.id);
+            let viewport_id = ui.make_persistent_id("viewport");
+            let previous: Viewport = ui.data(|data| data.get_temp(viewport_id)).unwrap_or_default();
+            let scroll_offset = self.viewport.and_then(|(key, start, _)| previous.restore(key, start, &keys, &tops));
+            let action_id = viewport_id.with("action");
+            let mut action_focus = ui.data(|data| data.get_temp::<String>(action_id))
+                .and_then(|key| keys.iter().position(|candidate| *candidate == key))
+                .filter(|index| matches!(forms[*index], RowForm::Action { .. }));
+            if self.viewport.is_some_and(|(key, _, _)| key != previous.key) {
+                action_focus = None;
+                ui.data_mut(|data| data.remove::<String>(action_id));
+            }
             let focused = ui.memory(|m| m.has_focus(focus));
             // The table takes the keyboard from under its rows (registered
             // first, so a row's click wins and hands the focus here).
@@ -459,6 +513,11 @@ impl<'a> DataTable<'a> {
                         },
                     )
                 });
+                let mut range_state = self.state.clone();
+                if inline {
+                    range_state.anchor = ui.data(|data| data.get_temp(viewport_id.with("range")))
+                        .or_else(|| self.state.anchor.clone());
+                }
                 for (key, press) in KEYS {
                     // Shift with a moving key extends the selection. Taken
                     // first: egui's match for a key with no modifiers
@@ -467,15 +526,53 @@ impl<'a> DataTable<'a> {
                         && press != TableKey::Enter
                         && ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, key))
                     {
-                        if let Some(event) = self.state.extend(press, &keys, visible) {
+                        let event = if inline {
+                            if range_state.anchor.is_none() {
+                                range_state.anchor = self.state.focus.and_then(|i| keys.get(i).cloned());
+                                if let Some(anchor) = &range_state.anchor {
+                                    ui.data_mut(|data| data.insert_temp(viewport_id.with("range"), anchor.clone()));
+                                }
+                            }
+                            inline_move(press, self.state.focus, visible, &forms, true)
+                                .and_then(|index| range_state.range_to(index, &keys))
+                        } else {
+                            self.state.extend(press, &keys, visible)
+                        };
+                        if let Some(event) = event {
                             if let TableEvent::SelectionChanged { focus, .. } = &event {
                                 scroll_to = *focus;
                             }
+                            action_focus = None;
+                            ui.data_mut(|data| data.remove::<String>(action_id));
                             events.push(event);
                         }
                         continue;
                     }
                     if ui.input_mut(|i| i.consume_key(Modifiers::NONE, key)) {
+                        if inline {
+                            let at = action_focus.or(self.state.focus);
+                            if press == TableKey::Enter {
+                                match at.and_then(|i| forms.get(i)) {
+                                    Some(RowForm::Action { id, .. }) => events.push(TableEvent::Action { id: (*id).to_owned() }),
+                                    Some(RowForm::Item) => events.extend(self.state.key(press, &keys, visible)),
+                                    _ => {}
+                                }
+                            } else if let Some(index) = inline_move(press, at, visible, &forms, false) {
+                                scroll_to = Some(index);
+                                if matches!(forms[index], RowForm::Action { .. }) {
+                                    action_focus = Some(index);
+                                    ui.data_mut(|data| data.insert_temp(action_id, keys[index].clone()));
+                                } else {
+                                    action_focus = None;
+                                    ui.data_mut(|data| {
+                                        data.remove::<String>(action_id);
+                                        data.insert_temp(viewport_id.with("range"), keys[index].clone());
+                                    });
+                                    events.push(TableEvent::Selected { index, key: keys[index].clone(), pick: Pick::Only });
+                                }
+                            }
+                            continue;
+                        }
                         for event in self.state.key(press, &keys, visible) {
                             if let TableEvent::Selected { index, .. } = &event {
                                 scroll_to = Some(*index);
@@ -504,13 +601,46 @@ impl<'a> DataTable<'a> {
                 body,
                 focused,
                 scroll_to,
+                scroll_offset,
+                forms: &forms,
+                tops: &tops,
+                action_focus,
+                viewport_id,
             };
-            self.table(ui, rows, &layout, &mut context, &mut events);
+            let (offset, view_height) = self.table(ui, rows, &layout, &mut context, &mut events);
+            if inline {
+                let item = |index: usize| forms.get(index) == Some(&RowForm::Item);
+                for event in &mut events {
+                    if let TableEvent::SelectionChanged { keys: selected, focus } = event {
+                        selected.retain(|key| keys.iter().position(|candidate| candidate == key).is_some_and(item));
+                        if focus.is_some_and(|index| !item(index)) {
+                            *focus = forms.iter().position(|form| *form == RowForm::Item);
+                        }
+                    }
+                }
+            }
+            if inline {
+                events.retain(|event| !matches!(event, TableEvent::SelectionChanged { keys, .. } if keys.is_empty()));
+            }
+            if let Some((key, _, near_end)) = self.viewport
+                && !ui.is_sizing_pass()
+                && !ui.ctx().will_discard()
+            {
+                let mut end_sent = previous.key == key && previous.keys == keys && previous.end_sent;
+                if near_end && !end_sent && offset + view_height + height * 3.0 >= tops[rows.len()] {
+                    events.push(TableEvent::NearEnd);
+                    end_sent = true;
+                }
+                ui.data_mut(|data| data.insert_temp(viewport_id, Viewport {
+                    key: key.to_owned(), keys, tops, offset, end_sent,
+                }));
+            }
             self.drag_preview(ui);
+            let shown = forms.iter().filter(|form| **form == RowForm::Item).count();
             if self.pager {
-                self.footer(ui, rows.len(), height, &mut events);
+                self.footer(ui, shown, height, &mut events);
             } else if noted {
-                self.note_bar(ui, rows.len(), height, &mut events);
+                self.note_bar(ui, shown, height, &mut events);
             }
         });
         events
@@ -523,7 +653,7 @@ impl<'a> DataTable<'a> {
         pass: &Pass,
         context: &mut Option<ContextMenu<'a>>,
         events: &mut Vec<TableEvent>,
-    ) {
+    ) -> (f32, f32) {
         let Pass {
             columns,
             keys,
@@ -531,6 +661,11 @@ impl<'a> DataTable<'a> {
             body,
             focused,
             scroll_to,
+            scroll_offset,
+            forms,
+            tops,
+            action_focus,
+            viewport_id,
         } = *pass;
         let metrics = metrics(self.state.density);
         // TableBuilder owns the row backgrounds, including across cell gaps.
@@ -589,6 +724,9 @@ impl<'a> DataTable<'a> {
         for (column, share) in columns.iter().zip(&shares) {
             builder = builder.column(egui_column(column, self.state, *share, place));
         }
+        if let Some(offset) = scroll_offset {
+            builder = builder.vertical_scroll_offset(offset);
+        }
         if let Some(row) = scroll_to {
             builder = builder.scroll_to_row(row, None);
         }
@@ -603,10 +741,9 @@ impl<'a> DataTable<'a> {
                         .as_ref()
                         .filter(|s| s.column == column.id)
                         .map(|s| s.order);
-                    let label = self.column_label.map_or_else(
-                        || self.label(column.label),
-                        |label| label(column.id),
-                    );
+                    let label = self
+                        .column_label
+                        .map_or_else(|| self.label(column.label), |label| label(column.id));
                     let mut whole = Rect::NOTHING;
                     let (_, response) = header.col(|ui| {
                         whole = ui.max_rect();
@@ -647,9 +784,38 @@ impl<'a> DataTable<'a> {
             })
             .body(|table| {
                 widths = table.widths().to_vec();
-                table.rows(height, rows.len(), |mut row| {
+                let paint = |mut row: egui_extras::TableRow<'_, '_>| {
                     let index = row.index();
+                    if let Some(text) = self.empty_tail.filter(|_| index == rows.len()) {
+                        let mut rect = Rect::NOTHING;
+                        let mut clip = Rect::NOTHING;
+                        row.set_hovered(false);
+                        for _ in columns {
+                            row.col(|cell| {
+                                rect = rect.union(cell.max_rect());
+                                clip = clip.union(cell.clip_rect());
+                            });
+                        }
+                        collection::empty(&header_ui, rect.intersect(clip), text, metrics);
+                        return;
+                    }
                     let key = &keys[index];
+                    if forms[index] != RowForm::Item {
+                        if let Some(event) = inline_row(
+                            &header_ui,
+                            &mut row,
+                            columns.len(),
+                            forms[index],
+                            focused && action_focus == Some(index),
+                        ) {
+                            header_ui.ctx().memory_mut(|m| m.request_focus(focus));
+                            header_ui.ctx().data_mut(|data| {
+                                data.insert_temp(viewport_id.with("action"), key.clone())
+                            });
+                            events.push(event);
+                        }
+                        return;
+                    }
                     let selected = self.state.is_selected(key);
                     row.set_selected(selected);
                     let style = rows.style(index);
@@ -695,7 +861,22 @@ impl<'a> DataTable<'a> {
                         let multi = self.selection == SelectionMode::Multi;
                         let modifiers = response.ctx.input(|i| i.modifiers);
                         if multi && modifiers.shift {
-                            events.extend(self.state.range_to(index, keys));
+                            let mut state = self.state.clone();
+                            state.anchor = header_ui
+                                .ctx()
+                                .data(|data| data.get_temp(viewport_id.with("range")))
+                                .or(state.anchor);
+                            if forms.iter().any(|form| *form != RowForm::Item)
+                                && state.anchor.is_none()
+                            {
+                                state.anchor = state.focus.and_then(|i| keys.get(i).cloned());
+                                if let Some(anchor) = &state.anchor {
+                                    header_ui.ctx().data_mut(|data| {
+                                        data.insert_temp(viewport_id.with("range"), anchor.clone())
+                                    });
+                                }
+                            }
+                            events.extend(state.range_to(index, keys));
                         } else {
                             let toggle = multi && modifiers.command;
                             events.push(TableEvent::Selected {
@@ -760,8 +941,15 @@ impl<'a> DataTable<'a> {
                         || response.secondary_clicked()
                     {
                         response.ctx.memory_mut(|m| m.request_focus(focus));
+                        let shift = response.ctx.input(|input| input.modifiers.shift);
+                        response.ctx.data_mut(|data| {
+                            data.remove::<String>(viewport_id.with("action"));
+                            if !shift && forms.iter().any(|form| *form != RowForm::Item) {
+                                data.insert_temp(viewport_id.with("range"), key.clone());
+                            }
+                        });
                     }
-                    if focused && self.state.focus == Some(index) {
+                    if focused && action_focus.is_none() && self.state.focus == Some(index) {
                         let painter = response
                             .ctx
                             .layer_painter(response.layer_id)
@@ -773,7 +961,16 @@ impl<'a> DataTable<'a> {
                             &chrome,
                         );
                     }
-                });
+                };
+                if self.empty_tail.is_some() || forms.iter().any(|form| *form != RowForm::Item) {
+                    let tail = self.empty_tail.map(|_| height);
+                    table.heterogeneous_rows(
+                        tops.windows(2).map(|pair| pair[1] - pair[0]).chain(tail),
+                        paint,
+                    );
+                } else {
+                    table.rows(height, rows.len(), paint);
+                }
             });
         if rows.is_empty()
             && let Some(text) = &self.empty
@@ -781,6 +978,7 @@ impl<'a> DataTable<'a> {
             collection::empty(ui, output.inner_rect, text, metrics);
         }
         self.resized(ui, columns, &widths, place, events);
+        (output.state.clamped_offset().y, output.inner_rect.height())
     }
 
     /// The count badge by the pointer while this table's rows are dragged.
@@ -975,6 +1173,90 @@ impl<'a> DataTable<'a> {
         });
         events.extend(noted);
     }
+}
+
+fn inline_move(
+    press: TableKey,
+    at: Option<usize>,
+    visible: usize,
+    forms: &[RowForm<'_>],
+    range: bool,
+) -> Option<usize> {
+    let indices: Vec<_> = forms
+        .iter()
+        .enumerate()
+        .filter_map(|(index, form)| match form {
+            RowForm::Item => Some(index),
+            RowForm::Action { .. } if !range => Some(index),
+            _ => None,
+        })
+        .collect();
+    let state = TableState {
+        focus: at.and_then(|at| indices.iter().position(|index| *index == at)),
+        ..Default::default()
+    };
+    state
+        .moved(press, indices.len(), visible)
+        .map(|index| indices[index])
+}
+
+fn inline_row(
+    ui: &Ui,
+    row: &mut egui_extras::TableRow<'_, '_>,
+    columns: usize,
+    form: RowForm<'_>,
+    focused: bool,
+) -> Option<TableEvent> {
+    let (label, action) = match form {
+        RowForm::Divider(label) => (label, None),
+        RowForm::Action { id, label } => (label, Some(id)),
+        RowForm::Item => return None,
+    };
+    let mut rect = Rect::NOTHING;
+    let mut clip = Rect::NOTHING;
+    row.set_hovered(action.is_some() && focused);
+    for _ in 0..columns {
+        row.col(|cell| {
+            rect = rect.union(cell.max_rect());
+            clip = clip.union(cell.clip_rect());
+        });
+    }
+    let response = row.response();
+    let painter = ui.painter().with_clip_rect(clip);
+    let metrics = design::collection::COMPACT;
+    let chrome = Chrome::of(ui.ctx());
+    let ink = collection::row_ink(ui, false, true);
+    let galley =
+        painter.layout_no_wrap(label.to_owned(), collection::font(ui, metrics.caption), ink);
+    let left = rect.left() + metrics.pad;
+    let centre = rect.center().y;
+    let right = left + galley.size().x + metrics.gap;
+    painter.galley(pos2(left, centre - galley.size().y / 2.0), galley, ink);
+    if let Some(id) = action {
+        response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+        response
+            .ctx
+            .accesskit_node_builder(response.id, |node| node.set_bounds(bounds(rect)));
+        if focused {
+            collection::focus_at(&painter, rect, design::collection::ROW_RADIUS, &chrome);
+        }
+        return response
+            .clicked()
+            .then(|| TableEvent::Action { id: id.to_owned() });
+    }
+    if right < rect.right() {
+        painter.line_segment(
+            [pos2(right, centre), pos2(rect.right(), centre)],
+            egui::Stroke::new(1.0 / ui.ctx().pixels_per_point(), chrome.palette.separator),
+        );
+    }
+    response.ctx.accesskit_node_builder(response.id, |node| {
+        node.set_role(Role::Splitter);
+        node.set_label(label);
+        node.clear_actions();
+        node.set_bounds(bounds(rect));
+    });
+    None
 }
 
 /// The width of each [`Width::Share`] column (0 for the others) in a table

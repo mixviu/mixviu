@@ -760,7 +760,7 @@ impl Widget {
             "image-fill" => return crate::image_view::validate_fill(value),
             "image-canvas" => return crate::image_view::validate_canvas(value),
             "composition" => return crate::composition::validate(value),
-            "tree-table" => return crate::tree_table::validate(value),
+            "tree-table" => return crate::tree_table::validate_style(value, &self.properties),
             "terminal" => return crate::terminal::view::validate(value),
             "icon" => {
                 value["name"]
@@ -1172,7 +1172,7 @@ impl Widget {
             return crate::rich::admit(&self.kind, self.value(model), action, value);
         }
         if self.kind == "tree-table" && action != "set" {
-            return crate::tree_table::admit(self.value(model), action, value);
+            return crate::tree_table::admit(self.value(model), &self.properties, action, value);
         }
         if action == "activate" && self.kind == "icon" && self.value(model)["enabled"] != true {
             return Err("DISABLED".into());
