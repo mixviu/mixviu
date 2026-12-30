@@ -339,8 +339,9 @@ fn scan_batch(
 ) -> Result<()> {
     let mut stmt = tx.prepare_cached(
         "SELECT e.id, e.calendar_id, e.account_id, e.uid, e.data, e.title,
-                    e.start_dt, e.end_dt, e.updated_at, NULL, c.timezone, i.generation, i.expansion
+                    e.start_dt, e.end_dt, e.updated_at, NULL, COALESCE(c.timezone,a.zone), i.generation, i.expansion
              FROM calendar_events e JOIN calendars c ON c.id = e.calendar_id AND c.account_id = e.account_id
+             JOIN accounts a ON a.id=e.account_id
              LEFT JOIN calendar_item_index i ON i.event_id = e.id
              WHERE e.account_id = ?1 AND e.id > ?2 ORDER BY e.id LIMIT ?3",
     )?;
@@ -452,7 +453,7 @@ impl Drop for Refresh {
     }
 }
 
-pub(super) fn refresh(conn: Arc<Mutex<Connection>>, account: i32) {
+pub(crate) fn refresh(conn: Arc<Mutex<Connection>>, account: i32) {
     let Some(mut refresh) = Refresh::claim(&conn, account) else {
         return;
     };
@@ -734,8 +735,9 @@ fn read_outside_window(
 ) -> Result<Page> {
     let mut stmt = conn.prepare_cached(
         "SELECT e.id, e.calendar_id, e.account_id, e.uid, e.data, e.title,
-                e.start_dt, e.end_dt, e.updated_at, NULL, c.timezone
+                e.start_dt, e.end_dt, e.updated_at, NULL, COALESCE(c.timezone,a.zone)
          FROM calendar_events e JOIN calendars c ON c.id = e.calendar_id AND c.account_id = e.account_id
+         JOIN accounts a ON a.id=e.account_id
          WHERE e.account_id = ?1 AND (?2 IS NULL OR e.calendar_id = ?2)",
     )?;
     let mut rows = stmt.query(params![account, filter.calendar])?;

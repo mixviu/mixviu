@@ -8,6 +8,30 @@ use std::sync::{Arc, Mutex};
 use anyhow::Result;
 use rusqlite::{Connection, params};
 
+pub(crate) fn migrate_zone(conn: &mut Connection) -> Result<()> {
+    let tx = conn.transaction()?;
+    if !tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('accounts') WHERE name='zone')",
+        [],
+        |row| row.get::<_, bool>(0),
+    )? {
+        tx.execute_batch("ALTER TABLE accounts ADD COLUMN zone TEXT;
+            UPDATE calendars SET timezone=NULL WHERE timezone='UTC';
+            UPDATE calendar_item_window SET generation=generation+1, scan_after='', ready=0, max_duration=0;")?;
+    }
+    tx.execute_batch("CREATE TRIGGER IF NOT EXISTS accounts_calendar_zone_changed
+        AFTER UPDATE OF zone ON accounts WHEN NEW.zone IS NOT OLD.zone BEGIN
+            UPDATE calendar_item_window SET generation=generation+1, scan_after='', ready=0, max_duration=0
+              WHERE account_id=NEW.id;
+        END;")?;
+    tx.commit()?;
+    Ok(())
+}
+
+pub(crate) fn zone(conn: &Connection, account: i32) -> Result<Option<String>> {
+    Ok(conn.query_row("SELECT zone FROM accounts WHERE id=?1", [account], |row| row.get(0))?)
+}
+
 pub(crate) fn migrate_chat_keys(conn: &mut Connection) -> Result<()> {
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let has_column: bool = tx.query_row(

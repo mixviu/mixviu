@@ -168,6 +168,7 @@ impl Db {
                 .map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
             conn.execute_batch(SCHEMA)?;
             account::migrate_chat_keys(&mut conn)?;
+            account::migrate_zone(&mut conn)?;
             conn.execute_batch(crate::sieve::store::SCHEMA)?;
             // : smtp_queue.blob_hash column for CAS BlobHash
             // (hex-encoded). Pre-existing deploys have only blob_id;
@@ -478,6 +479,7 @@ CREATE TABLE IF NOT EXISTS accounts (
     allowed_recipients TEXT,
     send_rate INTEGER,
     chat_key TEXT,
+    zone TEXT,
     created_at      TEXT DEFAULT (datetime('now'))
 );
 
@@ -614,7 +616,7 @@ CREATE TABLE IF NOT EXISTS calendars (
     description     TEXT,
     is_visible      INTEGER DEFAULT 1,
     default_alerts  TEXT,
-    timezone        TEXT DEFAULT 'UTC',
+    timezone        TEXT,
     sort_order      INTEGER DEFAULT 0,
     UNIQUE(account_id, name)
 );

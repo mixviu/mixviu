@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 mod index;
 pub use index::{Cursor, Filter, Page, StaleCursor, query_index, statuses as recurrence_statuses};
+pub(crate) use index::refresh;
 
 #[derive(Debug, Serialize)]
 pub struct Calendar {
@@ -354,7 +355,11 @@ pub async fn update_calendar(
         let refs: Vec<&dyn rusqlite::types::ToSql> = values.iter().map(|b| b.as_ref()).collect();
         let tx = conn.unchecked_transaction()?;
         let reindex = if let Some(zone) = zone {
-            collection_zone(&tx, account_id, &id_str)?
+            tx.query_row(
+                "SELECT timezone FROM calendars WHERE id=?1 AND account_id=?2",
+                params![id_str, account_id],
+                |row| row.get::<_, Option<String>>(0),
+            ).optional()?
                 .is_some_and(|old| old.as_deref() != zone.as_str())
         } else {
             false
@@ -770,7 +775,8 @@ fn collection_zone(
 ) -> Result<Option<Option<String>>> {
     Ok(conn
         .query_row(
-            "SELECT timezone FROM calendars WHERE id = ?1 AND account_id = ?2",
+            "SELECT COALESCE(c.timezone, a.zone) FROM calendars c JOIN accounts a ON a.id=c.account_id
+             WHERE c.id=?1 AND c.account_id=?2",
             params![calendar_id, account_id],
             |row| row.get(0),
         )

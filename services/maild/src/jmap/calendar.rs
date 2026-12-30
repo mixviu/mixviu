@@ -280,9 +280,10 @@ pub async fn event_get(
 
     let state = db::changelog::current_state(&db.conn, account_id, "CalendarEvent").await?;
     let calendars = db::calendar::get_all(&db.conn, account_id).await?;
+    let account_zone = super::account_settings::read_zone(db, account_id).await?;
     let zones: std::collections::HashMap<_, _> = calendars
         .iter()
-        .map(|calendar| (calendar.id.as_str(), calendar.timezone.as_deref()))
+        .map(|calendar| (calendar.id.as_str(), calendar.timezone.as_deref().or(account_zone.as_deref())))
         .collect();
     let statuses = db::calendar::recurrence_statuses(
         &db.conn,

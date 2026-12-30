@@ -3,6 +3,7 @@
 
 //! JMAP server (RFC 8620 + 8621).
 
+mod account_settings;
 pub mod calendar;
 pub(crate) mod chat;
 pub mod contact;
@@ -655,6 +656,7 @@ async fn dispatch(
 ) -> Result<serde_json::Value> {
     match method {
         "Core/echo" => Ok(args),
+        "Account/get" | "Account/set" => account_settings::call(db, account_id, method, args).await,
 
         "Chat/people" => chat::people(db, mailstore, aliases_runtime, account_id, args).await,
         method if method.starts_with("Chat/") => {
