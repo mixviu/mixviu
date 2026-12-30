@@ -1,25 +1,27 @@
--- The scene loader owns the live bar, including while its behaviour is off.
+-- The scene loader owns the live bars, including while their behaviour is off.
+-- `$s.panel` is the taskbar (the scene "panel"), `$s.topbar` the top bar.
 $n=require("navigation.mix")
 $EDGES=["top","bottom","left","right"]
+$TOPBAR="scenes.topbar.enabled"
 $LOADER=env("SCENES_SERVICE","scenes")
 fn topic()
   return $LOADER=="scenes" ? "scenes.changed" : $LOADER..".scenes.changed"
 end
 fn supports($key)
-  return contains(["shell.panels.top.enabled","shell.panels.top.edge"],$key)
+  return contains(["shell.panels.top.enabled","shell.panels.top.edge",$TOPBAR],$key)
 end
 fn definition($key)
-  return if $key=="shell.panels.top.enabled" then {path:$key,kind:"bool",class:"applied",default:true,owner:"scenes"}
+  return if contains(["shell.panels.top.enabled",$TOPBAR],$key) then {path:$key,kind:"bool",class:"applied",default:true,owner:"scenes"}
     else {path:$key,kind:"enum",variants:$EDGES,class:"applied",default:"bottom",owner:"scenes"} end
 end
-fn from_inventory($inventory)
+fn from_inventory($inventory,$name)
   for $row in $inventory.scenes ?? []
-    if $row.name=="panel" then return {enabled:$row.enabled,edge:$row.edge,position_supported:$row.position_supported==true} end
+    if $row.name==$name then return {enabled:$row.enabled,edge:$row.edge,position_supported:$row.position_supported==true} end
   end
   return nil
 end
 fn refresh($s)
-  send $LOADER "scenes.list" body={names:["panel"],fields:["enabled","edge","position_supported"]} timeout=5
+  send $LOADER "scenes.list" body={names:["panel","topbar"],fields:["enabled","edge","position_supported"]} timeout=5
   return refreshed($s,$rc,$reply)
 end
 fn refreshed($s,$code,$body)
@@ -28,20 +30,22 @@ fn refreshed($s,$code,$body)
     $s.panel_error=$n.text_for("panel-inventory-invalid")
     return $s
   end
-  $s.panel=from_inventory($body);$s.panel_error=nil
+  $s.panel=from_inventory($body,"panel");$s.topbar=from_inventory($body,"topbar");$s.panel_error=nil
   return $s
 end
 fn delta($s,$change)
-  if contains($change.removed ?? [],"panel") then
-    $s.panel=nil;$s.panel_error=nil
-  end
-  for $row in $change.scenes ?? []
-    if $row.name!="panel" then continue end
-    $fields=filter(["enabled","edge","position_supported"],fn($field)=has_key($row,$field))
-    if len($fields)>0 then
-      $s.panel=$s.panel ?? {}
-      for $field in $fields $s.panel[$field]=$row[$field] end
-      $s.panel_error=nil
+  for $name in ["panel","topbar"]
+    if contains($change.removed ?? [],$name) then
+      $s[$name]=nil;$s.panel_error=nil
+    end
+    for $row in $change.scenes ?? []
+      if $row.name!=$name then continue end
+      $fields=filter(["enabled","edge","position_supported"],fn($field)=has_key($row,$field))
+      if len($fields)>0 then
+        $s[$name]=$s[$name] ?? {}
+        for $field in $fields $s[$name][$field]=$row[$field] end
+        $s.panel_error=nil
+      end
     end
   end
   return $s
@@ -56,11 +60,11 @@ fn due($s)
 end
 fn request($key,$value)
   if not supports($key) then raise("ARGUMENT",$n.text_for("panel-setting-invalid")) end
-  if $key=="shell.panels.top.enabled" then
+  if contains(["shell.panels.top.enabled",$TOPBAR],$key) then
     if $value==nil then $value=true end
     if type($value)!="bool" then raise("ARGUMENT",$n.text_for("panel-enabled-invalid")) end
     $command=if $value then "scenes.enable" else "scenes.disable" end
-    return {command:$command,args:{name:"panel"}}
+    return {command:$command,args:{name:if $key==$TOPBAR then "topbar" else "panel" end}}
   else
     if $value==nil then $value="bottom" end
     if not contains($EDGES,$value) then raise("ARGUMENT",$n.text_for("panel-edge-invalid")) end
@@ -75,8 +79,9 @@ fn apply_request($s,$req)
 end
 fn confirmed($s,$req)
   -- The successful command confirms these fields even if readback times out.
-  $s.panel=$s.panel ?? {}
-  if $req.command=="scenes.move" then $s.panel.edge=$req.args.edge
-  else $s.panel.enabled=$req.command=="scenes.enable" end
+  $name=$req.args.name
+  $s[$name]=$s[$name] ?? {}
+  if $req.command=="scenes.move" then $s[$name].edge=$req.args.edge
+  else $s[$name].enabled=$req.command=="scenes.enable" end
   return $s
 end

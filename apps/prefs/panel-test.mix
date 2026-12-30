@@ -8,6 +8,18 @@ for $edge in $p.definition("shell.panels.top.edge").variants
   $r=$p.request("shell.panels.top.edge",$edge)
   check($r.command=="scenes.move" and $r.args.name=="panel" and $r.args.edge==$edge,"position alias targets the real panel for every edge")
 end
+for $on in [true,false,nil]
+  $r=$p.request("scenes.topbar.enabled",$on)
+  check($r.command==(if $on==false then "scenes.disable" else "scenes.enable" end) and deep_eq($r.args,{name:"topbar"}),"the top bar switch names the top bar; a reset shows it")
+end
+$bars={panel:{enabled:true,edge:"bottom"},topbar:{enabled:true,edge:"top"}}
+$bars=$p.confirmed($bars,$p.request("scenes.topbar.enabled",false))
+check(not $bars.topbar.enabled and $bars.panel.enabled,"hiding the top bar leaves the taskbar's switch")
+$bars=$p.confirmed($bars,$p.request("shell.panels.top.enabled",false))
+$bars=$p.delta($bars,{scenes:[{name:"topbar",enabled:true},{name:"other",enabled:false}]})
+check($bars.topbar.enabled and $bars.topbar.edge=="top" and not $bars.panel.enabled,"a change to one bar leaves the other and the fields it does not name")
+$bars=$p.delta($bars,{removed:["topbar"]})
+check($bars.topbar==nil and $bars.panel!=nil,"a removed top bar is gone, the taskbar stays")
 $s={panel:{enabled:true,edge:"bottom"}}
 $s=$p.hint($s)
 $deadline=$s.panel_refresh_at
@@ -53,7 +65,9 @@ for $panel in [{name:"panel",enabled:false,edge:"left",position_supported:true},
   $s=$p.refreshed($s,0,{scenes:[$topbar,$panel]})
   $view=$pages.page_view($s,"panel")
   $rows=$view.sections[0].rows
-  check(len($view.sections)==1 and len($rows)==2 and len($view.children)==0,"Only live taskbar controls belong on the Panel page")
+  check(len($view.sections)==2 and len($rows)==2 and len($view.children)==0,"Only the live controls of the two bars belong on the Panel page")
+  $bar=$view.sections[1].rows
+  check(len($bar)==1 and $bar[0].key=="scenes.topbar.enabled" and $bar[0].value==true and $bar[0].blocked==nil,"The top bar's switch comes from its own scene")
   check($rows[0].key==$enabled and $rows[0].value==$panel.enabled and $rows[0].blocked==nil,"Visibility comes from the taskbar scene inventory")
   check($rows[1].key==$edge and $rows[1].value==$panel.edge,"Position comes from the taskbar scene inventory")
   check(($rows[1].blocked==nil)==($panel.position_supported==true),"Position admission requires the explicit scene capability")
@@ -71,4 +85,10 @@ check(all($pages.page_view($s,"panel").sections[0].rows,fn($row)=$row.blocked==n
 $s=$p.refreshed($s,0,{scenes:[$topbar]})
 $rows=$pages.page_view($s,"panel").sections[0].rows
 check(all($rows,fn($row)=$row.value==nil and $row.blocked!=nil),"A top bar alone cannot supply taskbar settings")
+check($pages.page_view($s,"panel").sections[1].rows[0].blocked==nil,"A missing taskbar leaves the top bar's switch")
+$s=$p.refreshed($s,0,{scenes:[{name:"panel",enabled:true,edge:"bottom"}]})
+$row=$pages.page_view($s,"panel").sections[1].rows[0]
+check($row.value==nil and $row.blocked==$nav.text_for("topbar-unavailable"),"A desk without a top bar says so")
+$s=$p.refreshed($s,0,$inventory);$s.connected=false
+check($pages.page_view($s,"panel").sections[1].rows[0].blocked!=nil,"No Bus, no switch")
 print("prefs panel: page follows live taskbar state and capabilities")
