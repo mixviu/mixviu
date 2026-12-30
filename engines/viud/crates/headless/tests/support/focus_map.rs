@@ -501,6 +501,8 @@ map_test!(placement_focus_35_deferred, {
     f.pump_for(80);
     assert_eq!(f.a.state.keyboard_focus.as_ref(), Some(&layer));
     assert_eq!(f.app_row("launch.exclusive").unwrap()["activated"], false);
+    // Give the latch a different fallback so that only the queued grant can focus the launch.
+    f.bus.call(COMP, "comp.window.raise", target(&f.row("a")));
     role.set_keyboard_interactivity(KeyboardInteractivity::None);
     layer.commit();
     f.a.roundtrip();
@@ -520,20 +522,23 @@ map_test!(placement_focus_35_deferred, {
     child.destroy_window();
 
     f.focus("a", true);
-    f.panel_motion("human", 900, 700);
+    f.bottom_press();
+    let token = reporter.mint();
+    // The layer and the old toplevel share the reporter's Wayland client in this fixture.
+    f.motion("human", "a", 50, 80);
     f.button("human", "press");
     f.a.roundtrip();
-    let token = reporter.mint();
-    let (popup_surface, popup) = f.a.layer_popup_grabbed(&role, true);
+    let (popup_surface, popup) = f.a.popup(true);
     f.button("human", "release");
     f.pump_for(80);
+    assert_eq!(f.a.state.keyboard_focus.as_ref(), Some(&popup_surface));
     let mut child = f.b.window_with_token("launch.popup", token);
     f.pump_for(80);
     assert_eq!(f.app_row("launch.popup").unwrap()["activated"], false);
     popup.destroy();
     popup_surface.destroy();
     f.a.roundtrip();
-    f.panel_motion("human", 901, 700);
+    f.motion("human", "a", 51, 80);
     f.wait_launch_focus(&mut child, "launch.popup");
 });
 

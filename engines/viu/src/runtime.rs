@@ -911,7 +911,7 @@ fn scene_input(
     to: &str,
     command: &str,
     body: Value,
-    panel: (&str, &str),
+    panel: Option<(&str, &str)>,
 ) -> Outgoing {
     let input =
         if toolkit::drive::input_request(ctx).is_some() || toolkit::layer::other_seat_input(ctx) {
@@ -924,7 +924,7 @@ fn scene_input(
         command.into(),
         body,
         input,
-        Some((panel.0.into(), panel.1.into())),
+        panel.map(|(output, edge)| (output.into(), edge.into())),
     )
 }
 
@@ -936,7 +936,7 @@ fn scene_input_follows_the_pass_that_clicked_the_button() {
     for frame in 0..12 {
         ctx.run_ui(egui::RawInput::default(), |ui| {
             if ui.button("Choose").clicked() {
-                let event = scene_input(ui.ctx(), "scene", "choose", json!({}), ("out", "top"));
+                let event = scene_input(ui.ctx(), "scene", "choose", json!({}), Some(("out", "top")));
                 assert!(matches!(event, Outgoing::SceneInput(_, _, _, "bus", _)));
                 clicked = true;
             }
@@ -949,7 +949,7 @@ fn scene_input_follows_the_pass_that_clicked_the_button() {
         }
     }
     assert!(clicked);
-    let event = scene_input(&ctx, "scene", "choose", json!({}), ("out", "top"));
+    let event = scene_input(&ctx, "scene", "choose", json!({}), Some(("out", "top")));
     assert!(matches!(
         event,
         Outgoing::SceneInput(_, _, _, "physical", _)
@@ -1573,7 +1573,7 @@ impl LayerProgram for Program {
                     to,
                     command,
                     body,
-                    (&output, &self.edge),
+                    Some((&output, &self.edge)),
                 ));
             }
             if matches!(message, SceneMessage::EscapeEdge) {
@@ -2077,7 +2077,7 @@ fn launch_token_requires_an_unused_local_physical_edge_event_for_the_citizen() {
     events.note("scene-topbar", "bus", panel(), now);
     assert!(events.take(&request, &request.args, now).is_err());
     events.note("scene-topbar", "physical", panel(), now);
-    events.note("scene-topbar", "physical", None, now); // Outside the edge program.
+    events.note("scene-topbar", "physical", None, now); // Toast and other non-edge surfaces.
     assert!(events.take(&request, &request.args, now).is_err());
 }
 
@@ -2960,7 +2960,11 @@ async fn worker_connected(
                 match action {
                     #[cfg(test)]
                     Outgoing::Checkpoint(checkpoint)=>{outgoing_checkpoints.push(checkpoint);}
-                    Outgoing::Fire(to,command,body)=>{let _=client.send(&to,&command,body).await;}
+                    Outgoing::Fire(to,command,body)=>{
+                        // Scene-menu choices go directly to the citizen through this path.
+                        launch_events.0.remove(&to);
+                        let _=client.send(&to,&command,body).await;
+                    }
                     Outgoing::SceneInput(to,command,body,input,panel)=>{
                         let headers = BTreeMap::from([("viu_input".into(), input.into())]);
                         launch_events.note(&to,input,panel,Instant::now());

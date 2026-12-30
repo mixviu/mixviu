@@ -5,8 +5,8 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::Serial;
 use smithay::wayland::compositor::with_states;
 use smithay::wayland::xdg_activation::{XdgActivationToken, XdgActivationTokenData};
-use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 /// Creation-time authority and one-shot consumption shared by token clones.
 pub struct ActivationGrant {
