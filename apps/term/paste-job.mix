@@ -28,12 +28,16 @@ fn clipboard_picture($folder,$primary,$token)
   $types=split($listed.stdout,"\n");$mime=$files.image_type($types)
   if $mime==nil or contains($types,"x-kde-passwordManagerHint") then return nil end
   $path=path_join($folder,"picture-"..$token.."."..$files.IMAGES[$mime])
-  $read=run_argv(paste_argv($primary,["--type",$mime,"--no-newline"]),{timeout:15,stdout:{file:$path,mode:0o600},stderr:"null"})
-  if not $read.ok or stat($path).size==0 then
+  -- The kernel stops the write at the limit, so a source cannot fill the folder.
+  -- No core file then: it could hold part of the picture.
+  $argv=concat(["prlimit","--core=0","--fsize="..to_string($files.MAX_BYTES)],paste_argv($primary,["--type",$mime,"--no-newline"]))
+  $read=run_argv($argv,{timeout:15,stdout:{file:$path,mode:0o600},stderr:"null"})
+  $size=if exists($path) then stat($path).size else 0 end
+  if not $read.ok or $size==0 then
     if exists($path) then remove($path) end
+    if $size>=$files.MAX_BYTES then raise("SIZE","The copied picture is over 64 MiB") end
     raise("READ","The copied picture could not be read")
   end
-  if stat($path).size>$files.MAX_BYTES then remove($path);raise("SIZE","The copied picture is over 64 MiB") end
   return $path
 end
 fn pane_ssh($pid)

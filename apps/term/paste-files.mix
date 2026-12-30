@@ -25,7 +25,8 @@ end
 fn shared_option($letter,$value)
   if $letter=="p" then return ["-P",$value] end
   if $letter=="l" then return ["-o","User="..$value] end
-  if $letter=="S" then return ["-o","ControlPath="..$value] end
+  $named={S:"ControlPath",b:"BindAddress",B:"BindInterface",c:"Ciphers",m:"MACs",I:"PKCS11Provider"}
+  if has_key($named,$letter) then return ["-o",$named[$letter].."="..$value] end
   if contains(["F","i","J","o"],$letter) then return ["-"..$letter,$value] end
   return []
 end
@@ -76,5 +77,5 @@ fn safe_name($path,$token)
 end
 -- One line of input: plain paths stay plain, others are quoted for a shell.
 fn typed($paths)
-  return join(map($paths,fn($p)=if re_match($p,"^[A-Za-z0-9_./:@%+=,-]+$") then $p else shell_quote($p) end)," ")
+  return join(map($paths,fn($p)=if re_match($p,"^/[A-Za-z0-9_./:@%+=,-]*$") then $p else shell_quote($p) end)," ")
 end
