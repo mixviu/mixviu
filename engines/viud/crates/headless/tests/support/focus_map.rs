@@ -433,6 +433,8 @@ map_test!(placement_focus_33_mint_refusals, {
     f.bottom_press();
     let other = LaunchReporter::new(&f, "other-reporter");
     other.refused("panel_reporter_mismatch");
+    other.report("bottom"); // Another name reporting the edge does not take it over.
+    other.refused("panel_reporter_mismatch");
     reporter.mint();
     reporter.refused("no_launch_press");
     let lock = f.b.lock_session();
@@ -520,6 +522,11 @@ map_test!(placement_focus_39_title_bar_press, {
 
     f.bottom_press();
     f.title_bar_press("c");
+    decorated.roundtrip();
+    assert_eq!(
+        decorated.state.pointer_buttons, 0,
+        "the press reached the window, so this proves nothing"
+    );
     reporter.refused("no_launch_press");
 
     f.pump_for(600); // The next press must not count as a double click.
