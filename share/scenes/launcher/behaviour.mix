@@ -59,13 +59,11 @@ fn icon_path($name, $theme = "")
     $run = $state.icon_run
     $hit = $r.call($APPS, "apps.icon", {name: $name, size: 48, theme: $theme})
     $path = if $hit.ok and type($hit.value) == "map" and type($hit.value.path) == "string" then $hit.value.path else "" end
-    -- No such icon (14 from apps, which `call` wraps) is an answer to keep. A
-    -- failed call, an answer without a path, or one asked for before the icons
-    -- were dropped is not.
+    if $path != "" and $run == $state.icon_run then $state.icons[$key] = $path end
+    -- No such icon (14 from apps, which `call` wraps) is an answer. It is not
+    -- kept: nothing announces a picture that arrives later.
     $why = if not $hit.ok and type($hit.value) == "map" then $hit.value.context else nil end
-    $answered = $path != "" or ($why != nil and $why.rc == 14)
-    if $answered and $run == $state.icon_run then $state.icons[$key] = $path end
-    return {path: $path, missed: not $answered}
+    return {path: $path, missed: $path == "" and ($why == nil or $why.rc != 14)}
   end
   return {path: $state.icons[$key], missed: false}
 end
@@ -228,6 +226,7 @@ fn read_again($missed)
     task_start("list.retry", json_encode({series: $state.retry.series, wait: $wait}))
   catch $message
     $state.retry.waiting = false
+    $state.retry.tries = $state.retry.tries - 1
     eprint("launcher: retry not scheduled: " .. to_string($message))
   end
 end

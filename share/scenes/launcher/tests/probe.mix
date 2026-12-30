@@ -64,6 +64,7 @@ fn record_reply($rc,$body)
   $calls.last = {ok:$rc==0,rc:$rc,value:json_parse($body)}
 end
 fn record_task($name,$args)
+  if $calls.task_fail == true then raise("FIXTURE","no task") end
   $calls.tasks = concat($calls.tasks,[{name:$name,args:json_parse($args)}])
 end
 fn record_sleep($seconds)
