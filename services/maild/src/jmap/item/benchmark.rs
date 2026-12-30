@@ -125,6 +125,59 @@ async fn sparse_inbox(db: &Db, root: &std::path::Path, now: i64) {
     }
 }
 
+async fn common_inbox(db: &Db, store: &SqliteMailStore) {
+    store
+        .mds()
+        .with_set_tx(&account_id_to_setid(1), |tx| {
+            let indexed = tx
+                .tx()
+                .execute(
+                    "INSERT INTO mail_search(item_id,subject)
+                     SELECT i.id,'commonword' FROM item i WHERE NOT EXISTS(
+                         SELECT 1 FROM mail_chat_lines l WHERE l.item_id=i.id)",
+                    [],
+                )
+                .unwrap();
+            assert_eq!(indexed, 100_000);
+            Ok(())
+        })
+        .unwrap();
+    let first = json!({"sides":["past"],"show":["mail"],"text":"commonword","limit":50});
+    let mut deep = first.clone();
+    for page_number in 0..20 {
+        let reply = query(db, store, 1, deep).await.unwrap();
+        assert_eq!(reply["past"]["rows"].as_array().unwrap().len(), 50);
+        assert!(reply["past"]["cursor"].is_string());
+        if page_number == 0 {
+            assert_eq!(reply["past"]["total"], 200);
+        }
+        deep = json!({"limit":50,"cursor":reply["past"]["cursor"]});
+    }
+    let mut within_limits = true;
+    for (depth, args) in [(1, first), (21, deep)] {
+        let mut elapsed = Vec::new();
+        for _ in 0..25 {
+            let start = Instant::now();
+            let reply = query(db, store, 1, args.clone()).await.unwrap();
+            elapsed.push(start.elapsed());
+            assert_eq!(reply["past"]["rows"].as_array().unwrap().len(), 50);
+        }
+        elapsed.sort_unstable();
+        let (median, p95) = (elapsed[12], elapsed[23]);
+        println!(
+            "ITEM_COMMON depth={depth} median_ms={:.3} p95_ms={:.3}",
+            median.as_secs_f64() * 1000.0,
+            p95.as_secs_f64() * 1000.0,
+        );
+        within_limits &= median < Duration::from_millis(50) && p95 < Duration::from_millis(100);
+        PLANS.store(true, Ordering::Relaxed);
+        let result = query(db, store, 1, args).await;
+        PLANS.store(false, Ordering::Relaxed);
+        result.unwrap();
+    }
+    assert!(within_limits, "common Inbox search exceeded the contract's limits");
+}
+
 fn fill_mail(store: &SqliteMailStore, now: i64) -> (ContainerId, BlobHash) {
     let inbox = store
         .create_mailbox(
@@ -277,6 +330,7 @@ async fn combined_list_release_proof() {
     }
     let (inbox, blob) = fill_mail(&store, now * 1000);
     println!("ITEM_FILL seconds={:.3}", filling.elapsed().as_secs_f64());
+    common_inbox(&db, &store).await;
     let mut scenarios = Vec::new();
     for side in ["ahead", "past"] {
         for person in [false, true] {
