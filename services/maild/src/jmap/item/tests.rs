@@ -139,6 +139,54 @@ async fn inbox_text_search_counts_each_mail_once() {
 }
 
 #[tokio::test]
+async fn person_page_reads_past_once_when_chat_revision_is_stable() {
+    use crate::mailstore::{MailStore, account_id_to_setid};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let (_dir, db, store, _cal) = event_fixture().await;
+    store
+        .create_mailbox(
+            1,
+            "Chat fixture",
+            None,
+            mds::ContainerAttrs {
+                special_use: None,
+                subscribed: false,
+                extra: json!({}),
+            },
+        )
+        .unwrap();
+    store.mds().with_set_tx(&account_id_to_setid(1), |tx| {
+        crate::mailstore::chat::create_schema(tx.tx())?;
+        tx.tx()
+            .execute_batch("INSERT OR REPLACE INTO mail_chat_state(id,revision) VALUES(1,5)")
+            .unwrap();
+        Ok(())
+    }).unwrap();
+    assert_eq!(store.item_chat_state(1).unwrap(), 5);
+    assert_eq!(store.item_push_states(1).chat_state, 0);
+    let reads = Arc::new(AtomicUsize::new(0));
+    let counter = reads.clone();
+    let response = query_with_past_reader(
+        &db,
+        &store,
+        1,
+        json!({"sides":["past"],"show":["chat"],"person":["member@example.org"]}),
+        move |store, account, filter| {
+            counter.fetch_add(1, Ordering::Relaxed);
+            store.item_past(account, filter)
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(response["states"]["Chat"], "5");
+    assert_eq!(reads.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
 async fn calendar_deletion_changes_the_combined_list_token() {
     let (_dir, db, store, cal) = event_fixture().await;
     let day = (datetime::Utc::now() + datetime::Duration::days(1))

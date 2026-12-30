@@ -9,7 +9,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::db::{Db, calendar, changelog, item as store};
-use crate::mailstore::{SqliteMailStore, chat::PastFilter};
+use crate::mailstore::{
+    SqliteMailStore,
+    chat::{PastFilter, PastItems},
+};
 
 mod page;
 use page::{Row, page, past_rows};
@@ -401,11 +404,27 @@ pub(super) async fn query(
     account: i32,
     args: Value,
 ) -> Result<Value> {
+    query_with_past_reader(db, mailstore, account, args, SqliteMailStore::item_past).await
+}
+
+async fn query_with_past_reader(
+    db: &Db,
+    mailstore: &std::sync::Arc<SqliteMailStore>,
+    account: i32,
+    args: Value,
+    read_past_items: impl Fn(&SqliteMailStore, i32, &PastFilter<'_>) -> Result<PastItems>
+    + Send
+    + 'static,
+) -> Result<Value> {
     let query = Query::parse(account, args, datetime::Utc::now().timestamp_millis())?;
     let conn = db.conn.clone();
     let mailstore = mailstore.clone();
     let (reply, pending) = tokio::task::spawn_blocking(move || {
-        let chat_state_before_scope = mailstore.item_push_states(account).chat_state;
+        let include_mail = query.past && query.filter.shows(Kind::Mail);
+        let include_chat = query.past && query.filter.shows(Kind::Chat);
+        let chat_state_before_scope = (include_chat && !query.filter.person.is_empty())
+            .then(|| mailstore.item_chat_state(account))
+            .transpose()?;
         let accounts = {
             let conn = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
             read_accounts(&conn, &query)?
@@ -415,10 +434,9 @@ pub(super) async fn query(
         let (mut ahead, ahead_total) = event_rows(accounts.ahead, &mut limited);
         ahead.extend(accounts.held.into_iter().map(held_value));
         let (mut past, past_total) = event_rows(accounts.past, &mut limited);
-        let include_mail = query.past && query.filter.shows(Kind::Mail);
-        let include_chat = query.past && query.filter.shows(Kind::Chat);
         let read_past = |scope: &super::chat::item::ChatScope| {
-            mailstore.item_past(
+            read_past_items(
+                &mailstore,
                 account,
                 &PastFilter {
                     mail: include_mail,
@@ -436,10 +454,7 @@ pub(super) async fn query(
         };
         let mail = if include_mail || include_chat {
             let page = read_past(&accounts.past_chats)?;
-            if include_chat
-                && !query.filter.person.is_empty()
-                && page.chat_state != chat_state_before_scope
-            {
+            if chat_state_before_scope.is_some_and(|state| page.chat_state != state) {
                 let scope = {
                     let conn = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
                     chat_scope(&conn, &query)?
