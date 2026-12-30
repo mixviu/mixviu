@@ -84,51 +84,59 @@ end
         output.drop_without_applying_deltas();
         assert!(view.current_revision_drawn());
     };
-    let mut timings = Vec::new();
-    for run in 0..7 {
-        let warm = reply(
-            (0..950).map(|n| mail(n, "Team meeting notes")).collect(),
-            "next",
-        );
-        runtime
-            .event("test.stream".into(), json!({"setup":true,"page":warm}))
-            .unwrap();
-        let model = complete(&runtime, &rx).model.unwrap();
-        let mut view = viu::gold_frame::mount(&bundle.scene, model).unwrap();
-        draw(&mut view);
-        let next = reply(
-            (950..1000).map(|n| mail(n, "Team meeting notes")).collect(),
-            "older",
-        );
-        let started = std::time::Instant::now();
-        runtime
-            .event("test.stream".into(), json!({"cursor":"next","page":next}))
-            .unwrap();
-        let model = complete(&runtime, &rx).model.unwrap();
-        let returned = started.elapsed();
-        assert_eq!(
-            model["native_table"]["initial"]["rows"]
-                .as_array()
-                .unwrap()
-                .len(),
-            1000
-        );
-        view.apply_model(model).unwrap();
-        draw(&mut view);
-        let page = started.elapsed();
-        let mut changed = view.model().clone();
-        changed["native_table"]["initial"]["rows"][2]["cells"][2] =
-            json!(format!("Tomorrow 18:{:02}", 50 + run));
-        let started = std::time::Instant::now();
-        view.apply_model(changed).unwrap();
-        draw(&mut view);
-        timings.push((
-            returned.as_secs_f64() * 1000.0,
-            page.as_secs_f64() * 1000.0,
-            started.elapsed().as_secs_f64() * 1000.0,
-        ));
+    for size in [500, 750, 1_000] {
+        let mut timings = Vec::new();
+        for run in 0..5 {
+            let warm = reply(
+                (0..size - 50)
+                    .map(|n| mail(n, "Team meeting notes"))
+                    .collect(),
+                "next",
+            );
+            runtime
+                .event("test.stream".into(), json!({"setup":true,"page":warm}))
+                .unwrap();
+            let model = complete(&runtime, &rx).model.unwrap();
+            let mut view = viu::gold_frame::mount(&bundle.scene, model).unwrap();
+            draw(&mut view);
+            let next = reply(
+                (size - 50..size)
+                    .map(|n| mail(n, "Team meeting notes"))
+                    .collect(),
+                "older",
+            );
+            let started = std::time::Instant::now();
+            runtime
+                .event("test.stream".into(), json!({"cursor":"next","page":next}))
+                .unwrap();
+            let model = complete(&runtime, &rx).model.unwrap();
+            let returned = started.elapsed();
+            assert_eq!(
+                model["native_table"]["initial"]["rows"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                size
+            );
+            view.apply_model(model).unwrap();
+            draw(&mut view);
+            let page = started.elapsed();
+            let mut changed = view.model().clone();
+            changed["native_table"]["initial"]["rows"][2]["cells"][2] =
+                json!(format!("Tomorrow 18:{:02}", 50 + run));
+            let started = std::time::Instant::now();
+            view.apply_model(changed).unwrap();
+            let applied = started.elapsed();
+            draw(&mut view);
+            timings.push((
+                returned.as_secs_f64() * 1000.0,
+                page.as_secs_f64() * 1000.0,
+                applied.as_secs_f64() * 1000.0,
+                started.elapsed().as_secs_f64() * 1000.0,
+            ));
+        }
+        println!("EMAIL_{size}_MS (email model, page to frame, changed model apply, changed row to frame): {timings:?}");
     }
-    println!("EMAIL_1000_MS (email model, page to frame, changed row to frame): {timings:?}");
 }
 
 fn timed_runtime(timers: viu::timers::Timers) -> (tempfile::TempDir, Runtime, mpsc::Receiver<()>) {
