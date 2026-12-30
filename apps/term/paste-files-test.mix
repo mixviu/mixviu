@@ -52,6 +52,8 @@ check($clipboard.files_completed($s,finished({text:""},false),$no).notice=="Noth
 check($clipboard.files_completed($s,finished({text:""},true),$no).notice==nil,"an empty click is silent")
 check($clipboard.files_completed($s,finished({text:"",message:"Could not copy"},true),$no).notice=="Could not copy","a refusal is always shown")
 check($clipboard.files_completed($s,{rc:20,body:{},tag:{owner:{handle:"vt-1",pointer:false}}},$no).notice=="The files could not be pasted","a failed job is shown")
+$two=$s;$two.files_running=1
+check($clipboard.files_completed($two,finished({text:"/tmp/a.png"},false),$yes).notice==$clipboard.COPYING,"a paste that lands does not hide a copy still running")
 $gone=$s;$gone.layout.panes=delete($gone.layout.panes,"1")
 check($clipboard.files_completed($gone,finished({text:"/tmp/a.png"},false),$no).notice==nil,"a closed pane never hands its paste to a sibling")
 print("term paste files: ssh targets, copies, names, notices and pane ownership checked")

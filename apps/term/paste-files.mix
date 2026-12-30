@@ -67,7 +67,7 @@ end
 -- never asks, runs the pane's remote command, opens its tunnels again or lends
 -- out the agent. No core file: it could hold part of a picture.
 fn scp_argv($target,$from,$to)
-  $fixed=["prlimit","--core=0","scp","-q","-o","ForwardAgent=no","-o","BatchMode=yes","-o","ConnectTimeout=10","-o","RemoteCommand=none","-o","RequestTTY=no","-o","ClearAllForwardings=yes","-o","PermitLocalCommand=no"]
+  $fixed=["prlimit","--core=0","scp","-q","-o","ForwardAgent=no","-o","ForwardX11=no","-o","BatchMode=yes","-o","ConnectTimeout=10","-o","RemoteCommand=none","-o","RequestTTY=no","-o","ClearAllForwardings=yes","-o","PermitLocalCommand=no"]
   return concat(concat($fixed,$target.options),["--",$from,scp_host($target.host)..":"..$to])
 end
 fn safe_name($path,$token)

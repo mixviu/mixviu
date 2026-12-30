@@ -117,7 +117,7 @@ fn request_paste($s,$handle,$primary,$pointer)
 end
 -- A copied picture (no paths) or dropped files, for the program in one pane.
 fn paste_files($s,$handle,$paths,$pointer)
-  $s.files_seq=($s.files_seq ?? 0)+1;$id="terminal-files-"..to_string($s.files_seq)
+  $s.files_seq=($s.files_seq ?? 0)+1;$id="terminal-files-"..to_string($s.identity.instance).."-"..to_string($s.files_seq)
   $path=path_join(dirname(script_path()),"paste-job.mix")
   send "viu-local" "jobs.start" id=$id owner={kind:"terminal-files",handle:$handle,pointer:$pointer} path=$path source=read_file($path) command="paste.files" args={pid:$native("state",$handle,{}).pid,paths:$paths,primary:false}
   if $rc!=0 then $s.notice=if ($result.error_code ?? "")=="BUSY" then "Another paste is still being copied" else "The files could not be pasted" end

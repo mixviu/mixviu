@@ -71,7 +71,11 @@ fn send_over($target,$path,$folder,$token)
   -- scp gives the copy the mode of its source, so send a private one.
   $name=$files.safe_name($path,$token);$staged=path_join($folder,"send-"..$name)
   try
-    copy($path,$staged);chmod($staged,0o600)
+    -- A file can grow after the check, so the limit holds for the write too. One
+    -- byte more than allowed tells a file at the limit from one over it.
+    $copied=run_argv(["prlimit","--core=0","--fsize="..to_string($files.MAX_BYTES+1),"cat","--",$path],{timeout:60,stdout:{file:$staged,mode:0o600},stderr:"null"})
+    if exists($staged) and stat($staged).size>$files.MAX_BYTES then raise("SIZE",basename($path).." is over 64 MiB; copy it to "..$target.host.." with scp") end
+    if not $copied.ok then raise("READ",basename($path).." could not be read") end
     $sent=run_argv($files.scp_argv($target,$staged,"/tmp/"..$name),{timeout:120,cwd:$target.cwd,stdin:{null:true}})
     if not $sent.ok then
       eprint("term paste: scp to "..$target.host.." failed: "..trim($sent.stderr))

@@ -30,10 +30,13 @@ end
 fn files_completed($s,$done,$native)
   $owner=$done.tag.owner;$body=nil
   try $body=if type($done.body)=="string" then json_parse($done.body) else $done.body end catch $message end
-  if $s.notice==$COPYING and ($s.files_running ?? 0)==0 then $s.notice=nil end
+  $copying=$s.notice==$COPYING and ($s.files_running ?? 0)>0
+  if $s.notice==$COPYING and not $copying then $s.notice=nil end
   if $done.rc!=0 or type($body)!="map" then $s.notice="The files could not be pasted"
   elif $body.message!=nil then $s.notice=$body.message
-  elif $body.text!="" then return apply_text($s,$owner.handle,$body.text,$native)
+  elif $body.text!="" then
+    $s=apply_text($s,$owner.handle,$body.text,$native)
+    if $copying and $s.notice==nil then $s.notice=$COPYING end
   elif not $owner.pointer then $s.notice=notice("Empty") end
   return $s
 end
