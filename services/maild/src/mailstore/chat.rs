@@ -112,9 +112,17 @@ pub(crate) fn create_schema(db: &rusqlite::Connection) -> mds::Result<()> {
 
 fn ensure_attempt_provenance(db: &rusqlite::Connection) -> mds::Result<()> {
     if !has_attempt_provenance(db)? {
+        // Carry forward the terminal receiver reasons stored by older
+        // versions. The copy and dispatch count must agree with the reason.
         db.execute_batch(
             "ALTER TABLE mail_chat_attempts ADD COLUMN flight_seq INTEGER NOT NULL DEFAULT 0;
-             ALTER TABLE mail_chat_attempts ADD COLUMN refused INTEGER NOT NULL DEFAULT 0;",
+             ALTER TABLE mail_chat_attempts ADD COLUMN refused INTEGER NOT NULL DEFAULT 0;
+             UPDATE mail_chat_attempts AS a SET refused=1 WHERE tries=1
+             AND reason IN ('tooLarge','gone','unavailable','chatDisabled','dividerGone',
+                            'record','sender','receiver','ended','withdrawn')
+             AND EXISTS (SELECT 1 FROM mail_chat_copies c
+                         WHERE c.chat_id=a.chat_id AND c.seq=a.seq AND c.member_key=a.member_key
+                         AND c.state IN ('dropped','gone'));",
         )
         .map_err(sql)?;
     }

@@ -213,7 +213,9 @@ async fn a_late_change_ends_after_the_off_recipient_skipped_its_divider() -> Res
         )?,
         1
     );
+    trace(&b)?;
     assert_eq!(discard_as_beta(&b, &id, &change).await?, "delivered");
+    assert_eq!(calls(&b, WITHDRAW), 0);
     assert_eq!(
         db.query_row("SELECT count(*) FROM mail_chat_withdrawals", [], |r| r
             .get::<_, i64>(0))?,
