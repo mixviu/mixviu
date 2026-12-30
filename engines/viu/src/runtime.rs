@@ -297,10 +297,12 @@ struct AutofocusEvent {
 struct AutofocusEvents(BTreeMap<String, AutofocusEvent>);
 
 impl AutofocusEvents {
-    fn note(&mut self, ctx: &egui::Context, citizen: &str, body: &Value, source: &Key) {
+    fn note(&mut self, ctx: &egui::Context, citizen: &str, body: &Value, source: Option<&Key>) {
         if toolkit::drive::input_request(ctx).is_some() || toolkit::layer::other_seat_input(ctx) {
             self.0.remove(citizen);
-        } else if matches!(body["kind"].as_str(), Some("click" | "submit" | "context")) {
+        } else if matches!(body["kind"].as_str(), Some("click" | "submit" | "context"))
+            && let Some(source) = source
+        {
             self.0.retain(|name, _| name == citizen);
             self.0.insert(
                 citizen.into(),
@@ -1747,7 +1749,7 @@ impl LayerProgram for Program {
                     .lock()
                     .unwrap()
                     .autofocus_events
-                    .note(ui.ctx(), to, &body, &key);
+                    .note(ui.ctx(), to, &body, Some(&key));
                 stamp_output(&mut body, &self.state.lock().unwrap(), &output);
                 let _ = self.send.send(scene_input(ui.ctx(), to, command, body));
             }

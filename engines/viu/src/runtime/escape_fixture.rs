@@ -469,7 +469,7 @@ fn note_edge_event(bar: &Bar, citizen: &str, kind: &str, edge: &str) {
         &bar.ctx,
         citizen,
         &json!({"kind": kind}),
-        &("test".into(), edge.into()),
+        Some(&("test".into(), edge.into())),
     );
 }
 
