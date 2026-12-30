@@ -112,14 +112,7 @@ async fn single_calendar(
         super::warn_if_capped(events.len(), "calendar PROPFIND listing");
         for ev in &events {
             let href = format!("/dav/calendars/{account}/{calendar_id}/{}.ics", ev.uid);
-            let etag = davproto::etag::for_event(
-                &ev.uid,
-                ev.title.as_deref(),
-                ev.start_dt.as_deref(),
-                ev.end_dt.as_deref(),
-                ev.updated_at.as_deref(),
-                &ev.data,
-            );
+            let etag = ev.etag();
             out.push_str(&xml::object_listing(
                 &href,
                 &etag,
