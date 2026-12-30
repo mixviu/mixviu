@@ -583,9 +583,9 @@ extra-appearance-export = Export
 
 row-panel-enabled = Show taskbar
 row-panel-topbar = Show top bar
-row-panel-topbar-desc = The bar with the app buttons, the clock and the power button
+row-panel-topbar-desc = The bar with the app buttons, the clock and the power buttons
 panel-unavailable = Panel scene unavailable
-topbar-unavailable = Top bar scene unavailable
+topbar-unavailable = This desk has no top bar
 panel-retired = This legacy panel setting is retired. Use the Panel page or the scene commands.
 panel-inventory-invalid = Panel state could not be read: the scene service returned no inventory.
 panel-setting-invalid = Unsupported scene panel setting

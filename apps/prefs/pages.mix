@@ -122,7 +122,10 @@ $writes=require("write-policy.mix")
 fn row_blocked($s,$p,$r)
   if $p.id=="panel" and contains(["enabled","edge","topbar"],$r.id) then
     if ($s.panel_error ?? nil)!=nil then return $s.panel_error end
-    if $r.id=="topbar" then return if ($s.topbar ?? nil)==nil or not $s.connected then $n.text_for("topbar-unavailable") else nil end end
+    if $r.id=="topbar" then
+      if not $s.connected then return $n.text_for("store-disconnected") end
+      return if ($s.topbar ?? nil)==nil then $n.text_for("topbar-unavailable") else nil end
+    end
     if ($s.panel ?? nil)==nil or not $s.connected then return $n.text_for("panel-unavailable") end
     if $r.id=="edge" and not $s.panel.position_supported then return $n.text_for("panel-position-unsupported") end
     return nil

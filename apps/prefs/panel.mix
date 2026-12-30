@@ -33,10 +33,13 @@ fn refreshed($s,$code,$body)
   $s.panel=from_inventory($body,"panel");$s.topbar=from_inventory($body,"topbar");$s.panel_error=nil
   return $s
 end
+-- A notice names only what changed, so it cannot repair a read that failed: it
+-- asks for a new one, and both switches stay off until that answers.
 fn delta($s,$change)
+  $heard=false
   for $name in ["panel","topbar"]
     if contains($change.removed ?? [],$name) then
-      $s[$name]=nil;$s.panel_error=nil
+      $s[$name]=nil;$heard=true
     end
     for $row in $change.scenes ?? []
       if $row.name!=$name then continue end
@@ -44,10 +47,11 @@ fn delta($s,$change)
       if len($fields)>0 then
         $s[$name]=$s[$name] ?? {}
         for $field in $fields $s[$name][$field]=$row[$field] end
-        $s.panel_error=nil
+        $heard=true
       end
     end
   end
+  if $heard and ($s.panel_error ?? nil)!=nil then $s=hint($s) end
   return $s
 end
 fn hint($s)
