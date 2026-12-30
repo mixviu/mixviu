@@ -30,30 +30,35 @@ pub(in crate::jmap) async fn people(
         .ok_or(Refusal::Recipient)?;
     let mut own = std::collections::HashSet::from([primary.email.to_ascii_lowercase()]);
     let conn = db.conn.clone();
-    let mut hidden = tokio::task::spawn_blocking(move || -> Result<_> {
+    let (local_hidden, mut hidden) = tokio::task::spawn_blocking(move || -> Result<_> {
         let conn = conn
             .lock()
             .map_err(|_| anyhow!("account DB lock poisoned"))?;
-        Ok(conn
-            .prepare_cached(
-                "SELECT email FROM accounts WHERE NOT chat
-                 UNION SELECT address FROM chat_people WHERE last_answer='unavailable'",
-            )?
-            .query_map([], |row| Ok(row.get::<_, String>(0)?.to_lowercase()))?
-            .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?)
+        let mut local = std::collections::HashSet::new();
+        let mut remote = std::collections::HashSet::new();
+        let mut stmt = conn.prepare_cached(
+            "SELECT email,1 FROM accounts WHERE NOT chat
+             UNION ALL SELECT address,0 FROM chat_people WHERE last_answer='unavailable'",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let set = if row.get::<_, bool>(1)? { &mut local } else { &mut remote };
+            set.insert(row.get::<_, String>(0)?.to_lowercase());
+        }
+        Ok((local, remote))
     })
     .await??;
+    hidden.extend(local_hidden.iter().cloned());
     use crate::props::aliases;
     let aliases_store = aliases.store();
-    let has_hidden_mailboxes = !hidden.is_empty();
     for record in aliases_store.list(&aliases::namespace_name()).await?.value {
         let address = aliases::canon(&record.key.key);
         if aliases::sender_authorized(aliases, &address, &primary.email).await {
             own.insert(address.clone());
         }
-        if has_hidden_mailboxes
+        if !local_hidden.is_empty()
             && let Some(target) = aliases::chat_target(aliases_store.as_ref(), &address).await?
-            && hidden.contains(&target.to_lowercase())
+            && local_hidden.contains(&target.to_lowercase())
             && person(db, aliases, &address)
                 .await?
                 .is_some_and(|p| p.mailbox.access == ChatAccess::Off)

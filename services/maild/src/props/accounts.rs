@@ -335,6 +335,7 @@ impl SqliteTableMapping for AccountsMapping {
                 ));
             }
         };
+        // AccountGuardStore carries an omitted chat setting over from the existing record.
         let chat = match obj.get("chat") {
             None => true,
             Some(PropValue::Bool(enabled)) => *enabled,

@@ -507,7 +507,7 @@ pub async fn api(
         .using
         .iter()
         .any(|cap| cap == CAPABILITY_MIME_LIMITS);
-    let using_chat = account.chat && request.using.iter().any(|cap| cap == chat::PROPERTY);
+    let using_chat = request.using.iter().any(|cap| cap == chat::PROPERTY);
     let return_created_ids = request.created_ids.is_some();
     let mut created_ids = request.created_ids.clone().unwrap_or_default();
 
@@ -529,7 +529,7 @@ pub async fn api(
             continue;
         }
 
-        let result = match chat_capability(method, &resolved_args, using_chat) {
+        let result = match chat_capability(method, &resolved_args, account.chat, using_chat) {
             Ok(()) => {
                 mutation::call(&state, account_id, method, resolved_args, &mut created_ids).await
             }
@@ -634,8 +634,9 @@ fn chat_capability(
     method: &str,
     args: &serde_json::Value,
     enabled: bool,
+    requested: bool,
 ) -> Result<(), JmapMethodError> {
-    if enabled {
+    if enabled && requested {
         return Ok(());
     }
     if method.starts_with("Chat/") {
@@ -654,7 +655,11 @@ fn chat_capability(
     if argument && matches!(method, "Email/query" | "Mailbox/get" | "Email/set") {
         return Err(JmapMethodError {
             error_type: "invalidArguments".into(),
-            description: Some("Include the chat capability in using.".into()),
+            description: Some(if enabled {
+                "Include the chat capability in using."
+            } else {
+                "Chat is turned off for this mailbox."
+            }.into()),
         });
     }
     Ok(())
