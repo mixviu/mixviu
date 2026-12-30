@@ -2265,11 +2265,22 @@ fn launch_token_routes_as_a_window_intent_and_requires_panel_identity() {
         ("generation", Value::Null),
         ("seat", json!("human")),
         ("sender", json!("shell")),
-        ("acquire", json!(true)),
+        ("acquire", json!(false)),
+        ("release_serial", json!(-1)),
+        ("release_serial", json!(1_u64 << 32)),
     ] {
         let mut bad = args.clone();
         bad[field] = value;
         let reply = refused_body(classify(verb, &bad, false).unwrap_err());
         assert_eq!(reply["field"], field, "{bad}: {reply}");
     }
+    let mut release = args.clone();
+    release["release_serial"] = json!(u32::MAX);
+    let Ok(Request::Panel(panel)) = classify(verb, &release, false) else {
+        panic!("a launch that names its press did not route");
+    };
+    assert_eq!(panel.release_serial, Some(u32::MAX));
+    // No other panel command takes it.
+    release["mode"] = json!("docked");
+    assert!(classify("comp.panel.mode", &release, false).is_err());
 }

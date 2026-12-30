@@ -85,8 +85,10 @@ pub fn request(lp: &mut Loop, request: &PanelRequest) -> ControlReply {
         }
         return match lp.state.mint_launch_token(owner) {
             Some(token) => {
-                // In one step with the mint, so no newer press can come between.
-                if request.acquire == Some(false)
+                // In one step with the mint, and only for the press that asked:
+                // a newer one may have opened a page that needs the keyboard.
+                if let Some(serial) = request.release_serial
+                    && lp.state.hover.newest_press(serial.into())
                     && let Some(id) = id
                 {
                     give_keyboard_back(lp, &key, id);

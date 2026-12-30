@@ -707,9 +707,10 @@ Wayland client. Each press can mint one token while the session is unlocked.
 The behaviour forwards the token to `apps.launch` and still launches if the
 request is refused. Scene-menu selections use a separate layer and launch
 without token-based focus. A click gives a bar the keyboard, so the host adds
-`acquire: false`: the mint then gives it back, as `comp.panel.focus` does. It
-leaves that out while a page is open on the edge: a page gives the keyboard
-back when it closes.
+`release_serial`, the Wayland serial of that press: if it is still the newest
+press, the mint gives the keyboard back, as `comp.panel.focus` does. The host
+leaves it out while a page is open on the edge: a page gives the keyboard back
+when it closes.
 
 The compositor's `comp.panel.focus {output, edge, surface, generation?, acquire}`
 is a one-shot keyboard request (`acquire: true`) or release (`false`). It does

@@ -121,6 +121,9 @@ pub struct PanelRequest {
     /// report from another generation is a new Bus incarnation of the
     /// holder, whose predecessor's explicit holds must not survive.
     pub generation: Option<u64>,
+    /// `comp.launch.token` only: the press that asked for the launch. If it is
+    /// still the newest one, the mint gives the panel's keyboard back.
+    pub release_serial: Option<u32>,
     /// The broker-stamped sender (the registered service, or empty for an
     /// anonymous caller). Set by the dispatch boundary, never by the body.
     #[serde(skip)]
@@ -133,8 +136,13 @@ pub struct PanelRequest {
 impl PanelRequest {
     /// Refusals name the offending argument, like the window/input commands.
     pub fn parse(command_name: &str, args: &Value) -> Result<Self, ControlReply> {
-        // `acquire: false` also gives the keyboard back, as in comp.panel.focus.
-        const LAUNCH_ARGS: &[&str] = &["output", "edge", "surface", "generation", "acquire"];
+        const LAUNCH_ARGS: &[&str] = &[
+            "output",
+            "edge",
+            "surface",
+            "generation",
+            "release_serial",
+        ];
         let launch = command_name == "comp.launch.token";
         let allowed = if launch { LAUNCH_ARGS } else { PANEL_ARGS };
         let invalid = |field: &str| {
@@ -161,7 +169,7 @@ impl PanelRequest {
         }
         // A missing required field or a wrong JSON type names that field too.
         type Check = (&'static str, bool, fn(&Value) -> bool);
-        let typed: [Check; 8] = [
+        let typed: [Check; 9] = [
             ("seat", false, Value::is_string),
             ("output", true, Value::is_string),
             ("edge", true, Value::is_string),
@@ -170,6 +178,9 @@ impl PanelRequest {
             ("acquire", false, Value::is_boolean),
             ("mode", false, Value::is_string),
             ("generation", launch, Value::is_u64),
+            ("release_serial", false, |value| {
+                value.as_u64().is_some_and(|n| u32::try_from(n).is_ok())
+            }),
         ];
         for (name, required, ok) in typed {
             let valid = object
@@ -213,11 +224,7 @@ impl PanelRequest {
             ),
             (
                 "acquire",
-                if launch {
-                    request.acquire != Some(true)
-                } else {
-                    request.acquire.is_some() == (hold || request.keyboard)
-                },
+                request.acquire.is_some() == (hold || request.keyboard),
             ),
             (
                 "mode",

@@ -122,6 +122,13 @@ impl Hover {
         Some(press.serial)
     }
 
+    /// Whether this press is the newest one, on any client.
+    pub fn newest_press(&self, serial: Serial) -> bool {
+        self.last_press
+            .as_ref()
+            .is_some_and(|press| press.live && press.serial == serial)
+    }
+
     pub(crate) fn prune(&mut self, display: &DisplayHandle) {
         // Expire short-lived map authority while keeping the newest recipient
         // available to decide a pending launch grant.
@@ -260,6 +267,7 @@ fn launch_press_mints_once_and_outlives_map_prune_until_lock() {
     assert_eq!(hover.take_launch_press(&owner), None);
     hover.forwarding = Some(Forwarding::Key(KeyState::Pressed, next));
     hover.delivered(true, owner.clone(), None);
+    assert!(hover.newest_press(next) && !hover.newest_press(serial));
     assert_eq!(hover.take_launch_press(&owner), Some(next));
     hover.last_press.as_mut().unwrap().at -= MAP_PRESS_AGE + Duration::from_nanos(1);
     hover.prune(&display.handle());

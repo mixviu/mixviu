@@ -896,7 +896,7 @@ enum Outgoing {
         String,
         Value,
         &'static str,
-        Option<(String, String)>,
+        Option<PressedEdge>,
     ),
     Register(String, String),
     #[cfg(test)]
@@ -904,6 +904,9 @@ enum Outgoing {
     Presented(String, String, u64),
     Frame(String, u32),
 }
+
+/// Output and edge of a scene input, and the serial of the press behind it.
+type PressedEdge = (String, String, Option<u32>);
 
 // Classify at the event's egui pass, before the Bus task drains the channel.
 fn scene_input(
@@ -924,7 +927,10 @@ fn scene_input(
         command.into(),
         body,
         input,
-        panel.map(|(output, edge)| (output.into(), edge.into())),
+        panel.map(|(output, edge)| {
+            let serial = toolkit::layer::press_serial(ctx);
+            (output.into(), edge.into(), serial)
+        }),
     )
 }
 
@@ -1976,18 +1982,18 @@ fn panel_identity(output: &str, edge: &str, generation: u64) -> Value {
 const LAUNCH_EVENT_AGE: Duration = Duration::from_secs(3);
 
 #[derive(Default)]
-struct LaunchEvents(BTreeMap<String, (Instant, String, String)>);
+struct LaunchEvents(BTreeMap<String, (Instant, PressedEdge)>);
 
 fn launch_refused(error: &str, hint: &str) -> (u8, Value) {
     (10, json!({"error_code":error,"hint":hint}))
 }
 
 impl LaunchEvents {
-    fn note(&mut self, citizen: &str, input: &str, panel: Option<(String, String)>, now: Instant) {
-        if let Some((output, edge)) = panel.filter(|_| input == "physical") {
+    fn note(&mut self, citizen: &str, input: &str, panel: Option<PressedEdge>, now: Instant) {
+        if let Some(panel) = panel.filter(|_| input == "physical") {
             self.0
-                .retain(|_, (at, _, _)| now.duration_since(*at) <= LAUNCH_EVENT_AGE);
-            self.0.insert(citizen.into(), (now, output, edge));
+                .retain(|_, (at, _)| now.duration_since(*at) <= LAUNCH_EVENT_AGE);
+            self.0.insert(citizen.into(), (now, panel));
         } else {
             self.0.remove(citizen);
         }
@@ -2011,17 +2017,21 @@ impl LaunchEvents {
                 "Send an empty object. The host supplies the panel identity.",
             ));
         }
-        let (_, output, edge) = self
+        let (_, (output, edge, serial)) = self
             .0
             .remove(&command.from)
-            .filter(|(at, _, _)| now.duration_since(*at) <= LAUNCH_EVENT_AGE)
+            .filter(|(at, _)| now.duration_since(*at) <= LAUNCH_EVENT_AGE)
             .ok_or_else(|| {
                 launch_refused(
                     "NO_LAUNCH_EVENT",
                     "Ask once within three seconds of a physical edge event for this scene.",
                 )
             })?;
-        Ok(panel_identity(&output, &edge, command.generation))
+        let mut request = panel_identity(&output, &edge, command.generation);
+        if let Some(serial) = serial {
+            request["release_serial"] = json!(serial);
+        }
+        Ok(request)
     }
 }
 
@@ -2038,7 +2048,7 @@ fn launch_token_requires_an_unused_local_physical_edge_event_for_the_citizen() {
         body: "{}".into(),
         headers: BTreeMap::from([("broker_origin".into(), "local".into())]),
     };
-    let panel = || Some(("DP-1".into(), "top".into()));
+    let panel = || Some(("DP-1".into(), "top".into(), Some(5)));
     assert!(events.take(&request, &request.args, now).is_err());
     events.note("scene-topbar", "physical", panel(), now);
     request.from = "scene-launcher".into();
@@ -2056,7 +2066,7 @@ fn launch_token_requires_an_unused_local_physical_edge_event_for_the_citizen() {
         events
             .take(&request, &request.args, now + LAUNCH_EVENT_AGE)
             .unwrap(),
-        json!({"output":"DP-1","edge":"top","surface":"viu-panel-top","generation":7})
+        json!({"output":"DP-1","edge":"top","surface":"viu-panel-top","generation":7,"release_serial":5})
     );
     assert!(
         events
@@ -3082,8 +3092,10 @@ async fn worker_connected(
                                     // The click gave the edge the keyboard. An open page gives it
                                     // back when it closes; a bar never closes, and the launch
                                     // would wait behind it.
-                                    if !page_open(&state, &request) {
-                                        request["acquire"] = json!(false);
+                                    if page_open(&state, &request)
+                                        && let Some(request) = request.as_object_mut()
+                                    {
+                                        request.remove("release_serial");
                                     }
                                     request_launch_token(&client, &comp, request).await
                                 }
@@ -4427,7 +4439,7 @@ mod idle_tests {
             "settings".into(),
             json!({}),
             "physical",
-            Some(("example".into(), "top".into())),
+            Some(("example".into(), "top".into(), Some(5))),
         ))
         .unwrap();
         while idle_bus::ready("the click", events.recv())
@@ -4458,7 +4470,7 @@ mod idle_tests {
         let mut wanted = panel_identity("example", "top", 1);
         // An open page keeps the keyboard until it closes.
         assert_eq!(launch_from_top(Some("calendar"), false).await, wanted);
-        wanted["acquire"] = json!(false);
+        wanted["release_serial"] = json!(5);
         assert_eq!(launch_from_top(None, false).await, wanted);
         assert_eq!(launch_from_top(None, true).await, wanted);
     }

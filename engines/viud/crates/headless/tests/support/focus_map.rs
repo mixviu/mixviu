@@ -621,7 +621,17 @@ map_test!(placement_focus_40_bar_gives_back, {
         f.focus("a", true);
         f.bottom_press();
         assert_eq!(f.a.state.keyboard_focus.as_ref(), Some(&layer));
-        let reply = reporter.call("comp.launch.token", "bottom", json!({"acquire":false}), 0);
+        let serial = f.a.state.last_press.as_ref().expect("the bar's press").0;
+        // A newer press on the bar keeps the keyboard from an older launch.
+        f.bottom_press();
+        let old = json!({"release_serial":serial});
+        reporter.call("comp.launch.token", "bottom", old, 0);
+        f.pump_for(50);
+        assert_eq!(f.a.state.keyboard_focus.as_ref(), Some(&layer));
+        f.bottom_press();
+        let serial = f.a.state.last_press.as_ref().expect("the bar's press").0;
+        let own = json!({"release_serial":serial});
+        let reply = reporter.call("comp.launch.token", "bottom", own, 0);
         let token = reply["token"].as_str().unwrap().to_owned();
         f.pump_for(50);
         f.assert_focus("a");
