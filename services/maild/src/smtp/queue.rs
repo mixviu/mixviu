@@ -327,7 +327,7 @@ pub(crate) async fn enqueue_transaction<T: Send + 'static>(
         let mut conn = conn
             .lock()
             .map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let (result, queued) = insert(&tx)?;
         tx.commit()?;
         if queued {
@@ -347,7 +347,6 @@ pub(crate) fn enqueue_entry(
     local: Option<(i32, &str)>,
     error: Option<&str>,
 ) -> Result<i64> {
-    let to_addrs_json = serde_json::to_string(to_addrs)?;
     let blob_hash_hex = mds::blob::hex(&blob_hash);
     let retired_path: Option<String> = tx.query_row(
             "SELECT cas_path FROM smtp_cancel_payload WHERE blob_hash=?1 AND cas_path IS NOT NULL ORDER BY audit_id DESC LIMIT 1",
@@ -356,6 +355,108 @@ pub(crate) fn enqueue_entry(
         retired_path.is_none_or(|p| std::path::Path::new(&p).is_file()),
         "payload cancelled before enqueue; store it again"
     );
+    insert_entry(
+        tx,
+        from_addr,
+        to_addrs,
+        Some(&blob_hash_hex),
+        submission,
+        local,
+        error,
+    )
+}
+
+pub(crate) fn enqueue_scheduled(
+    tx: &rusqlite::Transaction<'_>,
+    from: &str,
+    recipients: &[String],
+    submission: Uuid,
+    local: Option<(i32, &str)>,
+) -> Result<i64> {
+    let id = insert_entry(tx, from, recipients, None, Some(submission), local, None)?;
+    tx.execute(
+        "INSERT INTO scheduled_queue_links(queue_id,payload_id) VALUES(?1,?2)",
+        params![id, submission.to_string()],
+    )?;
+    Ok(id)
+}
+
+pub(crate) async fn scheduled_payload(
+    db: &Db,
+    queue_id: i64,
+    authserv_id: &str,
+) -> Result<Option<Vec<u8>>> {
+    let conn = db.conn.clone();
+    let authserv_id = authserv_id.to_owned();
+    tokio::task::spawn_blocking(move || -> Result<_> {
+        let payload = {
+            let conn = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+            conn.query_row(
+                "SELECT p.data,p.owner_account_id IS NOT NULL
+                 FROM scheduled_queue_links l JOIN scheduled_queue_payloads p ON p.id=l.payload_id
+                 WHERE l.queue_id=?1",
+                [queue_id],
+                |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, bool>(1)?)),
+            )
+            .optional()?
+        };
+        Ok(payload.map(|(bytes, original)| {
+            if original {
+                // Sent and delivery share one snapshot. Strip delivery-only
+                // headers on this copy, after releasing the database lock.
+                let (clean, _) = super::headers::strip_own_results(&bytes, &authserv_id);
+                crate::sieve::delivery::strip_headers(&clean, |name| {
+                    name.eq_ignore_ascii_case("Bcc") || name.eq_ignore_ascii_case("Resent-Bcc")
+                })
+            } else {
+                bytes
+            }
+        }))
+    })
+    .await?
+}
+
+pub(crate) async fn enqueue_scheduled_redirect(
+    db: &Db,
+    source: i64,
+    key: Uuid,
+    from: &str,
+    to: &str,
+    bytes: Vec<u8>,
+) -> Result<()> {
+    let from = from.to_owned();
+    let to = [to.to_owned()];
+    enqueue_transaction(db, move |tx| {
+        // Keep this deduplication key while the source can retry, even if
+        // the redirected queue entry was already retired or canceled.
+        if tx.execute(
+            "INSERT INTO scheduled_queue_payloads(id,data,source_queue_id) VALUES(?1,?2,?3)
+             ON CONFLICT(id) DO NOTHING",
+            params![key.to_string(), bytes, source],
+        )? == 0
+        {
+            return Ok(((), false));
+        }
+        let id = insert_entry(tx, &from, &to, None, None, None, None)?;
+        tx.execute(
+            "INSERT INTO scheduled_queue_links(queue_id,payload_id) VALUES(?1,?2)",
+            params![id, key.to_string()],
+        )?;
+        Ok(((), true))
+    })
+    .await
+}
+
+fn insert_entry(
+    tx: &rusqlite::Transaction<'_>,
+    from_addr: &str,
+    to_addrs: &[String],
+    blob_hash_hex: Option<&str>,
+    submission: Option<Uuid>,
+    local: Option<(i32, &str)>,
+    error: Option<&str>,
+) -> Result<i64> {
+    let to_addrs_json = serde_json::to_string(to_addrs)?;
     tx.execute(
             "INSERT INTO smtp_queue (from_addr,to_addrs,blob_hash,local_account_id,next_retry,last_error,attempts) VALUES (?1,?2,?3,?4,CASE WHEN ?5 IS NULL THEN datetime('now') ELSE datetime('now','+1 minute') END,?5,CASE WHEN ?5 IS NULL THEN 0 ELSE 1 END)",
             params![from_addr, to_addrs_json, blob_hash_hex,local.as_ref().map(|l| l.0),error],
@@ -672,20 +773,33 @@ pub(crate) async fn deliver_local(
     from: &str,
     to: &str,
 ) -> Result<&'static str> {
-    use mds::{Mds, Tags};
+    use mds::Mds;
     let account = crate::db::account::get_by_id(&db.conn, account_id)
         .await?
         .ok_or_else(|| anyhow::anyhow!("recipient {account_id} no longer exists"))?;
     let ms = store.clone();
     let data = tokio::task::spawn_blocking(move || ms.mds().get_blob(&blob_hash)).await??;
-    let data = crate::sieve::delivery::stamp_spam(&data, "UNKNOWN", 0.0);
+    deliver_local_bytes(db, store, &account, &data, from, to, None).await
+}
+
+pub(crate) async fn deliver_local_bytes(
+    db: &Db,
+    store: &Arc<crate::mailstore::SqliteMailStore>,
+    account: &crate::db::account::Account,
+    data: &[u8],
+    from: &str,
+    to: &str,
+    attempt: Option<crate::sieve::delivery::ScheduledAttempt>,
+) -> Result<&'static str> {
+    use mds::Tags;
+    let data = crate::sieve::delivery::stamp_spam(data, "UNKNOWN", 0.0);
     let target =
-        super::inbound::local_filter_target(db, store, account_id, from, to, &data).await?;
-    crate::sieve::delivery::deliver(
+        super::inbound::local_filter_target(db, store, account.id, from, to, &data).await?;
+    crate::sieve::delivery::deliver_with_key(
         db,
         store,
         crate::sieve::delivery::Delivery {
-            account: &account,
+            account,
             from,
             to,
             data: &data,
@@ -697,6 +811,7 @@ pub(crate) async fn deliver_local(
             smtp_reject: false,
             routing: None,
         },
+        attempt,
     )
     .await?;
     Ok(LOCAL_DELIVERED_REPLY)
@@ -728,7 +843,22 @@ pub async fn sweep_receipts(conn: &Arc<Mutex<Connection>>, days: u32) -> Result<
         if days > 0 {
             let cutoff = format!("-{days} days");
             removed += tx.execute("DELETE FROM smtp_delivery WHERE status IN ('delivered','bounced') AND updated_at < datetime('now',?1) AND NOT EXISTS(SELECT 1 FROM smtp_queue q WHERE q.id=smtp_delivery.queue_id) AND NOT EXISTS(SELECT 1 FROM smtp_delivery sibling WHERE sibling.submission_id=smtp_delivery.submission_id AND (sibling.status IN ('queued','deferred') OR sibling.updated_at >= datetime('now',?1)))",[&cutoff])?;
-            let expired = tx.prepare("SELECT id,account_id FROM email_submissions WHERE created_at < datetime('now',?1) AND undo_status='final' AND NOT EXISTS(SELECT 1 FROM smtp_delivery d WHERE d.submission_id=email_submissions.id) AND NOT EXISTS(SELECT 1 FROM smtp_queue q WHERE q.id=email_submissions.queue_id)")?
+            removed += tx.execute(
+                "DELETE FROM scheduled_submission_history WHERE at_ms < unixepoch('now',?1)*1000
+                 AND NOT EXISTS(SELECT 1 FROM scheduled_submissions h
+                     WHERE h.id=scheduled_submission_history.id AND h.phase='held')",
+                [&cutoff],
+            )?;
+            let expired = tx.prepare(
+                "SELECT s.id,s.account_id FROM email_submissions s
+                 LEFT JOIN scheduled_submissions h USING(id)
+                 WHERE s.created_at < datetime('now',?1)
+                   AND (s.undo_status='final' OR (s.undo_status='canceled' AND h.phase='stopped'))
+                   AND COALESCE(h.filing_pending,0)=0
+                   AND NOT EXISTS(SELECT 1 FROM smtp_delivery d WHERE d.submission_id=s.id)
+                   AND NOT EXISTS(SELECT 1 FROM smtp_queue q WHERE q.id=s.queue_id)
+                   AND NOT EXISTS(SELECT 1 FROM scheduled_submission_history a WHERE a.id=s.id)",
+            )?
                 .query_map([&cutoff], |row| Ok((row.get::<_,String>(0)?,row.get::<_,i32>(1)?)))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             for (id,account) in expired {
@@ -744,6 +874,120 @@ pub async fn sweep_receipts(conn: &Arc<Mutex<Connection>>, days: u32) -> Result<
 #[cfg(test)]
 mod cleanup_regressions {
     use super::*;
+
+    #[tokio::test]
+    async fn receipt_sweep_expires_scheduled_history_and_terminal_stops() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Db::connect(":memory:", dir.path().to_str().unwrap()).await?;
+        db.migrate().await?;
+        let stopped = "00000000-0000-0000-0000-000000000001";
+        let filing = "00000000-0000-0000-0000-000000000002";
+        let recent = "00000000-0000-0000-0000-000000000003";
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO accounts(id,email,password) VALUES(1,'alice@example.com','x')",
+                [],
+            )?;
+            for (id, status, phase, pending) in [
+                (stopped, "canceled", "stopped", 0),
+                (filing, "final", "released", 1),
+                (recent, "canceled", "stopped", 0),
+            ] {
+                conn.execute(
+                    "INSERT INTO email_submissions(id,account_id,email_id,envelope_from,undo_status,created_at)
+                     VALUES(?1,1,'draft','alice@example.com',?2,'2000-01-01')",
+                    params![id,status],
+                )?;
+                conn.execute(
+                    "INSERT INTO scheduled_submissions(id,account_id,due_ms,filing,parameters,thread_id,phase,filing_pending)
+                     VALUES(?1,1,1,'','{}','',?2,?3)",
+                    params![id,phase,pending],
+                )?;
+            }
+            conn.execute(
+                "INSERT INTO scheduled_submission_history(id,action,at_ms,due_ms)
+                 VALUES(?1,'stopped',0,1),('orphan','stopped',0,1),(?2,'stopped',unixepoch()*1000,1)",
+                params![stopped,recent],
+            )?;
+        }
+        assert_eq!(sweep_receipts(&db.conn, 0).await?, 0);
+        assert_eq!(sweep_receipts(&db.conn, 7).await?, 3);
+        let conn = db.conn.lock().unwrap();
+        let ids = conn
+            .prepare("SELECT id FROM email_submissions ORDER BY id")?
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        assert_eq!(ids, [filing, recent]);
+        assert_eq!(
+            conn.query_row("SELECT id FROM scheduled_submission_history", [], |r| {
+                r.get::<_, String>(0)
+            })?,
+            recent
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn scheduled_redirect_payload_retires_after_both_queue_entries() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Db::connect(":memory:", dir.path().to_str().unwrap()).await?;
+        db.migrate().await?;
+
+        for source_first in [false, true] {
+            let recipients = ["local@example.net".to_owned()];
+            let source = enqueue(&db, "", &recipients, BlobHash([1; 32])).await?;
+            let key = Uuid::new_v4();
+            let enqueue_redirect = || {
+                enqueue_scheduled_redirect(
+                    &db,
+                    source,
+                    key,
+                    "",
+                    "remote@example.net",
+                    b"body".to_vec(),
+                )
+            };
+            enqueue_redirect().await?;
+            let child: i64 = db.conn.lock().unwrap().query_row(
+                "SELECT queue_id FROM scheduled_queue_links WHERE payload_id=?1",
+                [key.to_string()],
+                |row| row.get(0),
+            )?;
+            if source_first {
+                mark_delivered(&db.conn, source).await?;
+                assert!(
+                    scheduled_payload(&db, child, "example.net")
+                        .await?
+                        .is_some()
+                );
+                mark_delivered(&db.conn, child).await?;
+            } else {
+                mark_delivered(&db.conn, child).await?;
+                assert_eq!(
+                    db.conn.lock().unwrap().query_row(
+                        "SELECT source_queue_id FROM scheduled_queue_payloads WHERE id=?1",
+                        [key.to_string()],
+                        |row| row.get::<_, i64>(0),
+                    )?,
+                    source
+                );
+                enqueue_redirect().await?;
+                assert_eq!(list(&db.conn, 10).await?.len(), 1, "redirect replayed");
+                mark_delivered(&db.conn, source).await?;
+            }
+            assert_eq!(
+                db.conn.lock().unwrap().query_row(
+                    "SELECT count(*) FROM scheduled_queue_payloads WHERE id=?1",
+                    [key.to_string()],
+                    |row| row.get::<_, i64>(0),
+                )?,
+                0
+            );
+        }
+        Ok(())
+    }
+
     #[tokio::test]
     async fn cleanup_batches_rotate_past_poison_backlog() -> Result<()> {
         use mds::Mds;
@@ -900,6 +1144,17 @@ pub(crate) struct NdrIntent {
     pub from: String,
     pub recipient: String,
     pub error: String,
+}
+
+impl NdrIntent {
+    pub(crate) fn recipients(&self) -> &[String] {
+        // An empty recipient identifies a refusal of the whole submission.
+        if self.recipient.is_empty() {
+            &[]
+        } else {
+            std::slice::from_ref(&self.recipient)
+        }
+    }
 }
 
 /// Terminal result and notification ownership commit together, before any NDR

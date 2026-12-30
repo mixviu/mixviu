@@ -259,6 +259,22 @@ fn session_document(
     base_url: &str,
     may_send_chat: bool,
 ) -> Session {
+    session_document_at(
+        account_id,
+        username,
+        base_url,
+        may_send_chat,
+        datetime::Utc::now().timestamp(),
+    )
+}
+
+fn session_document_at(
+    account_id: i32,
+    username: String,
+    base_url: &str,
+    may_send_chat: bool,
+    now: i64,
+) -> Session {
     let acct = account_id.to_string();
     let mut capabilities = HashMap::new();
     capabilities.insert(
@@ -296,8 +312,13 @@ fn session_document(
     account_caps.insert(
         CAPABILITY_SUBMISSION.into(),
         serde_json::json!({
-            "maxDelayedSend": 0,
-            "submissionExtensions": {},
+            "maxDelayedSend": submission::scheduled::MAX_DELAY,
+            "submissionExtensions": {"FUTURERELEASE": [
+                submission::scheduled::MAX_DELAY.to_string(),
+                submission::scheduled::utc_date(
+                    (now + submission::scheduled::MAX_DELAY).div_euclid(86_400) * 86_400_000
+                ),
+            ]},
         }),
     );
     account_caps.insert(
@@ -361,6 +382,37 @@ fn session_document(
         ),
         state: state_val,
     }
+}
+
+#[cfg(test)]
+#[test]
+fn future_release_session_state_is_stable_within_utc_day() {
+    let now = 1_800_000_001;
+    let first = session_document_at(
+        1,
+        "alice@example.com".into(),
+        "https://example.com",
+        false,
+        now,
+    );
+    let second = session_document_at(
+        1,
+        "alice@example.com".into(),
+        "https://example.com",
+        false,
+        now + 1,
+    );
+    assert_eq!(first.state, second.state);
+    let caps = &first.accounts["1"].account_capabilities[CAPABILITY_SUBMISSION];
+    let advertised = caps["submissionExtensions"]["FUTURERELEASE"][1]
+        .as_str()
+        .unwrap();
+    let limit = datetime::DateTime::parse_from_rfc3339(advertised)
+        .unwrap()
+        .timestamp();
+    assert_eq!(limit % 86_400, 0);
+    let actual = now + submission::scheduled::MAX_DELAY;
+    assert!(limit <= actual && actual - limit < 86_400);
 }
 
 fn session_state(
@@ -610,6 +662,7 @@ async fn dispatch(
         "Thread/changes" => thread::changes(db, account_id, args).await,
 
         "EmailSubmission/get" => submission::get(db, account_id, args).await,
+        "EmailSubmission/query" => submission::scheduled::query(db, account_id, args).await,
         "EmailSubmission/changes" => submission::changes(db, account_id, args).await,
 
         "Identity/get" => {

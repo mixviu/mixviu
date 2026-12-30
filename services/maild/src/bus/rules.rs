@@ -540,6 +540,8 @@ mod tests {
             conn: Arc::new(Mutex::new(conn)),
             migration: Arc::new(tokio::sync::Semaphore::new(1)),
             queue_wake: Default::default(),
+            scheduled_wake: Default::default(),
+            scheduled_max_size: 25 * 1024 * 1024,
             sieve_external_domains: Arc::new(Vec::new()),
             sieve_vacation_external: true,
             sieve_hostname: Arc::new("localhost".into()),
