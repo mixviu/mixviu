@@ -1,0 +1,20 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Run only on a CBC worker, from the repository root.
+$mix = realpath("/proc/self/exe")
+$dir = dirname(realpath($0))
+run_argv_must(["sudo", "-n", "--", $mix, $dir .. "/neighbour_file_test.mix", "write"], {stdout:"inherit", stderr:"inherit"})
+run_argv_must(["cargo", "build", "--locked", "-p", "noded"], {stdout:"inherit", stderr:"inherit", timeout:1800})
+$noded = realpath("target/debug/noded")
+run_argv_must(["sudo", "-n", "--", $mix, $dir .. "/neighbour_review_test.mix", $noded],
+  {stdout:"inherit", stderr:"inherit"})
+$build = run_argv_must(["cargo", "test", "--locked", "-p", "maild", "--lib", "--no-run", "--message-format=json"],
+  {stderr:"inherit", timeout:1800, max_output:32000000})
+for $line in lines($build)
+  $artifact = json_parse($line)
+  if $artifact.reason == "compiler-artifact" and $artifact.executable != nil and $artifact.target.name == "maild" then
+    $r = run_argv(["sudo", "-n", "--", $mix, $dir .. "/neighbour_test.mix", $noded, realpath($artifact.executable)],
+      {stdout:"inherit", stderr:"inherit", timeout:480})
+    exit($r.exit_code)
+  end
+end
+raise("BUILD", "Cargo did not report the maild test binary")
