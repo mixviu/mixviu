@@ -73,8 +73,11 @@ on workshop.actions
   $out=handle($state,$event);$state=$out.state;$state=changed_workshop($state,["busy"])
   if not $out.deferred then reply($out.rc,$counter.wire($out.body)) end
 end
+-- Quit is answered before the model that closes the window goes out.
 on workshop.execute
-  $out=handle($state,$event);$state=$out.state;$state=changed_workshop($state)
+  $out=handle($state,$event);$state=$out.state
+  if $state.quitting and not $out.deferred then reply($out.rc,$counter.wire($out.body));$state=changed_workshop($state);return end
+  $state=changed_workshop($state)
   if not $out.deferred then reply($out.rc,$counter.wire($out.body)) end
 end
 on workshop.theme
@@ -94,8 +97,9 @@ on workshop.refresh
   if not $out.deferred then reply($out.rc,$counter.wire($out.body)) end
 end
 on workshop.quit
-  $out=handle($state,$event);$state=$out.state;$state=changed_workshop($state,["quitting"])
+  $out=handle($state,$event);$state=$out.state
   if not $out.deferred then reply($out.rc,$counter.wire($out.body)) end
+  $state=changed_workshop($state,["quitting"])
 end
 on workshop.select
   $out=handle($state,$event);$state=$out.state;$state=changed_workshop($state,["selection","service","command","row_key","expanded"])
