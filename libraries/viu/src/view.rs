@@ -3,6 +3,7 @@
 //! leaves and legacy text/field/toggle use the shared widget dispatch.
 pub mod label;
 mod preparation;
+pub mod row;
 use crate::templates::{PreparedLists, children, rows, text};
 use crate::widgets::{Intent, Widget, Widgets};
 use egui::emath::GuiRounding;
@@ -1845,7 +1846,8 @@ impl SceneView {
                                     .max_rect(egui::Rect::from_min_max(origin, origin))
                                     .sense(Sense::click()))
                             });
-                        let background = scene_paint(ui.ctx(),text(node,"background")).unwrap_or(Color32::TRANSPARENT);
+                        let colours = row::Colours::read(node, |role| scene_paint(ui.ctx(), role));
+                        let background = colours.normal.unwrap_or(Color32::TRANSPARENT);
                         let radial_shape = ui.painter().add(egui::Shape::Noop);
                         let frame_width = num(node,"width").or(num(node,"min_width")).or_else(|| (node.ports.get("fill")==Some(&Value::Bool(true)) || num(node,"grow").unwrap_or(0.)>0. || num(node,"shrink").unwrap_or(0.)>0. || num(node,"basis").unwrap_or(0.)>0.).then(||ui.available_width())).map(|width|constrained_width(node,width));
                         let bound_width=num(node,"width").or_else(||(node.ports.get("fill")==Some(&Value::Bool(true)) || num(node,"grow").unwrap_or(0.)>0. || num(node,"shrink").unwrap_or(0.)>0. || num(node,"basis").unwrap_or(0.)>0.).then(||ui.available_width().max(num(node,"min_width").unwrap_or(0.)))).map(|width|constrained_width(node,width));
@@ -2209,7 +2211,10 @@ impl SceneView {
                         if let Some(assignment)=assignment {
                             assignment.apply(&mut response.rect);
                         }
-                        if !node.ports.contains_key("background_radials") {let mut background_rect=response.rect;if let Some(a)=node.ports.get("background_inset").and_then(Value::as_array).filter(|a|a.len()==4){let v:Vec<f32>=a.iter().map(|v|bounded_layout(v.as_f64().unwrap_or(0.) as f32,1e6)).collect();background_rect.min+=egui::vec2(v[3],v[0]);background_rect.max-=egui::vec2(v[1],v[2]);background_rect.max=background_rect.max.max(background_rect.min);}ui.painter().set(radial_shape,egui::Shape::rect_filled(background_rect,num(node,"radius").unwrap_or(0.),background));}
+                        if !node.ports.contains_key("background_radials") {
+                            let rect = row::background_rect(node, response.rect);
+                            ui.painter().set(radial_shape, egui::Shape::rect_filled(rect, num(node,"radius").unwrap_or(0.), background));
+                        }
                         if let Some(radials)=node.ports.get("background_radials") { ui.painter().set(radial_shape,self.backdrops.shape(ui.ctx(),&key,response.rect,background,radials)); }
                         if is_list_row
                             || node.ports.contains_key("on_click")
@@ -2240,7 +2245,7 @@ impl SceneView {
                             }
                             if (hit.hovered() || has_row_button && hit.contains_pointer())
                                 && !ui.input(|i| i.pointer.any_down())
-                                && let Some(hover) = scene_paint(ui.ctx(),text(node,"hover")) {
+                                && let Some(hover) = colours.hover {
                                 ui.painter().set(radial_shape,egui::Shape::rect_filled(response.rect,num(node,"radius").unwrap_or(0.),hover));
                             }
                             let on_press = node.ports.get("activate_on_press") == Some(&Value::Bool(true));
@@ -4562,15 +4567,7 @@ fn num(node: &Node, port: &str) -> Option<f32> {
 /// The `color` port of a text or symbolic icon: hex, `panel.*` or `design.*`.
 /// `None` when it is missing or unknown, so the painter keeps its own ink.
 fn node_colour(ctx: &egui::Context, node: &Node) -> Option<Color32> {
-    let name = text(node, "color");
-    color(name).or_else(|| {
-        let role = if name.starts_with("panel.") {
-            name
-        } else {
-            name.strip_prefix("design.")?
-        };
-        crate::appearance::colour(ctx, role)
-    })
+    scene_paint(ctx, text(node, "color"))
 }
 fn color(s: &str) -> Option<Color32> {
     let s = s.strip_prefix('#')?;
@@ -5395,15 +5392,10 @@ fn paint_outline(ui: &egui::Ui, node: &Node, rect: egui::Rect) {
         }
     }
     if let Some(outline) = scene_paint(ui.ctx(), text(node, "outline")) {
-        toolkit::button::paint_outline(
-            ui.painter(),
-            rect.shrink(0.5),
-            num(node, "radius").unwrap_or_else(|| {
-                toolkit::chrome::Chrome::of(ui.ctx()).style.control_radius as f32
-            }),
-            num(node, "outline_offset").unwrap_or_default(),
-            egui::Stroke::new(num(node, "outline_width").unwrap_or(1.0), outline),
-        );
+        let radius = num(node, "radius").unwrap_or_else(|| {
+            toolkit::chrome::Chrome::of(ui.ctx()).style.control_radius as f32
+        });
+        row::outline(ui.painter(), node, rect.shrink(0.5), radius, outline);
     }
 }
 

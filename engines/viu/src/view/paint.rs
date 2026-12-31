@@ -427,18 +427,8 @@ pub(crate) fn paint(
         (|| {
             match node.family.as_str() {
                 "column" | "row" => {
-                    let selected = port_text(&node, "background") == "panel.selected";
-                    let normal = panel_colour(&scene.panel, port_text(&node, "background"));
-                    let hover = panel_colour(&scene.panel, port_text(&node, "hover")).or(normal);
-                    // Selected labels use their paired ink. A generic hover
-                    // surface must not replace that ink's contrasting fill.
-                    let hover = if normal == panel_colour(&scene.panel, "panel.selected")
-                        && hover == panel_colour(&scene.panel, "panel.hover")
-                    {
-                        panel_colour(&scene.panel, "panel.selected-hover")
-                    } else {
-                        hover
-                    };
+                    let viu::view::row::Colours { normal, hover, selected } =
+                        viu::view::row::Colours::panel(&node, |role| panel_colour(&scene.panel, role));
                     let radius = number(&node, "radius").unwrap_or(0.0);
                     let clickable = node.ports.contains_key("on_click")
                         || node.ports.contains_key("on_hover")
@@ -515,21 +505,7 @@ pub(crate) fn paint(
                         } else {
                             hover_surfaces.remove(&item.key);
                         }
-                        let mut background_rect = rect;
-                        if let Some(a) = node
-                            .ports
-                            .get("background_inset")
-                            .and_then(serde_json::Value::as_array)
-                            .filter(|a| a.len() == 4)
-                        {
-                            let v: Vec<f32> = a
-                                .iter()
-                                .map(|v| (v.as_f64().unwrap_or(0.).clamp(0., 1e6)) as f32)
-                                .collect();
-                            background_rect.min += egui::vec2(v[3], v[0]);
-                            background_rect.max -= egui::vec2(v[1], v[2]);
-                            background_rect.max = background_rect.max.max(background_rect.min);
-                        }
+                        let background_rect = viu::view::row::background_rect(&node, rect);
                         if let Some(fill) = fill {
                             painter.rect_filled(background_rect, radius, fill);
                         }
@@ -546,13 +522,7 @@ pub(crate) fn paint(
                             panel_colour(&scene.panel, port_text(&node, "outline"))
                         };
                         if let Some(border) = border {
-                            toolkit::button::paint_outline(
-                                &painter,
-                                background_rect,
-                                radius,
-                                number(&node, "outline_offset").unwrap_or_default(),
-                                Stroke::new(number(&node, "outline_width").unwrap_or(1.0), border),
-                            );
+                            viu::view::row::outline(&painter, &node, background_rect, radius, border);
                         }
                     }
                 }
