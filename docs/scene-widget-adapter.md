@@ -115,7 +115,8 @@ is lost, and one `on bus.overflow` says so where the loss was, with the count in
 `$event.args.dropped`. An app that follows changes reads its state again there.
 After a loss the queue takes nothing until it is half empty. A loss in the Bus
 client, which has a small queue of its own, can be told ahead of up to 32 older
-events.
+events. With `bus_metadata_v2` that client counts a run of lost events as one, so
+the count is then the least that was lost.
 Its own `bus.connected` and `bus.disconnected` are never lost.
 
 This adapter is isolated lab code. Existing viud, production/reference apps
