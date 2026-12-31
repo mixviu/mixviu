@@ -53,6 +53,10 @@
 
 - Shell command lines ignore an unquoted, unescaped `#` comment at the start of a word.
 
+- `print("x") |` with nothing behind it is an error, and the program may stand on
+  the next line. Mix threw the output away and exited 0, also when the program
+  followed on the next line. At the prompt, Mix now waits for that line.
+
 - A shell command line in `mix -c` goes on after a line that ends in `|`, `&&` or
   `||`, as in any shell. It was refused with "empty command segment" or "empty
   command in list".

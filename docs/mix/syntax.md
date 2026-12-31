@@ -140,7 +140,9 @@ print("x") | tr x y; print("z") -- `;` also ends the raw external pipeline tail
 
 There is no general “pipeline before `&&`/`||`” rule in executable Mix. After a
 Mix `|`, everything through newline, `;`, or end-of-input is the raw external
-command tail; an `&&`/`||` there belongs to that external shell. In the other
+command tail; an `&&`/`||` there belongs to that external shell. A line that
+ends in `|` goes on, so the command may begin on the next line. With no command
+at all it is an error, as the output would be lost. In the other
 direction, a Mix statement-chain operand may itself start a pipeline:
 
 ```mix

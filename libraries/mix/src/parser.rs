@@ -695,12 +695,26 @@ impl Parser {
     }
 
     /// Parse a single statement optionally followed by `| external_command`.
+    /// The command may stand on the next line, as the right side of `&&` may.
+    /// Without one the output would vanish, so that is an error.
     fn parse_pipeline(&mut self) -> MixResult<Stmt> {
         let stmt = self.parse_single_statement()?;
         let line = stmt.line;
         if matches!(self.peek(), Token::Pipe) {
+            let span = self.peek_span();
             self.advance(); // consume `|`
+            self.skip_newlines();
             let command = self.collect_external_command();
+            if command.is_empty() {
+                let msg = "nothing to pipe into after `|`: name a program, \
+                           as in `print(\"x\") | cat`"
+                    .to_string();
+                return Err(if self.is_at_end() {
+                    MixError::IncompleteInput { msg, span }
+                } else {
+                    MixError::ParseError { msg, span }
+                });
+            }
             Ok(Stmt::new(
                 StmtKind::PipeToExternal {
                     stmt: Box::new(stmt),
@@ -886,8 +900,14 @@ impl Parser {
             .map(|t| t.offset)
             .unwrap_or(self.source.len());
 
-        while !matches!(self.peek(), Token::Newline | Token::Semicolon | Token::Eof) {
-            self.advance();
+        loop {
+            while !matches!(self.peek(), Token::Newline | Token::Semicolon | Token::Eof) {
+                self.advance();
+            }
+            if !self.line_ends_in_open_pipe(start) {
+                break;
+            }
+            self.skip_newlines();
         }
 
         let end = self
@@ -904,6 +924,25 @@ impl Parser {
             .collect::<String>()
             .trim()
             .to_string()
+    }
+
+    /// Whether the external command that began at source offset `start` goes
+    /// on after the newline at the cursor: only white space or a `#` comment
+    /// follows its last `|`.
+    fn line_ends_in_open_pipe(&self, start: usize) -> bool {
+        let (Some(newline), Some(last)) = (
+            self.tokens.get(self.pos),
+            self.pos.checked_sub(1).and_then(|at| self.tokens.get(at)),
+        ) else {
+            return false;
+        };
+        if newline.token != Token::Newline || last.token != Token::Pipe || last.offset < start {
+            return false;
+        }
+        self.source
+            .get(last.offset + 1..newline.offset)
+            .and_then(|rest| rest.iter().find(|c| !c.is_whitespace()))
+            .is_none_or(|c| *c == '#')
     }
 
     fn parse_variable_stmt(&mut self) -> MixResult<StmtKind> {
