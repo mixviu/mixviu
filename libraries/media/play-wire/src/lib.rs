@@ -8,7 +8,7 @@ pub use memory::{Layout, PictureReader, PictureWriter, Position, SLOT_COUNT};
 use serde::{Deserialize, Serialize};
 use std::io::{self, BufRead, Write};
 
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 pub const MAX_COMMAND_BYTES: usize = 4096;
 /// Descriptor chosen by the caller unless it supplies --shm-fd.
 pub const SHM_FD: i32 = 3;
@@ -107,6 +107,9 @@ pub enum Event {
         version: u32,
         width: u32,
         height: u32,
+        display_width: u32,
+        display_height: u32,
+        rotation: u8,
         duration_ms: Option<u64>,
         fps: Option<f64>,
         has_sound: bool,
@@ -223,6 +226,9 @@ mod tests {
                 version: VERSION,
                 width: 640,
                 height: 480,
+                display_width: 854,
+                display_height: 480,
+                rotation: 1,
                 duration_ms: Some(2000),
                 fps: Some(30.0),
                 has_sound: true,

@@ -36,6 +36,7 @@ const DEFAULT_SLOT_WIDTH: u32 = 3840;
 const DEFAULT_SLOT_HEIGHT: u32 = 2160;
 const MAX_SLOT_WIDTH: u32 = 8192;
 const MAX_SLOT_HEIGHT: u32 = 4320;
+const MAX_DISPLAY_SIDE: u32 = 16_384;
 const DEFAULT_READY_TIMEOUT: Duration = Duration::from_secs(5);
 const STOP_GRACE: Duration = Duration::from_millis(300);
 
@@ -373,6 +374,9 @@ struct SessionState {
     duration_ms: Option<u64>,
     width: Option<u32>,
     height: Option<u32>,
+    display_width: Option<u32>,
+    display_height: Option<u32>,
+    rotation: u8,
     fps: Option<f64>,
     has_sound: bool,
     sound: Option<SoundStatus>,
@@ -398,6 +402,18 @@ struct SessionState {
 }
 
 impl SessionState {
+    fn shown_size(&self) -> (Option<u32>, Option<u32>) {
+        let Some((dw, dh)) = self
+            .display_width
+            .zip(self.display_height)
+            .or_else(|| self.width.zip(self.height))
+        else {
+            return (None, None);
+        };
+        let [w, h] = super::gpu::turned_size(dw, dh, self.rotation);
+        (Some(w), Some(h))
+    }
+
     fn current_position_ms(&self) -> u64 {
         let pos = self
             .reader
@@ -488,11 +504,16 @@ impl Session {
         muted: bool,
         hidden: bool,
         previous_frame: Option<Arc<DecodedFrame>>,
+        previous_display: Option<(u32, u32, u8)>,
         helper_override: Option<HelperSpec>,
         ready_timeout: Duration,
         wake: Option<crate::runtime::Wake>,
         repaint_ctx: Option<(egui::Context, egui::ViewportId)>,
     ) -> Arc<Self> {
+        let (display_width, display_height, rotation) = match previous_display {
+            Some((w, h, r)) => (Some(w), Some(h), r),
+            None => (None, None, 0),
+        };
         let session = Arc::new(Self {
             session_id: NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed),
             control_id,
@@ -504,6 +525,9 @@ impl Session {
                 hidden,
                 volume,
                 muted,
+                display_width,
+                display_height,
+                rotation,
                 frame: previous_frame,
                 wake,
                 repaint_ctx,
@@ -804,6 +828,9 @@ impl Session {
                             version,
                             width,
                             height,
+                            display_width,
+                            display_height,
+                            rotation,
                             duration_ms,
                             fps,
                             has_sound,
@@ -838,6 +865,24 @@ impl Session {
                                 );
                                 break;
                             }
+                            if display_width == 0
+                                || display_height == 0
+                                || display_width > MAX_DISPLAY_SIDE
+                                || display_height > MAX_DISPLAY_SIDE
+                                || rotation > 3
+                            {
+                                let mut s = self.state.lock().unwrap();
+                                let pos = s.current_position_ms();
+                                s.record_error_once(
+                                    &self.control_id,
+                                    pos,
+                                    format!(
+                                        "Video helper sent invalid display geometry ({display_width} x {display_height}, rotation {rotation})"
+                                    ),
+                                    "Reinstall viu and av-play from the same release".into(),
+                                );
+                                break;
+                            }
                             ready = true;
                             let mut start_play = false;
                             let mut initial_gain: Option<f32> = None;
@@ -847,20 +892,25 @@ impl Session {
                                 s.phase = Phase::Ready;
                                 s.width = Some(width);
                                 s.height = Some(height);
+                                s.display_width = Some(display_width);
+                                s.display_height = Some(display_height);
+                                s.rotation = rotation;
                                 s.duration_ms = duration_ms;
                                 s.fps = fps;
                                 s.has_sound = has_sound;
                                 if !has_sound && s.sound.is_none() {
                                     s.sound = Some(SoundStatus::None);
                                 }
+                                let [shown_w, shown_h] =
+                                    super::gpu::turned_size(display_width, display_height, rotation);
                                 let pos = s.current_position_ms();
                                 s.push_event(
                                     &self.control_id,
                                     "ready",
                                     json!({
                                         "position_ms": pos,
-                                        "width": width,
-                                        "height": height,
+                                        "width": shown_w,
+                                        "height": shown_h,
                                         "duration_ms": duration_ms,
                                         "fps": fps,
                                         "has_sound": has_sound,
@@ -1550,6 +1600,7 @@ impl Videos {
                             active.muted,
                             hidden,
                             None,
+                            None,
                             helper_override,
                             ready_timeout,
                             wake,
@@ -1574,12 +1625,14 @@ impl Videos {
         }
 
         // Drain queued helper events into `events` (`on_intent`).
-        let (frame, phase, position_ms, duration_ms, muted, error_text) =
+        let (frame, display, rotation, phase, position_ms, duration_ms, muted, error_text) =
             if let Some(session) = &session_opt {
                 let mut s = session.state.lock().unwrap();
                 events.extend(s.events.drain(..));
                 (
                     s.frame.clone(),
+                    s.display_width.zip(s.display_height),
+                    s.rotation,
                     s.phase,
                     s.current_position_ms(),
                     s.duration_ms,
@@ -1593,7 +1646,7 @@ impl Videos {
                     }),
                 )
             } else {
-                (None, Phase::None, 0, None, false, None)
+                (None, None, 0, Phase::None, 0, None, false, None)
             };
 
         // Reserve space for the transport bar when `controls: true`.
@@ -1633,12 +1686,17 @@ impl Videos {
             } else if let Ok(colour) = super::gpu::coefficients(&frame) {
                 let session_weak = Arc::downgrade(session);
                 let control_id = id.to_owned();
+                let display_size = display
+                    .map(|(w, h)| [w, h])
+                    .unwrap_or([frame.width as u32, frame.height as u32]);
                 super::gpu::paint_control(
                     ui,
                     picture_rect,
                     fit,
                     1.0,
                     frame,
+                    display_size,
+                    rotation,
                     colour,
                     textures,
                     visible_flag,
@@ -1921,14 +1979,20 @@ impl Videos {
                 st.phase == Phase::Error || st.cmd_tx.is_none()
             });
             if needs_retry {
-                let (prev_frame, repaint_ctx) = active
+                let (prev_frame, prev_display, repaint_ctx) = active
                     .session
                     .as_ref()
                     .map(|s| {
                         let st = s.state.lock().unwrap();
-                        (st.frame.clone(), st.repaint_ctx.clone())
+                        (
+                            st.frame.clone(),
+                            st.display_width
+                                .zip(st.display_height)
+                                .map(|(w, h)| (w, h, st.rotation)),
+                            st.repaint_ctx.clone(),
+                        )
                     })
-                    .unwrap_or((None, None));
+                    .unwrap_or((None, None, None));
                 let old = active.session.take();
                 let new_session = Session::start(
                     id.to_owned(),
@@ -1938,6 +2002,7 @@ impl Videos {
                     active.muted,
                     hidden,
                     prev_frame,
+                    prev_display,
                     helper_override,
                     ready_timeout,
                     wake,
@@ -2130,12 +2195,13 @@ impl Videos {
                 "hint": e.hint,
             })
         });
+        let (shown_w, shown_h) = s.shown_size();
         json!({
             "phase": s.phase.as_str(),
             "position_ms": s.current_position_ms(),
             "duration_ms": s.duration_ms,
-            "width": s.width,
-            "height": s.height,
+            "width": shown_w,
+            "height": shown_h,
             "fps": s.fps,
             "has_sound": s.has_sound,
             "sound": sound_str(sound),
@@ -2334,9 +2400,14 @@ pub mod test_stub {
     struct FrameSpec {
         #[serde(default)]
         pts_ns: i64,
+        #[serde(default)]
         y: u8,
+        #[serde(default)]
         u: u8,
+        #[serde(default)]
         v: u8,
+        #[serde(default)]
+        quadrants: Option<[[u8; 3]; 4]>,
         #[serde(default = "default_colour")]
         colour: Colour,
     }
@@ -2358,6 +2429,12 @@ pub mod test_stub {
         width: u32,
         #[serde(default = "default_height")]
         height: u32,
+        #[serde(default)]
+        display_width: Option<u32>,
+        #[serde(default)]
+        display_height: Option<u32>,
+        #[serde(default)]
+        rotation: u8,
         #[serde(default = "default_duration")]
         duration_ms: Option<u64>,
         #[serde(default = "default_fps")]
@@ -2423,10 +2500,33 @@ pub mod test_stub {
     ) {
         let w = width as usize;
         let h = height as usize;
-        let y = vec![spec.y; w * h];
-        let uv_len = w.div_ceil(2) * h.div_ceil(2);
-        let u = vec![spec.u; uv_len];
-        let v = vec![spec.v; uv_len];
+        let cw = w.div_ceil(2);
+        let ch = h.div_ceil(2);
+        let (y, u, v) = if let Some(q) = spec.quadrants {
+            let mut y = vec![0u8; w * h];
+            let mut u = vec![0u8; cw * ch];
+            let mut v = vec![0u8; cw * ch];
+            for row in 0..h {
+                for col in 0..w {
+                    let idx = usize::from(col >= w / 2) + 2 * usize::from(row >= h / 2);
+                    y[row * w + col] = q[idx][0];
+                }
+            }
+            for row in 0..ch {
+                for col in 0..cw {
+                    let idx = usize::from(col >= cw / 2) + 2 * usize::from(row >= ch / 2);
+                    u[row * cw + col] = q[idx][1];
+                    v[row * cw + col] = q[idx][2];
+                }
+            }
+            (y, u, v)
+        } else {
+            (
+                vec![spec.y; w * h],
+                vec![spec.u; cw * ch],
+                vec![spec.v; cw * ch],
+            )
+        };
         if let Ok(Some(slot)) = writer.publish([&y, &u, &v]) {
             let _ = write_line(
                 stdout,
@@ -2449,6 +2549,9 @@ pub mod test_stub {
             mode: "normal".into(),
             width: 64,
             height: 48,
+            display_width: None,
+            display_height: None,
+            rotation: 0,
             duration_ms: Some(5000),
             fps: Some(30.0),
             has_sound: false,
@@ -2561,6 +2664,9 @@ pub mod test_stub {
                 version,
                 width: script.width,
                 height: script.height,
+                display_width: script.display_width.unwrap_or(script.width),
+                display_height: script.display_height.unwrap_or(script.height),
+                rotation: script.rotation,
                 duration_ms: script.duration_ms,
                 fps: script.fps,
                 has_sound: script.has_sound,

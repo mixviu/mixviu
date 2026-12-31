@@ -36,10 +36,67 @@ enum Target {
     },
 }
 
+/// Display size after applying clockwise quarter turns (`0..=3`).
+pub fn turned_size(display_width: u32, display_height: u32, rotation: u8) -> [u32; 2] {
+    if rotation % 2 == 1 {
+        [display_height, display_width]
+    } else {
+        [display_width, display_height]
+    }
+}
+
+/// Destination rectangle relative to the area's top-left, and the texture
+/// coordinates at its four corners: `[top_left, top_right, bottom_left, bottom_right]`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VideoQuad {
+    pub min: [f32; 2],
+    pub max: [f32; 2],
+    pub uv: [[f32; 2]; 4],
+}
+
+/// Place a picture with pre-rotation display shape `display` and `rotation`
+/// clockwise quarter turns (`0..=3`) inside `area`.
+pub fn video_quad(
+    display: [u32; 2],
+    rotation: u8,
+    area: [f32; 2],
+    pixels_per_point: f32,
+    fit: Fit,
+) -> VideoQuad {
+    let turned = turned_size(display[0], display[1], rotation);
+    let p = crate::raster_fit::placement(turned, area, pixels_per_point, fit);
+    let map = |dx: f32, dy: f32| match rotation % 4 {
+        1 => [dy, 1.0 - dx],
+        2 => [1.0 - dx, 1.0 - dy],
+        3 => [1.0 - dy, dx],
+        _ => [dx, dy],
+    };
+    VideoQuad {
+        min: p.min,
+        max: p.max,
+        uv: [
+            map(p.uv.min[0], p.uv.min[1]),
+            map(p.uv.max[0], p.uv.min[1]),
+            map(p.uv.min[0], p.uv.max[1]),
+            map(p.uv.max[0], p.uv.max[1]),
+        ],
+    }
+}
+
+fn quad_params(quad: VideoQuad, (kr, kb): (f32, f32), full_range: bool, alpha: f32) -> [f32; 12] {
+    let origin = quad.uv[0];
+    let du = [quad.uv[1][0] - origin[0], quad.uv[1][1] - origin[1]];
+    let dv = [quad.uv[2][0] - origin[0], quad.uv[2][1] - origin[1]];
+    let limited = if full_range { 0. } else { 1. };
+    [
+        origin[0], origin[1], du[0], du[1], dv[0], dv[1], 0.0, 0.0, kr, kb, limited, alpha,
+    ]
+}
+
 struct Draw {
     target: Target,
     frame: Arc<Frame>,
-    params: [f32; 8],
+    params: [f32; 12],
     tile: bool,
     prepared: Mutex<Option<(wgpu::RenderPipeline, Arc<Binding>)>>,
 }
@@ -85,19 +142,20 @@ impl Source {
         fit: Fit,
         alpha: f32,
         frame: Arc<Frame>,
-        (kr, kb): (f32, f32),
+        colour: (f32, f32),
     ) {
-        let p = crate::raster_fit::placement(
+        let quad = video_quad(
             [frame.width as u32, frame.height as u32],
+            0,
             [rect.width(), rect.height()],
             ui.ctx().pixels_per_point(),
             fit,
         );
         let dest = egui::Rect::from_min_max(
-            rect.min + egui::Vec2::from(p.min),
-            rect.min + egui::Vec2::from(p.max),
+            rect.min + egui::Vec2::from(quad.min),
+            rect.min + egui::Vec2::from(quad.max),
         );
-        let limited = if frame.full_range { 0. } else { 1. };
+        let params = quad_params(quad, colour, frame.full_range, alpha);
         ui.painter().add(egui_wgpu::Callback::new_paint_callback(
             dest,
             Draw {
@@ -106,16 +164,7 @@ impl Source {
                     ctx: ui.ctx().clone(),
                 },
                 frame,
-                params: [
-                    p.uv.min[0],
-                    p.uv.min[1],
-                    p.uv.max[0],
-                    p.uv.max[1],
-                    kr,
-                    kb,
-                    limited,
-                    alpha,
-                ],
+                params,
                 tile: fit == Fit::Tile,
                 prepared: Mutex::default(),
             },
@@ -130,25 +179,28 @@ pub(super) fn paint_control(
     fit: Fit,
     alpha: f32,
     frame: Arc<Frame>,
-    (kr, kb): (f32, f32),
+    display: [u32; 2],
+    rotation: u8,
+    colour: (f32, f32),
     textures: Arc<Cache>,
     visible: Arc<AtomicBool>,
     on_missing_format: Arc<dyn Fn() + Send + Sync>,
 ) {
-    let p = crate::raster_fit::placement(
-        [frame.width as u32, frame.height as u32],
+    let quad = video_quad(
+        display,
+        rotation,
         [rect.width(), rect.height()],
         ui.ctx().pixels_per_point(),
         fit,
     );
     let dest = egui::Rect::from_min_max(
-        rect.min + egui::Vec2::from(p.min),
-        rect.min + egui::Vec2::from(p.max),
+        rect.min + egui::Vec2::from(quad.min),
+        rect.min + egui::Vec2::from(quad.max),
     );
     if dest.width() <= 0.0 || dest.height() <= 0.0 {
         return;
     }
-    let limited = if frame.full_range { 0. } else { 1. };
+    let params = quad_params(quad, colour, frame.full_range, alpha);
     ui.painter().add(egui_wgpu::Callback::new_paint_callback(
         dest,
         Draw {
@@ -158,16 +210,7 @@ pub(super) fn paint_control(
                 on_missing_format,
             },
             frame,
-            params: [
-                p.uv.min[0],
-                p.uv.min[1],
-                p.uv.max[0],
-                p.uv.max[1],
-                kr,
-                kb,
-                limited,
-                alpha,
-            ],
+            params,
             tile: fit == Fit::Tile,
             prepared: Mutex::default(),
         },
@@ -278,7 +321,7 @@ impl Planes {
         let sampler = &self.samplers[usize::from(tile)];
         let params = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("video placement"),
-            size: 32,
+            size: 48,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -446,7 +489,7 @@ fn hidden_devices_never_upload_and_formats_reuse_their_own_planes() {
                 ctx: ctx.clone(),
             },
             frame: frame.clone(),
-            params: [0.; 8],
+            params: [0.; 12],
             tile: false,
             prepared: Mutex::default(),
         };

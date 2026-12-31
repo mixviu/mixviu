@@ -1000,3 +1000,384 @@ fn gestures_and_transport_bar_emit_intents_without_acting_locally() {
 
     videos.shutdown();
 }
+
+#[test]
+fn video_quad_all_four_turns_wide_and_tall_in_fit_and_fill() {
+    use viu::raster_fit::Fit;
+    use viu::video::{VideoQuad, video_quad};
+
+    // Pre-rotation display size is 200x100 (2:1).
+    // Hand-worked expectations for wide (400x100) and tall (100x400) areas in Fit and Fill.
+    let wide = [400.0, 100.0];
+    let tall = [100.0, 400.0];
+
+    let fit_cases: [(u8, [f32; 2], VideoQuad); 8] = [
+        // Wide area (400x100), Fit:
+        (
+            0,
+            wide,
+            VideoQuad {
+                min: [100.0, 0.0],
+                max: [300.0, 100.0],
+                uv: [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]],
+            },
+        ),
+        (
+            1,
+            wide,
+            VideoQuad {
+                min: [175.0, 0.0],
+                max: [225.0, 100.0],
+                uv: [[0.0, 1.0], [0.0, 0.0], [1.0, 1.0], [1.0, 0.0]],
+            },
+        ),
+        (
+            2,
+            wide,
+            VideoQuad {
+                min: [100.0, 0.0],
+                max: [300.0, 100.0],
+                uv: [[1.0, 1.0], [0.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
+            },
+        ),
+        (
+            3,
+            wide,
+            VideoQuad {
+                min: [175.0, 0.0],
+                max: [225.0, 100.0],
+                uv: [[1.0, 0.0], [1.0, 1.0], [0.0, 0.0], [0.0, 1.0]],
+            },
+        ),
+        // Tall area (100x400), Fit:
+        (
+            0,
+            tall,
+            VideoQuad {
+                min: [0.0, 175.0],
+                max: [100.0, 225.0],
+                uv: [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]],
+            },
+        ),
+        (
+            1,
+            tall,
+            VideoQuad {
+                min: [0.0, 100.0],
+                max: [100.0, 300.0],
+                uv: [[0.0, 1.0], [0.0, 0.0], [1.0, 1.0], [1.0, 0.0]],
+            },
+        ),
+        (
+            2,
+            tall,
+            VideoQuad {
+                min: [0.0, 175.0],
+                max: [100.0, 225.0],
+                uv: [[1.0, 1.0], [0.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
+            },
+        ),
+        (
+            3,
+            tall,
+            VideoQuad {
+                min: [0.0, 100.0],
+                max: [100.0, 300.0],
+                uv: [[1.0, 0.0], [1.0, 1.0], [0.0, 0.0], [0.0, 1.0]],
+            },
+        ),
+    ];
+    for (rot, area, expected) in fit_cases {
+        assert_eq!(
+            video_quad([200, 100], rot, area, 1.0, Fit::Fit),
+            expected,
+            "Fit rot={rot} area={area:?}"
+        );
+    }
+
+    let fill_cases: [(u8, [f32; 2], VideoQuad); 8] = [
+        // Wide area (400x100), Fill:
+        (
+            0,
+            wide,
+            VideoQuad {
+                min: [0.0, 0.0],
+                max: [400.0, 100.0],
+                uv: [[0.0, 0.25], [1.0, 0.25], [0.0, 0.75], [1.0, 0.75]],
+            },
+        ),
+        (
+            1,
+            wide,
+            VideoQuad {
+                min: [0.0, 0.0],
+                max: [400.0, 100.0],
+                uv: [[0.4375, 1.0], [0.4375, 0.0], [0.5625, 1.0], [0.5625, 0.0]],
+            },
+        ),
+        (
+            2,
+            wide,
+            VideoQuad {
+                min: [0.0, 0.0],
+                max: [400.0, 100.0],
+                uv: [[1.0, 0.75], [0.0, 0.75], [1.0, 0.25], [0.0, 0.25]],
+            },
+        ),
+        (
+            3,
+            wide,
+            VideoQuad {
+                min: [0.0, 0.0],
+                max: [400.0, 100.0],
+                uv: [[0.5625, 0.0], [0.5625, 1.0], [0.4375, 0.0], [0.4375, 1.0]],
+            },
+        ),
+        // Tall area (100x400), Fill:
+        (
+            0,
+            tall,
+            VideoQuad {
+                min: [0.0, 0.0],
+                max: [100.0, 400.0],
+                uv: [[0.4375, 0.0], [0.5625, 0.0], [0.4375, 1.0], [0.5625, 1.0]],
+            },
+        ),
+        (
+            1,
+            tall,
+            VideoQuad {
+                min: [0.0, 0.0],
+                max: [100.0, 400.0],
+                uv: [[0.0, 0.75], [0.0, 0.25], [1.0, 0.75], [1.0, 0.25]],
+            },
+        ),
+        (
+            2,
+            tall,
+            VideoQuad {
+                min: [0.0, 0.0],
+                max: [100.0, 400.0],
+                uv: [[0.5625, 1.0], [0.4375, 1.0], [0.5625, 0.0], [0.4375, 0.0]],
+            },
+        ),
+        (
+            3,
+            tall,
+            VideoQuad {
+                min: [0.0, 0.0],
+                max: [100.0, 400.0],
+                uv: [[1.0, 0.25], [1.0, 0.75], [0.0, 0.25], [0.0, 0.75]],
+            },
+        ),
+    ];
+    for (rot, area, expected) in fill_cases {
+        assert_eq!(
+            video_quad([200, 100], rot, area, 1.0, Fit::Fill),
+            expected,
+            "Fill rot={rot} area={area:?}"
+        );
+    }
+}
+
+#[test]
+fn gpu_rotates_four_corner_picture_and_letterboxes_turned_shape() {
+    use egui_kittest::Harness;
+    use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+
+    let _guard = lock_playback();
+    let dir = tempfile::tempdir().unwrap();
+
+    // BT.709 full-range YUV triples for four unmistakable corner colours:
+    // TL = Red, TR = Green, BL = Blue, BR = Yellow.
+    const RED: [u8; 3] = [54, 99, 255];
+    const GREEN: [u8; 3] = [182, 30, 12];
+    const BLUE: [u8; 3] = [18, 255, 116];
+    const YELLOW: [u8; 3] = [237, 0, 140];
+    const BG: [u8; 3] = [16, 32, 64];
+
+    fn close_rgb(got: [u8; 4], want: [u8; 3], label: &str) {
+        for c in 0..3 {
+            assert!(
+                got[c].abs_diff(want[c]) <= 12,
+                "{label}: got {got:?}, want {want:?}"
+            );
+        }
+        assert_eq!(got[3], 255, "{label}: opaque alpha");
+    }
+
+    const RGB_RED: [u8; 3] = [255, 0, 0];
+    const RGB_GREEN: [u8; 3] = [0, 255, 0];
+    const RGB_BLUE: [u8; 3] = [0, 0, 255];
+    const RGB_YELLOW: [u8; 3] = [255, 255, 0];
+
+    let state = create_render_state(
+        default_wgpu_setup(),
+        egui_wgpu::RendererOptions::PREDICTABLE,
+    );
+    state
+        .renderer
+        .write()
+        .callback_resources
+        .insert(state.target_format);
+
+    let (videos, _) = make_videos();
+    let view = Arc::new(Mutex::new(
+        SceneView::with_model(scene_source(), json!({"values": {"film": base_value("", 0)}}))
+            .unwrap(),
+    ));
+    view.lock().unwrap().set_videos(videos.clone());
+
+    let ui_view = view.clone();
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(128.0, 128.0))
+        .with_pixels_per_point(1.0)
+        .renderer(WgpuTestRenderer::from_render_state(state))
+        .build_ui(move |ui| {
+            let full = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(128.0, 128.0));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(full), |ui| {
+                let _ = ui_view.lock().unwrap().show(ui);
+            });
+        });
+
+    // Cases: (name, coded_w, coded_h, display_w, display_h, rot, expected_shown, expected_corners [TL, TR, BL, BR], vertical_bars)
+    let cases = [
+        (
+            "rot0",
+            64u32,
+            32u32,
+            64u32,
+            32u32,
+            0u8,
+            (64u32, 32u32),
+            [RGB_RED, RGB_GREEN, RGB_BLUE, RGB_YELLOW],
+            false,
+        ),
+        (
+            "rot1_90cw",
+            64,
+            32,
+            64,
+            32,
+            1,
+            (32, 64),
+            [RGB_BLUE, RGB_RED, RGB_YELLOW, RGB_GREEN],
+            true,
+        ),
+        (
+            "rot2_180",
+            64,
+            32,
+            64,
+            32,
+            2,
+            (64, 32),
+            [RGB_YELLOW, RGB_BLUE, RGB_GREEN, RGB_RED],
+            false,
+        ),
+        (
+            "rot3_270cw",
+            64,
+            32,
+            64,
+            32,
+            3,
+            (32, 64),
+            [RGB_GREEN, RGB_YELLOW, RGB_RED, RGB_BLUE],
+            true,
+        ),
+        // Anamorphic square coded 64x64 with 2:1 display shape 128x64 rotated 90 CW -> 64x128 pillarboxed.
+        (
+            "anamorphic_rot1",
+            64,
+            64,
+            128,
+            64,
+            1,
+            (64, 128),
+            [RGB_BLUE, RGB_RED, RGB_YELLOW, RGB_GREEN],
+            true,
+        ),
+    ];
+
+    for (idx, (name, cw, ch, dw, dh, rot, shown, corners, vertical_bars)) in
+        cases.into_iter().enumerate()
+    {
+        let clip = write_script(
+            dir.path(),
+            &format!("{name}.json"),
+            json!({
+                "mode": "normal",
+                "width": cw,
+                "height": ch,
+                "display_width": dw,
+                "display_height": dh,
+                "rotation": rot,
+                "duration_ms": 2000,
+                "frames": [{
+                    "pts_ns": 0,
+                    "quadrants": [RED, GREEN, BLUE, YELLOW],
+                    "colour": {"primaries": 1, "transfer": 1, "matrix": 1, "full_range": true}
+                }],
+            }),
+        );
+        let mut val = base_value(clip.to_str().unwrap(), (idx + 1) as u64);
+        val["colour"] = json!([BG[0], BG[1], BG[2]]);
+        view.lock()
+            .unwrap()
+            .apply_model(json!({"values": {"film": val}}))
+            .unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            harness.step();
+            let st = videos.state_of("film");
+            if st["phase"] == "ready" && st["width"] == shown.0 && st["height"] == shown.1 {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{name}: timed out waiting for ready state; got {st}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        // Render until the first frame has been copied from shm and painted on the GPU.
+        let mut image = None;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            harness.step();
+            let img = harness.render().expect("offscreen wgpu render");
+            let probe = img.get_pixel(48, 48).0;
+            if probe[0].abs_diff(BG[0]) > 20
+                || probe[1].abs_diff(BG[1]) > 20
+                || probe[2].abs_diff(BG[2]) > 20
+            {
+                image = Some(img);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let img = image.unwrap_or_else(|| panic!("{name}: GPU never painted video pixels"));
+
+        if vertical_bars {
+            // Pillarbox: picture spans x in [32..96], y in [0..128].
+            close_rgb(img.get_pixel(16, 64).0, BG, &format!("{name} left bar"));
+            close_rgb(img.get_pixel(112, 64).0, BG, &format!("{name} right bar"));
+            close_rgb(img.get_pixel(48, 32).0, corners[0], &format!("{name} TL"));
+            close_rgb(img.get_pixel(80, 32).0, corners[1], &format!("{name} TR"));
+            close_rgb(img.get_pixel(48, 96).0, corners[2], &format!("{name} BL"));
+            close_rgb(img.get_pixel(80, 96).0, corners[3], &format!("{name} BR"));
+        } else {
+            // Letterbox: picture spans x in [0..128], y in [32..96].
+            close_rgb(img.get_pixel(64, 16).0, BG, &format!("{name} top bar"));
+            close_rgb(img.get_pixel(64, 112).0, BG, &format!("{name} bottom bar"));
+            close_rgb(img.get_pixel(32, 48).0, corners[0], &format!("{name} TL"));
+            close_rgb(img.get_pixel(96, 48).0, corners[1], &format!("{name} TR"));
+            close_rgb(img.get_pixel(32, 80).0, corners[2], &format!("{name} BL"));
+            close_rgb(img.get_pixel(96, 80).0, corners[3], &format!("{name} BR"));
+        }
+    }
+
+    videos.shutdown();
+}

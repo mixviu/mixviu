@@ -7,7 +7,10 @@ use craft_media::bitstream::unescape_rbsp;
 use craft_media::isobmff::{
     self, ByteSource, CodecConfig, Mp4File, ReadSeekSource, Track as IsoTrack, TrackKind,
 };
-use craft_video::h264::decode::{Decoder, params::Sps};
+use craft_video::h264::decode::{
+    Decoder,
+    params::{Pps, Sps},
+};
 use std::{
     fs::File,
     io::{Read, Seek},
@@ -18,6 +21,8 @@ pub use preflight::{EntryLimit, MAX_SAMPLES};
 
 pub const INPUT_LIMIT: u64 = 256 * 1024 * 1024;
 pub const PLAYBACK_INPUT_LIMIT: u64 = 4 * 1024 * 1024 * 1024;
+pub const PLAYBACK_SAMPLE_LIMIT: u32 = 64 * 1024 * 1024;
+const MAX_DISPLAY_SIDE: u32 = 16_384;
 
 #[derive(Debug)]
 pub struct Truncated;
@@ -410,6 +415,85 @@ impl<'a> Source<'a> {
     }
 }
 
+fn active_sps(config: &isobmff::AvcConfig) -> Option<Sps> {
+    let mut spss: [Option<Sps>; 32] = std::array::from_fn(|_| None);
+    let mut first_id = None;
+    for nal in &config.sps {
+        if nal.len() > u16::MAX as usize || nal.first().is_none_or(|header| header & 31 != 7) {
+            continue;
+        }
+        if let Ok(sps) = Sps::parse(&unescape_rbsp(&nal[1..])) {
+            let id = sps.id as usize;
+            if first_id.is_none() {
+                first_id = Some(id);
+            }
+            spss[id] = Some(sps);
+        }
+    }
+    for nal in &config.pps {
+        if nal.len() > u16::MAX as usize || nal.first().is_none_or(|header| header & 31 != 8) {
+            continue;
+        }
+        if let Ok(pps) = Pps::parse(&unescape_rbsp(&nal[1..]), &spss)
+            && let Some(sps) = spss.get(pps.sps_id as usize).and_then(Option::as_ref)
+        {
+            return Some(sps.clone());
+        }
+    }
+    first_id.and_then(|id| spss[id].clone())
+}
+
+fn sensible_display(coded_w: u32, coded_h: u32, w: u32, h: u32) -> bool {
+    if w == 0 || h == 0 || w > MAX_DISPLAY_SIDE || h > MAX_DISPLAY_SIDE {
+        return false;
+    }
+    let (cw, ch, w, h) = (
+        u64::from(coded_w),
+        u64::from(coded_h),
+        u64::from(w),
+        u64::from(h),
+    );
+    w * 4 >= cw
+        && w <= cw * 4
+        && h * 4 >= ch
+        && h <= ch * 4
+        && w * ch <= 4 * h * cw
+        && h * cw <= 4 * w * ch
+}
+
+fn display_shape(
+    coded_w: u32,
+    coded_h: u32,
+    tkhd_w: u32,
+    tkhd_h: u32,
+    sps_sar: Option<(u16, u16)>,
+) -> (u32, u32) {
+    if sensible_display(coded_w, coded_h, tkhd_w, tkhd_h) {
+        return (tkhd_w, tkhd_h);
+    }
+    if let Some((sar_w, sar_h)) = sps_sar
+        && sar_w > 0
+        && sar_h > 0
+        && sar_w != sar_h
+    {
+        let dw =
+            (u64::from(coded_w) * u64::from(sar_w) + u64::from(sar_h) / 2) / u64::from(sar_h);
+        if let Ok(dw) = u32::try_from(dw)
+            && sensible_display(coded_w, coded_h, dw, coded_h)
+        {
+            return (dw, coded_h);
+        }
+    }
+    (coded_w, coded_h)
+}
+
+fn track_rotation(track: &IsoTrack) -> u8 {
+    if track.matrix[2] != 0 || track.matrix[5] != 0 {
+        return 0;
+    }
+    track.display_rotation().unwrap_or(0)
+}
+
 struct TrackMeta {
     movie_index: usize,
     number: u64,
@@ -418,6 +502,9 @@ struct TrackMeta {
     codec_private: Vec<u8>,
     width: u64,
     height: u64,
+    display_width: u32,
+    display_height: u32,
+    rotation: u8,
     default_duration_ns: u64,
     sample_rate: f64,
     channels: u64,
@@ -437,6 +524,19 @@ impl<R: Read + Seek> Mp4Reader<R> {
     pub(crate) fn open(reader: R, input_limit: u64) -> Result<Self> {
         let source = ReadSeekSource::new(reader)?;
         let movie = open_source(&source, input_limit, true)?;
+        if let Some(oversize) = movie
+            .tracks
+            .iter()
+            .flat_map(|t| &t.samples)
+            .find(|s| s.size > PLAYBACK_SAMPLE_LIMIT)
+        {
+            return Err(format!(
+                "MP4: sample size {} bytes exceeds the {} MiB playback limit",
+                oversize.size,
+                PLAYBACK_SAMPLE_LIMIT / (1024 * 1024)
+            )
+            .into());
+        }
         let mut tracks = Vec::new();
         for (movie_index, track) in movie.tracks.iter().enumerate() {
             let kind = match track.kind {
@@ -485,21 +585,43 @@ impl<R: Read + Seek> Mp4Reader<R> {
             } else {
                 (0.0, 0)
             };
-            let (width, height) = if kind == 1 {
-                let video = entry.and_then(|e| e.video.as_ref());
-                let w = if track.width > 0 {
-                    u64::from(track.width)
+            let (width, height, display_width, display_height, rotation) = if kind == 1 {
+                if let Some(CodecConfig::Avc(config)) = entry.map(|e| &e.codec) {
+                    if let Some(sps) = active_sps(config) {
+                        let (_, _, coded_w, coded_h) = sps.crop_rect();
+                        let (dw, dh) = display_shape(
+                            coded_w,
+                            coded_h,
+                            track.width,
+                            track.height,
+                            sps.vui.as_ref().map(|v| v.sar),
+                        );
+                        (
+                            u64::from(coded_w),
+                            u64::from(coded_h),
+                            dw,
+                            dh,
+                            track_rotation(track),
+                        )
+                    } else {
+                        (0, 0, 0, 0, 0)
+                    }
                 } else {
-                    video.map_or(0, |v| u64::from(v.width))
-                };
-                let h = if track.height > 0 {
-                    u64::from(track.height)
-                } else {
-                    video.map_or(0, |v| u64::from(v.height))
-                };
-                (w, h)
+                    let video = entry.and_then(|e| e.video.as_ref());
+                    let w = if track.width > 0 {
+                        track.width
+                    } else {
+                        video.map_or(0, |v| u32::from(v.width))
+                    };
+                    let h = if track.height > 0 {
+                        track.height
+                    } else {
+                        video.map_or(0, |v| u32::from(v.height))
+                    };
+                    (u64::from(w), u64::from(h), w, h, 0)
+                }
             } else {
-                (0, 0)
+                (0, 0, 0, 0, 0)
             };
             tracks.push(TrackMeta {
                 movie_index,
@@ -509,6 +631,9 @@ impl<R: Read + Seek> Mp4Reader<R> {
                 codec_private,
                 width,
                 height,
+                display_width,
+                display_height,
+                rotation,
                 default_duration_ns,
                 sample_rate,
                 channels,
@@ -526,6 +651,20 @@ impl<R: Read + Seek> Mp4Reader<R> {
 
     pub(crate) fn has_hevc(&self) -> bool {
         has_hevc_tracks(&self.movie)
+    }
+
+    pub(crate) fn video_display(
+        &self,
+        track_number: u64,
+        coded_w: u32,
+        coded_h: u32,
+    ) -> (u32, u32, u8) {
+        self.tracks
+            .iter()
+            .find(|t| t.number == track_number && t.display_width > 0 && t.display_height > 0)
+            .map_or((coded_w, coded_h, 0), |t| {
+                (t.display_width, t.display_height, t.rotation)
+            })
     }
 
     pub(crate) fn select_track(&mut self, track_number: u64) {
@@ -746,6 +885,9 @@ impl<R: Read + Seek> Mp4Reader<R> {
                 _ => None,
             })?;
         check_video_edits(&self.movie, video_track)?;
+        if config.sps.is_empty() {
+            return Err("MP4: missing AVC sequence parameter set".into());
+        }
         for nal in &config.sps {
             check_sps(nal, None)?;
         }

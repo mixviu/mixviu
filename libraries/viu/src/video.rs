@@ -6,6 +6,8 @@ mod gpu;
 pub mod play;
 #[cfg(test)]
 mod tests;
+#[cfg(any(test, feature = "test-support"))]
+pub use gpu::{VideoQuad, turned_size, video_quad};
 use crate::raster_fit::Fit;
 use media_av1::{DecodedFrame as Frame, Decoder};
 use std::{

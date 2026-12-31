@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-struct Params { uv:vec4<f32>, colour:vec4<f32> };
+struct Params {
+    uv_origin:vec4<f32>,
+    uv_y:vec4<f32>,
+    colour:vec4<f32>,
+};
 struct Vertex { @builtin(position) pos:vec4<f32>, @location(0) uv:vec2<f32> };
 @group(0) @binding(0) var y_plane:texture_2d<f32>;
 @group(0) @binding(1) var u_plane:texture_2d<f32>;
@@ -9,9 +13,10 @@ struct Vertex { @builtin(position) pos:vec4<f32>, @location(0) uv:vec2<f32> };
 
 @vertex fn vs(@builtin(vertex_index) i:u32)->Vertex {
     let xy=vec2<f32>(f32((i<<1u)&2u),f32(i&2u));
+    let s=vec2<f32>(xy.x,1.0-xy.y);
     var out:Vertex;
     out.pos=vec4<f32>(xy*2.0-1.0,0.0,1.0);
-    out.uv=mix(params.uv.xy,params.uv.zw,vec2<f32>(xy.x,1.0-xy.y));
+    out.uv=params.uv_origin.xy+params.uv_origin.zw*s.x+params.uv_y.xy*s.y;
     return out;
 }
 

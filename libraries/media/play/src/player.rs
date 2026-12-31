@@ -46,6 +46,9 @@ pub trait PictureSink {
 pub struct Facts {
     pub width: u32,
     pub height: u32,
+    pub display_width: u32,
+    pub display_height: u32,
+    pub rotation: u8,
     pub duration_ns: Option<u64>,
     pub frame_ns: Option<u64>,
     pub has_sound: bool,
@@ -118,12 +121,18 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
                     no_video
                 }
             })?;
-        let width = u32::try_from(track.width).map_err(|_| hint::VideoInputError::Dimensions)?;
-        let height = u32::try_from(track.height).map_err(|_| hint::VideoInputError::Dimensions)?;
-        Layout::picture_bytes(width, height).map_err(|_| hint::VideoInputError::Dimensions)?;
         if audio.is_some_and(|track| track.codec != want_audio) {
             return Err(no_audio.into());
         }
+        if track.width == 0 || track.height == 0 {
+            source.check_playback_edits()?;
+        }
+        let width = u32::try_from(track.width).map_err(|_| hint::VideoInputError::Dimensions)?;
+        let height = u32::try_from(track.height).map_err(|_| hint::VideoInputError::Dimensions)?;
+        Layout::picture_bytes(width, height).map_err(|_| hint::VideoInputError::Dimensions)?;
+        source.check_playback_edits()?;
+        let (display_width, display_height, rotation) =
+            source.video_display(track.number, width, height);
         let duration_ns = facts
             .duration
             .map(|ticks| ticks * facts.scale_ns as f64)
@@ -132,13 +141,15 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
         let result = Facts {
             width,
             height,
+            display_width,
+            display_height,
+            rotation,
             duration_ns,
             frame_ns: (track.default_duration_ns > 0).then_some(track.default_duration_ns),
             has_sound: audio.is_some(),
             video_track: track.number,
             scale_ns: facts.scale_ns,
         };
-        source.check_playback_edits()?;
         Ok(result)
     }
 
@@ -177,6 +188,9 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
             version: VERSION,
             width: self.facts.width,
             height: self.facts.height,
+            display_width: self.facts.display_width,
+            display_height: self.facts.display_height,
+            rotation: self.facts.rotation,
             duration_ms: self.facts.duration_ns.map(|ns| ns / MS),
             fps: self.facts.frame_ns.map(|ns| SECOND as f64 / ns as f64),
             has_sound: self.facts.has_sound,

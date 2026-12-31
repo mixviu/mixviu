@@ -97,6 +97,19 @@ impl<R: Read + Seek> Source<R> {
         }
     }
 
+    pub(crate) fn video_display(
+        &self,
+        track_number: u64,
+        coded_width: u32,
+        coded_height: u32,
+    ) -> (u32, u32, u8) {
+        match &self.inner {
+            Inner::Webm(_) => (coded_width, coded_height, 0),
+            #[cfg(feature = "mp4")]
+            Inner::Mp4(mp4) => mp4.video_display(track_number, coded_width, coded_height),
+        }
+    }
+
     pub(crate) fn select_track(&mut self, track_number: u64) {
         #[cfg(feature = "mp4")]
         if let Inner::Mp4(mp4) = &mut self.inner {

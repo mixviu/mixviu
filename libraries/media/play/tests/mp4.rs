@@ -1105,3 +1105,291 @@ fn measure_4k_h264_decode_speed() {
         "DECODE_4K_H264 frames={FRAMES} mp4_bytes={mp4_len} t1_ms={t1_ms:.1} fps1={fps1:.2} t4_ms={t4_ms:.1} fps4={fps4:.2}"
     );
 }
+
+fn patch_tkhd(bytes: &mut [u8], size: Option<(u32, u32)>, matrix: Option<[i32; 9]>) {
+    let tkhd = bytes.windows(4).position(|w| w == b"tkhd").unwrap() - 4;
+    let len = u32::from_be_bytes(bytes[tkhd..tkhd + 4].try_into().unwrap()) as usize;
+    let end = tkhd + len;
+    if let Some(m) = matrix {
+        for (i, v) in m.iter().enumerate() {
+            bytes[end - 44 + i * 4..end - 40 + i * 4].copy_from_slice(&v.to_be_bytes());
+        }
+    }
+    if let Some((w, h)) = size {
+        bytes[end - 8..end - 4].copy_from_slice(&(w << 16).to_be_bytes());
+        bytes[end - 4..end].copy_from_slice(&(h << 16).to_be_bytes());
+    }
+}
+
+fn build_mp4_shaped(
+    width: usize,
+    height: usize,
+    frames: usize,
+    sar: (u16, u16),
+    pixel_aspect: Option<(u32, u32)>,
+) -> Vec<u8> {
+    let mut cfg = EncoderConfig::new(width as u32, height as u32, FPS, 1);
+    cfg.profile = Profile::Main;
+    cfg.preset = Preset::Speed;
+    cfg.rate = RateControl::Crf(12.0);
+    cfg.color = ColorConfig {
+        primaries: 1,
+        transfer: 1,
+        matrix: 1,
+        full_range: false,
+    };
+    cfg.sar = sar;
+    cfg.keyint = frames as u32;
+    cfg.bframes = 0;
+    cfg.scenecut = false;
+    cfg.format = PacketFormat::LengthPrefixed;
+    cfg.threads = 1;
+
+    let mut enc = Encoder::new(cfg).unwrap();
+    let avcc = AvcConfig::parse(&enc.avcc()).unwrap();
+    let mut packets = Vec::new();
+    let u = vec![128u8; (width / 2) * (height / 2)];
+    let v = vec![128u8; (width / 2) * (height / 2)];
+    for i in 0..frames {
+        let y = vec![frame_luma(i); width * height];
+        let frame = YuvFrame {
+            y: &y,
+            u: &u,
+            v: &v,
+            y_stride: width,
+            uv_stride: width / 2,
+        };
+        packets.extend(enc.encode(&frame, i as i64).unwrap());
+    }
+    packets.extend(enc.flush());
+    assert_eq!(packets.len(), frames);
+
+    let mut writer_opts = WriterOptions::new(Brand::Mp4);
+    writer_opts.movie_timescale = 48_000;
+    let mut writer = Mp4Writer::new(Cursor::new(Vec::new()), writer_opts).unwrap();
+    let mut entry = SampleEntry::avc(avcc, width as u16, height as u16);
+    if let Some(pa) = pixel_aspect {
+        entry.video.as_mut().unwrap().pixel_aspect = Some(pa);
+    }
+    let vid = writer.add_track(TrackConfig::new(entry, FPS)).unwrap();
+    for pkt in &packets {
+        writer
+            .write_sample(
+                vid,
+                WriteSample {
+                    data: &pkt.data,
+                    duration: 1,
+                    composition_offset: 0,
+                    is_sync: pkt.keyframe,
+                },
+            )
+            .unwrap();
+    }
+    writer.finish_faststart().unwrap().into_inner()
+}
+
+#[test]
+fn mp4_non_square_pixels_plays_with_decoded_size_and_display_shape() {
+    // Coded 72x54 (cropped from 80x64 macroblocks) with 4:3 SAR -> tkhd 96x54.
+    let bytes = build_mp4_shaped(72, 54, 6, (4, 3), Some((4, 3)));
+
+    #[derive(Default)]
+    struct DimCapture {
+        events: Vec<Event>,
+        dims: Vec<(usize, usize)>,
+        lumas: Vec<f64>,
+    }
+    impl PictureSink for DimCapture {
+        fn present(&mut self, _: u64, picture: &DecodedFrame) -> Result<bool> {
+            self.dims.push((picture.width, picture.height));
+            self.lumas.push(mean_luma(picture));
+            Ok(true)
+        }
+        fn position(&mut self, _: Position) {}
+        fn event(&mut self, event: Event) -> Result<()> {
+            self.events.push(event);
+            Ok(())
+        }
+    }
+
+    let mut player = Player::new(
+        Source::from_reader(Cursor::new(bytes.clone())).unwrap(),
+        None,
+        FakeSound::default(),
+        DimCapture::default(),
+    )
+    .unwrap();
+    player.ready(0).unwrap();
+    assert_eq!(
+        (
+            player.facts.width,
+            player.facts.height,
+            player.facts.display_width,
+            player.facts.display_height,
+            player.facts.rotation,
+        ),
+        (72, 54, 96, 54, 0)
+    );
+    assert!(matches!(
+        player.pictures_mut().events.first(),
+        Some(Event::Ready {
+            version: media_play_wire::VERSION,
+            width: 72,
+            height: 54,
+            display_width: 96,
+            display_height: 54,
+            rotation: 0,
+            ..
+        })
+    ));
+    player.play(0).unwrap();
+    for step in 0..=20u64 {
+        let now = step * 20 * MS;
+        for _ in 0..8 {
+            player.tick(now).unwrap();
+        }
+    }
+    assert_eq!(player.pictures_mut().dims, vec![(72, 54); 6]);
+    for (i, &luma) in player.pictures_mut().lumas.iter().enumerate() {
+        assert!((luma - f64::from(frame_luma(i))).abs() <= 2.5);
+    }
+
+    // Zero tkhd falls back to SPS pixel aspect (4:3 -> 96x54).
+    let mut zero_tkhd = bytes;
+    patch_tkhd(&mut zero_tkhd, Some((0, 0)), None);
+    let src = Source::from_reader(Cursor::new(zero_tkhd)).unwrap();
+    let facts = Player::<_, FakeSound, Capture>::facts(&src).unwrap();
+    assert_eq!(
+        (
+            facts.width,
+            facts.height,
+            facts.display_width,
+            facts.display_height
+        ),
+        (72, 54, 96, 54)
+    );
+
+    // Nonsensical tkhd (1x1) with square SPS SAR falls back to decoded size (64x48).
+    let mut bad_tkhd = build_mp4_shaped(64, 48, 2, (1, 1), None);
+    patch_tkhd(&mut bad_tkhd, Some((1, 1)), None);
+    let src = Source::from_reader(Cursor::new(bad_tkhd)).unwrap();
+    let facts = Player::<_, FakeSound, Capture>::facts(&src).unwrap();
+    assert_eq!(
+        (
+            facts.width,
+            facts.height,
+            facts.display_width,
+            facts.display_height
+        ),
+        (64, 48, 64, 48)
+    );
+}
+
+#[test]
+fn mp4_tkhd_rotation_and_non_quarter_turn_matrices() {
+    let base = build_mp4_shaped(64, 48, 4, (1, 1), None);
+    const ONE: i32 = 0x10000;
+    const W_FIX: i32 = 0x4000_0000;
+    let cases: [(&str, [i32; 9], u8); 6] = [
+        ("0 deg", [ONE, 0, 0, 0, ONE, 0, 0, 0, W_FIX], 0),
+        ("90 deg cw", [0, ONE, 0, -ONE, 0, 0, 0, 0, W_FIX], 1),
+        ("180 deg", [-ONE, 0, 0, 0, -ONE, 0, 0, 0, W_FIX], 2),
+        ("270 deg cw", [0, -ONE, 0, ONE, 0, 0, 0, 0, W_FIX], 3),
+        ("sheared", [ONE, 0, 0, ONE, ONE, 0, 0, 0, W_FIX], 0),
+        ("mirrored", [-ONE, 0, 0, 0, ONE, 0, 0, 0, W_FIX], 0),
+    ];
+    for (label, matrix, expected_rotation) in cases {
+        let mut bytes = base.clone();
+        patch_tkhd(&mut bytes, None, Some(matrix));
+        let mut player = Player::new(
+            Source::from_reader(Cursor::new(bytes)).unwrap(),
+            None,
+            FakeSound::default(),
+            Capture::default(),
+        )
+        .unwrap();
+        player.ready(0).unwrap();
+        match player.pictures_mut().events.first() {
+            Some(Event::Ready {
+                width,
+                height,
+                display_width,
+                display_height,
+                rotation,
+                ..
+            }) => {
+                assert_eq!(
+                    (*width, *height, *display_width, *display_height, *rotation),
+                    (64, 48, 64, 48, expected_rotation),
+                    "{label}"
+                );
+            }
+            other => panic!("{label}: expected Ready, got {other:?}"),
+        }
+        player.play(0).unwrap();
+        for step in 0..=12u64 {
+            let now = step * 20 * MS;
+            for _ in 0..8 {
+                player.tick(now).unwrap();
+            }
+        }
+        assert_eq!(player.pictures_mut().frames.len(), 4, "{label}");
+    }
+}
+
+#[test]
+fn mp4_oversize_sample_over_64_mib_refused_on_open_without_reading() {
+    struct CountedFile {
+        file: std::fs::File,
+        bytes: std::rc::Rc<std::cell::Cell<usize>>,
+    }
+    impl Read for CountedFile {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.file.read(buf)?;
+            self.bytes.set(self.bytes.get() + n);
+            Ok(n)
+        }
+    }
+    impl Seek for CountedFile {
+        fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+            self.file.seek(pos)
+        }
+    }
+
+    let mut bytes = build_mp4_shaped(64, 48, 1, (1, 1), None);
+    let mdat = bytes.windows(4).rposition(|w| w == b"mdat").unwrap() - 4;
+    bytes[mdat..mdat + 4].copy_from_slice(&0u32.to_be_bytes());
+    let stsz = bytes.windows(4).position(|w| w == b"stsz").unwrap() - 4;
+    let big = 65u32 * 1024 * 1024;
+    let const_sz = u32::from_be_bytes(bytes[stsz + 12..stsz + 16].try_into().unwrap());
+    let sz_off = if const_sz == 0 { stsz + 20 } else { stsz + 12 };
+    bytes[sz_off..sz_off + 4].copy_from_slice(&big.to_be_bytes());
+
+    let dir = tempfile::tempdir().unwrap();
+    let sparse_path = dir.path().join("sample-65m.mp4");
+    std::fs::write(&sparse_path, &bytes).unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&sparse_path)
+        .unwrap()
+        .set_len(bytes.len() as u64 + u64::from(big))
+        .unwrap();
+
+    let read = std::rc::Rc::new(std::cell::Cell::new(0));
+    let err = Source::from_reader(CountedFile {
+        file: std::fs::File::open(&sparse_path).unwrap(),
+        bytes: read.clone(),
+    })
+    .err()
+    .expect("65 MiB sample must be refused on open for playback");
+    assert!(err.to_string().contains("64 MiB"), "{err}");
+    assert!(
+        read.get() < 64 * 1024,
+        "opening read {} bytes (must refuse without reading the 65 MiB sample)",
+        read.get()
+    );
+
+    // av keeps its behaviour (256 MiB input limit, no 64 MiB per-sample playback cap).
+    let av_file = std::fs::File::open(&sparse_path).unwrap();
+    assert!(media_play::mp4::Source::open(&av_file).is_ok());
+}

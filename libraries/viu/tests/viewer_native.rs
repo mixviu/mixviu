@@ -1296,4 +1296,47 @@ mod provider_video {
                 .contains("ffmpeg -i /p/04-iphone.mp4")
         );
     }
+
+    #[test]
+    fn viewer_reports_turned_display_size_in_state_and_status_line() {
+        let _guard = lock();
+        let dir = tempfile::tempdir().unwrap();
+        let clip = write_stub_clip(
+            dir.path(),
+            "portrait-anamorphic.mp4",
+            json!({
+                "mode": "normal",
+                "width": 64,
+                "height": 48,
+                "display_width": 96,
+                "display_height": 48,
+                "rotation": 1,
+                "duration_ms": 2000,
+                "frames": [{"pts_ns": 0, "y": 100, "u": 128, "v": 128}],
+            }),
+        );
+        let (ctx, id, mut win) =
+            open_real_viewer(json!({"path": clip, "autoplay": false}), None, None);
+        wait_until(
+            &ctx,
+            id,
+            &mut win,
+            Duration::from_secs(4),
+            "rotated anamorphic mp4 ready with turned display size",
+            |w| {
+                let s = w.state();
+                s["kind"] == "video"
+                    && s["media"]["phase"] == "ready"
+                    && w.model()["status_detail"]
+                        .as_str()
+                        .unwrap_or("")
+                        .contains("48 × 96")
+            },
+        );
+        let state = win.state();
+        assert_eq!(state["media"]["width"], 48);
+        assert_eq!(state["media"]["height"], 96);
+        let status = win.model()["status_detail"].as_str().unwrap();
+        assert!(status.contains("48 × 96") && status.contains("MP4"), "{status}");
+    }
 }

@@ -160,6 +160,9 @@ fn manual_clock_events_and_picture_hashes() {
             version: VERSION,
             width: 64,
             height: 48,
+            display_width: 64,
+            display_height: 48,
+            rotation: 0,
             duration_ms: Some(80),
             ..
         }
@@ -424,6 +427,9 @@ fn mp4_with_bframes_plays_seeks_exact_and_keyframe() {
             version: VERSION,
             width: 64,
             height: 48,
+            display_width: 64,
+            display_height: 48,
+            rotation: 0,
             duration_ms: Some(1000),
             has_sound: true,
             ..

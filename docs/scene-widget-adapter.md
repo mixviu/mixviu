@@ -432,7 +432,10 @@ Embedded Mix drives a `video` control through `viu_video(action, id[, options])`
 - `viu_video("state", id)`: read in-process (position from shared memory, no
   Bus traffic), returning `phase`, `position_ms`, `duration_ms`, `width`,
   `height`, `fps`, `has_sound`, `sound`, `volume`, `muted`, `chapters`,
-  `dropped_frames`, and `error` (`{message, hint}` or `null`).
+  `dropped_frames`, and `error` (`{message, hint}` or `null`). `width` and
+  `height` (here, in the `ready` event, and in Viewer's `files.view.state`
+  and status line) give the size as a person sees it: in display shape,
+  after applying any quarter-turn rotation.
 
 Unknown actions or invalid options are refused with the allowed names. `viu_video`
 is unavailable during configuration-only startup (`startup.mix`).
