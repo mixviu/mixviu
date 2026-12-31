@@ -482,6 +482,8 @@ impl SessionState {
         if !self.ready || self.error_emitted {
             return;
         }
+        // A helper that waits for its own decoder goes on by itself.
+        let stalled = self.last_pause_reason == Some(PauseReason::Stall);
         match self.phase {
             Phase::Playing if !self.want_play || self.hidden => {
                 let reason = if self.want_play {
@@ -491,7 +493,9 @@ impl SessionState {
                 };
                 self.send_command(Command::Pause { reason });
             }
-            Phase::Ready | Phase::Paused | Phase::Ended if self.want_play && !self.hidden => {
+            Phase::Ready | Phase::Paused | Phase::Ended
+                if self.want_play && !self.hidden && !stalled =>
+            {
                 self.send_command(Command::Play);
             }
             _ => {}
@@ -1048,6 +1052,9 @@ impl Session {
                             } else {
                                 s.last_pause_reason = None;
                             }
+                            if next == Phase::Ended {
+                                s.want_play = false;
+                            }
                             s.settle();
                             if changed {
                                 match next {
@@ -1076,8 +1083,14 @@ impl Session {
                                             json!({"position_ms": position_ms}),
                                         );
                                     }
+                                    Phase::Ended => {
+                                        s.push_event(
+                                            &self.control_id,
+                                            "ended",
+                                            json!({"position_ms": position_ms}),
+                                        );
+                                    }
                                     Phase::Ready
-                                    | Phase::Ended
                                     | Phase::None
                                     | Phase::Opening
                                     | Phase::Error => {}
@@ -1979,7 +1992,8 @@ impl Videos {
             }
             let needs_retry = active.session.as_ref().is_none_or(|s| {
                 let st = s.state.lock().unwrap();
-                st.phase == Phase::Error || st.cmd_tx.is_none()
+                // While it opens, there is no channel to the helper yet.
+                st.phase == Phase::Error || (st.cmd_tx.is_none() && st.phase != Phase::Opening)
             });
             if needs_retry {
                 let (prev_frame, repaint_ctx) = active
@@ -2852,6 +2866,41 @@ pub mod test_stub {
 #[cfg(test)]
 mod line_tests {
     use super::*;
+
+    #[test]
+    fn the_helper_is_told_only_what_it_does_not_do_already() {
+        let told = |phase, want_play, hidden, last_pause_reason| {
+            let (tx, rx) = mpsc::sync_channel(4);
+            let state = SessionState {
+                phase,
+                want_play,
+                hidden,
+                last_pause_reason,
+                ready: true,
+                halted_by: Some(PauseReason::Other),
+                cmd_tx: Some(tx),
+                ..Default::default()
+            };
+            state.settle();
+            match rx.try_recv() {
+                Ok(Command::Play) => "play",
+                Ok(Command::Pause { reason }) => pause_reason_str(reason),
+                _ => "",
+            }
+        };
+        assert_eq!(told(Phase::Playing, true, false, None), "");
+        assert_eq!(told(Phase::Playing, true, true, None), "hidden");
+        assert_eq!(told(Phase::Playing, false, false, None), "other");
+        assert_eq!(told(Phase::Seeking, true, true, None), "");
+        for phase in [Phase::Ready, Phase::Paused, Phase::Ended] {
+            assert_eq!(told(phase, true, false, None), "play");
+            assert_eq!(told(phase, true, true, None), "");
+            assert_eq!(told(phase, false, false, None), "");
+        }
+        // It catches up and goes on by itself.
+        let stall = Some(PauseReason::Stall);
+        assert_eq!(told(Phase::Paused, true, false, stall), "");
+    }
 
     #[test]
     fn a_line_without_an_end_is_refused_at_the_limit() {
