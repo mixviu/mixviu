@@ -3768,10 +3768,15 @@ fn validate_controls(
             "section" => {
                 if let Some(leading) = node.ports.get("leading").and_then(Value::as_str)
                     && (!children(node).any(|child| child == leading)
-                        || nodes.get(leading).is_none_or(|child| child.family != "control")
+                        || nodes
+                            .get(leading)
+                            .is_none_or(|child| child.family != "control")
                         || text(node, "frame") == "sidebar")
                 {
-                    return Err("section leading must name a control child in a plain or dock section".into());
+                    return Err(
+                        "section leading must name a control child in a plain or dock section"
+                            .into(),
+                    );
                 }
                 let titles = node
                     .ports

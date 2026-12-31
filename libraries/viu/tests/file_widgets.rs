@@ -1167,9 +1167,7 @@ fn pane_visibility_preserves_widths_and_routes_tab_and_dividers() {
         source["root"][port] = json!(format!("= $model.{port}"));
     }
     source["root"]["keyboard"] = json!(true);
-    let model = |left, center, right, focus| {
-        json!({"left_visible":left,"center_visible":center,"right_visible":right,"focus":focus})
-    };
+    let model = |left, center, right, focus| json!({"left_visible":left,"center_visible":center,"right_visible":right,"focus":focus});
     let mut h = egui_kittest::Harness::builder()
         .with_size(egui::vec2(1000.0, 400.0))
         .with_context_setup(|ctx| {
