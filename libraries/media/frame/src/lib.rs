@@ -1,5 +1,5 @@
 //! Packed straight-alpha BGRA operations and centred BT.709 limited-range 420.
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Bgra {
@@ -33,6 +33,19 @@ fn size(w: usize, h: usize) -> Result<usize, InvalidFrame> {
     w.checked_mul(h)
         .and_then(|n| n.checked_mul(4))
         .ok_or(InvalidFrame)
+}
+
+/// The first and last source index of one output value's taps, which are in
+/// source order and never empty.
+fn span(taps: &[(usize, f32)]) -> (usize, usize) {
+    (taps[0].0, taps[taps.len() - 1].0)
+}
+
+fn zeroed<T: Clone + Default>(n: usize) -> Result<Vec<T>, InvalidFrame> {
+    let mut zeros = Vec::new();
+    zeros.try_reserve_exact(n).map_err(|_| InvalidFrame)?;
+    zeros.resize(n, T::default());
+    Ok(zeros)
 }
 
 impl Bgra {
@@ -133,49 +146,62 @@ impl Bgra {
         }
         let wx = weights(self.width, width);
         let wy = weights(self.height, height);
-        let mut out = Self::solid(width, height, [0; 4])?;
-        let rows = height.div_ceil(threads.clamp(1, height));
-        std::thread::scope(|scope| {
-            let mut bands = wy
-                .chunks(rows)
-                .zip(out.pixels.chunks_mut(rows * width * 4))
-                .map(|(wy, out)| {
-                    let wx = &wx;
-                    move || self.resample_band(wx, wy, out)
-                });
-            let own = bands.next();
-            let others: Vec<_> = bands.map(|band| scope.spawn(band)).collect();
-            let own = own.map_or(Ok(()), |mut band| band());
-            others.into_iter().fold(own, |result, band| {
-                let band = band
-                    .join()
-                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-                result.and(band)
-            })
-        })?;
-        Ok(out)
-    }
-    /// The output rows whose vertical taps are `wy`. Only the filtered source
-    /// rows that one output row needs are kept, in a ring.
-    fn resample_band(
-        &self,
-        wx: &[Vec<(usize, f32)>],
-        wy: &[Vec<(usize, f32)>],
-        out: &mut [u8],
-    ) -> Result<(), InvalidFrame> {
-        // Taps are in source order, and there are at least four of them.
-        let span = |taps: &[(usize, f32)]| (taps[0].0, taps[taps.len() - 1].0);
-        let stride = wx.len() * 4;
+        let mut pixels = zeroed(size(width, height)?)?;
+        // The most source rows that one output row needs. All threads together
+        // keep no more of them than the source has, as a memory estimate counts.
         let kept = wy
             .iter()
             .map(|taps| span(taps).1 - span(taps).0 + 1)
             .max()
-            .unwrap_or(0);
-        let n = kept.checked_mul(stride).ok_or(InvalidFrame)?;
-        let mut ring = Vec::new();
-        ring.try_reserve_exact(n).map_err(|_| InvalidFrame)?;
-        ring.resize(n, 0.0f32);
-        let mut row = vec![0.0f32; stride];
+            .unwrap_or(1);
+        let threads = threads.min(height).min(self.height / (kept + 1)).max(1);
+        self.resample_bands(&wx, &wy, kept, threads, &mut pixels)?;
+        Self::new(width, height, pixels)
+    }
+    fn resample_bands(
+        &self,
+        wx: &[Vec<(usize, f32)>],
+        wy: &[Vec<(usize, f32)>],
+        kept: usize,
+        threads: usize,
+        out: &mut [u8],
+    ) -> Result<(), InvalidFrame> {
+        let rows = wy.len().div_ceil(threads);
+        let bands = Mutex::new(wy.chunks(rows).zip(out.chunks_mut(rows * wx.len() * 4)));
+        let work = || -> Result<(), InvalidFrame> {
+            loop {
+                let band = bands.lock().unwrap_or_else(PoisonError::into_inner).next();
+                let Some((wy, out)) = band else {
+                    return Ok(());
+                };
+                self.resample_band(wx, wy, kept, out)?;
+            }
+        };
+        std::thread::scope(|scope| {
+            // A thread that can't start leaves its band to the others.
+            let others: Vec<_> = (1..threads)
+                .map_while(|_| std::thread::Builder::new().spawn_scoped(scope, work).ok())
+                .collect();
+            others.into_iter().fold(work(), |result, other| {
+                let other = other
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+                result.and(other)
+            })
+        })
+    }
+    /// The output rows whose vertical taps are `wy`. Only the filtered source
+    /// rows that one output row needs, at most `kept`, stay in a ring.
+    fn resample_band(
+        &self,
+        wx: &[Vec<(usize, f32)>],
+        wy: &[Vec<(usize, f32)>],
+        kept: usize,
+        out: &mut [u8],
+    ) -> Result<(), InvalidFrame> {
+        let stride = wx.len() * 4;
+        let mut ring: Vec<f32> = zeroed(kept.checked_mul(stride).ok_or(InvalidFrame)?)?;
+        let mut row: Vec<f32> = zeroed(stride)?;
         let mut next = 0;
         for (taps, out) in wy.iter().zip(out.chunks_exact_mut(stride)) {
             let (first, last) = span(taps);
@@ -429,6 +455,7 @@ mod tests {
             (61, 5),
             (7, 47),
             (90, 11),
+            (3, 2),
             (1, 1),
         ] {
             let plain = resample_plainly(&source, w, h);
