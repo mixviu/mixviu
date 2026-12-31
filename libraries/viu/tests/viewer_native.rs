@@ -1157,7 +1157,7 @@ mod provider_video {
     fn viewer_opens_mp4_in_folder_order_and_judges_hevc_by_content() {
         let _guard = lock();
         let dir = tempfile::tempdir().unwrap();
-        let png = write_test_png(dir.path(), "01-first.png", [40, 120, 200, 255]);
+        let png = write_png(dir.path(), "01-first.png");
         let mp4 = write_stub_clip(
             dir.path(),
             "02-clip.mp4",
