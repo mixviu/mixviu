@@ -264,6 +264,18 @@ fn a_missing_program_fails_its_chain() {
         missing(&run_c(dir.path(), line), line, "nosuchcmd");
     }
 
+    // The shell path has no chain over a line end yet: refused, nothing runs.
+    for line in [
+        "nosuchcmd &&\nprint(1)",
+        "nosuchcmd ||\nprint(1)",
+        "nosuchcmd --x &&\nprint(1)",
+    ] {
+        let out = run_c(dir.path(), line);
+        assert_eq!(out.status.code(), Some(1), "line: {line}");
+        assert!(out.stdout.is_empty(), "line: {line}");
+        assert!(!out.stderr.is_empty(), "line: {line}");
+    }
+
     // `||` runs what follows, and the chain takes its exit code.
     for (line, expected) in [
         ("nosuchcmd || zqxnext b", "NEXT b\n"),
