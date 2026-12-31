@@ -308,6 +308,7 @@ fn shipped_scene_length_ports_use_the_shared_defaults() {
             Some("design.control_radius") => json!(5.0),
             Some("design.pane_footer") => json!(30.0),
             Some("design.pane_header") => json!(44.0),
+            Some("design.pane_inset") => json!(8.0),
             Some("design.radius_xs") => json!(4.0),
             Some("design.radius_m") => json!(16.0),
             Some("design.radius_l") => json!(32.0),

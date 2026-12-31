@@ -177,8 +177,12 @@ impl SceneStyle {
     }
 }
 
-pub(crate) fn install_scene_style(ctx: &egui::Context, theme: &crate::Theme) {
-    let style = Arc::new(SceneStyle::for_theme(theme, Chrome::of(ctx).style));
+pub(crate) fn install_scene_style(
+    ctx: &egui::Context,
+    theme: &crate::Theme,
+    sizes: Arc<design::ResolvedStyle>,
+) {
+    let style = Arc::new(SceneStyle::for_theme(theme, sizes));
     ctx.data_mut(|data| data.insert_temp(egui::Id::unique("toolkit.scene-button"), style));
 }
 
@@ -1536,7 +1540,7 @@ mod tests {
         let button = SceneButton::parse(|key| ports.get(key));
         ctx.run_ui(Default::default(), |ui| {
             let first = button.inline_layout(ui, 200.);
-            install_scene_style(&ctx, &bigger);
+            install_scene_style(&ctx, &bigger, Arc::new(bigger.style()));
             let second = button.inline_layout(ui, 200.);
             assert!(second.size.x > first.size.x);
             assert!(second.label.unwrap().size().y > first.label.unwrap().size().y);
