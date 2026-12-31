@@ -697,8 +697,8 @@ fn cmd_helper(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             }));
         } else {
             let open_t0 = Instant::now();
-            // 300 ms ring buffer (14,400 frames at 48 kHz).
-            match media_out::Output::open(48_000, audio_channels, 14_400) {
+            // 500 ms ring buffer (24,000 frames at 48 kHz) to absorb 256 ms PipeWire buffers.
+            match media_out::Output::open(48_000, audio_channels, 24_000) {
                 Ok(out) => {
                     let open_ms = open_t0.elapsed().as_secs_f64() * 1000.0;
                     sound_status = "ok";
@@ -822,6 +822,8 @@ fn cmd_helper(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let mut max_late_ms = 0.0f64;
     let mut clock_readings = 0u64;
     let mut clock_jumps = 0u64;
+    let mut pw_intervals_over_250ms = 0u64;
+    let mut pw_intervals_ns: Vec<u64> = Vec::new();
     let mut max_drift_vs_wall_ms = 0.0f64;
     let mut final_drift_vs_wall_ms = 0.0f64;
     let mut first_valid_clock_ms: Option<f64> = None;
@@ -1328,6 +1330,13 @@ fn cmd_helper(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                     play_start_pos_ns as f64 / 1_000_000.0 + wall_elapsed_ms;
 
                 if c.timestamp_ns != last_pw_ts_ns {
+                    if last_pw_ts_ns > 0 && c.timestamp_ns > last_pw_ts_ns {
+                        let dt = (c.timestamp_ns - last_pw_ts_ns) as u64;
+                        pw_intervals_ns.push(dt);
+                        if dt > 250_000_000 {
+                            pw_intervals_over_250ms += 1;
+                        }
+                    }
                     last_pw_ts_ns = c.timestamp_ns;
                     last_pw_change = Instant::now();
                     clock_readings += 1;
@@ -1368,12 +1377,12 @@ fn cmd_helper(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                             c.valid
                         );
                     }
-                } else if last_pw_change.elapsed() > Duration::from_millis(250) {
+                } else if last_pw_change.elapsed() > Duration::from_millis(1500) {
                     audio_lost = true;
                     emit_json(&json!({
                         "event": "sound",
                         "status": "lost",
-                        "reason": "media-out clock readings stopped for >250ms"
+                        "reason": "media-out clock readings stopped for >1500ms"
                     }));
                 }
             }
@@ -1580,6 +1589,8 @@ fn cmd_helper(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         "underrun_frames": underrun_frames,
         "clock_readings": clock_readings,
         "clock_jumps": clock_jumps,
+        "pw_intervals_over_250ms": pw_intervals_over_250ms,
+        "pw_interval_ms": percentile_stats(&mut pw_intervals_ns),
         "max_drift_vs_wall_ms": max_drift_vs_wall_ms,
         "final_drift_vs_wall_ms": final_drift_vs_wall_ms,
         "first_valid_clock_ms": first_valid_clock_ms
