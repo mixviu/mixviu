@@ -824,7 +824,7 @@ fn requester(h: &mut Harness, client: usize, surface: &WlSurface) -> (Context, A
         conn: h.extra_clients[client].connection(),
         surface: surface.clone(),
     });
-    toolkit::decorations::initialise_window(&ctx, Some(native.clone()));
+    toolkit::decorations::initialise_frame(&ctx);
     let display_owner = native.clone();
     let context = ctx.clone();
     while_pumping(h, move || {
