@@ -242,7 +242,10 @@ fn assert_transient_changes(
     new: PropValue,
 ) {
     assert_eq!(
-        changes.keys().filter(|path| path.ends_with(".transient_for")).count(),
+        changes
+            .keys()
+            .filter(|path| path.ends_with(".transient_for"))
+            .count(),
         trees.len(),
         "{changes:?}"
     );
@@ -256,7 +259,10 @@ fn assert_transient_changes(
 
 fn assert_no_transient_changes(edges: &mut policy_host::edges::Edges, lp: &mut Loop) {
     let changes = prop_changes(edges, lp);
-    assert!(!changes.keys().any(|path| path.ends_with(".transient_for")), "{changes:?}");
+    assert!(
+        !changes.keys().any(|path| path.ends_with(".transient_for")),
+        "{changes:?}"
+    );
 }
 
 fn windows_list(snapshot: &comp_model::snapshot::CompSnapshot, args: Value) -> Vec<Value> {
@@ -270,7 +276,12 @@ fn window_row(rows: &[Value], id: u64) -> &Value {
     rows.iter().find(|row| row["id"] == id).unwrap()
 }
 
-fn assert_transient_prop(snapshot: &comp_model::snapshot::CompSnapshot, tree: &str, child_id: u64, expected: &Value) {
+fn assert_transient_prop(
+    snapshot: &comp_model::snapshot::CompSnapshot,
+    tree: &str,
+    child_id: u64,
+    expected: &Value,
+) {
     let args = json!({"path": format!("{tree}.s{child_id}.transient_for")});
     let (rc, body) = dispatch_read(snapshot, "comp.props.get", &args);
     assert_eq!(rc, 0, "{body}");
@@ -282,7 +293,10 @@ fn assert_transient_rows(lp: &Loop, child_id: u64, parent_id: Option<u64>) -> Ve
     let snapshot = policy_host::project(lp, projection_identity(), &ReadScopes::All);
     let rows = windows_list(&snapshot, json!({}));
     let expected = json!(parent_id);
-    assert_eq!(window_row(&rows, child_id).get("transient_for"), Some(&expected));
+    assert_eq!(
+        window_row(&rows, child_id).get("transient_for"),
+        Some(&expected)
+    );
     if let Some(parent_id) = parent_id {
         window_row(&rows, parent_id);
     }
@@ -386,7 +400,15 @@ fn transient_parent_survives_minimising_and_moving_the_parent() {
     let (child_id, child_window) = window(&h, &child);
     let (parent_id, child_id) = (parent_id.0, child_id.0);
     let generation = h.record(&h.handle_of(&root)).unwrap().generation();
-    let second_output = h.wire.inner.space.state.outputs().find(|o| o.name() == "testkit-1").unwrap().clone();
+    let second_output = h
+        .wire
+        .inner
+        .space
+        .state
+        .outputs()
+        .find(|o| o.name() == "testkit-1")
+        .unwrap()
+        .clone();
     let mut lp = h.policy_loop();
     std::mem::swap(&mut lp.inner.comp, &mut h.wire.inner.comp);
     let main = world::world::manager::MAIN_WORLD;
@@ -397,10 +419,24 @@ fn transient_parent_survives_minimising_and_moving_the_parent() {
     let mut edges = watch_projection(&mut lp);
 
     for (op, minimized) in [
-        (WindowOp::Minimize { id: parent_id, generation }, true),
-        (WindowOp::Restore { target: Some((parent_id, generation)), activate: false }, false),
+        (
+            WindowOp::Minimize {
+                id: parent_id,
+                generation,
+            },
+            true,
+        ),
+        (
+            WindowOp::Restore {
+                target: Some((parent_id, generation)),
+                activate: false,
+            },
+            false,
+        ),
     ] {
-        let reply = policy_host::control::window(&mut lp, &op).unwrap().wire_json();
+        let reply = policy_host::control::window(&mut lp, &op)
+            .unwrap()
+            .wire_json();
         assert_eq!(reply["minimized"], minimized, "{reply}");
         let rows = assert_transient_rows(&lp, child_id, Some(parent_id));
         assert_eq!(window_row(&rows, parent_id)["minimized"], minimized);
@@ -417,7 +453,9 @@ fn transient_parent_survives_minimising_and_moving_the_parent() {
             index: comp_model::request::WorkspaceIndex::Absolute(to),
             follow: false,
         },
-    ).unwrap().wire_json();
+    )
+    .unwrap()
+    .wire_json();
     let rows = assert_transient_rows(&lp, child_id, Some(parent_id));
     assert_eq!(window_row(&rows, parent_id)["workspace"], to, "{reply}");
     assert_eq!(window_row(&rows, child_id)["workspace"], from);
@@ -429,7 +467,10 @@ fn transient_parent_survives_minimising_and_moving_the_parent() {
     assert_eq!(window_row(&filtered, child_id)["transient_for"], parent_id);
     assert!(filtered.iter().all(|row| row["id"] != parent_id));
 
-    lp.inner.space_of_mut(main).state.map_element(parent.clone(), (2000, 160), false);
+    lp.inner
+        .space_of_mut(main)
+        .state
+        .map_element(parent.clone(), (2000, 160), false);
     lp.inner.comp.settings_changed("", "test.output");
     let rows = assert_transient_rows(&lp, child_id, Some(parent_id));
     let output_key = comp_model::snapshot::output_key("testkit-1");
@@ -444,7 +485,10 @@ fn transient_parent_survives_minimising_and_moving_the_parent() {
         &lp.inner.kernel,
     ));
     lp.inner.space_of_mut(main).state.unmap_elem(&parent);
-    lp.inner.space_of_mut(other).state.map_element(parent.clone(), (0, 0), false);
+    lp.inner
+        .space_of_mut(other)
+        .state
+        .map_element(parent.clone(), (0, 0), false);
     assert_eq!(lp.inner.world_of_window(&parent), Some(other));
     assert_eq!(lp.inner.world_of_window(&child_window), Some(main));
     lp.inner.comp.settings_changed("", "test.world");
@@ -481,7 +525,10 @@ fn transient_parent_is_redacted_while_the_session_is_locked() {
     lp.state.session_lock.mark_built(&output);
     lp.state.session_lock.mark_presented(&output);
     world::comp::session_lock::service(&mut lp);
-    assert_eq!(world::comp::session_lock::phase(&lp), dispatcher::wayland::sessionlock::Phase::Locked);
+    assert_eq!(
+        world::comp::session_lock::phase(&lp),
+        dispatcher::wayland::sessionlock::Phase::Locked
+    );
     let snapshot = policy_host::project(&lp, projection_identity(), &ReadScopes::All);
     assert!(windows_list(&snapshot, json!({})).is_empty());
     assert_transient_prop(&snapshot, "surfaces", child_id, &Value::Null);
@@ -489,7 +536,11 @@ fn transient_parent_is_redacted_while_the_session_is_locked() {
     let window_path = format!("windows.s{child_id}");
     let changes = prop_changes(&mut edges, &mut lp);
     assert_transient_changes(
-        &changes, child_id, &["surfaces"], PropValue::U64(parent_id), PropValue::null(),
+        &changes,
+        child_id,
+        &["surfaces"],
+        PropValue::U64(parent_id),
+        PropValue::null(),
     );
     let (PropValue::WindowRow(old), PropValue::Null(())) = &changes[&window_path] else {
         panic!("expected the child window row to disappear");
@@ -507,7 +558,11 @@ fn transient_parent_is_redacted_while_the_session_is_locked() {
     assert_transient_rows(&lp, child_id, Some(parent_id));
     let changes = prop_changes(&mut edges, &mut lp);
     assert_transient_changes(
-        &changes, child_id, &["surfaces"], PropValue::null(), PropValue::U64(parent_id),
+        &changes,
+        child_id,
+        &["surfaces"],
+        PropValue::null(),
+        PropValue::U64(parent_id),
     );
     let (PropValue::Null(()), PropValue::WindowRow(new)) = &changes[&window_path] else {
         panic!("expected the child window row to return");
