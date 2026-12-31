@@ -42,6 +42,7 @@ pub trait PictureSink {
     fn event(&mut self, event: Event) -> Result<()>;
 }
 
+#[derive(Debug)]
 pub struct Facts {
     pub width: u32,
     pub height: u32,
