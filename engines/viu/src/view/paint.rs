@@ -203,6 +203,8 @@ fn secondary(
 /// Keep the start of a line and end it with an ellipsis within its layout box.
 pub(super) fn elide_end(ui: &Ui, text: &str, font: &FontId, width: f32) -> String {
     let fits = |s: &str| {
+        #[cfg(test)]
+        super::work::LAYOUTS.update(|n| n + 1);
         ui.fonts_mut(|fonts| {
             fonts
                 .layout_no_wrap(s.to_owned(), font.clone(), Color32::WHITE)
@@ -600,11 +602,13 @@ pub(crate) fn paint(
                     });
                     let painter = fitted_painter.as_ref().unwrap_or(&painter);
                     if flag(&node, "wrap") {
-                        let lines = super::flex::wrap_text(
+                        let lines = scene.text.lines(&item.key, &font, rect.width(), || super::flex::wrap_text(
                             &text,
                             rect.width(),
                             number(&node, "max_lines").unwrap_or(3.0) as usize,
                             &|s| {
+                                #[cfg(test)]
+                                super::work::LAYOUTS.update(|n| n + 1);
                                 ui.fonts_mut(|fonts| {
                                     fonts
                                         .layout_no_wrap(s.to_owned(), font.clone(), colour)
@@ -612,7 +616,7 @@ pub(crate) fn paint(
                                         .x
                                 })
                             },
-                        );
+                        ));
                         let line_height = number(&node, "line_height")
                             .map(|v| v.clamp(0.1, 4096.))
                             .unwrap_or_else(|| styles.line(mono, size));
@@ -622,7 +626,7 @@ pub(crate) fn paint(
                                 "right" => (Align2::RIGHT_CENTER, rect.right()),
                                 _ => (Align2::LEFT_CENTER, rect.left()),
                             };
-                            painter.text(
+                            scene.text.draw(painter,
                                 pos2(x, rect.top() + (i as f32 + 0.5) * line_height),
                                 align,
                                 line,
@@ -633,16 +637,16 @@ pub(crate) fn paint(
                         return;
                     }
                     if flag(&node, "elide") {
-                        text = elide_end(ui, &text, &font, rect.width());
+                        text = scene.text.lines(&item.key, &font, rect.width(), || {
+                            vec![elide_end(ui, &text, &font, rect.width())]
+                        })[0].clone();
                     }
                     let (align, x) = match port_text(&node, "align") {
                         "center" => (Align2::CENTER_CENTER, rect.center().x),
                         "right" => (Align2::RIGHT_CENTER, rect.right()),
                         _ => (Align2::LEFT_CENTER, rect.left()),
                     };
-                    #[cfg(test)]
-                    super::work::LAYOUTS.update(|n| n + 1);
-                    painter.text(pos2(x, rect.center().y), align, text, font, colour);
+                    scene.text.draw(painter, pos2(x, rect.center().y), align, &text, font, colour);
                 }
                 "button" => {
                     let enabled = node.ports.get("enabled") != Some(&Value::Bool(false));
@@ -720,7 +724,7 @@ pub(crate) fn paint(
                         (icon, number(&node, "icon_size").unwrap_or(side))
                     });
                     let label = (!label.is_empty()).then(|| {
-                        super::flex::Measurer(ui.ctx()).button(
+                        super::flex::Measurer(ui.ctx(), &scene.text).button(
                             label,
                             size,
                             icon.map(|(_, side)| side),
@@ -840,7 +844,7 @@ pub(crate) fn paint(
                     );
                     let label = port_text(&node, "label");
                     if !label.is_empty() {
-                        painter.text(
+                        scene.text.draw(&painter,
                             pos2(switch.right() + 8.0, rect.center().y),
                             Align2::LEFT_CENTER,
                             label,
@@ -1103,7 +1107,7 @@ fn paint_frame(
     let display =
         design::active_typography(Some(theme.typography()), design::TypographyRole::UiDisplay);
     let size = display.font_size as f32 * theme.interface_size_scale() * scene.text_scale();
-    ui.painter().text(
+    scene.text.draw(ui.painter(),
         pos2(rect.left() + 12.0, rect.center().y),
         Align2::LEFT_CENTER,
         title,
@@ -1130,7 +1134,7 @@ fn paint_frame(
         ui.painter()
             .rect_filled(close, 4.0, ui.visuals().widgets.hovered.weak_bg_fill);
     }
-    ui.painter().text(
+    scene.text.draw(ui.painter(),
         close.center(),
         Align2::CENTER_CENTER,
         "×",

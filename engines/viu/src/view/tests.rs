@@ -260,6 +260,36 @@ fn settled_panel_does_no_theme_comparison_role_resolution_or_text_layout() {
 }
 
 #[test]
+fn prepared_text_follows_width_scale_and_replacement() {
+    let source = "---\nscene: 1\nname: lines\ncitizen: test\n---\n```mix\nroot: {widget: column, children: [line, note], fill: true}\nline: {widget: text, text: \"One two three four five\", elide: true}\nnote: {widget: text, text: \"One two three four five\", wrap: true}\n```\n";
+    let ctx = egui::Context::default();
+    let mut view = SceneUi::new(content(source, None, false));
+    view.setup(&ctx);
+    let draw = |view: &mut SceneUi, width, scale| {
+        let mut raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 300.))),
+            ..Default::default()
+        };
+        raw.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().native_pixels_per_point = Some(scale);
+        work::take();
+        ctx.run_ui(raw, |ui| view.show(ui, &mut Vec::new())).drop_without_applying_deltas();
+        work::take()[2]
+    };
+    for _ in 0..3 {
+        draw(&mut view, 300., 1.);
+    }
+    assert_eq!(draw(&mut view, 300., 1.), 0);
+    assert!(draw(&mut view, 80., 1.) > 0);
+    assert_eq!(draw(&mut view, 80., 1.), 0);
+    assert!(draw(&mut view, 80., 1.5) > 0);
+    assert_eq!(draw(&mut view, 80., 1.5), 0);
+    let next = content(&source.replace("One", "Six"), None, false);
+    view.update(SceneMessage::Replace(next));
+    assert!(draw(&mut view, 80., 1.5) > 0);
+    assert_eq!(draw(&mut view, 80., 1.5), 0);
+}
+
+#[test]
 fn idle_frames_repeat_neither_length_resolution_nor_image_requests() {
     use crate::images::REQUESTS;
     let source = "---\nscene: 1\nname: revisions\ncitizen: test\n---\n```mix\nroot: {widget: column, children: [entry, glyph], padding: \"design.space_sm\"}\nentry: {widget: field, value: \"draft\"}\nglyph: {widget: image, src: \"icon:bell\", w: 20, h: 20}\n```\n";

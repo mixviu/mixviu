@@ -29,6 +29,7 @@ use crate::templates::{children, rows, text as port_text};
 pub(crate) mod work;
 mod flex;
 mod paint;
+mod text;
 pub(crate) mod readback;
 pub(crate) mod tip;
 
@@ -451,6 +452,7 @@ pub struct SceneUi {
     authored: Arc<Content>,
     lengths: Option<viu::lengths::Lengths>,
     panel: Arc<PanelStyle>,
+    text: text::Text,
     look: Option<Arc<Look>>,
     fallback_theme: Option<Arc<Theme>>,
     /// Local text of the fields being edited, by instance key, until the
@@ -513,6 +515,7 @@ impl SceneUi {
             images: Default::default(),
             content: authored.clone(),
             lengths: None,
+            text: text::Text::default(),
             panel: look.as_ref().map_or_else(
                 || {
                     let theme = fallback_theme.clone().unwrap_or_else(|| embedded(authored.dialog));
@@ -632,6 +635,7 @@ impl SceneUi {
             self.images = images(&self.content.tree, &self.content.lists);
         }
         self.panel = panel;
+        self.text = text::Text::default();
         self.responsive_layouts = RefCell::default();
         if let Some(look) = appearance {
             self.look = Some(look);
@@ -798,6 +802,7 @@ impl SceneUi {
     }
 
     fn layout_at(&self, ctx: &egui::Context, bounds: egui::Rect) -> SceneLayout {
+        self.text.begin(ctx, self.fonts_pass == Some(ctx.cumulative_pass_nr()));
         let mut cache = self.responsive_layouts.borrow_mut();
         let slot = &mut cache[usize::from(bounds.height().is_finite())];
         let pixels_per_point = ctx.pixels_per_point();
@@ -816,7 +821,7 @@ impl SceneUi {
             styles,
             &self.images,
             scroll.allocated_width(),
-            flex::Measurer(ctx),
+            flex::Measurer(ctx, &self.text),
         );
         let settled = self.fonts_pass != Some(ctx.cumulative_pass_nr());
         *slot = (settled && layout.responsive).then(|| CachedLayout {
