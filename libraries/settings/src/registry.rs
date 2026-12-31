@@ -54,7 +54,8 @@ pub use shell::{PANEL_THICKNESS_STEPS, snap_panel_thickness};
 pub type Values = BTreeMap<String, Value>;
 
 /// The registry's own version, reported by [`describe`].
-pub const REGISTRY_VERSION: u32 = 14;
+pub const REGISTRY_VERSION: u32 = 13;
+mod v13;
 pub mod theming;
 pub mod transitions;
 /// The contract version a key first shipped in, for every v2 key.
@@ -586,7 +587,10 @@ pub fn placeholder_ok(placeholder: &str, value: &str) -> bool {
 
 /// The tunable named `name` (`style.radius`, `chrome.accent`).
 pub fn tunable(name: &str) -> Option<&'static design::Tunable> {
-    design::tunables().iter().find(|t| t.name == name)
+    design::tunables()
+        .iter()
+        .find(|t| t.name == name)
+        .or_else(|| v13::entry(name))
 }
 
 /// A concrete path matched to its entry, with each placeholder's value.
@@ -737,6 +741,17 @@ pub fn domain_default(path: &str) -> Option<Value> {
     app_domains::schema(path)?.get("default").cloned()
 }
 
+/// Restore the original numeric representation before checking a store seal.
+pub fn stored_value(path: &str, value: &Value) -> Result<Value, Diagnostic> {
+    if let Some(name) = path.strip_prefix("tune.style.") {
+        let entry = v13::entry(&format!("style.{name}")).ok_or_else(|| {
+            Diagnostic::new("unknown_tunable", path, "This size cannot be stored in registry 13")
+        })?;
+        return kind::check_tunable(path, value, entry);
+    }
+    check_value(path, value)
+}
+
 /// Validate and normalise one authored value for its key.
 pub fn check_value(path: &str, value: &Value) -> Result<Value, Diagnostic> {
     let m = lookup(path)?;
@@ -787,6 +802,15 @@ pub fn usable_tunes<'a>(tunes: impl IntoIterator<Item = (&'a str, &'a Value)>) -
         .into_iter()
         .map(|(key, value)| (key.strip_prefix("tune.").unwrap_or(key).to_owned(), value))
         .collect();
+    // Adapt old lengths to the new bounds only for drawing. The stored
+    // value, including fractional lengths now used as radii, stays intact.
+    let mut adapted = BTreeMap::new();
+    for (key, value) in &inputs {
+        if let Some(v) = v13::display_value(key, value) {
+            adapted.insert(key.clone(), v);
+        }
+    }
+    inputs.extend(adapted.iter().map(|(key, value)| (key.clone(), value)));
     design::size_names::migrate(&mut inputs, "style.", |old, new, value, chosen| {
         if value != chosen {
             skipped.push((
@@ -1026,7 +1050,12 @@ fn validate_after(values: &Values, changes: &Values) -> Result<(), Vec<Diagnosti
             errors.push(live_refusal(m.def, path));
             continue;
         }
-        match check_leaf(&m, path, value) {
+        let checked = if path.starts_with("tune.style.") {
+            stored_value(path, value)
+        } else {
+            check_leaf(&m, path, value)
+        };
+        match checked {
             Ok(normal) if normal != *value => errors.push(Diagnostic::new(
                 "validation_failed",
                 path,

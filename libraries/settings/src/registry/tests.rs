@@ -971,6 +971,7 @@ fn tunables_are_the_design_catalogue_with_r4_codes() {
     // At most MAX_TUNE entries, over two batches (a batch is at most 64).
     let names: Vec<String> = design::tunables()
         .iter()
+        .filter(|t| !t.name.starts_with("style.") || v13::entry(&t.name).is_some())
         .take(MAX_TUNE + 1)
         .map(|t| format!("tune.{}", t.name))
         .collect();
@@ -1000,21 +1001,6 @@ fn widget_ranges_refuse_collapsed_and_unbounded_sizes() {
         let errors = set(&[(&path, json!(bad))]).unwrap_err();
         assert!(errors[0].message.contains(range), "{errors:?}");
     }
-}
-
-#[test]
-fn sizes_migrate_once_in_declared_order() {
-    let mut values = Values::from([
-        ("tune.style.button_height".into(), json!(34)),
-        ("tune.style.icon_button".into(), json!(36)),
-    ]);
-    let table = transitions::declared();
-    let steps = transitions::chain(13, 14, &table).unwrap();
-    let entries = transitions::apply(&mut values, &steps);
-    assert_eq!(values["tune.style.control"], 36);
-    assert_eq!(entries[1].code, "size_conflict");
-    assert_eq!(entries[1].old, 34);
-    assert!(transitions::apply(&mut values, &steps).is_empty());
 }
 
 #[test]
@@ -1190,4 +1176,13 @@ fn startup_records_preserve_legacy_entries_and_validate_placement() {
         assert!(set(&[(path, bad)]).is_err());
     }
     assert!(lookup("apps_startup.place.invalid").is_err());
+}
+
+#[test]
+fn legacy_lengths_are_adapted_only_for_drawing() {
+    let path = "tune.style.tabs_studio_close_radius";
+    let values = set(&[(path, json!(5.75))]).unwrap();
+    assert_eq!(values[path], json!(5.75));
+    let tunes = usable_tunes([(path, &values[path])]);
+    assert_eq!(tunes.accepted["style.control_radius"], 6);
 }

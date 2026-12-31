@@ -456,7 +456,7 @@ pub fn canonical(values: Values) -> Values {
             let value = if domain {
                 integral(value)
             } else {
-                registry::check_value(&path, &value).unwrap_or(value)
+                registry::stored_value(&path, &value).unwrap_or(value)
             };
             (path, value)
         })

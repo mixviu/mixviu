@@ -406,6 +406,15 @@ fn tunable(path: &str, value: &Value) -> Result<Value, Diagnostic> {
     let name = path.strip_prefix("tune.").unwrap_or(path);
     let entry = super::tunable(name)
         .ok_or_else(|| Diagnostic::new("unknown_tunable", path, "Unknown tunable"))?;
+    check_tunable(path, value, entry)
+}
+
+pub(super) fn check_tunable(
+    path: &str,
+    value: &Value,
+    entry: &design::Tunable,
+) -> Result<Value, Diagnostic> {
+    let name = &entry.name;
     if let Some(retired) = entry.retired {
         return Err(Diagnostic::new(
             "unknown_tunable",

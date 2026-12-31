@@ -1193,3 +1193,31 @@ fn the_design_revision_follows_the_registry_domains() {
         assert_eq!(advanced, design, "{path}");
     }
 }
+
+#[test]
+fn registry_13_keeps_old_sizes_and_refuses_display_only_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = authority(dir.path());
+    let mut edit = request(&state, "legacy-size", "dark");
+    edit.changes.insert("tune.style.field_radius".into(), json!(7));
+    state.apply(edit).unwrap();
+    let file = dir.path().join("desktop.conf.mix");
+    let before = std::fs::read(&file).unwrap();
+    for name in ["control_corner", "control_radius", "control"] {
+        let mut edit = request(&state, "unsupported-size", "light");
+        let path = format!("tune.style.{name}");
+        edit.changes.insert(path.clone(), json!(if name == "control" { 32 } else { 7 }));
+        let err = state.apply(edit).unwrap_err();
+        assert_eq!(err["diagnostics"][0]["path"], path);
+        assert_eq!(err["diagnostics"][0]["code"], "unknown_tunable");
+        assert!(err["hint"].as_str().unwrap().contains("field_radius"));
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+    }
+    drop(state);
+    let (_, record) = Store::open(dir.path(), &binding()).unwrap();
+    assert_eq!(record.registry_version, 13);
+    let old = &record.values["tune.style.field_radius"];
+    assert_eq!(old, 7);
+    let tunes = registry::usable_tunes([("tune.style.field_radius", old)]);
+    assert_eq!(tunes.accepted["style.control_radius"], 7);
+}

@@ -487,6 +487,13 @@ fn hex(colour: &design::SrgbColour) -> String {
     colour.to_hex()[..7].to_ascii_lowercase()
 }
 fn diagnostics(errors: Vec<Diagnostic>) -> Value {
+    if errors.iter().any(|e| e.code == "unknown_tunable" && e.path.starts_with("tune.style.")) {
+        return json!({
+            "status":"validation_failed", "diagnostics":errors,
+            "message":"This style name cannot be saved in a registry 13 profile.",
+            "hint":"Use a registry 13 name such as tune.style.field_radius, or leave the size at its default."
+        });
+    }
     json!({"status":"validation_failed","diagnostics":errors})
 }
 
