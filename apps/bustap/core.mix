@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Pure observation policy. Retain metadata only, never payloads.
 fn initial($limits={})
-  return {limits:{history:$limits.history ?? 2000,pending:$limits.pending ?? 4096,tombstones:$limits.tombstones ?? 4096,services:$limits.services ?? 256},rows:[],pending:{},unmatched_replies:{},seen:0,evicted:0,dropped:0,drop_cursor:0,last_seq:0,retired:{},retry_at:0,stop_retry_at:0,paused:false,selected:nil,counts:{},rate:0,rate_seen:0,rate_at:0,rested:false,subscription_id:nil,status:"Connecting",error:nil,connected:false,window_close:false,filter:{services:[],commands:[],directions:[],hide:[],own:false,text:""}}
+  return {limits:{history:$limits.history ?? 2000,pending:$limits.pending ?? 4096,tombstones:$limits.tombstones ?? 4096,services:$limits.services ?? 256},rows:[],pending:{},unmatched_replies:{},seen:0,evicted:0,dropped:0,last_seq:0,missing:{},retired:{},retry_at:0,stop_retry_at:0,paused:false,selected:nil,counts:{},rate:0,rate_seen:0,rate_at:0,rested:false,subscription_id:nil,status:"Connecting",error:nil,connected:false,window_close:false,filter:{services:[],commands:[],directions:[],hide:[],own:false,text:""}}
 end
 fn who($value) return $value ?? "(anon)" end
 fn own_traffic($r)
@@ -80,9 +80,6 @@ fn tick_rate($s,$now)
   return $s
 end
 fn observed($s,$f,$now)
-  $drops=$f.dropped_count ?? 0
-  if $drops>$s.drop_cursor then $s.dropped=$s.dropped+$drops-$s.drop_cursor end
-  $s.drop_cursor=max($drops,$s.drop_cursor)
   if not $s.filter.own and own_traffic($f) then return $s end
   $s=wake($s,$now)
   $s.seen=$s.seen+1
@@ -170,19 +167,38 @@ fn retire_slot($s)
   end
   return $s
 end
+-- noded numbers every message it means to send, before any queue. So a hole in
+-- seq is a message lost on the way, in the broker or in this app's own inbox;
+-- noded's dropped_count knows only the first kind, and starts again at 0 after
+-- each delivery. Two busy senders can swap neighbours: the newest small holes
+-- are remembered, so that a late message is taken after all.
+fn skipped($s,$seq)
+  $n=$seq-$s.last_seq-1
+  if $n<=0 then return $s end
+  $s.dropped=$s.dropped+$n
+  if len($s.missing)>=64 then $s.missing={} end
+  if $n<=8 then
+    for $i=$s.last_seq+1 to $seq-1 $s.missing[to_string($i)]=true end
+  end
+  return $s
+end
 fn received($s,$f,$now,$id)
   -- noded event_wire_template always stamps subscription_id in the header.
   -- Refuse headerless/unknown notifications rather than treating them as current.
   if type($id)!="string" or type($f.seq)!="number" then return $s end
   if $id==$s.subscription_id then
-    if $f.seq<=$s.last_seq then return $s end
-    $s.last_seq=$f.seq
+    if $f.seq<=$s.last_seq then
+      $late=to_string($f.seq)
+      if $s.missing[$late]==nil then return $s end
+      $s.missing=delete($s.missing,$late);$s.dropped=$s.dropped-1
+      return observed($s,$f,$now)
+    end
+    $s=skipped($s,$f.seq);$s.last_seq=$f.seq
     return observed($s,$f,$now)
   elif $s.retired[$id]!=nil then
     if $f.seq<=$s.retired[$id].seq then return $s end
+    $s.dropped=$s.dropped+$f.seq-$s.retired[$id].seq-1
     $s.retired[$id].seq=$f.seq
-    $n=$f.dropped_count ?? 0
-    if $n>$s.retired[$id].cursor then $s.dropped=$s.dropped+$n-$s.retired[$id].cursor;$s.retired[$id].cursor=$n end
     $s=poison_reply($s,$f,$now)
   end
   return $s
