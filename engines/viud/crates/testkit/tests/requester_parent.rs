@@ -232,8 +232,10 @@ fn requester_still_maps_when_parent_is_unusable() {
                 .xdg_foreign_state
                 .xdg_foreign_state
                 .importer_global();
-            h.display
-                .handle()
+            h.wire
+                .state
+                .output
+                .display_handle
                 .remove_global::<dispatcher::state::Dispatch>(global);
         }
         let client = h.add_client();

@@ -51,7 +51,7 @@ pub struct Services {
     pub chooser: Option<crate::chooser::Service>,
     pub annotations: crate::annotation::Documents,
     pub clipboard: Option<crate::clipboard::Clipboard>,
-    pub(crate) window_handle: Arc<std::sync::Mutex<Option<String>>>,
+    pub window_handle: Arc<std::sync::Mutex<Option<String>>>,
     pub options: Json,
 }
 
