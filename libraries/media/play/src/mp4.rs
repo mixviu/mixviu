@@ -321,27 +321,26 @@ impl<'a> Source<'a> {
         let mut decoder = Decoder::with_threads(4);
         decoder.configure_avcc(&config.to_bytes())?;
         let mut count = 0;
-        let mut emit_pictures = |pictures: Vec<craft_video::h264::decode::Picture>,
-                                 budget: &mut B|
-         -> Result<()> {
-            for picture in pictures {
-                emit(
-                    DecodedFrame {
-                        width: picture.width as usize,
-                        height: picture.height as usize,
-                        timestamp_ns: picture.pts,
-                        planes: [picture.y, picture.u, picture.v],
-                        primaries: u16::from(picture.color.primaries),
-                        transfer: u16::from(picture.color.transfer),
-                        matrix: u16::from(picture.color.matrix),
-                        full_range: picture.color.full_range,
-                    },
-                    budget,
-                )?;
-                count += 1;
-            }
-            Ok(())
-        };
+        let mut emit_pictures =
+            |pictures: Vec<craft_video::h264::decode::Picture>, budget: &mut B| -> Result<()> {
+                for picture in pictures {
+                    emit(
+                        DecodedFrame {
+                            width: picture.width as usize,
+                            height: picture.height as usize,
+                            timestamp_ns: picture.pts,
+                            planes: [picture.y, picture.u, picture.v],
+                            primaries: u16::from(picture.color.primaries),
+                            transfer: u16::from(picture.color.transfer),
+                            matrix: u16::from(picture.color.matrix),
+                            full_range: picture.color.full_range,
+                        },
+                        budget,
+                    )?;
+                    count += 1;
+                }
+                Ok(())
+            };
         for (i, sample) in track.samples.iter().enumerate() {
             let ns = video_sample_pts_ns(track, sample)?;
             let data = self.movie.read_sample(self.file, index, i)?;
@@ -447,9 +446,7 @@ impl<R: Read + Seek> Mp4Reader<R> {
             };
             let entry = track.entries.first();
             let (codec, codec_private) = match entry {
-                Some(entry)
-                    if matches!(&entry.format.0, b"hvc1" | b"hev1" | b"dvh1" | b"dvhe") =>
-                {
+                Some(entry) if matches!(&entry.format.0, b"hvc1" | b"hev1" | b"dvh1" | b"dvhe") => {
                     ("V_MPEGH/ISO/HEVC".to_owned(), Vec::new())
                 }
                 Some(entry) => match &entry.codec {
@@ -716,21 +713,19 @@ impl<R: Read + Seek> Mp4Reader<R> {
         if self.has_hevc() {
             return Err(VideoInputError::Hevc.into());
         }
-        let (_, track, config) =
-            find_track(&self.movie, TrackKind::Video, |codec| match codec {
-                CodecConfig::Avc(config) => Some(config),
-                _ => None,
-            })?;
+        let (_, track, config) = find_track(&self.movie, TrackKind::Video, |codec| match codec {
+            CodecConfig::Avc(config) => Some(config),
+            _ => None,
+        })?;
         check_video_edits(&self.movie, track)?;
         VideoDecoder::new_avc(u64::from(track.id), 1, &config.to_bytes(), threads)
     }
 
     pub(crate) fn aac_decoder(&self) -> Result<AacDecoder> {
-        let (_, track, config) =
-            find_track(&self.movie, TrackKind::Audio, |codec| match codec {
-                CodecConfig::Aac(config) => Some(config),
-                _ => None,
-            })?;
+        let (_, track, config) = find_track(&self.movie, TrackKind::Audio, |codec| match codec {
+            CodecConfig::Aac(config) => Some(config),
+            _ => None,
+        })?;
         let decoder = aac::Decoder::new(&config.asc)?;
         let plan = aac_plan(
             &self.movie,

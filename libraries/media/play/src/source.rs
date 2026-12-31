@@ -1,6 +1,8 @@
-use crate::{AudioDecoder, DecodedFrame, OpusDecoder, OwnedPacket, Result, Track, VideoDecoder, hint};
 #[cfg(feature = "mp4")]
 use crate::mp4::{Mp4Reader, PLAYBACK_INPUT_LIMIT};
+use crate::{
+    AudioDecoder, DecodedFrame, OpusDecoder, OwnedPacket, Result, Track, VideoDecoder, hint,
+};
 use media_webm::Reader;
 use std::{
     fs::File,
@@ -235,9 +237,7 @@ impl<R: Read + Seek> Source<R> {
         let mut last = None;
         let mut passed = false;
         let target = i128::from(target_ns);
-        while !passed
-            && let Some(packet) = self.next_packet()?
-        {
+        while !passed && let Some(packet) = self.next_packet()? {
             if packet.track != track_number {
                 continue;
             }

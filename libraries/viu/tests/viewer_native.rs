@@ -1222,7 +1222,8 @@ mod provider_video {
                         .contains("MP4")
             },
         );
-        let files: Vec<&str> = win.state()["files"]
+        let state = win.state();
+        let files: Vec<&str> = state["files"]
             .as_array()
             .unwrap()
             .iter()

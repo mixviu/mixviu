@@ -455,8 +455,7 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
                     self.show(picture.clone())?;
                 }
                 roll.previous.push_back(picture.pts);
-                if roll.mode == SeekMode::Keyframe
-                    || (picture.pts == roll.target && roll.back == 0)
+                if roll.mode == SeekMode::Keyframe || (picture.pts == roll.target && roll.back == 0)
                 {
                     let exact = picture.pts == roll.target;
                     let pts = picture.pts;

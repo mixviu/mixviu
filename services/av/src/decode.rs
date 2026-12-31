@@ -498,7 +498,9 @@ impl Source<'_> {
         mut emit: impl FnMut(media_av1::DecodedFrame, &mut OutputBudget) -> Result<()>,
     ) -> Result<()> {
         match self {
-            Self::Mp4(source) => source.video(budget, |budget| Some(budget.limit - budget.used), emit),
+            Self::Mp4(source) => {
+                source.video(budget, |budget| Some(budget.limit - budget.used), emit)
+            }
             Self::Webm(source) => {
                 let mut decoder = source.video_decoder(4)?;
                 let mut emit = |frame| emit(frame, budget);

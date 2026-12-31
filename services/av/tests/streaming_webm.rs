@@ -103,7 +103,11 @@ fn truncated_webm_leaves_no_output_file() {
         .windows(4)
         .position(|b| b == [0x1f, 0x43, 0xb6, 0x75])
         .unwrap();
-    fs::write(&cut, &WEBM[..first_cluster + (WEBM.len() - first_cluster) / 2]).unwrap();
+    fs::write(
+        &cut,
+        &WEBM[..first_cluster + (WEBM.len() - first_cluster) / 2],
+    )
+    .unwrap();
     let y4m = dir.path().join("out.y4m");
     let md5 = dir.path().join("out.md5");
     let run = Command::new(env!("CARGO_BIN_EXE_av"))
@@ -115,7 +119,10 @@ fn truncated_webm_leaves_no_output_file() {
         .arg(&md5)
         .output()
         .unwrap();
-    assert!(!run.status.success(), "truncated WebM unexpectedly succeeded");
+    assert!(
+        !run.status.success(),
+        "truncated WebM unexpectedly succeeded"
+    );
     assert!(!y4m.exists());
     assert!(!md5.exists());
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);

@@ -335,13 +335,14 @@ fn mp4_fixture(with_sound: bool) -> tempfile::NamedTempFile {
     }
     let vid = writer.add_track(video_cfg).unwrap();
     let audio = with_sound.then(|| {
-        let mut aac_enc =
-            aac::Encoder::new(aac::EncoderConfig::cbr(48_000, 2, 128_000)).unwrap();
+        let mut aac_enc = aac::Encoder::new(aac::EncoderConfig::cbr(48_000, 2, 128_000)).unwrap();
         let mut pkts = Vec::new();
         for start in (0..48_000usize).step_by(aac::FRAME_LEN) {
             let len = (48_000 - start).min(aac::FRAME_LEN);
             let tone: Vec<f32> = (0..len)
-                .map(|j| ((start + j) as f32 * std::f32::consts::TAU * 440.0 / 48_000.0).sin() * 0.2)
+                .map(|j| {
+                    ((start + j) as f32 * std::f32::consts::TAU * 440.0 / 48_000.0).sin() * 0.2
+                })
                 .collect();
             pkts.extend(aac_enc.encode(&[&tone, &tone]));
         }
@@ -581,7 +582,10 @@ fn mp4_hevc_is_refused_by_content_with_hint() {
         Event::Error { message, hint, .. } => {
             assert!(message.contains("HEVC"), "{message}");
             let hint = hint.expect("HEVC refusal must include ffmpeg hint");
-            assert!(hint.contains("ffmpeg -i") && hint.contains("&& viewer"), "{hint}");
+            assert!(
+                hint.contains("ffmpeg -i") && hint.contains("&& viewer"),
+                "{hint}"
+            );
         }
         other => panic!("expected Error, got {other:?}"),
     }

@@ -41,7 +41,8 @@ impl VideoDecoder {
         for nal in &config.sps {
             crate::mp4::check_sps(nal, None)?;
         }
-        let mut decoder = craft_video::h264::decode::Decoder::with_threads(usize::from(threads.max(1)));
+        let mut decoder =
+            craft_video::h264::decode::Decoder::with_threads(usize::from(threads.max(1)));
         decoder.configure_avcc(avcc)?;
         Ok(Self {
             track,
@@ -378,8 +379,8 @@ impl AacDecoder {
         let silence = i128::from(self.silence_frames);
         let pres_start = silence + media_frame - i128::from(self.skip_frames);
         let clip_start = (silence - pres_start).clamp(0, len as i128) as usize;
-        let clip_end = (silence + i128::from(self.audio_frames) - pres_start)
-            .clamp(0, len as i128) as usize;
+        let clip_end =
+            (silence + i128::from(self.audio_frames) - pres_start).clamp(0, len as i128) as usize;
         if clip_start >= clip_end {
             return Ok(());
         }

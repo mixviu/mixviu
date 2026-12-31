@@ -479,7 +479,11 @@ fn mp4_aac_sound_and_picture_agree_at_open_and_after_seek() {
 
 #[test]
 fn mp4_aac_edit_list_aligns_sound_onset_within_one_picture() {
-    for (rate, channels, gap_ms) in [(48_000u32, 2usize, 0u64), (44_100u32, 1usize, 0u64), (48_000u32, 2usize, 200u64)] {
+    for (rate, channels, gap_ms) in [
+        (48_000u32, 2usize, 0u64),
+        (44_100u32, 1usize, 0u64),
+        (48_000u32, 2usize, 200u64),
+    ] {
         let bytes = build_mp4(BuildOpts {
             frames: 36,
             keyint: 15,
@@ -559,7 +563,10 @@ fn mp4_aac_edit_list_aligns_sound_onset_within_one_picture() {
         assert_eq!((r, c), (rate, channels));
         assert_eq!(pic_pts_start, gap_ms * MS);
         let peak_start = pcm_start.iter().fold(0.0f32, |m, s| m.max(s.abs()));
-        assert!(peak_start < 0.01, "expected silence at start, got {peak_start}");
+        assert!(
+            peak_start < 0.01,
+            "expected silence at start, got {peak_start}"
+        );
 
         // Seek to (gap_ms + 400 ms): tone starts right here, and picture is within 1 frame (34 ms).
         let target_ms = gap_ms + 400;
@@ -681,7 +688,10 @@ fn mp4_refusals_give_expected_hint_commands() {
     let src = Source::from_reader(Cursor::new(audio_only)).unwrap();
     let err = Player::<_, FakeSound, Capture>::facts(&src).unwrap_err();
     let h = hint::playback(Path::new("/tmp/song.mp4"), &*err).unwrap();
-    assert!(h.contains("av decode /tmp/song.mp4 --wav /tmp/song.mp4.wav && pw-play"), "{h}");
+    assert!(
+        h.contains("av decode /tmp/song.mp4 --wav /tmp/song.mp4.wav && pw-play"),
+        "{h}"
+    );
 
     // 2. HEVC MP4 -> HEVC error + ffmpeg av1 webm hint.
     let mut w = Mp4Writer::new(Cursor::new(Vec::new()), WriterOptions::new(Brand::Mp4)).unwrap();
@@ -703,7 +713,12 @@ fn mp4_refusals_give_expected_hint_commands() {
     let err = Player::<_, FakeSound, Capture>::facts(&src).unwrap_err();
     assert!(err.to_string().contains("HEVC"), "{err}");
     let h = hint::playback(Path::new("/tmp/cam.mp4"), &*err).unwrap();
-    assert!(h.contains("ffmpeg -i /tmp/cam.mp4 -c:v libaom-av1 -c:a libopus /tmp/cam.mp4.av1.webm && viewer"), "{h}");
+    assert!(
+        h.contains(
+            "ffmpeg -i /tmp/cam.mp4 -c:v libaom-av1 -c:a libopus /tmp/cam.mp4.av1.webm && viewer"
+        ),
+        "{h}"
+    );
 
     // 3. Interlaced (frame_mbs_only = 0) AVC SPS -> refused with ffmpeg hint.
     let mut bits = BitWriter::new();

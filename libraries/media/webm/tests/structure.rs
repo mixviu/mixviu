@@ -346,7 +346,8 @@ fn unknown_block_track_keeps_distinct_error_and_order() {
         0x1f43b675,
         &[u(0xe7, 0), el(0xa3, &[0x80, 0, 0, 0x80, 42])].concat(),
     );
-    let mut reader = Reader::open(Cursor::new(file(&[tracks.clone(), zero_track].concat()))).unwrap();
+    let mut reader =
+        Reader::open(Cursor::new(file(&[tracks.clone(), zero_track].concat()))).unwrap();
     assert!(matches!(
         reader.next_packet(),
         Err(Error::Invalid("block track"))
