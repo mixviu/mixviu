@@ -3,7 +3,7 @@
 $_heights = {
   button:["push_height","icon_button","tool_button","interact","menu_title_height"],
   field:["field_height"], header:["panel_header","collection_row","title_bar_height"],
-  row:["collection_row","interact","menu_row_height","status_bar","options_bar","tool_bar"]
+  row:["collection_row","interact","menu_row_height","status_bar","options_bar","tool_bar","title_bar_height"]
 }
 $_insets = ["panel_card_margin_left","dock_margin","bars_bar_inset","collection_padding",
   "field_padding_x","header_padding_left","space_xs","space_sm","space_md","space_lg","space_xl","spacing_none"]
@@ -93,7 +93,7 @@ fn role_of($kind,$p)
     return "button"
   end
   if $kind=="command-bar" then return "button" end
-  if $kind=="label" then return $p.part end
+  if $kind=="label" or $kind=="band" then return $p.part end
   return $kind
 end
 

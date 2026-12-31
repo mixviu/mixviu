@@ -143,6 +143,22 @@ impl SceneView {
             frame.request_widget_parts();
         }
     }
+    /// Native captions are painted over the scene after its layout pass.
+    pub(crate) fn caption_parts(&mut self, ui: &egui::Ui, geometry: &BTreeMap<String, egui::Rect>) {
+        let view = match self.frame.as_deref_mut() {
+            Some(frame) => frame,
+            None => self,
+        };
+        if let Some(parts) = view
+            .widget_rects
+            .iter_mut()
+            .find(|row| row.id == "gold-band")
+            .and_then(|row| row.parts.as_mut())
+        {
+            parts.captions(ui, geometry);
+        }
+    }
+
     /// The most recent requested capture; the host requests a new pass before
     /// answering each batch of Bus queries.
     pub fn widget_rectangles(&self, args: &Value) -> Result<Value, String> {

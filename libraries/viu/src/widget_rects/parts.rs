@@ -54,6 +54,18 @@ pub(crate) struct Parts {
 }
 
 impl Parts {
+    pub fn captions(&mut self, ui: &Ui, geometry: &BTreeMap<String, Rect>) {
+        // The toolkit strokes each glyph in a square centred on its hit target.
+        let size = toolkit::chrome::Chrome::of(ui.ctx()).metrics.caption_glyph;
+        for (key, &rect) in geometry {
+            if let Some(name) = key.strip_prefix("window.caption.") {
+                let mut part = Part::new(name, rect);
+                part.icon = Some(Rect::from_center_size(rect.center(), egui::Vec2::splat(size)));
+                self.items.push(part);
+            }
+        }
+    }
+
     pub fn append(&self, value: &mut Value) {
         let z = self.zoom;
         let rect = |r: Rect| json!({"x":r.left()*z,"y":r.top()*z,"w":r.width()*z,"h":r.height()*z});
@@ -341,7 +353,7 @@ impl Capture {
                 .map(|p| p.rect.top())
                 .fold(f32::INFINITY, f32::min);
             for &(r, _, clip) in &paint.texts {
-                if r.center().y < top && clip.height() < rect.height() {
+                if clip.top() < top && clip.contains(r.center()) && clip.height() < rect.height() {
                     self.parts.items.push(Part::new("header", clip));
                 }
             }
@@ -369,11 +381,16 @@ impl Capture {
             }
         }
         let list = matches!(kind, "tree-table" | "list");
+        let scroll = &ui.spacing().scroll;
         if list
             && let Some(&bar) = paint
                 .bars
                 .iter()
-                .filter(|b| rect.contains(b.center()))
+                .filter(|b| {
+                    rect.contains(b.center())
+                        && b.width() <= scroll.bar_width + 1.0
+                        && b.width() >= scroll.floating_width.min(scroll.bar_width) - 1.0
+                })
                 .max_by(|a, b| a.height().total_cmp(&b.height()))
         {
             items.push(Part::new("scrollbar", bar));
@@ -417,5 +434,38 @@ impl Capture {
         }
         self.parts.items = expanded;
         self.parts
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn captions_follow_the_painted_order_and_zoom() {
+        let ctx = egui::Context::default();
+        toolkit::install(&ctx, &toolkit::Theme::embedded());
+        ctx.run_ui(Default::default(), |ui| {
+            let area = Rect::from_min_size(egui::pos2(20., 5.), egui::vec2(120., 36.));
+            for left in [true, false] {
+                let (_, geometry) = crate::window_frame::caption_controls(ui, area, left, "window");
+                let mut parts = Parts {
+                    zoom: 1.5,
+                    ..Default::default()
+                };
+                parts.captions(ui, &geometry);
+                let mut value = json!({"kind":"band"});
+                parts.append(&mut value);
+                let items = value["parts"].as_array().unwrap();
+                assert_eq!(items.len(), 3);
+                let close = items.iter().find(|p| p["part"] == "close").unwrap();
+                let x = if left { 30. } else { 150. };
+                assert_eq!(close["rect"]["x"], x);
+                let icon = &close["icon_rect"];
+                let centre = icon["x"].as_f64().unwrap() + icon["w"].as_f64().unwrap() / 2.;
+                assert!((centre - x - 30.).abs() < 0.001);
+            }
+        })
+        .drop_without_applying_deltas();
     }
 }

@@ -78,6 +78,8 @@ paint was observed.
 * Command bars and menu bars report items. Separators split command groups.
   A compact menu reports the visible icon. A title band reports its slots,
   including the title when drawn. Its menu and toolbar have their own entries.
+  The host adds `minimize`, `maximize` and `close` after painting client
+  captions. Server decorations belong to the compositor.
 * Sections report a header, visible tabs or actions, and content when open.
   Buttons, fields, labels, tabs and status lines report their painted parts.
 * Lists and tree tables report at most 128 rows intersecting the viewport.

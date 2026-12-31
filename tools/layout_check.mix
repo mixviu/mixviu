@@ -3,7 +3,7 @@
 $rules=require("ci/layout_rules.mix")
 $settings=require("../libraries/settings/mix/scoped.mix")
 $cli=args()
-if len($cli)<1 or len($cli)>2 or (len($cli)==2 and $cli[1]!="--json") then
+if len($cli)<1 or len($cli)>2 or starts_with($cli[0],"-") or (len($cli)==2 and $cli[1]!="--json") then
   eprint("usage: mix tools/layout_check.mix APP [--json]")
   exit(2)
 end
