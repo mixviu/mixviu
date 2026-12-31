@@ -683,12 +683,15 @@ fn refuse_program_beside_mix(
         (items[at].1, &items[at + 1..=block])
     } else {
         // The first item after the block, not one inside it. A Mix block closes
-        // with `end`, so a long Bash text is not parsed again at every line.
-        let after = (block + 1..items.len()).find(|&next| {
-            items[next - 1].1.ends_with("end")
-                && offset(items[next].1)
+        // with `end`; the limit keeps a long Bash text from being parsed over
+        // and over, and a deeper block only gets the old hint.
+        let after = (block + 1..items.len())
+            .filter(|&next| items[next - 1].1.ends_with("end"))
+            .take(32)
+            .find(|&next| {
+                offset(items[next].1)
                     .is_some_and(|end| end > start && is_mix(&source[start..end]))
-        })?;
+            })?;
         let program = items[after].1;
         if !is_program(program) {
             return None;
