@@ -184,7 +184,8 @@ fn warn_close($s)
   $s.status="The compositor does not answer, so a recording may still run. Close again to leave it."
   return $s
 end
-fn recover_recording($s,$boot)
+-- $stopped: a stop has just failed, so this must not begin the next one.
+fn recover_recording($s,$boot,$stopped=false)
   if $boot and $s.take==nil then
     $takes=$record.recover($s.raw,$s.comp)
     if len($takes)>0 then $s.take=$takes[0] end
@@ -222,10 +223,11 @@ fn recover_recording($s,$boot)
     end
   end
   $s.record_error=if $s.take.session==nil then nil else $seen?.error end
-  if $boot and $known and $seen.state=="failed" and $s.take.session!=nil then
+  if $known and $seen.state=="failed" and $s.take.session!=nil and ($boot or $s.record_phase=="checking") then
     -- A failed edge can precede writer finalisation. Wait for Stop's receipt
-    -- before offering Discard on a recovered take.
-    $s.record_recovery=true
+    -- before the take can be offered for Discard or cleaned up.
+    if $stopped then return unsure($s) end
+    if $boot then $s.record_recovery=true end
     $s.record_phase="recording"
     return record_stop($s)
   end

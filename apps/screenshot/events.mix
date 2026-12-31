@@ -56,10 +56,11 @@ fn recording_completed($s,$d)
     else
       -- Ask how it is now. Just going on as recording, the window could never close without an answer.
       $close=$s.record_close;$s.record_close=false
-      $s.record_phase="checking";$s=$op.recover_recording($s,false)
+      $s.record_phase="checking";$s=$op.recover_recording($s,false,true)
       if $s.record_phase=="recording" then $s.status="Could not stop the recording. "..($out.message ?? "Try Stop again.") end
       if $close then
-        if $s.record_phase=="idle" then return $op.perform($s,{op:"quit"}) end
+        $told=$s.record_phase=="checking" and $s.record_warned==$s.take.id
+        if $s.record_phase=="idle" or $told then return $op.perform($s,{op:"quit"}) end
         if $s.record_phase=="checking" then $s=$op.warn_close($s) end
         return $op.raise_window($s)
       end

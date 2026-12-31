@@ -80,6 +80,7 @@ fn untold($s)
   return if deep_eq($s.record_published,$now) then nil else $now end
 end
 fn state_view($s)
-  $active=$s.record_phase=="recording"
+  -- As long as a known recording may still run, the top bar keeps its Stop.
+  $active=$s.record_phase=="recording" or ($s.record_phase=="checking" and $s.take?.session!=nil)
   return {recording:$active,started_at:if $active then $s.take.started_at else nil end}
 end
