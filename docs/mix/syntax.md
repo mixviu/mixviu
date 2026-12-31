@@ -650,9 +650,10 @@ file `print(0755)`".
 
 `&&` / `||` / `;` on an **external-command** line are shell operators (command
 lists) — `true`/`false` heads are external commands, so `true && echo yes` and
-`false || echo fallback` are plain shell chains. On a **Mix-keyword or `$`-led**
-line, Mix's own grammar owns `&&` / `||` and `;`, so a valid Mix
-chain stays Mix. A keyword/`$` head that *fails* Mix parse **and** is a genuine
+`false || echo fallback` are plain shell chains. A newline ends such a command,
+except after `&&`, `||` or `|`, where the line goes on. On a
+**Mix-keyword or `$`-led** line, Mix's own grammar owns `&&` / `||` and `;`, so a
+valid Mix chain stays Mix. A keyword/`$` head that *fails* Mix parse **and** is a genuine
 multi-command shell list normally falls back to the shell (e.g.
 `send oops ; echo hi` runs as a two-command shell list); definitive language
 errors such as an assignment-led chain do not. Mix-keyword heads never

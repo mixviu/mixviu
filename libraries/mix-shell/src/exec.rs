@@ -382,7 +382,8 @@ pub fn strip_shell_comments(source: &str) -> Cow<'_, str> {
 }
 
 /// Split on unquoted top-level `&&`, `||`, `;` and newlines.
-/// A newline with no command before it has no effect on the list.
+/// A newline with no command before it has no effect on the list, and neither
+/// has one after a `|`: the pipeline goes on, as in sh.
 pub fn split_on_control_ops(s: &str) -> Vec<(Connector, &str)> {
     let mut parts = Vec::new();
     let mut start = 0;
@@ -390,6 +391,8 @@ pub fn split_on_control_ops(s: &str) -> Vec<(Connector, &str)> {
     let mut in_single = false;
     let mut in_double = false;
     let mut escape = false;
+    // The byte after the last unquoted `|`.
+    let mut pipe_end = 0;
     let bytes = s.as_bytes();
     let mut i = 0;
 
@@ -431,6 +434,10 @@ pub fn split_on_control_ops(s: &str) -> Vec<(Connector, &str)> {
             // filename contained the newline, never running `rm`, exiting 0 —
             // the same trap as the login-shell two-line command.
             '\n' if !in_double => {
+                if pipe_end > start && s[pipe_end..i].trim().is_empty() {
+                    i += 1;
+                    continue;
+                }
                 let piece = &s[start..i];
                 if !piece.trim().is_empty() {
                     parts.push((conn, piece));
@@ -452,6 +459,7 @@ pub fn split_on_control_ops(s: &str) -> Vec<(Connector, &str)> {
                 i += 2;
                 continue;
             }
+            '|' if !in_double => pipe_end = i + 1,
             _ => {}
         }
         i += 1;
@@ -3740,6 +3748,26 @@ mod redirect_tests {
             )
             .is_empty()
         );
+    }
+
+    #[test]
+    fn a_pipeline_goes_on_after_a_line_end() {
+        use Connector::{Always, And, Or};
+        for (line, expected) in [
+            ("a |\nb", vec![(Always, "a |\nb")]),
+            ("a | \n\n\t\nb\nc", vec![(Always, "a | \n\n\t\nb"), (Always, "c")]),
+            ("a |\nb |\nc && d", vec![(Always, "a |\nb |\nc"), (And, "d")]),
+            ("a ||\nb |\nc", vec![(Always, "a"), (Or, "b |\nc")]),
+            // Only an open `|` right before the line end carries it.
+            ("a | b\nc", vec![(Always, "a | b"), (Always, "c")]),
+            ("a \\|\nb", vec![(Always, "a \\|"), (Always, "b")]),
+            ("a '|'\nb", vec![(Always, "a '|'"), (Always, "b")]),
+            ("a \"|\"\nb", vec![(Always, "a \"|\""), (Always, "b")]),
+            ("a $(b |\nc)\nd", vec![(Always, "a $(b |\nc)"), (Always, "d")]),
+            ("a | ;\nb", vec![(Always, "a |"), (Always, "b")]),
+        ] {
+            assert_eq!(split_command_list(line), Ok(expected), "{line:?}");
+        }
     }
 
     // --- splitters treat a `$(...)` span as opaque ---

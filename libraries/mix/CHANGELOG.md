@@ -53,6 +53,10 @@
 
 - Shell command lines ignore an unquoted, unescaped `#` comment at the start of a word.
 
+- A shell command line in `mix -c` goes on after a line that ends in `|`, `&&` or
+  `||`, as in any shell. It was refused with "empty command segment" or "empty
+  command in list".
+
 - A web call that waits for long looks for an interrupt ten times a second
   instead of a hundred. An idle event stream used 0.7% of a core for it.
 
