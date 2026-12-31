@@ -45,6 +45,7 @@ fn recording_completed($s,$d)
       $s.take.recovery_path=$out.terminal.recovery_path ?? $s.take.recovery_path
       $s=$op.raise_window($s)
       if $out.terminal.manual_cleanup_required then
+        $s.take.stopped=true;$s.record_close=false
         $s.record_phase="checking";$s.status="The compositor could not close the take safely. The take was kept."
       elif $s.record_recovery and $record.take_source($s.take)!=nil then
         $s.record_recovery=false
@@ -57,7 +58,7 @@ fn recording_completed($s,$d)
       -- Ask how it is now. Just going on as recording, the window could never close without an answer.
       $close=$s.record_close;$s.record_close=false
       $s.record_phase="checking";$s=$op.recover_recording($s,false,true)
-      if $s.record_phase=="recording" then $s.status="Could not stop the recording. "..($out.message ?? "Try Stop again.") end
+      if contains(["recording","checking"],$s.record_phase) then $s.status="Could not stop the recording. "..($out.message ?? "Try Stop again.") end
       if $close then
         $told=$s.record_phase=="checking" and $s.record_warned==$s.take.id
         if $s.record_phase=="idle" or $told then return $op.perform($s,{op:"quit"}) end

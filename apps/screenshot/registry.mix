@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 0.1.0
+$record=require("recording.mix")
 $definitions=json_parse(read_file(path_join(dirname(script_path()),"actions.json")))
 $menu_template=json_parse(read_file(path_join(dirname(script_path()),"menus.json")))
 $tools=["select","crop","arrow","line","rectangle","ellipse","pen","highlighter","redact","text","number"]
@@ -9,8 +10,6 @@ $sizes={small:16,medium:24,large:40,huge:64}
 $icons={"file.open":"folder-open","file.save":"save","file.copy":"copy","capture.take":"camera","capture.mode.region":"square-dashed","capture.mode.screen":"monitor","capture.mode.window":"app-window","tool.select":"mouse-pointer-2","tool.crop":"crop","tool.arrow":"move-up-right","tool.line":"minus","tool.rectangle":"square","tool.ellipse":"circle","tool.pen":"pencil","tool.highlighter":"highlighter","tool.redact":"eye-off","tool.text":"type","tool.number":"hash","edit.undo":"undo-2","edit.redo":"redo-2","edit.delete_selected":"trash","help.macros":"scroll-text","help.shortcuts":"keyboard","view.mode":"sun"}
 -- How near an annotation a press still picks it up, in screen points.
 $hit_tolerance=6
--- With a known session a stop is always worth trying, also when the compositor did not say how it is.
-fn can_stop($s) = $s.record_phase=="recording" or ($s.record_phase=="checking" and $s.take?.session!=nil)
 fn reason($s,$id)
   $modal=$s.ui.dialog!=nil;$doc=$s.document!=nil
   $idle=not $s.busy and not $modal and not $s.quitting and $s.record_phase!="recording"
@@ -39,7 +38,7 @@ fn reason($s,$id)
   elif $id=="capture.window" then $enabled=$idle and $s.connected and $s.ui.window!=nil
   elif $id=="capture.cancel" then $enabled=$s.busy and contains(["capture","record-start","record-video"],$s.job)
   elif $id=="record.start" then $enabled=$idle and $s.connected and $s.take==nil and ($s.ui.mode!="window" or $s.ui.window!=nil)
-  elif $id=="record.stop" then $enabled=can_stop($s) and $s.connected and not $s.busy
+  elif $id=="record.stop" then $enabled=$record.can_stop($s) and $s.connected and not $s.busy
   elif $id=="record.retry" then $enabled=$idle and contains(["waiting","checking"],$s.record_phase)
   elif $id=="record.discard" then $enabled=$idle and $s.record_phase=="waiting"
   elif starts_with($id,"record.") then $enabled=$idle

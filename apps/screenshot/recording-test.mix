@@ -279,6 +279,13 @@ check($f.record_phase=="recording" and not $f.quitting and not $f.record_close a
 comp("failed")
 $f=failed($op.record_stop($known))
 check($f.record_phase=="checking" and is_dir($f.take.dir) and not enabled($f,"record.discard"),"it failed and nobody knows whether the take is complete: no Discard")
+check(contains($f.status,"The stop failed"),"and it says that the stop failed")
+for $from in [$op.record_stop($known),$op.request($known,{op:"quit"})]
+  $m=complete($from,{rc:0,terminal:{manual_cleanup_required:true}})
+  check($m.record_phase=="checking" and not $m.record_close and not enabled($m,"record.stop") and not $record.state_view($m).recording,"stopped, but the take could not be closed: no second Stop")
+  $m=$op.request($m,{op:"quit"})
+  check($m.close_after and $m.job!="record-stop" and is_dir($known.take.dir),"and the next close leaves the take and goes")
+end
 check($op.execute($f,"record.retry",nil,false).state.job=="record-stop","Try again asks for the receipt")
 $f=failed($op.request($known,{op:"quit"}))
 check(not $f.quitting and contains($f.status,"Close again"),"closing tells first there too")

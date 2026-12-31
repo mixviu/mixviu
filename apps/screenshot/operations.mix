@@ -113,7 +113,7 @@ fn record_start($s,$r,$hold)
   end
 end
 fn record_stop($s)
-  if not $registry.can_stop($s) then raise("NO_RECORDING","There is no active recording to stop") end
+  if not $record.can_stop($s) then raise("NO_RECORDING","There is no active recording to stop") end
   $s.record_phase="stopping";$s.status="Stopping recording…"
   return work($s,{op:"record-stop",take:$s.take},false)
 end
@@ -223,7 +223,7 @@ fn recover_recording($s,$boot,$stopped=false)
     end
   end
   $s.record_error=if $s.take.session==nil then nil else $seen?.error end
-  if $known and $seen.state=="failed" and $s.take.session!=nil and ($boot or $s.record_phase=="checking") then
+  if $known and $seen.state=="failed" and $s.take.session!=nil and not ($s.take.stopped ?? false) and ($boot or $s.record_phase=="checking") then
     -- A failed edge can precede writer finalisation. Wait for Stop's receipt
     -- before the take can be offered for Discard or cleaned up.
     if $stopped then return unsure($s) end
