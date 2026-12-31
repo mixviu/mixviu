@@ -135,6 +135,19 @@ try
   write_file($scene,'root:{widget:"row",gap:"design.spacing_small",padding:"design.tool_margin"} sample:{widget:"text",size:24,color:"#abcdef"}')
   $r=cli("--check")
   verify($r.ok and contains($r.stdout,"improvement") and contains($r.stdout,"Regenerate"),"literal to token is an improvement")
+
+  mkdir($temp .. "/libraries/design/src/forms")
+  copy($here .. "/../../libraries/design/src/forms/mixviu.form.conf.mix",$temp .. "/libraries/design/src/forms/mixviu.form.conf.mix")
+  copy($here .. "/scene-size-names.conf.mix",$temp .. "/tools/ci/scene-size-names.conf.mix")
+  $input='{root:{widget:"column",gap:4,padding_x:6,padding_y:3,children:["list","b","icon","title"]}, list:{widget:"list",row:"item",row_height:28}, item:{widget:"row",height:28}, b:{widget:"button",height:28,radius:4}, icon:{widget:"image",src:"icon:home",w:16,h:16}, title:{widget:"text",text:"Café",size:14,width:"= 8 + 16"}}'
+  $expected='{root:{widget:"column",gap:"design.space_sm",padding_x:"design.space_snug",padding_y:3,children:["list","b","icon","title"]}, list:{widget:"list",row:"item",row_height:"design.row"}, item:{widget:"row",height:"design.row"}, b:{widget:"button",height:"design.control",radius:"design.radius_xs"}, icon:{widget:"image",src:"icon:home",w:"design.icon_small",h:"design.icon_small"}, title:{widget:"text",text:"Café",size:"design.text_title",width:"= 8 + 16"}}'
+  $script=$input .. "\n" .. 'fn model(); return {size:14,row_height:28}; end' .. "\n" .. 'fn generated(); return {widget:"text",size:14 + 2}; end' .. "\n" .. '$node.height = 28'
+  write_file($scene,$script)
+  $name_args=[$mix,"tools/ci/scene_literals.mix","--name","apps/a/scene.mix"]
+  $r=run_argv($name_args,{cwd:$temp,timeout:2})
+  verify($r.ok and read_file($scene)==replace($script,$input,$expected),"only whole widget lengths with an exact role and value are named: " .. $r.stderr)
+  $r=run_argv($name_args,{cwd:$temp,timeout:2})
+  verify($r.ok and $r.stdout=="" and read_file($scene)==replace($script,$input,$expected),"a second naming pass makes no edits")
 finally
   remove_dir($temp)
 end
