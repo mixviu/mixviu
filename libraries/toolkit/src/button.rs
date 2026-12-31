@@ -142,7 +142,6 @@ struct SceneStyle {
     sizes: Arc<design::ResolvedStyle>,
     table: ResolvedButtonTable,
     roles: design::roles::Roles,
-    font_size: f32,
     line_height: f32,
     scale: f32,
 }
@@ -156,7 +155,6 @@ impl SceneStyle {
             sizes,
             table: theme.design().tables().button.clone(),
             roles: crate::style::roles(theme),
-            font_size: record.font_size as f32 * scale,
             line_height: record
                 .line_height
                 .map_or(record.font_size as f32 * 1.2, |h| h as f32)
@@ -461,11 +459,7 @@ impl SceneButton {
             (icon, side)
         });
         let room = icon.map_or(0.0, |(_, side)| side + sizes.space_snug as f32);
-        let font = FontId::proportional(if self.panel {
-            style.font_size
-        } else {
-            sizes.text_label as f32 * style.scale
-        });
+        let font = body_font(sizes);
         let label =
             (!self.label().is_empty()).then(|| shape(self.label(), font, (width - room).max(0.0)));
         let ink = label.as_ref().map_or(Vec2::ZERO, |g| g.size());
@@ -964,10 +958,11 @@ pub(crate) fn density(ctx: &egui::Context) -> f32 {
 }
 
 pub fn label_font(ctx: &egui::Context) -> FontId {
-    let chrome = Chrome::of(ctx);
-    let scale = crate::ui_scale::of(ctx).text_scale as f32 * chrome.interface_size_scale;
-    let size = chrome.style.text_label as f32 * scale;
-    crate::fonts::bound(ctx, FontId::proportional(size))
+    crate::fonts::bound(ctx, body_font(&Chrome::of(ctx).style))
+}
+
+pub(crate) fn body_font(style: &design::ResolvedStyle) -> FontId {
+    FontId::proportional(style.body_size as f32)
 }
 
 impl Widget for PushButton {
@@ -1444,20 +1439,40 @@ mod tests {
                 let scene = SceneButton::parse(|key| ports.get(key));
                 bounds.push(scene.inline(ui, scene.inline_layout(ui, 300.)).rect);
                 bounds.push(ui.add(PushButton::primary("Save changes")).rect);
-                bounds.push(crate::combo::show_control(
-                    ui, "choice", &mut 0, &["Automatic mode"], Some(240.),
-                ).rect);
+                bounds.push(
+                    crate::combo::show_control(
+                        ui,
+                        "choice",
+                        &mut 0,
+                        &["Automatic mode"],
+                        Some(240.),
+                    )
+                    .rect,
+                );
             });
-            let expected = theme.style().body_size as f32 * text_scale as f32;
-            for (label, rect) in ["Apply changes", "Save changes", "Automatic mode"].into_iter().zip(bounds) {
-                let (text, clip) = output.shapes.iter().find_map(|s| match &s.shape {
-                    egui::Shape::Text(t) if t.galley.text() == label => Some((t, s.clip_rect)),
-                    _ => None,
-                }).unwrap_or_else(|| panic!("missing complete label {label}"));
-                assert_eq!(text.galley.job.sections[0].format.font_id.size, expected, "{label}");
+            let expected = theme.style().body_size as f32;
+            for (label, rect) in ["Apply changes", "Save changes", "Automatic mode"]
+                .into_iter()
+                .zip(bounds)
+            {
+                let (text, clip) = output
+                    .shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        egui::Shape::Text(t) if t.galley.text() == label => Some((t, s.clip_rect)),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("missing complete label {label}"));
+                assert_eq!(
+                    text.galley.job.sections[0].format.font_id.size, expected,
+                    "{label}"
+                );
                 assert!(!text.galley.elided, "{label}");
                 let ink = text.galley.rect.translate(text.pos.to_vec2());
-                assert!(clip.intersect(rect).expand(0.5).contains_rect(ink), "{label}: {ink:?} outside {rect:?}");
+                assert!(
+                    clip.intersect(rect).expand(0.5).contains_rect(ink),
+                    "{label}: {ink:?} outside {rect:?}"
+                );
             }
             output.drop_without_applying_deltas();
         }

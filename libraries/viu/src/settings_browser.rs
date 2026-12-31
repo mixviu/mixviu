@@ -807,7 +807,7 @@ const SIDEBAR_LOOK: &str = "viu.sidebar-look";
 
 fn sidebar_card(ui: &mut Ui, id: &str, card: Rect, look: Look, focused: bool) -> (Ui, Look) {
     let (fill, look) = look.layer(look.sidebar);
-    ui.painter().rect_filled(card, Look::radius(look.r_s), fill);
+    let surface = toolkit::pane_scroll::paint_surface(ui, card, Look::radius(look.r_s), fill);
     if focused {
         let chrome = toolkit::chrome::Chrome::of(ui.ctx());
         ui.painter().rect_stroke(
@@ -822,9 +822,7 @@ fn sidebar_card(ui: &mut Ui, id: &str, card: Rect, look: Look, focused: bool) ->
             .id_salt((id, "sidebar"))
             .max_rect(card)
             .layout(Layout::top_down(Align::Min))
-            .ui_stack_info(
-                toolkit::pane_scroll::boundary(card.right()).with_tag_value(SIDEBAR_LOOK, look),
-            ),
+            .ui_stack_info(surface.with_tag_value(SIDEBAR_LOOK, look)),
     );
     side.spacing_mut().item_spacing.y = look.xxs.max(look.sizes.space_sm);
     (side, look)
@@ -2000,7 +1998,7 @@ fn draw_row(
                 "number" => look.sizes.settings_number_width,
                 "slider" | "steps" => look.sizes.settings_slider_slot_width,
                 // One long choice must not push the control under its label.
-                "choice" if !stacked => dropdown_width(ui, row, look).min(
+                "choice" if !stacked => dropdown_width(ui, row).min(
                     (width - look.xs - look.sizes.settings_label_min_width)
                         .max(look.sizes.combo_width),
                 ),
@@ -2646,12 +2644,11 @@ fn draw_control(
             let pad = chrome.style.space_md as f32;
             let icon = chrome.style.icon_width as f32;
             let trailing = pad + icon + pad;
-            let width = dropdown_width(ui, row, look).min(ui.available_width() - look.xs);
+            let width = dropdown_width(ui, row).min(ui.available_width() - look.xs);
+            let font = toolkit::button::label_font(ui.ctx());
+            let text_height = ui.fonts_mut(|fonts| fonts.row_height(&font));
             let (rect, r) = ui.allocate_exact_size(
-                vec2(
-                    width,
-                    (chrome.style.control as f32).max(text_height(ui, look.sizes.text_title)),
-                ),
+                vec2(width, (chrome.style.control as f32).max(text_height)),
                 Sense::click(),
             );
             let item = if r.hovered() {
@@ -2682,7 +2679,7 @@ fn draw_control(
                 ),
                 egui::Align2::RIGHT_CENTER,
                 current,
-                text_font(ui, look.sizes.text_title),
+                font.clone(),
                 ink,
             );
             if r.has_focus() && r.enabled() {
@@ -2705,8 +2702,7 @@ fn draw_control(
                 ui.set_min_width(width);
                 for choice in array(&row["choices"]) {
                     let selected = choice["value"] == row["value"];
-                    let label = RichText::new(text(choice, "label"))
-                        .font(text_font(ui, look.sizes.text_title));
+                    let label = RichText::new(text(choice, "label")).font(font.clone());
                     if toolkit::selectable(ui, selected, label).clicked() && !selected {
                         edit = Some(choice["value"].clone());
                         ui.close();
@@ -4000,12 +3996,18 @@ fn chosen_label(row: &Value) -> &str {
 }
 
 /// A dropdown wide enough for any of its choices.
-fn dropdown_width(ui: &Ui, row: &Value, look: &Look) -> f32 {
+fn dropdown_width(ui: &Ui, row: &Value) -> f32 {
     let style = toolkit::chrome::Chrome::of(ui.ctx()).style;
+    let font = toolkit::button::label_font(ui.ctx());
     array(&row["choices"])
         .map(|c| text(c, "label"))
         .chain([chosen_label(row)])
-        .map(|label| text_width(ui, label, look.sizes.text_title))
+        .map(|label| {
+            ui.painter()
+                .layout_no_wrap(label.to_owned(), font.clone(), Color32::PLACEHOLDER)
+                .size()
+                .x
+        })
         .fold(0.0_f32, f32::max)
         + 3.0 * style.space_md as f32
         + style.icon_width as f32
@@ -5211,15 +5213,22 @@ mod search_input_tests {
                 });
             },
         );
-        let fill = output.shapes.iter().find_map(|s| match &s.shape {
-            egui::Shape::Rect(r) if r.fill != root && r.rect.height() > 100. => Some(r.fill),
-            _ => None,
-        }).expect("painted sidebar");
+        let fill = output
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Rect(r) if r.fill != root && r.rect.height() > 100. => Some(r.fill),
+                _ => None,
+            })
+            .expect("painted sidebar");
         let expected = root.blend(fill);
         assert_ne!(expected, root);
-        assert!(output.shapes.iter().any(|s| {
-            matches!(&s.shape, egui::Shape::Mesh(mesh) if mesh.vertices.iter().any(|v| v.color == expected))
-        }), "missing scroll fade in {expected:?}");
+        assert!(
+            output.shapes.iter().any(|s| {
+                matches!(&s.shape, egui::Shape::Mesh(mesh) if mesh.vertices.iter().any(|v| v.color == expected))
+            }),
+            "missing scroll fade in {expected:?}"
+        );
         output.drop_without_applying_deltas();
     }
 

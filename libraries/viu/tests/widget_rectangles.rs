@@ -425,7 +425,13 @@ fn look_walk_workshop_uses_the_sidebar_and_centres_its_traffic_actions() {
     let side = view.geometry["traffic-side"];
     let services = view.geometry["services"];
     let inspector = view.geometry["inspector"];
-    assert!((services.top() - inspector.top()).abs() <= 0.5, "{services:?} {inspector:?}");
+    assert!(
+        (services.top() - inspector.top()).abs() <= 0.5,
+        "{services:?} {inspector:?}"
+    );
+    let slot = &row("inspector")["parts"][0];
+    assert_eq!(slot["part"], "sidebar-slot/services");
+    assert_eq!(slot["rect"]["y"], row("services")["rect"]["y"]);
     assert!(
         (toggle.center().y - side.center().y).abs() <= 0.5,
         "{toggle:?} {side:?}"
@@ -434,7 +440,7 @@ fn look_walk_workshop_uses_the_sidebar_and_centres_its_traffic_actions() {
 }
 
 #[test]
-fn look_walk_gallery_toolbar_labels_fit_the_form_at_large_text_scale() {
+fn look_walk_gallery_labels_fit_the_form_at_large_text_scale() {
     let mut view = mounted_app("gallery");
     let ctx = egui::Context::default();
     let theme = toolkit::Theme::embedded().with_ui(settings::model::CommonUi {
@@ -443,16 +449,34 @@ fn look_walk_gallery_toolbar_labels_fit_the_form_at_large_text_scale() {
     });
     toolkit::install(&ctx, &theme);
     viu::icons::install(&ctx);
-    let _ = published_parts_at(&mut view, &ctx, 1250., 1600.);
+    let rows = published_parts_at(&mut view, &ctx, 1250., 1600.);
     let output = paint(&mut view, &ctx, 1250., 1600., Vec::new());
-    let size = theme.style().body_size as f32 * 1.5;
-    for (id, label) in [("toolbar.copy", "Copy"), ("toolbar.save", "Save")] {
+    let size = theme.style().body_size as f32;
+    for (id, label) in [
+        ("button", "Press me"),
+        ("combo", "Alpha"),
+        ("toolbar.copy", "Copy"),
+        ("toolbar.save", "Save"),
+        ("toolbar.trash", "Trash"),
+    ] {
         let bounds = view.geometry[id];
-        assert!(output.shapes.iter().any(|shape| {
-            matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text() == label
-                && t.galley.job.sections[0].format.font_id.size == size
-                && bounds.expand(0.5).contains_rect(t.galley.rect.translate(t.pos.to_vec2())))
-        }), "{id} has no full label at {size} px");
+        assert!(
+            output.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text() == label
+                    && !t.galley.elided && t.galley.job.sections[0].format.font_id.size == size
+                    && bounds.intersect(shape.clip_rect).expand(0.5)
+                        .contains_rect(t.galley.rect.translate(t.pos.to_vec2())))
+            }),
+            "{id} has no full label at {size} px"
+        );
+    }
+    for id in ["button", "combo", "toolbar"] {
+        let entry = rows.as_array().unwrap().iter().find(|w| w["id"] == id).unwrap();
+        assert!(
+            entry["parts"].as_array().is_some_and(|parts| !parts.is_empty()
+                && parts.iter().all(|p| p["text_size"] == size)),
+            "{entry}"
+        );
     }
     output.drop_without_applying_deltas();
 }
