@@ -6,15 +6,55 @@ $core=require("core.mix")
 $frame=require("../../../libraries/viu/mix/gold-frame.mix")
 $ctx=viu_context()
 $state=$core.initial()
+$host_meta={}
+if $app_args[1]!=nil then
+  try $host_meta=json_parse($app_args[1]) catch $ignored $host_meta={} end
+end
+$viewport_id=$host_meta.viewport ?? nil
+$topic_prefix=$host_meta.topic_prefix ?? "viewer"
+fn emit_bus_edge($edge,$payload)
+  global $state
+  $sig=$edge..":"..to_string($payload.reason ?? "")..":"..to_string($payload.message ?? "")
+  if $state.last_bus_edge==$sig then return end
+  $state.last_bus_edge=$sig
+  $body=merge($payload,{event:$edge,path:$state.path})
+  if $viewport_id!=nil then $body.viewport=$viewport_id end
+  $topic=$topic_prefix.."."..$edge
+  try
+    $_pub=publish($topic,json_encode($body),{retain:false,command:$topic})
+  catch $ignored
+  end
+end
+-- Whoever heard "playing" must also hear that it stopped.
+fn leave_film($reason)
+  if $state.kind=="video" and starts_with($state.last_bus_edge ?? "","playing:") then
+    emit_bus_edge("paused",{position_ms:live_media()?.position_ms ?? 0,reason:$reason})
+  end
+end
+fn live_media()
+  if $state.kind!="video" then return nil end
+  try
+    return viu_video("state","film")
+  catch $ignored
+    return $state.media
+  end
+end
 fn publish_viewer()
-  $s=$state;$im=$s.image
-  $picture={canvas:true,navigation:true,phase:if $im==nil then "none" else "ready" end,colour:"design.base",fit:"fit",enabled:$im!=nil,actual:$s.actual,zoom:$s.zoom,pan:$s.pan,empty_text:$s.message}
+  $s=$state;$im=$s.image;$is_video=$s.kind=="video"
+  $picture={canvas:true,navigation:true,phase:if $im==nil then "none" else "ready" end,colour:"design.base",fit:"fit",enabled:$im!=nil and not $is_video,actual:$s.actual,zoom:$s.zoom,pan:$s.pan,empty_text:$s.message}
   if $im!=nil then $picture.handle=$im.handle;$picture.width=$im.original_size[0];$picture.height=$im.original_size[1] end
+  $film={source:if $is_video and type($s.path)=="string" then $s.path else "" end,token:$s.video_token ?? 0,autoplay:$s.video_autoplay ?? false,fit:"fit",colour:"design.base",controls:true,enabled:$is_video,empty_text:$s.message}
   $title=if $s.path==nil then "Viewer" else basename($s.path).." — Viewer" end
-  $details=$core.details($im)
-  if len($s.files)>0 then $details=$details.." · "..to_string($s.index+1).." / "..to_string(len($s.files)) end
-  $toolbar=filter($core.actions(),fn($a)=contains(["prev","next","fit","actual","fullscreen"],$a.id))
-  $m=$frame.apply({native_header:true,native_status:true,native_menus:true,keyboard_events:true,message:$s.message,viewer_state:$s,fullscreen:$s.fullscreen ?? false,values:{picture:$picture,"gold-actions":$core.actions()}},{icon:"camera",title:$title,native_title:$title,menus:[],toolbar:$toolbar,status:{left:$details,right:[],icon:nil}})
+  $details=if $is_video then $core.video_details($s.media,$s.file_bytes,$s.sound_note,$s.video_note) else $core.details($im) end
+  if $s.video_error!=nil then
+    $details=$s.video_error.message..(if type($s.video_error.hint)=="string" and $s.video_error.hint!="" then " — "..$s.video_error.hint else "" end)
+  elif len($s.files)>0 then
+    $details=(if $details=="" then "" else $details.." · " end)..to_string($s.index+1).." / "..to_string(len($s.files))
+  end
+  $playing=$is_video and (($s.media?.phase ?? "")=="playing")
+  $actions=$core.actions($s.kind)
+  $toolbar=$core.toolbar($s.kind,$playing)
+  $m=$frame.apply({native_header:true,native_status:true,native_menus:true,keyboard_events:true,video_active:$is_video,message:if $is_video then "" else $s.message end,viewer_state:$s,fullscreen:$s.fullscreen ?? false,values:{picture:$picture,film:$film,"gold-actions":$actions}},{icon:"camera",title:$title,native_title:$title,menus:[],toolbar:$toolbar,status:{left:$details,right:[],icon:nil}})
   -- The native host validates the initial context before any session delivery.
   -- An empty object selects defaults; an absent field is not a context.
   $m.appearance={};$m.theme_choice={}
@@ -23,23 +63,94 @@ fn publish_viewer()
   send "viu-local" "scenes.model" body={generation:$ctx.generation,value:$m}
   if $rc!=0 then raise("MODEL",to_string($result)) end
 end
-fn open_viewer($path)
+fn open_viewer($path,$autoplay=true,$at_ms=nil)
   global $state
   if type($path)!="string" or not starts_with($path,"/") then raise("INVALID_ARGUMENT","Open requires an absolute local path") end
-  $state.serial=$state.serial+1;$state.busy=true;$state.path=$path;$state.message="Opening…";$state.hint=nil
+  leave_film("replaced")
+  $state.serial=$state.serial+1;$state.busy=true;$state.path=$path;$state.kind="image";$state.media=nil;$state.file_bytes=nil;$state.message="Opening…";$state.hint=nil;$state.video_error=nil;$state.sound_note=nil;$state.sound_noticed=nil;$state.video_note=nil;$state.seek_target_ms=nil;$state.last_bus_edge=nil;$state.pending_open={autoplay:$autoplay,at_ms:$at_ms}
+  $at=index_of($state.files,$path)
+  if $at>=0 then $state.index=$at
+  else
+    -- Its neighbours are not known before the folder has been read.
+    $state.files=[];$state.index=0
+  end
   if $state.image!=nil then viu_raster("release",$state.image.handle);$state.image=nil end
   $job=path_join(dirname(script_path()),"job.mix")
   send "viu-local" "jobs.start" body={id:"viewer-open-"..to_string($state.serial),owner:$state.serial,path:$job,source:read_file($job),command:"job.run",args:{path:$path,paths:$state.explicit_paths ?? nil}}
   if $rc!=0 then $state.busy=false;$state.message="Could not start image decode" end
 end
+-- Until a seek has arrived, the next relative one counts from its target.
+fn seek_film($ms,$mode)
+  global $state
+  $to=$core.resolve_seek_ms({kind:"ms",ms:$ms,mode:$mode},live_media())
+  viu_video("seek","film",{ms:$to.ms,mode:$to.mode})
+  $state.seek_target_ms=$to.ms
+end
+fn start_or_restart_play()
+  global $state
+  $st=viu_video("state","film")
+  if $st.phase=="ended" then
+    seek_film(0,"exact")
+  end
+  -- A new try may fail in the same way, and that must be heard again.
+  if $st.phase=="error" then $state.last_bus_edge=nil end
+  viu_video("play","film")
+end
+-- During a seek the film still counts as playing if it was before.
+fn toggle_play()
+  $st=viu_video("state","film")
+  if $st.phase=="playing" or ($st.phase=="seeking" and starts_with($state.last_bus_edge ?? "","playing:")) then
+    viu_video("pause","film")
+  else start_or_restart_play() end
+end
 fn execute_viewer($id,$params)
   global $state
-  if $id=="open" then $state.explicit_paths=nil;open_viewer($params.path)
+  if $id=="open" then
+    $o=$core.parse_open($params)
+    $state.explicit_paths=nil
+    open_viewer($o.path,$o.autoplay,$o.at_ms)
   elif contains(["next","prev","first","last"],$id) then
+    $core.require_no_options($params,$id)
     $path=$core.destination($state,$id)
-    if $path!=nil then open_viewer($path) end
-  elif $id=="fullscreen" then $state.fullscreen=not ($state.fullscreen ?? false)
-  elif $id!="state" then $state=$core.view($state,$id,$params) end
+    if $path!=nil and $path!=$state.path then open_viewer($path,false,nil) end
+  elif $id=="fullscreen" then
+    $core.require_no_options($params,"fullscreen")
+    $state.fullscreen=not ($state.fullscreen ?? false)
+  elif $id=="state" then
+    $core.require_no_options($params,"state")
+  elif contains(["play","pause","toggle","seek","step","volume","mute"],$id) then
+    if $state.kind!="video" then
+      if ($state.busy ?? false) and $core.is_video($state.path ?? "") then raise("NOT_READY",basename($state.path).." is still opening; try again once files.view.state gives kind video") end
+      raise("INVALID_ARGUMENT","Action '"..$id.."' applies only to a video; available actions: "..$core.action_names($state.kind))
+    end
+    if contains(["play","pause","toggle","seek","step"],$id) and (live_media()?.phase ?? "none")=="none" then
+      raise("NOT_READY",basename($state.path).." is still opening; try again in a moment")
+    end
+    if $id=="play" then
+      $core.require_no_options($params,"play")
+      start_or_restart_play()
+    elif $id=="pause" then
+      $core.require_no_options($params,"pause")
+      viu_video("pause","film")
+    elif $id=="toggle" then
+      $core.require_no_options($params,"toggle")
+      toggle_play()
+    elif $id=="seek" then
+      $spec=$core.parse_seek($params)
+      $target=$core.resolve_seek_ms($spec,live_media(),$state.seek_target_ms)
+      seek_film($target.ms,$target.mode)
+    elif $id=="step" then
+      $frames=$core.parse_step($params)
+      viu_video("step","film",{frames:$frames})
+    elif $id=="volume" then
+      $level=$core.parse_volume($params)
+      viu_video("volume","film",{level:$level})
+    elif $id=="mute" then
+      $on=$core.parse_mute($params)
+      viu_video("mute","film",{on:$on})
+    end
+  else $state=$core.view($state,$id,$params) end
+  $state.media=live_media()
   publish_viewer()
   return $state
 end
@@ -47,8 +158,8 @@ fn request_viewer($id,$params)
   try
     $out=execute_viewer($id,$params)
     reply(0,json_encode($out))
-  catch $message
-    reply(10,json_encode({error_code:"INVALID_ARGUMENT",message:$message}))
+  catch $message,$err
+    reply(10,json_encode({error_code:if $err?.code=="NOT_READY" then "NOT_READY" else "INVALID_ARGUMENT" end,message:$message}))
   end
 end
 publish_viewer()
@@ -57,20 +168,25 @@ if $app_args[0]!=nil then
     $request=json_parse($app_args[0]);$state.fullscreen=$request.fullscreen ?? false
     $state.explicit_paths=$core.paths($request)
     $path=if $state.explicit_paths!=nil then $state.explicit_paths[$request.index ?? 0] else $request.path end
-    open_viewer($path);publish_viewer()
+    -- Known before the file is read, so next and "2 / 3" are right at once.
+    if $state.explicit_paths!=nil then $state.files=$state.explicit_paths;$state.index=$request.index ?? 0 end
+    open_viewer($path,$request.autoplay ?? true,$request.at_ms ?? nil);publish_viewer()
   catch $message $state.busy=false;$state.message=$message;publish_viewer() end
 end
 on viewer.close
+  leave_film("closed")
   if $state.image!=nil then viu_raster("release",$state.image.handle);$state.image=nil end
+  $state.kind="image";$state.media=nil
   $state.quitting=true;publish_viewer();reply(0,"{}")
 end
 on viewer.execute
   request_viewer($event.args.id,$event.args.params ?? {})
 end
 on viewer.actions
-  reply(0,json_encode({actions:$core.actions()}))
+  reply(0,json_encode({actions:$core.actions($state.kind)}))
 end
 on viewer.state
+  $state.media=live_media()
   reply(0,json_encode($state))
 end
 on app.describe
@@ -78,17 +194,38 @@ on app.describe
 end
 on viu.job.completed
   $a=$event.args
-  if $a.tag.owner!=$state.serial then
+  if $a.tag.owner!=$state.serial or ($state.quitting ?? false) then
     if $a.body.image!=nil then viu_raster("release",$a.body.image.handle) end
     return
   end
   $state.busy=false;$state.hint=nil
   if $a.rc==0 then
-    for $k in ["path","files","image","message","hint"] $state[$k]=$a.body[$k] end
+    for $k in ["path","files","image","message","hint","file_bytes"] $state[$k]=$a.body[$k] end
     $state.index=index_of($state.files,$state.path)
-    $state=$core.view($state,"fit",{})
+    if $a.body.kind=="video" then
+      $open=$state.pending_open ?? {autoplay:true,at_ms:nil}
+      $state.kind="video"
+      $state.video_token=($state.video_token ?? 0)+1
+      if $open.at_ms!=nil and $open.at_ms>0 then
+        $state.video_autoplay=false
+        $state.video_pending_at_ms=$open.at_ms
+        $state.video_pending_autoplay=$open.autoplay ?? true
+      else
+        $state.video_autoplay=$open.autoplay ?? true
+        $state.video_pending_at_ms=nil
+        $state.video_pending_autoplay=false
+      end
+      $state.media=live_media()
+    else
+      $state.kind="image"
+      $state.media=nil
+      $state.video_autoplay=false
+      $state.video_pending_at_ms=nil
+      $state.video_pending_autoplay=false
+      $state=$core.view($state,"fit",{})
+    end
     if $a.body.truncated then $state.message=$state.message.." Folder list limited to 4096 entries." end
-  else $state.message=$a.body.message ?? "Could not open image" end
+  else $state.message=$a.body.message ?? "Could not open file" end
   publish_viewer()
 end
 on viewer.intent
@@ -96,21 +233,99 @@ on viewer.intent
   if $a.action=="toggle" then $out=execute_viewer(if $state.actual then "fit" else "actual" end,{})
   elif contains(["zoom","pan"],$a.action) then $out=execute_viewer($a.action,$a.value) end
 end
+on viewer.video.intent
+  if $state.kind!="video" then return end
+  $a=$event.args
+  $act=$a.action ?? ""
+  $v=$a.value ?? {}
+  if contains(["ready","seeked","playing","paused","ended","error"],$act) and live_media()?.phase!="seeking" then $state.seek_target_ms=nil end
+  try
+    if $act=="toggle" then
+      toggle_play()
+    elif $act=="seek" then
+      seek_film($v.ms ?? 0,$v.mode ?? "auto")
+    elif $act=="mute" then
+      viu_video("mute","film",{on:$v.on == true})
+    elif $act=="fullscreen" then
+      $out=execute_viewer("fullscreen",{});return
+    elif $act=="ready" then
+      if $state.video_pending_at_ms!=nil then
+        $target=$state.video_pending_at_ms
+        $want=$state.video_pending_autoplay
+        $state.video_pending_at_ms=nil
+        $state.video_pending_autoplay=false
+        seek_film($target,"auto")
+        if $want then viu_video("play","film") end
+      end
+      $state.media=live_media()
+      publish_viewer()
+    elif $act=="playing" then
+      $state.video_error=nil;$state.message="";$state.hint=nil
+      $state.media=live_media()
+      emit_bus_edge("playing",{position_ms:$v.position_ms ?? ($state.media?.position_ms ?? 0)})
+      publish_viewer()
+    elif $act=="paused" then
+      $state.media=live_media()
+      emit_bus_edge("paused",{position_ms:$v.position_ms ?? ($state.media?.position_ms ?? 0),reason:$v.reason ?? "user"})
+      publish_viewer()
+    elif $act=="ended" then
+      if type($v.message)=="string" and $v.message!="" then $state.video_note=$v.message end
+      $state.media=live_media()
+      $ep={position_ms:$v.position_ms ?? ($state.media?.position_ms ?? 0)}
+      if type($v.message)=="string" and $v.message!="" then $ep.message=$v.message end
+      emit_bus_edge("ended",$ep)
+      publish_viewer()
+    elif $act=="sound" then
+      $status=$v.status ?? ""
+      if $status=="ok" then
+        $state.sound_note=nil;$state.sound_noticed=nil
+      elif contains(["none","unavailable","lost"],$status) and $state.sound_noticed!=$status then
+        $state.sound_noticed=$status
+        $state.sound_note=if type($v.message)=="string" and $v.message!="" then $v.message elif $status=="lost" then "Sound lost" elif $status=="unavailable" then "No sound: audio unavailable" else "No sound" end
+      end
+      $state.media=live_media()
+      publish_viewer()
+    elif $act=="error" then
+      $msg=$v.message ?? "Playback failed"
+      $hint=if type($v.hint)=="string" then $v.hint else "" end
+      $state.video_error={message:$msg,hint:$hint}
+      $state.message=$msg
+      $state.hint=if $hint!="" then {command:$hint,reason:$msg} else nil end
+      $state.media=live_media()
+      emit_bus_edge("error",{position_ms:$v.position_ms ?? ($state.media?.position_ms ?? 0),message:$msg,hint:$hint})
+      publish_viewer()
+    end
+  catch $message
+    $state.video_error={message:to_string($message),hint:""}
+    $state.message=to_string($message)
+    $state.media=live_media()
+    publish_viewer()
+  end
+end
 on viu.frame.intent
   $out=execute_viewer($event.args.value.command,{})
 end
 on viu.files.dropped
-  if $event.args.paths[0]!=nil then $state.explicit_paths=nil;open_viewer($event.args.paths[0]);publish_viewer() end
+  if $event.args.paths[0]!=nil then $state.explicit_paths=nil;open_viewer($event.args.paths[0],true,nil);publish_viewer() end
 end
 on viu.key
-  $a=$event.args
-  if $a.key=="Enter" and not ($a.ctrl or $a.alt or $a.shift) then $out=execute_viewer("fullscreen",{});return end
-  if $a.key=="Escape" and ($state.fullscreen ?? false) then $out=execute_viewer("fullscreen",{});return end
-  if $a.typing or $a.ctrl or $a.alt or ($a.shift and not contains(["Plus","Equals"],$a.key)) then return end
-  $id={ArrowLeft:"prev",ArrowRight:"next",Home:"first",End:"last",F:"fit","1":"actual",Plus:"zoom",Equals:"zoom",Minus:"zoom"}[$a.key]
-  if $id!=nil then $out=execute_viewer($id,{factor:if $a.key=="Minus" then 0.8 else 1.25 end}) end
+  $phase=if $state.kind=="video" then (live_media()?.phase ?? nil) else nil end
+  $hit=$core.resolve_key($state.kind,$event.args,$state.fullscreen ?? false,$phase)
+  if $hit==nil then return end
+  $id=$hit.id;$p=$hit.params
+  if $id=="mute" and ($p.toggle ?? false) then
+    $m=live_media()
+    $p={on:not ($m?.muted ?? false)}
+  elif $id=="volume" and $p.by!=nil then
+    $m=live_media()
+    $cur=$m?.volume ?? 1
+    $p={level:clamp(round(($cur+$p.by)*20)/20,0,1)}
+  end
+  try $out=execute_viewer($id,$p) catch $ignored end
 end
 on viu.frame.close
-  if $state.image!=nil then viu_raster("release",$state.image.handle) end
+  leave_film("closed")
+  if $state.image!=nil then viu_raster("release",$state.image.handle);$state.image=nil end
+  $state.kind="image";$state.media=nil
   $state.quitting=true;publish_viewer()
 end

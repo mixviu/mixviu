@@ -215,6 +215,7 @@ mod tests {
             "return {mode:\"window\",context:[]}",
             "return {mode:\"headless\",context:{},commands:[],extra:true}",
             "return viu_terminal(\"create\",\"\",{})",
+            "return viu_video(\"play\",\"film\")",
             "exit(0)",
             // Refused before a child can run, including a disabled argv deadline.
             "return run_argv([\"sleep\",\"30\"],{timeout:0})",
