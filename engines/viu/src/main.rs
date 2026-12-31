@@ -12,7 +12,8 @@ fn main() -> eframe::Result {
     if args.first().is_some_and(|a| a == "--preview") {
         furniture::preview::run(&args[1..])
     } else if args.first().is_some_and(|a| a == "--host") {
-        let service = std::env::var("MIX_VIU_SERVICE").unwrap_or_else(|_| "shell".into());
+        let service = std::env::var("MIX_VIU_SERVICE")
+            .unwrap_or_else(|_| comp_model::request::SHELL_SERVICE.into());
         let comp = std::env::var("MIX_VIU_COMP_SERVICE").unwrap_or_else(|_| "comp".into());
         if let Err(error) = furniture::runtime::run(service, comp) {
             eprintln!("viu: {error}");

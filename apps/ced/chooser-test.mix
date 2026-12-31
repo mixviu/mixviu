@@ -298,7 +298,7 @@ end
   verify($saved.waits["mail-save"]==nil and $mail_receipt.token=="mail-save" and $mail_receipt.rc==0 and $mail_receipt.body.result.message=="Saved","Mail completion releases the held call with the save outcome")
   -- A window menu pick is the person, who is asked about unsaved changes; a program is refused instead.
   $closing=merge($s,{actions:[{id:"file.close",enabled:true}],queue:[],waits:{}})
-  for $case in [[{broker_origin:"local",from:"comp"},true],[{broker_origin:"local",from:"example"},false],[{broker_origin:"mesh",from:"comp",broker_service:"comp",broker_peer:"example"},false]]
+  for $case in [[{broker_origin:"local",from:"comp"},true],[{broker_origin:"local",from:"comp",comp_caller:"local:agent"},false],[{broker_origin:"local",from:"example"},false],[{broker_origin:"mesh",from:"comp",broker_service:"comp",broker_peer:"example"},false]]
     $call={command:"ced.execute",args:{id:"file.close"},headers:merge($case[0],{"viu-call":"close-call"})}
     verify($bus.bus_command($closing,$call).close_prompt==$case[1],"Close asks only the person at this desk: "..json_encode($case[0]))
   end
@@ -311,6 +311,9 @@ end
   verify($named.save_dialog and $named.dialog_call==nil and len(keys($named.waits))==0,"Save from the window menu opens a name dialog that no call closes")
   verify($answered.rc==0 and $answered.body.id=="file.save" and $answered.body.ok,"The compositor is answered at once")
   verify($bus.bus_command($naming,$program).dialog_call.token=="program-save","A program's Save still holds its call")
+  $driven=merge($menu_call,{headers:{broker_origin:"local",from:"comp",comp_caller:"local:agent","viu-call":"driven-save"}})
+  verify($bus.bus_command($naming,$driven).dialog_call.token=="driven-save","A menu pick that a program made is that program's call")
+  verify($bus.caller($driven.headers)=="local:agent" and $bus.caller(merge($driven.headers,{from:"example"}))=="local:example","Only the compositor may name another caller")
   -- The Find bar: with an empty field its buttons do nothing; with a pattern they search.
   $finding=merge($s,{find:{open:true,pattern:"",replacement:"",replace:true,regex:false,case:false}})
   for $action in ["next","prev","replace","replace-all"]
