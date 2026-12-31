@@ -211,7 +211,11 @@ impl<R: Read + Seek> Reader<R> {
             }
             this.source.seek(SeekFrom::Start(pos))?;
             let h = match header(&mut this.source, end) {
-                Err(Error::Truncated) if partial && pos < this.segment_end => continue,
+                Err(Error::Truncated)
+                    if partial && (this.unknown_segment_end || pos < this.segment_end) =>
+                {
+                    continue;
+                }
                 result => result?,
             };
             if h.id != id {
@@ -262,6 +266,9 @@ impl<R: Read + Seek> Reader<R> {
             };
             self.next = h.end;
             if h.id == CLUSTER {
+                // Set ahead of the scan: a Cluster cut before its Timestamp
+                // stays Truncated on the next call too.
+                self.cluster_end = h.end;
                 // Timestamp may legally follow a block: inspect child headers
                 // without retaining or reading block payloads, then rewind.
                 let mut at = h.body;
@@ -283,7 +290,6 @@ impl<R: Read + Seek> Reader<R> {
                 } else {
                     Error::Invalid("Cluster missing Timestamp")
                 })?;
-                self.cluster_end = h.end;
                 self.next = h.body;
             } else if h.start < self.cluster_end && matches!(h.id, 0xa3 | 0xa0) {
                 let b = payload(&mut self.source, &h)?;

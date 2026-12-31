@@ -106,3 +106,28 @@ fn complete_packet_survives_a_cut_inside_its_cluster() {
         Some(media_webm::Error::Truncated)
     ));
 }
+
+#[test]
+fn a_recording_of_unknown_size_reads_up_to_its_cut() {
+    let mut bytes = video();
+    let size = offset(&bytes, [0x18, 0x53, 0x80, 0x67]) + 4;
+    assert_eq!(bytes[size], 1);
+    bytes[size..size + 8].copy_from_slice(&[1, 255, 255, 255, 255, 255, 255, 255]);
+    // Cut inside the Timestamp of the second Cluster. The SeekHead still names
+    // the Cues behind the cut.
+    let first = offset(&bytes, [0x1f, 0x43, 0xb6, 0x75]);
+    let second = first + 4 + offset(&bytes[first + 4..], [0x1f, 0x43, 0xb6, 0x75]);
+    let size_len = bytes[second + 4].leading_zeros() as usize + 1;
+    bytes.truncate(second + 4 + size_len + 1);
+
+    let mut source = Source::from_reader(Cursor::new(bytes)).unwrap();
+    assert_eq!(source.next_packet().unwrap().unwrap().timestamp, 0);
+    assert_eq!(source.next_packet().unwrap().unwrap().timestamp, 40);
+    for _ in 0..2 {
+        let error = source.next_packet().unwrap_err();
+        assert!(matches!(
+            error.downcast_ref::<media_webm::Error>(),
+            Some(media_webm::Error::Truncated)
+        ));
+    }
+}
