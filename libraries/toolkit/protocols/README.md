@@ -38,3 +38,11 @@ transparent-window hint leaves the surface opaque region unset.
 viud's decor renderer clips only server-decorated windows: it returns before
 creating its clip for CSD. The toolkit therefore rounds CSD on viud too;
 there is no second compositor round applied to the same CSD surface.
+
+# Idle inhibit protocol (`zwp_idle_inhibit_manager_v1`)
+
+`idle-inhibit-unstable-v1.xml` is the standard freedesktop `wayland-protocols`
+unstable protocol (Copyright 2015 Samsung Electronics Co., Ltd., MIT licence,
+header preserved). It is scanned by the toolkit's existing `wayland-scanner`
+dependency so `toolkit::idle_inhibit` speaks `zwp_idle_inhibit_manager_v1`
+without adding a new crate dependency to `toolkit`.

@@ -4471,6 +4471,198 @@ fn idle_inhibitor_holds_both_timers_then_rearms_from_release() {
 }
 
 #[test]
+fn viu_video_holds_and_releases_compositor_idle_inhibit() {
+    if !process::record_available() {
+        return;
+    }
+    struct Guard(std::process::Child);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let bus = Bus::start("viu-video-inhibit");
+    let _settings = csd_corners::settings(&bus);
+    fs::write(
+        bus.root.join("etc/theme.conf.mix"),
+        design::EMBEDDED_DEFAULT_SOURCE,
+    )
+    .unwrap();
+    let mut process =
+        process::spawn_native_size("viu-video-inhibit", &bus.url, &bus.root, "640x480");
+    process.extend_watchdog(Duration::from_secs(60));
+    drop(connect(&mut process));
+    bus.ready();
+
+    let clip = process.root.join("inhibit-clip.json");
+    fs::write(
+        &clip,
+        json!({
+            "mode": "normal",
+            "width": 64,
+            "height": 48,
+            "duration_ms": 5000,
+            "fps": 30.0,
+            "has_sound": false,
+            "frames": [{"pts_ns": 0, "y": 100, "u": 128, "v": 128}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let app_dir = process.root.join("video-inhibit-app");
+    fs::create_dir_all(&app_dir).unwrap();
+    fs::write(
+        app_dir.join("contract.json"),
+        json!({
+            "host": {
+                "app": "videoinhibit",
+                "app_id": "mix.videoinhibit",
+                "behaviour": "app.mix",
+                "commands": ["app.describe", "videoinhibit.play", "videoinhibit.pause", "videoinhibit.state"],
+                "service": "videoinhibit",
+                "size": [320, 240],
+                "title": "Video Inhibit",
+                "window_app_id": "mix.videoinhibit"
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        app_dir.join("scene.mix"),
+        r#"---
+scene: 1
+name: videoinhibit
+citizen: videoinhibit
+---
+```mix
+{root:{widget:"column",fill:true,children:["film"]},
+film:{widget:"control",definition:{id:"film",kind:"video",label:"Video",initial:{source:"",token:0,autoplay:false,fit:"fit",colour:"design.base",controls:false,enabled:true,empty_text:"No video"}},on_intent:"videoinhibit.intent"}}
+```"#,
+    )
+    .unwrap();
+    let app_mix = format!(
+        r#"-- host: viu
+$ctx = viu_context()
+$model = {{values:{{film:{{source:{src},token:1,autoplay:false,fit:"fit",colour:"design.base",controls:false,enabled:true,empty_text:"No video"}}}}}}
+send "viu-local" "scenes.model" body={{generation:$ctx.generation,value:$model}}
+on videoinhibit.intent
+end
+on videoinhibit.play
+  viu_video("play", "film")
+  reply(0, json_encode({{ok:true}}))
+end
+on videoinhibit.pause
+  viu_video("pause", "film")
+  reply(0, json_encode({{ok:true}}))
+end
+on videoinhibit.state
+  reply(0, json_encode({{video:viu_video("state","film")}}))
+end
+on app.describe
+  reply(0, json_encode({{app:"videoinhibit"}}))
+end
+"#,
+        src = json!(clip.to_str().unwrap())
+    );
+    fs::write(app_dir.join("app.mix"), app_mix).unwrap();
+
+    let log_path = process.root.join("viu-video-inhibit.log");
+    let log = fs::File::create(&log_path).unwrap();
+    let viu_bin = binary("viu");
+    let mut cmd = Command::new(&viu_bin);
+    cmd.arg("run")
+        .arg(&app_dir)
+        .env("XDG_RUNTIME_DIR", &process.root)
+        .env("WAYLAND_DISPLAY", "wayland-headless-test")
+        .env("XDG_CONFIG_HOME", process.root.join("config"))
+        .env("XDG_STATE_HOME", process.root.join("state"))
+        .env(
+            "MIX_NODED_URL",
+            format!("unix://{}", bus.root.join("run/noded/bus.sock").display()),
+        )
+        .env("MIX_RUN", bus.root.join("run"))
+        .env("MIX_ETC", bus.root.join("etc"))
+        .env("MIX_VAR", bus.root.join("var"))
+        .env("MIX_NODE_CONFIG", bus.root.join("etc/node.conf.mix"))
+        .env("MIX_VIU_COMP_SERVICE", "comp-headless")
+        .env("MIX_INSTANCE", "headless-test")
+        .env("MIX_SETTINGS_INSTANCE", "headless-test")
+        .env("WGPU_BACKEND", "vulkan")
+        .env("MIX_TEST_AV_PLAY_EXE", &viu_bin)
+        .env("MIX_TEST_AV_PLAY_ARG", "--test-video-stub")
+        .stdout(log.try_clone().unwrap())
+        .stderr(log);
+    let mut viu = Guard(cmd.spawn().unwrap());
+
+    let call_app = |command: &str| -> Value {
+        let out = helper(
+            "call",
+            &bus.root,
+            &[command, "{}", "videoinhibit"],
+            Some(&bus.url),
+        );
+        let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(reply["rc"], 0, "{command}: {reply}");
+        reply["body"].clone()
+    };
+
+    let row = bus.window_for("mix.videoinhibit", &mut []);
+    bus.call("comp.window.focus", target(&row));
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        assert!(
+            viu.0.try_wait().unwrap().is_none(),
+            "viu exited early: {}",
+            fs::read_to_string(&log_path).unwrap_or_default()
+        );
+        let out = helper(
+            "call",
+            &bus.root,
+            &["videoinhibit.state", "{}", "videoinhibit"],
+            Some(&bus.url),
+        );
+        if let Ok(reply) = serde_json::from_slice::<Value>(&out.stdout)
+            && reply["rc"] == 0
+            && reply["body"]["video"]["phase"] == "ready"
+        {
+            assert_eq!(reply["body"]["video"]["screen_kept_on"], false);
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "videoinhibit never became ready; log={}",
+            fs::read_to_string(&log_path).unwrap_or_default()
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
+    wait_inhibited(&bus, false);
+
+    // Play -> compositor sees active idle inhibitor and state reports screen_kept_on: true.
+    call_app("videoinhibit.play");
+    wait_inhibited(&bus, true);
+    let st = call_app("videoinhibit.state");
+    assert_eq!(st["video"]["phase"], "playing");
+    assert_eq!(st["video"]["screen_kept_on"], true);
+
+    // Pause -> compositor releases idle inhibitor and state reports screen_kept_on: false.
+    call_app("videoinhibit.pause");
+    wait_inhibited(&bus, false);
+    let st = call_app("videoinhibit.state");
+    assert_eq!(st["video"]["phase"], "paused");
+    assert_eq!(st["video"]["screen_kept_on"], false);
+
+    // Play again, then close viu -> compositor releases idle inhibitor.
+    call_app("videoinhibit.play");
+    wait_inhibited(&bus, true);
+    drop(viu);
+    wait_inhibited(&bus, false);
+}
+
+#[test]
 #[ignore = "needs a render node and built viud/noded/Mix"]
 fn idle_inhibitor_visibility_lifecycle_watch_and_bus_blank() {
     let bus = Bus::start("inhibit");

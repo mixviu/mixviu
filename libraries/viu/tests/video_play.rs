@@ -18,7 +18,7 @@ fn lock_playback() -> std::sync::MutexGuard<'static, ()> {
 }
 use viu::{
     runtime::{Program, Runtime, Services},
-    video::play::{Videos, resolve_helper_beside, validate},
+    video::play::{IdleInhibitor, IdleLease, Videos, resolve_helper_beside, validate},
     view::SceneView,
 };
 
@@ -999,4 +999,293 @@ fn gestures_and_transport_bar_emit_intents_without_acting_locally() {
     );
 
     videos.shutdown();
+}
+
+#[derive(Default)]
+struct CountingState {
+    active: AtomicUsize,
+    acquires: AtomicUsize,
+    releases: AtomicUsize,
+    peak_active: AtomicUsize,
+}
+
+#[derive(Clone, Default)]
+struct CountingInhibitor {
+    state: Arc<CountingState>,
+}
+
+impl CountingInhibitor {
+    fn active(&self) -> usize {
+        self.state.active.load(Ordering::Acquire)
+    }
+    fn acquires(&self) -> usize {
+        self.state.acquires.load(Ordering::Acquire)
+    }
+    fn releases(&self) -> usize {
+        self.state.releases.load(Ordering::Acquire)
+    }
+    fn peak_active(&self) -> usize {
+        self.state.peak_active.load(Ordering::Acquire)
+    }
+}
+
+struct CountingLease {
+    state: Arc<CountingState>,
+}
+
+impl IdleLease for CountingLease {
+    fn is_active(&self) -> bool {
+        true
+    }
+}
+
+impl Drop for CountingLease {
+    fn drop(&mut self) {
+        self.state.active.fetch_sub(1, Ordering::AcqRel);
+        self.state.releases.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+impl IdleInhibitor for CountingInhibitor {
+    fn acquire(&self) -> Box<dyn IdleLease> {
+        let now = self.state.active.fetch_add(1, Ordering::AcqRel) + 1;
+        self.state.acquires.fetch_add(1, Ordering::AcqRel);
+        self.state.peak_active.fetch_max(now, Ordering::AcqRel);
+        Box::new(CountingLease {
+            state: self.state.clone(),
+        })
+    }
+}
+
+#[test]
+fn idle_inhibitor_held_while_playing_and_seeking_then_released_on_pause_end_error() {
+    let _guard = lock_playback();
+    let dir = tempfile::tempdir().unwrap();
+    let seek_clip = write_script(
+        dir.path(),
+        "seek.json",
+        json!({
+            "mode": "normal",
+            "width": 64,
+            "height": 48,
+            "duration_ms": 5000,
+            "hold_seeks": true,
+            "frames": [{"pts_ns": 0, "y": 100, "u": 128, "v": 128}],
+        }),
+    );
+    let end_clip = write_script(
+        dir.path(),
+        "end.json",
+        json!({
+            "mode": "normal",
+            "width": 64,
+            "height": 48,
+            "duration_ms": 2000,
+            "end_on_seek": true,
+            "frames": [{"pts_ns": 0, "y": 100, "u": 128, "v": 128}],
+        }),
+    );
+    let err_clip = write_script(
+        dir.path(),
+        "err.json",
+        json!({
+            "mode": "normal",
+            "width": 64,
+            "height": 48,
+            "duration_ms": 2000,
+            "error_on_seek": true,
+            "frames": [{"pts_ns": 0, "y": 100, "u": 128, "v": 128}],
+        }),
+    );
+
+    let counter = CountingInhibitor::default();
+    let (videos, _) = make_videos();
+    videos.set_inhibitor(Arc::new(counter.clone()));
+    let ctx = egui::Context::default();
+    let mut val = base_value(seek_clip.to_str().unwrap(), 1);
+    let mut view = SceneView::with_model(scene_source(), json!({"values": {"film": val}})).unwrap();
+    view.set_videos(videos.clone());
+
+    // Ready (paused): not inhibited.
+    pump_until(&ctx, &mut view, Duration::from_secs(2), |ev| {
+        ev.iter().any(|e| e.body["action"] == "ready")
+    });
+    assert_eq!(counter.active(), 0);
+    assert_eq!(videos.state_of("film")["screen_kept_on"], false);
+
+    // Seeking while paused must NOT acquire an inhibitor.
+    videos
+        .call("seek", "film", &json!({"ms": 500, "mode": "exact"}))
+        .unwrap();
+    pump_until(&ctx, &mut view, Duration::from_secs(2), |ev| {
+        ev.iter().any(|e| e.body["action"] == "seeking")
+    });
+    assert_eq!(counter.active(), 0);
+    assert_eq!(counter.acquires(), 0);
+    assert_eq!(videos.state_of("film")["screen_kept_on"], false);
+
+    // Play -> held.
+    videos.call("play", "film", &Value::Null).unwrap();
+    pump_until(&ctx, &mut view, Duration::from_secs(2), |ev| {
+        ev.iter().any(|e| e.body["action"] == "playing")
+    });
+    assert_eq!(counter.active(), 1);
+    assert_eq!(counter.acquires(), 1);
+    assert_eq!(videos.state_of("film")["screen_kept_on"], true);
+
+    // Seeking after playing keeps the same inhibitor without dropping it.
+    videos
+        .call("seek", "film", &json!({"ms": 1000, "mode": "exact"}))
+        .unwrap();
+    pump_until(&ctx, &mut view, Duration::from_secs(2), |ev| {
+        ev.iter().any(|e| e.body["action"] == "seeking")
+    });
+    assert_eq!(counter.active(), 1);
+    assert_eq!(counter.acquires(), 1);
+    assert_eq!(counter.releases(), 0);
+    assert_eq!(videos.state_of("film")["screen_kept_on"], true);
+
+    // Pause -> let go immediately.
+    videos.call("pause", "film", &Value::Null).unwrap();
+    pump_until(&ctx, &mut view, Duration::from_secs(2), |ev| {
+        ev.iter().any(|e| e.body["action"] == "paused")
+    });
+    assert_eq!(counter.active(), 0);
+    assert_eq!(counter.releases(), 1);
+    assert_eq!(videos.state_of("film")["screen_kept_on"], false);
+
+    // Playing -> ended: held while playing, let go at the end.
+    val["source"] = json!(end_clip.to_str().unwrap());
+    val["token"] = json!(2);
+    val["autoplay"] = json!(true);
+    view.apply_model(json!({"values": {"film": val}})).unwrap();
+    pump_until(&ctx, &mut view, Duration::from_secs(2), |ev| {
+        ev.iter().any(|e| e.body["action"] == "playing")
+    });
+    assert_eq!(counter.active(), 1);
+    assert_eq!(videos.state_of("film")["screen_kept_on"], true);
+    videos.call("seek", "film", &json!({"ms": 2000})).unwrap();
+    pump_until(&ctx, &mut view, Duration::from_secs(2), |ev| {
+        ev.iter().any(|e| e.body["action"] == "ended")
+    });
+    assert_eq!(counter.active(), 0);
+    assert_eq!(videos.state_of("film")["screen_kept_on"], false);
+
+    // Playing -> error: held while playing, let go on error.
+    val["source"] = json!(err_clip.to_str().unwrap());
+    val["token"] = json!(3);
+    val["autoplay"] = json!(true);
+    view.apply_model(json!({"values": {"film": val}})).unwrap();
+    pump_until(&ctx, &mut view, Duration::from_secs(2), |ev| {
+        ev.iter().any(|e| e.body["action"] == "playing")
+    });
+    assert_eq!(counter.active(), 1);
+    assert_eq!(videos.state_of("film")["screen_kept_on"], true);
+    videos.call("seek", "film", &json!({"ms": 500})).unwrap();
+    pump_until(&ctx, &mut view, Duration::from_secs(2), |ev| {
+        ev.iter().any(|e| e.body["action"] == "error")
+    });
+    assert_eq!(counter.active(), 0);
+    assert_eq!(videos.state_of("film")["screen_kept_on"], false);
+    assert_eq!(counter.peak_active(), 1, "at most one inhibitor per window");
+
+    videos.shutdown();
+}
+
+#[test]
+fn idle_inhibitor_released_when_hidden_removed_or_window_closed() {
+    let _guard = lock_playback();
+    let dir = tempfile::tempdir().unwrap();
+    let clip = write_script(
+        dir.path(),
+        "life.json",
+        json!({
+            "mode": "normal",
+            "width": 64,
+            "height": 48,
+            "duration_ms": 5000,
+            "frames": [{"pts_ns": 0, "y": 100, "u": 128, "v": 128}],
+        }),
+    );
+    let toggle_scene = r#"---
+scene: 1
+name: video-toggle
+citizen: video-toggle
+---
+```mix
+root: {widget:"column", fill:true, children:["film"]}
+film: {widget:"control", hidden:"= $model.hide_film ?? false", definition:{id:"film", kind:"video", label:"Video", initial:{source:"", token:0, autoplay:false, fit:"fit", colour:"design.base", controls:false, enabled:true, empty_text:"No video"}}, on_intent:"video.intent"}
+```"#;
+
+    let counter = CountingInhibitor::default();
+    let (videos, _) = make_videos();
+    videos.set_inhibitor(Arc::new(counter.clone()));
+    let ctx = egui::Context::default();
+    let mut val = base_value(clip.to_str().unwrap(), 1);
+    val["autoplay"] = json!(true);
+    let mut view = SceneView::with_model(
+        toggle_scene,
+        json!({"hide_film": false, "values": {"film": val}}),
+    )
+    .unwrap();
+    view.set_videos(videos.clone());
+
+    pump_until(&ctx, &mut view, Duration::from_secs(2), |ev| {
+        ev.iter().any(|e| e.body["action"] == "playing")
+    });
+    assert_eq!(counter.active(), 1);
+    assert_eq!(videos.state_of("film")["screen_kept_on"], true);
+
+    // Window hidden -> let go immediately, then auto-resume reacquires.
+    let viewport = ctx.viewport_id();
+    ctx.data_mut(|d| {
+        toolkit::decorations::set_window_hidden(d, viewport, true);
+    });
+    pump_until(&ctx, &mut view, Duration::from_secs(2), |ev| {
+        ev.iter()
+            .any(|e| e.body["action"] == "paused" && e.body["value"]["reason"] == "hidden")
+    });
+    assert_eq!(counter.active(), 0);
+    assert_eq!(videos.state_of("film")["screen_kept_on"], false);
+
+    ctx.data_mut(|d| {
+        toolkit::decorations::set_window_hidden(d, viewport, false);
+    });
+    pump_until(&ctx, &mut view, Duration::from_secs(2), |ev| {
+        ev.iter().any(|e| e.body["action"] == "playing")
+    });
+    assert_eq!(counter.active(), 1);
+    assert_eq!(videos.state_of("film")["screen_kept_on"], true);
+
+    // Control removed from scene -> let go synchronously on finish_frame.
+    view.apply_model(json!({"hide_film": true, "values": {"film": val}}))
+        .unwrap();
+    let _ = pump_scene(
+        &ctx,
+        &mut view,
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(640.0, 480.0),
+            )),
+            ..Default::default()
+        },
+    );
+    assert_eq!(counter.active(), 0);
+    assert_eq!(videos.state_of("film")["screen_kept_on"], false);
+
+    // Re-add control, play again, then close the window (`shutdown`).
+    val["token"] = json!(2);
+    view.apply_model(json!({"hide_film": false, "values": {"film": val}}))
+        .unwrap();
+    pump_until(&ctx, &mut view, Duration::from_secs(2), |ev| {
+        ev.iter().any(|e| e.body["action"] == "playing")
+    });
+    assert_eq!(counter.active(), 1);
+    assert_eq!(videos.state_of("film")["screen_kept_on"], true);
+
+    videos.shutdown();
+    assert_eq!(counter.active(), 0);
+    assert_eq!(videos.state_of("film")["screen_kept_on"], false);
+    assert_eq!(counter.peak_active(), 1, "at most one inhibitor per window");
 }

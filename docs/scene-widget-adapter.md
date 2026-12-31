@@ -432,7 +432,9 @@ Embedded Mix drives a `video` control through `viu_video(action, id[, options])`
 - `viu_video("state", id)`: read in-process (position from shared memory, no
   Bus traffic), returning `phase`, `position_ms`, `duration_ms`, `width`,
   `height`, `fps`, `has_sound`, `sound`, `volume`, `muted`, `chapters`,
-  `dropped_frames`, and `error` (`{message, hint}` or `null`).
+  `dropped_frames`, `screen_kept_on`, and `error` (`{message, hint}` or `null`).
+  `screen_kept_on` is `true` while the control holds an idle inhibitor for the
+  window (`playing`, or `seeking` after playing) and `false` otherwise.
 
 Unknown actions or invalid options are refused with the allowed names. `viu_video`
 is unavailable during configuration-only startup (`startup.mix`).

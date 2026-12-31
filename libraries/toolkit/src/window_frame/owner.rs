@@ -373,17 +373,26 @@ fn bind(
     window: RawWindowHandle,
     display: RawDisplayHandle,
 ) -> Option<Box<dyn Send + Sync>> {
+    // SAFETY: the painter drops this guard before the wgpu surface.
+    let idle = unsafe { crate::idle_inhibit::register_surface(ctx, viewport, window, display) };
     #[cfg(feature = "layer")]
     {
         // SAFETY: the painter drops this guard before the wgpu surface.
-        let files = unsafe { crate::file_drag::register_surface(ctx, viewport, window, display) }?;
-        Some(Box::new((
-            files,
-            follow_window(ctx, viewport, window, display),
-        )))
+        let files = unsafe { crate::file_drag::register_surface(ctx, viewport, window, display) };
+        let follow = follow_window(ctx, viewport, window, display);
+        if idle.is_none() && files.is_none() && follow.is_none() {
+            return None;
+        }
+        Some(Box::new((idle, files, follow)))
     }
     #[cfg(not(feature = "layer"))]
-    follow_window(ctx, viewport, window, display)
+    {
+        let follow = follow_window(ctx, viewport, window, display);
+        if idle.is_none() && follow.is_none() {
+            return None;
+        }
+        Some(Box::new((idle, follow)))
+    }
 }
 
 fn follow_window(

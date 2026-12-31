@@ -360,15 +360,60 @@ fn read_bounded_line(
     }
 }
 
+/// Active guard for a single window-level idle inhibitor lease.
+pub trait IdleLease: Send + Sync {
+    /// Whether the underlying inhibitor is currently held.
+    fn is_active(&self) -> bool;
+}
+
+/// Source of window-level idle inhibitors (real Wayland helper in production,
+/// counting stand-in in unit tests).
+pub trait IdleInhibitor: Send + Sync {
+    /// Hold one idle inhibitor for the window until the returned lease drops.
+    fn acquire(&self) -> Box<dyn IdleLease>;
+}
+
+struct ToolkitLease(toolkit::idle_inhibit::Lease);
+
+impl IdleLease for ToolkitLease {
+    fn is_active(&self) -> bool {
+        self.0.is_active()
+    }
+}
+
+struct ToolkitInhibitor(toolkit::idle_inhibit::WindowInhibitor);
+
+impl IdleInhibitor for ToolkitInhibitor {
+    fn acquire(&self) -> Box<dyn IdleLease> {
+        Box::new(ToolkitLease(self.0.hold()))
+    }
+}
+
+struct NoopLease;
+
+impl IdleLease for NoopLease {
+    fn is_active(&self) -> bool {
+        false
+    }
+}
+
+struct NoopInhibitor;
+
+impl IdleInhibitor for NoopInhibitor {
+    fn acquire(&self) -> Box<dyn IdleLease> {
+        Box::new(NoopLease)
+    }
+}
+
 #[derive(Clone, Debug)]
 struct ErrorInfo {
     message: String,
     hint: String,
 }
 
-#[derive(Default)]
 struct SessionState {
     phase: Phase,
+    was_playing_before_seek: bool,
     last_position_ms: u64,
     duration_ms: Option<u64>,
     width: Option<u32>,
@@ -393,8 +438,49 @@ struct SessionState {
     wake: Option<crate::runtime::Wake>,
     repaint_ctx: Option<(egui::Context, egui::ViewportId)>,
     cmd_tx: Option<mpsc::Sender<Command>>,
+    inhibitor: Arc<dyn IdleInhibitor>,
+    inhibit_gen: u64,
+    inhibit_lease: Option<Box<dyn IdleLease>>,
     #[cfg(any(test, feature = "test-support"))]
     child_pid: Option<u32>,
+}
+
+impl Default for SessionState {
+    fn default() -> Self {
+        Self {
+            phase: Phase::default(),
+            was_playing_before_seek: false,
+            last_position_ms: 0,
+            duration_ms: None,
+            width: None,
+            height: None,
+            fps: None,
+            has_sound: false,
+            sound: None,
+            sound_message: None,
+            dropped_frames: 0,
+            last_pause_reason: None,
+            error: None,
+            error_emitted: false,
+            ready: false,
+            want_play: false,
+            auto_paused_hidden: false,
+            hidden: false,
+            volume: 0.0,
+            muted: false,
+            frame: None,
+            reader: None,
+            events: VecDeque::new(),
+            wake: None,
+            repaint_ctx: None,
+            cmd_tx: None,
+            inhibitor: Arc::new(NoopInhibitor),
+            inhibit_gen: 0,
+            inhibit_lease: None,
+            #[cfg(any(test, feature = "test-support"))]
+            child_pid: None,
+        }
+    }
 }
 
 impl SessionState {
@@ -440,26 +526,15 @@ impl SessionState {
         }
     }
 
-    fn record_error_once(&mut self, id: &str, position_ms: u64, message: String, hint: String) {
-        if self.error_emitted {
-            return;
-        }
-        self.error_emitted = true;
-        self.phase = Phase::Error;
-        self.last_position_ms = position_ms;
-        self.error = Some(ErrorInfo {
-            message: message.clone(),
-            hint: hint.clone(),
-        });
-        self.push_event(
-            id,
-            "error",
-            json!({
-                "position_ms": position_ms,
-                "message": message,
-                "hint": hint,
-            }),
-        );
+    fn should_inhibit(&self) -> bool {
+        !self.hidden
+            && (self.phase == Phase::Playing
+                || (self.phase == Phase::Seeking && self.was_playing_before_seek))
+    }
+
+    fn drop_inhibit(&mut self) -> Option<Box<dyn IdleLease>> {
+        self.inhibit_gen = self.inhibit_gen.wrapping_add(1);
+        self.inhibit_lease.take()
     }
 
     fn send_command(&self, command: Command) -> bool {
@@ -492,6 +567,7 @@ impl Session {
         ready_timeout: Duration,
         wake: Option<crate::runtime::Wake>,
         repaint_ctx: Option<(egui::Context, egui::ViewportId)>,
+        inhibitor: Arc<dyn IdleInhibitor>,
     ) -> Arc<Self> {
         let session = Arc::new(Self {
             session_id: NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed),
@@ -507,6 +583,7 @@ impl Session {
                 frame: previous_frame,
                 wake,
                 repaint_ctx,
+                inhibitor,
                 ..Default::default()
             }),
             worker: Mutex::new(None),
@@ -520,10 +597,8 @@ impl Session {
         if let Some(handle) = handle {
             *session.worker.lock().unwrap() = Some(handle);
         } else {
-            let mut s = session.state.lock().unwrap();
-            let pos = s.current_position_ms();
-            s.record_error_once(
-                &session.control_id,
+            let pos = session.state.lock().unwrap().current_position_ms();
+            session.record_error_once(
                 pos,
                 "Could not start background thread for video helper".into(),
                 "Close unused applications and try playing again".into(),
@@ -532,15 +607,77 @@ impl Session {
         session
     }
 
+    fn sync_inhibit(&self) {
+        let (generation, inhibitor) = {
+            let mut s = self.state.lock().unwrap();
+            let want = !self.stopped.load(Ordering::Acquire) && s.should_inhibit();
+            if !want {
+                let old = s.drop_inhibit();
+                drop(s);
+                drop(old);
+                return;
+            }
+            if s.inhibit_lease.is_some() {
+                return;
+            }
+            s.inhibit_gen = s.inhibit_gen.wrapping_add(1);
+            (s.inhibit_gen, s.inhibitor.clone())
+        };
+        let lease = inhibitor.acquire();
+        let mut s = self.state.lock().unwrap();
+        let still_want = !self.stopped.load(Ordering::Acquire) && s.should_inhibit();
+        if still_want && s.inhibit_gen == generation && s.inhibit_lease.is_none() {
+            s.inhibit_lease = Some(lease);
+        } else {
+            drop(s);
+            drop(lease);
+        }
+    }
+
+    fn record_error_once(&self, position_ms: u64, message: String, hint: String) {
+        let old_lease = {
+            let mut s = self.state.lock().unwrap();
+            if s.error_emitted {
+                return;
+            }
+            s.error_emitted = true;
+            s.phase = Phase::Error;
+            s.was_playing_before_seek = false;
+            s.last_position_ms = position_ms;
+            s.error = Some(ErrorInfo {
+                message: message.clone(),
+                hint: hint.clone(),
+            });
+            s.drop_inhibit()
+        };
+        // Release the inhibitor before waking the host so any reader observing
+        // the `error` event already sees `screen_kept_on: false`.
+        drop(old_lease);
+        let mut s = self.state.lock().unwrap();
+        s.push_event(
+            &self.control_id,
+            "error",
+            json!({
+                "position_ms": position_ms,
+                "message": message,
+                "hint": hint,
+            }),
+        );
+    }
+
     fn stop(&self) {
         if self.stopped.swap(true, Ordering::AcqRel) {
             return;
         }
-        let mut state = self.state.lock().unwrap();
-        if let Some(tx) = state.cmd_tx.take() {
-            let _ = tx.send(Command::Close);
-            drop(tx);
-        }
+        let old_lease = {
+            let mut state = self.state.lock().unwrap();
+            if let Some(tx) = state.cmd_tx.take() {
+                let _ = tx.send(Command::Close);
+                drop(tx);
+            }
+            state.drop_inhibit()
+        };
+        drop(old_lease);
     }
 
     fn stop_and_join(&self) {
@@ -556,18 +693,15 @@ impl Session {
             None => match default_helper_spec() {
                 Ok(spec) => spec,
                 Err((message, hint)) => {
-                    let mut s = self.state.lock().unwrap();
-                    let pos = s.current_position_ms();
-                    s.record_error_once(&self.control_id, pos, message, hint);
+                    let pos = self.state.lock().unwrap().current_position_ms();
+                    self.record_error_once(pos, message, hint);
                     return;
                 }
             },
         };
         if !spec.program.is_file() {
-            let mut s = self.state.lock().unwrap();
-            let pos = s.current_position_ms();
-            s.record_error_once(
-                &self.control_id,
+            let pos = self.state.lock().unwrap().current_position_ms();
+            self.record_error_once(
                 pos,
                 format!("Video helper not found at {}", spec.program.display()),
                 "Install av-play beside viu, then play again".into(),
@@ -596,10 +730,8 @@ impl Session {
         let layout = match Layout::new(slot_bytes) {
             Ok(layout) => layout,
             Err(error) => {
-                let mut s = self.state.lock().unwrap();
-                let pos = s.current_position_ms();
-                s.record_error_once(
-                    &self.control_id,
+                let pos = self.state.lock().unwrap().current_position_ms();
+                self.record_error_once(
                     pos,
                     format!("Could not size video picture memory: {error}"),
                     "Try playing again".into(),
@@ -610,10 +742,8 @@ impl Session {
         let shm_file = match create_shm_file() {
             Ok(file) => file,
             Err(error) => {
-                let mut s = self.state.lock().unwrap();
-                let pos = s.current_position_ms();
-                s.record_error_once(
-                    &self.control_id,
+                let pos = self.state.lock().unwrap().current_position_ms();
+                self.record_error_once(
                     pos,
                     format!("Could not create video picture memory: {error}"),
                     "Check available memory and try playing again".into(),
@@ -626,10 +756,8 @@ impl Session {
         let reader = match unsafe { PictureReader::create(&shm_file, layout) } {
             Ok(reader) => Arc::new(reader),
             Err(error) => {
-                let mut s = self.state.lock().unwrap();
-                let pos = s.current_position_ms();
-                s.record_error_once(
-                    &self.control_id,
+                let pos = self.state.lock().unwrap().current_position_ms();
+                self.record_error_once(
                     pos,
                     format!("Could not map video picture memory: {error}"),
                     "Check available memory and try playing again".into(),
@@ -660,10 +788,8 @@ impl Session {
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(error) => {
-                let mut s = self.state.lock().unwrap();
-                let pos = s.current_position_ms();
-                s.record_error_once(
-                    &self.control_id,
+                let pos = self.state.lock().unwrap().current_position_ms();
+                self.record_error_once(
                     pos,
                     format!(
                         "Could not start video helper {}: {error}",
@@ -783,10 +909,8 @@ impl Session {
             let wait = if !ready {
                 let remaining = ready_deadline.saturating_duration_since(Instant::now());
                 if remaining.is_zero() {
-                    let mut s = self.state.lock().unwrap();
-                    let pos = s.current_position_ms();
-                    s.record_error_once(
-                        &self.control_id,
+                    let pos = self.state.lock().unwrap().current_position_ms();
+                    self.record_error_once(
                         pos,
                         "Video helper did not answer ready in time".into(),
                         "Try playing again, or check that the file is readable".into(),
@@ -809,10 +933,8 @@ impl Session {
                             has_sound,
                         } => {
                             if version != VERSION {
-                                let mut s = self.state.lock().unwrap();
-                                let pos = s.current_position_ms();
-                                s.record_error_once(
-                                    &self.control_id,
+                                let pos = self.state.lock().unwrap().current_position_ms();
+                                self.record_error_once(
                                     pos,
                                     format!(
                                         "Video helper protocol version {version} does not match expected version {VERSION}"
@@ -826,10 +948,8 @@ impl Session {
                                 || width > MAX_SLOT_WIDTH
                                 || height > MAX_SLOT_HEIGHT
                             {
-                                let mut s = self.state.lock().unwrap();
-                                let pos = s.current_position_ms();
-                                s.record_error_once(
-                                    &self.control_id,
+                                let pos = self.state.lock().unwrap().current_position_ms();
+                                self.record_error_once(
                                     pos,
                                     format!(
                                         "Video dimensions {width} x {height} exceed the {MAX_SLOT_WIDTH} x {MAX_SLOT_HEIGHT} limit"
@@ -904,10 +1024,8 @@ impl Session {
                             // Release the shared memory slot straight after the copy.
                             let _ = cmd_tx.send(Command::Release { slot });
                             if let Err(error) = copy_result {
-                                let mut s = self.state.lock().unwrap();
-                                let pos = s.current_position_ms();
-                                s.record_error_once(
-                                    &self.control_id,
+                                let pos = self.state.lock().unwrap().current_position_ms();
+                                self.record_error_once(
                                     pos,
                                     format!(
                                         "Could not read video picture from shared memory: {error}"
@@ -934,10 +1052,8 @@ impl Session {
                                 full_range: colour.full_range,
                             });
                             if let Err(reason) = super::gpu::coefficients(&frame) {
-                                let mut s = self.state.lock().unwrap();
-                                let pos = s.current_position_ms();
-                                s.record_error_once(
-                                    &self.control_id,
+                                let pos = self.state.lock().unwrap().current_position_ms();
+                                self.record_error_once(
                                     pos,
                                     reason.to_owned(),
                                     transcode_hint(&self.source),
@@ -957,32 +1073,45 @@ impl Session {
                             if phase == WirePhase::Playing {
                                 pause_other_sessions(self.session_id);
                             }
-                            let mut s = self.state.lock().unwrap();
-                            s.last_position_ms = position_ms;
-                            s.dropped_frames = dropped_frames;
-                            let next = match phase {
-                                WirePhase::Ready => Phase::Ready,
-                                WirePhase::Playing => Phase::Playing,
-                                WirePhase::Paused => Phase::Paused,
-                                WirePhase::Seeking => Phase::Seeking,
-                                WirePhase::Ended => Phase::Ended,
+                            let (changed, next) = {
+                                let mut s = self.state.lock().unwrap();
+                                s.last_position_ms = position_ms;
+                                s.dropped_frames = dropped_frames;
+                                let prev = s.phase;
+                                let next = match phase {
+                                    WirePhase::Ready => Phase::Ready,
+                                    WirePhase::Playing => Phase::Playing,
+                                    WirePhase::Paused => Phase::Paused,
+                                    WirePhase::Seeking => Phase::Seeking,
+                                    WirePhase::Ended => Phase::Ended,
+                                };
+                                let changed = prev != next
+                                    || (next == Phase::Paused && s.last_pause_reason != reason);
+                                s.phase = next;
+                                s.was_playing_before_seek = match next {
+                                    Phase::Seeking => {
+                                        prev == Phase::Playing
+                                            || (prev == Phase::Seeking && s.was_playing_before_seek)
+                                    }
+                                    _ => false,
+                                };
+                                if next == Phase::Paused {
+                                    s.last_pause_reason = reason;
+                                    if reason != Some(PauseReason::Hidden) {
+                                        s.auto_paused_hidden = false;
+                                    }
+                                } else {
+                                    s.last_pause_reason = None;
+                                    if next == Phase::Playing {
+                                        s.auto_paused_hidden = false;
+                                        s.want_play = false;
+                                    }
+                                }
+                                (changed, next)
                             };
-                            let changed = s.phase != next
-                                || (next == Phase::Paused && s.last_pause_reason != reason);
-                            s.phase = next;
-                            if next == Phase::Paused {
-                                s.last_pause_reason = reason;
-                                if reason != Some(PauseReason::Hidden) {
-                                    s.auto_paused_hidden = false;
-                                }
-                            } else {
-                                s.last_pause_reason = None;
-                                if next == Phase::Playing {
-                                    s.auto_paused_hidden = false;
-                                    s.want_play = false;
-                                }
-                            }
+                            self.sync_inhibit();
                             if changed {
+                                let mut s = self.state.lock().unwrap();
                                 match next {
                                     Phase::Playing => {
                                         s.push_event(
@@ -1058,12 +1187,18 @@ impl Session {
                             position_ms,
                             message,
                         } => {
-                            let mut s = self.state.lock().unwrap();
-                            s.last_position_ms = position_ms;
-                            let changed = s.phase != Phase::Ended;
-                            s.phase = Phase::Ended;
-                            s.auto_paused_hidden = false;
+                            let changed = {
+                                let mut s = self.state.lock().unwrap();
+                                s.last_position_ms = position_ms;
+                                let changed = s.phase != Phase::Ended;
+                                s.phase = Phase::Ended;
+                                s.was_playing_before_seek = false;
+                                s.auto_paused_hidden = false;
+                                changed
+                            };
+                            self.sync_inhibit();
                             if changed {
+                                let mut s = self.state.lock().unwrap();
                                 let mut payload = json!({"position_ms": position_ms});
                                 if let Some(msg) = message {
                                     payload["message"] = json!(msg);
@@ -1083,20 +1218,17 @@ impl Session {
                                 want_8k_retry = true;
                                 break;
                             }
-                            let mut s = self.state.lock().unwrap();
                             let hint = hint.unwrap_or_else(|| {
                                 "Try playing again, or inspect the file with av probe".into()
                             });
-                            s.record_error_once(&self.control_id, position_ms, message, hint);
+                            self.record_error_once(position_ms, message, hint);
                             break;
                         }
                     }
                 }
                 Ok(ReadMsg::Rubbish(message)) => {
-                    let mut s = self.state.lock().unwrap();
-                    let pos = s.current_position_ms();
-                    s.record_error_once(
-                        &self.control_id,
+                    let pos = self.state.lock().unwrap().current_position_ms();
+                    self.record_error_once(
                         pos,
                         message,
                         "Reinstall viu and av-play from the same release, or play again".into(),
@@ -1128,14 +1260,18 @@ impl Session {
         }
 
         if !want_8k_retry && !self.stopped.load(Ordering::Acquire) {
-            let mut s = self.state.lock().unwrap();
-            if !s.error_emitted {
+            let (error_emitted, pos) = {
+                let s = self.state.lock().unwrap();
+                (s.error_emitted, s.current_position_ms())
+            };
+            if !error_emitted {
                 let stderr_snippet = stderr_text.lock().unwrap().clone();
                 let (message, hint) = classify_exit(&stderr_snippet, exit_status);
-                let pos = s.current_position_ms();
-                s.record_error_once(&self.control_id, pos, message, hint);
+                self.record_error_once(pos, message, hint);
             }
         }
+        let stale_lease = self.state.lock().unwrap().drop_inhibit();
+        drop(stale_lease);
         want_8k_retry
     }
 }
@@ -1240,6 +1376,8 @@ struct ActivePlayer {
     next_seek_id: u64,
     scrub_ms: Option<u64>,
     route: Option<IntentRoute>,
+    repaint_ctx: Option<(egui::Context, egui::ViewportId)>,
+    inhibitor: Arc<dyn IdleInhibitor>,
 }
 
 #[derive(Clone, Debug)]
@@ -1255,6 +1393,7 @@ struct VideosInner {
     hidden: bool,
     wake: Option<crate::runtime::Wake>,
     helper_override: Option<HelperSpec>,
+    inhibitor_override: Option<Arc<dyn IdleInhibitor>>,
     ready_timeout: Duration,
 }
 
@@ -1266,6 +1405,7 @@ impl Default for VideosInner {
             hidden: false,
             wake: None,
             helper_override: None,
+            inhibitor_override: None,
             ready_timeout: DEFAULT_READY_TIMEOUT,
         }
     }
@@ -1322,6 +1462,15 @@ impl Videos {
     }
 
     #[cfg(any(test, feature = "test-support"))]
+    pub fn set_inhibitor(&self, inhibitor: Arc<dyn IdleInhibitor>) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.inhibitor_override = Some(inhibitor.clone());
+        if let Some(active) = inner.active.as_mut() {
+            active.inhibitor = inhibitor;
+        }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
     pub fn helper_pid(&self, id: &str) -> Option<u32> {
         let inner = self.inner.lock().unwrap();
         let active = inner.active.as_ref().filter(|a| a.id == id)?;
@@ -1347,27 +1496,32 @@ impl Videos {
         };
         drop(inner);
 
-        let mut state = session.state.lock().unwrap();
-        state.hidden = hidden;
-        if hidden {
-            if state.phase == Phase::Playing {
-                state.auto_paused_hidden = true;
-                state.send_command(Command::Pause {
-                    reason: PauseReason::Hidden,
-                });
+        {
+            let mut state = session.state.lock().unwrap();
+            state.hidden = hidden;
+            if hidden {
+                if state.phase == Phase::Playing
+                    || (state.phase == Phase::Seeking && state.was_playing_before_seek)
+                {
+                    state.auto_paused_hidden = true;
+                    state.send_command(Command::Pause {
+                        reason: PauseReason::Hidden,
+                    });
+                }
+            } else if state.auto_paused_hidden && state.phase == Phase::Paused {
+                state.auto_paused_hidden = false;
+                drop(state);
+                pause_other_sessions(session.session_id);
+                let state = session.state.lock().unwrap();
+                state.send_command(Command::Play);
+            } else if state.want_play && state.ready && state.phase == Phase::Ready {
+                drop(state);
+                pause_other_sessions(session.session_id);
+                let state = session.state.lock().unwrap();
+                state.send_command(Command::Play);
             }
-        } else if state.auto_paused_hidden && state.phase == Phase::Paused {
-            state.auto_paused_hidden = false;
-            drop(state);
-            pause_other_sessions(session.session_id);
-            let state = session.state.lock().unwrap();
-            state.send_command(Command::Play);
-        } else if state.want_play && state.ready && state.phase == Phase::Ready {
-            drop(state);
-            pause_other_sessions(session.session_id);
-            let state = session.state.lock().unwrap();
-            state.send_command(Command::Play);
         }
+        session.sync_inhibit();
     }
 
     pub fn set_window_hidden(&self, ctx: &egui::Context, hidden: bool) {
@@ -1476,6 +1630,7 @@ impl Videos {
         });
         let window_hidden = toolkit::decorations::window_hidden(&ctx);
         self.set_window_hidden(&ctx, window_hidden);
+        let window_inhibitor = toolkit::idle_inhibit::for_viewport(&ctx, ctx.viewport_id());
 
         let rect = ui.available_rect_before_wrap();
         let bg = resolve_colour(ui, &value["colour"]);
@@ -1499,6 +1654,10 @@ impl Videos {
             let helper_override = inner.helper_override.clone();
             let ready_timeout = inner.ready_timeout;
             let wake = inner.wake.clone();
+            let inhibitor: Arc<dyn IdleInhibitor> = inner
+                .inhibitor_override
+                .clone()
+                .unwrap_or_else(|| Arc::new(ToolkitInhibitor(window_inhibitor)));
 
             if let Some(active) = inner.active.as_ref()
                 && active.id != id
@@ -1529,10 +1688,14 @@ impl Videos {
                     next_seek_id: 1,
                     scrub_ms: None,
                     route: None,
+                    repaint_ctx: Some((ctx.clone(), ctx.viewport_id())),
+                    inhibitor: inhibitor.clone(),
                 });
                 active.drawn_this_frame = true;
                 active.autoplay = autoplay;
                 active.visible_flag.store(!hidden, Ordering::Release);
+                active.repaint_ctx = Some((ctx.clone(), ctx.viewport_id()));
+                active.inhibitor = inhibitor.clone();
 
                 let identity_changed = active.source != source || active.token != token;
                 if identity_changed {
@@ -1554,6 +1717,7 @@ impl Videos {
                             ready_timeout,
                             wake,
                             repaint,
+                            inhibitor,
                         ));
                     }
                 }
@@ -1618,10 +1782,8 @@ impl Videos {
         {
             let max_side = ui.input(|i| i.max_texture_side);
             if frame.width.max(frame.height) > max_side {
-                let mut s = session.state.lock().unwrap();
-                let pos = s.current_position_ms();
-                s.record_error_once(
-                    id,
+                let pos = session.state.lock().unwrap().current_position_ms();
+                session.record_error_once(
                     pos,
                     format!(
                         "Video picture {} x {} exceeds the GPU texture limit ({max_side})",
@@ -1629,10 +1791,9 @@ impl Videos {
                     ),
                     scale_hint(&session.source),
                 );
-                events.extend(s.events.drain(..));
+                events.extend(session.state.lock().unwrap().events.drain(..));
             } else if let Ok(colour) = super::gpu::coefficients(&frame) {
                 let session_weak = Arc::downgrade(session);
-                let control_id = id.to_owned();
                 super::gpu::paint_control(
                     ui,
                     picture_rect,
@@ -1644,10 +1805,8 @@ impl Videos {
                     visible_flag,
                     Arc::new(move || {
                         if let Some(session) = session_weak.upgrade() {
-                            let mut s = session.state.lock().unwrap();
-                            let pos = s.current_position_ms();
-                            s.record_error_once(
-                                &control_id,
+                            let pos = session.state.lock().unwrap().current_position_ms();
+                            session.record_error_once(
                                 pos,
                                 "Missing video surface format".into(),
                                 "Ensure the window uses GPU rendering".into(),
@@ -1928,7 +2087,8 @@ impl Videos {
                         let st = s.state.lock().unwrap();
                         (st.frame.clone(), st.repaint_ctx.clone())
                     })
-                    .unwrap_or((None, None));
+                    .unwrap_or_else(|| (None, active.repaint_ctx.clone()));
+                let inhibitor = active.inhibitor.clone();
                 let old = active.session.take();
                 let new_session = Session::start(
                     id.to_owned(),
@@ -1942,6 +2102,7 @@ impl Videos {
                     ready_timeout,
                     wake,
                     repaint_ctx,
+                    inhibitor,
                 );
                 active.session = Some(new_session.clone());
                 (new_session, old)
@@ -2115,6 +2276,7 @@ impl Videos {
                 "muted": muted,
                 "chapters": [],
                 "dropped_frames": 0,
+                "screen_kept_on": false,
                 "error": null,
             });
         };
@@ -2124,6 +2286,10 @@ impl Videos {
         } else {
             SoundStatus::None
         });
+        let screen_kept_on = s
+            .inhibit_lease
+            .as_ref()
+            .is_some_and(|lease| lease.is_active());
         let error = s.error.as_ref().map(|e| {
             json!({
                 "message": e.message,
@@ -2143,6 +2309,7 @@ impl Videos {
             "muted": s.muted,
             "chapters": [],
             "dropped_frames": s.dropped_frames,
+            "screen_kept_on": screen_kept_on,
             "error": error,
         })
     }
@@ -2383,6 +2550,10 @@ pub mod test_stub {
         #[serde(default)]
         end_on_play: bool,
         #[serde(default)]
+        end_on_seek: bool,
+        #[serde(default)]
+        error_on_seek: bool,
+        #[serde(default)]
         hold_seeks: bool,
         #[serde(default)]
         error_message: Option<String>,
@@ -2461,6 +2632,8 @@ pub mod test_stub {
             sound_status: None,
             sound_message: None,
             end_on_play: false,
+            end_on_seek: false,
+            error_on_seek: false,
             hold_seeks: false,
             error_message: None,
             error_hint: None,
@@ -2703,6 +2876,39 @@ pub mod test_stub {
                             );
                         }
                         Command::Seek { ms, mode, id } => {
+                            if script.error_on_seek {
+                                let _ = write_line(
+                                    &mut stdout,
+                                    &Event::Error {
+                                        position_ms,
+                                        message: script
+                                            .error_message
+                                            .clone()
+                                            .unwrap_or_else(|| "Decode failed mid-stream".into()),
+                                        hint: Some(script.error_hint.clone().unwrap_or_else(
+                                            || "Seek past the damaged packet or retry".into(),
+                                        )),
+                                    },
+                                );
+                                std::process::exit(1);
+                            }
+                            if script.end_on_seek {
+                                playing = false;
+                                position_ms = script.duration_ms.unwrap_or(ms);
+                                writer.set_position(Position {
+                                    position_ns: position_ms * 1_000_000,
+                                    monotonic_ns: super::monotonic_now_ns(),
+                                    playing: false,
+                                });
+                                let _ = write_line(
+                                    &mut stdout,
+                                    &Event::Ended {
+                                        position_ms,
+                                        message: None,
+                                    },
+                                );
+                                continue;
+                            }
                             let _ = write_line(
                                 &mut stdout,
                                 &Event::State {

@@ -70,6 +70,7 @@ pub mod fonts;
 pub mod graph;
 pub mod header_form;
 pub mod icons;
+pub mod idle_inhibit;
 pub mod keymap;
 #[cfg(feature = "layer")]
 pub mod layer;
