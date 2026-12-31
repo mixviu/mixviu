@@ -451,7 +451,7 @@ fn filled_field_grows_on_main_axis_and_stretches_with_parent_on_cross_axis() {
                 let rt = runtime(&source, (width, 200));
                 let column = rect_of(&rt, "root");
                 let field = rect_of(&rt, "child");
-                let expected = if fill == Some(true) {
+                let expected = if axis == "column" || fill == Some(true) {
                     column.width() - 24.0
                 } else {
                     160.0
@@ -4534,4 +4534,47 @@ title: {
     );
     let tree = scene::resolve(&scene::parse(&reversed).unwrap()).unwrap();
     assert!(viu::lengths::validate(&tree).is_err());
+}
+
+#[test]
+fn field_without_width_stretches_in_column_and_keeps_160_in_content_parent() {
+    let stretch_source = padding_scene(
+        "column",
+        json!({"padding": 12}),
+        json!({"widget": "field", "value": ""}),
+    );
+    let rt = runtime(&stretch_source, (360, 200));
+    let root = rect_of(&rt, "root");
+    let field = rect_of(&rt, "child");
+    assert!(
+        (field.width() - (root.width() - 24.0)).abs() < 0.5,
+        "field without width should stretch in column: root={root:?} field={field:?}"
+    );
+    assert!(
+        field.height() < 60.0,
+        "field without fill should keep natural single-line height: {field:?}"
+    );
+    let content_source = r#"---
+scene: 1
+name: content-field
+citizen: test
+---
+```mix
+root: {widget: "row", children: ["col", "row_field"]}
+col: {widget: "column", children: ["col_field"]}
+col_field: {widget: "field", value: ""}
+row_field: {widget: "field", value: ""}
+```
+"#;
+    let rt = runtime(content_source, (500, 200));
+    assert!(
+        (rect_of(&rt, "col_field").width() - 160.0).abs() < 0.5,
+        "field in content-sized column should keep 160 px: {:?}",
+        rect_of(&rt, "col_field")
+    );
+    assert!(
+        (rect_of(&rt, "row_field").width() - 160.0).abs() < 0.5,
+        "field in row should keep 160 px: {:?}",
+        rect_of(&rt, "row_field")
+    );
 }

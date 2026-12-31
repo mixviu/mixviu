@@ -611,9 +611,6 @@ impl<'a> Builder<'a> {
                     height: len(number(node, "h").unwrap_or(16.0)),
                 };
             }
-            "field" if !node.ports.contains_key("width") && !flag(node, "fill") => {
-                style.size.width = len(160.0);
-            }
             "text" if flag(node, "elide") || flag(node, "wrap") => {
                 // May shrink below its text; painting uses the assigned width.
                 if !node.ports.contains_key("min_width") && !node.ports.contains_key("width") {

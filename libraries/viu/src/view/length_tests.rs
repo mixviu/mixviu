@@ -243,3 +243,61 @@ below: {widget: "text", text: "Body"}
         "sibling below header should not be pushed down to bottom: {below:?}"
     );
 }
+
+#[test]
+fn control_honours_grow_and_fill_directly_in_row() {
+    for (row_extra, sizing) in [
+        ("cross_align: \"center\", ", "fill: true"),
+        ("cross_align: \"center\", ", "grow: 1"),
+        ("", "fill: true"),
+        ("", "grow: 1"),
+    ] {
+        let source = format!(
+            r#"---
+scene: 1
+name: control-row-flex
+citizen: test
+---
+```mix
+root: {{widget: "row", fill: true, {row_extra}gap: 8, children: ["left", "mid", "right"]}}
+left: {{widget: "control", definition: {{id: "left", kind: "button", label: "Left", initial: "", properties: {{text: "L"}}}}}}
+mid: {{widget: "control", {sizing}, definition: {{id: "mid", kind: "field", label: "Path", initial: "/tmp", properties: {{}}}}}}
+right: {{widget: "control", definition: {{id: "right", kind: "button", label: "Right", initial: "", properties: {{text: "R"}}}}}}
+```
+"#
+        );
+        let mut view = SceneView::new(&source).unwrap_or_else(|e| panic!("{sizing}: {e}"));
+        let ctx = egui::Context::default();
+        crate::appearance::install(&ctx);
+        for _ in 0..3 {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(500.0, 120.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    view.show(ui);
+                },
+            )
+            .drop_without_applying_deltas();
+        }
+        let left = view.geometry["left"];
+        let mid = view.geometry["mid"];
+        let right = view.geometry["right"];
+        assert!(
+            mid.width() > 300.0,
+            "{row_extra}{sizing}: control in row should fill middle space, got {mid:?}"
+        );
+        assert!(
+            left.right() <= mid.left() + 0.5 && mid.right() <= right.left() + 0.5,
+            "{row_extra}{sizing}: controls should not overlap: left={left:?} mid={mid:?} right={right:?}"
+        );
+        assert!(
+            right.right() <= 500.5 && right.right() > 450.0,
+            "{row_extra}{sizing}: trailing button should sit at right edge: {right:?}"
+        );
+    }
+}

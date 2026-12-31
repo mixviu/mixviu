@@ -1759,15 +1759,24 @@ impl SceneView {
                                     } else if text(node,"justify")=="between" && node.ports.get("equal_height")!=Some(&Value::Bool(true)) {
                                         let active:Vec<_>=children(node).filter(|child|nodes.get(*child).is_some_and(|n|n.ports.get("hidden").and_then(Value::as_bool)!=Some(true))).collect();
                                         ui.horizontal(|ui| {if let Some(first)=active.first(){self.node(ui,first,nodes,route,depth+1,events);ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{for child in active.iter().skip(1).rev(){self.node(ui,child,nodes,route,depth+1,events);}});}});
-                                    } else if children(node).any(|child|nodes.get(child).is_some_and(|n|num(n,"grow").unwrap_or(0.)>0.)) {
+                                    } else if children(node).any(|child|nodes.get(child).is_some_and(|n|num(n,"grow").unwrap_or(0.)>0. || n.ports.get("fill")==Some(&Value::Bool(true)))) {
                                         let active:Vec<_>=children(node).filter(|child|nodes.get(*child).is_some_and(|n|n.ports.get("hidden").and_then(Value::as_bool)!=Some(true))).collect();
+                                        let child_grow = |n: &Node| {
+                                            num(n, "grow")
+                                                .filter(|v| *v > 0.)
+                                                .unwrap_or(if n.ports.get("fill") == Some(&Value::Bool(true)) {
+                                                    1.
+                                                } else {
+                                                    0.
+                                                })
+                                        };
                                         // Natural fixed cells (for example arrows) keep their width.
                                         // Cache that measurement so the grow budget includes it on the
                                         // settling pass, without a duplicate control/event traversal.
                                         let row_id = ui.scope_id();
                                         let fixed: Vec<f32> = active.iter().map(|child| {
                                             let n = &nodes[*child];
-                                            if num(n,"grow").unwrap_or(0.) > 0. { return 0.; }
+                                            if child_grow(n) > 0. { return 0.; }
                                             num(n,"width").or(num(n,"min_width")).unwrap_or_else(|| {
                                                 if n.family == "control" {
                                                     Widget::decode(&n.ports["definition"]).and_then(|w|w.intrinsic_width(ui,&self.tree.model)).unwrap_or(0.)
@@ -1776,10 +1785,10 @@ impl SceneView {
                                                 }
                                             })
                                         }).collect();
-                                        let weight: f32 = active.iter().map(|child|num(&nodes[*child],"grow").unwrap_or(0.).max(0.)).sum();
+                                        let weight: f32 = active.iter().map(|child|child_grow(&nodes[*child]).max(0.)).sum();
                                         let remaining = (ui.available_width()-fixed.iter().sum::<f32>()-ui.spacing().item_spacing.x*active.len().saturating_sub(1) as f32).max(0.);
                                         let mut cells = |ui: &mut egui::Ui| for (i,child) in active.iter().enumerate() {
-                                            let grow = num(&nodes[*child],"grow").unwrap_or(0.);
+                                            let grow = child_grow(&nodes[*child]);
                                             let width = if grow > 0. { remaining*grow/weight } else { fixed[i] };
                                             let cell = row_id.with(("cross-size",child));
                                             let height = ui.ctx().data(|d|d.get_temp::<f32>(cell)).unwrap_or(0.);
@@ -1893,6 +1902,15 @@ impl SceneView {
                                             })
                                             .nth(1)
                                             .is_some()
+                                        || children(node)
+                                            .filter_map(|child| nodes.get(child))
+                                            .any(|child| {
+                                                child.family == "control"
+                                                    && child.ports.get("hidden")
+                                                        != Some(&Value::Bool(true))
+                                                    && child.ports.get("fill")
+                                                        == Some(&Value::Bool(true))
+                                            })
                                         || lone_fill
                                     {
                                         let active:Vec<_>=children(node).filter(|c|nodes.get(*c).is_some_and(|n|n.ports.get("hidden")!=Some(&Value::Bool(true)))).collect();
@@ -2222,7 +2240,7 @@ impl SceneView {
                     && self.column_child_visible(id, child)
             })
             .map(|(_, child)| {
-                matches!(child.family.as_str(), "text" | "row" | "column")
+                matches!(child.family.as_str(), "text" | "row" | "column" | "control")
                     // A titled group draws its own frame, without a fill.
                     && text(child, "group_title").is_empty()
                     && child.ports.get("fill") == Some(&Value::Bool(true))

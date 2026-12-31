@@ -293,9 +293,10 @@ fn build(f: &str) -> Option<Vec<Port>> {
         p("color", "string", false, None),
     ];
     static SPACER: [Port; 1] = [pn("size", false, None)];
-    static CONTROL: [Port; 2] = [
+    static CONTROL: [Port; 3] = [
         p("definition", "object", true, None),
         p("on_intent", "string", false, None),
+        p("fill", "bool", false, None),
     ];
     static GRID: [Port; 6] = [
         p("children", "list", true, None),
