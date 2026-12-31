@@ -98,7 +98,8 @@ fn hold_place($p)
 end
 -- Offer a last-page read when there may be more than the count shows.
 fn behind($p)
-  return $p.detached==true and ($p.more_new==true or (($p.meta ?? {}).newestSeq ?? 0)>last($p) or not_loaded($p))
+  return $p.detached==true and ($p.more_new==true or (($p.meta ?? {}).newestSeq ?? 0)>last($p) or
+    (not_loaded($p) and any($p.missing ?? [],fn($what)=$what!="older")))
 end
 fn merge_lines($old,$fresh)
   $rows={}
@@ -280,13 +281,21 @@ fn drop_arrivals($p,$to)
   end
   return $p
 end
+-- Ends a refresh half way. My line may be in what it has read, and nothing would name it again.
+fn drop_scan($p)
+  for $line in ($p.scan ?? {}).lines ?? []
+    if $p.pending!=nil and $line.mine and $line.lineId==$p.pending.lineId and same_message($p.pending,$line) then $p=observe($p,$line) end
+  end
+  $p.scan=nil
+  return $p
+end
 fn newest($p,$keep_place=false)
   $p.hold_history=false
   if $p.detached then
     if ($p.running ?? {}).purpose=="tail" and $p.running.document==$p.document then return $p end
     -- Lines still on their way are for the place we leave.
     if ($p.running ?? {}).op=="lines" then $p.running.document=nil end
-    $p.scan=nil
+    $p=drop_scan($p)
     if not $keep_place then $p=merge($p,{detached:false,upper:nil,loaded:false,match:nil}) end
     $p.window=window($p.id,"tail")
   else
@@ -363,7 +372,9 @@ fn plan($p,$active,$focused)
     if $p.parentId!=nil then push($ids,$p.parentId) end
     return {op:"get",purpose:"meta",args:{ids:$ids}}
   end
-  if $p.window!=nil then return $p.window end
+  -- A line of mine without its receipt may be in what a refresh still has to read, and not in the last page.
+  $refresh_first=($p.window ?? {}).returning==true and $p.pending!=nil and ($p.reload or $p.scan!=nil)
+  if $p.window!=nil and not $refresh_first then return $p.window end
   -- Without a first page there is nothing to refresh: ask for that page again.
   if $p.reload and not $p.loaded then
     return if $p.match!=nil then window($p.id,"around",$p.match) else window($p.id,"tail") end
@@ -508,9 +519,11 @@ fn apply_page($p,$r,$q)
       $p.lines=filter($p.lines,fn($line)=$line.seq>=$pivot)
       $p=drop_arrivals($p,$p.new_edge)
     elif $q.purpose=="tail" then
+      -- An older page asked for meanwhile belongs above the lines we leave. Here it would leave a gap.
+      if ($p.window ?? {}).purpose=="before" then $p.window=nil end
       $p=came(merge($p,{detached:false,match:nil,scan:nil,more_new:false,arrivals:{}}),["end"])
       if not $q.returning or $old_last!=last($p) then $p.jump=$p.jump+1 end
-      if not $q.returning and $r.more and len($p.lines)<100 then
+      if $r.more and len($p.lines)<100 then
         $p.window=merge(window($p.id,"before",first($p),100-len($p.lines)),{purpose:"fill"})
       end
     end
@@ -677,10 +690,10 @@ fn refused($p,$q,$code)
   elif contains(["discard","find-discard"],$q.purpose) then
     $p.mutation=nil
     $p.note="Couldn’t discard the line. Try again."
-  elif $q.op=="lines" and $p.detached and $code=="NOT_FOUND" then
+  elif $q.op=="lines" and $q.purpose!="around" and $p.detached and $code=="NOT_FOUND" then
     return meta($p,nil)
   elif $q.purpose=="sync" then
-    $p.scan=nil
+    $p=drop_scan($p)
     $p=missed($p,"page","Couldn’t refresh the chat.")
   elif $q.purpose!="read" then
     -- Scrolling asks for an older page again. News that got lost takes a whole new page.
