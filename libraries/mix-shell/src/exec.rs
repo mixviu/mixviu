@@ -728,8 +728,6 @@ fn refuse_programs_in_mix(source: Option<&str>, items: &[(Connector, &str)]) -> 
     let write = if programs.iter().any(|program| program.contains('$')) {
         "use `run_argv` (`mix builtins run_argv`), which gives a program the value of a variable"
             .to_string()
-    } else if program.contains(['\'', '"']) {
-        "write `sh '…'`".to_string()
     } else {
         format!("write `sh '{program}'`")
     };
@@ -745,18 +743,15 @@ fn refuse_programs_in_mix(source: Option<&str>, items: &[(Connector, &str)]) -> 
 }
 
 /// Whether a program line means the same to `sh` as it does here, but for a
-/// `$`. It lists what is known to, and leaves out the rest: brackets,
-/// redirects, a `&`, an escape, a `~`, a wildcard beside a quote, `exec`, and
-/// the options of `echo`.
+/// `$`: plain words and pipes. A quote moves the split at a pipe, and a
+/// wildcard finds hidden files here. `exec` and the options of `echo` differ.
 fn reads_the_same_in_sh(program: &str) -> bool {
-    let known = |c: char| c.is_alphanumeric() || " -_./=:,@+%|$'\"*?".contains(c);
-    // Without their quotes: `"exec"` is `exec`.
+    let known = |c: char| c.is_alphanumeric() || " -_./=:,@+%|$".contains(c);
     let words: Vec<&str> = program
-        .split([' ', '|', '\'', '"'])
+        .split([' ', '|'])
         .filter(|word| !word.is_empty())
         .collect();
     program.chars().all(known)
-        && !(program.contains(['*', '?']) && program.contains(['\'', '"']))
         && !words.contains(&"exec")
         && !words
             .windows(2)
@@ -2820,14 +2815,9 @@ mod refusal_tests {
                 "`sh 'echo hi'`",
             ),
             (
-                "if 1 == 1 then; print(1); end; print(2); ls 'a b'",
-                "`ls 'a b'`",
-                "`sh '…'`",
-            ),
-            (
-                "ls *.txt; if 1 == 1 then print(1) end",
-                "`ls *.txt`",
-                "`sh 'ls *.txt'`",
+                "if 1 == 1 then; print(1); end; print(2); ls a.txt",
+                "`ls a.txt`",
+                "`sh 'ls a.txt'`",
             ),
             (
                 "echo hi\nfor $x in [1, 2]\n  print($x)\nend",
@@ -2835,7 +2825,7 @@ mod refusal_tests {
                 "`sh 'echo hi'`",
             ),
             (
-                "echo hi | sort; echo 'é'; if 1 == 1 then; print(1); end; echo b",
+                "echo hi | sort; echo é; if 1 == 1 then; print(1); end; echo b",
                 "`echo hi | sort`",
                 "`sh 'echo hi | sort'`, and the same for 2 more",
             ),
@@ -2870,7 +2860,7 @@ mod refusal_tests {
         for source in [
             "for $x in [1, 2]; echo $x; end",
             "for $x in [1, 2]; ls; echo $x; end",
-            "for $n in [1, 2]; echo \"n=$n\" | sort; end",
+            "for $n in [1, 2]; echo n=$n | sort; end",
         ] {
             let refusal = command_refusal(source);
             assert!(
@@ -2928,8 +2918,11 @@ mod refusal_tests {
             "ls a\\ b; if 1 == 1 then print(1) end",
             "ls {a,b}; if 1 == 1 then print(1) end",
             "ls > out; if 1 == 1 then print(1) end",
-            "echo hi; ls 'a-'*; if 1 == 1 then print(1) end",
-            "ls | cat 'a b '*; if 1 == 1 then print(1) end",
+            "echo hi; ls 'a b'; if 1 == 1 then print(1) end",
+            "echo \"it's\" | cat; if 1 == 1 then print(1) end",
+            "echo hi | ex''ec cat; if 1 == 1 then print(1) end",
+            "ls *.txt; if 1 == 1 then print(1) end",
+            "ls a?; if 1 == 1 then print(1) end",
             "echo -e hi; if 1 == 1 then print(1) end",
             "echo  -e hi; if 1 == 1 then print(1) end",
             "echo \"-e\" hi; if 1 == 1 then print(1) end",
