@@ -73,6 +73,11 @@ fn runs($ctx)
   $t.until(fn() = len($t.execute("scout.list").scouts) == 6, "the same id again")
   $t.check($t.next_run("mail", fn() $t.event($mail, {folder: "inbox"}) end) == "The rule matched", "a new Scout has no cooldown")
   $t.check(len($t.call("scout", "scout.history").rows) == len($rows) + 2, "history stays")
+
+  sql($ctx, ["CREATE TRIGGER kept BEFORE DELETE ON state BEGIN SELECT RAISE(ABORT, 'disk full'); END"])
+  $t.change($t.record("after"), ["scouts.mail.*"])
+  $t.until(fn() = any($t.execute("scout.list").scouts, fn($s) = $s.scout == "after"), "a delete that cannot be written does not hold up the rest")
+  $t.check($t.next_run("after", fn() $t.event($mail, {folder: "inbox"}) end) == "The rule matched", "and events go to the Scouts there are")
 end
 
 $t.run_case(fn($ctx) runs($ctx) end)

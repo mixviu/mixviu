@@ -68,6 +68,11 @@ fn valid_prefix($body)
     re_match($body.revision, '^(0|[1-9][0-9]{0,19})$'))
 end
 
+-- Clears what the database holds of a Scout. If that fails, the definitions still have to take effect.
+fn clear($id, $statement)
+  try sqlexec($db, $statement, [$id]) catch $m eprint("scoutd could not clear its database for " .. $id .. ": " .. $m) end
+end
+
 -- Values stored for another check or other topics mean nothing to this one.
 fn basis($d)
   return hash_sha256(json_encode({check: $d.check, subscriptions: $d.subscriptions}))
@@ -81,7 +86,7 @@ fn load_state($id, $last_run)
     return {last_trigger: $row.last_trigger, stored: json_parse($row.stored), last_run: $last_run}
   end
   -- Now, or they would be back when the check is changed back.
-  sqlexec($db, "UPDATE state SET stored = '{}' WHERE scout = ?", [$id])
+  clear($id, "UPDATE state SET stored = '{}' WHERE scout = ?")
   return {last_trigger: $row.last_trigger, stored: {}, last_run: $last_run}
 end
 
@@ -140,7 +145,7 @@ fn install_prefix($body)
   for $id in $delta.removed
     $scouts = delete($scouts, $id)
     $live = delete($live, $id)
-    sqlexec($db, "DELETE FROM state WHERE scout = ?", [$id])
+    clear($id, "DELETE FROM state WHERE scout = ?")
   end
   for $id in concat($delta.added, $delta.changed)
     $scouts[$id] = $rules.definition($id, $records[$id])
@@ -154,7 +159,7 @@ end
 -- old publication.
 fn forget_deleted()
   for $row in sqlexec($db, "SELECT scout FROM state")
-    if not has_key($scouts, $row.scout) then sqlexec($db, "DELETE FROM state WHERE scout = ?", [$row.scout]) end
+    if not has_key($scouts, $row.scout) then clear($row.scout, "DELETE FROM state WHERE scout = ?") end
   end
 end
 
