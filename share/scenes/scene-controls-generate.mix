@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Scene documents contain strict data. Refresh their shared control records
 -- from the Mix owner after editing the helper.
-$shared = require("../share/scenes/lib/scene-controls.mix")
+$shared = require("lib/scene-controls.mix")
 
 fn refresh_controls($source, $controls)
   $lines = []
@@ -53,11 +53,11 @@ end
 if ends_with(script_path() ?? "", "/scene-controls-generate.mix") then
   $argv = args()
   if len($argv) > 1 or (len($argv) == 1 and $argv[0] != "--check") then
-    raise("SCENE_CONTROLS", "Usage: mix tools/scene-controls-generate.mix [--check]")
+    raise("SCENE_CONTROLS", "Usage: mix share/scenes/scene-controls-generate.mix [--check]")
   end
-  $root = dirname(dirname(realpath(script_path())))
+  $root = dirname(realpath(script_path()))
   for $scene in ["notes", "toast", "editor", "settings", "network", "launcher"]
-    $path = path_join($root, "share/scenes/" .. $scene .. "/scene.mix")
+    $path = path_join($root, $scene .. "/scene.mix")
     $source = read_file($path)
     $updated = refresh_controls($source, expected_controls($scene))
     if $source != $updated then
