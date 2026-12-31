@@ -5,6 +5,8 @@
 mod audio;
 mod clock;
 mod video;
+#[cfg(test)]
+mod tests;
 
 pub use clock::SoundReading;
 use crate::{DecodedFrame, MAX_PICTURES, Result, Source, hint};
@@ -17,7 +19,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use video::{Picture, Video};
+use video::{Picture, Video, same_picture};
 
 const SEEK_BUDGET: Duration = Duration::from_secs(4);
 
@@ -88,7 +90,8 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
         let track = facts
             .tracks
             .iter()
-            .find(|track| track.kind == 1 && track.codec == "V_AV1")
+            .find(|track| track.kind == 1)
+            .filter(|track| track.codec == "V_AV1")
             .ok_or(hint::VideoInputError::NoAv1)?;
         let width = u32::try_from(track.width).map_err(|_| "video width exceeds limit")?;
         let height = u32::try_from(track.height).map_err(|_| "video height exceeds limit")?;
@@ -419,7 +422,8 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
         let estimate = roll
             .candidate
             .as_ref()
-            .zip(self.facts.frame_ns)
+            .filter(|picture| roll.key.as_ref().is_some_and(|key| picture.pts > key.pts))
+            .zip(self.facts.frame_ns.or_else(|| self.video.frame_interval()))
             .map_or(0, |(picture, interval)| {
                 (roll.target.saturating_sub(picture.pts) / interval).saturating_mul(self.video.cost_ns)
             });
@@ -484,7 +488,9 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
     }
 
     fn show(&mut self, picture: Picture) -> Result<()> {
-        if self.shown.as_ref().is_none_or(|last| !Arc::ptr_eq(last, &picture.pixels)) {
+        if self.shown.as_ref().is_none_or(|last| {
+            !Arc::ptr_eq(last, &picture.pixels) && !same_picture(last, &picture.pixels)
+        }) {
             if self.pictures.present(picture.pts, &picture.pixels)? {
                 self.shown = Some(picture.pixels.clone());
             } else {

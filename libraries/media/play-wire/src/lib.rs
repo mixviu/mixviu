@@ -301,4 +301,29 @@ mod tests {
             assert_eq!(reader.position(), Some(position));
         }
     }
+
+    #[test]
+    fn concurrent_position_snapshots_never_mix_writes() {
+        let file = tempfile::tempfile().unwrap();
+        // SAFETY: both sides use the protocol and the file stays the same size.
+        let reader = unsafe { PictureReader::create(&file, Layout::new(6).unwrap()).unwrap() };
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let mut writer = unsafe { PictureWriter::open(&file).unwrap() };
+                for ns in 1..50_000 {
+                    writer.set_position(Position {
+                        position_ns: ns,
+                        monotonic_ns: ns * 2,
+                        playing: ns % 2 == 1,
+                    });
+                }
+            });
+            for _ in 0..50_000 {
+                if let Some(sample) = reader.position() {
+                    assert_eq!(sample.monotonic_ns, sample.position_ns * 2);
+                    assert_eq!(sample.playing, sample.position_ns % 2 == 1);
+                }
+            }
+        });
+    }
 }

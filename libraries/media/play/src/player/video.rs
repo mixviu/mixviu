@@ -81,6 +81,10 @@ impl<R: Read + Seek> Video<R> {
         Ok(())
     }
 
+    pub fn frame_interval(&self) -> Option<u64> {
+        (self.last_interval > 0).then_some(self.last_interval)
+    }
+
     /// Demux at most one block. Decode it only for the selected video track.
     pub fn pump(&mut self, facts: &Facts) -> Result<()> {
         if self.eof.is_some() || self.pending.is_some() {
@@ -167,7 +171,7 @@ fn push_picture(
     Ok(())
 }
 
-fn same_picture(left: &DecodedFrame, right: &DecodedFrame) -> bool {
+pub(super) fn same_picture(left: &DecodedFrame, right: &DecodedFrame) -> bool {
     left.width == right.width
         && left.height == right.height
         && left.primaries == right.primaries
