@@ -1,7 +1,6 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- A long refresh of a chat, and my line that waits for its receipt.
 -- lint: ignore MIX-W2401
-include "tests/fixtures/chat-fixture.mix"
 include "tests/fixtures/chat-limits-fixture.mix"
 
 -- A refresh that finds hundreds of lines stops once it has what the pane shows. My line that waits past that
