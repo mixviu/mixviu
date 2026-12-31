@@ -114,6 +114,14 @@ fn widget_sizes_at_each_density() {
     }
 }
 
+fn expected_length(name: &str, value: f64) -> f64 {
+    if name.starts_with("row") || name.starts_with("control") || name == "pane_footer" {
+        design::geometry::even(value)
+    } else {
+        value
+    }
+}
+
 #[test]
 fn shared_scene_lengths_follow_density_only_for_layout() {
     use design::geometry::{Density, Geometry, apply};
@@ -140,7 +148,7 @@ fn shared_scene_lengths_follow_density_only_for_layout() {
             ("dialog_padding_x", 12.0),
             ("dialog_field_gap", 4.0),
         ] {
-            assert_eq!(lengths.0[name], base * factor, "{name} {density:?}");
+            assert_eq!(lengths.0[name], expected_length(name, base * factor), "{name} {density:?}");
         }
         for (name, base) in [("pane_header", 44.0), ("pane_control", 32.0)] {
             assert_eq!(lengths.0[name], (base * factor / 2.0).round() * 2.0);
@@ -194,7 +202,7 @@ fn live_theme_style_scales_only_layout_names_at_continuous_density() {
             ("pane_footer", 30.0),
             ("section_gap", 16.0),
         ] {
-            assert_eq!(lengths.0[name], base * density, "{name} {density}");
+            assert_eq!(lengths.0[name], expected_length(name, base * density), "{name} {density}");
         }
         for (name, base) in [("pane_header", 44.0), ("pane_control", 32.0)] {
             assert_eq!(

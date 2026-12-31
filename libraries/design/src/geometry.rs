@@ -301,6 +301,18 @@ pub fn scale_lengths(mut style: ResolvedStyle, density: f64) -> ResolvedStyle {
     for height in [&mut style.pane_header, &mut style.pane_control] {
         *height = (*height * density / 2.0).round() * 2.0;
     }
+    for height in [
+        &mut style.row,
+        &mut style.row_tall,
+        &mut style.row_double,
+        &mut style.control,
+        &mut style.control_small,
+        &mut style.pane_footer,
+        &mut style.title_bar_height,
+        &mut style.menu_title_height,
+    ] {
+        *height = even(*height);
+    }
     style.pane_inset = (style.pane_inset * density).round();
     // egui margins are whole signed bytes: round and saturate them as the
     // toolkit does, so a scaled margin cannot wrap.
@@ -322,6 +334,11 @@ pub fn scale_lengths(mut style: ResolvedStyle, density: f64) -> ResolvedStyle {
         }
     }
     style
+}
+
+/// Keep a whole-pixel centre for even icons, without quantising type or strokes.
+pub fn even(height: f64) -> f64 {
+    (height / 2.0).round() * 2.0
 }
 
 #[cfg(test)]
@@ -369,7 +386,7 @@ mod tests {
             let compact = legacy_lengths(style, Density::Compact);
             let spacious = legacy_lengths(style, Density::Spacious);
             assert_eq!(compact.field_height, style.field_height * 0.85);
-            assert_eq!(spacious.title_bar_height, style.title_bar_height * 1.2);
+            assert_eq!(spacious.title_bar_height, even(style.title_bar_height * 1.2));
             assert_eq!(spacious.window_margin, (style.window_margin * 1.2).round());
             // Untouched by density: text sizes, radii, the new tokens.
             assert_eq!(compact.body_size, style.body_size);
