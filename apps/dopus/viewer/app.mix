@@ -82,8 +82,9 @@ end
 -- Until a seek has arrived, the next relative one counts from its target.
 fn seek_film($ms,$mode)
   global $state
-  viu_video("seek","film",{ms:$ms,mode:$mode})
-  $state.seek_target_ms=$ms
+  $to=$core.resolve_seek_ms({kind:"ms",ms:$ms,mode:$mode},live_media())
+  viu_video("seek","film",{ms:$to.ms,mode:$to.mode})
+  $state.seek_target_ms=$to.ms
 end
 fn start_or_restart_play()
   global $state
