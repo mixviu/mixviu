@@ -1062,9 +1062,11 @@ fn the_volume_popup_and_prefs_lay_out_the_shared_scene_alike() {
             wrong.push(format!("{id}: prefs {b:?}, name {name:?}"));
         }
     }
-    // Each mute choice is now one button. Its label is painted in the
-    // shared face, so compare the two hosts' actual button sizes directly.
-    for id in ["vo_mute", "vi_mute"] {
+    // The layout fixture above uses egui defaults in Prefs. Install the
+    // popup theme there too before comparing intrinsic label widths.
+    let themed = pixels::layout_with_app_theme(&source, 400, Some(&embedded(false)));
+    let (popup, prefs) = (&themed[0], &themed[1]);
+    for id in ["vo_mute", "vi_mute", "vs_mute"] {
         assert_eq!(doc.nodes[id].widget, "button");
         let delta = popup[id].size() - prefs[id].size();
         if delta.x.abs() > 1.0 || delta.y.abs() > 1.0 {

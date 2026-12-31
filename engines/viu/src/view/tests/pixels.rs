@@ -63,6 +63,14 @@ impl Host {
 
 // Existing layout assertions also run without a graphics adapter.
 pub(super) fn layout_in_both_renderers(source: &str, width: u32) -> Vec<BTreeMap<String, Rect>> {
+    layout_with_app_theme(source, width, None)
+}
+
+pub(super) fn layout_with_app_theme(
+    source: &str,
+    width: u32,
+    theme: Option<&Theme>,
+) -> Vec<BTreeMap<String, Rect>> {
     let mut hosts = [
         Host::Shell(Box::new(SceneUi::new(content(source, None, false)))),
         Host::App(Box::new(SceneView::new(source).unwrap())),
@@ -71,10 +79,10 @@ pub(super) fn layout_in_both_renderers(source: &str, width: u32) -> Vec<BTreeMap
         .iter_mut()
         .map(|host| {
             let ctx = Context::default();
-            // Match font metrics without overriding the fixture's layout defaults.
-            match host {
-                Host::Shell(scene) => scene.setup(&ctx),
-                Host::App(_) => toolkit::fonts::install(&ctx, &embedded(false)),
+            if let Host::Shell(scene) = host {
+                scene.setup(&ctx);
+            } else if let Some(theme) = theme {
+                toolkit::install(&ctx, theme);
             }
             for frame in 0..3 {
                 ctx.run_ui(
