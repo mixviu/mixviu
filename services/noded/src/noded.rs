@@ -6797,6 +6797,52 @@ async fn handle_noded_command(
             let _ = tx.try_send(response.to_wire());
         }
 
+        "noded.commands.owner" => {
+            let command = serde_json::from_str::<serde_json::Value>(&msg.body)
+                .ok()
+                .and_then(|body| body["command"].as_str().map(str::to_owned));
+            let local = matches!(
+                connection.transport,
+                Some(TransportIdentity::LocalUnix { .. })
+            );
+            let (rc, body) = match command {
+                _ if !local => (
+                    "10",
+                    serde_json::json!({
+                        "error_code": "LOCAL_ONLY",
+                        "message": "Only a program on this machine may ask which service serves a command",
+                        "hint": "Connect to the Unix socket of the local broker",
+                    }),
+                ),
+                Some(command) => {
+                    // Several services can declare one command, so the caller judges.
+                    let registry = state.registry.read().await;
+                    let mut services: Vec<_> = registry
+                        .iter()
+                        .filter(|(_, entry)| entry.commands.names.contains(&command))
+                        .map(|(name, _)| name.as_str())
+                        .collect();
+                    services.sort_unstable();
+                    (
+                        "0",
+                        serde_json::json!({"command": command, "services": services}),
+                    )
+                }
+                None => (
+                    "10",
+                    serde_json::json!({
+                        "error_code": "ARGUMENT",
+                        "message": "The body must name a command",
+                        "hint": "noded.commands.owner {\"command\":\"settings.get\"}",
+                    }),
+                ),
+            };
+            let mut response = respond(rc);
+            response.set("command", "noded.commands.owner");
+            response.body = body.to_string();
+            let _ = tx.try_send(response.to_wire());
+        }
+
         "noded.deregister" => {
             if state
                 .principal
@@ -9926,6 +9972,81 @@ pub(crate) mod tests {
                 assert_eq!(body["error"], "local_only", "{command}");
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_local_program_can_ask_who_serves_a_command() {
+        use bus::native_session::{PeerContext, TransportIdentity};
+        let state = reload_test_state(reload_posture(1, vec![]), vec![]).await;
+        // The broker has to tell a program of another user too: only the socket counts.
+        let local = PeerContext {
+            transport: Some(TransportIdentity::LocalUnix {
+                uid: u32::MAX - 1,
+                gid: 0,
+                peer_pid: 1,
+            }),
+            ..Default::default()
+        };
+        let tcp = PeerContext {
+            transport: Some(TransportIdentity::LegacyTcp {
+                source_ip: std::net::Ipv4Addr::LOCALHOST.into(),
+            }),
+            ..Default::default()
+        };
+        let (tx, mut rx) = mpsc::channel(8);
+        let mut names = [None, None];
+        let mut ask = async |who: usize, connection: &PeerContext, command: &str, body: &str| {
+            let request = BusMessage::new()
+                .with_header("command", command)
+                .with_header("from", ["zeta", "alpha"][who])
+                .with_body(body);
+            super::handle_noded_command(
+                &request,
+                &tx,
+                &state,
+                &mut names[who],
+                "anon-example",
+                connection,
+                &mut super::ObserveOutcome::BrokerHandled,
+            )
+            .await;
+            let reply = bus::parse(&rx.recv().await.unwrap()).unwrap();
+            let body = serde_json::from_str::<serde_json::Value>(&reply.body);
+            (reply.get("rc").unwrap().to_owned(), body.unwrap_or_default())
+        };
+        for who in [0, 1] {
+            assert_eq!(ask(who, &local, "noded.register", "").await.0, "0");
+        }
+        let set = "noded.commands.set";
+        ask(0, &local, set, r#"["zeta.read","shared.read"]"#).await;
+        ask(1, &local, set, r#"["shared.read"]"#).await;
+
+        let owner = "noded.commands.owner";
+        for (command, services) in [
+            ("zeta.read", vec!["zeta"]),
+            ("shared.read", vec!["alpha", "zeta"]),
+            ("zeta", vec![]),
+        ] {
+            let body = serde_json::json!({"command": command}).to_string();
+            let (rc, reply) = ask(0, &local, owner, &body).await;
+            assert_eq!(rc, "0");
+            assert_eq!(
+                reply,
+                serde_json::json!({"command": command, "services": services})
+            );
+        }
+        for body in ["", "[]", r#"{"command":1}"#] {
+            let (rc, reply) = ask(0, &local, owner, body).await;
+            assert_eq!((rc.as_str(), &reply["error_code"]), ("10", &"ARGUMENT".into()));
+        }
+        let (rc, reply) = ask(0, &tcp, owner, r#"{"command":"zeta.read"}"#).await;
+        assert_eq!((rc.as_str(), &reply["error_code"]), ("10", &"LOCAL_ONLY".into()));
+        assert!(reply["services"].is_null());
+
+        // A service that goes takes its commands with it.
+        assert_eq!(ask(0, &local, "noded.deregister", "").await.0, "0");
+        let (_, reply) = ask(1, &local, owner, r#"{"command":"shared.read"}"#).await;
+        assert_eq!(reply["services"], serde_json::json!(["alpha"]));
     }
 
     #[tokio::test]
