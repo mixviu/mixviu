@@ -173,8 +173,6 @@ pub mod test {
 pub const TEST_REQUIRE_FFMPEG: &str = "MIX_TEST_REQUIRE_FFMPEG";
 pub const TEST_OPUS_VECTORS: &str = "MIX_TEST_OPUS_VECTORS";
 pub const TEST_STRICT_FONT: &str = "MIX_TEST_STRICT_FONT";
-pub const TEST_AV_PLAY_EXE: &str = "MIX_TEST_AV_PLAY_EXE";
-pub const TEST_AV_PLAY_ARG: &str = "MIX_TEST_AV_PLAY_ARG";
 pub const TEST_DRAG_EXE: &str = "MIX_TEST_DRAG_EXE";
 pub const TEST_DRAG_ROW: &str = "MIX_TEST_DRAG_ROW";
 pub const TEST_DRAG_RELAY: &str = "MIX_TEST_DRAG_RELAY";

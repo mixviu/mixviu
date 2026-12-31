@@ -62,13 +62,11 @@ for $i=0 to len($catalogue)-1
   $catalogue[$i].actions=viu_widget_actions($catalogue[$i])
 end
 $rows=json_parse(read_file(dirname(script_path()).."/rows.json"))
-$state = {widgets:$widgets,datasets:{examples:$rows},values:{},expanded:{tree:true},sorted:{table:false},serial:0,activations:0,last_activation:nil,last:"Ready",video_token:0,video_status:"Choose a WebM clip or enter an absolute path."}
+$state = {widgets:$widgets,datasets:{examples:$rows},values:{},expanded:{tree:true},sorted:{table:false},serial:0,activations:0,last_activation:nil,last:"Ready"}
 $state.icons=$icons.catalogue()
 for $widget in $widgets
   $state.values[$widget.id] = $widget.initial
 end
-$state.values["video-path"] = ""
-$state.values["video-player"] = {source:"",token:0,autoplay:true,fit:"fit",colour:"design.base",controls:true,enabled:true,empty_text:"Choose a WebM clip or enter an absolute path above."}
 fn publish_gallery($ctx, $model, $selected=nil)
   $tints=$colours.controls($model.colours)
   $model.values["colours-ink"]=$tints.ink_tint;$model.values["colours-border"]=$tints.border_tint
@@ -124,7 +122,7 @@ on gallery.execute
       $state=queue_colour_tint($state,$key,$a.value);publish_gallery($ctx,$state)
       reply(0,json_encode({queued:$a.id}));return
     end
-    if contains(["motion.page.show","motion.page.widgets","colours.page.show","icons.page.show","video.page.show"],$a.id) then
+    if contains(["motion.page.show","motion.page.widgets","colours.page.show","icons.page.show"],$a.id) then
       $state=$pages.show($state,$a.id)
       if $a.id=="colours.page.show" then $state.colours=$colours.changed($state.colours,$effective,$choice.mode);$state=read_colours($state) end
       publish_gallery($ctx,$state);reply(0,json_encode({executed:$a.id}));return
@@ -218,17 +216,6 @@ on gallery.motion
 end
 
 on viu.job.completed
-  if $event.args.tag.id=="video-choose" then
-    if $event.args.rc==0 and type($event.args.body?.path)=="string" and starts_with($event.args.body.path,"/") then
-      $state.video_token=($state.video_token ?? 0)+1
-      $state.values["video-path"]=$event.args.body.path
-      $state.values["video-player"]=merge($state.values["video-player"],{source:$event.args.body.path,token:$state.video_token})
-      $state.video_status="Opening "..$event.args.body.path
-    elif type($event.args.body?.message)=="string" and $event.args.body.message!="" then
-      $state.video_status=$event.args.body.message
-    end
-    publish_gallery($ctx,$state);return
-  end
   if $event.args.tag.id=="colours-write" then
     if $state.colours.tint.owner!=$event.args.tag.owner then return end
     $state.colours=$colours.written($state.colours,$event.args.tag.owner,$event.args.rc,$event.args.body ?? {})
@@ -248,63 +235,6 @@ on gallery.tint
     $state=queue_colour_tint($state,$key,$event.args.value)
     publish_gallery($ctx,$state)
   catch $message reply(10,json_encode({message:$message})) end
-end
-on gallery.video
-  $a=$event.args
-  if $a.id=="video-path" then
-    $state.values["video-path"]=$a.value ?? ""
-    if $a.action=="submit" then
-      $p=trim($state.values["video-path"])
-      if starts_with($p,"/") then
-        $state.video_token=($state.video_token ?? 0)+1
-        $state.values["video-player"]=merge($state.values["video-player"],{source:$p,token:$state.video_token})
-        $state.video_status="Opening "..$p
-      else
-        $state.video_status="Enter an absolute file path starting with /."
-      end
-    end
-    publish_gallery($ctx,$state);return
-  end
-  if $a.node=="video-open" then
-    $p=trim($state.values["video-path"] ?? "")
-    if starts_with($p,"/") then
-      $state.video_token=($state.video_token ?? 0)+1
-      $state.values["video-player"]=merge($state.values["video-player"],{source:$p,token:$state.video_token})
-      $state.video_status="Opening "..$p
-    else
-      $state.video_status="Enter an absolute file path starting with /."
-    end
-    publish_gallery($ctx,$state);return
-  end
-  if $a.node=="video-choose" then
-    $job=path_join(dirname(script_path()),"video-choose-job.mix")
-    send "viu-local" "jobs.start" body={id:"video-choose",owner:1,path:$job,source:read_file($job),command:"job.run",args:{},timeout:60}
-    if $rc!=0 then $state.video_status="File chooser unavailable; enter a path above." end
-    publish_gallery($ctx,$state);return
-  end
-  if $a.id=="video-player" then
-    $act=$a.action ?? ""
-    $v=$a.value ?? {}
-    try
-      if $act=="toggle" then
-        $st=viu_video("state","video-player")
-        if $st.phase=="playing" then viu_video("pause","video-player") else viu_video("play","video-player") end
-      elif $act=="seek" then
-        viu_video("seek","video-player",{ms:$v.ms ?? 0,mode:$v.mode ?? "auto"})
-      elif $act=="mute" then
-        viu_video("mute","video-player",{on:$v.on == true})
-      elif $act=="error" then
-        $state.video_status=($v.message ?? "Playback failed")..(if type($v.hint)=="string" and $v.hint!="" then " — "..$v.hint else "" end)
-        publish_gallery($ctx,$state)
-      elif contains(["ready","playing","paused","ended","sound"],$act) then
-        $state.video_status=$act
-        publish_gallery($ctx,$state)
-      end
-    catch $message
-      $state.video_status=to_string($message)
-      publish_gallery($ctx,$state)
-    end
-  end
 end
 on viu.timer
   if $event.args.timer=="colours-tint" then $state=write_colour_tint($state);publish_gallery($ctx,$state) end

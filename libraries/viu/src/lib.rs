@@ -65,7 +65,7 @@ pub mod raster_fit;
 mod registry_tests;
 mod sse;
 pub mod svg_image;
-pub mod video;
+mod video;
 
 mod drag_label;
 mod drag_paths;

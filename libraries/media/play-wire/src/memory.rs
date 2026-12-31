@@ -158,14 +158,6 @@ pub struct PictureReader {
     layout: Layout,
 }
 
-// SAFETY: `Mapping` owns an immutable mmap region whose header fields are
-// atomics and whose slot payload reads are bracketed by an atomic
-// compare_exchange (`READING` bit). `PictureReader` never exposes unsynchronised
-// mutable references into the mapping, so it is safe to send and share across
-// threads (e.g. background frame reader + paint/Mix position reader).
-unsafe impl Send for PictureReader {}
-unsafe impl Sync for PictureReader {}
-
 impl PictureReader {
     /// Initialise the memory file before inheriting it into the helper.
     ///

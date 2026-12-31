@@ -7,7 +7,7 @@ license.workspace = true
 publish = false
 
 [features]
-test-support = ["viu/test-support"]
+test-support = []
 
 [dependencies]
 viu = { path = "../../libraries/viu", package = "lib-viu", default-features = false, features = ["shell-profile"] }

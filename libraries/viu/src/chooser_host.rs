@@ -1208,13 +1208,6 @@ pub fn run(
             crate::decorations::initialise(cc);
             toolkit::decorations::initialise_window(&cc.egui_ctx, cc.winit_window().cloned());
             crate::appearance::install(&cc.egui_ctx);
-            if let Some(state) = cc.wgpu_render_state.as_ref() {
-                state
-                    .renderer
-                    .write()
-                    .callback_resources
-                    .insert(state.target_format);
-            }
             cc.egui_ctx.set_embed_viewports(false);
             cc.egui_ctx
                 .send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);

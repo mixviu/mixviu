@@ -4,11 +4,6 @@ fn main() -> eframe::Result {
     viu::register_build_snapshot();
     viu::furniture_palette::register(furniture::view::panel_palette_preview);
     let args: Vec<String> = std::env::args().skip(1).collect();
-    #[cfg(feature = "test-support")]
-    if args.first().is_some_and(|a| a == "--test-video-stub") {
-        viu::video::play::test_stub::run(&args[1..]);
-        return Ok(());
-    }
     if args.first().is_some_and(|a| a == "--preview") {
         furniture::preview::run(&args[1..])
     } else if args.first().is_some_and(|a| a == "--host") {
