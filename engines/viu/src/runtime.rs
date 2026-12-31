@@ -1762,7 +1762,7 @@ impl LayerProgram for Program {
         let origin = self.surface_origins.get(&output).copied();
         let key = (output.clone(), self.edge.clone());
         let focus_field = |view: &SceneUi| {
-            if let Some(field) = view::autofocus(&content.tree) {
+            if let Some(field) = view::autofocus(&view.content().tree) {
                 let mut state = self.state.lock().unwrap();
                 if state.autofocus.get(&key) == Some(&PanelAutofocus::Granted)
                     && view.focus_field(ui.ctx(), field)
