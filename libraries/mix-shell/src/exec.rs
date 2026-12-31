@@ -685,7 +685,7 @@ fn refuse_programs_in_mix(source: Option<&str>, items: &[(Connector, &str)]) -> 
         // Bash's own words, though `[[ $a == $b ]]` parses as a list and a lone
         // `fi` as a name, and `! ls` as `not`. A lone `cd` parses too, and `sh`
         // can't do its work.
-        if matches!(head, "[[" | "fi" | "esac" | "!")
+        if matches!(head, "[[" | "fi" | "esac" | "done" | "!")
             || crate::shell::SHELL_BUILTINS.contains(&head)
         {
             return None;
@@ -751,12 +751,12 @@ fn refuse_programs_in_mix(source: Option<&str>, items: &[(Connector, &str)]) -> 
 /// Whether a program line means the same to `sh` as it does here, but for a
 /// `$`: one program with plain words. A wildcard finds hidden files here, a
 /// pipe stops when one of its programs is missing, and `sh` has its own
-/// `printf`, `test` and `kill`, and its own options of `echo`.
+/// `printf`, `test`, `kill` and `time`, and its own options of `echo`.
 fn reads_the_same_in_sh(program: &str) -> bool {
     let known = |c: char| c.is_alphanumeric() || " -_./=:,@+%$".contains(c);
     program.chars().all(known)
         && match head_word(program) {
-            "printf" | "test" | "kill" => false,
+            "printf" | "test" | "kill" | "time" => false,
             "echo" => !program.contains(" -"),
             _ => true,
         }
@@ -2885,6 +2885,7 @@ mod refusal_tests {
             ("echo hi; [[ 1 == 1 ]]", "`[[`"),
             ("echo hi; fi; echo b", "`fi`"),
             ("echo hi; esac; echo b", "`esac`"),
+            ("echo hi; done; echo b", "`done`"),
             // Mix takes a `--` and the rest of its line as a comment.
             ("echo hi\nwhile true --; do break\ndone", "`while`"),
             (
@@ -2907,6 +2908,8 @@ mod refusal_tests {
             "if ls; then ls; end; git status; fi",
             // `&&` goes by the exit code, which `sh` doesn't give.
             "echo hi && if 1 == 1 then print(1) end",
+            "echo hi || if 1 == 1 then print(1) end",
+            "if 1 == 1 then print(1) end && echo hi",
             // `sh` can't change this process's directory.
             "cd /; echo hi; if 1 == 1 then print(1) end",
             "cd; echo hi; if 1 == 1 then print(1) end",
