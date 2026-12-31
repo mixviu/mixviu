@@ -45,28 +45,17 @@ impl<R: Read + Seek> Video<R> {
     }
 
     pub fn restart(&mut self, target: u64) -> Result<()> {
-        let cue = self.source.seek_keyframe(target)?;
-        self.reset(cue)
+        self.source.seek_keyframe(target)?;
+        self.reset()
     }
 
     pub fn rewind(&mut self) -> Result<()> {
         self.source.rewind();
-        self.reset(None)
+        self.reset()
     }
 
-    fn reset(&mut self, cue: Option<u64>) -> Result<()> {
+    fn reset(&mut self) -> Result<()> {
         self.decoder = self.source.video_decoder(self.threads)?;
-        if cue.is_some_and(|ns| ns > 0)
-            && let Some(track) = self
-                .source
-                .track_facts()?
-                .tracks
-                .into_iter()
-                .find(|track| track.codec == "V_AV1")
-            && let Some(obus) = track.codec_private.get(4..).filter(|data| !data.is_empty())
-        {
-            self.decoder.configure(obus)?;
-        }
         self.pending = None;
         self.eof = None;
         self.truncated = false;
