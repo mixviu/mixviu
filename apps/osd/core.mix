@@ -1,22 +1,12 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 0.1.0
 -- Behaviour and validation for the reviewed OSD scene catalogue.
-fn check_fields($value,$allowed,$where)
-  if type($value)!="map" then raise("INVALID_ARGS",$where..": expected an object") end
-  for $key in keys($value)
-    if not contains($allowed,$key) then raise("INVALID_ARGS",$where..": unknown field "..$key) end
-  end
-end
+$io=require("../../libraries/viu/mix/action-io.mix")
 fn checked_number($value,$where,$low=-32768,$high=32768)
   if type($value)!="number" or $value!=$value or $value<$low or $value>$high then
     raise("INVALID_ARGS",$where..": expected a finite bounded number")
   end
   return $value
-end
-fn omit($map,$excluded)
-  $out={}
-  for $key in keys($map) if not contains($excluded,$key) then $out[$key]=$map[$key] end end
-  return $out
 end
 fn identity($id)
   if type($id)!="string" or len($id)==0 or len($id)>128 then raise("INVALID_ARGS","id: expected 1–128 characters") end
@@ -31,7 +21,7 @@ fn scene_number($value,$where,$low=-32768,$high=32768)
   catch $message raise("INVALID_SCENE",$message) end
 end
 fn scene_fields($value,$allowed,$where)
-  try check_fields($value,$allowed,$where)
+  try $io.check_fields($value,$allowed,{code:"INVALID_ARGS",where:$where})
   catch $message raise("INVALID_SCENE",$message) end
 end
 fn scene($value)
@@ -76,15 +66,15 @@ fn scene($value)
   return $value
 end
 fn anchor($value)
-  check_fields($value,["output","edge","margin","window","offset"],"anchor")
+  $io.check_fields($value,["output","edge","margin","window","offset"],{code:"INVALID_ARGS",where:"anchor"})
   if $value.window!=nil then
     if $value.output!=nil or $value.edge!=nil or $value.margin!=nil then raise("INVALID_ANCHOR","window and output anchors are exclusive") end
-    check_fields($value.window,["id","generation"],"anchor.window")
+    $io.check_fields($value.window,["id","generation"],{code:"INVALID_ARGS",where:"anchor.window"})
     for $key in ["id","generation"]
       if type($value.window[$key])!="number" or floor($value.window[$key])!=$value.window[$key] or $value.window[$key]<1 then raise("INVALID_ANCHOR","window id and generation must be positive integers") end
     end
     $value.offset=$value.offset ?? {x:0,y:0}
-    check_fields($value.offset,["x","y"],"anchor.offset")
+    $io.check_fields($value.offset,["x","y"],{code:"INVALID_ARGS",where:"anchor.offset"})
     $value.offset.x=checked_number($value.offset.x ?? 0,"anchor.offset.x")
     $value.offset.y=checked_number($value.offset.y ?? 0,"anchor.offset.y")
   else
@@ -94,7 +84,7 @@ fn anchor($value)
     if not contains(["center","top","bottom","left","right","top-left","top-right","bottom-left","bottom-right"],$value.edge) then raise("INVALID_ANCHOR","unknown output edge or corner") end
     $margin=$value.margin ?? 16
     if type($margin)=="map" then
-      check_fields($margin,["top","right","bottom","left"],"anchor.margin")
+      $io.check_fields($margin,["top","right","bottom","left"],{code:"INVALID_ARGS",where:"anchor.margin"})
       for $key in ["top","right","bottom","left"] $margin[$key]=checked_number($margin[$key] ?? 0,"anchor.margin."..$key,0,4096) end
     else
       $n=checked_number($margin,"anchor.margin",0,4096);$margin={top:$n,right:$n,bottom:$n,left:$n}
@@ -117,19 +107,19 @@ fn finish($s,$now)
   for $id in keys($s.items)
     $item=$s.items[$id]
     if $item.phase=="exit" and $now>=$item.remove_at then
-      $s.items=omit($s.items,[$id]);$s.serial=$s.serial+1
+      $s.items=$io.omit($s.items,[$id]);$s.serial=$s.serial+1
     elif $item.expires_at!=nil and $now>=$item.expires_at then
       $s.items[$id].phase="exit";$s.items[$id].motion=$item.exit
       $s.items[$id].started=$now;$s.items[$id].remove_at=$now+$item.exit_seconds
       $s.items[$id].expires_at=nil;$s.items[$id].epoch=$s.serial+1;$s.serial=$s.serial+1
-      if $item.exit==nil then $s.items=omit($s.items,[$id]) end
+      if $item.exit==nil then $s.items=$io.omit($s.items,[$id]) end
     end
   end
   return $s
 end
 fn apply($s,$op,$args,$now,$presets,$owner)
   $allowed=if $op=="hide" then ["id","exit"] else ["id","scene","anchor","enter","exit","duration_ms","pointer_input","backing"] end
-  check_fields($args,$allowed,$op)
+  $io.check_fields($args,$allowed,{code:"INVALID_ARGS",where:$op})
   $id=identity($args.id)
   if $op=="show" and $s.items[$id]!=nil then raise("ALREADY_EXISTS","an OSD item already has this id") end
   if $op!="show" and $s.items[$id]==nil then raise("NOT_FOUND","no such OSD item") end
@@ -139,7 +129,7 @@ fn apply($s,$op,$args,$now,$presets,$owner)
   if $op=="show" and len(filter(values($s.items),fn($i)=$i.owner==$owner))>=8 then raise("CALLER_BUDGET_EXCEEDED","at most 8 items per caller") end
   -- Retain rate records only for the current second, bounding inactive caller state.
   for $who in keys($s.rates)
-    if $now-$s.rates[$who].at>=1 then $s.rates=omit($s.rates,[$who]) end
+    if $now-$s.rates[$who].at>=1 then $s.rates=$io.omit($s.rates,[$who]) end
   end
   if contains(["show","update","hide"],$op) then
     $rate=$s.rates[$owner] ?? {at:$now,mutations:0}
@@ -149,7 +139,7 @@ fn apply($s,$op,$args,$now,$presets,$owner)
   $item=$s.items[$id] ?? {id:$id,owner:$owner,backing:"card",pointer_input:true,phase:"enter",started:$now,enter:nil,exit:nil,exit_seconds:0,expires_at:nil}
   if $op=="hide" then
     $exit=preset(if contains(keys($args),"exit") then $args.exit else $item.exit end,$presets)
-    if $exit==nil then $s.items=omit($s.items,[$id]);$s.serial=$s.serial+1;return $s end
+    if $exit==nil then $s.items=$io.omit($s.items,[$id]);$s.serial=$s.serial+1;return $s end
     $item.phase="exit";$item.motion=$exit;$item.started=$now;$item.expires_at=nil
     $item.remove_at=$now+$presets[$exit].timing.duration
   else

@@ -1,10 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $core=require("core.mix")
 $frame=require("../../libraries/viu/mix/gold-frame.mix")
-fn check_fields($a,$allowed)
-  if type($a)!="map" then raise("INVALID_ARGS","Expected an object") end
-  for $k in keys($a) if not contains($allowed,$k) then raise("INVALID_ARGS","Unknown field "..$k) end end
-end
+$io=require("../../libraries/viu/mix/action-io.mix")
 fn rows()
   return concat([
     {id:"calc.press",label:"Press a calculator key",enabled:true,class:"intent",schema:{type:"object",additionalProperties:false,required:["key"],properties:{key:{type:"string",enum:$core.keys}}}},
@@ -40,7 +37,7 @@ end
 fn invoke($s,$a,$clipboard)
   $id=$a.id
   if contains(["calc.copy","calc.paste","calc.mode","calc.shortcuts"],$id) then
-    check_fields($a,["id","params"]);check_fields($a.params ?? {},[])
+    $io.check_fields($a,["id","params"],{code:"INVALID_ARGS"});$io.check_fields($a.params ?? {},[],{code:"INVALID_ARGS"})
     if $id=="calc.copy" then $clipboard("set",$s.calc.display)
     elif $id=="calc.paste" then $s.calc=execute($s.calc,{id:"calc.expression",params:{expression:$clipboard("get",nil)}})
     elif $id=="calc.mode" then
@@ -53,18 +50,18 @@ fn invoke($s,$a,$clipboard)
   return $s
 end
 fn execute($s,$a)
-  check_fields($a,["id","params","expression"])
+  $io.check_fields($a,["id","params","expression"],{code:"INVALID_ARGS"})
   if $a.expression!=nil then
     if $a.id!=nil or $a.params!=nil then raise("INVALID_ARGS","Use expression or id/params") end
     $s=$core.expression($a.expression)
   else
     $p=$a.params ?? {}
-    if $a.id=="calc.press" then check_fields($p,["key"]);$s=$core.press($s,$p.key)
-    elif $a.id=="calc.clear" then check_fields($p,[]);$s=$core.fresh()
-    elif $a.id=="calc.backspace" then check_fields($p,[]);$s=$core.press($s,"Backspace")
-    elif $a.id=="calc.entry" then check_fields($p,[]);$s=$core.press($s,"C")
-    elif $a.id=="calc.read" then check_fields($p,[])
-    elif $a.id=="calc.expression" then check_fields($p,["expression"]);$s=$core.expression($p.expression)
+    if $a.id=="calc.press" then $io.check_fields($p,["key"],{code:"INVALID_ARGS"});$s=$core.press($s,$p.key)
+    elif $a.id=="calc.clear" then $io.check_fields($p,[],{code:"INVALID_ARGS"});$s=$core.fresh()
+    elif $a.id=="calc.backspace" then $io.check_fields($p,[],{code:"INVALID_ARGS"});$s=$core.press($s,"Backspace")
+    elif $a.id=="calc.entry" then $io.check_fields($p,[],{code:"INVALID_ARGS"});$s=$core.press($s,"C")
+    elif $a.id=="calc.read" then $io.check_fields($p,[],{code:"INVALID_ARGS"})
+    elif $a.id=="calc.expression" then $io.check_fields($p,["expression"],{code:"INVALID_ARGS"});$s=$core.expression($p.expression)
     else raise("UNKNOWN_ACTION","Unknown calculator action") end
   end
   return $s

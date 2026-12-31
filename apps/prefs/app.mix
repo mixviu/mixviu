@@ -5,6 +5,8 @@
 $app_mode=require("../../libraries/viu/mix/app-mode.mix")
 $theme=require("../../libraries/viu/mix/theme.mix")
 $frame=require("../../libraries/viu/mix/gold-frame.mix")
+$io=require("../../libraries/viu/mix/action-io.mix")
+$session=require("../../libraries/viu/mix/session.mix")
 $core=require("core.mix");$ctx=viu_context()
 $nav=require("navigation.mix")
 $pages=require("pages.mix")
@@ -134,7 +136,7 @@ fn execute_direct($s,$id,$params)
     if has_key($actions.gallery_actions,$id) then
       if not $actions.enabled($s,$id) then raise("DISABLED",$nav.text_for("command-disabled")) end
       $action=$actions.gallery_actions[$id]
-      $pages.check_params($params,keys($actions.direct_args[$id]),keys($actions.direct_args[$id]))
+      $io.check_fields($params,keys($actions.direct_args[$id]),{required:keys($actions.direct_args[$id])})
       $value=if $action=="images" then $params.paths elif contains(["remove_image","pick_image"],$action) then $params.path else $params end
       $s=gallery_action($s,$action,$value)
       if $action!="adopt" or $s.gallery.effect!=nil then publish_prefs($s) end
@@ -143,7 +145,7 @@ fn execute_direct($s,$id,$params)
       reply(0,json_encode($answer))
     elif has_key($actions.display_actions,$id) then
       $fields=keys($actions.direct_args[$id])
-      $pages.check_params($params,$fields,$fields)
+      $io.check_fields($params,$fields,{required:$fields})
       $key=$displays.require_output($s.displays,$params.output)
       if $id=="displays.scale.set" then
         $s=set_prefs($s,$key,$params.value,"displays",true)
@@ -181,11 +183,11 @@ fn execute_origin($s,$id,$params,$origin)
   elif $id=="sidebar.toggle" then $s.nav.sidebar=not $s.nav.sidebar
   elif $id=="page.back" then $s=$pages.open_page($s,$nav.page($s.nav.page).parent,nil)
   elif $id=="page.open" then
-    $pages.check_params($params,["page","row"],["page"])
+    $io.check_fields($params,["page","row"],{required:["page"]})
     if type($params.page)!="string" or ($params.row!=nil and type($params.row)!="string") then raise("ARGUMENT","page and row must be strings") end
     $s=$pages.open_page($s,$params.page,$params.row)
   elif $id=="set" then
-    $pages.check_params($params,["key","value"],["key","value"])
+    $io.check_fields($params,["key","value"],{required:["key","value"]})
     if type($params.key)!="string" then raise("ARGUMENT","key must be a string") end
     $s=set_prefs($s,$params.key,$params.value,nil,true)
   elif $id=="item" then $pages.item_action($s,$params)
@@ -476,7 +478,7 @@ on prefs.actions
 end
 on prefs.execute
   try
-    $pages.check_params($event.args,["id","params"],["id"])
+    $io.check_fields($event.args,["id","params"],{required:["id"]})
     if type($event.args.id)!="string" then raise("ARGUMENT","id must be a command id string") end
     $id=$event.args.id
     $direct=has_key($actions.direct_args,$id)
@@ -804,7 +806,7 @@ on viu.job.completed
         $state.wallpaper_refresh=true
         $state=start_read($state,$core.tick_read($state))
       else $state=refresh_prefs($state) end
-    elif $answer.status=="wrong_target" and not $state.retargeted and ($answer.binding ?? {}).profile=="default" then
+    elif $session.session_retarget($answer,$state.retargeted,"default")!=nil then
       -- Edits belong to the binding where the user made them.
       if len(keys($state.queue_changes))+len(keys($state.inflight_changes))>0 then $state.store_error=$nav.text_for("store-retargeted") end
       -- An account that the accepted values still hold was never removed: its
@@ -813,7 +815,7 @@ on viu.job.completed
       $state.email.added=nil
       $state.queue_changes={};$state.inflight_changes={};$state.values={};$state.revision=nil
       $state.displays.recovery=nil
-      $state.binding=$answer.binding;$state.catalog=[];$state.catalog_all=[];$state.catalogue_digest=nil;$state.look.catalog=[];$state.incarnation=nil;$state.retargeted=true;$state=refresh_prefs($state)
+      $state.binding=$session.session_retarget($answer,$state.retargeted,"default");$state.catalog=[];$state.catalog_all=[];$state.catalogue_digest=nil;$state.look.catalog=[];$state.incarnation=nil;$state.retargeted=true;$state=refresh_prefs($state)
       $state.displays.other={};$state.displays.other_stamp=nil;$state.displays=$displays.request_read($state.displays,"outputs")
     else
       $state.status="Settings failed: "..json_encode($d.body)

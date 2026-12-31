@@ -4,6 +4,7 @@
 $core=require("core.mix");$actions=require("actions.mix");$view=require("model.mix")
 $ctx=viu_context()
 $theme=require("../../libraries/viu/mix/theme.mix")
+$io=require("../../libraries/viu/mix/action-io.mix")
 $state={calc:$core.fresh(),appearance:{scheme:"mono",mode:"dark"},mode:nil,pressed:nil,focus:nil,closed:false}
 fn publish_calc()
   send "viu-local" "scenes.model" body={generation:$ctx.generation,value:$view.render($state)}
@@ -31,7 +32,7 @@ fn tap($id,$key)
 end
 publish_calc()
 on calc.actions
-  try $actions.check_fields($event.args ?? {},[]);reply(0,json_encode({actions:$actions.rows()}))
+  try $io.check_fields($event.args ?? {},[],{code:"INVALID_ARGS"});reply(0,json_encode({actions:$actions.rows()}))
   catch $message,$error reply(10,json_encode({error_code:$error.code,message:$message})) end
 end
 on calc.execute
@@ -41,15 +42,15 @@ on calc.execute
   catch $message,$error reply(10,json_encode({error_code:$error.code,message:$message})) end
 end
 on calc.read
-  try $actions.check_fields($event.args ?? {},[]);reply(0,json_encode({display:$state.calc.display,error:$state.calc.error}))
+  try $io.check_fields($event.args ?? {},[],{code:"INVALID_ARGS"});reply(0,json_encode({display:$state.calc.display,error:$state.calc.error}))
   catch $message,$error reply(10,json_encode({error_code:$error.code,message:$message})) end
 end
 on calc.clear
-  try $actions.check_fields($event.args ?? {},[]);$state.calc=$core.fresh();publish_calc();reply(0,json_encode({display:"0",error:false}))
+  try $io.check_fields($event.args ?? {},[],{code:"INVALID_ARGS"});$state.calc=$core.fresh();publish_calc();reply(0,json_encode({display:"0",error:false}))
   catch $message,$error reply(10,json_encode({error_code:$error.code,message:$message})) end
 end
 on calc.press
-  try $a=$event.args ?? {};$actions.check_fields($a,["key"]);$state.calc=$core.press($state.calc,$a.key);publish_calc();reply(0,json_encode({display:$state.calc.display,error:$state.calc.error}))
+  try $a=$event.args ?? {};$io.check_fields($a,["key"],{code:"INVALID_ARGS"});$state.calc=$core.press($state.calc,$a.key);publish_calc();reply(0,json_encode({display:$state.calc.display,error:$state.calc.error}))
   catch $message,$error reply(10,json_encode({error_code:$error.code,message:$message})) end
 end
 on calc.equals.hover
@@ -110,31 +111,31 @@ on viu.theme.changed
 end
 
 on calc.expression
-  try $a=$event.args ?? {};$actions.check_fields($a,["expression"]);invoke({id:"calc.expression",params:$a});reply(0,json_encode({display:$state.calc.display,error:$state.calc.error}))
+  try $a=$event.args ?? {};$io.check_fields($a,["expression"],{code:"INVALID_ARGS"});invoke({id:"calc.expression",params:$a});reply(0,json_encode({display:$state.calc.display,error:$state.calc.error}))
   catch $message,$error reply(10,json_encode({error_code:$error.code,message:$message})) end
 end
 on calc.copy
-  try $actions.check_fields($event.args ?? {},[]);invoke({id:"calc.copy"});reply(0,json_encode({display:$state.calc.display,error:$state.calc.error}))
+  try $io.check_fields($event.args ?? {},[],{code:"INVALID_ARGS"});invoke({id:"calc.copy"});reply(0,json_encode({display:$state.calc.display,error:$state.calc.error}))
   catch $message,$error reply(10,json_encode({error_code:$error.code,message:$message})) end
 end
 on calc.paste
-  try $actions.check_fields($event.args ?? {},[]);invoke({id:"calc.paste"});reply(0,json_encode({display:$state.calc.display,error:$state.calc.error}))
+  try $io.check_fields($event.args ?? {},[],{code:"INVALID_ARGS"});invoke({id:"calc.paste"});reply(0,json_encode({display:$state.calc.display,error:$state.calc.error}))
   catch $message,$error reply(10,json_encode({error_code:$error.code,message:$message})) end
 end
 on calc.backspace
-  try $actions.check_fields($event.args ?? {},[]);invoke({id:"calc.backspace"});reply(0,json_encode({display:$state.calc.display,error:$state.calc.error}))
+  try $io.check_fields($event.args ?? {},[],{code:"INVALID_ARGS"});invoke({id:"calc.backspace"});reply(0,json_encode({display:$state.calc.display,error:$state.calc.error}))
   catch $message,$error reply(10,json_encode({error_code:$error.code,message:$message})) end
 end
 on calc.entry
-  try $actions.check_fields($event.args ?? {},[]);invoke({id:"calc.entry"});reply(0,json_encode({display:$state.calc.display,error:$state.calc.error}))
+  try $io.check_fields($event.args ?? {},[],{code:"INVALID_ARGS"});invoke({id:"calc.entry"});reply(0,json_encode({display:$state.calc.display,error:$state.calc.error}))
   catch $message,$error reply(10,json_encode({error_code:$error.code,message:$message})) end
 end
 on calc.mode
-  try $actions.check_fields($event.args ?? {},[]);invoke({id:"calc.mode"});reply(0,json_encode({display:$state.calc.display,error:$state.calc.error}))
+  try $io.check_fields($event.args ?? {},[],{code:"INVALID_ARGS"});invoke({id:"calc.mode"});reply(0,json_encode({display:$state.calc.display,error:$state.calc.error}))
   catch $message,$error reply(10,json_encode({error_code:$error.code,message:$message})) end
 end
 on calc.shortcuts
-  try $actions.check_fields($event.args ?? {},[]);invoke({id:"calc.shortcuts"});reply(0,json_encode({display:$state.calc.display,error:$state.calc.error}))
+  try $io.check_fields($event.args ?? {},[],{code:"INVALID_ARGS"});invoke({id:"calc.shortcuts"});reply(0,json_encode({display:$state.calc.display,error:$state.calc.error}))
   catch $message,$error reply(10,json_encode({error_code:$error.code,message:$message})) end
 end
 
