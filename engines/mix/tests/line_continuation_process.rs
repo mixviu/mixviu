@@ -133,6 +133,10 @@ fn a_pipe_from_mix_goes_on_after_a_line_end() {
         "print(\"x\") |\n\n",
         "print(\"x\") | -- note",
         "print(\"x\") | ; print(\"y\")",
+        "print(\"x\") |\n| cat",
+        "if true then\n  print(1) |\nelse\n  print(2)\nend",
+        "if true then\n  print(1) |\nend",
+        "try\n  print(1) |\ncatch $e\n  print(2)\nend",
     ] {
         let script = dir.write("nothing.mix", &format!("{source}\n"));
         for args in [["-c", source].as_slice(), &[script.to_str().unwrap()]] {
@@ -149,6 +153,11 @@ fn a_pipe_from_mix_goes_on_after_a_line_end() {
             "{stderr}"
         );
     }
+
+    // The external command does not take the end of the block with it either.
+    let output = mix(&["-c", "if true then\n  print(1) | cat |\nend\nprint(2)"]);
+    assert_success(&output);
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "2\n");
 
     let output = repl(dir.path(), "print(\"x\") |\ncat\n");
     assert_success(&output);

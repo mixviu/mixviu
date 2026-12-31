@@ -695,16 +695,22 @@ impl Parser {
     }
 
     /// Parse a single statement optionally followed by `| external_command`.
-    /// The command may stand on the next line, as the right side of `&&` may.
-    /// Without one the output would vanish, so that is an error.
+    /// The command may stand on the next line, as the right side of `&&` may,
+    /// but the end of a block there is no command. Without a command the
+    /// output would vanish, so that is an error.
     fn parse_pipeline(&mut self) -> MixResult<Stmt> {
         let stmt = self.parse_single_statement()?;
         let line = stmt.line;
         if matches!(self.peek(), Token::Pipe) {
             let span = self.peek_span();
             self.advance(); // consume `|`
+            let line_ends = matches!(self.peek(), Token::Newline);
             self.skip_newlines();
-            let command = self.collect_external_command();
+            let command = if line_ends && self.at_end_of_statement() {
+                String::new()
+            } else {
+                self.collect_external_command()
+            };
             if command.is_empty() {
                 let msg = "nothing to pipe into after `|`: name a program, \
                            as in `print(\"x\") | cat`"
@@ -891,7 +897,7 @@ impl Parser {
 
     /// Collect raw source text for the external command after `|`.
     /// Consumes tokens until Newline/Semicolon/Eof (does not consume the
-    /// terminator). A semicolon is the looser Mix statement boundary, not part
+    /// terminator), and goes on after a line that ends in `|`. A semicolon is the looser Mix statement boundary, not part
     /// of the raw external pipeline tail.
     fn collect_external_command(&mut self) -> String {
         let start = self
@@ -907,7 +913,12 @@ impl Parser {
             if !self.line_ends_in_open_pipe(start) {
                 break;
             }
+            let line_end = self.pos;
             self.skip_newlines();
+            if self.at_end_of_statement() {
+                self.pos = line_end;
+                break;
+            }
         }
 
         let end = self

@@ -140,9 +140,10 @@ print("x") | tr x y; print("z") -- `;` also ends the raw external pipeline tail
 
 There is no general “pipeline before `&&`/`||`” rule in executable Mix. After a
 Mix `|`, everything through newline, `;`, or end-of-input is the raw external
-command tail; an `&&`/`||` there belongs to that external shell. A line that
-ends in `|` goes on, so the command may begin on the next line. With no command
-at all it is an error, as the output would be lost. In the other
+command tail; an `&&`/`||` there belongs to that external shell. After a
+line that ends in `|` the command may begin on the next one. With no command at
+all, also where a block ends there, it is an error, as the output would be lost;
+at the prompt Mix waits for the next line. In the other
 direction, a Mix statement-chain operand may itself start a pipeline:
 
 ```mix
@@ -652,8 +653,8 @@ file `print(0755)`".
 
 `&&` / `||` / `;` on an **external-command** line are shell operators (command
 lists) — `true`/`false` heads are external commands, so `true && echo yes` and
-`false || echo fallback` are plain shell chains. A newline ends such a command,
-except after `&&`, `||` or `|`, where the line goes on. On a
+`false || echo fallback` are plain shell chains. In `mix -c` a newline ends such a
+command, except after `&&`, `||` or `|`, where the line goes on. On a
 **Mix-keyword or `$`-led** line, Mix's own grammar owns `&&` / `||` and `;`, so a
 valid Mix chain stays Mix. A keyword/`$` head that *fails* Mix parse **and** is a genuine
 multi-command shell list normally falls back to the shell (e.g.
