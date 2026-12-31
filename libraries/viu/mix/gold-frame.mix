@@ -1,5 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Shared application frame policy. Apps supply their own actions and state.
+-- Shared application frame policy, shortcut expansion, header toolbar, and menu tree.
+$_theme=require("theme.mix")
+
 fn apply($model,$options)
   if $options.native_title!=nil then $model.window_title=$options.native_title end
   $model.frame={icon:"icon:"..$options.icon,menu:{id:"gold-menu",kind:"menubar",label:"",initial:$options.menus,properties:{style:"gold",header_icon:$options.icon}},groups:{"gold-captions":{preferred:"window.captions",minimum:"window.captions",align:"window.captions",shrink:nil,order:3},"gold-menu":{preferred:"content",minimum:"content",align:"window.menu",shrink:nil,order:0},"gold-toolbar":{preferred:"content",minimum:($options.toolbar_minimum ?? "content.minimum"),align:"window.actions",shrink:1,order:2},"gold-title":{preferred:"content",minimum:0,align:"window.title",shrink:0,order:1}}}
@@ -29,4 +31,180 @@ fn apply($model,$options)
   $model.appearance=$options.appearance ?? {scheme:"studio",mode:"dark"}
   $model.window_settings=$options.window ?? {"window.decorations":"csd"}
   return $model
+end
+
+fn mode_icon($mode)
+  return if ($mode ?? "dark")=="light" then "moon" else "sun" end
+end
+
+fn shortcuts($actions,$bindings=nil,$opts=nil)
+  $bindings=$bindings ?? {};$opts=$opts ?? {}
+  $no_repeat=$opts.no_repeat ?? []
+  $repeat_only=$opts.repeat_only
+  $out=[]
+  for $a in $actions
+    $binding=$bindings[$a.id] ?? {}
+    $keys=$binding.keys ?? (if $a.shortcut!=nil then [$a.shortcut] else [] end)
+    $base=merge($a,{keys:$keys})
+    if $repeat_only!=nil then $base.repeat=contains($repeat_only,$a.id)
+    elif contains($no_repeat,$a.id) then $base.repeat=false end
+    for $key in $keys
+      push($out,merge($base,{shortcut:$key}))
+    end
+  end
+  return $out
+end
+
+fn _action_index($actions)
+  $by={}
+  for $a in ($actions ?? [])
+    if type($a)=="map" and $a.id!=nil then $by[$a.id]=$a end
+  end
+  return $by
+end
+
+fn _toolbar_item($spec,$by,$plain)
+  $lookup_id=$spec.action_id ?? $spec.id
+  $found=if $lookup_id!=nil then $by[$lookup_id] else nil end
+  $item=if $found!=nil then merge($found,{}) else {} end
+  for $k in keys($spec)
+    if $k!="action_id" then $item[$k]=$spec[$k] end
+  end
+  if $item.icon_only==nil then $item.icon_only=true end
+  if $plain==true and $item.plain==nil then $item.plain=true end
+  return $item
+end
+
+fn toolbar($actions,$opts=nil)
+  $opts=$opts ?? {}
+  $by=_action_index($actions)
+  $plain=$opts.plain
+  $specs=[]
+  for $lead in ($opts.leading ?? []) push($specs,$lead) end
+  $macros=$opts.macros ?? true
+  if $macros!=false then
+    $m=if type($macros)=="map" then merge({id:"help.macros",icon:"scroll-text"},$macros) else {id:"help.macros",icon:"scroll-text"} end
+    if $opts.macro_anchor==true then $m.macro_anchor=true end
+    push($specs,$m)
+  end
+  $search=$opts.search ?? true
+  if $search!=false then
+    $se=if type($search)=="map" then merge({id:"view.search",icon:"search"},$search) else {id:"view.search",icon:"search"} end
+    push($specs,$se)
+  end
+  $sc=$opts.shortcuts ?? "help.shortcuts"
+  if $sc!=false then
+    $s=if type($sc)=="string" then {id:$sc,icon:"keyboard"} elif type($sc)=="map" then merge({id:"help.shortcuts",icon:"keyboard"},$sc) else {id:"help.shortcuts",icon:"keyboard"} end
+    push($specs,$s)
+  end
+  $mode_act=$opts.mode_action ?? true
+  if $mode_act!=false then
+    $mo=if type($mode_act)=="map" then merge({id:"view.mode",icon:mode_icon($opts.mode)},$mode_act) else {id:"view.mode",icon:mode_icon($opts.mode)} end
+    if has_key($opts,"mode_checked") then $mo.checked=$opts.mode_checked end
+    push($specs,$mo)
+  end
+  return map($specs,fn($spec)=_toolbar_item($spec,$by,$plain))
+end
+
+fn theme_group($id)
+  if starts_with($id,"view.theme.") then return if $id=="view.theme.session" then 2 else 0 end end
+  if starts_with($id,"view.mode.") then return 3 end
+  if starts_with($id,"view.style.") then return 4 end
+  return 5
+end
+
+fn _menu_row($row,$by,$opts)
+  $a=if $row.id!=nil then $by[$row.id] else nil end
+  $shortcut=$row.shortcut ?? ($a?.shortcut)
+  if $shortcut!=nil and $opts.format_shortcut!=nil then $shortcut=$opts.format_shortcut($shortcut) end
+  $out={id:$row.id ?? lower($row.label ?? ""),label:$row.label ?? ($a?.label ?? ""),enabled:if $a!=nil then $a.enabled else ($row.enabled ?? true) end,checked:if has_key($row,"checked") then $row.checked else $a?.checked end,shortcut:$shortcut}
+  if $opts.icon_only!=nil then $out.icon_only=$opts.icon_only end
+  if $opts.icons!=nil and $opts.icons[$out.id]!=nil then $out.icon=$opts.icons[$out.id] end
+  if $opts.bindings!=nil and $a!=nil and $opts.bindings[$a.id]!=nil then $out.shortcut_binding=$a.shortcut end
+  if $opts.transform!=nil then $out=$opts.transform($out,$a) end
+  return $out
+end
+
+fn _build_rows($rows,$by,$opts,$prefix)
+  $out=[]
+  for $row in $rows
+    if ($row.separator ?? false)==true then push($out,{separator:true});continue end
+    $sub=$row.submenu ?? $row.children
+    if $sub!=nil then
+      $label=$row.label ?? $row.title ?? ""
+      $id=$row.id ?? (if $opts.submenu_id!=nil then $opts.submenu_id($row,$prefix) else lower($label) end)
+      push($out,{id:$id,label:$label,enabled:$row.enabled ?? true,children:_build_rows($sub,$by,$opts,$id..".")})
+    else
+      push($out,_menu_row($row,$by,$opts))
+    end
+  end
+  return $out
+end
+
+fn _menu_children($entry,$actions,$by,$opts)
+  $title=$entry.title ?? $entry.label
+  $rows=$entry.rows ?? $entry.children
+  if $rows!=nil then return _build_rows($rows,$by,$opts,($entry.prefix ?? "")) end
+  $items=filter($actions,fn($a)=$a.menu==$title)
+  if $entry.filter!=nil then $items=filter($items,$entry.filter) end
+  if $entry.reorder!=nil then $items=$entry.reorder($items) end
+  $children=[];$last=nil;$theme=[];$tg_last=nil
+  $extract_theme=$entry.theme!=nil
+  $subs=$entry.submenus ?? []
+  $buckets={}
+  for $s in $subs $buckets[$s.id]=[] end
+  for $a in $items
+    $matched_sub=nil
+    for $s in $subs
+      if $s.match($a) then $matched_sub=$s.id;break end
+    end
+    if $matched_sub!=nil then
+      $list=$buckets[$matched_sub]
+      push($list,_menu_row({id:$a.id},$by,$opts))
+      $buckets[$matched_sub]=$list
+      continue
+    end
+    if $extract_theme and $_theme.is_theme_action($a.id) then
+      $tg=theme_group($a.id)
+      if $tg_last!=nil and $tg_last!=$tg then push($theme,{separator:true}) end
+      push($theme,_menu_row({id:$a.id},$by,$opts))
+      $tg_last=$tg
+      continue
+    end
+    $g=if $entry.group!=nil then $entry.group($a) else 0 end
+    if $last!=nil and $last!=$g then push($children,{separator:true}) end
+    push($children,_menu_row({id:$a.id},$by,$opts))
+    $last=$g
+  end
+  if $extract_theme and len($theme)>0 then
+    $tm={id:$entry.theme.id ?? "theme-menu",label:$entry.theme.label ?? "Theme",enabled:true,children:$theme}
+    if ($entry.theme.position ?? "last")=="first" then
+      $children=if len($children)>0 then concat([$tm,{separator:true}],$children) else [$tm] end
+    else
+      if len($children)>0 then push($children,{separator:true}) end
+      push($children,$tm)
+    end
+  end
+  for $s in $subs
+    $items_sub=if $s.rows!=nil then $s.rows else $buckets[$s.id] end
+    if len($items_sub)>0 or ($s.always ?? false) then
+      if ($s.separator ?? false) and len($children)>0 then push($children,{separator:true}) end
+      $enabled=if $s.enabled!=nil then $s.enabled($items_sub) else true end
+      push($children,{id:$s.id,label:$s.label,enabled:$enabled,children:$items_sub})
+    end
+  end
+  return $children
+end
+
+fn menus($spec,$actions,$opts=nil)
+  $opts=$opts ?? {}
+  $by=_action_index($actions)
+  $out=[]
+  for $raw in $spec
+    $entry=if type($raw)=="string" then {title:$raw} else $raw end
+    $title=$entry.title ?? $entry.label
+    $id=$entry.id ?? (if $opts.menu_id!=nil then $opts.menu_id($title) else $title end)
+    push($out,{id:$id,label:$title,enabled:$entry.enabled ?? true,children:_menu_children($entry,$actions,$by,$opts)})
+  end
+  return $out
 end

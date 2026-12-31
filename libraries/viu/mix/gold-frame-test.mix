@@ -1,0 +1,84 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$frame=require("gold-frame.mix")
+
+fn check($cond,$msg)
+  if not $cond then raise("GOLD_FRAME_TEST",$msg) end
+end
+
+$actions=[
+  {id:"file.refresh",label:"Refresh now",menu:"File",enabled:true,shortcut:"Ctrl+R"},
+  {id:"file.quit",label:"Quit",menu:"File",enabled:true,shortcut:"Ctrl+Q"},
+  {id:"view.tree",label:"Show as tree",menu:"View",enabled:true,shortcut:"Ctrl+T"},
+  {id:"view.pause",label:"Pause updates",menu:"View",enabled:true,shortcut:"Ctrl+P"},
+  {id:"view.theme.ocean",label:"Ocean",menu:"View",enabled:true,checked:true,shortcut:nil},
+  {id:"view.theme.session",label:"Session theme",menu:"View",enabled:true,checked:false,shortcut:nil},
+  {id:"view.mode.light",label:"Light",menu:"View",enabled:true,checked:false,shortcut:nil},
+  {id:"view.decorations.auto",label:"Automatic title bar",menu:"View",enabled:true,checked:true,shortcut:nil},
+  {id:"view.mode",label:"Light or dark interface",menu:nil,enabled:true,checked:false,shortcut:nil},
+  {id:"view.search",label:"Search",menu:nil,enabled:true,shortcut:"Ctrl+F"},
+  {id:"help.macros",label:"Macros",menu:"Help",enabled:true,shortcut:nil},
+  {id:"help.shortcuts",label:"Keyboard shortcuts",menu:"Help",enabled:true,shortcut:"Ctrl+/"},
+  {id:"help.about",label:"About",menu:"Help",enabled:true,shortcut:nil}
+]
+
+-- 1. shortcuts() expansion with override keys + no_repeat list.
+$sc=$frame.shortcuts($actions,{"file.refresh":{keys:["Ctrl+R","F5"]}},{no_repeat:["view.tree","view.pause"]})
+$refresh=filter($sc,fn($a)=$a.id=="file.refresh")
+check(len($refresh)==2 and $refresh[0].shortcut=="Ctrl+R" and $refresh[1].shortcut=="F5","override keys expand to multiple entries")
+check(deep_eq($refresh[0].keys,["Ctrl+R","F5"]),"entry keeps full keys list")
+$tree=filter($sc,fn($a)=$a.id=="view.tree")[0]
+check($tree.repeat==false,"no_repeat marks repeat:false")
+$quit=filter($sc,fn($a)=$a.id=="file.quit")[0]
+check($quit.repeat==nil,"unlisted actions keep repeat unset")
+
+-- 2. Header toolbar builder (Macros, Search, Shortcuts, Mode + leading buttons).
+$tb=$frame.toolbar($actions,{
+  leading:[{id:"file.refresh",icon:"refresh-cw"}],
+  mode:"dark"
+})
+check(len($tb)==5,"leading + 4 standard buttons")
+check($tb[0].id=="file.refresh" and $tb[0].icon=="refresh-cw" and $tb[0].icon_only==true,"leading action resolved from registry")
+check($tb[1].id=="help.macros" and $tb[1].icon=="scroll-text","macros button")
+check($tb[2].id=="view.search" and $tb[2].icon=="search","search button")
+check($tb[3].id=="help.shortcuts" and $tb[3].icon=="keyboard","shortcuts button")
+check($tb[4].id=="view.mode" and $tb[4].icon=="sun","dark mode shows sun")
+
+$tb_light=$frame.toolbar($actions,{
+  mode:"light",
+  plain:true,
+  macro_anchor:true,
+  mode_checked:false,
+  search:false
+})
+check(len($tb_light)==3,"search:false omits search")
+check($tb_light[0].macro_anchor==true and $tb_light[0].plain==true,"macro_anchor and plain flags propagate")
+check($tb_light[2].icon=="moon" and $tb_light[2].checked==false,"light mode shows moon and honours mode_checked")
+
+-- 3. Unified menu builder: group + theme extraction form.
+$grouped=$frame.menus([
+  {title:"File",group:fn($a)=if $a.id=="file.quit" then 1 else 0 end},
+  {title:"View",theme:{position:"last"},group:fn($a)=if $a.id=="view.tree" or $a.id=="view.pause" then 1 else 0 end},
+  {title:"Help",group:fn($a)=if $a.id=="help.about" then 1 else 0 end}
+],$actions)
+check(len($grouped)==3,"3 top-level menus")
+check(len($grouped[0].children)==3 and $grouped[0].children[1].separator==true,"File inserts separator between groups")
+$view_children=$grouped[1].children
+$theme_menu=filter($view_children,fn($r)=$r.id=="theme-menu")[0]
+check($theme_menu!=nil and $theme_menu.label=="Theme","Theme submenu extracted")
+-- Theme submenu separates schemes(0) / session(2) / mode(3) / decorations(5).
+check(len(filter($theme_menu.children,fn($r)=$r.separator==true))==3,"Theme submenu separates axis groups")
+
+-- 4. Unified menu builder: template form with bindings and nested submenus.
+$tpl=$frame.menus([
+  {id:"file",title:"File",rows:[
+    {id:"file.refresh"},
+    {separator:true},
+    {label:"Theme",id:"theme-menu",submenu:[{id:"view.theme.ocean"},{separator:true},{id:"view.mode.light"}]}
+  ]}
+],$actions,{bindings:{"file.refresh":{shortcut:"F5"}}})
+check(len($tpl)==1 and $tpl[0].id=="file","template menu keeps explicit id")
+check($tpl[0].children[0].shortcut_binding=="Ctrl+R","bindings adds shortcut_binding when present")
+check($tpl[0].children[1].separator==true,"template preserves separators")
+check($tpl[0].children[2].id=="theme-menu" and len($tpl[0].children[2].children)==3,"template builds nested submenu")
+
+print("gold-frame.mix tests passed")

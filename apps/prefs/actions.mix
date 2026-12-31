@@ -3,6 +3,7 @@
 $look=require("look.mix")
 $app_mode=require("../../libraries/viu/mix/app-mode.mix")
 $theme=require("../../libraries/viu/mix/theme.mix")
+$frame=require("../../libraries/viu/mix/gold-frame.mix")
 $session=require("../../libraries/viu/mix/session.mix")
 $n=require("navigation.mix")
 $email=require("email.mix")
@@ -222,37 +223,10 @@ fn described_surface($s,$surface)
   return merge($surface,{commands:$commands})
 end
 fn shortcuts($s)
-  $out=[]
-  for $a in action_list($s).actions
-    $bound=$s.bindings[$a.id] ?? {}
-    $keys=$bound.keys ?? (if $a.shortcut==nil then [] else [$a.shortcut] end)
-    for $key in $keys $entry=$a;$entry.shortcut=$key;push($out,$entry) end
-  end
-  return $out
+  return $frame.shortcuts(action_list($s).actions,$s.bindings)
 end
 fn menus($s)
-  $all=action_list($s).actions;$out=[]
-  for $menu in $menu_template.menus
-    push($out,{id:lower($menu.title),label:$menu.title,enabled:true,children:menu_rows($menu.rows,$all,$s.bindings)})
-  end
-  return $out
-end
-fn menu_rows($rows,$all,$bindings)
-  $out=[]
-  for $row in $rows
-    if $row.separator ?? false then push($out,{separator:true});continue end
-    $item={id:$row.id ?? lower($row.label),label:$row.label,enabled:$row.enabled,shortcut:$row.shortcut}
-    if $row.submenu!=nil then $item.children=menu_rows($row.submenu,$all,$bindings)
-    else
-      $a=filter($all,fn($a)=$a.id==$row.id)[0]
-      if $a!=nil then
-        $item.enabled=$a.enabled;$item.checked=$a.checked
-        if $bindings[$a.id]!=nil then $item.shortcut_binding=$a.shortcut end
-      end
-    end
-    push($out,$item)
-  end
-  return $out
+  return $frame.menus($menu_template.menus,action_list($s).actions,{menu_id:fn($t)=lower($t),bindings:$s.bindings})
 end
 fn dialog_form($s)
   $d=$s.ui.dialog

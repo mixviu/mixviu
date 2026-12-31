@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $core=require("core.mix")
+$frame=require("../../libraries/viu/mix/gold-frame.mix")
 fn check_fields($a,$allowed)
   if type($a)!="map" then raise("INVALID_ARGS","Expected an object") end
   for $k in keys($a) if not contains($allowed,$k) then raise("INVALID_ARGS","Unknown field "..$k) end end
@@ -23,7 +24,7 @@ fn menu_actions()
   ],fn($a)=merge($a,{enabled:true,class:"intent",schema:{type:"object",additionalProperties:false}}))
 end
 fn menus()
-  return map(["Edit","View","Help"],fn($title)={id:$title,label:$title,enabled:true,children:filter(rows(),fn($a)=$a.menu==$title)})
+  return $frame.menus(["Edit","View","Help"],rows())
 end
 fn shortcut($a)
   for $row in rows()

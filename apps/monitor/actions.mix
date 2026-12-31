@@ -1,5 +1,6 @@
 $signal_policy=require("signal-policy.mix")
 $shared_theme=require("../../libraries/viu/mix/theme.mix")
+$frame=require("../../libraries/viu/mix/gold-frame.mix")
 fn can_signal($s,$pid) return $signal_policy.allowed($s,$pid) end
 fn signal_reason($s)
   return refusal_reason($signal_policy.admission($s,$s.selected))
@@ -27,42 +28,19 @@ fn registry($s)
 end
 fn binding_defaults() return $base end
 fn shortcuts($s,$actions=nil)
-  $out=[]
-  for $a in ($actions ?? registry($s))
-    $binding=$s.bindings[$a.id] ?? {}; $keys=$binding.keys ?? (if $a.shortcut==nil then [] else [$a.shortcut] end)
-    -- On/off commands that show no tick: a held key flips them once.
-    if contains(["view.tree","view.pause"],$a.id) then $a.repeat=false end
-    for $key in $keys $entry=$a;$entry.shortcut=$key;push($out,$entry) end
-  end
-  return $out
+  -- On/off commands that show no tick: a held key flips them once.
+  return $frame.shortcuts($actions ?? registry($s),$s.bindings,{no_repeat:["view.tree","view.pause"]})
 end
 fn menus($s,$actions=nil)
-  $actions=$actions ?? registry($s);$out=[]
-  for $menu in ["File","View","Process","Help"]
-    $children=[];$last=nil;$theme=[];$theme_group=nil
-    for $a in filter($actions,fn($a)=$a.menu==$menu)
-      $group=if $a.id=="file.quit" or $a.id=="view.tree" or $a.id=="view.pause" or $a.id=="process.copy" or $a.id=="help.about" then 1 else 0 end
-      -- Prefix checks stay explicit: identifiers are public command data.
-      $is_theme=$shared_theme.is_theme_action($a.id)
-      $row={id:$a.id,label:$a.label,enabled:$a.enabled,checked:$a.checked,shortcut:$a.shortcut}
-      if $is_theme then
-        $tg=if starts_with($a.id,"view.theme.") then (if $a.id=="view.theme.session" then 2 else 0 end) elif starts_with($a.id,"view.mode.") then 3 elif starts_with($a.id,"view.style.") then 4 else 5 end
-        if $theme_group!=nil and $theme_group!=$tg then push($theme,{separator:true}) end
-        push($theme,$row);$theme_group=$tg
-      else
-        if $last!=nil and $last!=$group then push($children,{separator:true}) end
-        push($children,$row);$last=$group
-      end
-    end
-    if len($theme)>0 then push($children,{separator:true});push($children,{id:"theme-menu",label:"Theme",enabled:true,children:$theme}) end
-    push($out,{id:$menu,label:$menu,enabled:true,children:$children})
-  end
-  return $out
+  $actions=$actions ?? registry($s)
+  $group=fn($a)=if $a.id=="file.quit" or $a.id=="view.tree" or $a.id=="view.pause" or $a.id=="process.copy" or $a.id=="help.about" then 1 else 0 end
+  return $frame.menus([
+    {title:"File",group:$group},
+    {title:"View",group:$group,theme:{position:"last"}},
+    {title:"Process",group:$group},
+    {title:"Help",group:$group}
+  ],$actions)
 end
 fn toolbar($s,$actions=nil)
-  $actions=$actions ?? registry($s);$out=[]
-  for $pair in [["file.refresh","refresh-cw"],["help.macros","scroll-text"],["view.search","search"],["help.shortcuts","keyboard"],["view.mode",if ($s.theme_effective.mode ?? "dark")=="dark" then "sun" else "moon" end]]
-    $a=filter($actions,fn($a)=$a.id==$pair[0])[0];$a.icon=$pair[1];$a.icon_only=true;push($out,$a)
-  end
-  return $out
+  return $frame.toolbar($actions ?? registry($s),{leading:[{id:"file.refresh",icon:"refresh-cw"}],mode:$s.theme_effective.mode ?? "dark"})
 end

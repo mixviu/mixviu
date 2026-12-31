@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 0.1.0
 $theme=require("../../libraries/viu/mix/theme.mix")
+$frame=require("../../libraries/viu/mix/gold-frame.mix")
 $definitions=json_parse(read_file(path_join(dirname(script_path()),"actions.json")))
 $menu_template=json_parse(read_file(path_join(dirname(script_path()),"menus.json")))
 $tools=["select","crop","arrow","line","rectangle","ellipse","pen","highlighter","redact","text","number"]
@@ -85,20 +86,5 @@ fn item($s,$id,$icons_only)
   return $item
 end
 fn menus($s)
-  return menu_rows($s,$menu_template,"")
-end
-fn menu_rows($s,$rows,$prefix)
-  $out=[]
-  for $r in $rows
-    if $r.separator==true then push($out,$r)
-    elif $r.children!=nil then
-      $id=$prefix..$r.label
-      push($out,{id:$id,label:$r.label,enabled:true,children:menu_rows($s,$r.children,$id..".")})
-    else
-      $r=item($s,$r.id,false)
-      if $r.shortcut!=nil then $r.shortcut=replace(replace($r.shortcut,"+-","+Minus"),"+/","+Slash") end
-      push($out,$r)
-    end
-  end
-  return $out
+  return $frame.menus($menu_template,describe($s),{icons:$icons,icon_only:false,submenu_id:fn($row,$prefix)=$prefix..$row.label,format_shortcut:fn($sc)=replace(replace($sc,"+-","+Minus"),"+/","+Slash")})
 end
