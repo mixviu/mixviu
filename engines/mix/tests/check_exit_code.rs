@@ -9,7 +9,7 @@ fn mix_check(args: &[&str]) -> Command {
     command
         .arg("check")
         .args(args)
-        .env("HOME", "/nonexistent")
+        .env_remove("HOME")
         .env("MIX_STATS", "off")
         .env_remove("MIX_ROOT")
         .env_remove("MIX_ETC")

@@ -340,7 +340,9 @@ OK: /tmp/ok.mix
 one of them is bad. `~/.mixrc` is treated as a hybrid Mix-plus-shell file (it
 tolerates bareword shell lines); without one there is nothing to check. The
 prelude must be strict, whole-file-valid Mix. It is the one in the binary, or
-your own `prelude.mix` (see `mix man invocation`), named by its path:
+your own `prelude.mix` (see `mix man invocation`), named by its path. Nothing is
+run, so a program that is only on a `PATH` set in one of the two files counts as
+an unknown command:
 
 ```mix
 mix self check

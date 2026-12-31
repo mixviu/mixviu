@@ -46,7 +46,7 @@ fn a_fresh_install_passes_and_a_broken_rc_file_does_not() {
     assert_eq!(stdout(&out), "~/.mixrc: OK\nbuilt-in prelude: OK\n");
 
     // A shell line that goes on in the next one, as the shell loads it.
-    std::fs::write(&rc, "$a = 1\necho ok \\\n  | cat\n").unwrap();
+    std::fs::write(&rc, "$a = 1\n/bin/echo ok \\\n  | /bin/cat\n").unwrap();
     let out = mix(home.path(), &["self", "check"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert!(stdout(&out).starts_with("~/.mixrc: OK (mixed shell+Mix)\n"));
@@ -99,6 +99,11 @@ fn an_override_is_the_prelude_that_is_checked_and_named() {
     let out = mix(home.path(), &["self", "check"]);
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(stdout(&out), "~/.mixrc: skipped (no such file)\n");
+    // It has no say in the check of another file.
+    let good = home.path().join("good.mix");
+    std::fs::write(&good, "print(1)\n").unwrap();
+    let checked = mix(home.path(), &["check", good.to_str().unwrap()]);
+    assert_eq!(checked.status.code(), Some(0), "{}", stderr(&checked));
     let error = format!("{}: Parse error", prelude.display());
     assert!(stderr(&out).starts_with(&error), "{}", stderr(&out));
 }
