@@ -269,6 +269,10 @@ check($person_model.native_focus.id=="chat-new-text" and $person_model.chat.addr
 verify_scene("person and New Message")
 verify_pane_button("person header","person-head","person-list-toggle")
 chat_owner_close()
+$mode="contacts";$contact_detail="contact"
+$contacts_index.rows.contact={key:"contact",account:"a",name:"Example",emails:[]}
+verify_pane_button("contact","person-head","person-list-toggle")
+$contact_detail=nil;$mode="mail";$contacts_index.rows=delete($contacts_index.rows,"contact")
 $wire_data.a.person=nil;$message=$message_before
 $wire_sessions.a.raw.accounts.a.accountCapabilities[$cap].people=false
 $slot=$chat.key("a","chat-a")

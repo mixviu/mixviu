@@ -2632,7 +2632,10 @@ impl SceneView {
             num(node, "left_fraction").unwrap_or(0.18),
             num(node, "right_fraction").unwrap_or(0.42),
         ];
-        let dividers = [visible[0] && (visible[1] || visible[2]), visible[1] && visible[2]];
+        let dividers = [
+            visible[0] && (visible[1] || visible[2]),
+            visible[1] && visible[2],
+        ];
         let viewport = ui.ctx().viewport_id();
         let panel_ids = if narrow {
             ["left-narrow", "right-narrow"]

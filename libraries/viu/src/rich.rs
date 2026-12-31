@@ -978,7 +978,11 @@ pub(crate) fn draw(
                                     crate::icons::Icon::from_name(item["icon"].as_str().unwrap())
                                         .expect("validated icon");
                                 let button = toolkit::button::IconButton::new(icon);
-                                let button = if gold_icon_bar && !hostable {
+                                let button = if !hostable
+                                    && widget.properties["button_size"] == "toolbar"
+                                {
+                                    toolkit::button::IconButton::toolbar(ui, icon)
+                                } else if gold_icon_bar && !hostable {
                                     button.size(toolkit::button::icon_button_of(ui.ctx()))
                                 } else {
                                     button

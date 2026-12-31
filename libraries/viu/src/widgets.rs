@@ -469,7 +469,17 @@ impl Widget {
                 let chrome = toolkit::chrome::Chrome::of(ui.ctx());
                 return Ok(items
                     .iter()
-                    .map(|item| command_width(ui, &chrome, item))
+                    .map(|item| {
+                        if self.properties["button_size"] == "toolbar"
+                            && item["separator"] != true
+                            && item["icon"].is_string()
+                            && item["primary"] != true
+                        {
+                            toolkit::button::IconButton::toolbar_side(ui)
+                        } else {
+                            command_width(ui, &chrome, item)
+                        }
+                    })
                     .sum::<f32>()
                     + ui.spacing().item_spacing.x * items.len().saturating_sub(1) as f32);
             }

@@ -82,7 +82,16 @@ pub fn group_with_header<R>(
             actions(ui);
         }
     };
-    let out = section(ui, id, &chrome, tabs, &mut state, &mut run, (leading, dots), body);
+    let out = section(
+        ui,
+        id,
+        &chrome,
+        tabs,
+        &mut state,
+        &mut run,
+        (leading, dots),
+        body,
+    );
     ui.data_mut(|d| d.insert_temp(id, state));
     GroupResponse { state, ..out }
 }
@@ -228,11 +237,12 @@ fn section<R>(
         };
         let leading = leading.min(width);
         let start = header.left() + leading;
-        let room = (if dots {
+        let room = if dots {
             width - tokens.panel_ellipsis as f32 - tokens.panel_ellipsis_gap as f32
         } else {
             width
-        } - leading).max(0.0);
+        };
+        let room = (room - leading).max(0.0);
         // Adapted from craft-libs crates/ui-widgets/src/tabs/tab.rs @60f7753d93f0093503759d4dd3900073106fa601
         // Copyright (c) 2026 ArtCraft Team and the craft-libs contributors (MIT OR Apache-2.0)
         let inset = if tabbed {

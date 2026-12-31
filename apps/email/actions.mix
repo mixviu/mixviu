@@ -16,12 +16,12 @@ fn pane_reason($id,$s)
   if $s.dialog!=nil or $s.form!=nil then return {message:"A dialog is open.",hint:"Close the dialog, then toggle the pane."} end
   return nil
 end
-fn pane_button($id,$command,$s)
+fn pane_button($id,$command,$s,$in_section=false)
   $item=$pane_actions[$command]
   return {id:$id,kind:"command-bar",label:$item.label,initial:[
     {id:$command,label:$item.label,icon:"panel-left",icon_only:true,enabled:pane_reason($command,$s)==nil,
       checked:(($s.panes ?? {}).open ?? {})[$item.pane]!=false}
-    ],properties:{style:"gold",hostable:false}}
+    ],properties:{style:"gold",hostable:false,button_size:if $in_section then "toolbar" else nil end}}
 end
 fn registry($s)
   $out=[]

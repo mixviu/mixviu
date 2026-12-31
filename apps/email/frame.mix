@@ -14,10 +14,10 @@ fn apply($model,$s)
   $model.shortcuts=$actions.shortcuts($s)
   $model.pane_buttons={}
   for $id in ["places-toggle","pim-places-toggle","account-places-toggle"]
-    $model.pane_buttons[replace($id,"-","_")]=$actions.pane_button($id,"view.toggle-places",$s)
+    $model.pane_buttons[replace($id,"-","_")]=$actions.pane_button($id,"view.toggle-places",$s,true)
   end
   for $id in ["list-toggle","chat-list-toggle","new-list-toggle","person-list-toggle","pim-list-toggle"]
-    $model.pane_buttons[replace($id,"-","_")]=$actions.pane_button($id,"view.toggle-list",$s)
+    $model.pane_buttons[replace($id,"-","_")]=$actions.pane_button($id,"view.toggle-list",$s,contains(["list-toggle","pim-list-toggle"],$id))
   end
   $model.panes=$s.panes ?? {open:{places:true,list:true},compact:false}
   $model.native_overlays=[]

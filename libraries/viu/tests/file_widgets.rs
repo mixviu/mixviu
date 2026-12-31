@@ -1201,7 +1201,12 @@ fn pane_visibility_preserves_widths_and_routes_tab_and_dividers() {
         h.event(event);
         h.run_steps(2);
     }
-    assert!(h.state().1.iter().any(|e| e.body["value"]["left"].is_number()));
+    assert!(
+        h.state()
+            .1
+            .iter()
+            .any(|e| e.body["value"]["left"].is_number())
+    );
     let before = ["a", "b", "c"].map(|id| h.state().0.geometry[id]);
     let gap = before[1].left() - before[0].right();
     for (left, center, right, ids, from, to) in [
@@ -1211,7 +1216,10 @@ fn pane_visibility_preserves_widths_and_routes_tab_and_dividers() {
         (false, false, false, &["b"][..], "center", "center"),
         (true, true, true, &["a", "b", "c"][..], "left", "center"),
     ] {
-        h.state_mut().0.apply_model(model(left, center, right, from)).unwrap();
+        h.state_mut()
+            .0
+            .apply_model(model(left, center, right, from))
+            .unwrap();
         h.run_steps(3);
         let geo = &h.state().0.geometry;
         for id in ["a", "b", "c"] {
@@ -1237,7 +1245,10 @@ fn pane_visibility_preserves_widths_and_routes_tab_and_dividers() {
         });
         h.run_steps(1);
         assert_eq!(
-            h.state().1.iter().find_map(|e| e.body["value"]["focus"].as_str()),
+            h.state()
+                .1
+                .iter()
+                .find_map(|e| e.body["value"]["focus"].as_str()),
             (from != to).then_some(to)
         );
     }
