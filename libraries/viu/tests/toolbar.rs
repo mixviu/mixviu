@@ -296,7 +296,8 @@ properties:{style:"gold",hostable:false},initial:[
             let style = &toolkit::chrome::Chrome::of(&ctx).style;
             let gap = style.item_spacing_x.round() as f32;
             let group = gap + style.divider_slot.round() as f32;
-            let buttons = ["a", "b", "c", "d", "e"].map(|id| view.geometry[&format!("root.command.{id}")]);
+            let buttons =
+                ["a", "b", "c", "d", "e"].map(|id| view.geometry[&format!("root.command.{id}")]);
             for (pair, expected) in buttons.windows(2).zip([gap, gap, group, gap]) {
                 assert_eq!(pair[1].left() - pair[0].right(), expected, "{pair:?}");
             }

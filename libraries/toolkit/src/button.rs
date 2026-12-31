@@ -785,12 +785,22 @@ impl Link {
     fn layout(ui: &Ui, label: &str, pane: bool) -> (Arc<egui::Galley>, Vec2, f32) {
         let style = &Chrome::of(ui.ctx()).style;
         let (icon, gap, height) = if pane {
-            (style.icon_small, style.link_gap.round(), style.pane_control as f32)
+            (
+                style.icon_small,
+                style.link_gap.round(),
+                style.pane_control as f32,
+            )
         } else {
-            (style.button_link_icon, style.link_gap, ui.spacing().interact_size.y)
+            (
+                style.button_link_icon,
+                style.link_gap,
+                ui.spacing().interact_size.y,
+            )
         };
         let font = egui::FontId::proportional(style.button_link_size as f32);
-        let galley = ui.painter().layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);
+        let galley = ui
+            .painter()
+            .layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);
         let size = vec2((icon + gap) as f32 + galley.size().x, height);
         (galley, size, icon as f32)
     }
@@ -826,10 +836,7 @@ impl Widget for Link {
                 icon,
                 ink,
             );
-            let at = pos2(
-                rect.left() + lead,
-                rect.center().y - galley.size().y / 2.0,
-            );
+            let at = pos2(rect.left() + lead, rect.center().y - galley.size().y / 2.0);
             ui.painter()
                 .galley(at.round_to_pixels(ui.pixels_per_point()), galley, ink);
         }

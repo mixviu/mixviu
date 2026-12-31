@@ -362,7 +362,8 @@ fn section<R>(
             );
             let mut row = header_row(ui, rect);
             row.add(
-                IconButton::toolbar(&row, Icon::Ellipsis).tooltip(crate::strings::own("panel-menu")),
+                IconButton::toolbar(&row, Icon::Ellipsis)
+                    .tooltip(crate::strings::own("panel-menu")),
             )
         } else {
             header_response
