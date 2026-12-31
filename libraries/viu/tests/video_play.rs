@@ -890,6 +890,14 @@ fn gestures_and_transport_bar_emit_intents_without_acting_locally() {
     assert!(view.geometry.contains_key("film.play"));
     assert!(view.geometry.contains_key("film.seek"));
     assert!(view.geometry.contains_key("film.mute"));
+    for part in ["film.play", "film.seek", "film.mute"] {
+        assert!(
+            view.geometry["film"].contains_rect(view.geometry[part]),
+            "{part} {:?} is cut off by {:?}",
+            view.geometry[part],
+            view.geometry["film"]
+        );
+    }
 
     // Click on play button -> emits "toggle", does NOT start playing by itself.
     let play_center = view.geometry["film.play"].center();

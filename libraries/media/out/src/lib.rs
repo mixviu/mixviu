@@ -16,8 +16,11 @@ const PROBE_TIMEOUT: Duration = Duration::from_millis(100);
 
 /// Checks whether the configured PipeWire Unix socket accepts a connection.
 pub fn reachable() -> bool {
-    let remote =
-        PathBuf::from(std::env::var_os("PIPEWIRE_REMOTE").unwrap_or_else(|| "pipewire-0".into()));
+    let remote = PathBuf::from(
+        std::env::var_os("PIPEWIRE_REMOTE")
+            .filter(|remote| !remote.is_empty())
+            .unwrap_or_else(|| "pipewire-0".into()),
+    );
     let runtime =
         std::env::var_os("PIPEWIRE_RUNTIME_DIR").or_else(|| std::env::var_os("XDG_RUNTIME_DIR"));
     let path = if remote.is_absolute() {
@@ -203,8 +206,11 @@ impl Output {
         Ok(state.push(samples))
     }
 
+    /// Never `valid` once the output has failed or its owner has exited.
     pub fn clock(&self) -> Clock {
-        self.state.lock().unwrap().clock
+        let mut clock = self.state.lock().unwrap().clock;
+        clock.valid &= self.live_commands().is_ok();
+        clock
     }
     pub fn pause(&mut self) -> Result<()> {
         self.request(Command::Active(false))
@@ -235,19 +241,26 @@ impl Output {
 
     fn request(&mut self, command: Command) -> Result<()> {
         let (sender, receiver) = mpsc::sync_channel(1);
-        self.live_commands()?
-            .try_send((command, sender))
-            .map_err(|error| match error {
-                mpsc::TrySendError::Full(_) => anyhow!("PipeWire control queue is full"),
-                mpsc::TrySendError::Disconnected(_) => anyhow!("PipeWire owner exited"),
-            })?;
+        let sent = self.live_commands()?.try_send((command, sender));
+        match sent {
+            Ok(()) => {}
+            Err(mpsc::TrySendError::Full(_)) => bail!("PipeWire control queue is full"),
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                self.commands = None;
+                bail!("PipeWire owner exited")
+            }
+        }
         match receiver.recv_timeout(self.control_timeout) {
             Ok(result) => result,
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                drop(self.commands.take());
+                self.commands = None;
                 bail!("PipeWire control timed out; reopen the output")
             }
-            Err(mpsc::RecvTimeoutError::Disconnected) => bail!("PipeWire owner exited"),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                // The owner may still be cleaning up: no later write may succeed.
+                self.commands = None;
+                bail!("PipeWire owner exited")
+            }
         }
     }
 
@@ -257,7 +270,7 @@ impl Output {
             ensure!(
                 self.owner_done.recv_timeout(SHUTDOWN_TIMEOUT)
                     == Err(mpsc::RecvTimeoutError::Disconnected),
-                "PipeWire shutdown timed out; reopen the output"
+                "PipeWire shutdown timed out"
             );
         }
         Ok(())
@@ -436,7 +449,8 @@ mod tests {
     use std::thread::JoinHandle;
 
     const TEST_CONTROL_TIMEOUT: Duration = Duration::from_millis(20);
-    const PROMPT: Duration = Duration::from_millis(500);
+    // Generous for a loaded machine; a call that waits for the owner never returns.
+    const PROMPT: Duration = Duration::from_secs(5);
 
     fn fake_output(
         owner: impl FnOnce(mpsc::Receiver<Request>) + Send + 'static,
@@ -461,7 +475,7 @@ mod tests {
     fn stalled_output() -> (Output, mpsc::Sender<()>, JoinHandle<()>) {
         let (release, wait) = mpsc::channel();
         let (output, thread) = fake_output(move |_commands| {
-            let _ = wait.recv_timeout(Duration::from_secs(2));
+            let _ = wait.recv();
         });
         (output, release, thread)
     }
@@ -469,9 +483,12 @@ mod tests {
     #[test]
     fn stalled_control_requires_reopen() {
         let (mut output, release, thread) = stalled_output();
+        output.state.lock().unwrap().clock.valid = true;
+        assert!(output.clock().valid);
         let start = Instant::now();
         let error = output.pause().unwrap_err().to_string();
         assert!(error.contains("control timed out"), "{error}");
+        assert!(!output.clock().valid);
         assert!(start.elapsed() >= TEST_CONTROL_TIMEOUT);
         assert!(start.elapsed() < PROMPT);
 
@@ -529,9 +546,9 @@ mod tests {
             let (command, reply) = commands.recv().unwrap();
             assert!(matches!(command, Command::Close));
             reply.try_send(Ok(())).unwrap();
-            let _ = wait.recv_timeout(Duration::from_secs(2));
+            let _ = wait.recv();
         });
-        output.control_timeout = PROMPT;
+        output.control_timeout = CONTROL_TIMEOUT;
         let start = Instant::now();
         let error = output.close().unwrap_err().to_string();
         assert!(error.contains("shutdown timed out"), "{error}");
@@ -544,7 +561,9 @@ mod tests {
     #[test]
     fn exited_owner_returns_promptly() {
         let (mut output, thread) = fake_output(|_| {});
+        output.state.lock().unwrap().clock.valid = true;
         thread.join().unwrap();
+        assert!(!output.clock().valid);
         let start = Instant::now();
         for error in [
             output.pause().unwrap_err(),

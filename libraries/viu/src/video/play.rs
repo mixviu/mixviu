@@ -1597,8 +1597,13 @@ impl Videos {
             };
 
         // Reserve space for the transport bar when `controls: true`.
+        // `draw_bar` is an options bar, which always takes its full height.
         let bar_height = if show_controls {
-            (toolkit::button::push_size_of(&ctx) + 12.0).min(rect.height() * 0.4)
+            toolkit::chrome::Chrome::of(&ctx)
+                .metrics
+                .bars
+                .options
+                .min(rect.height())
         } else {
             0.0
         };
