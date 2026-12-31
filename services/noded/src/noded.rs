@@ -10012,7 +10012,10 @@ pub(crate) mod tests {
             .await;
             let reply = bus::parse(&rx.recv().await.unwrap()).unwrap();
             let body = serde_json::from_str::<serde_json::Value>(&reply.body);
-            (reply.get("rc").unwrap().to_owned(), body.unwrap_or_default())
+            (
+                reply.get("rc").unwrap().to_owned(),
+                body.unwrap_or_default(),
+            )
         };
         for who in [0, 1] {
             assert_eq!(ask(who, &local, "noded.register", "").await.0, "0");
@@ -10037,10 +10040,16 @@ pub(crate) mod tests {
         }
         for body in ["", "[]", r#"{"command":1}"#] {
             let (rc, reply) = ask(0, &local, owner, body).await;
-            assert_eq!((rc.as_str(), &reply["error_code"]), ("10", &"ARGUMENT".into()));
+            assert_eq!(
+                (rc.as_str(), &reply["error_code"]),
+                ("10", &"ARGUMENT".into())
+            );
         }
         let (rc, reply) = ask(0, &tcp, owner, r#"{"command":"zeta.read"}"#).await;
-        assert_eq!((rc.as_str(), &reply["error_code"]), ("10", &"LOCAL_ONLY".into()));
+        assert_eq!(
+            (rc.as_str(), &reply["error_code"]),
+            ("10", &"LOCAL_ONLY".into())
+        );
         assert!(reply["services"].is_null());
 
         // A service that goes takes its commands with it.
