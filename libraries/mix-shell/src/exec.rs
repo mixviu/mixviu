@@ -612,7 +612,7 @@ pub fn refuse_bash_keywords_in(
             return Err(refusal);
         }
     }
-    for (index, (_, piece)) in items.iter().enumerate() {
+    for (_, piece) in items {
         // A literal `$?` is bash's last-status — Mix has `$rc` and
         // `.exit_code`. Quote-aware: inside single quotes `$?` is literal
         // text, so it stays.
@@ -639,7 +639,7 @@ pub fn refuse_bash_keywords_in(
             {
                 return Err(error.to_string());
             }
-            if let Some(refusal) = refuse_program_beside_mix(source, items, index) {
+            if let Some(refusal) = refuse_programs_in_mix(source, items) {
                 return Err(refusal);
             }
             return Err(format!(
@@ -652,64 +652,62 @@ pub fn refuse_bash_keywords_in(
     Ok(())
 }
 
-/// The refusal of a program and a Mix block in one text: `git status; if $a
-/// then … end`, or the program last. The block at `items[block]` is Mix
-/// already, so naming its keyword would tell the author to write what they
-/// wrote. What needs another form is the program.
+/// The refusal of a text that is Mix but for the programs in it, such as
+/// `git status; if $a then … end`. Its block is in Mix form already, so naming
+/// the keyword would tell the author to write what they wrote.
 ///
-/// `None` unless the block parses as Mix by itself and the program is one on
-/// PATH. A shell builtin (`cd`) has no form in `sh`, which is another process.
-fn refuse_program_beside_mix(
-    source: Option<&str>,
-    items: &[(Connector, &str)],
-    block: usize,
-) -> Option<String> {
+/// The advice is tried first: `None` unless the text parses as Mix once each
+/// program on PATH stands as `sh '…'`. So real Bash, a program that doesn't
+/// exist and a shell builtin (`sh 'cd /'` moves another process) keep the hint
+/// about the keyword.
+fn refuse_programs_in_mix(source: Option<&str>, items: &[(Connector, &str)]) -> Option<String> {
     let source = source?;
-    let offset = |piece: &str| {
-        (piece.as_ptr() as usize)
-            .checked_sub(source.as_ptr() as usize)
-            .filter(|at| at + piece.len() <= source.len())
-    };
     let is_mix = |text: &str| crate::shell::probe_parse_mix_result(text).is_ok();
-    let is_program = |piece: &str| {
+    let form = |program: &str| format!("sh '{}'", program.replace('\'', "\\'"));
+    let mut rewritten = String::with_capacity(source.len());
+    let mut copied = 0;
+    let mut programs = Vec::new();
+    for (index, (connector, piece)) in items.iter().enumerate() {
         let head = head_word(piece);
-        !crate::shell::SHELL_BUILTINS.contains(&head)
-            && crate::shell::is_external_command(head)
-            && !is_mix(piece)
-    };
-    let start = offset(items.get(block)?.1)?;
-    let (program, joined) = if is_mix(&source[start..]) {
-        let at = items[..block].iter().position(|(_, p)| is_program(p))?;
-        (items[at].1, &items[at + 1..=block])
-    } else {
-        // The first item after the block, not one inside it. A Mix block closes
-        // with `end`; the limit keeps a long Bash text from being parsed over
-        // and over, and a deeper block only gets the old hint.
-        let after = (block + 1..items.len())
-            .filter(|&next| items[next - 1].1.ends_with("end"))
-            .take(32)
-            .find(|&next| {
-                offset(items[next].1)
-                    .is_some_and(|end| end > start && is_mix(&source[start..end]))
-            })?;
-        let program = items[after].1;
-        if !is_program(program) {
+        if crate::shell::SHELL_BUILTINS.contains(&head)
+            || !crate::shell::is_external_command(head)
+            || is_mix(piece)
+        {
+            continue;
+        }
+        // `&&` and `||` go by a program's exit code, `sh` gives its output.
+        let next = items.get(index + 1).map(|(next, _)| next);
+        if [Some(connector), next]
+            .into_iter()
+            .flatten()
+            .any(|c| !matches!(c, Connector::Always))
+        {
             return None;
         }
-        (program, &items[after..=after])
-    };
-    // `&&` and `||` join commands only; `sh '…' && if` would not parse.
-    if joined.iter().any(|(c, _)| !matches!(c, Connector::Always)) {
+        let start = (piece.as_ptr() as usize).checked_sub(source.as_ptr() as usize)?;
+        rewritten.push_str(source.get(copied..start)?);
+        rewritten.push_str(&form(piece));
+        copied = start + piece.len();
+        programs.push(*piece);
+    }
+    let program = *programs.first()?;
+    rewritten.push_str(source.get(copied..)?);
+    if !is_mix(&rewritten) {
         return None;
     }
-    let form = if program.contains(['\\', '\n']) {
+    // A raw string would hand a `$x` or an escape to `sh` as it stands.
+    let write = if program.contains(['$', '\\', '\n']) {
         "sh '…'".to_string()
     } else {
-        format!("sh '{}'", program.replace('\'', "\\'"))
+        form(program)
+    };
+    let others = match programs.len() - 1 {
+        0 => String::new(),
+        n => format!(", and the same for {n} more"),
     };
     Some(format!(
-        "{}`{program}` is a program, and the rest is Mix: one text is read as shell or as Mix, \
-         not both — write `{form}`. Nothing was run.",
+        "{}`{program}` is a program in a text of Mix code, and one text is read as shell or as \
+         Mix, not both — write `{write}`{others}. Nothing was run.",
         line_prefix(Some(source), program)
     ))
 }
@@ -2763,52 +2761,58 @@ mod refusal_tests {
     }
 
     #[test]
-    fn a_program_beside_a_mix_block_is_named_with_its_form() {
-        for (source, at, program, form) in [
+    fn a_program_in_mix_code_is_named_with_its_form() {
+        for (source, program, write) in [
             (
                 "echo hi; if 1 == 1 then print(\"ok\") end",
-                "",
-                "echo hi",
-                "sh 'echo hi'",
+                "`echo hi`",
+                "`sh 'echo hi'`",
             ),
             (
-                "ls 'a b'\nfor $x in [1, 2]\n  print($x)\nend",
-                "line 1: ",
-                "ls 'a b'",
-                "sh 'ls \\'a b\\''",
+                "if 1 == 1 then; print(1); end; print(2); ls 'a b'",
+                "`ls 'a b'`",
+                "`sh 'ls \\'a b\\''`",
             ),
             (
-                "if 1 == 1 then; print(1); end; echo hi | sort",
-                "",
-                "echo hi | sort",
-                "sh 'echo hi | sort'",
+                "echo hi\nfor $x in [1, 2]\n  print($x)\nend",
+                "line 1: `echo hi`",
+                "`sh 'echo hi'`",
+            ),
+            (
+                "echo hi | sort; echo 'é'; if 1 == 1 then; print(1); end; echo b",
+                "`echo hi | sort`",
+                "`sh 'echo hi | sort'`, and the same for 2 more",
+            ),
+            (
+                "for $x in [1, 2]; echo $x; end",
+                "`echo $x`",
+                "`sh '…'`",
             ),
             (
                 "ls a\\ b; while false; print(1); end",
-                "",
-                "ls a\\ b",
-                "sh '…'",
+                "`ls a\\ b`",
+                "`sh '…'`",
             ),
         ] {
             assert_eq!(
                 command_refusal(source),
                 format!(
-                    "{at}`{program}` is a program, and the rest is Mix: one text is read as \
-                     shell or as Mix, not both — write `{form}`. Nothing was run."
+                    "{program} is a program in a text of Mix code, and one text is read as shell \
+                     or as Mix, not both — write {write}. Nothing was run."
                 )
             );
         }
     }
 
     #[test]
-    fn a_block_that_is_not_the_only_fault_keeps_the_bash_hint() {
+    fn a_text_that_sh_would_not_mend_keeps_the_bash_hint() {
         for source in [
-            // Bash after a program.
-            "ls; if [ -f x ]; then echo y; fi",
-            // `sh 'echo hi' && if` is no Mix either.
+            "echo hi; if [ -f x ]; then echo y; fi",
+            "if ls; then ls; end; git status; fi",
+            // `&&` goes by the exit code, which `sh` doesn't give.
             "echo hi && if 1 == 1 then print(1) end",
-            // `sh` cannot change this process's directory.
-            "cd /; if 1 == 1 then print(1) end",
+            // `sh` can't change this process's directory.
+            "cd /; echo hi; if 1 == 1 then print(1) end",
             "no-such-program-here; if 1 == 1 then print(1) end",
         ] {
             assert!(
