@@ -1,0 +1,106 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+include "people-fixture.mix"
+include "forms.mix"
+$chat_contacts_enabled=true
+$mail_settings.default_account="two"
+$wire_sessions.two.raw.accounts.second.accountCapabilities[$contact_cache.capability()]={}
+$wire_data.two.books=[{id:"home",name:"Contacts"}]
+$wire_data.two.contacts_at=1
+$wire_data.two.contacts_ticket=1
+$pair={id:"pair",topic:"",kind:"pair",peer:$ann,lastSeq:1,newestSeq:1,unread:1,muted:false,archived:false,starred:false,lines:1}
+fn pane_job($purpose)
+  return filter(values($wire_pending),fn($j)=($j.args.request ?? {}).purpose==$purpose)[-1]
+end
+fn contact_jobs()
+  return filter(values($wire_pending),fn($j)=$j.purpose=="chat-contact")
+end
+fn opened($row,$lines)
+  equal(chat_owner_open($row.id).rc,0)
+  finish_job(pane_job("meta"),{list:[$row]})
+  finish_job(pane_job("tail"),{chatId:$row.id,lines:$lines,lastSeq:$row.lastSeq,more:false})
+end
+fn send_line($text)
+  equal(chat_owner_command("email.chat.send",{text:$text}).rc,0)
+  return pane_job("send")
+end
+fn accepted($job,$id,$seq)
+  $q=$job.args.request
+  finish_job($job,{chatId:$id,id:"mail-"..$q.args.lineId,lineId:$q.args.lineId,seq:$seq,state:"delivered"})
+end
+opened($pair,[$theirs])
+chat_owner_update({kind:"focus",focused:false})
+chat_owner_update({kind:"scroll",at_bottom:true,at_top:false})
+equal(len(contact_jobs()),0)
+$view=chat_owner_view()
+$add=$owned_chat_scene.model($view).add_contact
+equal($owned_chat_scene.model($view).has_add_contact,true)
+equal(chat_owner_intent({id:$add.id,context:$add.properties.context,action:"activate"}).rc,0)
+equal([$mail_form.account,$mail_form.email],["two",$ann.email])
+$mail_form=nil
+$first=send_line("One")
+equal(len(contact_jobs()),0)
+accepted($first,$pair.id,2)
+equal(len(contact_jobs()),1)
+$save=contact_jobs()[0]
+equal([$save.account,$save.args.receipt.seq,$save.args.receipt.emails],["two",2,[$ann.email]])
+chat_owner_answer($first.args.request,{rc:0,body:{chatId:$pair.id,id:"old",lineId:$first.args.request.args.lineId,seq:2,state:"delivered"}})
+equal(len(contact_jobs()),1)
+accepted(send_line("Two"),$pair.id,3)
+equal(len(contact_jobs()),1)
+chat_contacts_saved($save,{rc:10})
+equal($status,"Couldn’t save the contact.")
+equal(chat_owner_pane().lines[-1].text,"Two")
+$wire_pending=delete($wire_pending,$save.id)
+$wire_waiting=filter($wire_waiting,fn($id)=$id!=$save.id)
+$refused=send_line("Refused")
+chat_owner_answer($refused.args.request,{rc:10,body:{error_code:"REFUSED"}})
+equal(len(contact_jobs()),0)
+$invitation=merge($theirs,{event:{add:[$me,$bob]}})
+opened(merge($group,{lastSeq:1,newestSeq:1}),[$invitation])
+equal(len(contact_jobs()),0)
+$v=chat_owner_view()
+equal(len($v.contact_choices),2)
+$people=$owned_chat_scene.model($v).people
+equal(chat_owner_intent({id:$people.id,context:$people.properties.context,action:"activate"}).rc,0)
+$model=$owned_chat_scene.model(chat_owner_view())
+$choice=filter($model.lines.initial,fn($r)=$r.id=="contact:b")[0].choices[0]
+equal(chat_owner_intent({id:$model.lines.id,context:$model.lines.properties.context,action:"choose",value:{choice:$choice.id,value:$choice.value}}).rc,0)
+equal($mail_form.email,$bob.email)
+equal(len(contact_jobs()),0)
+$mail_form=nil
+$message={id:"sent-mail",from:[$me],to:[$ann,$bob],cc:[$bob]}
+equal(wire_start("email.send",{to:$bob.email},nil,"query").rc,0)
+finish_job(last_job(),{sent:true,to:$bob.email})
+equal(len(contact_jobs()),0)
+$mail_choices=message_contact_choices(wire_entry("one"),$message)
+equal(map($mail_choices,fn($c)=$c.person.email),[$ann.email,$bob.email])
+equal(message_contact_add($mail_choices[1].id).rc,0)
+equal([$mail_form.account,$mail_form.email],["two",$bob.email])
+$mail_form=nil
+$message.id="other-mail"
+equal(message_contact_add($mail_choices[1].id).rc,10)
+chat_owner_close()
+equal(chat_owner_command("email.chat.new",{to:[$ann.email,$bob.email],topic:"Lunch"}).rc,0)
+finish_job(pane_job("new"),{available:true})
+$first=send_line("Lunch?")
+accepted($first,"new-group",1)
+equal(len(contact_jobs()),1)
+$group_save=contact_jobs()[0]
+equal([$group_save.args.receipt.group,$group_save.args.receipt.topic,$group_save.args.receipt.emails],[true,"Lunch",[$ann.email,$bob.email]])
+finish_job($group_save,{saved:true})
+equal(last_job().purpose,"contacts-cache")
+chat_owner_close()
+$wire_data.two.contact_cards=[{id:"saved",uid:"saved",kind:"group",name:{full:"Saved"},members:{}},
+  {id:"a",uid:"a",kind:"individual",emails:{a:{address:$ann.email}}},
+  {id:"b",uid:"b",kind:"individual",emails:{a:{address:$bob.email}}}]
+$wire_data.two.contact_cards[0].members={a:true,b:true}
+contacts_rebuild()
+equal(message_new({group:"saved",way:"chat",subject:"Separate",text:"Hello"}).rc,0)
+finish_job(pane_job("message"),{available:true})
+equal(message_submit(merge($chat_state.form,{group_targets:[$ann.email,$bob.email]}),false).rc,0)
+accepted(pane_job("send"),"from-group",1)
+equal(len(contact_jobs()),0)
+equal($wire_data.two.contact_cards[0].members,{a:true,b:true})
+print("Only an accepted first outbound chat creates contacts, with group origin and failure handled")

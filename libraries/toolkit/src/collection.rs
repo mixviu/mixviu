@@ -237,6 +237,17 @@ pub(crate) fn header_with_surface(
     }
 }
 
+/// The width a heading needs beside its text: the padding that
+/// `header_with_surface` paints with, and the sort mark.
+pub fn header_insets(metrics: Metrics, sorted: bool) -> f32 {
+    2.0 * metrics.pad
+        + if sorted {
+            metrics.sort_icon + metrics.sort_gap
+        } else {
+            0.0
+        }
+}
+
 pub fn disclosure(ui: &Ui, rect: Rect, expanded: bool, ink: Color32) {
     let center = rect.center();
     let half = rect.width() * DISCLOSURE_BASE / 2.0;

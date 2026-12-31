@@ -483,50 +483,48 @@ pub fn draw(
         scroll
     };
     let viewport_top = ui.available_rect_before_wrap().top();
-    let output = scroll
+    let scroll = scroll
         .id_salt(salt)
         .auto_shrink([false, false])
         .max_height(height)
         .stick_to_bottom(stick)
-        .animated(!jump_now && !anchor)
-        .show_viewport(ui, |ui, viewport| {
-            // The bar floats over the content: keep it off the ends of the rows.
-            let room = widget.properties["scroll_room"] == true;
-            let bar = &ui.spacing().scroll;
-            let gutter = if room {
-                bar.bar_width + bar.bar_inner_margin + bar.bar_outer_margin
-            } else {
-                0.0
-            };
-            ui.set_width((ui.available_width() - gutter).max(0.0));
-            let origin = viewport_top - viewport.min.y;
-            let mut positions = Vec::new();
-            for row in rows {
-                let rect = block(ui, id, row, geometry, events);
-                if anchor {
-                    positions.push(BlockPosition {
-                        id: text(row, "id").into(),
-                        top: rect.top() - origin,
-                        bottom: rect.bottom() - origin,
-                    });
-                }
+        .animated(!jump_now && !anchor);
+    let room = widget.properties["scroll_room"] == true;
+    let bar = &ui.spacing().scroll;
+    let gutter = if room {
+        bar.bar_width + bar.bar_inner_margin + bar.bar_outer_margin
+    } else {
+        0.0
+    };
+    let output = toolkit::pane_scroll::show_viewport(ui, scroll, Some(gutter), |ui, viewport| {
+        let origin = viewport_top - viewport.min.y;
+        let mut positions = Vec::new();
+        for row in rows {
+            let rect = block(ui, id, row, geometry, events);
+            if anchor {
+                positions.push(BlockPosition {
+                    id: text(row, "id").into(),
+                    top: rect.top() - origin,
+                    bottom: rect.bottom() - origin,
+                });
             }
-            if room {
-                ui.add_space(ui.spacing().item_spacing.y);
-            }
-            let adjustment = if jump_now {
-                ui.cursor().top() - origin + viewport.height()
-            } else {
-                previous
-                    .as_ref()
-                    .map_or(0.0, |old| old.correction(&positions))
-            };
-            let adjusted = adjustment.abs() > 0.5 / ui.pixels_per_point();
-            if adjusted {
-                ui.scroll_with_delta(egui::vec2(0.0, -adjustment));
-            }
-            (positions, viewport.min.y, adjusted)
-        });
+        }
+        if room {
+            ui.add_space(ui.spacing().item_spacing.y);
+        }
+        let adjustment = if jump_now {
+            ui.cursor().top() - origin + viewport.height()
+        } else {
+            previous
+                .as_ref()
+                .map_or(0.0, |old| old.correction(&positions))
+        };
+        let adjusted = adjustment.abs() > 0.5 / ui.pixels_per_point();
+        if adjusted {
+            ui.scroll_with_delta(egui::vec2(0.0, -adjustment));
+        }
+        (positions, viewport.min.y, adjusted)
+    });
     let (positions, painted_offset, adjusted) = output.inner;
     let offset = output.state.clamped_offset().y;
     let tolerance = 0.5 / ui.pixels_per_point();

@@ -1,0 +1,43 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: globals chat_view wire_sessions active box boxes mail_settings mail_sort wire_data wire_pending wire_list_targets selection_cancel wire_start wire_refuse
+fn chat_switch_visible()
+  return $box!="" and $box==$chat_view.inbox($boxes) and (one_list_show_available() or $chat_view.availability($wire_sessions[$active]).read)
+end
+fn one_list_show_available()
+  return ($box!="" and $box==$chat_view.inbox($boxes) and $mail_sort.column=="date" and
+    require("one-list-wire.mix").support($wire_sessions[$active])!=nil)
+end
+fn one_list_switch_model($data)
+  $tabs=$chat_view.switch_model($data.chat_show,$data.unread_chats ?? 0)
+  if not one_list_show_available() then
+    if $tabs.initial=="events" then $tabs.initial="all" end
+    return $tabs
+  end
+  if not $chat_view.availability($wire_sessions[$active]).read then
+    $tabs.properties.choices=["all","mail"]
+    if $tabs.initial=="chats" then $tabs.initial="all" end
+  end
+  $tabs.properties.choices=concat($tabs.properties.choices,["events"])
+  $tabs.properties.labels.events="Events"
+  return $tabs
+end
+fn surface_list_position($offset,$query=nil,$search=false)
+  $pending=$wire_pending[$wire_list_targets[$active] ?? ""]
+  $current=if $pending!=nil then $pending.args else ($wire_data[$active] ?? {}).list_args ?? {} end
+  $text=if $search then $query elif $current.mailbox==$box then $current.query else nil end
+  return $chat_view.list_position({mailbox:$box,limit:$mail_settings.page_size},$mail_sort,$offset,$text)
+end
+fn surface_list_show($show)
+  global $wire_data,$mail_everything
+  if not chat_switch_visible() then return wire_refuse("DISABLED","Open the Inbox to choose what it shows.") end
+  $data=$wire_data[$active]
+  $choices=one_list_switch_model($data).properties.choices
+  if not contains($choices,$show) then return wire_refuse("INVALID_ARGUMENT","Choose "..join($choices,", ").." for this Inbox.") end
+  if ($data.chat_show ?? "all")==$show then return {rc:0,body:{show:$show}} end
+  selection_cancel($active)
+  $mail_everything=false
+  $wire_data[$active].chat_show=$show
+  $args=merge(surface_list_position(0),{account:$active})
+  return wire_start("email.list",$args,nil,"list")
+end

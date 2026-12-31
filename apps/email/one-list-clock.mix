@@ -1,0 +1,29 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+
+fn date_only($date)
+  try
+    return date_format(date_parse($date.."T00:00:00Z"),"%a %-d %b",{utc:true})
+  catch $invalid
+    return ""
+  end
+end
+fn clock_label($at,$now)
+  if type($at)!="number" or type($now)!="number" then return "" end
+  $instant=floor($at/1000)
+  $today=date_format(floor($now/1000),"%Y-%m-%d")
+  $day=date_format($instant,"%Y-%m-%d")
+  $tomorrow=date_format(date_parse($today.."T00:00:00Z")+86400,"%Y-%m-%d",{utc:true})
+  if $day==$today then return "Today "..date_format($instant,"%-H:%M") end
+  if $day==$tomorrow then return "Tomorrow "..date_format($instant,"%-H:%M") end
+  return date_format($instant,"%a %-d %b")
+end
+fn desk_zone()
+  $zone=env("TZ") ?? ""
+  if $zone!="" then return ltrim($zone,":") end
+  try return after(realpath("/etc/localtime") ?? "","/zoneinfo/") catch $unknown return "" end
+end
+fn written($start,$desk=desk_zone())
+  if type($start.local)!="string" or type($start.zone)!="string" then return "" end
+  if $desk==$start.zone then return "" end
+  return replace($start.local,"T"," ").." "..$start.zone
+end
