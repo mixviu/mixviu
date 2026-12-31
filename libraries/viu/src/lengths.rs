@@ -40,6 +40,9 @@ impl Lengths {
             .collect();
         // Retain the old scene vocabulary where it names a composite metric
         // or an existing token by another name. No second spacing scale.
+        let bar_line = (style.body_size * 1.2).ceil();
+        let topbar_button = style.control.max(bar_line + 2.0 * style.space_snug);
+        let panel_button = style.row_tall.max(bar_line + 2.0 * style.space_md);
         for (name, value) in [
             ("mark_slot", style.mark + style.mark_gap + style.space_mid),
             ("collapsed_dock", style.control + 2.0 * style.space_md),
@@ -47,6 +50,10 @@ impl Lengths {
             ("options_height", style.pane_header),
             ("tools_width", toolkit::bars::scrolling_tools_width(style)),
             ("bar_inset", style.space_md),
+            ("topbar_button", topbar_button),
+            ("topbar_height", (topbar_button + 2.0 * style.space_xs).ceil()),
+            ("panel_button", panel_button),
+            ("panel_height", (panel_button + 2.0 * style.space_md).ceil()),
             // The toast starts at a whole logical surface coordinate. Use
             // that same rounding for the header above the Notes card so its
             // fractional height cannot shift the card's descendant rounding.

@@ -9,7 +9,7 @@ $_heights = {
 $_insets = ["pane_inset","header_padding_left","space_xs","space_sm","space_md","space_lg","space_xl","spacing_none","space_snug","space_mid","space_roomy","space_wide"]
 
 fn size_keys()
-  $names = concat($_insets,[])
+  $names = concat($_insets,["body_size"])
   for $group in values($_heights)
     for $name in $group
       if not contains($names,$name) then push($names,$name) end
@@ -145,43 +145,57 @@ fn pane_edge($entries,$list)
   return $edge
 end
 
-fn interactive_control($kind)
-  return contains(["button","field","toggle","checkbox","combo","menu","dialog","slider","number","radio","tabs","collapse","link","icon"],$kind)
+fn interactive_control($w)
+  return $w.clickable==true or contains(["button","field","toggle","checkbox","combo","menu","dialog","slider","number","radio","tabs","collapse","link","icon"],$w.kind)
 end
 
 fn row_alignment($row,$by_id)
+  if contains(["start","end","top","bottom","baseline","stretch"],$row.row_align) then return [] end
   $items=[]
   for $id in ($row.row_children ?? [])
     $child=$by_id[$id]
-    if $child!=nil and interactive_control($child.kind) then
+    if $child!=nil and interactive_control($child) then
       push($items,{owner:$id,rect:$child.rect,at:point($id,mid($child.rect))})
     end
   end
   return neighbours($items,"row-centre")
 end
 
+fn descendants($ids,$by_id,$seen={})
+  $result=[]
+  for $id in $ids
+    $child=$by_id[$id]
+    if $child==nil or $seen[$id]==true then continue end
+    $seen[$id]=true
+    push($result,$child)
+    -- A nested scroller owns its own viewport.
+    if $child.scroll==nil then
+      $result=concat($result,descendants($child.children ?? $child.row_children ?? [],$by_id,$seen))
+    end
+  end
+  return $result
+end
+
 fn scroll_findings($container,$by_id)
   $out=[]
   $scroll=$container.scroll
   $bars=filter($container.parts ?? [],fn($p)=$p.part=="scrollbar")
-  for $id in $scroll.children
-    $child=$by_id[$id]
-    if $child==nil then continue end
+  for $child in descendants($scroll.children,$by_id)
+    $id=$child.id
     $view=intersection($scroll.viewport,$child.clip_rect ?? $scroll.viewport)
     $controls=[]
     if $child.kind=="command-bar" then
       for $p in filter($child.parts ?? [],fn($p)=$p.part!="separator")
         push($controls,{name:$id.."/"..$p.part,rect:$p.rect})
       end
-    elif interactive_control($child.kind) then
+    elif interactive_control($child) then
       push($controls,{name:$id,rect:$child.rect})
     end
     for $c in $controls
       $r=$c.rect
-      if abs($scroll.offset_y)<=0.5 then
-        $outside=max($r.w-max(0,overlap($r,$view)),$r.h-max(0,overlap_y($r,$view)))
-        $out=concat($out,compare("control-clipped",point($c.name,$outside),point($container.id.."/viewport",0)))
-      end
+      -- Vertical overflow below the viewport is how a scrolling page works.
+      $outside=$r.w-max(0,overlap($r,$view))
+      $out=concat($out,compare("control-clipped",point($c.name,$outside),point($container.id.."/viewport",0)))
       for $p in $bars
         if overlap_y($r,$p.rect)>0.5 then
           $out=concat($out,compare("scrollbar-overlap",point($c.name,max(0,overlap($r,$p.rect))),point($container.id.."/scrollbar",0)))
@@ -224,7 +238,7 @@ fn one_window($entries,$sizes)
       $name=$w.id.."/"..$p.part
       if $kind=="dock" and starts_with($p.part,"sidebar-slot/") then
         $pane=$by_id[substr($p.part,len("sidebar-slot/"))]
-        if $pane.kind=="section" then
+        if $pane!=nil then
           $out=concat($out,compare("pane-top",point($pane.id,$pane.rect.y),point($name,$p.rect.y)))
         end
         continue
@@ -272,6 +286,15 @@ fn one_window($entries,$sizes)
         if ($role=="header" and not $list) or ($tools and $role=="button") then
           push($headers,{owner:$w.id,rect:$p.rect,at:$at})
         end
+      end
+      if $p.text_rect!=nil and $p.text_clip!=nil and $kind!="field" then
+        $available=intersection($p.rect,$p.text_clip)
+        $overflow=$p.text_rect.w-max(0,overlap($p.text_rect,$available))
+        $out=concat($out,compare("label-width",point($name,$overflow),point($name.."/clip",0)))
+      end
+      $body=$p.secondary!=true and ($role=="button" or interactive_control($w) or ($list and $role=="label") or $kind=="menubar")
+      if $p.text_size!=nil and $body then
+        $out=concat($out,compare("control-text-size",point($name,$p.text_size),point("design.body_size",$sizes.body_size*($w.zoom ?? 1))))
       end
       if $p.text_size!=nil and $role=="button" then
         push($button_labels,{owner:$w.id,rect:$p.rect,at:point($name,$p.text_size)})

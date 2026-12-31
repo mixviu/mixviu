@@ -1327,10 +1327,19 @@ impl SceneView {
         let assignment = self.stretch_heights.get(id).copied();
         let mut capture = (self.collect_widget_parts && route.is_none())
             .then(|| crate::widget_rects::Capture::start(ui));
-        if node.family == "row"
-            && let Some(c) = &mut capture
-        {
-            c.row_children(children(node));
+        let clickable_row = node.family == "row" && node.ports.contains_key("on_click");
+        if let Some(c) = &mut capture {
+            c.children(children(node));
+            if node.family == "row" {
+                c.row_layout(
+                    node.ports
+                        .get("cross_align")
+                        .and_then(Value::as_str)
+                        .or_else(|| (text(node, "align") == "baseline").then_some("baseline")),
+                    clickable_row,
+                    children(node).all(|id| nodes.get(id).is_some_and(|n| n.family == "text")),
+                );
+            }
         }
         let mut accessibility_id = None;
         let mut response = ui
@@ -2196,7 +2205,8 @@ impl SceneView {
                                         .auto_shrink([node.ports.get("fill")!=Some(&Value::Bool(true)),true])
                                         .min_scrolled_height(0.0)
                                         .max_height(flex_height.unwrap_or_else(||ui.available_height()));
-                                    let shown=toolkit::pane_scroll::show(ui,scroll,|ui| { ui.vertical(|ui| draw(ui)); });
+                                    let gutter=ui.spacing().scroll.bar_width+ui.spacing().scroll.bar_inner_margin;
+                                    let shown=toolkit::pane_scroll::show_viewport(ui,scroll,Some(gutter),|ui,_| { ui.vertical(|ui| draw(ui)); });
                                     if let Some(c) = &mut capture {
                                         c.scroll(ui, &shown, children(node));
                                     }

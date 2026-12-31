@@ -380,6 +380,42 @@ mod focus_ring_tests {
     }
 
     #[test]
+    fn gold_gives_unsized_mail_columns_room_for_their_heads() {
+        let ctx = egui::Context::default();
+        let theme = toolkit::Theme::embedded().with_ui(settings::model::CommonUi {
+            text_scale: 1.5,
+            ..Default::default()
+        });
+        toolkit::install(&ctx, &theme);
+        let mut widget = Widget::new("mail", "tree-table", "Mail", json!({}));
+        widget.properties["style"] = json!("gold");
+        let value = json!({
+            "key":"mail",
+            "columns":[
+                {"id":"subject","label":"Subject","fraction":0.20,"min_width":60},
+                {"id":"from","label":"From","remainder":true,"min_width":45},
+                {"id":"date","label":"Date","samples":["28/05/2025"],"align":"right"}
+            ],
+            "state":{"sort":{"column":"date","order":"descending"}},
+            "rows":[{"key":"1","cells":["Planning","Office","Today"]}]
+        });
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(310., 180.))),
+                ..Default::default()
+            },
+            |ui| { draw(ui, &widget, &value, &mut BTreeMap::new(), &mut Vec::new()); },
+        );
+        for label in ["Subject", "From", "Date"] {
+            assert!(output.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(t)
+                    if t.galley.text() == label && !t.galley.elided)
+            }), "missing full {label} header");
+        }
+        output.textures_delta.clear();
+    }
+
+    #[test]
     fn gold_rows_validate_navigate_and_expose_inline_controls() {
         use egui_kittest::kittest::{NodeT, Queryable};
 
@@ -1793,7 +1829,7 @@ pub(crate) fn draw(
                     let right=rect.right()-measured[i+1..visible].iter().sum::<f32>();
                     let cx=if i==0 {rect.left()} else {right-measured[i]};
                     let cell=Rect::from_min_max(pos2(cx,rect.top()),pos2(right,rect.bottom()));
-                    let font=collection::font(ui, if i == 0 { metrics.body } else { metrics.caption * metadata_scale });
+                    let font=if i == 0 { collection::body_font(ui) } else { collection::font(ui, metrics.caption * metadata_scale) };
                     let text=row["cells"][i].as_str().unwrap_or("");
                     if i==0 {
                         let width=(right-tx-metrics.pad).max(0.0);
@@ -1976,10 +2012,11 @@ fn draw_grid(
                                 ui,
                                 rect,
                                 data["cells"][i].as_str().unwrap_or(""),
-                                collection::font(
-                                    ui,
-                                    if weak { metrics.caption } else { metrics.body },
-                                ),
+                                if weak {
+                                    collection::font(ui, metrics.caption)
+                                } else {
+                                    collection::body_font(ui)
+                                },
                                 ink,
                                 column["align"] == "right",
                             );
@@ -2131,6 +2168,7 @@ pub(crate) fn gold_rows(
     events: &mut Vec<Intent>,
     capture: Option<&crate::widget_rects::TableRows>,
 ) -> egui::Response {
+    use toolkit::collection;
     use toolkit::datatable::{
         Align, Cell, Column, DataTable, Everything, Order, Pick, RowForm, RowStyle, Rows,
         SelectionMode, TableEvent, TableState, Total, Width,
@@ -2198,19 +2236,37 @@ pub(crate) fn gold_rows(
     }
     let authored = value["columns"].as_array().unwrap();
     let mut state: TableState = native_table_state(&value["state"]).expect("validated table state");
+    let metrics = toolkit::datatable::metrics(ui, state.density);
+    let preferred = authored
+        .iter()
+        .enumerate()
+        .map(|(index, column)| {
+            let sampled = gold_sample_width(ui, &widget.id, column, table_rows(value), index, state.density);
+            let minimum = number(column, "min_width", 40.0);
+            let flexible = column["fraction"].is_number() || column["remainder"] == true;
+            let header = if flexible && !state.widths.contains_key(COLUMN_KEYS[index]) {
+                let sorted = state.sort.as_ref().is_some_and(|sort| sort.column == text(column, "id"));
+                collection::header_width(ui, text(column, "label"), metrics, sorted)
+            } else {
+                minimum
+            };
+            let required = sampled.unwrap_or_else(|| {
+                if flexible { header } else { number(column, "width", 90.0) }
+            });
+            (sampled, minimum, required.max(minimum))
+        })
+        .collect::<Vec<_>>();
+    let required = preferred.iter().map(|(_, _, width)| width).sum::<f32>()
+        + ui.spacing().item_spacing.x * authored.len().saturating_sub(1) as f32
+        + ui.spacing().scroll.allocated_width();
+    let room_for_headers = required <= ui.available_width();
     let columns = authored
         .iter()
         .enumerate()
         .map(|(index, column)| {
-            let min = number(column, "min_width", 40.0);
-            let width = if let Some(width) = gold_sample_width(
-                ui,
-                &widget.id,
-                column,
-                table_rows(value),
-                index,
-                state.density,
-            ) {
+            let (sampled, minimum, preferred) = preferred[index];
+            let min = if room_for_headers { preferred } else { minimum };
+            let width = if let Some(width) = sampled {
                 Width::Fixed(width.max(min))
             } else if column["remainder"] == true {
                 Width::Remainder { min }
@@ -2509,8 +2565,11 @@ fn paint_outline_row(
         content.min.x = (content.left() + metrics.icon + metrics.gap).min(content.right());
     }
     let muted = row["weak"] == true;
-    let size = if muted { metrics.caption } else { metrics.body };
-    let mut font = collection::font(ui, size);
+    let mut font = if muted {
+        collection::font(ui, metrics.caption)
+    } else {
+        collection::body_font(ui)
+    };
     let mono = row["mono"] == true;
     if mono {
         font.family = TextStyle::Monospace.resolve(ui.style()).family;

@@ -56,7 +56,7 @@ impl TableRows {
 struct Part {
     name: String,
     rect: Rect,
-    text: Option<(Rect, f32)>,
+    text: Option<(Rect, f32, Rect)>,
     icon: Option<Rect>,
     selected: Option<bool>,
     row: bool,
@@ -83,7 +83,10 @@ pub(crate) struct Parts {
     rows: usize,
     gap_size: Option<&'static str>,
     bar_layout: Option<&'static str>,
-    row_children: Vec<String>,
+    children: Vec<String>,
+    row_align: Option<String>,
+    row: bool,
+    clickable: bool,
     scroll: Option<(Rect, f32, Vec<String>)>,
     pub zoom: f32,
 }
@@ -108,6 +111,7 @@ impl Parts {
 
     pub fn append(&self, value: &mut Value, remaining: &mut usize) {
         let z = self.zoom;
+        value["zoom"] = json!(z);
         let rect = |r: Rect| json!({"x":r.left()*z,"y":r.top()*z,"w":r.width()*z,"h":r.height()*z});
         let count = self.items.len().min(PART_LIMIT).min(*remaining);
         *remaining -= count;
@@ -121,8 +125,17 @@ impl Parts {
         if let Some(layout) = self.bar_layout {
             value["bar_layout"] = json!(layout);
         }
-        if !self.row_children.is_empty() {
-            value["row_children"] = json!(self.row_children);
+        if !self.children.is_empty() {
+            value["children"] = json!(self.children);
+            if self.row {
+                value["row_children"] = json!(self.children);
+            }
+        }
+        if let Some(align) = &self.row_align {
+            value["row_align"] = json!(align);
+        }
+        if self.clickable {
+            value["clickable"] = json!(true);
         }
         if let Some((viewport, offset, children)) = &self.scroll {
             value["scroll"] =
@@ -137,9 +150,10 @@ impl Parts {
                 .take(count)
                 .map(|p| {
                     let mut v = json!({"part":p.name,"rect":rect(p.rect)});
-                    if let Some((r, size)) = p.text {
+                    if let Some((r, size, clip)) = p.text {
                         v["text_rect"] = rect(r);
                         v["text_size"] = json!(size * z);
+                        v["text_clip"] = rect(clip);
                     }
                     if let Some(icon) = p.icon {
                         v["icon_rect"] = rect(icon);
@@ -192,12 +206,12 @@ impl Paint {
 
     fn fill(&self, part: &mut Part) {
         let contains = |r: Rect| part.rect.contains(r.center());
-        if let Some(&(r, size, _)) = self
+        if let Some(&(r, size, clip)) = self
             .texts
             .iter()
             .find(|(r, _, clip)| contains(r.intersect(*clip)))
         {
-            part.text = Some((r, size));
+            part.text = Some((r, size, clip));
         }
         part.icon = self.icons.iter().copied().find(|r| contains(*r));
     }
@@ -211,11 +225,19 @@ pub(crate) struct Capture {
     menu: Vec<String>,
     counted: bool,
     gold: bool,
+    row_label: bool,
 }
 
 impl Capture {
-    pub fn row_children<'a>(&mut self, children: impl Iterator<Item = &'a str>) {
-        self.parts.row_children = children.take(PART_LIMIT).map(str::to_owned).collect();
+    pub fn children<'a>(&mut self, children: impl Iterator<Item = &'a str>) {
+        self.parts.children = children.take(PART_LIMIT).map(str::to_owned).collect();
+    }
+
+    pub fn row_layout(&mut self, align: Option<&str>, clickable: bool, label: bool) {
+        self.parts.row = true;
+        self.parts.row_align = align.map(str::to_owned);
+        self.parts.clickable = clickable;
+        self.row_label = clickable && label;
     }
 
     pub fn scroll<'a, R>(
@@ -279,7 +301,7 @@ impl Capture {
         let geometry = &widgets.geometry;
         self.kind.clone_from(&widget.kind);
         match widget.kind.as_str() {
-            "button" | "combo" | "field" | "label" => {
+            "button" | "combo" | "field" | "label" | "checkbox" | "toggle" | "menu" | "dialog" | "number" => {
                 if let Some(&r) = geometry.get(id) {
                     self.add(
                         props["role"].as_str().unwrap_or(&widget.kind),
@@ -351,7 +373,7 @@ impl Capture {
                     self.add("toggle", r, None);
                 }
             }
-            "tabs" => {
+            "radio" | "tabs" => {
                 for name in props["choices"]
                     .as_array()
                     .into_iter()
@@ -437,11 +459,11 @@ impl Capture {
         }
         let clip = ui.clip_rect().intersect(rect);
         if !clip.is_positive() {
-            return Parts::default();
+            return self.parts;
         }
         if self.parts.items.is_empty()
             && self.menu.is_empty()
-            && !matches!(
+            && !self.row_label && !matches!(
                 kind,
                 "button" | "field" | "status-line" | "band" | "tree-table" | "list"
             )
@@ -460,7 +482,7 @@ impl Capture {
             .texts
             .sort_by(|a, b| a.0.left().total_cmp(&b.0.left()));
         let items = &mut self.parts.items;
-        if matches!(kind, "button" | "field") && items.is_empty() {
+        if (matches!(kind, "button" | "field") || self.row_label) && items.is_empty() {
             items.push(Part::new(kind, rect));
         }
         if self.gold {
@@ -569,7 +591,7 @@ impl Capture {
                     .iter()
                     .filter(|(r, _, clip)| row.contains(r.intersect(*clip).center()))
                     .collect::<Vec<_>>();
-                for (i, &&(r, size, _)) in texts.iter().enumerate() {
+                for (i, &&(r, size, clip)) in texts.iter().enumerate() {
                     let name = if self.counted && texts.len() > 1 && i + 1 == texts.len() {
                         "count"
                     } else if i == 0 {
@@ -578,7 +600,7 @@ impl Capture {
                         "cell"
                     };
                     let mut text = Part::new(name, r);
-                    text.text = Some((r, size));
+                    text.text = Some((r, size, clip));
                     expanded.push(text);
                 }
             } else {

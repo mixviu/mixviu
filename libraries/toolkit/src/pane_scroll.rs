@@ -104,7 +104,12 @@ pub fn show_viewport<R>(
     let Some(right) = edge(ui) else {
         return scroll.show_viewport(ui, |ui, viewport| {
             if let Some(gutter) = gutter {
-                ui.set_width((ui.available_width() - gutter).max(0.0));
+                let right = (original.right() - gutter).max(original.left());
+                let width = (right - ui.cursor().left()).clamp(0.0, ui.available_width());
+                ui.set_width(width);
+                let mut clip = ui.clip_rect();
+                clip.max.x = clip.max.x.min(right);
+                ui.set_clip_rect(clip);
             }
             draw(ui, viewport)
         });
