@@ -238,6 +238,92 @@ pub const KINDS: &[&str] = &[
     "settings-browser",
 ];
 
+/// Declared `design.*` length keys for one control kind. Only these explicit
+/// geometry keys are resolved in `definition.properties` and
+/// `definition.initial`; application text such as labels, paths and mail
+/// subjects is never touched.
+#[derive(Clone, Copy, Debug)]
+pub struct ControlLengthKeys {
+    pub properties: &'static [&'static str],
+    pub initial: &'static [&'static str],
+}
+
+pub fn length_keys(kind: &str) -> ControlLengthKeys {
+    match kind {
+        "label" => ControlLengthKeys {
+            properties: &["size"],
+            initial: &[],
+        },
+        "button" => ControlLengthKeys {
+            properties: &["width", "icon_size"],
+            initial: &[],
+        },
+        "field" | "multiline" => ControlLengthKeys {
+            properties: &["width"],
+            initial: &[],
+        },
+        "editor" => ControlLengthKeys {
+            properties: &["width", "font_size", "padding", "padding_bottom"],
+            initial: &[],
+        },
+        "markdown" => ControlLengthKeys {
+            properties: &["font_size", "padding", "padding_bottom"],
+            initial: &[],
+        },
+        "combo" => ControlLengthKeys {
+            properties: &["width"],
+            initial: &[],
+        },
+        "mark" => ControlLengthKeys {
+            properties: &["size"],
+            initial: &[],
+        },
+        "icon" => ControlLengthKeys {
+            properties: &[],
+            initial: &["size"],
+        },
+        "widget-row" => ControlLengthKeys {
+            properties: &["scroll_below", "scroll_width"],
+            initial: &[],
+        },
+        "tree-table" => ControlLengthKeys {
+            properties: &[
+                "height",
+                "row_height",
+                "name_min",
+                "row_padding",
+                "compact_below_height",
+                "reserve_bottom_padding",
+            ],
+            initial: &[],
+        },
+        "block-list" => ControlLengthKeys {
+            properties: &["space_before", "max_height", "reserve_height"],
+            initial: &[],
+        },
+        "dashboard" => ControlLengthKeys {
+            properties: &[],
+            initial: &["sidebar_width", "compact_width"],
+        },
+        "time-series" => ControlLengthKeys {
+            properties: &[],
+            initial: &["height"],
+        },
+        "dialog-form" => ControlLengthKeys {
+            properties: &[],
+            initial: &["width"],
+        },
+        "terminal" => ControlLengthKeys {
+            properties: &["font_size", "padding", "border_width"],
+            initial: &[],
+        },
+        _ => ControlLengthKeys {
+            properties: &[],
+            initial: &[],
+        },
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Widget {
     pub id: String,

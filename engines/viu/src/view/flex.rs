@@ -612,9 +612,6 @@ impl<'a> Builder<'a> {
                     height: len(number(node, "h").unwrap_or(16.0)),
                 };
             }
-            "field" if !node.ports.contains_key("width") && !flag(node, "fill") => {
-                style.size.width = len(160.0);
-            }
             "text" if flag(node, "elide") || flag(node, "wrap") => {
                 // May shrink below its text; painting uses the assigned width.
                 if !node.ports.contains_key("min_width") && !node.ports.contains_key("width") {
@@ -991,7 +988,7 @@ impl<'a> Builder<'a> {
         let horizontal = wrap || port_text(node, "flow") == "horizontal";
         let row_fit = flag(node, "row_fit") && !horizontal && !super::list_scrolls(node);
         let template = port_text(node, "row").to_owned();
-        let row_height = number(node, "row_height").unwrap_or(24.0);
+        let row_height = number(node, "row_height");
         let gap = number(node, "gap").unwrap_or(0.0);
         let mut cells = Vec::with_capacity(items.len());
         // The sum of the cells' floors (see below): the list's own minimum.
@@ -1052,7 +1049,9 @@ impl<'a> Builder<'a> {
                 inner_style.min_size.width = lpa(floor);
                 self.tree.set_style(content, inner_style).ok()?;
             } else if row_fit {
-                cell_style.min_size.height = lpa(row_height);
+                if let Some(row_height) = row_height {
+                    cell_style.min_size.height = lpa(row_height);
+                }
                 // The template owns its height even when authored with fill.
                 let mut inner_style = self.tree.style(content).ok()?.clone();
                 inner_style.flex_grow = 0.0;
@@ -1060,7 +1059,7 @@ impl<'a> Builder<'a> {
                 inner_style.flex_basis = Dimension::auto();
                 self.tree.set_style(content, inner_style).ok()?;
             } else {
-                cell_style.size.height = len(row_height);
+                cell_style.size.height = len(row_height.unwrap_or(24.0));
             }
             let cell = self.tree.new_with_children(cell_style, &[content]).ok()?;
             self.tree
