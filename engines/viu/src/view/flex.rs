@@ -518,7 +518,7 @@ impl<'a> Builder<'a> {
     }
 
     /// The node's own box: size, growth and bounds, against its parent.
-    fn sizing(node: &Node, parent: Parent) -> Style {
+    fn sizing(&self, node: &Node, parent: Parent) -> Style {
         let mut style = Style::default();
         let fill =
             flag(node, "fill") || (node.family == "spacer" && number(node, "size").is_none());
@@ -770,7 +770,7 @@ impl<'a> Builder<'a> {
             return None;
         }
         let key = format!("{key}/{id}");
-        let style = Self::sizing(node, parent);
+        let style = self.sizing(node, parent);
         let meta = |leaf: Option<Leaf>| Meta {
             key: key.clone(),
             id: id.to_owned(),
