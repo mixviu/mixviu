@@ -54,7 +54,7 @@ pub(crate) fn hidden_input(ctx: &Context) {
 /// The straight part of the frame's side, where content can reach its edge.
 pub(crate) fn straight_side(ctx: &Context) -> egui::Rangef {
     let rect = ctx.content_rect();
-    let corners = Corners::of(ctx);
+    let corners = WindowFrameState::of(ctx);
     let rounded = !corners.square
         && ctx.input(|i| {
             !i.viewport().maximized.unwrap_or(false) && !i.viewport().fullscreen.unwrap_or(false)
