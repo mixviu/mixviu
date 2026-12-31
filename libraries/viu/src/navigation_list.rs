@@ -48,18 +48,19 @@ pub fn draw(
 ) -> egui::Response {
     *ui.spacing_mut() = ui.ctx().global_style().spacing.clone();
     ui.vertical(|ui| {
-        if value["heading"] == "heading" {
+        if value["heading"] == "heading" && !label.is_empty() {
             ui.heading(label);
-        } else {
+        } else if !label.is_empty() {
             toolkit::panel::section_label(ui, label);
         }
         let metrics = collection::sidebar_metrics(ui);
         let panel =
             crate::appearance::colour(ui.ctx(), "sidebar").unwrap_or(ui.visuals().panel_fill);
         ui.add_enabled_ui(value["enabled"] != false, |ui| {
-            egui::ScrollArea::vertical()
-                .auto_shrink(false)
-                .show(ui, |ui| {
+            toolkit::pane_scroll::show(
+                ui,
+                egui::ScrollArea::vertical().auto_shrink(false),
+                |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     for row in value["rows"].as_array().unwrap() {
                         ui.push_id(row["key"].as_str().unwrap(), |ui| {
@@ -118,7 +119,8 @@ pub fn draw(
                             }
                         });
                     }
-                });
+                },
+            );
         });
     })
     .response

@@ -11,7 +11,7 @@ citizen: gallery
 -- Widgets (tiles in number order)
 "widget-grid": {"children":["label.tile","button.tile","field.tile","multiline.tile","checkbox.tile","toggle.tile","radio.tile","tabs.tile","slider.tile","number.tile","progress.tile","combo.tile","list.tile","table.tile","tree.tile","collapse.tile","menu.tile","dialog.tile","split.tile","colour.tile","canvas.tile","link.tile","tooltip.tile","separator.tile","icon.tile","toolbar.tile"],"column_gap":12,"columns":"auto","hidden":"= ($model.values['motion-pages'] ?? 'Widgets') != 'Widgets'","identity":"viu-widget-gallery","min_column_width":200,"row_gap":3,"shrink":0,"widget":"grid"}
 "label.tile": {"children":["label-heading","label"],"column_gap":8,"gap":3,"widget":"column"}
-"label-heading": {"definition":{"id":"label-heading","initial":"01  Label","kind":"label","label":"","properties":{"bold":true,"size":12}},"widget":"control"}
+"label-heading": {"definition":{"id":"label-heading","initial":"01  Label","kind":"label","label":"","properties":{"bold":true}},"widget":"control"}
 "label": {"definition":"= $model.widgets[0]","on_intent":"gallery.execute","widget":"control"}
 "button.tile": {"children":["button-heading","button"],"column_gap":8,"gap":3,"widget":"column"}
 "button-heading": {"definition":{"id":"button-heading","initial":"02  Button","kind":"label","label":"","properties":{"bold":true,"size":12}},"widget":"control"}
