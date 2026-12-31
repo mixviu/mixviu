@@ -821,6 +821,7 @@ pub fn dispatch(args: &[&str], eval: &Evaluator, version: &str) -> Option<String
                 cmd_self_check();
             } else {
                 eprintln!("mix self: unknown subcommand (try: mix self check)");
+                mark_missed();
             }
         }
         "status" => cmd_status(eval, version),
@@ -839,8 +840,12 @@ pub fn dispatch(args: &[&str], eval: &Evaluator, version: &str) -> Option<String
         "check" => {
             if args.len() < 2 {
                 eprintln!("mix check: requires a filename");
-            } else {
-                cmd_check(args[1]);
+                mark_missed();
+            }
+            for file in &args[1..] {
+                if !cmd_check(file) {
+                    mark_missed();
+                }
             }
         }
         "diff" => {
@@ -1525,7 +1530,10 @@ fn cmd_config(version: &str) {
         Some(h) => println!("home:     {}", h),
         None => println!("home:     <unavailable: HOME unset>"),
     }
-    println!("prelude:  {}/crates/mix/std/prelude.mix", mix_src_str());
+    match Evaluator::prelude_source() {
+        Ok((_, path)) => println!("prelude:  {}", prelude_label(path.as_deref())),
+        Err(e) => println!("prelude:  {}", e),
+    }
     match &home {
         Some(h) => {
             let rc = format!("{}/.mixrc", h);
@@ -1599,7 +1607,8 @@ fn cmd_test() {
     refuse_local_cargo("test");
 }
 
-/// `mix self check`: syntax-check ~/.mixrc and std/prelude.mix.
+/// `mix self check`: syntax-check ~/.mixrc and the prelude. A file that fails
+/// is a miss (exit 1); a missing ~/.mixrc is not, the shell starts without it.
 ///
 /// `.mixrc` is a hybrid Mix-plus-bareword-shell file (loaded via the
 /// `source` per-line shell fallback — see `evaluator::exec_source`),
@@ -1610,47 +1619,92 @@ fn cmd_test() {
 /// neither valid Mix nor a known shell command) is the real
 /// diagnostic.
 ///
-/// `prelude.mix` stays strict pure-Mix — it's part of the library
-/// surface and must always whole-file parse cleanly.
+/// The prelude stays strict pure-Mix and must whole-file parse. It is the one
+/// a run starts with: compiled into the binary, or the user's override.
 fn cmd_self_check() {
     let mixrc_label = "~/.mixrc";
     let home = env::var("HOME").ok().filter(|h| !h.is_empty());
-    match home {
-        Some(h) => {
-            let mixrc_path = format!("{}/.mixrc", h);
-            check_mixrc(&mixrc_path, mixrc_label);
+    let mixrc_ok = match home {
+        Some(h) => check_mixrc(&format!("{}/.mixrc", h), mixrc_label),
+        None => {
+            println!("{}: skipped (HOME unset)", mixrc_label);
+            true
         }
-        None => eprintln!("{}: skipped (HOME unset)", mixrc_label),
-    }
-    let prelude_label = "std/prelude.mix";
-    let prelude_path = format!("{}/crates/mix/std/prelude.mix", mix_src_str());
-    check_pure_mix(&prelude_path, prelude_label);
-}
-
-fn check_pure_mix(path: &str, label: &str) {
-    match std::fs::read_to_string(path) {
-        Ok(source) => match mix::lexer::Lexer::new(&source).tokenize() {
-            // Authoritative, not speculative: this parse *is* what the user
-            // asked for, so a deprecation in the checked file is part of the
-            // answer and must still print.
-            Ok(tokens) => match mix::parser::Parser::new(tokens, &source).parse_program() {
-                Ok(_) => println!("{}: OK", label),
-                Err(e) => eprintln!("{}: {}", label, e),
-            },
-            Err(e) => eprintln!("{}: {}", label, e),
-        },
-        Err(e) => eprintln!("{}: {}", label, e),
+    };
+    if !check_prelude() || !mixrc_ok {
+        mark_missed();
     }
 }
 
-fn check_mixrc(path: &str, label: &str) {
+/// How `mix self check` and `mix config` name the prelude.
+fn prelude_label(override_path: Option<&Path>) -> String {
+    match override_path {
+        Some(p) => p.display().to_string(),
+        None => "built-in prelude".to_string(),
+    }
+}
+
+fn check_prelude() -> bool {
+    let (source, override_path) = match Evaluator::prelude_source() {
+        Ok(found) => found,
+        Err(e) => {
+            eprintln!("{}", e);
+            return false;
+        }
+    };
+    let label = prelude_label(override_path.as_deref());
+    // Authoritative, not speculative: this parse *is* what the user asked
+    // for, so a deprecation in the checked file is part of the answer and
+    // must still print.
+    let parsed = mix::lexer::Lexer::new(&source)
+        .tokenize()
+        .and_then(|tokens| mix::parser::Parser::new(tokens, &source).parse_program());
+    match parsed {
+        Ok(_) => {
+            println!("{}: OK", label);
+            true
+        }
+        Err(e) => {
+            eprintln!("{}: {}", label, e);
+            false
+        }
+    }
+}
+
+/// False when the shell could not load the file as it stands.
+fn check_mixrc(path: &str, label: &str) -> bool {
     use mix::evaluator::{ShellHandler, ShellLineKind};
 
+    // The same test as the loader's: opening a FIFO would block for ever.
+    match std::fs::metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            println!("{}: skipped (no such file)", label);
+            return true;
+        }
+        Err(e) => {
+            eprintln!("{}: {}", label, e);
+            return false;
+        }
+        Ok(m) if !m.is_file() => {
+            eprintln!("{}: not a regular file; the shell skips it", label);
+            return false;
+        }
+        Ok(_) => {}
+    }
     let source = match std::fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("{}: {}", label, e);
-            return;
+            return false;
+        }
+    };
+    // As the loader does before it looks for shell lines: a line that ends in
+    // a backslash goes on in the next one.
+    let logical = match mix::continuation::splice_explicit_continuations(&source) {
+        Ok(logical) => logical,
+        Err(e) => {
+            eprintln!("{}: {}", label, e);
+            return false;
         }
     };
 
@@ -1665,7 +1719,7 @@ fn check_mixrc(path: &str, label: &str) {
     {
         Ok(_) => {
             println!("{}: OK", label);
-            return;
+            return true;
         }
         Err(e) => e,
     };
@@ -1687,7 +1741,7 @@ fn check_mixrc(path: &str, label: &str) {
     let mut aliases: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     let mut classify_errors: Vec<(usize, String)> = Vec::new();
     let mut has_unambiguous_shell = false;
-    for (idx, raw) in source.lines().enumerate() {
+    for (idx, raw) in logical.lines().enumerate() {
         let line = raw.trim_end_matches('\r');
         if line.trim().is_empty() {
             continue;
@@ -1738,34 +1792,37 @@ fn check_mixrc(path: &str, label: &str) {
         for (line_no, msg) in classify_errors {
             eprintln!("  line {}: {}", line_no, msg);
         }
+        false
     } else if has_unambiguous_shell {
         println!("{}: OK (mixed shell+Mix)", label);
+        true
     } else {
         // No classify errors, but also no shell content the per-line
         // fallback would engage on — the runtime would propagate
         // `whole_file_err` here. Report it instead of falsely OK.
         eprintln!("{}: {}", label, whole_file_err);
+        false
     }
 }
 
-/// `mix check FILE`: syntax-check an arbitrary file
-fn cmd_check(filename: &str) {
-    match std::fs::read_to_string(filename) {
-        Ok(source) => {
-            let mut lexer = mix::lexer::Lexer::new(&source);
-            match lexer.tokenize() {
-                Ok(tokens) => {
-                    let mut parser = mix::parser::Parser::new(tokens, &source);
-                    match parser.parse_program() {
-                        Ok(_) => println!("OK: {}", filename),
-                        Err(e) => eprintln!("{}: {}", filename, e),
-                    }
-                }
-                Err(e) => eprintln!("{}: {}", filename, e),
-            }
-        }
-        Err(e) => eprintln!("{}: {}", filename, e),
+/// `mix check FILE...`: syntax-check one file; false if it can't be read or
+/// doesn't parse.
+fn cmd_check(filename: &str) -> bool {
+    let checked = std::fs::read_to_string(filename)
+        .map_err(|e| e.to_string())
+        .and_then(|source| {
+            let tokens = mix::lexer::Lexer::new(&source)
+                .tokenize()
+                .map_err(|e| e.to_string())?;
+            mix::parser::Parser::new(tokens, &source)
+                .parse_program()
+                .map_err(|e| e.to_string())
+        });
+    match checked {
+        Ok(_) => println!("OK: {filename}"),
+        Err(ref e) => eprintln!("{filename}: {e}"),
     }
+    checked.is_ok()
 }
 
 /// `mix diff LANG`: translation cheatsheet from another language to Mix
@@ -1905,14 +1962,14 @@ fn cmd_help_overview() {
     println!("  mix all          List vars, aliases, and functions");
     println!("  mix type NAME    Identify what NAME is (builtin, keyword, alias, etc.)");
     println!("  mix config       Show runtime configuration");
-    println!("  mix check FILE   Syntax-check a .mix file without executing");
+    println!("  mix check FILE…  Syntax-check .mix files without executing; exit 1 if one is bad");
     println!("  mix trace on|off Toggle statement tracing (handled in REPL)");
     println!("  time LINE        Time a command, pipeline, or Mix code (also: mix time LINE)");
     println!("  mix build        Disabled: use mix tools/ci.mix <stage> on CBC/CI");
     println!("  mix clean        Disabled: use the CBC build service");
     println!("  mix update       Disabled: use the CBC build service");
     println!("  mix test         Disabled: use mix tools/ci.mix test on CBC/CI");
-    println!("  mix self check   Syntax-check ~/.mixrc and std/prelude.mix");
+    println!("  mix self check   Syntax-check ~/.mixrc and the prelude; exit 1 if one is bad");
     println!("  mix history [P]  Show history (optionally filtered by pattern P)");
     println!("  mix reload       Re-execute ~/.mixrc");
     println!();

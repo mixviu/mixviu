@@ -18,6 +18,17 @@ generated: by tools/changelog_mirror.mix from libraries/mix/CHANGELOG.md; do not
   closed Bus lane is retired and idle waits park on native readiness; serve
   runtime transport-close behaviour is unchanged.
 
+- `mix check` exits 1 when a file doesn't parse or can't be read, and when it
+  gets no file. It printed the error and exited 0, so a hook or a script took
+  a broken file for a good one. It also checks every file it is given; only
+  the first was read. A warning about an old block ending no longer ends the
+  program when nobody reads its error output.
+
+- `mix self check` works without a source tree and exits 1 when `~/.mixrc` or
+  the prelude is bad. It looked for the prelude in a source tree, so on an
+  installed Mix it always printed an error, and exited 0. `mix config` names
+  the prelude that a new run takes; it showed a path that did not exist.
+
 ### Fixed
 
 - `data_parse` reads one number, quoted string, boolean or nil on its own, so
