@@ -3,18 +3,18 @@
 -- No sleeps: this also runs within the app-test five-second budget.
 $root = realpath(dirname(script_path()) .. "/../..")
 $src = read_file($root .. "/share/scenes/toast/behaviour.mix")
-for $marker in ["$FLASH_S = ", "\non refresh async", "fn disarm()", "\non toast.arm_end async", "fn press(", "\non toast.open async"]
+for $marker in ["$FLASH_S = ", "\non refresh async", "fn forget_shown(", "\non toast.arm_end async", "fn press(", "\non toast.open async"]
   if not contains($src, $marker) then
     raise("TOAST_GUARD", "missing behaviour marker: " .. json_encode($marker))
   end
 end
-$code = "$p = require(" .. json_encode($root .. "/share/scenes/lib/plain.mix") .. ")\n" .. "$FLASH_S = " .. before(after($src, "$FLASH_S = "), "\non refresh async")
-$code = $code .. "\nfn disarm()" .. before(after($src, "fn disarm()"), "\non toast.arm_end async")
+$code = "$m = require(" .. json_encode($root .. "/share/scenes/lib/models.mix") .. ")\n" .. "$FLASH_S = " .. before(after($src, "$FLASH_S = "), "\non refresh async")
+$code = $code .. "\nfn forget_shown(" .. before(after($src, "fn forget_shown("), "\non toast.arm_end async")
 $code = $code .. "\nfn press(" .. before(after($src, "fn press("), "\non toast.open async")
 $code = $code .. "\nfn notification_event(" .. before(after($src, "fn notification_event("), "\non \"topic.*\"")
-$code = $code .. "\nfn dismiss_toast()\n" .. before(after($src, "on toast.dismiss async\n"), "\nfn registry_changed(")
+$code = $code .. "\nfn dismiss_toast()\n" .. before(after($src, "on toast.dismiss async\n"), "\non props.changed")
 $code = replace(replace($code, "time()", "clock()"), "task_start(", "start_timer(")
-$setup = '$notifications = require(' .. json_encode($root .. "/share/scenes/lib/notify-cache.mix") .. ')
+$setup = '$notifications = merge(require(' .. json_encode($root .. "/share/scenes/lib/notify-cache.mix") .. '), {arm_notification_confirm: fn() = nil})
 $now = 100
 $calls = []
 $timers = []
@@ -53,8 +53,8 @@ fn publish_model($ctx, $m)
   return {ok: true}
 end
 $r = {ensure_ready: fn($ctx, $ready) = true, call: fn($to, $cmd, $body) = rpc($to, $cmd, $body), publish_model: fn($ctx, $m) = publish_model($ctx, $m),
-  event_args: fn($e) = $e.args, respond: fn($out) = $out, failure: fn($code, $msg) = {ok: false, code: $code}}
-fn arm_notification_confirm() end
+  event_args: fn($e) = $e.args, respond: fn($out) = $out, failure: fn($code, $msg) = {ok: false, code: $code},
+  schedule_refresh: fn($ctx) = nil}
 -- The stored card changed behind the scene: list it again.
 fn relist()
   $state.notify = $notifications.invalidate($state.notify)
@@ -67,7 +67,7 @@ fn answers() = filter($calls, fn($c) = $c.command == "notify.action")
 '
 $checks = '
 $text = "Click the bell: this card should sink into the top of the panel."
-$card = model_of({id: 5, summary: "<b>A &amp; B</b>", body: $text .. "\nNext paragraph."}, 0)
+$card = $m.toast({id: 5, summary: "<b>A &amp; B</b>", body: $text .. "\nNext paragraph."}, 0)
 check($card.summary == "A & B" and $card.body == $text .. "\nNext paragraph.", "the layout receives the same plain text as Notes")
 $state.ready = true
 $state.queued = true

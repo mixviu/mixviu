@@ -13,7 +13,6 @@ $r = require($LIB .. "/runtime.mix")
 $m = require($LIB .. "/models.mix")
 $a = require($LIB .. "/audio.mix")
 $view = require($LIB .. "/volume-view.mix")
-$n = require($LIB .. "/network.mix")
 $ctx = $r.scene_context("volume")
 $NODED = env("MIX_NODED_SERVICE", "noded")
 $gap_reads = {}
@@ -31,20 +30,6 @@ fn republish()
   if not $state.ready then return $r.failure("scene_not_ready", "Waiting for loader readiness") end
   $state.model = $view.model($state.snap, {selected: $state.selected, note: $state.note})
   return $r.publish_model($ctx, $state.model)
-end
-
-fn schedule()
-  $state.ready = $r.ensure_ready($ctx, $state.ready)
-  $state.sequence = $state.sequence + 1
-  if $state.ready and not $state.queued then
-    $state.queued = true
-    try
-      emit $ctx.citizen refresh
-    catch $message, $error
-      $state.queued = false
-      raise($error.code, $message, $error.details)
-    end
-  end
 end
 
 fn refresh()
@@ -96,9 +81,7 @@ fn retry_watch()
 end
 
 on refresh async
-  $state.queued = false
-  $out = $r.refresh_result(fn() = refresh())
-  if $event.headers.type == "request" then $r.respond($out) end
+  $r.handle_refresh($ctx, $event, fn() = refresh())
 end
 
 -- A closed batch from the live handle re-subscribes after the backoff; one
@@ -117,7 +100,7 @@ on audio.changed async
     if monotonic() - $state.started >= $state.retry then $state.retry = 5 end
     retry_watch()
   end
-  schedule()
+  $r.schedule_refresh($ctx)
 end
 
 on audio.retry async
@@ -129,7 +112,7 @@ on audio.retry async
     $state.retrying = false
   end
   start_watch()
-  schedule()
+  $r.schedule_refresh($ctx)
 end
 
 -- Opening the popup re-reads too, and clears the last error line.
@@ -137,7 +120,7 @@ fn set_open($open)
   if $open == nil then return end
   if $open and not $state.open then
     $state.note = ""
-    schedule()
+    $r.schedule_refresh($ctx)
   end
   $state.open = $open
 end
@@ -314,28 +297,14 @@ on volume.state
     input: $mod.has_in ? {name: $mod.inp.name, level: $mod.inp.level_text} : nil,
     streams: length($mod.streams)}))
 end
-fn loader_registered()
-  if $state.ready then return false end
-  $state.ready = $r.ready($ctx).ok
-  if not $state.ready then return false end
-  $state.open = $r.popup_snapshot($ctx) ?? $state.open
-  schedule()
-  return true
-end
 on props.changed
-  if $event.headers.topic == $NODED .. ".props.changed" and $r.event_args($event).path == "services.registered" then
-    loader_registered()
-  end
+  $r.popup_props_changed($ctx, $NODED, $event)
 end
 on bus.gap async
-  if $event.headers.topic == $NODED .. ".props.changed" then $r.mark_gap("ready")
-  elif $event.headers.topic == $r.scenes_topic($ctx) then $r.mark_gap("popup") end
+  $r.popup_gap_mark($ctx, $NODED, $event)
 end
 on bus.gap
-  $pending = $r.take_gaps()
-  -- loader_registered already reads the popup if the handshake succeeds.
-  $opened = $pending.ready and loader_registered()
-  if $pending.popup and not $opened then set_open($r.popup_snapshot($ctx)) end
+  $r.popup_gap_recover($ctx, fn($open) = set_open($open))
 end
 on bus.connected
   if len(keys($event.headers)) != 0 then return end
@@ -343,7 +312,7 @@ on bus.connected
   $ready = $r.ready($ctx)
   $state.ready = $ready.ok
   $state.open = $r.popup_snapshot($ctx) ?? $state.open
-  schedule()
+  $r.schedule_refresh($ctx)
 end
 subscribe($NODED .. ".props.changed")
 subscribe($r.scenes_topic($ctx))
@@ -351,4 +320,4 @@ $ready = $r.ready($ctx)
 -- A failed startup handshake waits for the next registration/connection event.
 $state.ready = $ready.ok
 start_watch()
-if $state.ready then schedule() end
+if $state.ready then $r.schedule_refresh($ctx) end

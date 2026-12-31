@@ -2,8 +2,8 @@
 -- Run the shipped card policy with a controlled clock and RPC spies.
 $root = realpath(dirname(script_path()) .. "/../..")
 $src = read_file($root .. "/share/scenes/notes/behaviour.mix")
-$code = "fn disarm()" .. before(after($src, "fn disarm()"), "\non notes.arm_end async")
-$code = $code .. "\nfn read_notifications()" .. before(after($src, "fn read_notifications()"), "\non refresh async")
+$code = "fn find_note(" .. before(after($src, "fn find_note("), "\non notes.arm_end async")
+$code = $code .. "\nfn refresh()" .. before(after($src, "fn refresh()"), "\non refresh async")
 $code = $code .. "\nfn feature_event($event)\n" .. replace(before(after($src, "\non notes.feature\n"), "\non notes.close\n"), "reply(", "answer(")
 $code = replace(replace($code, "time()", "clock()"), "task_start(", "start_timer(")
 $setup = '
@@ -37,7 +37,7 @@ fn publish_model($ctx, $model)
   $spy.model = $model
   return {ok: true}
 end
-$r = {event_args: fn($event) = $event.args, call: fn($to, $c, $b) = rpc($to, $c, $b), failure: fn($c, $m) = {ok: false, code: $c}, ensure_ready: fn($ctx, $ready) = true, publish_model: fn($ctx, $model) = publish_model($ctx, $model)}
+$r = {event_args: fn($event) = $event.args, call: fn($to, $c, $b) = rpc($to, $c, $b), failure: fn($c, $m) = {ok: false, code: $c}, ensure_ready: fn($ctx, $ready) = true, publish_model: fn($ctx, $model) = publish_model($ctx, $model), schedule_refresh: fn($ctx) = schedule()}
 '
 $setup = $setup .. '$notifications = require("' .. $root .. '/share/scenes/lib/notify-cache.mix")
 fn relist() $state.notify = $notifications.invalidate($state.notify) end

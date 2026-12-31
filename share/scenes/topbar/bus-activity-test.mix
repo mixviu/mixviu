@@ -111,7 +111,7 @@ print(json_encode($pairs))
   $update = "fn read_setting()" .. before(after($source, "fn read_setting()"), "on apps.changed")
   $update = replace_must($update, "on topbar.update async", 'fn update($event)')
   $update = replace_must($update, 'task_start("topbar.update", "{}")', "$state.tasks = $state.tasks + 1")
-  $minute = "fn minute()" .. before(after($source, "sleep($p.seconds_to_next_minute(time()))"), "    end\n  finally") .. "end\n"
+  $minute = "fn minute()" .. before(after($source, "fn clock_tick()"), "\n-- One in-process task") .. "\n"
   $change = "fn changed()" .. before(after($source, 'on "settingsd.desktop.keys.default.time"'), "on restart async")
   $scenes = 'fn scenes($event)' .. before(after($source, "on scenes.changed"), "on props.changed")
   $arrival = "fn apps_here()" .. before(after($source, "fn apps_here()"), "fn retry_clicks()")
@@ -124,7 +124,7 @@ $POPUPS = {launcher:"launcher",calendar:"calendar"}
 $real = require($1 .. "/../lib/runtime.mix")
 $state = {ready:true, themed:{miss:true}, pushes:0, clock:$real.CLOCK, tasks:0, reads:0, syncs:0,
   gap:false, reading:0, event_reads:0, icon_owed:0, inventory_owed:0, updating:false, setting_due:false, draw_due:false, inventory_due:false}
-$r = {event_args:$real.event_args, arrived:$real.arrived, clock_event:$real.clock_event, clock_minute:$real.clock_minute,
+$r = {event_args:$real.event_args, arrived:$real.arrived, event_gap:$real.event_gap, clock_event:$real.clock_event, clock_minute:$real.clock_minute,
   read_clock:fn($c,$again=false) = answer_clock($c,$again), popup_open:$real.popup_open, popup_inventory:fn($c,$names) = snapshot()}
 fn answer_clock($clock,$again)
   $state.reads = $state.reads + 1
@@ -311,7 +311,7 @@ if $state.syncs != 5 then raise("TEST","an answered inventory is not asked again
   $out = run_argv([env("MIX_TEST_MIX_EXE", "mix"), $probe, $dir], {timeout:4})
   if not $out.ok then raise("TEST", $out.stderr) end
   -- The shipped launch and icon code, with apps absent, back, slow and refusing.
-  $icons = "fn apps_icon(" .. before(after($source, "fn apps_icon("), "fn button(")
+  $icons = "fn launcher_themed()" .. before(after($source, "fn launcher_themed()"), "fn button(")
   $launch = "fn launch(" .. before(after($source, "fn launch("), "fn read_bus_activity()")
   $launch = replace_must($launch, 'task_start("launch.waiting", json_encode({key: $key}))', '$state.tasks = $state.tasks + 1')
   $waiting = "fn waiting_one($event)\n" .. before(after($source, "on launch.waiting async\n"), "\nfn read_setting()")
@@ -348,7 +348,9 @@ fn answer($c, $a)
   if $bus.reply == nil then return {ok:true, rc:0, value:{path:$bus.path}} end
   return {ok:false, rc:21, value:{error_code:"upstream_refused", context:{rc:$bus.rc, reply:$bus.reply}}}
 end
-$r = {call:fn($t,$c,$a) = answer($c,$a), event_args:fn($e) = $e.args}
+$real = require(' .. json_encode($dir .. "/../lib/runtime.mix") .. ')
+$r = {call:fn($t,$c,$a) = answer($c,$a), event_args:fn($e) = $e.args,
+  apps_icon:fn($s,$n,$sz,$t="") = $real.apps_icon($s,$n,$sz,$t,fn($to,$c,$a) = answer($c,$a))}
 fn waiting($event)
   for $key in keys($state.waiting) waiting_one(merge($event, {args:{key:$key}})) end
 end
@@ -497,7 +499,8 @@ $seen = {n:0}
 $HOST = "shell"
 $ctx = {}
 $loader = {panel_transient:fn($e) = false}
-$r = {event_args:fn($e) = $e.args, ready:fn($c) = {ok:true}, popup_snapshot:fn($c) = nil}
+$real = require(' .. json_encode($dir .. "/../lib/runtime.mix") .. ')
+$r = {event_args:fn($e) = $e.args, event_gap:fn($e) = $real.event_gap($e), ready:fn($c) = {ok:true}, popup_snapshot:fn($c) = nil, schedule_refresh:fn($c,$rd=nil) = schedule()}
 fn refresh_services($s,$all)
   $seen.n = $seen.n + 1
   return $s
