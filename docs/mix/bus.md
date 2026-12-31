@@ -73,8 +73,9 @@ Local native events (`fs.changed`, `proc.exited`, `bus.connected`,
 `bus.disconnected`) share the same handler dispatch and `$event.args` conversion
 as incoming Bus events. Structured
 event bodies are parsed even in a library build without the optional JSON
-*builtin* feature. This introduces no new transport or local-only command gate;
-the citizen's public commands retain their existing local/mesh routing.
+*builtin* feature. Most native names are
+[refused when they come over the Bus](#serve-mode--mix-as-a-daemon-citizen); the citizen's public
+commands retain their existing local/mesh routing.
 
 ## The model in one paragraph
 
@@ -894,13 +895,14 @@ handover). A wire-delivered `lifecycle.commit` is refused with `rc 10`
 before any author handler and is filtered from `HELP`: an external caller
 cannot run a loader's commit behaviour ahead of or behind the real commit.
 
-**The events of a process are its own.** `timer.tick`, `fs.changed`,
+**No Bus message can stand in for a native event.** Nine names belong to the
+timers, watches and children of the process itself: `timer.tick`, `fs.changed`,
 `proc.exited`, `proc.line`, `proc.overflow`, `proc.watch_exited`,
-`net.changed`, `uevent.received` and `audio.changed` come only from the
-timers, watches and children of the process itself. A Bus message with one of
-these names never reaches a handler: a request gets `UNKNOWN_COMMAND` (`rc
-10`), an event is dropped, and `HELP` does not list them. Give a topic or
-command of your own another name.
+`net.changed`, `uevent.received` and `audio.changed`. A script or a citizen
+refuses a Bus message with one of them before any handler: a request gets
+`UNKNOWN_COMMAND` (`rc 10`), an event is dropped, and `HELP` does not list
+them. A [drop marker](#lost-records-on-busgap) still reaches `on bus.gap`. Give
+a topic or command of your own another name.
 
 A live citizen answers the standard commands like any Rust daemon (captured
 before `RELOAD` was added to the list and `read_only` to every descriptor):
