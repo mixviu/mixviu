@@ -264,9 +264,10 @@ pub fn classify_input_fns(
             // plain arguments, alone or before a `|` — or followed by a
             // `--option`, whatever follows, the Mix reading being a comment
             // — the shell's command-not-found (name on stderr, exit 127,
-            // nothing on stdout) must win.
+            // nothing on stdout) must win. Check that bareword exception
+            // against the original so `zqxbare # comment` stays Mix.
             if is_command_like_semicolon_list(shell_work, first_word)
-                || is_unfound_bareword_command(shell_work, functions)
+                || is_unfound_bareword_command(work, functions)
             {
                 InputKind::ExternalCommand(command.into_owned())
             } else {
