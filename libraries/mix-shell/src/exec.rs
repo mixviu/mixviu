@@ -743,19 +743,17 @@ fn refuse_programs_in_mix(source: Option<&str>, items: &[(Connector, &str)]) -> 
 }
 
 /// Whether a program line means the same to `sh` as it does here, but for a
-/// `$`: plain words and pipes. A quote moves the split at a pipe, and a
-/// wildcard finds hidden files here. `exec` and the options of `echo` differ.
+/// `$`: one program with plain words. A wildcard finds hidden files here, a
+/// pipe stops when one of its programs is missing, and `sh` has its own
+/// `printf` and its own options of `echo`.
 fn reads_the_same_in_sh(program: &str) -> bool {
-    let known = |c: char| c.is_alphanumeric() || " -_./=:,@+%|$".contains(c);
-    let words: Vec<&str> = program
-        .split([' ', '|'])
-        .filter(|word| !word.is_empty())
-        .collect();
+    let known = |c: char| c.is_alphanumeric() || " -_./=:,@+%$".contains(c);
     program.chars().all(known)
-        && !words.contains(&"exec")
-        && !words
-            .windows(2)
-            .any(|pair| pair[0].ends_with("echo") && pair[1].starts_with('-'))
+        && match head_word(program) {
+            "printf" => false,
+            "echo" => !program.contains(" -"),
+            _ => true,
+        }
 }
 
 fn has_mix_statement_head(piece: &str) -> bool {
@@ -2825,9 +2823,9 @@ mod refusal_tests {
                 "`sh 'echo hi'`",
             ),
             (
-                "echo hi | sort; echo é; if 1 == 1 then; print(1); end; echo b",
-                "`echo hi | sort`",
-                "`sh 'echo hi | sort'`, and the same for 2 more",
+                "echo hi; echo é; if 1 == 1 then; print(1); end; echo b",
+                "`echo hi`",
+                "`sh 'echo hi'`, and the same for 2 more",
             ),
             (
                 "sh 'true'; ls -l; echo hi; if 1 == 1 then print(1) end",
@@ -2860,7 +2858,7 @@ mod refusal_tests {
         for source in [
             "for $x in [1, 2]; echo $x; end",
             "for $x in [1, 2]; ls; echo $x; end",
-            "for $n in [1, 2]; echo n=$n | sort; end",
+            "for $n in [1, 2]; echo n=$n; end",
         ] {
             let refusal = command_refusal(source);
             assert!(
@@ -2920,14 +2918,13 @@ mod refusal_tests {
             "ls > out; if 1 == 1 then print(1) end",
             "echo hi; ls 'a b'; if 1 == 1 then print(1) end",
             "echo \"it's\" | cat; if 1 == 1 then print(1) end",
-            "echo hi | ex''ec cat; if 1 == 1 then print(1) end",
             "ls *.txt; if 1 == 1 then print(1) end",
             "ls a?; if 1 == 1 then print(1) end",
             "echo -e hi; if 1 == 1 then print(1) end",
             "echo  -e hi; if 1 == 1 then print(1) end",
             "echo \"-e\" hi; if 1 == 1 then print(1) end",
-            "echo hi | exec cat; if 1 == 1 then print(1) end",
-            "echo hi | \"exec\" cat; if 1 == 1 then print(1) end",
+            "printf %q a; if 1 == 1 then print(1) end",
+            "echo hi | cat; if 1 == 1 then print(1) end",
             "ls ~root; if 1 == 1 then print(1) end",
             // A program that its first word doesn't show.
             "echo hi; ls|sort; if 1 == 1 then print(1) end",
