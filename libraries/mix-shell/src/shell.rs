@@ -1159,12 +1159,9 @@ mod prop_tests {
                 "{line:?} was a shell list before Mix gained `;`"
             );
         }
-        // Do not broaden the guard to other control operators: these are
-        // pre-existing Mix string-expression no-ops and stay byte-compatible.
-        assert!(matches!(
-            classify_input("zqxfoo && zqxbar", &HashMap::new()),
-            InputKind::MixCode(_)
-        ));
+        // This guard reads `;` only. A missing name before `&&` or `||` is
+        // `is_unfound_bareword_command`'s, with its narrower head.
+        assert!(!is_command_like_semicolon_list("zqxfoo && zqxbar", "zqxfoo"));
     }
 
     #[test]
@@ -1634,6 +1631,15 @@ mod unfound_bareword_tests {
             "zqxbare | head -1 | wc -l",
             "zqxbare \"a b\"",
             "zqxbare 'a b' c",
+            "zqxfoo && zqxbar",
+            "zqxbare && print(1)",
+            "zqxbare&&print(1)",
+            "zqxbare || print(1)",
+            "zqxbare||print(1)",
+            "zqxbare -x && print(1)",
+            "zqxbare \"a && b\" || print(1)",
+            "zqxbare && print(1) || print(2)",
+            "zqxbare && print(1) # note",
         ] {
             assert_external(line);
         }
@@ -1652,7 +1658,12 @@ mod unfound_bareword_tests {
             "1 - 2",
             "foo(1)",
             "foo.bar",
-            "zqxfoo && zqxbar",
+            "foo.bar && print(1)",
+            "foo(1) && print(1)",
+            "upper && print(1)",
+            "nil || print(1)",
+            "\"quoted\" && print(1)",
+            "zqxbare -- some && words",
             "$x = 1",
             "print(1)",
             "'quoted'",
@@ -1683,6 +1694,10 @@ mod unfound_bareword_tests {
         ));
         assert!(matches!(
             classify_input_fns("zqxfn | head", &HashMap::new(), &f),
+            InputKind::MixCode(_)
+        ));
+        assert!(matches!(
+            classify_input_fns("zqxfn && print(1)", &HashMap::new(), &f),
             InputKind::MixCode(_)
         ));
         assert!(!matches!(
