@@ -1048,7 +1048,8 @@ pub(crate) fn default_provenance(
             }
             _ => None,
         };
-        for token in filled.keys().filter(|token| !tokens.contains_key(*token)) {
+        let authored: BTreeSet<_> = tokens.keys().map(|k| crate::size_names::canonical(k)).collect();
+        for token in filled.keys().filter(|token| !authored.contains(token.as_str())) {
             if let Some((_, version)) =
                 table.token(token, name, base, default_scheme(&family, name))
             {
@@ -1329,7 +1330,14 @@ mod tests {
             panic!("custom style compiles");
         };
         let dictionary = compiled.candidate.dictionary();
-        assert_eq!(dictionary.style.unwrap().text_subheading, 16.0);
+        let style = dictionary.style.unwrap();
+        assert_eq!(style.text_subheading, 16.0);
+        // These four values were supplied under their former names.
+        assert_eq!((style.row, style.control), (24., 30.));
+        assert_eq!((style.pane_header, style.pane_footer), (42., 30.));
+        for token in ["row", "control", "pane_header", "pane_footer"] {
+            assert!(!origins.contains_key(&format!("{PATH}.styles.custom.{token}")));
+        }
         for token in [
             "space_snug",
             "space_roomy",
@@ -1343,13 +1351,9 @@ mod tests {
             "icon_small",
             "icon_medium",
             "icon_large",
-            "row",
             "row_tall",
             "row_double",
-            "control",
             "control_small",
-            "pane_header",
-            "pane_footer",
             "pane_inset",
         ] {
             let path = format!("{PATH}.styles.custom.{token}");

@@ -407,7 +407,7 @@ impl Dialog {
                 }
                 // The title spans the measured body, including a resized chooser.
                 let title_font =
-                    crate::fonts::bound(ctx, crate::fonts::heading(tokens.text_title as f32));
+                    crate::fonts::bound(ctx, crate::fonts::heading(chrome.metrics.title_size));
                 // The installed token already includes accessibility and interface scaling.
                 let line_height = ui.fonts_mut(|fonts| fonts.row_height(&title_font));
                 let title_height = (tokens.row as f32).max(line_height + f32::from(pad));
@@ -427,7 +427,7 @@ impl Dialog {
                     (ctx.content_rect().size() - egui::vec2(edge, vertical + edge)).max(Vec2::ZERO);
                 let body = |ui: &mut Ui| {
                     let mut font = egui::TextStyle::Body.resolve(ui.style());
-                    font.size = tokens.text_small as f32;
+                    font.size = tokens.text_small as f32 * chrome.text_scale;
                     ui.style_mut()
                         .text_styles
                         .insert(egui::TextStyle::Body, font);

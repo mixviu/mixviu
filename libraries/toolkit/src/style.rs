@@ -459,17 +459,16 @@ mod tests {
                     ..Default::default()
                 })
                 .unwrap();
-            let a = crate::chrome::Chrome::for_theme(&base).style;
-            let b = crate::chrome::Chrome::for_theme(&sized).style;
-            let ratio = f64::from(sized.interface_size_scale());
-            for (before, after) in [
-                (a.body_size, b.body_size),
-                (a.text_small, b.text_small),
-                (a.text_heading, b.text_heading),
-                (a.text_title, b.text_title),
-            ] {
-                assert!((after - before * ratio).abs() < 0.001);
-            }
+            let first = crate::chrome::Chrome::for_theme(&base);
+            let second = crate::chrome::Chrome::for_theme(&sized);
+            let ratio = sized.interface_size_scale();
+            assert!((second.metrics.title_size - first.metrics.title_size * ratio).abs() < 0.001);
+            let (a, b) = (&first.style, &second.style);
+            assert!((b.body_size - a.body_size * f64::from(ratio)).abs() < 0.001);
+            // Scene text steps stay authored until their own layout pass.
+            assert_eq!(a.text_small, b.text_small);
+            assert_eq!(a.text_heading, b.text_heading);
+            assert_eq!(a.text_title, b.text_title);
             assert_eq!(a.mono_size, b.mono_size);
             assert_eq!(a.tool_bar, b.tool_bar);
             assert_eq!(a.row, b.row);

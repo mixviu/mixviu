@@ -244,7 +244,7 @@ fn bindings_and_cached_list_instances_resolve_after_evaluation() {
     );
     assert_eq!(
         resolved.nodes["root"].ports["row_height"],
-        json!(defaults().0["field_height"])
+        json!(defaults().0["control"])
     );
     let node = lists
         .get_mut("root")
@@ -270,7 +270,7 @@ fn bindings_and_cached_list_instances_resolve_after_evaluation() {
 }
 
 #[test]
-fn shipped_scene_length_ports_keep_their_previous_values() {
+fn shipped_scene_length_ports_use_the_shared_defaults() {
     // Pin existing aliases and the new collection lengths. Numeric lengths
     // pass through unchanged.
     fn before(value: &Value, style: &ResolvedStyle) -> Value {
@@ -329,9 +329,9 @@ fn shipped_scene_length_ports_keep_their_previous_values() {
             Some("design.panel_card_gap") => json!(6.0),
             Some("design.panel_section_gap") => json!(10.0),
             Some("design.panel_inline_gap") => json!(8.0),
-            Some("design.panel_action_size") => json!(28.0),
-            Some("design.panel_action_radius") => json!(6.0),
-            Some("design.notification_radius") => json!(4.0),
+            Some("design.panel_action_size") => json!(32.0),
+            Some("design.panel_action_radius") => json!(5.0),
+            Some("design.notification_radius") => json!(5.0),
             Some("design.notification_summary_height") => json!(20.0),
             Some("design.notes_header_height") => json!(style.row.round()),
             Some("design.notification_line_height") => json!(18.0),
@@ -342,12 +342,12 @@ fn shipped_scene_length_ports_keep_their_previous_values() {
             Some("design.menu_row_height") => json!(style.row),
             Some("design.menu_radius") => json!(f64::from(style.control_radius)),
             Some("design.menu_row_padding_x") => json!(style.space_md),
-            Some("design.collection_row") => json!(24.0),
-            Some("design.collection_padding") => json!(10.0),
-            Some("design.collection_gap") => json!(4.0),
-            Some("design.collection_radius") => json!(6.0),
-            Some("design.collection_text") => json!(12.0),
-            Some("design.collection_caption") => json!(10.5),
+            Some("design.collection_row") => json!(30.0),
+            Some("design.collection_padding") => json!(8.0),
+            Some("design.collection_gap") => json!(6.0),
+            Some("design.collection_radius") => json!(5.0),
+            Some("design.collection_text") => json!(13.0),
+            Some("design.collection_caption") => json!(11.5),
             _ => {
                 assert!(
                     !value.as_str().is_some_and(|s| s.starts_with("design.")),

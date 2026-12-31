@@ -785,7 +785,8 @@ impl Link {
     }
 
     fn layout(ui: &Ui, label: &str, pane: bool) -> (Arc<egui::Galley>, Vec2, f32, f32) {
-        let style = &Chrome::of(ui.ctx()).style;
+        let chrome = Chrome::of(ui.ctx());
+        let style = &chrome.style;
         let (icon, gap, height) = if pane {
             (
                 style.icon_small,
@@ -799,7 +800,7 @@ impl Link {
                 ui.spacing().interact_size.y,
             )
         };
-        let font = egui::FontId::proportional(style.text_title as f32);
+        let font = egui::FontId::proportional(chrome.metrics.title_size);
         let galley = ui
             .painter()
             .layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);

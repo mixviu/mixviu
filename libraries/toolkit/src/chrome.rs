@@ -455,6 +455,8 @@ pub struct Chrome {
     pub high_contrast: bool,
     /// Interface font ratio; at 1.0 controls retain their authored geometry.
     pub interface_size_scale: f32,
+    /// Combined accessibility and interface scale for authored text steps.
+    pub text_scale: f32,
     /// The forms the chrome takes (the theme's style).
     pub style: std::sync::Arc<ResolvedStyle>,
     pub palette: Palette,
@@ -508,20 +510,17 @@ impl Chrome {
     }
 
     pub(crate) fn for_roles(theme: &Theme) -> Self {
-        let mut style = theme.style();
-        // The shared text steps stay authored for scenes. Scale the native
-        // faces here. List, button and tooltip fonts scale at layout time.
-        let scale = theme.ui().text_scale * f64::from(theme.interface_size_scale());
-        style.text_small *= scale;
-        style.text_heading *= scale;
-        style.text_title *= scale;
+        let style = theme.style();
+        let text_scale = theme.ui().text_scale as f32 * theme.interface_size_scale();
         let roles = crate::style::roles(theme);
         let palette = Palette::from_roles(&roles);
-        let metrics = Metrics::of(&style);
+        let mut metrics = Metrics::of(&style);
+        metrics.title_size *= text_scale;
         Self {
             mode: theme.mode(),
             high_contrast: theme.contrast() == design::Contrast::High,
             interface_size_scale: theme.interface_size_scale(),
+            text_scale,
             style: std::sync::Arc::new(style),
             palette,
             metrics,
@@ -568,6 +567,7 @@ impl Chrome {
                 },
                 high_contrast: false,
                 interface_size_scale: 1.0,
+                text_scale: 1.0,
                 style: tokens.clone(),
                 palette: Palette::from_visuals(&style.visuals),
                 metrics: Metrics::from_egui(&style, tokens),
@@ -642,7 +642,7 @@ pub fn style(theme: &Theme) -> Style {
     let proportional = |size: f32| FontId::new(size, FontFamily::Proportional);
     style
         .text_styles
-        .insert(TextStyle::Small, proportional(tokens.text_small as f32));
+        .insert(TextStyle::Small, proportional(tokens.text_small as f32 * chrome.text_scale));
     style
         .text_styles
         .insert(TextStyle::Body, proportional(body));
@@ -651,7 +651,7 @@ pub fn style(theme: &Theme) -> Style {
         .insert(TextStyle::Button, proportional(body));
     style.text_styles.insert(
         TextStyle::Heading,
-        crate::fonts::heading(tokens.text_heading as f32),
+        crate::fonts::heading(tokens.text_heading as f32 * chrome.text_scale),
     );
     style.text_styles.insert(
         TextStyle::Monospace,

@@ -2370,7 +2370,7 @@ impl Widgets {
                     );
                     let font = toolkit::fonts::bound(
                         ui.ctx(),
-                        toolkit::fonts::medium(chrome.style.text_title as f32),
+                        toolkit::fonts::medium(chrome.metrics.title_size),
                     );
                     let galley = ui.painter().layout_no_wrap(
                         value.as_str().unwrap_or_default().into(),

@@ -107,6 +107,30 @@ fn scenes(scales: &[f32], mut check: impl FnMut(&str, f32, &SceneUi, egui::FullO
 }
 
 #[test]
+fn a_scene_button_paints_the_tuned_height_and_label() {
+    let mut snapshot = crate::appearance::snapshot_of(settings::Desktop::default());
+    snapshot.values.insert("tune.style.control".into(), json!(42));
+    snapshot.values.insert("tune.style.text_label".into(), json!(15));
+    let look = Arc::new(crate::appearance::build(&snapshot).unwrap());
+    let source = "---\nscene: 1\nname: size\ncitizen: test\n---\n```mix\nroot: {widget: column, children: [save]}\nsave: {widget: button, label: Save}\n```\n";
+    let mut scene = SceneUi::with_look(content(source, None, false), look);
+    let ctx = egui::Context::default();
+    scene.setup(&ctx);
+    let mut output = ctx.run_ui(Default::default(), |ui| scene.show(ui, &mut Vec::new()));
+    output.textures_delta.clear();
+    let rect = scene.layout().nodes["save"];
+    assert_eq!(rect.height(), 42.);
+    assert!(output.shapes.iter().any(|shape| {
+        matches!(&shape.shape, egui::Shape::Rect(r) if r.rect == rect && r.fill != egui::Color32::TRANSPARENT)
+    }));
+    assert!(output.shapes.iter().any(|shape| {
+        matches!(&shape.shape, egui::Shape::Text(t) if t.galley.job.text == "Save"
+            && t.galley.job.sections[0].format.font_id.size == 15.
+            && rect.contains(t.pos + t.galley.size() * 0.5))
+    }));
+}
+
+#[test]
 fn shell_button_default_geometry() {
     use sha2::{Digest, Sha256};
     let mut moved = Vec::new();
