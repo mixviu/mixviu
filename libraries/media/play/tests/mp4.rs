@@ -463,7 +463,7 @@ fn mp4_aac_sound_and_picture_agree_at_open_and_after_seek() {
 
     for (rate, channels) in [(48_000u32, 2usize), (44_100u32, 1usize)] {
         let bytes = build_mp4(BuildOpts {
-            frames: 45,
+            frames: 75,
             keyint: 15,
             bframes: 2,
             audio: Some((rate, channels)),
@@ -491,9 +491,10 @@ fn mp4_aac_sound_and_picture_agree_at_open_and_after_seek() {
         // At open (0 ms): first picture is 0 ns.
         assert_eq!(player.pictures_mut().frames[0].0, 0);
 
-        // Advance the sound clock 500 ms in 25 ms steps: picture time must agree within 1 frame.
+        // Advance the sound clock 2 s in 25 ms steps: picture time must agree within 1 frame.
+        // Long enough that 44.1 kHz taken for 48 kHz is about five pictures out.
         let mut now = 0u64;
-        for step in 0..=20u64 {
+        for step in 0..=80u64 {
             now = step * 25 * MS;
             {
                 let mut r = shared.lock().unwrap();
@@ -507,8 +508,8 @@ fn mp4_aac_sound_and_picture_agree_at_open_and_after_seek() {
         }
         let pic_after_open = player.pictures_mut().frames.last().unwrap().0;
         assert!(
-            pic_after_open.abs_diff(500 * MS) <= 34 * MS,
-            "rate={rate}: picture {pic_after_open} ns drifted from 500 ms sound clock"
+            pic_after_open.abs_diff(2000 * MS) <= 34 * MS,
+            "rate={rate}: picture {pic_after_open} ns drifted from 2000 ms sound clock"
         );
 
         // Seek to 500 ms, then advance the new sound epoch by 500 ms -> picture near 1000 ms.
