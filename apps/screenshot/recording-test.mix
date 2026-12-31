@@ -260,6 +260,10 @@ check($op.request($told,{op:"quit"}).close_after,"a compositor that is gone does
 check(not enabled($s,"record.stop"),"without a session there is nothing to stop")
 $s.take.session="ours"
 check(enabled($s,"record.stop") and $op.record_stop($s).job=="record-stop","with a session Stop is there")
+$failed=complete($op.record_stop($s),{rc:10,error_code:"RECORD_STOP_FAILED",message:"no answer"})
+check($failed.record_phase=="checking" and enabled($failed,"record.retry"),"a stop without an answer leaves it unsure")
+$failed=$op.request($failed,{op:"quit"})
+check(not $failed.quitting and $op.request($failed,{op:"quit"}).close_after,"and the window can still close")
 $record.cleanup($root.."/raw",$s.take)
 $s=lost(true)
 check($s.record_phase=="checking" and not $s.quitting and not $s.record_close and contains($s.status,"Close again"),"closing meanwhile tells first")

@@ -54,7 +54,10 @@ fn recording_completed($s,$d)
         $s=$op.record_video($s)
       end
     else
-      $s.record_phase="recording";$s.status="Could not stop the recording. "..($out.message ?? "Try Stop again.")
+      -- A stop that was only a try goes back to not knowing, or the window could never close.
+      $s.record_phase=if $s.record_unsure ?? false then "checking" else "recording" end
+      $s.status="Could not stop the recording. "..($out.message ?? "Try Stop again.")
+      if $s.record_phase=="checking" and $s.record_close then return $op.raise_window($op.warn_close($s)) end
     end
   elif $ok then
     $s=$op.forget_recording($s)

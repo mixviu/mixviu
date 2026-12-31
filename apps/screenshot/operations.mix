@@ -114,6 +114,7 @@ fn record_start($s,$r,$hold)
 end
 fn record_stop($s)
   if not $registry.can_stop($s) then raise("NO_RECORDING","There is no active recording to stop") end
+  $s.record_unsure=$s.record_phase=="checking"
   $s.record_phase="stopping";$s.status="Stopping recording…"
   return work($s,{op:"record-stop",take:$s.take},false)
 end
@@ -211,7 +212,7 @@ fn recover_recording($s,$boot)
         if $s.take.session!=$seen.session then
           -- The other recording may have ended in between, and this start begun a new one.
           $answer=recording_status($s,$s.take.session)
-          if $answer.rc<0 then return unsure($s) end
+          if $answer.rc!=0 then return unsure($s) end
           $known=$answer.rc==0;$seen=$answer.body
         end
       end
