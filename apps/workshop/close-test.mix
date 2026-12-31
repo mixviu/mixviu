@@ -14,11 +14,17 @@ for $where in ["queue","jobs"]
   for $task in [{owner:"mesh",op:"mesh.nodes"},{owner:"mesh",op:"mesh.ping"},{owner:"mesh",op:"observe"},{owner:"macros",op:"catalogues",native_only:false},{owner:"macros",op:"macros.open",native_only:false}]
     $s=with_task($where,$task)
     check($m.busy($s) and not $m.unfinished($s),$task.op.." in "..$where.." keeps no window open")
+    $task.reply=7
+    check($m.unfinished(with_task($where,$task)),$task.op.." in "..$where.." is answered when a program asked for it")
   end
   for $op in ["macros.run","macros.put","macros.new","macros.move","macros.copy","macros.remove"]
-    check($m.unfinished(with_task($where,{owner:"macros",op:$op,native_only:false})),$op.." in "..$where.." is finished before the window goes")
+    for $native in [false,true]
+      check($m.unfinished(with_task($where,{owner:"macros",op:$op,native_only:$native})),$op.." in "..$where.." is finished before the window goes")
+    end
   end
 end
+$s=$m.initial();$s.discovery={deadline:4,reply:7}
+check($m.unfinished($s),"workshop.refresh is answered before the window goes")
 $s=$m.initial();$s.call={service:"example"}
 check($m.unfinished($s),"a call is answered before the window goes")
 $s=$m.initial();$s.activations=[1]
