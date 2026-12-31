@@ -76,6 +76,8 @@ pub struct Player<R, S, P> {
     sound_enabled: bool,
     held: Option<Picture>,
     shown: Option<Arc<DecodedFrame>>,
+    /// The held picture found every slot in use and still has to be shown.
+    owed: bool,
     roll: Option<Roll>,
     forward: u32,
     dropped: u64,
@@ -138,6 +140,7 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
             sound_enabled,
             held: None,
             shown: None,
+            owed: false,
             roll: None,
             forward: 0,
             dropped: 0,
@@ -214,6 +217,13 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
             return Ok(());
         }
         self.freeze(now)?;
+        if self.phase == Phase::Playing {
+            // A picture may have come due since the last tick.
+            let at = self.clock.position(now);
+            if let Some(picture) = self.video.pending.take_if(|next| due(next.pts, at)) {
+                self.show(picture)?;
+            }
+        }
         self.forward = 0;
         self.stalled = false;
         if self.phase != Phase::Ended {
@@ -316,6 +326,14 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
     pub fn tick(&mut self, now: u64) -> Result<()> {
         if self.fault {
             return Ok(());
+        }
+        if self.owed
+            && let Some(held) = self.held.clone()
+            && self.pictures.present(held.pts, &held.pixels)?
+        {
+            self.shown = Some(held.pixels);
+            self.owed = false;
+            self.dropped -= 1;
         }
         if let Some(roll) = self.roll.take() {
             return self.roll_tick(now, roll);
@@ -510,6 +528,7 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
             let pts = picture.pts;
             self.show(picture)?;
             self.clock.place(now, pts, false);
+            self.publish_position(now);
         } else if self.video.eof.is_some() {
             self.forward = 0;
         }
@@ -521,12 +540,14 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
     }
 
     fn show(&mut self, picture: Picture) -> Result<()> {
+        self.owed = false;
         if self.shown.as_ref().is_none_or(|last| {
             !Arc::ptr_eq(last, &picture.pixels) && !same_picture(last, &picture.pixels)
         }) {
             if self.pictures.present(picture.pts, &picture.pixels)? {
                 self.shown = Some(picture.pixels.clone());
             } else {
+                self.owed = true;
                 self.dropped += 1;
             }
         }
@@ -584,6 +605,7 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
             Change::Returned => {
                 let at = self.clock.position(now);
                 self.clock.pause(now);
+                self.publish_position(now);
                 return self.prepare_sound(now, at, false);
             }
             Change::None => {}
