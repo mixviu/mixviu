@@ -36,6 +36,11 @@ generated: by tools/changelog_mirror.mix from libraries/mix/CHANGELOG.md; do not
   same parser; check and lint agree with execution. Quoted and variable
   commands keep their meaning.
 
+- A line that holds a program and a Mix block, such as
+  `git status; if $n > 0 then … end`, is refused with the program and its form
+  in Mix, `sh 'git status'`. The refusal called the `if` bash and told the
+  author to write the `if … then … end` that was there.
+
 ### Added
 
 - `provide MAP … end` swaps builtins for fakes inside a test. One fake closes
