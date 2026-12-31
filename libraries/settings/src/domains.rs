@@ -660,4 +660,34 @@ mod tests {
         future.menu_side = "future-side".into();
         assert!(compare(before, &future).is_empty());
     }
+
+    #[test]
+    fn unknown_tunable_marks_layout_and_paint_without_panicking() {
+        let resolved =
+            crate::resolve::values::resolve(&Values::new(), design::EMBEDDED_DEFAULT_SOURCE)
+                .unwrap();
+        let before = &resolved["desktop"];
+        for (name, value) in [
+            ("style.no_such_size", serde_json::json!(32)),
+            ("chrome.no_such_role", serde_json::json!("#112233")),
+        ] {
+            let mut after = before.clone();
+            after.tune.insert(name.into(), value);
+            let plan = compare(before, &after);
+            assert!(
+                plan.layout && plan.paint,
+                "unknown tunable {name} must mark layout and paint: {plan:?}"
+            );
+        }
+        let mut combined = before.clone();
+        combined.tune.insert("style.radius".into(), 5.into());
+        combined
+            .tune
+            .insert("chrome.accent".into(), "#336699".into());
+        combined
+            .tune
+            .insert("style.no_such_size".into(), 32.into());
+        let plan = compare(before, &combined);
+        assert!(plan.layout && plan.paint);
+    }
 }

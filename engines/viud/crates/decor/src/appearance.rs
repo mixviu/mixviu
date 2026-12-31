@@ -374,4 +374,151 @@ mod tests {
             );
         }
     }
+
+    fn test_snapshot(extra: &[(&str, serde_json::Value)]) -> Snapshot {
+        let mut values = settings::registry::Values::from([
+            ("appearance.scheme".into(), "forest".into()),
+            ("appearance.mode".into(), "light".into()),
+            ("window.gaps".into(), 12.into()),
+            ("tune.style.radius".into(), 5.into()),
+            ("tune.chrome.accent".into(), "#336699".into()),
+        ]);
+        let effective =
+            settings::resolve::values::resolve(&values, settings::EMBEDDED_DEFAULT_SOURCE)
+                .unwrap();
+        let desktop = settings::migrate::reverse(&values).desktop;
+        for (k, v) in extra {
+            values.insert((*k).to_owned(), v.clone());
+        }
+        Snapshot {
+            schema: settings::SCHEMA,
+            interpretation_revision: settings::interpretation_revision(),
+            binding: settings::Binding {
+                instance: "test".into(),
+                profile: "test".into(),
+            },
+            incarnation: "test".into(),
+            revision: settings::Revision(1),
+            design_revision: settings::Revision(1),
+            source_digest: settings::source_digest(settings::EMBEDDED_DEFAULT_SOURCE),
+            effective,
+            desktop,
+            values,
+        }
+    }
+
+    fn capture_warns<F: FnOnce()>(f: F) -> Vec<String> {
+        use std::sync::{Arc, Mutex};
+        use tracing::{Event, Metadata, Subscriber, field::Visit, span};
+
+        #[derive(Default)]
+        struct Capture(Arc<Mutex<Vec<String>>>);
+
+        struct Collector(String);
+        impl Visit for Collector {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                if !self.0.is_empty() {
+                    self.0.push(' ');
+                }
+                self.0.push_str(&format!("{}={value:?}", field.name()));
+            }
+        }
+
+        impl Subscriber for Capture {
+            fn enabled(&self, meta: &Metadata<'_>) -> bool {
+                *meta.level() <= tracing::Level::WARN
+            }
+            fn new_span(&self, _: &span::Attributes<'_>) -> span::Id {
+                span::Id::from_u64(1)
+            }
+            fn record(&self, _: &span::Id, _: &span::Record<'_>) {}
+            fn record_follows_from(&self, _: &span::Id, _: &span::Id) {}
+            fn event(&self, event: &Event<'_>) {
+                if *event.metadata().level() <= tracing::Level::WARN {
+                    let mut collector = Collector(String::new());
+                    event.record(&mut collector);
+                    self.0.lock().unwrap().push(collector.0);
+                }
+            }
+            fn enter(&self, _: &span::Id) {}
+            fn exit(&self, _: &span::Id) {}
+        }
+
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = Capture(lines.clone());
+        tracing::subscriber::with_default(subscriber, f);
+        lines.lock().unwrap().clone()
+    }
+
+    #[test]
+    fn unknown_tune_is_skipped_alone_and_known_settings_apply() {
+        let mut snapshot = test_snapshot(&[("tune.style.no_such_size_decor", 32.into())]);
+        let first = capture_warns(|| {
+            let look = build(&snapshot).expect("unknown tune must not reject snapshot");
+            assert_eq!(look.theme.scheme(), Scheme::Forest);
+            assert_eq!(look.theme.mode(), Mode::Light);
+            assert_eq!(look.gaps, 12);
+        });
+        assert_eq!(
+            first
+                .iter()
+                .filter(|m| m.contains("style.no_such_size_decor"))
+                .count(),
+            1,
+            "unknown tune must log once: {first:?}"
+        );
+        snapshot.revision = settings::Revision(2);
+        snapshot.values.insert("window.gaps".into(), 16.into());
+        let second = capture_warns(|| {
+            let look = build(&snapshot).expect("subsequent snapshot succeeds");
+            assert_eq!(look.gaps, 16);
+        });
+        assert_eq!(
+            second
+                .iter()
+                .filter(|m| m.contains("style.no_such_size_decor"))
+                .count(),
+            0,
+            "unknown tune must not re-log on subsequent changes: {second:?}"
+        );
+
+        let chrome_snapshot =
+            test_snapshot(&[("tune.chrome.no_such_role_decor", "#112233".into())]);
+        let look = build(&chrome_snapshot).expect("unknown chrome tune must not reject snapshot");
+        assert_eq!(look.theme.scheme(), Scheme::Forest);
+        assert_eq!(look.gaps, 12);
+
+        // Unknown keys outside tune.* stay rejected as today.
+        let outside = test_snapshot(&[("appearance.no_such_key", 1.into())]);
+        assert_eq!(build(&outside).unwrap_err().code, "validation_failed");
+    }
+
+    #[test]
+    fn out_of_range_tune_is_skipped_alone_and_known_settings_apply() {
+        let mut snapshot = test_snapshot(&[("tune.style.space_md", 9999.into())]);
+        let first = capture_warns(|| {
+            let look = build(&snapshot).expect("out-of-range tune must not reject snapshot");
+            assert_eq!(look.theme.scheme(), Scheme::Forest);
+            assert_eq!(look.theme.mode(), Mode::Light);
+            assert_eq!(look.gaps, 12);
+        });
+        assert_eq!(
+            first.iter().filter(|m| m.contains("style.space_md")).count(),
+            1,
+            "out-of-range tune must log once: {first:?}"
+        );
+        snapshot.revision = settings::Revision(2);
+        let second = capture_warns(|| {
+            let look = build(&snapshot).expect("subsequent snapshot succeeds");
+            assert_eq!(look.gaps, 12);
+        });
+        assert_eq!(
+            second
+                .iter()
+                .filter(|m| m.contains("style.space_md"))
+                .count(),
+            0,
+            "out-of-range tune must not re-log on subsequent changes: {second:?}"
+        );
+    }
 }

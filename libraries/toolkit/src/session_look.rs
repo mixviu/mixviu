@@ -918,4 +918,140 @@ mod tests {
         assert_eq!(overlay, Overlay::default());
         assert!(theme(&bad).is_some(), "a bad choice never breaks the theme");
     }
+
+    fn capture_warns<F: FnOnce()>(f: F) -> Vec<String> {
+        use logging::tracing::{Event, Metadata, Subscriber, field::Visit, span};
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Default)]
+        struct Capture(Arc<Mutex<Vec<String>>>);
+
+        struct Collector(String);
+        impl Visit for Collector {
+            fn record_debug(&mut self, field: &logging::tracing::field::Field, value: &dyn std::fmt::Debug) {
+                if !self.0.is_empty() {
+                    self.0.push(' ');
+                }
+                self.0.push_str(&format!("{}={value:?}", field.name()));
+            }
+        }
+
+        impl Subscriber for Capture {
+            fn enabled(&self, meta: &Metadata<'_>) -> bool {
+                *meta.level() <= logging::tracing::Level::WARN
+            }
+            fn new_span(&self, _: &span::Attributes<'_>) -> span::Id {
+                span::Id::from_u64(1)
+            }
+            fn record(&self, _: &span::Id, _: &span::Record<'_>) {}
+            fn record_follows_from(&self, _: &span::Id, _: &span::Id) {}
+            fn event(&self, event: &Event<'_>) {
+                if *event.metadata().level() <= logging::tracing::Level::WARN {
+                    let mut collector = Collector(String::new());
+                    event.record(&mut collector);
+                    self.0.lock().unwrap().push(collector.0);
+                }
+            }
+            fn enter(&self, _: &span::Id) {}
+            fn exit(&self, _: &span::Id) {}
+        }
+
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = Capture(lines.clone());
+        logging::tracing::subscriber::with_default(subscriber, f);
+        lines.lock().unwrap().clone()
+    }
+
+    #[test]
+    fn unknown_tune_is_skipped_alone_and_known_tunes_apply() {
+        let mut l = look_of(&[
+            ("tune.style.radius", 5.into()),
+            ("tune.chrome.accent", "#336699".into()),
+        ]);
+        l.tune.0.insert("style.no_such_size_toolkit".into(), 32.into());
+        let first = capture_warns(|| {
+            let theme = look(&l, None).expect("drawable");
+            assert_eq!(theme.style().radius, 5, "known size tune must apply");
+            assert_eq!(
+                theme.tuned_colour("accent"),
+                Some(egui::Color32::from_rgb(0x33, 0x66, 0x99)),
+                "known colour tune must apply"
+            );
+        });
+        assert_eq!(
+            first
+                .iter()
+                .filter(|m| m.contains("style.no_such_size_toolkit"))
+                .count(),
+            1,
+            "unknown tune must log once: {first:?}"
+        );
+        // A later settings change does not log the same skipped name again.
+        l.appearance.mode = "light".into();
+        let second = capture_warns(|| {
+            let theme = look(&l, None).expect("drawable");
+            assert_eq!(theme.style().radius, 5);
+            assert_eq!(
+                theme.tuned_colour("accent"),
+                Some(egui::Color32::from_rgb(0x33, 0x66, 0x99))
+            );
+        });
+        assert_eq!(
+            second
+                .iter()
+                .filter(|m| m.contains("style.no_such_size_toolkit"))
+                .count(),
+            0,
+            "unknown tune must not re-log on subsequent changes: {second:?}"
+        );
+
+        let mut l = look_of(&[
+            ("tune.style.radius", 5.into()),
+            ("tune.chrome.accent", "#336699".into()),
+        ]);
+        l.tune
+            .0
+            .insert("chrome.no_such_role_toolkit".into(), "#112233".into());
+        let theme = look(&l, None).expect("drawable");
+        assert_eq!(theme.style().radius, 5);
+        assert_eq!(
+            theme.tuned_colour("accent"),
+            Some(egui::Color32::from_rgb(0x33, 0x66, 0x99))
+        );
+    }
+
+    #[test]
+    fn out_of_range_tune_is_skipped_alone_and_known_tunes_apply() {
+        let base_space_md = look(&look_of(&[]), None).unwrap().style().space_md;
+        let mut l = look_of(&[
+            ("tune.style.radius", 5.into()),
+            ("tune.chrome.accent", "#336699".into()),
+        ]);
+        l.tune.0.insert("style.space_md".into(), 9999.into());
+        let first = capture_warns(|| {
+            let theme = look(&l, None).expect("drawable");
+            assert_eq!(theme.style().radius, 5, "known size tune must apply");
+            assert_eq!(
+                theme.tuned_colour("accent"),
+                Some(egui::Color32::from_rgb(0x33, 0x66, 0x99)),
+                "known colour tune must apply"
+            );
+            assert_eq!(theme.style().space_md, base_space_md);
+        });
+        assert_eq!(
+            first.iter().filter(|m| m.contains("style.space_md")).count(),
+            1,
+            "out-of-range tune must log once: {first:?}"
+        );
+        l.appearance.mode = "light".into();
+        let second = capture_warns(|| {
+            let theme = look(&l, None).expect("drawable");
+            assert_eq!(theme.style().radius, 5);
+        });
+        assert_eq!(
+            second.iter().filter(|m| m.contains("style.space_md")).count(),
+            0,
+            "out-of-range tune must not re-log on subsequent changes: {second:?}"
+        );
+    }
 }
