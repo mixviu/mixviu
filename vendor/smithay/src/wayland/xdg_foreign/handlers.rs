@@ -254,6 +254,7 @@ pub(super) fn revoke<D>(state: &mut D, handle: &XdgForeignHandle)
 where
     D: XdgForeignHandler + XdgShellHandler,
 {
+    // Invalidation needs the export record to clear its child's parent before removal.
     invalidate_relationship_for(state, handle, None);
     if let Some(export) = state.xdg_foreign_state().exported.remove(handle) {
         for import in export.imported_by {

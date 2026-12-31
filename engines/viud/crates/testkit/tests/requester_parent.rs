@@ -207,9 +207,11 @@ fn requester_fits_the_parent_output_inside_its_exclusive_zone() {
     let (_, parent) = window(&h, &root);
     let normal = mapped_dialog(&mut h, &top, 615, 450);
     let oversized = mapped_dialog(&mut h, &top, 2000, 450);
+    let too_tall = mapped_dialog(&mut h, &top, 615, 1200);
     let cases = [
         (window(&h, &normal).1, (3225, 582)),
-        (window(&h, &oversized).1, (1920, 0)),
+        (window(&h, &oversized).1, (1920, 582)),
+        (window(&h, &too_tall).1, (3225, 0)),
     ];
     let mut lp = h.policy_loop();
     let other_output = h
@@ -237,6 +239,42 @@ fn requester_fits_the_parent_output_inside_its_exclusive_zone() {
             Some(expected.into())
         );
     }
+}
+
+#[test]
+fn requester_uses_normal_placement_when_its_parents_output_is_unplugged() {
+    let mut h = Harness::two_outputs();
+    let (root, _, top) = h.mapped_toplevel(1040, 680);
+    let child = mapped_dialog(&mut h, &top, 615, 450);
+    let (_, parent) = window(&h, &root);
+    let (_, dialog) = window(&h, &child);
+    let unplugged = h
+        .wire
+        .inner
+        .space
+        .state
+        .outputs()
+        .find(|output| output.name() == "testkit-1")
+        .unwrap()
+        .clone();
+    let mut lp = h.policy_loop();
+    std::mem::swap(&mut lp.inner.comp, &mut h.wire.inner.comp);
+    let space = &mut lp.inner.host_space_mut().state;
+    space.map_output(&unplugged, (1920, 0));
+    space.map_element(parent.clone(), (3120, 620), false);
+    space.unmap_output(&unplugged);
+    policy_host::control::refresh_default_output(&mut lp);
+    let output = lp.inner.active_output().name();
+    let usable = smithay::utils::Rectangle::new((20, 30).into(), (1000, 900).into());
+    lp.inner.comp.usable.insert(output, usable);
+    lp.inner
+        .window_lifecycle_mut()
+        .incoming
+        .push(WindowLifecycleEvent::InitialMap(dialog.clone()));
+    frames::hook::window::interface::drain_lifecycle(&mut lp);
+    let space = &lp.inner.host_space().state;
+    assert_eq!(space.element_location(&parent), Some((3120, 620).into()));
+    assert!(usable.contains_rect(space.element_geometry(&dialog).unwrap()));
 }
 
 #[test]

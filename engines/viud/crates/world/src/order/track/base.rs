@@ -106,7 +106,14 @@ impl DrawOrder {
 
     /// Send a normal window (and its transient family) to the back.
     pub fn lower(&mut self, id: ComponentId) -> Option<ComponentId> {
-        let root = self.ancestors(id).last()?;
+        let root = self
+            .ancestors(id)
+            .take_while(|&member| {
+                self.entries
+                    .iter()
+                    .any(|&(id, layer, _)| id == member && layer == DrawLayer::CONTENT)
+            })
+            .last()?;
         let first = self
             .entries
             .iter()
@@ -136,9 +143,14 @@ impl DrawOrder {
     }
 
     pub fn set_parent(&mut self, id: ComponentId, parent: Option<ComponentId>) {
-        self.parents.remove(&id);
-        if let Some(parent) = parent.filter(|&parent| !self.ancestors(parent).any(|p| p == id)) {
-            self.parents.insert(id, parent);
+        match parent {
+            Some(parent) if self.ancestors(parent).all(|member| member != id) => {
+                self.parents.insert(id, parent);
+            }
+            None => {
+                self.parents.remove(&id);
+            }
+            Some(_) => {}
         }
     }
 
@@ -189,7 +201,7 @@ impl DrawOrder {
             v.iter().map(|&(id, layer, _)| (id, layer)).collect();
         let mut children = std::collections::HashMap::<_, Vec<_>>::new();
         let mut pending = Vec::new();
-        for (id, layer, key) in v.into_iter().rev() {
+        for &(id, layer, key) in v.iter().rev() {
             if let Some(parent) = self.parents.get(&id)
                 && layers.get(parent) == Some(&layer)
             {
@@ -203,6 +215,17 @@ impl DrawOrder {
             ordered.push((id, key));
             pending.extend(children.remove(&id).into_iter().flatten());
         }
+        // A malformed cycle has no root. Its entries still draw in their tiers.
+        if ordered.len() != v.len() {
+            let emitted: std::collections::HashSet<_> =
+                ordered.iter().map(|&(id, _)| id).collect();
+            ordered.extend(
+                v.into_iter()
+                    .filter(|(id, _, _)| !emitted.contains(id))
+                    .map(|(id, _, key)| (id, key)),
+            );
+            ordered.sort_by_key(|(id, _)| layers[id]);
+        }
         ordered
     }
 }
@@ -213,6 +236,65 @@ pub static DRAW_ORDER_MUT: TokenMut<DrawOrder> = TokenMut::new(&DRAW_ORDER);
 #[cfg(test)]
 mod visual_tests {
     use super::*;
+
+    #[test]
+    fn lowering_an_above_dialog_leaves_its_content_parent_in_place() {
+        let [peer, parent, dialog, child] = [1, 2, 3, 4].map(|n| ComponentId(Uuid::from_u128(n)));
+        let mut order = DrawOrder::new();
+        order.insert_top(peer, DrawLayer::CONTENT);
+        let parent_key = order.insert_top(parent, DrawLayer::CONTENT);
+        order.insert_top(dialog, DrawLayer::ABOVE);
+        order.insert_top(child, DrawLayer::ABOVE);
+        order.set_parent(dialog, Some(parent));
+        order.set_parent(child, Some(dialog));
+
+        assert_eq!(order.lower(dialog), None);
+        assert_eq!(order.lower(child), None);
+        assert_eq!(order.key(parent), Some(parent_key));
+    }
+
+    #[test]
+    fn raising_a_dialog_brings_its_parent_along_in_another_tier() {
+        let [parent, peer, dialog] = [1, 2, 3].map(|n| ComponentId(Uuid::from_u128(n)));
+        let mut order = DrawOrder::new();
+        order.insert_top(parent, DrawLayer::CONTENT);
+        order.insert_top(peer, DrawLayer::CONTENT);
+        order.insert_top(dialog, DrawLayer::ABOVE);
+        order.set_parent(dialog, Some(parent));
+
+        order.raise(dialog);
+        let ids: Vec<_> = order.ordered().into_iter().map(|(id, _)| id).collect();
+        assert_eq!(ids, vec![peer, parent, dialog]);
+    }
+
+    #[test]
+    fn a_refused_cycle_keeps_the_previous_parent() {
+        let [parent, dialog, child] = [1, 2, 3].map(|n| ComponentId(Uuid::from_u128(n)));
+        let mut order = DrawOrder::new();
+        for id in [parent, dialog, child] {
+            order.insert_top(id, DrawLayer::CONTENT);
+        }
+        order.set_parent(dialog, Some(parent));
+        order.set_parent(child, Some(dialog));
+
+        order.set_parent(dialog, Some(child));
+        assert_eq!(order.parents.get(&dialog), Some(&parent));
+        assert_eq!(order.lower(child), Some(parent));
+    }
+
+    #[test]
+    fn a_malformed_cycle_does_not_hide_windows_or_cover_overlays() {
+        let [a, b, child, overlay] = [1, 2, 3, 4].map(|n| ComponentId(Uuid::from_u128(n)));
+        let mut order = DrawOrder::new();
+        for id in [a, b, child] {
+            order.insert_top(id, DrawLayer::CONTENT);
+        }
+        order.insert_top(overlay, DrawLayer::OVERLAY);
+        order.parents.extend([(a, b), (b, a), (child, a)]);
+
+        let ids: Vec<_> = order.ordered().into_iter().map(|(id, _)| id).collect();
+        assert_eq!(ids, vec![a, b, child, overlay]);
+    }
 
     #[test]
     fn cycles_are_refused_and_a_deep_child_lowers_its_family() {
