@@ -156,7 +156,10 @@ impl SceneStyle {
             table: theme.design().tables().button.clone(),
             roles: crate::style::roles(theme),
             font_size: record.font_size as f32 * scale,
-            line_height: record.line_height.map_or(record.font_size as f32 * 1.2, |h| h as f32) * scale,
+            line_height: record
+                .line_height
+                .map_or(record.font_size as f32 * 1.2, |h| h as f32)
+                * scale,
             scale,
         }
     }
@@ -218,7 +221,13 @@ pub enum Activation {
 
 /// The caller supplies the original stroke box and the ancestor clip.
 /// Negative offsets can consume the whole box. Never invert it.
-pub fn paint_outline(painter: &egui::Painter, rect: Rect, radius: f32, offset: f32, stroke: Stroke) {
+pub fn paint_outline(
+    painter: &egui::Painter,
+    rect: Rect,
+    radius: f32,
+    offset: f32,
+    stroke: Stroke,
+) {
     let rect = rect.expand(offset);
     if rect.is_positive() && stroke.width > 0.0 {
         let radius = (radius + offset).clamp(0.0, rect.width().min(rect.height()) * 0.5);
@@ -229,7 +238,11 @@ pub fn paint_outline(painter: &egui::Painter, rect: Rect, radius: f32, offset: f
 impl SceneButton {
     pub fn parse<'a>(port: impl Fn(&str) -> Option<&'a serde_json::Value>) -> Self {
         let text = |key| port(key).and_then(serde_json::Value::as_str).unwrap_or("");
-        let number = |key| port(key).and_then(serde_json::Value::as_f64).map(|n| n as f32);
+        let number = |key| {
+            port(key)
+                .and_then(serde_json::Value::as_f64)
+                .map(|n| n as f32)
+        };
         let flag = |key| port(key).and_then(serde_json::Value::as_bool);
         let icon = Icon::from_name(text("icon"));
         Self {
@@ -268,7 +281,10 @@ impl SceneButton {
         }
         if self.activate_on_press {
             let (down, up) = response.ctx.input(|i| {
-                (i.pointer.primary_pressed(), i.pointer.button_released(egui::PointerButton::Primary))
+                (
+                    i.pointer.primary_pressed(),
+                    i.pointer.button_released(egui::PointerButton::Primary),
+                )
             });
             if down && response.hovered() {
                 return Some(Activation::PointerPress);
@@ -320,12 +336,14 @@ impl SceneButton {
         } else {
             sizes.text_label as f32 * style.scale
         });
-        let label = (!self.label().is_empty()).then(|| {
-            shape(self.label(), font, (width - room).max(0.0))
-        });
+        let label =
+            (!self.label().is_empty()).then(|| shape(self.label(), font, (width - room).max(0.0)));
         let ink = label.as_ref().map_or(Vec2::ZERO, |g| g.size());
         let (padding, natural) = if self.panel {
-            (sizes.space_wide as f32, style.line_height + sizes.space_md as f32)
+            (
+                sizes.space_wide as f32,
+                style.line_height + sizes.space_md as f32,
+            )
         } else {
             (2.0 * geometry.padding(sizes), geometry.height)
         };
@@ -348,7 +366,8 @@ impl SceneButton {
     pub fn inline_layout(&self, ui: &Ui, available: f32) -> ButtonLayout {
         let width = self.width.unwrap_or(available);
         self.measure(ui.ctx(), width, |label, font, width| {
-            ui.painter().layout(label.to_owned(), font, Color32::PLACEHOLDER, width)
+            ui.painter()
+                .layout(label.to_owned(), font, Color32::PLACEHOLDER, width)
         })
     }
 
@@ -370,8 +389,10 @@ impl SceneButton {
     ) -> Rect {
         let enabled = self.enabled && ui.is_enabled();
         if let Some(selected) = self.selected {
-            response.widget_info(|| WidgetInfo::selected(Role::Button, enabled, selected, &self.name));
-            ui.ctx().accesskit_node_builder(response.id, |node| node.set_selected(selected));
+            response
+                .widget_info(|| WidgetInfo::selected(Role::Button, enabled, selected, &self.name));
+            ui.ctx()
+                .accesskit_node_builder(response.id, |node| node.set_selected(selected));
         } else {
             response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, &self.name));
         }
@@ -427,8 +448,14 @@ impl SceneButton {
             let hover = interaction == InteractionState::Hovered;
             face.fill = Some(role(if hover { "selected.hover" } else { "selected" }));
             face.ink = role("selected.ink");
-            face.border = Stroke::new(sizes.hairline_width as f32,
-                role(if hover { "selected.hover.border" } else { "selected.border" }));
+            face.border = Stroke::new(
+                sizes.hairline_width as f32,
+                role(if hover {
+                    "selected.hover.border"
+                } else {
+                    "selected.border"
+                }),
+            );
         }
         let radius = face.radius;
         let focus = std::mem::replace(&mut face.focus, Stroke::NONE);
@@ -440,15 +467,22 @@ impl SceneButton {
                 style.roles.colour(name).map(crate::style::colour)
             } else {
                 design::Colour8::from_hex(&self.outline).map(|c| {
-                    let [r,g,b,a] = c.0;
-                    Color32::from_rgba_unmultiplied(r,g,b,a)
+                    let [r, g, b, a] = c.0;
+                    Color32::from_rgba_unmultiplied(r, g, b, a)
                 })
             };
             if let Some(colour) = colour {
-                paint_outline(ui.painter(), rect, radius, self.outline_offset, Stroke::new(self.outline_width, colour));
+                paint_outline(
+                    ui.painter(),
+                    rect,
+                    radius,
+                    self.outline_offset,
+                    Stroke::new(self.outline_width, colour),
+                );
             }
         }
-        ui.painter().rect_stroke(rect, radius, focus, StrokeKind::Middle);
+        ui.painter()
+            .rect_stroke(rect, radius, focus, StrokeKind::Middle);
         rect
     }
 }
@@ -1114,12 +1148,14 @@ mod tests {
                 let button = SceneButton::parse(|k| ports.get(k));
                 let layout = button.inline_layout(ui, f32::INFINITY);
                 let rect = button.inline(ui, layout).rect;
-                if offset == 0 { hit = rect; }
+                if offset == 0 {
+                    hit = rect;
+                }
                 assert_eq!(rect, hit);
             });
             output.textures_delta.clear();
             let ring = output.shapes.iter().find_map(|s| match &s.shape {
-                egui::Shape::Rect(r) if r.stroke.color == Color32::from_rgb(255,0,255) => Some(r),
+                egui::Shape::Rect(r) if r.stroke.color == Color32::from_rgb(255, 0, 255) => Some(r),
                 _ => None,
             });
             if offset == -100 {
@@ -1128,7 +1164,10 @@ mod tests {
                 let ring = ring.unwrap();
                 assert_eq!(ring.rect, hit.expand(offset as f32));
                 assert_eq!(ring.stroke.width, 2.);
-                assert_eq!(ring.corner_radius.nw, (ring.rect.height() / 2.).round() as u8);
+                assert_eq!(
+                    ring.corner_radius.nw,
+                    (ring.rect.height() / 2.).round() as u8
+                );
             }
         }
     }
@@ -1151,9 +1190,16 @@ mod tests {
                 assert!(narrow.label.unwrap().rows.len() > 1);
                 assert!(narrow.size.y >= wide.size.y);
                 ports["height"] = 50.into();
-                assert_eq!(SceneButton::parse(|k| ports.get(k)).inline_layout(ui, f32::INFINITY).size.y, 50.);
+                assert_eq!(
+                    SceneButton::parse(|k| ports.get(k))
+                        .inline_layout(ui, f32::INFINITY)
+                        .size
+                        .y,
+                    50.
+                );
             }
-        }).drop_without_applying_deltas();
+        })
+        .drop_without_applying_deltas();
     }
 
     #[test]

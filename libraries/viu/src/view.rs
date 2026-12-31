@@ -4129,7 +4129,8 @@ mod scene_button_tests {
         output.textures_delta.clear();
         assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
             Shape::Rect(rect) if rect.fill == expected_fill
-                && rect.rect.width() == theme.style().space_wide as f32
+                && rect.rect.width() == rect.rect.height()
+                && rect.rect.width() >= 22.0
                 && rect.corner_radius == egui::CornerRadius::same(cell.radius.round() as u8)
         )));
         assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,

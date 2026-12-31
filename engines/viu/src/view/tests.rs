@@ -1036,10 +1036,13 @@ fn the_volume_popup_and_prefs_lay_out_the_shared_scene_alike() {
             wrong.push(format!("{id}: prefs {b:?}, name {name:?}"));
         }
     }
+    // Each mute choice is now one button. Its label is painted in the
+    // shared face, so compare the two hosts' actual button sizes directly.
     for id in ["vo_mute", "vi_mute"] {
-        let (pill, label) = (prefs[id], prefs[&format!("{id}_t")]);
-        if (label.center() - pill.center()).length() > 2. {
-            wrong.push(format!("{id}: prefs {pill:?}, label {label:?}"));
+        assert_eq!(doc.nodes[id].widget, "button");
+        let delta = popup[id].size() - prefs[id].size();
+        if delta.x.abs() > 1.0 || delta.y.abs() > 1.0 {
+            wrong.push(format!("{id}: popup {:?}, prefs {:?}", popup[id], prefs[id]));
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));

@@ -480,7 +480,7 @@ fn build(f: &str) -> Option<Vec<Port>> {
             .enum_values = &["auto", "start", "center", "end", "stretch"];
     }
     if matches!(f, "row" | "column" | "button" | "dock") {
-        ports.push(pn("outline_offset", false, None));
+        ports.push(pn("outline_offset", false, Some(-1024.0)));
     }
     // A hover tip: {title, subtitle?, lines?}, shown on a card beside the
     // node after a short hover (the host draws it on its own surface). Only

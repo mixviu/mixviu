@@ -226,10 +226,11 @@ fn shell_button_labels_fit() {
         }
         let expected = match name {
             "toast" | "notes" | "network" => 4,
-            "volume" => 6,
+            "volume" => 9,
             "calendar" => 1,
-            "workspace-rename" | "editor" => 2,
-            "installed" | "fork" => 11,
+            "workspace-rename" => 2,
+            "editor" => 5,
+            "installed" | "fork" => 14,
             _ => unreachable!(),
         };
         assert_eq!(seen, expected, "{name} at {scale}");
