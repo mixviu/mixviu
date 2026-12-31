@@ -26,6 +26,8 @@ use crate::templates::text as port_text;
 mod buttons;
 
 pub(super) fn roles(theme: &toolkit::Theme, strength: f64) -> Result<design::roles::Roles, String> {
+    #[cfg(test)]
+    super::work::ROLES.update(|n| n + 1);
     let accent = design::roles::from_bytes(scheme_accent(theme).to_array());
     let override_accent = theme
         .context()
@@ -53,54 +55,52 @@ fn scheme_accent(theme: &toolkit::Theme) -> Color32 {
     )
 }
 
-// Semantic aliases resolve at paint time, so cached task/tray models recolour
-// on a session update. The cache belongs to the theme, never a scene model.
+#[cfg(test)]
 pub(super) fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32> {
+    let resolved = roles(theme, design::scale::DEFAULT_STRENGTH).ok();
+    lookup(theme.mode(), resolved.as_ref(), role)
+}
+
+fn panel_colour(panel: &super::PanelStyle, role: &str) -> Option<Color32> {
+    lookup(panel.theme.mode(), panel.roles.as_ref(), role)
+}
+
+// Motion and hover can change the alias during a frame. The roles themselves
+// belong to the prepared look.
+fn lookup(mode: design::Mode, roles: Option<&design::roles::Roles>, role: &str) -> Option<Color32> {
     if !role.starts_with("panel.") {
         return hex(role);
     }
     if let Some(name) = role.strip_prefix("panel.accent-ink.") {
-        let fill = scene_colour(theme, &format!("panel.accent.{name}"))?;
+        let fill = preview_accent(mode, name)?;
         return Some(linear(design::desktop_palette::tile_ink(
             design::roles::from_bytes(fill.to_array()),
         )));
     }
     if let Some(name) = role.strip_prefix("panel.accent.") {
-        let (name, fallback) = name.split_once('.').unwrap_or((name, ""));
-        let Some(scheme) = design::Scheme::ALL.into_iter().find(|s| s.name() == name) else {
-            return hex(fallback);
-        };
-        thread_local! {
-            static PREVIEWS: std::cell::RefCell<std::collections::BTreeMap<(design::Scheme, design::Mode), Color32>> = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
-        }
-        return Some(PREVIEWS.with(|cache| {
-            *cache
-                .borrow_mut()
-                .entry((scheme, theme.mode()))
-                .or_insert_with(|| {
-                    let preview = toolkit::Theme::for_context(design::DesignContext {
-                        scheme,
-                        mode: theme.mode(),
-                        ..Default::default()
-                    });
-                    scheme_accent(&preview)
-                })
-        }));
+        return preview_accent(mode, name);
     }
+    roles?.panel(role.strip_prefix("panel.")?).map(linear)
+}
+
+fn preview_accent(mode: design::Mode, name: &str) -> Option<Color32> {
+    let (name, fallback) = name.split_once('.').unwrap_or((name, ""));
+    let Some(scheme) = design::Scheme::ALL.into_iter().find(|s| s.name() == name) else {
+        return hex(fallback);
+    };
     thread_local! {
-        static CACHE: std::cell::RefCell<Option<(toolkit::Theme, design::roles::Roles)>> = const { std::cell::RefCell::new(None) };
+        static PREVIEWS: std::cell::RefCell<std::collections::BTreeMap<(design::Scheme, design::Mode), Color32>> = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
     }
-    CACHE.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        if cache.as_ref().is_none_or(|(key, _)| key != theme) {
-            *cache = Some((
-                theme.clone(),
-                roles(theme, design::scale::DEFAULT_STRENGTH).ok()?,
-            ));
-        }
-        let (_, roles) = cache.as_ref()?;
-        roles.panel(role.strip_prefix("panel.")?).map(linear)
-    })
+    Some(PREVIEWS.with(|cache| {
+        *cache.borrow_mut().entry((scheme, mode)).or_insert_with(|| {
+            let preview = toolkit::Theme::for_context(design::DesignContext {
+                scheme,
+                mode,
+                ..Default::default()
+            });
+            scheme_accent(&preview)
+        })
+    }))
 }
 
 #[cfg(test)]
@@ -204,6 +204,8 @@ fn secondary(
 /// Keep the start of a line and end it with an ellipsis within its layout box.
 pub(super) fn elide_end(ui: &Ui, text: &str, font: &FontId, width: f32) -> String {
     let fits = |s: &str| {
+        #[cfg(test)]
+        super::work::LAYOUTS.update(|n| n + 1);
         ui.fonts_mut(|fonts| {
             fonts
                 .layout_no_wrap(s.to_owned(), font.clone(), Color32::WHITE)
@@ -455,14 +457,14 @@ pub(crate) fn paint(
             match node.family.as_str() {
                 "column" | "row" => {
                     let selected = port_text(&node, "background") == "panel.selected";
-                    let normal = scene_colour(&scene.theme(), port_text(&node, "background"));
-                    let hover = scene_colour(&scene.theme(), port_text(&node, "hover")).or(normal);
+                    let normal = panel_colour(&scene.panel, port_text(&node, "background"));
+                    let hover = panel_colour(&scene.panel, port_text(&node, "hover")).or(normal);
                     // Selected labels use their paired ink. A generic hover
                     // surface must not replace that ink's contrasting fill.
-                    let hover = if normal == scene_colour(&scene.theme(), "panel.selected")
-                        && hover == scene_colour(&scene.theme(), "panel.hover")
+                    let hover = if normal == panel_colour(&scene.panel, "panel.selected")
+                        && hover == panel_colour(&scene.panel, "panel.hover")
                     {
-                        scene_colour(&scene.theme(), "panel.selected-hover")
+                        panel_colour(&scene.panel, "panel.selected-hover")
                     } else {
                         hover
                     };
@@ -536,7 +538,7 @@ pub(crate) fn paint(
                         });
                     }
                     if let Some(fill) = if hovered { hover } else { normal } {
-                        if Some(fill) == scene_colour(&scene.theme(), "panel.hover") {
+                        if Some(fill) == panel_colour(&scene.panel, "panel.hover") {
                             hover_surfaces.insert(item.key.clone());
                         } else {
                             hover_surfaces.remove(&item.key);
@@ -558,8 +560,8 @@ pub(crate) fn paint(
                         }
                         painter.rect_filled(background_rect, radius, fill);
                         let border = if selected {
-                            scene_colour(
-                                &scene.theme(),
+                            panel_colour(
+                                &scene.panel,
                                 if hovered {
                                     "panel.selected-hover-border"
                                 } else {
@@ -567,7 +569,7 @@ pub(crate) fn paint(
                                 },
                             )
                         } else {
-                            scene_colour(&scene.theme(), port_text(&node, "outline"))
+                            panel_colour(&scene.panel, port_text(&node, "outline"))
                         };
                         if let Some(border) = border {
                             painter.rect_stroke(
@@ -593,24 +595,32 @@ pub(crate) fn paint(
                     } else {
                         role
                     };
-                    let colour = scene_colour(&scene.theme(), role).unwrap_or(ink);
-                    let mut text = port_text(&node, "text").to_owned();
+                    let colour = panel_colour(&scene.panel, role).unwrap_or(ink);
+                    use super::text::LineMode;
+                    let mut text = port_text(&node, "text");
                     let fitted_painter = item.fitted_size.map(|_| {
-                        text.truncate(text.lines().next().map_or(0, str::len));
+                        text = text.lines().next().unwrap_or_default();
                         painter.with_clip_rect(rect)
                     });
                     let painter = fitted_painter.as_ref().unwrap_or(&painter);
                     if flag(&node, "wrap") {
-                        let lines = super::flex::wrap_text(
-                            &text,
+                        let limit = number(&node, "max_lines").unwrap_or(3.0) as usize;
+                        let lines = scene.text.lines(
+                            &item.key,
+                            text,
+                            &font,
                             rect.width(),
-                            number(&node, "max_lines").unwrap_or(3.0) as usize,
-                            &|s| {
-                                ui.fonts_mut(|fonts| {
-                                    fonts
-                                        .layout_no_wrap(s.to_owned(), font.clone(), colour)
-                                        .size()
-                                        .x
+                            LineMode::Wrap(limit),
+                            || {
+                                super::flex::wrap_text(text, rect.width(), limit, &|s| {
+                                    #[cfg(test)]
+                                    super::work::LAYOUTS.update(|n| n + 1);
+                                    ui.fonts_mut(|fonts| {
+                                        fonts
+                                            .layout_no_wrap(s.to_owned(), font.clone(), colour)
+                                            .size()
+                                            .x
+                                    })
                                 })
                             },
                         );
@@ -623,7 +633,8 @@ pub(crate) fn paint(
                                 "right" => (Align2::RIGHT_CENTER, rect.right()),
                                 _ => (Align2::LEFT_CENTER, rect.left()),
                             };
-                            painter.text(
+                            scene.text.draw(
+                                painter,
                                 pos2(x, rect.top() + (i as f32 + 0.5) * line_height),
                                 align,
                                 line,
@@ -633,15 +644,25 @@ pub(crate) fn paint(
                         }
                         return;
                     }
-                    if flag(&node, "elide") {
-                        text = elide_end(ui, &text, &font, rect.width());
-                    }
+                    let elided = flag(&node, "elide").then(|| {
+                        scene.text.lines(
+                            &item.key,
+                            text,
+                            &font,
+                            rect.width(),
+                            LineMode::Elide,
+                            || vec![elide_end(ui, text, &font, rect.width())],
+                        )
+                    });
+                    let text = elided.as_ref().map_or(text, |lines| &lines[0]);
                     let (align, x) = match port_text(&node, "align") {
                         "center" => (Align2::CENTER_CENTER, rect.center().x),
                         "right" => (Align2::RIGHT_CENTER, rect.right()),
                         _ => (Align2::LEFT_CENTER, rect.left()),
                     };
-                    painter.text(pos2(x, rect.center().y), align, text, font, colour);
+                    scene
+                        .text
+                        .draw(painter, pos2(x, rect.center().y), align, text, font, colour);
                 }
                 "button" => {
                     let enabled = node.ports.get("enabled") != Some(&Value::Bool(false));
@@ -719,7 +740,7 @@ pub(crate) fn paint(
                         (icon, number(&node, "icon_size").unwrap_or(side))
                     });
                     let label = (!label.is_empty()).then(|| {
-                        super::flex::Measurer(ui.ctx()).button(
+                        super::flex::Measurer(ui.ctx(), &scene.text).button(
                             label,
                             size,
                             icon.map(|(_, side)| side),
@@ -839,7 +860,8 @@ pub(crate) fn paint(
                     );
                     let label = port_text(&node, "label");
                     if !label.is_empty() {
-                        painter.text(
+                        scene.text.draw(
+                            &painter,
                             pos2(switch.right() + 8.0, rect.center().y),
                             Align2::LEFT_CENTER,
                             label,
@@ -912,7 +934,7 @@ pub(crate) fn paint(
         }
     }
     // Register bars after content so they own presses in the gutter.
-    let scroll_style = toolkit::style::scroll_style(&scene.theme().style());
+    let scroll_style = scene.panel.scroll;
     for item in &placed {
         let id = item.scroll_id();
         let Some(area) = scene
@@ -1102,7 +1124,8 @@ fn paint_frame(
     let display =
         design::active_typography(Some(theme.typography()), design::TypographyRole::UiDisplay);
     let size = display.font_size as f32 * theme.interface_size_scale() * scene.text_scale();
-    ui.painter().text(
+    scene.text.draw(
+        ui.painter(),
         pos2(rect.left() + 12.0, rect.center().y),
         Align2::LEFT_CENTER,
         title,
@@ -1129,7 +1152,8 @@ fn paint_frame(
         ui.painter()
             .rect_filled(close, 4.0, ui.visuals().widgets.hovered.weak_bg_fill);
     }
-    ui.painter().text(
+    scene.text.draw(
+        ui.painter(),
         close.center(),
         Align2::CENTER_CENTER,
         "×",
@@ -1161,7 +1185,7 @@ fn paint_image(
             vec2(viu::icons::REFERENCE_SIZE, viu::icons::REFERENCE_SIZE),
         )
     };
-    let ink = scene_colour(&scene.theme(), port_text(node, "color")).unwrap_or(ink);
+    let ink = panel_colour(&scene.panel, port_text(node, "color")).unwrap_or(ink);
     let key = match &item.source {
         Source::Tree => (String::new(), String::new(), item.id.clone()),
         Source::Row { list, item: row } => (list.clone(), row.clone(), item.id.clone()),
@@ -1225,7 +1249,7 @@ fn paint_image(
                 }
             };
             let tint = if svg.symbolic {
-                scene_colour(&scene.theme(), port_text(node, "color")).unwrap_or(ink)
+                panel_colour(&scene.panel, port_text(node, "color")).unwrap_or(ink)
             } else {
                 Color32::WHITE
             };

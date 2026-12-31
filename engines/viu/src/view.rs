@@ -28,7 +28,10 @@ use crate::templates::{children, rows, text as port_text};
 mod flex;
 mod paint;
 pub(crate) mod readback;
+mod text;
 pub(crate) mod tip;
+#[cfg(test)]
+pub(crate) mod work;
 
 pub(crate) use flex::SceneLayout;
 pub use tip::{Tip, TipAt};
@@ -414,6 +417,30 @@ struct CachedLayout {
     layout: SceneLayout,
 }
 
+/// Resolved once per session look. The panel aliases and the page use
+/// different accent policies, so keep both sets of colours.
+#[derive(Debug)]
+pub(crate) struct PanelStyle {
+    theme: Arc<Theme>,
+    pub(crate) palette: decor::Palette,
+    pub(crate) style: design::ResolvedStyle,
+    pub(crate) scroll: egui::style::ScrollStyle,
+    roles: Option<design::roles::Roles>,
+}
+
+impl PanelStyle {
+    pub(crate) fn new(theme: Arc<Theme>) -> Self {
+        let style = theme.style();
+        Self {
+            palette: crate::appearance::page(&theme, false),
+            roles: paint::roles(&theme, design::scale::DEFAULT_STRENGTH).ok(),
+            scroll: toolkit::style::scroll_style(&style),
+            style,
+            theme,
+        }
+    }
+}
+
 /// One scene surface's program.
 pub struct SceneUi {
     #[cfg(test)]
@@ -424,6 +451,8 @@ pub struct SceneUi {
     content: Arc<Content>,
     authored: Arc<Content>,
     lengths: Option<viu::lengths::Lengths>,
+    panel: Arc<PanelStyle>,
+    text: text::Text,
     look: Option<Arc<Look>>,
     fallback_theme: Option<Arc<Theme>>,
     /// Local text of the fields being edited, by instance key, until the
@@ -446,7 +475,7 @@ pub struct SceneUi {
     /// Each scrolling list's offset (points from its top).
     scroll: BTreeMap<String, f32>,
     /// The look installed on the context: (look identity, dialog).
-    installed: Option<(usize, bool)>,
+    installed: Option<(Option<Arc<Look>>, bool)>,
     /// The surface's keyboard focus as last seen (edges report changes).
     focused: Option<bool>,
     /// The hover tip's state between passes.
@@ -485,8 +514,18 @@ impl SceneUi {
             hover: tip::Hover::default(),
             images: Default::default(),
             content: authored.clone(),
-            authored,
             lengths: None,
+            text: text::Text::default(),
+            panel: look.as_ref().map_or_else(
+                || {
+                    let theme = fallback_theme
+                        .clone()
+                        .unwrap_or_else(|| embedded(authored.dialog));
+                    Arc::new(PanelStyle::new(theme))
+                },
+                |look| look.panel().clone(),
+            ),
+            authored,
             look: None,
             fallback_theme,
             edits: BTreeMap::new(),
@@ -504,13 +543,7 @@ impl SceneUi {
     }
 
     pub(crate) fn theme(&self) -> Arc<Theme> {
-        match &self.look {
-            Some(look) => look.theme.clone(),
-            None => self
-                .fallback_theme
-                .clone()
-                .unwrap_or_else(|| embedded(self.content.dialog)),
-        }
+        self.panel.theme.clone()
     }
 
     fn text_scale(&self) -> f32 {
@@ -519,7 +552,7 @@ impl SceneUi {
 
     /// The scene palette: the look's, or the embedded design's.
     pub(crate) fn palette(&self) -> decor::Palette {
-        crate::appearance::page(&self.theme(), self.content.dialog)
+        self.panel.palette
     }
 
     /// The opaque page: the secondary pair's surface for an edge, the base
@@ -545,7 +578,14 @@ impl SceneUi {
             .map(|look| look.theme.clone())
             .or_else(|| self.fallback_theme.clone())
             .unwrap_or_else(|| embedded(authored.dialog));
-        let style = look.map_or_else(|| theme.style(), |look| look.length_style);
+        let panel = if Arc::ptr_eq(&theme, &self.panel.theme) {
+            self.panel.clone()
+        } else if let Some(look) = look {
+            look.panel().clone()
+        } else {
+            Arc::new(PanelStyle::new(theme.clone()))
+        };
+        let style = look.map_or_else(|| panel.style, |look| look.length_style);
         let scale = look.map_or(1.0, |look| look.text_scale);
         let images = |tree: &ResolvedScene, lists: &crate::templates::PreparedLists| {
             crate::images::prepare(tree, lists, toolkit::icons::stroke_width(&theme))
@@ -585,9 +625,6 @@ impl SceneUi {
             self.lengths = Some(lengths);
             if let Some(next) = next {
                 self.forget_overridden(&next);
-                if self.content.dialog != next.dialog {
-                    self.installed = None;
-                }
                 self.authored = next;
             }
             if self.content.as_ref() != &draft {
@@ -596,10 +633,11 @@ impl SceneUi {
         } else {
             self.images = images(&self.content.tree, &self.content.lists);
         }
+        self.panel = panel;
+        self.text = text::Text::default();
         self.responsive_layouts = RefCell::default();
         if let Some(look) = appearance {
             self.look = Some(look);
-            self.installed = None;
         }
         let live: std::collections::BTreeSet<_> = self
             .images
@@ -706,14 +744,15 @@ impl SceneUi {
     pub fn setup(&mut self, ctx: &egui::Context) {
         // Before the first pass: egui binds new fonts from the next pass on,
         // and the first pass already measures text in the named families.
-        let identity = self
-            .look
-            .as_ref()
-            .map_or(0, |look| Arc::as_ptr(look) as usize);
-        crate::appearance::install(ctx, &self.theme(), self.text_scale(), self.content.dialog);
+        crate::appearance::install_with_palette(
+            ctx,
+            &self.theme(),
+            self.text_scale(),
+            self.palette(),
+        );
         self.responsive_layouts = RefCell::default();
         self.fonts_pass = Some(ctx.cumulative_pass_nr());
-        self.installed = Some((identity, self.content.dialog));
+        self.installed = Some((self.look.clone(), self.content.dialog));
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, emit: &mut Vec<SceneMessage>) {
@@ -727,15 +766,11 @@ impl SceneUi {
         readback: Option<&mut readback::Readback>,
     ) {
         let ctx = ui.ctx().clone();
-        let identity = self
-            .look
-            .as_ref()
-            .map_or(0, |look| Arc::as_ptr(look) as usize);
-        if self.installed != Some((identity, self.content.dialog)) {
-            crate::appearance::install(&ctx, &self.theme(), self.text_scale(), self.content.dialog);
-            self.responsive_layouts = RefCell::default();
-            self.fonts_pass = Some(ctx.cumulative_pass_nr());
-            self.installed = Some((identity, self.content.dialog));
+        if !self.installed.as_ref().is_some_and(|(look, dialog)| {
+            *dialog == self.content.dialog
+                && crate::appearance::same_look(look.as_ref(), self.look.as_ref())
+        }) {
+            self.setup(&ctx);
         }
         // Escape: a dialog hides (Quoin's chrome::dialog), an edge reports it.
         if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
@@ -762,6 +797,8 @@ impl SceneUi {
     }
 
     fn layout_at(&self, ctx: &egui::Context, bounds: egui::Rect) -> SceneLayout {
+        self.text
+            .begin(ctx, self.fonts_pass == Some(ctx.cumulative_pass_nr()));
         let mut cache = self.responsive_layouts.borrow_mut();
         let slot = &mut cache[usize::from(bounds.height().is_finite())];
         let pixels_per_point = ctx.pixels_per_point();
@@ -773,14 +810,14 @@ impl SceneUi {
             return cached.layout.clone();
         }
         let styles = self.text_styles();
-        let scroll = toolkit::style::scroll_style(&self.theme().style());
+        let scroll = self.panel.scroll;
         let layout = flex::layout(
             &self.content,
             bounds,
             styles,
             &self.images,
             scroll.allocated_width(),
-            flex::Measurer(ctx),
+            flex::Measurer(ctx, &self.text),
         );
         let settled = self.fonts_pass != Some(ctx.cumulative_pass_nr());
         *slot = (settled && layout.responsive).then(|| CachedLayout {

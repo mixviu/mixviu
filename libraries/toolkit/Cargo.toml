@@ -70,6 +70,7 @@ futures = { workspace = true, optional = true }
 xkbcommon = { version = "0.7", default-features = false, optional = true }
 
 [features]
+test-work = []
 default = ["portal", "shadow"]
 shadow = ["dep:wayland-scanner", "dep:winit"]
 portal = ["dep:zbus", "dep:futures-util"]

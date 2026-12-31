@@ -226,14 +226,14 @@ fn notes_geometry(
         let value = notes.nodes.get(id)?.ports.get(port)?;
         Some(value.as_f64().or_else(|| lengths.token(value))? as f32)
     };
-    let style = state.look.as_ref().map_or_else(
-        || toolkit::Theme::embedded().style(),
-        |look| look.theme.style(),
+    let scroll = state.look.as_ref().map_or_else(
+        || toolkit::style::scroll_style(&toolkit::Theme::embedded().style()),
+        |look| look.panel().scroll,
     );
     let bounds = card_bounds(
         width,
         length("root", "padding")?,
-        toolkit::style::scroll_style(&style).allocated_width(),
+        scroll.allocated_width(),
         length("nh", "max_height")?,
         length("root", "gap")?,
     );

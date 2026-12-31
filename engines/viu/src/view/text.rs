@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! One scene revision's text measurements and painted galleys.
+use egui::{Align2, Color32, Context, FontFamily, FontId, Galley, Painter, Pos2};
+use std::{cell::RefCell, collections::HashMap, sync::Arc};
+
+#[derive(Eq, Hash, PartialEq)]
+struct Key {
+    family: FontFamily,
+    size: u32,
+    width: u32,
+    colour: Color32,
+}
+
+type Galleys = HashMap<String, (Arc<Galley>, u64)>;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum LineMode {
+    Wrap(usize),
+    Elide,
+}
+
+struct LineEntry {
+    text: String,
+    font: FontId,
+    width: f32,
+    mode: LineMode,
+    lines: Arc<[String]>,
+    used: u64,
+}
+
+#[derive(Default)]
+struct Entries {
+    context: Option<Context>,
+    viewport: egui::ViewportId,
+    scale: f32,
+    atlas: Option<Arc<Galley>>,
+    pass: u64,
+    galleys: HashMap<Key, Galleys>,
+    lines: HashMap<String, LineEntry>,
+}
+
+#[derive(Default)]
+pub(super) struct Text(RefCell<Entries>);
+
+#[cfg(test)]
+impl Text {
+    pub(super) fn line_count(&self) -> usize {
+        self.0.borrow().lines.len()
+    }
+}
+
+impl Text {
+    pub(super) fn begin(&self, ctx: &Context, installing: bool) {
+        let pass = ctx.cumulative_pass_nr();
+        let scale = ctx.pixels_per_point();
+        let viewport = ctx.viewport_id();
+        // epaint 0.37 clears its galley cache when it rebuilds the atlas or
+        // replaces the fonts. Refresh this empty job each pass to keep its
+        // Arc in that cache, without allocating job data or rasterising glyphs.
+        let atlas = ctx.fonts_mut(|fonts| fonts.layout_job(Default::default()));
+        let mut entries = self.0.borrow_mut();
+        // Fonts installed in this pass may bind only in the following one.
+        if installing
+            || entries.context.as_ref() != Some(ctx)
+            || entries.viewport != viewport
+            || entries.scale != scale
+            || !entries
+                .atlas
+                .as_ref()
+                .is_some_and(|old| Arc::ptr_eq(old, &atlas))
+        {
+            *entries = Entries::default();
+            entries.context = (!installing).then(|| ctx.clone());
+            entries.viewport = viewport;
+            entries.scale = scale;
+        }
+        entries.atlas = Some(atlas);
+        if entries.pass != pass {
+            // Keep just the entries used in the previous pass.
+            entries.galleys.retain(|_, galleys| {
+                galleys.retain(|_, (_, used)| *used + 1 >= pass);
+                !galleys.is_empty()
+            });
+            entries.lines.retain(|_, entry| entry.used + 1 >= pass);
+            entries.pass = pass;
+        }
+    }
+
+    pub(super) fn layout(
+        &self,
+        ctx: &Context,
+        text: &str,
+        font: FontId,
+        colour: Color32,
+        width: f32,
+    ) -> Arc<Galley> {
+        let key = Key {
+            family: font.family.clone(),
+            size: font.size.to_bits(),
+            width: width.to_bits(),
+            colour,
+        };
+        let mut entries = self.0.borrow_mut();
+        let pass = entries.pass;
+        let galleys = entries.galleys.entry(key).or_default();
+        if let Some((galley, used)) = galleys.get_mut(text) {
+            *used = pass;
+            return galley.clone();
+        }
+        #[cfg(test)]
+        super::work::LAYOUTS.update(|n| n + 1);
+        let galley = ctx.fonts_mut(|fonts| fonts.layout(text.into(), font, colour, width));
+        galleys.insert(text.into(), (galley.clone(), pass));
+        galley
+    }
+
+    // Keep only the resulting lines, never all the candidate prefixes.
+    pub(super) fn lines(
+        &self,
+        key: &str,
+        text: &str,
+        font: &FontId,
+        width: f32,
+        mode: LineMode,
+        split: impl FnOnce() -> Vec<String>,
+    ) -> Arc<[String]> {
+        let mut entries = self.0.borrow_mut();
+        let pass = entries.pass;
+        if let Some(entry) = entries.lines.get_mut(key)
+            && entry.text == text
+            && entry.font == *font
+            && entry.width == width
+            && entry.mode == mode
+        {
+            entry.used = pass;
+            return entry.lines.clone();
+        }
+        let lines: Arc<[String]> = split().into();
+        entries.lines.insert(
+            key.into(),
+            LineEntry {
+                text: text.into(),
+                font: font.clone(),
+                width,
+                mode,
+                lines: lines.clone(),
+                used: pass,
+            },
+        );
+        lines
+    }
+
+    pub(super) fn draw(
+        &self,
+        painter: &Painter,
+        pos: Pos2,
+        anchor: Align2,
+        text: &str,
+        font: FontId,
+        colour: Color32,
+    ) {
+        let galley = self.layout(painter.ctx(), text, font, colour, f32::INFINITY);
+        let rect = anchor.anchor_size(pos, galley.size());
+        painter.galley(rect.min, galley, colour);
+    }
+}
