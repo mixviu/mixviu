@@ -351,6 +351,28 @@ fn play_pressed_while_several_steps_back_are_under_way_is_kept() {
 }
 
 #[test]
+fn a_step_on_needs_a_picture_and_leaves_the_end_alone() {
+    let mut player = player(clip(false), false);
+    player.step(0, 1).unwrap();
+    tick(&mut player, 0);
+    assert_eq!(player.held.as_ref().unwrap().pts, 0);
+    player.play(0).unwrap();
+    for ms in (0..60_000).step_by(40) {
+        if player.phase != Phase::Ended {
+            tick(&mut player, ms);
+        }
+    }
+    assert_eq!(player.phase, Phase::Ended);
+    player.step(60_000 * MS, 1).unwrap();
+    tick(&mut player, 60_000);
+    assert_eq!(player.phase, Phase::Ended);
+    player.play(60_000 * MS).unwrap();
+    tick(&mut player, 60_000);
+    assert_eq!(player.held.as_ref().unwrap().pts, 0);
+    assert_eq!(player.phase, Phase::Playing);
+}
+
+#[test]
 fn auto_seek_beyond_budget_lands_on_cue() {
     let mut player = player(clip(false), false);
     player.seek(0, 60 * MS, SeekMode::Auto, 3).unwrap();
