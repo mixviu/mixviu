@@ -600,9 +600,9 @@ impl PushButton {
             )
         });
         let text = galley.as_ref().map_or(Vec2::ZERO, |galley| galley.size());
-        let icon_width = self
-            .icon
-            .map_or(0.0, |_| geometry.icon + style.button_icon_gap as f32 * density);
+        let icon_width = self.icon.map_or(0.0, |_| {
+            geometry.icon + style.button_icon_gap as f32 * density
+        });
         // Keep existing live padding edits relative to the shipped face.
         let default_padding = crate::style::default_tokens().button_push_padding as f32;
         let live_padding = style.button_push_padding as f32;

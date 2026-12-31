@@ -673,17 +673,16 @@ impl TextField<'_> {
         if focused && self.invalid {
             ui.painter().rect_stroke(
                 rect.shrink(field.focus_width),
-                style.field_text_radius.saturating_sub(field.focus_width as u8),
+                style
+                    .field_text_radius
+                    .saturating_sub(field.focus_width as u8),
                 Stroke::new(style.field_border_width as f32, ui.visuals().error_fg_color),
                 StrokeKind::Inside,
             );
         }
         if search {
             let side = f32::from(icon);
-            let centre = pos2(
-                rect.left() + f32::from(inset) + side / 2.0,
-                rect.center().y,
-            );
+            let centre = pos2(rect.left() + f32::from(inset) + side / 2.0, rect.center().y);
             paint_icon(ui, Icon::Search, centre, side, palette.text_faint);
             if show_clear && !self.text.is_empty() {
                 let centre = pos2(
@@ -698,7 +697,13 @@ impl TextField<'_> {
                 clear.widget_info(|| {
                     WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label)
                 });
-                paint_icon(ui, Icon::X, centre, style.field_clear_icon as f32, palette.text_faint);
+                paint_icon(
+                    ui,
+                    Icon::X,
+                    centre,
+                    style.field_clear_icon as f32,
+                    palette.text_faint,
+                );
                 if clear.clicked() {
                     self.text.clear();
                     response.request_focus();

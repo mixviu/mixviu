@@ -38,11 +38,25 @@ fn widget_sizes_at_each_density() {
             assert_eq!(lengths.0[name], value, "{name} at {density}");
         }
         for (m, expected) in [
-            (Metrics::compact(&style), [24., 10., 16., 4., 12., 10.5, 11.5, 12., 6.]),
-            (Metrics::comfortable(&style), [30., 12., 18., 6., 13., 11.5, 12.5, 14., 8.]),
+            (
+                Metrics::compact(&style),
+                [24., 10., 16., 4., 12., 10.5, 11.5, 12., 6.],
+            ),
+            (
+                Metrics::comfortable(&style),
+                [30., 12., 18., 6., 13., 11.5, 12.5, 14., 8.],
+            ),
         ] {
             let actual = [
-                m.row, m.pad, m.icon, m.gap, m.body, m.caption, m.header, m.sort_icon, m.sort_gap,
+                m.row,
+                m.pad,
+                m.icon,
+                m.gap,
+                m.body,
+                m.caption,
+                m.header,
+                m.sort_icon,
+                m.sort_gap,
             ];
             assert_eq!(actual, expected);
         }

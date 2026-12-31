@@ -20,8 +20,12 @@ fn drawn_heights(tune: Option<&str>) -> [f32; 3] {
         widgets.draw(ui, &list, &json!(0), &model, &mut Vec::new());
         heights = [
             widgets.geometry["items.0"].height(),
-            ui.add(toolkit::button::PushButton::primary("Save")).rect.height(),
-            toolkit::field::text(ui, &mut String::new(), "Name", 120.).rect.height(),
+            ui.add(toolkit::button::PushButton::primary("Save"))
+                .rect
+                .height(),
+            toolkit::field::text(ui, &mut String::new(), "Name", 120.)
+                .rect
+                .height(),
         ];
     })
     .drop_without_applying_deltas();

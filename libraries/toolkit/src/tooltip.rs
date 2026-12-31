@@ -565,7 +565,10 @@ mod tests {
         let ctx = Context::default();
         let size = vec2(120.0, 24.0);
         let high = Rect::from_min_size(pos2(20.0, 10.0), vec2(30.0, 24.0));
-        assert_eq!(place(&ctx, bounds, high, size, None).min, high.left_bottom());
+        assert_eq!(
+            place(&ctx, bounds, high, size, None).min,
+            high.left_bottom()
+        );
         let low = high.translate(vec2(390.0, 170.0));
         let flipped = place(&ctx, bounds, low, size, None);
         assert_eq!(flipped.bottom(), low.top());

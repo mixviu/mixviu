@@ -2603,7 +2603,8 @@ impl Widgets {
                         {
                             let style = toolkit::chrome::Chrome::of(ui.ctx()).style;
                             let border = style.field_border_width as f32;
-                            let padding = egui::vec2(style.field_text_padding_x as i8 as f32, border);
+                            let padding =
+                                egui::vec2(style.field_text_padding_x as i8 as f32, border);
                             let rect = response.rect.shrink2(padding);
                             if output.galley.size().x > rect.width() {
                                 let font = &section.format.font_id;

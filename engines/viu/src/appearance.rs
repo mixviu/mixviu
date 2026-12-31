@@ -108,13 +108,13 @@ mod tests {
     fn scene_measurement_and_paint_share_widget_tunes() {
         let mut snapshot = snapshot_of(settings::Desktop::default());
         for key in ["button_height", "field_text_height", "tooltip_min_height"] {
-            snapshot.values.insert(format!("tune.style.{key}"), 41.into());
+            snapshot
+                .values
+                .insert(format!("tune.style.{key}"), 41.into());
         }
-        snapshot.effective = settings::resolve::values::resolve(
-            &snapshot.values,
-            settings::EMBEDDED_DEFAULT_SOURCE,
-        )
-        .unwrap();
+        snapshot.effective =
+            settings::resolve::values::resolve(&snapshot.values, settings::EMBEDDED_DEFAULT_SOURCE)
+                .unwrap();
         let look = build(&snapshot).unwrap();
         let ctx = egui::Context::default();
         install(&ctx, &look.theme, look.text_scale, false);
