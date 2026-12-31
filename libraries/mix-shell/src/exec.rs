@@ -2783,11 +2783,7 @@ mod refusal_tests {
                 "`echo hi | sort`",
                 "`sh 'echo hi | sort'`, and the same for 2 more",
             ),
-            (
-                "for $x in [1, 2]; echo $x; end",
-                "`echo $x`",
-                "`sh '…'`",
-            ),
+            ("for $x in [1, 2]; echo $x; end", "`echo $x`", "`sh '…'`"),
             (
                 "ls a\\ b; while false; print(1); end",
                 "`ls a\\ b`",
