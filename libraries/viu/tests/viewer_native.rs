@@ -904,6 +904,26 @@ mod provider_video {
                     .contains("\"ms\":30000")
             },
         );
+
+        // A step during the seek is refused with the reason; the film goes on.
+        wait_until(
+            &ctx,
+            id,
+            &mut win,
+            Duration::from_secs(3),
+            "the seek is under way",
+            |w| w.state()["media"]["phase"] == "seeking",
+        );
+        let (rc, body) = call_and_wait(
+            &ctx,
+            id,
+            &mut win,
+            "viewer.execute",
+            json!({"id": "step", "params": {"frames": -1}}),
+        );
+        assert_ne!(rc, 0, "{body}");
+        assert!(body.to_string().contains("a seek is under way"), "{body}");
+        assert_eq!(win.state()["media"]["phase"], "seeking");
     }
 
     #[test]

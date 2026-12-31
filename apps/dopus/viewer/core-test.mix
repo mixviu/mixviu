@@ -97,6 +97,7 @@ check($core.resolve_key("video",$plain("Comma"),false,"playing")==nil,"Comma ign
 check($core.resolve_key("video",$plain("Period"),false,"playing")==nil,"Period ignored while playing")
 check(deep_eq($core.resolve_key("video",$plain("Comma"),false,"paused"),{id:"step",params:{frames:-1}}),"Comma steps back when paused")
 check(deep_eq($core.resolve_key("video",$plain("Period"),false,"paused"),{id:"step",params:{frames:1}}),"Period steps forward when paused")
+check($core.resolve_key("video",$plain("Comma"),false,"seeking")==nil and $core.resolve_key("video",$plain("Period"),false,"seeking")==nil,"no step during a seek")
 check(deep_eq($core.resolve_key("video",$plain("PageUp"),false,"playing"),{id:"seek",params:{chapter:"prev"}}),"PageUp previous chapter")
 check(deep_eq($core.resolve_key("video",$plain("PageDown"),false,"playing"),{id:"seek",params:{chapter:"next"}}),"PageDown next chapter")
 check(deep_eq($core.resolve_key("video",$plain("0"),false,"playing"),{id:"seek",params:{ms:0}}),"0 seeks to start")

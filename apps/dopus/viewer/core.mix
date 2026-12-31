@@ -295,7 +295,7 @@ fn resolve_key($kind,$event,$fullscreen=false,$phase=nil)
     if $entry.key!=$k then continue end
     if $shift and not ($entry.allow_shift ?? false) then return nil end
     if ($entry.only_fullscreen ?? false) and not $fullscreen then return nil end
-    if ($entry.paused_only ?? false) and $phase=="playing" then return nil end
+    if ($entry.paused_only ?? false) and contains(["playing","seeking"],$phase) then return nil end
     return {id:$entry.id,params:$entry.params}
   end
   return nil
