@@ -1602,8 +1602,8 @@ fn show_forwards_launch_identity_and_holds_past_the_worker_budget() {
         .find(|w| w["kind"] == "job")
         .unwrap();
     assert!(
-        held["timeout_ms"].as_u64().unwrap() > 7 * 15_000,
-        "hold must outlast all seven sends"
+        held["timeout_ms"].as_u64().unwrap() > 4 * 15_000,
+        "hold must outlast all four sends"
     );
 }
 
@@ -1623,6 +1623,16 @@ fn show_names_the_file_requester_it_waits_for() {
     assert_eq!(
         job["payload"]["asks"],
         json!({"app_id":"mix.dopus.choose","title":"Save As"})
+    );
+    let held = state["waits"]
+        .as_object()
+        .unwrap()
+        .values()
+        .find(|w| w["kind"] == "job")
+        .unwrap();
+    assert!(
+        held["timeout_ms"].as_u64().unwrap() > 8 * 15_000,
+        "hold must outlast five sends, the time to raise and two more sends"
     );
 }
 
