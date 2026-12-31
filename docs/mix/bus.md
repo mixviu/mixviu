@@ -73,8 +73,9 @@ Local native events (`fs.changed`, `proc.exited`, `bus.connected`,
 `bus.disconnected`) share the same handler dispatch and `$event.args` conversion
 as incoming Bus events. Structured
 event bodies are parsed even in a library build without the optional JSON
-*builtin* feature. This introduces no new transport or local-only command gate;
-the citizen's public commands retain their existing local/mesh routing.
+*builtin* feature. Most native names are
+[refused when they come over the Bus](#serve-mode--mix-as-a-daemon-citizen); the citizen's public
+commands retain their existing local/mesh routing.
 
 ## The model in one paragraph
 
@@ -839,7 +840,9 @@ A script that follows a topic with more than one command declares
 `on bus.gap`, which takes every marker, and reads the state behind
 `$event.headers.topic` again, or marks it stale. Without it, a marker goes to
 the handler for its command, or to `topic.*`. That handler tests
-`$event.headers.gap` first, because the body is not an ordinary record. A
+`$event.headers.gap` first, because the body is not an ordinary record. If the
+lost record was named like a [native event](#serve-mode--mix-as-a-daemon-citizen),
+such as `timer.tick`, its handler is passed over, and `topic.*` gets the marker. A
 marker runs one of these, never two. As with any delivery, a reserved command
 such as `HELP` never reaches a handler.
 
@@ -893,6 +896,16 @@ the new generation (see [Serve citizens](serve.md) — post-commit
 handover). A wire-delivered `lifecycle.commit` is refused with `rc 10`
 before any author handler and is filtered from `HELP`: an external caller
 cannot run a loader's commit behaviour ahead of or behind the real commit.
+
+**No Bus message can stand in for a timer, watch or child event.** Nine names
+belong to those of the process itself: `timer.tick`, `fs.changed`,
+`proc.exited`, `proc.line`, `proc.overflow`, `proc.watch_exited`,
+`net.changed`, `uevent.received` and `audio.changed`. When a message with one
+of them comes over the Bus, its handler never runs: a request gets
+`UNKNOWN_COMMAND` (`rc 10`) and an ordinary event is dropped. `HELP` does not
+list these names. A [drop marker](#lost-records-on-busgap) still reaches
+`on bus.gap`, or else `topic.*`. Give a topic or command of your own another
+name.
 
 A live citizen answers the standard commands like any Rust daemon (captured
 before `RELOAD` was added to the list and `read_only` to every descriptor):

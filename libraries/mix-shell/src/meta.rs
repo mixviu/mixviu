@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 use std::env;
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::net::ToSocketAddrs;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -821,6 +821,7 @@ pub fn dispatch(args: &[&str], eval: &Evaluator, version: &str) -> Option<String
                 cmd_self_check();
             } else {
                 eprintln!("mix self: unknown subcommand (try: mix self check)");
+                mark_missed();
             }
         }
         "status" => cmd_status(eval, version),
@@ -839,8 +840,12 @@ pub fn dispatch(args: &[&str], eval: &Evaluator, version: &str) -> Option<String
         "check" => {
             if args.len() < 2 {
                 eprintln!("mix check: requires a filename");
-            } else {
-                cmd_check(args[1]);
+                mark_missed();
+            }
+            for file in &args[1..] {
+                if !cmd_check(file) {
+                    mark_missed();
+                }
             }
         }
         "diff" => {
@@ -1254,6 +1259,7 @@ fn cmd_doctor(eval: &Evaluator, version: &str) -> i32 {
             println!("  — bus        not configured (no noded endpoint) — standalone mode");
         }
         BusProbe::Reachable => println!("  ✓ bus        reachable at {noded}"),
+        BusProbe::Busy => println!("  ⚠ bus        {noded} busy (socket queue full)"),
         BusProbe::Unreachable(why) => {
             println!(
                 "  ⚠ bus        {noded} unreachable ({why}) — start noded, or ignore if standalone"
@@ -1291,7 +1297,61 @@ fn probe_writable_dir(dir: &Path) -> std::io::Result<()> {
 enum BusProbe {
     NotConfigured,
     Reachable,
+    Busy,
     Unreachable(String),
+}
+
+/// Connect without blocking the kernel when a Unix listener's queue is full.
+/// Return EAGAIN if the queue stays full for the duration of the probe.
+/// The returned stream is still non-blocking; the probes only drop it.
+fn connect_unix_with_timeout(path: &Path, timeout: Duration) -> io::Result<UnixStream> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+
+    // std refuses a path that is too long or holds a NUL, with its own message.
+    std::os::unix::net::SocketAddr::from_pathname(path)?;
+    // SAFETY: an all-zero sockaddr_un is valid to initialise and fill in.
+    let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    let path = path.as_os_str().as_bytes();
+    addr.sun_family = libc::AF_UNIX as _;
+    for (out, byte) in addr.sun_path.iter_mut().zip(path) {
+        *out = *byte as _;
+    }
+    // SAFETY: socket takes only integer arguments and returns a new fd on success.
+    let raw = unsafe {
+        libc::socket(
+            libc::AF_UNIX,
+            libc::SOCK_STREAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK,
+            0,
+        )
+    };
+    if raw < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: raw is a newly opened, uniquely owned fd.
+    let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+    let start = Instant::now();
+    loop {
+        // SAFETY: fd is live and addr is initialised for the full supplied length.
+        let result = unsafe {
+            libc::connect(
+                fd.as_raw_fd(),
+                (&addr as *const libc::sockaddr_un).cast(),
+                std::mem::size_of_val(&addr) as _,
+            )
+        };
+        if result == 0 {
+            return Ok(UnixStream::from(fd));
+        }
+        let error = io::Error::last_os_error();
+        if !matches!(error.raw_os_error(), Some(libc::EAGAIN | libc::EINTR)) {
+            return Err(error);
+        }
+        thread::sleep(Duration::from_millis(10).min(timeout.saturating_sub(start.elapsed())));
+        if start.elapsed() >= timeout {
+            return Err(error);
+        }
+    }
 }
 
 /// A bounded Bus reachability probe — never blocks the caller longer than
@@ -1301,7 +1361,7 @@ enum BusProbe {
 /// thread + `recv_timeout` is what actually guarantees the ceiling (a hung
 /// resolver just leaves the thread parked and we report a timeout). An IP:port
 /// url — the mesh's normal shape — never hits DNS and returns in well under the
-/// 300 ms connect bound.
+/// 200 ms connect bound.
 fn probe_bus(url: &str) -> BusProbe {
     use std::sync::mpsc;
     use std::time::Duration;
@@ -1327,11 +1387,13 @@ fn probe_bus_blocking(url: &str) -> BusProbe {
         .strip_prefix("unix:")
         .or_else(|| (url.starts_with('/') || url.starts_with("./")).then_some(url))
     {
-        if !Path::new(path).exists() {
+        let path = Path::new(path);
+        if !path.exists() {
             return BusProbe::Unreachable("socket path does not exist".into());
         }
-        return match std::os::unix::net::UnixStream::connect(path) {
+        return match connect_unix_with_timeout(path, timeout) {
             Ok(_) => BusProbe::Reachable,
+            Err(e) if e.raw_os_error() == Some(libc::EAGAIN) => BusProbe::Busy,
             Err(e) => BusProbe::Unreachable(e.to_string()),
         };
     }
@@ -1468,7 +1530,10 @@ fn cmd_config(version: &str) {
         Some(h) => println!("home:     {}", h),
         None => println!("home:     <unavailable: HOME unset>"),
     }
-    println!("prelude:  {}/crates/mix/std/prelude.mix", mix_src_str());
+    match Evaluator::prelude_source() {
+        Ok((_, path)) => println!("prelude:  {}", prelude_label(path.as_deref())),
+        Err(e) => println!("prelude:  {}", e),
+    }
     match &home {
         Some(h) => {
             let rc = format!("{}/.mixrc", h);
@@ -1542,7 +1607,8 @@ fn cmd_test() {
     refuse_local_cargo("test");
 }
 
-/// `mix self check`: syntax-check ~/.mixrc and std/prelude.mix.
+/// `mix self check`: syntax-check ~/.mixrc and the prelude. A file that fails
+/// is a miss (exit 1); a missing ~/.mixrc is not, the shell starts without it.
 ///
 /// `.mixrc` is a hybrid Mix-plus-bareword-shell file (loaded via the
 /// `source` per-line shell fallback — see `evaluator::exec_source`),
@@ -1553,47 +1619,92 @@ fn cmd_test() {
 /// neither valid Mix nor a known shell command) is the real
 /// diagnostic.
 ///
-/// `prelude.mix` stays strict pure-Mix — it's part of the library
-/// surface and must always whole-file parse cleanly.
+/// The prelude stays strict pure-Mix and must whole-file parse. It is the one
+/// a run starts with: compiled into the binary, or the user's override.
 fn cmd_self_check() {
     let mixrc_label = "~/.mixrc";
     let home = env::var("HOME").ok().filter(|h| !h.is_empty());
-    match home {
-        Some(h) => {
-            let mixrc_path = format!("{}/.mixrc", h);
-            check_mixrc(&mixrc_path, mixrc_label);
+    let mixrc_ok = match home {
+        Some(h) => check_mixrc(&format!("{}/.mixrc", h), mixrc_label),
+        None => {
+            println!("{}: skipped (HOME unset)", mixrc_label);
+            true
         }
-        None => eprintln!("{}: skipped (HOME unset)", mixrc_label),
-    }
-    let prelude_label = "std/prelude.mix";
-    let prelude_path = format!("{}/crates/mix/std/prelude.mix", mix_src_str());
-    check_pure_mix(&prelude_path, prelude_label);
-}
-
-fn check_pure_mix(path: &str, label: &str) {
-    match std::fs::read_to_string(path) {
-        Ok(source) => match mix::lexer::Lexer::new(&source).tokenize() {
-            // Authoritative, not speculative: this parse *is* what the user
-            // asked for, so a deprecation in the checked file is part of the
-            // answer and must still print.
-            Ok(tokens) => match mix::parser::Parser::new(tokens, &source).parse_program() {
-                Ok(_) => println!("{}: OK", label),
-                Err(e) => eprintln!("{}: {}", label, e),
-            },
-            Err(e) => eprintln!("{}: {}", label, e),
-        },
-        Err(e) => eprintln!("{}: {}", label, e),
+    };
+    if !check_prelude() || !mixrc_ok {
+        mark_missed();
     }
 }
 
-fn check_mixrc(path: &str, label: &str) {
+/// How `mix self check` and `mix config` name the prelude.
+fn prelude_label(override_path: Option<&Path>) -> String {
+    match override_path {
+        Some(p) => p.display().to_string(),
+        None => "built-in prelude".to_string(),
+    }
+}
+
+fn check_prelude() -> bool {
+    let (source, override_path) = match Evaluator::prelude_source() {
+        Ok(found) => found,
+        Err(e) => {
+            eprintln!("{}", e);
+            return false;
+        }
+    };
+    let label = prelude_label(override_path.as_deref());
+    // Authoritative, not speculative: this parse *is* what the user asked
+    // for, so a deprecation in the checked file is part of the answer and
+    // must still print.
+    let parsed = mix::lexer::Lexer::new(&source)
+        .tokenize()
+        .and_then(|tokens| mix::parser::Parser::new(tokens, &source).parse_program());
+    match parsed {
+        Ok(_) => {
+            println!("{}: OK", label);
+            true
+        }
+        Err(e) => {
+            eprintln!("{}: {}", label, e);
+            false
+        }
+    }
+}
+
+/// False when the shell could not load the file as it stands.
+fn check_mixrc(path: &str, label: &str) -> bool {
     use mix::evaluator::{ShellHandler, ShellLineKind};
 
+    // The same test as the loader's: opening a FIFO would block for ever.
+    match std::fs::metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            println!("{}: skipped (no such file)", label);
+            return true;
+        }
+        Err(e) => {
+            eprintln!("{}: {}", label, e);
+            return false;
+        }
+        Ok(m) if !m.is_file() => {
+            eprintln!("{}: not a regular file; the shell skips it", label);
+            return false;
+        }
+        Ok(_) => {}
+    }
     let source = match std::fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("{}: {}", label, e);
-            return;
+            return false;
+        }
+    };
+    // As the loader does before it looks for shell lines: a line that ends in
+    // a backslash goes on in the next one.
+    let logical = match mix::continuation::splice_explicit_continuations(&source) {
+        Ok(logical) => logical,
+        Err(e) => {
+            eprintln!("{}: {}", label, e);
+            return false;
         }
     };
 
@@ -1608,7 +1719,7 @@ fn check_mixrc(path: &str, label: &str) {
     {
         Ok(_) => {
             println!("{}: OK", label);
-            return;
+            return true;
         }
         Err(e) => e,
     };
@@ -1630,7 +1741,7 @@ fn check_mixrc(path: &str, label: &str) {
     let mut aliases: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     let mut classify_errors: Vec<(usize, String)> = Vec::new();
     let mut has_unambiguous_shell = false;
-    for (idx, raw) in source.lines().enumerate() {
+    for (idx, raw) in logical.lines().enumerate() {
         let line = raw.trim_end_matches('\r');
         if line.trim().is_empty() {
             continue;
@@ -1681,34 +1792,37 @@ fn check_mixrc(path: &str, label: &str) {
         for (line_no, msg) in classify_errors {
             eprintln!("  line {}: {}", line_no, msg);
         }
+        false
     } else if has_unambiguous_shell {
         println!("{}: OK (mixed shell+Mix)", label);
+        true
     } else {
         // No classify errors, but also no shell content the per-line
         // fallback would engage on — the runtime would propagate
         // `whole_file_err` here. Report it instead of falsely OK.
         eprintln!("{}: {}", label, whole_file_err);
+        false
     }
 }
 
-/// `mix check FILE`: syntax-check an arbitrary file
-fn cmd_check(filename: &str) {
-    match std::fs::read_to_string(filename) {
-        Ok(source) => {
-            let mut lexer = mix::lexer::Lexer::new(&source);
-            match lexer.tokenize() {
-                Ok(tokens) => {
-                    let mut parser = mix::parser::Parser::new(tokens, &source);
-                    match parser.parse_program() {
-                        Ok(_) => println!("OK: {}", filename),
-                        Err(e) => eprintln!("{}: {}", filename, e),
-                    }
-                }
-                Err(e) => eprintln!("{}: {}", filename, e),
-            }
-        }
-        Err(e) => eprintln!("{}: {}", filename, e),
+/// `mix check FILE...`: syntax-check one file; false if it can't be read or
+/// doesn't parse.
+fn cmd_check(filename: &str) -> bool {
+    let checked = std::fs::read_to_string(filename)
+        .map_err(|e| e.to_string())
+        .and_then(|source| {
+            let tokens = mix::lexer::Lexer::new(&source)
+                .tokenize()
+                .map_err(|e| e.to_string())?;
+            mix::parser::Parser::new(tokens, &source)
+                .parse_program()
+                .map_err(|e| e.to_string())
+        });
+    match checked {
+        Ok(_) => println!("OK: {filename}"),
+        Err(ref e) => eprintln!("{filename}: {e}"),
     }
+    checked.is_ok()
 }
 
 /// `mix diff LANG`: translation cheatsheet from another language to Mix
@@ -1848,14 +1962,14 @@ fn cmd_help_overview() {
     println!("  mix all          List vars, aliases, and functions");
     println!("  mix type NAME    Identify what NAME is (builtin, keyword, alias, etc.)");
     println!("  mix config       Show runtime configuration");
-    println!("  mix check FILE   Syntax-check a .mix file without executing");
+    println!("  mix check FILE…  Syntax-check .mix files without executing; exit 1 if one is bad");
     println!("  mix trace on|off Toggle statement tracing (handled in REPL)");
     println!("  time LINE        Time a command, pipeline, or Mix code (also: mix time LINE)");
     println!("  mix build        Disabled: use mix tools/ci.mix <stage> on CBC/CI");
     println!("  mix clean        Disabled: use the CBC build service");
     println!("  mix update       Disabled: use the CBC build service");
     println!("  mix test         Disabled: use mix tools/ci.mix test on CBC/CI");
-    println!("  mix self check   Syntax-check ~/.mixrc and std/prelude.mix");
+    println!("  mix self check   Syntax-check ~/.mixrc and the prelude; exit 1 if one is bad");
     println!("  mix history [P]  Show history (optionally filtered by pattern P)");
     println!("  mix reload       Re-execute ~/.mixrc");
     println!();
@@ -2247,29 +2361,32 @@ fn cmd_health(service: Option<&str>) {
         println!("No Bus services found (no socket directory)");
         return;
     };
+    write_health(&dir, service, io::stdout()).unwrap();
+}
 
+fn write_health(dir: &Path, service: Option<&str>, mut out: impl Write) -> io::Result<()> {
     if let Some(name) = service {
         // Check single service
-        check_service_health(&dir, name);
+        check_service_health(dir, name, &mut out)?;
     } else {
         // Check all services
-        let socks = list_sock_files(&dir);
+        let socks = list_sock_files(dir);
         if socks.is_empty() {
-            println!("No Bus services found");
-            return;
+            return writeln!(out, "No Bus services found");
         }
 
-        println!("Service health ({}):", dir.display());
+        writeln!(out, "Service health ({}):", dir.display())?;
         for entry in &socks {
             let name = entry.file_name().to_string_lossy().to_string();
             let service_name = name.trim_end_matches(".sock");
-            check_service_health(&dir, service_name);
+            check_service_health(dir, service_name, &mut out)?;
         }
     }
+    Ok(())
 }
 
 /// Check health of a single Bus service by attempting socket connection.
-fn check_service_health(dir: &std::path::Path, service: &str) {
+fn check_service_health(dir: &Path, service: &str, out: &mut impl Write) -> io::Result<()> {
     let sock_name = if service.ends_with(".sock") {
         service.to_string()
     } else {
@@ -2278,24 +2395,28 @@ fn check_service_health(dir: &std::path::Path, service: &str) {
     let path = dir.join(&sock_name);
 
     if !path.exists() {
-        println!("  {} \x1b[31m✗ not found\x1b[0m", service);
-        return;
+        return writeln!(out, "  {} \x1b[31m✗ not found\x1b[0m", service);
     }
 
-    // Try connecting with a timeout
-    let start = std::time::Instant::now();
-    match UnixStream::connect(&path) {
+    let start = Instant::now();
+    match connect_unix_with_timeout(&path, Duration::from_millis(500)) {
         Ok(_stream) => {
             let latency = start.elapsed();
-            println!(
+            writeln!(
+                out,
                 "  {} \x1b[32m✓ up\x1b[0m ({:.1}ms)",
                 service,
                 latency.as_secs_f64() * 1000.0
-            );
+            )
         }
-        Err(e) => {
-            println!("  {} \x1b[31m✗ down\x1b[0m ({})", service, e);
+        Err(e) if e.raw_os_error() == Some(libc::EAGAIN) => {
+            writeln!(
+                out,
+                "  {} \x1b[33m⚠ busy\x1b[0m (socket queue full)",
+                service
+            )
         }
+        Err(e) => writeln!(out, "  {} \x1b[31m✗ down\x1b[0m ({})", service, e),
     }
 }
 
@@ -3521,6 +3642,111 @@ fn which_command(name: &str) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod health_tests {
+    use super::*;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::net::UnixListener;
+
+    fn within_test_limit<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = tx.send(work());
+        });
+        rx.recv_timeout(Duration::from_secs(10))
+            .expect("socket probe did not finish within the test limit")
+    }
+
+    fn fill_queue(listener: &UnixListener) -> Vec<UnixStream> {
+        // Keep fd use low even while other tests are opening sockets.
+        // SAFETY: listener owns a live, bound Unix stream socket.
+        let rc = unsafe { libc::listen(listener.as_raw_fd(), 1) };
+        assert_eq!(rc, 0, "setting the backlog: {}", io::Error::last_os_error());
+        let addr = listener.local_addr().unwrap();
+        let path = addr.as_pathname().unwrap().to_path_buf();
+        within_test_limit(move || {
+            let mut queued = Vec::new();
+            loop {
+                match connect_unix_with_timeout(&path, Duration::ZERO) {
+                    Ok(stream) => queued.push(stream),
+                    Err(e) if e.raw_os_error() == Some(libc::EAGAIN) => return queued,
+                    Err(e) => panic!("filling the socket queue failed: {e}"),
+                }
+            }
+        })
+    }
+
+    fn health_output(dir: &Path, service: Option<&'static str>) -> String {
+        let dir = dir.to_path_buf();
+        within_test_limit(move || {
+            let mut out = Vec::new();
+            write_health(&dir, service, &mut out).unwrap();
+            String::from_utf8(out).unwrap()
+        })
+    }
+
+    #[test]
+    fn full_queue_is_reported_as_busy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("example.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let _queued = fill_queue(&listener);
+
+        let out = health_output(dir.path(), Some("example"));
+        assert_eq!(out, "  example \x1b[33m⚠ busy\x1b[0m (socket queue full)\n");
+    }
+
+    #[test]
+    fn services_after_a_busy_one_are_reported_up_and_down() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut listeners = std::collections::HashMap::new();
+        for name in ["one", "two", "three"] {
+            let path = dir.path().join(format!("{name}.sock"));
+            listeners.insert(path.clone(), UnixListener::bind(path).unwrap());
+        }
+        // The busy one is the first that is checked.
+        let sockets = list_sock_files(dir.path());
+        let busy = sockets[0].path();
+        let up = sockets[1].path();
+        let down = sockets[2].path();
+        let _queued = fill_queue(&listeners[&busy]);
+        drop(listeners.remove(&down).unwrap());
+
+        let out = health_output(dir.path(), None);
+        for (path, status) in [
+            (busy, "\x1b[33m⚠ busy\x1b[0m (socket queue full)"),
+            (up, "\x1b[32m✓ up\x1b[0m ("),
+            (down, "\x1b[31m✗ down\x1b[0m ("),
+        ] {
+            let name = path.file_stem().unwrap().to_str().unwrap();
+            let expected = format!("  {name} {status}");
+            assert!(out.lines().any(|line| line.starts_with(&expected)), "{out}");
+        }
+    }
+
+    #[test]
+    fn a_path_too_long_for_a_socket_reads_as_std_says() {
+        let path = PathBuf::from(format!("/{}", "x".repeat(200)));
+        let ours = connect_unix_with_timeout(&path, Duration::ZERO).unwrap_err();
+        let std = UnixStream::connect(&path).unwrap_err();
+        assert_eq!(ours.to_string(), std.to_string());
+    }
+
+    #[test]
+    fn bus_probe_reports_a_full_queue_as_busy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bus.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let _queued = fill_queue(&listener);
+        let url = format!("unix:{}", path.display());
+
+        assert!(matches!(
+            within_test_limit(move || probe_bus(&url)),
+            BusProbe::Busy
+        ));
+    }
 }
 
 #[cfg(test)]
