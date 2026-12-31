@@ -143,6 +143,9 @@ fn refresh()
   $published = $r.publish_model($ctx, $model)
   if not $published.ok then return $published end
   $shown = $r.call($ctx.host, "shell.toast.show", {scene: $ctx.name})
+  -- The card is on screen even when a newer event has replaced it meanwhile,
+  -- so the next refresh must know that there is something to hide.
+  if $shown.ok then $state.visible = true end
   if $sequence != $state.sequence then
     disarm()
     $state.shown_id = 0
@@ -155,7 +158,6 @@ fn refresh()
     $state.rendered = $rendered
     $state.shown_id = $model.id
     $state.actions = $choice.note.actions ?? []
-    $state.visible = true
   else
     disarm()
     -- Not on screen: no button may answer it. The next event retries.
