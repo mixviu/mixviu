@@ -25,7 +25,7 @@ use toolkit::theme::Theme;
 use crate::appearance::Look;
 use crate::templates::children;
 pub use viu::flex::list_height;
-use viu::flex::{self, field_rows, text};
+use viu::flex::{self, text};
 pub(crate) use viu::flex::{flag, number};
 
 mod paint;

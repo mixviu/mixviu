@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 pub(crate) use super::flex::font;
 use super::flex::{Placed, Source};
 use super::{
-    Route, SceneMessage, SceneUi, colour, field_id, field_rows, flag, hex, linear, number,
+    Route, SceneMessage, SceneUi, colour, field_id, flag, hex, linear, number,
 };
 use crate::templates::text as port_text;
 
@@ -638,29 +638,17 @@ pub(crate) fn paint(
                     if node.ports.get("enabled") == Some(&Value::Bool(false)) {
                         child.disable();
                     }
-                    let hint = port_text(&node, "placeholder");
-                    let response = if let Some(rows) = field_rows(&node) {
+                    let face = viu::field::Field::read(|key| node.ports.get(key));
+                    let response = if face.layout_rows().is_some() {
                         child.set_clip_rect(rect.intersect(child.clip_rect()));
-                        let edit = toolkit::field::text_edit(&mut text, hint, rect.width())
-                            .id(field)
-                            .body_font(font(styles.ui.size, false, false))
-                            .interactive(child.is_enabled())
-                            .password(flag(&node, "password"))
-                            .search(flag(&node, "search"))
-                            .invalid(flag(&node, "invalid"));
-                        let edit = if node.ports.contains_key("rows") {
-                            edit.multiline(rows)
-                        } else {
-                            edit
-                        };
+                        let edit = face
+                            .edit(&mut text, field, rect.width(), child.is_enabled())
+                            .body_font(font(styles.ui.size, false, false));
                         child.put(rect, edit)
                     } else {
                         let sizes = toolkit::chrome::Chrome::of(child.ctx()).style;
-                        let edit = egui::TextEdit::singleline(&mut text)
-                            .id(field)
-                            .interactive(child.is_enabled())
-                            .hint_text(hint)
-                            .password(flag(&node, "password"))
+                        let edit = face
+                            .legacy_edit(&mut text, field, child.is_enabled())
                             .font(font(styles.ui.size, false, false))
                             .margin(egui::Margin::symmetric(
                                 sizes.space_md.round() as i8,

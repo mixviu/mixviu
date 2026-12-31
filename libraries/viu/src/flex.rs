@@ -80,8 +80,7 @@ pub fn flag(node: &Node, port: &str) -> bool {
 }
 
 pub fn field_rows(node: &Node) -> Option<usize> {
-    (node.ports.get("field_style").and_then(Value::as_str) != Some("legacy"))
-        .then(|| (number(node, "rows").unwrap_or(1.0) as usize).clamp(1, 32))
+    crate::field::Field::read(|key| node.ports.get(key)).layout_rows()
 }
 
 /// The vertical list's intrinsic viewport: gaps occur only between rows.

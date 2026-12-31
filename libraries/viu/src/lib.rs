@@ -37,6 +37,7 @@ mod dialog_form;
 pub mod documents;
 pub mod editor;
 pub mod elide;
+pub mod field;
 pub mod file_data;
 pub mod flex;
 pub mod fonts;
