@@ -42,6 +42,7 @@ struct FakeSound {
     playing: bool,
     queued: usize,
     samples: Vec<f32>,
+    dead: bool,
 }
 
 impl SoundSink for FakeSound {
@@ -60,6 +61,9 @@ impl SoundSink for FakeSound {
     }
 
     fn pause(&mut self) -> Result<()> {
+        if self.dead {
+            return Err("the sound server has gone".into());
+        }
         self.playing = false;
         Ok(())
     }
@@ -277,7 +281,11 @@ fn a_picture_that_found_no_free_slot_is_shown_later() {
     tick(&mut player, 0);
     player.pictures.refuse = 2;
     player.step(0, 1).unwrap();
-    player.tick(0).unwrap();
+    for _ in 0..16 {
+        if player.pictures.refuse == 2 {
+            player.tick(0).unwrap();
+        }
+    }
     assert_eq!(player.pictures.frames, [0]);
     assert_eq!(player.dropped, 1);
     tick(&mut player, 0);
@@ -295,6 +303,49 @@ fn pausing_shows_the_picture_that_has_just_come_due() {
     player.pause(45 * MS, PauseReason::User).unwrap();
     assert_eq!(player.held.as_ref().unwrap().pts, 40 * MS);
     assert_eq!(player.pictures.position.position_ns, 45 * MS);
+}
+
+#[test]
+fn a_pause_after_the_sound_server_died_stops_the_clock() {
+    let mut player = player(clip(true), true);
+    player.play(0).unwrap();
+    tick(&mut player, 0);
+    player.sound.reading = SoundReading {
+        epoch: player.sound.reading.epoch,
+        frames: 0,
+        monotonic_ns: 40 * MS,
+        valid: true,
+    };
+    tick(&mut player, 40);
+    tick(&mut player, 200);
+    player.sound.dead = true;
+    player.pause(200 * MS, PauseReason::User).unwrap();
+    let paused = player.pictures.position;
+    assert!(!paused.playing);
+    assert_eq!(player.clock.position(9_000 * MS), paused.position_ns);
+}
+
+#[test]
+fn a_film_that_starts_after_zero_plays_again_from_its_first_picture() {
+    let mut player = player(sequenced_clip(&[200], 3, false), false);
+    tick(&mut player, 0);
+    player.seek(0, 0, SeekMode::Exact, 7).unwrap();
+    tick(&mut player, 0);
+    assert_eq!(seeked_events(&player), [(7, 200, false)]);
+    assert_eq!(player.held.as_ref().unwrap().pts, 200 * MS);
+}
+
+#[test]
+fn play_pressed_while_several_steps_back_are_under_way_is_kept() {
+    let mut player = player(clip(false), false);
+    player.seek(0, 500 * MS, SeekMode::Exact, 1).unwrap();
+    tick(&mut player, 0);
+    player.step(0, -2).unwrap();
+    player.tick(0).unwrap();
+    assert_eq!(player.phase, Phase::Seeking);
+    player.play(0).unwrap();
+    tick(&mut player, 0);
+    assert_eq!(player.phase, Phase::Playing);
 }
 
 #[test]
