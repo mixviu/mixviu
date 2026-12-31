@@ -6356,14 +6356,21 @@ pub(crate) const FOREIGN_FUNCTION_SYNONYMS: &[(&str, &str, &str)] = &[
     (
         "re_find_all",
         "re_find",
-        " (it finds every match, as a list of {match, start, end} maps)",
+        " (the text first, then the pattern; it gives every match as a map: match, start, end, and groups if the pattern has any)",
     ),
     ("substring", "substr", " (text, start, length)"),
-    ("format", "fmt", ""),
+    (
+        "format",
+        "fmt",
+        " (as printf: the format first, such as \"%03d %s\", then the values)",
+    ),
     ("strftime", "date_format", DATE_FORMAT_CAVEAT),
     ("format_time", "date_format", DATE_FORMAT_CAVEAT),
-    ("println", "print", ""),
-    ("uniq", "unique", ""),
+    (
+        "uniq",
+        "unique",
+        " (it drops every repeat, not only one beside the other)",
+    ),
     (
         "append",
         "push",
@@ -6403,6 +6410,10 @@ pub(crate) const FORM_SUGGESTIONS: &[(&str, &str)] = &[
     (
         "last",
         "Mix has no last() — write $list[-1] (nil when the list is empty)",
+    ),
+    (
+        "println",
+        "Mix has no println() — write print(\"hello\"), which ends the line itself",
     ),
     (
         "file_size",
@@ -8424,7 +8435,7 @@ mod instructional_error_tests {
     }
 
     #[test]
-    fn every_collection_form_name_is_not_a_live_callable() {
+    fn every_form_name_is_not_a_live_callable() {
         // The form table is consulted only for an UNDEFINED name; a row
         // whose name resolves somewhere would be dead and misleading.
         for &(foreign, _) in FORM_SUGGESTIONS {
@@ -8461,12 +8472,12 @@ mod instructional_error_tests {
     }
 
     #[test]
-    fn a_guess_gets_the_builtin_for_the_job_not_the_nearest_spelling() {
+    fn a_guess_gets_the_form_for_the_job_not_the_nearest_spelling() {
         // Each of these had a wrong answer from the edit distance, or none.
         for (name, answer) in [
             ("list_dir", "'ls'"),
             ("pwd", "'cwd'"),
-            ("println", "'print'"),
+            ("println", "write print("),
             ("to_int", "'to_number'"),
             ("re_find_all", "'re_find'"),
             ("first", "$list[0]"),
