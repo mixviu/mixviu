@@ -37,14 +37,21 @@ $asks={app_id:"example.files",title:"Save PNG"}
 $others=[{id:4,generation:4,app_id:"example.files",title:"Open image",pid:50},{id:5,generation:9,app_id:"example.files",title:"Save PNG",pid:50},{id:6,generation:6,app_id:"other",title:"Save PNG",pid:51}]
 $both={rc:0,body:{windows:concat($list.body.windows,$others)}}
 $asked={rc:0,body:{id:5,generation:9,focused:true}}
-$out=perform([$wait,$both,$restore,$focus,{rc:0,body:{id:5,generation:9,minimized:false}},$asked],$asks)
+$raise={rc:0,body:{id:5,generation:9,minimized:false}}
+-- It opened after the first list: the second one has it.
+$out=perform([$wait,$list,$restore,$focus,$both,$raise,$asked],$asks)
 check(deep_eq($out,{rc:0,body:{shown:true,target:{id:3,generation:7,focused:false},asks:$asked.body}}),"the reply names the requester that has the keyboard")
-check(deep_eq(slice(call_log(),2),[{command:"comp.window.restore",args:{id:3,generation:7}},{command:"comp.window.focus",args:{id:3,generation:7,raise:true}},{command:"comp.window.restore",args:{id:5,generation:9}},{command:"comp.window.focus",args:{id:5,generation:9,raise:true}}]),"the requester is raised after the app, and no other window is")
-$out=perform([$wait,$list,$restore,$focus],$asks)
-check(deep_eq($out,{rc:0,body:{shown:true,target:$focus.body}}),"a requester that is not on screen yet does not stop the app")
+check(deep_eq(slice(call_log(),2),[{command:"comp.window.restore",args:{id:3,generation:7}},{command:"comp.window.focus",args:{id:3,generation:7,raise:true}},{command:"comp.windows.list",args:{}},{command:"comp.window.restore",args:{id:5,generation:9}},{command:"comp.window.focus",args:{id:5,generation:9,raise:true}}]),"the requester is raised after the app, and no other window is")
+$shown={rc:0,body:{shown:true,target:$focus.body}}
 $gone={rc:10,body:"no such window"}
-$out=perform([$wait,$both,$restore,$focus,$gone,$gone],$asks)
-check(deep_eq($out,{rc:0,body:{shown:true,target:$focus.body}}),"a requester that has just closed does not stop the app")
+for $case in [{answers:[$list],why:"is not on screen"},{answers:[$gone],why:"cannot be looked up"},{answers:[$both,$gone],why:"has just closed"},{answers:[$both,$raise,$gone],why:"closes before it has the keyboard"},{answers:[$both,$raise,{rc:0,body:{id:5,generation:9,focused:false}}],why:"does not get the keyboard"}]
+  $out=perform(concat([$wait,$both,$restore,$focus],$case.answers),$asks)
+  check(deep_eq($out,$shown) and len(call_log())==4+len($case.answers),"the app is shown when a requester "..$case.why)
+end
+-- Two with that title: both come to the front, and the reply does not guess.
+$two={rc:0,body:{windows:concat($both.body.windows,[{id:7,generation:7,app_id:"example.files",title:"Save PNG",pid:50}])}}
+$out=perform([$wait,$two,$restore,$focus,$two,$raise,$asked,$raise,{rc:0,body:{id:7,generation:7,focused:true}}],$asks)
+check(deep_eq($out,{rc:0,body:{shown:true,target:{id:3,generation:7,focused:false}}}) and len(call_log())==9,"two requesters with one title are both raised and neither is named")
 $out=$show.completion({rc:0,body:json_encode({shown:true,target:$focus.body})})
 check($out.rc==0 and $out.body.shown,"native job completion unwraps the ordinary reply")
 $out=$show.completion({rc:10,body:json_encode($show.failure("unmapped").body)})
