@@ -451,7 +451,8 @@ and hint, and `viu_video("play", id)` retries.
 
 Embedded Mix drives a `video` control through `viu_video(action, id[, options])`:
 
-- `viu_video("play", id)` and `viu_video("pause", id)` (no options).
+- `viu_video("play", id)` and `viu_video("pause", id)` (no options). In a
+  hidden window `play` waits: the reply has `starts_when_shown: true`.
 - `viu_video("seek", id, {ms, mode?})`: `mode` is `"auto"` (default),
   `"exact"`, or `"keyframe"`.
 - `viu_video("step", id, {frames})`: non-zero whole number, paused only.

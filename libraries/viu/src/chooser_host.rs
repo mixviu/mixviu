@@ -549,6 +549,21 @@ const MAX_VIEWERS: usize = 8;
 /// Bus commands one chooser window holds until its next frame.
 const MAX_REQUESTS: usize = 32;
 
+/// The options of `files.view`. The viewer checks their values; its own list in
+/// `apps/dopus/viewer/core.mix` is the same.
+const VIEW_OPTIONS: [&str; 6] = ["path", "paths", "index", "fullscreen", "autoplay", "at_ms"];
+
+/// The refusal of an option that `files.view` does not have, before a window opens for it.
+fn unknown_view_option(args: &Value) -> Option<Value> {
+    let name = args
+        .as_object()?
+        .keys()
+        .find(|name| !VIEW_OPTIONS.contains(&name.as_str()))?;
+    Some(
+        json!({"error_code":"INVALID_ARGUMENT","message":format!("files.view has no option {name:?}"),"hint":format!("Its options are {}, e.g. files.view {{\"path\":\"/home/user/picture.png\"}}", VIEW_OPTIONS.join(", "))}),
+    )
+}
+
 fn unknown_command(command: &str) -> Value {
     json!({"error_code":"UNKNOWN_COMMAND","message":format!("The file requester has no command {command}"),"hint":"HELP lists the commands"})
 }
@@ -730,6 +745,10 @@ impl Shell {
             "files.view" => {
                 if !request.args.is_object() {
                     let _ = request.reply.send((10, json!({"error_code":"INVALID_ARGUMENT","message":"files.view takes a JSON object","hint":"files.view {\"path\":\"/home/user/picture.png\"}"})));
+                    return;
+                }
+                if let Some(refusal) = unknown_view_option(&request.args) {
+                    let _ = request.reply.send((10, refusal));
                     return;
                 }
                 if self.viewers.len() >= MAX_VIEWERS {
@@ -1576,6 +1595,34 @@ mod tests {
             json!({"viewport":"view-1"}),
         );
         assert_eq!(body["error_code"], "UNKNOWN_COMMAND");
+    }
+
+    #[test]
+    fn an_unknown_view_option_opens_no_window() {
+        let ctx = egui::Context::default();
+        let mut shell = offline_shell(&ctx);
+        let body = refused(
+            &mut shell,
+            &ctx,
+            "files.view",
+            json!({"path":"/home/user/picture.png","new_window":true}),
+        );
+        assert_eq!(body["error_code"], "INVALID_ARGUMENT");
+        assert!(body["message"].as_str().unwrap().contains("new_window"));
+        for name in VIEW_OPTIONS {
+            assert!(body["hint"].as_str().unwrap().contains(name), "{name}");
+        }
+        assert!(shell.viewers.is_empty());
+        for name in VIEW_OPTIONS {
+            assert_eq!(unknown_view_option(&json!({name: null})), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_viewer_has_the_same_options() {
+        let core = include_str!("../../../apps/dopus/viewer/core.mix");
+        let list = format!("reject_unknown($r,{},\"files.view\")", json!(VIEW_OPTIONS));
+        assert!(core.contains(&list), "{list}");
     }
 
     #[test]
