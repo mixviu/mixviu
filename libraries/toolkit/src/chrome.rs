@@ -552,9 +552,13 @@ impl Chrome {
     /// the context's current style in the hue schemes' style.
     pub fn of(ctx: &Context) -> Self {
         let mut chrome: Self = ctx.data(|d| d.get_temp(key())).unwrap_or_else(|| {
-            static PLAIN: std::sync::OnceLock<std::sync::Arc<ResolvedStyle>> = std::sync::OnceLock::new();
-            let tokens = PLAIN
-                .get_or_init(|| std::sync::Arc::new(Theme::for_context(design::DesignContext::revision_one()).style()));
+            static PLAIN: std::sync::OnceLock<std::sync::Arc<ResolvedStyle>> =
+                std::sync::OnceLock::new();
+            let tokens = PLAIN.get_or_init(|| {
+                std::sync::Arc::new(
+                    Theme::for_context(design::DesignContext::revision_one()).style(),
+                )
+            });
             let style = ctx.global_style();
             Self {
                 mode: if style.visuals.dark_mode {

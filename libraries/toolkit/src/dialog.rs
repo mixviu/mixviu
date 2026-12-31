@@ -409,8 +409,7 @@ impl Dialog {
                     crate::fonts::bound(ctx, crate::fonts::heading(tokens.text_title as f32));
                 // The installed token already includes accessibility and interface scaling.
                 let line_height = ui.fonts_mut(|fonts| fonts.row_height(&title_font));
-                let title_height = (tokens.row as f32)
-                    .max(line_height + f32::from(pad));
+                let title_height = (tokens.row as f32).max(line_height + f32::from(pad));
                 let (_, title_slot) = ui.allocate_space(egui::vec2(0.0, title_height));
                 let region_gap = (tokens.space_md + tokens.space_sm) as f32;
                 ui.add_space(region_gap - ui.spacing().item_spacing.y);
@@ -725,14 +724,26 @@ mod tests {
         let ctx = Context::default();
         let mut overlay = crate::theme::Overlay::default();
         for (name, value) in [("control", 42.), ("dialog_button_min", 136.)] {
-            overlay.style.insert(name.into(), design::StyleValueSource::Number(value));
+            overlay
+                .style
+                .insert(name.into(), design::StyleValueSource::Number(value));
         }
-        crate::install(&ctx, &crate::Theme::embedded().with_overlay(overlay).unwrap());
+        crate::install(
+            &ctx,
+            &crate::Theme::embedded().with_overlay(overlay).unwrap(),
+        );
         ctx.run_ui(Default::default(), |ui| {
             let mut rects = Vec::new();
-            button_row(ui, &choices()[..1], OperatingSystem::Nix, &mut rects, &mut Vec::new());
+            button_row(
+                ui,
+                &choices()[..1],
+                OperatingSystem::Nix,
+                &mut rects,
+                &mut Vec::new(),
+            );
             assert_eq!(rects[0].1.size(), egui::vec2(136., 42.));
-        }).drop_without_applying_deltas();
+        })
+        .drop_without_applying_deltas();
     }
 
     #[test]

@@ -284,8 +284,12 @@ pub fn apply(values: &mut Values, steps: &[&Transition]) -> Vec<Entry> {
         }
         if step.from == 13 {
             for (key, value) in values.iter_mut() {
-                let Some(name) = key.strip_prefix("tune.style.") else { continue };
-                let Some(entry) = super::tunable(&format!("style.{name}")) else { continue };
+                let Some(name) = key.strip_prefix("tune.style.") else {
+                    continue;
+                };
+                let Some(entry) = super::tunable(&format!("style.{name}")) else {
+                    continue;
+                };
                 if let (Some(design::TunableRange::Number { min, max, .. }), Some(n)) =
                     (&entry.range, value.as_f64())
                 {

@@ -629,8 +629,17 @@ mod tests {
                 ("tune.style.space_md".into(), 9.into()),
             ]);
             let app = look(&Look::of(&values), None).unwrap().style();
-            let keys = ["collection_row", "row", "control", "space_md", "control_radius"].map(String::from);
-            let answer = settings::resolve::values::sizes(&values, settings::EMBEDDED_DEFAULT_SOURCE, &keys).unwrap();
+            let keys = [
+                "collection_row",
+                "row",
+                "control",
+                "space_md",
+                "control_radius",
+            ]
+            .map(String::from);
+            let answer =
+                settings::resolve::values::sizes(&values, settings::EMBEDDED_DEFAULT_SOURCE, &keys)
+                    .unwrap();
             assert_eq!(app.row, design::geometry::even(34. * step.multiplier()));
             assert_eq!(answer["collection_row"], app.row);
             assert_eq!(answer["row"], app.row);

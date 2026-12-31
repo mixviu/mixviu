@@ -90,7 +90,8 @@ pub fn row_surface(ui: &Ui, rect: Rect, selected: bool, hovered: bool) {
             ui.visuals().widgets.hovered.weak_bg_fill
         };
         let radius = chrome.style.control_radius as f32;
-        ui.painter().rect_filled(row_shape(rect, &chrome), radius, fill);
+        ui.painter()
+            .rect_filled(row_shape(rect, &chrome), radius, fill);
     }
 }
 
@@ -102,13 +103,21 @@ pub fn row_surface_inactive(ui: &Ui, rect: Rect) {
 
 /// Where a row's fill and focus ring are drawn inside the row.
 fn row_shape(rect: Rect, chrome: &Chrome) -> Rect {
-    rect.shrink2(vec2((chrome.style.space_sm as f32).min(rect.width() / 4.0), 0.0))
+    rect.shrink2(vec2(
+        (chrome.style.space_sm as f32).min(rect.width() / 4.0),
+        0.0,
+    ))
 }
 
 /// The focus ring round a row's fill.
 pub fn row_focus(ui: &Ui, rect: Rect) {
     let chrome = Chrome::of(ui.ctx());
-    focus_at(ui.painter(), row_shape(rect, &chrome), chrome.style.control_radius as f32, &chrome);
+    focus_at(
+        ui.painter(),
+        row_shape(rect, &chrome),
+        chrome.style.control_radius as f32,
+        &chrome,
+    );
 }
 
 pub fn focus(ui: &Ui, rect: Rect, radius: f32) {

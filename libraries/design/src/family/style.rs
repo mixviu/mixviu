@@ -1087,7 +1087,10 @@ mod tests {
         let family = old.v1.families.style.unwrap();
         let names = family.styles["studio"]
             .keys()
-            .filter(|name| !RETIRED.contains(&name.as_str()) && crate::size_names::canonical(name) == name.as_str())
+            .filter(|name| {
+                !RETIRED.contains(&name.as_str())
+                    && crate::size_names::canonical(name) == name.as_str()
+            })
             .map(String::as_str)
             .collect::<BTreeSet<_>>();
         assert_eq!(REQUIRED.len(), 33);

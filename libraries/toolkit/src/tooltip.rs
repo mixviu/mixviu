@@ -395,18 +395,35 @@ mod tests {
     fn a_tall_tuned_card_keeps_ink_in_the_placed_rectangle() {
         let ctx = Context::default();
         let mut overlay = crate::theme::Overlay::default();
-        overlay.style.insert("tooltip_min_height".into(), design::StyleValueSource::Number(60.));
-        crate::install(&ctx, &crate::Theme::embedded().with_overlay(overlay).unwrap());
+        overlay.style.insert(
+            "tooltip_min_height".into(),
+            design::StyleValueSource::Number(60.),
+        );
+        crate::install(
+            &ctx,
+            &crate::Theme::embedded().with_overlay(overlay).unwrap(),
+        );
         let bounds = Rect::from_min_size(egui::Pos2::ZERO, vec2(200., 26.));
         let output = ctx.run_ui(Default::default(), |ui| {
-            let line = Line { text: "Hint", bold: false, gap_before: false };
+            let line = Line {
+                text: "Hint",
+                bold: false,
+                gap_before: false,
+            };
             let card = Card::layout(&ctx, bounds.width(), 1., [line], None);
             assert_eq!(card.size.y, 60.);
             let placed = place(&ctx, bounds, bounds, card.size, None);
-            card.paint(ui.painter(), placed, Color32::BLACK, Color32::WHITE, Color32::BLACK);
+            card.paint(
+                ui.painter(),
+                placed,
+                Color32::BLACK,
+                Color32::WHITE,
+                Color32::BLACK,
+            );
         });
         assert!(output.shapes.iter().any(|item| match &item.shape {
-            egui::Shape::Text(text) => bounds.contains_rect(Rect::from_min_size(text.pos, text.galley.size())),
+            egui::Shape::Text(text) =>
+                bounds.contains_rect(Rect::from_min_size(text.pos, text.galley.size())),
             _ => false,
         }));
     }

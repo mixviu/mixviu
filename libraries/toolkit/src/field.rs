@@ -45,7 +45,10 @@ impl Style {
         let tokens = Chrome::of(ctx).style;
         Self {
             radius: tokens.control_radius,
-            padding: Margin::symmetric(tokens.space_md.round() as i8, tokens.space_sm.round() as i8),
+            padding: Margin::symmetric(
+                tokens.space_md.round() as i8,
+                tokens.space_sm.round() as i8,
+            ),
             height: tokens.control as f32,
             focus_width: tokens.hairline_width as f32,
             border_width: tokens.hairline_width as f32,
