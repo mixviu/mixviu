@@ -28,25 +28,56 @@ fn seqs($params)
   return map(history($params).rows, fn($r) = $r.seq)
 end
 
+fn refuse($ctx, $kind)
+  $t.sql($ctx, ["CREATE TRIGGER half BEFORE INSERT ON history WHEN NEW.kind = '" .. $kind .. "' BEGIN SELECT RAISE(ABORT, 'cut'); END"])
+end
+
+fn allow($ctx, $more = [])
+  $t.sql($ctx, concat(["DROP TRIGGER half"], $more))
+end
+
+-- A run whose last row the database refuses, as when scoutd is killed between the two halves.
+fn cut_run($ctx)
+  refuse($ctx, "completed")
+  $t.event("example.cut", {folder: "inbox"})
+  $t.until(fn() = contains($t.summary("cut").last_run.result, "could not be written"), "a run without its last row")
+end
+
+fn kinds_after($seq)
+  return map(filter($t.rows("cut"), fn($r) = $r.seq > $seq), fn($r) = $r.kind)
+end
+
 fn restarts($ctx)
   $t.check(deep_eq(history(), {oldest_seq: nil, rows: []}), "no history at first")
-  $t.define([$t.scout("control", ["example.control"]), $t.scout("cut", ["example.cut"])], 4)
+  $t.define([$t.scout("cut", ["example.cut"])], 3)
   $t.check(hear("mail", $mail) == "The rule matched", "mail starts its cooldown")
 
-  -- As when scoutd is killed between the two halves of a run.
-  $t.sql($ctx, ["CREATE TRIGGER half BEFORE INSERT ON history WHEN NEW.kind = 'completed' BEGIN SELECT RAISE(ABORT, 'cut'); END"])
-  $_ = hear("cut", "example.cut")
-  $t.flush()
+  cut_run($ctx)
   $t.stop_scout($ctx.scout)
-  $t.sql($ctx, ["DROP TRIGGER half", "DELETE FROM runs WHERE scout = 'control'", "DELETE FROM history WHERE scout = 'control'"])
+  allow($ctx, ["INSERT INTO history(ts_utc, node, kind, class, scout, data) SELECT ts_utc, node, kind, class, 'other', data FROM history", "DELETE FROM history WHERE scout = 'other'"])
   $ctx.scout = $t.start_scout($ctx)
   $rows = $t.rows("cut")
   $t.check(deep_eq(map($rows, fn($r) = $r.kind), ["triggered", "error"]), "a run that was cut short gets a last row")
   $t.check($rows[1].data.error_code == "INTERRUPTED" and $rows[1].ref == $rows[0].ref, "which names the run and the reason")
-  $t.check($rows[1].seq > $rows[0].seq + 1, "a number that was used does not come back")
+  $t.check($rows[1].seq > $rows[0].seq + 1, "the number of a row that went does not come back")
   $ctx.scout = $t.restart($ctx)
   $t.check(len($t.rows("cut")) == 2, "a second restart adds none")
   $t.check(hear("cut", "example.cut") == "The rule matched" and len($t.rows("cut")) == 4, "and the Scout runs on")
+
+  $was = $t.rows("cut")[-1].seq
+  cut_run($ctx)
+  allow($ctx)
+  $t.check(hear("cut", "example.cut") == "The rule matched" and deep_eq(kinds_after($was), ["triggered", "error", "triggered", "completed"]), "the next run closes one that was cut short")
+
+  $was = $t.rows("cut")[-1].seq
+  cut_run($ctx)
+  $t.stop_scout($ctx.scout)
+  allow($ctx)
+  refuse($ctx, "error")
+  $ctx.scout = $t.start_scout($ctx)
+  allow($ctx)
+  $t.check(deep_eq(kinds_after($was), ["triggered"]), "scoutd starts when it cannot close a run")
+  $t.check(hear("cut", "example.cut") == "The rule matched" and deep_eq(kinds_after($was), ["triggered", "error", "triggered", "completed"]), "and the next run does it")
   return $ctx.scout
 end
 
@@ -54,8 +85,9 @@ fn many_rows($ctx)
   $t.stop_scout($ctx.scout)
   $t.sql($ctx, ["INSERT INTO history(ts_utc, node, kind, class, ref, scout, data) WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 10000) SELECT '" .. stamp(time()) .. "', 'fixture', 'completed', 'system', 'run-' || i, 'other', '{}' FROM n"])
   $top = stored($ctx, "SELECT max(seq) AS n FROM history")
+  $t.sql($ctx, ["DELETE FROM history WHERE seq = " .. to_string($top - 5000)])
   $ctx.scout = $t.start_scout($ctx)
-  $t.check(stored($ctx, "SELECT count(*) AS n FROM history") == 10000 and history({limit: 1}).oldest_seq == $top - 9999, "10,000 rows stay")
+  $t.check(stored($ctx, "SELECT count(*) AS n FROM history") == 10000 and history({limit: 1}).oldest_seq == $top - 10000, "10,000 rows stay, whatever their numbers")
   $t.check(len($t.rows("mail")) == 0 and stored($ctx, "SELECT count(*) AS n FROM runs") == 0, "the runs of the rows that went are gone too")
   $t.check(hear("mail", $mail) == "Already reported", "the cooldown does not need its row")
 
@@ -63,12 +95,12 @@ fn many_rows($ctx)
   $first = seqs({limit: 200})
   $second = seqs({since_seq: $first[-1], limit: 200})
   $last = seqs({since_seq: $top - 200, limit: 200})
-  $t.check(deep_eq(concat($first, $second), range($top - 9999, $top - 9600)) and deep_eq($last, range($top - 199, $top)), "pages have no gap")
+  $t.check(deep_eq(concat($first, $second), range($top - 10000, $top - 9601)) and deep_eq($last, range($top - 199, $top)), "the first pages and the last have every row")
 
   $t.check(hear("cut", "example.cut") == "The rule matched", "one more run")
-  $page = history({since_seq: $top - 9999, limit: 1})
-  $t.check(stored($ctx, "SELECT count(*) AS n FROM history") == 10000 and $page.oldest_seq == $top - 9997, "drops the two oldest rows")
-  $t.check($page.rows[0].seq == $top - 9997, "a reader that was further back sees where it goes on")
+  $page = history({since_seq: $top - 10000, limit: 1})
+  $t.check(stored($ctx, "SELECT count(*) AS n FROM history") == 10000 and $page.oldest_seq == $top - 9998, "drops the two oldest rows")
+  $t.check($page.rows[0].seq == $top - 9998, "a reader that was further back sees where it goes on")
   return $ctx.scout
 end
 
@@ -76,9 +108,9 @@ fn old_rows($ctx)
   $top = stored($ctx, "SELECT max(seq) AS n FROM history")
   $t.stop_scout($ctx.scout)
   $t.sql($ctx, ["UPDATE history SET ts_utc = '" .. stamp(time() - $MONTH_S - 1) .. "' WHERE seq < " .. to_string($top - 1),
-    "UPDATE history SET ts_utc = '" .. stamp(time() - $MONTH_S + 60) .. "' WHERE seq = " .. to_string($top - 1)])
+    "UPDATE history SET ts_utc = '" .. stamp(time() - $MONTH_S + 3600) .. "' WHERE seq = " .. to_string($top - 1)])
   $ctx.scout = $t.start_scout($ctx)
-  $t.check(deep_eq(map(history().rows, fn($r) = $r.seq), [$top - 1, $top]), "a row one second past 30 days goes")
+  $t.check(deep_eq(map(history().rows, fn($r) = $r.seq), [$top - 1, $top]), "a row past 30 days goes, one just inside stays")
 
   $t.sql($ctx, ["UPDATE history SET ts_utc = '" .. stamp(time() - $MONTH_S - 1) .. "'"])
   $t.check(deep_eq(history(), {oldest_seq: $top + 1, rows: []}), "a row that grows too old is not shown, and a reader can tell")

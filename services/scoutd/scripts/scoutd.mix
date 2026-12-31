@@ -198,35 +198,37 @@ fn stamp($at)
   return date_format($at, "%Y-%m-%dT%H:%M:%SZ", {utc: true})
 end
 
-fn add_row($kind, $data)
+fn add_row($at, $kind, $data)
   sqlexec($db, "INSERT INTO history(ts_utc, node, kind, class, ref, scout, data) VALUES(?, ?, ?, ?, ?, ?, ?)",
-    [stamp(time()), $node, $kind, "system", $data.run, $data.scout, json_encode($data)])
+    [stamp($at), $node, $kind, "system", $data.run, $data.scout, json_encode($data)])
 end
 
 -- The number of the oldest row that stays, or nil if there never was a row. When all are too old it is
 -- the number that the next row will get, so that a reader can tell that it missed some. Only rows before
 -- it go, never one in between, whatever the clock did.
-fn first_kept()
-  $r = sqlexec($db, "SELECT (SELECT max(seq) FROM history) - ? + 1 AS by_count, (SELECT seq FROM history WHERE ts_utc >= ? ORDER BY seq LIMIT 1) AS by_age, (SELECT seq + 1 FROM sqlite_sequence WHERE name = ?) AS next",
-    [$KEEP_ROWS, stamp(time() - $KEEP_S), "history"])[0]
+fn first_kept($at)
+  $r = sqlexec($db, "SELECT (SELECT seq FROM history ORDER BY seq DESC LIMIT 1 OFFSET ?) AS by_count, (SELECT seq FROM history WHERE ts_utc >= ? ORDER BY seq LIMIT 1) AS by_age, (SELECT seq + 1 FROM sqlite_sequence WHERE name = ?) AS next",
+    [$KEEP_ROWS - 1, stamp($at - $KEEP_S), "history"])[0]
   if $r.next == nil then return nil end
   return max($r.by_count ?? 0, $r.by_age ?? $r.next)
 end
 
-fn prune()
-  $first = first_kept()
+fn prune($at)
+  $first = first_kept($at)
   if $first == nil then return end
   -- A run ends with one of these rows, so it goes when that row goes.
   sqlexec($db, "DELETE FROM runs WHERE status != ? AND run IN (SELECT ref FROM history WHERE seq < ? AND kind IN (?, ?))", ["open", $first, "completed", "error"])
   sqlexec($db, "DELETE FROM history WHERE seq < ?", [$first])
 end
 
--- Runs $write in one transaction. Returns nil, or why nothing of it was written.
+-- Runs $write in one transaction, with one time for all of it. Returns nil, or why nothing of it was
+-- written.
 fn write_all($write)
+  $at = time()
   try
     sqlexec($db, "BEGIN IMMEDIATE")
-    $write()
-    prune()
+    $write($at)
+    prune($at)
     sqlexec($db, "COMMIT")
     return nil
   catch $m
@@ -245,17 +247,13 @@ fn commit($id, $write)
   return false
 end
 
--- A run that was open when scoutd stopped gets its last row now, and only once.
-fn close_cut_runs()
-  $cut = sqlexec($db, "SELECT run, scout FROM runs WHERE status = ? ORDER BY rowid", ["open"])
-  $close = fn()
-    for $r in $cut
-      add_row("error", {scout: $r.scout, run: $r.run, error_code: "INTERRUPTED"})
-      sqlexec($db, "UPDATE runs SET status = ? WHERE run = ?", ["interrupted", $r.run])
-    end
+-- There is one run at a time, so one that is open when scoutd or another run starts was cut short. It
+-- gets its last row now, and only once.
+fn close_cut_runs($at)
+  for $r in sqlexec($db, "SELECT run, scout FROM runs WHERE status = ? ORDER BY rowid", ["open"])
+    add_row($at, "error", {scout: $r.scout, run: $r.run, error_code: "INTERRUPTED"})
+    sqlexec($db, "UPDATE runs SET status = ? WHERE run = ?", ["interrupted", $r.run])
   end
-  $why = write_all($close)
-  if $why != nil then eprint("scoutd could not record the runs that were cut short: " .. $why) end
 end
 
 fn tell($name, $body)
@@ -270,16 +268,17 @@ fn wake($id, $cause, $body, $name)
   $last = $live[$id].last_trigger
   $seen = $rules.evaluate($d.check, $body, $name, $live[$id].stored)
   if not $seen.matched or $rules.cooling($last, $d.cooldown_s, $now) then
-    $keep = fn() save_state($id, $last, $seen.stored) end
+    $keep = fn($_) save_state($id, $last, $seen.stored) end
     if $seen.dirty and not commit($id, $keep) then return end
     $live[$id].stored = $seen.stored
     $live[$id].last_run = {at: now_iso(), result: if $seen.matched then "Already reported" else "No match" end}
     return
   end
   $run = {scout: $id, run: uuid()}
-  $open = fn()
+  $open = fn($at)
+    close_cut_runs($at)
     sqlexec($db, "INSERT INTO runs(run, scout, status) VALUES(?, ?, ?)", [$run.run, $id, "open"])
-    add_row("triggered", merge($run, {cause: $cause}))
+    add_row($at, "triggered", merge($run, {cause: $cause}))
     save_state($id, $now, $seen.stored)
   end
   if not commit($id, $open) then return end
@@ -287,8 +286,8 @@ fn wake($id, $cause, $body, $name)
   $live[$id].last_trigger = $now
   $live[$id].last_run = {at: now_iso(), result: "The rule matched"}
   tell("scout.triggered", merge($run, {cause: $cause}))
-  $close = fn()
-    add_row("completed", merge($run, {result: "matched"}))
+  $close = fn($at)
+    add_row($at, "completed", merge($run, {result: "matched"}))
     sqlexec($db, "UPDATE runs SET status = ? WHERE run = ?", ["completed", $run.run])
   end
   if commit($id, $close) then tell("scout.completed", merge($run, {result: "matched"})) end
@@ -411,7 +410,7 @@ fn history_page($a)
     return problem("ARGUMENT", "Invalid history filter", "Use a Scout id, a non-negative since_seq and a limit from 1 to 10000")
   end
   -- Not only what was pruned: a row can grow too old while nothing is written.
-  $oldest = first_kept()
+  $oldest = first_kept(time())
   $page = sqlexec($db, "SELECT * FROM history WHERE seq > ? AND (? IS NULL OR scout = ?) ORDER BY seq LIMIT ?",
     [max($since, ($oldest ?? 1) - 1), $a.scout, $a.scout, $limit])
   $rows = []
@@ -448,5 +447,6 @@ on scout.history kind "query" desc "Read Scout history in sequence order"
   answer($event)
 end
 
-close_cut_runs()
+$unwritten = write_all(fn($at) close_cut_runs($at) end)
+if $unwritten != nil then eprint("scoutd leaves the runs that were cut short to the next run: " .. $unwritten) end
 subscribe($topic)
