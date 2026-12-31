@@ -3216,9 +3216,9 @@ impl ProviderWindow {
             caller: None,
             generation: 0,
             reply,
-            close_after_reply: Arc::new(AtomicBool::new(false)),
+            close_after_reply: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             delivery: Arc::new(std::sync::atomic::AtomicU8::new(0)),
-            deferred: Arc::new(AtomicBool::new(false)),
+            deferred: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         });
         rx
     }
