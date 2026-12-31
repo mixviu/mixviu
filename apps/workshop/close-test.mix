@@ -29,4 +29,14 @@ $s=$m.initial();$s.call={service:"example"}
 check($m.unfinished($s),"a call is answered before the window goes")
 $s=$m.initial();$s.activations=[1]
 check($m.unfinished($s),"workshop.show is answered before the window goes")
+$controller=require("controller.mix")
+$s=$m.initial();$s.discovery={deadline:4}
+check($controller.execute($s,"file.quit","ui").state.window_close,"Quit closes the window during discovery")
+$s.discovery.reply=7
+check(not $controller.execute($s,"file.quit","ui").state.window_close,"Quit first answers a program's refresh")
+-- jobs.start refused three times: the task goes, and with it the reason to stay.
+$s=$m.initial();$s.quitting=true;$s.connected=true;$s.generation="now"
+$s.jobs={lost:{owner:"macros",op:"macros.put",native_only:true,generation:"now"}}
+$s.admission_failures=[{tag:{id:"lost",owner:"now"},rc:20,body:{transport_error:"refused"}}]
+check($m.unfinished($s) and not $m.unfinished($controller.follow_up($s)),"a job that never started keeps no window open")
 print("Workshop close rules PASS")

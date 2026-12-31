@@ -229,6 +229,8 @@ on viu.tick
   $before=$state.discovery_revision;$job_error=$state.job_error
   $state=$controller.follow_up($state)
   if $before!=$state.discovery_revision or $job_error!=$state.job_error then $dirty=true end
+  -- A job that was never started ends here, with nothing else to publish.
+  if $state.quitting and not $state.window_close and not $model.unfinished($state) then $dirty=true end
   if $dirty or $state.row_key=="nodes:mesh" or ($state.row_key!=nil and starts_with($state.row_key,"agent:")) then $state=publish_workshop($state);$dirty=false end
 end
 on workshop.agents
