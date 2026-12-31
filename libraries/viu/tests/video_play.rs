@@ -592,9 +592,10 @@ fn hidden_pauses_with_reason_hidden_and_resumes_only_if_automatic() {
         ev.iter().any(|e| e.body["action"] == "playing")
     });
 
+    let viewport = ctx.viewport_id();
     let set_hidden = |hidden: bool| {
         ctx.data_mut(|d| {
-            toolkit::decorations::set_window_hidden(d, ctx.viewport_id(), hidden);
+            toolkit::decorations::set_window_hidden(d, viewport, hidden);
         });
     };
 
