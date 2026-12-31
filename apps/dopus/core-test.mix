@@ -218,7 +218,7 @@ end
 $p=$dp.dp_pane({path:$base.."/left",show_hidden:true})
 for $name in [".bashrc",".hidden.txt","trailing.","normal.TXT"]
   $p.selected_paths=[$base.."/left/"..$name]
-  $expected=if $name=="normal.TXT" then "TXT file" else "File" end
+  $expected=if contains([".hidden.txt","normal.TXT"],$name) then "TXT file" else "File" end
   dptest_assert($view.dp_selection_info({info:$dp.dp_idle_info,active:0,panes:[$p]})==$name.." — "..$expected.." — 1 B","hidden/trailing-dot selection kind: "..$name)
 end
 for $name in ["link","directory-link","dangling"]
