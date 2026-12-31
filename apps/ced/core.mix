@@ -25,9 +25,23 @@ fn toggle_mode($s,$t)
   else $s.look.appearance.mode=$next;$s.local_theme.mode=$next end
   return $s
 end
+-- A document that somebody asks for keeps the front from the tabs that the
+-- session is still bringing back.
 fn remember_launch_focus($s)
   if $s.restore_selection!=nil then $s.restore_selection=delete($s.restore_selection,$s.last_open) end
   if not $s.session_loaded or len(keys($s.restore))>0 then $s.launch_focus=$s.last_open end
+  return $s
+end
+-- While the session comes back, the document in front, or the one that will be,
+-- goes first: it takes no keys until its own jobs are done, and every tab has
+-- several. Then come documents that somebody asked for. The rest keeps its order.
+fn front_first($s)
+  if len(keys($s.restore))==0 or len($s.queue)<2 then return $s end
+  $front=$s.launch_focus ?? $s.tabs[$s.active]?.document
+  $rank=fn($j)=if $front!=nil and $j.payload.document==$front then 0 elif $j.kind=="open" and $s.restore[$j.payload.document]==nil then 1 else 2 end
+  $ranked=map($s.queue,fn($j)={rank:$rank($j),job:$j})
+  $s.queue=[]
+  for $n in [0,1,2] $s.queue=concat($s.queue,map(filter($ranked,fn($r)=$r.rank==$n),fn($r)=$r.job)) end
   return $s
 end
 fn select_tab($s,$index)
@@ -41,6 +55,15 @@ fn select_tab($s,$index)
     end
     $s.restore_active=nil;$s.launch_focus=nil
   end
+  return $s
+end
+fn open_failed($s,$document)
+  if $s.launch_focus==$document then
+    $s.launch_focus=nil
+    -- The tab in front now stays there while the other ones come back.
+    if len($s.tabs)>0 then $s=select_tab($s,$s.active) end
+  end
+  if $s.restore_selection!=nil then $s.restore_selection=delete($s.restore_selection,$document) end
   return $s
 end
 fn focus_document($s,$document)
@@ -57,7 +80,9 @@ fn opened_tab($s,$t)
   $focus=$t.document
   $restore_in_background=$s.restore[$t.document]!=nil and ($s.launch_focus!=nil or $s.restore_selection!=nil)
   $launch_in_background=$s.restore_selection!=nil and $s.restore_selection[$t.document]
-  if ($restore_in_background or $launch_in_background or $t.document==$s.placeholder) and $s.launch_focus!=$t.document and len($s.tabs)>0 then
+  -- An older request that ends later does not take the front from the newest one.
+  $newest_is_there=$s.launch_focus!=nil and any($s.tabs,fn($tab)=$tab.document==$s.launch_focus)
+  if ($restore_in_background or $launch_in_background or $newest_is_there or $t.document==$s.placeholder) and $s.launch_focus!=$t.document and len($s.tabs)>0 then
     $focus=current($s).document
   end
   if $launch_in_background then $s.restore_selection=delete($s.restore_selection,$t.document) end
@@ -261,6 +286,7 @@ fn pump($s)
       if $s.outcomes[$id].ok and any($s.tabs,fn($t)=$t.document==$key) then $tab=viu_document("state",$key,{});$s=queue_job($s,"close",{document:$key,buffer:$tab.buffer,force:false}) end
     end
   end
+  $s=front_first($s)
   while len($s.queue)>0 and len(keys($s.running))<4
     $job=$s.queue[0];$s.queue=slice($s.queue,1)
     if $job.kind=="session-save" and any(values($s.running),fn($j)=$j.kind=="session-save") then $s.queue=concat([$job],$s.queue);break end
@@ -288,14 +314,14 @@ fn operation($s,$op,$a)
       $location=open_location($a.path);$a.path=$location.path;$position=$location.position
     end
     for $i=0 to len($s.tabs)-1
-      if $op=="open" and $s.tabs[$i].path==$a.path then $s.active=$i;$s.last_open=$s.tabs[$i].document;return locate_open($s,$s.last_open,$position) end
+      if $op=="open" and $s.tabs[$i].path==$a.path then $s.active=$i;$s.last_open=$s.tabs[$i].document;return locate_open(remember_launch_focus($s),$s.last_open,$position) end
     end
     for $job in concat($s.queue,values($s.running))
-      if $op=="open" and $job.kind=="open" and $job.payload.args.path==$a.path then $s.last_open=$job.payload.document;if $position!=nil then $s.locations[$s.last_open]=$position end;return $s end
+      if $op=="open" and $job.kind=="open" and $job.payload.args.path==$a.path then $s.last_open=$job.payload.document;if $position!=nil then $s.locations[$s.last_open]=$position end;return remember_launch_focus($s) end
     end
     $s.next_tab=$s.next_tab+1;$s.last_open=to_string($s.next_tab)
     if $position!=nil then $s.locations[$s.last_open]=$position end
-    return pump(queue_job($s,"open",{document:to_string($s.next_tab),args:if $op=="new" then {text:$a.text ?? "",language:$a.language ?? "text"} else {path:$a.path,create:$a.create ?? false} end}))
+    return pump(queue_job(remember_launch_focus($s),"open",{document:to_string($s.next_tab),args:if $op=="new" then {text:$a.text ?? "",language:$a.language ?? "text"} else {path:$a.path,create:$a.create ?? false} end}))
   end
   $t=current($s)
   if $op=="apply" then return pump($s) end
