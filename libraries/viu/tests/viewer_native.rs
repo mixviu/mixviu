@@ -681,7 +681,10 @@ mod provider_video {
             "direct video playing",
             |w| {
                 let s = w.state();
-                s["ready"] == true && s["kind"] == "video" && s["media"]["phase"] == "playing"
+                s["ready"] == true
+                    && s["kind"] == "video"
+                    && s["media"]["phase"] == "playing"
+                    && w.model()["viewer_state"]["media"]["phase"] == "playing"
             },
         );
 
@@ -857,7 +860,12 @@ mod provider_video {
             }),
         );
 
-        let (ctx, id, mut win) = open_real_viewer(json!({"path": clip}), None, None);
+        let published = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
+        let (ctx, id, mut win) = open_real_viewer(
+            json!({"path": clip}),
+            Some(json!({"viewport": "view-2", "topic_prefix": "files.view"})),
+            Some(published.clone()),
+        );
         wait_until(
             &ctx,
             id,
@@ -866,11 +874,23 @@ mod provider_video {
             "video reaches ended",
             |w| {
                 let s = w.state();
-                s["kind"] == "video" && s["media"]["phase"] == "ended"
+                s["kind"] == "video"
+                    && s["media"]["phase"] == "ended"
+                    && w.model()["viewer_state"]["media"]["phase"] == "ended"
             },
         );
         assert_eq!(win.state()["media"]["position_ms"], 1500);
         assert_eq!(win.model()["values"]["gold-toolbar"][2]["icon"], "play");
+        assert_eq!(
+            published
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(t, _)| t == "files.view.ended")
+                .count(),
+            1,
+            "ended edge published once"
+        );
 
         let (rc, _) = call_and_wait(
             &ctx,
@@ -913,7 +933,12 @@ mod provider_video {
             }),
         );
 
-        let (ctx, id, mut win) = open_real_viewer(json!({"path": clip}), None, None);
+        let published = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
+        let (ctx, id, mut win) = open_real_viewer(
+            json!({"path": clip}),
+            Some(json!({"viewport": "view-3", "topic_prefix": "files.view"})),
+            Some(published.clone()),
+        );
         wait_until(
             &ctx,
             id,
@@ -929,6 +954,16 @@ mod provider_video {
                         .unwrap_or("")
                         .contains("WebM sound must use Opus")
             },
+        );
+        assert_eq!(
+            published
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(t, _)| t == "files.view.error")
+                .count(),
+            1,
+            "error edge published once"
         );
         let status = win.model()["status_detail"].as_str().unwrap();
         assert!(status.contains("WebM sound must use Opus"), "{status}");
