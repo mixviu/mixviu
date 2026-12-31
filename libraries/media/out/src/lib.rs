@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 
 const OPEN_TIMEOUT: Duration = Duration::from_secs(6);
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(6);
-const SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(100);
+const CLOSE_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
+const DROP_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(100);
 const PROBE_TIMEOUT: Duration = Duration::from_millis(100);
 
 /// Checks whether the configured PipeWire Unix socket accepts a connection.
@@ -198,7 +199,7 @@ impl Output {
     /// Accepts whole interleaved frames, returns frames accepted (zero when full).
     pub fn write(&mut self, samples: &[f32]) -> Result<usize> {
         self.live_commands()?;
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         ensure!(
             samples.len().is_multiple_of(state.channels),
             "partial PCM frame"
@@ -208,9 +209,16 @@ impl Output {
 
     /// Never `valid` once the output has failed or its owner has exited.
     pub fn clock(&self) -> Clock {
-        let mut clock = self.state.lock().unwrap().clock;
-        clock.valid &= self.live_commands().is_ok();
-        clock
+        if self.live_commands().is_err() {
+            let mut clock = match self.state.try_lock() {
+                Ok(state) => state.clock,
+                Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner().clock,
+                Err(std::sync::TryLockError::WouldBlock) => Clock::default(),
+            };
+            clock.valid = false;
+            return clock;
+        }
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).clock
     }
     pub fn pause(&mut self) -> Result<()> {
         self.request(Command::Active(false))
@@ -224,7 +232,8 @@ impl Output {
     }
     pub fn close(mut self) -> Result<()> {
         let result = self.request(Command::Close);
-        result.and(self.stop_owner())
+        // Eager argument evaluation ensures stop_owner runs even if request failed.
+        result.and(self.stop_owner(CLOSE_SHUTDOWN_TIMEOUT))
     }
 
     fn live_commands(&self) -> Result<&mpsc::SyncSender<Request>> {
@@ -239,6 +248,15 @@ impl Output {
         Ok(commands)
     }
 
+    fn abandon(&mut self) {
+        self.commands = None;
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .ring
+            .clear();
+    }
+
     fn request(&mut self, command: Command) -> Result<()> {
         let (sender, receiver) = mpsc::sync_channel(1);
         let sent = self.live_commands()?.try_send((command, sender));
@@ -246,30 +264,34 @@ impl Output {
             Ok(()) => {}
             Err(mpsc::TrySendError::Full(_)) => bail!("PipeWire control queue is full"),
             Err(mpsc::TrySendError::Disconnected(_)) => {
-                self.commands = None;
+                self.abandon();
                 bail!("PipeWire owner exited")
             }
         }
         match receiver.recv_timeout(self.control_timeout) {
             Ok(result) => result,
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                self.commands = None;
+                self.abandon();
                 bail!("PipeWire control timed out; reopen the output")
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 // The owner may still be cleaning up: no later write may succeed.
-                self.commands = None;
+                self.abandon();
                 bail!("PipeWire owner exited")
             }
         }
     }
 
-    fn stop_owner(&mut self) -> Result<()> {
+    fn stop_owner(&mut self, timeout: Duration) -> Result<()> {
         // The thread handle is detached. The owner drops its sender after PipeWire cleanup.
         if self.commands.take().is_some() {
+            self.state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .ring
+                .clear();
             ensure!(
-                self.owner_done.recv_timeout(SHUTDOWN_TIMEOUT)
-                    == Err(mpsc::RecvTimeoutError::Disconnected),
+                self.owner_done.recv_timeout(timeout) == Err(mpsc::RecvTimeoutError::Disconnected),
                 "PipeWire shutdown timed out"
             );
         }
@@ -279,7 +301,7 @@ impl Output {
 
 impl Drop for Output {
     fn drop(&mut self) {
-        let _ = self.stop_owner();
+        let _ = self.stop_owner(DROP_SHUTDOWN_TIMEOUT);
     }
 }
 
@@ -654,6 +676,63 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&result.stdout)
         );
+    }
+
+    #[test]
+    fn poisoned_lock_does_not_panic_write_or_clock() {
+        let (mut output, release, thread) = stalled_output();
+        output.state.lock().unwrap().clock.valid = true;
+        let poisoned = output.state.clone();
+        let _ = std::thread::spawn(move || {
+            let _guard = poisoned.lock().unwrap();
+            panic!("intentional poison");
+        })
+        .join();
+        assert!(output.state.is_poisoned());
+        assert!(output.clock().valid);
+        assert_eq!(output.write(&[0.25]).unwrap(), 1);
+        drop(release);
+        thread.join().unwrap();
+        assert!(!output.clock().valid);
+        assert_eq!(
+            output.write(&[0.25]).unwrap_err().to_string(),
+            "PipeWire owner exited"
+        );
+    }
+
+    #[test]
+    fn timed_out_output_clears_buffered_audio() {
+        let (mut output, release, thread) = stalled_output();
+        assert_eq!(output.write(&[0.5, -0.5, 0.25, -0.25]).unwrap(), 4);
+        assert_eq!(output.state.lock().unwrap().ring.len(), 4);
+        assert!(
+            output
+                .pause()
+                .unwrap_err()
+                .to_string()
+                .contains("control timed out")
+        );
+        let mut state = output.state.lock().unwrap();
+        assert!(state.ring.is_empty());
+        let mut bytes = [0xff; 16];
+        state.render(&mut bytes);
+        assert_eq!(bytes, [0; 16]);
+        drop(state);
+        drop(release);
+        thread.join().unwrap();
+    }
+
+    #[test]
+    fn close_allows_busy_shutdown_past_drop_timeout() {
+        let (mut output, thread) = fake_output(move |commands| {
+            let (command, reply) = commands.recv().unwrap();
+            assert!(matches!(command, Command::Close));
+            reply.try_send(Ok(())).unwrap();
+            std::thread::sleep(DROP_SHUTDOWN_TIMEOUT + Duration::from_millis(80));
+        });
+        output.control_timeout = CONTROL_TIMEOUT;
+        output.close().unwrap();
+        thread.join().unwrap();
     }
 
     #[test]
