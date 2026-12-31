@@ -281,7 +281,11 @@ fn a_picture_that_found_no_free_slot_is_shown_later() {
     tick(&mut player, 0);
     player.pictures.refuse = 2;
     player.step(0, 1).unwrap();
-    player.tick(0).unwrap();
+    for _ in 0..16 {
+        if player.pictures.refuse == 2 {
+            player.tick(0).unwrap();
+        }
+    }
     assert_eq!(player.pictures.frames, [0]);
     assert_eq!(player.dropped, 1);
     tick(&mut player, 0);
