@@ -426,7 +426,7 @@ impl Host {
         projected["__viu_metrics"] = json!({
             "item_spacing_x":style.spacing.item_spacing.x,
             "item_spacing_y":style.spacing.item_spacing.y,
-            "control_row_height":toolkit::button::icon_button_of(ctx).max(style.spacing.interact_size.y + 4.0)
+            "control_row_height":toolkit::chrome::Chrome::of(ctx).style.control
         });
 
         if self.framed {
@@ -2363,9 +2363,13 @@ impl Host {
                 let id = definition["id"].as_str().unwrap_or("overlay").to_owned();
                 let lengths =
                     crate::lengths::Lengths::new(&toolkit::chrome::Chrome::of(ui.ctx()).style);
-                let _ = lengths.definition(&id, 1, &mut definition);
-                let widget =
-                    crate::widgets::Widget::decode(&definition).expect("validated overlay");
+                let widget = match lengths.overlay(&id, &mut definition) {
+                    Ok(widget) => widget,
+                    Err(error) => {
+                        ui.colored_label(ui.visuals().error_fg_color, error);
+                        continue;
+                    }
+                };
                 let command = overlay["command"].as_str().unwrap();
                 for intent in self.overlays.widget(ui, &widget, &self.model) {
                     self.dispatch(

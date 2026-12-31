@@ -5,11 +5,10 @@ pub fn mount(source: &str, model: serde_json::Value) -> Result<crate::view::Scen
     crate::view::SceneView::with_frame(source, model, SOURCE)
 }
 
-/// The room of the standard action tail in the embedded design: one icon button
-/// and its spacing each. Compiling that design to ask for two lengths would
-/// delay the first frame of every app that gives no `toolbar_minimum`; the test
-/// below keeps them equal.
-const STANDARD_ROOM: f32 = icons::TAIL.len() as f32 * (28.0 + 6.0);
+fn standard_room(ctx: &egui::Context) -> f32 {
+    let style = toolkit::chrome::Chrome::of(ctx).style;
+    icons::TAIL.len() as f32 * (style.control + style.space_snug) as f32
+}
 
 /// Budget the fixed groups before the band solver shrinks the title and
 /// actions. The standard action tail can give up more room once the captions
@@ -40,7 +39,7 @@ pub(crate) fn fit_band(
     if let Some((_, actions)) = groups.iter_mut().find(|(id, _)| *id == "gold-toolbar") {
         if prefer_standard_room {
             // Keep the established wide-window spacing even for sparse rows.
-            actions.preferred = actions.preferred.max(STANDARD_ROOM);
+            actions.preferred = actions.preferred.max(standard_room(ctx));
         }
         actions.minimum = actions.minimum.min((caption_room - caption_floor).max(0.0));
         caption_room -= actions.minimum;
@@ -57,8 +56,10 @@ pub(crate) fn fit_band(
 mod tests {
     #[test]
     fn the_standard_room_follows_the_embedded_design() {
+        let ctx = egui::Context::default();
+        crate::appearance::install_theme(&ctx, &toolkit::Theme::embedded()).unwrap();
         let style = toolkit::Theme::embedded().style();
         let each = (style.control + style.space_snug) as f32;
-        assert_eq!(super::STANDARD_ROOM, icons::TAIL.len() as f32 * each);
+        assert_eq!(super::standard_room(&ctx), icons::TAIL.len() as f32 * each);
     }
 }

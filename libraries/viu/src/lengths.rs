@@ -97,6 +97,15 @@ impl Lengths {
         Ok(())
     }
 
+    pub(crate) fn overlay(
+        &self,
+        id: &str,
+        definition: &mut Value,
+    ) -> Result<crate::widgets::Widget, String> {
+        self.definition(id, 1, definition).map_err(|e| e.message)?;
+        crate::widgets::Widget::decode(definition)
+    }
+
     /// Resolve `design.*` tokens in the declared size keys of one control
     /// definition (`properties` and `initial`, plus nested structured tables).
     /// Non-size keys (labels, paths, mail subjects) are never modified.
@@ -114,6 +123,15 @@ impl Lengths {
             .get_mut("properties")
             .and_then(Value::as_object_mut)
         {
+            if kind == "canvas"
+                && let Some(shapes) = properties.get_mut("shapes").and_then(Value::as_array_mut)
+            {
+                for (i, shape) in shapes.iter_mut().enumerate() {
+                    if shape["kind"] == "circle" && let Some(v) = shape.get_mut("radius") {
+                        self.value(id, &format!("definition.properties.shapes[{i}].radius"), line, v)?;
+                    }
+                }
+            }
             for key in keys.properties {
                 if let Some(v) = properties.get_mut(*key) {
                     self.value(id, &format!("definition.properties.{key}"), line, v)?;
@@ -124,11 +142,35 @@ impl Lengths {
             if let Some(object) = initial.as_object_mut() {
                 for key in keys.initial {
                     if let Some(v) = object.get_mut(*key) {
+                        let whole_icon = kind == "icon" && *key == "size" && v.is_string();
                         self.value(id, &format!("definition.initial.{key}"), line, v)?;
+                        if whole_icon && let Some(n) = v.as_f64() {
+                            *v = json!(n.round());
+                        }
                     }
                 }
             }
             match kind.as_str() {
+                "block-list" => {
+                    for (i, block) in initial.as_array_mut().into_iter().flatten().enumerate() {
+                        for key in ["space", "body_max_width"] {
+                            if (key == "space" || block["kind"] == "collapse")
+                                && let Some(v) = block.get_mut(key)
+                            {
+                                self.value(id, &format!("definition.initial[{i}].{key}"), line, v)?;
+                            }
+                        }
+                    }
+                }
+                "cell-grid" => {
+                    for (i, row) in initial.as_array_mut().into_iter().flatten().enumerate() {
+                        for (j, cell) in row.as_array_mut().into_iter().flatten().enumerate() {
+                            if cell.get("collapse").is_some() && let Some(v) = cell.get_mut("max_width") {
+                                self.value(id, &format!("definition.initial[{i}][{j}].max_width"), line, v)?;
+                            }
+                        }
+                    }
+                }
                 "widget-row" => {
                     for side in ["left", "right"] {
                         if let Some(items) = initial.get_mut(side).and_then(Value::as_array_mut) {
@@ -162,6 +204,13 @@ impl Lengths {
                                 section.get_mut("rows").and_then(Value::as_array_mut)
                             {
                                 for (r, row) in rows.iter_mut().enumerate() {
+                                    if row["kind"] == "choice" && row["presentation"] == "colour-grid" {
+                                        for ptr in ["/chip/width", "/chip/height", "/item/padding", "/item/radius", "/item/height", "/item/outline_width", "/name/size", "/layout/gap", "/column/gap"] {
+                                            if let Some(v) = row.get_mut("grid").and_then(|g| g.pointer_mut(ptr)) {
+                                                self.value(id, &format!("definition.initial.sections[{s}].rows[{r}].grid{ptr}"), line, v)?;
+                                            }
+                                        }
+                                    }
                                     let is_fragment = row["kind"] == "scene-fragment";
                                     if let Some(map) = row.as_object_mut() {
                                         if let Some(v) = map.get_mut("space_after") {
@@ -191,7 +240,11 @@ impl Lengths {
                     }
                 }
                 "composition" => {
-                    self.composition_nodes(id, "definition.initial", line, initial, 0)?;
+                    if let Some(nodes) = initial.get_mut("nodes") {
+                        self.composition_nodes(id, "definition.initial.nodes", line, nodes, 0)?;
+                    } else {
+                        self.composition_nodes(id, "definition.initial", line, initial, 0)?;
+                    }
                 }
                 _ => {}
             }
@@ -304,15 +357,23 @@ impl Lengths {
             let path = format!("{prefix}[{index}]");
             let kind = node["kind"].as_str().unwrap_or("").to_owned();
             if let Some(map) = node.as_object_mut() {
-                let key = match kind.as_str() {
-                    "scroll" => Some("max_height"),
-                    "space" | "plot" => Some("height"),
-                    _ => None,
+                let keys: &[&str] = match kind.as_str() {
+                    "scroll" => &["max_height"],
+                    "space" => &["height", "bottom"],
+                    "plot" => &["height", "height_available_minus"],
+                    _ => &[],
                 };
-                if let Some(key) = key
-                    && let Some(v) = map.get_mut(key)
-                {
-                    self.value(id, &format!("{path}.{key}"), line, v)?;
+                for &key in keys {
+                    if let Some(v) = map.get_mut(key) {
+                        self.value(id, &format!("{path}.{key}"), line, v)?;
+                    }
+                }
+                if kind == "plot" && let Some(series) = map.get_mut("series").and_then(Value::as_array_mut) {
+                    for (i, item) in series.iter_mut().enumerate() {
+                        if item["kind"] == "points" && let Some(v) = item.get_mut("radius") {
+                            self.value(id, &format!("{path}.series[{i}].radius"), line, v)?;
+                        }
+                    }
                 }
             }
             if let Some(cols) = node.get_mut("columns").and_then(Value::as_array_mut) {

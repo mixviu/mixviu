@@ -35,7 +35,7 @@ pub fn metrics(ctx: &egui::Context) -> Value {
     json!({
         "item_spacing_x": style.spacing.item_spacing.x,
         "item_spacing_y": style.spacing.item_spacing.y,
-        "control_row_height": toolkit::button::icon_button_of(ctx).max(style.spacing.interact_size.y + 4.0),
+        "control_row_height": chrome.style.control,
         "field_height": toolkit::field::height_of(ctx),
         "height": ctx.content_rect().height(),
         "dialog_resize_max_share": chrome.style.dialog_resize_max_share,

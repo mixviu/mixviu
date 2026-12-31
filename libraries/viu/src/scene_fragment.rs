@@ -55,30 +55,29 @@ pub(crate) fn draw(ui: &mut egui::Ui, id: &str, row: &Value, events: &mut Vec<In
         view.apply_model(row["model"].clone())?;
         let width = ui.available_width().max(0.0);
         let explicit = row["height"].as_f64().map(|h| h.clamp(1.0, 4096.0) as f32);
-        let height_key = key.with("fragment-height");
-        let cached = ui.ctx().data(|d| d.get_temp::<f32>(height_key));
-        let height = explicit.unwrap_or_else(|| cached.unwrap_or(4096.0).clamp(1.0, 4096.0));
-        let shown = ui.allocate_ui(egui::vec2(width, height), |ui| {
-            ui.add_enabled_ui(row["blocked"].is_null(), |ui| {
-                for event in view.show(ui) {
-                    events.push(Intent {
-                        id: id.into(),
-                        action: "fragment".into(),
-                        value: json!({"row":row["id"],"command":event.command,"body":event.body}),
-                    });
-                }
-            });
-        });
-        if explicit.is_none() {
-            let measured = view
-                .measured_height()
-                .unwrap_or(shown.response.rect.height())
-                .clamp(1.0, 4096.0);
-            if cached.is_none_or(|old| (old - measured).abs() > 0.5) {
-                ui.ctx().data_mut(|d| d.insert_temp(height_key, measured));
-                ui.ctx().request_discard("scene fragment height");
+        // Each pass measures against the same constraint. The child may
+        // overflow, but cannot enlarge the allocation in the parent.
+        let rect = egui::Rect::from_min_size(
+            ui.available_rect_before_wrap().min,
+            egui::vec2(width, explicit.unwrap_or(4096.0)),
+        );
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+        child.set_clip_rect(rect.intersect(ui.clip_rect()));
+        child.add_enabled_ui(row["blocked"].is_null(), |ui| {
+            for event in view.show(ui) {
+                events.push(Intent {
+                    id: id.into(),
+                    action: "fragment".into(),
+                    value: json!({"row":row["id"],"command":event.command,"body":event.body}),
+                });
             }
-        }
+        });
+        let height = explicit.unwrap_or_else(|| {
+            view.measured_height()
+                .unwrap_or(child.min_rect().height())
+                .clamp(1.0, 4096.0)
+        });
+        ui.allocate_space(egui::vec2(width, height));
         Ok(())
     });
     if let Err(error) = result {

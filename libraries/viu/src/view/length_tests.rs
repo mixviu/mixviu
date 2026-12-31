@@ -118,7 +118,7 @@ fn compact_dopus_location_rows_retain_the_live_minimum() {
     for row in ["left-location-row", "right-location-row"] {
         for port in ["height", "max_height"] {
             let actual = lengths.token(&doc.nodes[row].ports[port]).unwrap();
-            let expected = style.icon_button.max(style.interact + 4.0);
+            let expected = style.control.max(style.control_small + style.space_sm);
             assert_eq!(actual, expected, "{row}.{port}");
         }
     }
