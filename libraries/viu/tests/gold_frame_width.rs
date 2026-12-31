@@ -178,7 +178,7 @@ fn narrow_frames_fit_with_whole_controls() {
                             "{case}, {id} {rect:?} leaves toolbar {toolbar:?}"
                         );
                         assert!(
-                            (rect.width() - chrome.style.icon_button as f32).abs() < ROUNDING,
+                            (rect.width() - chrome.style.control as f32).abs() < ROUNDING,
                             "{case}, cut icon {id}: {rect:?}"
                         );
                     }
@@ -197,7 +197,7 @@ fn narrow_frames_fit_with_whole_controls() {
                         );
                         assert!(
                             rect.width() + ROUNDING
-                                >= (chrome.style.icon_button as f32)
+                                >= (chrome.style.control as f32)
                                     .min(chrome.metrics.caption_width),
                             "{case}, too little space for a caption"
                         );

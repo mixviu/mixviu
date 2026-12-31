@@ -229,7 +229,7 @@ fn field_focus_width_is_drawn_from_the_installed_style() {
         for width in [0.0, 2.0] {
             let mut overlay = toolkit::theme::Overlay::default();
             overlay.style.insert(
-                "field_focus_width".into(),
+                "hairline_width".into(),
                 design::StyleValueSource::Number(width),
             );
             let theme = Theme::for_context(design::DesignContext {

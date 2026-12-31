@@ -125,7 +125,7 @@ pub fn show<T: AsRef<str>>(
         } else {
             ui.ctx()
                 .read_response(button)
-                .map_or(ui.visuals().widgets.inactive, |r| *ui.style().interact(&r))
+                .map_or(ui.visuals().widgets.inactive, |r| *ui.style().control_small(&r))
         };
         let icon = egui::Atom::paint(
             egui::Vec2::splat(ui.spacing().icon_width),
@@ -203,7 +203,7 @@ pub fn show<T: AsRef<str>>(
             crate::chrome::control_focus_ring(
                 ui,
                 response.rect,
-                chrome.style.field_radius as f32,
+                chrome.style.control_radius as f32,
                 &chrome,
             );
         }

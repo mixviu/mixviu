@@ -260,9 +260,9 @@ impl Capture {
                 if !menu && props["vertical"] != true {
                     let title = props["style"] == "gold" && props["hostable"] != false;
                     self.parts.gap_size = Some(if title {
-                        "title_control_spacing"
+                        "space_snug"
                     } else {
-                        "item_spacing_x"
+                        "space_md"
                     });
                 }
                 let prefix = if menu { "menu" } else { "command" };
@@ -462,7 +462,7 @@ impl Capture {
         let mut expanded = Vec::new();
         let action_header = kind == "section" && items.iter().any(|p| p.name == "menu");
         if action_header {
-            self.parts.gap_size = Some("item_spacing_x");
+            self.parts.gap_size = Some("space_md");
         }
         for mut p in std::mem::take(items) {
             if !p.rect.intersect(clip).is_positive() {

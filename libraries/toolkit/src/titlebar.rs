@@ -157,7 +157,7 @@ fn fit_with_tokens(free: f32, slots: &[Slot], tokens: &design::ResolvedStyle) ->
         let width: f32 = slots[..n]
             .iter()
             .map(|s| {
-                tokens.title_control_spacing as f32
+                tokens.space_snug as f32
                     + match s {
                         Slot::Combo => combo,
                         Slot::Fixed(w) | Slot::Link(w) => *w,
@@ -308,18 +308,18 @@ pub fn show_with<S>(
                         + 2.0 * m.menu_title_padding.x
                 })
                 .sum(),
-            design::MenuStyle::Button => chrome.style.icon_button as f32,
+            design::MenuStyle::Button => chrome.style.control as f32,
             design::MenuStyle::Titlebar => 0.0,
         };
         let control_width = |control: &Control<'_>| {
             let width = match control {
                 Control::Combo { .. } => chrome.style.title_combo_max_width as f32,
-                Control::Icon { .. } => chrome.style.icon_button as f32,
+                Control::Icon { .. } => chrome.style.control as f32,
                 Control::Link { command, .. } => registry.get(command).map_or(0.0, |c| {
                     Link::width(ui, &crate::action::label_text(strings, c.label))
                 }),
             };
-            width + chrome.style.title_control_spacing as f32
+            width + chrome.style.space_snug as f32
         };
         let mut actions_width: f32 = controls.iter().map(control_width).sum();
         if controls
@@ -376,7 +376,7 @@ pub fn show_with<S>(
             0.0
         } else {
             ((bar.width() - menu_width - mark - menu_pad - actions_min - actions_pad) / 3.0).clamp(
-                (chrome.style.icon_button as f32).min(m.caption_width),
+                (chrome.style.control as f32).min(m.caption_width),
                 m.caption_width,
             )
         };
@@ -762,7 +762,7 @@ fn menus<S>(
 }
 
 fn menu_button_at(ui: &mut Ui, rect: Rect) -> egui::Response {
-    let size = Chrome::of(ui.ctx()).style.icon_button as f32;
+    let size = Chrome::of(ui.ctx()).style.control as f32;
     let mut cell = ui.new_child(
         UiBuilder::new()
             .max_rect(rect)
@@ -830,7 +830,7 @@ fn right_group<S>(
         .iter()
         .map(|c| match c {
             Control::Combo { .. } => Slot::Combo,
-            Control::Icon { .. } => Slot::Fixed(Chrome::of(ui.ctx()).style.icon_button as f32),
+            Control::Icon { .. } => Slot::Fixed(Chrome::of(ui.ctx()).style.control as f32),
             Control::Link { command, .. } => {
                 let label = registry
                     .get(command)
@@ -846,7 +846,7 @@ fn right_group<S>(
     for control in controls.iter_mut().take(shown) {
         let width = match control {
             Control::Combo { .. } => combo_width,
-            Control::Icon { .. } => Chrome::of(ui.ctx()).style.icon_button as f32,
+            Control::Icon { .. } => Chrome::of(ui.ctx()).style.control as f32,
             Control::Link { command, .. } => {
                 let label = registry
                     .get(command)
@@ -921,11 +921,11 @@ fn right_group<S>(
         x -= width
             + crate::chrome::Chrome::of(ui.ctx())
                 .style
-                .title_control_spacing as f32;
+                .space_snug as f32;
     }
     x + crate::chrome::Chrome::of(ui.ctx())
         .style
-        .title_control_spacing as f32
+        .space_snug as f32
 }
 
 /// Paint a title in an embedding frame's allocated native title region.

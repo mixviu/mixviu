@@ -1,15 +1,14 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Geometry in surface-local logical pixels. No Bus or file access here.
 $_heights = {
-  button:["push_height","icon_button","tool_button","interact","menu_title_height"],
-  field:["field_height"], header:["panel_header","collection_row","title_bar_height"],
-  row:["collection_row","interact","menu_row_height","status_bar","options_bar","tool_bar","title_bar_height"]
+  button:["control","control_small","menu_title_height"],
+  field:["control"], header:["pane_header","row","title_bar_height"],
+  row:["row","control_small","pane_footer","pane_header","tool_bar","title_bar_height"]
 }
-$_insets = ["panel_card_margin_left","dock_margin","bars_bar_inset","collection_padding",
-  "field_padding_x","header_padding_left","space_xs","space_sm","space_md","space_lg","space_xl","spacing_none"]
+$_insets = ["pane_inset","header_padding_left","space_xs","space_sm","space_md","space_lg","space_xl","spacing_none","space_snug","space_mid","space_roomy","space_wide"]
 
 fn size_keys()
-  $names = concat($_insets,["item_spacing_x","title_control_spacing"])
+  $names = concat($_insets,[])
   for $group in values($_heights)
     for $name in $group
       if not contains($names,$name) then push($names,$name) end
@@ -197,7 +196,7 @@ fn one_window($entries,$sizes)
       if $starts[$key]==nil then $starts[$key]=$inset
       else $out=concat($out,compare("pane-inset",$starts[$key],$inset)) end
     end
-    if $tools then $out=concat($out,gaps($items,$sizes,$w.gap_size ?? "item_spacing_x")) end
+    if $tools then $out=concat($out,gaps($items,$sizes,$w.gap_size ?? "space_md")) end
   end
   $out=concat($out,neighbours($headers,"header-line"))
   return concat($out,neighbours($buttons,"button-line"))

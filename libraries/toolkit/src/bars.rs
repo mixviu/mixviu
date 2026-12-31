@@ -58,7 +58,7 @@ pub fn options<R>(ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> InnerResp
     let frame = frame(
         ui,
         Margin::symmetric(
-            crate::chrome::Chrome::of(ui.ctx()).style.bars_bar_inset as i8,
+            crate::chrome::Chrome::of(ui.ctx()).style.space_md as i8,
             Chrome::of(ui.ctx()).style.bar_padding_y as i8,
         ),
     );
@@ -78,7 +78,7 @@ pub fn status<R>(ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> InnerRespo
     let frame = frame(
         ui,
         Margin::symmetric(
-            crate::chrome::Chrome::of(ui.ctx()).style.bars_bar_inset as i8,
+            crate::chrome::Chrome::of(ui.ctx()).style.space_md as i8,
             Chrome::of(ui.ctx()).style.bar_padding_y as i8,
         ),
     );
@@ -147,7 +147,7 @@ pub fn dock<R>(ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> InnerRespons
         .show(ui, |ui| {
             // Stacked panel rows are 4 pt apart, not egui's 6 (§2.2).
             ui.spacing_mut().item_spacing.y =
-                crate::chrome::Chrome::of(ui.ctx()).style.bar_row_gap as f32;
+                crate::chrome::Chrome::of(ui.ctx()).style.space_sm as f32;
             contents(ui)
         })
 }
@@ -182,7 +182,7 @@ pub fn hairline(ui: &mut Ui) -> Rect {
 
 /// The installed value of the former `ROW_GAP` constant.
 pub fn row_gap_of(ctx: &egui::Context) -> f32 {
-    crate::chrome::Chrome::of(ctx).style.bar_row_gap as f32
+    crate::chrome::Chrome::of(ctx).style.space_sm as f32
 }
 
 /// The installed value of the former `DIVIDER_SLOT` constant.
@@ -215,11 +215,11 @@ mod tests {
         let (ocean, mono) = (sizes(Scheme::Ocean), sizes(Scheme::Mono));
         assert_eq!(
             (ocean.options, ocean.status, ocean.tool, ocean.rail),
-            (42.0, 30.0, 50.0, 50.0)
+            (44.0, 30.0, 50.0, 50.0)
         );
         assert_eq!(
             (mono.options, mono.status, mono.tool, mono.rail),
-            (42.0, 30.0, 50.0, 50.0)
+            (44.0, 30.0, 50.0, 50.0)
         );
         // A button plus its two side margins fills the tool bar.
         assert_eq!(ocean.tool_button + 2.0 * ocean.tool_margin, ocean.tool);

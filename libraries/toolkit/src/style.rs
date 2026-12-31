@@ -91,14 +91,14 @@ pub fn pair_style(theme: &Theme) -> Style {
     };
     let tokens = theme.style();
     let spacing = &mut style.spacing;
-    spacing.item_spacing = egui::vec2(tokens.item_spacing_x as f32, tokens.item_spacing_y as f32);
+    spacing.item_spacing = egui::vec2(tokens.space_md as f32, tokens.space_snug as f32);
     spacing.button_padding = egui::vec2(
-        tokens.button_padding_x as f32,
-        tokens.button_padding_y as f32,
+        tokens.space_md as f32,
+        tokens.space_sm as f32,
     );
-    spacing.interact_size = egui::Vec2::splat(tokens.interact as f32);
-    spacing.window_margin = Margin::same(tokens.window_margin as i8);
-    spacing.menu_margin = Margin::same(tokens.menu_margin as i8);
+    spacing.interact_size = egui::Vec2::splat(tokens.control_small as f32);
+    spacing.window_margin = Margin::same(tokens.space_lg as i8);
+    spacing.menu_margin = Margin::same(tokens.space_snug as i8);
     let role = |r| theme::fonts::resolve(theme, r, theme.ui().text_scale as f32);
     let ui = role(theme::fonts::Role::Body);
     let small = role(theme::fonts::Role::Caption);
@@ -467,26 +467,16 @@ mod tests {
             let ratio = f64::from(sized.interface_size_scale());
             for (before, after) in [
                 (a.body_size, b.body_size),
-                (a.small_size, b.small_size),
-                (a.heading_size, b.heading_size),
-                (a.button_link_size, b.button_link_size),
-                (a.dialog_title_size, b.dialog_title_size),
-                (a.panel_pill_size, b.panel_pill_size),
-                (a.panel_section_size, b.panel_section_size),
-                (a.push_label_size, b.push_label_size),
-                (a.tabs_pro_size, b.tabs_pro_size),
-                (a.tabs_studio_name_size, b.tabs_studio_name_size),
-                (a.tabs_studio_meta_size, b.tabs_studio_meta_size),
-                (a.title_size, b.title_size),
-                (a.value_number_size, b.value_number_size),
-                (a.value_unit_size, b.value_unit_size),
+                (a.text_small, b.text_small),
+                (a.text_heading, b.text_heading),
+                (a.text_title, b.text_title),
             ] {
                 assert!((after - before * ratio).abs() < 0.001);
             }
             assert_eq!(a.mono_size, b.mono_size);
             assert_eq!(a.tool_bar, b.tool_bar);
-            assert_eq!(a.menu_row_height, b.menu_row_height);
-            assert_eq!(a.field_height, b.field_height);
+            assert_eq!(a.row, b.row);
+            assert_eq!(a.control, b.control);
         }
     }
 }

@@ -239,7 +239,7 @@ pub(super) fn content(source: &str, frame: Option<Frame>, dialog: bool) -> Arc<C
 
 #[test]
 fn length_tokens_relayout_live_density_but_not_colour() {
-    let source = "---\nscene: 1\nname: length-test\ncitizen: test\nwindow: {\"h\":\"design.title_bar_height\"}\n---\n```mix\nroot: {widget: column, children: [list], padding: \"design.space_sm\"}\nlist: {widget: list, rows: [{id: one, cells: []}], row: item, row_height: \"design.field_height\"}\nitem: {widget: row, children: [], height: \"design.field_height\", padding: \"design.space_sm\"}\n```\n";
+    let source = "---\nscene: 1\nname: length-test\ncitizen: test\nwindow: {\"h\":\"design.title_bar_height\"}\n---\n```mix\nroot: {widget: column, children: [list], padding: \"design.space_sm\"}\nlist: {widget: list, rows: [{id: one, cells: []}], row: item, row_height: \"design.control\"}\nitem: {widget: row, children: [], height: \"design.control\", padding: \"design.space_sm\"}\n```\n";
     let look = |density, mode: &str| {
         let mut desktop = settings::Desktop::default();
         desktop.ui.density = density;
@@ -1722,7 +1722,7 @@ fn toast_content_has_exact_bottom_padding_and_square_close() {
         let original = include_str!("../../../../share/scenes/toast/scene.mix");
         let old_model = original.lines().find(|s| s.starts_with("model: ")).unwrap();
         let source = original.replace(old_model, &format!("model: {model}"));
-        let padding = toolkit::Theme::embedded().style().collection_padding as f32;
+        let padding = toolkit::Theme::embedded().style().space_md as f32;
         // The shared line boxes, gaps and collection insets.
         let height = 2 * padding as usize + 24 + 6 + 20 + 6 + 18 * lines + 6 + 24;
         let rt = runtime(&source, (360, height as u32));

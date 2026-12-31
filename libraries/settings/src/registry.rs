@@ -809,6 +809,36 @@ pub fn usable_tunes<'a>(tunes: impl IntoIterator<Item = (&'a str, &'a Value)>) -
     UsableTunes { accepted, skipped }
 }
 
+impl UsableTunes {
+    /// Shared by the application overlay and settingsd's targeted size answer.
+    pub fn style(&self) -> BTreeMap<String, design::StyleValueSource> {
+        use design::StyleValueSource as Token;
+        self.accepted
+            .iter()
+            .filter_map(|(key, value)| {
+                let name = key.strip_prefix("style.")?;
+                let token = match value {
+                    Value::Bool(b) => Token::Flag(*b),
+                    Value::Number(n) => Token::Number(n.as_f64()?),
+                    Value::String(s) => Token::Name(s.clone()),
+                    _ => return None,
+                };
+                Some((name.to_owned(), token))
+            })
+            .collect()
+    }
+}
+
+/// Resolve interdependent values as a group first, then isolate bad pairs.
+pub fn tuned_style(base: design::ResolvedStyle, tunes: &Values) -> design::ResolvedStyle {
+    let style = usable_tunes(tunes.iter().map(|(k, v)| (k.as_str(), v))).style();
+    base.with_values(&style).unwrap_or_else(|_| {
+        style.into_iter().fold(base, |current, pair| {
+            current.with_values(&BTreeMap::from([pair])).unwrap_or(current)
+        })
+    })
+}
+
 /// The value of a key: authored, else the registry default. None for live
 /// keys and owner-supplied defaults that were never authored.
 pub fn effective(values: &Values, path: &str) -> Option<Value> {

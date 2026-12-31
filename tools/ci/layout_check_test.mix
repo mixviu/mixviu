@@ -2,7 +2,7 @@
 -- Hand-built Bus replies. No display or running app required.
 $rules=require("layout_rules.mix")
 $window={id:7,generation:2}
-$sizes={sizes:{panel_header:24,icon_button:24,field_height:24,collection_row:24,space_md:8,spacing_none:0,item_spacing_x:8,title_control_spacing:6}}
+$sizes={sizes:{pane_header:24,control:24,row:24,space_md:8,spacing_none:0,space_snug:6}}
 $clean=[
   {id:"places",kind:"section",window:$window,rect:{x:0,y:40,w:120,h:300},parts:[
     {part:"header",rect:{x:8,y:48,w:104,h:24},text_rect:{x:8,y:53,w:50,h:14},text_size:13}]},
@@ -45,7 +45,7 @@ $uniform=$clean
 $uniform[2].parts[1].rect.x=315
 $uniform[2].parts[2].rect.x=342
 catches($uniform,"gap-size",5)
-$uniform[2].gap_size="title_control_spacing"
+$uniform[2].gap_size="space_snug"
 catches($uniform,"gap-size",3)
 $open=$clean
 $open[0].parts=push($open[0].parts,{part:"content",rect:{x:0,y:80,w:120,h:240}})
@@ -53,8 +53,9 @@ $open[1].parts=push($open[1].parts,{part:"content",rect:{x:120,y:80,w:160,h:240}
 expect_layout(len($rules.findings($open,$sizes))==0,"distinct header and content")
 $open[0].parts[0].rect.x=11
 $open[1].parts[1].rect.x=124
+catches($open,"inset",2)
+catches($open,"inset",3)
 for $amount in [3,4]
-  catches($open,"inset",$amount)
   catches($open,"pane-inset",$amount)
 end
 $mixed=$side

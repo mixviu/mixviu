@@ -58,7 +58,7 @@ mod tests {
     #[test]
     fn the_standard_room_follows_the_embedded_design() {
         let style = toolkit::Theme::embedded().style();
-        let each = (style.icon_button + style.title_control_spacing) as f32;
+        let each = (style.control + style.space_snug) as f32;
         assert_eq!(super::STANDARD_ROOM, icons::TAIL.len() as f32 * each);
     }
 }

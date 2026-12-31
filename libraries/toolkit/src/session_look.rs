@@ -329,19 +329,9 @@ fn tunes(look: &Look) -> Overlay {
         warn_skipped_tune(name, &format!("{}: {}", error.code, error.message));
     }
     let mut overlay = Overlay::default();
+    overlay.style = usable.style();
     for (name, value) in &usable.accepted {
-        if let Some(token) = name.strip_prefix("style.") {
-            let value = match value {
-                serde_json::Value::Bool(flag) => design::StyleValueSource::Flag(*flag),
-                serde_json::Value::Number(n) => match n.as_f64() {
-                    Some(n) => design::StyleValueSource::Number(n),
-                    None => continue,
-                },
-                serde_json::Value::String(s) => design::StyleValueSource::Name(s.clone()),
-                _ => continue,
-            };
-            overlay.style.insert(token.to_owned(), value);
-        } else if let Some(role) = name.strip_prefix("chrome.") {
+        if let Some(role) = name.strip_prefix("chrome.") {
             let Some(colour) = value
                 .as_str()
                 .and_then(|hex| design::parse_legacy_v0_hex_colour(hex).ok())
@@ -658,7 +648,7 @@ mod tests {
         "radius_sm",
         "radius",
         "radius_lg",
-        "field_radius",
+        "control_radius",
         "radius_pill",
         "spacing_none",
         "spacing_xxxs",
@@ -726,10 +716,9 @@ mod tests {
                         new.radius_sm,
                         new.radius,
                         new.radius_lg,
-                        new.field_radius,
                         new.radius_pill
                     ),
-                    (xs, s, m, s, xl),
+                    (xs, s, m, xl),
                     "{case}"
                 );
             }
@@ -751,8 +740,8 @@ mod tests {
             }
             let plain = look(&look_of(&[]), None).unwrap();
             assert_eq!(
-                theme.style().field_height,
-                plain.raw_style().field_height * density.multiplier(),
+                theme.style().control,
+                design::geometry::even(plain.raw_style().control * density.multiplier()),
                 "{density:?}"
             );
         }
@@ -849,8 +838,8 @@ mod tests {
         assert_eq!(theme.ui().density, 0.85);
         let plain = look(&look_of(&[]), None).unwrap();
         assert_eq!(
-            style.field_height,
-            plain.raw_style().field_height * 0.85,
+            style.control,
+            design::geometry::even(plain.raw_style().control * 0.85),
             "the legacy lengths scale once"
         );
     }

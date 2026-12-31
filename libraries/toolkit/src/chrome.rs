@@ -378,45 +378,45 @@ impl Metrics {
         let pt = |value: f64| value as f32;
         Self {
             body_size: pt(style.body_size),
-            push_height: pt(style.push_height),
+            push_height: pt(style.control),
             primary_alpha: [pt(style.primary_hover_alpha), pt(style.primary_press_alpha)],
             bars: crate::bars::Sizes {
-                options: pt(style.options_bar),
-                status: pt(style.status_bar),
+                options: pt(style.pane_header),
+                status: pt(style.pane_footer),
                 tool: pt(style.tool_bar),
-                tool_button: pt(style.tool_button),
+                tool_button: pt(style.control),
                 tool_margin: pt(style.tool_margin),
                 rail: pt(style.rail),
                 rail_button: pt(style.rail_button),
             },
             dock_width: pt(style.dock_width),
-            dock_margin: pt(style.dock_margin),
+            dock_margin: pt(style.space_md),
             title_bar_height: pt(style.title_bar_height),
-            title_bar_margin: pt(style.title_bar_margin),
+            title_bar_margin: pt(style.space_mid),
             mark: pt(style.mark),
             mark_gap: pt(style.mark_gap),
-            title_gap: pt(style.title_gap),
-            title_size: pt(style.title_size),
+            title_gap: pt(style.space_lg),
+            title_size: pt(style.text_title),
             caption_width: pt(style.caption_width),
             caption_glyph: pt(style.caption_glyph),
-            caption_gap: pt(style.caption_gap),
+            caption_gap: pt(style.space_sm),
             resize_edge: pt(style.resize_edge),
             resize_corner: pt(style.resize_corner),
             menu_title_padding: vec2(
-                pt(style.menu_title_padding_x),
+                pt(style.space_md),
                 pt(style.menu_title_padding_y),
             ),
             menu_title_height: pt(style.menu_title_height),
             menu_min_width: pt(style.menu_min_width),
-            menu_row_height: pt(style.menu_row_height),
-            menu_row_padding: vec2(pt(style.menu_row_padding_x), pt(style.menu_row_padding_y)),
+            menu_row_height: pt(style.row),
+            menu_row_padding: vec2(pt(style.space_md), pt(style.menu_row_padding_y)),
             menu_highlight_radius: style.menu_highlight_radius,
             menu_separator_height: pt(style.menu_separator_height),
             // §3.5 gives 3.5 from the parent frame's inner edge; outer edge to
             // outer edge the evidence measures 2.5.
             submenu_gap: pt(style.submenu_gap),
-            shortcut_gap: pt(style.shortcut_gap),
-            edge_gap: pt(style.edge_gap),
+            shortcut_gap: pt(style.space_lg),
+            edge_gap: pt(style.space_snug),
             radius_sm: style.radius_sm,
             radius: style.radius,
             radius_lg: style.radius_lg,
@@ -510,7 +510,13 @@ impl Chrome {
     }
 
     pub(crate) fn for_roles(theme: &Theme) -> Self {
-        let style = theme.style();
+        let mut style = theme.style();
+        // The shared text steps stay authored for scenes. Scale the native
+        // faces here. List, button and tooltip fonts scale at layout time.
+        let scale = theme.ui().text_scale * f64::from(theme.interface_size_scale());
+        style.text_small *= scale;
+        style.text_heading *= scale;
+        style.text_title *= scale;
         let roles = crate::style::roles(theme);
         let palette = Palette::from_roles(&roles);
         let metrics = Metrics::of(&style);
@@ -610,16 +616,16 @@ pub fn style(theme: &Theme) -> Style {
     };
 
     let spacing = &mut style.spacing;
-    spacing.item_spacing = vec2(tokens.item_spacing_x as f32, tokens.item_spacing_y as f32);
+    spacing.item_spacing = vec2(tokens.space_md as f32, tokens.space_snug as f32);
     spacing.button_padding = vec2(
-        tokens.button_padding_x as f32,
-        tokens.button_padding_y as f32,
+        tokens.space_md as f32,
+        tokens.space_sm as f32,
     );
-    spacing.interact_size = Vec2::splat(tokens.interact as f32);
+    spacing.interact_size = Vec2::splat(tokens.control_small as f32);
     spacing.slider_width = tokens.slider_width as f32;
     spacing.combo_width = tokens.combo_width as f32;
-    spacing.menu_margin = Margin::same(tokens.menu_margin as i8);
-    spacing.window_margin = Margin::same(tokens.window_margin as i8);
+    spacing.menu_margin = Margin::same(tokens.space_snug as i8);
+    spacing.window_margin = Margin::same(tokens.space_lg as i8);
     spacing.icon_width = tokens.icon_width as f32;
     spacing.tooltip_width = tokens.tooltip_width as f32;
     spacing.menu_width = m.menu_min_width;
@@ -637,7 +643,7 @@ pub fn style(theme: &Theme) -> Style {
     let proportional = |size: f32| FontId::new(size, FontFamily::Proportional);
     style
         .text_styles
-        .insert(TextStyle::Small, proportional(tokens.small_size as f32));
+        .insert(TextStyle::Small, proportional(tokens.text_small as f32));
     style
         .text_styles
         .insert(TextStyle::Body, proportional(body));
@@ -646,7 +652,7 @@ pub fn style(theme: &Theme) -> Style {
         .insert(TextStyle::Button, proportional(body));
     style.text_styles.insert(
         TextStyle::Heading,
-        crate::fonts::heading(tokens.heading_size as f32),
+        crate::fonts::heading(tokens.text_heading as f32),
     );
     style.text_styles.insert(
         TextStyle::Monospace,

@@ -34,20 +34,20 @@ fn drawn_heights(tune: Option<&str>) -> [f32; 3] {
 
 #[test]
 fn tuned_list_row_height_is_drawn() {
-    assert_eq!(drawn_heights(None)[0], 24.);
-    assert_eq!(drawn_heights(Some("collection_row"))[0], 42.);
+    assert_eq!(drawn_heights(None)[0], 30.);
+    assert_eq!(drawn_heights(Some("row"))[0], 42.);
 }
 
 #[test]
 fn tuned_button_height_is_drawn() {
-    assert_eq!(drawn_heights(None)[1], 30.);
-    assert_eq!(drawn_heights(Some("button_height"))[1], 42.);
+    assert_eq!(drawn_heights(None)[1], 32.);
+    assert_eq!(drawn_heights(Some("control"))[1], 42.);
 }
 
 #[test]
 fn tuned_text_field_height_is_drawn() {
-    assert_eq!(drawn_heights(None)[2], 24.);
-    assert_eq!(drawn_heights(Some("field_text_height"))[2], 42.);
+    assert_eq!(drawn_heights(None)[2], 32.);
+    assert_eq!(drawn_heights(Some("control"))[2], 42.);
 }
 
 #[test]

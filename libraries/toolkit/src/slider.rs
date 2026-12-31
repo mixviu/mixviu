@@ -321,13 +321,13 @@ impl Widget for Slider<'_> {
         let (rect, mut response) = ui.allocate_exact_size(
             vec2(
                 width,
-                crate::chrome::Chrome::of(ui.ctx()).style.slider_height as f32,
+                crate::chrome::Chrome::of(ui.ctx()).style.control_small as f32,
             ),
             Sense::click_and_drag(),
         );
         let track_x = rect
             .x_range()
-            .shrink(crate::chrome::Chrome::of(ui.ctx()).style.slider_inset as f32);
+            .shrink(crate::chrome::Chrome::of(ui.ctx()).style.space_snug as f32);
         let before = *value;
         let clamp = |v: f64| v.clamp(*range.start(), *range.end());
         let span = Rect::from_x_y_ranges(track_x, rect.y_range());
@@ -640,7 +640,7 @@ impl Widget for Slider<'_> {
                 crate::chrome::control_focus_ring(
                     ui,
                     rect,
-                    chrome.style.field_radius as f32,
+                    chrome.style.control_radius as f32,
                     &chrome,
                 );
             }
@@ -768,7 +768,7 @@ pub fn row(
         });
     });
     let mut response = ui.add(Slider::new(value, range).label(label));
-    ui.add_space(crate::chrome::Chrome::of(ui.ctx()).style.slider_row_gap as f32);
+    ui.add_space(crate::chrome::Chrome::of(ui.ctx()).style.space_sm as f32);
     if changed {
         response.mark_changed();
     }
@@ -777,7 +777,7 @@ pub fn row(
 
 /// The installed value of the former `HEIGHT` constant.
 pub fn height_of(ctx: &egui::Context) -> f32 {
-    crate::chrome::Chrome::of(ctx).style.slider_height as f32
+    crate::chrome::Chrome::of(ctx).style.control_small as f32
 }
 
 #[cfg(test)]

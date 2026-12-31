@@ -710,7 +710,7 @@ pub(crate) fn paint(
                     let size = styles.button_size(panel, &sizes);
                     let icon = icon.map(|icon| {
                         let side = if panel {
-                            sizes.panel_button_icon as f32
+                            sizes.icon_small as f32
                         } else if icon_only {
                             geometry.glyph
                         } else {
@@ -723,7 +723,7 @@ pub(crate) fn paint(
                             label,
                             size,
                             icon.map(|(_, side)| side),
-                            sizes.button_icon_gap as f32,
+                            sizes.space_snug as f32,
                             rect.width(),
                         )
                     });
@@ -735,7 +735,7 @@ pub(crate) fn paint(
                         panel,
                         icon_only,
                         rect.height(),
-                        sizes.button_icon_gap as f32,
+                        sizes.space_snug as f32,
                     )
                     .paint(ui, rect, label, icon);
                     if response.clicked() {

@@ -774,9 +774,7 @@ impl SceneView {
             .is_none_or(|(revision, ..)| *revision != self.revision)
         {
             let mut nodes: BTreeMap<String, Node> = self.tree.nodes.clone().into_iter().collect();
-            let mut lengths = crate::lengths::Lengths::new(&length_style);
-            let collection = toolkit::collection::metrics(ui);
-            lengths.collections(collection, toolkit::collection::height(ui, collection));
+            let lengths = crate::lengths::Lengths::new(&length_style);
             for (id, node) in &mut nodes {
                 if let Err(error) = lengths.node(id, node) {
                     self.focus_error = Some(error.message);
@@ -1475,7 +1473,7 @@ impl SceneView {
                         let height=ui.available_height();
                         let context=node.ports.get("scroll_key").and_then(Value::as_str).filter(|s|!s.is_empty());
                         let ready=node.ports.get("scroll_ready").and_then(Value::as_bool)!=Some(false);
-                        let after=if node.ports.get("reserve_panel_after").and_then(Value::as_bool)==Some(true){toolkit::chrome::Chrome::of(ui.ctx()).style.panel_card_after as f32}else{0.};
+                        let after=if node.ports.get("reserve_panel_after").and_then(Value::as_bool)==Some(true){toolkit::chrome::Chrome::of(ui.ctx()).style.space_snug as f32}else{0.};
                         let shown=toolkit::saved::widgets::scroll(ui,&key,context,ready,egui::ScrollArea::vertical().auto_shrink(false).max_height(height),|ui|{
                             ui.set_max_height((height-after).max(0.));
                             for child in children(node){self.node(ui,child,nodes,route,depth+1,events);}
@@ -2150,7 +2148,7 @@ impl SceneView {
                             }
                             if hit.has_focus() && hit.enabled() {
                                 let chrome = toolkit::chrome::Chrome::of(ui.ctx());
-                                let radius = num(node, "radius").unwrap_or(chrome.style.field_radius as f32);
+                                let radius = num(node, "radius").unwrap_or(chrome.style.control_radius as f32);
                                 toolkit::chrome::control_focus_ring(ui, response.rect, radius, &chrome);
                             }
                             if hit.hovered() && !ui.input(|i| i.pointer.any_down())
@@ -4049,7 +4047,7 @@ mod scene_button_tests {
         output.textures_delta.clear();
         assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
             Shape::Rect(rect) if rect.fill == expected_fill
-                && rect.rect.width() == theme.style().panel_button_padding_x as f32
+                && rect.rect.width() == theme.style().space_wide as f32
                 && rect.corner_radius == egui::CornerRadius::same(cell.radius.round() as u8)
         )));
         assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,

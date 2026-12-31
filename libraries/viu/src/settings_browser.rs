@@ -56,6 +56,10 @@ sizes! {
     row_tall,
     slider_min_width,
     space_lg,
+    control,
+    space_mid,
+    space_wide,
+    space_xl,
     space_md,
     space_roomy,
     space_sm,
@@ -68,8 +72,6 @@ sizes! {
     toggle_box_radius,
     settings_alert_icon,
     settings_append_button_slot,
-    settings_button_padding,
-    settings_card_padding_y,
     settings_card_row_gap,
     settings_card_row_height,
     settings_child_height,
@@ -84,7 +86,6 @@ sizes! {
     settings_control_width,
     settings_drawer_title_size,
     settings_drawer_width,
-    settings_form_gap_y,
     settings_form_label_width,
     settings_hex_width,
     settings_image_sample_height,
@@ -98,7 +99,6 @@ sizes! {
     settings_order_menu_width,
     settings_page_action_reserve,
     settings_page_heading_height,
-    settings_page_link_padding,
     settings_page_width,
     settings_picker_height,
     settings_preview_caption_height,
@@ -116,9 +116,7 @@ sizes! {
     settings_scheme_chip_size,
     settings_scheme_label_inset,
     settings_scheme_width_padding,
-    settings_search_group_gap,
     settings_section_heading_height,
-    settings_segment_height,
     settings_sidebar_width,
     settings_slider_slot_width,
     settings_slider_width,
@@ -446,7 +444,7 @@ impl Look {
     fn card_margin(&self) -> egui::Margin {
         egui::Margin::symmetric(
             self.row_pad() as i8,
-            self.sizes.settings_card_padding_y as i8,
+            self.sizes.space_sm as i8,
         )
     }
 
@@ -1189,7 +1187,7 @@ pub(crate) fn draw(
                             json!({"page":group["page"],"row":group["row"]}),
                         );
                     }
-                    ui.add_space(look.sizes.settings_search_group_gap + look.xs);
+                    ui.add_space(look.sizes.space_mid + look.xs);
                     for section in array(&group["sections"]) {
                         let before = events.len();
                         ui.horizontal(|ui| {
@@ -1315,7 +1313,7 @@ pub(crate) fn draw(
                             );
                             let (rect, response) = ui.allocate_exact_size(
                                 vec2(
-                                    galley.size().x + look.sizes.settings_page_link_padding,
+                                    galley.size().x + look.sizes.space_wide,
                                     extra_height,
                                 ),
                                 Sense::hover(),
@@ -1810,7 +1808,7 @@ fn standard_button(ui: &mut Ui, text: &str, look: &Look) -> Response {
             .layout_no_wrap(text.into(), text_font(ui, look.sizes.text_title), colour);
     let (rect, response) = ui.allocate_exact_size(
         vec2(
-            galley.size().x + look.sizes.settings_button_padding,
+            galley.size().x + look.sizes.space_xl,
             height.max(galley.size().y),
         ),
         Sense::click(),
@@ -2453,7 +2451,7 @@ fn draw_control(
         "choice" if row["presentation"] == "segmented" => {
             let height = look
                 .sizes
-                .settings_segment_height
+                .control
                 .max(text_height(ui, look.sizes.text_title));
             let (rect, _) =
                 ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
@@ -2642,21 +2640,21 @@ fn draw_control(
         "choice" => {
             let current = chosen_label(row);
             let chrome = toolkit::chrome::Chrome::of(ui.ctx());
-            let pad = chrome.style.field_padding_x as f32;
+            let pad = chrome.style.space_md as f32;
             let icon = chrome.style.icon_width as f32;
             let trailing = pad + icon + pad;
             let width = dropdown_width(ui, row, look).min(ui.available_width() - look.xs);
             let (rect, r) = ui.allocate_exact_size(
                 vec2(
                     width,
-                    (chrome.style.field_height as f32).max(text_height(ui, look.sizes.text_title)),
+                    (chrome.style.control as f32).max(text_height(ui, look.sizes.text_title)),
                 ),
                 Sense::click(),
             );
             let item = if r.hovered() {
                 let (fill, item) = look.layer(look.card_hover);
                 ui.painter()
-                    .rect_filled(rect, chrome.style.field_radius as f32, fill);
+                    .rect_filled(rect, chrome.style.control_radius as f32, fill);
                 item
             } else {
                 *look
@@ -2688,7 +2686,7 @@ fn draw_control(
                 toolkit::chrome::control_focus_ring(
                     ui,
                     rect,
-                    chrome.style.field_radius as f32,
+                    chrome.style.control_radius as f32,
                     &chrome,
                 );
             }
@@ -3309,7 +3307,7 @@ fn draw_inline_row(
                         .num_columns(2)
                         .spacing([
                             design::text_field::FORM_LABEL_GAP,
-                            look.sizes.settings_form_gap_y,
+                            look.sizes.space_mid,
                         ])
                         .show(ui, |ui| {
                             let title = ui
@@ -4009,7 +4007,7 @@ fn dropdown_width(ui: &Ui, row: &Value, look: &Look) -> f32 {
         .chain([chosen_label(row)])
         .map(|label| text_width(ui, label, look.sizes.text_title))
         .fold(0.0_f32, f32::max)
-        + 3.0 * style.field_padding_x as f32
+        + 3.0 * style.space_md as f32
         + style.icon_width as f32
 }
 

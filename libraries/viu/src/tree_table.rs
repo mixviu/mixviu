@@ -193,7 +193,7 @@ fn number(v: &Value, key: &str, default: f32) -> f32 {
 /// may choose its own density, which is not known here.
 fn cell_room(ui: &Ui) -> f32 {
     let style = toolkit::chrome::Chrome::of(ui.ctx()).style;
-    2.0 * style.collection_padding.max(style.collection_roomy_padding) as f32
+    2.0 * style.space_md.max(style.space_md) as f32
 }
 
 fn sample_width(ui: &Ui, id: &str, column: &Value, rows: &[Value], index: usize) -> Option<f32> {
@@ -1109,12 +1109,8 @@ mod numeric_state_tests {
                         );
                         // Table cells inset their padding on each side.
                         let style = toolkit::chrome::Chrome::of(ui.ctx()).style;
-                        for metrics in [
-                            design::collection::Metrics::compact(&style),
-                            design::collection::Metrics::comfortable(&style),
-                        ] {
-                            assert!(galley.size().x <= width - 2.0 * metrics.pad);
-                        }
+                        let metrics = design::collection::Metrics::of(&style);
+                        assert!(galley.size().x <= width - 2.0 * metrics.pad);
                     }
                 }
             })

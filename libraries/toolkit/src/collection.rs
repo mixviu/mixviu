@@ -7,8 +7,7 @@ use design::collection::{DISCLOSURE_BASE, DISCLOSURE_DEPTH, Metrics, ROW_INSET};
 use egui::{Color32, FontId, Rect, Response, Stroke, StrokeKind, TextStyle, Ui, pos2, vec2};
 
 pub fn metrics(ui: &Ui) -> Metrics {
-    let density = crate::ui_scale::of(ui.ctx()).density;
-    design::geometry::collection(&Chrome::of(ui.ctx()).style, density)
+    Metrics::of(&Chrome::of(ui.ctx()).style)
 }
 
 pub fn font(ui: &Ui, size: f32) -> FontId {
@@ -32,7 +31,7 @@ pub fn height(ui: &Ui, metrics: Metrics) -> f32 {
     let font = font(ui, metrics.body);
     metrics
         .row
-        .max(ui.fonts_mut(|fonts| fonts.row_height(&font)) + 2.0 * metrics.gap)
+        .max((ui.fonts_mut(|fonts| fonts.row_height(&font)) / 2.0).ceil() * 2.0)
 }
 
 /// The metrics of a sidebar list: a place or a page on each row.
@@ -90,7 +89,7 @@ pub fn row_surface(ui: &Ui, rect: Rect, selected: bool, hovered: bool) {
         } else {
             ui.visuals().widgets.hovered.weak_bg_fill
         };
-        let radius = chrome.style.collection_radius as f32;
+        let radius = chrome.style.control_radius as f32;
         ui.painter().rect_filled(row_shape(rect), radius, fill);
     }
 }
@@ -108,7 +107,7 @@ fn row_shape(rect: Rect) -> Rect {
 
 /// The focus ring round a row's fill.
 pub fn row_focus(ui: &Ui, rect: Rect) {
-    let radius = Chrome::of(ui.ctx()).style.collection_radius as f32;
+    let radius = Chrome::of(ui.ctx()).style.control_radius as f32;
     focus(ui, row_shape(rect), radius);
 }
 

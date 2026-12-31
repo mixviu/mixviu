@@ -139,8 +139,8 @@ impl Card {
         preview: Option<Vec2>,
     ) -> Self {
         let style = crate::chrome::Chrome::of(ctx).style;
-        let pad = style.tooltip_padding_x as f32;
-        let gap = style.tooltip_rich_gap as f32;
+        let pad = style.space_snug as f32;
+        let gap = style.space_sm as f32;
         let max_width = (viewport_width * tokens::WIDTH_SHARE - 2.0 * pad).max(0.0);
         let preview = preview.map(|size| size * (max_width / size.x).min(1.0));
         let mut width = preview.map_or(0.0, |size| size.x);
@@ -158,8 +158,8 @@ impl Card {
                     FontFamily::Proportional
                 };
                 let format = TextFormat {
-                    font_id: FontId::new(style.tooltip_size as f32 * scale, family),
-                    line_height: Some(style.tooltip_line_height as f32 * scale),
+                    font_id: FontId::new(style.text_caption as f32 * scale, family),
+                    line_height: Some(style.line_height as f32 * scale),
                     ..Default::default()
                 };
                 let mut job = LayoutJob::simple_format(line.text.to_owned(), format);
@@ -203,9 +203,9 @@ impl Card {
         let style = crate::chrome::Chrome::of(painter.ctx()).style;
         painter.rect(
             rect,
-            style.tooltip_radius as f32,
+            style.control_radius as f32,
             fill,
-            Stroke::new(style.tooltip_border_width as f32, border),
+            Stroke::new(style.hairline_width as f32, border),
             StrokeKind::Inside,
         );
         let painter = painter.with_clip_rect(rect);

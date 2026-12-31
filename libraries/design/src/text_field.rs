@@ -6,5 +6,5 @@
 pub const FORM_LABEL_GAP: f32 = 12.0;
 
 pub fn height(style: &crate::ResolvedStyle, rows: usize) -> f32 {
-    style.field_text_height as f32 + rows.saturating_sub(1) as f32 * style.field_line_height as f32
+    style.control as f32 + rows.saturating_sub(1) as f32 * style.line_height as f32
 }

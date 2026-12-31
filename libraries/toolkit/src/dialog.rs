@@ -408,7 +408,7 @@ impl Dialog {
                 // The title spans the measured body, including a resized chooser.
                 let title_font = crate::fonts::bound(
                     ctx,
-                    crate::fonts::heading(tokens.dialog_title_size as f32),
+                    crate::fonts::heading(tokens.text_title as f32),
                 );
                 // The installed token already includes accessibility and interface scaling.
                 let line_height = ui.fonts_mut(|fonts| fonts.row_height(&title_font));
@@ -634,16 +634,16 @@ impl Footer {
         let style = Chrome::of(ui.ctx()).style;
         let density = crate::button::density(ui.ctx());
         let min = egui::vec2(
-            style.dialog_button_min as f32,
-            style.dialog_button_height as f32,
-        ) * density;
+            style.dialog_button_min as f32 * density,
+            style.control as f32,
+        );
         let size = choices
             .iter()
             .fold(min, |size, choice| size.max(choice.button().size(ui)));
         let available = ui.available_width().max(0.0);
-        let gap = style.dialog_choice_gap as f32 * density;
+        let gap = style.space_snug as f32;
         let width = size.x.min(available);
-        let per_line = (((available + gap) / (width + gap)).floor() as usize).max(1);
+        let per_line = (((available + gap) / (width + gap).max(1.0)).floor() as usize).clamp(1, choices.len().max(1));
         Self {
             available,
             width,

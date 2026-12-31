@@ -178,7 +178,7 @@ pub fn header_row(ui: &mut Ui, rect: Rect) -> Ui {
 }
 
 pub fn item_gap(ui: &Ui) -> f32 {
-    Chrome::of(ui.ctx()).style.item_spacing_x.round() as f32
+    Chrome::of(ui.ctx()).style.space_md.round() as f32
 }
 
 /// Extra space between groups, in addition to the normal item gap.
@@ -187,7 +187,7 @@ pub fn group_gap(ui: &Ui) -> f32 {
 }
 
 fn heading_font(ui: &Ui) -> FontId {
-    let size = Chrome::of(ui.ctx()).style.panel_pill_size as f32;
+    let size = Chrome::of(ui.ctx()).style.text_title as f32;
     crate::fonts::bound(ui.ctx(), crate::fonts::medium(size))
 }
 
@@ -230,9 +230,9 @@ fn section<R>(
     let tokens = &chrome.style;
     let mut margin = Margin::symmetric(inset(ui), 0);
     margin.bottom = if state.collapsed {
-        tokens.panel_card_margin_collapsed as i8
+        tokens.space_snug as i8
     } else {
-        tokens.panel_card_margin_bottom as i8
+        tokens.space_mid as i8
     };
     let shown = Frame::new().inner_margin(margin).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -249,13 +249,13 @@ fn section<R>(
             state.collapsed = !state.collapsed;
         }
         let font = if tabbed {
-            crate::fonts::bound(ui.ctx(), FontId::proportional(tokens.tabs_pro_size as f32))
+            crate::fonts::bound(ui.ctx(), FontId::proportional(tokens.text_label as f32))
         } else {
             heading_font(ui)
         };
         let leading = leading.min(width);
         let start = header.left() + leading;
-        let control = tokens.pane_control as f32;
+        let control = tokens.control as f32;
         let room = if dots {
             width - control - item_gap(ui)
         } else {
@@ -265,14 +265,14 @@ fn section<R>(
         // Adapted from craft-libs crates/ui-widgets/src/tabs/tab.rs @60f7753d93f0093503759d4dd3900073106fa601
         // Copyright (c) 2026 ArtCraft Team and the craft-libs contributors (MIT OR Apache-2.0)
         let inset = if tabbed {
-            2.0 * tokens.field_padding_x as f32
+            2.0 * tokens.space_md as f32
         } else {
             0.0
         };
         let pad = if tabbed {
             2.0 * inset
         } else {
-            tokens.panel_pill_pad as f32
+            tokens.space_wide as f32
         };
         let fit = widths(
             ui,
@@ -371,7 +371,7 @@ fn section<R>(
         let inner = (!state.collapsed).then(|| body(ui, state.selected));
         (inner, menu, handle, header)
     });
-    ui.add_space(crate::chrome::Chrome::of(ui.ctx()).style.panel_card_after as f32);
+    ui.add_space(crate::chrome::Chrome::of(ui.ctx()).style.space_snug as f32);
     let (inner, menu, handle, header) = shown.inner;
     GroupResponse {
         inner,
@@ -458,7 +458,7 @@ pub fn stack(
 pub fn section_label(ui: &mut Ui, text: &str) -> Response {
     let font = crate::fonts::bound(
         ui.ctx(),
-        crate::fonts::medium(crate::chrome::Chrome::of(ui.ctx()).style.panel_section_size as f32),
+        crate::fonts::medium(crate::chrome::Chrome::of(ui.ctx()).style.text_label as f32),
     );
     let ink = Chrome::of(ui.ctx()).palette.text_faint;
     ui.label(egui::RichText::new(text).font(font).color(ink))
@@ -471,11 +471,11 @@ pub fn drop_line(ui: &Ui, a: Pos2, b: Pos2) {
     let inset = if vertical {
         crate::chrome::Chrome::of(ui.ctx())
             .style
-            .panel_drop_inset_vertical as f32
+            .space_xs as f32
     } else {
         crate::chrome::Chrome::of(ui.ctx())
             .style
-            .panel_drop_inset_horizontal as f32
+            .space_sm as f32
     };
     let along = (b - a).normalized() * inset;
     let accent = Chrome::of(ui.ctx()).palette.accent;
@@ -490,7 +490,7 @@ pub fn drop_line(ui: &Ui, a: Pos2, b: Pos2) {
 
 /// The installed value of the former `STRIP` constant.
 pub fn strip_of(ctx: &egui::Context) -> f32 {
-    crate::chrome::Chrome::of(ctx).style.panel_strip as f32
+    crate::chrome::Chrome::of(ctx).style.row as f32
 }
 
 /// The installed value of the former `HEADER` constant.

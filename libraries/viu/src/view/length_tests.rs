@@ -3,7 +3,7 @@ use super::*;
 
 #[test]
 fn live_length_changes_invalidate_measurement_nodes_and_cached_rows() {
-    let mut view = SceneView::new("---\nscene: 1\nname: lengths\ncitizen: test\n---\n```mix\nroot: {widget: column, children: [list], padding: \"design.space_sm\", padding_x: \"design.tool_margin\", padding_y: \"design.tool_margin\"}\nlist: {widget: list, rows: [{id: one, cells: []}], row: item, row_height: \"design.field_height\"}\nitem: {widget: row, children: [], height: \"design.field_height\"}\n```\n").unwrap();
+    let mut view = SceneView::new("---\nscene: 1\nname: lengths\ncitizen: test\n---\n```mix\nroot: {widget: column, children: [list], padding: \"design.space_sm\", padding_x: \"design.tool_margin\", padding_y: \"design.tool_margin\"}\nlist: {widget: list, rows: [{id: one, cells: []}], row: item, row_height: \"design.control\"}\nitem: {widget: row, children: [], height: \"design.control\"}\n```\n").unwrap();
     let ctx = egui::Context::default();
     let mut previous = None;
     for (density, mode) in [
@@ -36,11 +36,11 @@ fn live_length_changes_invalidate_measurement_nodes_and_cached_rows() {
         }
         assert_eq!(
             cached.1["list"].ports["row_height"],
-            json!(theme.style().field_height)
+            json!(theme.style().control)
         );
         assert_eq!(
             cached.2["list"].instances["one"]["item"].ports["height"],
-            json!(theme.style().field_height)
+            json!(theme.style().control)
         );
         let current = cached.1.clone();
         if let Some((last, last_density)) = previous {
@@ -414,9 +414,9 @@ right: {{widget: "control", definition: {{id: "right", kind: "button", label: "R
 fn dopus_and_chooser_use_form_tokens_without_viu_metrics() {
     let lengths = crate::lengths::defaults();
     for (name, expected) in [
-        ("design.control_row_height", 28.0),
-        ("design.dialog_padding_x", 12.0),
-        ("design.dialog_field_gap", 4.0),
+        ("design.control", 32.0),
+        ("design.space_roomy", 12.0),
+        ("design.space_sm", 4.0),
     ] {
         assert_eq!(
             lengths.token(&json!(name)),

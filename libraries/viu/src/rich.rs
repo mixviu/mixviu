@@ -850,7 +850,7 @@ pub(crate) fn draw(
                         x = native_right - pad;
                     }
                 }
-                let width = chrome.style.icon_button as f32;
+                let width = chrome.style.control as f32;
                 for item in value.as_array().unwrap().iter().rev() {
                     // Keep the whole hit target in the assigned toolbar.
                     if x - width < bounds.left() - 0.001 {
@@ -895,7 +895,7 @@ pub(crate) fn draw(
                     if response.clicked() {
                         emit(events, id, "command", json!({"command":item["id"]}));
                     }
-                    x -= width + chrome.style.title_control_spacing as f32;
+                    x -= width + chrome.style.space_snug as f32;
                 }
                 ui.allocate_rect(bounds, egui::Sense::hover())
             } else {
@@ -978,7 +978,7 @@ pub(crate) fn draw(
                             }
                             ui.spacing_mut().item_spacing.x = toolkit::chrome::Chrome::of(ui.ctx())
                                 .style
-                                .title_control_spacing
+                                .space_snug
                                 as f32;
                         } else {
                             let gap = toolkit::panel::item_gap(ui);

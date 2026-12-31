@@ -585,7 +585,7 @@ impl Widget {
             let c = toolkit::chrome::Chrome::of(ui.ctx());
             return Ok(items
                 .iter()
-                .map(|item| command_width(ui, &c, item) + c.style.title_control_spacing as f32)
+                .map(|item| command_width(ui, &c, item) + c.style.space_snug as f32)
                 .sum::<f32>()
                 + if c.band.actions.alignment() == design::title_band::Alignment::Center {
                     0.0
@@ -622,7 +622,7 @@ impl Widget {
         if self.kind == "menubar" && self.properties["style"] == "gold" {
             let chrome = toolkit::chrome::Chrome::of(ui.ctx());
             if toolkit::menu::effective(ui.ctx()) != design::MenuStyle::Bar {
-                return Ok(chrome.style.icon_button as f32);
+                return Ok(chrome.style.control as f32);
             }
             return Ok(self
                 .value(model)
@@ -645,8 +645,8 @@ impl Widget {
         if self.kind == "command-bar" && self.properties["style"] == "gold" {
             let n = self.value(model).as_array().unwrap().len();
             let chrome = toolkit::chrome::Chrome::of(ui.ctx());
-            return Ok(n as f32 * chrome.style.icon_button as f32
-                + n.saturating_sub(1) as f32 * chrome.style.title_control_spacing as f32);
+            return Ok(n as f32 * chrome.style.control as f32
+                + n.saturating_sub(1) as f32 * chrome.style.space_snug as f32);
         }
         if self.kind == "button" {
             return Ok(self.button_width(ui));
@@ -678,7 +678,7 @@ impl Widget {
             + if self.properties["role"] == "status"
                 && self.value(model).as_str().is_some_and(|s| !s.is_empty())
             {
-                2.0 * toolkit::chrome::Chrome::of(ui.ctx()).style.bars_bar_inset as f32
+                2.0 * toolkit::chrome::Chrome::of(ui.ctx()).style.space_md as f32
             } else {
                 0.0
             })
@@ -2336,12 +2336,12 @@ impl Widgets {
                 if widget.properties["role"] == "panel-header" {
                     let chrome = toolkit::chrome::Chrome::of(ui.ctx());
                     let (rect, response) = ui.allocate_exact_size(
-                        egui::vec2(ui.available_width(), chrome.style.panel_header as f32),
+                        egui::vec2(ui.available_width(), chrome.style.pane_header as f32),
                         Sense::hover(),
                     );
                     let font = toolkit::fonts::bound(
                         ui.ctx(),
-                        toolkit::fonts::medium(chrome.style.panel_pill_size as f32),
+                        toolkit::fonts::medium(chrome.style.text_title as f32),
                     );
                     let galley = ui.painter().layout_no_wrap(
                         value.as_str().unwrap_or_default().into(),
@@ -2425,7 +2425,7 @@ impl Widgets {
                         |ui| {
                             if widget.properties["role"] == "status" {
                                 ui.add_space(
-                                    toolkit::chrome::Chrome::of(ui.ctx()).style.bars_bar_inset
+                                    toolkit::chrome::Chrome::of(ui.ctx()).style.space_md
                                         as f32,
                                 );
                             }
@@ -2715,9 +2715,9 @@ impl Widgets {
                             && let Some(section) = output.galley.job.sections.first()
                         {
                             let style = toolkit::chrome::Chrome::of(ui.ctx()).style;
-                            let border = style.field_border_width as f32;
+                            let border = style.hairline_width as f32;
                             let padding =
-                                egui::vec2(style.field_text_padding_x as i8 as f32, border);
+                                egui::vec2(style.space_md as i8 as f32, border);
                             let rect = response.rect.shrink2(padding);
                             if output.galley.size().x > rect.width() {
                                 let font = &section.format.font_id;
@@ -2727,7 +2727,7 @@ impl Widgets {
                                 // Its editor clip can extend beyond the display padding.
                                 ui.painter().rect_filled(
                                     response.rect.shrink(border),
-                                    style.field_text_radius,
+                                    style.control_radius,
                                     palette.chrome.blend(palette.well()),
                                 );
                                 painter.text(
@@ -3602,7 +3602,7 @@ fn command_width(ui: &egui::Ui, chrome: &toolkit::chrome::Chrome, item: &Value) 
         return chrome.style.divider_slot as f32;
     }
     if item["icon"].is_string() && item["primary"] != true {
-        return chrome.style.icon_button as f32;
+        return chrome.style.control as f32;
     }
     toolkit::button::PushButton::secondary(item["label"].as_str().unwrap_or("")).width(ui)
 }

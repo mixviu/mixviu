@@ -1190,8 +1190,8 @@ pub(super) mod tests {
         let shared = program.state.clone();
         let mut state = shared.lock().unwrap();
         let mut look = (*crate::appearance::fixture("dark", 1.)).clone();
-        look.length_style.menu_row_height *= density;
-        look.length_style.interact *= density;
+        look.length_style.row *= density;
+        look.length_style.control_small *= density;
         let look = Arc::new(look);
         state.look = Some(look.clone());
         let model = json!({

@@ -39,7 +39,7 @@ pub const SUBMENU_ARROW: &str = "⏵";
 
 /// The command-menu frame. egui's default radius is shared with other popups.
 pub fn frame(ui: &Ui) -> Frame {
-    Frame::menu(ui.style()).corner_radius(Chrome::of(ui.ctx()).style.menu_radius)
+    Frame::menu(ui.style()).corner_radius(Chrome::of(ui.ctx()).style.control_radius)
 }
 
 /// A command menu anchored to a button.
@@ -55,7 +55,7 @@ pub fn button<'a, R>(
 ) -> egui::InnerResponse<Option<R>> {
     use egui::menu::{MenuButton, MenuConfig, SubMenuButton, is_in_menu, menu_style};
 
-    let radius = Chrome::of(ui.ctx()).style.menu_radius;
+    let radius = Chrome::of(ui.ctx()).style.control_radius;
     let config = MenuConfig::find(ui).style(move |style: &mut egui::Style| {
         menu_style(style);
         style.visuals.menu_corner_radius = egui::CornerRadius::same(radius);
@@ -3422,9 +3422,9 @@ mod tests {
             let chrome = Chrome::of(ui.ctx());
             let point = egui::CornerRadius::same;
             assert_eq!(frame(ui).corner_radius, point(4));
-            assert_eq!(frame(ui).corner_radius, point(chrome.style.menu_radius));
+            assert_eq!(frame(ui).corner_radius, point(chrome.style.control_radius));
             assert_eq!(chrome.metrics.menu_highlight_radius, 0);
-            assert_ne!(chrome.metrics.radius, chrome.style.menu_radius);
+            assert_ne!(chrome.metrics.radius, chrome.style.control_radius);
             assert_eq!(
                 Frame::popup(ui.style()).corner_radius,
                 point(chrome.metrics.radius)

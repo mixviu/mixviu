@@ -42,41 +42,29 @@ impl Lengths {
         for (name, value) in [
             (
                 "mark_slot",
-                style.mark + style.mark_gap + style.title_bar_margin,
+                style.mark + style.mark_gap + style.space_mid,
             ),
             (
                 "collapsed_dock",
-                style.icon_button + 2.0 * style.dock_margin,
+                style.control + 2.0 * style.space_md,
             ),
-            ("status_height", style.status_bar),
-            ("options_height", style.options_bar),
+            ("status_height", style.pane_footer),
+            ("options_height", style.pane_header),
             ("tools_width", style.tool_bar),
-            ("bar_inset", style.bars_bar_inset),
+            ("bar_inset", style.space_md),
             // The toast starts at a whole logical surface coordinate. Use
             // that same rounding for the header above the Notes card so its
             // fractional height cannot shift the card's descendant rounding.
-            ("notes_header_height", style.menu_row_height.round()),
+            ("notes_header_height", style.row.round()),
         ] {
             values.insert(name.into(), value);
         }
         Self(values)
     }
 
-    pub fn collections(&mut self, metrics: design::collection::Metrics, height: f32) {
-        for (name, value) in [
-            ("collection_row", height),
-            ("collection_padding", metrics.pad),
-            ("collection_gap", metrics.gap),
-            ("collection_text", metrics.body),
-            ("collection_caption", metrics.caption),
-        ] {
-            self.0.insert(name.into(), value.into());
-        }
-    }
-
     pub fn token(&self, value: &Value) -> Option<f64> {
         self.0
-            .get(value.as_str()?.strip_prefix("design.")?)
+            .get(design::size_names::canonical(value.as_str()?.strip_prefix("design.")?))
             .copied()
     }
 
@@ -358,7 +346,7 @@ impl Lengths {
                 // Scene text steps and the pager label scale like typed sizes.
                 .and_then(|s| s.strip_prefix("design."))
                 .is_some_and(|name| {
-                    !AUTHORED_TEXT_STEPS.contains(&name) && name != "notes_pager_label"
+                    !AUTHORED_TEXT_STEPS.contains(&design::size_names::canonical(name))
                 })
         {
             node.ports.insert("__design_size".into(), json!(true));

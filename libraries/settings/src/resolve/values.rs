@@ -174,32 +174,13 @@ pub fn sizes(
         design::geometry::round(raw, geometry.roundness),
         geometry.density,
     );
-    let tunes = look
-        .tune
-        .0
-        .iter()
-        .filter_map(|(name, value)| {
-            Some((
-                name.strip_prefix("style.")?.to_owned(),
-                design::StyleValueSource::Number(value.as_f64()?),
-            ))
-        })
-        .collect();
-    let style = design::geometry::legacy_lengths(
-        base.with_values(&tunes).unwrap_or(base),
-        geometry.density,
-    );
-    let tokens = style.values();
-    let collection = design::geometry::collection(&style, geometry.density.multiplier());
+    let tuned = crate::registry::tuned_style(base, &look.tune.0);
+    let tokens = design::geometry::legacy_lengths(tuned, geometry.density).values();
     keys.iter()
         .map(|name| {
-            let size = match name.as_str() {
-                "collection_row" => f64::from(collection.row),
-                "collection_padding" => f64::from(collection.pad),
-                _ => match tokens.get(name) {
-                    Some(design::StyleValueSource::Number(n)) => *n,
-                    _ => return Err(vec![error("keys", "Unknown or non-numeric size")]),
-                },
+            let size = match tokens.get(design::size_names::canonical(name)) {
+                Some(design::StyleValueSource::Number(n)) => *n,
+                _ => return Err(vec![error("keys", "Unknown or non-numeric size")]),
             };
             Ok((name.clone(), size))
         })

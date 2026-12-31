@@ -108,14 +108,14 @@ impl ButtonGeometry {
     pub fn for_size(style: &crate::ResolvedStyle, size: ButtonSize) -> Self {
         match size {
             ButtonSize::Sm => Self {
-                height: style.button_small_height as f32,
-                icon: style.button_small_icon as f32,
-                glyph: style.button_small_glyph as f32,
+                height: style.control_small as f32,
+                icon: style.icon_minor as f32,
+                glyph: style.icon_tiny as f32,
             },
             ButtonSize::Md | ButtonSize::Lg => Self {
-                height: style.button_height as f32,
-                icon: style.button_icon as f32,
-                glyph: style.button_glyph as f32,
+                height: style.control as f32,
+                icon: style.icon_small as f32,
+                glyph: style.icon_small as f32,
             },
         }
     }
@@ -123,6 +123,6 @@ impl ButtonGeometry {
     // Adapted from craft-libs crates/ui-widgets/src/buttons/face.rs @60f7753d93f0093503759d4dd3900073106fa601
     // Copyright (c) 2026 ArtCraft Team and the craft-libs contributors (MIT OR Apache-2.0)
     pub fn padding(self, style: &crate::ResolvedStyle) -> f32 {
-        (style.button_control_padding as f32).max(self.height / 2.0 + style.button_icon_gap as f32)
+        style.space_md as f32
     }
 }

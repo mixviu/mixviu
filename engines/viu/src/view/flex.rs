@@ -96,7 +96,7 @@ impl TextStyles {
         if panel {
             self.ui.size
         } else {
-            self.ui.size(Some(style.button_label_size as f32))
+            self.ui.size(Some(style.text_label as f32))
         }
     }
 
@@ -928,7 +928,7 @@ impl<'a> Builder<'a> {
                 let leaf = Leaf::Button {
                     icon: icon.map(|_| {
                         number(node, "icon_size").unwrap_or(if panel {
-                            sizes.panel_button_icon as f32
+                            sizes.icon_small as f32
                         } else if label.is_empty() {
                             geometry.glyph
                         } else {
@@ -1222,8 +1222,8 @@ fn leaf_size(
             let sizes = toolkit::chrome::Chrome::of(measure.0).style;
             if *panel && label.is_empty() {
                 Size {
-                    width: sizes.panel_button_padding_x as f32,
-                    height: line(false, styles.ui.size) + sizes.panel_button_padding_y as f32,
+                    width: sizes.space_wide as f32,
+                    height: line(false, styles.ui.size) + sizes.space_md as f32,
                 }
             } else if let Some(icon) = icon.filter(|_| label.is_empty()) {
                 let side = geometry.height.max(icon);
@@ -1234,13 +1234,13 @@ fn leaf_size(
             } else {
                 let size = styles.button_size(*panel, &sizes);
                 let width = known.width.unwrap_or(f32::INFINITY);
-                let gap = sizes.button_icon_gap as f32;
+                let gap = sizes.space_snug as f32;
                 let text = measure.button(label, size, *icon, gap, width).size();
                 let icon_room = icon.map_or(0.0, |side| side + gap);
                 let (padding, natural) = if *panel {
                     (
-                        sizes.panel_button_padding_x as f32,
-                        line(false, size) + sizes.panel_button_padding_y as f32,
+                        sizes.space_wide as f32,
+                        line(false, size) + sizes.space_md as f32,
                     )
                 } else {
                     (2.0 * geometry.padding(&sizes), geometry.height)
