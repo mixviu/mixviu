@@ -109,8 +109,12 @@ fn scenes(scales: &[f32], mut check: impl FnMut(&str, f32, &SceneUi, egui::FullO
 #[test]
 fn a_scene_button_paints_the_tuned_height_and_label() {
     let mut snapshot = crate::appearance::snapshot_of(settings::Desktop::default());
-    snapshot.values.insert("tune.style.control".into(), json!(42));
-    snapshot.values.insert("tune.style.text_label".into(), json!(15));
+    snapshot
+        .values
+        .insert("tune.style.control".into(), json!(42));
+    snapshot
+        .values
+        .insert("tune.style.text_label".into(), json!(15));
     let look = Arc::new(crate::appearance::build(&snapshot).unwrap());
     let source = "---\nscene: 1\nname: size\ncitizen: test\n---\n```mix\nroot: {widget: column, children: [save]}\nsave: {widget: button, label: Save}\n```\n";
     let mut scene = SceneUi::with_look(content(source, None, false), look);

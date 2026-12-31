@@ -1048,8 +1048,14 @@ pub(crate) fn default_provenance(
             }
             _ => None,
         };
-        let authored: BTreeSet<_> = tokens.keys().map(|k| crate::size_names::canonical(k)).collect();
-        for token in filled.keys().filter(|token| !authored.contains(token.as_str())) {
+        let authored: BTreeSet<_> = tokens
+            .keys()
+            .map(|k| crate::size_names::canonical(k))
+            .collect();
+        for token in filled
+            .keys()
+            .filter(|token| !authored.contains(token.as_str()))
+        {
             if let Some((_, version)) =
                 table.token(token, name, base, default_scheme(&family, name))
             {

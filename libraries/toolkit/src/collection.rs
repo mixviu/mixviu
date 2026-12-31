@@ -29,9 +29,8 @@ pub fn row_font(ui: &Ui, size: f32, selected: bool) -> FontId {
 
 pub fn height(ui: &Ui, metrics: Metrics) -> f32 {
     let font = font(ui, metrics.body);
-    metrics
-        .row
-        .max((ui.fonts_mut(|fonts| fonts.row_height(&font)) / 2.0).ceil() * 2.0)
+    let text = ui.fonts_mut(|fonts| fonts.row_height(&font));
+    design::geometry::even_min(metrics.row.max(text))
 }
 
 /// The metrics of a sidebar list: a place or a page on each row.

@@ -1227,12 +1227,13 @@ fn leaf_size(
         } => {
             let sizes = toolkit::chrome::Chrome::of(measure.0).style;
             if *panel && label.is_empty() {
+                let natural = line(false, styles.ui.size) + sizes.space_md as f32;
                 Size {
                     width: sizes.space_wide as f32,
-                    height: line(false, styles.ui.size) + sizes.space_md as f32,
+                    height: design::geometry::even_min(natural),
                 }
             } else if let Some(icon) = icon.filter(|_| label.is_empty()) {
-                let side = geometry.height.max(icon);
+                let side = design::geometry::even_min(geometry.height.max(icon));
                 Size {
                     width: side,
                     height: side,
@@ -1253,7 +1254,7 @@ fn leaf_size(
                 };
                 Size {
                     width: (text.x + icon_room + padding).ceil(),
-                    height: height.unwrap_or(natural).max(text.y),
+                    height: design::geometry::even_min(height.unwrap_or(natural).max(text.y)),
                 }
             }
         }

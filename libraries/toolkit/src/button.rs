@@ -138,19 +138,19 @@ impl Face {
 }
 
 struct SceneStyle {
-    sizes: design::ResolvedStyle,
+    sizes: Arc<design::ResolvedStyle>,
     table: ResolvedButtonTable,
     font_size: f32,
     line_height: Option<f32>,
 }
 
 impl SceneStyle {
-    fn for_theme(theme: &crate::Theme) -> Self {
+    fn for_theme(theme: &crate::Theme, sizes: Arc<design::ResolvedStyle>) -> Self {
         let record =
             design::active_typography(Some(theme.typography()), design::TypographyRole::Ui);
         let scale = theme.interface_size_scale() * theme.ui().text_scale as f32;
         Self {
-            sizes: theme.style(),
+            sizes,
             table: theme.design().tables().button.clone(),
             font_size: record.font_size as f32 * scale,
             line_height: record.line_height.map(|height| height as f32 * scale),
@@ -162,14 +162,17 @@ impl SceneStyle {
             .unwrap_or_else(|| {
                 static DEFAULT: std::sync::OnceLock<Arc<SceneStyle>> = std::sync::OnceLock::new();
                 DEFAULT
-                    .get_or_init(|| Arc::new(Self::for_theme(&crate::Theme::embedded())))
+                    .get_or_init(|| {
+                        let theme = crate::Theme::embedded();
+                        Arc::new(Self::for_theme(&theme, Arc::new(theme.style())))
+                    })
                     .clone()
             })
     }
 }
 
 pub(crate) fn install_scene_style(ctx: &egui::Context, theme: &crate::Theme) {
-    let style = Arc::new(SceneStyle::for_theme(theme));
+    let style = Arc::new(SceneStyle::for_theme(theme, Chrome::of(ctx).style));
     ctx.data_mut(|data| data.insert_temp(egui::Id::unique("toolkit.scene-button"), style));
 }
 
@@ -229,18 +232,18 @@ impl SceneButton<'_> {
                 .unwrap_or_else(|| ui.fonts_mut(|f| f.row_height(&font)));
             vec2(
                 (text.x + sizes.space_wide as f32).ceil(),
-                line + sizes.space_md as f32,
+                design::geometry::even_min(line + sizes.space_md as f32),
             )
         } else {
             let geometry = tokens::ButtonGeometry::for_size(sizes, self.size);
             let height = geometry.height;
             if self.icon_only() {
-                Vec2::splat(height.max(icon))
+                Vec2::splat(design::geometry::even_min(height.max(icon)))
             } else {
                 let icon_room = self.icon.map_or(0.0, |_| icon + self.gap(ui.ctx(), sizes));
                 vec2(
                     (text.x + icon_room + 2.0 * geometry.padding(sizes)).ceil(),
-                    height.max(text.y),
+                    design::geometry::even_min(height.max(text.y)),
                 )
             }
         };
@@ -626,7 +629,7 @@ impl PushButton {
             (text.x + icon_width + padding)
                 .max(self.min_width)
                 .min(self.max_width),
-            height.max(text.y),
+            design::geometry::even_min(height.max(text.y)),
         );
         (galley, size)
     }

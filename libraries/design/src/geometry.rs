@@ -250,6 +250,11 @@ pub fn even(height: f64) -> f64 {
     (height / 2.0).round() * 2.0
 }
 
+/// When content sets a minimum, rounding down could clip the last line.
+pub fn even_min(height: f32) -> f32 {
+    (height / 2.0).ceil() * 2.0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

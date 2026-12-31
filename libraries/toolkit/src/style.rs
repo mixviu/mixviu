@@ -174,7 +174,6 @@ fn pair_visuals(theme: &Theme) -> Visuals {
 /// preference, picks the mode.
 pub fn apply(ctx: &egui::Context, theme: &Theme) {
     crate::ui_scale::install(ctx, theme.ui());
-    crate::button::install_scene_style(ctx, theme);
     ctx.data_mut(|d| {
         d.insert_temp(
             egui::Id::unique("toolkit.editor-palette"),
@@ -187,6 +186,7 @@ pub fn apply(ctx: &egui::Context, theme: &Theme) {
     });
     ctx.set_global_style(style(theme));
     crate::chrome::install(ctx, &crate::chrome::Chrome::for_theme(theme));
+    crate::button::install_scene_style(ctx, theme);
     crate::icons::install(ctx, crate::icons::stroke_width(theme));
     crate::fonts::install(ctx, theme);
     ctx.request_repaint();

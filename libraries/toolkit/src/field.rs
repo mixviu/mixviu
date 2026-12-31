@@ -283,7 +283,10 @@ impl Widget for ValueField<'_> {
         let p = chrome.palette;
         let fine = range.end() - range.start() <= chrome.style.fine_span;
         let number_font = FontId::new(chrome.metrics.title_size, FontFamily::Monospace);
-        let unit_font = FontId::new(chrome.style.text_label as f32 * chrome.text_scale, FontFamily::Monospace);
+        let unit_font = FontId::new(
+            chrome.style.text_label as f32 * chrome.text_scale,
+            FontFamily::Monospace,
+        );
         let unit_galley = unit.map(|u| {
             ui.painter()
                 .layout_no_wrap(u.to_owned(), unit_font, p.text_faint)
@@ -728,9 +731,8 @@ pub fn text_height(ctx: &egui::Context, body_size: f32, rows: usize) -> f32 {
 fn scaled_height(style: &design::ResolvedStyle, body_size: f32, rows: usize) -> f32 {
     let line_height = style.line_height.max(style.text_label) as f32 * text_scale(body_size);
     let padding = f32::from(style.space_sm.round() as i8);
-    (rows.max(1) as f32 * line_height + 2.0 * padding)
-        .ceil()
-        .max(design::text_field::height(style, rows))
+    let content = rows.max(1) as f32 * line_height + 2.0 * padding;
+    design::geometry::even_min(content.max(design::text_field::height(style, rows)))
 }
 
 impl Widget for TextField<'_> {

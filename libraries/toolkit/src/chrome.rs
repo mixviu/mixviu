@@ -640,9 +640,10 @@ pub fn style(theme: &Theme) -> Style {
 
     let body = m.body_size;
     let proportional = |size: f32| FontId::new(size, FontFamily::Proportional);
-    style
-        .text_styles
-        .insert(TextStyle::Small, proportional(tokens.text_small as f32 * chrome.text_scale));
+    style.text_styles.insert(
+        TextStyle::Small,
+        proportional(tokens.text_small as f32 * chrome.text_scale),
+    );
     style
         .text_styles
         .insert(TextStyle::Body, proportional(body));
