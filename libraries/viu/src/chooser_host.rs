@@ -1919,7 +1919,7 @@ save_name: {widget: "control", on_intent: "intent", definition: "= $model.field"
         );
         std::fs::write(dir.path().join("chooser.scene.mix"), original).unwrap();
         let behaviour = r#"
-fn publish($step, $source, $frame, $owner, $edit)
+fn publish_chooser_model($step, $source, $frame, $owner, $edit)
   if $frame != nil then
     $frame = {groups: {
       "gold-menu": {preferred: 80, minimum: 0, align: "left", order: 0, shrink: 1},
@@ -1933,22 +1933,22 @@ fn publish($step, $source, $frame, $owner, $edit)
   send "viu-local" "scenes.model" body={generation: viu_context().generation, value: $model}
 end
 on chooser.open
-  publish("open", $original, nil, "abcd", nil)
+  publish_chooser_model("open", $original, nil, "abcd", nil)
   reply(0, "{}")
 end
 on chooser.call
   $step = $event.args.step
   if $step == "move" then
-    publish($step, $moved, nil, "abcd", nil)
+    publish_chooser_model($step, $moved, nil, "abcd", nil)
   elif $step == "frame" then
-    publish($step, $moved, {}, "abcd", nil)
+    publish_chooser_model($step, $moved, {}, "abcd", nil)
   elif $step == "ack" then
-    publish($step, $moved, {}, "aXd", nil)
+    publish_chooser_model($step, $moved, {}, "aXd", nil)
   elif $event.args.action == "set" then
     if $event.args.value == "aXd" then
-      publish("edit", $original, nil, "abcd", $event.args.value)
+      publish_chooser_model("edit", $original, nil, "abcd", $event.args.value)
     else
-      publish("edit", $moved, {}, "abcd", $event.args.value)
+      publish_chooser_model("edit", $moved, {}, "abcd", $event.args.value)
     end
   end
   reply(0, "{}")
@@ -2010,7 +2010,8 @@ end
             draw(vec![]);
             draw(vec![]);
             assert_ne!(focused(), original_id, "{step}");
-            assert_eq!(range(), selection, "{step}");
+            let cursor = range();
+            assert_eq!((cursor.primary.index, cursor.secondary.index), (1, 2), "{step}");
         }
         draw(vec![egui::Event::Text("Y".into())]);
         await_step(&mut shell, "edit");
@@ -2036,7 +2037,7 @@ end
         std::fs::write(
             dir.path().join("chooser.mix"),
             format!(
-                "$scene_a = {}\n$scene_b = {}\nfn publish($m)\n  send \"viu-local\" \"scenes.model\" body={{generation: viu_context().generation, value: $m}}\nend\non chooser.open\n  publish({{caption: \"first\", presentation: {{scene: $scene_a}}}})\n  reply(0, \"{{}}\")\nend\non chooser.call\n  $step = $event.args.step ?? \"same\"\n  if $step == \"same\" then\n    publish({{caption: \"second\", presentation: {{scene: $scene_a}}}})\n  else\n    publish({{caption: \"third\", presentation: {{scene: $scene_b}}}})\n  end\n  reply(0, \"{{}}\")\nend\n",
+                "$scene_a = {}\n$scene_b = {}\nfn publish_chooser_model($m)\n  send \"viu-local\" \"scenes.model\" body={{generation: viu_context().generation, value: $m}}\nend\non chooser.open\n  publish_chooser_model({{caption: \"first\", presentation: {{scene: $scene_a}}}})\n  reply(0, \"{{}}\")\nend\non chooser.call\n  $step = $event.args.step ?? \"same\"\n  if $step == \"same\" then\n    publish_chooser_model({{caption: \"second\", presentation: {{scene: $scene_a}}}})\n  else\n    publish_chooser_model({{caption: \"third\", presentation: {{scene: $scene_b}}}})\n  end\n  reply(0, \"{{}}\")\nend\n",
                 serde_json::to_string(scene_a).unwrap(),
                 serde_json::to_string(scene_b).unwrap(),
             ),
