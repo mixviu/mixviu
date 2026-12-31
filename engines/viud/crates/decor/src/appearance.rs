@@ -11,14 +11,52 @@ struct Profile {
     appearance: Appearance,
     accessibility: Accessibility,
 }
+fn warn_skipped_tune(name: &str, error: &Diagnostic) {
+    static SEEN: std::sync::OnceLock<std::sync::Mutex<std::collections::BTreeSet<String>>> =
+        std::sync::OnceLock::new();
+    let mut seen = SEEN
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if seen.contains(name) || seen.len() >= 1024 {
+        return;
+    }
+    seen.insert(name.to_owned());
+    tracing::warn!(
+        tune = name,
+        code = %error.code,
+        reason = %error.message,
+        "decor: skipping tune"
+    );
+}
+
 impl Profile {
     fn read(snapshot: &Snapshot) -> Result<Self, Diagnostic> {
-        settings::registry::validate(&snapshot.values)
+        let mut checked = settings::registry::Values::new();
+        for (key, value) in &snapshot.values {
+            if !key.starts_with("tune.") {
+                checked.insert(key.clone(), value.clone());
+            }
+        }
+        let usable = settings::registry::usable_tunes(
+            snapshot
+                .values
+                .iter()
+                .filter(|(key, _)| key.starts_with("tune."))
+                .map(|(key, value)| (key.as_str(), value)),
+        );
+        for (name, error) in &usable.skipped {
+            warn_skipped_tune(name, error);
+        }
+        for (name, value) in usable.accepted {
+            checked.insert(format!("tune.{name}"), value);
+        }
+        settings::registry::validate(&checked)
             .map_err(|errors| errors.into_iter().next().expect("validation error"))?;
         Ok(Self {
-            window: Window::of(&snapshot.values),
-            appearance: Appearance::of(&snapshot.values),
-            accessibility: Accessibility::of(&snapshot.values),
+            window: Window::of(&checked),
+            appearance: Appearance::of(&checked),
+            accessibility: Accessibility::of(&checked),
         })
     }
 }
@@ -518,10 +556,7 @@ mod tests {
             assert_eq!(look.gaps, 12);
         });
         assert_eq!(
-            second
-                .iter()
-                .filter(|m| m.contains("style.space_md"))
-                .count(),
+            second.iter().filter(|m| m.contains("style.space_md")).count(),
             0,
             "out-of-range tune must not re-log on subsequent changes: {second:?}"
         );

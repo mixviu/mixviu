@@ -172,11 +172,9 @@ mod tests {
         base.values.insert("tune.style.radius".into(), 5.into());
         base.values
             .insert("tune.chrome.accent".into(), "#336699".into());
-        base.effective = settings::resolve::values::resolve(
-            &base.values,
-            settings::EMBEDDED_DEFAULT_SOURCE,
-        )
-        .unwrap();
+        base.effective =
+            settings::resolve::values::resolve(&base.values, settings::EMBEDDED_DEFAULT_SOURCE)
+                .unwrap();
 
         let mut unknown = base.clone();
         unknown

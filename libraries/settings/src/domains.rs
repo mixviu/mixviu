@@ -369,20 +369,26 @@ fn compare(old: &Effective, new: &Effective) -> ChangePlan {
     )
 }
 
-/// Mark the catalogue domains of the tunable `name`. The sealed values
-/// were validated against `design::tunables()`, so an unknown name or
-/// domain means the registry and the catalogue drifted: a defect, and an
-/// under-report if it ever ships.
+/// Mark the catalogue domains of the tunable `name`. A newer settingsd may
+/// seal a tunable this build does not know: mark layout and paint
+/// conservatively rather than panicking or under-reporting. An unknown
+/// domain on a known tunable still means the registry and catalogue drifted
+/// and stays an error in debug builds.
 fn mark_tunable(plan: &mut ChangePlan, name: &str) {
     let Some(tunable) = registry::tunable(name) else {
-        debug_assert!(false, "unknown tunable {name}");
+        plan.mark(Domain::Layout);
+        plan.mark(Domain::Paint);
         return;
     };
     for domain in &tunable.domains {
-        match Domain::from_name(domain) {
-            Some(domain) => plan.mark(domain),
-            None => debug_assert!(false, "tunable {name}: unknown domain {domain}"),
-        }
+        mark_domain(plan, name, domain);
+    }
+}
+
+fn mark_domain(plan: &mut ChangePlan, name: &str, domain: &str) {
+    match Domain::from_name(domain) {
+        Some(domain) => plan.mark(domain),
+        None => debug_assert!(false, "tunable {name}: unknown domain {domain}"),
     }
 }
 
@@ -689,5 +695,13 @@ mod tests {
             .insert("style.no_such_size".into(), 32.into());
         let plan = compare(before, &combined);
         assert!(plan.layout && plan.paint);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "unknown domain")]
+    fn unknown_domain_of_known_tunable_panics_in_debug() {
+        let mut plan = ChangePlan::default();
+        mark_domain(&mut plan, "style.radius", "no_such_domain");
     }
 }

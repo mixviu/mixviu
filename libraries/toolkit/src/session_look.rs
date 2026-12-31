@@ -301,12 +301,32 @@ fn geometry_tokens(
         .collect()
 }
 
-/// The session's tunes (R5 step 4) as overlay entries. A tune with no token
-/// form is skipped, never the look: the store validated it, so this is a
-/// second line.
+fn warn_skipped_tune(name: &str, reason: &str) {
+    static SEEN: std::sync::OnceLock<std::sync::Mutex<std::collections::BTreeSet<String>>> =
+        std::sync::OnceLock::new();
+    let mut seen = SEEN
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if seen.contains(name) || seen.len() >= 1024 {
+        return;
+    }
+    seen.insert(name.to_owned());
+    logging::warn!(tune = name, reason, "session look: skipping tune");
+}
+
+/// The session's tunes (R5 step 4) as overlay entries, filtered to the
+/// tunes this build knows and accepts. Unknown or invalid tunes are skipped
+/// individually and logged once per name, never discarding the rest.
 fn tunes(look: &Look) -> Overlay {
+    let usable = settings::registry::usable_tunes(
+        look.tune.0.iter().map(|(name, value)| (name.as_str(), value)),
+    );
+    for (name, error) in &usable.skipped {
+        warn_skipped_tune(name, &format!("{}: {}", error.code, error.message));
+    }
     let mut overlay = Overlay::default();
-    for (name, value) in &look.tune.0 {
+    for (name, value) in &usable.accepted {
         if let Some(token) = name.strip_prefix("style.") {
             let value = match value {
                 serde_json::Value::Bool(flag) => design::StyleValueSource::Flag(*flag),
@@ -335,23 +355,53 @@ fn tunes(look: &Look) -> Overlay {
 
 /// `theme` with `base` (the font choices, and any overrides beneath the
 /// look), then the geometry over `theme`'s style, then the tunes, which
-/// beat the geometry. A layer the style refuses is dropped, the tunes
-/// first, so a bad tune never costs the look its geometry or fonts.
+/// beat the geometry. Unknown or invalid tunes are skipped individually; if
+/// the combined style overlay still fails a cross-token constraint, each
+/// tune is applied on its own so only the offending one is skipped.
 fn lay(theme: Theme, base: Overlay, look: &Look) -> Theme {
     let mut geometry = base.clone();
     geometry
         .style
         .extend(geometry_tokens(look, theme.raw_style()));
-    let mut tuned = geometry.clone();
     let tunes = tunes(look);
-    tuned.style.extend(tunes.style);
-    tuned.chrome.extend(tunes.chrome);
-    for overlay in [tuned, geometry, base] {
-        if let Ok(laid) = theme.clone().with_overlay(overlay) {
-            return laid;
+    let mut tuned = geometry.clone();
+    tuned.style.extend(tunes.style.clone());
+    tuned.chrome.extend(tunes.chrome.clone());
+    if let Ok(laid) = theme.clone().with_overlay(tuned) {
+        return laid;
+    }
+    let mut current = if theme.clone().with_overlay(geometry.clone()).is_ok() {
+        geometry
+    } else if theme.clone().with_overlay(base.clone()).is_ok() {
+        base
+    } else {
+        Overlay::default()
+    };
+    for (token, value) in tunes.style {
+        let mut trial = current.clone();
+        trial.style.insert(token.clone(), value.clone());
+        match theme.clone().with_overlay(trial) {
+            Ok(_) => {
+                current.style.insert(token, value);
+            }
+            Err(error) => {
+                warn_skipped_tune(&format!("style.{token}"), &error.to_string());
+            }
         }
     }
-    theme
+    for (role, colour) in tunes.chrome {
+        let mut trial = current.clone();
+        trial.chrome.insert(role.clone(), colour);
+        match theme.clone().with_overlay(trial) {
+            Ok(_) => {
+                current.chrome.insert(role, colour);
+            }
+            Err(error) => {
+                warn_skipped_tune(&format!("chrome.{role}"), &error.to_string());
+            }
+        }
+    }
+    theme.clone().with_overlay(current).unwrap_or(theme)
 }
 
 #[cfg(test)]
@@ -928,7 +978,11 @@ mod tests {
 
         struct Collector(String);
         impl Visit for Collector {
-            fn record_debug(&mut self, field: &logging::tracing::field::Field, value: &dyn std::fmt::Debug) {
+            fn record_debug(
+                &mut self,
+                field: &logging::tracing::field::Field,
+                value: &dyn std::fmt::Debug,
+            ) {
                 if !self.0.is_empty() {
                     self.0.push(' ');
                 }
