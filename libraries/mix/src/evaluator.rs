@@ -27,12 +27,25 @@ use crate::stats::UsageStats;
 use crate::token::StringPart;
 use crate::value::Value;
 
+use crate::native_events::is_native_event;
 #[cfg(feature = "native-workers")]
 use crate::native_workers::is_worker_event as is_native_worker_event;
 
 #[cfg(not(feature = "native-workers"))]
 fn is_native_worker_event(_: &str) -> bool {
     false
+}
+
+/// Whether a service handles `command` itself though the script has an `on` for
+/// it. Such a name is no command of the service, so no list of them holds it.
+fn is_local_event(command: &str, native_workers: bool) -> bool {
+    is_native_event(command) || native_workers && is_native_worker_event(command)
+}
+
+/// The broker's word that it dropped records of a topic.
+fn is_drop_marker(event: &IncomingEvent) -> bool {
+    let header = |name: &str| event.headers.get(name).map(String::as_str);
+    header("topic").is_some() && header("gap") == Some("true") && header("type") == Some("event")
 }
 
 impl Evaluator {
@@ -7104,7 +7117,7 @@ impl Evaluator {
                 .handlers
                 .iter()
                 .filter(|(name, entries)| {
-                    !(entries.is_empty() || native_workers && is_native_worker_event(name))
+                    !(entries.is_empty() || is_local_event(name, native_workers))
                 })
                 .map(|(cmd, _)| cmd.clone())
                 .collect();
@@ -7150,6 +7163,20 @@ impl Evaluator {
         {
             tracing::error!(command = %event.command, error = %e, "UNKNOWN_COMMAND reply failed");
         }
+    }
+
+    /// Refuse a Bus message that has the name of an event this process makes
+    /// itself, such as `timer.tick`. A handler for it acts on its own timer,
+    /// watch or child, and can't tell a message with that name apart.
+    /// A drop marker goes on: it speaks of the whole topic, and only its
+    /// command is that of a lost record. The dispatch keeps it from the handler.
+    async fn refuse_native_name(&self, event: &IncomingEvent) -> bool {
+        if !is_native_event(&event.command) || is_drop_marker(event) {
+            return false;
+        }
+        tracing::debug!(command = %event.command, "a Bus message named like a native event");
+        self.refuse_unknown_command(event).await;
+        true
     }
 
     /// Dispatch an event: classify the registered chain for
@@ -7227,8 +7254,7 @@ impl Evaluator {
                         .iter()
                         .filter(|(cmd, _)| {
                             cmd.as_str() != TOPIC_FALLBACK
-                                && !(runtime.supports_native_workers()
-                                    && is_native_worker_event(cmd))
+                                && !is_local_event(cmd, runtime.supports_native_workers())
                         })
                         .map(|(cmd, entries)| HelpCommand {
                             name: cmd,
@@ -7389,7 +7415,9 @@ impl Evaluator {
                     SleepOutcome::Native(ev) => self.dispatch_unreserved_event(ev).await?,
                     SleepOutcome::Bus(BusArrival::AdmissionChanged) => continue,
                     SleepOutcome::Bus(BusArrival::Incoming(Some(ev))) => {
-                        bus_paused = self.dispatch_yield_event(ev).await?;
+                        if !self.refuse_native_name(&ev).await {
+                            bus_paused = self.dispatch_yield_event(ev).await?;
+                        }
                     }
                     SleepOutcome::Bus(BusArrival::Incoming(None)) => {
                         // Disable only the closed transport arm.
@@ -7461,9 +7489,7 @@ impl Evaluator {
                     event.headers.get("type").map(String::as_str),
                     None | Some("event")
                 );
-            let is_drop_marker = event.headers.contains_key("topic")
-                && event.headers.get("gap").map(String::as_str) == Some("true")
-                && event.headers.get("type").map(String::as_str) == Some("event");
+            let is_drop_marker = is_drop_marker(&event);
             is_drop_marker
                 .then(|| handlers.get(TOPIC_GAP))
                 .flatten()
@@ -7471,6 +7497,7 @@ impl Evaluator {
                     handlers
                         .get(&event.command)
                         .filter(|_| event.command != TOPIC_FALLBACK)
+                        .filter(|_| !(is_drop_marker && is_native_event(&event.command)))
                 })
                 .or_else(|| {
                     (is_topic || is_drop_marker)
@@ -7667,7 +7694,7 @@ impl Evaluator {
                     .iter()
                     .filter(|(name, _)| {
                         name.as_str() != TOPIC_FALLBACK
-                            && !(runtime.supports_native_workers() && is_native_worker_event(name))
+                            && !is_local_event(name, runtime.supports_native_workers())
                     })
                     // A command is free only if every handler explicitly
                     // declares it a query.
@@ -7802,7 +7829,14 @@ impl Evaluator {
                     }
                 } => match ev {
                     BusArrival::AdmissionChanged => continue,
-                    BusArrival::Incoming(event) => event,
+                    BusArrival::Incoming(event) => {
+                        if let Some(event) = &event
+                            && self.refuse_native_name(event).await
+                        {
+                            continue;
+                        }
+                        event
+                    }
                 },
             };
 
@@ -20807,6 +20841,169 @@ mod invocation_reply_tests {
         eval.execute_script_source("sleep(0.01)").await.unwrap();
         eval.run_event_pump().await.unwrap();
         assert_eq!(bus.incoming_polls.get(), open_polls);
+    }
+
+    /// The names of `native_events::is_native_event`, sent over the Bus: once
+    /// while the script sleeps and once while it waits for events.
+    #[cfg(all(feature = "tokio-sleep", target_os = "linux"))]
+    #[tokio::test]
+    async fn a_bus_message_never_runs_the_handler_of_a_native_event() {
+        const NAMES: [&str; 9] = [
+            "timer.tick",
+            "fs.changed",
+            "proc.exited",
+            "proc.line",
+            "proc.overflow",
+            "proc.watch_exited",
+            "net.changed",
+            "uevent.received",
+            "audio.changed",
+        ];
+        let (send, receive) = tokio::sync::mpsc::unbounded_channel();
+        let mut bus = RecordingReplyHandler::new();
+        Rc::get_mut(&mut bus).unwrap().incoming = Some(tokio::sync::Mutex::new(receive));
+        let message = |command: &str, kind: &str| super::IncomingEvent {
+            generation: 1,
+            command: command.into(),
+            headers: [
+                ("type".into(), kind.into()),
+                ("id".into(), "1".into()),
+                ("from".into(), "other".into()),
+            ]
+            .into(),
+            body: r#"{"tag":"forged"}"#.into(),
+            caller: None,
+        };
+        // The last record the broker dropped had a native name.
+        let marker = || {
+            let mut marker = message("timer.tick", "event");
+            marker.headers.remove("id");
+            marker.headers.insert("topic".into(), "other.news".into());
+            marker.headers.insert("gap".into(), "true".into());
+            marker
+        };
+        struct Published(RefCell<Vec<String>>);
+        impl super::ServeRuntime for Published {
+            fn publish_commands<'a>(
+                &'a self,
+                handlers: &'a [(String, Option<crate::ast::HandlerKind>)],
+            ) -> BusFuture<'a, ()> {
+                *self.0.borrow_mut() = handlers.iter().map(|(name, _)| name.clone()).collect();
+                Box::pin(async {})
+            }
+            fn handle_reserved(
+                &self,
+                _: &str,
+                _: Option<&str>,
+                _: &str,
+                _: &[super::HelpCommand],
+                _: bool,
+            ) -> Option<super::ReservedOutcome> {
+                None
+            }
+        }
+        let published = Rc::new(Published(RefCell::new(Vec::new())));
+        let mut eval = super::Evaluator::new();
+        eval.set_bus_handler(bus.clone());
+        eval.set_serve_runtime(published.clone());
+        let mut script = String::from("$ran = []\n");
+        for name in NAMES {
+            script += &format!(
+                "on {name}\n  push($ran, $event.args.tag)\n  if $event.args.tag == \"own\" then quit() end\nend\n"
+            );
+        }
+        script += "on bus.gap\n  push($ran, \"gap\")\nend\n";
+        script += "on own.command\n  push($ran, \"command\")\n  timer_once(0.01, \"own\")\nend\n";
+        eval.execute_script_source(&script).await.unwrap();
+
+        for name in NAMES {
+            send.send(message(name, "request")).unwrap();
+            send.send(message(name, "event")).unwrap();
+        }
+        send.send(marker()).unwrap();
+        eval.execute_script_source("sleep(0.5)").await.unwrap();
+        assert_eq!(bus.calls.borrow().len(), NAMES.len(), "asked in a sleep");
+        eval.execute_script_source("$slept = join($ran, \" \")")
+            .await
+            .unwrap();
+        let slept = eval.get_global("slept");
+        assert!(
+            matches!(&slept, Some(super::Value::String(s)) if s == "gap"),
+            "{slept:?}"
+        );
+
+        for name in NAMES {
+            send.send(message(name, "request")).unwrap();
+            send.send(message(name, "event")).unwrap();
+        }
+        send.send(marker()).unwrap();
+        // The real tick of the timer that this command starts still arrives.
+        send.send(message("own.command", "event")).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(10), eval.run_event_pump())
+            .await
+            .expect("the real tick never came")
+            .unwrap();
+        eval.execute_script_source("$seen = join($ran, \" \")")
+            .await
+            .unwrap();
+        let seen = eval.get_global("seen");
+        assert!(
+            matches!(&seen, Some(super::Value::String(s)) if s == "gap gap command own"),
+            "{seen:?}"
+        );
+        let mut names = published.0.borrow().clone();
+        names.sort();
+        assert_eq!(names, ["bus.gap", "own.command"]);
+        let calls = bus.calls.borrow();
+        assert_eq!(calls.len(), 2 * NAMES.len());
+        for (call, name) in calls.iter().zip(NAMES.iter().cycle()) {
+            assert_eq!((call.command.as_str(), call.rc), (*name, 10));
+            assert!(call.body.contains("UNKNOWN_COMMAND"), "{}", call.body);
+            assert!(
+                call.body
+                    .contains(r#""available":["bus.gap","own.command"]"#),
+                "{}",
+                call.body
+            );
+        }
+    }
+
+    /// Without `on bus.gap` a marker goes to the handler for its command, but
+    /// not to one for a native event.
+    #[tokio::test]
+    async fn a_drop_marker_with_a_native_name_skips_that_events_handler() {
+        for (script, expected) in [
+            (
+                "$ran = 0\non timer.tick\n  global $ran\n  $ran = 1\nend",
+                0.0,
+            ),
+            (
+                "$ran = 0\non timer.tick\n  global $ran\n  $ran = 1\nend\non \"topic.*\"\n  global $ran\n  $ran = 2\nend",
+                2.0,
+            ),
+        ] {
+            let mut eval = super::Evaluator::new();
+            eval.execute_script_source(script).await.unwrap();
+            eval.dispatch_event(super::IncomingEvent {
+                generation: 1,
+                command: "timer.tick".into(),
+                headers: [
+                    ("type".into(), "event".into()),
+                    ("topic".into(), "other.news".into()),
+                    ("gap".into(), "true".into()),
+                ]
+                .into(),
+                body: r#"{"gap":true,"lost_count":3}"#.into(),
+                caller: None,
+            })
+            .await
+            .unwrap();
+            let ran = eval.get_global("ran");
+            assert!(
+                matches!(ran, Some(super::Value::Number(n)) if n == expected),
+                "{script}: {ran:?}"
+            );
+        }
     }
 
     #[cfg(all(feature = "native-workers", feature = "tokio-sleep"))]
