@@ -215,6 +215,52 @@ fn helper_lookup_uses_sibling_only_and_missing_helper_reports_error_once() {
 }
 
 #[test]
+fn a_window_frame_does_not_end_the_player_in_its_content() {
+    let _guard = lock_playback();
+    let dir = tempfile::tempdir().unwrap();
+    let clip = write_script(
+        dir.path(),
+        "framed.json",
+        json!({
+            "mode": "normal",
+            "width": 64,
+            "height": 48,
+            "duration_ms": 2000,
+            "frames": [{"pts_ns": 0, "y": 100, "u": 128, "v": 128}],
+        }),
+    );
+    let (videos, _) = make_videos();
+    let ctx = egui::Context::default();
+    viu::appearance::install(&ctx);
+    let mut film = base_value(clip.to_str().unwrap(), 1);
+    film["autoplay"] = json!(true);
+    let mut view = viu::gold_frame::mount(
+        scene_source(),
+        json!({
+            "values": {"film": film},
+            "frame": {"icon": "icon:monitor", "groups": {
+                "gold-menu": {"preferred":200,"minimum":100,"align":"left","order":1,"shrink":1},
+                "gold-title": {"preferred":100,"minimum":0,"align":"center","order":2,"shrink":1},
+                "gold-toolbar": {"preferred":100,"minimum":0,"align":"right","order":3,"shrink":1},
+                "gold-captions": {"preferred":"window.captions","minimum":"window.captions","align":"window.captions","order":4,"shrink":null}
+            }}
+        }),
+    )
+    .unwrap();
+    view.set_videos(videos.clone());
+
+    pump_until(&ctx, &mut view, Duration::from_secs(3), |_| {
+        videos.helper_pid("film").is_some()
+    });
+    let pid = videos.helper_pid("film");
+    pump_until(&ctx, &mut view, Duration::from_secs(3), |ev| {
+        ev.iter().any(|e| e.body["action"] == "playing")
+    });
+    assert_eq!(videos.helper_pid("film"), pid, "one player for the whole time");
+    videos.shutdown();
+}
+
+#[test]
 fn source_or_token_restarts_other_fields_do_not_and_close_reaps_helper() {
     let _guard = lock_playback();
     let dir = tempfile::tempdir().unwrap();
