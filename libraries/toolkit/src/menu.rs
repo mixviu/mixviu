@@ -2277,7 +2277,6 @@ fn render_picked(
                 0.0
             };
             let min_width = min_width.min(max_width.unwrap_or(f32::INFINITY));
-            let layout = Layout::new(ui, &chrome, entries, min_width);
             let height = if has_search {
                 let header = previous_header.unwrap_or_else(|| SearchHeader::estimate(&ctx));
                 if entries.is_empty() && !st.query.trim().is_empty() {
@@ -2288,6 +2287,19 @@ fn render_picked(
             } else {
                 0.0
             };
+            // A short output can still fit the window commands. Reduce
+            // vertical slack before resorting to a scrolling menu.
+            let mut row = metrics.menu_row_height;
+            if standalone.is_some() && level == 0 {
+                let rows = entries.iter().filter_map(Entry::row).count();
+                if rows > 0 {
+                    let separators = (entries.len() - rows) as f32 * metrics.menu_separator_height;
+                    let room = screen.height() - margin.sum().y - height - separators;
+                    let fit = (room / rows as f32 / 2.0).floor() * 2.0;
+                    row = row.min(fit.max(chrome.style.control_small as f32));
+                }
+            }
+            let layout = Layout::with_row_height(ui, &chrome, entries, min_width, row);
             (layout, height)
         };
         // A level taller than its room scrolls, and its bar takes width too.
@@ -2617,6 +2629,16 @@ impl Layout {
     /// `min_width` applies to the top level only: a submenu is as wide as
     /// its rows (measured, §3.5).
     fn new(ui: &Ui, chrome: &Chrome, entries: &[Entry], min_width: f32) -> Self {
+        Self::with_row_height(ui, chrome, entries, min_width, chrome.metrics.menu_row_height)
+    }
+
+    fn with_row_height(
+        ui: &Ui,
+        chrome: &Chrome,
+        entries: &[Entry],
+        min_width: f32,
+        row_height: f32,
+    ) -> Self {
         let m = &chrome.metrics;
         let font = Chrome::menu_font(ui.style());
         let arrow_side = font.size;
@@ -2664,10 +2686,7 @@ impl Layout {
                         .y
                         .max(right.as_ref().map_or(0.0, |g| g.size().y));
                     lines.push(Some((label, right)));
-                    heights.push(
-                        m.menu_row_height
-                            .max(text_height + 2.0 * m.menu_row_padding.y),
-                    );
+                    heights.push(row_height.max(text_height + 2.0 * m.menu_row_padding.y));
                 }
             }
         }

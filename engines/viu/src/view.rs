@@ -554,12 +554,17 @@ impl SceneUi {
 
     fn resolve_lengths(&mut self) {
         self.responsive_layouts = RefCell::default();
-        let style = self
+        let mut style = self
             .look
             .as_ref()
             .map_or_else(|| self.theme().style(), |look| look.length_style);
-        let lengths = viu::lengths::Lengths::new(&style);
         let text_scale = f64::from(self.text_scale());
+        // Text steps scale in TextStyle::node_size. Their line boxes are
+        // separate lengths shared by the toast and the fitted Notes row.
+        let scale = text_scale * f64::from(self.theme().interface_size_scale());
+        style.notification_line_height *= scale;
+        style.notification_summary_height *= scale;
+        let lengths = viu::lengths::Lengths::new(&style);
         let mut content = (*self.authored).clone();
         let result = lengths.scene(&mut content.tree).and_then(|()| {
             for node in content.tree.nodes.values_mut() {

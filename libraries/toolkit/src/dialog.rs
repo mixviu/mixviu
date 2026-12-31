@@ -323,7 +323,12 @@ impl Dialog {
         let tokens = &chrome.style;
         let pad = tokens.space_md.round() as i8;
         let compact = ctx.content_rect().width() < 640.0 || ctx.content_rect().height() < 480.0;
-        let edge = 2.0 * if compact { tokens.space_md } else { tokens.space_lg } as f32;
+        let edge = 2.0
+            * if compact {
+                tokens.space_md
+            } else {
+                tokens.space_lg
+            } as f32;
         let frame = egui::Frame::popup(&ctx.global_style())
             .inner_margin(egui::Margin {
                 left: pad,
@@ -406,8 +411,10 @@ impl Dialog {
                     ui.set_max_width(width.max);
                 }
                 // The title spans the measured body, including a resized chooser.
-                let title_font =
-                    crate::fonts::bound(ctx, crate::fonts::heading(chrome.style.text_title as f32 * chrome.text_scale));
+                let title_font = crate::fonts::bound(
+                    ctx,
+                    crate::fonts::heading(chrome.style.text_title as f32 * chrome.text_scale),
+                );
                 // The installed token already includes accessibility and interface scaling.
                 let line_height = ui.fonts_mut(|fonts| fonts.row_height(&title_font));
                 let title_height = (tokens.row as f32).max(line_height + f32::from(pad));
