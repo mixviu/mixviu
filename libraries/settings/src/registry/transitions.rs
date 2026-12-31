@@ -193,6 +193,12 @@ pub fn declared() -> Vec<Transition> {
             remaps: vec![],
             retired: vec![],
         },
+        Transition {
+            from: 13,
+            defaults: vec![],
+            remaps: vec![],
+            retired: vec![],
+        },
     ]
 }
 /// Require every intervening version, exactly once and in order.
@@ -248,6 +254,16 @@ pub fn apply(values: &mut Values, steps: &[&Transition]) -> Vec<Entry> {
                 new,
             })
         };
+        if step.from == 13 {
+            design::size_names::migrate(values, "tune.style.", |old, new, value, chosen| {
+                let code = if value == chosen {
+                    "size_renamed"
+                } else {
+                    "size_conflict"
+                };
+                record(code, old, value.clone(), serde_json::json!({(new): chosen}));
+            });
+        }
         if step.from == 6 {
             let before = values.clone();
             super::theming::migrate(values);

@@ -54,7 +54,7 @@ pub use shell::{PANEL_THICKNESS_STEPS, snap_panel_thickness};
 pub type Values = BTreeMap<String, Value>;
 
 /// The registry's own version, reported by [`describe`].
-pub const REGISTRY_VERSION: u32 = 13;
+pub const REGISTRY_VERSION: u32 = 14;
 pub mod theming;
 pub mod transitions;
 /// The contract version a key first shipped in, for every v2 key.
@@ -783,8 +783,19 @@ pub struct UsableTunes {
 pub fn usable_tunes<'a>(tunes: impl IntoIterator<Item = (&'a str, &'a Value)>) -> UsableTunes {
     let mut accepted = BTreeMap::new();
     let mut skipped = Vec::new();
-    for (key, value) in tunes {
-        let name = key.strip_prefix("tune.").unwrap_or(key);
+    let mut inputs: BTreeMap<_, _> = tunes
+        .into_iter()
+        .map(|(key, value)| (key.strip_prefix("tune.").unwrap_or(key).to_owned(), value))
+        .collect();
+    design::size_names::migrate(&mut inputs, "style.", |old, new, value, chosen| {
+        if value != chosen {
+            skipped.push((
+                old.to_owned(),
+                Diagnostic::new("conflicting_tune", old, format!("Keeping {new}")),
+            ));
+        }
+    });
+    for (name, value) in inputs {
         let path = format!("tune.{name}");
         match check_value(&path, value) {
             Ok(normal) => {

@@ -988,6 +988,21 @@ fn tunables_are_the_design_catalogue_with_r4_codes() {
 }
 
 #[test]
+fn sizes_migrate_once_in_declared_order() {
+    let mut values = Values::from([
+        ("tune.style.button_height".into(), json!(34)),
+        ("tune.style.icon_button".into(), json!(36)),
+    ]);
+    let table = transitions::declared();
+    let steps = transitions::chain(13, 14, &table).unwrap();
+    let entries = transitions::apply(&mut values, &steps);
+    assert_eq!(values["tune.style.control"], 36);
+    assert_eq!(entries[1].code, "size_conflict");
+    assert_eq!(entries[1].old, 34);
+    assert!(transitions::apply(&mut values, &steps).is_empty());
+}
+
+#[test]
 fn usable_tunes_keeps_valid_entries_and_skips_unknown_or_invalid_alone() {
     let entries = [
         ("tune.style.radius", json!(5)),

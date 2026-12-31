@@ -1130,6 +1130,11 @@ fn filled_tokens(
     table: &crate::compat::Table,
 ) -> BTreeMap<String, StyleValueSource> {
     let mut filled = tokens.clone();
+    crate::size_names::migrate(&mut filled, "", |old, new, value, chosen| {
+        if value != chosen {
+            eprintln!("style {name}: ignoring conflicting {old}, keeping {new}");
+        }
+    });
     let base = match tokens.get("base") {
         Some(StyleValueSource::Name(base)) if Style::from_name(base).is_some() => {
             Some(base.as_str())
