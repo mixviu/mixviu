@@ -246,6 +246,8 @@
             "scrub_rate": 0.5,
             "search_icon": 14,
             "search_lead": 22,
+            "settings_label_room": 28,
+            "settings_item_height": 28,
             "settings_alert_icon": 12,
             "settings_append_button_slot": 160,
             "settings_button_padding": 24,

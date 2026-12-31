@@ -279,6 +279,8 @@ pub(crate) fn style_entry(
         | "search_icon"
         | "search_lead"
         | "shortcut_gap"
+        | "settings_item_height"
+        | "settings_label_room"
         | "settings_alert_icon"
         | "settings_append_button_slot"
         | "settings_button_padding"

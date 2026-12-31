@@ -45,14 +45,14 @@ macro_rules! sizes {
 
 sizes! {
     combo_width,
-    control,
     control_small,
     focus_ring,
     hairline_width,
     icon_small,
     pane_header,
     pane_inset,
-    row,
+    settings_item_height,
+    settings_label_room,
     row_tall,
     slider_min_width,
     space_lg,
@@ -1285,7 +1285,7 @@ pub(crate) fn draw(
                 rect
             } else {
                 body.allocate_exact_size(
-                    vec2(width, look.sizes.control.max(extra_height)),
+                    vec2(width, look.sizes.settings_item_height.max(extra_height)),
                     Sense::hover(),
                 )
                 .0
@@ -1992,7 +1992,7 @@ fn draw_row(
                 "colour" => {
                     if row["auto_link"] == true && row["value"] == "auto" {
                         text_width(ui, text(row, "auto_label"), look.sizes.text_title)
-                            + look.sizes.control
+                            + look.sizes.settings_label_room
                     } else {
                         look.sizes.settings_colour_width
                     }
@@ -2010,7 +2010,7 @@ fn draw_row(
                 }
                 "pick" => {
                     text_width(ui, text(row, "display_value"), look.sizes.text_title)
-                        + look.sizes.control
+                        + look.sizes.settings_label_room
                 }
                 "info" => text_width(ui, text(row, "value"), look.sizes.text_title),
                 _ => look.sizes.settings_control_width,
@@ -2289,7 +2289,7 @@ fn draw_control(
             let columns = count("layout", "columns", 2);
             let rows = count("column", "rows", 3);
             let font_size = length("name", "size", look.sizes.text_small);
-            let height = length("item", "height", look.sizes.row).max(text_height(ui, font_size));
+            let height = length("item", "height", look.sizes.settings_item_height).max(text_height(ui, font_size));
             let padding = length("item", "padding", look.sizes.settings_colour_chip_padding);
             let radius = length("item", "radius", look.sizes.settings_colour_chip_radius);
             let gap = length("layout", "gap", look.sizes.space_snug);
@@ -2391,7 +2391,7 @@ fn draw_control(
                         vec2(
                             (galley.size().x + look.sizes.settings_scheme_width_padding)
                                 .min(ui.max_rect().width()),
-                            look.sizes.row.max(galley.size().y),
+                            look.sizes.settings_item_height.max(galley.size().y),
                         ),
                         Sense::click(),
                     );
@@ -2747,7 +2747,7 @@ fn draw_control(
                 vec2(
                     if auto {
                         text_width(ui, text(row, "auto_label"), look.sizes.text_title)
-                            + look.sizes.control
+                            + look.sizes.settings_label_room
                     } else {
                         look.sizes.settings_colour_width
                     },

@@ -721,6 +721,8 @@ style! {
     scrub_rate: f64 = Range(0.05, 5.0),
     search_icon: f64 = LENGTH,
     search_lead: f64 = Range(0.0, 127.0),
+    settings_label_room: f64 = LENGTH,
+    settings_item_height: f64 = LENGTH,
     settings_alert_icon: f64 = LENGTH,
     settings_append_button_slot: f64 = LENGTH,
     settings_button_padding: f64 = LENGTH,
