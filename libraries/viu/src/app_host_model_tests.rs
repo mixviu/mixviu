@@ -575,11 +575,19 @@ end
     );
 }
 
-/// 100 notices wait: a frame takes its share and asks for the next one while
-/// some are left, the behaviour hears every one in order, and then all rests.
+/// 100 notices wait and a frame is drawn only when somebody asks for one: the
+/// behaviour hears every notice in order, no frame is asked for while the
+/// worker is busy, and at the end all rests.
 #[test]
 fn a_long_queue_is_taken_frame_by_frame_and_then_rests() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let asked = Arc::new(AtomicUsize::new(0));
+    // Holding this stops the worker where it has just finished an event.
+    let hold = Arc::new(Mutex::new(()));
+    let (count, gate, owner) = (asked.clone(), hold.clone(), std::thread::current().id());
     let mut host = create(
         review_bundle(
             r#"
@@ -591,10 +599,14 @@ on test.event
 end
 "#,
         ),
-        Arc::new(|| {}),
+        Arc::new(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+            if std::thread::current().id() != owner {
+                drop(gate.lock());
+            }
+        }),
     );
     let ctx = egui::Context::default();
-    let asked = Arc::new(AtomicUsize::new(0));
     let count = asked.clone();
     ctx.set_request_repaint_callback(move |_| {
         count.fetch_add(1, Ordering::SeqCst);
@@ -611,13 +623,26 @@ end
             8,
         );
     }
+    let end = Instant::now() + Duration::from_secs(10);
+    let held = hold.lock().unwrap();
+    while host.runtime.has_capacity() {
+        host.pump(&ctx);
+        assert!(Instant::now() < end, "the worker never fills");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(!host.bus.notices.is_empty(), "a frame takes its share");
+    std::thread::sleep(Duration::from_millis(50));
+    // What the worker has finished may still ask for a frame: take that first.
+    host.pump(&ctx);
     asked.store(0, Ordering::SeqCst);
     host.pump(&ctx);
-    assert!(!host.bus.notices.is_empty(), "one frame takes its share");
-    assert!(asked.load(Ordering::SeqCst) > 0, "and asks for the next");
-    let end = Instant::now() + Duration::from_secs(10);
+    assert_eq!(asked.load(Ordering::SeqCst), 0, "no frame for a busy worker");
+    drop(held);
+    // The worker that goes on asks for the first one.
     while host.view.model()["label"] != "100 0" {
-        host.pump(&ctx);
+        if asked.swap(0, Ordering::SeqCst) > 0 {
+            host.pump(&ctx);
+        }
         assert!(
             Instant::now() < end,
             "heard {}: {}",

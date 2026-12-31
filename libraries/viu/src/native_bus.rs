@@ -1170,6 +1170,7 @@ mod tests {
                 _ => {}
             }
         }
+        // Not where: the client hands its own loss over ahead of older events.
         println!("burst of {BURST}: {} arrived, {lost} lost", seen.len());
         assert_eq!(seen.len() as u64 + lost, BURST, "every loss is told");
         assert!(seen.len() > 32, "only {} arrived", seen.len());

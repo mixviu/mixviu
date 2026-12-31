@@ -145,7 +145,7 @@ A generic `viu run` root reply also includes the
 [`launch` map](viu-baseline.md#uistats) with monotonic launch milestones and
 the first three recorded frame timings. Its `bus` map counts the Bus events that
 waited for the app since it started: `most_waiting` is the most at one time, and
-`lost` is how many found no room (see
+`lost` is how many never reached it, in the Bus client or for want of room (see
 [events and admission](scene-widget-adapter.md#events-and-admission)).
 
 Each available statistics record retains `frames_drawn`, the last 256

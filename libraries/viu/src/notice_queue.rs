@@ -73,7 +73,7 @@ impl NoticeQueue {
     }
 
     /// Take a notice of the connection's own. There are few of them, and an
-    /// app that misses one keeps a wrong idea of its connection: never lost.
+    /// app that misses one keeps a wrong idea of its connection: always taken.
     pub(crate) fn push_own(&self, notice: Notice) {
         self.state().entries.push_back(Entry::Notice {
             notice,
@@ -83,7 +83,9 @@ impl NoticeQueue {
 
     /// Messages lost before they came here, or refused after.
     pub(crate) fn lost(&self, count: u64) {
-        self.state().lose(count);
+        let mut state = self.state();
+        state.closed |= count > 0;
+        state.lose(count);
     }
 
     pub fn try_recv(&self) -> Option<Notice> {
@@ -206,6 +208,7 @@ mod tests {
             }
         }
         assert_eq!(taken + lost, sent, "every loss is told");
+        assert!(taken > 2 * MAX_NOTICES as u64, "it opens again: {taken}");
         assert!(markers > 0 && markers <= sent.div_ceil(MAX_NOTICES as u64 / 2));
     }
 
@@ -247,12 +250,15 @@ mod tests {
         for _ in 0..3 {
             queue.push(notice("half"), MAX_BYTES / 2);
         }
+        // The bytes of the one that leaves are given back: just half is open.
+        assert_eq!(queue.try_recv().unwrap().command, "half");
+        queue.push(notice("again"), MAX_BYTES / 2);
         assert_eq!(
             drain(&queue),
             [
                 ("half".into(), None),
-                ("half".into(), None),
-                ("bus.overflow".into(), Some(1))
+                ("bus.overflow".into(), Some(1)),
+                ("again".into(), None)
             ]
         );
     }

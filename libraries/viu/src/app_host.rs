@@ -1808,6 +1808,8 @@ impl Host {
                         .notify_delivery(command, args, n.headers, n.generation)
                         .is_err()
                     {
+                        // There was room, and nobody else sends: the worker
+                        // has ended, and no handler is left to be told.
                         self.bus.notices.lost(1);
                         break;
                     }
@@ -1817,7 +1819,10 @@ impl Host {
         }
         // The rest in the next frame. A busy worker wakes us when it has
         // finished something; until then there is nothing to draw for.
-        if taken == crate::notice_queue::PER_FRAME && !self.bus.notices.is_empty() {
+        if taken == crate::notice_queue::PER_FRAME
+            && self.runtime.has_capacity()
+            && !self.bus.notices.is_empty()
+        {
             ctx.request_repaint();
         }
         if let Some(projected) = self
