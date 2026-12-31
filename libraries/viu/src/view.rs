@@ -2166,15 +2166,9 @@ impl SceneView {
  } else { ui.horizontal(|ui| draw(ui)); }
                                 } else if node.ports.get("scroll")==Some(&Value::Bool(true)) {
                                     let scroll=egui::ScrollArea::vertical().id_salt(&key).min_scrolled_height(0.0).max_height(flex_height.unwrap_or_else(||ui.available_height()));
-                                    let mut after_content = None;
-                                    let shown=toolkit::pane_scroll::show(ui,scroll,|ui| {
-                                        ui.vertical(|ui| draw(ui));
-                                        if capture.is_some() {
-                                            after_content = Some(ui.ctx().graphics_mut(|g| g.entry(ui.layer_id()).next_idx().0));
-                                        }
-                                    });
-                                    if let (Some(c), Some(after_content)) = (&mut capture, after_content) {
-                                        c.scroll(ui, shown.inner_rect, shown.state.clamped_offset().y, after_content, children(node));
+                                    let shown=toolkit::pane_scroll::show(ui,scroll,|ui| { ui.vertical(|ui| draw(ui)); });
+                                    if let Some(c) = &mut capture {
+                                        c.scroll(ui, &shown, children(node));
                                     }
                                     #[cfg(test)]
                                     self.scroll_layouts.push((key.clone(),shown.inner_rect,shown.content_size,shown.state.clamped_offset().y));

@@ -89,7 +89,7 @@ paint was observed.
   Buttons, fields, labels, tabs and status lines report their painted parts.
 * Rows publish their authored `row_children`. A scrolling scene column
   can publish its `scroll.viewport`, `scroll.offset_y` and
-  `scroll.children` together with its painted scrollbar.
+  `scroll.children` together with the scrollbar's full-width hit target.
 * Lists and tree tables report at most 128 rows intersecting the viewport.
   Row keys identify rows, followed in order by their disclosure, icons, label,
   cells and count where drawn. Gold tables draw explicit cell markers only.
@@ -124,7 +124,7 @@ horizontal gap to check. The vertical tool gap is `space_xs`.
 
 For a published row, the checker compares direct controls on the same
 horizontal band. For a scrolling column with viewport data, it checks direct
-controls and command-bar parts against the painted scrollbar and checks
+controls and command-bar parts against the scrollbar target and checks
 their viewport clipping at zero offset. A legacy reply without scroll
 geometry cannot establish either condition. A smaller window can legitimately
 clip the last tools at rest, so inspect that finding at the normal size too.

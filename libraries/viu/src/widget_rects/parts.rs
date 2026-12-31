@@ -180,7 +180,7 @@ impl Paint {
             Shape::Rect(r) if !r.rect.intersect(clip).is_positive() => {}
             Shape::Rect(r) if r.brush.is_some() => self.icons.push(r.rect),
             Shape::Rect(r)
-                if r.rect.width() > 0.0
+                if r.rect.width() >= 2.0
                     && r.rect.height() > 2.0 * r.rect.width()
                     && r.fill != egui::Color32::TRANSPARENT =>
             {
@@ -218,28 +218,18 @@ impl Capture {
         self.parts.row_children = children.take(PART_LIMIT).map(str::to_owned).collect();
     }
 
-    pub fn scroll<'a>(
+    pub fn scroll<'a, R>(
         &mut self,
         ui: &Ui,
-        viewport: Rect,
-        offset: f32,
-        after_content: usize,
+        shown: &egui::scroll_area::ScrollAreaOutput<R>,
         children: impl Iterator<Item = &'a str>,
     ) {
         self.parts.scroll = Some((
-            viewport,
-            offset,
+            shown.inner_rect,
+            shown.state.clamped_offset().y,
             children.take(PART_LIMIT).map(str::to_owned).collect(),
         ));
-        let mut paint = Paint::default();
-        ui.ctx().graphics(|g| {
-            if let Some(list) = g.get(ui.layer_id()) {
-                for shape in list.all_entries().skip(after_content) {
-                    paint.read(&shape.shape, shape.clip_rect);
-                }
-            }
-        });
-        if let Some(bar) = paint.bars.into_iter().reduce(Rect::union) {
+        if let Some(bar) = toolkit::pane_scroll::vertical_track(ui, shown) {
             self.add("scrollbar", bar, None);
         }
     }
@@ -527,7 +517,10 @@ impl Capture {
         for mut p in std::mem::take(items) {
             // A rail reports even the slots wholly outside its viewport, so
             // consumers can distinguish clipping from a missing command.
-            if !p.rect.intersect(clip).is_positive() && self.parts.bar_layout != Some("vertical") {
+            if !p.rect.intersect(clip).is_positive()
+                && self.parts.bar_layout != Some("vertical")
+                && !(self.parts.scroll.is_some() && p.name == "scrollbar")
+            {
                 continue;
             }
             if p.row {

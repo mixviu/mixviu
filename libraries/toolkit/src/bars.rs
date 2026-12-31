@@ -99,12 +99,22 @@ pub fn tools<R>(ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> InnerRespon
 
 /// The tool bar's total width, including a gutter for a vertical scroll area.
 pub fn scrolling_tools_width(style: &design::ResolvedStyle) -> f64 {
-    style.tool_bar + f64::from(crate::style::scroll_style(style).allocated_width())
+    style
+        .tool_bar
+        .max(style.control + 2.0 * style.tool_margin)
+        + f64::from(crate::style::scroll_style(style).allocated_width())
 }
 
 pub fn scrolling_tools<R>(ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R> {
     let width = scrolling_tools_width(&Chrome::of(ui.ctx()).style) as f32;
-    tool_panel(ui, width, contents)
+    tool_panel(ui, width, |ui| {
+        let right = ui.available_rect_before_wrap().right();
+        ui.scope_builder(
+            egui::UiBuilder::new().ui_stack_info(crate::pane_scroll::boundary(right)),
+            contents,
+        )
+        .inner
+    })
 }
 
 fn tool_panel<R>(ui: &mut Ui, width: f32, contents: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R> {
