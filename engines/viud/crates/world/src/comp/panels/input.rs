@@ -10,6 +10,7 @@ pub enum Kind {
     Repair,
     Motion,
     Deliberate,
+    TouchUp,
     Revoke,
     Operator,
 }
@@ -43,7 +44,7 @@ impl Scope {
         Self::with_deliberation(
             comp,
             kind,
-            matches!(kind, Kind::Deliberate | Kind::Operator),
+            matches!(kind, Kind::Deliberate | Kind::TouchUp | Kind::Operator),
         )
     }
     /// Classify corner input independently of the event's hover authority.
@@ -79,8 +80,8 @@ impl Scope {
             | InputEvent::Special(_) => return None,
             InputEvent::Keyboard { .. }
             | InputEvent::PointerButton { .. }
-            | InputEvent::TouchDown { .. }
-            | InputEvent::TouchUp { .. } => Kind::Deliberate,
+            | InputEvent::TouchDown { .. } => Kind::Deliberate,
+            InputEvent::TouchUp { .. } => Kind::TouchUp,
             // Pointer jitter and scrolling may occur while the panel report is
             // in flight. Neither updates corner history, so neither cancels a
             // click nor clears an earlier barrier. Tracked touch drags do.
