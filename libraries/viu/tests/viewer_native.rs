@@ -583,7 +583,7 @@ mod provider_video {
             Box::pin(async move {
                 if target == "noded"
                     && command == "topic.publish"
-                    && let MixValue::Map(map) = args
+                    && let MixValue::Map(ref map) = args
                 {
                     let topic = match map.get("name") {
                         Some(MixValue::String(s)) => s.clone(),
