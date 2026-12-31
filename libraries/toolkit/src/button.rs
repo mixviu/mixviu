@@ -1430,6 +1430,40 @@ mod tests {
     }
 
     #[test]
+    fn look_walk_button_labels_use_the_form_body_and_fit_at_large_text_scale() {
+        for text_scale in [1.0, 1.5] {
+            let theme = crate::Theme::embedded().with_ui(settings::model::CommonUi {
+                text_scale,
+                ..Default::default()
+            });
+            let ctx = egui::Context::default();
+            crate::install(&ctx, &theme);
+            let mut bounds = Vec::new();
+            let output = ctx.run_ui(Default::default(), |ui| {
+                let ports = serde_json::json!({"label":"Apply changes"});
+                let scene = SceneButton::parse(|key| ports.get(key));
+                bounds.push(scene.inline(ui, scene.inline_layout(ui, 300.)).rect);
+                bounds.push(ui.add(PushButton::primary("Save changes")).rect);
+                bounds.push(crate::combo::show_control(
+                    ui, "choice", &mut 0, &["Automatic mode"], Some(240.),
+                ).rect);
+            });
+            let expected = theme.style().body_size as f32 * text_scale as f32;
+            for (label, rect) in ["Apply changes", "Save changes", "Automatic mode"].into_iter().zip(bounds) {
+                let (text, clip) = output.shapes.iter().find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => Some((t, s.clip_rect)),
+                    _ => None,
+                }).unwrap_or_else(|| panic!("missing complete label {label}"));
+                assert_eq!(text.galley.job.sections[0].format.font_id.size, expected, "{label}");
+                assert!(!text.galley.elided, "{label}");
+                let ink = text.galley.rect.translate(text.pos.to_vec2());
+                assert!(clip.intersect(rect).expand(0.5).contains_rect(ink), "{label}: {ink:?} outside {rect:?}");
+            }
+            output.drop_without_applying_deltas();
+        }
+    }
+
+    #[test]
     fn scene_button_measurement_covers_icons_and_wrapped_labels() {
         for scale in [1., 3.] {
             let theme = crate::Theme::embedded();

@@ -5189,6 +5189,41 @@ mod search_input_tests {
     }
 
     #[test]
+    fn look_walk_sidebar_scroll_fade_uses_the_painted_card_colour() {
+        let ctx = egui::Context::default();
+        let theme = toolkit::Theme::embedded();
+        crate::appearance::install_theme(&ctx, &theme).unwrap();
+        let root = Color32::from_rgb(11, 22, 33);
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(300., 200.))),
+                ..Default::default()
+            },
+            |ui| {
+                egui::Frame::new().fill(root).show(ui, |ui| {
+                    ui.spacing_mut().scroll.fade.strength = 1.0;
+                    ui.spacing_mut().scroll.fade.size = 12.0;
+                    sidebar_section(ui, "test", false, Some("Test"), |ui| {
+                        toolkit::pane_scroll::show(ui, egui::ScrollArea::vertical(), |ui| {
+                            ui.allocate_space(vec2(100., 800.));
+                        });
+                    });
+                });
+            },
+        );
+        let fill = output.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Rect(r) if r.fill != root && r.rect.height() > 100. => Some(r.fill),
+            _ => None,
+        }).expect("painted sidebar");
+        let expected = root.blend(fill);
+        assert_ne!(expected, root);
+        assert!(output.shapes.iter().any(|s| {
+            matches!(&s.shape, egui::Shape::Mesh(mesh) if mesh.vertices.iter().any(|v| v.color == expected))
+        }), "missing scroll fade in {expected:?}");
+        output.drop_without_applying_deltas();
+    }
+
+    #[test]
     fn pane_sidebar_card_and_row_match_prefs() {
         for mode in design::Mode::ALL {
             for density in toolkit::ui_scale::DENSITY_STEPS {
