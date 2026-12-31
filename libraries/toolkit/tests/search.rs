@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use egui::{Key, KeyboardShortcut, Modifiers, Shape};
+use egui::{Key, KeyboardShortcut, Modifiers, Rect, Shape};
 use egui_kittest::{
     Harness,
     kittest::{NodeT, Queryable},
@@ -70,14 +70,18 @@ fn results(width: f32, shortcuts: &[KeyboardShortcut]) -> Harness<'static, Resul
         )
 }
 
-fn row_text<'a, S>(h: &'a Harness<'_, S>, name: &str) -> impl Iterator<Item = (&'a str, f32)> {
+fn row_text<'a, S>(h: &'a Harness<'_, S>, name: &str) -> impl Iterator<Item = (&'a str, Rect)> {
     let row = h.get_by_label(name).rect();
     h.output()
         .shapes
         .iter()
         .filter_map(move |clipped| match &clipped.shape {
-            Shape::Text(text) if row.contains(text.pos) && !text.galley.elided => {
-                Some((text.galley.text(), text.pos.x))
+            Shape::Text(text) if row.contains(text.pos) => {
+                assert!(!text.galley.elided, "elided text in result row: {text:?}");
+                Some((
+                    text.galley.text(),
+                    text.galley.rect.translate(text.pos.to_vec2()),
+                ))
             }
             _ => None,
         })
@@ -87,21 +91,31 @@ fn painted_row<'a, S>(h: &'a Harness<'_, S>, name: &str) -> Vec<&'a str> {
     row_text(h, name).map(|(text, _)| text).collect()
 }
 
+fn both_chords(ctx: &egui::Context) -> String {
+    format!(
+        "{}, {}",
+        ctx.format_shortcut(&shortcut(Key::S)),
+        ctx.format_shortcut(&shortcut(Key::D)),
+    )
+}
+
 #[test]
 fn two_chords_are_visible_and_the_exact_name_is_clickable() {
     let mut h = results(800.0, &[shortcut(Key::S), shortcut(Key::D)]);
     h.run();
-    let keys = format!(
-        "{}, {}",
-        h.ctx.format_shortcut(&shortcut(Key::S)),
-        h.ctx.format_shortcut(&shortcut(Key::D)),
-    );
+    let keys = both_chords(&h.ctx);
     assert_eq!(painted_row(&h, NAME), [NAME, keys.as_str()]);
     let row = h.get_by_label(NAME);
+    assert_eq!(row.accesskit_node().label().as_deref(), Some(NAME));
     assert_eq!(
         row.accesskit_node().description().as_deref(),
         Some(keys.as_str())
     );
+    let keys_rect = row_text(&h, NAME)
+        .find_map(|(text, rect)| (text == keys).then_some(rect))
+        .unwrap();
+    let right = row.rect().right() - h.ctx.global_style().spacing.button_padding.x;
+    assert!((keys_rect.right() - right).abs() <= 1.0);
     row.click();
     h.run();
     assert_eq!(h.state().chosen, Some(("file.save", Origin::Palette)));
@@ -124,10 +138,26 @@ fn keyed_and_unbound_rows_share_the_same_width_and_left_alignment() {
     assert_eq!(keyed.width(), unbound.width());
     let name_x = |name| {
         row_text(&h, name)
-            .find_map(|(text, x)| (text == name).then_some(x))
+            .find_map(|(text, rect)| (text == name).then_some(rect.left()))
             .unwrap()
     };
     assert_eq!(name_x(NAME), name_x(UNBOUND_NAME));
+}
+
+#[test]
+fn a_middle_width_keeps_the_first_chord_and_describes_both() {
+    let mut h = results(264.0, &[shortcut(Key::S), shortcut(Key::D)]);
+    h.ctx.set_os(egui::os::OperatingSystem::Nix);
+    h.run();
+    let first = h.ctx.format_shortcut(&shortcut(Key::S));
+    assert_eq!(painted_row(&h, NAME), [NAME, first.as_str()]);
+    assert_eq!(
+        h.get_by_label(NAME)
+            .accesskit_node()
+            .description()
+            .as_deref(),
+        Some(both_chords(&h.ctx).as_str())
+    );
 }
 
 #[test]
@@ -137,9 +167,13 @@ fn a_narrow_dialog_keeps_the_whole_name_and_hides_the_chords() {
     assert_eq!(painted_row(&h, NAME), [NAME]);
     // With two results the list has no scrollbar and shares the field's width.
     let field = h.get_by_role(egui::accesskit::Role::TextInput).rect();
-    let row = h.get_by_label(NAME).rect();
-    assert!((row.left() - field.left()).abs() <= 1.0);
-    assert!((row.right() - field.right()).abs() <= 1.0);
+    let row = h.get_by_label(NAME);
+    assert_eq!(
+        row.accesskit_node().description().as_deref(),
+        Some(both_chords(&h.ctx).as_str())
+    );
+    assert!((row.rect().left() - field.left()).abs() <= 1.0);
+    assert!((row.rect().right() - field.right()).abs() <= 1.0);
 }
 
 #[test]
