@@ -52,8 +52,8 @@ fn decode_overlay<'a>(
     lengths
         .definition(&id, 1, &mut definition)
         .map_err(|error| error.message)?;
-    let widget = crate::widgets::Widget::decode(&definition)
-        .map_err(|error| format!("{id}: {error}"))?;
+    let widget =
+        crate::widgets::Widget::decode(&definition).map_err(|error| format!("{id}: {error}"))?;
     Ok((command, widget))
 }
 
@@ -63,7 +63,10 @@ pub(crate) fn live_overlays(
 ) -> (Vec<(String, crate::widgets::Widget)>, Vec<String>) {
     let mut ready = Vec::new();
     let mut errors = Vec::new();
-    if let Some(overlays) = model["native_overlays"].as_array().filter(|a| !a.is_empty()) {
+    if let Some(overlays) = model["native_overlays"]
+        .as_array()
+        .filter(|a| !a.is_empty())
+    {
         let lengths = crate::lengths::Lengths::new(&toolkit::chrome::Chrome::of(ctx).style);
         for overlay in overlays {
             match decode_overlay(overlay, &lengths).and_then(|(command, widget)| {
@@ -4784,7 +4787,11 @@ end
             }]);
             super::validate_overlays(&app.host.model).unwrap();
             let output = app.ctx.run_ui(Default::default(), |ui| app.host.frame(ui));
+            let error = output.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text().contains("overlay-icon"))
+            });
             output.drop_without_applying_deltas();
+            assert_eq!(error, !valid, "{size}");
             assert_eq!(
                 app.host.overlays.geometry.contains_key("overlay-icon"),
                 valid,

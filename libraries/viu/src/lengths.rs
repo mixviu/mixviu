@@ -42,7 +42,10 @@ impl Lengths {
             ("tools_width", style.tool_bar),
             ("bar_inset", style.bars_bar_inset),
             // Location rows need a four-pixel allowance above the live interact height.
-            ("control_row_height", style.icon_button.max(style.interact + 4.0)),
+            (
+                "control_row_height",
+                style.icon_button.max(style.interact + 4.0),
+            ),
             // Fixed scene lengths keep the reviewed panel layout at every density.
             ("panel_card_inset", 16.0),
             ("panel_card_gap", 6.0),
@@ -183,7 +186,12 @@ impl Lengths {
                 Field(key, children) => {
                     if let Some(field) = value.get_mut(*key) {
                         self.control_lengths(
-                            id, line, &format!("{path}.{key}"), field, children, depth + 1,
+                            id,
+                            line,
+                            &format!("{path}.{key}"),
+                            field,
+                            children,
+                            depth + 1,
                         )?;
                     }
                 }
@@ -191,13 +199,21 @@ impl Lengths {
                     if let Some(items) = value.as_array_mut() {
                         for (index, item) in items.iter_mut().enumerate() {
                             self.control_lengths(
-                                id, line, &format!("{path}[{index}]"), item, children, depth + 1,
+                                id,
+                                line,
+                                &format!("{path}[{index}]"),
+                                item,
+                                children,
+                                depth + 1,
                             )?;
                         }
                     }
                 }
                 When(key, names, children) => {
-                    if value[*key].as_str().is_some_and(|name| names.contains(&name)) {
+                    if value[*key]
+                        .as_str()
+                        .is_some_and(|name| names.contains(&name))
+                    {
                         self.control_lengths(id, line, path, value, children, depth + 1)?;
                     }
                 }

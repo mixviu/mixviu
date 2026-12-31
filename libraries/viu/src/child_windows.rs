@@ -451,7 +451,11 @@ impl Child {
         self.overlays.begin_frame();
         for (command, widget) in overlays {
             for intent in self.overlays.widget(ui, &widget, &self.model) {
-                self.emit(command.clone(), widget.encode_intent(&intent, &self.model), &ctx);
+                self.emit(
+                    command.clone(),
+                    widget.encode_intent(&intent, &self.model),
+                    &ctx,
+                );
             }
         }
         self.view.geometry.extend(self.overlays.geometry.clone());
@@ -550,8 +554,12 @@ mod tests {
                 false,
             );
             let mut child = windows.children["new"].lock().unwrap();
-            ctx.run_ui(Default::default(), |ui| child.show(ui, "child-test"))
-                .drop_without_applying_deltas();
+            let output = ctx.run_ui(Default::default(), |ui| child.show(ui, "child-test"));
+            let error = output.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text().contains("overlay-icon"))
+            });
+            output.drop_without_applying_deltas();
+            assert_eq!(error, !valid, "{size}");
             assert_eq!(
                 child.overlays.geometry.contains_key("overlay-icon"),
                 valid,

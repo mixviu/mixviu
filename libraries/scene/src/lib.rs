@@ -1045,9 +1045,7 @@ pub fn resolve(doc: &SceneDocument) -> Result<ResolvedScene, Vec<Diagnostic>> {
         };
         let mut ports: IndexMap<String, JsonValue> = ps
             .iter()
-            .filter(|p| {
-                !(r.widget == "text" && p.name == "size" && r.ports.contains_key("fit"))
-            })
+            .filter(|p| !(r.widget == "text" && p.name == "size" && r.ports.contains_key("fit")))
             .filter_map(|p| {
                 r.ports
                     .get(p.name)

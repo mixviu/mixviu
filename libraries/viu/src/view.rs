@@ -264,11 +264,14 @@ impl SceneView {
             let Some(after) = new.get(id).and_then(|node| node.ports.get("definition")) else {
                 return false;
             };
-            matches!(before["kind"].as_str(), Some("field" | "multiline" | "editor"))
-                && before["kind"] == after["kind"]
+            matches!(
+                before["kind"].as_str(),
+                Some("field" | "multiline" | "editor")
+            ) && before["kind"] == after["kind"]
                 && before["properties"]["context"] == after["properties"]["context"]
         };
-        self.widgets.remount_text_from(&mut previous.widgets, matches, preserve_focus);
+        self.widgets
+            .remount_text_from(&mut previous.widgets, matches, preserve_focus);
     }
 
     pub(crate) fn take_remounted_text_focus(&mut self) -> bool {
@@ -465,12 +468,17 @@ impl SceneView {
         let node = self.tree.nodes.get(id).ok_or("unknown scene node")?;
         match node.family.as_str() {
             "control" => {
-                if let Some((_, rendered, _)) = self.measurement_nodes.as_ref()
+                if let Some((_, rendered, _)) = self
+                    .measurement_nodes
+                    .as_ref()
                     .filter(|(revision, _, _)| *revision == self.revision)
                     && let Some(node) = rendered.get(id)
                 {
-                    return Widget::decode(&node.ports["definition"])?
-                        .admit(&self.tree.model, action, value);
+                    return Widget::decode(&node.ports["definition"])?.admit(
+                        &self.tree.model,
+                        action,
+                        value,
+                    );
                 }
                 let mut definition = node.ports["definition"].clone();
                 crate::lengths::defaults()

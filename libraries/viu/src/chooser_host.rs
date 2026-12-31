@@ -244,7 +244,10 @@ impl Window {
                     if let Some(previous) = &mut self.view {
                         view.remount_text_from(previous, same_focus);
                     }
-                    let applied = self.applied_focus.take().or(self.focus_before_remount.take());
+                    let applied = self
+                        .applied_focus
+                        .take()
+                        .or(self.focus_before_remount.take());
                     self.focus_before_remount = applied.filter(|_| same_focus);
                     self.view = Some(view);
                     self.active_scene = source.to_owned();

@@ -59,7 +59,10 @@ pub(crate) fn draw(ui: &mut egui::Ui, id: &str, row: &Value, events: &mut Vec<In
         let explicit = row["height"].as_f64().map(|h| h as f32);
         let height_key = key.with(("fragment-height", source));
         let cached = ui.ctx().data(|d| d.get_temp::<f32>(height_key));
-        let height = explicit.or(cached).unwrap_or(MAX_HEIGHT).clamp(1.0, MAX_HEIGHT);
+        let height = explicit
+            .or(cached)
+            .unwrap_or(MAX_HEIGHT)
+            .clamp(1.0, MAX_HEIGHT);
         let origin = ui.available_rect_before_wrap().min;
         let bounds = egui::Rect::from_min_size(origin, egui::vec2(width, height));
         // The child always lays out against the same height constraint.
@@ -191,6 +194,7 @@ mod tests {
 
     fn fragment_positions(source: &str) -> [f32; 4] {
         let ctx = egui::Context::default();
+        ctx.options_mut(|options| options.max_passes = 4.try_into().unwrap());
         crate::appearance::install(&ctx);
         let mut positions = [0.0; 4];
         for (frame, position) in positions.iter_mut().enumerate() {
@@ -203,6 +207,7 @@ mod tests {
                 )),
                 ..Default::default()
             };
+            let pass = ctx.cumulative_pass_nr();
             ctx.run_ui(input, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let top = ui.cursor().top();
@@ -210,6 +215,7 @@ mod tests {
                 *position = ui.label("After").rect.top() - top;
             })
             .drop_without_applying_deltas();
+            assert!(ctx.cumulative_pass_nr() - pass <= 2, "frame {frame}");
         }
         positions
     }

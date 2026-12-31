@@ -253,7 +253,10 @@ pub(crate) enum LengthPath {
 
 const TABLE_COLUMNS: &[LengthPath] = &[LengthPath::Field(
     "columns",
-    &[LengthPath::Items(&[LengthPath::Keys(&["width", "min_width"])])],
+    &[LengthPath::Items(&[LengthPath::Keys(&[
+        "width",
+        "min_width",
+    ])])],
 )];
 
 fn dashboard_blocks() -> &'static [LengthPath] {
@@ -261,8 +264,16 @@ fn dashboard_blocks() -> &'static [LengthPath] {
     &[Items(&[
         Keys(&["height", "size"]),
         When("kind", &["chart"], &[Field("chart", &[Keys(&["height"])])]),
-        When("kind", &["table"], &[Keys(&["row_padding"]), Field("table", TABLE_COLUMNS)]),
-        When("kind", &["columns"], &[Field("blocks", &[Nested(dashboard_blocks)])]),
+        When(
+            "kind",
+            &["table"],
+            &[Keys(&["row_padding"]), Field("table", TABLE_COLUMNS)],
+        ),
+        When(
+            "kind",
+            &["columns"],
+            &[Field("blocks", &[Nested(dashboard_blocks)])],
+        ),
         When(
             "kind",
             &["figures", "sparklines", "meters", "chips"],
@@ -281,10 +292,17 @@ fn composition_nodes() -> &'static [LengthPath] {
             &["plot"],
             &[
                 Keys(&["height", "height_available_minus"]),
-                Field("series", &[Items(&[When("kind", &["points"], &[Keys(&["radius"])])])]),
+                Field(
+                    "series",
+                    &[Items(&[When("kind", &["points"], &[Keys(&["radius"])])])],
+                ),
             ],
         ),
-        When("kind", &["columns"], &[Field("columns", &[Items(&[Nested(composition_nodes)])])]),
+        When(
+            "kind",
+            &["columns"],
+            &[Field("columns", &[Items(&[Nested(composition_nodes)])])],
+        ),
         Field("children", &[Nested(composition_nodes)]),
     ])]
 }
@@ -305,7 +323,10 @@ const SETTINGS_ROW: &[LengthPath] = {
                     &[
                         Field("chip", &[Keys(&["height", "width"])]),
                         Field("name", &[Keys(&["size"])]),
-                        Field("item", &[Keys(&["height", "padding", "radius", "outline_width"])]),
+                        Field(
+                            "item",
+                            &[Keys(&["height", "padding", "radius", "outline_width"])],
+                        ),
                         Field("layout", &[Keys(&["gap"])]),
                         Field("column", &[Keys(&["gap"])]),
                     ],
@@ -325,7 +346,10 @@ const SETTINGS_SECTIONS: &[LengthPath] = {
         "sections",
         &[Items(&[Field(
             "rows",
-            &[Items(&[Nested(settings_row), Field("detail_rows", &[Items(SETTINGS_ROW)])])],
+            &[Items(&[
+                Nested(settings_row),
+                Field("detail_rows", &[Items(SETTINGS_ROW)]),
+            ])],
         )])],
     )]
 };
@@ -344,13 +368,19 @@ pub(crate) fn length_paths(kind: &str) -> &'static [LengthPath] {
             "properties",
             &[Keys(&["width", "font_size", "padding", "padding_bottom"])],
         )],
-        "markdown" => &[Field("properties", &[Keys(&["font_size", "padding", "padding_bottom"])])],
+        "markdown" => &[Field(
+            "properties",
+            &[Keys(&["font_size", "padding", "padding_bottom"])],
+        )],
         "icon" => &[Field("initial", &[Whole("size")])],
         "widget-row" => &[
             Field("properties", &[Keys(&["scroll_below", "scroll_width"])]),
             Field(
                 "initial",
-                &[Field("left", &[Items(&[Definition])]), Field("right", &[Items(&[Definition])])],
+                &[
+                    Field("left", &[Items(&[Definition])]),
+                    Field("right", &[Items(&[Definition])]),
+                ],
             ),
         ],
         "tree-table" => &[
@@ -368,7 +398,10 @@ pub(crate) fn length_paths(kind: &str) -> &'static [LengthPath] {
             ),
         ],
         "block-list" => &[
-            Field("properties", &[Keys(&["space_before", "max_height", "reserve_height"])]),
+            Field(
+                "properties",
+                &[Keys(&["space_before", "max_height", "reserve_height"])],
+            ),
             Field(
                 "initial",
                 &[Items(&[
@@ -379,17 +412,29 @@ pub(crate) fn length_paths(kind: &str) -> &'static [LengthPath] {
         ],
         "cell-grid" => &[Field(
             "initial",
-            &[Items(&[Items(&[WhenString("collapse", &[Keys(&["max_width"])])])])],
+            &[Items(&[Items(&[WhenString(
+                "collapse",
+                &[Keys(&["max_width"])],
+            )])])],
         )],
         "canvas" => &[Field(
             "properties",
-            &[Field("shapes", &[Items(&[When("kind", &["circle"], &[Keys(&["radius"])])])])],
+            &[Field(
+                "shapes",
+                &[Items(&[When("kind", &["circle"], &[Keys(&["radius"])])])],
+            )],
         )],
         "dashboard" => &[Field(
             "initial",
-            &[Keys(&["sidebar_width", "compact_width"]), Field("blocks", &[Nested(dashboard_blocks)])],
+            &[
+                Keys(&["sidebar_width", "compact_width"]),
+                Field("blocks", &[Nested(dashboard_blocks)]),
+            ],
         )],
-        "composition" => &[Field("initial", &[Field("nodes", &[Nested(composition_nodes)])])],
+        "composition" => &[Field(
+            "initial",
+            &[Field("nodes", &[Nested(composition_nodes)])],
+        )],
         "settings-browser" => &[Field(
             "initial",
             &[
@@ -400,7 +445,10 @@ pub(crate) fn length_paths(kind: &str) -> &'static [LengthPath] {
         )],
         "time-series" => &[Field("initial", &[Keys(&["height"])])],
         "dialog-form" => &[Field("initial", &[Keys(&["width"])])],
-        "terminal" => &[Field("properties", &[Keys(&["font_size", "padding", "border_width"])])],
+        "terminal" => &[Field(
+            "properties",
+            &[Keys(&["font_size", "padding", "border_width"])],
+        )],
         _ => &[],
     }
 }
@@ -2714,7 +2762,10 @@ impl Widgets {
                 let edit_id = ui.make_persistent_id(egui::IdSalt::new(id));
                 if !sizing
                     && interactive
-                    && self.remount_text_focus.as_ref().is_some_and(|(target, _)| target == id)
+                    && self
+                        .remount_text_focus
+                        .as_ref()
+                        .is_some_and(|(target, _)| target == id)
                     && let Some((_, old_id)) = self.remount_text_focus.take()
                 {
                     if let Some(state) = egui::TextEdit::load_state(ui.ctx(), old_id) {
