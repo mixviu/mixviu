@@ -25,12 +25,15 @@ fn shared_scene_lengths_follow_density_only_for_layout() {
             ("pane_footer", 30.0),
             ("pane_inset", 8.0),
             ("section_gap", 16.0),
-            ("control_row_height", 28.0),
             ("dialog_padding_x", 12.0),
             ("dialog_field_gap", 4.0),
         ] {
             assert_eq!(lengths.0[name], base * factor, "{name} {density:?}");
         }
+        assert_eq!(
+            lengths.0["control_row_height"],
+            (28.0_f64 * factor).max(24.0 * factor + 4.0)
+        );
         for (name, size) in [
             ("text_caption", 11.0),
             ("text_small", 12.0),
@@ -161,7 +164,7 @@ fn shipped_scene_length_ports_keep_their_previous_values() {
             Some("design.space_sm") => json!(style.space_sm),
             Some("design.item_spacing_x") => json!(style.item_spacing_x),
             Some("design.item_spacing_y") => json!(style.item_spacing_y),
-            Some("design.control_row_height") => json!(style.control_row_height),
+            Some("design.control_row_height") => json!(style.icon_button.max(style.interact + 4.0)),
             Some("design.dialog_padding_x") => json!(style.dialog_padding_x),
             Some("design.dialog_field_gap") => json!(style.dialog_field_gap),
             Some("design.radius_s") => json!(f64::from(style.radius_s)),

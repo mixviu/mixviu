@@ -4481,8 +4481,8 @@ citizen: test
 ```mix
 root: {
   widget: "column",
-  width: 240,
   height: 120,
+  fill: true,
   background: "#ff0000",
   background_inset: ["design.space_sm", "design.space_md", "design.space_sm", "design.space_md"],
   children: ["title"]

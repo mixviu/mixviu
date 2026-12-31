@@ -183,6 +183,9 @@ impl SceneView {
             .and_then(|frame| frame.allocated_region(id))
             .or_else(|| self.regions.get(id).copied())
     }
+    pub(crate) fn clear_measured_height(&mut self) {
+        self.natural_heights.remove("root");
+    }
     pub(crate) fn measured_height(&self) -> Option<f32> {
         self.natural_heights
             .get("root")
@@ -250,6 +253,28 @@ impl SceneView {
     pub fn model(&self) -> &Value {
         &self.tree.model
     }
+
+    pub(crate) fn remount_text_from(&mut self, previous: &mut Self, preserve_focus: bool) {
+        let old = &previous.tree.nodes;
+        let new = &self.tree.nodes;
+        let matches = |id: &str| {
+            let Some(before) = old.get(id).and_then(|node| node.ports.get("definition")) else {
+                return false;
+            };
+            let Some(after) = new.get(id).and_then(|node| node.ports.get("definition")) else {
+                return false;
+            };
+            matches!(before["kind"].as_str(), Some("field" | "multiline" | "editor"))
+                && before["kind"] == after["kind"]
+                && before["properties"]["context"] == after["properties"]["context"]
+        };
+        self.widgets.remount_text_from(&mut previous.widgets, matches, preserve_focus);
+    }
+
+    pub(crate) fn take_remounted_text_focus(&mut self) -> bool {
+        self.widgets.take_remounted_text_focus()
+    }
+
     #[cfg(feature = "test-support")]
     pub(crate) fn publication_equivalent(&self, other: &Self) -> bool {
         self.tree == other.tree
@@ -440,6 +465,13 @@ impl SceneView {
         let node = self.tree.nodes.get(id).ok_or("unknown scene node")?;
         match node.family.as_str() {
             "control" => {
+                if let Some((_, rendered, _)) = self.measurement_nodes.as_ref()
+                    .filter(|(revision, _, _)| *revision == self.revision)
+                    && let Some(node) = rendered.get(id)
+                {
+                    return Widget::decode(&node.ports["definition"])?
+                        .admit(&self.tree.model, action, value);
+                }
                 let mut definition = node.ports["definition"].clone();
                 crate::lengths::defaults()
                     .definition(id, node.line, &mut definition)
@@ -1409,19 +1441,22 @@ impl SceneView {
                     "dock"=>self.dock(ui,&key,node,nodes,route,depth,events),
                     "band"=>{
                         let area=ui.available_rect_before_wrap();
-                        let measure=|child:&str,minimum:bool| {
+                        let measure=|child:&str,minimum:bool| -> Result<f32, String> {
                             let node=&nodes[child];
-                            let widget=if node.family=="control" {Widget::decode(&node.ports["definition"]).expect("validated label")}else{Widget::new(child,"label","",json!(text(node,"text"))).with_properties(json!({"size":num(node,"size").unwrap_or(13.0),"bold":node.ports.get("bold"),"mono":node.ports.get("mono")}))};
-                            if minimum {widget.minimum_width(ui,&self.tree.model)}else{widget.intrinsic_width(ui,&self.tree.model)}.expect("validated intrinsic label")
+                            let widget=if node.family=="control" {Widget::decode(&node.ports["definition"])?}else{Widget::new(child,"label","",json!(text(node,"text"))).with_properties(json!({"size":num(node,"size").unwrap_or(13.0),"bold":node.ports.get("bold"),"mono":node.ports.get("mono")}))};
+                            if minimum {widget.minimum_width(ui,&self.tree.model)}else{widget.intrinsic_width(ui,&self.tree.model)}
                         };
-                        let groups=band_groups(node,crate::window_frame::Metrics::of(ui.ctx()).caption_width*3.0,ui.ctx().data(|d| d.get_temp::<design::title_band::Alignment>(egui::Id::unique("viu-caption-alignment"))).unwrap_or_else(|| toolkit::chrome::Chrome::of(ui.ctx()).captions.alignment(design::title_band::Alignment::Right)),Some(ui.ctx()),&measure).expect("validated band groups");
+                        let groups=match band_groups(node,crate::window_frame::Metrics::of(ui.ctx()).caption_width*3.0,ui.ctx().data(|d| d.get_temp::<design::title_band::Alignment>(egui::Id::unique("viu-caption-alignment"))).unwrap_or_else(|| toolkit::chrome::Chrome::of(ui.ctx()).captions.alignment(design::title_band::Alignment::Right)),Some(ui.ctx()),&measure) {
+                            Ok(groups)=>groups,
+                            Err(error)=>{ui.colored_label(Color32::RED,error);return;}
+                        };
                         let mut active=children(node).zip(groups).filter(|(child,_)|nodes.get(*child).is_some_and(|child|child.ports.get("hidden").and_then(Value::as_bool)!=Some(true)&&child.ports.get("slot_only").and_then(Value::as_str).is_none_or(|name|self.slots.contains_key(name)))).collect::<Vec<_>>();
                         if self.tree.name == "gold-frame" && key == "gold-band" {
                             crate::gold_frame::fit_band(
                                 ui.ctx(), area.width(), &mut active,
                                 self.tree.model["frame"]["prefer_standard_room"] == true
                                     && node.ports["groups"]["gold-toolbar"]["minimum"] == "content.minimum",
-                                || measure("gold-menu", true),
+                                || measure("gold-menu", true).unwrap_or_default(),
                             );
                         }
                         let groups=active.iter().map(|(_,group)|*group).collect::<Vec<_>>();
@@ -1581,7 +1616,7 @@ impl SceneView {
                                         let width = intrinsic_text_width(ui, &instance[template], instance, &self.tree.model, &mut self.numbers, false, 0);
                                         // Reserve the compound tile before drawing its subtree,
                                         // so the outer placer can wrap at the viewport edge.
-                                        ui.allocate_ui_with_layout(Vec2::new(width, num(node, "row_height").unwrap_or(0.)), egui::Layout::top_down(egui::Align::Min), |ui| {
+                                        ui.allocate_ui_with_layout(Vec2::new(width, num(node, "row_height").unwrap_or(24.)), egui::Layout::top_down(egui::Align::Min), |ui| {
                                             self.node(ui, template, instance, Some((id, node, item)), depth + 1, events);
                                         });
                                     } else {
@@ -1641,9 +1676,8 @@ impl SceneView {
                                         let n=&nodes[child];
                                         if n.ports.get("hidden")==Some(&json!(true)) {continue;}
                                         if node.ports.get("fit").and_then(Value::as_array).is_some_and(|items|items.iter().any(|v|v==child)) {
-                                            let widget=Widget::decode(&n.ports["definition"]).expect("validated toolbar control");
-                                            let width=widget.intrinsic_width(ui,&self.tree.model).expect("validated toolbar width");
-                                            if ui.available_width()<width+ui.spacing().item_spacing.x+reserve {continue;}
+                                            let width=Widget::decode(&n.ports["definition"]).and_then(|widget| widget.intrinsic_width(ui,&self.tree.model));
+                                            if width.is_ok_and(|width| ui.available_width()<width+ui.spacing().item_spacing.x+reserve) {continue;}
                                         }
                                         if child==flex {
                                             let width=(ui.available_width()-2.0).clamp(80.0,220.0);
@@ -3531,7 +3565,7 @@ fn validate_controls(
                     0.0,
                     design::title_band::Alignment::Right,
                     None,
-                    &|_, _| 0.0,
+                    &|_, _| Ok(0.0),
                 )?;
                 for child in children(node) {
                     let group = &node.ports["groups"][child];
@@ -3746,7 +3780,7 @@ fn band_groups(
     caption_width: f32,
     caption_side: design::title_band::Alignment,
     ctx: Option<&egui::Context>,
-    content_width: &dyn Fn(&str, bool) -> f32,
+    content_width: &dyn Fn(&str, bool) -> Result<f32, String>,
 ) -> Result<Vec<design::title_band::Group>, String> {
     use design::title_band::{Alignment, Group};
     let groups = node
@@ -3760,7 +3794,7 @@ fn band_groups(
     }
     children.into_iter().map(|child|{
         let group=groups.get(child).ok_or("band child missing group")?;
-        let length=|name:&str|if group[name]=="window.captions"{Ok(caption_width)}else if group[name]=="content"{Ok(content_width(child,false))}else if group[name]=="content.minimum"{Ok(content_width(child,true))}else{group[name].as_f64().filter(|n|n.is_finite()&&*n>=0.0&&(*n as f32).is_finite()).map(|n|n as f32).ok_or_else(||format!("band {name} must be a finite nonnegative length, content, or window.captions metric"))};
+        let length=|name:&str|if group[name]=="window.captions"{Ok(caption_width)}else if group[name]=="content"{content_width(child,false)}else if group[name]=="content.minimum"{content_width(child,true)}else{group[name].as_f64().filter(|n|n.is_finite()&&*n>=0.0&&(*n as f32).is_finite()).map(|n|n as f32).ok_or_else(||format!("band {name} must be a finite nonnegative length, content, or window.captions metric"))};
         let chrome=ctx.map(toolkit::chrome::Chrome::of);
         let align=match group["align"].as_str(){Some("window.captions")=>caption_side,Some("window.menu")=>chrome.as_ref().map_or(Alignment::Left,|c|c.menu_side.alignment()),Some("window.actions")=>chrome.as_ref().map_or(Alignment::Right,|c|c.band.actions.alignment()),Some("window.title")=>chrome.as_ref().map_or(Alignment::Center,|c|c.band.title.alignment(c.band.style.title_alignment())),Some("left")=>Alignment::Left,Some("center")=>Alignment::Center,Some("right")=>Alignment::Right,_=>return Err("band alignment must be left, center, right or a native window alignment".into())};
         let integer=|name:&str|group[name].as_f64().filter(|n|n.is_finite()&&n.fract()==0.0&&(0.0..=255.0).contains(n)).map(|n|n as u8).ok_or_else(||format!("band {name} must be an integer 0..255"));

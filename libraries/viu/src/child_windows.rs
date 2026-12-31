@@ -440,6 +440,8 @@ impl Child {
             self.error = error;
         }
         self.frame.content_edges(ui);
+        let (overlays, overlay_errors) = super::app_host::live_overlays(&ctx, &self.model);
+        super::app_host::error_line(ui, &overlay_errors.join("\n"));
         for event in self.view.show(ui) {
             self.emit(event.command, event.body, &ctx);
         }
@@ -447,26 +449,9 @@ impl Child {
             ctx.request_repaint();
         }
         self.overlays.begin_frame();
-        for overlay in self.model["native_overlays"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .cloned()
-            .collect::<Vec<_>>()
-        {
-            let mut definition = overlay["definition"].clone();
-            let id = definition["id"].as_str().unwrap_or("overlay").to_owned();
-            let lengths =
-                crate::lengths::Lengths::new(&toolkit::chrome::Chrome::of(ui.ctx()).style);
-            let _ = lengths.definition(&id, 1, &mut definition);
-            let widget =
-                crate::widgets::Widget::decode(&definition).expect("validated child overlay");
+        for (command, widget) in overlays {
             for intent in self.overlays.widget(ui, &widget, &self.model) {
-                self.emit(
-                    overlay["command"].as_str().unwrap().into(),
-                    widget.encode_intent(&intent, &self.model),
-                    &ctx,
-                );
+                self.emit(command.clone(), widget.encode_intent(&intent, &self.model), &ctx);
             }
         }
         self.view.geometry.extend(self.overlays.geometry.clone());

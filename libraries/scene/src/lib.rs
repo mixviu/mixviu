@@ -1043,19 +1043,10 @@ pub fn resolve(doc: &SceneDocument) -> Result<ResolvedScene, Vec<Diagnostic>> {
                 "unknown widget family",
             )]);
         };
-        let list_row_fit = r.widget == "list"
-            && !r.ports.contains_key("row_height")
-            && (r.ports.get("row_fit") == Some(&JsonValue::Bool(true))
-                || prepared
-                    .values
-                    .get(&format!("{id}.row_fit"))
-                    .and_then(Option::as_ref)
-                    == Some(&JsonValue::Bool(true)));
         let mut ports: IndexMap<String, JsonValue> = ps
             .iter()
             .filter(|p| {
                 !(r.widget == "text" && p.name == "size" && r.ports.contains_key("fit"))
-                    && !(list_row_fit && p.name == "row_height")
             })
             .filter_map(|p| {
                 r.ports

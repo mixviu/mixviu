@@ -85,6 +85,7 @@ struct Window {
     /// The size the window opened at. A later change would resize it.
     opened: Option<[f32; 2]>,
     applied_focus: Option<Value>,
+    focus_before_remount: Option<Value>,
     fatal: Option<String>,
     frame: crate::window_frame::WindowFrame,
     session_values: Value,
@@ -154,6 +155,7 @@ impl Window {
             mapped: false,
             opened: None,
             applied_focus: None,
+            focus_before_remount: None,
             fatal: None,
             frame: crate::window_frame::WindowFrame::undecorated(),
             session_values: json!({}),
@@ -233,11 +235,17 @@ impl Window {
                 {
                     self.view.as_mut().unwrap().apply_model(model.clone())?;
                 } else {
-                    let view = if framed {
+                    let mut view = if framed {
                         crate::gold_frame::mount(source, model.clone())?
                     } else {
                         SceneView::with_model(source, model.clone())?
                     };
+                    let same_focus = model["focus"] == self.model["focus"];
+                    if let Some(previous) = &mut self.view {
+                        view.remount_text_from(previous, same_focus);
+                    }
+                    let applied = self.applied_focus.take().or(self.focus_before_remount.take());
+                    self.focus_before_remount = applied.filter(|_| same_focus);
                     self.view = Some(view);
                     self.active_scene = source.to_owned();
                     self.active_framed = framed;
@@ -456,8 +464,12 @@ impl Window {
                 }
             }
             let focus = &self.model["focus"];
+            let restored = view.take_remounted_text_focus();
+            let prior = self.focus_before_remount.take();
             if focus.is_null() {
                 self.applied_focus = None;
+            } else if restored && prior.as_ref() == Some(focus) {
+                self.applied_focus = prior;
             } else if self.applied_focus.as_ref() != Some(focus)
                 && view.request_focus_value(focus).is_ok()
             {

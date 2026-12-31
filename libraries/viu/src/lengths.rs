@@ -41,6 +41,8 @@ impl Lengths {
             ("options_height", style.options_bar),
             ("tools_width", style.tool_bar),
             ("bar_inset", style.bars_bar_inset),
+            // Location rows need a four-pixel allowance above the live interact height.
+            ("control_row_height", style.icon_button.max(style.interact + 4.0)),
             // Fixed scene lengths keep the reviewed panel layout at every density.
             ("panel_card_inset", 16.0),
             ("panel_card_gap", 6.0),
@@ -121,237 +123,95 @@ impl Lengths {
         Ok(())
     }
 
-    /// Resolve `design.*` tokens in the declared size keys of one control
-    /// definition (`properties` and `initial`, plus nested structured tables).
-    /// Non-size keys (labels, paths, mail subjects) are never modified.
+    /// Resolve names only along the declared geometry paths of this control.
     pub fn definition(
         &self,
         id: &str,
         line: usize,
         definition: &mut Value,
     ) -> Result<(), Diagnostic> {
-        let Some(kind) = definition["kind"].as_str().map(str::to_owned) else {
-            return Ok(());
-        };
-        let keys = crate::widgets::length_keys(&kind);
-        if let Some(properties) = definition
-            .get_mut("properties")
-            .and_then(Value::as_object_mut)
-        {
-            for key in keys.properties {
-                if let Some(v) = properties.get_mut(*key) {
-                    self.value(id, &format!("definition.properties.{key}"), line, v)?;
-                }
-            }
-        }
-        if let Some(initial) = definition.get_mut("initial") {
-            if let Some(object) = initial.as_object_mut() {
-                for key in keys.initial {
-                    if let Some(v) = object.get_mut(*key) {
-                        self.value(id, &format!("definition.initial.{key}"), line, v)?;
-                    }
-                }
-            }
-            match kind.as_str() {
-                "widget-row" => {
-                    for side in ["left", "right"] {
-                        if let Some(items) = initial.get_mut(side).and_then(Value::as_array_mut) {
-                            for (index, child) in items.iter_mut().enumerate() {
-                                let child_id =
-                                    child["id"].as_str().filter(|s| !s.is_empty()).map_or_else(
-                                        || format!("{id}.definition.initial.{side}[{index}]"),
-                                        |s| format!("{id}.{s}"),
-                                    );
-                                self.definition(&child_id, line, child)?;
-                            }
-                        }
-                    }
-                }
-                "tree-table" => {
-                    if let Some(columns) = initial.get_mut("columns") {
-                        self.table_columns(id, "definition.initial.columns", line, columns)?;
-                    }
-                }
-                "dashboard" => {
-                    if let Some(blocks) = initial.get_mut("blocks") {
-                        self.dashboard_blocks(id, "definition.initial.blocks", line, blocks, 0)?;
-                    }
-                }
-                "settings-browser" => {
-                    if let Some(sections) =
-                        initial.get_mut("sections").and_then(Value::as_array_mut)
-                    {
-                        for (s, section) in sections.iter_mut().enumerate() {
-                            if let Some(rows) =
-                                section.get_mut("rows").and_then(Value::as_array_mut)
-                            {
-                                for (r, row) in rows.iter_mut().enumerate() {
-                                    let is_fragment = row["kind"] == "scene-fragment";
-                                    if let Some(map) = row.as_object_mut() {
-                                        if let Some(v) = map.get_mut("space_after") {
-                                            self.value(
-                                                id,
-                                                &format!(
-                                                    "definition.initial.sections[{s}].rows[{r}].space_after"
-                                                ),
-                                                line,
-                                                v,
-                                            )?;
-                                        }
-                                        if is_fragment && let Some(v) = map.get_mut("height") {
-                                            self.value(
-                                                id,
-                                                &format!(
-                                                    "definition.initial.sections[{s}].rows[{r}].height"
-                                                ),
-                                                line,
-                                                v,
-                                            )?;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                "composition" => {
-                    self.composition_nodes(id, "definition.initial", line, initial, 0)?;
-                }
-                _ => {}
-            }
-        }
-        Ok(())
+        self.control_definition(id, line, "definition", definition, 0)
     }
 
-    fn table_columns(
+    fn control_definition(
         &self,
         id: &str,
-        prefix: &str,
         line: usize,
-        columns: &mut Value,
-    ) -> Result<(), Diagnostic> {
-        if let Some(list) = columns.as_array_mut() {
-            for (index, column) in list.iter_mut().enumerate() {
-                if let Some(map) = column.as_object_mut() {
-                    for key in ["width", "min_width"] {
-                        if let Some(v) = map.get_mut(key) {
-                            self.value(id, &format!("{prefix}[{index}].{key}"), line, v)?;
-                        }
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn dashboard_blocks(
-        &self,
-        id: &str,
-        prefix: &str,
-        line: usize,
-        blocks: &mut Value,
+        path: &str,
+        definition: &mut Value,
         depth: usize,
     ) -> Result<(), Diagnostic> {
-        if depth > 8 {
+        let shape = definition["kind"]
+            .as_str()
+            .map_or(&[][..], crate::widgets::length_paths);
+        self.control_lengths(id, line, path, definition, shape, depth)
+    }
+
+    fn control_lengths(
+        &self,
+        id: &str,
+        line: usize,
+        path: &str,
+        value: &mut Value,
+        shape: &[crate::widgets::LengthPath],
+        depth: usize,
+    ) -> Result<(), Diagnostic> {
+        use crate::widgets::LengthPath::*;
+        // The validators impose tighter limits on recursive widget data.
+        if depth > 128 {
             return Ok(());
         }
-        let Some(list) = blocks.as_array_mut() else {
-            return Ok(());
-        };
-        for (index, block) in list.iter_mut().enumerate() {
-            let path = format!("{prefix}[{index}]");
-            let kind = block["kind"].as_str().unwrap_or("").to_owned();
-            if let Some(map) = block.as_object_mut() {
-                for key in ["height", "size"] {
-                    if let Some(v) = map.get_mut(key) {
-                        self.value(id, &format!("{path}.{key}"), line, v)?;
+        for part in shape {
+            match part {
+                Keys(keys) => {
+                    for key in *keys {
+                        if let Some(field) = value.get_mut(*key) {
+                            self.value(id, &format!("{path}.{key}"), line, field)?;
+                        }
                     }
                 }
-            }
-            match kind.as_str() {
-                "chart" => {
-                    if let Some(v) = block.get_mut("chart").and_then(|c| c.get_mut("height")) {
-                        self.value(id, &format!("{path}.chart.height"), line, v)?;
+                Whole(key) => {
+                    if let Some(field) = value.get_mut(*key)
+                        && field.as_str().is_some_and(|s| s.starts_with("design."))
+                    {
+                        self.value(id, &format!("{path}.{key}"), line, field)?;
+                        if let Some(px) = field.as_f64() {
+                            *field = json!(px.round());
+                        }
                     }
                 }
-                "table" => {
-                    if let Some(cols) = block.get_mut("table").and_then(|t| t.get_mut("columns")) {
-                        self.table_columns(id, &format!("{path}.table.columns"), line, cols)?;
-                    }
-                }
-                "columns" => {
-                    if let Some(nested) = block.get_mut("blocks") {
-                        self.dashboard_blocks(
-                            id,
-                            &format!("{path}.blocks"),
-                            line,
-                            nested,
-                            depth + 1,
+                Field(key, children) => {
+                    if let Some(field) = value.get_mut(*key) {
+                        self.control_lengths(
+                            id, line, &format!("{path}.{key}"), field, children, depth + 1,
                         )?;
                     }
                 }
-                "figures" | "sparklines" | "meters" | "chips" => {
-                    if let Some(items) = block.get_mut("items").and_then(Value::as_array_mut) {
-                        for (item_idx, item) in items.iter_mut().enumerate() {
-                            if let Some(v) = item.get_mut("width") {
-                                self.value(
-                                    id,
-                                    &format!("{path}.items[{item_idx}].width"),
-                                    line,
-                                    v,
-                                )?;
-                            }
+                Items(children) => {
+                    if let Some(items) = value.as_array_mut() {
+                        for (index, item) in items.iter_mut().enumerate() {
+                            self.control_lengths(
+                                id, line, &format!("{path}[{index}]"), item, children, depth + 1,
+                            )?;
                         }
                     }
                 }
-                _ => {}
-            }
-        }
-        Ok(())
-    }
-
-    fn composition_nodes(
-        &self,
-        id: &str,
-        prefix: &str,
-        line: usize,
-        nodes: &mut Value,
-        depth: usize,
-    ) -> Result<(), Diagnostic> {
-        if depth > 16 {
-            return Ok(());
-        }
-        let Some(list) = nodes.as_array_mut() else {
-            return Ok(());
-        };
-        for (index, node) in list.iter_mut().enumerate() {
-            let path = format!("{prefix}[{index}]");
-            let kind = node["kind"].as_str().unwrap_or("").to_owned();
-            if let Some(map) = node.as_object_mut() {
-                let key = match kind.as_str() {
-                    "scroll" => Some("max_height"),
-                    "space" | "plot" => Some("height"),
-                    _ => None,
-                };
-                if let Some(key) = key
-                    && let Some(v) = map.get_mut(key)
-                {
-                    self.value(id, &format!("{path}.{key}"), line, v)?;
+                When(key, names, children) => {
+                    if value[*key].as_str().is_some_and(|name| names.contains(&name)) {
+                        self.control_lengths(id, line, path, value, children, depth + 1)?;
+                    }
                 }
-            }
-            if let Some(cols) = node.get_mut("columns").and_then(Value::as_array_mut) {
-                for (c, col) in cols.iter_mut().enumerate() {
-                    self.composition_nodes(
-                        id,
-                        &format!("{path}.columns[{c}]"),
-                        line,
-                        col,
-                        depth + 1,
-                    )?;
+                WhenString(key, children) => {
+                    if value[*key].is_string() {
+                        self.control_lengths(id, line, path, value, children, depth + 1)?;
+                    }
                 }
-            }
-            if let Some(children) = node.get_mut("children") {
-                self.composition_nodes(id, &format!("{path}.children"), line, children, depth + 1)?;
+                Definition => {
+                    self.control_definition(id, line, path, value, depth + 1)?;
+                }
+                Nested(children) => {
+                    self.control_lengths(id, line, path, value, children(), depth + 1)?;
+                }
             }
         }
         Ok(())
