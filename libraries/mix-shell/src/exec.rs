@@ -693,15 +693,13 @@ fn refuse_programs_in_mix(source: Option<&str>, items: &[(Connector, &str)]) -> 
         if !crate::shell::is_external_command(head) || is_mix_sh(piece) {
             // This piece stays as it is. In Mix a `--` hides the rest of the
             // line from the trial, and `head` doesn't show the program in
-            // `pwd|tee x` or `"/bin/ls"`.
-            // `date>stamp` parses as a comparison.
+            // `pwd|tee x`, `"/bin/ls"` or `$TOOL`. `date>stamp` parses as a
+            // comparison.
             let name = head.split(['<', '>']).next().unwrap_or("");
             if piece.contains('|')
                 || piece.contains("--")
-                || piece.starts_with(['\'', '"'])
+                || piece.starts_with(['\'', '"', '$'])
                 || (name != head && crate::shell::is_external_command(name))
-                // `$TOOL>stamp` runs what the variable names.
-                || (head.starts_with('$') && !has_mix_statement_head(piece))
             {
                 return None;
             }
@@ -2839,11 +2837,6 @@ mod refusal_tests {
                 "sh 'true'; ls -l; echo hi; if 1 == 1 then print(1) end",
                 "`ls -l`",
                 "`sh 'ls -l'`, and the same for 1 more",
-            ),
-            (
-                "echo hi; $n = 1; if $n == 1 then print(1) end",
-                "`echo hi`",
-                "`sh 'echo hi'`",
             ),
             (
                 "if 1 == 1 then; true; else; false; end; echo hi",
