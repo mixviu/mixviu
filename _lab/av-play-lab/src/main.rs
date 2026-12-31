@@ -98,7 +98,7 @@ impl ShmRegion {
             return Err("shm file smaller than header".into());
         }
         let ptr = mmap_file(&file, len)?;
-        let region = Self {
+        let mut region = Self {
             ptr,
             len,
             slot_stride: 0,
@@ -113,10 +113,8 @@ impl ShmRegion {
         if HEADER_SIZE + NUM_SLOTS * slot_stride > len {
             return Err("shm file truncated".into());
         }
-        Ok(Self {
-            slot_stride,
-            ..region
-        })
+        region.slot_stride = slot_stride;
+        Ok(region)
     }
 
     fn header(&self) -> &ShmHeader {
@@ -1037,30 +1035,45 @@ fn cmd_helper(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                         opus = Some(OpusDecoder::new(a_track, &audio_codec_private)?);
                     }
 
-                    let mut first_pic_ms: Option<f64> = None;
-                    let mut first_pic_pts_ms: Option<f64> = None;
-                    let mut first_pic_shm_written = false;
-                    let mut last_pic_pts_ns: Option<i64> = None;
-                    let mut last_changed_frame: Option<Arc<DecodedFrame>> = None;
-                    let mut last_changed_pts_ns: Option<i64> = None;
-                    let mut seek_frames_decoded = 0u64;
+                    struct SeekAcc {
+                        first_pic_ms: Option<f64>,
+                        first_pic_pts_ms: Option<f64>,
+                        first_pic_shm_written: bool,
+                        last_pic_pts_ns: Option<i64>,
+                        last_changed_frame: Option<Arc<DecodedFrame>>,
+                        last_changed_pts_ns: Option<i64>,
+                        frames_decoded: u64,
+                    }
+                    let mut acc = SeekAcc {
+                        first_pic_ms: None,
+                        first_pic_pts_ms: None,
+                        first_pic_shm_written: false,
+                        last_pic_pts_ns: None,
+                        last_changed_frame: None,
+                        last_changed_pts_ns: None,
+                        frames_decoded: 0,
+                    };
                     let mut seek_packets_fed = 0u64;
                     let mut seek_audio_pkts: VecDeque<OwnedPacket> = VecDeque::new();
                     let mut needed_finish = false;
                     let mut exact_hit = true;
                     let mut stashed_future_video: Option<OwnedPacket> = None;
 
-                    let mut handle_decoded = |pts_ns: i64, frame: Option<Arc<DecodedFrame>>| {
-                        seek_frames_decoded += 1;
-                        if first_pic_ms.is_none() {
-                            first_pic_ms = Some(seek_t0.elapsed().as_secs_f64() * 1000.0);
-                            first_pic_pts_ms = Some(pts_ns as f64 / 1_000_000.0);
+                    let on_seek_frame = |acc: &mut SeekAcc,
+                                         frame_index: &mut u64,
+                                         pts_ns: i64,
+                                         frame: Option<Arc<DecodedFrame>>|
+                     -> media_play::Result<()> {
+                        acc.frames_decoded += 1;
+                        if acc.first_pic_ms.is_none() {
+                            acc.first_pic_ms = Some(seek_t0.elapsed().as_secs_f64() * 1000.0);
+                            acc.first_pic_pts_ms = Some(pts_ns as f64 / 1_000_000.0);
                             if let Some(f) = &frame
                                 && let Some((slot, copy_ns, bytes)) =
-                                    write_frame_to_shm(&shm, f, pts_ns, frame_index)
+                                    write_frame_to_shm(&shm, f, pts_ns, *frame_index)
                             {
-                                frame_index += 1;
-                                first_pic_shm_written = true;
+                                *frame_index += 1;
+                                acc.first_pic_shm_written = true;
                                 emit_json(&json!({
                                     "event": "frame",
                                     "kind": "seek_keyframe",
@@ -1072,10 +1085,10 @@ fn cmd_helper(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                             }
                         }
                         if pts_ns <= target_ns as i64 {
-                            last_pic_pts_ns = Some(pts_ns);
+                            acc.last_pic_pts_ns = Some(pts_ns);
                             if let Some(f) = frame {
-                                last_changed_frame = Some(f);
-                                last_changed_pts_ns = Some(pts_ns);
+                                acc.last_changed_frame = Some(f);
+                                acc.last_changed_pts_ns = Some(pts_ns);
                             }
                         }
                         Ok(())
@@ -1107,13 +1120,15 @@ fn cmd_helper(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                             break;
                         }
                         seek_packets_fed += 1;
-                        vdec.submit_changes(pkt.as_packet(), &mut prev_frame, &mut handle_decoded)?;
-                        if mode == SeekMode::Keyframe && first_pic_ms.is_some() {
+                        vdec.submit_changes(pkt.as_packet(), &mut prev_frame, |pts, f| {
+                            on_seek_frame(&mut acc, &mut frame_index, pts, f)
+                        })?;
+                        if mode == SeekMode::Keyframe && acc.first_pic_ms.is_some() {
                             exact_hit = false;
                             break;
                         }
                         if mode == SeekMode::Auto
-                            && first_pic_ms.is_some()
+                            && acc.first_pic_ms.is_some()
                             && seek_t0.elapsed() > Duration::from_secs(4)
                         {
                             exact_hit = false;
@@ -1122,9 +1137,11 @@ fn cmd_helper(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                     }
 
                     // Drain buffered pictures if delay != 1 or EOF or keyframe mode didn't emit yet.
-                    if opts.max_frame_delay != 1 || source_eof || last_pic_pts_ns.is_none() {
+                    if opts.max_frame_delay != 1 || source_eof || acc.last_pic_pts_ns.is_none() {
                         needed_finish = true;
-                        vdec.finish_changes(&mut prev_frame, &mut handle_decoded)?;
+                        vdec.finish_changes(&mut prev_frame, |pts, f| {
+                            on_seek_frame(&mut acc, &mut frame_index, pts, f)
+                        })?;
                         decoder_finished = true;
                     }
                     if let Some(pkt) = stashed_future_video {
@@ -1132,18 +1149,19 @@ fn cmd_helper(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                     }
 
                     // Write exact picture to shm if its pixels differ from the keyframe.
-                    let exact_pts_ms = last_pic_pts_ns
+                    let exact_pts_ms = acc
+                        .last_pic_pts_ns
                         .map(|n| n as f64 / 1_000_000.0)
-                        .or(first_pic_pts_ms);
-                    if let Some(f) = last_changed_frame.take() {
-                        let changed_ms = last_changed_pts_ns.map(|n| n as f64 / 1_000_000.0);
+                        .or(acc.first_pic_pts_ms);
+                    if let Some(f) = acc.last_changed_frame.take() {
+                        let changed_ms = acc.last_changed_pts_ns.map(|n| n as f64 / 1_000_000.0);
                         let same_as_kf =
-                            first_pic_shm_written && first_pic_pts_ms == changed_ms;
+                            acc.first_pic_shm_written && acc.first_pic_pts_ms == changed_ms;
                         if !same_as_kf
                             && let Some((slot, copy_ns, bytes)) = write_frame_to_shm(
                                 &shm,
                                 &f,
-                                last_pic_pts_ns.unwrap_or(0),
+                                acc.last_pic_pts_ns.unwrap_or(0),
                                 frame_index,
                             )
                         {
@@ -1158,6 +1176,9 @@ fn cmd_helper(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                             }));
                         }
                     }
+                    let first_pic_ms = acc.first_pic_ms;
+                    let first_pic_pts_ms = acc.first_pic_pts_ms;
+                    let seek_frames_decoded = acc.frames_decoded;
 
                     // Audio preroll after seek (ruling 5).
                     let mut preroll_ms = 0.0f64;

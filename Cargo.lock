@@ -794,6 +794,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "av-play-lab"
+version = "0.1.2"
+dependencies = [
+ "libc",
+ "media-out",
+ "media-play",
+ "serde_json",
+]
+
+[[package]]
 name = "av-scenechange"
 version = "0.14.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
