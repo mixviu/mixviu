@@ -422,8 +422,7 @@ mod tests {
             ("tune.chrome.accent".into(), "#336699".into()),
         ]);
         let effective =
-            settings::resolve::values::resolve(&values, settings::EMBEDDED_DEFAULT_SOURCE)
-                .unwrap();
+            settings::resolve::values::resolve(&values, settings::EMBEDDED_DEFAULT_SOURCE).unwrap();
         let desktop = settings::migrate::reverse(&values).desktop;
         edit(&mut values);
         Snapshot {
@@ -546,7 +545,10 @@ mod tests {
             assert_eq!(look.gaps, 12);
         });
         assert_eq!(
-            first.iter().filter(|m| m.contains("style.space_md")).count(),
+            first
+                .iter()
+                .filter(|m| m.contains("style.space_md"))
+                .count(),
             1,
             "out-of-range tune must log once: {first:?}"
         );
@@ -556,7 +558,10 @@ mod tests {
             assert_eq!(look.gaps, 12);
         });
         assert_eq!(
-            second.iter().filter(|m| m.contains("style.space_md")).count(),
+            second
+                .iter()
+                .filter(|m| m.contains("style.space_md"))
+                .count(),
             0,
             "out-of-range tune must not re-log on subsequent changes: {second:?}"
         );

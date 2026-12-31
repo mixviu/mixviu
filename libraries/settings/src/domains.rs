@@ -690,9 +690,7 @@ mod tests {
         combined
             .tune
             .insert("chrome.accent".into(), "#336699".into());
-        combined
-            .tune
-            .insert("style.no_such_size".into(), 32.into());
+        combined.tune.insert("style.no_such_size".into(), 32.into());
         let plan = compare(before, &combined);
         assert!(plan.layout && plan.paint);
     }

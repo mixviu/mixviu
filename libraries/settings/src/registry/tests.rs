@@ -998,7 +998,10 @@ fn usable_tunes_keeps_valid_entries_and_skips_unknown_or_invalid_alone() {
     ];
     let usable = usable_tunes(entries.iter().map(|(k, v)| (*k, v)));
     assert_eq!(usable.accepted.get("style.radius"), Some(&json!(5)));
-    assert_eq!(usable.accepted.get("chrome.accent"), Some(&json!("#336699")));
+    assert_eq!(
+        usable.accepted.get("chrome.accent"),
+        Some(&json!("#336699"))
+    );
     assert_eq!(usable.accepted.len(), 2);
     let skipped: BTreeMap<&str, &str> = usable
         .skipped

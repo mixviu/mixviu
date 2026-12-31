@@ -671,14 +671,24 @@ mod tests {
         let before = authority.accepted.revision;
 
         for (op, path, value, code) in [
-            ("unknown-style", "tune.style.no_such_size", json!(32), "unknown_tunable"),
+            (
+                "unknown-style",
+                "tune.style.no_such_size",
+                json!(32),
+                "unknown_tunable",
+            ),
             (
                 "unknown-chrome",
                 "tune.chrome.no_such_role",
                 json!("#112233"),
                 "unknown_tunable",
             ),
-            ("out-of-range", "tune.style.radius", json!(9999), "out_of_range"),
+            (
+                "out-of-range",
+                "tune.style.radius",
+                json!(9999),
+                "out_of_range",
+            ),
         ] {
             let err = authority
                 .apply(ApplyRequest {
@@ -722,9 +732,22 @@ mod tests {
         assert_eq!(refused["tune.style.no_such_size"]["code"], "outside_group");
         assert_eq!(refused["tune.chrome.no_such_role"]["code"], "outside_group");
         assert_eq!(refused["tune.style.radius"]["code"], "out_of_range");
-        assert_eq!(authority.accepted.values["tune.style.space_md"], json!(12.0));
-        assert!(!authority.accepted.values.contains_key("tune.style.no_such_size"));
-        assert!(!authority.accepted.values.contains_key("tune.chrome.no_such_role"));
+        assert_eq!(
+            authority.accepted.values["tune.style.space_md"],
+            json!(12.0)
+        );
+        assert!(
+            !authority
+                .accepted
+                .values
+                .contains_key("tune.style.no_such_size")
+        );
+        assert!(
+            !authority
+                .accepted
+                .values
+                .contains_key("tune.chrome.no_such_role")
+        );
         assert!(!authority.accepted.values.contains_key("tune.style.radius"));
     }
 }

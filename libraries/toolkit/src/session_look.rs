@@ -320,7 +320,10 @@ fn warn_skipped_tune(name: &str, reason: &str) {
 /// individually and logged once per name, never discarding the rest.
 fn tunes(look: &Look) -> Overlay {
     let usable = settings::registry::usable_tunes(
-        look.tune.0.iter().map(|(name, value)| (name.as_str(), value)),
+        look.tune
+            .0
+            .iter()
+            .map(|(name, value)| (name.as_str(), value)),
     );
     for (name, error) in &usable.skipped {
         warn_skipped_tune(name, &format!("{}: {}", error.code, error.message));
@@ -1022,7 +1025,9 @@ mod tests {
             ("tune.style.radius", 5.into()),
             ("tune.chrome.accent", "#336699".into()),
         ]);
-        l.tune.0.insert("style.no_such_size_toolkit".into(), 32.into());
+        l.tune
+            .0
+            .insert("style.no_such_size_toolkit".into(), 32.into());
         let first = capture_warns(|| {
             let theme = look(&l, None).expect("drawable");
             assert_eq!(theme.style().radius, 5, "known size tune must apply");
@@ -1093,7 +1098,10 @@ mod tests {
             assert_eq!(theme.style().space_md, base_space_md);
         });
         assert_eq!(
-            first.iter().filter(|m| m.contains("style.space_md")).count(),
+            first
+                .iter()
+                .filter(|m| m.contains("style.space_md"))
+                .count(),
             1,
             "out-of-range tune must log once: {first:?}"
         );
@@ -1103,7 +1111,10 @@ mod tests {
             assert_eq!(theme.style().radius, 5);
         });
         assert_eq!(
-            second.iter().filter(|m| m.contains("style.space_md")).count(),
+            second
+                .iter()
+                .filter(|m| m.contains("style.space_md"))
+                .count(),
             0,
             "out-of-range tune must not re-log on subsequent changes: {second:?}"
         );
