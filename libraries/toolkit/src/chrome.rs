@@ -396,7 +396,7 @@ impl Metrics {
             mark: pt(style.mark),
             mark_gap: pt(style.mark_gap),
             title_gap: pt(style.space_lg),
-            title_size: pt(style.text_title),
+            title_size: pt(style.text_window_title),
             caption_width: pt(style.caption_width),
             caption_glyph: pt(style.caption_glyph),
             caption_gap: pt(style.space_sm),
@@ -505,6 +505,7 @@ impl Chrome {
         let mut chrome = Self::for_roles(theme);
         if theme.dictionary().style.is_none() {
             chrome.metrics = Metrics::from_egui(&crate::style::pair_style(theme), &chrome.style);
+            chrome.metrics.title_size *= chrome.text_scale;
         }
         chrome
     }

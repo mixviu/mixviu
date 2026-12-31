@@ -117,6 +117,12 @@ pub fn pair_style(theme: &Theme) -> Style {
         ),
     );
 
+    // A source without a form owns its widget and menu radii separately.
+    let (widget_radius, menu_radius) = if theme.dictionary().style.is_none() {
+        (tokens.radius_sm, tokens.radius)
+    } else {
+        (tokens.control_radius, tokens.control_radius)
+    };
     for widget in [
         &mut style.visuals.widgets.noninteractive,
         &mut style.visuals.widgets.inactive,
@@ -124,9 +130,9 @@ pub fn pair_style(theme: &Theme) -> Style {
         &mut style.visuals.widgets.active,
         &mut style.visuals.widgets.open,
     ] {
-        widget.corner_radius = CornerRadius::same(tokens.control_radius);
+        widget.corner_radius = CornerRadius::same(widget_radius);
     }
-    style.visuals.menu_corner_radius = CornerRadius::same(tokens.control_radius);
+    style.visuals.menu_corner_radius = CornerRadius::same(menu_radius);
     style.visuals.window_corner_radius = CornerRadius::same(tokens.radius_lg);
     let shadow = &mut style.visuals.popup_shadow;
     *shadow = egui::Shadow {

@@ -742,6 +742,7 @@ style! {
     text_small: f64 = LENGTH,
     text_label: f64 = LENGTH,
     text_title: f64 = LENGTH,
+    text_window_title: f64 = LENGTH,
     text_subheading: f64 = LENGTH,
     text_heading: f64 = LENGTH,
     text_display: f64 = LENGTH,

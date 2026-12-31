@@ -322,7 +322,8 @@ impl Dialog {
         let chrome = Chrome::of(ctx);
         let tokens = &chrome.style;
         let pad = tokens.space_md.round() as i8;
-        let edge = 2.0 * tokens.space_lg as f32;
+        let compact = ctx.content_rect().width() < 640.0 || ctx.content_rect().height() < 480.0;
+        let edge = 2.0 * if compact { tokens.space_md } else { tokens.space_lg } as f32;
         let frame = egui::Frame::popup(&ctx.global_style())
             .inner_margin(egui::Margin {
                 left: pad,
@@ -340,7 +341,6 @@ impl Dialog {
             min: tokens.dialog_min_width as f32,
             max: tokens.dialog_max_width as f32,
         });
-        let compact = ctx.content_rect().width() < 640.0 || ctx.content_rect().height() < 480.0;
         if compact {
             let available = (ctx.content_rect().width() - edge).max(0.0);
             width.max = width.max.min(available);
@@ -407,12 +407,16 @@ impl Dialog {
                 }
                 // The title spans the measured body, including a resized chooser.
                 let title_font =
-                    crate::fonts::bound(ctx, crate::fonts::heading(chrome.metrics.title_size));
+                    crate::fonts::bound(ctx, crate::fonts::heading(chrome.style.text_title as f32 * chrome.text_scale));
                 // The installed token already includes accessibility and interface scaling.
                 let line_height = ui.fonts_mut(|fonts| fonts.row_height(&title_font));
                 let title_height = (tokens.row as f32).max(line_height + f32::from(pad));
                 let (_, title_slot) = ui.allocate_space(egui::vec2(0.0, title_height));
-                let region_gap = (tokens.space_md + tokens.space_sm) as f32;
+                let region_gap = if compact {
+                    tokens.space_sm
+                } else {
+                    tokens.space_md + tokens.space_sm
+                } as f32;
                 ui.add_space(region_gap - ui.spacing().item_spacing.y);
                 // Reserve the title, wrapped footer and modal margins before
                 // sizing the body. A small viewport must clamp both bounds:

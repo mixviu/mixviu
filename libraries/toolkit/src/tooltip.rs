@@ -404,7 +404,7 @@ mod tests {
             &crate::Theme::embedded().with_overlay(overlay).unwrap(),
         );
         let bounds = Rect::from_min_size(egui::Pos2::ZERO, vec2(200., 26.));
-        let output = ctx.run_ui(Default::default(), |ui| {
+        let mut output = ctx.run_ui(Default::default(), |ui| {
             let line = Line {
                 text: "Hint",
                 bold: false,
@@ -421,6 +421,7 @@ mod tests {
                 Color32::BLACK,
             );
         });
+        output.textures_delta.clear();
         assert!(output.shapes.iter().any(|item| match &item.shape {
             egui::Shape::Text(text) =>
                 bounds.contains_rect(Rect::from_min_size(text.pos, text.galley.size())),

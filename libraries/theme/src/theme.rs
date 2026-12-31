@@ -671,10 +671,8 @@ impl Theme {
                 style.space_snug = xs.max(sm * 0.75);
             }
             if let (Some(sm), Some(md)) = (step(2), step(4)) {
-                style.space_md = md + sm / 2.0;
                 style.space_sm = sm;
                 style.space_lg = md.round();
-                style.space_snug = (md * 0.75).round();
             }
             if let Some(xl) = step(9) {
                 style.control_small = xl;

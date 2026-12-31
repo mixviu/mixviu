@@ -154,6 +154,7 @@ pub(crate) fn style_entry(
         | "text_small"
         | "text_label"
         | "text_title"
+        | "text_window_title"
         | "text_subheading"
         | "text_heading"
         | "text_display"

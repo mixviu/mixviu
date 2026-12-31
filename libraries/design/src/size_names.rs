@@ -43,7 +43,7 @@ pub const ALIASES: &[(&str, &str)] = &[
     ("push_label_size", "text_label"),
     ("panel_section_size", "text_label"),
     ("value_unit_size", "text_label"),
-    ("title_size", "text_title"),
+    ("title_size", "text_window_title"),
     ("dialog_title_size", "text_title"),
     ("button_link_size", "text_title"),
     ("value_number_size", "text_title"),

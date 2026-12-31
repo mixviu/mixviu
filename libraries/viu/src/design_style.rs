@@ -328,7 +328,7 @@ pub fn resolve(value: &Value) -> Result<crate::appearance::ResolvedAppearance, S
             height: tokens.title_bar_height as f32,
             caption_width: tokens.caption_width as f32,
             caption_glyph: tokens.caption_glyph as f32,
-            title_size: tokens.text_title as f32,
+            title_size: tokens.text_window_title as f32,
             resize_edge: tokens.resize_edge as f32,
             resize_corner: tokens.resize_corner as f32,
         },

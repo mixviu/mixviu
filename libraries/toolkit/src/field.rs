@@ -282,7 +282,7 @@ impl Widget for ValueField<'_> {
         let field = Style::of(ui.ctx());
         let p = chrome.palette;
         let fine = range.end() - range.start() <= chrome.style.fine_span;
-        let number_font = FontId::new(chrome.metrics.title_size, FontFamily::Monospace);
+        let number_font = FontId::monospace(chrome.style.text_title as f32 * chrome.text_scale);
         let unit_font = FontId::new(
             chrome.style.text_label as f32 * chrome.text_scale,
             FontFamily::Monospace,
