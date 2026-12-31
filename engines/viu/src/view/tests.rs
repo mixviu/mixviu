@@ -1186,9 +1186,12 @@ fn the_volume_popup_and_prefs_lay_out_the_shared_scene_alike() {
         }
         hosts.push((boxes, shapes));
     }
-    for stem in ["vo", "vi", "vs"] {
+    let theme = popup.theme();
+    let selected_fill = toolkit::style::colour(toolkit::style::roles(&theme).colour("selected").unwrap());
+    for (stem, selected) in [("vo", false), ("vi", true), ("vs", false)] {
         let id = format!("{stem}_mute");
         assert_eq!(doc.nodes[&id].widget, "button");
+        assert_eq!(tree.nodes[&id].ports["selected"], selected);
         let label = tree.nodes[&id].ports["label"].as_str().unwrap();
         let mut samples = hosts.iter().map(|(boxes, shapes)| {
             let button = boxes[&id];
@@ -1214,6 +1217,11 @@ fn the_volume_popup_and_prefs_lay_out_the_shared_scene_alike() {
         assert!((popup_ink.min - prefs_ink.min).abs().max_elem() <= 1., "{id}: {popup_ink:?} {prefs_ink:?}");
         assert!((popup_ink.size() - prefs_ink.size()).abs().max_elem() <= 1.);
         assert_eq!(popup_face, prefs_face, "{id}");
+        if selected {
+            assert_eq!(popup_face, selected_fill, "{id}");
+        } else {
+            assert_ne!(popup_face, selected_fill, "{id}");
+        }
     }
 }
 

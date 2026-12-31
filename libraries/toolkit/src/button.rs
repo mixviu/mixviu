@@ -1403,7 +1403,7 @@ mod tests {
     }
 
     #[test]
-    fn scene_button_measurement_covers_content_and_never_goes_negative() {
+    fn scene_button_measurement_covers_icons_and_wrapped_labels() {
         for scale in [1., 3.] {
             let theme = crate::Theme::embedded();
             let mut settings = theme.ui().clone();
@@ -1416,14 +1416,23 @@ mod tests {
                 let text = serde_json::json!({"label":"Open another report", "width":45, "height":16});
                 let text = SceneButton::parse(|key| text.get(key)).inline_layout(ui, 45.);
                 let galley = text.label.unwrap();
-                let empty = SceneButton::parse(|_| None).inline_layout(ui, -10.);
-                assert!(icon.size.x >= 64. && icon.size.y >= 64., "{icon:?}");
                 assert!(galley.rows.len() > 1);
-                assert!(text.size.y >= galley.size().y);
-                assert_eq!(empty.size.x, 0.);
+                assert_eq!(
+                    (icon.size.x >= 64., icon.size.y >= 64., text.size.y >= galley.size().y),
+                    (true, true, true),
+                    "scale {scale}, icon {:?}, caption {:?}, label {:?}", icon.size, text.size, galley.size()
+                );
             })
             .drop_without_applying_deltas();
         }
+    }
+
+    #[test]
+    fn scene_button_measurement_never_goes_negative() {
+        let ctx = styled(design::DesignContext::default());
+        ctx.run_ui(Default::default(), |ui| {
+            assert_eq!(SceneButton::parse(|_| None).inline_layout(ui, -10.).size.x, 0.);
+        }).drop_without_applying_deltas();
     }
 
     #[test]
