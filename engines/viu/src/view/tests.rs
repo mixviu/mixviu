@@ -297,7 +297,11 @@ fn shipped_scenes_at_density_steps() {
         let length = |port, available| {
             window
                 .and_then(|w| w.get(port))
-                .and_then(|value| value.as_f64().or_else(|| viu::lengths::defaults().token(value)))
+                .and_then(|value| {
+                    value
+                        .as_f64()
+                        .or_else(|| viu::lengths::defaults().token(value))
+                })
                 .filter(|value| *value > 0.0)
                 .map_or(available, |value| value.ceil() as u32)
         };
