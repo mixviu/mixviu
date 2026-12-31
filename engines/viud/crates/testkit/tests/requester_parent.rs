@@ -6,13 +6,19 @@ use std::{
     time::{Duration, Instant},
 };
 
-use comp_model::request::WindowOp;
+use comp_model::{
+    observation::{ObservationRecord, PropValue},
+    request::WindowOp,
+    snapshot::{PortSnapshot, ReadScopes, dispatch_read},
+};
+use dispatcher::wire::trait_::surface_event::SurfaceEvent;
 use dispatcher::wire::trait_::wire_trait::WireTrait;
 use egui::{Context, Id, ViewportId};
 use raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawDisplayHandle,
     RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle, WindowHandle,
 };
+use serde_json::{Value, json};
 use testkit::Harness;
 use wayland_client::{Connection, Proxy, protocol::wl_surface::WlSurface};
 use wayland_protocols::xdg::shell::client::xdg_toplevel::XdgToplevel;
@@ -185,6 +191,112 @@ fn foreign_requester_orders_with_its_parent_and_survives_either_close() {
             assert_eq!(lp.inner.drawable_order(), vec![parent_uuid, peer_uuid]);
         }
     }
+}
+
+#[test]
+fn transient_parent_is_listed_and_diffed_until_its_window_row_goes() {
+    let mut h = Harness::new();
+    let (parent, _, _) = h.mapped_toplevel(128, 96);
+    let (child, _, _) = h.mapped_toplevel(64, 48);
+    let parent_handle = h.handle_of(&parent);
+    let parent_id = h.record(&parent_handle).unwrap().id().0;
+    let child_handle = h.handle_of(&child);
+    let child_id = h.record(&child_handle).unwrap().id().0;
+    let mut lp = h.policy_loop();
+    std::mem::swap(&mut lp.inner.comp, &mut h.wire.inner.comp);
+    let identity = || policy_host::Identity {
+        service: "comp-testkit".into(),
+        version: "test".into(),
+        backend: "nested",
+        engine: "testkit",
+        instance: "test".into(),
+        binding_profile: "nested",
+        port: PortSnapshot {
+            level: "ready",
+            event_seq: 0,
+            lost_count: 0,
+            queue_depth: 0,
+            reply_timeouts: 0,
+            publish_timeouts: 0,
+            slug_collisions: 0,
+            broker: "testkit",
+        },
+    };
+    let mut edges = policy_host::edges::Edges::new();
+    edges.watch(&lp, identity(), true);
+    edges.pass(&mut lp, identity);
+    let changes = |events: Vec<ObservationRecord>| {
+        events
+            .into_iter()
+            .filter_map(|event| match event {
+                ObservationRecord::PropsChanged { path, old, new, .. }
+                    if path.ends_with(".transient_for") =>
+                {
+                    Some((path, (old, new)))
+                }
+                _ => None,
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let expect_changes = |events, old: PropValue, new: PropValue| {
+        let changed = changes(events);
+        assert_eq!(changed.len(), 2);
+        for tree in ["surfaces", "windows"] {
+            assert_eq!(
+                changed[&format!("{tree}.s{child_id}.transient_for")],
+                (old.clone(), new.clone())
+            );
+        }
+    };
+    let assert_rows = |lp: &Loop, expected: Value| {
+        let snapshot = policy_host::project(lp, identity(), &ReadScopes::All);
+        let (rc, body) = dispatch_read(&snapshot, "comp.windows.list", &json!({}));
+        assert_eq!(rc, 0, "{body}");
+        let list: Value = serde_json::from_str(&body).unwrap();
+        let row = list["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == child_id)
+            .unwrap();
+        assert_eq!(row.get("transient_for"), Some(&expected));
+        for tree in ["surfaces", "windows"] {
+            let path = format!("{tree}.s{child_id}.transient_for");
+            let args = json!({"path": path});
+            let (rc, body) = dispatch_read(&snapshot, "comp.props.get", &args);
+            assert_eq!(rc, 0, "{body}");
+            assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), expected);
+            assert_eq!(dispatch_read(&snapshot, "comp.props.describe", &args).0, 0);
+        }
+        let surface = &snapshot.surfaces[&format!("s{child_id}")];
+        assert_eq!(surface.parent, None);
+    };
+    lp.inner.comp.apply(SurfaceEvent::TransientFor {
+        handle: child_handle.clone(),
+        owner: Some(parent_handle.clone()),
+    });
+    assert_rows(&lp, json!(parent_id));
+    expect_changes(
+        edges.pass(&mut lp, identity),
+        PropValue::Null(()),
+        PropValue::U64(parent_id),
+    );
+    assert!(changes(edges.pass(&mut lp, identity)).is_empty());
+
+    // The parent can cease to have a row before the child drops the link.
+    lp.inner.comp.apply(SurfaceEvent::Dormant(parent_handle.clone()));
+    let child = lp.inner.comp.registry.id_for_handle(&child_handle).unwrap();
+    assert_eq!(
+        lp.inner.comp.registry.get(child).unwrap().transient_for(),
+        Some(&parent_handle)
+    );
+    assert_rows(&lp, Value::Null);
+    expect_changes(
+        edges.pass(&mut lp, identity),
+        PropValue::U64(parent_id),
+        PropValue::Null(()),
+    );
+    assert!(changes(edges.pass(&mut lp, identity)).is_empty());
 }
 
 #[test]

@@ -116,7 +116,9 @@ impl Window {
             })
             .map_err(|e| format!("{e:?}"))?;
         let mut request = open.open.request.body().map_err(|e| e.message)?;
-        request.as_object_mut().unwrap().remove("parent_window");
+        if let Some(body) = request.as_object_mut() {
+            body.remove("parent_window");
+        }
         let sequence = worker
             .event(
                 "chooser.open".into(),
