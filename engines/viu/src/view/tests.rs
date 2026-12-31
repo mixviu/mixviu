@@ -1165,24 +1165,22 @@ fn the_volume_popup_and_prefs_lay_out_the_shared_scene_alike() {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400., 800.))),
             ..Default::default()
         };
-        let mut boxes = None;
+        let mut boxes = BTreeMap::new();
+        let mut shapes = Vec::new();
         for _ in 0..2 {
-            let output = ctx.run_ui(input.clone(), |ui| {
-                boxes = Some(if app {
+            let mut output = ctx.run_ui(input.clone(), |ui| {
+                boxes = if app {
                     prefs.show(ui);
                     prefs.geometry.clone()
                 } else {
                     popup.show(ui, &mut Vec::new());
                     popup.layout.nodes.clone()
-                });
+                };
             });
-            if hosts.len() == usize::from(app) {
-                hosts.push((boxes.take().unwrap(), output.shapes.clone()));
-            } else {
-                hosts[usize::from(app)] = (boxes.take().unwrap(), output.shapes.clone());
-            }
+            shapes = std::mem::take(&mut output.shapes);
             output.drop_without_applying_deltas();
         }
+        hosts.push((boxes, shapes));
     }
     for stem in ["vo", "vi", "vs"] {
         let id = format!("{stem}_mute");

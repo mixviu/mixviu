@@ -233,14 +233,61 @@ pub enum Activation {
     Click,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct PrimaryPress {
     pass: u64,
-    owner: Option<egui::Id>,
+    downs: Arc<[egui::Id]>,
     held_owner: Option<Option<egui::Id>>,
+    held_started_here: bool,
     released_owner: Option<Option<egui::Id>>,
-    early: Option<egui::Id>,
+    released_started_here: bool,
+    held_early: Option<egui::Id>,
     released_early: Option<egui::Id>,
+}
+
+impl PrimaryPress {
+    fn begin(ctx: &egui::Context, pass: u64, previous: Option<Self>) -> Self {
+        let edges = ctx.input(|i| {
+            i.events
+                .iter()
+                .filter_map(|event| match event {
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        ..
+                    } => Some(pressed.then_some(*pos)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        });
+        let mut press = Self {
+            pass,
+            downs: Arc::default(),
+            held_owner: previous.as_ref().and_then(|press| press.held_owner),
+            held_started_here: false,
+            released_owner: None,
+            released_started_here: false,
+            held_early: previous.and_then(|press| press.held_early),
+            released_early: None,
+        };
+        let mut downs = Vec::new();
+        for edge in edges {
+            if let Some(pos) = edge {
+                let owner = press_owner(ctx, pos);
+                downs.extend(owner);
+                press.held_owner = Some(owner);
+                press.held_started_here = true;
+                press.held_early = None;
+            } else {
+                press.released_owner = press.held_owner.take();
+                press.released_started_here = std::mem::take(&mut press.held_started_here);
+                press.released_early = press.held_early.take();
+            }
+        }
+        press.downs = downs.into();
+        press
+    }
 }
 
 fn press_owner(ctx: &egui::Context, position: egui::Pos2) -> Option<egui::Id> {
@@ -322,57 +369,34 @@ impl SceneButton {
     pub fn activations(&self, response: &Response) -> impl Iterator<Item = Activation> + use<> {
         use egui::PointerButton::Primary;
         let ctx = &response.ctx;
-        let (down, up, held) = ctx.input(|i| {
-            (
-                i.pointer.primary_pressed(),
-                i.pointer.button_released(Primary),
-                i.pointer.primary_down(),
-            )
-        });
-        let mut early = false;
+        let edge = ctx.input(|i| i.pointer.primary_pressed() || i.pointer.button_released(Primary));
         let mut suppress = false;
+        let mut early = 0;
         let enabled = response.enabled() && self.enabled;
-        if down || up {
+        if edge {
             let key = crate::window_id(ctx.viewport_id(), "scene-button-primary");
             let pass = ctx.cumulative_pass_nr();
             let mut press = ctx.data(|d| d.get_temp::<PrimaryPress>(key));
-            if press.is_none_or(|press| press.pass != pass) {
-                let owner = down
-                    .then(|| {
-                        ctx.input(|i| {
-                            i.events.iter().rev().find_map(|event| match event {
-                                egui::Event::PointerButton { pos, button: Primary, pressed: true, .. } => Some(*pos),
-                                _ => None,
-                            })
-                        })
-                    })
-                    .flatten()
-                    .and_then(|pos| press_owner(ctx, pos));
-                let previous_early = press.and_then(|press| press.early);
-                let previous_owner = press.and_then(|press| press.held_owner);
-                press = Some(PrimaryPress {
-                    pass,
-                    owner,
-                    held_owner: held.then_some(owner),
-                    released_owner: if down && !held { Some(owner) } else { previous_owner },
-                    early: None,
-                    released_early: if up { previous_early } else { None },
-                });
+            if press.as_ref().is_none_or(|press| press.pass != pass) {
+                press = Some(PrimaryPress::begin(ctx, pass, press));
             }
             let mut press = press.unwrap();
-            early = enabled && self.activate_on_press && press.owner == Some(response.id);
-            if early && held {
-                press.early = Some(response.id);
+            if enabled && self.activate_on_press {
+                early = press.downs.iter().filter(|id| **id == response.id).count();
+                if press.held_started_here && press.held_owner == Some(Some(response.id)) {
+                    press.held_early = Some(response.id);
+                }
             }
-            suppress = early
-                || press.released_early == Some(response.id)
-                || press.released_owner.is_some_and(|owner| owner != Some(response.id));
+            suppress = press.released_early == Some(response.id)
+                || press.released_owner.is_some_and(|owner| {
+                    owner != Some(response.id)
+                        || (press.released_started_here && self.activate_on_press)
+                });
             ctx.data_mut(|d| d.insert_temp(key, press));
         }
-        if !enabled {
-            return [None, None].into_iter().flatten();
-        }
-        let click = if suppress && response.clicked_by(Primary) {
+        let click = if !enabled {
+            false
+        } else if suppress && response.clicked_by(Primary) {
             let focused = response.has_focus();
             ctx.input(|i| {
                 (focused && (i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space)))
@@ -381,12 +405,7 @@ impl SceneButton {
         } else {
             response.clicked()
         };
-        [
-            early.then_some(Activation::PointerPress),
-            click.then_some(Activation::Click),
-        ]
-        .into_iter()
-        .flatten()
+        std::iter::repeat_n(Activation::PointerPress, early).chain(click.then_some(Activation::Click))
     }
 
     pub fn label(&self) -> &str {
@@ -402,8 +421,9 @@ impl SceneButton {
         }
     }
 
-    /// The host supplies its atlas-aware galley cache. A flex constraint is
-    /// the full box, so release padding before breaking a long label.
+    /// Both hosts shape with egui's proportional fonts and placeholder ink.
+    /// The panel supplies its retained galley cache for that atlas. The
+    /// constraint is the full box, so release padding before breaking a label.
     pub fn measure(
         &self,
         ctx: &egui::Context,
@@ -421,7 +441,9 @@ impl SceneButton {
             && Arc::ptr_eq(&cached.style, &style)
             && Arc::ptr_eq(&cached.atlas, &atlas)
             && (cached.width == width
-                || (cached.width.is_infinite() && self.width.is_none() && cached.layout.size.x <= width))
+                || (cached.width.is_infinite()
+                    && self.width.is_none()
+                    && cached.layout.size.x <= width))
         {
             return cached.layout.clone();
         }
@@ -455,13 +477,11 @@ impl SceneButton {
             (2.0 * geometry.padding(sizes), geometry.height)
         };
         let side = icon.map_or(0.0, |(_, side)| side);
-        let height = self.height.unwrap_or(natural);
-        let height = if self.height.is_some() && style.scale <= 1.0
-            && label.as_ref().is_none_or(|g| g.rows.len() <= 1)
-        {
-            height.max(side)
+        let height = self.height.unwrap_or(natural).max(ink.y).max(side);
+        let height = if self.height.is_some() && (style.scale <= 1.0 || label.is_none()) {
+            height
         } else {
-            design::geometry::even_min(height.max(ink.y).max(side))
+            design::geometry::even_min(height)
         };
         let natural_width = if label.is_none() && icon.is_some() {
             design::geometry::even_min(natural.max(side))
@@ -469,9 +489,19 @@ impl SceneButton {
             (ink.x + padding + room).ceil()
         };
         let content_width = ink.x + if label.is_some() { room } else { side };
-        let size = vec2(self.width.unwrap_or(natural_width).min(width).max(content_width), height);
+        let size = vec2(
+            self.width.unwrap_or(natural_width).min(width).max(content_width),
+            height,
+        );
         let layout = ButtonLayout { size, label, icon };
-        *self.measured.lock().unwrap() = Some(Measurement { pass, width, scale, style, atlas, layout: layout.clone() });
+        *self.measured.lock().unwrap() = Some(Measurement {
+            pass,
+            width,
+            scale,
+            style,
+            atlas,
+            layout: layout.clone(),
+        });
         layout
     }
 
@@ -1288,6 +1318,7 @@ mod tests {
     #[test]
     fn scene_button_uses_the_press_target_and_preserves_the_down_mode() {
         use egui::{Event, PointerButton, RawInput, TouchDeviceId, TouchId, TouchPhase};
+        let mut failures = Vec::new();
         for (down_mode, up_mode, starts_inside, moves, touch) in [
             (true, true, true, true, false),
             (true, true, false, true, false),
@@ -1331,15 +1362,44 @@ mod tests {
                 }
             }
             let expected = (starts_inside && down_mode).then_some(Activation::PointerPress);
-            assert_eq!(frame(down, down_mode).1, expected.into_iter().collect::<Vec<_>>());
+            let down = frame(down, down_mode).1;
+            let down_matches = down.iter().copied().eq(expected);
             let pos = if moves { moved } else { origin };
             let mut up = vec![pointer(pos, false)];
             if touch {
                 up.extend([contact(pos, TouchPhase::End), Event::PointerGone]);
             }
             let expected = (starts_inside && !down_mode && !moves).then_some(Activation::Click);
-            assert_eq!(frame(up, up_mode).1, expected.into_iter().collect::<Vec<_>>());
+            let up = frame(up, up_mode).1;
+            if !down_matches || !up.iter().copied().eq(expected) {
+                failures.push(format!(
+                    "mode {down_mode}->{up_mode}, inside {starts_inside}, moved {moves}, touch {touch}: {down:?} then {up:?}"
+                ));
+            }
         }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn scene_button_handles_two_complete_presses_in_one_frame() {
+        let ctx = styled(design::DesignContext::default());
+        let ports = serde_json::json!({"label":"Apply","activate_on_press":true});
+        let button = SceneButton::parse(|key| ports.get(key));
+        let frame = |events| {
+            let mut result = None;
+            ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                let response = button.inline(ui, button.inline_layout(ui, 100.));
+                let mut activations = Vec::new();
+                activations.extend(button.activations(&response));
+                result = Some((response.rect.center(), activations));
+            }).drop_without_applying_deltas();
+            result.unwrap()
+        };
+        let pos = frame(vec![]).0;
+        let events = [true, false, true, false].map(|pressed| egui::Event::PointerButton {
+            pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default(),
+        });
+        assert_eq!(frame(events.to_vec()).1, [Activation::PointerPress; 2]);
     }
 
     #[test]
@@ -1384,6 +1444,28 @@ mod tests {
             assert!(second.label.unwrap().size().y > first.label.unwrap().size().y);
         })
         .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn scene_button_measurement_belongs_to_the_font_atlas() {
+        let plain = egui::Context::default();
+        let mono = egui::Context::default();
+        let mut fonts = egui::FontDefinitions::default();
+        let monospace = fonts.families[&egui::FontFamily::Monospace].clone();
+        fonts.families.insert(egui::FontFamily::Proportional, monospace);
+        mono.set_fonts(fonts);
+        let ports = serde_json::json!({"label":"iiii WWWW"});
+        let button = SceneButton::parse(|key| ports.get(key));
+        let mut first = Vec2::ZERO;
+        plain.run_ui(Default::default(), |ui| {
+            first = button.inline_layout(ui, 200.).size;
+        }).drop_without_applying_deltas();
+        mono.run_ui(Default::default(), |ui| {
+            let measured = button.inline_layout(ui, 200.).size;
+            let fresh = SceneButton::parse(|key| ports.get(key)).inline_layout(ui, 200.).size;
+            assert_eq!(measured, fresh);
+            assert_ne!(measured, first);
+        }).drop_without_applying_deltas();
     }
 
     #[test]
