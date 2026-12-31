@@ -1357,6 +1357,9 @@ impl SceneView {
         let assignment = self.stretch_heights.get(id).copied();
         let mut capture = (self.collect_widget_parts && route.is_none())
             .then(|| crate::widget_rects::Capture::start(ui));
+        if node.family == "row" && let Some(c) = &mut capture {
+            c.row_children(children(node));
+        }
         let mut accessibility_id = None;
         let mut response = ui
             .push_id(&key, |ui| {
@@ -2161,7 +2164,16 @@ impl SceneView {
  } else { ui.horizontal(|ui| draw(ui)); }
                                 } else if node.ports.get("scroll")==Some(&Value::Bool(true)) {
                                     let scroll=egui::ScrollArea::vertical().id_salt(&key).min_scrolled_height(0.0).max_height(flex_height.unwrap_or_else(||ui.available_height()));
-                                    let shown=toolkit::pane_scroll::show(ui,scroll,|ui| { ui.vertical(|ui| draw(ui)); });
+                                    let mut after_content = None;
+                                    let shown=toolkit::pane_scroll::show(ui,scroll,|ui| {
+                                        ui.vertical(|ui| draw(ui));
+                                        if capture.is_some() {
+                                            after_content = Some(ui.ctx().graphics_mut(|g| g.entry(ui.layer_id()).next_idx().0));
+                                        }
+                                    });
+                                    if let (Some(c), Some(after_content)) = (&mut capture, after_content) {
+                                        c.scroll(ui, shown.inner_rect, shown.state.clamped_offset().y, after_content, children(node));
+                                    }
                                     #[cfg(test)]
                                     self.scroll_layouts.push((key.clone(),shown.inner_rect,shown.content_size,shown.state.clamped_offset().y));
                                     if flex_height.is_none() {

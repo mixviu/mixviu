@@ -45,7 +45,13 @@ impl Lengths {
             ("collapsed_dock", style.control + 2.0 * style.space_md),
             ("status_height", style.pane_footer),
             ("options_height", style.pane_header),
-            ("tools_width", style.tool_bar),
+            (
+                "tools_width",
+                style.tool_bar
+                    + style
+                        .scroll_allocated
+                        .max(style.scroll_width_hot + style.scroll_margin + style.scroll_outer_margin),
+            ),
             ("bar_inset", style.space_md),
             // The toast starts at a whole logical surface coordinate. Use
             // that same rounding for the header above the Notes card so its

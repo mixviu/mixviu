@@ -83,6 +83,8 @@ pub(crate) struct Parts {
     rows: usize,
     gap_size: Option<&'static str>,
     bar_layout: Option<&'static str>,
+    row_children: Vec<String>,
+    scroll: Option<(Rect, f32, Vec<String>)>,
     pub zoom: f32,
 }
 
@@ -118,6 +120,12 @@ impl Parts {
         }
         if let Some(layout) = self.bar_layout {
             value["bar_layout"] = json!(layout);
+        }
+        if !self.row_children.is_empty() {
+            value["row_children"] = json!(self.row_children);
+        }
+        if let Some((viewport, offset, children)) = &self.scroll {
+            value["scroll"] = json!({"viewport":rect(*viewport),"offset_y":offset*z,"children":children});
         }
         if count == 0 {
             return;
@@ -205,6 +213,36 @@ pub(crate) struct Capture {
 }
 
 impl Capture {
+    pub fn row_children<'a>(&mut self, children: impl Iterator<Item = &'a str>) {
+        self.parts.row_children = children.take(PART_LIMIT).map(str::to_owned).collect();
+    }
+
+    pub fn scroll<'a>(
+        &mut self,
+        ui: &Ui,
+        viewport: Rect,
+        offset: f32,
+        after_content: usize,
+        children: impl Iterator<Item = &'a str>,
+    ) {
+        self.parts.scroll = Some((
+            viewport,
+            offset,
+            children.take(PART_LIMIT).map(str::to_owned).collect(),
+        ));
+        let mut paint = Paint::default();
+        ui.ctx().graphics(|g| {
+            if let Some(list) = g.get(ui.layer_id()) {
+                for shape in list.all_entries().skip(after_content) {
+                    paint.read(&shape.shape, shape.clip_rect);
+                }
+            }
+        });
+        if let Some(bar) = paint.bars.into_iter().reduce(Rect::union) {
+            self.add("scrollbar", bar, None);
+        }
+    }
+
     pub fn start(ui: &Ui) -> Self {
         Self {
             start: ui
@@ -480,7 +518,9 @@ impl Capture {
             self.parts.gap_size = Some("space_md");
         }
         for mut p in std::mem::take(items) {
-            if !p.rect.intersect(clip).is_positive() {
+            // A rail reports even the slots wholly outside its viewport, so
+            // consumers can distinguish clipping from a missing command.
+            if !p.rect.intersect(clip).is_positive() && self.parts.bar_layout != Some("vertical") {
                 continue;
             }
             if p.row {
