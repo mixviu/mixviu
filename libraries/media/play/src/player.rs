@@ -395,6 +395,7 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
             .eof
             .filter(|&end| position >= end && self.video.pending.is_none())
         {
+            self.stalled = false;
             self.freeze(now)?;
             self.clock.place(now, end, false);
             self.publish_position(now);
@@ -728,6 +729,9 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
         &mut self.pictures
     }
 
+    /// Whether the next tick has work that should not wait. The caller ticks
+    /// either way, every 2 ms when this is false; that is soon enough for a
+    /// picture that waits for a free slot, and leaves the core idle.
     pub fn busy(&self) -> bool {
         !self.fault
             && (self.roll.is_some() || self.forward > 0 || self.held.is_none() || self.stalled)
