@@ -373,6 +373,50 @@ fn a_step_on_needs_a_picture_and_leaves_the_end_alone() {
 }
 
 #[test]
+fn a_still_picture_of_minutes_does_not_stop_the_sound() {
+    let demo = Demuxer::new(WEBM).unwrap();
+    let key = demo.packets()[0].data;
+    let mut writer = Writer::new(
+        Cursor::new(Vec::new()),
+        TrackVideo {
+            width: 64,
+            height: 48,
+            codec_private: demo.tracks[0].codec_private.to_vec(),
+        },
+        Some(Opus {
+            channels: 1,
+            pre_skip: 0,
+            input_sample_rate: 48_000,
+        }),
+    )
+    .unwrap();
+    writer.packet(1, 0, 40, true, key).unwrap();
+    for at in (0..120_000).step_by(20) {
+        writer.packet(2, at, 20, true, SILENCE).unwrap();
+    }
+    writer.packet(1, 120_000, 40, true, key).unwrap();
+    let mut player = player(writer.finish().unwrap().into_inner(), true);
+    player.play(0).unwrap();
+    for ms in (0..3_000).step_by(100) {
+        player.sound.reading = SoundReading {
+            epoch: player.sound.reading.epoch,
+            frames: ms * 48,
+            monotonic_ns: (ms + 1) * MS,
+            valid: true,
+        };
+        tick(&mut player, ms + 1);
+    }
+    assert!(player.sound.playing);
+    assert!(!player.pictures.events.iter().any(|event| matches!(
+        event,
+        Event::State {
+            reason: Some(PauseReason::Stall),
+            ..
+        }
+    )));
+}
+
+#[test]
 fn auto_seek_beyond_budget_lands_on_cue() {
     let mut player = player(clip(false), false);
     player.seek(0, 60 * MS, SeekMode::Auto, 3).unwrap();

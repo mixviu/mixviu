@@ -729,6 +729,7 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
     }
 
     pub fn busy(&self) -> bool {
-        !self.fault && (self.roll.is_some() || self.forward > 0 || self.held.is_none())
+        !self.fault
+            && (self.roll.is_some() || self.forward > 0 || self.held.is_none() || self.stalled)
     }
 }
