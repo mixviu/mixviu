@@ -11,8 +11,8 @@ fn check($ok, $label)
   print("PASS " .. $label)
 end
 
-fn request($target, $command, $body = {})
-  send $target $command body=json_encode($body) timeout=2
+fn request($target, $command, $body = {}, $wait = 2)
+  send $target $command body=json_encode($body) timeout=$wait
   $v = $result
   if type($v) == "string" then
     try $v = json_parse($v) catch $m end
