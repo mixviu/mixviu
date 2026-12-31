@@ -172,6 +172,7 @@ pub enum Connector {
 
 /// Parse a raw command line into a Pipeline.
 pub fn parse_pipeline(line: &str, vars: &dyn ShellVarResolver) -> Result<Pipeline, String> {
+    refuse_bash_heredoc(line)?;
     let trimmed = line.trim();
     let (line, background) = if let Some(stripped) = trimmed.strip_suffix('&') {
         (stripped.trim(), true)
@@ -233,6 +234,9 @@ pub fn parse_command_list(
     // callers passing `NoVars`, or single-shot uses — execution paths with a
     // live resolver must use `split_command_list` + `execute_command_list_outcome`
     // so a `$(...)` in a short-circuited branch never runs.
+    // Before the split: quotes, a bash assignment or a blank line in the text
+    // of a heredoc must not fail first.
+    refuse_bash_heredoc(line)?;
     let items = split_command_list(line)?;
     if let Some(refusal) = items
         .iter()
@@ -579,6 +583,45 @@ fn bare_dollar_question(piece: &str) -> Option<usize> {
         }
     }
     None
+}
+
+/// Refuse a bash heredoc (`cat <<EOF`) or here-string (`cat <<< text`) on a
+/// shell line. Read as redirects they name a missing file, and each line of
+/// the text then runs as a command of its own. The scan stops at the opener,
+/// so nothing in the text can fail first. A `$(...)` span is skipped: its text
+/// belongs to the command inside.
+pub fn refuse_bash_heredoc(source: &str) -> Result<(), String> {
+    let bytes = source.as_bytes();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' if !in_single => i += 1,
+            b'\'' if !in_double => in_single = !in_single,
+            b'"' if !in_single => in_double = !in_double,
+            b'$' if !in_single && bytes.get(i + 1) == Some(&b'(') => {
+                i = cmdsubst_span_end(bytes, i + 2);
+                continue;
+            }
+            b'<' if !in_single && !in_double && bytes.get(i + 1) == Some(&b'<') => {
+                let (operator, name) = if bytes.get(i + 2) == Some(&b'<') {
+                    ("<<<", "here-string")
+                } else {
+                    ("<<", "heredoc")
+                };
+                return Err(format!(
+                    "{}`{operator}` after a program is a bash {name}, not Mix — give the program \
+                     its input with `run_argv([\"PROGRAM\"], {{stdin: TEXT}})`, or write a file \
+                     with `write_file(\"PATH\", TEXT)`. The whole command list was refused.",
+                    line_prefix(Some(source), &source[i..i + 2])
+                ));
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    Ok(())
 }
 
 /// B3 (TODO-mix 2026-09-24) + 09-29 #1: the whole-list refusal, run on the
@@ -2676,6 +2719,35 @@ mod refusal_tests {
             "line 2: `if` is bash, not Mix — write `if EXPR then … end`. \
              The whole command list was refused; write the Mix form instead."
         );
+    }
+
+    #[test]
+    fn only_an_unquoted_heredoc_opener_is_refused() {
+        for source in [
+            "cat <<EOF",
+            "cat << EOF",
+            "cat <<-'EOF'\n\tit's\n\tEOF",
+            "true && cat <<EOF",
+            "echo \"a\" <<EOF",
+            "echo $(date) <<EOF",
+        ] {
+            let err = refuse_bash_heredoc(source).unwrap_err();
+            assert!(err.contains("`<<` after a program"), "{source}: {err}");
+            assert!(parse_pipeline(source, &NoVars).is_err(), "{source}");
+        }
+        let err = refuse_bash_heredoc("true\ncat <<< hello").unwrap_err();
+        assert!(err.starts_with("line 2: `<<<` after a program"), "{err}");
+        for source in [
+            "cat < file",
+            "echo '<<EOF'",
+            "echo \"<<EOF\"",
+            "echo \\<\\<EOF",
+            "echo $((1<<2))",
+            "echo $(cat <<EOF\nhi\nEOF\n)",
+            "echo \"$(cat <<'EOF'\nsay \"hi\" <<x\nEOF\n)\"",
+        ] {
+            assert_eq!(refuse_bash_heredoc(source), Ok(()), "{source}");
+        }
     }
 
     #[test]
