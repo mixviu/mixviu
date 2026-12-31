@@ -325,37 +325,29 @@ fn create_shm_file() -> io::Result<File> {
     Err(io::Error::last_os_error())
 }
 
+/// More than a window can leave unread; only a broken helper gets there.
+const MAX_QUEUED_EVENTS: usize = 256;
+
 fn read_bounded_line(
     reader: &mut impl BufRead,
     limit: usize,
 ) -> io::Result<Option<Result<Vec<u8>, &'static str>>> {
     let mut line = Vec::new();
-    let mut overlong = false;
     loop {
         let bytes = reader.fill_buf()?;
         if bytes.is_empty() {
-            if line.is_empty() && !overlong {
-                return Ok(None);
-            }
-            return Ok(Some(if overlong {
-                Err("video helper sent an overlong line")
-            } else {
-                Ok(line)
-            }));
+            return Ok((!line.is_empty()).then_some(Ok(line)));
         }
         let newline = bytes.iter().position(|&b| b == b'\n');
         let take = newline.map_or(bytes.len(), |index| index + 1);
-        overlong |= line.len() + take > limit;
-        if !overlong {
-            line.extend_from_slice(&bytes[..take]);
+        if line.len() + take > limit {
+            // Say so at once: the rest of the line may never come.
+            return Ok(Some(Err("video helper sent an overlong line")));
         }
+        line.extend_from_slice(&bytes[..take]);
         reader.consume(take);
         if newline.is_some() {
-            return Ok(Some(if overlong {
-                Err("video helper sent an overlong line")
-            } else {
-                Ok(line)
-            }));
+            return Ok(Some(Ok(line)));
         }
     }
 }
@@ -399,6 +391,10 @@ struct SessionState {
 
 impl SessionState {
     fn current_position_ms(&self) -> u64 {
+        if self.phase == Phase::Error {
+            // The helper may have died with its clock still running.
+            return self.last_position_ms;
+        }
         let pos = self
             .reader
             .as_ref()
@@ -423,6 +419,9 @@ impl SessionState {
     }
 
     fn push_event(&mut self, id: &str, action: &str, value: Value) {
+        if self.events.len() >= MAX_QUEUED_EVENTS {
+            self.events.pop_front();
+        }
         self.events.push_back(crate::widgets::Intent {
             id: id.into(),
             action: action.into(),
@@ -733,7 +732,7 @@ impl Session {
             Rubbish(String),
             Eof,
         }
-        let (out_tx, out_rx) = mpsc::channel::<ReadMsg>();
+        let (out_tx, out_rx) = mpsc::sync_channel::<ReadMsg>(MAX_QUEUED_EVENTS);
         let reader_thread = thread::Builder::new()
             .name("viu-video-out".into())
             .spawn(move || {
@@ -797,7 +796,12 @@ impl Session {
             } else {
                 Duration::from_millis(50)
             };
-            match out_rx.recv_timeout(wait) {
+            let message = out_rx.recv_timeout(wait);
+            if self.stopped.load(Ordering::Acquire) {
+                // Nothing a stopped player still says may reach the others.
+                break;
+            }
+            match message {
                 Ok(ReadMsg::Event(event)) => {
                     match event {
                         Event::Ready {
@@ -835,6 +839,18 @@ impl Session {
                                         "Video dimensions {width} x {height} exceed the {MAX_SLOT_WIDTH} x {MAX_SLOT_HEIGHT} limit"
                                     ),
                                     scale_hint(&self.source),
+                                );
+                                break;
+                            }
+                            if ready {
+                                let mut s = self.state.lock().unwrap();
+                                let pos = s.current_position_ms();
+                                s.record_error_once(
+                                    &self.control_id,
+                                    pos,
+                                    "Video helper said it was ready twice".into(),
+                                    "Reinstall viu and av-play from the same release, or play again"
+                                        .into(),
                                 );
                                 break;
                             }
@@ -972,14 +988,26 @@ impl Session {
                             s.phase = next;
                             if next == Phase::Paused {
                                 s.last_pause_reason = reason;
-                                if reason != Some(PauseReason::Hidden) {
+                                if matches!(reason, Some(PauseReason::User | PauseReason::Other)) {
                                     s.auto_paused_hidden = false;
+                                }
+                                if s.auto_paused_hidden && !s.hidden {
+                                    // Shown again before this pause was answered.
+                                    s.auto_paused_hidden = false;
+                                    s.send_command(Command::Play);
                                 }
                             } else {
                                 s.last_pause_reason = None;
                                 if next == Phase::Playing {
-                                    s.auto_paused_hidden = false;
+                                    // It can start after the window was hidden: at the
+                                    // end of a seek, or when play and hide cross.
+                                    s.auto_paused_hidden = s.hidden;
                                     s.want_play = false;
+                                    if s.hidden {
+                                        s.send_command(Command::Pause {
+                                            reason: PauseReason::Hidden,
+                                        });
+                                    }
                                 }
                             }
                             if changed {
@@ -1116,6 +1144,8 @@ impl Session {
         // Shutdown helper cleanly and reap child off the paint thread.
         self.state.lock().unwrap().cmd_tx.take();
         drop(cmd_tx);
+        // Frees the reader thread if the queue is full.
+        drop(out_rx);
         let exit_status = reap_child(child);
         if let Some(t) = writer_thread {
             let _ = t.join();
@@ -1331,12 +1361,10 @@ impl Videos {
     }
 
     pub fn set_hidden(&self, hidden: bool) {
-        let inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap();
         if inner.hidden == hidden {
             return;
         }
-        drop(inner);
-        let mut inner = self.inner.lock().unwrap();
         inner.hidden = hidden;
         let Some(active) = inner.active.as_ref() else {
             return;
@@ -1540,6 +1568,10 @@ impl Videos {
                     active.source = source.to_owned();
                     active.token = token;
                     active.scrub_ms = None;
+                    // First, so that its last words cannot pause the new one.
+                    if let Some(old) = &old_session_to_stop {
+                        old.stop();
+                    }
                     if !source.is_empty() {
                         let repaint = Some((ctx.clone(), ctx.viewport_id()));
                         active.session = Some(Session::start(
@@ -1930,6 +1962,9 @@ impl Videos {
                     })
                     .unwrap_or((None, None));
                 let old = active.session.take();
+                if let Some(old) = &old {
+                    old.stop();
+                }
                 let new_session = Session::start(
                     id.to_owned(),
                     PathBuf::from(&active.source),
@@ -1949,16 +1984,26 @@ impl Videos {
                 (active.session.clone().unwrap(), None)
             }
         };
-        if let Some(old) = retry_info {
-            old.stop();
+        if retry_info.is_some() {
             return Ok(json!({"ok": true}));
         }
-        pause_other_sessions(session.session_id);
+        if !session.state.lock().unwrap().hidden {
+            pause_other_sessions(session.session_id);
+        }
         let mut s = session.state.lock().unwrap();
         s.auto_paused_hidden = false;
         if !s.ready {
             s.want_play = true;
             return Ok(json!({"ok": true}));
+        }
+        if s.hidden {
+            // A hidden window does not play; it starts when it shows.
+            if s.phase == Phase::Ready {
+                s.want_play = true;
+            } else {
+                s.auto_paused_hidden = true;
+            }
+            return Ok(json!({"ok": true, "starts_when_shown": true}));
         }
         if !s.send_command(Command::Play) {
             return Err("video helper is no longer running; call play again to retry".into());
@@ -2381,6 +2426,9 @@ pub mod test_stub {
         command_log: Option<String>,
         #[serde(default)]
         retry_marker: Option<String>,
+        /// How long a pause and a seek take to answer.
+        #[serde(default)]
+        slow_ms: u64,
         #[serde(default)]
         sound_status: Option<SoundStatus>,
         #[serde(default)]
@@ -2463,6 +2511,7 @@ pub mod test_stub {
             pid_file: None,
             command_log: None,
             retry_marker: None,
+            slow_ms: 0,
             sound_status: None,
             sound_message: None,
             end_on_play: false,
@@ -2691,6 +2740,7 @@ pub mod test_stub {
                             }
                         }
                         Command::Pause { reason } => {
+                            thread::sleep(Duration::from_millis(script.slow_ms));
                             playing = false;
                             writer.set_position(Position {
                                 position_ns: position_ms * 1_000_000,
@@ -2722,6 +2772,7 @@ pub mod test_stub {
                             }
                             position_ms = ms;
                             let exact = mode != media_play_wire::SeekMode::Keyframe;
+                            thread::sleep(Duration::from_millis(script.slow_ms));
                             writer.set_position(Position {
                                 position_ns: position_ms * 1_000_000,
                                 monotonic_ns: super::monotonic_now_ns(),
@@ -2783,5 +2834,23 @@ pub mod test_stub {
                 Ok(None) | Err(_) => std::process::exit(0),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod line_tests {
+    use super::*;
+
+    #[test]
+    fn a_line_without_an_end_is_refused_at_the_limit() {
+        let mut endless = BufReader::new(io::repeat(b'x'));
+        assert!(matches!(
+            read_bounded_line(&mut endless, 100_000),
+            Ok(Some(Err(_)))
+        ));
+        let mut two = io::Cursor::new(b"ab\ncd".to_vec());
+        assert_eq!(read_bounded_line(&mut two, 3).unwrap(), Some(Ok(b"ab\n".to_vec())));
+        assert_eq!(read_bounded_line(&mut two, 3).unwrap(), Some(Ok(b"cd".to_vec())));
+        assert_eq!(read_bounded_line(&mut two, 3).unwrap(), None);
     }
 }
