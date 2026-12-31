@@ -4427,7 +4427,7 @@ mod scene_button_tests {
 }
 
 fn has_button(node: &Node, nodes: &BTreeMap<String, Node>, depth: usize) -> bool {
-    depth < 128 && node.ports.get("hidden") != Some(&Value::Bool(true))
+    depth < 128
         && (node.family == "button"
             || children(node)
                 .filter_map(|child| nodes.get(child))
