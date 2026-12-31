@@ -126,7 +126,7 @@ pub fn show<T: AsRef<str>>(
             ui.ctx()
                 .read_response(button)
                 .map_or(ui.visuals().widgets.inactive, |r| {
-                    *ui.style().control_small(&r)
+                    *ui.style().interact(&r)
                 })
         };
         let icon = egui::Atom::paint(

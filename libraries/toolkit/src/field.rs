@@ -690,7 +690,7 @@ impl TextField<'_> {
                 let target = Rect::from_center_size(centre, egui::Vec2::splat(clear_height));
                 let label = self.clear_label.as_deref().unwrap_or("Clear search");
                 let clear = ui
-                    .control_small(target, response.id.with("clear"), Sense::click())
+                    .interact(target, response.id.with("clear"), Sense::click())
                     .with_tooltip(label);
                 clear.widget_info(|| {
                     WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label)
