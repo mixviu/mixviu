@@ -62,7 +62,7 @@ check(not $nonlist_out.ok and $nonlist_out.value.error_code == "notify_invalid_r
 $state.notify = $nc.empty(false)
 $c = {armed_tasks: [], invalidated: 0, waits: [], now: 100.25, changes: 0, emits: 0,
   replies: [], clock_starts: 0, ticks: 0, wait_count: 0, sched_hits: 0, loader_calls: 0,
-  set_opens: [], snaps: 0}
+  recover_loaders: 0, set_opens: [], snaps: 0}
 $nc.arm_notification_confirm(fn($name, $body) $c.armed_tasks = push($c.armed_tasks, $name) end)
 check(len($c.armed_tasks) == 0 and not $state.notify.confirming, "below DENSE does not arm")
 $state.notify.run = $nc.DENSE
@@ -152,6 +152,28 @@ catch $msg
 end
 check($emit_failed and not $state.queued, "schedule_refresh clears queued when emit raises")
 
+-- Direct refresh request with nothing queued: two events arriving during the
+-- call coalesce into exactly one follow-up refresh and never lose the last one.
+$c.emits = 0
+$state.queued = false
+$seq_before = $state.sequence
+fn ref_two_events()
+  $r.schedule_refresh($ctx, $ready_fn, $emit_fn)
+  $r.schedule_refresh($ctx, $ready_fn, $emit_fn)
+  return {ok: true, rc: 0, value: {direct: true}}
+end
+$direct_out = $r.handle_refresh($ctx, {headers: {type: "request"}}, fn() = ref_two_events(),
+  $ready_fn, $emit_fn, fn($o) $c.replies = push($c.replies, $o) end)
+check($direct_out.ok and $c.emits == 1 and $state.queued and $state.sequence > $seq_before + 1,
+  "direct refresh with queued==false and two events emits exactly one follow-up")
+-- Quiet direct refresh with nothing queued emits nothing and leaves queued false.
+$c.emits = 0
+$state.queued = false
+$quiet_out = $r.handle_refresh($ctx, {headers: {type: "request"}}, fn() = {ok: true, rc: 0, value: {}},
+  $ready_fn, $emit_fn, fn($o) $c.replies = push($c.replies, $o) end)
+check($quiet_out.ok and $c.emits == 0 and not $state.queued,
+  "quiet direct refresh with queued==false emits nothing and clears queued")
+
 -- 8. start_clock and run_clock.
 $state.clock_armed = false
 $r.start_clock(fn($name, $body) $c.clock_starts = $c.clock_starts + 1 end)
@@ -200,11 +222,17 @@ check($c.loader_calls == 1, "loader called once")
 $gap_reads = {}
 $r.popup_gap_mark($ctx, "noded", {headers: {topic: "noded.props.changed"}})
 $r.popup_gap_mark($ctx, "noded", {headers: {topic: "scenes.changed"}})
-$r.popup_gap_recover($ctx, fn($v) $c.set_opens = push($c.set_opens, $v) end, fn() return true end, fn($x) $c.snaps = $c.snaps + 1; return true end)
-check(len($c.set_opens) == 0 and $c.snaps == 0, "popup_gap_recover avoids double snapshot when loader_registered succeeded")
+$r.popup_gap_recover($ctx, fn($v) $c.set_opens = push($c.set_opens, $v) end,
+  fn() $c.recover_loaders = $c.recover_loaders + 1; return true end,
+  fn($x) $c.snaps = $c.snaps + 1; return true end)
+check($c.recover_loaders == 1 and len($c.set_opens) == 0 and $c.snaps == 0,
+  "popup_gap_recover runs loader once and avoids double snapshot when loader_registered succeeded")
 $r.popup_gap_mark($ctx, "noded", {headers: {topic: "scenes.changed"}})
-$r.popup_gap_recover($ctx, fn($v) $c.set_opens = push($c.set_opens, $v) end, fn() return false end, fn($x) $c.snaps = $c.snaps + 1; return true end)
-check(deep_eq($c.set_opens, [true]) and $c.snaps == 1, "popup-only gap recovers popup snapshot")
+$r.popup_gap_recover($ctx, fn($v) $c.set_opens = push($c.set_opens, $v) end,
+  fn() $c.recover_loaders = $c.recover_loaders + 1; return false end,
+  fn($x) $c.snaps = $c.snaps + 1; return true end)
+check($c.recover_loaders == 1 and deep_eq($c.set_opens, [true]) and $c.snaps == 1,
+  "popup-only gap skips loader and recovers popup snapshot")
 
 -- 10. registered.
 check(deep_eq($r.registered("noded", fn($t, $c, $a) = {ok: true, value: {services: {registered: ["a", "b"]}}}), ["a", "b"]), "registered returns list")

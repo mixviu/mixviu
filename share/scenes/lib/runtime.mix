@@ -57,6 +57,8 @@ fn event_gap($event)
 end
 
 -- Scoped settings.get with wrong_target retargeting inside the default profile.
+-- Accepts wrong_target in either context.reply or the top-level answer, so the
+-- clock path may also retry once with the redirected default-profile binding.
 fn settings_get($binding, $keys, $request = nil)
   $want = {binding: $binding, view: "values", keys: $keys}
   $out = $request == nil ? call("settingsd", "settings.get", $want) : $request("settingsd", "settings.get", $want)
@@ -242,11 +244,12 @@ fn schedule_refresh($ctx, $ready = nil, $emit_refresh = nil)
   end
 end
 
--- One refresh at a time: queued stays set while it runs, so events only
--- bump the sequence; a bump during the run schedules one more refresh at
--- the end so the last request is never lost.
+-- One refresh at a time: claim the queue slot on entry (including direct
+-- refresh requests) so events during the run only bump the sequence; a bump
+-- schedules one follow-up refresh at the end so the last request is never lost.
 fn handle_refresh($ctx, $event, $refresh, $ready = nil, $emit_refresh = nil, $reply = nil)
   global $state
+  $state.queued = true
   $start = $state.sequence
   $out = nil
   try
