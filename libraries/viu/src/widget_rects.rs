@@ -70,6 +70,10 @@ pub(crate) fn query(rows: &[WidgetRect], args: &Value) -> Result<Value, String> 
                 if args["parts"] == true
                     && let Some(parts) = &row.parts
                 {
+                    if row.clip.is_finite() {
+                        value["clip_rect"] = json!({"x":row.clip.left(),"y":row.clip.top(),
+                            "w":row.clip.width(),"h":row.clip.height()});
+                    }
                     parts.append(&mut value, &mut remaining);
                 }
                 value

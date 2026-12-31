@@ -127,6 +127,10 @@ pub(crate) fn button_in_wrapped_row(
     selected: bool,
 ) -> Response {
     let button = face(ui, icon, text, size, None, enabled)
+        .min_size(egui::vec2(
+            0.0,
+            toolkit::chrome::Chrome::of(ui.ctx()).style.control as f32,
+        ))
         .selected(selected)
         .wrap_mode(egui::TextWrapMode::Extend);
     ui.add_enabled(enabled, button)

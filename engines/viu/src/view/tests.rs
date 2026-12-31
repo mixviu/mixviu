@@ -2988,7 +2988,7 @@ fn bounded_centred_groups_keep_their_gaps_and_centre_their_content() {
 
 #[test]
 fn autofocus_targets_the_field_and_typing_emits_filter() {
-    let source = "---\nscene: 1\nname: launcher\ncitizen: test\nwindow: {\"kind\":\"edge\",\"edge\":\"left\",\"autofocus\":\"search\"}\n---\n```mix\nroot: {widget: \"column\", children: [\"search\"]}\nsearch: {widget: \"field\", value: \"\", on_change: \"filter\"}\n```\n";
+    let source = include_str!("../../../../share/scenes/launcher/scene.mix");
     let mut rt = runtime(source, (360, 600));
     assert_eq!(autofocus(&rt.program.content.tree), Some("search"));
     let ctx = rt.context().clone();
@@ -3013,6 +3013,49 @@ fn autofocus_targets_the_field_and_typing_emits_filter() {
         seen.iter()
             .any(|(handler, body)| handler == "filter" && body["value"] == json!("f")),
         "{seen:?}"
+    );
+}
+
+#[test]
+fn calendar_today_and_launcher_search_paint_their_control_faces() {
+    let calendar = include_str!("../../../../share/scenes/calendar/scene.mix");
+    let mut scene = SceneUi::new(content(calendar, None, false));
+    let ctx = egui::Context::default();
+    scene.setup(&ctx);
+    let frame = edge_pass(&mut scene, &ctx, 800.0, vec![]);
+    let today = scene.layout.nodes["cal_today"];
+    assert!(
+        frame
+            .shapes
+            .iter()
+            .any(|s| matches!(&s.shape, egui::Shape::Rect(r)
+        if r.rect.contains(today.center()) && (r.rect.size() - today.size()).length() <= 1.0
+            && r.corner_radius.nw > 0 && r.fill != Color32::TRANSPARENT))
+    );
+    frame.drop_without_applying_deltas();
+
+    let launcher = include_str!("../../../../share/scenes/launcher/scene.mix");
+    let mut scene = SceneUi::new(content(launcher, None, false));
+    let ctx = egui::Context::default();
+    scene.setup(&ctx);
+    ctx.global_style_mut(|style| style.animation_time = 0.0);
+    let frame = edge_pass(&mut scene, &ctx, 800.0, vec![]);
+    let search = scene.layout.nodes["search"];
+    let well = toolkit::chrome::Chrome::of(&ctx).palette.well();
+    let fills: Vec<_> = frame
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Rect(r) if r.rect.contains(search.center()) => Some((r.rect, r.fill)),
+            _ => None,
+        })
+        .collect();
+    frame.drop_without_applying_deltas();
+    assert!(
+        fills
+            .iter()
+            .any(|(rect, fill)| rect.width() >= search.width() - 1.0 && *fill == well),
+        "{search:?}, expected {well:?}, painted {fills:?}"
     );
 }
 
