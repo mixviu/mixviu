@@ -183,3 +183,63 @@ dialog: {
         "expected control, key and nearest valid name in: {err}"
     );
 }
+
+#[test]
+fn command_bar_takes_its_own_height_in_content_sized_row() {
+    let source = r#"---
+scene: 1
+name: command-bar-height
+citizen: test
+---
+```mix
+root: {widget: "column", children: ["header", "below"], gap: 4}
+header: {widget: "row", cross_align: "center", children: ["bar", "title"], gap: 8}
+bar: {
+  widget: "control",
+  definition: {
+    id: "bar",
+    kind: "command-bar",
+    label: "Pane",
+    initial: [{id: "toggle", label: "Toggle", icon: "panel-left", enabled: true}],
+    properties: {hostable: false, style: "gold"}
+  }
+}
+title: {widget: "text", text: "Messages"}
+below: {widget: "text", text: "Body"}
+```
+"#;
+    let mut view = SceneView::new(source).unwrap();
+    let ctx = egui::Context::default();
+    crate::appearance::install(&ctx);
+    for _ in 0..3 {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(400.0, 500.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                view.show(ui);
+            },
+        )
+        .drop_without_applying_deltas();
+    }
+    let bar = view.geometry["bar"];
+    let header = view.geometry["header"];
+    let below = view.geometry["below"];
+    let icon = toolkit::button::icon_button_of(&ctx);
+    assert!(
+        (bar.height() - icon).abs() <= 4.0,
+        "command-bar should take its own height (~{icon}), got {bar:?}"
+    );
+    assert!(
+        header.height() <= icon + 8.0,
+        "content-sized row should stay near button height, got {header:?}"
+    );
+    assert!(
+        below.top() < 80.0,
+        "sibling below header should not be pushed down to bottom: {below:?}"
+    );
+}
