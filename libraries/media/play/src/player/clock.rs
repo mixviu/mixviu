@@ -33,6 +33,7 @@ pub(super) enum Change {
 pub(super) struct Clock {
     anchor: Position,
     lead: Lead,
+    rate: u64,
     epoch: u64,
     origin: u64,
     reading: Option<u64>,
@@ -46,6 +47,7 @@ impl Default for Clock {
         Self {
             anchor: Position::default(),
             lead: Lead::Wall,
+            rate: RATE,
             epoch: 0,
             origin: 0,
             reading: None,
@@ -57,6 +59,9 @@ impl Default for Clock {
 }
 
 impl Clock {
+    pub fn set_rate(&mut self, rate: u32) {
+        self.rate = u64::from(rate).max(1);
+    }
     pub fn position(&self, now: u64) -> u64 {
         let elapsed = if self.anchor.playing {
             now.saturating_sub(self.anchor.monotonic_ns)
@@ -130,7 +135,10 @@ impl Clock {
             }
             let heard = self
                 .origin
-                .saturating_add(sample.frames.saturating_mul(SECOND) / RATE)
+                .saturating_add(
+                    (u128::from(sample.frames) * u128::from(SECOND) / u128::from(self.rate))
+                        .min(u128::from(u64::MAX)) as u64,
+                )
                 .saturating_add(now.saturating_sub(sample.monotonic_ns));
             let predicted = self.position(now);
             if self.lead == Lead::Waiting || predicted.abs_diff(heard) > 100 * MS {

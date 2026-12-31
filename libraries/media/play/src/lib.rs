@@ -6,7 +6,9 @@ pub mod mp4;
 pub mod player;
 mod source;
 
-pub use decoder::{MAX_PICTURES, OpusDecoder, OpusInfo, VideoDecoder};
+#[cfg(feature = "mp4")]
+pub use decoder::AacDecoder;
+pub use decoder::{AudioDecoder, MAX_PICTURES, OpusDecoder, OpusInfo, VideoDecoder};
 pub use media_av1::DecodedFrame;
 pub use media_webm::{OwnedPacket, Packet, Track};
 pub use source::{Container, Source, TrackFacts};

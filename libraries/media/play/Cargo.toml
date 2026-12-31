@@ -17,6 +17,9 @@ media-play-wire = { path = "../play-wire" }
 media-webm = { path = "../webm" }
 
 [dev-dependencies]
+craft-audio = { git = "https://github.com/storytold/craft-libs", rev = "1076f1a27c8b07c367d4f53dac715e18b1a8203a", default-features = false, features = ["aac-encode"] }
+craft-media = { git = "https://github.com/storytold/craft-libs", rev = "1076f1a27c8b07c367d4f53dac715e18b1a8203a", default-features = false, features = ["isobmff"] }
+craft-video = { git = "https://github.com/storytold/craft-libs", rev = "1076f1a27c8b07c367d4f53dac715e18b1a8203a", default-features = false, features = ["h264-encode"] }
 tempfile.workspace = true
 
 [lints]

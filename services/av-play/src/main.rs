@@ -101,11 +101,12 @@ impl Pipewire {
 }
 
 impl SoundSink for Pipewire {
-    fn open(&mut self, channels: usize) -> Result<bool> {
+    fn open(&mut self, sample_rate: u32, channels: usize) -> Result<bool> {
         if !media_out::reachable() {
             return Ok(false);
         }
-        self.0 = Some(media_out::Output::open(48_000, channels, 24_000)?);
+        let capacity = (sample_rate as usize / 2).max(1);
+        self.0 = Some(media_out::Output::open(sample_rate, channels, capacity)?);
         Ok(true)
     }
 

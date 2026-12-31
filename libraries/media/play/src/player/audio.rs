@@ -1,24 +1,21 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use super::{RATE, SECOND, SoundReading, SoundSink, video::is_truncated};
-use crate::{OpusDecoder, Result, Source};
+use super::{SECOND, SoundReading, SoundSink, video::is_truncated};
+use crate::{AudioDecoder, Result, Source};
 use std::io::{Read, Seek};
 
-pub(super) const PREFILL: u64 = RATE / 5;
-const PREROLL: u64 = RATE * 80 / 1000;
-const FADE: u64 = RATE * 20 / 1000;
-const RAMP: u16 = (RATE / 100) as u16;
 const CHUNK: usize = 1024;
 
-fn ns_to_frames(ns: u64) -> u64 {
-    (u128::from(ns) * u128::from(RATE) / u128::from(SECOND)) as u64
+fn ns_to_frames(ns: u64, rate: u32) -> u64 {
+    (u128::from(ns) * u128::from(rate) / u128::from(SECOND)) as u64
 }
 
 pub(super) struct Audio<R> {
     source: Source<R>,
-    decoder: Option<OpusDecoder>,
+    decoder: Option<AudioDecoder>,
     track: u64,
     delay: u64,
     scale_ns: u64,
+    pub sample_rate: u32,
     pub channels: usize,
     pub origin_ns: u64,
     origin: u64,
@@ -36,20 +33,26 @@ pub(super) struct Audio<R> {
 }
 
 impl<R: Read + Seek> Audio<R> {
-    pub fn new(source: Source<R>) -> Result<Self> {
-        let facts = source.track_facts()?;
-        let track = facts
-            .tracks
-            .into_iter()
-            .find(|track| track.codec == "A_OPUS")
-            .ok_or("no Opus track")?;
+    pub fn new(mut source: Source<R>) -> Result<Self> {
+        let (track, delay, scale_ns) = {
+            let facts = source.track_facts()?;
+            let track = facts
+                .tracks
+                .into_iter()
+                .find(|track| track.kind == 2 && matches!(track.codec, "A_OPUS" | "A_AAC"))
+                .ok_or("no supported audio track")?;
+            (track.number, track.codec_delay_ns, facts.scale_ns)
+        };
+        source.select_track(track);
+        let probe = source.audio_decoder()?;
+        let sample_rate = probe.sample_rate();
+        let channels = probe.channels();
         Ok(Self {
-            track: track.number,
-            delay: track.codec_delay_ns,
-            scale_ns: facts.scale_ns,
-            channels: crate::OpusInfo::parse(track.codec_private)?
-                .channels
-                .count(),
+            track,
+            delay,
+            scale_ns,
+            sample_rate,
+            channels,
             source,
             decoder: None,
             origin_ns: 0,
@@ -70,13 +73,13 @@ impl<R: Read + Seek> Audio<R> {
 
     pub fn reset(&mut self, at: u64, keyframe: u64) -> Result<()> {
         let found = self.source.seek_audio_cluster(keyframe)?;
-        let mut decoder = self.source.opus_decoder()?;
+        let mut decoder = self.source.audio_decoder()?;
         if found && keyframe > 0 {
             decoder.clear_pre_skip();
         }
         self.decoder = Some(decoder);
         self.origin_ns = at;
-        self.origin = ns_to_frames(at);
+        self.origin = ns_to_frames(at, self.sample_rate);
         self.cursor = self.origin;
         self.pending.clear();
         self.preroll_start = None;
@@ -88,7 +91,19 @@ impl<R: Read + Seek> Audio<R> {
 
     pub fn gain(&mut self, target: f32) {
         self.gain_target = target;
-        self.ramp_remaining = RAMP;
+        self.ramp_remaining = (self.sample_rate / 100).max(1) as u16;
+    }
+
+    fn prefill_frames(&self) -> u64 {
+        u64::from(self.sample_rate) / 5
+    }
+
+    fn preroll_frames(&self) -> u64 {
+        u64::from(self.sample_rate) * 80 / 1000
+    }
+
+    fn fade_frames(&self) -> u64 {
+        (u64::from(self.sample_rate) * 20 / 1000).max(1)
     }
 
     /// An independent demux cursor lets audio prefill and recover without
@@ -99,7 +114,10 @@ impl<R: Read + Seek> Audio<R> {
         } else {
             0
         };
-        let limit = self.origin.saturating_add(heard).saturating_add(PREFILL);
+        let limit = self
+            .origin
+            .saturating_add(heard)
+            .saturating_add(self.prefill_frames());
         for _ in 0..12 {
             if self.cursor >= limit {
                 return Ok(true);
@@ -127,23 +145,20 @@ impl<R: Read + Seek> Audio<R> {
             if packet.track != self.track {
                 continue;
             }
-            let ns = crate::decoder::timestamp_ns(packet.timestamp, self.scale_ns)?;
-            let base =
-                (i128::from(ns) - i128::from(self.delay)) * i128::from(RATE) / i128::from(SECOND);
             self.decoder
                 .as_mut()
                 .ok_or("audio decoder is not primed")?
-                .submit_timed(packet.as_packet(), |skip, pcm| {
-                    let start = base + skip as i128;
-                    let drop = usize::try_from((-start).max(0)).unwrap_or(usize::MAX);
-                    let pcm = &pcm[drop.saturating_mul(self.channels).min(pcm.len())..];
-                    if !pcm.is_empty() {
-                        self.pending_start = start.max(0) as u64;
+                .submit_presentation(
+                    packet.as_packet(),
+                    self.scale_ns,
+                    self.delay,
+                    |start_frame, pcm| {
+                        self.pending_start = start_frame;
                         self.preroll_start.get_or_insert(self.pending_start);
                         self.pending.extend_from_slice(pcm);
-                    }
-                    Ok(())
-                })?;
+                        Ok(())
+                    },
+                )?;
         }
         Ok(self.cursor >= limit)
     }
@@ -165,26 +180,31 @@ impl<R: Read + Seek> Audio<R> {
         let frames = span.min(limit - self.cursor).min(CHUNK as u64) as usize;
         let fade = self.origin > 0
             && self
+                .decoder
+                .as_ref()
+                .is_none_or(AudioDecoder::needs_opus_fade)
+            && self
                 .preroll_start
-                .is_none_or(|start| self.origin.saturating_sub(start) < PREROLL);
+                .is_none_or(|start| self.origin.saturating_sub(start) < self.preroll_frames());
+        let fade_len = self.fade_frames() as f32;
         let gain_step = if self.ramp_remaining == 0 {
             0.0
         } else {
             (self.gain_target - self.gain) / f32::from(self.ramp_remaining)
         };
-        let mut output = [0.0; CHUNK * 2];
+        let mut output = vec![0.0; frames * self.channels];
         for frame in 0..frames {
             let mut gain =
                 self.gain + gain_step * f32::from((frame as u16 + 1).min(self.ramp_remaining));
             if fade {
-                gain *= ((self.cursor - self.origin + frame as u64) as f32 / FADE as f32).min(1.0);
+                gain *= ((self.cursor - self.origin + frame as u64) as f32 / fade_len).min(1.0);
             }
             for channel in 0..self.channels {
                 let index = frame * self.channels + channel;
                 output[index] = samples.get(index).copied().unwrap_or(0.0) * gain;
             }
         }
-        let accepted = sink.write(&output[..frames * self.channels])?;
+        let accepted = sink.write(&output)?;
         if accepted > frames {
             return Err("sound sink accepted more frames than offered".into());
         }
