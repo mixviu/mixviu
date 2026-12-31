@@ -1321,13 +1321,16 @@ fn shipped_bar(bottom: bool, sized: bool) -> Arc<Content> {
 
 #[test]
 fn shipped_bars_keep_large_text_inside() {
+    // The two-line clock has 52 - 2 * 4 px. Reserve a scaled 11.5 px
+    // caption while it fits. The top clock has a single 32 px control.
+    // Both use 1.2 lines and fit the time to whole pixels.
     for (scale, interface, bottom_size, top_size) in [
         (1., None, 19., 17.),
-        (1.25, None, 19., 21.),
-        (1.5, None, 28., 23.),
-        (2., None, 33., 23.),
-        (3., None, 33., 23.),
-        (3., Some(18.), 33., 23.),
+        (1.25, None, 22., 21.),
+        (1.5, None, 28., 25.),
+        (2., None, 36., 26.),
+        (3., None, 36., 26.),
+        (3., Some(18.), 36., 26.),
     ] {
         let mut desktop = settings::Desktop::default();
         desktop.ui.text_scale = scale;

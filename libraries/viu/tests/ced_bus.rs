@@ -126,7 +126,11 @@ end
             assert_eq!(reply.rc, 10, "{body}");
             assert_eq!(body["error_code"], "ACTIVATION");
             assert_eq!(body["reason"], "compositor_unavailable");
-            assert!(body["hint"]["reason"].as_str().is_some_and(|s| !s.is_empty()));
+            assert!(
+                body["hint"]["reason"]
+                    .as_str()
+                    .is_some_and(|s| !s.is_empty())
+            );
         }
     }
 }
