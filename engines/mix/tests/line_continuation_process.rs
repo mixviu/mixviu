@@ -107,7 +107,10 @@ fn a_pipe_from_mix_goes_on_after_a_line_end() {
         ("print(\"x\") |\ncat", "x\n"),
         ("print(\"x\") | -- note\n\n  cat\nprint(\"y\")", "x\ny\n"),
         ("print(\"x\") |\n  tr x z |\n  cat", "z\n"),
-        ("print(\"x\") | tr x z | # note\n\ncat; print(\"y\")", "z\ny\n"),
+        (
+            "print(\"x\") | tr x z | # note\n\ncat; print(\"y\")",
+            "z\ny\n",
+        ),
         ("\"text\" |\ncat", "text"),
         ("print(\"x\") | cat\nprint(\"y\")", "x\ny\n"),
         ("print(\"x\") | sed 's/x/|/'\nprint(\"y\")", "|\ny\n"),
@@ -116,7 +119,11 @@ fn a_pipe_from_mix_goes_on_after_a_line_end() {
         for args in [["-c", source].as_slice(), &[script.to_str().unwrap()]] {
             let output = mix(args);
             assert_success(&output);
-            assert_eq!(String::from_utf8_lossy(&output.stdout), expected, "{args:?}");
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout),
+                expected,
+                "{args:?}"
+            );
             assert!(output.stderr.is_empty(), "{args:?}");
         }
     }
@@ -137,7 +144,10 @@ fn a_pipe_from_mix_goes_on_after_a_line_end() {
         }
         let output = mix(&[script.to_str().unwrap()]);
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stderr.contains("nothing to pipe into after `|`"), "{stderr}");
+        assert!(
+            stderr.contains("nothing to pipe into after `|`"),
+            "{stderr}"
+        );
     }
 
     let output = repl(dir.path(), "print(\"x\") |\ncat\n");
