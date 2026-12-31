@@ -532,8 +532,8 @@ struct Word {
 /// Deliberately conservative — anything else keeps today's classification,
 /// because the guard only ever moves lines whose Mix reading silently
 /// discards them:
-///   - `;`, a lone `&`, `<`, `>` in the first command, and a newline
-///     anywhere (lists, redirects — the semicolon-list guard and the
+///   - `;`, a lone `&`, `<`, `>` and an unquoted newline in the first
+///     command (lists, redirects — the semicolon-list guard and the
 ///     failed-parse tie-break own those; the glued-`--option` rule above is
 ///     the one deliberate exception, and it reads only the head and the word
 ///     after it);
@@ -587,9 +587,10 @@ fn is_unfound_bareword_command(work: &str, functions: &HashSet<String>) -> bool 
                         None if c == '|' => rest,
                         None => return false, // a lone `&`
                     };
-                    // An operator before nothing, or before a further line,
-                    // is not one command line.
-                    if tail.trim().is_empty() || tail.contains(['\n', '\r']) {
+                    // An operator before nothing is not a command line. A
+                    // further line is the semicolon-list guard's, asked before
+                    // this one, so a newline in the tail is quoted text.
+                    if tail.trim().is_empty() {
                         return false;
                     }
                     more = true;
