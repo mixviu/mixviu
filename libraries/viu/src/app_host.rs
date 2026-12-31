@@ -4772,6 +4772,27 @@ end
     }
 
     #[test]
+    fn app_overlays_decode_with_live_icon_sizes() {
+        let mut app = HostedApp::dopus();
+        let theme = toolkit::Theme::embedded().with_ui(settings::model::CommonUi {
+            density: 0.85,
+            ..Default::default()
+        });
+        crate::appearance::install_theme(&app.ctx, &theme).unwrap();
+        for (size, valid) in [("design.icon_button", true), ("design.space_md", false)] {
+            app.host.model["native_overlays"] = serde_json::json!([{
+                "command":"intent","definition":{"id":"overlay-icon","kind":"icon","label":"","initial":{
+                    "name":"plus","size":size,"colour":[0,0,0],"enabled":true,"selected":false
+                }}
+            }]);
+            super::validate_overlays(&app.host.model).unwrap();
+            let output = app.ctx.run_ui(Default::default(), |ui| app.host.frame(ui));
+            output.drop_without_applying_deltas();
+            assert_eq!(app.host.overlays.geometry.contains_key("overlay-icon"), valid, "{size}");
+        }
+    }
+
+    #[test]
     fn an_app_error_takes_its_own_room_below_the_page() {
         let mut app = HostedApp::dopus();
         app.click("left-tree.row.0");

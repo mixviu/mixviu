@@ -541,6 +541,37 @@ mod tests {
     }
 
     #[test]
+    fn child_overlays_decode_with_live_icon_sizes() {
+        let ctx = egui::Context::default();
+        let theme = toolkit::Theme::embedded().with_ui(settings::model::CommonUi {
+            density: 0.85,
+            ..Default::default()
+        });
+        crate::appearance::install_theme(&ctx, &theme).unwrap();
+        let mut windows = Windows::default();
+        let source = "---\nscene: 1\nname: child\ncitizen: child\n---\n```mix\nroot: {widget: text, text: \"Child\"}\n```\n";
+        for (size, valid) in [("design.icon_button", true), ("design.space_md", false)] {
+            let mut model = framed_model();
+            model["native_overlays"] = json!([{
+                "command":"intent","definition":{"id":"overlay-icon","kind":"icon","label":"","initial":{
+                    "name":"plus","size":size,"colour":[0,0,0],"enabled":true,"selected":false
+                }}
+            }]);
+            windows.sync(
+                &ctx,
+                "child-test",
+                &json!({"native_windows":[{"key":"new","title":"New","size":[400,300],"scene":source,"model":model}]}),
+                &Default::default(),
+                false,
+            );
+            let mut child = windows.children["new"].lock().unwrap();
+            ctx.run_ui(Default::default(), |ui| child.show(ui, "child-test"))
+                .drop_without_applying_deltas();
+            assert_eq!(child.overlays.geometry.contains_key("overlay-icon"), valid, "{size}");
+        }
+    }
+
+    #[test]
     fn a_new_child_retains_native_input_until_its_scene_has_been_drawn() {
         let ctx = egui::Context::default();
         crate::appearance::install(&ctx);

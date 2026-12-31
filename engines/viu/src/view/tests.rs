@@ -4716,3 +4716,39 @@ txt: {widget: "text", text: "= $item.label", size: 10, line_height: 12}
         "second row should follow immediately after 12 px first row + 4 px gap: first={first:?} second={second:?}"
     );
 }
+
+#[test]
+fn enabling_row_fit_live_matches_loading_it_enabled() {
+    let source = r#"---
+scene: 1
+name: live-fit
+citizen: test
+model: {"fit":false}
+---
+```mix
+root: {widget: "column", children: ["list"]}
+list: {widget: "list", scroll: false, row_fit: "= $model.fit", row: "item", rows: [{id: "first", cells: []}]}
+item: {widget: "row", height: 10, children: []}
+```
+"#;
+    let mut live = runtime(source, (240, 200));
+    assert_eq!(row_of(&live, "list", "first").height(), 24.0);
+    let tree = &live.program.authored.tree;
+    let bindings = scene::bindings::BindingSet::from_resolved(tree);
+    let edited = scene::bindings::reevaluate(tree, &bindings, "model.fit", &json!(true)).unwrap();
+    live.program.authored = Arc::new(Content {
+        lists: crate::templates::validate_templates(&edited.tree).unwrap(),
+        tree: edited.tree,
+        revision: 2,
+        frame: None,
+        dialog: false,
+    });
+    live.program.resolve_lengths();
+    live.tick();
+    let loaded = runtime(&source.replace("\"fit\":false", "\"fit\":true"), (240, 200));
+    assert_eq!(row_of(&loaded, "list", "first").height(), 10.0);
+    assert_eq!(
+        row_of(&live, "list", "first"),
+        row_of(&loaded, "list", "first"),
+    );
+}

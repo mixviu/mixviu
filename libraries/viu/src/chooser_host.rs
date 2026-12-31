@@ -1900,6 +1900,133 @@ mod tests {
     }
 
     #[test]
+    fn chooser_remount_keeps_live_edit_through_late_acknowledgement() {
+        let ctx = egui::Context::default();
+        let mut shell = offline_shell(&ctx);
+        let dir = tempfile::tempdir().unwrap();
+        let original = r#"---
+scene: 1
+name: editing
+citizen: files
+---
+```mix
+root: {widget: "column", children: ["save_name"]}
+save_name: {widget: "control", on_intent: "intent", definition: "= $model.field"}
+```
+"#;
+        let reparented = original.replace(
+            "children: [\"save_name\"]}",
+            "children: [\"wrapper\"]}\nwrapper: {widget: \"column\", children: [\"save_name\"]}",
+        );
+        std::fs::write(dir.path().join("chooser.scene.mix"), original).unwrap();
+        let behaviour = r#"
+fn publish_chooser_model($step, $source, $frame, $owner, $edit)
+  if $frame != nil then
+    $frame = {groups: {
+      "gold-menu": {preferred: 80, minimum: 0, align: "left", order: 0, shrink: 1},
+      "gold-title": {preferred: 80, minimum: 0, align: "center", order: 1, shrink: 1},
+      "gold-toolbar": {preferred: 80, minimum: 0, align: "right", order: 2, shrink: 1},
+      "gold-captions": {preferred: "window.captions", minimum: "window.captions", align: "window.captions", order: 3, shrink: nil}
+    }}
+  end
+  $field = {id: "save_name", kind: "field", label: "Name", initial: $owner, properties: {context: "save"}}
+  $model = {step: $step, field: $field, edit: $edit, frame: $frame, presentation: {scene: $source}, focus: {id: "save_name", selection: [1, 3]}}
+  send "viu-local" "scenes.model" body={generation: viu_context().generation, value: $model}
+end
+on chooser.open
+  publish_chooser_model("open", $original, nil, "abcd", nil)
+  reply(0, "{}")
+end
+on chooser.call
+  $step = $event.args.step
+  if $step == "move" then
+    publish_chooser_model($step, $moved, nil, "abcd", nil)
+  elif $step == "frame" then
+    publish_chooser_model($step, $moved, {}, "abcd", nil)
+  elif $step == "ack" then
+    publish_chooser_model($step, $moved, {}, "aXd", nil)
+  elif $event.args.action == "set" then
+    if $event.args.value == "aXd" then
+      publish_chooser_model("edit", $original, nil, "abcd", $event.args.value)
+    else
+      publish_chooser_model("edit", $moved, {}, "abcd", $event.args.value)
+    end
+  end
+  reply(0, "{}")
+end
+"#;
+        std::fs::write(
+            dir.path().join("chooser.mix"),
+            format!(
+                "$original = {}\n$moved = {}\n{behaviour}",
+                serde_json::to_string(original).unwrap(),
+                serde_json::to_string(&reparented).unwrap(),
+            ),
+        )
+        .unwrap();
+        shell.app_dir = dir.path().to_owned();
+        let id = open_chooser(&mut shell, &ctx);
+        let window = shell.windows.lock().unwrap()[&id].clone();
+        let await_step = |shell: &mut Shell, step: &str| {
+            until(|| {
+                tick(shell, &ctx);
+                let window = window.lock().unwrap();
+                assert!(window.fatal.is_none(), "{:?}", window.fatal);
+                window.model["step"] == step
+            });
+        };
+        let draw = |events| {
+            ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                window.lock().unwrap().show(ui);
+            })
+            .drop_without_applying_deltas();
+        };
+        let focused = || ctx.memory(|m| m.focused()).expect("save field kept focus");
+        let range = || {
+            egui::TextEdit::load_state(&ctx, focused())
+                .unwrap()
+                .cursor
+                .char_range()
+                .unwrap()
+        };
+        await_step(&mut shell, "open");
+        draw(vec![]);
+        draw(vec![]);
+        draw(vec![egui::Event::Text("X".into())]);
+        await_step(&mut shell, "edit");
+        assert_eq!(window.lock().unwrap().model["edit"], "aXd");
+        assert_eq!(range().primary.index, 2);
+        let original_id = focused();
+        let mut state = egui::TextEdit::load_state(&ctx, original_id).unwrap();
+        let selection = egui::text::CCursorRange::two(
+            egui::text::CCursor::new(2),
+            egui::text::CCursor::new(1),
+        );
+        state.cursor.set_char_range(Some(selection));
+        state.store(&ctx, original_id);
+
+        for step in ["move", "frame"] {
+            window.lock().unwrap().call(json!({"step":step}), false);
+            await_step(&mut shell, step);
+            draw(vec![]);
+            draw(vec![]);
+            assert_ne!(focused(), original_id, "{step}");
+            let cursor = range();
+            assert_eq!((cursor.primary.index, cursor.secondary.index), (1, 2), "{step}");
+        }
+        draw(vec![egui::Event::Text("Y".into())]);
+        await_step(&mut shell, "edit");
+        assert_eq!(window.lock().unwrap().model["edit"], "aYd");
+        window.lock().unwrap().call(json!({"step":"ack"}), false);
+        await_step(&mut shell, "ack");
+        draw(vec![]);
+        assert_eq!(range().primary.index, 2);
+        draw(vec![egui::Event::Text("Z".into())]);
+        await_step(&mut shell, "edit");
+        assert_eq!(window.lock().unwrap().model["edit"], "aYZd");
+    }
+
+    #[test]
     fn chooser_honours_presentation_scene_without_reparsing_unchanged_scene() {
         let ctx = egui::Context::default();
         let mut shell = offline_shell(&ctx);
@@ -1911,7 +2038,7 @@ mod tests {
         std::fs::write(
             dir.path().join("chooser.mix"),
             format!(
-                "$scene_a = {}\n$scene_b = {}\nfn publish($m)\n  send \"viu-local\" \"scenes.model\" body={{generation: viu_context().generation, value: $m}}\nend\non chooser.open\n  publish({{caption: \"first\", presentation: {{scene: $scene_a}}}})\n  reply(0, \"{{}}\")\nend\non chooser.call\n  $step = $event.args.step ?? \"same\"\n  if $step == \"same\" then\n    publish({{caption: \"second\", presentation: {{scene: $scene_a}}}})\n  else\n    publish({{caption: \"third\", presentation: {{scene: $scene_b}}}})\n  end\n  reply(0, \"{{}}\")\nend\n",
+                "$scene_a = {}\n$scene_b = {}\nfn publish_chooser_model($m)\n  send \"viu-local\" \"scenes.model\" body={{generation: viu_context().generation, value: $m}}\nend\non chooser.open\n  publish_chooser_model({{caption: \"first\", presentation: {{scene: $scene_a}}}})\n  reply(0, \"{{}}\")\nend\non chooser.call\n  $step = $event.args.step ?? \"same\"\n  if $step == \"same\" then\n    publish_chooser_model({{caption: \"second\", presentation: {{scene: $scene_a}}}})\n  else\n    publish_chooser_model({{caption: \"third\", presentation: {{scene: $scene_b}}}})\n  end\n  reply(0, \"{{}}\")\nend\n",
                 serde_json::to_string(scene_a).unwrap(),
                 serde_json::to_string(scene_b).unwrap(),
             ),

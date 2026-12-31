@@ -162,6 +162,43 @@ mod tests {
     }
 
     #[test]
+    fn omitted_fragment_height_settles_with_reserved_space() {
+        let source = "---\nscene: 1\nname: reserve\ncitizen: test\n---\n```mix\nroot: {widget: column, padding: 0, children: [body]}\nbody: {widget: column, padding: 0, reserve_height: \"= $model.reserve\", children: []}\n```\n";
+        let positions = fragment_positions(source);
+        assert_eq!(positions[0], positions[1], "initial size: {positions:?}");
+        assert_eq!(positions[2], positions[3], "changed size: {positions:?}");
+    }
+
+    #[test]
+    fn tall_fragment_leaves_the_following_setting_within_its_budget() {
+        let source = "---\nscene: 1\nname: tall\ncitizen: test\n---\n```mix\nroot: {widget: column, padding: 0, children: [body]}\nbody: {widget: row, padding: 0, height: 5000, children: []}\n```\n";
+        for position in fragment_positions(source) {
+            assert!(position <= 4096.0, "setting displaced by {position} px");
+        }
+    }
+
+    fn fragment_positions(source: &str) -> [f32; 4] {
+        let ctx = egui::Context::default();
+        crate::appearance::install(&ctx);
+        let mut positions = [0.0; 4];
+        for (frame, position) in positions.iter_mut().enumerate() {
+            let (width, reserve) = if frame < 2 { (640.0, 1) } else { (520.0, 10) };
+            let row = json!({"id":"fragment","source":source,"model":{"reserve":reserve}});
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 6000.0))),
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let top = ui.cursor().top();
+                draw(ui, "browser-budget", &row, &mut Vec::new());
+                *position = ui.label("After").rect.top() - top;
+            }).drop_without_applying_deltas();
+        }
+        positions
+    }
+
+    #[test]
     fn fragment_measures_own_height_and_uses_available_width() {
         let mut auto_row = row();
         auto_row.as_object_mut().unwrap().remove("height");
