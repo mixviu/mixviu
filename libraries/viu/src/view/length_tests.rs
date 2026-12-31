@@ -55,7 +55,7 @@ fn live_length_changes_invalidate_measurement_nodes_and_cached_rows() {
 
 #[test]
 fn design_tokens_resolve_in_nested_ports_and_control_definitions() {
-    let source = r#"---
+    let source = r##"---
 scene: 1
 name: nested-lengths
 citizen: test
@@ -102,7 +102,7 @@ dialog: {
   }
 }
 ```
-"#;
+"##;
     let mut view = SceneView::new(source).expect("nested design tokens should validate");
     let ctx = egui::Context::default();
     crate::appearance::install(&ctx);
@@ -175,7 +175,9 @@ dialog: {
         "width: \"design.dialog_min_width\"",
         "width: \"design.space_mdd\"",
     );
-    let err = SceneView::new(&bad).err().expect("unknown control token refused");
+    let err = SceneView::new(&bad)
+        .err()
+        .expect("unknown control token refused");
     assert!(
         err.contains("path_field") && err.contains("width") && err.contains("space_md"),
         "expected control, key and nearest valid name in: {err}"
@@ -244,7 +246,12 @@ below: {widget: "text", text: "Body"}
 
 #[test]
 fn control_honours_grow_and_fill_directly_in_row() {
-    for sizing in ["fill: true", "grow: 1"] {
+    for (row_extra, sizing) in [
+        ("cross_align: \"center\", ", "fill: true"),
+        ("cross_align: \"center\", ", "grow: 1"),
+        ("", "fill: true"),
+        ("", "grow: 1"),
+    ] {
         let source = format!(
             r#"---
 scene: 1
@@ -252,7 +259,7 @@ name: control-row-flex
 citizen: test
 ---
 ```mix
-root: {{widget: "row", fill: true, cross_align: "center", gap: 8, children: ["left", "mid", "right"]}}
+root: {{widget: "row", fill: true, {row_extra}gap: 8, children: ["left", "mid", "right"]}}
 left: {{widget: "control", definition: {{id: "left", kind: "button", label: "Left", initial: "", properties: {{text: "L"}}}}}}
 mid: {{widget: "control", {sizing}, definition: {{id: "mid", kind: "field", label: "Path", initial: "/tmp", properties: {{}}}}}}
 right: {{widget: "control", definition: {{id: "right", kind: "button", label: "Right", initial: "", properties: {{text: "R"}}}}}}
@@ -282,15 +289,15 @@ right: {{widget: "control", definition: {{id: "right", kind: "button", label: "R
         let right = view.geometry["right"];
         assert!(
             mid.width() > 300.0,
-            "{sizing}: control in row should fill middle space, got {mid:?}"
+            "{row_extra}{sizing}: control in row should fill middle space, got {mid:?}"
         );
         assert!(
             left.right() <= mid.left() + 0.5 && mid.right() <= right.left() + 0.5,
-            "{sizing}: controls should not overlap: left={left:?} mid={mid:?} right={right:?}"
+            "{row_extra}{sizing}: controls should not overlap: left={left:?} mid={mid:?} right={right:?}"
         );
         assert!(
             right.right() <= 500.5 && right.right() > 450.0,
-            "{sizing}: trailing button should sit at right edge: {right:?}"
+            "{row_extra}{sizing}: trailing button should sit at right edge: {right:?}"
         );
     }
 }
@@ -355,5 +362,48 @@ fn dopus_and_chooser_use_form_tokens_without_viu_metrics() {
     assert!(
         (places_toggle.top() - loc_row.top() - 4.0).abs() < 1.0,
         "location-row top padding should come from dialog_field_gap (4): loc_row={loc_row:?} toggle={places_toggle:?}"
+    );
+    let dopus_source = include_str!("../../../../apps/dopus/scene.mix");
+    let dopus_model = json!({
+        "active": 0,
+        "split": 0.5,
+        "viewer_hidden": true,
+        "places_hidden": true,
+        "places_background": "design.sidebar",
+        "places_control": {"id": "places", "kind": "navigation-list", "label": "Places", "initial": {"rows": []}, "properties": {}},
+        "properties_hidden": true,
+        "properties_control": {"id": "properties", "kind": "property-grid", "label": "Properties", "initial": [], "properties": {}},
+        "location_controls": {
+            "left": {"id": "left-location", "kind": "field", "label": "Left", "initial": "/home/user", "properties": {}},
+            "right": {"id": "right-location", "kind": "field", "label": "Right", "initial": "/home/user", "properties": {}}
+        },
+        "layout": {
+            "form": {"edge": "top", "size": 0},
+            "places-pane": {"edge": "left", "size": 170, "panel": true},
+            "properties-pane": {"edge": "right", "size": 220, "panel": true},
+            "center-pane": {"edge": "fill"}
+        }
+    });
+    let mut dopus = SceneView::with_model(dopus_source, dopus_model)
+        .expect("dopus scene should resolve without __viu_metrics");
+    for _ in 0..3 {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1040.0, 680.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                dopus.show(ui);
+            },
+        )
+        .drop_without_applying_deltas();
+    }
+    let left_loc = dopus.geometry["left-location-row"];
+    assert!(
+        (left_loc.height() - 28.0).abs() < 1.0,
+        "left-location-row height should come from control_row_height (28): {left_loc:?}"
     );
 }
