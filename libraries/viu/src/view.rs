@@ -1854,11 +1854,16 @@ impl SceneView {
                         }
                         let list_row_hit = route
                             .is_some_and(|(_, list, _)| text(list, "row") == id)
-                            .then(|| ui.scope_id().with("list-row-click"));
-                        if let Some(hit) = list_row_hit {
-                            // Reserve the row below its children's hit targets.
-                            ui.interact(egui::Rect::NOTHING, hit, Sense::click());
-                        }
+                            .then(|| {
+                                // Register before the children so their hits take priority.
+                                // Set the final extent on the same Ui without adding a tab stop.
+                                let origin = ui.available_rect_before_wrap().min;
+                                ui.new_child(egui::UiBuilder::new()
+                                    .id_salt("list-row-click")
+                                    .max_rect(egui::Rect::from_min_max(origin, origin))
+                                    .sense(Sense::click()))
+                            });
+                        let is_list_row = list_row_hit.is_some();
                         let background = scene_paint(ui.ctx(),text(node,"background")).unwrap_or(Color32::TRANSPARENT);
                         let radial_shape = ui.painter().add(egui::Shape::Noop);
                         let frame_width = num(node,"width").or(num(node,"min_width")).or_else(|| (node.ports.get("fill")==Some(&Value::Bool(true)) || num(node,"grow").unwrap_or(0.)>0. || num(node,"shrink").unwrap_or(0.)>0. || num(node,"basis").unwrap_or(0.)>0.).then(||ui.available_width())).map(|width|constrained_width(node,width));
@@ -2225,16 +2230,19 @@ impl SceneView {
                         }
                         if !node.ports.contains_key("background_radials") {let mut background_rect=response.rect;if let Some(a)=node.ports.get("background_inset").and_then(Value::as_array).filter(|a|a.len()==4){let v:Vec<f32>=a.iter().map(|v|bounded_layout(v.as_f64().unwrap_or(0.) as f32,1e6)).collect();background_rect.min+=egui::vec2(v[3],v[0]);background_rect.max-=egui::vec2(v[1],v[2]);background_rect.max=background_rect.max.max(background_rect.min);}ui.painter().set(radial_shape,egui::Shape::rect_filled(background_rect,num(node,"radius").unwrap_or(0.),background));}
                         if let Some(radials)=node.ports.get("background_radials") { ui.painter().set(radial_shape,self.backdrops.shape(ui.ctx(),&key,response.rect,background,radials)); }
-                        if list_row_hit.is_some()
+                        if is_list_row
                             || node.ports.contains_key("on_click")
                             || node.ports.contains_key("on_hover")
                             || node.ports.contains_key("on_leave")
                         {
-                            let hit = ui.interact(
-                                response.rect,
-                                list_row_hit.unwrap_or_else(|| response.id.with("click")),
-                                Sense::click(),
-                            );
+                            let hit = if let Some(mut row) = list_row_hit {
+                                row.expand_to_include_rect(response.rect);
+                                let hit = row.unique_id();
+                                drop(row);
+                                ui.ctx().read_response(hit).expect("list row hit area")
+                            } else {
+                                ui.interact(response.rect, response.id.with("click"), Sense::click())
+                            };
                             // In a list every click sends the command of the list, so
                             // the whole row is one button.
                             let button = match route {
@@ -2249,7 +2257,7 @@ impl SceneView {
                                 let radius = num(node, "radius").unwrap_or(chrome.style.control_radius as f32);
                                 toolkit::chrome::control_focus_ring(ui, response.rect, radius, &chrome);
                             }
-                            if (hit.hovered() || list_row_hit.is_some() && hit.contains_pointer())
+                            if (hit.hovered() || is_list_row && hit.contains_pointer())
                                 && !ui.input(|i| i.pointer.any_down())
                                 && let Some(hover) = scene_paint(ui.ctx(),text(node,"hover")) {
                                 ui.painter().set(radial_shape,egui::Shape::rect_filled(response.rect,num(node,"radius").unwrap_or(0.),hover));
@@ -4380,6 +4388,31 @@ mod scene_button_tests {
         assert_eq!(picked[0].command, "choose");
         assert_eq!(picked[0].body["node"], "root");
         assert_eq!(picked[0].body["item"]["id"], "one");
+    }
+
+    #[test]
+    fn scene_button_list_row_and_child_each_get_one_tab_stop() {
+        let source = "---\nscene: 1\nname: tab-test\ncitizen: test\n---\n```mix\nroot:{widget:column,children:[list,done]}\nlist:{widget:list,rows:[{id:one,cells:[]}],row:item,scroll:false,on_click:choose}\nitem:{widget:row,children:[action]}\naction:{widget:button,label:More,on_click:more}\ndone:{widget:button,label:Done,on_click:done}\n```\n";
+        let ctx = egui::Context::default();
+        toolkit::install(&ctx, &toolkit::Theme::embedded());
+        let mut view = SceneView::new(source).unwrap();
+        let mut draw = |events| {
+            ctx.run_ui(RawInput { events, ..Default::default() }, |ui| {
+                view.show(ui);
+            }).drop_without_applying_deltas();
+        };
+        draw(vec![]);
+        let mut stops = std::collections::HashSet::new();
+        for _ in 0..3 {
+            draw([true, false].map(|pressed| InputEvent::Key {
+                key: egui::Key::Tab,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: Default::default(),
+            }).to_vec());
+            assert!(stops.insert(ctx.memory(|m| m.focused()).unwrap()));
+        }
     }
 
     #[test]
