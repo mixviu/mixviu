@@ -168,6 +168,30 @@ try
     if $held.current($s).document!=$first then raise("FOCUS","After a failed request the tab in front must stay there") end
   end
   if $s.launch_focus!=nil or $s.restore_selection!=nil then raise("FOCUS","Nothing may stay pending after the restore") end
+  -- The newest request is still on its way when the last restored tab is there,
+  -- or it is that last tab and fails. The older request keeps the front.
+  for $end in ["arrives","fails","last restored tab fails"]
+    $s=merge($session.restore_session(empty_state(),{value:$saved}),{locations:{}})
+    $waiting=$s.queue
+    $s=$held.operation($s,"open",{path:"/tmp/ced-first.md"});$first=$s.last_open
+    $s=$held.opened_tab($s,{document:$first,path:"/tmp/ced-first.md"})
+    if $end=="last restored tab fails" then $waiting=concat(filter($waiting,fn($j)=$j.id!=$waiting[8].id),[$waiting[8]]) end
+    $path=if $end=="last restored tab fails" then $waiting[len($waiting)-1].payload.args.path else "/tmp/ced-slow.md" end
+    $s=$held.operation($s,"open",{path:$path});$slow=$s.last_open
+    for $job in $waiting
+      $key=$job.payload.document
+      if $key!=$slow then $s=$held.opened_tab($s,{document:$key,path:$job.payload.args.path}) end
+      $s.restore=delete($s.restore,$key)
+      if $key==$slow then $s=$held.open_failed($s,$slow) end
+      $s=$held.finish_restore($s)
+      if $held.current($s).document!=$first then raise("FOCUS",$end..": the older request must keep the front") end
+    end
+    if $end=="arrives" then $s=$held.opened_tab($s,{document:$slow,path:$path}) end
+    if $end=="fails" then $s=$held.open_failed($s,$slow) end
+    $s=$held.finish_restore($s)
+    $front=if $end=="arrives" then $slow else $first end
+    if $held.current($s).document!=$front or $s.launch_focus!=nil then raise("FOCUS",$end..": the wrong tab is in front at the end") end
+  end
   -- A request before the session is read, and nothing to bring back.
   $s=merge(empty_state(),{locations:{}})
   $s=$held.operation($s,"new",{})
