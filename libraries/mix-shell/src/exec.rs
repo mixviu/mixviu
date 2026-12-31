@@ -658,8 +658,8 @@ pub fn refuse_bash_keywords_in(
 ///
 /// The advice is tried first: `None` unless the text parses as Mix once each
 /// program on PATH stands as `sh '…'`. So real Bash, a program that doesn't
-/// exist and a shell builtin (`sh 'cd /'` moves another process) keep the hint
-/// about the keyword.
+/// exist, a shell builtin (`sh 'cd /'` moves another process) and a program
+/// line that `sh` may read in another way keep the hint about the keyword.
 fn refuse_programs_in_mix(source: Option<&str>, items: &[(Connector, &str)]) -> Option<String> {
     let source = source?;
     // The split doesn't know a comment: what follows a `#` may be no program.
@@ -678,19 +678,25 @@ fn refuse_programs_in_mix(source: Option<&str>, items: &[(Connector, &str)]) -> 
     for (index, (connector, piece)) in items.iter().enumerate() {
         // `ls -l` alone parses as Mix, a subtraction; the author means the
         // program. Only `sh '…'` is Mix although `sh` is on PATH.
-        let head = head_word(piece).split(['|', '<', '>']).next()?;
+        let head = head_word(piece);
         if matches!(*piece, "true" | "false") {
             continue;
         }
         // Bash's own words, though `[[ $a == $b ]]` parses as a list and a lone
-        // `fi` as a name, `! ls` as `not`, and a `--` can hide a `do` from the
-        // trial. A lone `cd` parses too, and `sh` can't do its work.
-        if matches!(head, "[[" | "fi" | "esac" | "do" | "!")
+        // `fi` as a name, and `! ls` as `not`. A lone `cd` parses too, and `sh`
+        // can't do its work.
+        if matches!(head, "[[" | "fi" | "esac" | "!")
             || crate::shell::SHELL_BUILTINS.contains(&head)
         {
             return None;
         }
         if !crate::shell::is_external_command(head) || is_mix_sh(piece) {
+            // This piece stays as it is. In Mix a `--` hides the rest of the
+            // line from the trial, and a `|` may stand behind a program that
+            // `head` doesn't show, as in `pwd|tee x`.
+            if piece.contains('|') || piece.contains("--") {
+                return None;
+            }
             continue;
         }
         // `&&` and `||` go by a program's exit code, `sh` gives its output.
@@ -702,17 +708,7 @@ fn refuse_programs_in_mix(source: Option<&str>, items: &[(Connector, &str)]) -> 
         {
             return None;
         }
-        // Nor does the split go by a lone `&`, a continued line, a heredoc or a
-        // `;` inside `( … )` or backticks: the piece may hold more than its
-        // program, or less.
-        let unpaired =
-            |open: char, close: char| piece.matches(open).count() != piece.matches(close).count();
-        if piece.contains(['&', '`'])
-            || piece.contains("<<")
-            || piece.ends_with('\\')
-            || unpaired('(', ')')
-            || unpaired('{', '}')
-        {
+        if !reads_the_same_in_sh(piece) {
             return None;
         }
         let start = (piece.as_ptr() as usize).checked_sub(source.as_ptr() as usize)?;
@@ -726,13 +722,11 @@ fn refuse_programs_in_mix(source: Option<&str>, items: &[(Connector, &str)]) -> 
     if !is_mix(&rewritten) {
         return None;
     }
-    // The exact form only for plain words, which every shell reads the same way.
-    // Mix and `sh` differ on `'a-'*`, a `$x`, `{a,b}` and the options of `echo`.
-    let plain = |c: char| c.is_alphanumeric() || " -_./=:,@+%".contains(c);
-    let write = if program.chars().all(plain) && !program.starts_with("echo -") {
-        format!("sh '{program}'")
-    } else {
+    // Ready to paste, unless a quote would need an escape or a `$` more thought.
+    let write = if program.contains(['\'', '"', '$']) {
         "sh '…'".to_string()
+    } else {
+        format!("sh '{program}'")
     };
     let others = match programs.len() - 1 {
         0 => String::new(),
@@ -751,6 +745,24 @@ fn refuse_programs_in_mix(source: Option<&str>, items: &[(Connector, &str)]) -> 
          Mix, not both — write `{write}`{others}.{variable} Nothing was run.",
         line_prefix(Some(source), program)
     ))
+}
+
+/// Whether a program line means the same to `sh` as it does here, but for a
+/// `$`. It lists what is known to, and leaves out the rest: brackets,
+/// redirects, a `&`, an escape, a wildcard or `~` beside a quote, `exec`, and
+/// the options of `echo`.
+fn reads_the_same_in_sh(program: &str) -> bool {
+    let known = |c: char| c.is_alphanumeric() || " -_./=:,@+%|$'\"*?~".contains(c);
+    let words: Vec<&str> = program
+        .split([' ', '|'])
+        .filter(|word| !word.is_empty())
+        .collect();
+    program.chars().all(known)
+        && !(program.contains(['*', '?', '~']) && program.contains(['\'', '"']))
+        && !words.contains(&"exec")
+        && !words
+            .windows(2)
+            .any(|pair| pair[0].ends_with("echo") && pair[1].starts_with('-'))
 }
 
 fn has_mix_statement_head(piece: &str) -> bool {
@@ -2815,14 +2827,9 @@ mod refusal_tests {
                 "`sh '…'`",
             ),
             (
-                "echo hi; ls|sort; ls 'a-'*; if 1 == 1 then print(1) end",
-                "`echo hi`",
-                "`sh 'echo hi'`, and the same for 2 more",
-            ),
-            (
-                "ls 'a-'*; if 1 == 1 then print(1) end",
-                "`ls 'a-'*`",
-                "`sh '…'`",
+                "ls ~/*.txt; if 1 == 1 then print(1) end",
+                "`ls ~/*.txt`",
+                "`sh 'ls ~/*.txt'`",
             ),
             (
                 "echo hi\nfor $x in [1, 2]\n  print($x)\nend",
@@ -2832,27 +2839,12 @@ mod refusal_tests {
             (
                 "echo hi | sort; echo 'é'; if 1 == 1 then; print(1); end; echo b",
                 "`echo hi | sort`",
-                "`sh '…'`, and the same for 2 more",
+                "`sh 'echo hi | sort'`, and the same for 2 more",
             ),
             (
                 "sh 'true'; ls -l; echo hi; if 1 == 1 then print(1) end",
                 "`ls -l`",
                 "`sh 'ls -l'`, and the same for 1 more",
-            ),
-            (
-                "ls a\\ b; while false; print(1); end",
-                "`ls a\\ b`",
-                "`sh '…'`",
-            ),
-            (
-                "ls {a,b}; if 1 == 1 then print(1) end",
-                "`ls {a,b}`",
-                "`sh '…'`",
-            ),
-            (
-                "echo -e hi; if 1 == 1 then print(1) end",
-                "`echo -e hi`",
-                "`sh '…'`",
             ),
             (
                 "if 1 == 1 then; true; else; false; end; echo hi",
@@ -2900,7 +2892,12 @@ mod refusal_tests {
             ("echo hi; [[ 1 == 1 ]]", "`[[`"),
             ("echo hi; fi; echo b", "`fi`"),
             ("echo hi; esac; echo b", "`esac`"),
+            // Mix takes a `--` and the rest of its line as a comment.
             ("echo hi\nwhile true --; do break\ndone", "`while`"),
+            (
+                "echo hi\nwhile true --; do(printf x); break\ndone",
+                "`while`",
+            ),
         ] {
             let refusal = command_refusal(source);
             assert!(
@@ -2928,6 +2925,18 @@ mod refusal_tests {
             "echo hi | (cat; echo x)\nif 1 == 1 then print(1) end",
             "if 1 == 1 then print(1) end\necho hi | { cat; echo x; }",
             "echo a\\\\; if 1 == 1 then print(1) end",
+            // `sh` may read these in another way.
+            "ls a\\ b; if 1 == 1 then print(1) end",
+            "ls {a,b}; if 1 == 1 then print(1) end",
+            "ls > out; if 1 == 1 then print(1) end",
+            "echo hi; ls 'a-'*; if 1 == 1 then print(1) end",
+            "ls | cat 'a b '*; if 1 == 1 then print(1) end",
+            "echo -e hi; if 1 == 1 then print(1) end",
+            "echo  -e hi; if 1 == 1 then print(1) end",
+            "echo hi | exec cat; if 1 == 1 then print(1) end",
+            // A program that its first word doesn't show.
+            "echo hi; ls|sort; if 1 == 1 then print(1) end",
+            "echo hi; \"/bin/ls\"|sort; if 1 == 1 then print(1) end",
         ] {
             assert!(
                 command_refusal(source).contains("`if` is bash, not Mix"),
