@@ -109,6 +109,12 @@ IDs/order; inconsistent published definitions refuse instead of diverging from
 that catalogue. A dynamic application registry is a later scope. Existing native
 Bus ingress bounds, NOT_READY/BUSY and model-ready reply boundaries remain.
 
+Bus events wait for a busy app, up to 1,024 of them or 4 MiB. What does not fit
+is lost, and one `on bus.overflow` says so where the loss was, with the count in
+`$event.args.dropped`. An app that follows changes reads its state again there.
+After a loss the queue takes nothing until it is half empty.
+Its own `bus.connected` and `bus.disconnected` are never lost.
+
 This adapter is isolated lab code. Existing viud, production/reference apps
 and the preserved VT4 binaries remain available. No viud split, replacement
 broker, main merge, production acceptance or performance-parity claim follows.

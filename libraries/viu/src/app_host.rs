@@ -1779,10 +1779,12 @@ impl Host {
             let request = self.held_requests.remove(position).unwrap();
             self.request(request, ctx);
         }
-        for _ in 0..32 {
+        let mut taken = 0;
+        while taken < crate::notice_queue::PER_FRAME {
             if !self.runtime.has_capacity() {
                 break;
             }
+            taken += 1;
             match self.bus.notices.try_recv() {
                 Some(n) => {
                     self.facilities.notice(&n);
@@ -1801,16 +1803,21 @@ impl Host {
                         }
                         None => (n.command, n.args),
                     };
-                    let _ = self
+                    if self
                         .runtime
-                        .notify_delivery(command, args, n.headers, n.generation);
+                        .notify_delivery(command, args, n.headers, n.generation)
+                        .is_err()
+                    {
+                        self.bus.notices.lost(1);
+                        break;
+                    }
                 }
                 None => break,
             }
         }
-        // The rest in the next frame. Without capacity the worker wakes us
-        // when it has finished something.
-        if self.runtime.has_capacity() && !self.bus.notices.is_empty() {
+        // The rest in the next frame. A busy worker wakes us when it has
+        // finished something; until then there is nothing to draw for.
+        if taken == crate::notice_queue::PER_FRAME && !self.bus.notices.is_empty() {
             ctx.request_repaint();
         }
         if let Some(projected) = self

@@ -452,7 +452,7 @@ impl Endpoint {
                 let (registered,native)=if pid_fallback {
                     tokio::select!{_=&mut stopped=>return,c=crate::native_registration::connect(&name,&url,&commands,help.is_none() && !owner_help,true,policy.transport.bus_metadata_v2,policy.transport.broker_options())=>match c{Ok((registered,c))=>(registered,Arc::new(c)),Err(e)=>{eprintln!("native Bus: {e}");failed.store(true,Ordering::Release);*startup_failed.lock().unwrap_or_else(|e|e.into_inner())=Some(e.to_string());close.store(true,Ordering::Release);wake();return;}}}
                 } else {
-                let options=SupervisedClient::connect_options(&name,&url).with_provenance(crate::native_registration::provenance()).bounded_incoming_rpc(256).fatal_on_registration_rejection(true);
+                let options=SupervisedClient::connect_options(&name,&url).with_provenance(crate::native_registration::provenance()).bounded_incoming_rpc(32).fatal_on_registration_rejection(true);
                 let options=if help.is_none() && !owner_help{options.with_commands(commands)}else{options};
                 let native=tokio::select!{_=&mut stopped=>return,c=crate::native_registration::connect_options(options,policy.transport.bus_metadata_v2,policy.transport.broker_options())=>match c{Ok(c)=>Arc::new(c),Err(e)=>{eprintln!("native Bus: {e}");failed.store(true,Ordering::Release);*startup_failed.lock().unwrap_or_else(|e|e.into_inner())=Some(e.to_string());close.store(e.registration_rejection_typed().is_some(),Ordering::Release);wake();return;}}};
 
@@ -519,7 +519,8 @@ impl Endpoint {
                         }
                     } else {crate::native_registration::rename(&command.command,&registered,&name)};
                     if stats_commands.contains(&routed) && command.args.get("viewport").is_none() {
-                        let answer = passive_frame_stats(&passive_stats, &command.args);
+                        let mut answer = passive_frame_stats(&passive_stats, &command.args);
+                        if answer.0 == 0 { answer.1["bus"] = inbox.stats(); }
                         let _ = native.respond(&command, answer.0, &wire_body(&answer.1,text_replies)).await;
                         continue;
                     }
@@ -1144,28 +1145,35 @@ mod tests {
         })
         .await
         .unwrap();
-        // The app reads nothing until the last one is on its way.
-        const BURST: u64 = 200;
+        // The app reads nothing until the last one is on its way, and some more.
+        const BURST: u64 = 2000;
         let caller = NodedClient::connect_anonymous(&broker.url).await.unwrap();
         for n in 0..BURST {
             let event = ::bus::BusMessage::new()
                 .with_header("type", "event")
                 .with_header("to", "reader")
                 .with_header("command", "article.changed")
-                .with_body(json!({ "n": n }).to_string());
+                .with_body(&json!({ "n": n }).to_string());
             caller.send_raw(&event).await.unwrap();
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
         let (mut seen, mut lost) = (Vec::new(), 0);
-        while let Some(notice) = endpoint.notices.try_recv() {
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        while seen.len() as u64 + lost < BURST && std::time::Instant::now() < end {
+            let Some(notice) = endpoint.notices.try_recv() else {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                continue;
+            };
             match notice.command.as_str() {
                 "article.changed" => seen.push(notice.args["n"].as_u64().unwrap()),
                 "bus.overflow" => lost += notice.args["dropped"].as_u64().unwrap(),
                 _ => {}
             }
         }
+        println!("burst of {BURST}: {} arrived, {lost} lost", seen.len());
         assert_eq!(seen.len() as u64 + lost, BURST, "every loss is told");
-        assert_eq!(seen, (0..BURST).collect::<Vec<_>>(), "and none was lost");
+        assert!(seen.len() > 32, "only {} arrived", seen.len());
+        assert!(seen.is_sorted_by(|a, b| a < b), "in order");
         caller.close().await;
     }
 
@@ -1433,6 +1441,7 @@ mod tests {
                     let answer: Value = serde_json::from_str(&body).unwrap();
                     assert_eq!(answer["frames_drawn"], 7);
                     assert_eq!(answer["adapter"], "passive route");
+                    assert_eq!(answer["bus"], json!({"lost":0,"most_waiting":0}));
                     assert_eq!(
                         answer["launch"]["frames"],
                         json!([{"elapsed_ms":0.0,"cpu_ms":3.0}])

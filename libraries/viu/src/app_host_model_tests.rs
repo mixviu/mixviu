@@ -575,6 +575,62 @@ end
     );
 }
 
+/// 100 notices wait: a frame takes its share and asks for the next one while
+/// some are left, the behaviour hears every one in order, and then all rests.
+#[test]
+fn a_long_queue_is_taken_frame_by_frame_and_then_rests() {
+    let mut host = create(
+        review_bundle(
+            r#"
+$ctx=viu_context();$heard=0;$wrong=0
+on test.event
+  if $event.args.n!=$heard then $wrong=$wrong+1 end
+  $heard=$heard+1
+  send "viu-local" "scenes.model" body={generation:$ctx.generation,revision:$heard,value:{label:to_string($heard).." "..to_string($wrong)}}
+end
+"#,
+        ),
+        Arc::new(|| {}),
+    );
+    let ctx = egui::Context::default();
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = asked.clone();
+    ctx.set_request_repaint_callback(move |_| {
+        count.fetch_add(1, Ordering::SeqCst);
+    });
+    settle(&mut host, &ctx);
+    for n in 0..100 {
+        host.bus.notices.push(
+            crate::native_bus::Notice {
+                command: "test.event".into(),
+                args: json!({ "n": n }),
+                headers: BTreeMap::new(),
+                generation: 1,
+            },
+            8,
+        );
+    }
+    asked.store(0, Ordering::SeqCst);
+    host.pump(&ctx);
+    assert!(!host.bus.notices.is_empty(), "one frame takes its share");
+    assert!(asked.load(Ordering::SeqCst) > 0, "and asks for the next");
+    let end = Instant::now() + Duration::from_secs(10);
+    while host.view.model()["label"] != "100 0" {
+        host.pump(&ctx);
+        assert!(
+            Instant::now() < end,
+            "heard {}: {}",
+            host.view.model()["label"],
+            host.error
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    settle(&mut host, &ctx);
+    asked.store(0, Ordering::SeqCst);
+    host.pump(&ctx);
+    assert_eq!(asked.load(Ordering::SeqCst), 0, "nothing left, no frame");
+}
+
 /// Pump until the ticks rest, or fail.
 fn settle_resting(host: &mut Host, ctx: &egui::Context) {
     let end = Instant::now() + Duration::from_secs(5);
