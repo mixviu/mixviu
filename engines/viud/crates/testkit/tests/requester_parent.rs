@@ -357,12 +357,7 @@ fn nested_requester_stays_above_its_direct_parent_when_the_family_moves() {
     );
 }
 
-fn mapped_dialog(
-    h: &mut Harness,
-    parent: &XdgToplevel,
-    width: i32,
-    height: i32,
-) -> WlSurface {
+fn mapped_dialog(h: &mut Harness, parent: &XdgToplevel, width: i32, height: i32) -> WlSurface {
     let surface = h.client.create_surface();
     let (_xdg, top) = h.client.toplevel(&surface);
     top.set_parent(Some(parent));

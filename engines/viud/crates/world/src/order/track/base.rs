@@ -225,7 +225,12 @@ mod visual_tests {
         order.set_parent(leaf, Some(dialog));
         order.set_parent(root, Some(leaf));
         order.raise(leaf);
-        let ids = |o: &DrawOrder| o.ordered().into_iter().map(|(id, _)| id).collect::<Vec<_>>();
+        let ids = |o: &DrawOrder| {
+            o.ordered()
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect::<Vec<_>>()
+        };
         assert_eq!(ids(&order), vec![peer, root, dialog, leaf]);
         assert_eq!(order.lower(leaf), Some(root));
         assert_eq!(ids(&order), vec![root, dialog, leaf, peer]);
