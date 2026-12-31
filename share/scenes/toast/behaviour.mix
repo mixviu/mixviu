@@ -190,6 +190,13 @@ fn refresh()
   if $changed then $state.shown_id = 0 end
   $published = $r.publish_model($ctx, $model)
   if not $published.ok then return $published end
+  -- The card may have been closed meanwhile; the next refresh shows what is open.
+  if $sequence != $state.sequence then
+    disarm()
+    $state.shown_id = 0
+    $state.snapshot = ""
+    return $r.failure("superseded", "Toast changed before it was presented")
+  end
   -- From here a card may be on screen, also when a newer event replaces it
   -- meanwhile or the answer is lost. A refused show leaves the card before it.
   $state.visible = true

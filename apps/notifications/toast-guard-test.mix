@@ -37,6 +37,8 @@ end
 $meanwhile = nil
 -- The card on show is closed while the host is still showing it.
 $closed_in_show = false
+-- The card is closed while its model is on the way to the host.
+$closed_in_publish = false
 -- The one command that the host refuses.
 $refused = ""
 fn rpc($to, $cmd, $body)
@@ -49,10 +51,7 @@ fn rpc($to, $cmd, $body)
   end
   if $cmd == "shell.toast.show" and $closed_in_show then
     $closed_in_show = false
-    $gone = $note
-    $gone.outcome = {kind: "closed"}
-    $note = nil
-    notification_event({command: "notification.closed", args: $gone, headers: {topic: "notify.changed"}})
+    close_card()
   end
   if $cmd == "notify.action" and $reenter then
     $again = press(0, 103)
@@ -61,8 +60,20 @@ fn rpc($to, $cmd, $body)
   if $cmd == $refused then return {ok: false, rc: 10} end
   return {ok: $reply_rc == 0, rc:$cmd == "notify.action" ? $reply_rc : 0, value: if $cmd == "notify.list" then ($note == nil ? [] : [$note]) elif $cmd == "shell.panel.state" then $panel else {} end}
 end
+fn close_card()
+  global $note
+  $gone = $note
+  $gone.outcome = {kind: "closed"}
+  $note = nil
+  notification_event({command: "notification.closed", args: $gone, headers: {topic: "notify.changed"}})
+end
 fn publish_model($ctx, $m)
+  global $closed_in_publish
   push($models, $m)
+  if $closed_in_publish then
+    $closed_in_publish = false
+    close_card()
+  end
   return {ok: true}
 end
 $r = {ensure_ready: fn($ctx, $ready) = true, call: fn($to, $cmd, $body) = rpc($to, $cmd, $body), publish_model: fn($ctx, $m) = publish_model($ctx, $m),
@@ -301,8 +312,9 @@ show_card(35)
 check($state.visible and $state.shown_id == 35, "a card is on screen")
 $note = nil
 $refused = "shell.toast.hide"
+$before = hides()
 relist()
-check($state.visible, "a hide that failed is not taken for done")
+check(hides() == $before + 1 and $state.visible, "a hide that failed is not taken for done")
 $refused = ""
 $before = hides()
 refresh()
@@ -329,6 +341,11 @@ check($calls[len($calls)-1].command == "shell.toast.hide" and not $state.visible
 $before = len($calls)
 refresh()
 check(len(filter(slice($calls, $before, len($calls)), fn($c) = $c.command == "shell.toast.hide")) == 0, "it is hidden once")
+$note = {id: 41, urgency: "critical", summary: "Closed on the way", actions: []}
+$closed_in_publish = true
+$before = len($calls)
+relist()
+check(not contains(map(slice($calls, $before), fn($c) = $c.command), "shell.toast.show") and $state.shown_id == 0, "a card closed before its show is not shown")
 print("toast guard: OK")
 '
 -- require() runs in this test host, so the app pool needs no child process
