@@ -840,7 +840,9 @@ A script that follows a topic with more than one command declares
 `on bus.gap`, which takes every marker, and reads the state behind
 `$event.headers.topic` again, or marks it stale. Without it, a marker goes to
 the handler for its command, or to `topic.*`. That handler tests
-`$event.headers.gap` first, because the body is not an ordinary record. A
+`$event.headers.gap` first, because the body is not an ordinary record. If the
+lost record was named like a [native event](#serve-mode--mix-as-a-daemon-citizen),
+such as `timer.tick`, its handler is passed over, and `topic.*` gets the marker. A
 marker runs one of these, never two. As with any delivery, a reserved command
 such as `HELP` never reaches a handler.
 
@@ -895,14 +897,15 @@ handover). A wire-delivered `lifecycle.commit` is refused with `rc 10`
 before any author handler and is filtered from `HELP`: an external caller
 cannot run a loader's commit behaviour ahead of or behind the real commit.
 
-**No Bus message can stand in for a native event.** Nine names belong to the
-timers, watches and children of the process itself: `timer.tick`, `fs.changed`,
+**No Bus message can stand in for a timer, watch or child event.** Nine names
+belong to those of the process itself: `timer.tick`, `fs.changed`,
 `proc.exited`, `proc.line`, `proc.overflow`, `proc.watch_exited`,
-`net.changed`, `uevent.received` and `audio.changed`. A script or a citizen
-refuses a Bus message with one of them before any handler: a request gets
-`UNKNOWN_COMMAND` (`rc 10`), an event is dropped, and `HELP` does not list
-them. A [drop marker](#lost-records-on-busgap) still reaches `on bus.gap`. Give
-a topic or command of your own another name.
+`net.changed`, `uevent.received` and `audio.changed`. When a message with one
+of them comes over the Bus, its handler never runs: a request gets
+`UNKNOWN_COMMAND` (`rc 10`) and an ordinary event is dropped. `HELP` does not
+list these names. A [drop marker](#lost-records-on-busgap) still reaches
+`on bus.gap`, or else `topic.*`. Give a topic or command of your own another
+name.
 
 A live citizen answers the standard commands like any Rust daemon (captured
 before `RELOAD` was added to the list and `read_only` to every descriptor):

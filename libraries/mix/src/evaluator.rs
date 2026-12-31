@@ -20843,7 +20843,7 @@ mod invocation_reply_tests {
     /// while the script sleeps and once while it waits for events.
     #[cfg(all(feature = "tokio-sleep", target_os = "linux"))]
     #[tokio::test]
-    async fn a_bus_message_named_like_a_native_event_reaches_no_handler() {
+    async fn a_bus_message_never_runs_the_handler_of_a_native_event() {
         const NAMES: [&str; 9] = [
             "timer.tick",
             "fs.changed",
@@ -20919,6 +20919,14 @@ mod invocation_reply_tests {
         send.send(marker()).unwrap();
         eval.execute_script_source("sleep(0.5)").await.unwrap();
         assert_eq!(bus.calls.borrow().len(), NAMES.len(), "asked in a sleep");
+        eval.execute_script_source("$slept = join($ran, \" \")")
+            .await
+            .unwrap();
+        let slept = eval.get_global("slept");
+        assert!(
+            matches!(&slept, Some(super::Value::String(s)) if s == "gap"),
+            "{slept:?}"
+        );
 
         for name in NAMES {
             send.send(message(name, "request")).unwrap();
