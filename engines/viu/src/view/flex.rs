@@ -1499,7 +1499,10 @@ pub(crate) fn layout(
     );
     let close = content.frame.is_some().then(|| {
         Rect::from_center_size(
-            pos2(bounds.right() - (sizes.pane_inset + sizes.control / 2.0) as f32, bounds.top() + top / 2.0),
+            pos2(
+                bounds.right() - (sizes.pane_inset + sizes.control / 2.0) as f32,
+                bounds.top() + top / 2.0,
+            ),
             Vec2::splat(sizes.control as f32),
         )
     });

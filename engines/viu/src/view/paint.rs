@@ -17,8 +17,8 @@ use serde_json::{Value, json};
 
 use super::flex::{Placed, Source};
 use super::{
-    Route, SceneMessage, SceneUi, button_key, colour, field_id, field_rows, flag, hex,
-    linear, number,
+    Route, SceneMessage, SceneUi, button_key, colour, field_id, field_rows, flag, hex, linear,
+    number,
 };
 use crate::templates::text as port_text;
 
@@ -1130,8 +1130,11 @@ fn paint_frame(
         Sense::click(),
     );
     if response.hovered() {
-        ui.painter()
-            .rect_filled(close, sizes.control_radius, ui.visuals().widgets.hovered.weak_bg_fill);
+        ui.painter().rect_filled(
+            close,
+            sizes.control_radius,
+            ui.visuals().widgets.hovered.weak_bg_fill,
+        );
     }
     ui.painter().text(
         close.center(),

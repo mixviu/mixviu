@@ -252,7 +252,14 @@ pub(crate) fn draw(
                         look.text,
                     );
                     let (rect, r) = ui.allocate_exact_size(
-                        vec2(ui.available_width(), (toolkit::chrome::Chrome::of(ui.ctx()).style.settings_section_heading_height as f32).max(galley.size().y)),
+                        vec2(
+                            ui.available_width(),
+                            (toolkit::chrome::Chrome::of(ui.ctx())
+                                .style
+                                .settings_section_heading_height
+                                as f32)
+                                .max(galley.size().y),
+                        ),
                         Sense::hover(),
                     );
                     ui.painter()

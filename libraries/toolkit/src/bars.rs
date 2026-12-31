@@ -176,8 +176,14 @@ pub fn divider(ui: &mut Ui, height: f32) {
 /// A full-width 1 pt section break. It paints nothing: the item spacing on
 /// each side of it is what sets the sections apart.
 pub fn hairline(ui: &mut Ui) -> Rect {
-    ui.allocate_exact_size(vec2(ui.available_width(), crate::chrome::Chrome::of(ui.ctx()).style.hairline_width as f32), Sense::hover())
-        .0
+    ui.allocate_exact_size(
+        vec2(
+            ui.available_width(),
+            crate::chrome::Chrome::of(ui.ctx()).style.hairline_width as f32,
+        ),
+        Sense::hover(),
+    )
+    .0
 }
 
 /// The installed value of the former `ROW_GAP` constant.

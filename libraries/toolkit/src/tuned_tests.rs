@@ -154,11 +154,11 @@ fn a_tune_that_meets_its_floors_is_byte_identical() {
             let got = Chrome::for_theme(&theme);
             let expected = plain.palette.with_roles(&theme.overlay().chrome);
             assert_eq!(got.palette, expected, "{context:?} {chrome:?}");
-            assert_eq!(got.style, theme.style(), "{context:?} {chrome:?}");
+            assert_eq!(*got.style, theme.style(), "{context:?} {chrome:?}");
             assert_eq!(got.metrics, plain.metrics, "{context:?} {chrome:?}");
         }
         let raised = tuned(&base, &[], &[("weak_alpha", StyleValueSource::Number(0.8))]);
-        assert_eq!(Chrome::for_theme(&raised).style, raised.style());
+        assert_eq!(*Chrome::for_theme(&raised).style, raised.style());
         assert_eq!(Chrome::for_theme(&raised).palette, plain.palette);
     }
 }
@@ -385,7 +385,7 @@ fn every_alpha_tunable_at_its_minimum_is_measured() {
                     Chrome::for_theme(&theme).palette,
                     Chrome::for_theme(&base).palette
                 );
-                assert_eq!(Chrome::for_theme(&theme).style, theme.style());
+                assert_eq!(*Chrome::for_theme(&theme).style, theme.style());
                 continue;
             };
             assert!(HELD.contains(&name), "{name} {label}");

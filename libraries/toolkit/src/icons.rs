@@ -214,7 +214,7 @@ mod tests {
         let mut chrome = crate::chrome::Chrome::for_theme(&Theme::embedded());
         let mut counts = Vec::new();
         for step in 0..4 {
-            chrome.style.icon_mask.0 = [255, 255, 255, 255 - step];
+            std::sync::Arc::make_mut(&mut chrome.style).icon_mask.0 = [255, 255, 255, 255 - step];
             crate::chrome::install(&ctx, &chrome);
             install(&ctx, DEFAULT_STROKE);
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {

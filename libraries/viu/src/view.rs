@@ -4933,7 +4933,9 @@ fn horizontal_spacing(ui: &egui::Ui, node: &Node) -> f32 {
     {
         ui.ctx().global_style().spacing.item_spacing.x
     } else {
-        num(node, "column_gap").or(num(node, "gap")).unwrap_or_else(|| toolkit::chrome::Chrome::of(ui.ctx()).style.space_sm as f32)
+        num(node, "column_gap")
+            .or(num(node, "gap"))
+            .unwrap_or_else(|| toolkit::chrome::Chrome::of(ui.ctx()).style.space_sm as f32)
     }
 }
 
@@ -5206,7 +5208,9 @@ fn paint_outline(ui: &egui::Ui, node: &Node, rect: egui::Rect) {
     if let Some(outline) = scene_paint(ui.ctx(), text(node, "outline")) {
         ui.painter().rect_stroke(
             rect.shrink(0.5),
-            num(node, "radius").unwrap_or_else(|| toolkit::chrome::Chrome::of(ui.ctx()).style.control_radius as f32),
+            num(node, "radius").unwrap_or_else(|| {
+                toolkit::chrome::Chrome::of(ui.ctx()).style.control_radius as f32
+            }),
             egui::Stroke::new(num(node, "outline_width").unwrap_or(1.0), outline),
             egui::StrokeKind::Inside,
         );

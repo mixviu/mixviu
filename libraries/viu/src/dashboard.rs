@@ -164,7 +164,12 @@ fn blocks(ui: &mut Ui, id: &str, items: &Value, interval: f64, events: &mut Vec<
                     }
                 });
             }
-            "gap" => ui.add_space(block["size"].as_f64().unwrap_or(sizes.space_md).clamp(0.0, 100.0) as f32),
+            "gap" => ui.add_space(
+                block["size"]
+                    .as_f64()
+                    .unwrap_or(sizes.space_md)
+                    .clamp(0.0, 100.0) as f32,
+            ),
             "chart" => {
                 crate::time_series::draw(ui, &key, &block["chart"]);
             }

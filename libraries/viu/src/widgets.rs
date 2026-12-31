@@ -2927,8 +2927,13 @@ impl Widgets {
                     ui.add(toolkit::field::ValueField::new(&mut number, range).step(step))
                         .accessible_name(&widget.label)
                 } else if widget.kind == "split" {
-                    let (rect, r) = ui
-                        .allocate_exact_size(Vec2::new(ui.available_width(), toolkit::chrome::Chrome::of(ui.ctx()).style.control_small as f32), Sense::drag());
+                    let (rect, r) = ui.allocate_exact_size(
+                        Vec2::new(
+                            ui.available_width(),
+                            toolkit::chrome::Chrome::of(ui.ctx()).style.control_small as f32,
+                        ),
+                        Sense::drag(),
+                    );
                     if r.dragged()
                         && let Some(pos) = r.interact_pointer_pos()
                     {
@@ -2936,8 +2941,11 @@ impl Widgets {
                             ((pos.x - rect.left()) / rect.width() * 100.0).clamp(0.0, 100.0) as f64;
                     }
                     let x = rect.left() + rect.width() * number as f32 / 100.0;
-                    ui.painter()
-                        .rect_filled(rect, toolkit::chrome::Chrome::of(ui.ctx()).style.control_radius, Color32::from_rgb(35, 56, 78));
+                    ui.painter().rect_filled(
+                        rect,
+                        toolkit::chrome::Chrome::of(ui.ctx()).style.control_radius,
+                        Color32::from_rgb(35, 56, 78),
+                    );
                     ui.painter().rect_filled(
                         Rect::from_min_max(egui::pos2(x, rect.top()), rect.max),
                         toolkit::chrome::Chrome::of(ui.ctx()).style.control_radius,
@@ -3390,11 +3398,17 @@ impl Widgets {
             }
             "canvas" => {
                 let (rect, r) = ui.allocate_exact_size(
-                    Vec2::new(ui.available_width(), toolkit::chrome::Chrome::of(ui.ctx()).style.control_small as f32),
+                    Vec2::new(
+                        ui.available_width(),
+                        toolkit::chrome::Chrome::of(ui.ctx()).style.control_small as f32,
+                    ),
                     Sense::click_and_drag(),
                 );
-                ui.painter()
-                    .rect_filled(rect, toolkit::chrome::Chrome::of(ui.ctx()).style.control_radius, Color32::from_rgb(32, 48, 64));
+                ui.painter().rect_filled(
+                    rect,
+                    toolkit::chrome::Chrome::of(ui.ctx()).style.control_radius,
+                    Color32::from_rgb(32, 48, 64),
+                );
                 for shape in widget.properties["shapes"].as_array().into_iter().flatten() {
                     let point = |v: &Value| {
                         rect.min
