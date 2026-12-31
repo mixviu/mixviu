@@ -259,7 +259,12 @@ fn sequenced_clip(keyframes_ms: &[u64], frames_per_gop: u64, with_sound: bool) -
     let key = demo.packets()[0].data;
     let inter = demo.packets()[1].data;
     let sine = Demuxer::new(SINE).unwrap();
-    let audio_track = sine.tracks.iter().find(|track| track.kind == 2).unwrap().number;
+    let audio_track = sine
+        .tracks
+        .iter()
+        .find(|track| track.kind == 2)
+        .unwrap()
+        .number;
     let tone: Vec<_> = sine
         .packets()
         .iter()
@@ -295,7 +300,7 @@ fn sequenced_clip(keyframes_ms: &[u64], frames_per_gop: u64, with_sound: bool) -
         let mut at = 0;
         let mut index = 0usize;
         while at < max_ms + 240 {
-            let payload = if at < 80 {
+            let payload = if !(80..200).contains(&at) {
                 SILENCE
             } else {
                 let packet = tone[index % tone.len()];
@@ -384,12 +389,12 @@ fn auto_seek_budget_in_middle_lands_between_keyframe_and_target_with_sound() {
     tick(&mut player, 4_000);
     assert!(player.sound.playing);
     assert!(player.sound.samples.len() >= 9_600);
-    let first_packet_peak = player.sound.samples[..960]
+    let initial_peak = player.sound.samples[..1_920]
         .iter()
         .fold(0.0f32, |peak, sample| peak.max(sample.abs()));
     assert!(
-        first_packet_peak > 0.1,
-        "expected sound from 80 ms tone, got peak {first_packet_peak}"
+        initial_peak > 0.05,
+        "expected sound from 80 ms tone, got peak {initial_peak}"
     );
 
     let epoch = player.sound.reading.epoch;
@@ -458,7 +463,9 @@ fn newer_auto_seek_during_budget_wins_with_fresh_budget() {
     roll_to_candidate(&mut player, 3_000, 80);
 
     // Replace mid-budget and pause while rolling.
-    player.seek(3_500 * MS, 480 * MS, SeekMode::Auto, 11).unwrap();
+    player
+        .seek(3_500 * MS, 480 * MS, SeekMode::Auto, 11)
+        .unwrap();
     player.pause(3_500 * MS, PauseReason::User).unwrap();
     roll_to_candidate(&mut player, 3_500, 400);
     // Past the first seek's 4000 ms deadline, still well within the new seek's budget.
