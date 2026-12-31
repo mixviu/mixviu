@@ -39,6 +39,7 @@ const WORKSPACE_TARGETS: &[&str] = &[
     "media_frame",
     "media_opus",
     "media_out",
+    "media_play",
     "media_quality",
     "media_vfl",
     "media_webm",
