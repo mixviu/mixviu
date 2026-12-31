@@ -62,7 +62,7 @@ fn creating($ctx)
   $all = $t.current().values
   $_ = refused("create", {scout: "mail", definition: definition("example.fresh")}, "CONFLICT", "an id that is taken")
   $bad = refused("create", {scout: "bad", definition: definition("example.fresh", {title: ""})}, "INVALID", "a bad title")
-  $t.check(contains($bad.path, "scouts.bad") and contains($bad.hint, $bad.path), "and says where")
+  $t.check(has_key($bad, "path") and contains($bad.path, "scouts.bad") and contains($bad.hint, $bad.path), "and says where")
   $_ = refused("create", {scout: "bad", definition: definition("example.fresh", {colour: "red"})}, "INVALID", "an unknown field")
   $_ = refused("create", {scout: "mail.schedule", definition: {every_s: 600}}, "ARGUMENT", "an id that names a field of another Scout")
   $_ = refused("create", {scout: "empty", definition: {}}, "ARGUMENT", "a definition without a word")
