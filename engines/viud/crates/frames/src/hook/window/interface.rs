@@ -565,13 +565,13 @@ fn _initial_mapped(state: &mut Loop, window: Window) {
                         (bounds.size.w - geometry.size.w) / 2,
                         (bounds.size.h - geometry.size.h) / 2,
                     ));
-                return Some(world::comp::usable::inside_parent_output(
+                return world::comp::usable::inside_parent_output(
                     &state.inner.comp,
                     space,
                     parent,
                     at,
                     geometry.size,
-                ));
+                );
             }
             let (parent, offset) =
                 protocols::window::child::parent_offset(space.elements(), &window, fallback)?;
