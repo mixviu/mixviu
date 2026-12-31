@@ -1,0 +1,129 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+include "surface.mix"
+include "composer.mix"
+include "chat-group-owner-fixture.mix"
+$argument_policy=require("arguments.mix")
+$entries=[{id:"local",user:$me.email,email:$me.email,signature:"Sam",identities:[{id:"s",address:"sam@example.com",name:"Sam",signature:"Sam"}]},{id:"other",user:"other@example.com"}]
+$wire_views={};$wire_sessions.other={};$revision=0;$boxes=[];$rows=[];$mail_jobs=[];$wire_pending={};$wire_list_targets={}
+-- lint: ignore MIX-W2313
+fn viu_instants($stamps)={values:{},now:{}}
+fn wire_entry($id)=filter($entries,fn($item)=$item.id==$id)[0]
+fn wire_start($command,$args,$event,$purpose)
+  global $calls,$mail_jobs
+  if $command=="chat.pane" then push($calls,$args.request)
+  else push($mail_jobs,$args) end
+  return {rc:0,body:{}}
+end
+-- lint: ignore MIX-W2313
+fn viu_timer($name,$delay,$tag)
+  global $pending_timer
+  $pending_timer=$tag
+end
+fn begin_message($args)
+  chat_owner_close()
+  global $message_drafts
+  $message_drafts={}
+  equal(chat_owner_command("email.message.new",$args).rc,0)
+end
+fn press($widget)
+  return chat_owner_intent({id:$widget.id,context:$widget.properties.context,action:"activate"}).rc
+end
+begin_message({to:$ann.email})
+equal(latest().args,{to:$ann.email})
+$early=show_chat().start
+respond({available:true,chatId:"pair"})
+equal(show_chat().start.label,"Send chat")
+equal(press($early),10)
+equal(len($calls),1)
+click_chat("new_text","Go","set")
+$send=show_chat().start
+equal(press($send),0)
+equal(press($send),10)
+equal(len($calls),2)
+equal([latest().op,latest().args.id,latest().args.text],["send","pair","Go"])
+chat_owner_answer(latest(),{rc:10,body:{error_code:"QUOTA"}})
+equal([$chat_state.form.to,$chat_state.form.text],[$ann.email,"Go"])
+begin_message({to:$ann.email})
+$old=latest()
+click_chat("address",$bob.email,"set")
+message_timer($pending_timer)
+chat_owner_answer($old,{rc:0,body:{available:true,chatId:nil}})
+equal(show_chat().start.label,"Send email")
+respond({available:false,chatId:nil})
+equal(show_chat().start.label,"Send email")
+equal(show_chat().new_note.initial,"Chat can’t reach "..$bob.email..". Send an email instead.")
+click_chat("way","chat","set")
+equal(show_chat().start.properties.enabled,false)
+click_chat("address",$ann.email,"set")
+message_timer($pending_timer)
+respond({available:false,chatId:nil})
+equal(show_chat().start.label,"Send chat")
+begin_message({to:$ann.email})
+click_chat("new_text","Already typed","set")
+respond({available:true,chatId:nil})
+equal(show_chat().start.label,"Send email")
+begin_message({to:[$ann.email,$bob.email],subject:"Lunch",text:"See you",way:"email"})
+respond({available:true})
+equal(show_chat().start.label,"Send email")
+click_chat("way","chat","set")
+click_chat("way","email","set")
+$before=$chat_state.form
+surface_account("other")
+fn begin_message_other()
+  equal(message_new({to:$bob.email}).rc,0)
+  equal([chat_owner_visible(),show_chat().has_way,show_chat().show_new_email,show_chat().new_topic.label],[true,false,false,"Subject"])
+end
+begin_message_other()
+surface_account("local")
+$f=$chat_state.form
+equal([$f.to,$f.topic,$f.text],[$before.to,"Lunch","See you"])
+$send=show_chat().start
+equal(press($send),0)
+equal(press($send),10)
+equal(len($mail_jobs),1)
+$m=$mail_jobs[0]
+equal([$m.to,$m.subject,$m.body,$m.from,$m.from_name],[$before.to,"Lunch","See you\n\n-- \nSam\n","sam@example.com","Sam"])
+$attempt={ambiguous:true,email_id:"draft"}
+message_sent($m,{rc:10,body:{message:"Reply lost"},attempt:$attempt})
+equal($chat_state.form.text,"See you")
+click_chat("start")
+equal($mail_jobs[1].attempt,$attempt)
+message_sent($mail_jobs[1],{rc:10,body:{message:"Refused"},attempt:$attempt})
+click_chat("new_email")
+$c=$composers[$compose_focused]
+equal([$c.to,$c.subject,$c.body,$c.attempt],[$m.to,$m.subject,$m.body,$attempt])
+equal($chat_state.form,nil)
+begin_message({})
+click_chat("address","An","set")
+$wire_data.local.recent=[$ann]
+click_chat("address","A","set")
+equal(($chat_state.form.suggest.items[0] ?? {}).email,$ann.email)
+click_chat("address_headers",{field:"to",index:0},"complete")
+equal(latest().args.to,$ann.email)
+begin_message({to:[$ann.email,$bob.email]})
+respond({available:true})
+equal(show_chat().start.label,"Send chat")
+click_chat("new_topic","Lunch","set")
+click_chat("new_text","Group line","set")
+click_chat("start")
+equal([latest().args.to,latest().args.topic,latest().args.text],[[$ann.email,$bob.email],"Lunch","Group line"])
+chat_owner_answer(latest(),{rc:10,body:{error_code:"RATE"}})
+equal([$chat_state.form.to,$chat_state.form.topic,$chat_state.form.text],["a@example.com, b@example.com","Lunch","Group line"])
+$wire_sessions.local.raw.accounts.server.accountCapabilities[$cap]={maySend:true}
+$n=len($calls)
+begin_message({to:[$ann.email,$bob.email]})
+equal([show_chat().start.label,len($calls)],["Send email",$n])
+begin_message({to:$ann.email,way:"email"})
+respond({available:true,chatId:nil})
+equal(show_chat().start.label,"Send email")
+begin_message({to:$ann.email})
+click_chat("new_topic","Existing title","set")
+respond({available:true,chatId:nil})
+equal(show_chat().start.label,"Send chat")
+click_chat("address",$bob.email,"set")
+message_timer($pending_timer)
+respond({available:false,chatId:nil})
+equal([show_chat().start.label,show_chat().new_topic.initial],["Send email","Existing title"])
+print("New Message, route, draft, signature, retry and Full editor pass")

@@ -1,0 +1,62 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+include "people-fixture.mix"
+include "items-fixture.mix"
+$one=require("one-list-wire.mix")
+$reply_log=[]
+fn wire_receipt($step,$id,$answer)
+  global $reply_log
+  push($reply_log,{step:$step,id:$id,answer:$answer})
+  return true
+end
+fn agent_list($args,$body)
+  $result=wire_start("email.list",$args,{headers:{"viu-call":"agent"}})
+  equal($result.rc,0)
+  $job=last_job()
+  finish_job($job,$one.project($body,[]))
+  equal($reply_log[-1].step,"finish")
+  return {body:$reply_log[-1].answer.body,query:$job.args._item_query}
+end
+$wire_sessions.one=one_list_offer($session)
+$wire_sessions.two=one_list_offer($wire_sessions.two)
+$first=one_list_fixture("server","same",$group)
+$wire_data.one.box="archive"
+$result=agent_list({person:[$ann.email],show:["event","mail"],sides:["ahead","past"],limit:3},$first)
+$page=$result.body
+equal($result.query,{person:[$ann.email],show:["event","mail"],sides:["ahead","past"],limit:3})
+equal([$page.now,$page.ahead.total,$page.past.total,$page.past.cursor],[$first.now,2,2,"maild-past-cursor"])
+equal(map($page.rows,fn($r)=$r.side),["ahead","ahead","past","past"])
+equal([$page.ahead.rows[1].at,$page.ahead.rows[1].start,$page.ahead.rows[1].zone],[$first.ahead.rows[1].at,$first.ahead.rows[1].start,"UTC"])
+equal($page.ahead.rows[1].key,$surface_key.make("one","event","repeat",$first.ahead.rows[1].occurrence))
+equal($page.rows[0].held.id,"submission-1")
+equal($page.rows[0].held.sendAt,"2026-01-01T00:00:00Z")
+equal($page.one_list,nil)
+equal(wire_start("email.open",{key:$page.ahead.rows[1].key}).rc,0)
+
+$wire_data.one.chat_show="events"
+$wire_data.one.person="different@example.com"
+$later={accountId:"server",now:$first.now,past:{rows:[],cursor:"next"},states:$first.states}
+$next=agent_list({cursor:$page.past.cursor},$later)
+equal($next.query,{cursor:"maild-past-cursor",limit:100})
+equal([$next.body.rows,$next.body.ahead,$next.body.past.total,$next.body.past.cursor,$next.body.total],[[],nil,nil,"next",nil])
+equal(wire_start("email.list",{cursor:"next",sides:["past"]}).body.error_code,"INVALID_ARGUMENT")
+equal(wire_start("email.list",{mailbox:"archive",show:["event"]}).body.error_code,"DISABLED")
+equal(wire_start("email.list",{person:[] ,show:["todo"]}).body.error_code,"INVALID_ARGUMENT")
+equal(wire_start("email.list",{person:[$ann.email],text:repeat("x",1025)}).body.error_code,"INVALID_ARGUMENT")
+
+$other=merge($first,{accountId:"second"})
+$keys=agent_list({account:"two",mailbox:"in"},$other).body.rows
+equal($keys[2].key,$surface_key.make("two","mail","same"))
+equal($keys[2].key!=$page.rows[2].key,true)
+$wire_sessions.two={account:"second",raw:{}}
+equal(wire_start("email.list",{account:"two",person:[$ann.email]}).body.error_code,"DISABLED")
+equal(wire_start("email.list",{account:"two",mailbox:"in"}).rc,0)
+equal(last_job().args._item_query,nil)
+
+fn refused($packet)
+  return {status:200,body:json_encode({methodResponses:[["error",{type:"invalidArguments",description:"Invalid item cursor"},"c0"]]})}
+end
+$refused=$one.fetch({},$wire_sessions.one,{cursor:"expired",limit:10},fn($p)=refused($p))
+equal($refused.body.error_code,"INVALID_ARGUMENT")
+equal(contains($refused.body.hint,"Start again"),true)

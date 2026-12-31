@@ -1,0 +1,14 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$key=require("item-key.mix")
+$id='[a,"b"]/c'
+$mail=$key.make("a","mail",$id)
+$chat=$key.make("a","chat",$id)
+$other=$key.make("b","mail",$id)
+$event=$key.make("a","event",$id,"2027-01-02")
+$next=$key.make("a","event",$id,"2027-01-09")
+if len(unique([$mail,$chat,$other,$event,$next]))!=5 then raise("TEST","Different items share a key") end
+if not deep_eq($key.read($event),{account:"a",kind:"event",id:$id,occurrence:"2027-01-02"}) then raise("TEST","Occurrence failed to round trip") end
+if not deep_eq($key.ids("a","mail",[$mail,$chat,$other,$event]),[$id]) then raise("TEST","An identity crossed an account or kind") end
+for $invalid in [nil,"[","[]",'["a","b"]','["a","mail",1]','["a","mail","id",null]']
+  if $key.read($invalid)!=nil then raise("TEST","Accepted malformed key") end
+end

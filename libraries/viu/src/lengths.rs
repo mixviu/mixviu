@@ -117,8 +117,9 @@ impl Lengths {
                 .ports
                 .get("size")
                 .and_then(Value::as_str)
-                // The pager label keeps the UI text scaling of its authored size.
-                .is_some_and(|s| s.starts_with("design.") && s != "design.notes_pager_label")
+                // Scene text steps and the pager label scale like typed sizes.
+                .and_then(|s| s.strip_prefix("design."))
+                .is_some_and(|name| !name.starts_with("text_") && name != "notes_pager_label")
         {
             node.ports.insert("__design_size".into(), json!(true));
         }
@@ -176,7 +177,14 @@ impl Lengths {
 /// Ingress validation also covers token results in instantiated list rows.
 /// Resolution at render time uses the live style instead of this default.
 pub fn validate(tree: &ResolvedScene) -> Result<(), Diagnostic> {
-    defaults().scene(&mut tree.clone())
+    let lengths = defaults();
+    for (id, node) in &tree.nodes {
+        lengths.node(id, &mut node.clone())?;
+    }
+    if let Some(mut window) = tree.window.clone() {
+        lengths.window(&mut window)?;
+    }
+    Ok(())
 }
 
 pub fn defaults() -> &'static Lengths {

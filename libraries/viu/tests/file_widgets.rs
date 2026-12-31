@@ -936,6 +936,325 @@ fn panes_source() -> Value {
     source
 }
 
+#[test]
+fn pane_headers_align_painted_titles_buttons_icons_and_rows() {
+    use egui::{Rect, Shape, Vec2, vec2};
+    for (density, height, side, inset) in [
+        (0.85, 38.0, 28.0, 7.0),
+        (1.0, 44.0, 32.0, 8.0),
+        (1.2, 52.0, 38.0, 10.0),
+    ] {
+        for text_scale in [1.0, 1.5] {
+            let ctx = egui::Context::default();
+            let theme = toolkit::Theme::embedded().with_ui(toolkit::ui_scale::CommonUi {
+                density,
+                text_scale,
+                ..Default::default()
+            });
+            viu::appearance::install_theme(&ctx, &theme).unwrap();
+            let style = &toolkit::chrome::Chrome::of(&ctx).style;
+            let gap = style.item_spacing_x.round() as f32;
+            let group = style.divider_slot.round() as f32;
+            for controls in [false, true] {
+                let mut nodes = panes_source();
+                nodes["root"]["left_fraction"] = json!(0.33);
+                nodes["root"]["right_fraction"] = json!(0.5);
+                let panes = [("a", "sidebar"), ("b", "plain"), ("c", "dock")];
+                for (id, frame) in panes {
+                    let body = format!("{id}-text");
+                    let toggle = format!("{id}-toggle");
+                    nodes[id] = json!({"widget":"section","frame":frame,"focused":true,
+                        "titles":[frame],"children":[body]});
+                    nodes[&body]["text"] = json!(body);
+                    if controls {
+                        nodes[id]["leading"] = json!(toggle);
+                        nodes[id]["children"] = json!([toggle, body]);
+                        nodes[&toggle] = json!({"widget":"control","definition":{
+                            "kind":"command-bar","id":toggle,"label":"Toggle",
+                            "properties":{"style":"gold","hostable":false,"button_size":"toolbar"},
+                            "initial":[{"id":"flip","icon":"panel-left","label":"Toggle","enabled":true}]
+                        }});
+                        if id == "c" {
+                            nodes[id]["actions"] = json!([
+                                {"id":"one","icon":"mail","label":"Reply"},
+                                {"id":"two","icon":"mail","label":"Chat"},
+                                {"id":"three","icon":"mail","label":"Reply All"},
+                                {"separator":true},
+                                {"id":"four","icon":"mail","label":"Delete"}
+                            ]);
+                        }
+                    }
+                }
+                let mut view = SceneView::new(&scene(nodes)).unwrap();
+                let mut render = || {
+                    ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                vec2(1800., 500.),
+                            )),
+                            ..Default::default()
+                        },
+                        |ui| {
+                            view.show(ui);
+                        },
+                    )
+                };
+                render().drop_without_applying_deltas();
+                let output = render();
+                let text = |name: &str| {
+                    output
+                        .shapes
+                        .iter()
+                        .find_map(|s| match &s.shape {
+                            Shape::Text(t) if t.galley.text() == name => {
+                                Some(Rect::from_min_size(t.pos, t.galley.size()))
+                            }
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| panic!("missing {name} at {density}/{text_scale}"))
+                };
+                let icons: Vec<_> = output
+                    .shapes
+                    .iter()
+                    .filter_map(|s| match &s.shape {
+                        Shape::Rect(r) if r.brush.is_some() => Some(r.rect),
+                        _ => None,
+                    })
+                    .collect();
+                let top = view.geometry["a"].top();
+                let centre = top + height / 2.0;
+                for (id, frame) in panes {
+                    let left = view.geometry[id].left() + inset;
+                    let body = view.geometry[&format!("{id}-text")];
+                    assert_eq!(view.geometry[id].top(), top);
+                    assert_eq!(body.left_top(), egui::pos2(left, top + height));
+                    if controls {
+                        let button = view.geometry[&format!("{id}-toggle.command.flip")];
+                        assert_eq!(button.size(), Vec2::splat(side));
+                        assert_eq!(button.left_center(), egui::pos2(left, centre));
+                        assert!(
+                            icons.contains(&Rect::from_center_size(
+                                button.center(),
+                                Vec2::splat(16.0)
+                            ))
+                        );
+                        if id == "c" {
+                            let mut x = button.right() + gap;
+                            for label in ["Reply", "Chat", "Reply All", "Delete"] {
+                                if label == "Delete" {
+                                    x += group;
+                                }
+                                let icon = Rect::from_min_size(
+                                    egui::pos2(x, centre - 8.0),
+                                    Vec2::splat(16.0),
+                                );
+                                assert!(icons.contains(&icon), "{label} {icon:?} in {icons:?}");
+                                let label = text(label);
+                                assert!((label.center().y - centre).abs() <= 0.5);
+                                // Font advances are fractional. Compare the next icon
+                                // with the pixel edge of the preceding label.
+                                x = label.right().round() + gap;
+                            }
+                            continue;
+                        }
+                    }
+                    let title = text(frame);
+                    assert_eq!(title.left(), left + if controls { side + gap } else { 0.0 });
+                    assert_eq!(title.top().fract(), 0.0);
+                    assert!((title.center().y - centre).abs() <= 0.5);
+                }
+                output.drop_without_applying_deltas();
+            }
+        }
+    }
+}
+
+fn scrolling_panes(rows: usize, chat: bool) -> SceneView {
+    let folders: Vec<_> = (0..rows)
+        .map(|n| json!({"key":format!("folder-{n}"),"cells":[format!("Folder {n}")],
+            "icon":"folder","depth":0,"branch":false,"expanded":false,"selected":false,"focused":false,"count":2}))
+        .collect();
+    let lines: Vec<_> = (0..rows)
+        .map(|n| json!({"id":format!("line-{n}"),"kind":"text","text":format!("Line {n}")}))
+        .collect();
+    let mut nodes = panes_source();
+    nodes.as_object_mut().unwrap().remove("a-text");
+    nodes.as_object_mut().unwrap().remove("b-text");
+    nodes.as_object_mut().unwrap().remove("c-text");
+    nodes["a"] = json!({"widget":"section","frame":"sidebar","titles":["Accounts"],
+        "children":["folders"]});
+    nodes["folders"] = json!({"widget":"control","definition":{
+        "id":"folders","kind":"tree-table","label":"Accounts","initial":{
+            "key":"folders","columns":[{"id":"name","label":""}],"rows":folders
+        },"properties":{"style":"outline","row_layout":"sides","keyboard":true}
+    }});
+    nodes["b"] = json!({"widget":"section","titles":["Inbox"],"children":["messages"]});
+    nodes["messages"] = json!({"widget":"control","definition":{
+        "id":"messages","kind":"tree-table","label":"Messages","initial":{
+            "key":"messages","columns":[{"id":"subject","label":"Subject","remainder":true}],
+            "rows":folders
+        },"properties":{"style":if chat {"sides"} else {"gold"},"pager":false}
+    }});
+    if chat {
+        nodes["c"] =
+            json!({"widget":"dock","children":["lines"],"placements":{"lines":{"edge":"fill"}}});
+        nodes["lines"] = json!({"widget":"control","definition":{
+            "id":"lines","kind":"block-list","label":"Chat lines","initial":lines,
+            "properties":{"scroll_room":true}
+        }});
+    } else {
+        nodes["c"] = json!({"widget":"section","titles":["Reader"],"children":["surface"]});
+        nodes["surface"] =
+            json!({"widget":"content","settings":{"padding":16},"children":["prose"]});
+        nodes["prose"] = json!({"widget":"text","text":"Body text\n".repeat(rows)});
+    }
+    SceneView::new(&scene(nodes)).unwrap()
+}
+
+fn scroll_bars(
+    h: &egui_kittest::Harness<'_, (SceneView, Vec<viu::view::Event>)>,
+) -> Vec<egui::Rect> {
+    use egui_kittest::kittest::Queryable;
+    let mut bars: Vec<_> = h
+        .query_all_by_role(egui::accesskit::Role::ScrollBar)
+        .map(|node| node.rect())
+        .collect();
+    bars.sort_by(|a, b| a.left().total_cmp(&b.left()));
+    bars
+}
+
+fn pane_scroll_harness(
+    scale: f32,
+    rows: usize,
+    chat: bool,
+) -> egui_kittest::Harness<'static, (SceneView, Vec<viu::view::Event>)> {
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1000.0, 400.0))
+        .with_pixels_per_point(scale)
+        .with_context_setup(|ctx| {
+            viu::appearance::install_theme(ctx, &toolkit::Theme::embedded()).unwrap();
+        })
+        .build_ui_state(
+            |ui, (view, events)| {
+                // The harness adds an outer margin. An app's pane host uses
+                // the window content rect, as this child does.
+                let rect = ui.ctx().content_rect();
+                let mut window = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                window.set_clip_rect(rect);
+                events.extend(view.show(&mut window));
+            },
+            (scrolling_panes(rows, chat), Vec::new()),
+        );
+    h.run_steps(4);
+    h
+}
+
+#[test]
+fn pane_scrollbars_reach_the_edges_with_fixed_content_insets() {
+    use egui_kittest::kittest::Queryable;
+    for scale in [1.0, 2.5] {
+        for chat in [false, true] {
+            let mut h = pane_scroll_harness(scale, 48, chat);
+            let bars = scroll_bars(&h);
+            assert_eq!(bars.len(), 3, "scale {scale}, chat {chat}: {bars:?}");
+            let geo = &h.state().0.geometry;
+            let card = h
+                .output()
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Rect(r)
+                        if r.rect.height() > 300.0
+                            && r.corner_radius != egui::CornerRadius::ZERO =>
+                    {
+                        Some(r.rect)
+                    }
+                    _ => None,
+                })
+                .expect("the rounded Accounts card");
+            let divider = h
+                .query_all_by_role(egui::accesskit::Role::Splitter)
+                .map(|node| node.rect().center().x)
+                .fold(f32::NEG_INFINITY, f32::max);
+            let right = h.ctx.content_rect().right();
+            let tolerance = 0.5 / scale;
+            assert!(
+                (bars[0].right() - card.right()).abs() <= tolerance,
+                "{bars:?} vs card {card:?}"
+            );
+            assert!(
+                (bars[1].right() - divider).abs() <= tolerance,
+                "{bars:?} vs divider {divider}"
+            );
+            assert!(
+                (bars[2].right() - right).abs() <= tolerance,
+                "{bars:?} vs right {right}"
+            );
+            let window = h.ctx.content_rect();
+            let radius = toolkit::chrome::Chrome::of(&h.ctx).frame.radius;
+            assert!(bars[2].top() >= window.top() + radius - tolerance);
+            assert!(bars[2].bottom() <= window.bottom() - radius + tolerance);
+            let folder = geo["folders.key.folder-0"];
+            let body_key = if chat { "lines.line-0" } else { "prose" };
+            let body = geo[body_key];
+            assert!(folder.right() <= bars[0].left() + tolerance);
+            assert!(body.right() <= bars[2].left() + tolerance);
+            assert!(folder.left() > geo["root"].left() + 8.0);
+            assert!(body.left() > divider);
+
+            h.state_mut().0 = scrolling_panes(1, chat);
+            h.run_steps(4);
+            assert!(scroll_bars(&h).is_empty());
+            let geo = &h.state().0.geometry;
+            assert_eq!(geo["folders.key.folder-0"].x_range(), folder.x_range());
+            assert_eq!(geo[body_key].x_range(), body.x_range());
+        }
+    }
+}
+
+#[test]
+fn pane_divider_and_scrollbar_each_own_their_drag() {
+    use egui_kittest::kittest::Queryable;
+    for scale in [1.0, 2.5] {
+        let mut h = pane_scroll_harness(scale, 48, false);
+        let start_y = h.state().0.geometry["folders.key.folder-0"].top();
+        let bar = scroll_bars(&h)[0];
+        let divider_x = h
+            .query_all_by_role(egui::accesskit::Role::Splitter)
+            .map(|node| node.rect().center().x)
+            .fold(f32::INFINITY, f32::min);
+        let mut drag = |from: egui::Pos2, to: egui::Pos2| {
+            let button = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            h.event(egui::Event::PointerMoved(from));
+            h.run_steps(1);
+            h.event(button(from, true));
+            h.run_steps(1);
+            h.event(egui::Event::PointerMoved(to));
+            h.run_steps(2);
+            h.event(button(to, false));
+            h.run_steps(2);
+            (
+                h.state().0.geometry["folders.key.folder-0"].top(),
+                h.state().1.len(),
+            )
+        };
+        let from = egui::pos2(bar.center().x, bar.top() + 10.0);
+        let (scrolled, resized) = drag(from, from + egui::vec2(0.0, 60.0));
+        assert!(scrolled < start_y - 10.0);
+        assert_eq!(resized, 0);
+        let divider = egui::pos2(divider_x, from.y);
+        let (after, resized) = drag(divider, divider + egui::vec2(50.0, 30.0));
+        assert!(resized > 0, "the divider did not move at scale {scale}");
+        assert_eq!(after, scrolled);
+    }
+}
+
 fn panes_frame(
     ctx: &egui::Context,
     view: &mut SceneView,
@@ -971,6 +1290,102 @@ fn press(x: f32, pressed: bool) -> egui::Event {
         button: egui::PointerButton::Primary,
         pressed,
         modifiers: egui::Modifiers::NONE,
+    }
+}
+
+#[test]
+fn pane_visibility_preserves_widths_and_routes_tab_and_dividers() {
+    use egui_kittest::kittest::Queryable;
+    let mut source = panes_source();
+    for port in ["left_visible", "center_visible", "right_visible", "focus"] {
+        source["root"][port] = json!(format!("= $model.{port}"));
+    }
+    source["root"]["keyboard"] = json!(true);
+    let model = |left, center, right, focus| json!({"left_visible":left,"center_visible":center,"right_visible":right,"focus":focus});
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1000.0, 400.0))
+        .with_context_setup(|ctx| {
+            viu::appearance::install_theme(ctx, &toolkit::Theme::embedded()).unwrap();
+        })
+        .build_ui_state(
+            |ui, (view, events)| {
+                let rect = ui.ctx().content_rect();
+                let mut window = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                window.set_clip_rect(rect);
+                events.extend(view.show(&mut window));
+            },
+            (
+                SceneView::with_model(&scene(source), model(true, true, true, "left")).unwrap(),
+                Vec::new(),
+            ),
+        );
+    h.run_steps(4);
+    let divider = h
+        .query_all_by_role(egui::accesskit::Role::Splitter)
+        .map(|node| node.rect().center().x)
+        .fold(f32::INFINITY, f32::min);
+    for event in [
+        point(divider),
+        press(divider, true),
+        point(divider + 45.0),
+        press(divider + 45.0, false),
+    ] {
+        h.event(event);
+        h.run_steps(2);
+    }
+    assert!(
+        h.state()
+            .1
+            .iter()
+            .any(|e| e.body["value"]["left"].is_number())
+    );
+    let before = ["a", "b", "c"].map(|id| h.state().0.geometry[id]);
+    let gap = before[1].left() - before[0].right();
+    for (left, center, right, ids, from, to) in [
+        (false, true, true, &["b", "c"][..], "center", "right"),
+        (true, false, true, &["a", "c"][..], "left", "right"),
+        (false, false, true, &["c"][..], "right", "right"),
+        (false, false, false, &["b"][..], "center", "center"),
+        (true, true, true, &["a", "b", "c"][..], "left", "center"),
+    ] {
+        h.state_mut()
+            .0
+            .apply_model(model(left, center, right, from))
+            .unwrap();
+        h.run_steps(3);
+        let geo = &h.state().0.geometry;
+        for id in ["a", "b", "c"] {
+            assert_eq!(geo.contains_key(id), ids.contains(&id), "{ids:?}");
+        }
+        let panes: Vec<_> = ids.iter().map(|id| geo[*id]).collect();
+        assert!((panes[0].left() - before[0].left()).abs() < 2.0);
+        assert!((panes.last().unwrap().right() - before[2].right()).abs() < 2.0);
+        for pair in panes.windows(2) {
+            assert!((pair[1].left() - pair[0].right() - gap).abs() < 2.0);
+        }
+        assert_eq!(
+            h.query_all_by_role(egui::accesskit::Role::Splitter).count(),
+            ids.len() - 1
+        );
+        h.state_mut().1.clear();
+        h.event(egui::Event::Key {
+            key: egui::Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(1);
+        assert_eq!(
+            h.state()
+                .1
+                .iter()
+                .find_map(|e| e.body["value"]["focus"].as_str()),
+            (from != to).then_some(to)
+        );
+    }
+    for (id, rect) in ["a", "b", "c"].into_iter().zip(before) {
+        assert!((h.state().0.geometry[id].width() - rect.width()).abs() < 2.0);
     }
 }
 

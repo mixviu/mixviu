@@ -1,0 +1,62 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$view=require("message-view.mix")
+$dates=require("dates.mix")
+$key=require("item-key.mix")
+$clock=require("one-list-clock.mix")
+
+fn title($summary)
+  return $summary.title ?? ($summary.data ?? {}).title ?? ""
+end
+fn date_label($summary,$stamp)
+  if $stamp==nil then return "" end
+  if type($stamp)=="map" then
+    if $stamp.date!=nil then return $clock.date_only($stamp.date) end
+    return $clock.clock_label($summary.at,$summary.list_now)
+  end
+  if $summary.all_day==true then return substr($stamp,0,10) end
+  try
+    return $dates.display($stamp,"%d %b %H:%M")
+  catch $invalid
+    return ""
+  end
+end
+fn row($summary)
+  $markers=["calendar"]
+  if $summary.occurrence!=nil or $summary.rule!=nil or $summary.repeats==true then push($markers,"repeat") end
+  $place=if type($summary.place)=="string" then substr($summary.place,0,1023) else "" end
+  $row=$view.row($summary.key,substr(title($summary),0,1023),$place,date_label($summary,$summary.start),false,$markers)
+  if $place!="" then $row.weak_cells[1]=true end
+  return $row
+end
+fn open($item)
+  return {reader:"event",command:nil,args:$item}
+end
+fn actions($keys)
+  return []
+end
+fn affected($change)
+  if $change.kind!="event" or $change.id==nil then return nil end
+  $matches=fn($value)=matches_change($value,$change)
+  return {rows:filter($change.visible ?? [],$matches),open:if $matches($change.open) then $change.open else nil end}
+end
+fn matches_change($value,$change)
+  $item=$key.read($value) ?? {}
+  return ($item.kind=="event" and $item.account==$change.account and $item.id==$change.id and
+    ($change.occurrence==nil or $item.occurrence==$change.occurrence))
+end
+fn detail($summary,$calendars)
+  $lines=[]
+  $start=date_label($summary,$summary.start)
+  $end=date_label($summary,$summary.end)
+  if $start!="" then push($lines,"When: "..$start..(if $end!="" then " – "..$end else "" end)) end
+  if type($summary.start)=="map" then
+    $written=$clock.written($summary.start)
+    if $written!="" then push($lines,"As written: "..$written) end
+  end
+  $calendar=filter($calendars,fn($c)=$c.id==$summary.calendarId)[0]
+  if $calendar!=nil then push($lines,"Calendar: "..$calendar.name) end
+  if $summary.rule!=nil then push($lines,"Repeats: "..$summary.rule) end
+  $place=$summary.place ?? $summary.location
+  if type($place)=="string" and $place!="" then push($lines,"Where: "..$place) end
+  return {title:title($summary),lines:$lines,body:$summary.description ?? ($summary.data ?? {}).description ?? "No description."}
+end

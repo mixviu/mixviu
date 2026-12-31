@@ -2,6 +2,51 @@
 use super::*;
 
 #[test]
+fn shared_scene_lengths_follow_density_only_for_layout() {
+    use design::geometry::{Density, Geometry, apply};
+    let style = toolkit::Theme::embedded().raw_style();
+    for (density, factor) in Density::ALL.into_iter().zip([0.85, 1.0, 1.2]) {
+        let lengths = Lengths::new(&apply(
+            style,
+            &Geometry {
+                density,
+                ..Default::default()
+            },
+        ));
+        for (name, base) in [
+            ("space_snug", 6.0),
+            ("space_roomy", 12.0),
+            ("row", 28.0),
+            ("row_tall", 36.0),
+            ("row_double", 44.0),
+            ("control", 28.0),
+            ("control_small", 24.0),
+            ("pane_footer", 30.0),
+            ("section_gap", 16.0),
+        ] {
+            assert_eq!(lengths.0[name], base * factor, "{name} {density:?}");
+        }
+        for (name, base) in [("pane_header", 44.0), ("pane_control", 32.0)] {
+            assert_eq!(lengths.0[name], (base * factor / 2.0).round() * 2.0);
+        }
+        assert_eq!(lengths.0["pane_inset"], (8.0 * factor).round());
+        for (name, size) in [
+            ("text_caption", 11.0),
+            ("text_small", 12.0),
+            ("text_label", 13.0),
+            ("text_title", 14.0),
+            ("text_heading", 18.0),
+            ("text_display", 24.0),
+            ("icon_small", 16.0),
+            ("icon_medium", 24.0),
+            ("icon_large", 32.0),
+        ] {
+            assert_eq!(lengths.0[name], size, "{name} {density:?}");
+        }
+    }
+}
+
+#[test]
 fn every_scalar_length_port_accepts_and_resolves_a_token() {
     let lengths = defaults();
     let mut checked = 0;

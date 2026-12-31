@@ -1,0 +1,67 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+include "people-fixture.mix"
+include "items-fixture.mix"
+$receipts=[]
+fn wire_receipt($step,$token,$answer)
+  global $receipts
+  push($receipts,{step:$step,token:$token,answer:$answer})
+  return true
+end
+$call={headers:{"viu-call":"test-request"}}
+$body={emails:[{id:"same",subject:"Email"}],total:5,offset:0,items:blended_fixture("same",$group)}
+$mail=$surface_key.make("one","mail","same")
+$other=$surface_key.make("two","mail","same")
+$event_key=$surface_key.make("one","event","same","2027-02-08")
+$chat=$surface_key.make("one","chat",$group.id)
+$mail_settings.mark_read_on_open=false
+
+equal(wire_start("email.list",{},$call).rc,0)
+finish_job(last_job(),$body)
+$answer=$receipts[-1].answer.body
+equal([$receipts[-1].step,$answer.total,$answer.items],["finish",5,nil])
+equal(map($answer.rows,fn($row)=$row.kind),["event","event","event","mail","chat"])
+equal([$answer.rows[0].key,$answer.emails[0].key,$answer.chats[0].key],[$event_key,$mail,$chat])
+equal(wire_start("email.open",{key:$answer.rows[0].key},$call,"open").body.key,$event_key)
+equal([item_open_key(),$mail_selection],[$event_key,[$event_key]])
+equal(wire_start("email.open",{key:$surface_key.make("one","event","same","2027-03-01")}).body.error_code,"STALE")
+equal(wire_start("email.open",{key:$surface_key.make("connecting","mail","same")}).body.error_code,"NOT_CONNECTED")
+equal(wire_start("email.open",{key:$surface_key.make("missing","mail","same")}).body.error_code,"UNKNOWN_ACCOUNT")
+equal(wire_start("email.open",{key:"broken"}).body.error_code,"INVALID_ARGUMENT")
+equal(wire_start("email.open",{key:$mail,account:"two"}).body.error_code,"INVALID_ARGUMENT")
+equal(wire_start("email.open",{key:$mail,id:"same"}).body.error_code,"INVALID_ARGUMENT")
+equal(wire_start("email.mark",{keys:[$mail,$other],read:true}).body.error_code,"INVALID_ARGUMENT")
+equal(wire_start("email.mark",{keys:[$mail,$event_key],read:true}).body.error_code,"READ_ONLY")
+equal(wire_start("email.delete",{keys:[$event_key]}).body.error_code,"READ_ONLY")
+equal(wire_start("email.delete",{keys:[$mail,$chat]}).body.error_code,"MIXED_SELECTION")
+
+-- A mail ID can coincide with a legacy chat alias. The kind survives until
+-- admission to the mail route, and only the raw ID goes to the worker.
+$wire_data.one.chat_ids={same:true}
+equal(wire_start("email.get",{id:"same"}).body.error_code,"CHAT_TARGET")
+equal(wire_start("email.get",{key:$mail}).rc,0)
+equal([last_job().account,last_job().args.id,last_job().args.key],["one","same",nil])
+equal(wire_start("email.get",{key:$other}).rc,0)
+equal([last_job().account,last_job().args.id],["two","same"])
+equal(wire_start("email.get",{account:"two",id:"same"}).rc,0)
+
+$delete=wire_start("email.delete",{keys:[$event_key,$mail,$chat]},$call)
+equal($delete.body.notice,"1 event was left alone. Chats were left alone.")
+$job=last_job()
+equal([$job.command,$job.args.ids,$job.args.keys],["email.delete",["same"],nil])
+finish_job($job,{ids:["same"],done:["same"]})
+equal($receipts[-1].answer.body.notice,$delete.body.notice)
+equal(item_open_key(),$event_key)
+
+equal(wire_start("email.open",{key:$mail},$call,"open").rc,0)
+finish_job(last_job(),{id:"same",subject:"Opened",text:"Email",textBody:[{type:"text/html"}]})
+equal([$receipts[-1].answer.body.key,item_open_key(),$mail_selection],[$mail,$mail,[$mail]])
+equal(chat_owner_command("email.chat.retry",{key:$chat}).body.error_code,"STALE")
+equal(wire_start("email.open",{key:$chat}).body.key,$chat)
+equal([item_open_key(),$mail_selection],[$chat,[$chat]])
+equal(chat_owner_command("email.chat.retry",{key:$chat}).body.error_code,"DISABLED")
+equal(chat_owner_command("email.chat.open",{key:$chat}).rc,0)
+equal(chat_owner_command("email.chat.open",{id:$group.id}).body.chatId,$group.id)
+$wire_sessions.one={account:"server",raw:{}}
+equal(wire_start("email.open",{key:$chat}).body.error_code,"DISABLED")

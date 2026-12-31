@@ -1057,6 +1057,44 @@ fn bar_frame(
 }
 
 #[test]
+fn scene_text_steps_paint_like_authored_numbers() {
+    for scale in [1.0, 1.5] {
+        let mut desktop = settings::Desktop::default();
+        desktop.ui.text_scale = scale;
+        let look =
+            Arc::new(crate::appearance::build(&crate::appearance::snapshot_of(desktop)).unwrap());
+        let draw = |size: &str| {
+            let source = format!(
+                r#"---
+scene: 1
+name: text-size
+citizen: test
+---
+```mix
+root: {{widget: row, children: [sample]}}
+sample: {{widget: text, text: Sample, size: {size}, height: 52, line_height: 48}}
+```
+"#
+            );
+            let mut scene = SceneUi::with_look(content(&source, None, false), look.clone());
+            let painted = clock_frame(&mut scene, 96., &mut readback::Readback::default());
+            assert_eq!(painted.len(), 1);
+            (scene.layout.nodes["sample"], painted)
+        };
+        for (step, size) in [
+            ("caption", "11"),
+            ("small", "12"),
+            ("label", "13"),
+            ("title", "14"),
+            ("heading", "18"),
+            ("display", "24"),
+        ] {
+            assert_eq!(draw(&format!(r#""design.text_{step}""#)), draw(size));
+        }
+    }
+}
+
+#[test]
 fn fitted_clocks_keep_their_text_in_both_bars() {
     for (scale, interface, bottom_size, top_size) in [
         (1., None, 19., 17.),
