@@ -617,6 +617,9 @@ To use a text there, quote it: `"hello" | wc -c`.
 When `--` stands alone and more follows, the rest is a comment and the line stays
 Mix. A missing name in front of it is then not reported: `nosuchcmd -- a note`
 and `nosuchcmd -- && print(1)` do nothing and exit 0.
+Only the first command is looked at. After Mix code, behind a `;` or on a later
+line, a missing name is still a text: `print(1); nosuchcmd && print(2)` prints
+both numbers.
 Script files and `mix -` are not affected.
 
 ### The tie-break: real Mix error vs "command not found"
