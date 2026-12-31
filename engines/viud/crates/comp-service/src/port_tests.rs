@@ -755,6 +755,47 @@ async fn worker_sends_queued_fires_and_drops_stale_ones() {
     );
 }
 
+/// An app host answers only a request with an id; one without is an event to
+/// it, and the behaviour that replies to it fails.
+#[tokio::test]
+async fn a_fire_reaches_the_app_with_an_id() {
+    use bus::native_client::{NodedClient, UnixConnectOutcome};
+    let broker = test_broker::Broker::start();
+    let UnixConnectOutcome::VerifiedUnix(app) =
+        NodedClient::connect_unix("example", &broker.url, &broker.options(), None)
+            .await
+            .unwrap()
+    else {
+        panic!("native")
+    };
+    let client = SupervisedClient::connect_options("comp-fires", &broker.url)
+        .verified_unix(broker.options())
+        .connect()
+        .await
+        .unwrap();
+    let (fires, receiver) = fire_channel();
+    let worker = tokio::spawn(fire_loop(Arc::new(client), receiver));
+    assert!(fires.fire("example", "example.execute", json!({"id": "file.new"})));
+    assert!(fires.fire("example", "example.toggle", Value::Null));
+    let mut ids = Vec::new();
+    for (command, body) in [
+        ("example.execute", r#"{"id":"file.new"}"#),
+        ("example.toggle", ""),
+    ] {
+        let got = tokio::time::timeout(Duration::from_secs(3), app.recv_shared())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(got.command().command, command);
+        assert_eq!(got.command().body, body);
+        assert_eq!(got.command().header("type"), Some("request"));
+        ids.push(got.command().id.clone().expect("a request has an id"));
+    }
+    assert_ne!(ids[0], ids[1]);
+    drop(fires);
+    worker.await.unwrap();
+}
+
 fn test_ingress() -> (PortIngress, CommandSource, Arc<AtomicUsize>) {
     let queue_depth = Arc::new(AtomicUsize::new(0));
     let (sender, source) = command_channel(PORT_QUEUE_CAPACITY, crate::channel::no_waker());
