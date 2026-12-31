@@ -26,8 +26,10 @@ fn publish_viewer()
   elif len($s.files)>0 then
     $details=(if $details=="" then "" else $details.." · " end)..to_string($s.index+1).." / "..to_string(len($s.files))
   end
-  $toolbar=filter($core.actions(),fn($a)=contains(["prev","next","fit","actual","fullscreen"],$a.id))
-  $m=$frame.apply({native_header:true,native_status:true,native_menus:true,keyboard_events:true,video_active:$is_video,message:if $is_video then "" else $s.message end,viewer_state:$s,fullscreen:$s.fullscreen ?? false,values:{picture:$picture,film:$film,"gold-actions":$core.actions()}},{icon:"camera",title:$title,native_title:$title,menus:[],toolbar:$toolbar,status:{left:$details,right:[],icon:nil}})
+  $playing=$is_video and (($s.media?.phase ?? "")=="playing")
+  $actions=$core.actions($s.kind)
+  $toolbar=$core.toolbar($s.kind,$playing)
+  $m=$frame.apply({native_header:true,native_status:true,native_menus:true,keyboard_events:true,video_active:$is_video,message:if $is_video then "" else $s.message end,viewer_state:$s,fullscreen:$s.fullscreen ?? false,values:{picture:$picture,film:$film,"gold-actions":$actions}},{icon:"camera",title:$title,native_title:$title,menus:[],toolbar:$toolbar,status:{left:$details,right:[],icon:nil}})
   -- The native host validates the initial context before any session delivery.
   -- An empty object selects defaults; an absent field is not a context.
   $m.appearance={};$m.theme_choice={}

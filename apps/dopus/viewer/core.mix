@@ -193,8 +193,37 @@ fn resolve_key($kind,$event,$fullscreen=false,$phase=nil)
   end
   return nil
 end
-fn actions()
+fn actions($kind="image")
+  if $kind=="video" then
+    return [
+      {id:"open",label:"Open file or folder",enabled:true},
+      {id:"prev",label:"Previous",shortcut:"ArrowLeft",enabled:true},
+      {id:"next",label:"Next",shortcut:"ArrowRight",enabled:true},
+      {id:"first",label:"First",shortcut:"Home",enabled:true},
+      {id:"last",label:"Last",shortcut:"End",enabled:true},
+      {id:"play",label:"Play",enabled:true},
+      {id:"pause",label:"Pause",enabled:true},
+      {id:"toggle",label:"Play or Pause",shortcut:"Space",enabled:true},
+      {id:"seek",label:"Seek",enabled:true},
+      {id:"step",label:"Step frame",enabled:true},
+      {id:"volume",label:"Volume",enabled:true},
+      {id:"mute",label:"Mute",shortcut:"M",enabled:true},
+      {id:"fullscreen",label:"Fullscreen",shortcut:"Enter",enabled:true},
+      {id:"state",label:"State",enabled:true}
+    ]
+  end
   return [{id:"open",label:"Open file or folder",enabled:true},{id:"prev",label:"Previous",shortcut:"ArrowLeft",enabled:true},{id:"next",label:"Next",shortcut:"ArrowRight",enabled:true},{id:"first",label:"First",shortcut:"Home",enabled:true},{id:"last",label:"Last",shortcut:"End",enabled:true},{id:"fit",label:"Fit",shortcut:"F",enabled:true},{id:"actual",label:"1:1",shortcut:"1",enabled:true},{id:"zoom",label:"Zoom",enabled:true},{id:"fullscreen",label:"Fullscreen",shortcut:"Enter",enabled:true},{id:"state",label:"State",enabled:true}]
+end
+fn toolbar($kind="image",$playing=false)
+  if $kind=="video" then
+    return [
+      {id:"prev",label:"Previous",shortcut:"ArrowLeft",enabled:true},
+      {id:"next",label:"Next",shortcut:"ArrowRight",enabled:true},
+      {id:"toggle",label:if $playing then "Pause" else "Play" end,icon:if $playing then "pause" else "play" end,shortcut:"Space",enabled:true},
+      {id:"fullscreen",label:"Fullscreen",shortcut:"Enter",enabled:true}
+    ]
+  end
+  return filter(actions("image"),fn($a)=contains(["prev","next","fit","actual","fullscreen"],$a.id))
 end
 
 fn paths($r)
