@@ -468,11 +468,10 @@ $ mix --no-prelude -c 'print("" .. range(1, 3))'   # range is a builtin, still w
 [1, 2, 3]
 ```
 
-The prelude source is `mix-lib-mix/std/prelude.mix`, compiled into the binary.
-A user override at `<base>/prelude.mix` is honoured if it exists, where `<base>`
-is `$MIX_SRC` when that variable is set, otherwise `$MIX_ROOT`. (Setting
-`$MIX_SRC` *replaces* the base — `$MIX_ROOT/prelude.mix` is then not consulted.)
-Otherwise the built-in prelude is used.
+The prelude source is `libraries/mix/std/prelude.mix`, compiled into the binary.
+A `prelude.mix` of your own replaces it, if there is one in the configuration
+directory: `$MIX_ETC` when that is set, else `$MIX_ROOT/etc` when that is set,
+else `~/.config/mix`. `mix config` says which prelude is in use.
 
 ## `--check` — syntax check without running
 

@@ -92,7 +92,7 @@ mix config
 ```text
 version:  mix 0.21.2
 home:     /home/user
-prelude:  /home/user/.mix/crates/mix-lib-mix/std/prelude.mix
+prelude:  built-in prelude
 rc file:  /home/user/.mixrc
 os:       linux
 arch:     x86_64
@@ -308,7 +308,7 @@ mix build       disabled; use the CBC build service
 mix clean       disabled; use the CBC build service
 mix update      disabled; use the CBC build service
 mix test        disabled; use mix tools/ci.mix test on CBC/CI
-mix self check  syntax-check ~/.mixrc and std/prelude.mix without executing them
+mix self check  syntax-check ~/.mixrc and the prelude without executing them
 mix check FILE… syntax-check .mix files (lex + parse, no execution)
 ```
 
@@ -336,9 +336,11 @@ OK: /tmp/ok.mix
 /tmp/bad.mix: Parse error at line 2:1: expected variable, got Eof
 ```
 
-`mix self check` validates your two startup files. `~/.mixrc` is treated as a
-hybrid Mix-plus-shell file (it tolerates bareword shell lines), while
-`std/prelude.mix` must be strict, whole-file-valid Mix:
+`mix self check` validates the two files a shell starts with, and exits 1 if
+one of them is bad. `~/.mixrc` is treated as a hybrid Mix-plus-shell file (it
+tolerates bareword shell lines); without one there is nothing to check. The
+prelude must be strict, whole-file-valid Mix. It is the one in the binary, or
+your own `prelude.mix` (see `mix man invocation`), named by its path:
 
 ```mix
 mix self check
@@ -346,7 +348,7 @@ mix self check
 
 ```text
 ~/.mixrc: OK
-std/prelude.mix: OK
+built-in prelude: OK
 ```
 
 (A `.mixrc` that mixes bareword shell lines with Mix reports

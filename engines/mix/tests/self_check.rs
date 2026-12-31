@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! `mix self check` checks the files a shell starts with, needs no source
+//! tree, and says in its exit code whether they are good.
+
+use std::path::Path;
+use std::process::{Command, Output};
+
+/// Runs in the empty home, so nothing is found by way of the working folder.
+fn mix(home: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_mix"))
+        .args(args)
+        .current_dir(home)
+        .env("HOME", home)
+        .env("MIX_STATS", "off")
+        .env_remove("MIX_ROOT")
+        .env_remove("MIX_ETC")
+        .env_remove("MIX_SRC")
+        .output()
+        .expect("run mix")
+}
+
+fn stdout(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+fn stderr(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+#[test]
+fn a_fresh_install_passes_and_a_broken_rc_file_does_not() {
+    let home = tempfile::tempdir().unwrap();
+    let rc = home.path().join(".mixrc");
+
+    let out = mix(home.path(), &["self", "check"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(
+        stdout(&out),
+        "~/.mixrc: skipped (no such file)\nbuilt-in prelude: OK\n"
+    );
+
+    std::fs::write(&rc, "$a = 1\n").unwrap();
+    let out = mix(home.path(), &["self", "check"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "~/.mixrc: OK\nbuilt-in prelude: OK\n");
+
+    // The prelude is still checked after a bad rc file.
+    std::fs::write(&rc, "function f()\n").unwrap();
+    let out = mix(home.path(), &["self", "check"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(stdout(&out), "built-in prelude: OK\n");
+    assert!(
+        stderr(&out).contains("~/.mixrc: Parse error"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[test]
+fn an_override_is_the_prelude_that_is_checked_and_named() {
+    let home = tempfile::tempdir().unwrap();
+    let etc = home.path().join(".config/mix");
+    std::fs::create_dir_all(&etc).unwrap();
+    let prelude = etc.join("prelude.mix");
+
+    let out = mix(home.path(), &["config"]);
+    assert!(
+        stdout(&out).contains("prelude:  built-in prelude\n"),
+        "{}",
+        stdout(&out)
+    );
+
+    std::fs::write(&prelude, "function twice($x)\n  return $x * 2\nend\n").unwrap();
+    let out = mix(home.path(), &["self", "check"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(
+        stdout(&out).contains(&format!("{}: OK\n", prelude.display())),
+        "{}",
+        stdout(&out)
+    );
+    let out = mix(home.path(), &["config"]);
+    assert!(
+        stdout(&out).contains(&format!("prelude:  {}\n", prelude.display())),
+        "{}",
+        stdout(&out)
+    );
+
+    std::fs::write(&prelude, "function twice($x)\n").unwrap();
+    let out = mix(home.path(), &["self", "check"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("prelude.mix"), "{}", stderr(&out));
+}
+
+#[test]
+fn an_unknown_self_command_exits_1() {
+    let home = tempfile::tempdir().unwrap();
+    let out = mix(home.path(), &["self", "chekc"]);
+    assert_eq!(out.status.code(), Some(1));
+}

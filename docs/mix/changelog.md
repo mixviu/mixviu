@@ -33,6 +33,11 @@ generated: by tools/changelog_mirror.mix from libraries/mix/CHANGELOG.md; do not
   a broken file for a good one. It also checks every file it is given; only
   the first was read.
 
+- `mix self check` works without a source tree and exits 1 when `~/.mixrc` or
+  the prelude is bad. It looked for the prelude in a source tree, so on an
+  installed Mix it always printed an error, and exited 0. `mix config` names
+  the prelude in use; it showed a path that did not exist.
+
 - A relative `require` or `include` in an `on` handler goes by the file that
   registered the handler. It looked in the working directory.
 - Bare hyphenated commands in `send`, `emit` and implicit `address` sends
