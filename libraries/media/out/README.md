@@ -15,7 +15,8 @@ prefill after seeking and resume. `close()` or Drop shuts down the owner.
 
 One dedicated thread owns all PipeWire objects, as in portald. The process
 callback runs on its main loop (no RT_PROCESS), uses a short shared ring mutex,
-and allocates nothing. Control submits to a one-request channel without
+and allocates nothing. It fills only what the graph requests for the cycle, or
+the whole buffer when PipeWire requests no amount. Control submits to a one-request channel without
 waiting for space, then waits up to six seconds for the backend reply. A
 control timeout disconnects the command channel. Later writes, control calls
 and `close()` immediately return an error telling the caller to reopen the
