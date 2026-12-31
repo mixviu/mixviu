@@ -64,7 +64,8 @@ On a shell command line, an unquoted, unescaped `#` starts a comment at the
 start of the source or after an unquoted, unescaped space, tab, newline or
 `; & | ( )`. The comment ends at the next newline. Quoted hashes, escaped
 hashes and hashes in words such as `a#b` and URL fragments stay literal.
-Command and arithmetic substitutions keep their own text. Shell commands
+Command and arithmetic substitutions keep their own text; the first unquoted
+`)` ends a command substitution, also in a comment there. Shell commands
 keep `--` as an argument, as in `git log -- path`.
 
 ```text
