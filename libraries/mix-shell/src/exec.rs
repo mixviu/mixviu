@@ -668,6 +668,11 @@ fn refuse_programs_in_mix(source: Option<&str>, items: &[(Connector, &str)]) -> 
     }
     let is_mix = |text: &str| crate::shell::probe_parse_mix_result(text).is_ok();
     let form = |program: &str| format!("sh '{}'", program.replace('\'', "\\'"));
+    let is_mix_sh = |piece: &str| {
+        piece.strip_prefix("sh").is_some_and(|rest| {
+            rest.trim_start().starts_with(['\'', '"', '$', '(']) && is_mix(piece)
+        })
+    };
     let mut rewritten = String::with_capacity(source.len());
     let mut copied = 0;
     let mut programs = Vec::new();
@@ -679,7 +684,7 @@ fn refuse_programs_in_mix(source: Option<&str>, items: &[(Connector, &str)]) -> 
         if crate::shell::SHELL_BUILTINS.contains(&head) {
             return None;
         }
-        if !crate::shell::is_external_command(head) || (head == "sh" && is_mix(piece)) {
+        if !crate::shell::is_external_command(head) || is_mix_sh(piece) {
             continue;
         }
         // `&&` and `||` go by a program's exit code, `sh` gives its output.
@@ -691,8 +696,9 @@ fn refuse_programs_in_mix(source: Option<&str>, items: &[(Connector, &str)]) -> 
         {
             return None;
         }
-        // Nor does it go by a lone `&`: the piece may hold more than the program.
-        if piece.contains('&') {
+        // Nor does it go by a lone `&`, a continued line or a heredoc: the piece
+        // may hold more than its program, or less.
+        if piece.contains('&') || piece.contains("<<") || piece.ends_with(['|', '\\']) {
             return None;
         }
         let start = (piece.as_ptr() as usize).checked_sub(source.as_ptr() as usize)?;
@@ -2813,9 +2819,9 @@ mod refusal_tests {
                 "`sh '…'`",
             ),
             (
-                "echo a\\\\; if 1 == 1 then print(1) end",
-                "`echo a\\\\`",
-                "`sh '…'`",
+                "sh -l; if 1 == 1 then print(1) end",
+                "`sh -l`",
+                "`sh 'sh -l'`",
             ),
         ] {
             assert_eq!(
@@ -2858,8 +2864,10 @@ mod refusal_tests {
             "cd /; echo hi; if 1 == 1 then print(1) end",
             "cd; echo hi; if 1 == 1 then print(1) end",
             "no-such-program-here; if 1 == 1 then print(1) end",
-            // A piece that may hold more than its program.
+            // A piece that may hold more than its program, or less.
             "echo hi & echo b; if 1 == 1 then print(1) end",
+            "echo hi |\nsort; if 1 == 1 then print(1) end",
+            "echo a\\\\; if 1 == 1 then print(1) end",
         ] {
             assert!(
                 command_refusal(source).contains("`if` is bash, not Mix"),
