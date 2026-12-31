@@ -16,7 +16,7 @@ $h = require($LIB .. "/hostd.mix")
 $ctx = $r.scene_context("network")
 $NODED = env("MIX_NODED_SERVICE", "noded")
 $gap_reads = {}
-$state = {ready: false, queued: false, sequence: 0, model: $m.network(nil),
+$state = {ready: false, sequence: 0, model: $m.network(nil),
   watch: nil, started: 0, retry: 5, retrying: false, open: false,
   snap: nil, access: {available: false, frozen: false}, edit: nil,
   receipts: {}, inflight: nil, writing: false, wg_pub: {}, wg_last: {}, pass_gen: 0, scan_gen: 0}
@@ -72,15 +72,13 @@ end
 
 -- Re-publish from the last snapshot (editor changes need no re-read).
 fn republish()
-  $state.ready = $r.ensure_ready($ctx, $state.ready)
-  if not $state.ready then return $r.failure("scene_not_ready", "Waiting for loader readiness") end
+  if not $r.refresh_ready($ctx) then return $r.failure("scene_not_ready", "Waiting for loader readiness") end
   $state.model = panel_model()
   return $r.publish_model($ctx, $state.model)
 end
 
 fn refresh()
-  $state.ready = $r.ensure_ready($ctx, $state.ready)
-  if not $state.ready then return $r.failure("scene_not_ready", "Waiting for loader readiness") end
+  if not $r.refresh_ready($ctx) then return $r.failure("scene_not_ready", "Waiting for loader readiness") end
   $sequence = $state.sequence
   try
     $snap = $n.snapshot()
@@ -169,6 +167,12 @@ fn set_open($open)
   $state.open = $open
 end
 
+on popup.retry async
+  $r.popup_wait($event)
+end
+on popup.retry
+  $r.retry_popup($ctx, $event, fn($open) = set_open($open))
+end
 on scenes.changed
   set_open($r.popup_event($ctx, $event))
 end
@@ -569,17 +573,9 @@ on bus.gap
   $r.popup_gap_recover($ctx, fn($open) = set_open($open))
 end
 on bus.connected
-  if len(keys($event.headers)) != 0 then return end
-  $state.ready = false
-  $ready = $r.ready($ctx)
-  $state.ready = $ready.ok
-  $state.open = $r.popup_snapshot($ctx) ?? $state.open
-  $r.schedule_refresh($ctx)
+  if $r.reconnect_refresh($event) then $r.loader_registered($ctx) end
 end
 subscribe($NODED .. ".props.changed")
 subscribe($r.scenes_topic($ctx))
-$ready = $r.ready($ctx)
--- A failed startup handshake waits for the next registration/connection event.
-$state.ready = $ready.ok
 start_watch()
-if $state.ready then $r.schedule_refresh($ctx) end
+$r.loader_registered($ctx)

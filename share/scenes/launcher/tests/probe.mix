@@ -90,11 +90,11 @@ fn release_call($target,$command,$payload)
   return {rc:$calls.release_rc,body:{message:"fixture failure"}}
 end
 $runtime = require(' .. json_encode($root .. "/share/scenes/lib/runtime.mix") .. ')
-$r = {arrived:fn($a,$n)=$runtime.arrived($a,$n),event_gap:fn($e)=$runtime.event_gap($e),
+$r = {reconnect_refresh:$runtime.reconnect_refresh, arrived:fn($a,$n)=$runtime.arrived($a,$n),event_gap:fn($e)=$runtime.event_gap($e),
   schedule_refresh:fn($c,$rd=nil)=$runtime.schedule_refresh($c,$rd,fn($x)=nil),
-  ready:fn($c)={ok:true},popup_snapshot:fn($c)=nil,call:fn($t,$c,$a)=rpc($t,$c,$a),publish_model:fn($c,$m)=published($c,$m),
+  ready:fn($c)={ok:false},popup_snapshot:fn($c)=nil,call:fn($t,$c,$a)=rpc($t,$c,$a),publish_model:fn($c,$m)=published($c,$m),
   failure:fn($c,$m)={ok:false,rc:10,value:{error_code:$c,message:$m}},
-  ensure_ready:fn($c,$r)=false,popup:fn($c,$op)=closed($c,$op),respond:fn($out)=response($out),
+  refresh_ready:fn($c)=$runtime.refresh_ready($c,fn($ctx)=$r.ready($ctx)),popup:fn($c,$op)=closed($c,$op),respond:fn($out)=response($out),
   event_args:fn($event)=$event.args ?? {},item_id:fn($event)=$event.args.item.id}
 ' .. $body
 end

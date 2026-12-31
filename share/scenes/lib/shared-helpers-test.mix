@@ -31,7 +31,7 @@ check(deep_eq($m.chip(false), {background: "panel.raised", bold: false, color: "
 
 -- 3. read_notifications: clean skip, dirty read, pending fold, refusal, non-list.
 $state = {notify: $nc.empty(false), armed: {id: "1", index: 0}, arm_token: 4, ready: true,
-  sequence: 0, queued: false, clock_armed: false, open: false}
+  sequence: 0, clock_armed: false, open: false}
 $gap_reads = {}
 $calls = []
 fn fake_call($svc, $cmd, $args)
@@ -113,66 +113,69 @@ $state.ready = false
 $nc.registry_changed($fake_r, "notify", {path: "services.registered", old: ["notify"], new: ["notify"]}, false, fn() $c.changes = $c.changes + 1 end)
 check($c.changes == 4 and not $state.notify.dirty, "unready scene triggers change without invalidating steady notify")
 
--- 7. schedule_refresh and handle_refresh: coalescing and never losing the last request.
-$ctx = {name: "notes", generation: 1, citizen: "scene-notes", loader: "scenes", host: "shell"}
+-- 7. Real requests alone advance sequence. Exercise old deliveries both
+-- before and after the replacement owner has started.
+$ctx = {name:"notes", generation:1, citizen:"scene-notes", loader:"scenes", host:"shell"}
 $state.ready = true
-$state.sequence = 0
-$state.queued = false
-$emit_fn = fn($x) $c.emits = $c.emits + 1 end
-$ready_fn = fn() end
-$r.schedule_refresh($ctx, $ready_fn, $emit_fn)
-$r.schedule_refresh($ctx, $ready_fn, $emit_fn)
-check($state.sequence == 2 and $state.queued and $c.emits == 1, "schedule_refresh coalesces while queued")
-fn ref_bump()
-  $r.schedule_refresh($ctx, $ready_fn, $emit_fn)
-  return {ok: true, rc: 0, value: {done: true}}
+$wakes = []
+$wake = fn($ticket) push($wakes, {headers:{}, args:{ticket:$ticket}}) end
+$reply = fn($o) $c.replies = push($c.replies, $o) end
+$direct = {headers:{type:"request"}}
+$r.schedule_refresh($ctx, nil, $wake)
+$r.schedule_refresh($ctx, nil, $wake)
+check(len($wakes) == 1 and $state.sequence == 2, "one queued wake")
+check($r.reconnect_refresh({headers:{},args:{generation:2}}), "new connection")
+$state.ready = true
+$r.schedule_refresh($ctx, nil, $wake)
+check(len($wakes) == 2, "lost wake replaced on reconnect")
+$passes = []
+fn interrupted()
+  global $passes
+  push($passes, $state.sequence)
+  if len($passes) == 1 then
+    $r.handle_refresh($ctx, $wakes[0], fn() raise("OLD", "late wake ran") end)
+    $r.handle_refresh($ctx, $direct, fn() raise("EXTRA", "second owner") end, false, $reply)
+    $r.schedule_refresh($ctx, nil, $wake)
+    raise("DISC", "gone")
+  end
+  return {ok:true, rc:0, value:{}}
 end
-$out_ref = $r.handle_refresh($ctx, {headers: {type: "request"}}, fn() = ref_bump(), $ready_fn, $emit_fn, fn($o) $c.replies = push($c.replies, $o) end)
-check($out_ref.ok and $c.emits == 2 and $state.queued and len($c.replies) == 1, "sequence bump during refresh re-schedules so last request is never lost")
-$r.handle_refresh($ctx, {headers: {type: "event"}}, fn() = {ok: true, rc: 0, value: {}},
-  $ready_fn, $emit_fn, fn($o) $c.replies = push($c.replies, $o) end)
-check(not $state.queued and len($c.replies) == 1, "event refresh does not reply and clears queued")
-$state.queued = true
-$err_out = $r.handle_refresh($ctx, {headers: {type: "request"}}, fn() raise("DISC", "gone") end,
-  $ready_fn, $emit_fn, fn($o) $c.replies = push($c.replies, $o) end)
-check(not $err_out.ok and not $state.queued and len($c.replies) == 2, "refresh error clears queued and replies with failure")
-$state.queued = true
-fn ref_seq_only()
-  $state.sequence = $state.sequence + 1
-  return {ok: true, rc: 0, value: {}}
-end
-$resched_err = $r.handle_refresh($ctx, {headers: {type: "request"}}, fn() = ref_seq_only(),
-  $ready_fn, fn($x) raise("DISC", "emit failed") end, fn($o) $c.replies = push($c.replies, $o) end)
-check(not $resched_err.ok and not $state.queued and $resched_err.value.error_code == "scene_refresh", "disconnect on re-schedule is caught cleanly")
-$emit_failed = false
+$r.handle_refresh($ctx, $wakes[0], fn() = interrupted())
+check(len($passes) == 0 and $state.pending == 3, "late wake leaves pending replacement intact")
+$out = $r.handle_refresh($ctx, $wakes[1], fn() = interrupted())
+check($out.ok and deep_eq($passes, [3,5]) and $state.sequence == 5 and len($wakes) == 2,
+  "replay drains overlapping demand after an exception without raising demand")
+check(len($c.replies) == 1 and $c.replies[0].value.coalesced, "only the direct overlap replies")
+$out = $r.handle_refresh($ctx, $direct, fn() raise("DISC","gone") end, false, $reply)
+check(not $out.ok and $state.owner == nil and $state.pending == nil and len($c.replies) == 2,
+  "failed direct request releases owner and replies")
+$out = $r.handle_refresh($ctx, $direct, fn() = {ok:true,rc:0,value:{}}, false, $reply)
+check($out.ok and len($wakes) == 2 and len($c.replies) == 3, "quiet direct request needs no follow-up")
+$failed = false
 try
-  $r.schedule_refresh($ctx, $ready_fn, fn($x) raise("DISC", "boom") end)
+  $r.schedule_refresh($ctx, nil, fn($ticket) raise("FULL", "task limit") end)
 catch $msg
-  $emit_failed = true
+  $failed = true
 end
-check($emit_failed and not $state.queued, "schedule_refresh clears queued when emit raises")
+check($failed and $state.pending == nil, "task failure releases slot")
 
--- Direct refresh request with nothing queued: two events arriving during the
--- call coalesce into exactly one follow-up refresh and never lose the last one.
-$c.emits = 0
-$state.queued = false
-$seq_before = $state.sequence
-fn ref_two_events()
-  $r.schedule_refresh($ctx, $ready_fn, $emit_fn)
-  $r.schedule_refresh($ctx, $ready_fn, $emit_fn)
-  return {ok: true, rc: 0, value: {direct: true}}
+-- Reconnect while an RPC is outstanding. Until that pass unwinds it
+-- retains exclusive access, but only the new connection can publish.
+$passes = []
+fn interrupted_connection()
+  global $passes
+  push($passes, $state.sequence)
+  if len($passes) == 1 then
+    $r.reconnect_refresh({headers:{}, args:{generation:3}})
+    $state.ready = true
+    $r.schedule_refresh($ctx, nil, $wake)
+    raise("DISC", "late RPC")
+  end
+  return {ok:true, rc:0, value:{}}
 end
-$direct_out = $r.handle_refresh($ctx, {headers: {type: "request"}}, fn() = ref_two_events(),
-  $ready_fn, $emit_fn, fn($o) $c.replies = push($c.replies, $o) end)
-check($direct_out.ok and $c.emits == 1 and $state.queued and $state.sequence > $seq_before + 1,
-  "direct refresh with queued==false and two events emits exactly one follow-up")
--- Quiet direct refresh with nothing queued emits nothing and leaves queued false.
-$c.emits = 0
-$state.queued = false
-$quiet_out = $r.handle_refresh($ctx, {headers: {type: "request"}}, fn() = {ok: true, rc: 0, value: {}},
-  $ready_fn, $emit_fn, fn($o) $c.replies = push($c.replies, $o) end)
-check($quiet_out.ok and $c.emits == 0 and not $state.queued,
-  "quiet direct refresh with queued==false emits nothing and clears queued")
+$out = $r.handle_refresh($ctx, $direct, fn() = interrupted_connection(), false, $reply)
+check($out.ok and len($passes) == 2 and $passes[1] == $passes[0] + 1 and len($wakes) == 2,
+  "late owner drains the new request exactly once after reconnect")
 
 -- 8. start_clock and run_clock.
 $state.clock_armed = false
@@ -220,10 +223,11 @@ check(not $r.popup_props_changed($ctx, "noded", {headers: {topic: "noded.props.c
 check($r.popup_props_changed($ctx, "noded", {headers: {topic: "noded.props.changed"}, args: {path: "services.registered"}}, fn() $c.loader_calls = $c.loader_calls + 1; return true end), "matching props.changed calls loader")
 check($c.loader_calls == 1, "loader called once")
 $gap_reads = {}
+$state.ready = false
 $r.popup_gap_mark($ctx, "noded", {headers: {topic: "noded.props.changed"}})
 $r.popup_gap_mark($ctx, "noded", {headers: {topic: "scenes.changed"}})
 $r.popup_gap_recover($ctx, fn($v) $c.set_opens = push($c.set_opens, $v) end,
-  fn() $c.recover_loaders = $c.recover_loaders + 1; return true end,
+  fn() $c.recover_loaders = $c.recover_loaders + 1; $state.ready = true; return true end,
   fn($x) $c.snaps = $c.snaps + 1; return true end)
 check($c.recover_loaders == 1 and len($c.set_opens) == 0 and $c.snaps == 0,
   "popup_gap_recover runs loader once and avoids double snapshot when loader_registered succeeded")
@@ -310,4 +314,9 @@ check(read_file($root .. "/share/scenes/notes/scene.mix") == $cards.notes_scene_
 check(read_file($root .. "/share/scenes/toast/scene.mix") == $cards.toast_scene_source(),
   "share/scenes/toast/scene.mix differs from tools/notification-card.mix")
 
+-- The loopback handshake case also checks the real retry and popup debt.
+$state.ready = false
+$state.open = true
+check(not $r.loader_registered($ctx, fn($x) = {ok:true}, fn($x) = nil, fn() end) and $state.ready and $state.open,
+  "a failed snapshot preserves readiness and the previous open state")
 print("shared-helpers-test: ok")
