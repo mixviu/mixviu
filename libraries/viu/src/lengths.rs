@@ -105,21 +105,18 @@ impl Lengths {
         let Some(name) = value.as_str().and_then(|s| s.strip_prefix("design.")) else {
             return Ok(());
         };
-        let number = self
-            .token(value)
-            .filter(|n| n.is_finite())
-            .ok_or_else(|| {
-                let hint = self
-                    .nearest(name)
-                    .map(|nearest| format!(" (nearest: design.{nearest})"))
-                    .unwrap_or_default();
-                Diagnostic {
-                    severity: Severity::Error,
-                    code: "length-token".into(),
-                    line,
-                    message: format!("unknown or nonnumeric length {value} on {id}.{port}{hint}"),
-                }
-            })?;
+        let number = self.token(value).filter(|n| n.is_finite()).ok_or_else(|| {
+            let hint = self
+                .nearest(name)
+                .map(|nearest| format!(" (nearest: design.{nearest})"))
+                .unwrap_or_default();
+            Diagnostic {
+                severity: Severity::Error,
+                code: "length-token".into(),
+                line,
+                message: format!("unknown or nonnumeric length {value} on {id}.{port}{hint}"),
+            }
+        })?;
         *value = json!(number);
         Ok(())
     }
@@ -137,7 +134,10 @@ impl Lengths {
             return Ok(());
         };
         let keys = crate::widgets::length_keys(&kind);
-        if let Some(properties) = definition.get_mut("properties").and_then(Value::as_object_mut) {
+        if let Some(properties) = definition
+            .get_mut("properties")
+            .and_then(Value::as_object_mut)
+        {
             for key in keys.properties {
                 if let Some(v) = properties.get_mut(*key) {
                     self.value(id, &format!("definition.properties.{key}"), line, v)?;
@@ -157,10 +157,8 @@ impl Lengths {
                     for side in ["left", "right"] {
                         if let Some(items) = initial.get_mut(side).and_then(Value::as_array_mut) {
                             for (index, child) in items.iter_mut().enumerate() {
-                                let child_id = child["id"]
-                                    .as_str()
-                                    .filter(|s| !s.is_empty())
-                                    .map_or_else(
+                                let child_id =
+                                    child["id"].as_str().filter(|s| !s.is_empty()).map_or_else(
                                         || format!("{id}.definition.initial.{side}[{index}]"),
                                         |s| format!("{id}.{s}"),
                                     );
@@ -180,7 +178,8 @@ impl Lengths {
                     }
                 }
                 "settings-browser" => {
-                    if let Some(sections) = initial.get_mut("sections").and_then(Value::as_array_mut)
+                    if let Some(sections) =
+                        initial.get_mut("sections").and_then(Value::as_array_mut)
                     {
                         for (s, section) in sections.iter_mut().enumerate() {
                             if let Some(rows) =
@@ -199,9 +198,7 @@ impl Lengths {
                                                 v,
                                             )?;
                                         }
-                                        if is_fragment
-                                            && let Some(v) = map.get_mut("height")
-                                        {
+                                        if is_fragment && let Some(v) = map.get_mut("height") {
                                             self.value(
                                                 id,
                                                 &format!(
@@ -284,14 +281,25 @@ impl Lengths {
                 }
                 "columns" => {
                     if let Some(nested) = block.get_mut("blocks") {
-                        self.dashboard_blocks(id, &format!("{path}.blocks"), line, nested, depth + 1)?;
+                        self.dashboard_blocks(
+                            id,
+                            &format!("{path}.blocks"),
+                            line,
+                            nested,
+                            depth + 1,
+                        )?;
                     }
                 }
                 "figures" | "sparklines" | "meters" | "chips" => {
                     if let Some(items) = block.get_mut("items").and_then(Value::as_array_mut) {
                         for (item_idx, item) in items.iter_mut().enumerate() {
                             if let Some(v) = item.get_mut("width") {
-                                self.value(id, &format!("{path}.items[{item_idx}].width"), line, v)?;
+                                self.value(
+                                    id,
+                                    &format!("{path}.items[{item_idx}].width"),
+                                    line,
+                                    v,
+                                )?;
                             }
                         }
                     }
@@ -343,13 +351,7 @@ impl Lengths {
                 }
             }
             if let Some(children) = node.get_mut("children") {
-                self.composition_nodes(
-                    id,
-                    &format!("{path}.children"),
-                    line,
-                    children,
-                    depth + 1,
-                )?;
+                self.composition_nodes(id, &format!("{path}.children"), line, children, depth + 1)?;
             }
         }
         Ok(())

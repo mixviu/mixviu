@@ -459,8 +459,8 @@ impl Child {
             let lengths =
                 crate::lengths::Lengths::new(&toolkit::chrome::Chrome::of(ui.ctx()).style);
             let _ = lengths.definition(&id, 1, &mut definition);
-            let widget = crate::widgets::Widget::decode(&definition)
-                .expect("validated child overlay");
+            let widget =
+                crate::widgets::Widget::decode(&definition).expect("validated child overlay");
             for intent in self.overlays.widget(ui, &widget, &self.model) {
                 self.emit(
                     overlay["command"].as_str().unwrap().into(),

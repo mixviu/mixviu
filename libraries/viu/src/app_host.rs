@@ -2355,8 +2355,8 @@ impl Host {
                 let lengths =
                     crate::lengths::Lengths::new(&toolkit::chrome::Chrome::of(ui.ctx()).style);
                 let _ = lengths.definition(&id, 1, &mut definition);
-                let widget = crate::widgets::Widget::decode(&definition)
-                    .expect("validated overlay");
+                let widget =
+                    crate::widgets::Widget::decode(&definition).expect("validated overlay");
                 let command = overlay["command"].as_str().unwrap();
                 for intent in self.overlays.widget(ui, &widget, &self.model) {
                     self.dispatch(
