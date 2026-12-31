@@ -20,7 +20,6 @@ tokio.workspace = true
 tracing.workspace = true
 scene.workspace = true
 egui.workspace = true
-taffy.workspace = true
 decor.workspace = true
 design.workspace = true
 image.workspace = true
@@ -33,6 +32,7 @@ paths = { path = "../../libraries/paths" }
 edges.workspace = true
 
 [dev-dependencies]
+viu = { path = "../../libraries/viu", package = "lib-viu", features = ["test-support"] }
 toolkit = { workspace = true, features = ["test-work"] }
 editor.workspace = true
 furniture = { package = "viu", path = ".", features = ["test-support"] }

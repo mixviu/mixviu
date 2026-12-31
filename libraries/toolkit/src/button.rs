@@ -405,7 +405,8 @@ impl SceneButton {
         } else {
             response.clicked()
         };
-        std::iter::repeat_n(Activation::PointerPress, early).chain(click.then_some(Activation::Click))
+        std::iter::repeat_n(Activation::PointerPress, early)
+            .chain(click.then_some(Activation::Click))
     }
 
     pub fn label(&self) -> &str {
@@ -490,7 +491,10 @@ impl SceneButton {
         };
         let content_width = ink.x + if label.is_some() { room } else { side };
         let size = vec2(
-            self.width.unwrap_or(natural_width).min(width).max(content_width),
+            self.width
+                .unwrap_or(natural_width)
+                .min(width)
+                .max(content_width),
             height,
         );
         let layout = ButtonLayout { size, label, icon };
@@ -1330,13 +1334,19 @@ mod tests {
             let mut hit = Rect::NOTHING;
             let mut frame = |events, early| {
                 let mut out = Vec::new();
-                ctx.run_ui(RawInput { events, ..Default::default() }, |ui| {
-                    let ports = serde_json::json!({"label":"Apply","activate_on_press":early});
-                    let button = SceneButton::parse(|key| ports.get(key));
-                    let response = button.inline(ui, button.inline_layout(ui, 100.));
-                    hit = response.rect;
-                    out.extend(button.activations(&response));
-                })
+                ctx.run_ui(
+                    RawInput {
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let ports = serde_json::json!({"label":"Apply","activate_on_press":early});
+                        let button = SceneButton::parse(|key| ports.get(key));
+                        let response = button.inline(ui, button.inline_layout(ui, 100.));
+                        hit = response.rect;
+                        out.extend(button.activations(&response));
+                    },
+                )
                 .drop_without_applying_deltas();
                 (hit, out)
             };
@@ -1345,10 +1355,17 @@ mod tests {
             let origin = if starts_inside { inside } else { outside };
             let moved = if starts_inside { outside } else { inside };
             let pointer = |pos, pressed| Event::PointerButton {
-                pos, button: PointerButton::Primary, pressed, modifiers: Default::default(),
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
             };
             let contact = |pos, phase| Event::Touch {
-                device_id: TouchDeviceId(0), id: TouchId(0), phase, pos, force: None,
+                device_id: TouchDeviceId(0),
+                id: TouchId(0),
+                phase,
+                pos,
+                force: None,
             };
             frame(vec![Event::PointerMoved(origin)], down_mode);
             let mut down = vec![pointer(origin, true)];
@@ -1387,17 +1404,27 @@ mod tests {
         let button = SceneButton::parse(|key| ports.get(key));
         let frame = |events| {
             let mut result = None;
-            ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
-                let response = button.inline(ui, button.inline_layout(ui, 100.));
-                let mut activations = Vec::new();
-                activations.extend(button.activations(&response));
-                result = Some((response.rect.center(), activations));
-            }).drop_without_applying_deltas();
+            ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let response = button.inline(ui, button.inline_layout(ui, 100.));
+                    let mut activations = Vec::new();
+                    activations.extend(button.activations(&response));
+                    result = Some((response.rect.center(), activations));
+                },
+            )
+            .drop_without_applying_deltas();
             result.unwrap()
         };
         let pos = frame(vec![]).0;
         let events = [true, false, true, false].map(|pressed| egui::Event::PointerButton {
-            pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default(),
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
         });
         assert_eq!(frame(events.to_vec()).1, [Activation::PointerPress; 2]);
     }
@@ -1411,16 +1438,25 @@ mod tests {
             let ctx = egui::Context::default();
             crate::install(&ctx, &theme.with_ui(settings));
             ctx.run_ui(Default::default(), |ui| {
-                let icon = serde_json::json!({"icon":"check", "icon_size":64, "height":16, "width":12});
+                let icon =
+                    serde_json::json!({"icon":"check", "icon_size":64, "height":16, "width":12});
                 let icon = SceneButton::parse(|key| icon.get(key)).inline_layout(ui, 12.);
-                let text = serde_json::json!({"label":"Open another report", "width":45, "height":16});
+                let text =
+                    serde_json::json!({"label":"Open another report", "width":45, "height":16});
                 let text = SceneButton::parse(|key| text.get(key)).inline_layout(ui, 45.);
                 let galley = text.label.unwrap();
                 assert!(galley.rows.len() > 1);
                 assert_eq!(
-                    (icon.size.x >= 64., icon.size.y >= 64., text.size.y >= galley.size().y),
+                    (
+                        icon.size.x >= 64.,
+                        icon.size.y >= 64.,
+                        text.size.y >= galley.size().y
+                    ),
                     (true, true, true),
-                    "scale {scale}, icon {:?}, caption {:?}, label {:?}", icon.size, text.size, galley.size()
+                    "scale {scale}, icon {:?}, caption {:?}, label {:?}",
+                    icon.size,
+                    text.size,
+                    galley.size()
                 );
             })
             .drop_without_applying_deltas();
@@ -1431,8 +1467,12 @@ mod tests {
     fn scene_button_measurement_never_goes_negative() {
         let ctx = styled(design::DesignContext::default());
         ctx.run_ui(Default::default(), |ui| {
-            assert_eq!(SceneButton::parse(|_| None).inline_layout(ui, -10.).size.x, 0.);
-        }).drop_without_applying_deltas();
+            assert_eq!(
+                SceneButton::parse(|_| None).inline_layout(ui, -10.).size.x,
+                0.
+            );
+        })
+        .drop_without_applying_deltas();
     }
 
     #[test]
@@ -1461,20 +1501,27 @@ mod tests {
         let mono = egui::Context::default();
         let mut fonts = egui::FontDefinitions::default();
         let monospace = fonts.families[&egui::FontFamily::Monospace].clone();
-        fonts.families.insert(egui::FontFamily::Proportional, monospace);
+        fonts
+            .families
+            .insert(egui::FontFamily::Proportional, monospace);
         mono.set_fonts(fonts);
         let ports = serde_json::json!({"label":"iiii WWWW"});
         let button = SceneButton::parse(|key| ports.get(key));
         let mut first = Vec2::ZERO;
-        plain.run_ui(Default::default(), |ui| {
-            first = button.inline_layout(ui, 200.).size;
-        }).drop_without_applying_deltas();
+        plain
+            .run_ui(Default::default(), |ui| {
+                first = button.inline_layout(ui, 200.).size;
+            })
+            .drop_without_applying_deltas();
         mono.run_ui(Default::default(), |ui| {
             let measured = button.inline_layout(ui, 200.).size;
-            let fresh = SceneButton::parse(|key| ports.get(key)).inline_layout(ui, 200.).size;
+            let fresh = SceneButton::parse(|key| ports.get(key))
+                .inline_layout(ui, 200.)
+                .size;
             assert_eq!(measured, fresh);
             assert_ne!(measured, first);
-        }).drop_without_applying_deltas();
+        })
+        .drop_without_applying_deltas();
     }
 
     #[test]
@@ -1490,7 +1537,8 @@ mod tests {
                 let button = SceneButton::parse(|k| ports.get(k));
                 let wide = button.inline_layout(ui, f32::INFINITY);
                 let atlas = ui.fonts_mut(|fonts| fonts.layout_job(Default::default()));
-                let fitted = button.measure(&ctx, wide.size.x, atlas, |_, _, _| panic!("shaped twice"));
+                let fitted =
+                    button.measure(&ctx, wide.size.x, atlas, |_, _, _| panic!("shaped twice"));
                 assert_eq!(fitted.size, wide.size);
                 let room = wide.icon.unwrap().1 + Chrome::of(&ctx).style.space_snug as f32;
                 assert!((wide.size.x - plain.size.x - room).abs() < 1.);
