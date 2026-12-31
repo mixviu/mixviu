@@ -223,6 +223,28 @@ fn named_window(op: &WindowOp) -> Option<u64> {
     }
 }
 
+/// The program an app action is for, or `None` for the person at the desk.
+/// Only the shell that reports the panels passes a person's menu click on, and
+/// only it may name somebody else. Any other caller is itself.
+fn action_caller(
+    lp: &Loop,
+    asked_by: &comp_model::request::ActionSender,
+    from_menu: bool,
+) -> Option<String> {
+    let shell = from_menu
+        && asked_by.connection.is_some()
+        && lp.inner.comp.panels.holders.values().any(|panel| {
+            !panel.stalled
+                && panel.reporter.as_ref() == Some(&asked_by.sender)
+                && panel.reporter_connection == asked_by.connection
+        });
+    if shell {
+        asked_by.driver.clone()
+    } else {
+        Some(format!("local:{}", asked_by.sender))
+    }
+}
+
 fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
     if let WindowOp::DisplayBlank { on } = op {
         return Some(match world::comp::blank::set(lp, *on, "bus") {
@@ -588,13 +610,16 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
             generation,
             command,
             menu_serial: Some(serial),
-        } => Some(
-            if world::comp::placement_menu::pick_app(
+            asked_by,
+        } => {
+            let caller = action_caller(lp, asked_by, true);
+            Some(if world::comp::placement_menu::pick_app(
                 lp,
                 SurfaceId(*id),
                 *generation,
                 *serial,
                 command,
+                caller.as_deref(),
             ) {
                 ControlReply::Body(
                     serde_json::json!({"id":id,"generation":generation,"queued":true}),
@@ -606,15 +631,22 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
                         "id":id,"hint":"Reopen the target window's menu and choose an available action."
                     }),
                 )
-            },
-        ),
+            })
+        }
         WindowOp::Action {
             id,
             generation,
             command,
             menu_serial: None,
+            asked_by,
         } => Some(match motion_window(lp, *id, *generation) {
-            Ok((_, window)) if decor::window::execute_action(&window, command) => {
+            Ok((_, window))
+                if decor::window::execute_action(
+                    &window,
+                    command,
+                    action_caller(lp, asked_by, false).as_deref(),
+                ) =>
+            {
                 ControlReply::Body(
                     serde_json::json!({"id":id, "generation":generation, "queued":true}),
                 )

@@ -3142,8 +3142,8 @@ async fn worker_connected(
                 }
                 let previous_seq = state.lock().unwrap().mode_seq;
                 let (mut rc,mut body)=if SceneCommand::parse(&service, &command.command) == Some(SceneCommand::WindowMenu)
-                    && command.header("broker_origin") != Some("mesh") {
-                    match window_menu::drive(&state,&comp,&args) {
+                    && command.header("broker_origin") == Some("local") {
+                    match window_menu::drive(&state,&comp,&args,&format!("local:{}",command.from)) {
                         Ok((body, action)) => {
                             match action {
                                 Some(Outgoing::Fire(to,command,args)) => {

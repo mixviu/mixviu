@@ -1050,8 +1050,8 @@
     "source": "engines/viud/crates/decor/src/title_bar.rs"
   },
   "comp.window.action": {
-    "params": {"id":"integer", "generation":"integer", "command":"string", "menu_serial?":"integer"},
-    "reply": "Queue an enabled title-bar action. With menu_serial, queue an App Menu action only while that popup, window generation and app target still match. A stale popup action is refused with a hint.",
+    "params": {"id":"integer", "generation":"integer", "command":"string", "menu_serial?":"integer", "driver?":"string"},
+    "reply": "Queue an enabled title-bar action. With menu_serial, queue an App Menu action only while that popup, window generation and app target still match. A stale popup action is refused with a hint. A caller on another machine gets rc10 forbidden. The app receives its own execute from the compositor. The header comp_caller names the program that asked; it is absent when the person at the desk clicked. Only the shell may name another program, with driver.",
     "source": "engines/viud/crates/policy-host/src/control.rs"
   },
   "shell.ui.menu": {

@@ -37,16 +37,19 @@ fn app_pick_revalidates_the_live_window_and_popup() {
     let actions = Rc::new(RefCell::new(Vec::new()));
     let captured = actions.clone();
     decor::window::menu_services(["term".into(), "calc".into()].into_iter().collect());
-    decor::window::action_emitter(move |service, viewport, command| {
+    decor::window::action_emitter(move |service, viewport, command, caller| {
         captured
             .borrow_mut()
-            .push(json!([service, viewport, command]));
+            .push(json!([service, viewport, command, caller]));
         true
     });
 
     for case in [
         "current",
         "keyboard",
+        "driven",
+        "other program",
+        "old connection",
         "serial",
         "generation",
         "live generation",
@@ -137,18 +140,52 @@ fn app_pick_revalidates_the_live_window_and_popup() {
         }
         let args =
             json!({"id":id.0,"generation":generation,"menu_serial":serial,"command":"file.open"});
-        let WindowCommand::Op(op) = parse_window_command("comp.window.action", &args).unwrap()
+        let mut args = args;
+        if matches!(case, "driven" | "other program") {
+            args["driver"] = json!("local:agent");
+        }
+        let WindowCommand::Op(mut op) = parse_window_command("comp.window.action", &args).unwrap()
         else {
             panic!("window action must parse");
         };
+        // The shell reports a panel. Its undriven pick is the person's click.
+        let mut panel = world::comp::panels::Holders::new("viu-panel-top".into(), None);
+        panel.reporter = Some("shell".into());
+        panel.reporter_connection = Some("connection-a".into());
+        lp.inner
+            .comp
+            .panels
+            .holders
+            .insert(("example-output".into(), "top".into()), panel);
+        let WindowOp::Action { asked_by, .. } = &mut op else {
+            panic!("window action must parse");
+        };
+        asked_by.sender = if case == "other program" {
+            "example".into()
+        } else {
+            "shell".into()
+        };
+        asked_by.connection = Some(if case == "old connection" {
+            "connection-b".into()
+        } else {
+            "connection-a".into()
+        });
         let (rc, body) = policy_host::control::window(&mut lp, &op)
             .unwrap()
             .into_wire();
         let body: Value = serde_json::from_str(&body).unwrap();
-        if matches!(case, "current" | "keyboard") {
+        let caller = match case {
+            "current" | "keyboard" => Some(Value::Null),
+            "driven" => Some(json!("local:agent")),
+            // Neither can speak for the person, nor name somebody else.
+            "other program" => Some(json!("local:example")),
+            "old connection" => Some(json!("local:shell")),
+            _ => None,
+        };
+        if let Some(caller) = caller {
             assert_eq!(rc, 0, "{body}");
             assert_eq!(body["queued"], true);
-            assert_eq!(*actions.borrow(), [json!(["term", "child", "file.open"])]);
+            assert_eq!(*actions.borrow(), [json!(["term", "child", "file.open", caller])]);
             if case == "keyboard" {
                 assert!(!keyboard.is_grabbed());
                 assert_eq!(keyboard.current_focus(), Some(root));
