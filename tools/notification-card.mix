@@ -77,7 +77,7 @@ fn notes_scene_source()
     nh: {align: "center", children: ["nh_t", "nh_fill", "nh_clear"], gap: "design.space_md", max_height: "design.notes_header_height", min_height: "design.notes_header_height", shrink: 0, widget: "row"},
     nh_t: $controls.heading({color: "panel.foreground", text: "Notifications"}),
     nh_fill: {widget: "spacer"},
-    nh_clear: {align: "center", background: "panel.raised", children: ["nh_clear_t"], context_menu: [{id: "notes_clear", label: "Clear all"}], height: "design.notes_header_height", hover: "panel.hover", justify: "center", on_click: "notes_clear", padding: "design.space_md", widget: "row"},
+    nh_clear: {align: "center", background: "panel.raised", children: ["nh_clear_t"], context_menu: [{id: "notes_clear", label: "Clear all"}], height: "design.notes_header_height", hover: "panel.hover", justify: "center", on_click: "notes_clear", padding: "design.space_md", radius: "design.control_radius", widget: "row"},
     nh_clear_t: {color: "panel.foreground", size: "design.text_small", text: "Clear all", widget: "text"},
     n_empty: {color: "panel.muted", hidden: "= not $model.empty", size: "design.text_caption", text: "No notifications", widget: "text"},
     n_list: {fill: true, gap: "design.space_snug", hidden: "= $model.empty", on_click: "note_body", row: "n_row", row_fit: true, rows: "= $model.rows", scroll: false, widget: "list"},
