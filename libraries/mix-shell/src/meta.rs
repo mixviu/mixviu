@@ -1620,9 +1620,13 @@ fn check_mixrc(path: &str, label: &str) -> bool {
 
     // The same test as the loader's: opening a FIFO would block for ever.
     match std::fs::metadata(path) {
-        Err(_) => {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             println!("{}: skipped (no such file)", label);
             return true;
+        }
+        Err(e) => {
+            eprintln!("{}: {}", label, e);
+            return false;
         }
         Ok(m) if !m.is_file() => {
             eprintln!("{}: not a regular file; the shell skips it", label);

@@ -64,6 +64,16 @@ fn a_fresh_install_passes_and_a_broken_rc_file_does_not() {
 }
 
 #[test]
+fn an_rc_file_that_cannot_be_reached_is_not_a_missing_one() {
+    let home = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(".mixrc", home.path().join(".mixrc")).unwrap();
+    let out = mix(home.path(), &["self", "check"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(stdout(&out), "built-in prelude: OK\n");
+    assert!(stderr(&out).starts_with("~/.mixrc: "), "{}", stderr(&out));
+}
+
+#[test]
 fn an_override_is_the_prelude_that_is_checked_and_named() {
     let home = tempfile::tempdir().unwrap();
     let etc = home.path().join(".config/mix");
