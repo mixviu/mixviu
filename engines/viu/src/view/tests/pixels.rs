@@ -145,7 +145,7 @@ impl Case {
     }
 }
 
-fn geometry(host: &Host, ctx: &Context, output: &egui::FullOutput) -> Value {
+fn geometry(host: &Host, ctx: &Context, output: &egui::FullOutput, first: bool) -> Value {
     let tree = output.platform_output.accesskit_update.as_ref().unwrap();
     // The update's node map has no iteration order. Walk the child links.
     let nodes: BTreeMap<_, _> = tree.nodes.iter().map(|(id, n)| (*id, n)).collect();
@@ -168,16 +168,23 @@ fn geometry(host: &Host, ctx: &Context, output: &egui::FullOutput) -> Value {
         .iter()
         .map(|(k, r)| (k, rect_json(*r)))
         .collect();
-    let clips: Vec<_> = output
+    let mut clips: Vec<_> = output
         .shapes
         .iter()
         .map(|s| rect_json(s.clip_rect))
         .collect();
-    let hits: Vec<_> = ctx
+    let mut hits: Vec<_> = ctx
         .interactive_rects_last_pass()
         .into_iter()
         .map(rect_json)
         .collect();
+    // Before egui establishes area order, layers tied in the first pass
+    // come from hash maps. Preserve every rectangle, including duplicates.
+    // Never reorder the actual paint, widget identities or focus traversal.
+    if first {
+        clips.sort_by_cached_key(Value::to_string);
+        hits.sort_by_cached_key(Value::to_string);
+    }
     json!({"boxes":boxes,"widgets":host.widgets(ctx.content_rect()),"hits":hits,"clips":clips,
         "access":access,"focus_order":focus,"focused":tree.focus.0})
 }
@@ -244,7 +251,7 @@ fn draw(case: Case, dir: &Path, renderer: &mut WgpuTestRenderer) {
         image.save(base.with_extension("png")).unwrap();
         fs::write(
             base.with_extension("json"),
-            serde_json::to_vec_pretty(&geometry(&host, &ctx, &output)).unwrap(),
+            serde_json::to_vec_pretty(&geometry(&host, &ctx, &output, frame == 0)).unwrap(),
         )
         .unwrap();
     }

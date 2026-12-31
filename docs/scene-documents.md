@@ -492,7 +492,10 @@ difference with paths to both pictures, changed pixel count, inclusive
 physical pixel bounds and maximum absolute channel change (0–255, including
 alpha). A geometry-only change also fails. Compare the matching JSON files
 for logical rectangles, paint clips, interactive regions, accessible names,
-roles and focusable nodes in accessibility tree order. `hosts/report.json`
+roles and focusable nodes in accessibility tree order. Before egui establishes
+layer order, the first frame records anonymous clips and hit rectangles in
+sorted order, retaining duplicates. Pixel comparison always uses the original
+paint order. `hosts/report.json`
 compares SceneView with SceneUi on the shared specimen and Volume at B.
 Those differences are informational.
 
