@@ -1637,6 +1637,15 @@ fn check_mixrc(path: &str, label: &str) -> bool {
             return false;
         }
     };
+    // As the loader does before it looks for shell lines: a line that ends in
+    // a backslash goes on in the next one.
+    let logical = match mix::continuation::splice_explicit_continuations(&source) {
+        Ok(logical) => logical,
+        Err(e) => {
+            eprintln!("{}: {}", label, e);
+            return false;
+        }
+    };
 
     // Whole-file pure-Mix parse first — the cheap common case for a
     // `.mixrc` with no bareword shell lines. Authoritative: `check` was
@@ -1671,7 +1680,7 @@ fn check_mixrc(path: &str, label: &str) -> bool {
     let mut aliases: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     let mut classify_errors: Vec<(usize, String)> = Vec::new();
     let mut has_unambiguous_shell = false;
-    for (idx, raw) in source.lines().enumerate() {
+    for (idx, raw) in logical.lines().enumerate() {
         let line = raw.trim_end_matches('\r');
         if line.trim().is_empty() {
             continue;

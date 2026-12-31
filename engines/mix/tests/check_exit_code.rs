@@ -3,12 +3,22 @@
 
 use std::process::{Command, Output};
 
-fn check(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_mix"))
+/// `mix check`, without the prelude and the settings of whoever runs the test.
+fn mix_check(args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_mix"));
+    command
         .arg("check")
         .args(args)
-        .output()
-        .expect("run mix check")
+        .env("HOME", "/nonexistent")
+        .env("MIX_STATS", "off")
+        .env_remove("MIX_ROOT")
+        .env_remove("MIX_ETC")
+        .env_remove("MIX_ENGINE_HANDOFF");
+    command
+}
+
+fn check(args: &[&str]) -> Output {
+    mix_check(args).output().expect("run mix check")
 }
 
 #[test]
@@ -68,8 +78,7 @@ fn a_warning_that_nobody_reads_does_not_end_the_check() {
 
     let (reader, writer) = std::io::pipe().unwrap();
     drop(reader);
-    let out = Command::new(env!("CARGO_BIN_EXE_mix"))
-        .args(["check", old, old])
+    let out = mix_check(&[old, old])
         .stdout(std::process::Stdio::piped())
         .stderr(writer)
         .spawn()

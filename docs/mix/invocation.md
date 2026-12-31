@@ -471,7 +471,8 @@ $ mix --no-prelude -c 'print("" .. range(1, 3))'   # range is a builtin, still w
 The prelude source is `libraries/mix/std/prelude.mix`, compiled into the binary.
 A `prelude.mix` of your own replaces it, if there is one in the configuration
 directory: `$MIX_ETC` when that is set, else `$MIX_ROOT/etc` when that is set,
-else `~/.config/mix`. `mix config` says which prelude is in use.
+else `~/.config/mix`. Without a `$HOME` it is always the built-in one.
+`mix config` says which prelude a new run takes.
 
 ## `--check` — syntax check without running
 

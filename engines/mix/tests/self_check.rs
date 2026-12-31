@@ -15,6 +15,7 @@ fn mix(home: &Path, args: &[&str]) -> Output {
         .env_remove("MIX_ROOT")
         .env_remove("MIX_ETC")
         .env_remove("MIX_SRC")
+        .env_remove("MIX_ENGINE_HANDOFF")
         .output()
         .expect("run mix")
 }
@@ -44,6 +45,12 @@ fn a_fresh_install_passes_and_a_broken_rc_file_does_not() {
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert_eq!(stdout(&out), "~/.mixrc: OK\nbuilt-in prelude: OK\n");
 
+    // A shell line that goes on in the next one, as the shell loads it.
+    std::fs::write(&rc, "$a = 1\necho ok \\\n  | cat\n").unwrap();
+    let out = mix(home.path(), &["self", "check"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(stdout(&out).starts_with("~/.mixrc: OK (mixed shell+Mix)\n"));
+
     // The prelude is still checked after a bad rc file.
     std::fs::write(&rc, "function f()\n").unwrap();
     let out = mix(home.path(), &["self", "check"]);
@@ -70,13 +77,16 @@ fn an_override_is_the_prelude_that_is_checked_and_named() {
         stdout(&out)
     );
 
-    std::fs::write(&prelude, "function twice($x)\n  return $x * 2\nend\n").unwrap();
+    // Checked, not run: the text is not printed.
+    std::fs::write(&prelude, "print(\"prelude ran\")\n").unwrap();
     let out = mix(home.path(), &["self", "check"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    assert!(
-        stdout(&out).contains(&format!("{}: OK\n", prelude.display())),
-        "{}",
-        stdout(&out)
+    assert_eq!(
+        stdout(&out),
+        format!(
+            "~/.mixrc: skipped (no such file)\n{}: OK\n",
+            prelude.display()
+        )
     );
     let out = mix(home.path(), &["config"]);
     assert!(
@@ -88,7 +98,9 @@ fn an_override_is_the_prelude_that_is_checked_and_named() {
     std::fs::write(&prelude, "function twice($x)\n").unwrap();
     let out = mix(home.path(), &["self", "check"]);
     assert_eq!(out.status.code(), Some(1));
-    assert!(stderr(&out).contains("prelude.mix"), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "~/.mixrc: skipped (no such file)\n");
+    let error = format!("{}: Parse error", prelude.display());
+    assert!(stderr(&out).starts_with(&error), "{}", stderr(&out));
 }
 
 #[test]

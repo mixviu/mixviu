@@ -19111,8 +19111,10 @@ impl Evaluator {
                 let mut parser = crate::parser::Parser::new_speculative(tokens, &content);
                 let result = parser.parse_program();
                 if result.is_ok() {
+                    // Not `eprintln!`, which panics when nobody reads stderr.
+                    use std::io::Write;
                     for warning in parser.take_deprecations() {
-                        eprintln!("{}", warning);
+                        let _ = writeln!(std::io::stderr(), "{warning}");
                     }
                 }
                 result

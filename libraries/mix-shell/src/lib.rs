@@ -1075,7 +1075,9 @@ fn run_meta_subcommand(sub_args: &[String]) -> i32 {
         let mut eval = Evaluator::new();
         eval.set_bus_handler(std::rc::Rc::new(bus::MixBusHandler::new()));
         mix::interrupt::init(eval.interrupt_flag());
-        if let Err(e) = eval.load_prelude().await {
+        // `mix self check` reads the prelude to check it and must not run it.
+        let is_self = sub_args.first().map(String::as_str) == Some("self");
+        if !is_self && let Err(e) = eval.load_prelude().await {
             eprintln!("{e}");
             return 1;
         }
