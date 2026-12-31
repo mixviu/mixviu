@@ -48,9 +48,9 @@ impl Lengths {
             (
                 "tools_width",
                 style.tool_bar
-                    + style
-                        .scroll_allocated
-                        .max(style.scroll_width_hot + style.scroll_margin + style.scroll_outer_margin),
+                    + style.scroll_allocated.max(
+                        style.scroll_width_hot + style.scroll_margin + style.scroll_outer_margin,
+                    ),
             ),
             ("bar_inset", style.space_md),
             // The toast starts at a whole logical surface coordinate. Use

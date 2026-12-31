@@ -343,7 +343,12 @@ fn mounted_app(app: &str) -> SceneView {
     viu::gold_frame::mount(&bundle.scene, done.model.unwrap()).unwrap()
 }
 
-fn published_parts_at(view: &mut SceneView, ctx: &egui::Context, w: f32, h: f32) -> serde_json::Value {
+fn published_parts_at(
+    view: &mut SceneView,
+    ctx: &egui::Context,
+    w: f32,
+    h: f32,
+) -> serde_json::Value {
     for _ in 0..4 {
         view.request_widget_parts();
         draw_capture(view, ctx, w, h, false);
@@ -359,7 +364,13 @@ fn screenshot_rail_fits_at_normal_size_and_leaves_room_for_the_bar() {
     viu::icons::install(&ctx);
     for height in [850., 420.] {
         let rows = published_parts_at(&mut view, &ctx, 1300., height);
-        let row = |id: &str| rows.as_array().unwrap().iter().find(|w| w["id"] == id).unwrap();
+        let row = |id: &str| {
+            rows.as_array()
+                .unwrap()
+                .iter()
+                .find(|w| w["id"] == id)
+                .unwrap()
+        };
         let tools = row("tools")["parts"].as_array().unwrap();
         let last = tools.last().unwrap();
         assert_eq!(last["part"], "edit.delete_selected");
@@ -367,14 +378,18 @@ fn screenshot_rail_fits_at_normal_size_and_leaves_room_for_the_bar() {
         let viewport = &rail["scroll"]["viewport"];
         let bottom = |r: &serde_json::Value| r["y"].as_f64().unwrap() + r["h"].as_f64().unwrap();
         if height == 850. {
-            assert!(bottom(&last["rect"]) <= bottom(viewport) + 0.5, "{rail} {last}");
+            assert!(
+                bottom(&last["rect"]) <= bottom(viewport) + 0.5,
+                "{rail} {last}"
+            );
             assert!(rail["parts"].is_null(), "{rail}");
         } else {
             assert!(bottom(&last["rect"]) > bottom(viewport), "{rail} {last}");
             let bar_x = rail["parts"][0]["rect"]["x"].as_f64().unwrap();
             assert_eq!(rail["parts"][0]["part"], "scrollbar");
             for tool in tools.iter().filter(|t| t["part"] != "separator") {
-                let right = tool["rect"]["x"].as_f64().unwrap() + tool["rect"]["w"].as_f64().unwrap();
+                let right =
+                    tool["rect"]["x"].as_f64().unwrap() + tool["rect"]["w"].as_f64().unwrap();
                 assert!(right <= bar_x + 0.5, "{tool} {rail}");
             }
         }
@@ -392,11 +407,20 @@ fn workshop_uses_the_sidebar_and_centres_its_traffic_actions() {
     let ctx = egui::Context::default();
     viu::icons::install(&ctx);
     let rows = published_parts_at(&mut view, &ctx, 1100., 760.);
-    let row = |id: &str| rows.as_array().unwrap().iter().find(|w| w["id"] == id).unwrap();
+    let row = |id: &str| {
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["id"] == id)
+            .unwrap()
+    };
     assert_eq!(row("traffic-controls")["row_children"][0], "traffic-toggle");
     let toggle = view.geometry["traffic-toggle"];
     let side = view.geometry["traffic-side"];
-    assert!((toggle.center().y - side.center().y).abs() <= 0.5, "{toggle:?} {side:?}");
+    assert!(
+        (toggle.center().y - side.center().y).abs() <= 0.5,
+        "{toggle:?} {side:?}"
+    );
     assert!((toggle.left() - view.geometry["filter"].left()).abs() <= 0.5);
 }
 
@@ -406,12 +430,31 @@ fn gallery_uses_one_heading_size_and_one_form_control_height() {
     let ctx = egui::Context::default();
     viu::icons::install(&ctx);
     let rows = published_parts_at(&mut view, &ctx, 1250., 1600.);
-    let row = |id: &str| rows.as_array().unwrap().iter().find(|w| w["id"] == id).unwrap();
-    assert_eq!(row("label-heading")["parts"][0]["text_size"], row("button-heading")["parts"][0]["text_size"]);
+    let row = |id: &str| {
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["id"] == id)
+            .unwrap()
+    };
+    assert_eq!(
+        row("label-heading")["parts"][0]["text_size"],
+        row("button-heading")["parts"][0]["text_size"]
+    );
     let height = view.geometry["button"].height();
-    for id in ["combo", "menu", "dialog", "toolbar.copy", "toolbar.save", "toolbar.trash"] {
+    for id in [
+        "combo",
+        "menu",
+        "dialog",
+        "toolbar.copy",
+        "toolbar.save",
+        "toolbar.trash",
+    ] {
         let rect = view.geometry[id];
-        assert!((rect.height() - height).abs() <= 0.5, "{id}: {rect:?}, expected {height}");
+        assert!(
+            (rect.height() - height).abs() <= 0.5,
+            "{id}: {rect:?}, expected {height}"
+        );
     }
 }
 

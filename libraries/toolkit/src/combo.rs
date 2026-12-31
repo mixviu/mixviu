@@ -141,8 +141,11 @@ fn show_sized<T: AsRef<str>>(
         let mut classes = egui::class::Classes::default().with_class(ComboBox::CLASS);
         classes.add_class_if(ComboBox::CLASS_OPEN, open);
         let style: egui::widget_style::ButtonStyle = ui.widget_style(button, &classes);
-        let size = egui::vec2(width.unwrap_or(ui.spacing().combo_width), height.unwrap_or(0.0))
-            .max(style.atom_layout.min_size);
+        let size = egui::vec2(
+            width.unwrap_or(ui.spacing().combo_width),
+            height.unwrap_or(0.0),
+        )
+        .max(style.atom_layout.min_size);
         let visuals = if open {
             ui.visuals().widgets.open
         } else {

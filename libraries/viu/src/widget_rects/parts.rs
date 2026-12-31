@@ -125,7 +125,8 @@ impl Parts {
             value["row_children"] = json!(self.row_children);
         }
         if let Some((viewport, offset, children)) = &self.scroll {
-            value["scroll"] = json!({"viewport":rect(*viewport),"offset_y":offset*z,"children":children});
+            value["scroll"] =
+                json!({"viewport":rect(*viewport),"offset_y":offset*z,"children":children});
         }
         if count == 0 {
             return;

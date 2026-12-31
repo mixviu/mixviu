@@ -1357,7 +1357,9 @@ impl SceneView {
         let assignment = self.stretch_heights.get(id).copied();
         let mut capture = (self.collect_widget_parts && route.is_none())
             .then(|| crate::widget_rects::Capture::start(ui));
-        if node.family == "row" && let Some(c) = &mut capture {
+        if node.family == "row"
+            && let Some(c) = &mut capture
+        {
             c.row_children(children(node));
         }
         let mut accessibility_id = None;
