@@ -8,9 +8,9 @@ use std::sync::Arc;
 
 type Icons = BTreeMap<String, BTreeMap<u32, crate::icons::PreparedIcon>>;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(PartialEq)]
 struct Inputs {
-    style: design::ResolvedStyle,
+    style: Arc<design::ResolvedStyle>,
     density: f64,
     scale: f64,
     icons: crate::icons::Style,
@@ -60,7 +60,7 @@ impl Drawing {
             tree,
             Rows::Instantiate(tree),
             &appearance.lengths,
-            appearance.inputs,
+            appearance.inputs.as_ref(),
         )?;
         validate_controls(tree, &drawing.nodes, families)?;
         Ok((lists.into_owned(), drawing))
@@ -70,7 +70,7 @@ impl Drawing {
         tree: &ResolvedScene,
         rows: Rows<'a>,
         lengths: &Lengths,
-        inputs: Option<Inputs>,
+        inputs: Option<&Inputs>,
     ) -> Result<(Cow<'a, PreparedLists>, Self), String> {
         // Keep the model (up to 8 MiB) and binding sources in the authored tree.
         let mut draft = ResolvedScene {
@@ -149,20 +149,18 @@ impl SceneView {
             scale: scale.text_scale,
             icons: crate::icons::style(ui.ctx()),
         };
-        let previous = self.appearance.inputs;
+        let previous = self.appearance.inputs.as_ref();
         let (revision, nodes, lists) = self.measurement_nodes.as_ref().unwrap();
-        if previous == Some(inputs) && *revision == self.revision {
+        if previous == Some(&inputs) && *revision == self.revision {
             return Ok(());
         }
-        let mut lengths = Lengths::new(&inputs.style);
-        let collection = toolkit::collection::metrics(ui);
-        lengths.collections(collection, toolkit::collection::height(ui, collection));
+        let lengths = Lengths::new(&inputs.style);
         if *revision != self.revision
             || lengths != self.appearance.lengths
             || previous.is_some_and(|p| p.scale != inputs.scale || p.density != inputs.density)
         {
             let rows = Rows::Checked(&self.lists);
-            let (_, drawing) = Drawing::resolve(&self.tree, rows, &lengths, Some(inputs))?;
+            let (_, drawing) = Drawing::resolve(&self.tree, rows, &lengths, Some(&inputs))?;
             self.publish_drawing(drawing);
         } else if previous.is_none_or(|p| p.icons != inputs.icons) {
             self.appearance.icons = icons(nodes.values(), lists, inputs.icons);
