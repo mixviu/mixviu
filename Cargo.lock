@@ -6181,6 +6181,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "media-play-wire"
+version = "0.1.2"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "media-quality"
 version = "0.1.2"
 dependencies = [
