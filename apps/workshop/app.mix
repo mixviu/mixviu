@@ -19,7 +19,7 @@ fn publish_workshop($s)
   if $publication.pending!=nil then $publication.dirty=true;return $s end
   $s=$saved.reconcile($s)
   $s.busy=$model.busy($s)
-  if $s.quitting and not $s.busy then $s.window_close=true end
+  if $s.quitting and not $model.unfinished($s) then $s.window_close=true end
   $inputs=$presentation.inputs($s);$sections=$presentation.marks($publication.inputs,$inputs)
   $projection=$frame.project($s,$presentation.project_dirty($s,$publication.model,$sections));$persist=$saved.project($s)
   for $key in keys($persist) $projection[$key]=$persist[$key] end
