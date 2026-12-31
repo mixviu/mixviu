@@ -175,7 +175,7 @@ fn resolve_seek_ms($spec,$media,$heading=nil)
   $dur=$media?.duration_ms
   $ms=0
   if $spec.kind=="ms" then
-    $ms=$spec.ms
+    $ms=if $dur!=nil then min($dur,$spec.ms) else $spec.ms end
   elif $spec.kind=="by_ms" then
     $ms=max(0,$pos+$spec.by_ms)
     if $dur!=nil then $ms=min($dur,$ms) end

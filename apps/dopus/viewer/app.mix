@@ -69,7 +69,11 @@ fn open_viewer($path,$autoplay=true,$at_ms=nil)
   leave_film("replaced")
   $state.serial=$state.serial+1;$state.busy=true;$state.path=$path;$state.kind="image";$state.media=nil;$state.file_bytes=nil;$state.message="Opening…";$state.hint=nil;$state.video_error=nil;$state.sound_note=nil;$state.sound_noticed=nil;$state.video_note=nil;$state.seek_target_ms=nil;$state.last_bus_edge=nil;$state.pending_open={autoplay:$autoplay,at_ms:$at_ms}
   $at=index_of($state.files,$path)
-  if $at>=0 then $state.index=$at end
+  if $at>=0 then $state.index=$at
+  else
+    -- Its neighbours are not known before the folder has been read.
+    $state.files=[];$state.index=0
+  end
   if $state.image!=nil then viu_raster("release",$state.image.handle);$state.image=nil end
   $job=path_join(dirname(script_path()),"job.mix")
   send "viu-local" "jobs.start" body={id:"viewer-open-"..to_string($state.serial),owner:$state.serial,path:$job,source:read_file($job),command:"job.run",args:{path:$path,paths:$state.explicit_paths ?? nil}}
@@ -117,6 +121,9 @@ fn execute_viewer($id,$params)
     if $state.kind!="video" then
       if ($state.busy ?? false) and $core.is_video($state.path ?? "") then raise("NOT_READY",basename($state.path).." is still opening; try again once files.view.state gives kind video") end
       raise("INVALID_ARGUMENT","Action '"..$id.."' applies only to a video; available actions: "..$core.action_names($state.kind))
+    end
+    if contains(["play","pause","toggle","seek","step"],$id) and (viu_video("state","film")?.phase ?? "none")=="none" then
+      raise("NOT_READY",basename($state.path).." is still opening; try again in a moment")
     end
     if $id=="play" then
       $core.require_no_options($params,"play")
