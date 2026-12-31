@@ -708,13 +708,13 @@ fn refuse_programs_in_mix(source: Option<&str>, items: &[(Connector, &str)]) -> 
         0 => String::new(),
         n => format!(", and the same for {n} more"),
     };
-    let variable = match programs.iter().find(|program| program.contains('$')) {
-        None => String::new(),
-        Some(program) => format!(
-            " `sh` gets a `$` as it stands: for the value of a Mix variable `$x` \
-             write `run_argv([\"{}\", …, \"${{x}}\"], {{stdout: \"inherit\"}})`.",
-            head_word(program)
-        ),
+    // Only the name of the builtin: no one form fits a pipe, a redirect and a
+    // variable inside a word.
+    let variable = if programs.iter().any(|program| program.contains('$')) {
+        " `sh` gets a `$` as it stands: to give a program the value of a Mix variable, use \
+         `run_argv` (`mix builtins run_argv`)."
+    } else {
+        ""
     };
     Some(format!(
         "{}`{program}` is a program in a text of Mix code, and one text is read as shell or as \
@@ -2820,10 +2820,11 @@ mod refusal_tests {
         for source in [
             "for $x in [1, 2]; echo $x; end",
             "for $x in [1, 2]; ls; echo $x; end",
+            "for $n in [1, 2]; echo \"n=$n\" | sort; end",
         ] {
             let refusal = command_refusal(source);
             assert!(
-                refusal.contains(r#"write `run_argv(["echo", …, "${x}"], {stdout: "inherit"})`"#),
+                refusal.contains("use `run_argv` (`mix builtins run_argv`)."),
                 "{refusal}"
             );
         }
