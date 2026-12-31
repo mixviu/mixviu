@@ -57,6 +57,9 @@
   the next line. Mix threw the output away and exited 0, also when the program
   followed on the next line. At the prompt, Mix now waits for that line.
 
+- An apostrophe inside double quotes no longer hides the pipe behind it:
+  `echo "it's" | wc -c` printed `it's | wc -c`.
+
 - A shell command line in `mix -c` goes on after a line that ends in `|`, `&&` or
   `||`, as in any shell. It was refused with "empty command segment" or "empty
   command in list".

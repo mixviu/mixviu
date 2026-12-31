@@ -53,6 +53,8 @@ fn a_shell_pipeline_goes_on_after_a_line_end() {
         ("echo hi |\nfalse", 1, ""),
         ("echo '|'\necho bye", 0, "|\nbye\n"),
         ("echo \\|\necho bye", 0, "|\nbye\n"),
+        ("echo \"it's\" |\ncat\necho bye", 0, "it's\nbye\n"),
+        ("echo \"it's\" | tr a-z A-Z", 0, "IT'S\n"),
         ("echo a &&\necho b", 0, "a\nb\n"),
         ("echo a ||\necho b", 0, "a\n"),
     ] {
