@@ -104,7 +104,8 @@ fn viu_private_directory($path)
 end
 -- lint: ignore MIX-W2313
 fn viu_context()
-  return {executable:"/nowhere/viu"}
+  $mix_dir=dirname(env("MIX_TEST_MIX_EXE","/opt/mix/bin/mix"))
+  return {executable:path_join($mix_dir,"viu")}
 end
 -- lint: ignore MIX-W2313
 fn viu_app_dirs($name)
