@@ -565,8 +565,10 @@ mod provider_video {
         rx.try_recv().unwrap()
     }
 
+    type PublishedEvents = Arc<Mutex<Vec<(String, Value)>>>;
+
     struct RecordingBus {
-        published: Arc<Mutex<Vec<(String, Value)>>>,
+        published: PublishedEvents,
     }
 
     impl BusHandler for RecordingBus {
@@ -620,7 +622,7 @@ mod provider_video {
     fn open_real_viewer(
         request: Value,
         host_meta: Option<Value>,
-        published: Option<Arc<Mutex<Vec<(String, Value)>>>>,
+        published: Option<PublishedEvents>,
     ) -> (egui::Context, egui::ViewportId, ProviderWindow) {
         let mut args = vec![request.to_string()];
         if let Some(meta) = host_meta {
