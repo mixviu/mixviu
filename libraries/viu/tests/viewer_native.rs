@@ -464,7 +464,6 @@ mod provider_video {
     use mix::{BusHandler, MixResult, evaluator::BusFuture, value::Value as MixValue};
     use serde_json::{Value, json};
     use std::{
-        collections::BTreeMap,
         path::{Path, PathBuf},
         rc::Rc,
         sync::{Arc, Mutex},
@@ -571,47 +570,50 @@ mod provider_video {
     }
 
     impl BusHandler for RecordingBus {
-        fn send(
-            &self,
-            target: String,
-            command: String,
-            args: MixValue,
-            _timeout: Option<f64>,
-            _headers: BTreeMap<String, String>,
-        ) -> BusFuture<'_, MixResult<(i64, String, BTreeMap<String, String>)>> {
+        fn send<'a>(
+            &'a self,
+            target: &'a str,
+            command: &'a str,
+            args: &'a MixValue,
+        ) -> BusFuture<'a, MixResult<(i32, MixValue)>> {
             let published = self.published.clone();
+            let target = target.to_owned();
+            let command = command.to_owned();
+            let args = args.clone();
             Box::pin(async move {
                 if target == "noded"
                     && command == "topic.publish"
                     && let MixValue::Map(map) = args
                 {
                     let topic = match map.get("name") {
-                        Some(MixValue::Str(s)) => s.to_string(),
+                        Some(MixValue::String(s)) => s.clone(),
                         _ => String::new(),
                     };
                     let body = match map.get("body") {
-                        Some(MixValue::Str(s)) => {
-                            let payload = s.split_once("\n---\n").map_or(s.as_ref(), |(_, b)| b);
+                        Some(MixValue::String(s)) => {
+                            let payload = s.split_once("\n---\n").map_or(s.as_str(), |(_, b)| b);
                             serde_json::from_str(payload.trim()).unwrap_or(json!(payload))
                         }
                         _ => Value::Null,
                     };
                     published.lock().unwrap().push((topic, body));
                 }
-                Ok((0, "{}".into(), BTreeMap::new()))
+                Ok((0, MixValue::String("{}".into())))
             })
         }
-        fn reply(&self, _rc: i64, _body: String) -> MixResult<()> {
-            Ok(())
-        }
-        fn register(&self, _service: String) -> MixResult<()> {
-            Ok(())
-        }
-        fn listen(&self, _topic: String) -> BusFuture<'_, MixResult<()>> {
+        fn emit<'a>(
+            &'a self,
+            _target: &'a str,
+            _command: &'a str,
+            _args: &'a MixValue,
+        ) -> BusFuture<'a, MixResult<()>> {
             Box::pin(async { Ok(()) })
         }
-        fn unlisten(&self, _topic: String) -> BusFuture<'_, MixResult<()>> {
-            Box::pin(async { Ok(()) })
+        fn port_exists<'a>(&'a self, _target: &'a str) -> BusFuture<'a, MixResult<bool>> {
+            Box::pin(async { Ok(true) })
+        }
+        fn next_incoming<'a>(&'a self) -> BusFuture<'a, Option<mix::evaluator::IncomingEvent>> {
+            Box::pin(async { None })
         }
     }
 
@@ -628,7 +630,7 @@ mod provider_video {
         let ctx = egui::Context::default();
         viu::appearance::install(&ctx);
         let id = egui::ViewportId::from_hash_of(("viewer-native-video", request.to_string()));
-        let mut win = if let Some(published) = published {
+        let win = if let Some(published) = published {
             let p1 = published.clone();
             let factory: viu::runtime::BackendFactory =
                 Box::new(move || Rc::new(RecordingBus { published: p1 }));
@@ -679,9 +681,7 @@ mod provider_video {
             "direct video playing",
             |w| {
                 let s = w.state();
-                s["ready"] == true
-                    && s["kind"] == "video"
-                    && s["media"]["phase"] == "playing"
+                s["ready"] == true && s["kind"] == "video" && s["media"]["phase"] == "playing"
             },
         );
 
@@ -946,7 +946,10 @@ mod provider_video {
                 .unwrap()
                 .contains("ffmpeg -i /p/bad.webm")
         );
-        assert_eq!(state["media"]["error"]["message"], "WebM sound must use Opus");
+        assert_eq!(
+            state["media"]["error"]["message"],
+            "WebM sound must use Opus"
+        );
     }
 
     #[test]
