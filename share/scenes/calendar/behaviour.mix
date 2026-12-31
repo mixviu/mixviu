@@ -53,33 +53,14 @@ end
 
 fn read_setting() = $r.clock_event($r.read_clock)
 
-fn start_clock()
-  if $state.clock_armed then return end
-  $state.clock_armed = true
-  try
-    task_start("clock.deadline", "{}")
-  catch $message, $error
-    $state.clock_armed = false
-    raise($error.code, $message, $error.details)
-  end
+fn clock_tick()
+  $r.clock_minute($r.read_clock)
+  refresh()
 end
 
 -- One in-process task for displayed wall-clock text. No recovery polling.
 on clock.deadline async
-  if len(keys($event.headers)) != 0 then return end
-  try
-    while true
-      sleep($p.seconds_to_next_minute(time()))
-      try
-        $r.clock_minute($r.read_clock)
-        refresh()
-      catch $message
-        eprint("calendar clock: " .. to_string($message))
-      end
-    end
-  finally
-    $state.clock_armed = false
-  end
+  $r.run_clock($event, "calendar", fn() clock_tick() end)
 end
 on cal_prev
   $state.offset = $state.offset - 1
@@ -124,7 +105,7 @@ on open_calendar async
 end
 on bus.connected
   if len(keys($event.headers)) != 0 then return end
-  start_clock()
+  $r.start_clock()
   read_setting()
   $state.ready = false
   $ready = $r.ready($ctx)
@@ -143,7 +124,7 @@ on props.changed
   if $r.arrived($a, "settingsd") then
     read_setting()
     if $state.clock.changed and $state.ready then refresh() end
-  elif $event.headers.gap == "true" or $a.gap == true then
+  elif $r.event_gap($event) then
     -- A gap can hide that arrival, whatever path it came with. The minute task
     -- reads the setting once, however many gaps there were; a call here could
     -- hold up the next events and make another gap.
@@ -169,4 +150,4 @@ if $state.ready then
   sync_marker()
   refresh()
 end
-start_clock()
+$r.start_clock()

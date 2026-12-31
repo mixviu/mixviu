@@ -2,7 +2,7 @@
 -- Fixture for ../../status-test.mix, which appends the shipped panel functions and
 -- calls fold_cases with them. A recorded compositor answers; no Bus and no
 -- desktop.
--- lint: globals t
+-- lint: globals t runtime
 $COMP = "comp"
 $NODED = "noded"
 $TRAY = "tray"
@@ -34,7 +34,7 @@ fn answer($command)
   if $command == "comp.workspaces.list" then return {ok: true, rc: 0, value: $spaces} end
   return {ok: true, rc: 0, value: {}}
 end
-$r = {call: fn($target, $command, $args) = answer($command), event_args: fn($event) = $event.args ?? {}}
+$r = {call: fn($target, $command, $args) = answer($command), event_args: fn($event) = $event.args ?? {}, event_gap: fn($event) = $runtime.event_gap($event)}
 
 -- The shipped start_confirm calls this instead of the task service.
 fn asked($name, $body) $seen.tasks = push($seen.tasks, [$name, $body]) end

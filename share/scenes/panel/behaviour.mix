@@ -458,25 +458,9 @@ fn service_seen($name)
   if not contains($state.services, $name) then $state.services = concat($state.services, [$name]) end
 end
 
-fn read_notifications()
-  if not $state.notify.dirty then return {ok: true} end
-  $revision = $state.notify.revision
-  $state.notify = $notifications.begin_read($state.notify)
-  $rows = nil
-  try
-    $out = $r.call($NOTIFY, "notify.list", $notifications.list_args($state.notify))
-    if not $out.ok then return $out end
-    if type($out.value) != "list" then return $r.failure("notify_invalid_reply", "notify.list must return a list") end
-    $rows = $out.value
-    return $out
-  finally
-    $state.notify = $notifications.finish_read($state.notify, $revision, $rows)
-  end
-end
-
 fn fetch_notes()
   try
-    if read_notifications().ok then
+    if $notifications.read_notifications($r, $NOTIFY).ok then
       $state.notes_delay = 0.25
       return
     end
@@ -532,14 +516,6 @@ end
 -- ── icons (the apps citizen resolves themes; cached per session) ─────────
 -- Misses are cached too, so a missing theme costs one request per name, not
 -- one per rebuild. apps.changed, an apps restart and a reconnect clear it.
-fn apps_icon($name, $size, $theme)
-  if $name == nil or $name == "" then return "" end
-  $req = {name: $name, size: $size}
-  if $theme != "" then $req.theme = $theme end
-  $hit = $r.call($APPS, "apps.icon", $req)
-  if $hit.ok and type($hit.value) == "map" and type($hit.value.path) == "string" then return $hit.value.path end
-  return ""
-end
 
 -- The registry supplies the display name for the task tip. Use the identity
 -- for the glyph even if the registry is absent or advertises a colour icon.
@@ -575,7 +551,7 @@ fn tray_icon($name)
   -- tray.list supplies an icon name, not a desktop entry. Preserve a
   -- notifier's theme glyph without admitting absolute paths or colour icons.
   if not re_match($base, "^[A-Za-z0-9][A-Za-z0-9._-]*$") then return "" end
-  return apps_icon($base .. "-symbolic", 24, "")
+  return $r.apps_icon($APPS, $base .. "-symbolic", 24, "") ?? ""
 end
 
 fn resolve_icons()
@@ -589,7 +565,7 @@ fn resolve_icons()
     $state.icons.themed = merge($STATUS_ICONS, {"start-here": "brand:cyclops"})
     -- Retain the optional system-theme KDE launcher, with the embedded brand
     -- when it is absent. Both successes and misses are retained per session.
-    $kde = apps_icon("start-here-kde", $m.LAUNCHER_ICON_SIZE, $ICON_THEME)
+    $kde = $r.apps_icon($APPS, "start-here-kde", $m.LAUNCHER_ICON_SIZE, $ICON_THEME) ?? ""
     if $resets != $state.icons_resets then return end
     $state.icons.themed["start-here-kde"] = $kde
   end
@@ -730,19 +706,12 @@ on status.refresh async
   schedule()
 end
 
--- The broker's full registration list, or nil when the snapshot failed.
-fn registered()
-  $out = $r.call($NODED, "noded.props.get", {})
-  if not $out.ok or type($out.value) != "map" or type($out.value.services) != "map" then return nil end
-  return $out.value.services.registered
-end
-
 fn refresh_registry()
   $state.registry_dirty = true
   try
     $watch = $r.call($NODED, "noded.props.watch", {})
     $noticed = $state.registry_noticed
-    $live = registered()
+    $live = $r.registered($NODED)
     if $watch.ok and type($live) == "list" then
       services_changed($live)
       -- A notice that came in meanwhile may be newer than the roster, or than
@@ -922,32 +891,13 @@ fn retry_notes_now()
 end
 
 -- ── the clock: one wall-clock deadline per displayed minute ──────────────
-fn start_clock()
-  if $state.clock_armed then return end
-  $state.clock_armed = true
-  try
-    task_start("clock.deadline", "{}")
-  catch $message, $error
-    $state.clock_armed = false
-    raise($error.code, $message, $error.details)
-  end
+fn clock_tick()
+  if $state.clock.owed > 0 then $state.clock = $r.read_clock($state.clock, true) end
+  schedule()
 end
 
 on clock.deadline async
-  if len(keys($event.headers)) != 0 then return end
-  try
-    while true
-      sleep($p.seconds_to_next_minute(time()))
-      try
-        if $state.clock.owed > 0 then $state.clock = $r.read_clock($state.clock, true) end
-        schedule()
-      catch $message
-        eprint("panel clock: " .. to_string($message))
-      end
-    end
-  finally
-    $state.clock_armed = false
-  end
+  $r.run_clock($event, "panel", fn() clock_tick() end)
 end
 
 -- ── scene handlers ──────────────────────────────────────────────────────
@@ -1241,10 +1191,6 @@ on panel.refresh desc "queue one rebuild from fresh service state {}"
 end
 
 -- ── events ──────────────────────────────────────────────────────────────
-fn gap($event)
-  return $event.headers.gap == "true" or ($r.event_args($event).gap == true)
-end
-
 -- noded numbers a topic before it delivers, and drops a record for a client
 -- that is too far behind. Nothing says so: the next number is just too high.
 -- The first number, or a lower one from a new broker, cannot tell what was
@@ -1275,8 +1221,8 @@ on props.changed
   end
   if dead_delivery($event) then return end
   if $event.headers.topic == $NODED .. ".props.changed" then
-    if gap($event) or from_noded($event) then notification_service_back($a, gap($event)) end
-    if gap($event) then
+    if $r.event_gap($event) or from_noded($event) then notification_service_back($a, $r.event_gap($event)) end
+    if $r.event_gap($event) then
       queue_registry()
     elif $a.path == "services.registered" and type($a.reregistered) == "list" and type($a.new) == "list" and from_noded($event) and live_delivery($event) then
       services_noticed($a)
@@ -1287,7 +1233,7 @@ on props.changed
   end
   $hole = $event.headers.topic == $COMP .. ".props.changed" and comp_hole($event)
   if $event.headers.topic == $COMP .. ".props.changed" then comp_seen() end
-  if gap($event) then
+  if $r.event_gap($event) then
     if $event.headers.topic == $COMP .. ".props.changed" then comp_lost() end
     resync()
   elif $hole then
@@ -1306,7 +1252,7 @@ end
 -- the workspaces, never the windows. If lists were on their way in the
 -- meantime, nothing tells which reply is newer, so list again.
 on workspace.changed
-  if gap($event) then
+  if $r.event_gap($event) then
     comp_lost()
     resync()
     return
@@ -1344,7 +1290,7 @@ fn notification_event($event)
   service_seen($NOTIFY)
   $before = len(keys($state.notify.rows))
   $state.notify = $notifications.receive($state.notify, $event, monotonic())
-  arm_notification_confirm()
+  $notifications.arm_notification_confirm()
   if $state.notify.dirty or $before != len(keys($state.notify.rows)) then schedule() end
 end
 
@@ -1352,27 +1298,8 @@ on "topic.*"
   notification_event($event)
 end
 
-fn arm_notification_confirm()
-  if not $notifications.should_confirm($state.notify) then return end
-  task_start("notifications.confirm", "{}")
-  $state.notify.confirming = true
-end
-
 on notifications.confirm async
-  if len(keys($event.headers)) != 0 then return end
-  try
-    $wait = $notifications.quiet_remaining($state.notify, monotonic())
-    while $wait > 0
-      sleep($wait)
-      $wait = $notifications.quiet_remaining($state.notify, monotonic())
-    end
-    if $state.notify.run >= $notifications.DENSE then
-      $state.notify = $notifications.invalidate($state.notify)
-      schedule()
-    end
-  finally
-    $state.notify.confirming = false
-  end
+  $notifications.run_notification_confirm($event, fn() = schedule())
 end
 
 on apps.changed
@@ -1383,7 +1310,7 @@ end
 on scenes.changed
   if dead_delivery($event) then return end
   $before = $state.open
-  if gap($event) or not apply_scenes($r.event_args($event)) then sync_popups() end
+  if $r.event_gap($event) or not apply_scenes($r.event_args($event)) then sync_popups() end
   if not deep_eq($before,$state.open) then schedule() end
 end
 
@@ -1393,7 +1320,7 @@ on bus.connected
   $state.bus_generation = $event.args.generation
   if $event.args.generation == 1 and $state.ready then return end
   if $event.args.generation != 1 then $state.notify = $notifications.reconnect($state.notify) end
-  start_clock()
+  $r.start_clock()
   $state.ready = false
   $state.model = nil
   $state.services = []
@@ -1523,4 +1450,4 @@ $state.ready = $ready.ok
 task_start("toast_ensure", "{}")
 start_status()
 if $state.ready then resync() end
-start_clock()
+$r.start_clock()

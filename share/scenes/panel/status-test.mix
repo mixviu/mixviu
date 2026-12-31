@@ -55,7 +55,7 @@ check($state.net.loading == false and $state.vol.loading == false)
 check(model().network.tip.subtitle == "Offline" and not model().volume.shown)
 print("PASS panel initial loading, independent first state, offline and no device")
 '
-  $probe = $probe .. "\nfn apps_icon(" .. before(after($source, "fn apps_icon("), "\n-- ── one queued rebuild") .. '
+  $probe = $probe .. "\nfn window_entry(" .. before(after($source, "fn window_entry("), "\n-- ── one queued rebuild") .. '
 fn fixture_icon($target, $command, $args)
   global $hook_name, $meanwhile
   push($requests, $command .. " " .. to_string($args.id ?? $args.name ?? ""))
@@ -76,6 +76,7 @@ $requests = []
 $hook_name = ""
 $meanwhile = nil
 $r.call = fn($target,$command,$args) = fixture_icon($target,$command,$args)
+$r.apps_icon = fn($s,$n,$sz,$t="") = $runtime.apps_icon($s,$n,$sz,$t,fn($to,$c,$a) = fixture_icon($to,$c,$a))
 $expected = {
   network:"icon:wifi", bluetooth:"icon:bluetooth", battery:"icon:battery-medium", volume:"icon:volume",
   "network-wireless-signal-excellent-symbolic":"icon:wifi", "network-wired-activated":"icon:ethernet-port",
@@ -146,7 +147,7 @@ resolve_icons()
 check(len($requests) == 0)
 print("PASS a lookup answered after a cache reset fills nothing, and the next rebuild asks once")
 '
-  $probe = $probe .. "\nfn read_notifications()" .. before(after($source, "fn read_notifications()"), "\nfn fetch_notes()") ..
+  $probe = $probe ..
     replace_must("\nfn fetch_notes()" .. before(after($source, "\nfn fetch_notes()"), "\non notes.retry async\n"), "task_start(", "retry_task(") ..
     "\nfn retry_woke($event)\n" .. replace_must(before(after($source, "\non notes.retry async\n"), "\nend\n"), "sleep($state.notes_delay)", "$_ = 0") .. "\nend" ..
     "\nfn notification_service_changed(" .. before(after($source, "fn notification_service_changed("), "\n-- ── the clock") ..
@@ -169,13 +170,12 @@ $r.arrived = fn($a, $name) = $runtime.arrived($a, $name)
 fn schedule()
   $lists.scheduled = $lists.scheduled + 1
 end
-fn arm_notification_confirm() end
 fn service_seen($name) end
 fn deliver($seq, $command, $args)
   notification_event({command: $command, args: $args, headers: {topic: "notify.changed", topic_seq: to_string($seq)}})
-  check(read_notifications().ok)
+  check($notifications.read_notifications($r, $NOTIFY).ok)
 end
-check(read_notifications().ok and snapshot().notes_count == 1 and $lists.count == 1)
+check($notifications.read_notifications($r, $NOTIFY).ok and snapshot().notes_count == 1 and $lists.count == 1)
 deliver(1, "notification.created", {id: 2})
 check(snapshot().notes_count == 2)
 deliver(2, "notification.closed", {id: 1, outcome: {kind: "closed"}})
@@ -185,17 +185,17 @@ deliver(4, "notification.forgotten", {ids: [1, 2]})
 check(snapshot().notes_count == 0 and $lists.count == 1)
 $lists.rows = [{id: 3}, {id: 4}]
 deliver(6, "notification.created", {id: 4})
-check(snapshot().notes_count == 2 and read_notifications().ok and $lists.count == 2)
+check(snapshot().notes_count == 2 and $notifications.read_notifications($r, $NOTIFY).ok and $lists.count == 2)
 notification_service_changed(["notify"], ["notify", "prefs"])
 notification_service_back({path: "services.registered", old: ["notify"], new: ["notify", "prefs"]})
-check(read_notifications().ok and $lists.count == 2)
+check($notifications.read_notifications($r, $NOTIFY).ok and $lists.count == 2)
 $lists.rows = [{id: 5}]
 notification_service_back({path: "services.registered", old: ["prefs"], new: ["notify", "prefs"]})
 notification_service_changed(["notify", "prefs"], ["notify", "prefs"])
-check(read_notifications().ok and read_notifications().ok and snapshot().notes_count == 1 and $lists.count == 3)
+check($notifications.read_notifications($r, $NOTIFY).ok and $notifications.read_notifications($r, $NOTIFY).ok and snapshot().notes_count == 1 and $lists.count == 3)
 $lists.rows = [{id: 6}, {id: 7}]
 notification_service_back({gap: true, lost_count: 1}, true)
-check(read_notifications().ok and read_notifications().ok and snapshot().notes_count == 2 and $lists.count == 4)
+check($notifications.read_notifications($r, $NOTIFY).ok and $notifications.read_notifications($r, $NOTIFY).ok and snapshot().notes_count == 2 and $lists.count == 4)
 -- The panel had not seen notifyd, but the notice calls it old: the roster decides.
 $state.notes_retrying = true
 $state.notes_delay = 30
@@ -212,7 +212,7 @@ notification_service_back({path: "services.registered", old: ["prefs"], new: ["p
 check($state.notes_retrying and $state.notes_delay == 30)
 notification_service_back({path: "services.registered", old: ["prefs"], new: ["notify", "prefs"]})
 check(not $state.notes_retrying and $state.notes_delay == 0.25)
-check(read_notifications().ok and $lists.count == 5)
+check($notifications.read_notifications($r, $NOTIFY).ok and $lists.count == 5)
 deliver(8, "notification.read", {id: 6, read: true})
 check($lists.count == 6)
 print("PASS notification count folds deltas, recovers a gap once and ignores roster churn")
@@ -246,10 +246,10 @@ print("PASS a notification retry overtaken by a read made at once changes nothin
 
   -- The shipped handlers against a recorded compositor: ordinary changes are
   -- applied to a local copy, and only a start or a gap lists again.
-  $fold = "$t = require(" .. json_encode($dir .. "/../lib/taskbar.mix") .. ")\n" .. read_file($dir .. "/tests/lib/comp-fold.mix") ..
+  $fold = "$t = require(" .. json_encode($dir .. "/../lib/taskbar.mix") .. ")\n$runtime = require(" .. json_encode($dir .. "/../lib/runtime.mix") .. ")\n" .. read_file($dir .. "/tests/lib/comp-fold.mix") ..
     "\nfn fetch_windows()" .. before(after($source, "fn fetch_windows()"), "\non windows.confirm async") ..
     "\nfn read_workspaces()" .. before(after($source, "fn read_workspaces()"), "\nfn fetch_tray()") ..
-    "\nfn gap(\$event)" .. before(after($source, "fn gap(\$event)"), "\n-- Compositor (windows") ..
+    "\nfn comp_hole(\$event)" .. before(after($source, "fn comp_hole(\$event)"), "\n-- Compositor (windows") ..
     "\nfn ui_props(\$event)\n" .. before(after($source, "\non props.changed\n"), "\nend\n") .. "\nend" ..
     replace("\nfn start_confirm()" .. before(after($source, "\nfn start_confirm()"), "\nend\n") .. "\nend", "task_start(", "asked(") ..
     "\nfn ui_confirm(\$event)\n" .. before(after($source, "\non windows.confirm async\n"), "\nend\n") .. "\nend" ..
@@ -270,13 +270,13 @@ print("PASS a notification retry overtaken by a read made at once changes nothin
     "\nfn fetch_windows()" .. before(after($source, "fn fetch_windows()"), "\non windows.confirm async") ..
     "\nfn read_workspaces()" .. before(after($source, "fn read_workspaces()"), "\nfn fetch_tray()") ..
     "\nfn fetch_tray()" .. before(after($source, "fn fetch_tray()"), "\non tray.retry async") ..
-    "\nfn service_seen(" .. before(after($source, "fn service_seen("), "\nfn read_notifications()") ..
-    "\nfn apps_icon(" .. before(after($source, "fn apps_icon("), "\n-- ── one queued rebuild") ..
-    "\nfn registered()" .. replace_must(before(after($source, "fn registered()"), "\non registry.retry async"), "task_start(", "asked(") ..
+    "\nfn service_seen(" .. before(after($source, "fn service_seen("), "\nfn fetch_notes()") ..
+    "\nfn window_entry(" .. before(after($source, "fn window_entry("), "\n-- ── one queued rebuild") ..
+    "\nfn refresh_registry()" .. replace_must(before(after($source, "fn refresh_registry()"), "\non registry.retry async"), "task_start(", "asked(") ..
     "\nfn queue_registry()" .. replace(replace_must(before(after($source, "fn queue_registry()"), "\non \"settingsd.desktop.keys.default.time\""), "task_start(", "asked("), "on registry.resync async", "fn registry_resync(\$event)") ..
     "\nfn services_changed(" .. before(after($source, "fn services_changed("), "\nfn notification_service_changed(") ..
     "\nfn notification_service_changed(" .. before(after($source, "fn notification_service_changed("), "\n-- ── the clock") ..
-    "\nfn gap(" .. before(after($source, "fn gap("), "\non props.changed") ..
+    "\nfn comp_hole(" .. before(after($source, "fn comp_hole("), "\non props.changed") ..
     "\nfn registry_props(\$event)\n" .. before(after($source, "on props.changed\n"), "\non workspace.changed") ..
     "\nfn bus_connected(\$event)\n" .. replace_must(before(after($source, "on bus.connected\n"), "\n-- A closed batch"), "task_start(", "asked(") ..
     "\nfn tray_added(\$event)\n" .. before(after($source, "\non tray.item.added\n"), "\nend\n") .. "\nend" ..

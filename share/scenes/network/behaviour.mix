@@ -78,20 +78,6 @@ fn republish()
   return $r.publish_model($ctx, $state.model)
 end
 
-fn schedule()
-  $state.ready = $r.ensure_ready($ctx, $state.ready)
-  $state.sequence = $state.sequence + 1
-  if $state.ready and not $state.queued then
-    $state.queued = true
-    try
-      emit $ctx.citizen refresh
-    catch $message, $error
-      $state.queued = false
-      raise($error.code, $message, $error.details)
-    end
-  end
-end
-
 fn refresh()
   $state.ready = $r.ensure_ready($ctx, $state.ready)
   if not $state.ready then return $r.failure("scene_not_ready", "Waiting for loader readiness") end
@@ -139,9 +125,7 @@ fn retry_watch()
 end
 
 on refresh async
-  $state.queued = false
-  $out = $r.refresh_result(fn() = refresh())
-  if $event.headers.type == "request" then $r.respond($out) end
+  $r.handle_refresh($ctx, $event, fn() = refresh())
 end
 
 -- A closed batch from the live handle re-subscribes after the backoff; one
@@ -161,7 +145,7 @@ on net.changed async
     if monotonic() - $state.started >= $state.retry then $state.retry = 5 end
     retry_watch()
   end
-  schedule()
+  $r.schedule_refresh($ctx)
 end
 
 on net.retry async
@@ -173,7 +157,7 @@ on net.retry async
     $state.retrying = false
   end
   start_watch()
-  schedule()
+  $r.schedule_refresh($ctx)
 end
 
 -- A route, metric or DNS change raises no link or address event (net_watch
@@ -181,7 +165,7 @@ end
 -- re-reads each time it opens.
 fn set_open($open)
   if $open == nil then return end
-  if $open and not $state.open then schedule() end
+  if $open and not $state.open then $r.schedule_refresh($ctx) end
   $state.open = $open
 end
 
@@ -425,7 +409,7 @@ on net.write async
     -- so its receipt stays (undo checks the current state itself).
     note_for($link, $m.net_refusal($out.status, $link, $out.body))
   end
-  schedule()
+  $r.schedule_refresh($ctx)
   republish()
 end
 
@@ -575,28 +559,14 @@ on network.state
   reply(0, json_encode({summary: $state.model.summary, count: length($state.model.rows),
     editable: $editable, hostd_note: $state.model.hostd_note, writing: $state.inflight}))
 end
-fn loader_registered()
-  if $state.ready then return false end
-  $state.ready = $r.ready($ctx).ok
-  if not $state.ready then return false end
-  $state.open = $r.popup_snapshot($ctx) ?? $state.open
-  schedule()
-  return true
-end
 on props.changed
-  if $event.headers.topic == $NODED .. ".props.changed" and $r.event_args($event).path == "services.registered" then
-    loader_registered()
-  end
+  $r.popup_props_changed($ctx, $NODED, $event)
 end
 on bus.gap async
-  if $event.headers.topic == $NODED .. ".props.changed" then $r.mark_gap("ready")
-  elif $event.headers.topic == $r.scenes_topic($ctx) then $r.mark_gap("popup") end
+  $r.popup_gap_mark($ctx, $NODED, $event)
 end
 on bus.gap
-  $pending = $r.take_gaps()
-  -- loader_registered already reads the popup if the handshake succeeds.
-  $opened = $pending.ready and loader_registered()
-  if $pending.popup and not $opened then set_open($r.popup_snapshot($ctx)) end
+  $r.popup_gap_recover($ctx, fn($open) = set_open($open))
 end
 on bus.connected
   if len(keys($event.headers)) != 0 then return end
@@ -604,7 +574,7 @@ on bus.connected
   $ready = $r.ready($ctx)
   $state.ready = $ready.ok
   $state.open = $r.popup_snapshot($ctx) ?? $state.open
-  schedule()
+  $r.schedule_refresh($ctx)
 end
 subscribe($NODED .. ".props.changed")
 subscribe($r.scenes_topic($ctx))
@@ -612,4 +582,4 @@ $ready = $r.ready($ctx)
 -- A failed startup handshake waits for the next registration/connection event.
 $state.ready = $ready.ok
 start_watch()
-if $state.ready then schedule() end
+if $state.ready then $r.schedule_refresh($ctx) end
