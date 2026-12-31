@@ -476,8 +476,7 @@ fn display_shape(
         && sar_h > 0
         && sar_w != sar_h
     {
-        let dw =
-            (u64::from(coded_w) * u64::from(sar_w) + u64::from(sar_h) / 2) / u64::from(sar_h);
+        let dw = (u64::from(coded_w) * u64::from(sar_w) + u64::from(sar_h) / 2) / u64::from(sar_h);
         if let Ok(dw) = u32::try_from(dw)
             && sensible_display(coded_w, coded_h, dw, coded_h)
         {

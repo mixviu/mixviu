@@ -901,8 +901,11 @@ impl Session {
                                 if !has_sound && s.sound.is_none() {
                                     s.sound = Some(SoundStatus::None);
                                 }
-                                let [shown_w, shown_h] =
-                                    super::gpu::turned_size(display_width, display_height, rotation);
+                                let [shown_w, shown_h] = super::gpu::turned_size(
+                                    display_width,
+                                    display_height,
+                                    rotation,
+                                );
                                 let pos = s.current_position_ms();
                                 s.push_event(
                                     &self.control_id,

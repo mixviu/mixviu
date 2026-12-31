@@ -1223,8 +1223,11 @@ fn gpu_rotates_four_corner_picture_and_letterboxes_turned_shape() {
 
     let (videos, _) = make_videos();
     let view = Arc::new(Mutex::new(
-        SceneView::with_model(scene_source(), json!({"values": {"film": base_value("", 0)}}))
-            .unwrap(),
+        SceneView::with_model(
+            scene_source(),
+            json!({"values": {"film": base_value("", 0)}}),
+        )
+        .unwrap(),
     ));
     view.lock().unwrap().set_videos(videos.clone());
 

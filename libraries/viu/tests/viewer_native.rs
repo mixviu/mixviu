@@ -1337,6 +1337,9 @@ mod provider_video {
         assert_eq!(state["media"]["width"], 48);
         assert_eq!(state["media"]["height"], 96);
         let status = win.model()["status_detail"].as_str().unwrap();
-        assert!(status.contains("48 × 96") && status.contains("MP4"), "{status}");
+        assert!(
+            status.contains("48 × 96") && status.contains("MP4"),
+            "{status}"
+        );
     }
 }
