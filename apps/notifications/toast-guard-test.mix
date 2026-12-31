@@ -34,19 +34,28 @@ fn start_timer($name, $body)
 end
 -- What the toast shows by the time the panel is open, if something else.
 $meanwhile = nil
+-- The card on show is closed while the host is still showing it.
+$closed_in_show = false
 fn rpc($to, $cmd, $body)
-  global $note, $meanwhile
+  global $note, $meanwhile, $closed_in_show
   push($calls, {command: $cmd, body: $body})
   if $cmd == "scenes.open" and $meanwhile != nil then
     $note = $meanwhile
     $meanwhile = nil
     relist()
   end
+  if $cmd == "shell.toast.show" and $closed_in_show then
+    $closed_in_show = false
+    $gone = $note
+    $gone.outcome = {kind: "closed"}
+    $note = nil
+    notification_event({command: "notification.closed", args: $gone, headers: {topic: "notify.changed"}})
+  end
   if $cmd == "notify.action" and $reenter then
     $again = press(0, 103)
     check(not $again.ok and $again.code == "not_shown" and $state.armed == nil, "press during action RPC cannot re-arm")
   end
-  return {ok: $reply_rc == 0, rc: $cmd == "notify.action" ? $reply_rc : 0, value: if $cmd == "notify.list" then [$note] elif $cmd == "shell.panel.state" then $panel else {} end}
+  return {ok: $reply_rc == 0, rc: $cmd == "notify.action" ? $reply_rc : 0, value: if $cmd == "notify.list" then ($note == nil ? [] : [$note]) elif $cmd == "shell.panel.state" then $panel else {} end}
 end
 fn publish_model($ctx, $m)
   push($models, $m)
@@ -219,6 +228,17 @@ refresh()
 check(last_featured() == 34, "is forgotten: the bell later gets the card on show")
 $before = len($calls)
 check(not open_notes(nil, 1100).ok and len($calls) == $before, "no card, no panel")
+$panel.visible = false
+$note = {id: 40, urgency: "low", summary: "Closed at once", actions: []}
+$state.flash = {id: 40, until: $now + $FLASH_S}
+$closed_in_show = true
+relist()
+check($calls[len($calls)-1].command == "shell.toast.show" and $state.shown_id == 0, "a card closed during its show answers no press")
+refresh()
+check($calls[len($calls)-1].command == "shell.toast.hide" and not $state.visible, "a card closed during its show leaves the screen")
+$before = len($calls)
+refresh()
+check(len(filter(slice($calls, $before, len($calls)), fn($c) = $c.command == "shell.toast.hide")) == 0, "it is hidden once")
 print("toast guard: OK")
 '
 -- require() runs in this test host, so the app pool needs no child process
