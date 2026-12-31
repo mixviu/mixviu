@@ -22,6 +22,7 @@ try
       $body=before(after($line," body=")," timeout=")
       $line='$answer=comp_reply('..json_encode($command)..","..$body..")\n"..'$rc=$answer.rc;$reply=$answer.body;$result=$reply'
     end
+    $line=replace($line,'require("../../','require("'..dirname(dirname($dir)).."/")
     push($lines,replace($line,'require("recording.mix")','require('..json_encode($dir.."/recording.mix")..')'))
   end
   $main=$tmp.."/test.mix"
