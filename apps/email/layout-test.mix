@@ -1,0 +1,13 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- The app host opens scene.mix before app.mix runs. Ship the exact documents
+-- tested here, including the composer mounted in a native child window.
+$layout=require("email-layout.mix")
+$documents={"scene.mix":$layout.workspace(),"composer-scene.mix":$layout.composer()}
+for $name in keys($documents)
+  $path=path_join(dirname(script_path()),$name)
+  if deep_eq(args(),["--write"]) then write_file($path,$documents[$name]) end
+  if read_file($path)!=$documents[$name] then
+    raise("STALE",$name.." is stale. Run mix apps/email/layout-test.mix --write")
+  end
+end
+print("email scenes match the shared layout")

@@ -5,19 +5,19 @@ citizen: email
 ---
 ```mix
 {
-root:{widget:"column",native_spacing:true,padding:8,scroll:true,children:["compose-owner-notice","compose-layout"]},
-"compose-owner-notice":{widget:"control",definition:{id:"compose-owner-notice",kind:"label",label:"",initial:"",properties:{wrap:true}},hidden:"= !$model.owner_wait"},
-"compose-layout":{widget:"dock",children:["compose-headers","compose-footer","compose-content"],placements:{"compose-headers":{edge:"top",size:"content",native_spacing:true},"compose-footer":{edge:"bottom",size:"content"},"compose-content":{edge:"fill"}}},
-"compose-headers":{widget:"control",definition:"= $model.headers",on_intent:"email.compose.intent"},
-"compose-content":{widget:"column",native_spacing:true,padding_top:4,hidden:"= $model.parked",children:["compose-surface"]},
-"compose-surface":{widget:"content",surface:"editor",settings:"= $model.reader_content",scroll:false,children:["compose-body"]},
-"compose-body":{widget:"control",definition:"= $model.body_editor",on_intent:"email.compose.intent"},
-"compose-footer":{widget:"column",native_spacing:true,hidden:"= !$model.footer_visible or $model.parked",children:["compose-position","compose-stale","compose-error","compose-busy"]},
-"compose-position":{widget:"control",definition:"= $model.reply_toggle",on_intent:"email.compose.intent",hidden:"= !$model.reply_visible"},
-"compose-stale":{widget:"row",native_spacing:true,wrap:true,children:["compose-stale-text","compose-new-from"],hidden:"= !$model.stale_visible"},
-"compose-stale-text":{widget:"control",definition:{id:"compose-stale-text",kind:"label",label:"",initial:"",properties:{role:"warning",wrap:true}}},
-"compose-new-from":{widget:"control",definition:{id:"compose-new-from",kind:"button",label:"",initial:"",properties:{text:"Use New Address",style:"secondary"}},on_intent:"email.compose.intent"},
-"compose-error":{widget:"control",definition:{id:"compose-error",kind:"label",label:"",initial:"",properties:{role:"error",wrap:true}},hidden:"= !$model.error_visible"},
-"compose-busy":{widget:"control",definition:{id:"compose-busy",kind:"label",label:"",initial:"Sending…",properties:{weak:true}},hidden:"= !$model.busy"}
+"compose-body":{"definition":"= $model.body_editor","on_intent":"email.compose.intent","widget":"control"},
+"compose-busy":{"definition":{"id":"compose-busy","initial":"Sending…","kind":"label","label":"","properties":{"weak":true}},"hidden":"= !$model.busy","widget":"control"},
+"compose-content":{"children":["compose-surface"],"hidden":"= $model.parked","native_spacing":true,"padding_top":"design.space_sm","widget":"column"},
+"compose-error":{"definition":{"id":"compose-error","initial":"","kind":"label","label":"","properties":{"role":"error","wrap":true}},"hidden":"= !$model.error_visible","widget":"control"},
+"compose-footer":{"children":["compose-position","compose-stale","compose-error","compose-busy"],"hidden":"= !$model.footer_visible or $model.parked","native_spacing":true,"widget":"column"},
+"compose-headers":{"definition":"= $model.headers","on_intent":"email.compose.intent","widget":"control"},
+"compose-layout":{"children":["compose-headers","compose-footer","compose-content"],"placements":{"compose-content":{"edge":"fill"},"compose-footer":{"edge":"bottom","size":"content"},"compose-headers":{"edge":"top","native_spacing":true,"size":"content"}},"widget":"dock"},
+"compose-new-from":{"definition":{"id":"compose-new-from","initial":"","kind":"button","label":"","properties":{"style":"secondary","text":"Use New Address"}},"on_intent":"email.compose.intent","widget":"control"},
+"compose-owner-notice":{"definition":{"id":"compose-owner-notice","initial":"","kind":"label","label":"","properties":{"wrap":true}},"hidden":"= !$model.owner_wait","widget":"control"},
+"compose-position":{"definition":"= $model.reply_toggle","hidden":"= !$model.reply_visible","on_intent":"email.compose.intent","widget":"control"},
+"compose-stale":{"children":["compose-stale-text","compose-new-from"],"hidden":"= !$model.stale_visible","native_spacing":true,"widget":"row","wrap":true},
+"compose-stale-text":{"definition":{"id":"compose-stale-text","initial":"","kind":"label","label":"","properties":{"role":"warning","wrap":true}},"widget":"control"},
+"compose-surface":{"children":["compose-body"],"scroll":false,"settings":"= $model.reader_content","surface":"editor","widget":"content"},
+"root":{"children":["compose-owner-notice","compose-layout"],"native_spacing":true,"padding":"design.space_md","scroll":true,"widget":"column"}
 }
 ```

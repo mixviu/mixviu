@@ -1,4 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
+$layout=require("../../libraries/viu/mix/layout.mix")
 $message_view=require("message-view.mix")
 $chat=require("chat.mix")
 $groups=require("chat-groups.mix")
@@ -321,7 +322,7 @@ fn model($state)
     route:heading("chat-route",$head.person),topic:heading("chat-topic",$head.title),has_topic:$head.title!="",
     lines:control("chat-lines","block-list",if $people then "Members" else "Chat lines" end,$rows,$scroll),
     newer:toolbar_button("chat-newer",if $n>0 then "New lines ("..to_string($n)..")" else "New lines" end,"arrow-down"),has_newer:$newer and not $people,
-    newer_count:control("chat-newer-count","label","",if $n>0 then to_string($n) else "" end,{small:true}),
+    newer_count:$layout.badge("chat-newer-count",if $n>0 then to_string($n) else "" end),
     editor:control("chat-editor","editor","Message",editor_text($text),{
       enabled:$p.available==true and $p.capable==true and $p.sendable!=false,plain:true,rows:2,max_rows:8,submit_chord:"Shift+Enter",
       submit_replies:$p.submit_replies ?? [],placeholder:"Message · Shift+Enter sends"}),
@@ -461,25 +462,26 @@ fn node($item,$intent=false,$visible=nil)
   return $n
 end
 fn nodes()
-  return {
-    "chat-pane":{widget:"dock",hidden:"= !$model.chat.pane",children:["chat-head","chat-foot","chat-lines"],
-      placements:{"chat-head":{edge:"top",size:"content",native_spacing:true},"chat-foot":{edge:"bottom",size:"content",measure:true,max_fraction:0.6,separator:false},"chat-lines":{edge:"fill"}}},
-    "chat-head":{widget:"row",gap:"design.spacing_xs",children:["chat-title","chat-tools"]},
-    -- The requester is not in the foot: that part is measured, which draws it twice.
-    "chat-title":{widget:"column",grow:1,gap:"design.spacing_xxxs",children:["chat-route","chat-topic","chat-parent","chat-chooser"]},
-    "chat-tools":{widget:"row",gap:"design.panel_inline_gap",children:["chat-mail","chat-save-contact","chat-people","chat-add","chat-send"]},
-    "chat-foot":{widget:"column",gap:"design.spacing_xxxs",children:["chat-newer-row","chat-note","chat-trouble","chat-actions","chat-draft-files","chat-blocked","chat-editor","chat-member-row"]},
-    "chat-member-row":{widget:"row",gap:"design.panel_inline_gap",cross_align:"center",hidden:"= !$model.chat.show_add_person",children:["chat-member","chat-member-add"]},
-    "chat-new":{widget:"column",gap:"design.spacing_xxxs",hidden:"= !$model.chat.form",
-      children:["chat-new-head","chat-suggestions","chat-group-line","chat-way","chat-group-privacy","chat-new-topic","chat-new-text","chat-new-note"]},
-    "chat-new-head":{widget:"row",gap:"design.spacing_xs",children:["chat-new-recipients","chat-new-actions"]},
-    "chat-new-recipients":{widget:"column",grow:1,gap:"design.spacing_none",children:["chat-address","chat-address-headers"]},
-    "chat-new-actions":{widget:"row",gap:"design.panel_inline_gap",children:["chat-new-email","chat-start"]},
-    "chat-actions":{widget:"row",gap:"design.panel_inline_gap",hidden:"= !$model.chat.show_actions",children:["chat-retry","chat-discard","chat-email"]},
-    "chat-parent":node("parent",true,"has_parent"),
+  -- The chooser stays outside the measured foot, which draws twice.
+  return $layout.nodes([
+    {"chat-pane":{widget:"dock",hidden:"= !$model.chat.pane",children:["chat-head","chat-foot","chat-lines"],
+      placements:{"chat-head":{edge:"top",size:"content",native_spacing:true},
+        "chat-foot":{edge:"bottom",size:"content",measure:true,max_fraction:0.6,separator:false},"chat-lines":{edge:"fill"}}}},
+    $layout.tool_row("chat-head",["chat-list-toggle","chat-title","chat-tools"],{spacing:"roomy"}),
+    $layout.card("chat-title",["chat-route","chat-topic","chat-parent","chat-chooser"],{expand:true,spacing:"compact"}),
+    $layout.tool_row("chat-tools",["chat-mail","chat-save-contact","chat-people","chat-add","chat-send"]),
+    $layout.footer("chat-foot",["chat-newer-row","chat-note","chat-trouble","chat-actions","chat-draft-files","chat-blocked","chat-editor","chat-member-row"],{spacing:"compact"}),
+    $layout.field_row("chat-member-row","chat-member","chat-member-add",{hidden:"= !$model.chat.show_add_person"}),
+    $layout.card("chat-new",["chat-new-head","chat-suggestions","chat-group-line","chat-way","chat-group-privacy","chat-new-topic","chat-new-text","chat-new-note"],
+      {spacing:"compact",hidden:"= !$model.chat.form"}),
+    $layout.tool_row("chat-new-head",["new-list-toggle","chat-new-recipients","chat-new-actions"],{spacing:"roomy"}),
+    $layout.card("chat-new-recipients",["chat-address","chat-address-headers"],{expand:true,spacing:"joined"}),
+    $layout.tool_row("chat-new-actions",["chat-new-email","chat-start"]),
+    $layout.tool_row("chat-actions",["chat-retry","chat-discard","chat-email"],{hidden:"= !$model.chat.show_actions"}),
+    $layout.tool_row("chat-newer-row",["chat-newer","chat-newer-count"],{spacing:"joined",cross_align:"center",hidden:"= !$model.chat.has_newer"}),
+    {"chat-parent":node("parent",true,"has_parent"),
     "chat-topic":node("topic",false,"has_topic"),
     "chat-lines":node("lines",true),"chat-newer":node("newer",true),"chat-newer-count":node("newer_count"),
-    "chat-newer-row":{widget:"row",gap:"design.spacing_none",cross_align:"center",hidden:"= !$model.chat.has_newer",children:["chat-newer","chat-newer-count"]},
     "chat-route":node("route"),"chat-note":node("notice",false,"show_notice"),"chat-trouble":node("trouble",false,"show_trouble"),
     "chat-draft-files":node("draft_files",true,"has_draft_files"),"chat-editor":node("editor",true,"writing"),"chat-blocked":node("blocked",false,"show_blocked"),
     "chat-save-contact":node("add_contact",true,"has_add_contact"),"chat-mail":node("mail_icon",true,"has_mail"),"chat-people":node("people",true,"has_people"),"chat-member":merge(node("member",true),{grow:1}),
@@ -490,5 +492,6 @@ fn nodes()
     "chat-suggestions":node("suggestions",true,"has_suggestions"),"chat-way":node("way",true,"has_way"),"chat-new-text":node("new_text",true,"has_text"),
     "chat-address":merge(node("address",true),{hidden:"= $model.chat.has_address_headers"}),"chat-address-headers":node("address_headers",true,"has_address_headers"),"chat-new-topic":node("new_topic",true),"chat-start":node("start",true),
     "chat-new-note":node("new_note",false,"show_new_note"),"chat-new-email":node("new_email",true,"show_new_email")
-  }
+    }
+  ])
 end
