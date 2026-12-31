@@ -21,14 +21,22 @@ check($core.supported("/p/x.AVIF") and $core.refusal("/p/x.avif",$none)==nil,"op
 check($core.supported("/p/clip.webm") and $core.supported("/p/CLIP.WEBM") and $core.is_video("/p/clip.webm") and not $core.is_image("/p/clip.webm"),"open WebM video")
 check($core.refusal("/p/clip.webm",$none)==nil,"no refusal for WebM")
 check(not $core.supported("/p/.webm") and not $core.is_video("/p/.webm"),"leading dot webm is not supported")
-for $ext in ["mkv","mov","mp4"]
+for $ext in ["mp4","MP4","m4v","M4V"]
+  $p="/p/clip."..$ext
+  check($core.supported($p) and $core.is_video($p) and not $core.is_image($p),"open ."..$ext.." video")
+  check($core.refusal($p,$none)==nil,"no refusal for ."..$ext)
+end
+check(not $core.supported("/p/.mp4") and not $core.is_video("/p/.mp4"),"leading dot mp4 is not supported")
+check(not $core.supported("/p/.m4v") and not $core.is_video("/p/.m4v"),"leading dot m4v is not supported")
+check($core.supported("/p/hevc.mp4") and $core.refusal("/p/hevc.mp4",$none)==nil,"hevc.mp4 is judged by content, not name")
+check($core.supported("/p/clip_h265.m4v") and $core.refusal("/p/clip_h265.m4v",$none)==nil,"h265.m4v is judged by content, not name")
+for $ext in ["mkv","mov"]
   $p="/p/my clip."..$ext
   check(not $core.supported($p) and $core.is_refused_video($p),"refuse ."..$ext)
   $vr=$core.refusal($p,$none)
   check($vr.hint.command=="ffmpeg -i '"..$p.."' -c:v libaom-av1 -c:a libopus '"..$p..".av1.webm' && viewer '"..$p..".av1.webm'","video refusal command for ."..$ext)
   check(contains($vr.message,"not part of MixViu"),"video refusal names ffmpeg as outside tool for ."..$ext)
 end
-check(contains($core.refusal("/p/a.mp4",$none).hint.reason,"MP4 support is not built in"),"mp4 refusal uses hint.rs text")
 check(contains($core.refusal("/p/a.mkv",$none).hint.reason,"unsupported video container"),"mkv refusal uses hint.rs text")
 for $ext in ["hevc","h265","265"]
   $hr=$core.refusal("/p/shot."..$ext,$none)
@@ -61,6 +69,8 @@ check($core.details($im)=="256 × 256 · 512 B · WebP · text not rendered","a 
 check($core.details(nil)=="","no image")
 check($core.format_duration(0)=="0:00" and $core.format_duration(65000)=="1:05" and $core.format_duration(3661000)=="1:01:01","duration formatting")
 check($core.video_details({width:1920,height:1080,duration_ms:125000},2411724,nil,nil)=="1920 × 1080 · 2.3 MiB · WebM · 2:05","video details")
+check($core.video_details({width:1920,height:1080,duration_ms:125000},2411724,nil,nil,"/p/clip.mp4")=="1920 × 1080 · 2.3 MiB · MP4 · 2:05","mp4 video details")
+check($core.video_details({width:1920,height:1080,duration_ms:125000},2411724,nil,nil,"/p/clip.m4v")=="1920 × 1080 · 2.3 MiB · MP4 · 2:05","m4v video details")
 check($core.video_details({width:64,height:48,duration_ms:5000},nil,"No sound",nil)=="64 × 48 · WebM · 0:05 · No sound","video details with sound note")
 print("viewer core: pass")
 check(deep_eq($core.paths({paths:["/b.gif","/a.png"],index:1}),["/b.gif","/a.png"]),"explicit order")

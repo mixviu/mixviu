@@ -15,7 +15,7 @@ end
 
 fn chooser_filters()
   return [
-    {name:"Viewer pictures and videos",patterns:["*.[pP][nN][gG]","*.[jJ][pP][gG]","*.[jJ][pP][eE][gG]","*.[wW][eE][bB][pP]","*.[gG][iI][fF]","*.[sS][vV][gG]","*.[aA][vV][iI][fF]","*.[wW][eE][bB][mM]"],mime_types:[]}
+    {name:"Viewer pictures and videos",patterns:["*.[pP][nN][gG]","*.[jJ][pP][gG]","*.[jJ][pP][eE][gG]","*.[wW][eE][bB][pP]","*.[gG][iI][fF]","*.[sS][vV][gG]","*.[aA][vV][iI][fF]","*.[wW][eE][bB][mM]","*.[mM][pP]4","*.[mM]4[vV]"],mime_types:[]}
   ]
 end
 

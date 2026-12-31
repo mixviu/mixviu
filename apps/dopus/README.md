@@ -9,7 +9,7 @@ Send `files.view {path:"/absolute/image.png", fullscreen:false}`,
 `files.view {path:"/absolute/clip.webm", autoplay:true, at_ms:0}` or
 `files.view {paths:["/absolute/a.png","/absolute/b.webm"], index:1}`;
 the reply contains a `viewport` to address subsequent calls. A single path
-discovers adjacent pictures and WebM videos in its folder; a supplied list
+discovers adjacent pictures and WebM/MP4 videos in its folder; a supplied list
 keeps its order. There are at most eight viewer windows, each composed and
 controlled by the Mix bundle in `viewer/` using Viu's shared retained
 raster/image and `video` primitives.
@@ -42,11 +42,14 @@ picture. At the end, the last picture stays paused and play starts again from
 the video control keeps its transport bar. Video keys: Space/`K` play or pause,
 `J`/`L` seek -/+10 s, `,`/`.` step one picture while paused, PageUp/PageDown
 chapters, `0` start, `M` mute, Up/Down volume by 5%. Unsupported video files
-(`.mkv`, `.mov`, `.mp4` for now, HEVC) are refused with an `ffmpeg` command to
-convert to AV1 WebM. Playback errors appear in the status line and `state`;
+(`.mkv`, `.mov`, HEVC, 10-bit, interlaced, sound-only, or unsupported edit
+lists) are refused with a working command from `hint.rs` (`ffmpeg` to convert
+to AV1 WebM or rewrite tables, or `av decode` + `pw-play` for sound-only).
+Playback errors appear in the status line and `state`;
 missing or lost sound is noted once quietly while the picture plays on.
 
-The viewer opens PNG, JPEG, WebP, GIF, SVG, AVIF and WebM (AV1/Opus). GIF playback follows file
+The viewer opens PNG, JPEG, WebP, GIF, SVG, AVIF, WebM (AV1/Opus) and MP4
+(`.mp4`, `.m4v`: progressive 8-bit 4:2:0 H.264 with optional AAC-LC). GIF playback follows file
 delays (zero delay uses 100 ms), pauses when unfocused or minimised, and
 refuses more than 256 frames or 64 MiB of decoded pixels.
 SVG uses the existing resvg raster-images build, without text/fonts. Its
@@ -59,9 +62,9 @@ script and foreignObject are refused. Only embedded raster data images and
 local fragment references are allowed; nested SVG data images are omitted.
 The same bounded renderer supplies Dopus previews.
 
-Opening a supported picture or WebM video from a lister or its preview button calls this
+Opening a supported picture, WebM or MP4 video from a lister or its preview button calls this
 provider. `mix apps/viewer/viewer.mix [--fullscreen] FILE|FOLDER` is a thin
-Bus client; `mix.viewer.desktop` keeps the PNG/JPEG/WebP/GIF/SVG/AVIF/WebM open-with
+Bus client; `mix.viewer.desktop` keeps the PNG/JPEG/WebP/GIF/SVG/AVIF/WebM/MP4 open-with
 registration. If the provider is absent, the launcher reports an error.
 It does not start another image implementation.
 

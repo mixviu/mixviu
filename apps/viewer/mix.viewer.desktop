@@ -6,5 +6,5 @@ Exec=/opt/mix/bin/viewer %f
 Icon=mix.viewer-symbolic
 Terminal=false
 Categories=Graphics;Viewer;Video;Player;
-MimeType=image/png;image/jpeg;image/webp;image/gif;image/svg+xml;image/avif;video/webm;
+MimeType=image/png;image/jpeg;image/webp;image/gif;image/svg+xml;image/avif;video/webm;video/mp4;video/x-m4v;
 StartupWMClass=mix.viewer
