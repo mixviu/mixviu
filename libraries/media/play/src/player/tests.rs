@@ -231,6 +231,42 @@ fn exact_seek_replaces_an_in_progress_seek() {
 }
 
 #[test]
+fn steps_during_a_seek_or_while_playing_are_dropped_without_an_error() {
+    let mut player = player(clip(false), false);
+    player.seek(0, 500 * MS, SeekMode::Exact, 1).unwrap();
+    player.tick(0).unwrap();
+    assert_eq!(player.phase, Phase::Seeking);
+    player.step(0, 1).unwrap();
+    player.step(0, -1).unwrap();
+    tick(&mut player, 0);
+    assert_eq!(seeked_events(&player), [(1, 500, true)]);
+    let landed = player.held.as_ref().unwrap().pts;
+
+    // A held key: the first step back is a seek, the others arrive during it.
+    for _ in 0..4 {
+        player.step(0, -1).unwrap();
+    }
+    tick(&mut player, 0);
+    assert_eq!(player.phase, Phase::Paused);
+    let back = player.held.as_ref().unwrap().pts;
+    assert!(back < landed);
+    player.step(0, 1).unwrap();
+    tick(&mut player, 0);
+    assert_eq!(player.held.as_ref().unwrap().pts, landed);
+
+    player.play(0).unwrap();
+    player.step(0, 1).unwrap();
+    assert_eq!(player.phase, Phase::Playing);
+    assert!(
+        !player
+            .pictures
+            .events
+            .iter()
+            .any(|event| matches!(event, Event::Error { .. }))
+    );
+}
+
+#[test]
 fn auto_seek_beyond_budget_lands_on_cue() {
     let mut player = player(clip(false), false);
     player.seek(0, 60 * MS, SeekMode::Auto, 3).unwrap();
