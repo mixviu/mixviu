@@ -972,7 +972,7 @@ fn scrolling_panes(rows: usize, chat: bool) -> SceneView {
     } else {
         nodes["c"] = json!({"widget":"section","titles":["Reader"],"children":["surface"]});
         nodes["surface"] =
-            json!({"widget":"content","settings":{"padding":10},"children":["prose"]});
+            json!({"widget":"content","settings":{"padding":16},"children":["prose"]});
         nodes["prose"] = json!({"widget":"text","text":"Body text\n".repeat(rows)});
     }
     SceneView::new(&scene(nodes)).unwrap()
