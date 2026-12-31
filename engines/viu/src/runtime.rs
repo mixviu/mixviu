@@ -1772,7 +1772,7 @@ impl LayerProgram for Program {
                 }
             }
         };
-        focus_field(&entry.1);
+        focus_field(&entry.view);
         readback::paint(
             &self.state,
             (output.clone(), self.edge.clone()),
@@ -1782,7 +1782,7 @@ impl LayerProgram for Program {
             &mut messages,
             (info, || origin),
         );
-        focus_field(&entry.1);
+        focus_field(&entry.view);
         if let Some(error) = self.state.lock().unwrap().errors.get(&name)
             && crate::dev_loop::error_strip(
                 ui,
