@@ -89,12 +89,15 @@ fn gallery(ui: &mut Ui, s: &mut Gallery) {
         ui.add(Toggle::new(&mut s.pressure, "Pressure for Size"));
     });
     bars::status(ui, |ui| {
-        ui.add(
+        let slot = ui.max_rect();
+        let zoom = ui.add(
             ValueField::new(&mut s.zoom, 1.0..=3200.0)
+                .small()
                 .unit("%")
                 .width(64.0),
-        )
-        .accessible_name("Zoom");
+        );
+        assert!(slot.contains_rect(zoom.rect));
+        zoom.accessible_name("Zoom");
         ui.label("640 × 480 px (72 ppi)");
     });
     bars::tools(ui, |ui| {
