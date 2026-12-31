@@ -125,6 +125,15 @@ impl State {
     }
 }
 
+/// Bytes to fill: what the graph asks for this cycle, or the whole buffer when it does
+/// not say. Filling more holds the sound and its clock back by that much.
+fn fill_len(maxsize: usize, requested: u64, channels: usize) -> usize {
+    match usize::try_from(requested) {
+        Ok(0) | Err(_) => maxsize,
+        Ok(frames) => frames.saturating_mul(4 * channels).min(maxsize),
+    }
+}
+
 fn delay_frames(delay: i64, num: u32, denom: u32, rate: u32) -> u64 {
     if denom == 0 {
         return 0;
@@ -301,7 +310,8 @@ fn serve(
                             data.maxsize as usize,
                         );
                         let mut state = shared.lock().unwrap();
-                        let frames = state.render(bytes);
+                        let len = fill_len(bytes.len(), (*raw).requested, state.channels);
+                        let frames = state.render(&mut bytes[..len]);
                         (*raw).size = frames as u64; // pw_time.queued is therefore in frames.
                         (*data.chunk).offset = 0;
                         (*data.chunk).stride = (4 * state.channels) as i32;
@@ -544,6 +554,23 @@ mod tests {
             assert_eq!(error.to_string(), "PipeWire owner exited");
         }
         assert!(start.elapsed() < PROMPT);
+    }
+
+    #[test]
+    fn fills_only_what_the_graph_requests() {
+        assert_eq!(fill_len(98_304, 1024, 2), 8192);
+        assert_eq!(fill_len(98_304, 1024, 1), 4096);
+        assert_eq!(fill_len(98_304, 0, 2), 98_304);
+        assert_eq!(fill_len(98_304, 1 << 40, 2), 98_304);
+        assert_eq!(fill_len(98_304, u64::MAX, 2), 98_304);
+
+        let mut s = State::new(2, 8);
+        assert_eq!(s.push(&[0.5; 16]), 8);
+        let mut bytes = [0; 64];
+        let len = fill_len(bytes.len(), 3, 2);
+        assert_eq!(s.render(&mut bytes[..len]), 3);
+        assert_eq!((s.submitted, s.ring.len()), (3, 10));
+        assert_eq!(s.clock.underrun_frames, 0);
     }
 
     #[test]
