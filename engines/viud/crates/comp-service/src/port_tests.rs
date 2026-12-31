@@ -715,6 +715,7 @@ async fn worker_sends_queued_fires_and_drops_stale_ones() {
             service: "term".into(),
             command: "term.stale".into(),
             body: json!({}),
+            caller: None,
             queued: std::time::Instant::now() - FIRE_TTL - Duration::from_millis(1),
         })
         .unwrap();
