@@ -328,7 +328,7 @@ fn create_shm_file() -> io::Result<File> {
         // SAFETY: memfd_create returned a fresh owned file descriptor.
         return Ok(unsafe { File::from_raw_fd(fd) });
     }
-    tempfile::tempfile()
+    Err(io::Error::last_os_error())
 }
 
 fn read_bounded_line(
