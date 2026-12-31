@@ -615,17 +615,6 @@ end
         count.fetch_add(1, Ordering::SeqCst);
     });
     settle(&mut host, &ctx);
-    for n in 0..100 {
-        host.bus.notices.push(
-            crate::native_bus::Notice {
-                command: "test.event".into(),
-                args: json!({ "n": n }),
-                headers: BTreeMap::new(),
-                generation: 1,
-            },
-            8,
-        );
-    }
     // As in an app: egui tells of one request for each pass.
     let frame = |host: &mut Host| {
         asked.store(0, Ordering::SeqCst);
@@ -641,14 +630,33 @@ end
     };
     let end = Instant::now() + Duration::from_secs(10);
     let held = hold.lock().unwrap();
-    while host.runtime.has_capacity() {
-        frame(&mut host);
-        assert!(Instant::now() < end, "the worker never fills");
+    // One event stops the worker with nothing waiting for it, so that one
+    // frame's share fills it to the last place.
+    asked.store(0, Ordering::SeqCst);
+    host.runtime.notify("test.noop".into(), json!({})).unwrap();
+    while asked.load(Ordering::SeqCst) == 0 {
+        assert!(Instant::now() < end, "the worker never stops");
         std::thread::sleep(Duration::from_millis(1));
     }
-    assert!(!host.bus.notices.is_empty(), "a frame takes its share");
-    std::thread::sleep(Duration::from_millis(50));
-    assert!(rests(&mut host), "no frame for a busy worker");
+    assert!(rests(&mut host), "the stopped worker leaves nothing to draw");
+    assert_eq!(host.runtime.capacity(), crate::notice_queue::PER_FRAME);
+    for n in 0..100 {
+        host.bus.notices.push(
+            crate::native_bus::Notice {
+                command: "test.event".into(),
+                args: json!({ "n": n }),
+                headers: BTreeMap::new(),
+                generation: 1,
+            },
+            8,
+        );
+    }
+    for _ in 0..2 {
+        frame(&mut host);
+        assert!(!host.runtime.has_capacity(), "one frame fills the worker");
+        assert!(!host.bus.notices.is_empty(), "a frame takes its share");
+        assert_eq!(asked.load(Ordering::SeqCst), 0, "no frame for a busy worker");
+    }
     drop(held);
     // The worker that goes on asks for the first one.
     while host.view.model()["label"] != "100 0" {

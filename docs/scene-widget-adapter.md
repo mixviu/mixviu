@@ -110,7 +110,7 @@ that catalogue. A dynamic application registry is a later scope. Existing native
 Bus ingress bounds, NOT_READY/BUSY and model-ready reply boundaries remain.
 
 Bus events wait for a busy app, up to 1,024 of them or 4 MiB; a larger one is
-taken when no other waits. What does not fit
+taken when no other event waits. What does not fit
 is lost, and one `on bus.overflow` says so where the loss was, with the count in
 `$event.args.dropped`. An app that follows changes reads its state again there.
 After a loss the queue takes nothing until it is half empty. A loss in the Bus
