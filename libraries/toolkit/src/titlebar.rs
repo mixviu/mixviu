@@ -384,12 +384,12 @@ pub fn show_with<S>(
         };
         // At a small window's minimum, the full tail and compact menu take
         // priority over wide caption hit targets. Keep each caption at least
-        // an icon button wide, and use the same width to lay out and paint it.
+        // a small control wide, and use that width for layout and paint.
         let caption_width = if server {
             0.0
         } else {
             ((bar.width() - menu_width - mark - menu_pad - actions_min - actions_pad) / 3.0).clamp(
-                (chrome.style.control as f32).min(m.caption_width),
+                (chrome.style.control_small as f32).min(m.caption_width),
                 m.caption_width,
             )
         };

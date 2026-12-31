@@ -187,7 +187,8 @@ pub fn group_gap(ui: &Ui) -> f32 {
 }
 
 fn heading_font(ui: &Ui) -> FontId {
-    let size = Chrome::of(ui.ctx()).metrics.title_size;
+    let chrome = Chrome::of(ui.ctx());
+    let size = chrome.style.text_title as f32 * chrome.text_scale;
     crate::fonts::bound(ui.ctx(), crate::fonts::medium(size))
 }
 

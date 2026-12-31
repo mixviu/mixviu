@@ -235,6 +235,7 @@ pub struct ValueField<'a> {
     range: RangeInclusive<f64>,
     unit: Option<&'a str>,
     width: Option<f32>,
+    small: bool,
     step: Option<f64>,
 }
 
@@ -245,6 +246,7 @@ impl<'a> ValueField<'a> {
             range,
             unit: None,
             width: None,
+            small: false,
             step: None,
         }
     }
@@ -262,6 +264,12 @@ impl<'a> ValueField<'a> {
         self
     }
 
+    /// Use a small control in a single-line footer.
+    pub fn small(mut self) -> Self {
+        self.small = true;
+        self
+    }
+
     /// Authored width; a non-default interface size may grow it to fit the text.
     pub fn width(mut self, width: f32) -> Self {
         self.width = Some(width);
@@ -276,13 +284,17 @@ impl Widget for ValueField<'_> {
             range,
             unit,
             width,
+            small,
             step: grid,
         } = self;
         let chrome = Chrome::of(ui.ctx());
-        let field = Style::of(ui.ctx());
+        let mut field = Style::of(ui.ctx());
+        if small {
+            field.height = chrome.style.control_small as f32;
+        }
         let p = chrome.palette;
         let fine = range.end() - range.start() <= chrome.style.fine_span;
-        let number_font = FontId::new(chrome.metrics.title_size, FontFamily::Monospace);
+        let number_font = FontId::monospace(chrome.style.text_title as f32 * chrome.text_scale);
         let unit_font = FontId::new(
             chrome.style.text_label as f32 * chrome.text_scale,
             FontFamily::Monospace,

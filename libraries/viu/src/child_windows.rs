@@ -444,6 +444,8 @@ impl Child {
             self.error = error;
         }
         self.frame.content_edges(ui);
+        let (overlays, overlay_errors) = super::app_host::live_overlays(&ctx, &self.model);
+        super::app_host::error_line(ui, &overlay_errors.join("\n"));
         for event in self.view.show(ui) {
             self.emit(event.command, event.body, &ctx);
         }
@@ -451,27 +453,10 @@ impl Child {
             ctx.request_repaint();
         }
         self.overlays.begin_frame();
-        for overlay in self.model["native_overlays"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .cloned()
-            .collect::<Vec<_>>()
-        {
-            let mut definition = overlay["definition"].clone();
-            let id = definition["id"].as_str().unwrap_or("overlay").to_owned();
-            let lengths =
-                crate::lengths::Lengths::new(&toolkit::chrome::Chrome::of(ui.ctx()).style);
-            let widget = match lengths.overlay(&id, &mut definition) {
-                Ok(widget) => widget,
-                Err(error) => {
-                    ui.colored_label(ui.visuals().error_fg_color, error);
-                    continue;
-                }
-            };
+        for (command, widget) in overlays {
             for intent in self.overlays.widget(ui, &widget, &self.model) {
                 self.emit(
-                    overlay["command"].as_str().unwrap().into(),
+                    command.clone(),
                     widget.encode_intent(&intent, &self.model),
                     &ctx,
                 );
@@ -573,8 +558,12 @@ mod tests {
                 false,
             );
             let mut child = windows.children["new"].lock().unwrap();
-            ctx.run_ui(Default::default(), |ui| child.show(ui, "child-test"))
-                .drop_without_applying_deltas();
+            let output = ctx.run_ui(Default::default(), |ui| child.show(ui, "child-test"));
+            let error = output.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text().contains("overlay-icon"))
+            });
+            output.drop_without_applying_deltas();
+            assert_eq!(error, !valid, "{size}");
             assert_eq!(
                 child.overlays.geometry.contains_key("overlay-icon"),
                 valid,

@@ -172,9 +172,9 @@ fn shared_design_applies_session_density_roundness_and_text_scale_once() {
         changed.visuals.widgets.inactive.corner_radius,
         egui::CornerRadius::ZERO
     );
-    assert!(
-        (changed.spacing.interact_size.y - ordinary.spacing.interact_size.y * 0.85).abs() < 0.01
-    );
+    // control_small follows density, then snaps to an even hit target.
+    assert_eq!(ordinary.spacing.interact_size, egui::Vec2::splat(24.0));
+    assert_eq!(changed.spacing.interact_size, egui::Vec2::splat(20.0));
     assert!(
         (changed.text_styles[&egui::TextStyle::Body].size
             - ordinary.text_styles[&egui::TextStyle::Body].size * 1.5)

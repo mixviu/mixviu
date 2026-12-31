@@ -118,9 +118,20 @@ end
         let done = runtime.try_completion().unwrap();
         assert!(done.error.is_none(), "{:?}", done.error);
         let reply = done.reply.unwrap();
-        assert_eq!(reply.rc, 0);
         let body = reply.body;
-        assert_eq!(body["shown"], registered);
+        if registered {
+            assert_eq!(reply.rc, 0, "{body}");
+            assert_eq!(body["shown"], true);
+        } else {
+            assert_eq!(reply.rc, 10, "{body}");
+            assert_eq!(body["error_code"], "ACTIVATION");
+            assert_eq!(body["reason"], "compositor_unavailable");
+            assert!(
+                body["hint"]["reason"]
+                    .as_str()
+                    .is_some_and(|s| !s.is_empty())
+            );
+        }
     }
 }
 #[test]

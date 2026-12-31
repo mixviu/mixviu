@@ -803,7 +803,7 @@ impl Link {
                 ui.spacing().interact_size.y,
             )
         };
-        let font = egui::FontId::proportional(chrome.metrics.title_size);
+        let font = egui::FontId::proportional(chrome.style.text_title as f32 * chrome.text_scale);
         let galley = ui
             .painter()
             .layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);

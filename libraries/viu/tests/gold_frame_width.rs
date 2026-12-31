@@ -267,11 +267,8 @@ fn narrow_captions_respond_to_clicks() {
 }
 
 #[test]
-fn wide_frames_keep_the_main_rectangles() {
-    // Recorded at 1286056c2 with the Studio house style and text scale 1. The
-    // menu button drew to 74 there too, but its group ended at 72, so the
-    // title began under the button's last two points. Beside a menu button it
-    // now starts two points later, or one when it is centred in the gap.
+fn wide_frames_keep_the_plasma_rectangles() {
+    // 32 px controls, 6 px gaps, the original 38 px title band and 46 px captions.
     // Zero and two icons have the same group allocations in these cases.
     let ctx = context(1.0);
     for menu in [false, true] {
@@ -281,26 +278,29 @@ fn wide_frames_keep_the_main_rectangles() {
             let sparse = count < 5;
             for width in [480, 600, 640, 800] {
                 draw(&ctx, &mut view, &mut frame, width, vec![]).drop_without_applying_deltas();
-                let (title, drawn_title) = match (width, menu, sparse) {
-                    (480, _, true) => ([74.0, 206.0], [74.0, 206.0]),
-                    (480, _, false) => ([74.0, 168.0], [74.0, 168.0]),
-                    (600, _, true) => ([130.609_38, 269.390_63], [130.625, 269.406_25]),
-                    (600, _, false) => ([111.609_375, 250.390_63], [111.625, 250.406_25]),
-                    (640, true, true) => ([302.343_75, 366.0], [302.343_75, 366.0]),
-                    (640, true, false) => ([302.343_75, 328.0], [302.343_75, 328.0]),
-                    (640, false, true) => ([135.609_38, 274.390_63], [135.625, 274.406_25]),
-                    (640, false, false) => ([116.609_375, 255.390_63], [116.625, 255.406_25]),
-                    (800, _, _) => ([330.609_38, 469.390_63], [330.625, 469.406_25]),
-                    _ => unreachable!(),
-                };
                 let menu_right = match (width, menu) {
-                    (480 | 600, _) => 74.0,
+                    (480 | 600, _) => 44.0 + 32.0,
                     (_, true) => 302.343_75,
                     (_, false) => 44.0,
                 };
                 let right = width as f32;
                 let caption_left = right - 138.0;
-                let toolbar_left = caption_left - if sparse { 136.0 } else { 174.0 };
+                let toolbar_left =
+                    caption_left - if sparse { 4.0 * 38.0 } else { 5.0 * 38.0 + 4.0 };
+                // The same title and typeface as before. Use the full window
+                // centre when it fits, otherwise centre in the remaining slot.
+                let natural = 138.781_25;
+                let room = toolbar_left - menu_right;
+                let centre = if (right + natural) * 0.5 <= toolbar_left
+                    && (right - natural) * 0.5 >= menu_right
+                {
+                    right * 0.5
+                } else {
+                    (toolbar_left + menu_right) * 0.5
+                };
+                let half = room.min(natural) * 0.5;
+                let title = [centre - half, centre + half];
+                let drawn_title = title.map(|x| (x / ROUNDING_STEP).round() * ROUNDING_STEP);
                 let row = |[left, right]: [f32; 2]| {
                     // The whole bar: no rule takes a point off its height.
                     Rect::from_min_max(pos2(left, 0.0), pos2(right, 38.0))
@@ -332,8 +332,8 @@ fn wide_frames_keep_the_main_rectangles() {
                 let expected_icons: Vec<_> = (0..count)
                     .rev()
                     .map(|n| {
-                        let right = caption_left - 4.0 - 34.0 * n as f32;
-                        Rect::from_min_max(pos2(right - 28.0, 5.0), pos2(right, 33.0))
+                        let right = caption_left - 4.0 - 38.0 * n as f32;
+                        Rect::from_min_max(pos2(right - 32.0, 3.0), pos2(right, 35.0))
                     })
                     .collect();
                 assert_eq!(icons, expected_icons);

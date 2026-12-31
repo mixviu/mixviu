@@ -271,8 +271,8 @@ fn build(f: &str) -> Option<Vec<Port>> {
     static LIST: [Port; 16] = [
         p("rows", "list", true, None),
         p("row", "string", true, None),
-        // Preserve absence so a binding can switch between fitted and fixed rows.
-        // Only the fixed renderer supplies the default from its active design.
+        // Layout supplies the fixed-row default. Fitted rows need to know
+        // whether the author supplied a minimum, including after model patches.
         pn("row_height", false, None),
         p("row_fit", "bool", false, None),
         pnd("gap", "0", None),

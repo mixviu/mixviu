@@ -35,6 +35,7 @@
             "text_small": 12,
             "text_label": 13,
             "text_title": 14,
+            "text_window_title": 15.254,
             "text_subheading": 16,
             "text_heading": 18,
             "text_display": 24,

@@ -493,7 +493,9 @@ impl<'a> Builder<'a> {
                     .map(|v| v.clamp(0.1, 4096.))
                     .unwrap_or_else(|| style.line(size))
             }
-            "image" => number(node, "h").unwrap_or(16.0),
+            "image" => number(node, "h").unwrap_or_else(|| {
+                toolkit::chrome::Chrome::of(self.measure.0).style.icon_small as f32
+            }),
             "row" => {
                 children(node)
                     .filter_map(|id| self.intrinsic_height(nodes, id, depth + 1))

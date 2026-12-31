@@ -154,13 +154,17 @@ fn choices_that_fit_keep_their_geometry() {
                     .rect(),
             )
         }));
+        // The 70% body starts at y=102. Path and navigation each
+        // take 32 + 4, followed by a 30 px list row. The 32 px footer
+        // starts one region gap (12) below the 490 px body.
         let mut expected = vec![
-            [135.0, 165.0, 765.0, 189.0],
-            [681.0, 605.0, 765.0, 635.0],
-            [591.0, 605.0, 675.0, 635.0],
+            [135.0, 174.0, 765.0, 204.0],
+            [681.0, 604.0, 765.0, 636.0],
+            [591.0, 604.0, 675.0, 636.0],
         ];
         if choices == 2 {
-            expected.extend([[193.8, 525.0, 313.8, 549.0], [191.1, 553.0, 311.1, 577.0]]);
+            // Reserve 1.5 controls per choice, then the 4 px list gap.
+            expected.extend([[193.8, 500.0, 313.8, 524.0], [191.1, 528.0, 311.1, 552.0]]);
         }
         assert_eq!(actual, expected, "{choices} choices");
     }

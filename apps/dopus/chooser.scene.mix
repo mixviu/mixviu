@@ -5,7 +5,7 @@ citizen: files
 ---
 ```mix
 {
- root:{widget:"dock",children:["form","controls-pane","places-pane","location-row","files"],placements:"= {form:{edge:\"top\",size:0},\"controls-pane\":{edge:\"bottom\",size:\"content\",measure:true,separator:false,max_fraction:0.4},\"location-row\":{edge:\"top\",size:\"content\"},\"places-pane\":{edge:\"left\",size:170,panel:true,max_fraction:0.35},files:{edge:\"fill\"}}"},
+ root:{widget:"dock",children:["form","controls-pane","places-pane","location-row","files"],placements:"= {form:{edge:\"top\",size:0},\"controls-pane\":{edge:\"bottom\",size:\"content\",measure:true,separator:false,max_fraction:0.48},\"location-row\":{edge:\"top\",size:\"content\"},\"places-pane\":{edge:\"left\",size:170,panel:true,max_fraction:0.35},files:{edge:\"fill\"}}"},
  form:{widget:"control",on_intent:"chooser.intent",definition:{id:"form",kind:"dialog-form",label:"",initial:{open:false,title:"",body:"",field:null,choices:[]},properties:{style:"gold"}}},
  "controls-pane":{enabled:"= $model.values.form.open != true",widget:"column",children:["name-row","controls-scroll"],gap:"design.space_sm",padding_x:"design.space_roomy",padding_top:"design.space_md",padding_bottom:"design.space_md"},
  "controls-scroll":{widget:"column",hidden:"= $model.option_rows == 0",children:["options-row"],scroll:true},

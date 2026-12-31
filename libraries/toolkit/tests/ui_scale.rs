@@ -36,8 +36,8 @@ fn larger_text_scales_roles_buttons_and_content_without_spacing() {
         }
         assert_eq!(scaled.spacing, normal.spacing);
         close(
-            Chrome::for_theme(&larger).style.text_title as f32,
-            Chrome::for_theme(&base).style.text_title as f32 * 1.5,
+            Chrome::for_theme(&larger).metrics.title_size,
+            Chrome::for_theme(&base).metrics.title_size * 1.5,
         );
     }
     let ctx = Context::default();

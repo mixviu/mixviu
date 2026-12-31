@@ -239,89 +239,218 @@ pub const KINDS: &[&str] = &[
     "settings-browser",
 ];
 
-/// Declared `design.*` length keys for one control kind. Only these explicit
-/// geometry keys are resolved in `definition.properties` and
-/// `definition.initial`; application text such as labels, paths and mail
-/// subjects is never touched.
-#[derive(Clone, Copy, Debug)]
-pub struct ControlLengthKeys {
-    pub properties: &'static [&'static str],
-    pub initial: &'static [&'static str],
+/// The geometry paths a control accepts. An array or object is traversed
+/// only where its shape is declared, keeping other model data opaque.
+pub(crate) enum LengthPath {
+    Keys(&'static [&'static str]),
+    Whole(&'static str),
+    Field(&'static str, &'static [Self]),
+    Items(&'static [Self]),
+    When(&'static str, &'static [&'static str], &'static [Self]),
+    WhenString(&'static str, &'static [Self]),
+    Definition,
+    Nested(fn() -> &'static [Self]),
 }
 
-pub fn length_keys(kind: &str) -> ControlLengthKeys {
-    match kind {
-        "label" => ControlLengthKeys {
-            properties: &["size"],
-            initial: &[],
-        },
-        "button" => ControlLengthKeys {
-            properties: &["width", "icon_size"],
-            initial: &[],
-        },
-        "field" | "multiline" => ControlLengthKeys {
-            properties: &["width"],
-            initial: &[],
-        },
-        "editor" => ControlLengthKeys {
-            properties: &["width", "font_size", "padding", "padding_bottom"],
-            initial: &[],
-        },
-        "markdown" => ControlLengthKeys {
-            properties: &["font_size", "padding", "padding_bottom"],
-            initial: &[],
-        },
-        "combo" => ControlLengthKeys {
-            properties: &["width"],
-            initial: &[],
-        },
-        "mark" => ControlLengthKeys {
-            properties: &["size"],
-            initial: &[],
-        },
-        "icon" => ControlLengthKeys {
-            properties: &[],
-            initial: &["size"],
-        },
-        "widget-row" => ControlLengthKeys {
-            properties: &["scroll_below", "scroll_width"],
-            initial: &[],
-        },
-        "tree-table" => ControlLengthKeys {
-            properties: &[
-                "height",
-                "row_height",
-                "name_min",
-                "row_padding",
-                "compact_below_height",
-                "reserve_bottom_padding",
+const TABLE_COLUMNS: &[LengthPath] = &[LengthPath::Field(
+    "columns",
+    &[LengthPath::Items(&[LengthPath::Keys(&[
+        "width",
+        "min_width",
+    ])])],
+)];
+
+fn dashboard_blocks() -> &'static [LengthPath] {
+    use LengthPath::*;
+    &[Items(&[
+        Keys(&["height", "size"]),
+        When("kind", &["chart"], &[Field("chart", &[Keys(&["height"])])]),
+        When(
+            "kind",
+            &["table"],
+            &[Keys(&["row_padding"]), Field("table", TABLE_COLUMNS)],
+        ),
+        When(
+            "kind",
+            &["columns"],
+            &[Field("blocks", &[Nested(dashboard_blocks)])],
+        ),
+        When(
+            "kind",
+            &["figures", "sparklines", "meters", "chips"],
+            &[Field("items", &[Items(&[Keys(&["width"])])])],
+        ),
+    ])]
+}
+
+fn composition_nodes() -> &'static [LengthPath] {
+    use LengthPath::*;
+    &[Items(&[
+        When("kind", &["scroll"], &[Keys(&["max_height"])]),
+        When("kind", &["space"], &[Keys(&["height", "bottom"])]),
+        When(
+            "kind",
+            &["plot"],
+            &[
+                Keys(&["height", "height_available_minus"]),
+                Field(
+                    "series",
+                    &[Items(&[When("kind", &["points"], &[Keys(&["radius"])])])],
+                ),
             ],
-            initial: &[],
-        },
-        "block-list" => ControlLengthKeys {
-            properties: &["space_before", "max_height", "reserve_height"],
-            initial: &[],
-        },
-        "dashboard" => ControlLengthKeys {
-            properties: &[],
-            initial: &["sidebar_width", "compact_width"],
-        },
-        "time-series" => ControlLengthKeys {
-            properties: &[],
-            initial: &["height"],
-        },
-        "dialog-form" => ControlLengthKeys {
-            properties: &[],
-            initial: &["width"],
-        },
-        "terminal" => ControlLengthKeys {
-            properties: &["font_size", "padding", "border_width"],
-            initial: &[],
-        },
-        _ => ControlLengthKeys {
-            properties: &[],
-            initial: &[],
-        },
+        ),
+        When(
+            "kind",
+            &["columns"],
+            &[Field("columns", &[Items(&[Nested(composition_nodes)])])],
+        ),
+        Field("children", &[Nested(composition_nodes)]),
+    ])]
+}
+
+const SETTINGS_ROW: &[LengthPath] = {
+    use LengthPath::*;
+    &[
+        Keys(&["space_after"]),
+        When("kind", &["scene-fragment"], &[Keys(&["height"])]),
+        When(
+            "kind",
+            &["choice"],
+            &[When(
+                "presentation",
+                &["colour-grid"],
+                &[Field(
+                    "grid",
+                    &[
+                        Field("chip", &[Keys(&["height", "width"])]),
+                        Field("name", &[Keys(&["size"])]),
+                        Field(
+                            "item",
+                            &[Keys(&["height", "padding", "radius", "outline_width"])],
+                        ),
+                        Field("layout", &[Keys(&["gap"])]),
+                        Field("column", &[Keys(&["gap"])]),
+                    ],
+                )],
+            )],
+        ),
+    ]
+};
+
+fn settings_row() -> &'static [LengthPath] {
+    SETTINGS_ROW
+}
+
+const SETTINGS_SECTIONS: &[LengthPath] = {
+    use LengthPath::*;
+    &[Field(
+        "sections",
+        &[Items(&[Field(
+            "rows",
+            &[Items(&[
+                Nested(settings_row),
+                Field("detail_rows", &[Items(SETTINGS_ROW)]),
+            ])],
+        )])],
+    )]
+};
+
+fn settings_sections() -> &'static [LengthPath] {
+    SETTINGS_SECTIONS
+}
+
+pub(crate) fn length_paths(kind: &str) -> &'static [LengthPath] {
+    use LengthPath::*;
+    match kind {
+        "label" | "mark" => &[Field("properties", &[Keys(&["size"])])],
+        "button" => &[Field("properties", &[Keys(&["width", "icon_size"])])],
+        "field" | "multiline" | "combo" => &[Field("properties", &[Keys(&["width"])])],
+        "editor" => &[Field(
+            "properties",
+            &[Keys(&["width", "font_size", "padding", "padding_bottom"])],
+        )],
+        "markdown" => &[Field(
+            "properties",
+            &[Keys(&["font_size", "padding", "padding_bottom"])],
+        )],
+        "icon" => &[Field("initial", &[Whole("size")])],
+        "widget-row" => &[
+            Field("properties", &[Keys(&["scroll_below", "scroll_width"])]),
+            Field(
+                "initial",
+                &[
+                    Field("left", &[Items(&[Definition])]),
+                    Field("right", &[Items(&[Definition])]),
+                ],
+            ),
+        ],
+        "tree-table" => &[
+            Field("initial", TABLE_COLUMNS),
+            Field(
+                "properties",
+                &[Keys(&[
+                    "height",
+                    "row_height",
+                    "name_min",
+                    "row_padding",
+                    "compact_below_height",
+                    "reserve_bottom_padding",
+                ])],
+            ),
+        ],
+        "block-list" => &[
+            Field(
+                "properties",
+                &[Keys(&["space_before", "max_height", "reserve_height"])],
+            ),
+            Field(
+                "initial",
+                &[Items(&[
+                    Keys(&["space"]),
+                    When("kind", &["collapse"], &[Keys(&["body_max_width"])]),
+                ])],
+            ),
+        ],
+        "cell-grid" => &[Field(
+            "initial",
+            &[Items(&[Items(&[WhenString(
+                "collapse",
+                &[Keys(&["max_width"])],
+            )])])],
+        )],
+        "canvas" => &[Field(
+            "properties",
+            &[Field(
+                "shapes",
+                &[Items(&[When("kind", &["circle"], &[Keys(&["radius"])])])],
+            )],
+        )],
+        "dashboard" => &[Field(
+            "initial",
+            &[
+                Keys(&["sidebar_width", "compact_width"]),
+                Field("blocks", &[Nested(dashboard_blocks)]),
+            ],
+        )],
+        "composition" => &[Field(
+            "initial",
+            &[Field("nodes", &[Nested(composition_nodes)])],
+        )],
+        "settings-browser" => &[Field(
+            "initial",
+            &[
+                Nested(settings_sections),
+                Field("drawer", SETTINGS_SECTIONS),
+                Field("search_groups", &[Items(SETTINGS_SECTIONS)]),
+            ],
+        )],
+        "time-series" => &[Field("initial", &[Keys(&["height"])])],
+        "dialog-form" => &[Field("initial", &[Keys(&["width"])])],
+        "terminal" => &[Field(
+            "properties",
+            &[Keys(&["font_size", "padding", "border_width"])],
+        )],
+        _ => &[],
     }
 }
 
@@ -1731,8 +1860,10 @@ pub struct Widgets {
     pub(crate) table_rows: Option<crate::widget_rects::TableRows>,
     dialogs: crate::dialog_form::Dialogs,
     edits: BTreeMap<String, TextEdits>,
-    focused_edit: Option<(String, Id)>,
     text_contexts: BTreeMap<String, String>,
+    focused_text: Option<(String, Id)>,
+    remount_text_focus: Option<(String, Id)>,
+    remounted_text_focus: bool,
     native_menu: crate::native_menu::NativeMenu,
     gold_menus: bool,
     pub geometry: BTreeMap<String, Rect>,
@@ -1755,6 +1886,29 @@ pub struct Widgets {
     videos: crate::video::play::Videos,
 }
 impl Widgets {
+    pub(crate) fn remount_text_from(
+        &mut self,
+        previous: &mut Self,
+        matches: impl Fn(&str) -> bool,
+        preserve_focus: bool,
+    ) {
+        self.edits = std::mem::take(&mut previous.edits);
+        self.edits.retain(|id, _| matches(id));
+        self.text_contexts = std::mem::take(&mut previous.text_contexts);
+        self.text_contexts.retain(|id, _| matches(id));
+        if preserve_focus {
+            self.remount_text_focus = previous
+                .remount_text_focus
+                .take()
+                .or_else(|| previous.focused_text.take())
+                .filter(|(id, _)| matches(id));
+        }
+    }
+
+    pub(crate) fn take_remounted_text_focus(&mut self) -> bool {
+        std::mem::take(&mut self.remounted_text_focus)
+    }
+
     pub fn set_terminals(&mut self, terminals: crate::terminal::sessions::Sessions) {
         self.terminals = terminals;
     }
@@ -1772,33 +1926,6 @@ impl Widgets {
     }
     pub fn set_documents(&mut self, documents: crate::documents::Documents) {
         self.documents = documents;
-    }
-    pub(crate) fn inherit_edit(
-        &mut self,
-        previous: &mut Self,
-        id: &str,
-        ctx: &egui::Context,
-        keep_focus: bool,
-    ) -> bool {
-        if let Some(edits) = previous.edits.remove(id) {
-            self.edits.insert(id.into(), edits);
-        }
-        if let Some(context) = previous.text_contexts.remove(id) {
-            self.text_contexts.insert(id.into(), context);
-        }
-        if keep_focus
-            && let Some((key, edit)) = &previous.focused_edit
-            && key == id
-            && ctx.memory(|memory| memory.has_focus(*edit))
-        {
-            self.focus = Some(id.into());
-            // Keep the direction too. The cursor is the second endpoint.
-            self.focus_selection = egui::TextEdit::load_state(ctx, *edit)
-                .and_then(|s| s.cursor.char_range())
-                .map(|range| [range.secondary.index.0, range.primary.index.0]);
-            return true;
-        }
-        false
     }
     pub fn request_focus(&mut self, id: &str, selection: Option<[usize; 2]>) -> Result<(), String> {
         if selection.is_some_and(|[start, end]| start > end || end > 1_048_576) {
@@ -1834,6 +1961,8 @@ impl Widgets {
         self.videos.begin_frame();
         self.geometry.clear();
         self.text_input_active = false;
+        self.focused_text = None;
+        self.remounted_text_focus = false;
         self.focus_error = None;
         self.images.begin();
         if let Some(images) = &mut self.canvases {
@@ -1911,6 +2040,7 @@ impl Widgets {
     /// Call once after drawing an application frame (including individual
     /// `widget` calls). A disappeared target must not latch future replies.
     pub fn finish_frame(&mut self) -> Result<(), String> {
+        self.remount_text_focus = None;
         let dialog_open = self.dialogs.finish_frame(&self.document_focus);
         self.text_input_active |= self.document_focus.finish_frame(dialog_open);
         self.compositions
@@ -1960,7 +2090,6 @@ impl Widgets {
             self.focus = None;
         }
         if response.has_focus() {
-            self.focused_edit = Some((id.to_owned(), response.id));
             ui.ctx()
                 .data_mut(|d| d.insert_temp(focus_key(), id.to_owned()));
         }
@@ -2675,6 +2804,20 @@ impl Widgets {
                 let submit_chord =
                     widget.kind == "editor" && widget.properties["submit_chord"] == "Shift+Enter";
                 let edit_id = ui.make_persistent_id(egui::IdSalt::new(id));
+                if !sizing
+                    && interactive
+                    && self
+                        .remount_text_focus
+                        .as_ref()
+                        .is_some_and(|(target, _)| target == id)
+                    && let Some((_, old_id)) = self.remount_text_focus.take()
+                {
+                    if let Some(state) = egui::TextEdit::load_state(ui.ctx(), old_id) {
+                        state.store(ui.ctx(), edit_id);
+                    }
+                    ui.memory_mut(|memory| memory.request_focus(edit_id));
+                    self.remounted_text_focus = true;
+                }
                 if !sizing
                     && let Some(submit) = refused
                     && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), edit_id)
@@ -3549,6 +3692,12 @@ impl Widgets {
             _ => ui.colored_label(Color32::RED, "Unsupported widget"),
         };
         self.remember(ui, id, &response);
+        if !ui.is_sizing_pass()
+            && matches!(widget.kind.as_str(), "field" | "multiline" | "editor")
+            && ui.memory(|memory| memory.has_focus(response.id))
+        {
+            self.focused_text = Some((id.clone(), response.id));
+        }
         if let Some(value) = changed {
             events.push(Intent::set(id, value));
         }

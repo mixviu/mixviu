@@ -152,21 +152,21 @@ fn shell_button_default_geometry() {
                 hash.update(t.pos.y.to_le_bytes());
             }
         }
-        // All placed edges and painted text origins on 0d34a36f0, in draw order.
+        // All placed edges and painted text origins in draw order at comfortable density.
         let expected = match name {
-            // Both cards are inset by the collection padding, 10 instead of 6.
-            "toast" => "ee9d3de26b637a6f7f53bcf6b5b1297458e8d20875717030ea7b85d3e096541a",
-            "notes" => "9e7a1a578f1c283e3016e025a3bb5977e5feab21f4d4b33c4b2754892d4e9eb0",
-            "volume" => "9226836fdf6b1918bef3751201fa24c31abc2271d46d786b8fe192dd487a9cce",
-            "calendar" => "8c29582f932fcb8331b21a3a894eba4f36706c8fabd4e267cd1fe7430f038d08",
+            // The toast and Notes cards share the 8 px inset.
+            "toast" => "fca87997b9dfcef257948d262e5b6f537a1c1309f52b2a0fcf0365f674e9d0b8",
+            "notes" => "0fe45e1ee602029e2fc70dae52aa6fbe9159fdd690a5cb77879c85f324ba77ae",
+            "volume" => "a2282b6e56c203cf4a4f0ae39f79917b43acaf0a189e79731ec893b294c6ffd7",
+            "calendar" => "285c2db0fb4a65640e9c07053694a0d424570aaffb1d5686df300df42c1ae778",
             "workspace-rename" => {
-                "a863f0c9b03653e32bdb7df8493fe7363e46a9b44730c0d41b2042d4d450f4d9"
+                "cf2ca3ce1407b63399139e95e10999c6cc96da7d158c6a74ca77e7141230a0e7"
             }
             // Network's empty message now uses the wrapped-text layout.
-            "network" => "2617d7ceab3af3f4d89329c92a344630c1aef9f7fbcbb6bafc1436499ab5276f",
-            "editor" => "b94acb040c983ad50a0d718abe635046a7904910ec8fdad47fc62fcaeeb5ef9d",
-            "installed" => "bb3b0ec4a499edabf5f01dc4819c77553572c7738a6bc9fe7fdfb7023d517da4",
-            "fork" => "6222a27e46dc52396324e7ac62c87f91ed678e3deba03f9b63d6687555094568",
+            "network" => "52169a22cf1df68b21789abc09ed76502454f91199b9f10b13bd8f572c1e8525",
+            "editor" => "d86e84557bb822568350a78360764939ee56b4479dbe1f8307571f7829ad166c",
+            "installed" => "45e67ce1bb8133369fe40b684124730b3578447b56fd8b61f90079ecb7a13f59",
+            "fork" => "4eabcf10dab2a841e376d8707f890b6d4b79056edea2110db9f045668b9bf70a",
             _ => unreachable!(),
         };
         let hash = format!("{:x}", hash.finalize());
