@@ -114,7 +114,6 @@ fn record_start($s,$r,$hold)
 end
 fn record_stop($s)
   if not $registry.can_stop($s) then raise("NO_RECORDING","There is no active recording to stop") end
-  $s.record_unsure=$s.record_phase=="checking"
   $s.record_phase="stopping";$s.status="Stopping recording…"
   return work($s,{op:"record-stop",take:$s.take},false)
 end
