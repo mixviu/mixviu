@@ -6375,7 +6375,7 @@ pub(crate) const FOREIGN_FUNCTION_SYNONYMS: &[(&str, &str, &str)] = &[
     (
         "append",
         "push",
-        " (it changes the list in place and returns nil)",
+        " (it adds one value in place and returns nil; concat(a, b) joins two lists)",
     ),
 ];
 
@@ -8472,7 +8472,8 @@ mod instructional_error_tests {
 
     #[test]
     fn a_guess_gets_the_form_for_the_job_not_the_nearest_spelling() {
-        // Each of these had a wrong answer from the edit distance, or none.
+        // Each of these had a wrong answer from the edit distance, none, or
+        // the right name without its remark.
         for (name, answer) in [
             // The remark counts too, where the form works in another way.
             ("append", "in place and returns nil"),
