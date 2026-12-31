@@ -23,12 +23,20 @@ end
 
 fn expected_controls($scene)
   if $scene == "notes" then
-    return {n_dismiss: fn($node) = $shared.dismiss_button($node.label, $node.on_click)}
+    return {
+      nh_t: fn($node) = $shared.heading($node),
+      n_dismiss: fn($node) = $shared.dismiss_button($node.label, $node.on_click)
+    }
   end
   if $scene == "toast" then
     return {t_close: fn($node) = $shared.dismiss_button($node.label, $node.on_click)}
   end
+  if $scene == "network" then return {nh_t: fn($node) = $shared.heading($node)} end
+  if $scene == "launcher" then return {head_t: fn($node) = $shared.heading($node)} end
   $controls = {}
+  if $scene == "settings" then
+    $controls.title = fn($node) = $shared.heading($node)
+  end
   for $edge in ["top", "bottom", "left", "right"]
     for $step in ["minus", "plus"]
       $controls["size_" .. $edge .. "_" .. $step] = fn($node) = $shared.edge_step_button($node, false)
@@ -48,7 +56,7 @@ if ends_with(script_path() ?? "", "/scene-controls-generate.mix") then
     raise("SCENE_CONTROLS", "Usage: mix tools/scene-controls-generate.mix [--check]")
   end
   $root = dirname(dirname(realpath(script_path())))
-  for $scene in ["notes", "toast", "editor", "settings"]
+  for $scene in ["notes", "toast", "editor", "settings", "network", "launcher"]
     $path = path_join($root, "share/scenes/" .. $scene .. "/scene.mix")
     $source = read_file($path)
     $updated = refresh_controls($source, expected_controls($scene))

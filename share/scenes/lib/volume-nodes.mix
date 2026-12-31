@@ -1,9 +1,10 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Canonical nodes, shared by both hosts.
+$controls = require("scene-controls.mix")
 return {
 root: {"background":"panel.background","enter":"menu","exit":"menu","children":["vh","v_status","v_note","v_out","v_outs","v_in","v_ins","v_apps","v_streams","v_stream"],"fill":true,"gap":"design.space_md","padding":"design.panel_card_inset","scroll":true,"widget":"column"},
 vh: {"shrink":0,"align":"center","children":["vh_t","vh_fill"],"gap":"design.space_md","widget":"row"},
-vh_t: {"bold":true,"color":"panel.foreground","size":"design.text_heading","text":"= $model.title","widget":"text"},
+vh_t: $controls.heading({color:"panel.foreground",text:"= $model.title"}),
 vh_fill: {"grow":1,"widget":"spacer"},
 v_status: {"shrink":0,"color":"panel.muted","elide":true,"size":"design.text_label","text":"= $model.status","widget":"text"},
 v_note: {"shrink":0,"color":"panel.foreground","hidden":"= not $model.has_note","size":"design.text_small","text":"= $model.note","widget":"text"},

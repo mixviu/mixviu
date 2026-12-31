@@ -1,5 +1,9 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Static scene records for the shared dismiss and edge-setting controls.
+-- Static scene records for panel headings, dismiss and edge-setting controls.
+fn heading($node)
+  return merge($node, {widget: "text", bold: true, size: "design.text_heading"})
+end
+
 fn dismiss_button($label, $action)
   return {
     widget: "button", label: $label, on_click: $action, icon: "x",
