@@ -1645,9 +1645,6 @@ async fn an_app_action_from_another_machine_is_refused() {
         let mut action = command("comp.window.action", id);
         action.args = json!({"id": 7, "generation": 3, "command": "file.close"});
         action.body = action.args.to_string();
-        action
-            .headers
-            .insert("broker_connection".into(), "connection-a".into());
         if let Some(origin) = origin {
             action.headers.insert("broker_origin".into(), origin.into());
         }
@@ -1668,7 +1665,6 @@ async fn an_app_action_from_another_machine_is_refused() {
         panic!("an action");
     };
     assert_eq!(asked_by.sender, "test-caller");
-    assert_eq!(asked_by.connection.as_deref(), Some("connection-a"));
     assert!(source.try_recv().is_err(), "the other two stop here");
     for id in ["2", "3"] {
         let refused = tokio::time::timeout(Duration::from_secs(3), replies.recv())

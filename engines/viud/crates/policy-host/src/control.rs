@@ -224,21 +224,13 @@ fn named_window(op: &WindowOp) -> Option<u64> {
 }
 
 /// The program an app action is for, or `None` for the person at the desk.
-/// Only the shell that reports the panels passes a person's menu click on, and
-/// only it may name somebody else. Any other caller is itself.
+/// Only the shell passes a person's menu click on, and only it may name somebody
+/// else. Any other caller is itself.
 fn action_caller(
-    lp: &Loop,
     asked_by: &comp_model::request::ActionSender,
     from_menu: bool,
 ) -> Option<String> {
-    let shell = from_menu
-        && asked_by.connection.is_some()
-        && lp.inner.comp.panels.holders.values().any(|panel| {
-            !panel.stalled
-                && panel.reporter.as_ref() == Some(&asked_by.sender)
-                && panel.reporter_connection == asked_by.connection
-        });
-    if shell {
+    if from_menu && asked_by.sender == comp_model::request::SHELL_SERVICE {
         asked_by.driver.clone()
     } else {
         Some(format!("local:{}", asked_by.sender))
@@ -612,7 +604,7 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
             menu_serial: Some(serial),
             asked_by,
         } => {
-            let caller = action_caller(lp, asked_by, true);
+            let caller = action_caller(asked_by, true);
             Some(if world::comp::placement_menu::pick_app(
                 lp,
                 SurfaceId(*id),
@@ -644,7 +636,7 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
                 if decor::window::execute_action(
                     &window,
                     command,
-                    action_caller(lp, asked_by, false).as_deref(),
+                    action_caller(asked_by, false).as_deref(),
                 ) =>
             {
                 ControlReply::Body(

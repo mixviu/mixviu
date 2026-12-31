@@ -56,15 +56,17 @@ pub enum StatsTarget {
     },
 }
 
+/// The shell host's Bus name. The broker gives a name to one connection only.
+pub const SHELL_SERVICE: &str = "shell";
+
 /// Who asked for an app action. The person's own click in the shell's menu has
 /// a `sender` and no `driver`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ActionSender {
     /// The program that drove the shell's menu, as the shell names it.
     pub driver: Option<String>,
-    /// The Bus name and connection of the caller, from the broker's stamps.
+    /// The caller's Bus name, from the broker's stamp.
     pub sender: String,
-    pub connection: Option<String>,
 }
 
 /// A window-addressed command. `{id, generation}` is always required when a

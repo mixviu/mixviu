@@ -1839,8 +1839,6 @@ fn dispatch_incoming(
                     }
                     if let WindowOp::Action { asked_by, .. } = &mut op {
                         asked_by.sender.clone_from(&command.from);
-                        asked_by.connection =
-                            command.header("broker_connection").map(str::to_owned);
                     }
                     ingress.request_window(op)
                 }

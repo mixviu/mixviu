@@ -49,7 +49,7 @@ fn app_pick_revalidates_the_live_window_and_popup() {
         "keyboard",
         "driven",
         "other program",
-        "old connection",
+        "panel reporter",
         "serial",
         "generation",
         "live generation",
@@ -138,38 +138,35 @@ fn app_pick_revalidates_the_live_window_and_popup() {
             }
             _ => {}
         }
-        let args =
+        let mut args =
             json!({"id":id.0,"generation":generation,"menu_serial":serial,"command":"file.open"});
-        let mut args = args;
-        if matches!(case, "driven" | "other program") {
+        if matches!(case, "driven" | "other program" | "panel reporter") {
             args["driver"] = json!("local:agent");
         }
         let WindowCommand::Op(mut op) = parse_window_command("comp.window.action", &args).unwrap()
         else {
             panic!("window action must parse");
         };
-        // The shell reports a panel. Its undriven pick is the person's click.
-        let mut panel = world::comp::panels::Holders::new("viu-panel-top".into(), None);
-        panel.reporter = Some("shell".into());
-        panel.reporter_connection = Some("connection-a".into());
-        lp.inner
-            .comp
-            .panels
-            .holders
-            .insert(("example-output".into(), "top".into()), panel);
+        // Reporting a panel does not make a program the shell.
+        if case == "panel reporter" {
+            let mut panel = world::comp::panels::Holders::new("example-panel".into(), None);
+            panel.reporter = Some("example".into());
+            panel.reporter_connection = Some("connection-a".into());
+            lp.inner
+                .comp
+                .panels
+                .holders
+                .insert(("example-output".into(), "top".into()), panel);
+        }
         let WindowOp::Action { asked_by, .. } = &mut op else {
             panic!("window action must parse");
         };
-        asked_by.sender = if case == "other program" {
+        // The shell's undriven pick is the person's click, with or without a panel.
+        asked_by.sender = if matches!(case, "other program" | "panel reporter") {
             "example".into()
         } else {
             "shell".into()
         };
-        asked_by.connection = Some(if case == "old connection" {
-            "connection-b".into()
-        } else {
-            "connection-a".into()
-        });
         let (rc, body) = policy_host::control::window(&mut lp, &op)
             .unwrap()
             .into_wire();
@@ -178,8 +175,7 @@ fn app_pick_revalidates_the_live_window_and_popup() {
             "current" | "keyboard" => Some(Value::Null),
             "driven" => Some(json!("local:agent")),
             // Neither can speak for the person, nor name somebody else.
-            "other program" => Some(json!("local:example")),
-            "old connection" => Some(json!("local:shell")),
+            "other program" | "panel reporter" => Some(json!("local:example")),
             _ => None,
         };
         if let Some(caller) = caller {
