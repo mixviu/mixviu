@@ -4941,14 +4941,14 @@ item: {widget: "row", height: 10, children: []}
     let tree = &live.program.authored.tree;
     let bindings = scene::bindings::BindingSet::from_resolved(tree);
     let edited = scene::bindings::reevaluate(tree, &bindings, "model.fit", &json!(true)).unwrap();
-    live.program.authored = Arc::new(Content {
+    let next = Arc::new(Content {
         lists: crate::templates::validate_templates(&edited.tree).unwrap(),
         tree: edited.tree,
         revision: 2,
         frame: None,
         dialog: false,
     });
-    live.program.resolve_lengths();
+    assert!(live.program.refresh(Some(next), None));
     live.tick();
     let loaded = runtime(&source.replace("\"fit\":false", "\"fit\":true"), (240, 200));
     assert_eq!(row_of(&loaded, "list", "first").height(), 10.0);
