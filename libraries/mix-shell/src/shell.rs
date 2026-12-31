@@ -183,7 +183,16 @@ pub fn classify_input_fns(
     if SHELL_BUILTINS.contains(&first_word) {
         match exec::parse_command_list(work, &exec::NoVars) {
             Ok(_) => return InputKind::ExternalCommand(work.to_string()),
-            Err(_) => return try_parse_mix(work),
+            Err(_) => {
+                let parsed = try_parse_mix(work);
+                // Not Mix either: a heredoc after a builtin says so itself.
+                if matches!(parsed, InputKind::ParseError(_))
+                    && let Err(refusal) = exec::refuse_bash_heredoc(work)
+                {
+                    return InputKind::ParseError(refusal);
+                }
+                return parsed;
+            }
         }
     }
 

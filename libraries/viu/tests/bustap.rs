@@ -94,8 +94,9 @@ fn snapshot_stats(runtime: &mut Runtime, rx: &mpsc::Receiver<()>) -> Value {
 fn clock(runtime: &mut Runtime, rx: &mpsc::Receiver<()>, now: u64) {
     event(runtime, rx, "test.clock", json!({"now":now}));
 }
-fn observation(runtime: &mut Runtime, rx: &mpsc::Receiver<()>, id: &str, seq: u64, drops: u64) {
-    runtime.notify_with_headers("noded.observe.event".into(), json!({"seq":seq,"ts":"2026-11-15T01:02:03.000Z","message_type":"request","from":null,"to":"example","command":"example.ping","size":42,"direction":"local","outcome":"rejected","rc":10,"dropped_count":drops}), [("subscription_id".into(),id.into())].into()).unwrap();
+// Loss is a hole in `seq`. The count noded sends beside it must not matter.
+fn observation(runtime: &mut Runtime, rx: &mpsc::Receiver<()>, id: &str, seq: u64) {
+    runtime.notify_with_headers("noded.observe.event".into(), json!({"seq":seq,"ts":"2026-11-15T01:02:03.000Z","message_type":"request","from":null,"to":"example","command":"example.ping","size":42,"direction":"local","outcome":"rejected","rc":10,"dropped_count":99}), [("subscription_id".into(),id.into())].into()).unwrap();
     assert!(done(runtime, rx).reply.is_none());
 }
 fn named_frame(
@@ -203,7 +204,7 @@ fn hosted_bustap_subscribes_switches_filters_recovers_and_exposes_rows() {
     keep.lock().unwrap().refused = false;
     event(&mut runtime, &rx, "bus.connected", json!({}));
     // Notification path is important: replying to this event is a handler fault.
-    observation(&mut runtime, &rx, "observe-3", 1, 3);
+    observation(&mut runtime, &rx, "observe-3", 4);
     let rows = event(&mut runtime, &rx, "bustap.rows", json!({"limit":1}));
     let rows = rows.reply.unwrap().body;
     assert_eq!(rows["rows"][0]["from"], "(anon)");
@@ -321,8 +322,8 @@ fn hosted_bustap_subscribes_switches_filters_recovers_and_exposes_rows() {
         "bustap.filter",
         json!({"services":["two"]}),
     );
-    observation(&mut runtime, &rx, "observe-4", 1, 4);
-    observation(&mut runtime, &rx, "observe-5", 1, 6);
+    observation(&mut runtime, &rx, "observe-4", 5);
+    observation(&mut runtime, &rx, "observe-5", 7);
     assert_eq!(snapshot_stats(&mut runtime, &rx)["dropped"], 13);
     let s = snapshot_stats(&mut runtime, &rx);
     assert!(
@@ -349,10 +350,10 @@ fn hosted_bustap_subscribes_switches_filters_recovers_and_exposes_rows() {
         "at most two stops per tick"
     );
     assert!(snapshot_stats(&mut runtime, &rx)["error"].is_null());
-    // Stopped subscriptions retain their cursor for already queued frames.
-    observation(&mut runtime, &rx, "observe-4", 2, 7);
+    // Stopped subscriptions keep their place for frames already queued.
+    observation(&mut runtime, &rx, "observe-4", 9);
     assert_eq!(snapshot_stats(&mut runtime, &rx)["dropped"], 16);
-    observation(&mut runtime, &rx, "observe-4", 2, 8);
+    observation(&mut runtime, &rx, "observe-4", 9);
     assert_eq!(snapshot_stats(&mut runtime, &rx)["dropped"], 16);
     let calls = keep.lock().unwrap().calls.len();
     clock(&mut runtime, &rx, 108);

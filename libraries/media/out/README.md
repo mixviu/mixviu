@@ -11,13 +11,24 @@ thread, call `write(&interleaved_samples)` and retain any unaccepted frames;
 the return value is frames accepted. Capacity is fixed (maximum ten seconds),
 and partial frames are errors. Prefill, then `resume()`. `pause()` preserves
 queued PCM. `flush()` pauses, drops both queues and starts a new clock epoch;
-prefill after seeking and resume. `close()` or Drop disconnects and joins.
+prefill after seeking and resume. `close()` or Drop shuts down the owner.
 
 One dedicated thread owns all PipeWire objects, as in portald. The process
 callback runs on its main loop (no RT_PROCESS), uses a short shared ring mutex,
-and allocates nothing. Control has a one-request bounded channel; methods
-acknowledge backend calls synchronously. Do not call from a realtime thread.
-Backend failure makes subsequent writes/control return errors.
+and allocates nothing. It fills only what the graph requests for the cycle, or
+the whole buffer when PipeWire requests no amount. Control submits to a one-request channel without
+waiting for space, then waits up to six seconds for the backend reply. A
+control timeout disconnects the command channel. Later writes, control calls
+and `close()` immediately return an error telling the caller to reopen the
+output. An exited owner also returns an error immediately. Call from the
+player thread.
+
+`open()` waits up to six seconds for the stream to become ready. A failed
+open, `close()` after its control request, and Drop give a still-connected
+owner up to 100 ms to finish after the command channel is disconnected.
+If the owner is stuck, its detached thread, PipeWire connection and stream,
+and per-output ring and clock state can remain until it unwinds or the process
+exits. Each new output has its own stream, state and command channel.
 
 `clock()` is a cycle-granularity snapshot, not wall-clock extrapolation.
 Position is submitted frames minus backend queue, converter buffering and
@@ -26,10 +37,17 @@ converted with PipeWire's reported fraction into input-rate frames. Latency
 also includes the application ring. Timestamp is PipeWire's monotonic report
 time. Position freezes while paused, counts underrun silence while running,
 and never decreases across seeks. Map `epoch_origin` to the seek target when
-`epoch` changes. `valid` is false until the first timing report of each epoch.
+`epoch` changes. `valid` is false until the first timing report of each epoch, and once
+the output has failed or its owner has exited.
 `underrun_frames` counts inserted silence over the output's lifetime.
 
-Headless tests cover buffering and clock/seek arithmetic. The live test probes
-the daemon socket, prints SKIP if unreachable, and opens/closes paused without
-playing anything. For a later authorised desk check only:
-`cargo run -p media-out --example tone` plays one second of 440 Hz audio.
+`reachable()` probes the configured PipeWire Unix socket with a 100 ms limit.
+A blocked socket connection can leave one probe thread waiting for the
+kernel. Other probes return false while that connection is pending.
+
+Headless tests cover buffering, clock/seek arithmetic and stalled or exited
+owners. The live test uses `reachable()` and opens and closes a paused stream
+when the daemon is reachable. For a later authorised desk check, the command
+below plays one second of 440 Hz audio.
+
+`cargo run -p media-out --example tone`

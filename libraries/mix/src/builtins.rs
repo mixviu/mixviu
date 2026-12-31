@@ -7864,6 +7864,18 @@ fn parse_run_parallel_opts(caller: &str, value: Option<&Value>) -> MixResult<Run
                 }
                 out.timeout_ms = Some(((t * 1000.0).round() as u64).max(1));
             }
+            // A job's own option on the batch: name the form that works.
+            // `stream` is left out, because a job ignores it.
+            job_option if job_option != "stream" && RUN_ARGV_OPT_KEYS.contains(&job_option) => {
+                return Err(opt_invalid(
+                    caller,
+                    format!(
+                        "'{job_option}' is an option of each job, not of the batch: \
+                         {caller}([{{argv: [...], {job_option}: ...}}]) \
+                         (the batch takes: max, timeout)"
+                    ),
+                ));
+            }
             other => {
                 return Err(opt_invalid(
                     caller,
@@ -17506,11 +17518,12 @@ fn builtin_data_encode(args: Vec<Value>) -> MixResult<Option<Value>> {
 /// `data_parse(string)` — parse a strict-data `.conf.mix` string into a
 /// Mix value. The inverse of [`builtin_data_encode`]; the same
 /// strict-data grammar the daemon-side serde reader uses, exposed to
-/// scripts so a config written by `data_encode` can be read back.
+/// scripts so a config written by `data_encode` can be read back. Unlike a
+/// data file, the text may be one scalar (see [`crate::parse_data_text`]).
 fn builtin_data_parse(args: Vec<Value>) -> MixResult<Option<Value>> {
     expect_args("data_parse", &args, 1)?;
     let s = args[0].to_mix_string();
-    let val = crate::parse_data(&s).map_err(|e| MixError::RuntimeError {
+    let val = crate::parse_data_text(&s).map_err(|e| MixError::RuntimeError {
         span: None,
         msg: format!("data_parse: {e}"),
     })?;
@@ -40003,6 +40016,59 @@ mod data_serde_tests {
     }
 
     #[test]
+    fn a_scalar_on_its_own_round_trips() {
+        for v in [
+            Value::Nil,
+            Value::Bool(true),
+            Value::Bool(false),
+            Value::Number(0.0),
+            Value::Number(-1.5),
+            Value::Number(1e20),
+            Value::String(String::new()),
+            Value::String("a b".into()),
+            Value::String("true".into()),
+            Value::String("~/x: \"${n}\" $(id)\n#\\".into()),
+        ] {
+            let text = encode(v.clone());
+            assert_eq!(parse(&text), v, "{text}");
+            assert_eq!(parse(&format!("\n{text}\n\n")), v, "{text}");
+        }
+    }
+
+    #[test]
+    fn only_one_quoted_or_literal_scalar_is_data() {
+        for text in [
+            "error",
+            "\"a\" \"b\"",
+            "5 6",
+            "5\n6",
+            "\"a\"\n\"b\"",
+            "5;",
+            "- 5",
+            "-5 6",
+            "-x",
+            "f()",
+            "\"f\"()",
+            "$x",
+            "$(id)",
+            "\"${x}\"",
+            "1 + 1",
+        ] {
+            assert!(
+                call_builtin("data_parse", vec![Value::String(text.into())]).is_err(),
+                "{text}"
+            );
+        }
+        // A scalar in front of a colon is still the key of a map body.
+        for text in ["\"a\": 1", "true: 1", "nil:\n1"] {
+            assert!(
+                matches!(parse(text), Value::Map(ref m) if m.len() == 1),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
     fn encode_rejects_bytes() {
         // No strict-data form for bytes — surfaced through the builtin's
         // `data_encode:` prefix rather than emitting unparseable text.
@@ -43017,6 +43083,37 @@ mod run_parallel_tests {
             }
             other => panic!("expected OPTION_INVALID, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_job_option_on_the_batch_names_the_job_form() {
+        let refusal = |key: &str| {
+            let mut opts = indexmap::IndexMap::new();
+            opts.insert(key.to_string(), Value::String("/".to_string()));
+            let args = vec![Value::list(vec![argv(&["true"])]), Value::map(opts)];
+            match call_builtin("run_parallel", args) {
+                Err(e) => {
+                    assert_eq!(e.info().map(|i| i.code.as_str()), Some("OPTION_INVALID"));
+                    e.to_string()
+                }
+                other => panic!("expected OPTION_INVALID, got {other:?}"),
+            }
+        };
+        for key in ["cwd", "env", "stdin"] {
+            let said = refusal(key);
+            let form = format!("run_parallel([{{argv: [...], {key}: ...}}])");
+            assert!(said.contains(&form), "{said}");
+        }
+        for key in ["cwdd", "stream"] {
+            let said = refusal(key);
+            assert!(said.contains(&format!("unknown option '{key}'")), "{said}");
+        }
+        // The form it names works.
+        let mut job = indexmap::IndexMap::new();
+        job.insert("argv".to_string(), argv(&["pwd"]));
+        job.insert("cwd".to_string(), Value::String("/".to_string()));
+        let r = run(vec![Value::map(job)], None);
+        assert_eq!(field(&r[0], "stdout"), &Value::String("/\n".to_string()));
     }
 
     #[test]

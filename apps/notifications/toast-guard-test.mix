@@ -18,6 +18,7 @@ $setup = '$notifications = require(' .. json_encode($root .. "/share/scenes/lib/
 $now = 100
 $calls = []
 $timers = []
+$ages = []
 $models = []
 $reenter = false
 $reply_rc = 0
@@ -30,26 +31,49 @@ fn check($ok, $why)
   if not $ok then raise("TOAST_GUARD", $why) end
 end
 fn start_timer($name, $body)
-  push($timers, json_parse($body))
+  if $name == "toast.age_end" then push($ages, json_parse($body)) else push($timers, json_parse($body)) end
 end
 -- What the toast shows by the time the panel is open, if something else.
 $meanwhile = nil
+-- The card on show is closed while the host is still showing it.
+$closed_in_show = false
+-- The card is closed while its model is on the way to the host.
+$closed_in_publish = false
+-- The one command that the host refuses.
+$refused = ""
 fn rpc($to, $cmd, $body)
-  global $note, $meanwhile
+  global $note, $meanwhile, $closed_in_show
   push($calls, {command: $cmd, body: $body})
   if $cmd == "scenes.open" and $meanwhile != nil then
     $note = $meanwhile
     $meanwhile = nil
     relist()
   end
+  if $cmd == "shell.toast.show" and $closed_in_show then
+    $closed_in_show = false
+    close_card()
+  end
   if $cmd == "notify.action" and $reenter then
     $again = press(0, 103)
     check(not $again.ok and $again.code == "not_shown" and $state.armed == nil, "press during action RPC cannot re-arm")
   end
-  return {ok: $reply_rc == 0, rc: $cmd == "notify.action" ? $reply_rc : 0, value: if $cmd == "notify.list" then [$note] elif $cmd == "shell.panel.state" then $panel else {} end}
+  if $cmd == $refused then return {ok: false, rc: 10} end
+  return {ok: $reply_rc == 0, rc:$cmd == "notify.action" ? $reply_rc : 0, value: if $cmd == "notify.list" then ($note == nil ? [] : [$note]) elif $cmd == "shell.panel.state" then $panel else {} end}
+end
+fn close_card()
+  global $note
+  $gone = $note
+  $gone.outcome = {kind: "closed"}
+  $note = nil
+  notification_event({command: "notification.closed", args: $gone, headers: {topic: "notify.changed"}})
 end
 fn publish_model($ctx, $m)
+  global $closed_in_publish
   push($models, $m)
+  if $closed_in_publish then
+    $closed_in_publish = false
+    close_card()
+  end
   return {ok: true}
 end
 $r = {ensure_ready: fn($ctx, $ready) = true, call: fn($to, $cmd, $body) = rpc($to, $cmd, $body), publish_model: fn($ctx, $m) = publish_model($ctx, $m),
@@ -71,7 +95,12 @@ $card = model_of({id: 5, summary: "<b>A &amp; B</b>", body: $text .. "\nNext par
 check($card.summary == "A & B" and $card.body == $text .. "\nNext paragraph.", "the layout receives the same plain text as Notes")
 $state.ready = true
 $state.queued = true
+$first = $note
+$note = nil
 refresh()
+check($calls[len($calls)-1].command == "shell.toast.hide" and not $state.visible, "a card left by the run before this one leaves the screen")
+$note = $first
+relist()
 check($calls[len($calls)-1].command == "shell.toast.show" and $calls[len($calls)-1].body.h == nil, "the toast seat sizes the card")
 press(0, 100.999)
 check(len(answers()) == 0 and $state.armed == nil, "settle ignores press")
@@ -173,6 +202,65 @@ check($top.note.id == 20 and $top.more == 1, "without a critical card the oldest
 $alarm = {id: 19, app: "MixViu", urgency: "critical", actions: []}
 $top = pick(concat([$alarm], concat($mail, [$ask])), nil, $now)
 check($top.note.id == 22 and $top.more == 3, "an answerable critical question outranks an older buttonless critical card")
+-- A critical card without buttons has the toast for a day, by the age of its record.
+$made = date_parse("2026-12-30T10:00:00+10:00")
+$news = {id: 50, urgency: "critical", summary: "Backup failed", actions: [], created_at: "2026-12-30T10:00:00.5+10:00"}
+check(pick([$news], nil, $made + 86399).note.id == 50, "a second before its day ends it shows")
+check(pick([$news], nil, $made + 86400) == nil, "at a day it leaves")
+$week = $made + 8 * 86400
+$buttons = merge($news, {id: 51, actions: [{id: "ok", label: "OK"}]})
+check(pick([$buttons], nil, $week).note.id == 51 and pick([merge($buttons, {urgency: "normal"})], nil, $week).note.id == 51, "a card with buttons stays, critical or not")
+$pile = []
+for $i = 1 to 29
+  push($pile, merge($news, {id: 100 + $i}))
+end
+$pile = concat($pile, [merge($news, {id: 200, created_at: "2027-01-06T10:00:00+10:00"}), merge($news, {id: 201, created_at: "2027-01-06T11:00:00+10:00"})])
+$top = pick($pile, nil, $made + 7 * 86400 + 7200)
+check($top.note.id == 200 and $top.more == 1, "a pile of old ones neither shows nor counts")
+check(pick([merge($news, {created_at: "yesterday"})], nil, $week).note.id == 50, "a time that cannot be read counts as new")
+$panel = {visible: false, page: "scene-notes"}
+$state.flash = nil
+$state.age_at = nil
+$note = $news
+$reply_rc = 0
+$ages = []
+$answered = len(answers())
+$now = $made + 3600
+relist()
+check($state.visible and len($ages) == 1 and $ages[0].delay == 82800, "one timer, for the end of its day")
+$at = $ages[0].at
+$before = len($calls)
+refresh()
+check(len($ages) == 1, "a refresh sets no second timer")
+check(deep_eq(map(slice($calls, $before, len($calls)), fn($c) = $c.command), ["shell.panel.state", "shell.toast.show"]), "the age costs no Bus call")
+$state.queued = true
+$sequence = $state.sequence
+age_ended($at - 5)
+check($state.age_at == $at and $state.sequence == $sequence, "a replaced timer does nothing")
+$now = $made + 86400
+age_ended($at)
+check($state.age_at == nil and $state.sequence == $sequence + 1, "the timer is spent and asks for a refresh")
+refresh()
+check($calls[len($calls)-1].command == "shell.toast.hide" and not $state.visible and $state.age_at == nil, "the card leaves the toast")
+check(len(answers()) == $answered and len(filter($calls, fn($c) = $c.command == "notify.dismiss" and $c.body.id == 50)) == 0, "it stays open in notifyd")
+$state.age_at = $now + 5000
+watch_age([merge($news, {created_at: "2026-12-30T11:00:00+10:00"})], $now)
+check($state.age_at == $now + 3600 and len($ages) == 2 and $ages[1].delay == 3600, "a nearer end replaces the timer")
+-- The clock ran on and the timer did not, as after a suspend.
+$now = $now + 7200
+watch_age([$news, merge($news, {created_at: "2026-12-30T15:00:00+10:00"})], $now)
+check(len($ages) == 3 and $ages[2].at == $made + 5 * 3600 + 86400 and $state.age_at == $ages[2].at, "an overdue timer holds back no new one")
+-- A new Bus connection sets the same end again while the old task still sleeps.
+$state.age_at = nil
+$now = $made + 60
+watch_age([$news], $now)
+$state.age_at = nil
+watch_age([$news], $now)
+check(len($ages) == 5 and $ages[3].at == $ages[4].at, "a reconnect sets the timer again")
+$sequence = $state.sequence
+age_ended($ages[3].at)
+age_ended($ages[4].at)
+check($state.age_at == nil and $state.sequence == $sequence + 1, "two timers for one end ask for one refresh")
 -- A click on the card itself opens the panel, which then gets this card first.
 $reply_rc = 0
 $panel = {visible: false, page: "scene-notes"}
@@ -219,6 +307,45 @@ refresh()
 check(last_featured() == 34, "is forgotten: the bell later gets the card on show")
 $before = len($calls)
 check(not open_notes(nil, 1100).ok and len($calls) == $before, "no card, no panel")
+fn hides() = len(filter($calls, fn($c) = $c.command == "shell.toast.hide"))
+show_card(35)
+check($state.visible and $state.shown_id == 35, "a card is on screen")
+$note = nil
+$refused = "shell.toast.hide"
+$before = hides()
+relist()
+check(hides() == $before + 1 and $state.visible, "a hide that failed is not taken for done")
+$refused = ""
+$before = hides()
+refresh()
+refresh()
+check(hides() == $before + 1 and not $state.visible, "the next refresh hides the card, once")
+show_card(36)
+$refused = "shell.toast.show"
+$note = {id: 37, urgency: "critical", summary: "Refused", actions: []}
+relist()
+check($state.shown_id == 0 and $state.visible, "a refused show leaves the card before it on screen, and no press answers")
+$refused = ""
+$note = nil
+$before = hides()
+relist()
+check(hides() == $before + 1 and not $state.visible, "that card leaves when nothing is open")
+$panel.visible = false
+$note = {id: 40, urgency: "low", summary: "Closed at once", actions: []}
+$state.flash = {id: 40, until: $now + $FLASH_S}
+$closed_in_show = true
+relist()
+check($calls[len($calls)-1].command == "shell.toast.show" and $state.shown_id == 0, "a card closed during its show answers no press")
+refresh()
+check($calls[len($calls)-1].command == "shell.toast.hide" and not $state.visible, "a card closed during its show leaves the screen")
+$before = len($calls)
+refresh()
+check(len(filter(slice($calls, $before, len($calls)), fn($c) = $c.command == "shell.toast.hide")) == 0, "it is hidden once")
+$note = {id: 41, urgency: "critical", summary: "Closed on the way", actions: []}
+$closed_in_publish = true
+$before = len($calls)
+relist()
+check(not contains(map(slice($calls, $before), fn($c) = $c.command), "shell.toast.show") and $state.shown_id == 0, "a card closed before its show is not shown")
 print("toast guard: OK")
 '
 -- require() runs in this test host, so the app pool needs no child process

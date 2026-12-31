@@ -8,6 +8,9 @@ fn refuses($call, $why)
   try $call() catch $error $refused = true end
   check($refused, $why)
 end
+$ci = path_join(dirname(dirname(realpath(script_path()))), "ci.mix")
+$stages = json_parse(run_argv_must([realpath("/proc/self/exe"), $ci, "steps", "--json"]))
+check(deep_eq(filter($stages, fn($s) = starts_with($s, "bundle/")), ["bundle/1"]), "full gate needs exactly one bundle step")
 $pins = {candidate: "commit", tree: "tree", tools: "tools-tree", toolchain: "rust", features: ["test-hooks"],
   fixtures: {viud: "sha256"}, environment: {TEST_POOL_JOBS: "hash"}, worker: "worker",
   recipe: [{name: "a", argv: ["true"]}, {name: "b", argv: ["false"]}], retry_budget: "absent", fixture_sources: "mock-sources"}
