@@ -597,12 +597,20 @@ impl<R: Read + Seek> Mp4Reader<R> {
         if sample.offset > file_len || u64::from(sample.size) > file_len - sample.offset {
             return Err(Truncated.into());
         }
-        let timestamp = if meta.kind == 1 {
-            video_sample_pts_ns(track, sample)?
+        let (timestamp, duration) = if meta.kind == 1 {
+            let pts = video_sample_pts_ns(track, sample)?;
+            let end_pts = i128::from(sample.pts)
+                + i128::from(track.edit_offset)
+                + i128::from(sample.duration);
+            let end_ns: i64 = (end_pts * 1_000_000_000 / i128::from(track.timescale))
+                .try_into()
+                .map_err(|_| "TIMESTAMP_OVERFLOW")?;
+            (pts, end_ns.saturating_sub(pts).max(0) as u64)
         } else {
-            audio_sample_pts_ns(track, sample)?
+            let pts = audio_sample_pts_ns(track, sample)?;
+            let dur = u64::from(sample.duration) * 1_000_000_000 / u64::from(track.timescale);
+            (pts, dur)
         };
-        let duration = u64::from(sample.duration) * 1_000_000_000 / u64::from(track.timescale);
         let data = self
             .movie
             .read_sample(&self.source, meta.movie_index, sample_index)?;

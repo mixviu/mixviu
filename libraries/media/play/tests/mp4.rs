@@ -358,8 +358,8 @@ fn mp4_without_sound_plays_all_pictures_and_seeks_exact_and_keyframe() {
     player.ready(0).unwrap();
     assert!(!player.facts.has_sound);
     player.play(0).unwrap();
-    for step in 0..=35u64 {
-        let now = step * 35 * MS;
+    for step in 0..=80u64 {
+        let now = step * 15 * MS;
         for _ in 0..8 {
             player.tick(now).unwrap();
         }
@@ -605,8 +605,8 @@ fn cut_off_mp4_plays_to_cut_and_reports_early_end() {
     .unwrap();
     player.ready(0).unwrap();
     player.play(0).unwrap();
-    for step in 0..=40u64 {
-        let now = step * 35 * MS;
+    for step in 0..=50u64 {
+        let now = step * 15 * MS;
         for _ in 0..8 {
             player.tick(now).unwrap();
         }
