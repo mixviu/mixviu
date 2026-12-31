@@ -144,4 +144,57 @@ mod tests {
         invalid["height"] = json!(5000);
         assert!(validate(&invalid).is_err());
     }
+
+    #[test]
+    fn fragment_measures_own_height_and_uses_available_width() {
+        let mut auto_row = row();
+        auto_row.as_object_mut().unwrap().remove("height");
+        validate(&auto_row).expect("fragment without height should validate");
+        let ctx = egui::Context::default();
+        let theme = toolkit::Theme::embedded();
+        crate::appearance::install_theme(&ctx, &theme).unwrap();
+        let [r, g, b, a] = toolkit::style::roles(&theme)
+            .panel("raised")
+            .unwrap()
+            .to_srgba8();
+        let card = egui::Color32::from_rgba_unmultiplied(r, g, b, a);
+        let mut events = Vec::new();
+        let mut after_top = 0.0_f32;
+        let mut wide_cards = 0_usize;
+        let mut card_bottom = 0.0_f32;
+        for second in 0..4 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(640.0, 1200.0),
+                )),
+                time: Some(f64::from(second)),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                draw(ui, "browser-auto", &auto_row, &mut events);
+                after_top = ui.label("After").rect.top();
+            });
+            output.textures_delta.clear();
+            wide_cards = 0;
+            card_bottom = 0.0;
+            for s in &output.shapes {
+                if let egui::Shape::Rect(rect) = &s.shape
+                    && rect.fill == card
+                    && rect.rect.width() > 550.0
+                {
+                    wide_cards += 1;
+                    card_bottom = card_bottom.max(rect.rect.bottom());
+                }
+            }
+        }
+        assert!(
+            wide_cards >= 3,
+            "fragment should take the given 640 px width (not clamp to 400): {wide_cards}"
+        );
+        assert!(
+            card_bottom > 200.0 && after_top >= card_bottom && after_top < card_bottom + 48.0,
+            "fragment should measure its own height (card_bottom={card_bottom}, after_top={after_top})"
+        );
+    }
 }

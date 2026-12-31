@@ -1875,4 +1875,62 @@ mod tests {
     fn provider_follows_app_text_scale() {
         provider_text_scale_follows("apps.viewer.text_scale");
     }
+
+    #[test]
+    fn chooser_honours_presentation_scene_without_reparsing_unchanged_scene() {
+        let ctx = egui::Context::default();
+        let mut shell = offline_shell(&ctx);
+        let dir = tempfile::tempdir().unwrap();
+        let fallback_scene = "---\nscene: 1\nname: fallback\ncitizen: files\n---\n```mix\nroot: {widget: \"column\", children: [\"fallback_box\"]}\nfallback_box: {widget: \"row\", height: 20, children: []}\n```\n";
+        let scene_a = "---\nscene: 1\nname: custom-a\ncitizen: files\n---\n```mix\nroot: {widget: \"column\", children: [\"marker\", \"caption\"]}\nmarker: {widget: \"row\", height: 42, children: []}\ncaption: {widget: \"text\", text: \"= $model.caption ?? ''\"}\n```\n";
+        let scene_b = "---\nscene: 1\nname: custom-b\ncitizen: files\n---\n```mix\nroot: {widget: \"column\", children: [\"marker\"]}\nmarker: {widget: \"row\", height: 74, children: []}\n```\n";
+        std::fs::write(dir.path().join("chooser.scene.mix"), fallback_scene).unwrap();
+        std::fs::write(
+            dir.path().join("chooser.mix"),
+            format!(
+                "$scene_a = {}\n$scene_b = {}\nfn publish($m)\n  send \"viu-local\" \"scenes.model\" body={{generation: viu_context().generation, value: $m}}\nend\non chooser.open\n  publish({{caption: \"first\", presentation: {{scene: $scene_a}}}})\n  reply(0, \"{{}}\")\nend\non chooser.call\n  $step = $event.args.step ?? \"same\"\n  if $step == \"same\" then\n    publish({{caption: \"second\", presentation: {{scene: $scene_a}}}})\n  else\n    publish({{caption: \"third\", presentation: {{scene: $scene_b}}}})\n  end\n  reply(0, \"{{}}\")\nend\n",
+                serde_json::to_string(scene_a).unwrap(),
+                serde_json::to_string(scene_b).unwrap(),
+            ),
+        )
+        .unwrap();
+        shell.app_dir = dir.path().to_owned();
+        let id = open_chooser(&mut shell, &ctx);
+        let window = shell.windows.lock().unwrap()[&id].clone();
+        until(|| {
+            tick(&mut shell, &ctx);
+            window.lock().unwrap().view.is_some()
+        });
+        draw_chooser(&mut shell, &ctx, &id, false);
+        let state_a = window.lock().unwrap().state();
+        let marker_a = &state_a["geometry"]["marker"];
+        assert!(
+            marker_a.is_object(),
+            "chooser should draw presentation.scene node `marker`, got {state_a}"
+        );
+        let height_a = marker_a["max"][1].as_f64().unwrap() - marker_a["min"][1].as_f64().unwrap();
+        assert!((height_a - 42.0).abs() < 1.0, "expected 42 px marker: {marker_a}");
+        let rev_before = window.lock().unwrap().view.as_ref().unwrap().revision;
+        window.lock().unwrap().call(json!({"step": "same"}), false);
+        until(|| {
+            tick(&mut shell, &ctx);
+            window.lock().unwrap().model["caption"] == "second"
+        });
+        draw_chooser(&mut shell, &ctx, &id, false);
+        let rev_same = window.lock().unwrap().view.as_ref().unwrap().revision;
+        assert!(
+            rev_same > rev_before,
+            "unchanged presentation.scene must apply_model without reparsing (rev {rev_before} -> {rev_same})"
+        );
+        window.lock().unwrap().call(json!({"step": "other"}), false);
+        until(|| {
+            tick(&mut shell, &ctx);
+            window.lock().unwrap().model["caption"] == "third"
+        });
+        draw_chooser(&mut shell, &ctx, &id, false);
+        let state_b = window.lock().unwrap().state();
+        let marker_b = &state_b["geometry"]["marker"];
+        let height_b = marker_b["max"][1].as_f64().unwrap() - marker_b["min"][1].as_f64().unwrap();
+        assert!((height_b - 74.0).abs() < 1.0, "expected 74 px marker after scene change: {marker_b}");
+    }
 }
