@@ -21,6 +21,9 @@ fn check($ok, $msg)
   if not $ok then raise("TEST", $msg) end
 end
 
+$generated = run_argv([$mix, $here .. "/scene-controls-generate.mix", "--check"])
+check($generated.ok, $generated.stderr)
+
 fn has_file($groups, $dir, $file)
   for $g in $groups
     if $g[0] == $dir and contains($g[1], $file) then return true end
