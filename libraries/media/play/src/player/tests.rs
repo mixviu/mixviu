@@ -280,6 +280,8 @@ fn a_picture_that_found_no_free_slot_is_shown_later() {
     let mut player = player(clip(false), false);
     tick(&mut player, 0);
     player.pictures.refuse = 2;
+    // The clip's pictures are all alike, and one like the last is not sent.
+    player.shown = None;
     player.step(0, 1).unwrap();
     for _ in 0..16 {
         if player.pictures.refuse == 2 {
