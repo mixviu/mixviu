@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Work requested by the scene on this test thread.
 use std::cell::Cell;
+pub(super) use viu::flex::text::LAYOUTS;
 
 thread_local! {
     pub(crate) static ROLES: Cell<usize> = const { Cell::new(0) };
-    pub(super) static LAYOUTS: Cell<usize> = const { Cell::new(0) };
 }
 
 pub(super) fn take() -> [usize; 3] {

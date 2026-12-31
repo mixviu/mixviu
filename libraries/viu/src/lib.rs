@@ -38,6 +38,7 @@ pub mod documents;
 pub mod editor;
 pub mod elide;
 pub mod file_data;
+pub mod flex;
 pub mod fonts;
 pub mod furniture_palette;
 pub mod gold_frame;

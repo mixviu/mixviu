@@ -23,12 +23,13 @@ use serde_json::{Value, json};
 use toolkit::theme::Theme;
 
 use crate::appearance::Look;
-use crate::templates::{children, rows};
+use crate::templates::children;
+pub use viu::flex::list_height;
+use viu::flex::{self, field_rows, text};
+pub(crate) use viu::flex::{flag, number};
 
-mod flex;
 mod paint;
 pub(crate) mod readback;
-mod text;
 pub(crate) mod tip;
 #[cfg(test)]
 pub(crate) mod work;
@@ -273,67 +274,6 @@ pub fn hex(value: &str) -> Option<Color32> {
 pub fn hex_of(c: Color32) -> String {
     let [r, g, b, a] = c.to_srgba_unmultiplied();
     format!("#{r:02x}{g:02x}{b:02x}{a:02x}")
-}
-
-pub(crate) fn number(node: &Node, port: &str) -> Option<f32> {
-    node.ports.get(port).and_then(Value::as_f64).map(|v| {
-        let n = v as f32;
-        match port {
-            "letter_spacing" => n.clamp(-100., 4096.),
-            "padding" | "padding_x" | "padding_y" | "padding_top" | "padding_right"
-            | "padding_bottom" | "padding_left" | "outline_width" | "size" => n.clamp(0., 1e6),
-            _ => n,
-        }
-    })
-}
-
-pub(crate) fn flag(node: &Node, port: &str) -> bool {
-    node.ports
-        .get(port)
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-}
-
-fn field_rows(node: &Node) -> Option<usize> {
-    (node.ports.get("field_style").and_then(Value::as_str) != Some("legacy"))
-        .then(|| (number(node, "rows").unwrap_or(1.0) as usize).clamp(1, 32))
-}
-
-/// The vertical list's intrinsic viewport: gaps occur only between rows.
-pub fn list_height(node: &Node, fixed_height: f32) -> f32 {
-    let count = rows(node).len();
-    let shown = if list_scrolls(node) {
-        count.min(number(node, "max_rows").unwrap_or(8.0) as usize)
-    } else {
-        count
-    };
-    shown as f32 * fixed_height
-        + shown.saturating_sub(1) as f32 * number(node, "gap").unwrap_or(0.0)
-}
-
-/// Lists scroll by default; an explicit false expands them into their parent.
-fn list_scrolls(node: &Node) -> bool {
-    node.ports
-        .get("scroll")
-        .and_then(Value::as_bool)
-        .unwrap_or(true)
-}
-
-/// Where a node's ports are read from: the document, or one list row's
-/// instantiated template.
-#[derive(Clone, Copy)]
-pub(crate) enum Nodes<'a> {
-    Tree(&'a ResolvedScene),
-    Row(&'a BTreeMap<String, Node>),
-}
-
-impl<'a> Nodes<'a> {
-    pub(crate) fn get(self, id: &str) -> Option<&'a Node> {
-        match self {
-            Nodes::Tree(tree) => tree.nodes.get(id),
-            Nodes::Row(nodes) => nodes.get(id),
-        }
-    }
 }
 
 /// Optional host metadata: `window: { ..., "autofocus": "search" }` opts an
@@ -786,14 +726,36 @@ impl SceneUi {
         }
         let styles = self.text_styles();
         let scroll = self.panel.scroll;
-        let layout = flex::layout(
-            &self.content,
-            bounds,
+        use egui::{Rect, Vec2, pos2};
+        let sizes = toolkit::chrome::Chrome::of(ctx).style;
+        let top = if self.content.frame.is_some() {
+            sizes.title_bar_height as f32
+        } else {
+            0.0
+        };
+        let body = Rect::from_min_max(
+            pos2(bounds.left(), (bounds.top() + top).min(bounds.bottom())),
+            bounds.max,
+        );
+        let close = self.content.frame.is_some().then(|| {
+            Rect::from_center_size(
+                pos2(
+                    bounds.right() - (sizes.pane_inset + sizes.control / 2.0) as f32,
+                    bounds.top() + top / 2.0,
+                ),
+                Vec2::splat(sizes.control as f32),
+            )
+        });
+        let mut layout = flex::layout(
+            &self.content.tree,
+            &self.content.lists,
+            body,
             styles,
-            &self.images,
+            &|id| crate::images::picture(&self.content.tree, &self.images, id),
             scroll.allocated_width(),
             flex::Measurer(ctx, &self.text),
         );
+        layout.close = close;
         let settled = self.fonts_pass != Some(ctx.cumulative_pass_nr());
         *slot = (settled && layout.responsive).then(|| CachedLayout {
             context: ctx.clone(),

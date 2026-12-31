@@ -7,12 +7,11 @@
 
 use std::sync::Arc;
 
-use egui::{
-    Align2, Color32, FontFamily, FontId, Id, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
-};
+use egui::{Align2, Color32, FontId, Id, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use scene::Node;
 use serde_json::{Value, json};
 
+pub(crate) use super::flex::font;
 use super::flex::{Placed, Source};
 use super::{
     Route, SceneMessage, SceneUi, colour, field_id, field_rows, flag, hex, linear, number,
@@ -107,19 +106,6 @@ mod reference;
 #[cfg(test)]
 #[path = "panel_roles_tests.rs"]
 mod panel_mode_tests;
-
-/// The font a scene text draws in: the session's body or display face,
-/// or the independent mono face.
-pub(crate) fn font(size: f32, mono: bool, bold: bool) -> FontId {
-    let family = if mono {
-        FontFamily::Monospace
-    } else if bold {
-        FontFamily::Name(toolkit::fonts::HEADING.into())
-    } else {
-        FontFamily::Proportional
-    };
-    FontId::new(size, family)
-}
 
 /// The node a placement draws, from the document or its row instance.
 fn node_of<'a>(scene: &'a SceneUi, placed: &Placed) -> Option<&'a Node> {

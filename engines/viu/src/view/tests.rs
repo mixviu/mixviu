@@ -2279,29 +2279,6 @@ fn fitting_and_empty_elided_text_are_unchanged() {
 }
 
 #[test]
-fn wrapping_packs_long_words_and_bounds_measurement_work() {
-    use std::cell::Cell;
-    let calls = Cell::new(0);
-    let measure = |s: &str| {
-        calls.set(calls.get() + 1);
-        assert!(s.len() <= 32, "unbounded measurement: {} bytes", s.len());
-        s.chars().count() as f32
-    };
-    assert_eq!(
-        flex::wrap_text("hi abcdefghijk", 6.0, 4, &measure),
-        ["hi abc", "defghi", "jk"]
-    );
-    let huge = "x".repeat(1024 * 1024);
-    calls.set(0);
-    let start = std::time::Instant::now();
-    let lines = flex::wrap_text(&huge, 20.0, 3, &measure);
-    assert_eq!(lines.len(), 3);
-    assert!(lines[2].ends_with('…'));
-    assert!(calls.get() < 150, "{} measurements", calls.get());
-    assert!(start.elapsed() < std::time::Duration::from_secs(1));
-}
-
-#[test]
 fn crowded_button_and_icon_columns_keep_their_content_minimums() {
     let source = "---\nscene: 1\nname: crowd\ncitizen: test\n---\n```mix\nroot: {widget: \"row\", children: [\"a\", \"b\"]}\na: {widget: \"column\", children: [\"button\"]}\nb: {widget: \"column\", children: [\"icon\"]}\nbutton: {widget: \"button\", label: \"A long button\"}\nicon: {widget: \"image\", src: \"\", w: 32, h: 32}\n```";
     let rt = runtime(source, (60, 100));

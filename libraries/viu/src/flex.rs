@@ -39,14 +39,14 @@
 //!   With `row_fit: true`, vertical `scroll: false` lists instead measure
 //!   their cells at the available width, with `row_height` as a minimum.
 //! - Hidden nodes and their subtrees are left out (reported hidden, zero
-//!   size). The panel's recovered glyphs are the one exception (see
-//!   `crate::images::panel_fallback`).
+//!   size). The panel supplies its recovered glyphs.
 
 use std::collections::{BTreeMap, HashSet};
 
-use egui::{Pos2, Rect, Vec2, pos2, vec2};
+use egui::{FontFamily, FontId, Pos2, Rect, Vec2, pos2, vec2};
 // taffy's prelude also names a Rect; ours is egui's.
-use scene::Node;
+use scene::{Node, ResolvedScene};
+use serde_json::Value;
 use taffy::prelude::{
     AlignContent, AlignItems, AlignSelf, Dimension, Display, FlexDirection, FlexWrap,
     JustifyContent, LengthPercentageAuto, NodeId, RepetitionCount, Size, Style, TaffyTree, fr,
@@ -56,18 +56,100 @@ use taffy::{AvailableSpace, LayoutInput, LayoutOutput, Overflow};
 
 use toolkit::button::{ButtonLayout, SceneButton};
 
-use super::{Content, Nodes, field_rows, flag, number};
-use crate::templates::{children, rows, text as port_text};
+use crate::templates::{PreparedLists, children, rows, text as port_text};
+
+pub mod text;
+
+pub fn number(node: &Node, port: &str) -> Option<f32> {
+    node.ports.get(port).and_then(Value::as_f64).map(|v| {
+        let n = v as f32;
+        match port {
+            "letter_spacing" => n.clamp(-100., 4096.),
+            "padding" | "padding_x" | "padding_y" | "padding_top" | "padding_right"
+            | "padding_bottom" | "padding_left" | "outline_width" | "size" => n.clamp(0., 1e6),
+            _ => n,
+        }
+    })
+}
+
+pub fn flag(node: &Node, port: &str) -> bool {
+    node.ports
+        .get(port)
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+pub fn field_rows(node: &Node) -> Option<usize> {
+    (node.ports.get("field_style").and_then(Value::as_str) != Some("legacy"))
+        .then(|| (number(node, "rows").unwrap_or(1.0) as usize).clamp(1, 32))
+}
+
+/// The vertical list's intrinsic viewport: gaps occur only between rows.
+pub fn list_height(node: &Node, fixed_height: f32) -> f32 {
+    let count = rows(node).len();
+    let shown = if list_scrolls(node) {
+        count.min(number(node, "max_rows").unwrap_or(8.0) as usize)
+    } else {
+        count
+    };
+    shown as f32 * fixed_height
+        + shown.saturating_sub(1) as f32 * number(node, "gap").unwrap_or(0.0)
+}
+
+/// Lists scroll by default; an explicit false expands them into their parent.
+fn list_scrolls(node: &Node) -> bool {
+    node.ports
+        .get("scroll")
+        .and_then(Value::as_bool)
+        .unwrap_or(true)
+}
+
+/// Where a node's ports are read from: the document, or one list row's
+/// instantiated template.
+#[derive(Clone, Copy)]
+enum Nodes<'a> {
+    Tree(&'a ResolvedScene),
+    Row(&'a BTreeMap<String, Node>),
+}
+
+impl<'a> Nodes<'a> {
+    fn get(self, id: &str) -> Option<&'a Node> {
+        match self {
+            Nodes::Tree(tree) => tree.nodes.get(id),
+            Nodes::Row(nodes) => nodes.get(id),
+        }
+    }
+}
+
+/// The font a scene text draws in: the session's body or display face,
+/// or the independent mono face.
+pub fn font(size: f32, mono: bool, bold: bool) -> FontId {
+    let family = if mono {
+        FontFamily::Monospace
+    } else if bold {
+        FontFamily::Name(toolkit::fonts::HEADING.into())
+    } else {
+        FontFamily::Proportional
+    };
+    FontId::new(size, family)
+}
+
+/// How a resolved picture affects a document node.
+pub enum Picture {
+    Draw,
+    Omit,
+    Replace(&'static str),
+}
 
 /// Text metrics a layout is measured with: the scene's ui and mono styles.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct TextStyles {
+pub struct TextStyles {
     pub ui: TextStyle,
     pub mono: TextStyle,
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct TextStyle {
+pub struct TextStyle {
     pub size: f32,
     pub line_height: Option<f32>,
     /// Scale authored scene sizes by the same choices as the default size.
@@ -98,20 +180,17 @@ impl TextStyles {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Measurer<'a>(
-    pub(super) &'a egui::Context,
-    pub(super) &'a super::text::Text,
-);
+pub struct Measurer<'a>(pub &'a egui::Context, pub &'a text::Text);
 
 impl Measurer<'_> {
     fn text(self, text: &str, size: f32, mono: bool, bold: bool) -> Vec2 {
-        let font = super::paint::font(size, mono, bold);
+        let font = font(size, mono, bold);
         self.1
             .layout(self.0, text, font, egui::Color32::WHITE, f32::INFINITY)
             .size()
     }
 
-    pub(super) fn button(self, button: &SceneButton, width: f32) -> ButtonLayout {
+    pub fn button(self, button: &SceneButton, width: f32) -> ButtonLayout {
         button.measure(self.0, width, |label, font, width| {
             self.1
                 .layout(self.0, label, font, egui::Color32::PLACEHOLDER, width)
@@ -121,14 +200,14 @@ impl Measurer<'_> {
 
 /// Where a node's ports live: the document, or one list row's instance.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum Source {
+pub enum Source {
     Tree,
     Row { list: String, item: String },
 }
 
 /// One drawn node.
 #[derive(Clone, Debug)]
-pub(crate) struct Placed {
+pub struct Placed {
     pub parent: Option<String>,
     /// The instance key local state (edits, toggles) is kept under.
     pub key: String,
@@ -174,9 +253,9 @@ impl Placed {
 
 /// A vertical scroll container: its box and the height of what it holds.
 #[derive(Clone, Debug)]
-pub(crate) struct ListBox {
+pub struct ListBox {
     pub rect: Rect,
-    pub(super) viewport: Rect,
+    pub viewport: Rect,
     pub content_height: f32,
 }
 
@@ -190,7 +269,7 @@ impl ListBox {
 
 /// A scene laid out on a surface.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct SceneLayout {
+pub struct SceneLayout {
     /// Drawn nodes in paint order (parents before children).
     pub placed: Vec<Placed>,
     /// Document nodes (not list instances) by id.
@@ -344,9 +423,9 @@ struct Origin<'a> {
 }
 
 struct Builder<'a> {
-    content: &'a Content,
+    lists: &'a PreparedLists,
     styles: TextStyles,
-    images: &'a crate::images::Prepared,
+    images: &'a dyn Fn(&str) -> Picture,
     scroll_gutter: f32,
     tree: TaffyTree<Meta>,
     measure: Measurer<'a>,
@@ -473,8 +552,8 @@ impl<'a> Builder<'a> {
                 children(node)
                     .filter_map(|id| self.intrinsic_height(nodes, id, depth + 1))
                     .fold(0.0_f32, f32::max)
-                    + viu::view::scene_padding(node, "padding_top")
-                    + viu::view::scene_padding(node, "padding_bottom")
+                    + crate::view::scene_padding(node, "padding_top")
+                    + crate::view::scene_padding(node, "padding_bottom")
             }
             "column" => {
                 let heights: Vec<_> = children(node)
@@ -485,8 +564,8 @@ impl<'a> Builder<'a> {
                         * number(node, "row_gap")
                             .or(number(node, "gap"))
                             .unwrap_or(0.0)
-                    + viu::view::scene_padding(node, "padding_top")
-                    + viu::view::scene_padding(node, "padding_bottom")
+                    + crate::view::scene_padding(node, "padding_top")
+                    + crate::view::scene_padding(node, "padding_bottom")
             }
             _ => 0.0,
         })
@@ -657,8 +736,8 @@ impl<'a> Builder<'a> {
                 height: length(number(node, "row_gap").unwrap_or(gap)),
             },
         };
-        let mut top = viu::view::scene_padding(node, "padding_top");
-        let mut bottom = viu::view::scene_padding(node, "padding_bottom");
+        let mut top = crate::view::scene_padding(node, "padding_top");
+        let mut bottom = crate::view::scene_padding(node, "padding_bottom");
         // A fixed height keeps its children's intrinsic height; the
         // vertical padding gives way.
         if let Some(height) = number(node, "height") {
@@ -678,8 +757,8 @@ impl<'a> Builder<'a> {
             }
         }
         style.padding = taffy::Rect {
-            left: length(viu::view::scene_padding(node, "padding_left")),
-            right: length(viu::view::scene_padding(node, "padding_right")),
+            left: length(crate::view::scene_padding(node, "padding_left")),
+            right: length(crate::view::scene_padding(node, "padding_right")),
             top: length(top),
             bottom: length(bottom),
         };
@@ -706,19 +785,6 @@ impl<'a> Builder<'a> {
         style
     }
 
-    /// Whether `id` is drawn: not hidden, or a recovered panel glyph.
-    fn drawn(&self, id: &str, node: &Node, in_row: bool) -> bool {
-        let image_key = crate::images::key(id, None);
-        let panel = self.content.tree.name == "panel" && !in_row;
-        let recovered = panel
-            && crate::images::panel_fallback(id).is_some()
-            && self.images.contains_key(&image_key);
-        let recovered_dot = panel
-            && crate::images::fallback_image(id)
-                .is_some_and(|image| self.images.contains_key(&crate::images::key(image, None)));
-        !((flag(node, "hidden") && !recovered) || recovered_dot)
-    }
-
     fn element(
         &mut self,
         nodes: Nodes<'_>,
@@ -735,14 +801,14 @@ impl<'a> Builder<'a> {
         if flag(node, "hidden") {
             return None;
         }
-        if *source == Source::Tree
-            && let Some(target) = crate::images::fallback_reference(&self.content.tree, id)
-            && self.images.contains_key(&crate::images::key(target, None))
-        {
-            return self.element(nodes, target, parent, origin, depth + 1);
-        }
-        if !self.drawn(id, node, *source != Source::Tree) {
-            return None;
+        if *source == Source::Tree {
+            match (self.images)(id) {
+                Picture::Replace(target) => {
+                    return self.element(nodes, target, parent, origin, depth + 1);
+                }
+                Picture::Omit => return None,
+                Picture::Draw => {}
+            }
         }
         let key = format!("{key}/{id}");
         let style = self.sizing(node, parent);
@@ -938,10 +1004,10 @@ impl<'a> Builder<'a> {
         if items.is_empty() && flag(node, "hidden_if_empty") {
             return None;
         }
-        let data = self.content.lists.get(id)?;
+        let data = self.lists.get(id)?;
         let wrap = port_text(node, "flow") == "wrap";
         let horizontal = wrap || port_text(node, "flow") == "horizontal";
-        let row_fit = flag(node, "row_fit") && !horizontal && !super::list_scrolls(node);
+        let row_fit = flag(node, "row_fit") && !horizontal && !list_scrolls(node);
         let template = port_text(node, "row").to_owned();
         let row_height = number(node, "row_height");
         let fixed_height = row_height.unwrap_or_else(|| {
@@ -1074,7 +1140,7 @@ impl<'a> Builder<'a> {
                 height: length(gap),
             };
             style.align_items = AlignItems::STRETCH;
-            if super::list_scrolls(node) {
+            if list_scrolls(node) {
                 style.overflow.y = Overflow::Scroll;
                 style.scrollbar_width = self.scroll_gutter;
             } else {
@@ -1086,13 +1152,13 @@ impl<'a> Builder<'a> {
                 style.min_size.height = if row_fit {
                     lpa(0.0)
                 } else {
-                    lpa(super::list_height(node, fixed_height))
+                    lpa(list_height(node, fixed_height))
                 };
                 style.max_size.height = LengthPercentageAuto::auto();
                 style.size.height = Dimension::auto();
             }
             if !row_fit && style.size.height == Dimension::auto() && style.flex_grow == 0.0 {
-                style.size.height = len(super::list_height(node, fixed_height));
+                style.size.height = len(list_height(node, fixed_height));
             }
         }
         let list = self.tree.new_with_children(style, &cells).ok()?;
@@ -1327,7 +1393,7 @@ fn optional_overflows(tree: &TaffyTree<Meta>, parent: NodeId, main: Axis, gap: f
 
 /// Pixel-measured wrapping shared by layout and paint. Break words when a
 /// single word is wider than the box; only the last allowed line elides.
-pub(super) fn wrap_text(
+pub fn wrap_text(
     text: &str,
     width: f32,
     max_lines: usize,
@@ -1403,35 +1469,17 @@ pub(super) fn wrap_text(
 }
 
 /// Lay the scene out in the UI's content rectangle, including its origin.
-pub(crate) fn layout(
-    content: &Content,
-    bounds: Rect,
+pub fn layout(
+    tree: &ResolvedScene,
+    lists: &PreparedLists,
+    body: Rect,
     styles: TextStyles,
-    images: &crate::images::Prepared,
+    images: &dyn Fn(&str) -> Picture,
     scroll_gutter: f32,
     measure: Measurer<'_>,
 ) -> SceneLayout {
-    let sizes = toolkit::chrome::Chrome::of(measure.0).style;
-    let top = if content.frame.is_some() {
-        sizes.title_bar_height as f32
-    } else {
-        0.0
-    };
-    let body = Rect::from_min_max(
-        pos2(bounds.left(), (bounds.top() + top).min(bounds.bottom())),
-        bounds.max,
-    );
-    let close = content.frame.is_some().then(|| {
-        Rect::from_center_size(
-            pos2(
-                bounds.right() - (sizes.pane_inset + sizes.control / 2.0) as f32,
-                bounds.top() + top / 2.0,
-            ),
-            Vec2::splat(sizes.control as f32),
-        )
-    });
     let mut builder = Builder {
-        content,
+        lists,
         styles,
         images,
         scroll_gutter,
@@ -1441,7 +1489,6 @@ pub(crate) fn layout(
         optional: Vec::new(),
         responsive: HashSet::new(),
     };
-    let tree = &content.tree;
     let root_id = tree
         .nodes
         .get("root")
@@ -1482,10 +1529,7 @@ pub(crate) fn layout(
     };
     let kids: Vec<NodeId> = root.into_iter().collect();
     let Ok(page) = builder.tree.new_with_children(page_style, &kids) else {
-        return SceneLayout {
-            close,
-            ..SceneLayout::default()
-        };
+        return SceneLayout::default();
     };
     let Builder {
         mut tree,
@@ -1532,7 +1576,6 @@ pub(crate) fn layout(
         compute(&mut tree, page, available, styles, measure, false);
     }
     let mut out = SceneLayout {
-        close,
         omitted,
         responsive,
         ..SceneLayout::default()
@@ -1629,4 +1672,28 @@ fn collect(
             collect(tree, child, rect.min, parent, &descendants, out);
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn wrapping_packs_long_words_and_bounds_measurement_work() {
+    use std::cell::Cell;
+    let calls = Cell::new(0);
+    let measure = |s: &str| {
+        calls.set(calls.get() + 1);
+        assert!(s.len() <= 32, "unbounded measurement: {} bytes", s.len());
+        s.chars().count() as f32
+    };
+    assert_eq!(
+        wrap_text("hi abcdefghijk", 6.0, 4, &measure),
+        ["hi abc", "defghi", "jk"]
+    );
+    let huge = "x".repeat(1024 * 1024);
+    calls.set(0);
+    let start = std::time::Instant::now();
+    let lines = wrap_text(&huge, 20.0, 3, &measure);
+    assert_eq!(lines.len(), 3);
+    assert!(lines[2].ends_with('…'));
+    assert!(calls.get() < 150, "{} measurements", calls.get());
+    assert!(start.elapsed() < std::time::Duration::from_secs(1));
 }
