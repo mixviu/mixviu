@@ -662,6 +662,10 @@ pub fn refuse_bash_keywords_in(
 /// about the keyword.
 fn refuse_programs_in_mix(source: Option<&str>, items: &[(Connector, &str)]) -> Option<String> {
     let source = source?;
+    // The split doesn't know a comment: what follows a `#` may be no program.
+    if source.contains('#') {
+        return None;
+    }
     let is_mix = |text: &str| crate::shell::probe_parse_mix_result(text).is_ok();
     let form = |program: &str| format!("sh '{}'", program.replace('\'', "\\'"));
     let mut rewritten = String::with_capacity(source.len());
@@ -687,9 +691,8 @@ fn refuse_programs_in_mix(source: Option<&str>, items: &[(Connector, &str)]) -> 
         {
             return None;
         }
-        // The split goes by `;`, `&&` and `||` only: after a lone `&` or a `#`
-        // the piece may hold more than the program.
-        if piece.contains(['&', '#']) {
+        // Nor does it go by a lone `&`: the piece may hold more than the program.
+        if piece.contains('&') {
             return None;
         }
         let start = (piece.as_ptr() as usize).checked_sub(source.as_ptr() as usize)?;
