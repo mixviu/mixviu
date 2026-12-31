@@ -222,6 +222,17 @@ check($state.age_at == $now + 3600 and len($ages) == 2 and $ages[1].delay == 360
 $now = $now + 7200
 watch_age([$news, merge($news, {created_at: "2026-12-30T15:00:00+10:00"})], $now)
 check(len($ages) == 3 and $ages[2].at == $made + 5 * 3600 + 86400 and $state.age_at == $ages[2].at, "an overdue timer holds back no new one")
+-- A new Bus connection sets the same end again while the old task still sleeps.
+$state.age_at = nil
+$now = $made + 60
+watch_age([$news], $now)
+$state.age_at = nil
+watch_age([$news], $now)
+check(len($ages) == 5 and $ages[3].at == $ages[4].at, "a reconnect sets the timer again")
+$sequence = $state.sequence
+age_ended($ages[3].at)
+age_ended($ages[4].at)
+check($state.age_at == nil and $state.sequence == $sequence + 1, "two timers for one end ask for one refresh")
 -- A click on the card itself opens the panel, which then gets this card first.
 $reply_rc = 0
 $panel = {visible: false, page: "scene-notes"}
