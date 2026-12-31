@@ -786,7 +786,11 @@ fn rows_without_cells_count_as_empty_and_row_fit_omits_default_row_height() {
     let uses_cell = doc(
         "root: {widget: \"list\", rows: [{id: \"a\"}], row: \"t\"}\nt: {widget: \"row\", children: [\"x\"]}\nx: {widget: \"text\", text: \"{cells[0]}\"}",
     );
-    assert!(lint(&uses_cell).iter().any(|x| x.code == "cell-substitution"));
+    assert!(
+        lint(&uses_cell)
+            .iter()
+            .any(|x| x.code == "cell-substitution")
+    );
     // Non-array cells is still refused.
     let bad_cells = doc(
         "root: {widget: \"list\", rows: [{id: \"a\", cells: 7}], row: \"t\"}\nt: {widget: \"row\", children: []}",

@@ -55,7 +55,7 @@ fn live_length_changes_invalidate_measurement_nodes_and_cached_rows() {
 
 #[test]
 fn design_tokens_resolve_in_nested_ports_and_control_definitions() {
-    let source = r#"---
+    let source = r##"---
 scene: 1
 name: nested-lengths
 citizen: test
@@ -102,7 +102,7 @@ dialog: {
   }
 }
 ```
-"#;
+"##;
     let mut view = SceneView::new(source).expect("nested design tokens should validate");
     let ctx = egui::Context::default();
     crate::appearance::install(&ctx);

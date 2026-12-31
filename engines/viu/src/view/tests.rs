@@ -4473,7 +4473,7 @@ fn a_launcher_search_or_tab_starts_at_the_first_match() {
 
 #[test]
 fn design_tokens_resolve_in_text_fit_and_background_inset() {
-    let source = r#"---
+    let source = r##"---
 scene: 1
 name: fit-inset-tokens
 citizen: test
@@ -4493,7 +4493,7 @@ title: {
   fit: {min: "design.text_caption", max: "design.text_display"}
 }
 ```
-"#;
+"##;
     let mut scene = SceneUi::new(content(source, None, false));
     let ctx = egui::Context::default();
     scene.setup(&ctx);
