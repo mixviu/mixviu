@@ -1253,8 +1253,8 @@ fn inline_row(
     }
     let response = row.response();
     let painter = ui.painter().with_clip_rect(clip);
-    let metrics = design::collection::COMPACT;
     let chrome = Chrome::of(ui.ctx());
+    let metrics = design::collection::Metrics::compact(&chrome.style);
     let ink = collection::row_ink(ui, false, true);
     let galley =
         painter.layout_no_wrap(label.to_owned(), collection::font(ui, metrics.caption), ink);
@@ -1268,7 +1268,7 @@ fn inline_row(
             .ctx
             .accesskit_node_builder(response.id, |node| node.set_bounds(bounds(rect)));
         if focused {
-            collection::focus_at(&painter, rect, design::collection::ROW_RADIUS, &chrome);
+            collection::focus_at(&painter, rect, chrome.style.collection_radius as f32, &chrome);
         }
         return response
             .clicked()

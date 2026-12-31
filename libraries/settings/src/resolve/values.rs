@@ -191,9 +191,9 @@ pub fn sizes(
     );
     let tokens = style.values();
     let collection = if geometry.density.multiplier() > 1.0 {
-        design::collection::COMFORTABLE
+        design::collection::Metrics::comfortable(&style)
     } else {
-        design::collection::COMPACT
+        design::collection::Metrics::compact(&style)
     };
     keys.iter()
         .map(|name| {
