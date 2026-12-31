@@ -13,7 +13,7 @@ separately from broker loss. Filters apply to retained rows as well as new ones.
 Select a row and click Hide service to remove a noisy service in one click;
 View > Show hidden services restores them. Own traffic is hidden initially.
 The service summary counts observed messages before display filtering. Own
-frames contribute only broker loss unless Show own traffic is enabled; the
+frames contribute only to the loss unless Show own traffic is enabled; the
 same predicate governs rows, totals, rate and service counts. Scene models are
 published only when their projection changes. The summary shows the top eight
 services by count, with alphabetical ties. Evicting a selected row clears selection.
@@ -40,8 +40,12 @@ Display filter edits always apply locally; broker filter edits made while
 disconnected are stored for reconnect without changing the disconnected status.
 Closing or quitting attempts to stop the current subscription (best effort,
 one-second timeout). noded also reaps all subscriptions with their connection.
-Loss is cumulative within a subscription, added to a lifetime total and always
-shown, including while paused or filtered. Replacement resets the loss baseline.
+Loss is counted from the holes in `seq`, which noded assigns before any queue:
+messages dropped by the broker and by the app's own full inbox both count
+(`dropped_count` covers only the first, since the last delivery). A message that
+arrives late fills its hole again. Messages lost at the end of a burst show when
+the next one arrives. The total is for the app's lifetime and always shown as
+"lost", including while paused or filtered; a new subscription starts at `seq` 1.
 Models update at 250 ms intervals, rather than once for every observation.
 
 ## Bus controls
