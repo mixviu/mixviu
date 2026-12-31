@@ -493,7 +493,9 @@ impl<'a> Builder<'a> {
                     .map(|v| v.clamp(0.1, 4096.))
                     .unwrap_or_else(|| style.line(size))
             }
-            "image" => number(node, "h").unwrap_or(16.0),
+            "image" => number(node, "h").unwrap_or_else(|| {
+                toolkit::chrome::Chrome::of(self.measure.0).style.icon_small as f32
+            }),
             "row" => {
                 children(node)
                     .filter_map(|id| self.intrinsic_height(nodes, id, depth + 1))
@@ -518,7 +520,7 @@ impl<'a> Builder<'a> {
     }
 
     /// The node's own box: size, growth and bounds, against its parent.
-    fn sizing(node: &Node, parent: Parent) -> Style {
+    fn sizing(&self, node: &Node, parent: Parent) -> Style {
         let mut style = Style::default();
         let fill =
             flag(node, "fill") || (node.family == "spacer" && number(node, "size").is_none());
@@ -770,7 +772,7 @@ impl<'a> Builder<'a> {
             return None;
         }
         let key = format!("{key}/{id}");
-        let style = Self::sizing(node, parent);
+        let style = self.sizing(node, parent);
         let meta = |leaf: Option<Leaf>| Meta {
             key: key.clone(),
             id: id.to_owned(),
