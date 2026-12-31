@@ -638,7 +638,10 @@ end
         assert!(Instant::now() < end, "the worker never stops");
         std::thread::sleep(Duration::from_millis(1));
     }
-    assert!(rests(&mut host), "the stopped worker leaves nothing to draw");
+    assert!(
+        rests(&mut host),
+        "the stopped worker leaves nothing to draw"
+    );
     assert_eq!(host.runtime.capacity(), crate::notice_queue::PER_FRAME);
     for n in 0..100 {
         host.bus.notices.push(
