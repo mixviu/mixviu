@@ -266,6 +266,16 @@ equal([current().detached,current().lines],[true,rows(1,400)])
 last_page(rows(301,400),400)
 equal(current().note,"")
 
+-- New lines, then up to the top before the answer: the older page of the place we left is not asked for.
+held(400)
+$s.panes[$s.active].lines=rows(101,400)
+$s.panes[$s.active].more=true
+go({kind:"newer"})
+go({kind:"scroll",at_bottom:false,at_top:true})
+last_page(rows(601,700),700)
+go({kind:"scroll",at_bottom:false,at_top:true})
+equal(running().args,{chatId:"c",before:601,limit:100})
+
 -- A later search document keeps its own place. The old last page does not land there.
 held(400)
 bottom()
@@ -294,6 +304,14 @@ held(400)
 bottom()
 answer_to(running(),{rc:10,body:{error_code:"NOT_FOUND"}})
 equal([current().gone,current().detached,shown().has_newer,running()],[true,false,false,nil])
+
+-- A search match that is gone says nothing about the chat.
+start()
+open_chat(rows(1,100),400)
+go({kind:"open",account:"a",chatId:"c",matchSeq:250})
+while (running() ?? {}).purpose!="around" answer_ok({list:[row("c",400,400)]}) end
+answer_to(running(),{rc:10,body:{error_code:"NOT_FOUND"}})
+equal([current().gone==true,current().note],[false,"Couldn’t load the chat."])
 
 -- The server skipped 401. Deleting 402 must not invent a newer line at 401.
 held(400)

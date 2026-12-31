@@ -498,6 +498,8 @@ fn apply_page($p,$r,$q)
       $p.lines=filter($p.lines,fn($line)=$line.seq>=$pivot)
       $p=drop_arrivals($p,$p.new_edge)
     elif $q.purpose=="tail" then
+      -- An older page asked for meanwhile belongs above the lines we leave. Here it would leave a gap.
+      if ($p.window ?? {}).purpose=="before" then $p.window=nil end
       $p=came(merge($p,{detached:false,match:nil,scan:nil,more_new:false,arrivals:{}}),["end"])
       if not $q.returning or $old_last!=last($p) then $p.jump=$p.jump+1 end
       if $r.more and len($p.lines)<100 then
@@ -663,7 +665,7 @@ fn refused($p,$q,$code)
   elif contains(["discard","find-discard"],$q.purpose) then
     $p.mutation=nil
     $p.note="Couldn’t discard the line. Try again."
-  elif $q.op=="lines" and $p.detached and $code=="NOT_FOUND" then
+  elif $q.op=="lines" and $q.purpose!="around" and $p.detached and $code=="NOT_FOUND" then
     return meta($p,nil)
   elif $q.purpose=="sync" then
     $p=drop_scan($p)
