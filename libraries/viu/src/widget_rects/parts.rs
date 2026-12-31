@@ -82,6 +82,7 @@ pub(crate) struct Parts {
     items: Vec<Part>,
     rows: usize,
     gap_size: Option<&'static str>,
+    bar_layout: Option<&'static str>,
     pub zoom: f32,
 }
 
@@ -114,6 +115,9 @@ impl Parts {
         }
         if let Some(name) = self.gap_size {
             value["gap_size"] = json!(name);
+        }
+        if let Some(layout) = self.bar_layout {
+            value["bar_layout"] = json!(layout);
         }
         if count == 0 {
             return;
@@ -257,6 +261,17 @@ impl Capture {
             }
             "command-bar" | "menubar" => {
                 let menu = widget.kind == "menubar";
+                if !menu {
+                    self.parts.bar_layout = Some(if props["vertical"] == true {
+                        "vertical"
+                    } else if props["hostable"] != false && props["style"] == "gold" {
+                        "title"
+                    } else if props["reverse"] == true {
+                        "trailing"
+                    } else {
+                        "leading"
+                    });
+                }
                 if !menu && props["vertical"] != true {
                     let title = props["style"] == "gold" && props["hostable"] != false;
                     self.parts.gap_size = Some(if title { "space_snug" } else { "space_md" });
@@ -411,8 +426,12 @@ impl Capture {
                 .map(|p| p.rect.top())
                 .fold(f32::INFINITY, f32::min);
             let mut headers = Vec::new();
+            let header_height = toolkit::collection::height(ui, toolkit::collection::metrics(ui));
             for &(r, _, clip) in &paint.texts {
-                if clip.top() < top && clip.contains(r.center()) && clip.height() < rect.height() {
+                if clip.bottom() <= top + 0.5
+                    && clip.contains(r.center())
+                    && clip.height() <= header_height + 0.5
+                {
                     headers.push(Part::new("header", clip));
                 }
             }
