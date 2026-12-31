@@ -261,7 +261,9 @@ impl Authority {
                 next.insert(path.clone(), value.clone());
             }
         }
-        Ok(canonical(next))
+        let next = canonical(next);
+        check_tune_storage(&next)?;
+        Ok(next)
     }
     pub fn validate(&self, request: &ApplyRequest) -> Result<Value, Value> {
         self.target(&request.binding)?;
@@ -389,6 +391,7 @@ impl Authority {
         values: registry::Values,
         operation: Option<(String, String)>,
     ) -> Result<(Option<Receipt>, bool), Value> {
+        check_tune_storage(&values)?;
         let unchanged = values == self.accepted.values;
         let mut next = self.accepted.clone();
         if !unchanged {
@@ -486,12 +489,27 @@ pub fn touches_design(before: &registry::Values, after: &registry::Values) -> bo
 fn hex(colour: &design::SrgbColour) -> String {
     colour.to_hex()[..7].to_ascii_lowercase()
 }
+fn check_tune_storage(values: &registry::Values) -> Result<(), Value> {
+    if let Some(path) = crate::store::integer_tune(values) {
+        let message = "The registry 13 reader cannot reopen this integer radius.";
+        return Err(json!({
+            "status":"validation_failed", "message":message,
+            "diagnostics":[Diagnostic::new("incompatible_tune", path, message)],
+            "hint":format!("Reset {path} and use appearance.roundness instead.")
+        }));
+    }
+    Ok(())
+}
+
 fn diagnostics(errors: Vec<Diagnostic>) -> Value {
-    if errors.iter().any(|e| e.code == "unknown_tunable" && e.path.starts_with("tune.style.")) {
+    if errors
+        .iter()
+        .any(|e| e.code == "unknown_tunable" && e.path.starts_with("tune.style."))
+    {
         return json!({
             "status":"validation_failed", "diagnostics":errors,
             "message":"This style name cannot be saved in a registry 13 profile.",
-            "hint":"Use a registry 13 name such as tune.style.field_radius, or leave the size at its default."
+            "hint":"Use a registry 13 name such as tune.style.icon_button, or leave the size at its default."
         });
     }
     json!({"status":"validation_failed","diagnostics":errors})

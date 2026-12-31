@@ -192,6 +192,11 @@ impl Accepted {
         })
     }
     pub fn seal(&mut self) -> anyhow::Result<()> {
+        if self.format == FORMAT
+            && let Some(path) = integer_tune(&self.values)
+        {
+            anyhow::bail!("Registry 13 cannot reopen a sealed integer radius at {path}");
+        }
         self.content_digest = self.digest()?;
         Ok(())
     }
@@ -602,8 +607,27 @@ impl Stored {
 impl Accepted {
     fn canonical(mut self) -> Self {
         self.values = canonical(std::mem::take(&mut self.values));
+        // Recover an existing integer radius in both copies covered by the seal.
+        for effective in self.effective_map.values_mut() {
+            for (name, value) in &mut effective.tune {
+                if name.starts_with("style.")
+                    && let Ok(normal) = registry::stored_value(&format!("tune.{name}"), value)
+                {
+                    *value = normal;
+                }
+            }
+        }
         self
     }
+}
+
+// Strict data reads untyped numbers as floats. The registry 13 reader
+// restores integer radii in authored values alone, leaving the effective
+// map with a different digest. Never write a primary it would roll back.
+pub(crate) fn integer_tune(values: &Values) -> Option<&str> {
+    values.iter().find_map(|(path, value)| {
+        (path.starts_with("tune.style.") && value.is_i64()).then_some(path.as_str())
+    })
 }
 
 pub struct Store {
@@ -1568,6 +1592,23 @@ mod tests {
         let (_, opened) = Store::open(dir.path(), &binding()).unwrap();
         assert_eq!(opened.values, values);
         assert_eq!(opened.content_digest, created.content_digest);
+    }
+    #[test]
+    fn existing_integer_radius_is_readable_but_cannot_be_resealed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, mut old) = Store::create(dir.path(), binding(), Values::new()).unwrap();
+        old.values.insert("tune.style.field_radius".into(), json!(7));
+        old.effective_map = old.resolve().unwrap().0;
+        old.effective_digest = settings::digest(&old.effective_map).unwrap();
+        // Reproduce the earlier writer's seal over integer values in both maps.
+        old.content_digest = old.digest().unwrap();
+        std::fs::write(store.path(), encode(&old).unwrap()).unwrap();
+        drop(store);
+        let (store, mut opened) = Store::open(dir.path(), &binding()).unwrap();
+        assert!(!store.restored);
+        assert_eq!(opened.values, old.values);
+        assert_eq!(opened.content_digest, old.content_digest);
+        assert!(opened.seal().is_err());
     }
     #[test]
     fn retire_sets_every_profile_document_aside_and_resumes() {
