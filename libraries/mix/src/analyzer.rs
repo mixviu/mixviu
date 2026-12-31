@@ -6234,13 +6234,14 @@ pub(crate) fn edit_distance(left: &str, right: &str) -> usize {
     row[right_chars.len()]
 }
 
-const INT_CAVEAT: &str = " (then trunc() or floor() for a whole number: to_number(\"3.7\") is 3.7)";
+const INT_CAVEAT: &str = " (then trunc() for a whole number: to_number(\"3.7\") is 3.7)";
 const REMOVE_DIR_CAVEAT: &str = " (recursive — removes the directory and its contents)";
 const TIME_CAVEAT: &str = " (seconds, not milliseconds; now_iso() gives text)";
 const KEY_ORDER_CAVEAT: &str = " (map first, then the key)";
 const HAS_KEY_CAVEAT: &str = " (map, key; contains(list, value) for a list)";
 const LIST_DIR_CAVEAT: &str = " (names, without the directory)";
-const DATE_FORMAT_CAVEAT: &str = " (the time first, then a format such as \"%Y-%m-%d\")";
+const DATE_FORMAT_CAVEAT: &str =
+    " (the time first, in seconds as time() gives it, then a format such as \"%Y-%m-%d\")";
 pub(crate) const ARGUMENTS_HINT: &str = "did you mean `args()` or `$1`? (see: mix man from-bash)";
 
 pub(crate) fn value_method_example(name: &str) -> Option<&'static str> {
@@ -6427,7 +6428,7 @@ pub(crate) const FORM_SUGGESTIONS: &[(&str, &str)] = &[
     ),
     (
         "expand_path",
-        "Mix has no expand_path() — \"~/x\" in double quotes is expanded already; realpath(path) gives the full path, or nil when nothing is there",
+        "Mix has no expand_path() — \"~/x\" in double quotes is expanded already; realpath(path) gives the full path behind any links, or nil when nothing is there",
     ),
     (
         "assert",
@@ -8478,6 +8479,8 @@ mod instructional_error_tests {
             ("substring", "(text, start, length)"),
             ("strftime", "the time first"),
             ("re_find_all", "the text first"),
+            ("re_find_all", "groups"),
+            ("uniq", "every repeat"),
             ("format", "the format first"),
             ("list_dir", "'ls'"),
             ("pwd", "'cwd'"),
