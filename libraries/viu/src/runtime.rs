@@ -925,15 +925,52 @@ impl BusHandler for Local {
                     let source = body["source"]
                         .as_str()
                         .ok_or_else(|| failure("source required"))?;
-                    crate::view::SceneView::with_model(
-                        source,
-                        body["model"]
-                            .as_object()
-                            .map(|_| body["model"].clone())
-                            .unwrap_or_else(|| json!({})),
-                    )
-                    .map_err(|e| failure(&e))?;
-                    json!({"valid":true})
+                    let model = body["model"]
+                        .as_object()
+                        .map(|_| body["model"].clone())
+                        .unwrap_or_else(|| json!({}));
+                    if body["draw"] == true {
+                        let mut view =
+                            crate::gold_frame::mount(source, model).map_err(|e| failure(&e))?;
+                        let ctx = egui::Context::default();
+                        crate::appearance::install(&ctx);
+                        crate::icons::install(&ctx);
+                        let input = egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(1200.0, 740.0),
+                            )),
+                            ..Default::default()
+                        };
+                        let expected = body["paint_text"].as_str();
+                        let mut painted = false;
+                        for _ in 0..3 {
+                            let mut output = ctx.run_ui(input.clone(), |ui| {
+                                view.show(ui);
+                            });
+                            painted |= expected.is_some_and(|label| {
+                                output.shapes.iter().any(|shape| {
+                                    matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text == label)
+                                })
+                            });
+                            ctx.tessellate(
+                                std::mem::take(&mut output.shapes),
+                                output.pixels_per_point,
+                            );
+                            output.drop_without_applying_deltas();
+                            if view.current_revision_drawn() {
+                                break;
+                            }
+                        }
+                        if !view.current_revision_drawn() {
+                            return Err(failure("scene did not finish drawing"));
+                        }
+                        json!({"valid":true,"drawn":true,"painted":painted})
+                    } else {
+                        crate::view::SceneView::with_model(source, model)
+                            .map_err(|e| failure(&e))?;
+                        json!({"valid":true})
+                    }
                 }
                 "motion.seek" => {
                     let name = body["preset"]

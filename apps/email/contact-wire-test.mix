@@ -1,0 +1,35 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+include "contact-group-fixture.mix"
+$pim=require("pim.mix")
+$requests=[]
+-- lint: ignore MIX-W2313
+fn viu_digest($algorithm,$text)="01234567890abcdef01234567890abcdef01234567890abcdef01234567890abcdef"
+$transport=fn($packet)
+  global $requests
+  $call=$packet.methodCalls[0]
+  push($requests,$call)
+  $body={accountId:"server",state:"v1"}
+  if $call[0]=="ContactCard/query" then $body=merge($body,{ids:["c1","c2"],total:9000})
+  elif $call[0]=="ContactCard/get" then $body.list=filter($cards,fn($c)=contains($call[1].ids,$c.id))
+  elif $call[0]=="ContactCard/set" then
+    if $call[1].create!=nil then $body.created={c0:{id:"new-group"}}
+    elif $call[1].update!=nil then $body.updated={family:nil}
+    else $body.destroyed=$call[1].destroy end
+  end
+  return {status:200,body:json_encode({methodResponses:[[$call[0],$body,$call[2]]]})}
+end
+$result=$contact_cache.read_cards({},$wire_sessions.one,{},$transport)
+equal(map($result.cards,fn($c)=$c.id),["c1","c2"])
+equal($result.more,true)
+equal($requests[0][1].limit,5000)
+equal($contact_cache.check_cards({},$wire_sessions.one,["c1","c2"],$transport).cards,$result.cards)
+equal($pim.dispatch({},$wire_sessions.one,"email.group.create",{book:$book,name:"Family",members:{uid1:true,uid2:true}},$transport).id,"new-group")
+$request=$requests[3][1].create.c0
+equal([$request.kind,$request.members,$request.addressBookIds[$book]],["group",{uid1:true,uid2:true},true])
+equal($pim.dispatch({},$wire_sessions.one,"email.group.update",{id:"family",members:{}},$transport).id,"family")
+equal($requests[4][1].update.family,{members:{}})
+equal($pim.dispatch({},$wire_sessions.one,"email.group.delete",{id:"family"},$transport).id,"family")
+equal($requests[5][1].destroy,["family"])
+print("ContactCard requests use the people, group UID map and group ID from the server contract")

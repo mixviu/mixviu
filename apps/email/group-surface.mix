@@ -1,0 +1,114 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- lint: globals mode active group_shown contacts_index contacts_find contacts_home group_find group_name group_plan
+-- lint: globals contact_display group_command wire_entry wire_refuse outline_row table_cell mail_form
+-- lint: globals wire_data group_member contact_cache
+$group_surface_layout=require("../../libraries/viu/mix/layout.mix")
+$group_dialog=nil
+$group_selected=nil
+$group_dialog_serial=0
+
+fn group_dialog_open($kind)
+  global $group_dialog,$group_dialog_serial
+  $group=group_find($group_shown)
+  if $kind!="create" and ($mode!="group" or $group==nil) then return wire_refuse("DISABLED","Open a group.") end
+  $group_dialog_serial=$group_dialog_serial+1
+  $group_dialog={kind:$kind,key:($group ?? {}).key,instance:$group_dialog_serial,error:nil,member:if $kind=="take_out" then $group_selected else nil end}
+  return {rc:0,body:{}}
+end
+fn group_dialog_member($group,$text,$adding)
+  $text=lower(trim($text))
+  $matches=filter(values($contacts_index.cards),fn($row)=
+    $row.data.kind!="group" and
+    ($adding or ($group.data.members ?? {})[$row.uid]==true) and
+    (lower($row.name)==$text or any($row.emails,fn($email)=lower($email)==$text)))
+  $card=contacts_find($text)
+  if $adding and $card!=nil then return $card end
+  return if len($matches)==1 then $matches[0] else nil end
+end
+fn group_dialog_intent($input)
+  global $group_dialog,$mode,$group_shown
+  $d=$group_dialog
+  if $d==nil or $input.action!="answer" then return wire_refuse("STALE","Open a group editor.") end
+  $answer=$input.value
+  if $answer.choice=="cancel" then $group_dialog=nil;return {rc:0,body:{}} end
+  $args={id:$d.key}
+  $g=group_find($d.key)
+  $command="email.group.update"
+  if $d.kind=="create" or $d.kind=="rename" then
+    $args.name=trim(($answer.fields ?? {}).name ?? "")
+    if $args.name=="" then $group_dialog.error="Enter a group name.";return wire_refuse("INVALID_ARGUMENT",$group_dialog.error) end
+    if $d.kind=="create" then $command="email.group.create" end
+  elif $d.kind=="delete" then
+    if $answer.choice!="delete" then return wire_refuse("CONFIRM","Confirm deletion.") end
+    $command="email.group.delete"
+    $args.confirm=true
+  else
+    if $g==nil then return wire_refuse("STALE","The group changed.") end
+    $choice=if $d.member!=nil then nil else group_dialog_member($g,($answer.fields ?? {}).member ?? "",$d.kind=="add") end
+    $uid=$d.member ?? ($choice ?? {}).uid
+    if $uid==nil then $group_dialog.error="Enter one contact’s address or full name.";return wire_refuse("INVALID_ARGUMENT",$group_dialog.error) end
+    $members=keys($g.data.members ?? {})
+    $args.members=if $d.kind=="add" then unique(concat($members,[$uid])) else filter($members,fn($u)=$u!=$uid) end
+  end
+  $r=group_command($command,$args,nil,"group-edit")
+  if $r.rc!=0 then $group_dialog.error=$r.body.message
+  else $group_dialog=nil end
+  return $r
+end
+fn group_select_member($key)
+  global $group_selected
+  $group=group_find($group_shown)
+  if $group==nil or type($key)!="string" or ($group.data.members ?? {})[$key]!=true then return wire_refuse("STALE","Select a group contact.") end
+  $group_selected=$key
+  return {rc:0,body:{}}
+end
+fn group_scene($m)
+  $group=if $mode=="group" then group_find($group_shown) else nil end
+  $m.group_actions=[]
+  if $group!=nil then
+    $m.pim_titles=[table_cell(group_name($group))]
+    $m.contacts_mode=false
+    $m.hide_pim_reader=true
+    $plan=group_plan($group.key,wire_entry($active))
+    $items=[]
+    for $card in $plan.members
+      $row=outline_row($card.uid,0,contact_display($card),"contact")
+      $row.cells=[table_cell(contact_display($card)),table_cell($card.emails[0] ?? "No address")]
+      push($items,$row)
+    end
+    for $uid in $plan.missing
+      $row=outline_row($uid,0,"Unavailable contact","user")
+      $row.cells=["Unavailable contact",""]
+      push($items,$row)
+    end
+    $m.pim_table.initial.rows=$items
+    $m.pim_table.initial.selected_keys=if any($items,fn($row)=$row.key==$group_selected) then [$group_selected] else [] end
+    $m.group_actions=[{id:"group.rename",label:"Rename",icon:"pencil",enabled:true},
+      {id:"group.add",label:"Add",icon:"plus",enabled:true},
+      {id:"group.take_out",label:"Take out",icon:"minus",enabled:true},
+      {id:"group.delete",label:"Delete",icon:"trash",enabled:true}]
+  elif $mode=="contacts" then
+    $m.group_actions=[{id:"contacts.new_group",label:"New group",icon:"users",enabled:contacts_home()!=nil}]
+  end
+  $d=$group_dialog
+  if $d==nil then return $m end
+  $titles={create:"New group",rename:"Rename group",add:"Add a contact",take_out:"Take out a contact",delete:"Delete group?"}
+  $v={instance:$d.instance,title:$titles[$d.kind],body:"",error:$d.error,
+    choices:[{id:"save",label:"Save",enabled:true,default:true},{id:"cancel",label:"Cancel",enabled:true,cancel:true}]}
+  if $d.kind=="delete" then
+    $v.body="The contacts stay in Contacts."
+    $v.choices[0]=merge($v.choices[0],{id:"delete",label:"Delete",destructive:true,default:false})
+  elif contains(["create","rename"],$d.kind) then
+    $row=group_find($d.key)
+    $v.fields=[{id:"name",label:"Name",value:($row ?? {}).name ?? "",enabled:true}]
+  elif $d.member!=nil then
+    $person=group_member($d.member,(group_find($d.key) ?? {}).account)
+    $v.body=if $person==nil then "Take out the unavailable contact?" else "Take out "..contact_display($person).."?" end
+    $v.choices[0].label="Take out"
+  else
+    $v.fields=[{id:"member",label:"Contact",hint:"Address or full name",value:"",enabled:true}]
+  end
+  $m.native_overlays=push($m.native_overlays,$group_surface_layout.dialog("email-group","email.group.intent",
+    if $v.fields!=nil or $v.items!=nil then "prompt" else "confirm" end,$v))
+  return $m
+end

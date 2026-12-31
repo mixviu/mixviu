@@ -5,16 +5,13 @@ fn calendars($rows)
   return jq($rows,'map({id,name,color:(.color // null),description:(.description // null),isVisible:(if has("isVisible") then .isVisible else null end),sortOrder:(.sortOrder // 0)})')
 end
 fn books($rows)
-  return jq($rows,'map({id,name,description:(.description // null),sortOrder:(.sortOrder // 0)})')
+  return jq($rows,'map({id,name,isDefault:(.isDefault // false),description:(.description // null),sortOrder:(.sortOrder // 0)})')
 end
 fn events($rows)
   return jq($rows,'map({id,calendarId,uid:(.uid // null),data:(.data // null),title:(.title // null),start:(.start // null),end:(.end // null),updated:(.updated // null)})')
 end
 fn starts_at($is_event)
   try return date_parse($is_event.start) catch $invalid return -62135596800 end
-end
-fn contacts($rows)
-  return jq($rows,'map({id,addressBookId,uid:(.uid // null),data:(.data // null),full_name:(.full_name // null),email:(.email // null),company:(.company // null),phone:(.phone // null),updated:(.updated // null)})')
 end
 fn numbered($values,$prefix,$field)
   $map={};$i=0
@@ -41,7 +38,7 @@ fn contact_patch($a,$create)
   end
   $notes=$arg.text($a,"notes")
   if $notes!=nil then
-    if trim($notes)!="" then $out.notes=trim($notes) elif not $create then $out.notes=nil end
+    if trim($notes)!="" then $out.notes={n1:{note:trim($notes)}} elif not $create then $out.notes=nil end
   end
   return $out
 end
@@ -76,29 +73,21 @@ fn event_patch($a,$create)
   if $create or $all_day!=nil then $out.showWithoutTime=$all_day ?? false end
   return $out
 end
-fn dispatch($e,$s,$command,$a)
+fn dispatch($e,$s,$command,$a,$transport=nil)
   if $command=="email.calendars" then return {calendars:calendars($p.call($e,$s,"Calendar/get",{}).list)} end
-  if $command=="email.books" then return {books:books($p.call($e,$s,"AddressBook/get",{}).list)} end
-  $is_event=starts_with($command,"email.event") or $command=="email.events";$kind=if $is_event then "CalendarEvent" else "Contact" end
-  if $command=="email.events" or $command=="email.contacts" then
-    $filter={};$query={filter:$filter,limit:500}
-    if $is_event then
-      $query.filter.calendarId=$arg.required($a,"calendar")
-      if $arg.text($a,"from")!=nil then $query.filter.after=$arg.instant($a.from) end
-      if $arg.text($a,"to")!=nil then $query.filter.before=$arg.instant($a.to) end
-    else
-      $query.filter.addressBookId=$arg.required($a,"book");$text=trim($arg.text($a,"filter") ?? "")
-      if $text!="" then $query.filter.text=$text end
-      $query.sort=[{property:"fullName",isAscending:true}]
-    end
+  if $command=="contacts.books" then return {books:books($p.call($e,$s,"AddressBook/get",{}).list)} end
+  $is_event=starts_with($command,"email.event") or $command=="email.events";$kind=if $is_event then "CalendarEvent" else "ContactCard" end
+  if $command=="email.events" then
+    $query={filter:{calendarId:$arg.required($a,"calendar")},limit:500}
+    if $arg.text($a,"from")!=nil then $query.filter.after=$arg.instant($a.from) end
+    if $arg.text($a,"to")!=nil then $query.filter.before=$arg.instant($a.to) end
     $list=$p.chained($e,$s,$kind,$query).get.list
-    if $is_event then return {events:reverse(sort_by(events($list),fn($e)=starts_at($e)))} end
-    return {contacts:contacts($list)}
+    return {events:reverse(sort_by(events($list),fn($event)=starts_at($event)))}
   end
   if ends_with($command,".get") then
-    $id=$arg.required($a,"id");$list=$p.call($e,$s,$kind.."/get",{ids:[$id]}).list
+    $id=$arg.required($a,"id");$list=$p.call($e,$s,$kind.."/get",{ids:[$id]},$transport).list
     if len($list)==0 then raise("NOT_FOUND",(if $is_event then "event " else "contact " end)..json_encode($id).." is gone") end
-    return if $is_event then events($list)[0] else contacts($list)[0] end
+    return if $is_event then events($list)[0] else $list[0] end
   end
   $create=ends_with($command,".create");$destroy=ends_with($command,".delete");$id=if $create then "c0" else $arg.required($a,"id") end
   if $create then
@@ -109,12 +98,22 @@ fn dispatch($e,$s,$command,$a)
   if $destroy then $request.destroy=[$id]
   else
     $patch=if $is_event then event_patch($a,$create) else contact_patch($a,$create) end
+    if starts_with($command,"email.group.") then
+      if $create then $patch.kind="group" end
+      if $a.members!=nil then $patch.members=$a.members end
+    end
     if not $create and len(keys($patch))==0 then raise("INVALID_ARGUMENT","nothing to change") end
     if $create then
-      $patch["@type"]=if $is_event then "Event" else "Card" end;$patch.uid=$identity.mint();$patch[if $is_event then "calendarId" else "addressBookId" end]=$parent;$request.create={c0:$patch}
+      $patch["@type"]=if $is_event then "Event" else "Card" end;$patch.uid=$identity.mint()
+      if $is_event then $patch.calendarId=$parent
+      else
+        $patch.addressBookIds={}
+        $patch.addressBookIds[$parent]=true
+      end
+      $request.create={c0:$patch}
     else $request.update={};$request.update[$id]=$patch end
   end
-  $r=$p.call($e,$s,$kind.."/set",$request)
+  $r=$p.call($e,$s,$kind.."/set",$request,$transport)
   $error=if $create then ($r.notCreated ?? {})[$id] elif $destroy then ($r.notDestroyed ?? {})[$id] else ($r.notUpdated ?? {})[$id] end
   if $error!=nil then raise(if $error.type=="notFound" then "NOT_FOUND" else "SERVER" end,to_string($error.type)..": "..to_string($error.description ?? "")) end
   if $create then

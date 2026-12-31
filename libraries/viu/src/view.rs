@@ -119,7 +119,7 @@ pub struct SceneView {
 struct PaneShares {
     width: f32,
     narrow: bool,
-    right_visible: bool,
+    visible: [bool; 3],
     ports: [f32; 2],
     shares: [f32; 2],
     told: Vec<[f32; 2]>,
@@ -487,7 +487,7 @@ impl SceneView {
                 crate::app_host::test_support::thread_cpu(),
             )
         });
-        let mut set = scene::bindings::BindingSet::from_resolved(&self.tree);
+        let mut set = self.bindings.clone();
         // A full model replacement need not evaluate every binding. Compare
         // the top-level value containing each recorded dependency; whole-model
         // and dynamic reads remain conservative. Validation still runs below.
@@ -1301,7 +1301,7 @@ impl SceneView {
                                             && let Some(id)=ui.ctx().data(|d|d.get_temp::<egui::Id>(marker))
                                                 && let Some(state)=egui::scroll_area::State::load(ui.ctx(),id){scroll=scroll.vertical_scroll_offset((state.clamped_offset().y+step).max(0.0));}
                                     }
-                                let shown=scroll.show(ui,|ui|draw(ui));
+                                let shown=toolkit::pane_scroll::show(ui,scroll,draw);
                                 ui.ctx().data_mut(|d|d.insert_temp(marker,shown.id));
                             }else{draw(ui);}
                         });
@@ -1311,31 +1311,43 @@ impl SceneView {
                         let titles=node.ports["titles"].as_array().expect("validated section titles").iter().map(|v|v.as_str().expect("validated section title")).collect::<Vec<_>>();
                         let mut draw=|ui:&mut egui::Ui| {
                             let mut actions=Vec::new();
-                            let shown=if let Some(items)=node.ports.get("actions").and_then(Value::as_array) {
-                                toolkit::panel::group_with_actions(ui,&key,|ui|{
+                            let leading=text(node,"leading");
+                            let leading_node=nodes.get(leading).filter(|n|n.ports.get("hidden")!=Some(&json!(true)));
+                            let leading_width=leading_node
+                                .and_then(|n|Widget::decode(&n.ports["definition"]).ok())
+                                .and_then(|widget|widget.intrinsic_width(ui,&self.tree.model).ok())
+                                .unwrap_or(0.0);
+                            let reserved=if leading_width>0.0 {leading_width+toolkit::panel::item_gap(ui)}else{0.0};
+                            let actions_header=node.ports.get("actions").and_then(Value::as_array).map(|items| {
+                                let actions=&mut actions;
+                                move |ui: &mut egui::Ui|{
                                     let labels=section_labels_fit(ui,items);
-                                    ui.horizontal(|ui|for item in items {
-                                        if item["separator"]==true {toolkit::bars::divider(ui,16.0);continue;}
+                                    for item in items {
+                                        if item["separator"]==true {ui.add_space(toolkit::panel::group_gap(ui));continue;}
                                         if let Some(icon)=item["icon"].as_str().and_then(crate::icons::Icon::from_name) {
                                             if let Some(children)=item["children"].as_array() {
-                                                let button=ui.add_enabled(item["enabled"]!=false,toolkit::button::IconButton::new(icon).size(ui.spacing().interact_size.y*0.8));
+                                                let button=ui.add_enabled(item["enabled"]!=false,toolkit::button::IconButton::toolbar(ui,icon));
                                                 toolkit::menu::button_popup(ui, &button).show(|ui|for child in children {
                                                     if ui.add_enabled(child["enabled"]!=false,egui::Button::new(child["label"].as_str().unwrap_or(""))).clicked(){actions.push(child["id"].clone());}
                                                 });
                                                 continue;
                                             }
                                             let (enabled,label)=(item["enabled"]!=false,item["label"].as_str().unwrap_or(""));
-                                            let r=if labels {ui.add_enabled(enabled,toolkit::button::Link::new(icon,label))}
-                                            else{ui.add_enabled(enabled,toolkit::button::IconButton::new(icon).size(ui.spacing().interact_size.y*0.8).tooltip(label))};
+                                            let r=if labels {ui.add_enabled(enabled,toolkit::button::Link::pane(icon,label))}
+                                            else{ui.add_enabled(enabled,toolkit::button::IconButton::toolbar(ui,icon).tooltip(label))};
                                             if r.clicked(){actions.push(item["id"].clone());}
                                         }
-                                    });
-                                },|ui,_|for child in children(node){self.node(ui,child,nodes,route,depth+1,events);})
-                            }else{
-                                toolkit::panel::group(ui,&key,&titles,|ui,_|{
-                                    for child in children(node){self.node(ui,child,nodes,route,depth+1,events);}
-                                })
-                            };
+                                    }
+                                }
+                            });
+                            let shown=toolkit::panel::group_with_header(ui,&key,&titles,reserved,actions_header,|ui,_|{
+                                for child in children(node).filter(|child|*child!=leading){self.node(ui,child,nodes,route,depth+1,events);}
+                            });
+                            if leading_width>0.0 {
+                                let rect=egui::Rect::from_min_size(shown.header.min,egui::vec2(leading_width.min(shown.header.width()),shown.header.height()));
+                                let mut header=toolkit::panel::header_row(ui,rect);
+                                self.child_rect(&mut header,leading,rect,nodes,route,depth,events);
+                            }
                             if let Some(command)=node.ports.get("on_action").and_then(Value::as_str) {
                                 for action in actions {events.push(Event{command:command.into(),body:json!({"id":action,"origin":"panel"})});}
                             }
@@ -1344,12 +1356,23 @@ impl SceneView {
                                     events.push(Event{command:command.into(),body:json!({"id":key,"selected":shown.state.selected,"collapsed":shown.state.collapsed})});
                                 }
                         };
-                        if text(node,"frame")=="dock" {
+                        if text(node,"frame")=="sidebar" {
+                            let focused=node.ports.get("focused")==Some(&Value::Bool(true));
+                            if titles.len()==1 && text(node,"leading").is_empty() && !node.ports.get("actions").is_some_and(Value::is_array) {
+                                crate::settings_browser::sidebar_section(ui,&key,focused,Some(titles[0]),|ui|{
+                                    for child in children(node){self.node(ui,child,nodes,route,depth+1,events);}
+                                });
+                            }else{
+                                crate::settings_browser::sidebar_section(ui,&key,focused,None,draw);
+                            }
+                        }else if text(node,"frame")=="dock" {
                             let focused=node.ports.get("focused")==Some(&Value::Bool(true));
                             let ring=focused_pane_ring(ui.ctx(),focused);
-                            let frame=toolkit::bars::dock_frame(ui.ctx());
-                            let frame=if node.ports.contains_key("focused"){frame.stroke(egui::Stroke::new(1.0,ring))}else{frame};
-                            frame.show(ui,|ui|draw(ui));
+                            let frame=toolkit::bars::dock_frame(ui.ctx()).inner_margin(0);
+                            let rect=frame.show(ui,|ui|draw(ui)).response.rect;
+                            if ring!=Color32::TRANSPARENT {
+                                ui.painter().rect_stroke(rect,0,egui::Stroke::new(1.0,ring),egui::StrokeKind::Inside);
+                            }
                         }else{draw(ui);}
                     },
                     "column" if !text(node,"group_title").is_empty() => {
@@ -1956,7 +1979,8 @@ impl SceneView {
  ui.allocate_ui_with_layout(Vec2::new(ui.available_width(),height),egui::Layout::left_to_right(egui::Align::Center),|ui|draw(ui));
  } else { ui.horizontal(|ui| draw(ui)); }
                                 } else if node.ports.get("scroll")==Some(&Value::Bool(true)) {
-                                    let shown=egui::ScrollArea::vertical().id_salt(&key).min_scrolled_height(0.0).max_height(flex_height.unwrap_or_else(||ui.available_height())).show(ui,|ui| { ui.vertical(|ui| draw(ui)); });
+                                    let scroll=egui::ScrollArea::vertical().id_salt(&key).min_scrolled_height(0.0).max_height(flex_height.unwrap_or_else(||ui.available_height()));
+                                    let shown=toolkit::pane_scroll::show(ui,scroll,|ui| { ui.vertical(|ui| draw(ui)); });
                                     #[cfg(test)]
                                     self.scroll_layouts.push((key.clone(),shown.inner_rect,shown.content_size,shown.state.clamped_offset().y));
                                     let _=shown;
@@ -2464,20 +2488,50 @@ impl SceneView {
         }
         let children = children(node).collect::<Vec<_>>();
         let width = ui.available_width();
+        let compact = width < num(node, "compact_below").unwrap_or(0.0);
+        if node.ports.get("report_compact") == Some(&Value::Bool(true)) {
+            let id = egui::Id::unique((ui.ctx().viewport_id(), key, "pane-compact"));
+            let changed = ui.data_mut(|data| {
+                let changed = data.get_temp::<bool>(id) != Some(compact);
+                data.insert_temp(id, compact);
+                changed
+            });
+            if changed {
+                self.layout_change(node, key, json!({"compact":compact}), events);
+            }
+        }
+        let mut visible = ["left_visible", "center_visible", "right_visible"]
+            .map(|port| node.ports.get(port) != Some(&Value::Bool(false)));
+        if visible == [false; 3] {
+            visible[1] = true;
+        }
+        let names = ["left", "center", "right"];
+        let open: Vec<_> = names
+            .into_iter()
+            .zip(visible)
+            .filter_map(|(name, visible)| visible.then_some(name))
+            .collect();
+        let model_focus = text(node, "focus");
+        let mut focus = if open.contains(&model_focus) {
+            model_focus
+        } else if visible[1] {
+            "center"
+        } else {
+            open[0]
+        };
         if node.ports.get("keyboard") == Some(&Value::Bool(true)) && !ui.ctx().text_edit_focused() {
             let targets = node.ports.get("focus_targets").cloned().unwrap_or_default();
             // A compact pane is mounted on the frame after its intent is
             // applied. Retake its focus then: the target was absent in the
             // frame that consumed Tab, so egui may have retired that request.
             let marker = egui::Id::unique((ui.ctx().viewport_id(), key, "pane-model-focus"));
-            let model_focus = text(node, "focus");
             let previous_model = ui.ctx().data_mut(|d| {
                 let previous = d.get_temp::<String>(marker);
-                d.insert_temp(marker, model_focus.to_owned());
+                d.insert_temp(marker, focus.to_owned());
                 previous
             });
-            if previous_model.is_some_and(|previous| previous != model_focus)
-                && let Some(target) = targets[model_focus].as_str()
+            if previous_model.is_some_and(|previous| previous != focus)
+                && let Some(target) = targets[focus].as_str()
             {
                 if let Some(id) = target.strip_prefix("table:") {
                     toolkit::datatable::focus(ui.ctx(), id);
@@ -2485,19 +2539,13 @@ impl SceneView {
                     ui.memory_mut(|m| m.request_focus(egui::Id::unique(target)));
                 }
             }
-            let names = ["left", "center", "right"];
-            let count = if node.ports.get("right_visible") == Some(&Value::Bool(false)) {
-                2
-            } else {
-                3
-            };
-            let mut focus = text(node, "focus");
             let previous = ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab));
             let next =
                 !previous && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
             if previous || next {
-                let at = names[..count].iter().position(|n| *n == focus).unwrap_or(0);
-                focus = names[(at + count + if next { 1 } else { count - 1 }) % count];
+                let count = open.len();
+                let at = open.iter().position(|n| *n == focus).unwrap_or(0);
+                focus = open[(at + if next { 1 } else { count - 1 }) % count];
                 if let Some(target) = targets[focus].as_str() {
                     if let Some(id) = target.strip_prefix("table:") {
                         toolkit::datatable::focus(ui.ctx(), id);
@@ -2506,7 +2554,7 @@ impl SceneView {
                     }
                 }
             } else {
-                for name in &names[..count] {
+                for name in &open {
                     if let Some(target) = targets[*name].as_str() {
                         let focused = if let Some(id) = target.strip_prefix("table:") {
                             toolkit::datatable::is_focused(ui.ctx(), id)
@@ -2520,36 +2568,41 @@ impl SceneView {
                     }
                 }
             }
-            if focus != text(node, "focus") {
+            if focus != model_focus {
                 self.layout_change(node, key, json!({"focus":focus}), events);
             }
         }
         let pane_ctx = ui.ctx().clone();
         let frame = |which: &str| {
+            let child = children[match which {
+                "left" => 0,
+                "right" => 2,
+                _ => 1,
+            }];
+            if nodes
+                .get(child)
+                .is_some_and(|node| text(node, "frame") == "sidebar")
+            {
+                // The card supplies the tint and focus ring. Keep the same
+                // outer geometry as panes containing a column of sections.
+                return toolkit::bars::dock_frame(&pane_ctx)
+                    .fill(Color32::TRANSPARENT)
+                    .stroke(egui::Stroke::new(1.0, Color32::TRANSPARENT));
+            }
             let ring = focused_pane_ring(&pane_ctx, text(node, "focus") == which);
             toolkit::bars::dock_frame(&pane_ctx).stroke(egui::Stroke::new(1.0, ring))
         };
         let left_frame = frame("left");
         let right_frame = frame("right");
         let center_frame = frame("center");
-        if width < num(node, "compact_below").unwrap_or(0.0) {
-            let focus = if text(node, "focus") == "right"
-                && node.ports.get("right_visible") == Some(&Value::Bool(false))
-            {
-                "center"
-            } else {
-                text(node, "focus")
-            };
+        if compact {
             egui::Panel::top(egui::Id::unique((key, "compact-panes"))).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    for (name, label) in
-                        [("left", "Left"), ("center", "Centre"), ("right", "Right")]
-                    {
-                        if name == "right"
-                            && node.ports.get("right_visible") == Some(&Value::Bool(false))
-                        {
+                    for (i, label) in ["Left", "Centre", "Right"].into_iter().enumerate() {
+                        if !visible[i] {
                             continue;
                         }
+                        let name = names[i];
                         let label = node
                             .ports
                             .get("pane_labels")
@@ -2588,7 +2641,10 @@ impl SceneView {
             num(node, "left_fraction").unwrap_or(0.18),
             num(node, "right_fraction").unwrap_or(0.42),
         ];
-        let right_visible = node.ports.get("right_visible") != Some(&Value::Bool(false));
+        let dividers = [
+            visible[0] && (visible[1] || visible[2]),
+            visible[1] && visible[2],
+        ];
         let viewport = ui.ctx().viewport_id();
         let panel_ids = if narrow {
             ["left-narrow", "right-narrow"]
@@ -2598,11 +2654,14 @@ impl SceneView {
         .map(|side| egui::Id::unique((viewport, key, side)));
         // Whether somebody moves each of these dividers, by pointer or
         // through accessibility. The ID is the one egui gives a panel's edge.
-        let resized = panel_ids.map(|panel| {
+        let resized = std::array::from_fn(|i| {
+            if !dividers[i] {
+                return false;
+            }
             use egui::accesskit::Action;
             let edge = ui
                 .scope_id()
-                .with_salt(egui::IdSalt::new(panel))
+                .with_salt(egui::IdSalt::new(panel_ids[i]))
                 .with("__resize");
             ui.ctx()
                 .read_response(edge)
@@ -2631,7 +2690,7 @@ impl SceneView {
         let place = last.as_ref().is_none_or(|last| {
             (last.width - width).abs() > 0.1
                 || last.narrow != narrow
-                || last.right_visible != right_visible
+                || last.visible != visible
                 || last.shares != shares
         });
         let mut left_panel = egui::Panel::left(panel_ids[0])
@@ -2653,11 +2712,14 @@ impl SceneView {
         } else if place {
             left_panel = left_panel.exact_size(width * shares[0]);
         }
-        let left = left_panel.show(ui, |ui| {
-            self.pane(ui, children[0], nodes, route, depth, events)
-        });
-        let mut measured = [left.response.rect.width() / width.max(1.0), shares[1]];
-        if right_visible {
+        let mut measured = shares;
+        if dividers[0] {
+            let left = left_panel.show(ui, |ui| {
+                self.pane(ui, children[0], nodes, route, depth, events)
+            });
+            measured[0] = left.response.rect.width() / width.max(1.0);
+        }
+        if dividers[1] {
             let remaining = ui.available_width();
             let mut right_panel = egui::Panel::right(panel_ids[1])
                 .resizable(true)
@@ -2683,10 +2745,17 @@ impl SceneView {
             });
             measured[1] = right.response.rect.width() / remaining.max(1.0);
         }
+        let (fill, fill_frame) = if visible[1] {
+            (1, center_frame)
+        } else if visible[2] {
+            (2, right_frame)
+        } else {
+            (0, left_frame)
+        };
         egui::CentralPanel::default()
-            .frame(center_frame)
+            .frame(fill_frame)
             .show(ui, |ui| {
-                self.pane(ui, children[1], nodes, route, depth, events)
+                self.pane(ui, children[fill], nodes, route, depth, events)
             });
         // Only a drag changes a share. A width that content or a small window
         // forced on a panel is nobody's choice.
@@ -2716,7 +2785,7 @@ impl SceneView {
                 PaneShares {
                     width,
                     narrow,
-                    right_visible,
+                    visible,
                     ports,
                     shares,
                     told,
@@ -2751,7 +2820,17 @@ impl SceneView {
         events: &mut Vec<Event>,
     ) {
         let area = ui.available_rect_before_wrap();
-        let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(area));
+        let frame = ui.stack().frame();
+        let right = (area.right() + f32::from(frame.inner_margin.right) + frame.stroke.width)
+            .min(ui.clip_rect().right());
+        // All siblings start on the same line, including the one touching
+        // the rounded window edge.
+        let area = toolkit::pane_scroll::pane_area(ui, area);
+        let mut inner = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(area)
+                .ui_stack_info(toolkit::pane_scroll::boundary(right)),
+        );
         self.node(&mut inner, child, nodes, route, depth + 1, events);
         let mut used = inner.min_rect();
         used.max.y = used.max.y.min(area.max.y);
@@ -3401,14 +3480,17 @@ fn validate_controls(
     tree: &ResolvedScene,
     families: Option<&BTreeSet<String>>,
 ) -> Result<(), String> {
-    let mut resolved = tree.clone();
-    crate::lengths::defaults()
-        .scene(&mut resolved)
-        .map_err(|e| e.message)?;
-    let tree = &resolved;
+    let mut nodes = tree.nodes.clone();
+    let lengths = crate::lengths::defaults();
+    for (id, node) in &mut nodes {
+        lengths.node(id, node).map_err(|e| e.message)?;
+    }
+    if let Some(mut window) = tree.window.clone() {
+        lengths.window(&mut window).map_err(|e| e.message)?;
+    }
     let templates = crate::templates::template_ids(tree);
     if let Some(families) = families {
-        for node in tree.nodes.values() {
+        for node in nodes.values() {
             let weight = num(node, "weight").unwrap_or(
                 if node.ports.get("bold") == Some(&Value::Bool(true)) {
                     700.
@@ -3429,7 +3511,7 @@ fn validate_controls(
         }
     }
     let mut slots = std::collections::BTreeSet::new();
-    for node in tree.nodes.values() {
+    for node in nodes.values() {
         if let Some(slot) = node.ports.get("window_slot") {
             let name = slot
                 .as_str()
@@ -3440,7 +3522,7 @@ fn validate_controls(
             }
         }
     }
-    for (id, node) in &tree.nodes {
+    for (id, node) in &nodes {
         if node
             .ports
             .get("slot_only")
@@ -3449,8 +3531,7 @@ fn validate_controls(
             return Err("slot-only node requires a declared scene slot".into());
         }
         if node.ports.contains_key("window_slot")
-            && !tree
-                .nodes
+            && !nodes
                 .values()
                 .any(|parent| parent.family == "dock" && children(parent).any(|child| child == id))
         {
@@ -3505,7 +3586,7 @@ fn validate_controls(
                 for child in children(node) {
                     let group = &node.ports["groups"][child];
                     if group["preferred"] == "content" || group["minimum"] == "content" {
-                        let child = &tree.nodes[child];
+                        let child = &nodes[child];
                         if child.family != "text"
                             && !(child.family == "control"
                                 && child.ports.get("definition").is_some_and(|definition| {
@@ -3689,6 +3770,14 @@ fn validate_controls(
                 }
             }
             "section" => {
+                if let Some(leading) = node.ports.get("leading").and_then(Value::as_str)
+                    && (!children(node).any(|child| child == leading)
+                        || nodes
+                            .get(leading)
+                            .is_none_or(|child| child.family != "control"))
+                {
+                    return Err("section leading must name a control child".into());
+                }
                 let titles = node
                     .ports
                     .get("titles")
@@ -3980,25 +4069,31 @@ fn route_event(
 /// Whether a section header has room for its actions with their labels. If not,
 /// they are drawn as icons with the label as the tooltip, clear of the panel menu.
 fn section_labels_fit(ui: &egui::Ui, items: &[Value]) -> bool {
-    let widths = items.iter().map(|item| {
+    let mut total = 0.0;
+    let mut count = 0;
+    for item in items {
         if item["separator"] == true {
-            return toolkit::bars::divider_slot_of(ui.ctx());
+            total += toolkit::panel::group_gap(ui);
+            continue;
         }
         // Without a known icon an action is not drawn.
         let known = item["icon"]
             .as_str()
             .is_some_and(|name| crate::icons::Icon::from_name(name).is_some());
         if !known {
-            0.0
-        } else if item["children"].is_array() {
-            ui.spacing().interact_size.y * 0.8
-        } else {
-            toolkit::button::Link::width(ui, item["label"].as_str().unwrap_or(""))
+            continue;
         }
-    });
-    let widths: Vec<f32> = widths.filter(|width| *width > 0.0).collect();
-    let gaps = widths.len().saturating_sub(1) as f32 * ui.spacing().item_spacing.x;
-    widths.iter().sum::<f32>() + gaps <= ui.available_width()
+        if count > 0 {
+            total += toolkit::panel::item_gap(ui);
+        }
+        count += 1;
+        total += if item["children"].is_array() {
+            toolkit::button::IconButton::toolbar_side(ui)
+        } else {
+            toolkit::button::Link::pane_width(ui, item["label"].as_str().unwrap_or(""))
+        };
+    }
+    total <= ui.available_width()
 }
 
 fn num(node: &Node, port: &str) -> Option<f32> {
@@ -5027,7 +5122,14 @@ fn prepare_measurements(
             && let Some(definition) = node.ports.get("definition")
         {
             let key = definition["id"].as_str().unwrap_or(id);
-            let value = model["values"].get(key).cloned().unwrap_or(Value::Null);
+            let value = model["values"].get(key).map_or(Value::Null, |value| {
+                if definition["kind"] == "tree-table" && definition["properties"]["style"] == "gold"
+                {
+                    gold_table_measure_value(value)
+                } else {
+                    value.clone()
+                }
+            });
             node.ports.insert("__measure_value".into(), value);
         }
         let name = format!("{scene}/{id}");
@@ -5116,6 +5218,38 @@ fn prepare_measurements(
             }
         }
     }
+}
+
+fn gold_table_measure_value(value: &Value) -> Value {
+    let Some(table) = value.as_object() else {
+        return value.clone();
+    };
+    // Gold lays out the table in its allocated viewport. Row text can move
+    // its internal columns but cannot change the outer measurement.
+    let mut measure: serde_json::Map<_, _> = table
+        .iter()
+        .filter(|(key, _)| *key != "rows")
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    if let Some(rows) = table.get("rows").and_then(Value::as_array) {
+        let compact = rows
+            .iter()
+            .filter(|row| row.get("divider").is_some() || row.get("action").is_some())
+            .count();
+        measure.insert("rows".into(), json!([rows.len(), compact]));
+    }
+    Value::Object(measure)
+}
+
+#[test]
+fn gold_table_cell_edits_keep_the_outer_measurement() {
+    let mut table =
+        json!({"rows":[{"key":"a","cells":["Yesterday"]}],"state":{"density":"compact"}});
+    let measured = gold_table_measure_value(&table);
+    table["rows"][0]["cells"][0] = json!("Tomorrow 18:57");
+    assert_eq!(gold_table_measure_value(&table), measured);
+    table["rows"][0] = json!({"key":"a","divider":"Now"});
+    assert_ne!(gold_table_measure_value(&table), measured);
 }
 #[cfg(test)]
 thread_local! {static MEASUREMENT_WORK:std::cell::Cell<usize>=const{std::cell::Cell::new(0)};}

@@ -937,6 +937,13 @@ pub(crate) fn draw(
                                 .style
                                 .title_control_spacing
                                 as f32;
+                        } else {
+                            let gap = toolkit::panel::item_gap(ui);
+                            if widget.properties["vertical"] == true {
+                                ui.spacing_mut().item_spacing.y = gap;
+                            } else {
+                                ui.spacing_mut().item_spacing.x = gap;
+                            }
                         }
                         let mut items = value.as_array().into_iter().flatten().collect::<Vec<_>>();
                         if gold && hostable {
@@ -944,14 +951,7 @@ pub(crate) fn draw(
                         }
                         for item in items {
                             if item["separator"] == true {
-                                if widget.properties["vertical"] == true {
-                                    toolkit::bars::hairline(ui);
-                                } else {
-                                    toolkit::bars::divider(
-                                        ui,
-                                        toolkit::bars::divider_height_of(ui.ctx()),
-                                    );
-                                }
+                                ui.add_space(toolkit::panel::group_gap(ui));
                                 continue;
                             }
                             let response = if item["primary"] == true {
@@ -978,11 +978,14 @@ pub(crate) fn draw(
                                     crate::icons::Icon::from_name(item["icon"].as_str().unwrap())
                                         .expect("validated icon");
                                 let button = toolkit::button::IconButton::new(icon);
-                                let button = if gold_icon_bar && !hostable {
-                                    button.size(toolkit::button::icon_button_of(ui.ctx()))
-                                } else {
-                                    button
-                                };
+                                let button =
+                                    if !hostable && widget.properties["button_size"] == "toolbar" {
+                                        toolkit::button::IconButton::toolbar(ui, icon)
+                                    } else if gold_icon_bar && !hostable {
+                                        button.size(toolkit::button::icon_button_of(ui.ctx()))
+                                    } else {
+                                        button
+                                    };
                                 ui.add_enabled(
                                     item["enabled"] == true,
                                     button.selected(item["checked"] == true).tooltip(

@@ -1,10 +1,13 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- host: viu
+-- lint: globals group_plan group_check_matches
+-- lint: globals contacts_matches contacts_have_overflow
 -- lint: globals wire_chat_view wire_sessions active
 -- lint: globals action_context actions apply_email argument_policy compose_launch_document compose_only config_save entries fixture frame mail_form mail_settings publish_email
 -- lint: globals composer_choose_sender composer_identity_intent composer_identity_model composer_identity_open composer_use_new_from
 -- lint: globals wire_data wire_entry wire_generations wire_refuse wire_start wire_views
 -- All composers belong to this interpreter. Native viewports only draw them.
+$composer_layout=require("../../libraries/viu/mix/layout.mix")
 $composers={};$compose_serial=0;$compose_focused=nil;$compose_quitting=false;$compose_restore=[];$compose_mru=[]
 fn composer_focus($key)
   global $compose_focused,$compose_mru
@@ -13,6 +16,7 @@ fn composer_focus($key)
 end
 $compose_addresses=require("addresses.mix");$compose_sending=require("sending.mix");$compose_ids=require("identity.mix")
 $compose_quoting=require("quoting.mix")
+$composer_view=require("message-view.mix")
 $compose_suggest=require("suggest.mix")
 $compose_frame=require("../../libraries/viu/mix/gold-frame.mix")
 $compose_scene=read_file(path_join(dirname(script_path()),"composer-scene.mix"))
@@ -87,7 +91,32 @@ fn composer_target($args)
   end
   return {rc:0,body:{window:$args.window ?? $compose_focused}}
 end
-fn composer_open($a,$raw_to=nil)
+fn composer_message($f,$full)
+  global $composers
+  $sender=$compose_sending.identity(wire_entry($f.account),nil)
+  $body=$f.text..$compose_quoting.signature($sender.signature ?? "")
+  $args={account:$f.account,subject:$f.topic,body:$body}
+  $to=$f.to
+  if $f.group!=nil then
+    if $f.private!=false then
+      $to=$sender.address
+      $args.bcc=$f.group_targets
+    else $to=join($f.group_targets,", ") end
+  end
+  $r=composer_open($args,$to,not $full,uuid())
+  if $r.rc!=0 then return $r end
+  if $full then
+    $composers[$r.body.window].attempt=$f.attempt
+    if $f.group!=nil then
+      $plan=group_plan($f.group,wire_entry($f.account))
+      $composers[$r.body.window].group={key:$plan.key,stamp:$plan.stamp,count:len($plan.emails),private:$f.private!=false}
+    end
+    return $r
+  end
+  $sent=wire_start("email.send",merge($r.body,{attempt:$f.attempt,message_key:$f.key,receipt:$f.receipt}),nil,"message-send")
+  return $sent
+end
+fn composer_open($a,$raw_to=nil,$inline=false,$draft_id=nil)
   global $composers,$compose_serial,$compose_focused
   try
     if type($a)!="map" then raise("INVALID_ARGUMENT","arguments must be an object") end
@@ -107,7 +136,7 @@ fn composer_open($a,$raw_to=nil)
     if $e==nil then return wire_refuse("UNKNOWN_ACCOUNT","No account is selected") end
     $sender=$compose_sending.identity($e,$a.from)
     $compose_serial=$compose_serial+1;$key="compose-"..to_string($compose_serial)
-    $c={account:$id,identity:$sender.id,from:$sender.address,from_name:$sender.name,to:join(map($compose_addresses.field($a,"to"),fn($v)=$compose_addresses.format($v)),", "),cc:join(map($compose_addresses.field($a,"cc"),fn($v)=$compose_addresses.format($v)),", "),bcc:join(map($compose_addresses.field($a,"bcc"),fn($v)=$compose_addresses.format($v)),", "),reply_to:$a.reply_to ?? $sender.reply_to,subject:$a.subject ?? "",body:$a.body ?? (if $sender.signature!="" then "\n\n-- \n"..$sender.signature else "" end),attachments:$a.attachments ?? [],in_reply_to:$a.in_reply_to,references:$a.references ?? [],busy:false,error:nil,attempt:{},confirm:false,show_cc:$a.cc!=nil,show_bcc:$a.bcc!=nil,show_reply_to:$a.reply_to!=nil,chooser:false,revision:0,draft_id:replace($compose_ids.mint(),"-","")}
+    $c={account:$id,identity:$sender.id,from:$sender.address,from_name:$sender.name,to:join(map($compose_addresses.field($a,"to"),fn($v)=$compose_addresses.format($v)),", "),cc:join(map($compose_addresses.field($a,"cc"),fn($v)=$compose_addresses.format($v)),", "),bcc:join(map($compose_addresses.field($a,"bcc"),fn($v)=$compose_addresses.format($v)),", "),reply_to:$a.reply_to ?? $sender.reply_to,subject:$a.subject ?? "",body:$a.body ?? (if $sender.signature!="" then "\n\n-- \n"..$sender.signature else "" end),attachments:$a.attachments ?? [],in_reply_to:$a.in_reply_to,references:$a.references ?? [],busy:false,error:nil,attempt:{},confirm:false,show_cc:$a.cc!=nil,show_bcc:$a.bcc!=nil,show_reply_to:$a.reply_to!=nil,chooser:false,revision:0,draft_id:replace($draft_id ?? $compose_ids.mint(),"-","")}
     if len($e.identities ?? [])==0 then $c.from_name="" end
     if $a.body==nil or $a.body=="" then $c.body=$compose_quoting.signature($sender.signature ?? "") end
     if $raw_to!=nil then $c.to=$raw_to end
@@ -115,6 +144,10 @@ fn composer_open($a,$raw_to=nil)
     $c.stale=nil;$c.send_origin=nil;$c.reply_quote=$a.reply_quote;$c.reply_signature=$a.reply_signature;$c.reply_position=$a.reply_position
     $c.connection={url:$e.url,user:$e.user,ca_file:$e.ca_file,enabled:$e.enabled,identities:$e.identities ?? []}
     $c=composer_files($c,true)
+    if $inline then
+      if not composer_sendable($c) then return wire_refuse("INVALID_ARGUMENT","Enter an address and subject.") end
+      return {rc:0,body:$c}
+    end
     $composers[$key]=composer_place($c);composer_focus($key)
     return {rc:0,body:{composing:$id,window:$key,compose:composer_info($c)}}
   catch $message,$error return wire_refuse($error.code,$message) end
@@ -126,7 +159,7 @@ fn composer_save($key)
     try $old=json_parse($old.text) catch $bad raise("DRAFT","Unreadable draft was left untouched") end
     if $old.schema_version!=1 or $old.id!=$c.draft_id then raise("DRAFT","Unsupported draft was left untouched") end
   end
-  $saved={schema_version:1,id:$c.draft_id,account:$c.account,from:$c.from,from_name:$c.from_name,identity:$c.identity,to:$c.to,cc:$c.cc,bcc:$c.bcc,reply_to:$c.reply_to,subject:$c.subject,body:$c.body,attachments:$c.attachments,in_reply_to:$c.in_reply_to,references:$c.references,saved_at:date_format(time(),"%Y-%m-%dT%H:%M:%SZ",{utc:true}),attempt:$c.attempt}
+  $saved={schema_version:1,id:$c.draft_id,account:$c.account,from:$c.from,from_name:$c.from_name,identity:$c.identity,to:$c.to,cc:$c.cc,bcc:$c.bcc,reply_to:$c.reply_to,subject:$c.subject,body:$c.body,attachments:$c.attachments,in_reply_to:$c.in_reply_to,references:$c.references,saved_at:date_format(time(),"%Y-%m-%dT%H:%M:%SZ",{utc:true}),attempt:$c.attempt,group:$c.group}
   viu_atomic_replace($path,json_encode($saved))
 end
 $compose_owner_closing=false;$compose_root=nil
@@ -288,10 +321,13 @@ fn composer_intent($a)
     return {rc:0,body:{}}
   end
   if $a.action=="complete" then
+    if $a.context!=nil and $a.context!=composer_completion_context($c) then return wire_refuse("STALE","Suggestion changed.") end
     $s=$c.suggest;$item=$s.items[$a.value.index]
-    if $s==nil or $s.field!=$a.value.field or $item==nil then return wire_refuse("STALE","Suggestion changed") end
+    if $s==nil or $s.field!=$a.value.field or $c[$s.field]!=$s.text or $item==nil then return wire_refuse("STALE","Suggestion changed") end
+    if $item.group!=nil then return composer_group($key,$item.group) end
+    $composers[$key].group=nil
     $token=$compose_suggest.token($c[$s.field]);$prefix=$token.prefix
-    $composers[$key][$s.field]=(if $prefix=="" then "" else $prefix.." " end)..$compose_addresses.format($item)..", "
+    $composers[$key][$s.field]=(if $prefix=="" then "" else $prefix.." " end)..$item.email..", "
     $composers[$key].suggest=nil;$composers[$key].revision=$c.revision+1;viu_timer("draft:"..$key,500,{kind:"draft",window:$key});return {rc:0,body:{}}
   end
   if $a.id=="compose-body" then $composers[$key].body=$a.value
@@ -299,6 +335,7 @@ fn composer_intent($a)
     if $a.action=="edit" then
       for $field in keys($a.value)
         if contains(["to","cc","bcc","reply_to","subject"],$field) then
+          if contains(["to","cc","bcc"],$field) and $composers[$key][$field]!=$a.value[$field] then $composers[$key].group=nil end
           $composers[$key][$field]=$a.value[$field]
           if contains(["to","cc","bcc","reply_to"],$field) then composer_suggest_typed($key,$field) end
         elif $field=="from" then
@@ -348,12 +385,59 @@ fn composer_command($key,$id)
     if $c.busy then return wire_refuse("BUSY","Sending…") end
     if $c.stale!=nil then return wire_refuse("STALE_CONNECTION","The account changed under this draft") end
     if not composer_sendable($c) then return wire_refuse("DISABLED",$c.attachment_error ?? "That command cannot run now") end
-    $args=merge($c,{window:$key})
-    $r=wire_start("email.send",$args,nil,"compose-send")
-    if $r.rc==0 then $composers[$key].busy=true;$composers[$key].error=nil end
-    return $r
+    if $c.group!=nil then return composer_group_check($key,$c) end
+    return composer_send($key,$c)
   end
   return wire_refuse("UNKNOWN_ACTION","No such command")
+end
+fn composer_send($key,$c)
+  global $composers
+  $r=wire_start("email.send",merge($c,{window:$key}),nil,"compose-send")
+  if $r.rc==0 then $composers[$key].busy=true;$composers[$key].error=nil end
+  return $r
+end
+fn composer_group_check($key,$c)
+  global $composers
+  $plan=group_plan($c.group.key,wire_entry($c.account))
+  if $plan.error!=nil or $plan.stamp!=$c.group.stamp then
+    $composers[$key].error=$plan.error ?? "The group changed. Choose it again before sending."
+    return wire_refuse("STALE",$composers[$key].error)
+  end
+  $ticket=uuid()
+  $composers[$key].busy=true
+  $composers[$key].group_check={ticket:$ticket,plan:$plan,waiting:keys($plan.expected)}
+  for $account in keys($plan.expected)
+    $r=wire_start("contacts.check",{account:$account,ids:keys($plan.expected[$account]),ticket:$ticket,window:$key},nil,"group-check")
+    if $r.rc!=0 then
+      composer_group_verified({account:$account,args:{ticket:$ticket,window:$key}},$r)
+      return $r
+    end
+  end
+  return {rc:0,body:{accepted:true}}
+end
+fn composer_group_verified($job,$answer)
+  global $composers
+  $key=$job.args.window
+  $c=$composers[$key]
+  $check=($c ?? {}).group_check
+  if $check==nil or $check.ticket!=$job.args.ticket or not contains($check.waiting,$job.account) then return end
+  if $c.stale!=nil or not group_check_matches($job,$answer,$check.plan,$c.account) then
+    $composers[$key]=merge($c,{busy:false,group_check:nil,error:"The group changed or could not be checked. Choose it again before sending."})
+    return
+  end
+  $check.waiting=filter($check.waiting,fn($account)=$account!=$job.account)
+  if len($check.waiting)>0 then $composers[$key].group_check=$check;return end
+  $c=merge($c,{busy:false,group_check:nil})
+  $composers[$key]=$c
+  $r=composer_send($key,$c)
+  if $r.rc!=0 then $composers[$key].error=$r.body.message end
+end
+fn composer_completion_context($c)
+  return hash_blake3(json_encode([$c.draft_id,($c.suggest ?? {}).ticket,($c.suggest ?? {}).items]))
+end
+fn composer_send_label($c)
+  if $c.group==nil then return "Send" end
+  return (if $c.group.private then "Send email privately to " else "Send email to " end)..to_string($c.group.count)
 end
 fn composer_models($m)
   $m.native_windows=[]
@@ -364,8 +448,10 @@ fn composer_models($m)
       if $e.enabled!=false then for $sender in $compose_sending.senders($e) push($senders,{account:$e.id,sender:$sender,label:$sender.name.." <"..$sender.address..">"}) end end
     end
     for $f in [{id:"from",label:"From",kind:"label",value:if $c.identity=="default" then $c.from else $c.from_name.." <"..$c.from..">" end,read_only:true,visible:true},{id:"to",label:"To",value:$c.to,visible:true},{id:"cc",label:"Cc",value:$c.cc,visible:$c.show_cc},{id:"bcc",label:"Bcc",value:$c.bcc,visible:$c.show_bcc},{id:"reply_to",label:"Reply-To",value:$c.reply_to ?? "",visible:$c.show_reply_to},{id:"subject",label:"Subject",value:$c.subject,visible:true}]
-      if $c.suggest!=nil and $c.suggest.field==$f.id then $f.suggestions=$c.suggest.items;$f.query=$c.suggest.query;$f.cursor=$c.suggest.cursor end
-      $f.actions=[];$f.focus=$f.id==$c.first_field
+      if contains(["to","cc","bcc","reply_to"],$f.id) then
+        $f=$composer_view.recipient_field($f.id,$f.label,$f.value,if ($c.suggest ?? {}).field==$f.id then $c.suggest else nil end,$f.visible)
+      else $f.actions=[] end
+      $f.focus=$f.id==$c.first_field
       if $f.id=="from" then
         $f.actions=[{id:"identities",label:"Identities…",icon:nil}]
         if len($senders)>1 then $f.kind="choice";$f.read_only=false;$f.choices=map($senders,fn($s)=$s.label);$f.value=(filter($senders,fn($s)=$s.account==$c.account and $s.sender.id==$c.identity)[0] ?? $senders[0]).label end
@@ -373,7 +459,7 @@ fn composer_models($m)
       if $f.id=="to" then $f.actions=[{id:"show_cc",label:"Show Cc",icon:"copy",selected:$c.show_cc},{id:"show_bcc",label:"Show Bcc",icon:"eye-off",selected:$c.show_bcc},{id:"show_reply_to",label:"Show Reply-To",icon:"reply",selected:$c.show_reply_to}] end
       push($fields,$f)
     end
-    $headers={id:"compose-headers",kind:"header-form",label:"",initial:{native_spacing:true,enabled:not $c.busy,identity:$c.draft_id,focus_instance:$c.draft_id,fields:$fields,attachments:map($c.files,fn($f)={path:$f.path,text:$f.label.." · "..composer_size($f.size)..(if $f.state!="ready" then " — "..$f.state else "" end),bad:$f.state!="ready"}),attachment_label:"Files",attach_icon:"paperclip",attach_label:"Attach…",remove_label:"Remove attachment",chooser:{open:$c.chooser,instance:$c.chooser_instance ?? 0,title:"Attach files",directory:env("HOME")}},properties:{}}
+    $headers={id:"compose-headers",kind:"header-form",label:"",initial:{native_spacing:true,enabled:not $c.busy,identity:$c.draft_id,focus_instance:$c.draft_id,fields:$fields,attachments:map($c.files,fn($f)={path:$f.path,text:$f.label.." · "..composer_size($f.size)..(if $f.state!="ready" then " — "..$f.state else "" end),bad:$f.state!="ready"}),attachment_label:"Files",attach_icon:"paperclip",attach_label:"Attach…",remove_label:"Remove attachment",chooser:{open:$c.chooser,instance:$c.chooser_instance ?? 0,title:"Attach files",directory:env("HOME")}},properties:{context:composer_completion_context($c)}}
     if $c.document_mode!=nil then $headers.initial.chooser=merge($headers.initial.chooser,{mode:$c.document_mode,instance:$c.chooser_instance,title:if $c.document_mode=="open" then "Open mail document" else "Save mail document as" end,confirm:if $c.document_mode=="open" then "Open" else "Save" end}) end
     $body={id:"compose-body",kind:"editor",label:"Body",initial:$c.body,properties:{native_document:true,prose:true,document:$c.draft_id,language:"text",soft_wrap:true,line_numbers:false,remote_carets:false,read_only:$c.busy,command:{serial:$c.edit_serial ?? 0,name:$c.edit_command ?? ""}}}
     $child={values:{},headers:$headers,body_editor:$body,reader_content:$mail_settings.composer ?? {},native_overlays:[],shortcuts:[],window_close:false}
@@ -386,11 +472,12 @@ fn composer_models($m)
     $child.reply_toggle={id:"compose-position",kind:"toggle",label:"",initial:$c.reply_position=="below",properties:{text:"Reply below the quote",style:"gold",enabled:not $c.busy and $compose_quoting.moved($c.body,$c.reply_quote,$c.reply_signature,$c.reply_position)!=nil}}
     $child.values["compose-error"]="Not sent: "..($c.error ?? "")
     $child.values["compose-stale-text"]="From was "..$c.from.."; the account now signs in as "..(($c.stale ?? {}).address ?? "")
-    if $c.confirm then $child.native_overlays=[{command:"email.compose.intent",definition:{id:"compose-confirm",kind:"dialog-form",label:"",initial:{open:true,instance:$c.draft_id,title:if $compose_quitting then "Quit with an unsent message?" else "Close this message?" end,body:"Your draft is kept on this computer and offered again when Email starts. Discard deletes it.",choices:[{id:"keep",label:"Keep Draft",enabled:true,default:true},{id:"discard",label:"Discard",enabled:true},{id:"cancel",label:"Keep Editing",enabled:true,cancel:true}]},properties:{style:"gold"}}}] end
-    if $c.pending_document!=nil then $child.native_overlays=push($child.native_overlays,{command:"email.compose.intent",definition:{id:"compose-replace",kind:"dialog-form",label:"",initial:{open:true,instance:$c.draft_id,title:"Replace message?",body:"Replace the message in this composer with the mail document?",choices:[{id:"replace",label:"Replace",enabled:true,default:true},{id:"cancel",label:"Cancel",enabled:true,cancel:true}]},properties:{style:"gold"}}}) end
+    if $c.confirm then $child.native_overlays=[$composer_layout.dialog("compose-confirm","email.compose.intent","confirm",{instance:$c.draft_id,title:if $compose_quitting then "Quit with an unsent message?" else "Close this message?" end,body:"Your draft is kept on this computer and offered again when email starts. Discard deletes it.",choices:[{id:"keep",label:"Keep Draft",enabled:true,default:true},{id:"discard",label:"Discard",enabled:true},{id:"cancel",label:"Keep Editing",enabled:true,cancel:true}]})] end
+    if $c.pending_document!=nil then $child.native_overlays=push($child.native_overlays,$composer_layout.dialog("compose-replace","email.compose.intent","confirm",{instance:$c.draft_id,title:"Replace message?",body:"Replace the message in this composer with the mail document?",choices:[{id:"replace",label:"Replace",enabled:true,default:true},{id:"cancel",label:"Cancel",enabled:true,cancel:true}]})) end
     $identity_model=composer_identity_model($key,$c)
     if $identity_model!=nil then $child.native_overlays=push($child.native_overlays,$identity_model) end
-    $menus=[{id:"File",label:"File",enabled:true,children:[{id:"compose.new",label:"New",enabled:true,shortcut:"Ctrl+N"},{id:"compose.open",label:"Open…",enabled:not $c.busy,shortcut:"Ctrl+O"},{id:"compose.save_as",label:"Save As…",enabled:not $c.busy,shortcut:"Ctrl+Shift+S"},{id:"mail.send",label:"Send",enabled:composer_sendable($c),shortcut:"Ctrl+Enter"},{separator:true},{id:"compose.close",label:"Close",enabled:true,shortcut:"Ctrl+W"},{id:"file.quit",label:"Quit",enabled:true,shortcut:"Ctrl+Q"}]},{id:"Edit",label:"Edit",enabled:true,children:map([["undo","Undo"],["redo","Redo"],["cut","Cut"],["copy","Copy"],["paste","Paste"]],fn($v)={id:"compose."..$v[0],label:$v[1],enabled:not $c.busy})},{id:"Attachments",label:"Attachments",enabled:true,children:[{id:"compose.attach",label:"Attach files…",enabled:not $c.busy,shortcut:"Ctrl+Shift+A"},{separator:true},{id:"compose.attachments.clear",label:"Remove all attachments",enabled:not $c.busy and len($c.attachments)>0}]},{id:"View",label:"View",enabled:true,children:composer_theme()}]
+    $send_row=$composer_view.send_row("mail.send",composer_send_label($c),composer_sendable($c),"send")
+    $menus=[{id:"File",label:"File",enabled:true,children:[{id:"compose.new",label:"New",enabled:true,shortcut:"Ctrl+N"},{id:"compose.open",label:"Open…",enabled:not $c.busy,shortcut:"Ctrl+O"},{id:"compose.save_as",label:"Save As…",enabled:not $c.busy,shortcut:"Ctrl+Shift+S"},merge(delete($send_row.send,"icon"),{shortcut:"Ctrl+Enter"}),{separator:true},{id:"compose.close",label:"Close",enabled:true,shortcut:"Ctrl+W"},{id:"file.quit",label:"Quit",enabled:true,shortcut:"Ctrl+Q"}]},{id:"Edit",label:"Edit",enabled:true,children:map([["undo","Undo"],["redo","Redo"],["cut","Cut"],["copy","Copy"],["paste","Paste"]],fn($v)={id:"compose."..$v[0],label:$v[1],enabled:not $c.busy})},{id:"Attachments",label:"Attachments",enabled:true,children:[{id:"compose.attach",label:"Attach files…",enabled:not $c.busy,shortcut:"Ctrl+Shift+A"},{separator:true},{id:"compose.attachments.clear",label:"Remove all attachments",enabled:not $c.busy and len($c.attachments)>0}]},{id:"View",label:"View",enabled:true,children:composer_theme()}]
     if $child.parked then
       for $i=0 to 2
         for $j=0 to len($menus[$i].children)-1
@@ -399,7 +486,7 @@ fn composer_models($m)
         end
       end
     end
-    $child=$compose_frame.apply($child,{icon:"square-pen",title:"Compose",menus:$menus,toolbar:[{id:"mail.send",label:"Send",icon:"send",enabled:composer_sendable($c)},{id:"view.mode",label:"Toggle light/dark",icon:if $chrome.theme_effective.mode=="dark" then "sun" else "moon" end,enabled:true}],status:$c.error ?? "",window:{"window.decorations":"csd"}})
+    $child=$compose_frame.apply($child,{icon:"square-pen",title:"Compose",menus:$menus,toolbar:[$send_row.send,{id:"view.mode",label:"Toggle light/dark",icon:if $chrome.theme_effective.mode=="dark" then "sun" else "moon" end,enabled:true}],status:$c.error ?? "",window:{"window.decorations":"csd"}})
     $child.frame.status_visible=false
     if $c.dialog!=nil then
       $help=$frame.apply({values:{}},merge(action_context(),{dialog:$c.dialog}))
@@ -414,16 +501,39 @@ fn composer_suggest_typed($key,$field)
   global $composers
   $c=$composers[$key];$token=$compose_suggest.token($c[$field]);$present=[]
   try $present=map($compose_addresses.decode($token.head),fn($a)=$a.email) catch $bad nil end
-  if len($token.query)<2 then $composers[$key].suggest=nil;viu_timer("suggest:"..$key,nil,{});return end
-  $s={field:$field,query:$token.query,text:$c[$field],present:$present,items:$compose_suggest.ranked([],($wire_data[$c.account] ?? {}).recent ?? [],$token.query,8,$present),cursor:0}
-  $composers[$key].suggest=$s;viu_timer("suggest:"..$key,200,{kind:"suggest",window:$key,field:$field,text:$c[$field],query:$token.query,account:$c.account})
+  if $token.query=="" then $composers[$key].suggest=nil;return end
+  $s={field:$field,query:$token.query,text:$c[$field],present:$present,items:contacts_matches($token.query,$present),cursor:0,ticket:uuid(),extra:[]}
+  $composers[$key].suggest=$s
+  if len($token.query)>=2 and contacts_have_overflow() then
+    viu_timer("suggest:"..$key,200,{kind:"suggest",window:$key,ticket:$s.ticket,query:$s.query})
+  end
 end
-fn composer_suggest_completed($args,$answer)
+fn composer_group($key,$group)
   global $composers
-  $c=$composers[$args.window];$s=$c.suggest
-  if $c==nil or $s==nil or $c.account!=$args.account or $s.field!=$args.field or $s.text!=$args.typed or $answer.rc!=0 then return end
-  $composers[$args.window].suggest.items=$compose_suggest.ranked($answer.body.suggestions,($wire_data[$c.account] ?? {}).recent ?? [],$s.query,8,$s.present)
-  $composers[$args.window].suggest.cursor=min($s.cursor,max(0,len($composers[$args.window].suggest.items)-1))
+  $c=$composers[$key]
+  $plan=group_plan($group,wire_entry($c.account))
+  if $plan.error!=nil then return wire_refuse("DISABLED",$plan.error) end
+  if $c.cc!="" or $c.bcc!="" or $compose_suggest.token($c.to).head!="" or $c.suggest.field!="to" then
+    return wire_refuse("DISABLED","Choose a group in an empty To field.")
+  end
+  $c.to=$c.from
+  $c.bcc=join($plan.emails,", ")
+  $c.show_bcc=true
+  $c.group={key:$plan.key,stamp:$plan.stamp,count:len($plan.emails),private:true}
+  $c.suggest=nil
+  $c.revision=$c.revision+1
+  $composers[$key]=$c
+  viu_timer("draft:"..$key,500,{kind:"draft",window:$key})
+  return {rc:0,body:{}}
+end
+fn composer_suggest_completed($args,$rows)
+  global $composers
+  $c=$composers[$args.window];$s=($c ?? {}).suggest
+  if $s==nil or $s.ticket!=$args.ticket then return end
+  $s.extra=concat($s.extra,$rows)
+  $s.items=contacts_matches($s.query,$s.present,8,$s.extra)
+  $s.cursor=min($s.cursor,max(0,len($s.items)-1))
+  $composers[$args.window].suggest=$s
 end
 fn composer_sent($key,$answer)
   global $composers
@@ -433,6 +543,9 @@ fn composer_sent($key,$answer)
   else $composers[$key].error=$answer.body.message;composer_save($key);if $compose_quitting then composer_quit() end end
 end
 fn composer_run($key,$id,$origin)
+  if contains(["view.toggle-places","view.toggle-list"],$id) then
+    return {rc:10,body:{error_code:"DISABLED",message:"Compose has no panes to toggle.",hint:"Run the action in the main Email window."}}
+  end
   $r=composer_command($key,$id)
   if $r.rc==0 then
     send "viu-local" "native.executed" body={id:$id,origin:$origin,params:nil,result:nil}
@@ -522,9 +635,9 @@ fn composer_restore_model($m)
   $d=$compose_restore[0];$subject=if trim($d.subject)=="" then "(no subject)" else $d.subject end
   $to=if trim($d.to)=="" then "(no recipients)" else rtrim(trim($d.to),",;") end
   $saved="";try $saved=date_format(date_parse($d.saved_at),"%-d %b %Y, %H:%M") catch $bad nil end
-  $v={open:true,instance:$d.id,title:"Restore a draft?",body:"A message you were writing was kept:",details:[{text:$subject,strong:true},{text:"To: "..$to},{text:"Saved "..$saved,weak:true}],choices:[{id:"restore",label:"Restore",enabled:true,default:true},{id:"discard",label:"Discard",enabled:true},{id:"later",label:"Later",enabled:true,cancel:true}]}
+  $v={instance:$d.id,title:"Restore a draft?",body:"A message you were writing was kept:",details:[{text:$subject,strong:true},{text:"To: "..$to},{text:"Saved "..$saved,weak:true}],choices:[{id:"restore",label:"Restore",enabled:true,default:true},{id:"discard",label:"Discard",enabled:true},{id:"later",label:"Later",enabled:true,cancel:true}]}
   if len($compose_restore)>1 then $v.details=push($v.details,{text:to_string(len($compose_restore)-1).." more kept after this one",weak:true}) end
-  $m.native_overlays=push($m.native_overlays,{command:"email.restore.intent",definition:{id:"email-restore",kind:"dialog-form",label:"",initial:$v,properties:{style:"gold"}}})
+  $m.native_overlays=push($m.native_overlays,$composer_layout.dialog("email-restore","email.restore.intent","confirm",$v))
   return $m
 end
 fn composer_begin($command,$args,$event)

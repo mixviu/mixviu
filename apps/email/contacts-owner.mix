@@ -1,0 +1,200 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: globals group_completions group_plan message_check wire_entry
+-- lint: globals config_save
+-- lint: globals mail_form form_open revision contacts_open_once people_enabled
+-- lint: globals composer_suggest_completed message_suggested chat_state
+-- lint: globals wire_data wire_entries entries active wire_entry wire_sessions wire_start wire_refuse mail_settings
+$contact_cache=require("contact-cache.mix")
+$contact_suggest=require("suggest.mix")
+ $contact_addresses=require("addresses.mix")
+$contact_args=require("arguments.mix")
+$contacts_index={rows:{},addresses:{},groups:{},cards:{},uids:{}}
+$contacts_serial=0
+fn contacts_home()
+  $id=$mail_settings.contacts_home ?? $mail_settings.default_account
+  if $id!=nil and wire_entry($id)!=nil and wire_entry($id).enabled!=false then return $id end
+  return (filter($entries,fn($entry)=$entry.enabled!=false)[0] ?? {}).id
+end
+fn contacts_home_set($args)
+  global $mail_settings
+  if type($args)!="map" then return wire_refuse("INVALID_ARGUMENT","Supply an account.") end
+  if not contains(keys($args),"account") then return {rc:0,body:{account:contacts_home()}} end
+  $id=$args.account
+  if $id!=nil and (type($id)!="string" or wire_entry($id)==nil or wire_entry($id).enabled==false) then return wire_refuse("INVALID_ARGUMENT","Choose an enabled account.") end
+  $before=$mail_settings.contacts_home
+  $mail_settings.contacts_home=$id
+  try
+    if not config_save() then raise("SETTINGS","Couldn’t save the contact home.") end
+  catch $bad
+    $mail_settings.contacts_home=$before
+    return wire_refuse("SETTINGS",$bad)
+  end
+  contacts_rebuild()
+  return {rc:0,body:{account:contacts_home()}}
+end
+fn contacts_rebuild()
+  global $contacts_index
+  $contacts_index=$contact_cache.join_cards($entries,$wire_data,contacts_home())
+end
+fn contacts_refresh($id)
+  global $wire_data,$contacts_serial
+  if not $contact_cache.supported($wire_sessions[$id]) then return end
+  $contacts_serial=$contacts_serial+1
+  $d=$wire_data[$id] ?? {}
+  $wire_data[$id]=merge($d,{contacts_ticket:$contacts_serial})
+  -- One outstanding job per account. A later event marks the answer obsolete
+  -- and its completion starts one replacement read.
+  if $d.contacts_loading then return end
+  $wire_data[$id].contacts_loading=true
+  $r=wire_start("contacts.cache",{account:$id,ticket:$contacts_serial},nil,"contacts-cache")
+  if $r.rc!=0 then
+    $wire_data[$id].contacts_loading=false
+    contacts_unread($id,$r)
+  end
+end
+-- A list that silently stays empty looks like an empty address book.
+fn contacts_unread($id,$answer)
+  $why=$answer.body ?? {}
+  eprint("Email: contacts of account "..to_string($id).." were not read: "..to_string($why.error_code).." "..to_string($why.message))
+end
+fn contacts_disconnect($id)
+  global $wire_data
+  if ($wire_data[$id] ?? {}).contacts_loading then
+    $wire_data[$id].contacts_loading=false
+    $wire_data[$id].contacts_ticket=nil
+  end
+end
+fn contacts_written($id,$args)
+  global $wire_data
+  if $wire_data[$id]==nil then return end
+  $address_rows=[]
+  try
+    for $field in ["to","cc","bcc"] $address_rows=concat($address_rows,$contact_addresses.field($args,$field)) end
+  catch $bad
+    return
+  end
+  $recent=concat($wire_data[$id].written ?? [],map($address_rows,fn($a)=merge($a,{writtenAt:time()})))
+  $wire_data[$id].written=slice($recent,max(0,len($recent)-200))
+end
+fn contacts_received($job,$answer,$current)
+  global $wire_data
+  $id=$job.account
+  $d=$wire_data[$id] ?? {}
+  if not $current then
+    if $d.contacts_ticket==$job.args.ticket then $wire_data[$id].contacts_loading=false end
+    return
+  end
+  $wire_data[$id].contacts_loading=false
+  if $d.contacts_ticket!=$job.args.ticket then contacts_refresh($id);return end
+  if $answer.rc!=0 then contacts_unread($id,$answer);return end
+  $wire_data[$id].contact_cards=$answer.body.cards
+  $wire_data[$id].contacts_at=$job.args.ticket
+  $wire_data[$id].contacts_more=$answer.body.more
+  contacts_rebuild()
+  $form=$chat_state.form
+  if ($form ?? {}).group!=nil and not $form.busy and $form.group_lookup!=group_plan($form.group,wire_entry($form.account)).stamp then message_check() end
+  if len(keys($contacts_index.rows))>0 or len(keys($contacts_index.groups))>0 then contacts_open_once($id) end
+  global $revision
+  $revision=($revision ?? 0)+1
+end
+fn contact_display($card)
+  return $contact_cache.display_name($card.name,$card.emails[0] ?? "Unnamed contact")
+end
+fn contact_tree_name($card)
+  $name=contact_display($card)
+  if $card.emails[0]!=nil and re_match($name,"\\p{N}") then return $card.emails[0] end
+  return $name
+end
+fn contacts_can_add($address)
+  return type($address)=="string" and $address!="" and contacts_find($address)==nil
+end
+fn contacts_add_form($person)
+  if not contacts_can_add(($person ?? {}).email) then return wire_refuse("STALE","This address already has a contact or is unavailable.") end
+  return form_open("contact",nil,nil,{name:$contact_cache.display_name($person.name ?? "",$person.email),emails:[$person.email]})
+end
+fn contacts_find($address)
+  $key=$contacts_index.addresses[lower($address)]
+  return if $key==nil then nil else $contacts_index.rows[$key] end
+end
+fn contacts_available($id)
+  return $contact_cache.supported($wire_sessions[$id]) or len(keys($contacts_index.rows))>0
+end
+fn contacts_filter($text)
+  $query=lower(trim($text ?? ""))
+  return sort_by(filter(values($contacts_index.rows),fn($row)=
+    $query=="" or contains(lower($row.name),$query) or any($row.emails,fn($email)=contains(lower($email),$query))),
+    fn($row)=[lower($row.name),lower($row.emails[0] ?? ""),$row.key])
+end
+fn contact_owner($args)
+  $key=$args.key
+  if type($key)=="string" then return $contacts_index.cards[$key] end
+  $id=$contact_args.required($args,"id")
+  $rows=filter(values($contacts_index.cards),fn($c)=$c.id==$id and ($args.account==nil or $c.account==$args.account))
+  return if len($rows)==1 then $rows[0] else nil end
+end
+fn contact_command($command,$args,$event=nil,$purpose="query")
+  try
+    if type($args)!="map" then return wire_refuse("INVALID_ARGUMENT","Supply contact arguments.") end
+    if $command=="email.contacts" then return {rc:0,body:{contacts:contacts_filter($contact_args.text($args,"filter"))}} end
+    if $command=="email.contact.create" then
+      $home=contacts_home()
+      if $home==nil then return wire_refuse("DISABLED","Set a home account for contacts.") end
+      $data=$wire_data[$home] ?? {}
+      $book=$data.book ?? (($data.books ?? [])[0] ?? {}).id
+      if $book==nil then return wire_refuse("DISABLED","No contact folder on the home account.") end
+      return wire_start($command,merge($args,{account:$home,book:$book}),$event,$purpose)
+    end
+    $owner=contact_owner($args)
+    if $owner==nil or $owner.data.kind=="group" then return wire_refuse("NOT_FOUND","Contact unavailable.") end
+    if $command=="email.contact.get" then return {rc:0,body:$owner} end
+    if $command=="email.contact.delete" and $args.confirm!=true then return wire_refuse("CONFIRM","Delete this contact? Send confirm=true to continue.") end
+    return wire_start($command,merge($args,{account:$owner.account,id:$owner.id}),$event,$purpose)
+  catch $bad
+    return wire_refuse("INVALID_ARGUMENT",$bad)
+  end
+end
+fn contacts_recent()
+  $recent=[]
+  for $entry in $entries
+    if $entry.enabled==false then continue end
+    $data=$wire_data[$entry.id] ?? {}
+    $recent=concat($recent,$data.written ?? [],$data.people ?? [],$data.recent ?? [])
+  end
+  return sort_by($recent,fn($a)=-($a.writtenAt ?? 0))
+end
+fn contacts_matches($text,$present=[],$limit=8,$extra=[])
+  return $contact_suggest.joined($contacts_index,$extra,contacts_recent(),$text,$limit,$present,group_completions())
+end
+fn contacts_bus_suggest($args)
+  try
+    $query=trim($contact_args.required($args,"text"))
+    $limit=min(50,max(1,$contact_args.number($args,"limit") ?? 8))
+    return {rc:0,body:{suggestions:contacts_matches($query,[],$limit)}}
+  catch $message
+    return wire_refuse("INVALID_ARGUMENT",$message)
+  end
+end
+fn contacts_can_suggest()
+  return len(keys($contacts_index.rows))>0 or len(keys($contacts_index.groups))>0 or len(contacts_recent())>0 or any($entries,fn($entry)=$contact_cache.supported($wire_sessions[$entry.id]))
+end
+fn contacts_have_overflow()
+  return any($entries,fn($entry)=$entry.enabled!=false and ($wire_data[$entry.id] ?? {}).contacts_more==true)
+end
+fn contacts_overflow_answer($job,$answer)
+  if $answer.rc!=0 then return end
+  $rows=[]
+  for $card in $answer.body.cards ?? []
+    if $card.kind!="group" then push($rows,{extra:true,name:$contact_cache.display_name(($card.name ?? {}).full ?? ""),emails:$contact_cache.address_list($card)}) end
+  end
+  if $job.args.window!=nil then composer_suggest_completed($job.args,$rows)
+  else message_suggested($job.args,$rows) end
+end
+fn contacts_overflow($query,$tag)
+  if len($query)<2 then return end
+  for $entry in $entries
+    if $entry.enabled!=false and ($wire_data[$entry.id] ?? {}).contacts_more then
+      wire_start("contacts.cache",merge($tag,{account:$entry.id,text:$query,limit:30}),nil,"contacts-overflow")
+    end
+  end
+end

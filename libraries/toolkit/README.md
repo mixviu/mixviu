@@ -20,6 +20,24 @@ The app host calls `markdown::open_links` on the frame's output commands.
 It takes the web and mail links for the desktop handler, reports dropped
 links by scheme and leaves other output commands in place.
 
+## Gold table rows
+
+Gold `tree-table` accepts ordinary item rows and two other row forms.
+Every row has a unique string key.
+
+- `{key, divider: "Now"}` draws a labelled separator. The keyboard skips it.
+- `{key, action: "show-ahead", label: "5 more ahead"}` draws an action.
+  Click or press Enter on the focused row to emit
+  `{event: "action", id: "show-ahead"}`.
+
+Selection and item counts exclude both forms. A table keeps the first
+visible key in place as rows change. Changing the table key returns to
+the top, or opens at the optional `start_key`. An optional `anchor_key`
+keeps that row in place when it is already visible. With `near_end: true`
+the table emits `{event: "near-end"}` once per set of rows as the end
+approaches. `after_divider` supplies optional empty-state text at the
+bottom of the table. In Rust, use `Rows::form` and `DataTable::viewport`.
+
 ## Choosing files
 
 `toolkit::choose(request)` returns a non-blocking handle. Build a validated

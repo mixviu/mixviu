@@ -1,0 +1,201 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+$protocol=require("protocol.mix")
+$arg=require("arguments.mix")
+
+fn capability()
+  return "https://mixviu.ai/jmap/pim"
+end
+fn support($session)
+  if $session==nil then return nil end
+  $raw=$session.raw ?? {}
+  $account=(($raw.accounts ?? {})[$session.account] ?? {}).accountCapabilities ?? {}
+  $offer=$account[capability()] ?? {}
+  if ($raw.capabilities ?? {})[capability()]==nil or $offer.itemQuery!=true then return nil end
+  return {limit:bound($offer.maxItemQueryLimit,200),people:bound($offer.maxItemQueryPeople,50)}
+end
+fn bound($value,$cap)
+  return if type($value)=="number" and $value>=1 and floor($value)==$value then min($value,$cap) else $cap end
+end
+fn show_for($choice)
+  return ({mail:["mail"],chats:["chat"],events:["event"]})[$choice ?? "all"]
+end
+fn question($args,$offer,$people,$choice,$budget)
+  $cursor=$arg.text($args,"cursor")
+  $text=$arg.text($args,"text") ?? $arg.text($args,"query")
+  $show=$arg.list($args,"show") ?? show_for($choice)
+  $person=$arg.list($args,"person") ?? $people
+  $sides=$arg.list($args,"sides")
+  if $cursor!=nil and ($cursor=="" or byte_length($cursor)>65536 or $sides!=nil) then
+    raise("INVALID_ARGUMENT","Use a cursor from email.list by itself. Omit sides.")
+  end
+  if $text!=nil and (byte_length($text)>1024 or re_match($text,"\\x00")) then
+    raise("INVALID_ARGUMENT","Use up to 1,024 bytes of search text.")
+  end
+  if $person!=nil and (len($person)>$offer.people or any($person,fn($p)=trim($p)=="" or byte_length($p)>320 or re_match($p,"[[:cntrl:]]"))) then
+    raise("INVALID_ARGUMENT","Supply up to "..to_string($offer.people).." email addresses in person.")
+  end
+  if $show!=nil and (len($show)==0 or not all($show,fn($kind)=contains(["mail","chat","event"],$kind))) then
+    raise("INVALID_ARGUMENT","Choose mail, chat or event in show.")
+  end
+  if $sides!=nil and (len($sides)==0 or len($sides)>2 or not all($sides,fn($side)=contains(["ahead","past"],$side))) then
+    raise("INVALID_ARGUMENT","Choose ahead, past, or both in sides.")
+  end
+  $limit=min($offer.limit,$arg.number($args,"limit") ?? $budget)
+  $out={limit:$limit}
+  if $cursor!=nil then $out.cursor=$cursor else $out.sides=$sides ?? ["ahead","past"] end
+  if $person!=nil then $out.person=$person end
+  if $show!=nil then $out.show=$show end
+  if $text!=nil then $out.text=$text end
+  return $out
+end
+fn millis($value)
+  return type($value)=="number" and floor($value)==$value and $value>=-62135596800000 and $value<=253402300799999
+end
+fn utc_text($value)
+  if type($value)!="string" or not re_match($value,"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$") then return false end
+  try
+    return millis(round(date_parse($value)*1000))
+  catch $error
+    return false
+  end
+end
+fn row_ok($row)
+  return (type($row)=="map" and contains(["mail","chat","event"],$row.kind) and
+    type($row.id)=="string" and $row.id!="" and byte_length($row.id)<=256 and millis($row.at) and
+    type($row.title)=="string" and ($row.occurrence==nil or (type($row.occurrence)=="string" and $row.occurrence!="")) and
+    ($row.held==nil or ($row.kind=="mail" and type($row.held)=="map" and type($row.held.id)=="string" and utc_text($row.held.sendAt))) and
+    ($row.kind!="event" or type($row.start)=="map"))
+end
+fn check($body,$account,$query)
+  if type($body)!="map" or $body.accountId!=$account or not millis($body.now) or type($body.states)!="map" then
+    raise("SERVER","Invalid Item/query account, clock or states.")
+  end
+  $sides=filter(["ahead","past"],fn($side)=$body[$side]!=nil)
+  if $query.cursor==nil and not deep_eq(sort($sides),sort(unique($query.sides))) then raise("SERVER","Wrong Item/query sides.") end
+  if $query.cursor!=nil and len($sides)!=1 then raise("SERVER","An item cursor must return one side.") end
+  if $body.nextChange!=nil and not millis($body.nextChange) then raise("SERVER","Invalid Item/query next change.") end
+  for $side in $sides
+    $page=$body[$side]
+    if (type($page)!="map" or type($page.rows)!="list" or len($page.rows)>$query.limit or not all($page.rows,fn($row)=row_ok($row)) or
+        ($page.cursor!=nil and (type($page.cursor)!="string" or $page.cursor=="" or byte_length($page.cursor)>65536))) then raise("SERVER","Invalid Item/query page.") end
+    if $query.cursor==nil and (not millis($page.total) or $page.total<0) then raise("SERVER","Missing Item/query total.") end
+  end
+  return $body
+end
+fn list_properties()
+  return ["id","subject","from","to","cc","bcc","receivedAt","sentAt","hasAttachment","keywords","mailboxIds"]
+end
+fn mail_changes($entry,$session,$state,$transport)
+  $changed={};$destroyed={};$visited={}
+  for $part=1 to 5
+    $visited[$state]=true
+    $page=$protocol.call($entry,$session,"Email/changes",{sinceState:$state,maxChanges:200},$transport)
+    if ($page.oldState!=$state or type($page.newState)!="string" or $page.newState=="" or type($page.hasMoreChanges)!="bool") then
+      raise("SERVER","Invalid Email/changes state.")
+    end
+    for $field in ["created","updated","destroyed"]
+      if type($page[$field])!="list" or not all($page[$field],fn($id)=type($id)=="string" and $id!="") then
+        raise("SERVER","Invalid Email/changes identities.")
+      end
+    end
+    for $id in concat($page.created,$page.updated) $changed[$id]=true end
+    for $id in $page.destroyed $destroyed[$id]=true end
+    if not $page.hasMoreChanges then return {changed:$changed,destroyed:$destroyed} end
+    $state=$page.newState
+    if $visited[$state]==true then break end
+  end
+  raise("SERVER","Email/changes did not finish.")
+end
+fn received_millis($stamp)
+  if not utc_text($stamp) then raise("SERVER","Invalid receivedAt in Email/get.") end
+  $fraction=(re_find($stamp,"\\.[0-9]+")[0] ?? {}).match ?? ""
+  return date_parse($stamp)*1000+floor(to_number("0"..$fraction)*1000)
+end
+fn refresh_mail($entry,$session,$body,$refresh,$first_ids,$first,$transport)
+  if $refresh.email_state==$body.states.Email or (len($refresh.loaded)==0 and $refresh.mailbox==nil) then return {} end
+  if $refresh.email_state==nil or $body.states.Email==nil then raise("SERVER","Missing Email state.") end
+  $changes=mail_changes($entry,$session,$refresh.email_state,$transport)
+  $loaded={};$ahead={};$front={}
+  for $id in $refresh.loaded $loaded[$id]=true end
+  for $id in $refresh.ahead ?? [] $ahead[$id]=true end
+  for $id in $first_ids $front[$id]=true end
+  for $row in ($body.ahead ?? {}).rows ?? []
+    if $row.kind=="mail" then $ahead[$row.id]=true end
+  end
+  $ids=filter(keys($changes.changed),fn($id)=$changes.destroyed[$id]!=true and
+    ($loaded[$id]==true or $front[$id]==true or ($refresh.mailbox!=nil and $ahead[$id]!=true)))
+  $more=$protocol.slice_get($entry,$session,filter($ids,fn($id)=$front[$id]!=true),list_properties(),$transport)
+  $by={};$missing={}
+  for $mail in concat($first.list,$more.list) $by[$mail.id]=$mail end
+  for $id in concat($first.notFound,$more.notFound) $missing[$id]=true end
+  $removed=$changes.destroyed;$raw=[];$patches={};$arrivals=[]
+  for $id in $ids
+    if $missing[$id]==true then $removed[$id]=true;continue end
+    $mail=$by[$id]
+    if ($mail==nil or type($mail.keywords)!="map" or type($mail.hasAttachment)!="bool" or
+        ($refresh.mailbox!=nil and type($mail.mailboxIds)!="map")) then
+      raise("SERVER","Incomplete changed mail in Email/get.")
+    end
+    if $refresh.mailbox!=nil and $mail.mailboxIds[$refresh.mailbox]!=true then
+      $removed[$id]=true;continue
+    end
+    $patch={title:$mail.subject ?? "",who:$mail.from ?? [],
+      unread:$mail.keywords["$seen"]!=true,flagged:$mail.keywords["$flagged"]==true}
+    $patches[$id]=$patch
+    push($raw,$mail)
+    if $loaded[$id]!=true and $front[$id]!=true then
+      push($arrivals,merge($patch,{kind:"mail",id:$id,at:received_millis($mail.receivedAt)}))
+    end
+  end
+  return {removed:$removed,emails:$protocol.emails($raw),patches:$patches,arrivals:$arrivals}
+end
+fn fetch($entry,$session,$query,$transport=nil,$refresh=nil)
+  try
+    $body=check($protocol.call($entry,$session,"Item/query",$query,$transport),$session.account,$query)
+  catch $message,$error
+    if $error.code=="INVALID_ARGUMENT" then
+      return {rc:10,body:{error_code:"INVALID_ARGUMENT",message:$message,hint:"Start again without a cursor, or reuse a cursor with the same filters and no sides."}}
+    end
+    raise($error.code,$message)
+  end
+  $rows=side_rows($body)
+  $ids=unique(map(filter($rows,fn($row)=$row.kind=="mail" and $row.held==nil),fn($row)=$row.id))
+  $first=$protocol.slice_get($entry,$session,$ids,list_properties(),$transport)
+  $out=project($body,$protocol.emails($first.list))
+  if $refresh!=nil then
+    try
+      $out.mail_delta=refresh_mail($entry,$session,$body,$refresh,$ids,$first,$transport)
+    catch $error
+      -- The fresh first pages are usable, but this token cannot reconcile the tail.
+      $out.mail_delta={reset:true}
+    end
+  end
+  return {rc:0,body:$out}
+end
+fn side_rows($body)
+  return concat(map(($body.ahead ?? {}).rows ?? [],fn($row)=merge($row,{side:"ahead"})),
+    map(($body.past ?? {}).rows ?? [],fn($row)=merge($row,{side:"past"})))
+end
+fn stamp($at)
+  return date_format(floor($at/1000),"%Y-%m-%dT%H:%M:%SZ",{utc:true})
+end
+fn project($body,$mail)
+  $by={}
+  for $m in $mail $by[$m.id]=$m end
+  $emails=[];$items=[]
+  for $row in side_rows($body)
+    $row.list_now=$body.now
+    if $row.held!=nil then $row.held.sendAt=date_parse($row.held.sendAt)*1000 end
+    if $row.kind=="mail" then
+      $summary={id:$row.id,subject:$row.title,from:$row.who ?? [],receivedAt:stamp($row.at),keywords:{"$seen":$row.unread!=true}}
+      $m=merge($summary,$by[$row.id] ?? {})
+      $m.hasAttachment=$m.hasAttachment==true or len($row.attachments ?? [])>0 or $row.attachmentsPartial==true
+      push($emails,$m)
+    elif $row.kind=="chat" then
+      $row.data=merge($row,{kind:$row.chatKind})
+    end
+    push($items,$row)
+  end
+  return {one_list:$body,items:$items,emails:$emails,offset:0,total:(($body.ahead ?? {}).total ?? 0)+(($body.past ?? {}).total ?? 0)}
+end
