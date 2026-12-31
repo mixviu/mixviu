@@ -102,10 +102,7 @@ fn default_helper_spec() -> Result<HelperSpec, (String, String)> {
     })?;
     let program = resolve_helper_beside(&exe).ok_or_else(|| {
         (
-            format!(
-                "Cannot locate av-play beside {}",
-                exe.display()
-            ),
+            format!("Cannot locate av-play beside {}", exe.display()),
             "Install av-play in the same directory as viu".to_owned(),
         )
     })?;
@@ -134,9 +131,7 @@ pub fn validate(value: &Value) -> Result<(), String> {
         Some(Value::Null) => {}
         Some(Value::String(path)) if path.is_empty() => {}
         Some(Value::String(path))
-            if path.len() <= MAX_SOURCE_BYTES
-                && path.starts_with('/')
-                && !path.contains('\0') => {}
+            if path.len() <= MAX_SOURCE_BYTES && path.starts_with('/') && !path.contains('\0') => {}
         _ => {
             return Err(
                 "video source must be an absolute file path (at most 4096 bytes), empty string, or null"
@@ -144,11 +139,7 @@ pub fn validate(value: &Value) -> Result<(), String> {
             );
         }
     }
-    if value
-        .get("token")
-        .and_then(crate::widgets::whole)
-        .is_none()
-    {
+    if value.get("token").and_then(crate::widgets::whole).is_none() {
         return Err("video token must be a nonnegative whole number".into());
     }
     if !value.get("autoplay").is_some_and(Value::is_boolean) {
@@ -163,7 +154,10 @@ pub fn validate(value: &Value) -> Result<(), String> {
     }
     let colour_ok = match value.get("colour") {
         Some(Value::String(token)) => {
-            matches!(token.as_str(), "design.canvas" | "design.dock" | "design.base")
+            matches!(
+                token.as_str(),
+                "design.canvas" | "design.dock" | "design.base"
+            )
         }
         Some(Value::Array(rgb)) => {
             rgb.len() == 3
@@ -580,12 +574,12 @@ impl Session {
             );
             return;
         }
-        let initial_bytes = Layout::picture_bytes(DEFAULT_SLOT_WIDTH, DEFAULT_SLOT_HEIGHT)
-            .expect("4K slot layout");
+        let initial_bytes =
+            Layout::picture_bytes(DEFAULT_SLOT_WIDTH, DEFAULT_SLOT_HEIGHT).expect("4K slot layout");
         let retry_8k = self.run_attempt(&spec, initial_bytes, ready_timeout, true);
         if retry_8k && !self.stopped.load(Ordering::Acquire) {
-            let max_bytes = Layout::picture_bytes(MAX_SLOT_WIDTH, MAX_SLOT_HEIGHT)
-                .expect("8K slot layout");
+            let max_bytes =
+                Layout::picture_bytes(MAX_SLOT_WIDTH, MAX_SLOT_HEIGHT).expect("8K slot layout");
             let _ = self.run_attempt(&spec, max_bytes, ready_timeout, false);
         }
     }
@@ -729,8 +723,7 @@ impl Session {
                 let mut limited = stderr.take(MAX_STDERR_BYTES as u64);
                 let mut bytes = Vec::new();
                 let _ = limited.read_to_end(&mut bytes);
-                *stderr_buf.lock().unwrap() =
-                    String::from_utf8_lossy(&bytes).trim().to_owned();
+                *stderr_buf.lock().unwrap() = String::from_utf8_lossy(&bytes).trim().to_owned();
             })
             .ok();
 
@@ -916,7 +909,9 @@ impl Session {
                                 s.record_error_once(
                                     &self.control_id,
                                     pos,
-                                    format!("Could not read video picture from shared memory: {error}"),
+                                    format!(
+                                        "Could not read video picture from shared memory: {error}"
+                                    ),
                                     "Try playing again".into(),
                                 );
                                 break;
@@ -1014,7 +1009,11 @@ impl Session {
                                             json!({"position_ms": position_ms}),
                                         );
                                     }
-                                    Phase::Ready | Phase::Ended | Phase::None | Phase::Opening | Phase::Error => {}
+                                    Phase::Ready
+                                    | Phase::Ended
+                                    | Phase::None
+                                    | Phase::Opening
+                                    | Phase::Error => {}
                                 }
                             }
                         }
@@ -1158,10 +1157,7 @@ fn reap_child(mut child: Child) -> Option<std::process::ExitStatus> {
     }
 }
 
-fn classify_exit(
-    stderr: &str,
-    status: Option<std::process::ExitStatus>,
-) -> (String, String) {
+fn classify_exit(stderr: &str, status: Option<std::process::ExitStatus>) -> (String, String) {
     let lower = stderr.to_ascii_lowercase();
     if lower.contains("libpipewire") || lower.contains("pipewire") {
         return (
@@ -1469,7 +1465,7 @@ impl Videos {
         geometry: &mut BTreeMap<String, egui::Rect>,
         events: &mut Vec<crate::widgets::Intent>,
     ) -> egui::Response {
-        let ctx = ui.ctx();
+        let ctx = ui.ctx().clone();
         ctx.data_mut(|data| {
             let hook = data.get_temp_mut_or_default::<VisibilityHook>(visibility_key());
             let weak = Arc::downgrade(&self.inner);
@@ -1478,8 +1474,8 @@ impl Videos {
                 hook.videos.push(weak);
             }
         });
-        let window_hidden = toolkit::decorations::window_hidden(ctx);
-        self.set_window_hidden(ctx, window_hidden);
+        let window_hidden = toolkit::decorations::window_hidden(&ctx);
+        self.set_window_hidden(&ctx, window_hidden);
 
         let rect = ui.available_rect_before_wrap();
         let bg = resolve_colour(ui, &value["colour"]);
@@ -1514,8 +1510,11 @@ impl Videos {
                 if inner.active.as_ref().is_some_and(|a| a.id != id) {
                     old_session_to_stop = inner.active.take().and_then(|a| a.session);
                 }
-                let (default_vol, default_muted) =
-                    inner.pending_settings.get(id).copied().unwrap_or((1.0, false));
+                let (default_vol, default_muted) = inner
+                    .pending_settings
+                    .get(id)
+                    .copied()
+                    .unwrap_or((1.0, false));
                 let active = inner.active.get_or_insert_with(|| ActivePlayer {
                     id: id.to_owned(),
                     source: String::new(),
@@ -1599,7 +1598,7 @@ impl Videos {
 
         // Reserve space for the transport bar when `controls: true`.
         let bar_height = if show_controls {
-            (toolkit::button::push_size_of(ctx) + 12.0).min(rect.height() * 0.4)
+            (toolkit::button::push_size_of(&ctx) + 12.0).min(rect.height() * 0.4)
         } else {
             0.0
         };
@@ -1685,10 +1684,8 @@ impl Videos {
         }
 
         if show_controls && bar_height > 0.0 {
-            let bar_rect = egui::Rect::from_min_max(
-                egui::pos2(rect.min.x, picture_rect.max.y),
-                rect.max,
-            );
+            let bar_rect =
+                egui::Rect::from_min_max(egui::pos2(rect.min.x, picture_rect.max.y), rect.max);
             self.draw_bar(
                 ui,
                 id,
@@ -1797,8 +1794,11 @@ impl Videos {
                         icons::Icon::Volume2
                     };
                     let mute_resp = ui.add(
-                        toolkit::button::IconButton::new(mute_icon)
-                            .tooltip(if muted { "Unmute" } else { "Mute" }),
+                        toolkit::button::IconButton::new(mute_icon).tooltip(if muted {
+                            "Unmute"
+                        } else {
+                            "Mute"
+                        }),
                     );
                     geometry.insert(format!("{id}.mute"), mute_resp.rect);
                     if mute_resp.clicked() {
@@ -1870,14 +1870,19 @@ impl Videos {
         let videos = self.clone();
         mix::sync_ext(move |args| {
             let (action, id, options) = match args.as_slice() {
-                [mix::value::Value::String(action), mix::value::Value::String(id)] => {
-                    (action.as_str(), id.as_str(), Value::Null)
-                }
+                [
+                    mix::value::Value::String(action),
+                    mix::value::Value::String(id),
+                ] => (action.as_str(), id.as_str(), Value::Null),
                 [
                     mix::value::Value::String(action),
                     mix::value::Value::String(id),
                     options,
-                ] => (action.as_str(), id.as_str(), crate::runtime::to_json(options)?),
+                ] => (
+                    action.as_str(),
+                    id.as_str(),
+                    crate::runtime::to_json(options)?,
+                ),
                 _ => {
                     return Err(mix::MixError::RuntimeError {
                         msg: "viu_video expects (action, id[, options]); allowed actions are: play, pause, seek, step, volume, mute, state"
@@ -2003,7 +2008,10 @@ impl Videos {
             return Err("video is not ready to step yet".into());
         }
         if s.phase == Phase::Playing {
-            return Err("viu_video(\"step\", id, options) is only allowed while paused; call pause first".into());
+            return Err(
+                "viu_video(\"step\", id, options) is only allowed while paused; call pause first"
+                    .into(),
+            );
         }
         if !s.send_command(Command::Step { frames }) {
             return Err("video helper is no longer running".into());
@@ -2014,7 +2022,10 @@ impl Videos {
     fn cmd_volume(&self, id: &str, level: f32) -> Result<Value, String> {
         let session = {
             let mut inner = self.inner.lock().unwrap();
-            let entry = inner.pending_settings.entry(id.to_owned()).or_insert((1.0, false));
+            let entry = inner
+                .pending_settings
+                .entry(id.to_owned())
+                .or_insert((1.0, false));
             entry.0 = level;
             if let Some(active) = inner.active.as_mut().filter(|a| a.id == id) {
                 active.volume = level;
@@ -2036,7 +2047,10 @@ impl Videos {
     fn cmd_mute(&self, id: &str, on: bool) -> Result<Value, String> {
         let session = {
             let mut inner = self.inner.lock().unwrap();
-            let entry = inner.pending_settings.entry(id.to_owned()).or_insert((1.0, false));
+            let entry = inner
+                .pending_settings
+                .entry(id.to_owned())
+                .or_insert((1.0, false));
             entry.1 = on;
             if let Some(active) = inner.active.as_mut().filter(|a| a.id == id) {
                 active.muted = on;
@@ -2069,12 +2083,17 @@ impl Videos {
 
     pub fn state_of(&self, id: &str) -> Value {
         let inner = self.inner.lock().unwrap();
-        let (volume, muted, session) = if let Some(active) = inner.active.as_ref().filter(|a| a.id == id) {
-            (active.volume, active.muted, active.session.clone())
-        } else {
-            let (v, m) = inner.pending_settings.get(id).copied().unwrap_or((1.0, false));
-            (v, m, None)
-        };
+        let (volume, muted, session) =
+            if let Some(active) = inner.active.as_ref().filter(|a| a.id == id) {
+                (active.volume, active.muted, active.session.clone())
+            } else {
+                let (v, m) = inner
+                    .pending_settings
+                    .get(id)
+                    .copied()
+                    .unwrap_or((1.0, false));
+                (v, m, None)
+            };
         drop(inner);
 
         let Some(session) = session else {
@@ -2164,7 +2183,9 @@ fn parse_seek_options(options: &Value) -> Result<(u64, SeekMode), String> {
             }
         },
         _ => {
-            return Err("viu_video(\"seek\", id, options) mode must be auto, exact, or keyframe".into());
+            return Err(
+                "viu_video(\"seek\", id, options) mode must be auto, exact, or keyframe".into(),
+            );
         }
     };
     Ok((ms, mode))
@@ -2191,7 +2212,10 @@ fn parse_step_options(options: &Value) -> Result<i32, String> {
                 .map(|n| n as i64)
         })
     });
-    let Some(frames) = frames.and_then(|n| i32::try_from(n).ok()).filter(|&n| n != 0) else {
+    let Some(frames) = frames
+        .and_then(|n| i32::try_from(n).ok())
+        .filter(|&n| n != 0)
+    else {
         return Err(
             "viu_video(\"step\", id, options) requires frames (non-zero whole number)".into(),
         );
@@ -2450,7 +2474,9 @@ pub mod test_stub {
         }
 
         if script.mode == "pipewire_missing" {
-            eprintln!("error while loading shared libraries: libpipewire-0.3.so.0: cannot open shared object file");
+            eprintln!(
+                "error while loading shared libraries: libpipewire-0.3.so.0: cannot open shared object file"
+            );
             std::process::exit(127);
         }
 
@@ -2575,20 +2601,19 @@ pub mod test_stub {
                     std::process::exit(0);
                 }
                 "refuse" => {
-                    let _ = write_line(
-                        &mut stdout,
-                        &Event::Error {
-                            position_ms,
-                            message: script
-                                .error_message
-                                .unwrap_or_else(|| "Decode failed mid-stream".into()),
-                            hint: Some(
-                                script
-                                    .error_hint
-                                    .unwrap_or_else(|| "Seek past the damaged packet or retry".into()),
-                            ),
-                        },
-                    );
+                    let _ =
+                        write_line(
+                            &mut stdout,
+                            &Event::Error {
+                                position_ms,
+                                message: script
+                                    .error_message
+                                    .unwrap_or_else(|| "Decode failed mid-stream".into()),
+                                hint: Some(script.error_hint.unwrap_or_else(|| {
+                                    "Seek past the damaged packet or retry".into()
+                                })),
+                            },
+                        );
                     std::process::exit(1);
                 }
                 _ => {}
@@ -2695,7 +2720,11 @@ pub mod test_stub {
                             let _ = write_line(
                                 &mut stdout,
                                 &Event::State {
-                                    phase: if playing { Phase::Playing } else { Phase::Paused },
+                                    phase: if playing {
+                                        Phase::Playing
+                                    } else {
+                                        Phase::Paused
+                                    },
                                     position_ms,
                                     reason: (!playing).then_some(PauseReason::User),
                                     dropped_frames: 0,

@@ -2163,9 +2163,7 @@ impl Widgets {
                 images.set_rasters(self.rasters.clone());
                 images.draw_canvas(ui, id, value, events)
             }
-            "video" => self
-                .videos
-                .draw(ui, id, value, &mut self.geometry, events),
+            "video" => self.videos.draw(ui, id, value, &mut self.geometry, events),
             "composition" => {
                 self.visible_compositions.insert(id.into());
                 let rasters = self.rasters.clone().unwrap_or_default();

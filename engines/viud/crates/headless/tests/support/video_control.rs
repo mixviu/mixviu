@@ -142,7 +142,10 @@ end
     let row = bus.window_for("mix.videoproof", &mut []);
     bus.call(
         "comp.window.place",
-        place_args(&row, json!({"x": 100, "y": 80, "width": 400, "height": 400})),
+        place_args(
+            &row,
+            json!({"x": 100, "y": 80, "width": 400, "height": 400}),
+        ),
     );
     bus.call("comp.window.focus", target(&row));
     let row = bus.window_for("mix.videoproof", &mut []);

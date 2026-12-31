@@ -129,7 +129,10 @@ fn value_validation_checks_every_field_once_and_names_what_is_allowed() {
     assert!(validate(&rgb).is_ok());
 
     let err = validate(&json!("not-an-object")).unwrap_err();
-    assert!(err.contains("source") && err.contains("empty_text"), "{err}");
+    assert!(
+        err.contains("source") && err.contains("empty_text"),
+        "{err}"
+    );
 
     let mut extra = base_value("", 0);
     extra["bogus"] = json!(true);
@@ -334,8 +337,10 @@ second: {widget:"control", hidden:"= $model.hide_second ?? true", definition:{id
     assert!(videos.helper_pid("second").is_none());
 
     // Hiding/removing the first control ends its helper.
-    view.apply_model(json!({"hide_first": true, "hide_second": true, "values": {"first": v, "second": v}}))
-        .unwrap();
+    view.apply_model(
+        json!({"hide_first": true, "hide_second": true, "values": {"first": v, "second": v}}),
+    )
+    .unwrap();
     pump_scene(
         &ctx,
         &mut view,
@@ -394,36 +399,67 @@ fn viu_video_actions_events_refusals_and_cross_window_pause_other() {
     assert!(ev_a.iter().any(|e| e.body["action"] == "ready"
         && e.body["value"]["position_ms"] == 0
         && e.body["value"]["width"] == 64));
-    assert!(ev_a.iter().any(|e| e.body["action"] == "sound"
-        && e.body["value"]["status"] == "unavailable"));
+    assert!(
+        ev_a.iter()
+            .any(|e| e.body["action"] == "sound" && e.body["value"]["status"] == "unavailable")
+    );
     pump_until(&ctx_b, &mut view_b, Duration::from_secs(3), |ev| {
         ev.iter().any(|e| e.body["action"] == "ready")
     });
 
     // Host function refusals name valid actions/options.
     let err = videos_a.call("rewind", "film", &Value::Null).unwrap_err();
-    assert!(err.contains("play, pause, seek, step, volume, mute, state"), "{err}");
+    assert!(
+        err.contains("play, pause, seek, step, volume, mute, state"),
+        "{err}"
+    );
     assert!(videos_a.call("play", "film", &json!({"extra": 1})).is_err());
     assert!(videos_a.call("seek", "film", &json!({"ms": -5})).is_err());
-    assert!(videos_a.call("seek", "film", &json!({"ms": 10, "mode": "fast"})).unwrap_err().contains("auto, exact, keyframe"));
-    assert!(videos_a.call("step", "film", &json!({"frames": 0})).is_err());
-    assert!(videos_a.call("volume", "film", &json!({"level": 1.5})).is_err());
-    assert!(videos_a.call("mute", "film", &json!({"on": "yes"})).is_err());
+    assert!(
+        videos_a
+            .call("seek", "film", &json!({"ms": 10, "mode": "fast"}))
+            .unwrap_err()
+            .contains("auto, exact, keyframe")
+    );
+    assert!(
+        videos_a
+            .call("step", "film", &json!({"frames": 0}))
+            .is_err()
+    );
+    assert!(
+        videos_a
+            .call("volume", "film", &json!({"level": 1.5}))
+            .is_err()
+    );
+    assert!(
+        videos_a
+            .call("mute", "film", &json!({"on": "yes"}))
+            .is_err()
+    );
 
     // Volume & mute work via viu_video and reflect in state.
-    videos_a.call("volume", "film", &json!({"level": 0.4})).unwrap();
+    videos_a
+        .call("volume", "film", &json!({"level": 0.4}))
+        .unwrap();
     videos_a.call("mute", "film", &json!({"on": true})).unwrap();
     let st = videos_a.state_of("film");
     assert!((st["volume"].as_f64().unwrap() - 0.4).abs() < 0.01);
     assert_eq!(st["muted"], true);
-    videos_a.call("mute", "film", &json!({"on": false})).unwrap();
+    videos_a
+        .call("mute", "film", &json!({"on": false}))
+        .unwrap();
 
     // Play in window A; step refused while playing.
     videos_a.call("play", "film", &Value::Null).unwrap();
     pump_until(&ctx_a, &mut view_a, Duration::from_secs(3), |ev| {
         ev.iter().any(|e| e.body["action"] == "playing")
     });
-    assert!(videos_a.call("step", "film", &json!({"frames": 1})).unwrap_err().contains("paused"));
+    assert!(
+        videos_a
+            .call("step", "film", &json!({"frames": 1}))
+            .unwrap_err()
+            .contains("paused")
+    );
 
     // Starting to play in window B pauses window A with reason "other".
     videos_b.call("play", "film", &Value::Null).unwrap();
@@ -433,8 +469,11 @@ fn viu_video_actions_events_refusals_and_cross_window_pause_other() {
     let paused_a = pump_until(&ctx_a, &mut view_a, Duration::from_secs(3), |ev| {
         ev.iter().any(|e| e.body["action"] == "paused")
     });
-    assert!(paused_a.iter().any(|e| e.body["action"] == "paused"
-        && e.body["value"]["reason"] == "other"));
+    assert!(
+        paused_a
+            .iter()
+            .any(|e| e.body["action"] == "paused" && e.body["value"]["reason"] == "other")
+    );
 
     // Pause B (user), seek A (auto & keyframe), step A.
     videos_b.call("pause", "film", &Value::Null).unwrap();
@@ -455,7 +494,9 @@ fn viu_video_actions_events_refusals_and_cross_window_pause_other() {
         && e.body["value"]["exact"] == false));
     assert_eq!(videos_a.state_of("film")["position_ms"], 1200);
 
-    videos_a.call("step", "film", &json!({"frames": 1})).unwrap();
+    videos_a
+        .call("step", "film", &json!({"frames": 1}))
+        .unwrap();
     let step_deadline = Instant::now() + Duration::from_secs(2);
     while Instant::now() < step_deadline && videos_a.state_of("film")["position_ms"] == 1200 {
         std::thread::sleep(Duration::from_millis(10));
@@ -508,11 +549,17 @@ end
     );
     let mut end_val = base_value(end_clip.to_str().unwrap(), 9);
     end_val["autoplay"] = json!(true);
-    view_b.apply_model(json!({"values": {"film": end_val}})).unwrap();
+    view_b
+        .apply_model(json!({"values": {"film": end_val}}))
+        .unwrap();
     let ended = pump_until(&ctx_b, &mut view_b, Duration::from_secs(3), |ev| {
         ev.iter().any(|e| e.body["action"] == "ended")
     });
-    assert!(ended.iter().any(|e| e.body["action"] == "ended" && e.body["value"]["position_ms"] == 500));
+    assert!(
+        ended
+            .iter()
+            .any(|e| e.body["action"] == "ended" && e.body["value"]["position_ms"] == 500)
+    );
 
     videos_a.shutdown();
     videos_b.shutdown();
@@ -552,7 +599,8 @@ fn hidden_pauses_with_reason_hidden_and_resumes_only_if_automatic() {
     // Manual pause, then hide + show -> must NOT resume.
     videos.call("pause", "film", &Value::Null).unwrap();
     pump_until(&ctx, &mut view, Duration::from_secs(3), |ev| {
-        ev.iter().any(|e| e.body["action"] == "paused" && e.body["value"]["reason"] == "user")
+        ev.iter()
+            .any(|e| e.body["action"] == "paused" && e.body["value"]["reason"] == "user")
     });
     videos.set_hidden(true);
     std::thread::sleep(Duration::from_millis(50));
@@ -686,7 +734,10 @@ fn stub_errors_emit_once_keep_last_picture_never_block_paint_and_play_retries() 
                 .iter()
                 .any(|s| matches!(s.shape, egui::Shape::Callback(_)));
             output.drop_without_applying_deltas();
-            assert!(has_callback, "{name}: last picture was not kept after error");
+            assert!(
+                has_callback,
+                "{name}: last picture was not kept after error"
+            );
         }
         videos.shutdown();
     }
@@ -804,7 +855,8 @@ fn gestures_and_transport_bar_emit_intents_without_acting_locally() {
     let seek_pos = egui::pos2(seek_rect.center().x, seek_rect.center().y);
     let ev = click_at(&ctx, &mut view, seek_pos);
     assert!(
-        ev.iter().any(|e| e.body["action"] == "seek" && e.body["value"]["ms"].as_u64().unwrap() > 0),
+        ev.iter()
+            .any(|e| e.body["action"] == "seek" && e.body["value"]["ms"].as_u64().unwrap() > 0),
         "expected seek intent from scrubber: {ev:?}"
     );
     assert_eq!(videos.state_of("film")["position_ms"], 0);
