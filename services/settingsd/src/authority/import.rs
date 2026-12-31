@@ -657,4 +657,97 @@ mod tests {
         let (_, accepted) = Store::open(one.path(), &binding("default")).unwrap();
         assert_eq!(accepted.values[KEY], skipped["marker"]);
     }
+
+    #[test]
+    fn apply_and_import_stay_strict_on_unknown_and_invalid_tunes() {
+        const TUNE_GROUPS: &[Group] = &[Group {
+            name: "tunes",
+            source: "tunes-v1",
+            paths: &["tune.style.<token>", "tune.chrome.<role>"],
+            ambiguous: &[],
+        }];
+        let dir = tempfile::tempdir().unwrap();
+        let mut authority = create(dir.path(), binding("default"));
+        let before = authority.accepted.revision;
+
+        for (op, path, value, code) in [
+            (
+                "unknown-style",
+                "tune.style.no_such_size",
+                json!(32),
+                "unknown_tunable",
+            ),
+            (
+                "unknown-chrome",
+                "tune.chrome.no_such_role",
+                json!("#112233"),
+                "unknown_tunable",
+            ),
+            (
+                "out-of-range",
+                "tune.style.radius",
+                json!(9999),
+                "out_of_range",
+            ),
+        ] {
+            let err = authority
+                .apply(ApplyRequest {
+                    binding: authority.accepted.binding.clone(),
+                    expected_incarnation: authority.accepted.incarnation.clone(),
+                    expected_revision: authority.accepted.revision,
+                    operation_id: op.into(),
+                    changes: [
+                        ("tune.style.space_md".into(), json!(12)),
+                        (path.into(), value),
+                    ]
+                    .into_iter()
+                    .collect(),
+                    reset: Vec::new(),
+                    request_digest: None,
+                })
+                .unwrap_err();
+            assert_eq!(err["status"], "validation_failed", "{op}: {err}");
+            assert_eq!(err["diagnostics"][0]["code"], code, "{op}: {err}");
+            assert_eq!(err["diagnostics"][0]["path"], path, "{op}: {err}");
+            assert_eq!(authority.accepted.revision, before);
+        }
+
+        let import = ImportRequest {
+            binding: binding("default"),
+            group: "tunes".into(),
+            source: "tunes-v1".into(),
+            changes: [
+                ("tune.style.space_md".into(), json!(12)),
+                ("tune.style.no_such_size".into(), json!(32)),
+                ("tune.chrome.no_such_role".into(), json!("#112233")),
+                ("tune.style.radius".into(), json!(9999)),
+            ]
+            .into_iter()
+            .collect(),
+            seed_ambiguous: BTreeSet::new(),
+            copy_to_profile: false,
+        };
+        let result = authority.import_with_groups(import, TUNE_GROUPS).unwrap();
+        let refused = &result["marker"]["refused"];
+        assert_eq!(refused["tune.style.no_such_size"]["code"], "outside_group");
+        assert_eq!(refused["tune.chrome.no_such_role"]["code"], "outside_group");
+        assert_eq!(refused["tune.style.radius"]["code"], "out_of_range");
+        assert_eq!(
+            authority.accepted.values["tune.style.space_md"],
+            json!(12.0)
+        );
+        assert!(
+            !authority
+                .accepted
+                .values
+                .contains_key("tune.style.no_such_size")
+        );
+        assert!(
+            !authority
+                .accepted
+                .values
+                .contains_key("tune.chrome.no_such_role")
+        );
+        assert!(!authority.accepted.values.contains_key("tune.style.radius"));
+    }
 }
