@@ -12,6 +12,7 @@
 -- lint: globals contacts_disconnect contacts_written
 -- lint: globals message_sent contacts_received contacts_refresh contacts_rebuild contacts_overflow_answer contact_cache
 -- lint: globals chat_live_finished chat_live_ready push_sync push_eligible
+-- lint: globals pane_open
 $account_policy=require("accounts.mix")
 $argument_policy=require("arguments.mix")
 $request_policy=require("request.mix")
@@ -615,6 +616,10 @@ fn wire_apply_completed($d)
       wire_start("email.list",merge(delete($job.args,"_push_epoch"),{offset:0,account:$job.account}),nil,"refresh-list")
       return
     end
+    $open_id=($message ?? {}).id
+    if ($pane_open ?? {}).list==false and $open_id!=nil and (($answer.body.mail_delta ?? {}).removed ?? {})[$open_id]==true then
+      item_forget_mail($job.account,$open_id)
+    end
     $answer.body=one_list_refresh_body($job,$prior,$answer.body)
     $mail_emails=$answer.body.emails;$rows=gold_rows($mail_emails);$total=$answer.body.total;$offset=$answer.body.offset;$box=$job.args.mailbox;$revision=$revision+1
     $rows=require("item-list.mix").rows($job.account,$answer.body.mixed,$rows,fn($stamp)=compact_date($stamp),$answer.body.items)
@@ -671,6 +676,10 @@ fn wire_apply_completed($d)
   held_finished($job,$answer)
   one_list_after_first($job,$answer)
   if $answer.rc==0 and contains(["email.mark","email.move","email.junk","email.delete","email.mailbox.create","email.mailbox.rename","email.mailbox.delete"],$job.command) then
+    if ($pane_open ?? {}).list==false and $job.command=="email.delete" then
+      $open_id=(($wire_data[$job.account] ?? {}).message ?? {}).id
+      if $open_id!=nil and contains($answer.body.done ?? [],$open_id) then item_forget_mail($job.account,$open_id) end
+    end
     if $wire_chat_owner and $wire_chat_view.availability($wire_sessions[$job.account]).people then people_read($job.account,time()) end
     wire_refresh_boxes($job.account)
     $left=false

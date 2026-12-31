@@ -2,13 +2,14 @@
 -- host: viu
 -- lint: globals group_modes
 -- lint: globals account_policy wire_start wire_entry people_seen
+-- lint: globals pane_open
 -- Gold schema-2 account cache and UI shape. Schema 1 remains intact until
 -- its secret, settings adoption and schema rewrite have all completed.
 $config_path=path_join(viu_app_dirs("email").config,"config.conf.mix")
 $config_save_allowed=true;$config_legacy=nil;$config_migration=nil;$config_last=nil
 fn config_load()
   global $config_save_allowed,$config_legacy,$config_migration,$entries,$active,$places_ratio,$list_ratio,$mode,$attachments_inline,$attachments_expanded,$tree_open,$mail_settings
-  global $people_seen,$group_modes
+  global $people_seen,$group_modes,$pane_open
   $before={groups:$group_modes,seen:$people_seen,entries:$entries,active:$active,places:$places_ratio,ratio:$list_ratio,mode:$mode,inline:$attachments_inline,expanded:$attachments_expanded,open:$tree_open,settings:$mail_settings}
   try
     $read=viu_read_optional($config_path,8388608)
@@ -23,6 +24,9 @@ fn config_load()
     if type($panes)!="map" then raise("CONFIG","Invalid pane fractions") end
     if $panes.places!=nil and type($panes.places)!="number" then raise("CONFIG","Invalid places fraction") end
     if $panes.reader!=nil and type($panes.reader)!="number" then raise("CONFIG","Invalid reader fraction") end
+    for $field in ["places_open","list_open"]
+      if $panes[$field]!=nil and type($panes[$field])!="bool" then raise("CONFIG","Invalid pane visibility") end
+    end
     if $ui.mode!=nil and not contains(["mail","calendar","contacts"],$ui.mode) then raise("CONFIG","Invalid mode") end
     if $ui.attachments_inline!=nil and type($ui.attachments_inline)!="bool" then raise("CONFIG","Invalid inline flag") end
     if $ui.attachments_expanded!=nil and type($ui.attachments_expanded)!="bool" then raise("CONFIG","Invalid attachment flag") end
@@ -73,6 +77,7 @@ fn config_load()
       if (($mail_settings.composer ?? {}).font ?? {}).family!=nil and $mail_settings.composer.font.family!="JetBrains Mono" then $mail_settings.composer.font.family=nil end
       if not any($entries,fn($e)=$e.id==$active) then $active=($entries[0] ?? {}).id ?? "" end
     end
+    $pane_open={places:$panes.places_open ?? true,list:$panes.list_open ?? true}
   catch $invalid
     -- Never echo a legacy parser diagnostic: it may contain a password.
     $config_save_allowed=false;$config_legacy=nil;$config_migration=nil
@@ -84,7 +89,7 @@ fn config_load()
 end
 fn config_value()
   $expanded={};for $key in $tree_open $expanded[$key]=true end
-  $ui={panes:{places:$places_ratio,reader:1-$list_ratio},attachments_expanded:$attachments_expanded,attachments_inline:$attachments_inline,mode:if $mode=="group" then "contacts" else $mode end,account:if $active=="" then nil else $active end,expanded:$expanded}
+  $ui={panes:{places:$places_ratio,reader:1-$list_ratio,places_open:$pane_open.places,list_open:$pane_open.list},attachments_expanded:$attachments_expanded,attachments_inline:$attachments_inline,mode:if $mode=="group" then "contacts" else $mode end,account:if $active=="" then nil else $active end,expanded:$expanded}
   if len(keys($group_modes ?? {}))>0 then $ui.group_modes=$group_modes end
   if len(keys($people_seen))>0 then $ui.people_seen=$people_seen end
   if $config_legacy!=nil then return {schema_version:1,account:$config_legacy,ui:$ui} end

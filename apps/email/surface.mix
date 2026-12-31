@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- host: viu
 -- Account navigation and table policy. Native widgets only report intent.+-- lint: globals entries active boxes box rows total offset selected message revision connected wire_views wire_sessions wire_data mail_settings c
+-- lint: globals pane_open pane_context pane_list_show pane_compact
 $wire_chat_owner=false
 $mail_emails=[];$mail_selection=[];$mail_focus=nil;$mail_sort={column:"date",order:"descending"};$mail_widths={};$mail_hidden_columns=[];$mail_density="compact"
 $pane="list";$places_ratio=0.2;$list_ratio=0.375;$tree_open=[];$search_text="";$reader_markdown=false;$attachments_inline=true;$attachments_expanded=false
@@ -16,6 +17,7 @@ include "pim-surface.mix"
 include "people.mix"
 include "contact-surface.mix"
 include "group-surface.mix"
+include "panes.mix"
 fn surface_info()
   $accounts=[]
   for $a in wire_accounts()
@@ -38,7 +40,7 @@ fn surface_info()
   end
   $expanded={};for $key in $tree_open $expanded[$key]=true end
   $nav=navigation_rows();$selected_node=navigation_shown($nav)
-  return {theme:{mode:$chrome.theme_choice.mode,effective:$chrome.theme_effective},schema:"email.v1",version:$ctx.version,selected:if $active=="" then nil else $active end,mode:$mode,source:$mail_settings.source,status:$status,default_account:$mail_settings.default_account,mail_options:{page_size:$mail_settings.page_size,mark_read_on_open:$mail_settings.mark_read_on_open,confirm_delete:$mail_settings.confirm_delete,quote_on_reply:$mail_settings.quote_on_reply,reply_position:$mail_settings.reply_position},accounts:$accounts,tree:map($nav,fn($r)={key:$r.key,depth:$r.depth,label:$r.cells[0],unread:$r.count,expandable:$r.branch,expanded:$r.expanded,selected:$r.key==$selected_node}),compose:nil,compose_windows:[],confirm:nil,drafts_offered:len($compose_restore),form:form_info(),dialog:$chrome.dialog,ui:{places:$places_ratio,reader:1-$list_ratio,cursor:$tree_cursor,expanded:$expanded,theme_effective:$chrome.theme_effective,theme_mode:$chrome.theme_choice.mode},migrating:$config_migration!=nil,exiting:$chrome.window_close,window:nil,owner_closing:$compose_owner_closing,quitting:$compose_quitting}
+  return {theme:{mode:$chrome.theme_choice.mode,effective:$chrome.theme_effective},schema:"email.v1",version:$ctx.version,selected:if $active=="" then nil else $active end,mode:$mode,source:$mail_settings.source,status:$status,default_account:$mail_settings.default_account,mail_options:{page_size:$mail_settings.page_size,mark_read_on_open:$mail_settings.mark_read_on_open,confirm_delete:$mail_settings.confirm_delete,quote_on_reply:$mail_settings.quote_on_reply,reply_position:$mail_settings.reply_position},accounts:$accounts,tree:map($nav,fn($r)={key:$r.key,depth:$r.depth,label:$r.cells[0],unread:$r.count,expandable:$r.branch,expanded:$r.expanded,selected:$r.key==$selected_node}),compose:nil,compose_windows:[],confirm:nil,drafts_offered:len($compose_restore),form:form_info(),dialog:$chrome.dialog,ui:{places:$places_ratio,reader:1-$list_ratio,panes:$pane_open,compact:$pane_compact,cursor:$tree_cursor,expanded:$expanded,theme_effective:$chrome.theme_effective,theme_mode:$chrome.theme_choice.mode},migrating:$config_migration!=nil,exiting:$chrome.window_close,window:nil,owner_closing:$compose_owner_closing,quitting:$compose_quitting}
 end
 -- Presentation bounds only; keep full server data for reads, replies and exports.
 fn table_cell($value)
@@ -71,7 +73,7 @@ fn action_context()
   $targeted=$mode=="mail" and (if $ordinary!=nil then len($ordinary.ids)>0 or $mail_everything else selection_count()>0 or $message!=nil end) and $bulk_fetches[$active]==nil
   $chat_actions=if $ordinary!=nil then chat_owner_actions() else {} end
   if contacts_branch($active) then $chat_actions.people=true end
-  return merge($chrome,{selection:$scope,chat:$chat_actions,connected:$connected,reading:$reading,send_as_new:$open_mail and ($ordinary==nil or contains($ordinary.ids,$message.id)),targeted:$targeted,calendars:len($d.calendars ?? []),books:if $wire_chat_owner and contacts_home()!=nil then len(($wire_data[contacts_home()] ?? {}).books ?? []) else 0 end,form:$mail_form,accounts:len($entries),composable:any($entries,fn($e)=$e.enabled!=false),all_flagged:len($target)>0 and all($target,fn($m)=($m.keywords ?? {})["$flagged"]==true),some_unread:any($target,fn($m)=($m.keywords ?? {})["$seen"]!=true),has_junk:any($boxes,fn($b)=$b.role=="junk"),has_inbox:any($boxes,fn($b)=$b.role=="inbox"),in_junk:(filter($boxes,fn($b)=$b.id==$box)[0] ?? {}).role=="junk",has_text:$open_mail and ($message ?? {}).text!=nil,markdown:$reader_markdown,attachments_inline:$attachments_inline,has_attachments:$open_mail and len(($message ?? {}).attachments ?? [])>0,attachments_expanded:$attachments_expanded,save_attachments:$open_mail and any(($message ?? {}).attachments ?? [],fn($p)=not $p.undecodable and $p.blobId!=nil and $p.blobId!="")})
+  return merge($chrome,{panes:pane_context(),selection:$scope,chat:$chat_actions,connected:$connected,reading:$reading,send_as_new:$open_mail and ($ordinary==nil or contains($ordinary.ids,$message.id)),targeted:$targeted,calendars:len($d.calendars ?? []),books:if $wire_chat_owner and contacts_home()!=nil then len(($wire_data[contacts_home()] ?? {}).books ?? []) else 0 end,form:$mail_form,accounts:len($entries),composable:any($entries,fn($e)=$e.enabled!=false),all_flagged:len($target)>0 and all($target,fn($m)=($m.keywords ?? {})["$flagged"]==true),some_unread:any($target,fn($m)=($m.keywords ?? {})["$seen"]!=true),has_junk:any($boxes,fn($b)=$b.role=="junk"),has_inbox:any($boxes,fn($b)=$b.role=="inbox"),in_junk:(filter($boxes,fn($b)=$b.id==$box)[0] ?? {}).role=="junk",has_text:$open_mail and ($message ?? {}).text!=nil,markdown:$reader_markdown,attachments_inline:$attachments_inline,has_attachments:$open_mail and len(($message ?? {}).attachments ?? [])>0,attachments_expanded:$attachments_expanded,save_attachments:$open_mail and any(($message ?? {}).attachments ?? [],fn($p)=not $p.undecodable and $p.blobId!=nil and $p.blobId!="")})
 end
 fn compact_date($stamp)
   if $stamp==nil or $stamp=="" then return "" end
@@ -315,6 +317,7 @@ fn surface_mailbox($account,$id)
   $r=surface_account($account)
   if $r.rc!=0 then return $r end
   if not any($boxes,fn($b)=$b.id==$id) then return wire_refuse("NOT_FOUND","No such mailbox "..to_string($id)) end
+  pane_list_show()
   if $wire_chat_owner then chat_owner_close() end
   global $wire_open_targets,$wire_list_targets,$mail_emails
   if ($wire_data[$account] ?? {}).person!=nil then
@@ -332,9 +335,10 @@ fn surface_mailbox($account,$id)
   return {rc:0,body:{account:$account,id:$id}}
 end
 fn surface_intent($a)
-  global $tree_cursor,$mail_everything,$pane,$places_ratio,$list_ratio,$tree_open,$mail_selection,$mail_focus,$mail_sort,$mail_widths,$mail_hidden_columns,$mail_density,$search_text,$wire_data
+  global $tree_cursor,$mail_everything,$pane,$places_ratio,$list_ratio,$tree_open,$mail_selection,$mail_focus,$mail_sort,$mail_widths,$mail_hidden_columns,$mail_density,$search_text,$wire_data,$pane_compact
   if $a.id=="workspace" then
-    if $a.value.focus!=nil then $pane=if $a.value.focus=="left" then "tree" elif $a.value.focus=="right" then "reader" else "list" end
+    if $a.value.compact!=nil then $pane_compact=$a.value.compact
+    elif $a.value.focus!=nil then $pane=if $a.value.focus=="left" then "tree" elif $a.value.focus=="right" then "reader" else "list" end
     else $places_ratio=$a.value.left;$list_ratio=1-$a.value.right end
   elif $a.id=="places-split" then $places_ratio=$a.value
   elif $a.id=="reader-split" then $list_ratio=$a.value
@@ -345,6 +349,7 @@ fn surface_intent($a)
     if $a.action=="expand" then people_toggle($key)
     else
       $parts=split($key,"/")
+      if len($parts)==1 or contains(["person","group","all-contacts","mailbox","calendar","calendars"],$parts[1]) then pane_list_show() end
       if len($parts)==1 then surface_address($parts[0])
       elif $parts[1]=="person" then return person_show($parts[0],join(slice($parts,2),"/"))
       elif $parts[1]=="contacts" then people_toggle($key)
@@ -425,6 +430,7 @@ fn surface_intent($a)
     if not search_fits($a.value) then return wire_refuse("INVALID_ARGUMENT","Search text can be up to 4,096 bytes") end
     $search_text=$a.value
     if $a.action=="submit" then
+      pane_list_show()
       selection_cancel($active);$mail_everything=false
       $search_args=if chat_switch_visible() then surface_list_position(0,$search_text,true) else {mailbox:$box,query:$search_text,limit:$mail_settings.page_size} end
       return wire_start("email.list",$search_args,nil,"list")

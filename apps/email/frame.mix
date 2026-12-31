@@ -12,6 +12,14 @@ fn apply($model,$s)
   $model.window_close=$s.window_close
   $model.macros_open=$s.macros_open
   $model.shortcuts=$actions.shortcuts($s)
+  $model.pane_buttons={}
+  for $id in ["places-toggle","pim-places-toggle","account-places-toggle"]
+    $model.pane_buttons[replace($id,"-","_")]=$actions.pane_button($id,"view.toggle-places",$s)
+  end
+  for $id in ["list-toggle","chat-list-toggle","new-list-toggle","person-list-toggle","pim-list-toggle"]
+    $model.pane_buttons[replace($id,"-","_")]=$actions.pane_button($id,"view.toggle-list",$s)
+  end
+  $model.panes=$s.panes ?? {open:{places:true,list:true},compact:false}
   $model.native_overlays=[]
   if $s.dialog!=nil then
     $definition={id:"email-help",kind:"dialog-form",label:"",initial:{open:true,instance:$s.dialog,title:if $s.dialog=="about" then "About Email" else "Keyboard shortcuts" end,body:"A pure JMAP client: mail, calendar and contacts over HTTPS to any RFC 8620/8621-shaped server. Mail is read, composed and sent; calendars and contacts are listed and shown.",choices:[{id:"close",label:"Done",enabled:true,default:true}]},properties:{style:"gold"}}

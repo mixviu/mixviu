@@ -76,7 +76,9 @@ end
 fn verify_value($control,$value,$where)
   $p=$control.properties ?? {}
   $kind=$control.kind
-  if contains(["tabs","combo"],$kind) then
+  if $kind=="command-bar" then
+    check(type($value)=="list" and all($value,fn($a)=type($a.id)=="string" and type($a.enabled)=="bool"),$where.." needs command items")
+  elif contains(["tabs","combo"],$kind) then
     check(type($value)=="string" and type($p.choices)=="list" and contains($p.choices,$value),$where.." needs a valid choice")
   elif $kind=="block-list" then
     check(type($value)=="list" and all($value,fn($r)=type($r.id)=="string" and type($r.kind)=="string"),$where.." needs block ids and kinds")
@@ -188,11 +190,25 @@ fn verify_scene($case,$draw=false,$shows_now=false)
   end
   check($count>=40,"the scene test must cover hidden controls")
 end
+fn verify_pane_button($case,$header,$id="list-toggle")
+  $model=email_scene_model()
+  $node=$nodes[$id]
+  $button=resolve_definition($node.definition,$model)
+  check($node.hidden!=true and $button.initial[0].icon=="panel-left",$case.." has a list toggle")
+  check(($nodes[$header].leading ?? $nodes[$header].children[0])==$id,$case.." puts the list toggle first")
+  if $native then
+    $probe=$nodes
+    $probe[$id].definition={id:$id,kind:"label",label:"",initial:"Pane toggle probe",properties:{}}
+    $probe_source=before($source,"```mix\n").."```mix\n"..json_encode($probe).."\n```\n"
+    send "viu-local" "scene.validate" body={source:$probe_source,model:$model,draw:true,paint_text:"Pane toggle probe"}
+    check($rc==0 and $reply.painted,$case.." shows the toggle in the reader")
+  end
+end
 
 verify_scene("no account",true)
 if $native then
   $bad_dock=$nodes
-  $bad_dock["message-list"].children=["old-past-list"]
+  $bad_dock["message-list"].children=["places-toggle","old-past-list"]
   $bad_dock["old-past-list"]={widget:"dock",children:["emails","old-past-more"],
     placements:{emails:{edge:"fill"},"old-past-more":{edge:"bottom",size:"content"}}}
   $bad_dock["old-past-more"]={widget:"row",children:[]}
@@ -211,6 +227,10 @@ $message={id:"mail",subject:"An email",text:"Email body",from:[{email:"person@ex
   attachments:[{partId:"part",blobId:"blob",name:"note.txt",type:"text/plain",size:7,undecodable:false}]}
 $rows=[{key:$surface_key.make("a","mail","mail"),kind:"mail",depth:0,branch:false,expanded:false,selected:false,focused:false,cells:["An email","person@example.com","Today"]}]
 verify_scene("ordinary mail",true)
+verify_pane_button("email","reader-pane")
+$before_empty=$message;$message=nil
+verify_pane_button("empty reader","reader-pane")
+$message=$before_empty
 check_icon($nodes["held-stop"].definition,"held-stop","Stop","x",true)
 check_icon($nodes["held-time"].definition,"held-time","Change time","calendar-clock",true)
 $files=email_scene_model().attachment_tiles
@@ -227,6 +247,7 @@ $message=$inbound
 $plain=message_new({})
 check($plain.rc==0 and email_scene_model().chat.has_text and not email_scene_model().chat.has_way,"mail-only New Message")
 verify_scene("mail-only New Message")
+verify_pane_button("New Message","chat-new-head","new-list-toggle")
 check_icon(email_scene_model().chat.start,"chat-start","Send email","send",false)
 check_icon(email_scene_model().chat.new_email,"chat-new-email","Full editor","external-link",true)
 chat_owner_close()
@@ -246,6 +267,7 @@ check_icon($person_model.person_edit,"person-edit","Add to contacts","contact",f
 check($person_model.native_table.initial.select_everything==nil and $person_model.list_titles[0]=="Example","person title and no select everything link")
 check($person_model.native_focus.id=="chat-new-text" and $person_model.chat.address.initial=="person@example.com","ready to write to this person")
 verify_scene("person and New Message")
+verify_pane_button("person header","person-head","person-list-toggle")
 chat_owner_close()
 $wire_data.a.person=nil;$message=$message_before
 $wire_sessions.a.raw.accounts.a.accountCapabilities[$cap].people=false
@@ -258,6 +280,7 @@ $chat_state.panes[$slot].lines=[$line]
 $mail_selection=[$slot]
 $mail_focus=$slot
 verify_scene("open chat, files off")
+verify_pane_button("chat","chat-head","chat-list-toggle")
 $chat_state.panes[$slot].draft=repeat("雪",21846)
 verify_scene("chat draft exceeds the send budget")
 check(byte_length($chat_state.panes[$slot].draft)>65536,"display bounds must preserve the draft")
@@ -345,6 +368,7 @@ end
 
 $chat_state=$chat.update_pane($chat_state,{kind:"new",account:"a"},0).state
 verify_scene("New Chat form")
+verify_pane_button("New Chat","chat-new-head","new-list-toggle")
 check_icon($chat_scene.model($chat_state).start,"chat-start","Start chat","send",false)
 check_icon($chat_scene.model($chat_state).new_email,"chat-new-email","Write an email","mail",true)
 $filled=$chat_state
@@ -419,6 +443,15 @@ check($scene.reader_kind=="event" and $scene.mail_mode and $scene.pim_open,"even
 check(deep_eq([$scene.values["pim-title"],$scene.values["pim-line-0"],$scene.values["pim-line-1"],$scene.values["pim-body"]],
   ["Planning day","When: 2027-02-08","Repeats: FREQ=WEEKLY","Bring notes."]),"event detail shows all-day date and repeat")
 verify_scene("mixed event reader")
+verify_pane_button("event","pim-reader","pim-list-toggle")
+$before_item=$wire_data.a.open_item;$before_key=$wire_data.a.open_key
+$wire_data.a.open_key=$surface_key.make("a","mail","waiting")
+$wire_data.a.open_item=one_list_fixture("a","mail",{}).ahead.rows[0]
+$wire_data.a.open_item.held.sendAt=0
+$wire_data.a.open_item.list_now=1
+check(email_scene_model().reader_kind=="held","fixture opens a held message")
+verify_pane_button("held message","pim-reader","pim-list-toggle")
+$wire_data.a.open_item=$before_item;$wire_data.a.open_key=$before_key
 $mail_key=$surface_key.make("a","mail","mail")
 push($rows,$surface_kinds.row("a","mail",{id:"mail",subject:"Email",sender:"",date:"",unread:false}))
 surface_intent({id:"emails",value:{event:"selection",keys:[$event_key,$mail_key],focus:0}})

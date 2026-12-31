@@ -1160,6 +1160,93 @@ fn press(x: f32, pressed: bool) -> egui::Event {
 }
 
 #[test]
+fn pane_visibility_preserves_widths_and_routes_tab_and_dividers() {
+    use egui_kittest::kittest::Queryable;
+    let mut source = panes_source();
+    for port in ["left_visible", "center_visible", "right_visible", "focus"] {
+        source["root"][port] = json!(format!("= $model.{port}"));
+    }
+    source["root"]["keyboard"] = json!(true);
+    let model = |left, center, right, focus| {
+        json!({"left_visible":left,"center_visible":center,"right_visible":right,"focus":focus})
+    };
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1000.0, 400.0))
+        .with_context_setup(|ctx| {
+            viu::appearance::install_theme(ctx, &toolkit::Theme::embedded()).unwrap();
+        })
+        .build_ui_state(
+            |ui, (view, events)| {
+                let rect = ui.ctx().content_rect();
+                let mut window = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                window.set_clip_rect(rect);
+                events.extend(view.show(&mut window));
+            },
+            (
+                SceneView::with_model(&scene(source), model(true, true, true, "left")).unwrap(),
+                Vec::new(),
+            ),
+        );
+    h.run_steps(4);
+    let divider = h
+        .query_all_by_role(egui::accesskit::Role::Splitter)
+        .map(|node| node.rect().center().x)
+        .fold(f32::INFINITY, f32::min);
+    for event in [
+        point(divider),
+        press(divider, true),
+        point(divider + 45.0),
+        press(divider + 45.0, false),
+    ] {
+        h.event(event);
+        h.run_steps(2);
+    }
+    assert!(h.state().1.iter().any(|e| e.body["value"]["left"].is_number()));
+    let before = ["a", "b", "c"].map(|id| h.state().0.geometry[id]);
+    let gap = before[1].left() - before[0].right();
+    for (left, center, right, ids, from, to) in [
+        (false, true, true, &["b", "c"][..], "center", "right"),
+        (true, false, true, &["a", "c"][..], "left", "right"),
+        (false, false, true, &["c"][..], "right", "right"),
+        (false, false, false, &["b"][..], "center", "center"),
+        (true, true, true, &["a", "b", "c"][..], "left", "center"),
+    ] {
+        h.state_mut().0.apply_model(model(left, center, right, from)).unwrap();
+        h.run_steps(3);
+        let geo = &h.state().0.geometry;
+        for id in ["a", "b", "c"] {
+            assert_eq!(geo.contains_key(id), ids.contains(&id), "{ids:?}");
+        }
+        let panes: Vec<_> = ids.iter().map(|id| geo[*id]).collect();
+        assert!((panes[0].left() - before[0].left()).abs() < 2.0);
+        assert!((panes.last().unwrap().right() - before[2].right()).abs() < 2.0);
+        for pair in panes.windows(2) {
+            assert!((pair[1].left() - pair[0].right() - gap).abs() < 2.0);
+        }
+        assert_eq!(
+            h.query_all_by_role(egui::accesskit::Role::Splitter).count(),
+            ids.len() - 1
+        );
+        h.state_mut().1.clear();
+        h.event(egui::Event::Key {
+            key: egui::Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(1);
+        assert_eq!(
+            h.state().1.iter().find_map(|e| e.body["value"]["focus"].as_str()),
+            (from != to).then_some(to)
+        );
+    }
+    for (id, rect) in ["a", "b", "c"].into_iter().zip(before) {
+        assert!((h.state().0.geometry[id].width() - rect.width()).abs() < 2.0);
+    }
+}
+
+#[test]
 fn panes_keep_their_shares_when_the_window_changes() {
     let mut source = panes_source();
     let mut view = SceneView::new(&scene(source.clone())).unwrap();
