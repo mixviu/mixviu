@@ -9,7 +9,7 @@ $_insets = ["panel_card_margin_left","dock_margin","bars_bar_inset","collection_
   "field_padding_x","header_padding_left","space_xs","space_sm","space_md","space_lg","space_xl","spacing_none"]
 
 fn size_keys()
-  $names = $_insets
+  $names = concat($_insets,["item_spacing_x","title_control_spacing"])
   for $group in values($_heights)
     for $name in $group
       if not contains($names,$name) then push($names,$name) end
@@ -60,7 +60,7 @@ fn neighbours($items,$rule)
   return $out
 end
 
-fn gaps($items)
+fn gaps($items,$sizes,$token)
   $out = []
   $previous = nil
   $gap = nil
@@ -73,7 +73,12 @@ fn gaps($items)
     if $previous!=nil and abs(mid($p.rect)-mid($previous.rect))<min($p.rect.h,$previous.rect.h)/2 then
       $out=concat($out,compare("button-line",point($previous.name,mid($previous.rect)),point($p.name,mid($p.rect))))
       $next = point($previous.name.." → "..$p.name,$p.rect.x-right_edge($previous.rect))
-      if $gap!=nil then $out=concat($out,compare("gap",$gap,$next)) end
+      if $gap!=nil then
+        $out=concat($out,compare("gap",$gap,$next))
+      else
+        if type($sizes[$token])!="number" then raise("SIZES","Missing spacing "..$token) end
+        $out=concat($out,compare("gap-size",$next,point("design."..$token,$sizes[$token])))
+      end
       $gap=$next
     else
       $gap=nil
@@ -128,7 +133,7 @@ fn one_window($entries,$sizes)
     $tools=contains(["command-bar","section"],$kind)
     $items=[]
     $row=nil
-    $inset=nil
+    $insets={}
     if contains(["button","field","row","header","status-line","band","command-bar"],$kind) then
       $h=if $kind=="status-line" or $kind=="command-bar" then "row" elif $kind=="band" then "header" else $kind end
       $out=concat($out,named($sizes,"height",$h,$w.id,$w.rect.h))
@@ -153,7 +158,10 @@ fn one_window($entries,$sizes)
       end
       if $role=="content" or ($kind=="section" and $role=="header") or ($list and $role=="row") or ($kind=="command-bar" and $role=="button") then
         $x=$p.rect.x-$w.rect.x
-        if $inset==nil or $role=="content" or ($kind=="command-bar" and $x<$inset.value) then $inset=point($name,$x) end
+        $key=if $kind=="section" then $kind.."/"..$role else $kind end
+        if $insets[$key]==nil or ($kind=="command-bar" and $x<$insets[$key].value) then
+          $insets[$key]=point($name,$x)
+        end
       end
       if $role=="button" and $tools then
         push($items,merge($p,{name:$name}))
@@ -184,18 +192,18 @@ fn one_window($entries,$sizes)
         else $out=concat($out,compare("text-size",$fonts[$font],$now)) end
       end
     end
-    if $inset!=nil then
+    for $key,$inset in $insets
       $out=concat($out,named($sizes,"inset",$kind,$inset.name,$inset.value))
-      if $starts[$kind]==nil then $starts[$kind]=$inset
-      else $out=concat($out,compare("pane-inset",$starts[$kind],$inset)) end
+      if $starts[$key]==nil then $starts[$key]=$inset
+      else $out=concat($out,compare("pane-inset",$starts[$key],$inset)) end
     end
-    if $tools then $out=concat($out,gaps($items)) end
+    if $tools then $out=concat($out,gaps($items,$sizes,$w.gap_size ?? "item_spacing_x")) end
   end
   $out=concat($out,neighbours($headers,"header-line"))
   return concat($out,neighbours($buttons,"button-line"))
 end
 
-fn findings($widgets,$settings,$exceptions=[])
+fn report($widgets,$settings,$exceptions=[])
   $windows={}
   for $w in $widgets
     $key=json_encode([$w.window.id,$w.window.generation])
@@ -210,5 +218,10 @@ fn findings($widgets,$settings,$exceptions=[])
       end
     end
   end
-  return sort_by($out,fn($f)=0-abs($f.difference))
+  $ordered=sort_by($out,fn($f)=0-abs($f.difference))
+  return {findings:slice($ordered,0,256),truncated:len($ordered)>256}
+end
+
+fn findings($widgets,$settings,$exceptions=[])
+  return report($widgets,$settings,$exceptions).findings
 end
