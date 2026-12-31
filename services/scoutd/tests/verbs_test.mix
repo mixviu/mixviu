@@ -1,0 +1,125 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+-- The verbs that write, through a real settingsd.
+$t = require("fixtures/case.mix")
+$mail = "example.mail.arrived"
+
+fn ask($verb, $params)
+  return $t.request("scout", "scout.execute", {id: "scout." .. $verb, params: $params})
+end
+
+fn accept($verb, $params)
+  $r = ask($verb, $params)
+  $t.check($r.rc == 0 and $r.value.accepted and $r.value.scout == $params.scout, $verb .. " " .. $params.scout .. " is accepted " .. json_encode($r.value))
+end
+
+fn refused($verb, $params, $code, $label)
+  $r = ask($verb, $params)
+  $t.check($r.rc != 0 and $r.value.error_code == $code and len($r.value.message) > 0 and len($r.value.hint) > 0, $label .. " " .. json_encode($r.value))
+  return $r.value
+end
+
+fn values_of($id)
+  $all = $t.current().values
+  return filter(keys($all), fn($k) = starts_with($k, "scouts." .. $id .. "."))
+end
+
+fn others($ids)
+  $all = $t.current().values
+  return pick_keys($all, filter(keys($all), fn($k) = not contains($ids, split($k, ".")[1])))
+end
+
+fn pick_keys($map, $names)
+  $out = {}
+  for $k in $names
+    $out[$k] = $map[$k]
+  end
+  return $out
+end
+
+fn definition($topic, $more = {})
+  return merge({title: "New", subscriptions: [$topic], cooldown_s: 0, check: {kind: "match", when: [{path: "folder", op: "eq", value: "inbox"}]}}, $more)
+end
+
+fn ids()
+  return map($t.execute("scout.list").scouts, fn($s) = $s.scout)
+end
+
+fn hear($id, $topic, $body = {folder: "inbox"})
+  return $t.next_run($id, fn() $t.event($topic, $body) end)
+end
+
+fn creating($ctx)
+  $before = others(["control", "fresh"])
+  accept("create", {scout: "control", definition: definition("example.control")})
+  accept("create", {scout: "fresh", definition: definition("example.fresh", {schedule: {every_s: 0}, actions: {approve: ["example.do"]}})})
+  $t.until(fn() = contains(ids(), "fresh") and contains(ids(), "control"), "the new Scouts")
+  $t.check(deep_eq(others(["control", "fresh"]), $before), "create writes nothing else")
+  $t.check($t.summary("fresh").unconfirmed and hear("fresh", "example.fresh") == "The rule matched", "a grant without a yes is marked, and the check runs")
+  accept("create", {scout: "twin", definition: $t.execute("scout.get", {scout: "fresh"}).definition})
+  accept("delete", {scout: "twin"})
+
+  $all = $t.current().values
+  $_ = refused("create", {scout: "mail", definition: definition("example.fresh")}, "CONFLICT", "an id that is taken")
+  $bad = refused("create", {scout: "bad", definition: definition("example.fresh", {title: ""})}, "INVALID", "a bad title")
+  $t.check(has_key($bad, "path") and contains($bad.path, "scouts.bad") and contains($bad.hint, $bad.path), "and says where")
+  $_ = refused("create", {scout: "bad", definition: definition("example.fresh", {colour: "red"})}, "INVALID", "an unknown field")
+  $_ = refused("create", {scout: "mail.schedule", definition: {every_s: 600}}, "ARGUMENT", "an id that names a field of another Scout")
+  $_ = refused("create", {scout: "empty", definition: {}}, "ARGUMENT", "a definition without a word")
+  for $verb in ["pause", "resume", "delete"]
+    $_ = refused($verb, {scout: "nobody"}, "NOT_FOUND", $verb .. " of a Scout there isn't")
+  end
+  $t.check(deep_eq($t.current().values, $all), "a refusal leaves the settings alone")
+end
+
+-- Two callers at the same moment.
+fn at_once($ctx)
+  $code = "send scout scout.execute body={id: \"scout.create\", params: {scout: \"both\", definition: json_parse(args()[0])}} timeout=5\nprint(json_encode({rc: $rc, value: $reply}))"
+  write_file($ctx.dir .. "/create.mix", $code)
+  $jobs = map(["one", "two"], fn($n) = {argv: [$t.mix, $ctx.dir .. "/create.mix", json_encode(definition("example.both", {title: $n}))], env: $ctx.vars})
+  $answers = map(run_parallel($jobs, {max: 2, timeout: 10}), fn($r) = json_parse($r.stdout))
+  $won = filter($answers, fn($a) = $a.rc == 0)
+  $lost = filter($answers, fn($a) = $a.rc != 0)
+  $t.check(len($won) == 1 and $lost[0].value.error_code == "CONFLICT", "of two creates at once one wins " .. json_encode($answers))
+end
+
+fn pausing($ctx)
+  accept("pause", {scout: "fresh"})
+  $t.check($t.summary("fresh").state == "paused", "it is paused from the answer on")
+  $run = $t.summary("fresh").last_run
+  $t.event("example.fresh", {folder: "inbox"})
+  $t.flush()
+  $t.check(deep_eq($t.summary("fresh").last_run, $run), "a paused Scout does not wake")
+  accept("pause", {scout: "fresh"})
+  $t.check(len(values_of("fresh")) > 0 and $t.current().values["scouts.fresh.enabled"] == false, "pause is in the settings")
+  accept("resume", {scout: "fresh"})
+  $t.until(fn() = $t.summary("fresh").state == "watching", "it watches again")
+  $t.check(hear("fresh", "example.fresh") == "The rule matched", "a resumed Scout wakes")
+end
+
+fn deleting($ctx)
+  $check = {kind: "match", when: [{path: "n", op: "changed"}]}
+  $d = definition("example.count", {check: $check, cooldown_s: 3600})
+  accept("create", {scout: "count", definition: $d})
+  $t.until(fn() = contains(ids(), "count"), "the counting Scout")
+  $t.check(hear("count", "example.count", {n: 1}) == "No match" and hear("count", "example.count", {n: 2}) == "The rule matched", "it has a value and a cooldown")
+  -- With nothing in between: the second write may be the first that scoutd hears of.
+  accept("delete", {scout: "count"})
+  accept("create", {scout: "count", definition: $d})
+  $t.until(fn() = contains(ids(), "count") and $t.summary("count").state == "watching", "the same id again")
+  $t.check(hear("count", "example.count", {n: 3}) == "No match", "no value is left over")
+  $t.check(hear("count", "example.count", {n: 4}) == "The rule matched", "and no cooldown")
+  accept("delete", {scout: "count"})
+  $t.until(fn() = not contains(ids(), "count"), "it is gone")
+  $t.check(len(values_of("count")) == 0, "from the settings too")
+end
+
+fn verbs($ctx)
+  creating($ctx)
+  at_once($ctx)
+  pausing($ctx)
+  deleting($ctx)
+  $_ = refused("dismiss", {pending: "p-1"}, "NOT_FOUND", "nothing can be pending")
+end
+
+$t.run_case(fn($ctx) verbs($ctx) end)
