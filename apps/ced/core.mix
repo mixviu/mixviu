@@ -61,16 +61,12 @@ fn select_tab($s,$index)
   return $s
 end
 fn open_failed($s,$document)
+  if $s.asked!=nil then $s.asked=delete($s.asked,$document) end
   if $s.launch_focus==$document then
-    -- An older request that is in front is the newest one again. Without one,
-    -- the others come back behind the tab in front, and at the end
-    -- restore_active says which one takes its place.
-    $front=$s.tabs[$s.active]?.document
-    if $front!=nil and has_key($s.asked ?? {},$front) then $s.launch_focus=$front
-    else
-      $s.launch_focus=nil
-      if len(keys($s.restore))>0 then $s.restore_selection=$s.restore_selection ?? {} end
-    end
+    -- The restored tabs come back behind the one in front. An older request that
+    -- is still being read takes the front as usual, and finish_restore decides.
+    $s.launch_focus=nil
+    if len(keys($s.restore))>0 then $s.restore_selection=$s.restore_selection ?? {} end
   end
   if $s.restore_selection!=nil then $s.restore_selection=delete($s.restore_selection,$document) end
   return $s
