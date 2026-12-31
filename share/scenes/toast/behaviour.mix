@@ -4,7 +4,9 @@
 -- never competes with a dialog. A question (a notification with buttons)
 -- stays until it has an outcome; the oldest open question shows first, with
 -- "+N more" for the rest. A non-critical passive notice shows for FLASH_S seconds,
--- then the toast hides (it stays on the Notifications page).
+-- then the toast hides (it stays on the Notifications page). A critical notice
+-- without buttons is news, not a question: it shows until it is closed, for a
+-- day at most, and then stays on the Notifications page too.
 -- A button answers through notify.action; × dismisses a question
 -- (notify.dismiss, never an answer) and only hides a non-critical passive one.
 -- A click anywhere else on the card opens the Notifications panel with it first.
@@ -15,10 +17,12 @@ $notifications = require($LIB .. "/notify-cache.mix")
 $ctx = $r.scene_context("toast")
 $NOTIFY = env("NOTIFY_SERVICE", "notify")
 $FLASH_S = 6
+$CRITICAL_S = 86400
 -- flash: the passive notification on show and when it hides (time()).
 -- opened: the card that was clicked, until the panel has it, and when to forget it.
+-- age_at: when the running toast.age_end task looks at the ages again.
 $state = {ready: false, queued: false, sequence: 0, shown_id: 0, actions: [], visible: false,
-  panel_visible: false, flash: nil, opened: nil, snapshot: "", rendered: "", settle_until: 0, armed: nil, arm_token: 0}
+  panel_visible: false, flash: nil, opened: nil, age_at: nil, snapshot: "", rendered: "", settle_until: 0, armed: nil, arm_token: 0}
 $state.notify = $notifications.empty()
 
 fn schedule()
@@ -35,6 +39,41 @@ fn schedule()
   end
 end
 
+-- How long this card may still have the toast, in seconds; nil: until it has an
+-- outcome. The age is that of the record, so a restart of the scene or the desk
+-- does not begin a new day. A time that cannot be read counts as new.
+fn left_s($note, $now)
+  if len($note.actions ?? []) > 0 then return nil end
+  if $note.urgency != "critical" then return 0 end
+  $made = $now
+  try $made = date_parse($note.created_at) catch $message $made = $now end
+  return $CRITICAL_S - ($now - $made)
+end
+
+fn claims($note, $now)
+  $left = left_s($note, $now)
+  return $left == nil or $left > 0
+end
+
+-- One local timer, for the next card whose day ends.
+fn watch_age($open, $now)
+  $next = nil
+  for each $n in $open
+    $left = left_s($n, $now)
+    if $left != nil and $left > 0 and ($next == nil or $left < $next) then $next = $left end
+  end
+  if $next == nil or ($state.age_at != nil and $state.age_at <= $now + $next + 1) then return end
+  $state.age_at = $now + $next
+  task_start("toast.age_end", json_encode({at: $state.age_at, delay: $next}))
+end
+
+fn age_ended($at)
+  -- A task that a nearer one has replaced.
+  if $state.age_at != $at then return end
+  $state.age_at = nil
+  schedule()
+end
+
 -- What to show from the open list: the oldest critical card (a MixViu
 -- question such as a desk restart, `notify --ask`), else the oldest other card
 -- with buttons (an app's new-mail actions), else the passive notification still
@@ -42,7 +81,7 @@ end
 -- question under "+N more" (desk4 gold questions timed out three times behind
 -- Thunderbird cards, 2026-12-19). {note, more} or nil.
 fn pick($open, $flash, $now)
-  $questions = filter($open, fn($n) = len($n.actions ?? []) > 0 or $n.urgency == "critical")
+  $questions = filter($open, fn($n) = claims($n, $now))
   $critical = filter($questions, fn($n) = $n.urgency == "critical")
   -- An answerable critical card (a notify --ask question) outranks a
   -- buttonless critical one, which cannot be answered from the toast.
@@ -112,7 +151,9 @@ fn refresh()
   if $absorbed then $state.opened = nil end
   if $absorbed != $state.panel_visible then disarm() end
   $state.panel_visible = $absorbed
-  $choice = $absorbed ? nil : pick($notifications.ordered($state.notify), $state.flash, time())
+  $open = $notifications.ordered($state.notify)
+  watch_age($open, time())
+  $choice = $absorbed ? nil : pick($open, $state.flash, time())
   if $choice == nil then
     disarm()
     $state.snapshot = ""
@@ -243,6 +284,13 @@ on toast.flash_end
     $state.flash = nil
   end
   schedule()
+end
+
+on toast.age_end async
+  sleep($r.event_args($event).delay)
+end
+on toast.age_end
+  age_ended($r.event_args($event).at)
 end
 
 fn disarm()
@@ -381,6 +429,7 @@ on bus.connected
   if $event.args.generation != 1 then $state.notify = $notifications.reconnect($state.notify) end
   disarm()
   $state.opened = nil
+  $state.age_at = nil
   $state.shown_id = 0
   $state.visible = false
   $state.ready = false
