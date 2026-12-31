@@ -97,6 +97,7 @@ struct Host {
     documents: crate::documents::Documents,
     rasters: crate::raster::Rasters,
     terminals: crate::terminal::sessions::Sessions,
+    videos: crate::video::play::Videos,
     ui_state: crate::ui_state::UiState,
     measurements: crate::ui_state::Measurements,
     input_at: Option<Instant>,
@@ -1535,6 +1536,7 @@ impl Host {
                                     self.view.set_documents(self.documents.clone());
                                     self.view.set_rasters(self.rasters.clone());
                                     self.view.set_terminals(self.terminals.clone());
+                                    self.view.set_videos(self.videos.clone());
                                     self.view.set_native_menus(self.native_drive);
                                     self.loaded = true;
                                     self.active_scene = source;
@@ -1845,6 +1847,7 @@ impl Host {
                     Ok(view) => {
                         self.view = view;
                         self.view.set_rasters(self.rasters.clone());
+                        self.view.set_videos(self.videos.clone());
                         self.loaded = true;
                     }
                     Err(e) => self.error = e,
@@ -2057,6 +2060,12 @@ impl Host {
             });
         }
         let hidden = toolkit::decorations::window_hidden(ctx);
+        self.videos.set_window_hidden(ctx, hidden);
+        if hidden {
+            for event in self.videos.drain_hidden_events() {
+                self.dispatch(event.command, event.body, BTreeMap::new(), None);
+            }
+        }
         // Someone looks at the window again: its state is as old as the rest.
         // Counted, because no pass ran while it was being hidden.
         let times_shown = toolkit::decorations::times_shown(ctx);
@@ -2639,6 +2648,7 @@ impl Drop for Host {
     fn drop(&mut self) {
         self.runtime.shutdown();
         self.terminals.shutdown();
+        self.videos.shutdown();
         for (_, (_, _, reply, reads)) in std::mem::take(&mut self.deferred_replies) {
             self.calls.finish(
                 &reply,
@@ -2882,6 +2892,7 @@ fn create_with_theme(
     let rasters = crate::raster::Rasters::default();
     let terminal_wake = terminal_wake.unwrap_or_else(|| wake.clone());
     let terminals = crate::terminal::sessions::Sessions::with_native(terminal_wake);
+    let videos = crate::video::play::Videos::with_wake(wake.clone());
     let http_streams = crate::http_stream::Streams::new(wake.clone());
     let timers = crate::timers::Timers::default();
     let calls = crate::calls::Calls::default();
@@ -2918,6 +2929,7 @@ fn create_with_theme(
         documents: Some(documents.clone()),
         rasters: Some(rasters.clone()),
         terminals: Some(terminals.clone()),
+        videos: Some(videos.clone()),
         ..Default::default()
     };
     let mut jobs = crate::jobs::Jobs::new(bundle.manifest.job_limit, wake.clone());
@@ -2973,6 +2985,7 @@ fn create_with_theme(
         documents,
         rasters,
         terminals,
+        videos,
         ui_state,
         measurements: Default::default(),
         input_at: None,
