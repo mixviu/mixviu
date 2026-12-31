@@ -2902,7 +2902,7 @@ mod refusal_tests {
             // A piece that may hold more than its program, or less.
             "echo hi & echo b; if 1 == 1 then print(1) end",
             "echo `echo a; echo b`; if 1 == 1 then print(1) end",
-            "! ls; echo hi; if 1 == 1 then print(1) end",
+            "echo hi; ! ls; if 1 == 1 then print(1) end",
             "echo hi | (cat; echo x)\nif 1 == 1 then print(1) end",
             "if 1 == 1 then print(1) end\necho hi | { cat; echo x; }",
             "echo a\\\\; if 1 == 1 then print(1) end",
