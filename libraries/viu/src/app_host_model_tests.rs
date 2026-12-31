@@ -636,7 +636,11 @@ end
     host.pump(&ctx);
     asked.store(0, Ordering::SeqCst);
     host.pump(&ctx);
-    assert_eq!(asked.load(Ordering::SeqCst), 0, "no frame for a busy worker");
+    assert_eq!(
+        asked.load(Ordering::SeqCst),
+        0,
+        "no frame for a busy worker"
+    );
     drop(held);
     // The worker that goes on asks for the first one.
     while host.view.model()["label"] != "100 0" {
