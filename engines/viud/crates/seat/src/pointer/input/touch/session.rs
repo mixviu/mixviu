@@ -221,7 +221,7 @@ pub fn motion<I: InputBackend>(event: &I::TouchMotionEvent, _loop: &mut Loop) {
 pub fn up<I: InputBackend>(event: &I::TouchUpEvent, _loop: &mut Loop) {
     let _input = world::comp::panels::input::Scope::begin(
         &mut _loop.inner.comp,
-        world::comp::panels::input::Kind::Deliberate,
+        world::comp::panels::input::Kind::TouchUp,
     );
     let id = i32::from(event.slot());
     let time = event.time_msec();

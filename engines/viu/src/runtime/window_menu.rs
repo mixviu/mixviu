@@ -721,6 +721,10 @@ impl LayerProgram for Program {
             || ui.input(|i| i.events.contains(&egui::Event::WindowFocused(false)))
         {
             let mut shared = self.state.lock().unwrap();
+            // A menu pick is not a click on the edge, so an earlier click no longer counts.
+            if let (Some(_), Some(citizen)) = (&picked, &popup.citizen) {
+                shared.autofocus_events.0.remove(citizen);
+            }
             if shared
                 .window_menu
                 .as_ref()
