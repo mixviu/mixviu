@@ -49,9 +49,9 @@ for $case in [{answers:[$list],why:"is not on screen"},{answers:[$gone],why:"can
   check(deep_eq($out,$shown) and len(call_log())==4+len($case.answers),"the app is shown when a requester "..$case.why)
 end
 -- Two with that title: both come to the front, and the reply does not guess.
-$two={rc:0,body:{windows:concat($both.body.windows,[{id:7,generation:7,app_id:"example.files",title:"Save PNG",pid:50}])}}
+$two={rc:0,body:{windows:concat([{id:7,generation:7,app_id:"example.files",title:"Save PNG",pid:50}],$both.body.windows)}}
 $out=perform([$wait,$two,$restore,$focus,$two,$raise,$asked,$raise,{rc:0,body:{id:7,generation:7,focused:true}}],$asks)
-check(deep_eq($out,{rc:0,body:{shown:true,target:{id:3,generation:7,focused:false}}}) and len(call_log())==9,"two requesters with one title are both raised and neither is named")
+check(deep_eq($out,{rc:0,body:{shown:true,target:{id:3,generation:7,focused:false}}}) and len(call_log())==9 and call_log()[8].args.id==7,"two requesters with one title are both raised, the newest last, and neither is named")
 $out=$show.completion({rc:0,body:json_encode({shown:true,target:$focus.body})})
 check($out.rc==0 and $out.body.shown,"native job completion unwraps the ordinary reply")
 $out=$show.completion({rc:10,body:json_encode($show.failure("unmapped").body)})

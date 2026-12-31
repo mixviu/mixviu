@@ -17,7 +17,8 @@ end
 -- file requester: {app_id,title}. It comes last, so that it is on top and has
 -- the keyboard. The reply names it as asks once it does. A window row does not
 -- say which request it belongs to: if several have that title, all of them come
--- to the front and the reply names none.
+-- to the front, the newest last, and the reply names none. No new one is raised
+-- after 15 seconds, so that a caller can bound its wait.
 fn perform($app_id,$pid,$call,$available=true,$asks=nil)
   -- Launch can precede compositor registration. Do not turn that into a notice.
   if not $available then return unavailable() end
@@ -43,10 +44,11 @@ fn perform($app_id,$pid,$call,$available=true,$asks=nil)
       $answer=$call("comp.windows.list",{})
       $list=if $answer.rc==0 then value($answer.body) else nil end
       $windows=if type($list)=="map" and type($list.windows)=="list" then $list.windows else [] end
-      $fronts=filter($windows,fn($w)=type($w)=="map" and $w.app_id==$asks.app_id and $w.title==$asks.title)
+      $fronts=sort_by(filter($windows,fn($w)=type($w)=="map" and $w.app_id==$asks.app_id and $w.title==$asks.title),fn($w)=$w.id)
+      $until=monotonic()+15
       for $w in $fronts
         $front={id:$w.id,generation:$w.generation}
-        if $call("comp.window.restore",$front).rc==0 then
+        if monotonic()<$until and $call("comp.window.restore",$front).rc==0 then
           $answer=$call("comp.window.focus",merge($front,{raise:true}))
           $raised=if $answer.rc==0 then value($answer.body) else nil end
           if type($raised)=="map" and $raised.focused==true then
