@@ -732,7 +732,7 @@ pub(crate) fn paint(
                         ));
                     }
                 }
-                "image" => drawn.extend(paint_image(scene, ui, clip, item, &node, rect, ink)),
+                "image" => drawn.extend(paint_image(scene, ui, &painter, item, &node, rect, ink)),
                 _ => {}
             }
         })();
@@ -1025,8 +1025,8 @@ fn paint_frame(
 
 fn paint_image(
     scene: &mut SceneUi,
-    ui: &mut Ui,
-    clip: Rect,
+    ui: &Ui,
+    painter: &egui::Painter,
     item: &Placed,
     node: &Node,
     rect: Rect,
@@ -1082,7 +1082,7 @@ fn paint_image(
             (cache, texture, svg.symbolic.then_some(ink))
         }
     };
-    viu::picture::paint_at(ui, clip, rect, texture, tint);
+    viu::picture::paint_at(painter, rect, texture, tint);
     Some(cache)
 }
 
@@ -1125,7 +1125,7 @@ mod image_size_tests {
                 let cache = paint_image(
                     &mut scene,
                     ui,
-                    Rect::EVERYTHING,
+                    ui.painter(),
                     &placed,
                     &node,
                     placed.rect,
@@ -1146,7 +1146,7 @@ mod image_size_tests {
                     paint_image(
                         &mut scene,
                         ui,
-                        Rect::EVERYTHING,
+                        ui.painter(),
                         &placed,
                         &node,
                         placed.rect,
