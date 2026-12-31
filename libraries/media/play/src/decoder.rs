@@ -1,7 +1,6 @@
 use crate::{DecodedFrame, Result};
 use media_opus::{Channels, Decoder as _};
 use media_webm::Packet;
-use std::sync::Arc;
 
 pub const MAX_PICTURES: u64 = 500_000;
 
@@ -30,34 +29,10 @@ impl VideoDecoder {
         if packet.track != self.track {
             return Ok(());
         }
-        let ns = timestamp_ns(packet.timestamp, self.scale_ns)?;
+        let ns = (i128::from(packet.timestamp) * i128::from(self.scale_ns))
+            .try_into()
+            .map_err(|_| "TIMESTAMP_OVERFLOW")?;
         with_output(emit, |emit| self.decoder.submit(packet.data, ns, emit))
-    }
-
-    pub(crate) fn submit_changes(
-        &mut self,
-        packet: Packet<'_>,
-        previous: &mut Option<Arc<DecodedFrame>>,
-        mut emit: impl FnMut(i64, Arc<DecodedFrame>) -> Result<()>,
-    ) -> Result<()> {
-        let ns = timestamp_ns(packet.timestamp, self.scale_ns)?;
-        let mut callback_error = None;
-        let mut current = previous.clone();
-        let result = self
-            .decoder
-            .submit_changes(packet.data, ns, previous, |pts, frame| {
-                if let Some(frame) = frame {
-                    current = Some(frame);
-                }
-                let Some(frame) = current.as_ref() else {
-                    return Err(media_av1::Error("the first picture is missing".into()));
-                };
-                emit(pts, frame.clone()).map_err(|error| {
-                    callback_error = Some(error);
-                    media_av1::Error("video output callback stopped".into())
-                })
-            });
-        callback_error.map_or_else(|| result.map_err(Into::into), Err)
     }
 
     pub fn finish(&mut self, emit: impl FnMut(DecodedFrame) -> Result<()>) -> Result<()> {
@@ -72,12 +47,6 @@ impl VideoDecoder {
         })?;
         Ok(())
     }
-}
-
-pub(crate) fn timestamp_ns(ticks: i64, scale_ns: u64) -> Result<i64> {
-    (i128::from(ticks) * i128::from(scale_ns))
-        .try_into()
-        .map_err(|_| "TIMESTAMP_OVERFLOW".into())
 }
 
 fn with_output(
@@ -148,23 +117,11 @@ impl OpusDecoder {
         self.channels
     }
 
-    pub(crate) fn clear_pre_skip(&mut self) {
-        self.skip = 0;
-    }
-
     /// Decode one packet, applying discard padding, pre-skip and gain.
     pub fn submit(
         &mut self,
         packet: Packet<'_>,
         emit: impl FnOnce(&[f32]) -> Result<()>,
-    ) -> Result<()> {
-        self.submit_timed(packet, |_, samples| emit(samples))
-    }
-
-    pub(crate) fn submit_timed(
-        &mut self,
-        packet: Packet<'_>,
-        emit: impl FnOnce(usize, &[f32]) -> Result<()>,
     ) -> Result<()> {
         if packet.track != self.track {
             return Ok(());
@@ -196,6 +153,6 @@ impl OpusDecoder {
         for sample in &mut *samples {
             *sample *= self.gain;
         }
-        emit(start_pad + skipped, samples)
+        emit(samples)
     }
 }

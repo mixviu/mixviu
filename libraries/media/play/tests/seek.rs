@@ -131,36 +131,3 @@ fn a_recording_of_unknown_size_reads_up_to_its_cut() {
         ));
     }
 }
-
-#[test]
-fn a_sequence_header_in_the_track_alone_is_enough() {
-    let mut bytes = video();
-    // Turn the Sequence Header of both key pictures into padding, in place.
-    let key = Demuxer::new(AV1_WEBM).unwrap().packets()[0].data.to_vec();
-    assert_eq!(key[..3], [0x12, 0, 0x0a]);
-    let at: Vec<_> = (0..=bytes.len() - key.len())
-        .filter(|&i| bytes[i..].starts_with(&key))
-        .collect();
-    assert_eq!(at.len(), 2);
-    for i in at {
-        bytes[i + 2] = 0x7a;
-    }
-
-    let mut source = Source::from_reader(Cursor::new(bytes)).unwrap();
-    for target in [0, 40, 12_000] {
-        let picture = source.seek_picture(target * MS, 1).unwrap().unwrap();
-        assert_eq!(picture.timestamp_ns as u64, target * MS);
-    }
-    source.rewind();
-    let mut decoder = source.video_decoder(1).unwrap();
-    let mut shown = 0;
-    let mut emit = |_| {
-        shown += 1;
-        Ok(())
-    };
-    while let Some(packet) = source.next_packet().unwrap() {
-        decoder.submit(packet.as_packet(), &mut emit).unwrap();
-    }
-    decoder.finish(&mut emit).unwrap();
-    assert_eq!(shown, 3);
-}

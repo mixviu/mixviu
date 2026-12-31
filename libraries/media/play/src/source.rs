@@ -82,21 +82,7 @@ impl<R: Read + Seek> Source<R> {
         if cue.is_none() {
             self.rewind();
         }
-        cue.map(|ticks| {
-            ticks
-                .checked_mul(scale_ns)
-                .ok_or("cue timestamp overflow".into())
-        })
-        .transpose()
-    }
-
-    pub(crate) fn seek_audio_cluster(&mut self, target_ns: u64) -> Result<bool> {
-        let scale_ns = self.webm.metadata()?.scale_ns;
-        let found = self.webm.seek_cluster(target_ns / scale_ns)?.is_some();
-        if !found {
-            self.rewind();
-        }
-        Ok(found)
+        Ok(cue.map(|ticks| ticks * scale_ns))
     }
 
     pub fn video_decoder(&self, threads: u8) -> Result<VideoDecoder> {
@@ -106,15 +92,7 @@ impl<R: Read + Seek> Source<R> {
             .iter()
             .find(|t| t.codec == "V_AV1")
             .ok_or(hint::VideoInputError::NoAv1)?;
-        let mut decoder = VideoDecoder::new(track.number, facts.scale_ns, threads)?;
-        // A file may keep its Sequence Header here only. Without the marker of
-        // an av1C record these bytes are something else: leave them alone.
-        if track.codec_private.first() == Some(&0x81)
-            && let Some(obus) = track.codec_private.get(4..).filter(|b| !b.is_empty())
-        {
-            decoder.configure(obus)?;
-        }
-        Ok(decoder)
+        VideoDecoder::new(track.number, facts.scale_ns, threads)
     }
 
     pub fn opus_decoder(&self) -> Result<OpusDecoder> {
@@ -131,8 +109,7 @@ impl<R: Read + Seek> Source<R> {
     /// The search starts afresh on each call and consumes packets through the
     /// first video packet after the target, if present.
     pub fn seek_picture(&mut self, target_ns: u64, threads: u8) -> Result<Option<DecodedFrame>> {
-        self.seek_keyframe(target_ns)?;
-        let mut decoder = self.video_decoder(threads)?;
+        let cue = self.seek_keyframe(target_ns)?;
         let facts = self.track_facts()?;
         let track = facts
             .tracks
@@ -141,6 +118,15 @@ impl<R: Read + Seek> Source<R> {
             .ok_or(hint::VideoInputError::NoAv1)?;
         let track_number = track.number;
         let scale_ns = facts.scale_ns;
+        let mut decoder = VideoDecoder::new(track_number, scale_ns, threads)?;
+        if cue.is_some_and(|ns| ns > 0)
+            && let Some(obus) = track
+                .codec_private
+                .get(4..)
+                .filter(|bytes| !bytes.is_empty())
+        {
+            decoder.configure(obus)?;
+        }
         let mut previous = None;
         let mut last = None;
         let target = i128::from(target_ns);

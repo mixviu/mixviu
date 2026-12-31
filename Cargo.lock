@@ -794,21 +794,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "av-play"
-version = "0.1.2"
-dependencies = [
- "clap",
- "libc",
- "logging",
- "media-out",
- "media-play",
- "media-play-wire",
- "media-webm",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
 name = "av-scenechange"
 version = "0.14.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6191,18 +6176,7 @@ version = "0.1.2"
 dependencies = [
  "media-av1",
  "media-opus",
- "media-play-wire",
  "media-webm",
- "tempfile",
-]
-
-[[package]]
-name = "media-play-wire"
-version = "0.1.2"
-dependencies = [
- "libc",
- "serde",
- "serde_json",
  "tempfile",
 ]
 
