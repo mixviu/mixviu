@@ -227,7 +227,7 @@ fn model($state)
   if $p.left then $has_people=false end
   $people=$has_people and $p.people==true
   $enabled=$state.files_enabled
-  $address=$p.to ?? ""
+  $address=$groups.clean($p.to)
   $topic=$groups.clean($p.topic)
   $name=$groups.clean((($p.meta ?? {}).peer ?? {}).name ?? $address)
   if $name=="" then $name="Other person" end
@@ -267,7 +267,7 @@ fn model($state)
   $send=($has_pane and $why=="" and (trim($text)!="" or ($enabled and $file_count>0)))
   $send_text=if contains(["Wait for the files to finish adding.","Retry or remove the file.","This account can’t use files in chats. Remove them first."],$why) then $why else "Send" end
   $n=len(keys($p.arrivals ?? {}))
-  $newer=$n>0 or ($p.detached==true and (($p.meta ?? {}).newestSeq ?? 0)>$chat.last($p))
+  $newer=$p.gone!=true and ($n>0 or $chat.behind($p))
   $generation=pane_context($state)
   $draft_blocks=draft_rows($p.files ?? [],$enabled)
   $unreachable=$f.unreachable==true and ($f.note ?? "")!=""
@@ -317,7 +317,7 @@ fn model($state)
     pane:$has_pane and not $has_form,form:$has_form,attach_enabled:$enabled and not $people and not $p.left,drop_enabled:$enabled and not $people and not $p.left and $has_pane and not $has_form,
     route:heading("chat-route",$head.person),topic:heading("chat-topic",$head.title),has_topic:$head.title!="",
     lines:control("chat-lines","block-list",if $people then "Members" else "Chat lines" end,$rows,$scroll),
-    newer:button("chat-newer",if $n>0 then "New lines ("..to_string($n)..")" else "New lines" end),has_newer:$newer and not $people,
+    newer:button("chat-newer",if $n>99 then "New lines (99+)" elif $n>0 then "New lines ("..to_string($n)..")" else "New lines" end),has_newer:$newer and not $people,
     editor:control("chat-editor","editor","Message",editor_text($text),{
       enabled:$p.available==true and $p.capable==true and $p.sendable!=false,plain:true,rows:2,max_rows:8,submit_chord:"Shift+Enter",
       submit_replies:$p.submit_replies ?? [],placeholder:"Message · Shift+Enter sends"}),

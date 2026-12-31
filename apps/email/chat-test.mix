@@ -1,65 +1,6 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
-$shape_test=require("chat-shape.mix")
-$chat=require("chat.mix")
-$scene=require("chat-scene.mix")
-$epoch=1798329600000
-$file={blob:"b3:"..repeat("a",64),name:"plan.pdf",type:"application/pdf",size:48213}
-
-fn equal($got,$want)
-  if not deep_eq($got,$want) then raise("TEST","Expected "..json_encode($want)..", got "..json_encode($got)) end
-end
-fn line($seq,$state="delivered",$mine=false)
-  return {seq:$seq,lineId:"line-"..to_string($seq),id:"email-"..to_string($seq),state:$state,mine:$mine,
-    at:"2026-12-27T00:00:00Z",text:"Line "..to_string($seq)}
-end
-fn row($id,$last,$count,$available=true)
-  return {id:$id,kind:"pair",topic:"Lunch",lastSeq:$last,newestSeq:$last,newestAt:"2026-12-27T00:00:00Z",
-    unread:1,archived:false,muted:false,starred:false,matchSeq:nil,stuck:nil,lines:$count,
-    peer:{email:"person@example.com",name:"Sam",available:$available}}
-end
-fn ok($body)
-  return {rc:0,body:$body}
-end
-fn start($enabled=false)
-  global $s,$effects,$now
-  $s=$chat.new($enabled)
-  $effects=[]
-  $now=$epoch+2000
-end
-fn go($e)
-  global $s,$effects
-  $change=$chat.update_pane($s,$e,$now)
-  $s=$change.state
-  $effects=$change.effects
-end
-fn current()
-  return $s.panes[$s.active]
-end
-fn running()
-  return current().running
-end
-fn answer_to($q,$result)
-  go({kind:"answer",slot:$q.slot,ticket:$q.ticket,result:$result})
-end
-fn answer_ok($body)
-  answer_to(running(),ok($body))
-end
-fn shown()
-  return $scene.model($s)
-end
-fn notice($seq,$what="line",$account="a",$id="c")
-  go({kind:"event",account:$account,chatId:$id,seq:$seq,what:$what})
-end
-fn page($id,$rows,$last,$more=false)
-  return {chatId:$id,lines:$rows,lastSeq:$last,more:$more}
-end
-fn open_chat($rows,$last,$more=false,$available=true)
-  go({kind:"open",account:"a",chatId:"c"})
-  equal(running().args,{ids:["c"]})
-  answer_ok({list:[row("c",$last,len($rows),$available)]})
-  equal(running().args,{chatId:"c",limit:100})
-  answer_ok(page("c",$rows,$last,$more))
-end
+-- lint: ignore MIX-W2401
+include "chat-fixture.mix"
 
 -- Read marks, history and live events.
 start()
@@ -170,6 +111,10 @@ equal(shown().editor.properties.submit_chord,"Shift+Enter")
 equal([shown().editor.properties.rows,shown().editor.properties.max_rows],[2,8])
 equal(shown().editor.properties.placeholder,"Message · Shift+Enter sends")
 equal(shown().route.initial,"person@example.com · Chat, on your mesh")
+-- A direction mark cannot make an address look like another.
+$s.panes[$s.active].to="person\u{202e}@example.com"
+equal(shown().route.initial,"person@example.com · Chat, on your mesh")
+$s.panes[$s.active].to="person@example.com"
 go({kind:"draft",text:"  \n\n "})
 go({kind:"submit",text:current().draft,lineId:"blank"})
 equal(running(),nil)
@@ -719,9 +664,6 @@ for $case=1 to $cases
 end
 -- A match that couldn't be loaded is asked for again, not refreshed from an old place.
 start()
-fn fail()
-  answer_to(running(),{rc:10,body:{error_code:"SERVER"}})
-end
 go({kind:"open",account:"a",chatId:"c",matchSeq:900})
 answer_ok({list:[row("c",1000,1000)]})
 answer_ok(page("c",[line(900),line(901)],1000,true))
