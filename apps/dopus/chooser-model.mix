@@ -70,7 +70,6 @@ fn ch_project($file_op,$s)
   $model.up={id:"up",kind:"button",label:"Up to parent folder",initial:"",properties:{style:"icon",icon:"arrow-up",enabled:$nav.ch_parent($file_op,$s.folder)!=nil}}
   $model.places_control=$places.places_control
   $model.places_background=$places.places_background
-  $model.__viu_metrics={control_row_height:28,field_height:28,height:$model.viewport.size[1],dialog_resize_max_share:0.8,dialog_field_gap:4}
   $identity=if $s.caller=="local:portald" then "" else "Requested by "..$s.caller end
   $title=ch_display_text($s.request.title,256)
   $claim=ch_display_text($s.request.on_behalf_of,128)
