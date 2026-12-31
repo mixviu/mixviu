@@ -46,6 +46,8 @@ pub struct GroupResponse<R> {
     pub menu: Response,
     /// The drag handle: the header's top band.
     pub handle: Response,
+    /// The full header, including any space reserved for a leading control.
+    pub header: Rect,
 }
 
 /// A dock group of `tabs` around `body`, which is given the selected tab.
@@ -55,11 +57,41 @@ pub fn group<R>(
     tabs: &[&str],
     body: impl FnOnce(&mut Ui, usize) -> R,
 ) -> GroupResponse<R> {
+    group_with_header(ui, id_salt, tabs, 0.0, None::<fn(&mut Ui)>, body)
+}
+
+/// Reserve the start of the header for a control. Actions, when supplied,
+/// replace the tabs and retain the panel menu.
+pub fn group_with_header<R>(
+    ui: &mut Ui,
+    id_salt: impl egui::AsIdSalt,
+    tabs: &[&str],
+    leading: f32,
+    actions: Option<impl FnOnce(&mut Ui)>,
+    body: impl FnOnce(&mut Ui, usize) -> R,
+) -> GroupResponse<R> {
     let id = ui.make_persistent_id(id_salt);
     let mut state: GroupState = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+    let dots = actions.is_some();
+    let tabs = if dots { &[] } else { tabs };
     state.selected = state.selected.min(tabs.len().saturating_sub(1));
     let chrome = Chrome::of(ui.ctx());
-    let out = section(ui, id, &chrome, tabs, &mut state, &mut |_| {}, false, body);
+    let mut actions = actions;
+    let mut run = |ui: &mut Ui| {
+        if let Some(actions) = actions.take() {
+            actions(ui);
+        }
+    };
+    let out = section(
+        ui,
+        id,
+        &chrome,
+        tabs,
+        &mut state,
+        &mut run,
+        (leading, dots),
+        body,
+    );
     ui.data_mut(|d| d.insert_temp(id, state));
     GroupResponse { state, ..out }
 }
@@ -74,19 +106,7 @@ pub fn group_with_actions<R>(
     actions: impl FnOnce(&mut Ui),
     body: impl FnOnce(&mut Ui, usize) -> R,
 ) -> GroupResponse<R> {
-    let id = ui.make_persistent_id(id_salt);
-    let mut state: GroupState = ui.data(|d| d.get_temp(id)).unwrap_or_default();
-    state.selected = 0;
-    let chrome = Chrome::of(ui.ctx());
-    let mut actions = Some(actions);
-    let mut run = |ui: &mut Ui| {
-        if let Some(actions) = actions.take() {
-            actions(ui);
-        }
-    };
-    let out = section(ui, id, &chrome, &[], &mut state, &mut run, true, body);
-    ui.data_mut(|d| d.insert_temp(id, state));
-    GroupResponse { state, ..out }
+    group_with_header(ui, id_salt, &[], 0.0, Some(actions), body)
 }
 
 /// A tab's click and double-click on `state`.
@@ -145,7 +165,7 @@ fn section<R>(
     tabs: &[&str],
     state: &mut GroupState,
     actions: &mut dyn FnMut(&mut Ui),
-    dots: bool,
+    (leading, dots): (f32, bool),
     body: impl FnOnce(&mut Ui, usize) -> R,
 ) -> GroupResponse<R> {
     let p = chrome.palette;
@@ -215,11 +235,14 @@ fn section<R>(
                 crate::fonts::medium(tokens.panel_pill_size as f32),
             )
         };
+        let leading = leading.min(width);
+        let start = header.left() + leading;
         let room = if dots {
             width - tokens.panel_ellipsis as f32 - tokens.panel_ellipsis_gap as f32
         } else {
             width
         };
+        let room = (room - leading).max(0.0);
         // Adapted from craft-libs crates/ui-widgets/src/tabs/tab.rs @60f7753d93f0093503759d4dd3900073106fa601
         // Copyright (c) 2026 ArtCraft Team and the craft-libs contributors (MIT OR Apache-2.0)
         let inset = if tabbed {
@@ -246,8 +269,8 @@ fn section<R>(
         } else {
             0.0
         };
-        let tab_end = header.left() + room.max(0.0) - overflow_width;
-        let mut x = header.left();
+        let tab_end = start + room - overflow_width;
+        let mut x = start;
         let mut hidden = Vec::new();
         for (index, (name, width)) in tabs.iter().zip(&fit.widths).enumerate() {
             let Some(width) = *width else {
@@ -309,7 +332,7 @@ fn section<R>(
         }
         if tabs.is_empty() {
             let rect = Rect::from_min_size(
-                header.left_top(),
+                pos2(start, header.top()),
                 vec2(
                     room,
                     crate::chrome::Chrome::of(ui.ctx()).style.panel_header as f32,
@@ -342,15 +365,16 @@ fn section<R>(
             ui.add_space(crate::chrome::Chrome::of(ui.ctx()).style.panel_header_after as f32);
             body(ui, state.selected)
         });
-        (inner, menu, handle)
+        (inner, menu, handle, header)
     });
     ui.add_space(crate::chrome::Chrome::of(ui.ctx()).style.panel_card_after as f32);
-    let (inner, menu, handle) = shown.inner;
+    let (inner, menu, handle, header) = shown.inner;
     GroupResponse {
         inner,
         state: *state,
         menu,
         handle,
+        header,
     }
 }
 

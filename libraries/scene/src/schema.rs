@@ -142,12 +142,13 @@ fn build(f: &str) -> Option<Vec<Port>> {
         p("background", "string", false, None),
         p("scroll", "bool", false, Some("false")),
     ];
-    static SECTION: [Port; 7] = [
+    static SECTION: [Port; 8] = [
         p("children", "list", true, None),
         p("titles", "list", true, None),
         pe("frame", "\"plain\"", &["plain", "dock", "sidebar"]),
         p("on_change", "string", false, None),
         p("actions", "list", false, None),
+        p("leading", "string", false, None),
         p("on_action", "string", false, None),
         p("focused", "bool", false, None),
     ];
@@ -158,15 +159,18 @@ fn build(f: &str) -> Option<Vec<Port>> {
         pe("surface", "\"panel\"", &["panel", "editor"]),
         p("keyboard_scroll", "object", false, None),
     ];
-    static PANES: [Port; 14] = [
+    static PANES: [Port; 17] = [
         p("children", "list", true, None),
         pnd("left_fraction", "0.18", None),
         pnd("right_fraction", "0.42", None),
+        p("left_visible", "bool", false, Some("true")),
+        p("center_visible", "bool", false, Some("true")),
         p("right_visible", "bool", false, Some("true")),
         p("clip", "bool", false, Some("true")),
         pe("focus", "\"center\"", &["left", "center", "right"]),
         p("on_change", "string", false, None),
         pn("compact_below", false, None),
+        p("report_compact", "bool", false, Some("false")),
         pn("narrow_below", false, None),
         p("narrow_left_range", "list", false, None),
         p("narrow_right_range", "list", false, None),

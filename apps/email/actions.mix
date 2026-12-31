@@ -2,6 +2,27 @@
 -- Registry data adapted from the pinned gold actions/theme catalogue.
 $base=json_parse(read_file(path_join(dirname(script_path()),"actions.json")))
 $kinds=require("item-kinds.mix")
+$pane_actions={
+  "view.toggle-places":{pane:"places",label:"Show or hide folders",shortcut:"Ctrl+B"},
+  "view.toggle-list":{pane:"list",label:"Show or hide the list",shortcut:"Ctrl+Shift+B"}
+}
+for $id in ["view.toggle-places","view.toggle-list"]
+  push($base,merge($pane_actions[$id],{id:$id,class:"intent",menu:"View"}))
+end
+fn pane_reason($id,$s)
+  if ($s.panes ?? {}).available!=true then return {message:"Pane controls need an Email workspace.",hint:"Open the main Email window with a configured account."} end
+  if $s.panes.compact then return {message:"Email is showing one pane at a time.",hint:"Use the pane tabs, or widen the window to show the pane controls."} end
+  if $id=="view.toggle-list" and not $s.panes.ready then return {message:"The reader is unavailable while the account is disconnected.",hint:"Connect the account, then toggle the list."} end
+  if $s.dialog!=nil or $s.form!=nil then return {message:"A dialog is open.",hint:"Close the dialog, then toggle the pane."} end
+  return nil
+end
+fn pane_button($id,$command,$s,$in_section=false)
+  $item=$pane_actions[$command]
+  return {id:$id,kind:"command-bar",label:$item.label,initial:[
+    {id:$command,label:$item.label,icon:"panel-left",icon_only:true,enabled:pane_reason($command,$s)==nil,
+      checked:(($s.panes ?? {}).open ?? {})[$item.pane]!=false}
+    ],properties:{style:"gold",hostable:false,button_size:if $in_section then "toolbar" else nil end}}
+end
 fn registry($s)
   $out=[]
   $selection=$s.selection ?? {}
@@ -36,6 +57,11 @@ fn registry($s)
     if $selection.mixed and $mail[$a.id]!=nil and not any($selection.actions,fn($entry)=$entry.id==$a.id) then $a.enabled=false end
     if (($selection.counts ?? {}).event!=nil or ($selection.counts ?? {}).held!=nil) and $mail[$a.id]!=nil and not $selection.mixed then $a.enabled=false end
     $a.reason=if $a.enabled then nil else "disabled" end
+    if $a.pane!=nil then
+      $refusal=pane_reason($a.id,$s)
+      $a.enabled=$refusal==nil;$a.reason=($refusal ?? {}).message;$a.hint=($refusal ?? {}).hint
+      $a.checked=(($s.panes ?? {}).open ?? {})[$a.pane]!=false
+    end
     for $axis in [["theme","scheme"],["mode","mode"],["style","style"],["decorations","decorations"],["captions","caption_side"]]
       $prefix="view."..$axis[0].."."
       if starts_with($a.id,$prefix) then
@@ -119,7 +145,7 @@ fn menus($s)
     {name:"Message",groups:[["mail.reply","mail.reply_all","mail.forward","mail.send_as_new"],["mail.reply_quoted","mail.reply_unquoted","mail.reply_all_quoted","mail.reply_all_unquoted"],["mail.flag","mail.mark_unread"],["mail.junk","mail.not_junk"],["mail.move","mail.delete"],["mail.print","mail.attachments","mail.save_attachments"]]},
     {name:"Calendar",groups:[["calendar.new_event"]]},
     {name:"Contacts",groups:[["contacts.new_contact","contacts.new_group"],["contacts.use_home"]]},
-    {name:"View",groups:[["theme-menu","view.mail","view.calendar","view.contacts"],["view.next_account","view.previous_account"],["reader-menu","view.attachments_inline"]]},
+    {name:"View",groups:[["theme-menu","view.mail","view.calendar","view.contacts"],["view.toggle-places","view.toggle-list"],["view.next_account","view.previous_account"],["reader-menu","view.attachments_inline"]]},
     {name:"Help",groups:[["help.macros","help.shortcuts"],["help.about"]]}
   ];$out=[]
   $new=if $by["email.chat.new"]!=nil then ["mail.compose","email.message.new","email.chat.new"] else ["mail.compose"] end

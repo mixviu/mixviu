@@ -17,6 +17,7 @@ $argument_policy=require("arguments.mix")
 $request_policy=require("request.mix")
 $wire_chat_view=require("chat-view.mix")
 $wire_item_key=require("item-key.mix")
+$wire_reader_removal=nil
 -- lint: ignore MIX-W2401
 include "item-owner.mix"
 $wire_chat_owner=false
@@ -468,7 +469,9 @@ fn wire_completed($d)
   if $wire_chat_owner then chat_live_ready() end
 end
 fn wire_apply_completed($d)
+  global $wire_reader_removal
   global $wire_retry,$wire_pending,$wire_sessions,$wire_views,$wire_data,$entries,$session,$boxes,$box,$rows,$total,$offset,$selected,$message,$reader,$account,$mailbox,$connected,$revision,$status,$mail_emails,$mail_selection,$mail_focus,$reader_markdown,$reader_detected,$reader_auto,$wire_running,$mail_form,$mail_everything
+  $wire_reader_removal=nil
   $id=$d.tag.owner.id;$job=$wire_pending[$id]
   if $job==nil then wire_pump();return end
   $wire_pending=delete($wire_pending,$id)
@@ -615,6 +618,9 @@ fn wire_apply_completed($d)
       wire_start("email.list",merge(delete($job.args,"_push_epoch"),{offset:0,account:$job.account}),nil,"refresh-list")
       return
     end
+    if ($answer.body.mail_delta ?? {}).removed!=nil then
+      $wire_reader_removal={account:$job.account,ids:keys($answer.body.mail_delta.removed)}
+    end
     $answer.body=one_list_refresh_body($job,$prior,$answer.body)
     $mail_emails=$answer.body.emails;$rows=gold_rows($mail_emails);$total=$answer.body.total;$offset=$answer.body.offset;$box=$job.args.mailbox;$revision=$revision+1
     $rows=require("item-list.mix").rows($job.account,$answer.body.mixed,$rows,fn($stamp)=compact_date($stamp),$answer.body.items)
@@ -671,6 +677,7 @@ fn wire_apply_completed($d)
   held_finished($job,$answer)
   one_list_after_first($job,$answer)
   if $answer.rc==0 and contains(["email.mark","email.move","email.junk","email.delete","email.mailbox.create","email.mailbox.rename","email.mailbox.delete"],$job.command) then
+    if $job.command=="email.delete" then $wire_reader_removal={account:$job.account,ids:$answer.body.done ?? []} end
     if $wire_chat_owner and $wire_chat_view.availability($wire_sessions[$job.account]).people then people_read($job.account,time()) end
     wire_refresh_boxes($job.account)
     $left=false

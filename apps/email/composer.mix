@@ -542,6 +542,9 @@ fn composer_sent($key,$answer)
   else $composers[$key].error=$answer.body.message;composer_save($key);if $compose_quitting then composer_quit() end end
 end
 fn composer_run($key,$id,$origin)
+  if contains(["view.toggle-places","view.toggle-list"],$id) then
+    return {rc:10,body:{error_code:"DISABLED",message:"Compose has no panes to toggle.",hint:"Run the action in the main Email window."}}
+  end
   $r=composer_command($key,$id)
   if $r.rc==0 then
     send "viu-local" "native.executed" body={id:$id,origin:$origin,params:nil,result:nil}

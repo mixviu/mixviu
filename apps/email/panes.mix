@@ -1,0 +1,35 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- lint: globals pane mode active fixture chrome entries wire_views wire_data wire_pending
+-- lint: globals item_open_key wire_chat_owner chat_state chat_owner_visible contact_detail
+$pane_open={places:true,list:true}
+$pane_compact=false
+$pane_last_reader=nil
+fn pane_context()
+  return {open:$pane_open,compact:$pane_compact,ready:($wire_views[$active] ?? {}).state=="ready",
+    available:not $fixture and $chrome.compose_only!=true and len($entries)>0}
+end
+fn pane_toggle($side)
+  global $pane_open,$pane
+  $pane_open[$side]=not $pane_open[$side]
+  if not $pane_open[$side] then
+    if $side=="places" and $pane=="tree" then $pane=if $pane_open.list then "list" else "reader" end
+    elif $side=="list" and $pane=="list" then $pane="reader" end
+  end
+end
+fn pane_list_show()
+  global $pane_open
+  if not $pane_compact then $pane_open.list=true end
+end
+-- Track the reader across publications. Opening an item on another account
+-- or waiting for a mail read to replace a chat must keep the layout.
+fn pane_reader_changed()
+  global $pane_last_reader
+  if not pane_context().ready then return end
+  if any(values($wire_pending),fn($job)=$job.account==$active and $job.command=="email.open") then return end
+  $d=$wire_data[$active] ?? {}
+  $open=if $mode=="calendar" then $d.open_event!=nil
+    elif $mode=="contacts" then $contact_detail!=nil
+    else item_open_key()!=nil or ($wire_chat_owner and chat_owner_visible() and $chat_state.form!=nil) end
+  if not $open and $pane_last_reader==$active then pane_list_show() end
+  $pane_last_reader=if $open then $active else nil end
+end

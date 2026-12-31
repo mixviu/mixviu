@@ -119,7 +119,7 @@ pub struct SceneView {
 struct PaneShares {
     width: f32,
     narrow: bool,
-    right_visible: bool,
+    visible: [bool; 3],
     ports: [f32; 2],
     shares: [f32; 2],
     told: Vec<[f32; 2]>,
@@ -1348,8 +1348,16 @@ impl SceneView {
                         let titles=node.ports["titles"].as_array().expect("validated section titles").iter().map(|v|v.as_str().expect("validated section title")).collect::<Vec<_>>();
                         let mut draw=|ui:&mut egui::Ui| {
                             let mut actions=Vec::new();
-                            let shown=if let Some(items)=node.ports.get("actions").and_then(Value::as_array) {
-                                toolkit::panel::group_with_actions(ui,&key,|ui|{
+                            let leading=text(node,"leading");
+                            let leading_node=nodes.get(leading).filter(|n|n.ports.get("hidden")!=Some(&json!(true)));
+                            let leading_width=leading_node
+                                .and_then(|n|Widget::decode(&n.ports["definition"]).ok())
+                                .and_then(|widget|widget.intrinsic_width(ui,&self.tree.model).ok())
+                                .unwrap_or(0.0);
+                            let reserved=if leading_width>0.0 {leading_width+ui.spacing().item_spacing.x}else{0.0};
+                            let actions_header=node.ports.get("actions").and_then(Value::as_array).map(|items| {
+                                let actions=&mut actions;
+                                move |ui: &mut egui::Ui|{
                                     let labels=section_labels_fit(ui,items);
                                     ui.horizontal(|ui|for item in items {
                                         if item["separator"]==true {toolkit::bars::divider(ui,16.0);continue;}
@@ -1367,12 +1375,17 @@ impl SceneView {
                                             if r.clicked(){actions.push(item["id"].clone());}
                                         }
                                     });
-                                },|ui,_|for child in children(node){self.node(ui,child,nodes,route,depth+1,events);})
-                            }else{
-                                toolkit::panel::group(ui,&key,&titles,|ui,_|{
-                                    for child in children(node){self.node(ui,child,nodes,route,depth+1,events);}
-                                })
-                            };
+                                }
+                            });
+                            let shown=toolkit::panel::group_with_header(ui,&key,&titles,reserved,actions_header,|ui,_|{
+                                for child in children(node).filter(|child|*child!=leading){self.node(ui,child,nodes,route,depth+1,events);}
+                            });
+                            if leading_width>0.0 {
+                                let rect=egui::Rect::from_min_size(shown.header.min,egui::vec2(leading_width.min(shown.header.width()),shown.header.height()));
+                                let mut header=ui.new_child(egui::UiBuilder::new().max_rect(rect)
+                                    .layout(egui::Layout::left_to_right(egui::Align::Center)));
+                                self.child_rect(&mut header,leading,rect,nodes,route,depth,events);
+                            }
                             if let Some(command)=node.ports.get("on_action").and_then(Value::as_str) {
                                 for action in actions {events.push(Event{command:command.into(),body:json!({"id":action,"origin":"panel"})});}
                             }
@@ -2513,20 +2526,50 @@ impl SceneView {
         }
         let children = children(node).collect::<Vec<_>>();
         let width = ui.available_width();
+        let compact = width < num(node, "compact_below").unwrap_or(0.0);
+        if node.ports.get("report_compact") == Some(&Value::Bool(true)) {
+            let id = egui::Id::unique((ui.ctx().viewport_id(), key, "pane-compact"));
+            let changed = ui.data_mut(|data| {
+                let changed = data.get_temp::<bool>(id) != Some(compact);
+                data.insert_temp(id, compact);
+                changed
+            });
+            if changed {
+                self.layout_change(node, key, json!({"compact":compact}), events);
+            }
+        }
+        let mut visible = ["left_visible", "center_visible", "right_visible"]
+            .map(|port| node.ports.get(port) != Some(&Value::Bool(false)));
+        if visible == [false; 3] {
+            visible[1] = true;
+        }
+        let names = ["left", "center", "right"];
+        let open: Vec<_> = names
+            .into_iter()
+            .zip(visible)
+            .filter_map(|(name, visible)| visible.then_some(name))
+            .collect();
+        let model_focus = text(node, "focus");
+        let mut focus = if open.contains(&model_focus) {
+            model_focus
+        } else if visible[1] {
+            "center"
+        } else {
+            open[0]
+        };
         if node.ports.get("keyboard") == Some(&Value::Bool(true)) && !ui.ctx().text_edit_focused() {
             let targets = node.ports.get("focus_targets").cloned().unwrap_or_default();
             // A compact pane is mounted on the frame after its intent is
             // applied. Retake its focus then: the target was absent in the
             // frame that consumed Tab, so egui may have retired that request.
             let marker = egui::Id::unique((ui.ctx().viewport_id(), key, "pane-model-focus"));
-            let model_focus = text(node, "focus");
             let previous_model = ui.ctx().data_mut(|d| {
                 let previous = d.get_temp::<String>(marker);
-                d.insert_temp(marker, model_focus.to_owned());
+                d.insert_temp(marker, focus.to_owned());
                 previous
             });
-            if previous_model.is_some_and(|previous| previous != model_focus)
-                && let Some(target) = targets[model_focus].as_str()
+            if previous_model.is_some_and(|previous| previous != focus)
+                && let Some(target) = targets[focus].as_str()
             {
                 if let Some(id) = target.strip_prefix("table:") {
                     toolkit::datatable::focus(ui.ctx(), id);
@@ -2534,19 +2577,13 @@ impl SceneView {
                     ui.memory_mut(|m| m.request_focus(egui::Id::unique(target)));
                 }
             }
-            let names = ["left", "center", "right"];
-            let count = if node.ports.get("right_visible") == Some(&Value::Bool(false)) {
-                2
-            } else {
-                3
-            };
-            let mut focus = text(node, "focus");
             let previous = ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab));
             let next =
                 !previous && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
             if previous || next {
-                let at = names[..count].iter().position(|n| *n == focus).unwrap_or(0);
-                focus = names[(at + count + if next { 1 } else { count - 1 }) % count];
+                let count = open.len();
+                let at = open.iter().position(|n| *n == focus).unwrap_or(0);
+                focus = open[(at + if next { 1 } else { count - 1 }) % count];
                 if let Some(target) = targets[focus].as_str() {
                     if let Some(id) = target.strip_prefix("table:") {
                         toolkit::datatable::focus(ui.ctx(), id);
@@ -2555,7 +2592,7 @@ impl SceneView {
                     }
                 }
             } else {
-                for name in &names[..count] {
+                for name in &open {
                     if let Some(target) = targets[*name].as_str() {
                         let focused = if let Some(id) = target.strip_prefix("table:") {
                             toolkit::datatable::is_focused(ui.ctx(), id)
@@ -2569,7 +2606,7 @@ impl SceneView {
                     }
                 }
             }
-            if focus != text(node, "focus") {
+            if focus != model_focus {
                 self.layout_change(node, key, json!({"focus":focus}), events);
             }
         }
@@ -2592,24 +2629,14 @@ impl SceneView {
         let left_frame = frame("left");
         let right_frame = frame("right");
         let center_frame = frame("center");
-        if width < num(node, "compact_below").unwrap_or(0.0) {
-            let focus = if text(node, "focus") == "right"
-                && node.ports.get("right_visible") == Some(&Value::Bool(false))
-            {
-                "center"
-            } else {
-                text(node, "focus")
-            };
+        if compact {
             egui::Panel::top(egui::Id::unique((key, "compact-panes"))).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    for (name, label) in
-                        [("left", "Left"), ("center", "Centre"), ("right", "Right")]
-                    {
-                        if name == "right"
-                            && node.ports.get("right_visible") == Some(&Value::Bool(false))
-                        {
+                    for (i, label) in ["Left", "Centre", "Right"].into_iter().enumerate() {
+                        if !visible[i] {
                             continue;
                         }
+                        let name = names[i];
                         let label = node
                             .ports
                             .get("pane_labels")
@@ -2648,7 +2675,10 @@ impl SceneView {
             num(node, "left_fraction").unwrap_or(0.18),
             num(node, "right_fraction").unwrap_or(0.42),
         ];
-        let right_visible = node.ports.get("right_visible") != Some(&Value::Bool(false));
+        let dividers = [
+            visible[0] && (visible[1] || visible[2]),
+            visible[1] && visible[2],
+        ];
         let viewport = ui.ctx().viewport_id();
         let panel_ids = if narrow {
             ["left-narrow", "right-narrow"]
@@ -2658,11 +2688,14 @@ impl SceneView {
         .map(|side| egui::Id::unique((viewport, key, side)));
         // Whether somebody moves each of these dividers, by pointer or
         // through accessibility. The ID is the one egui gives a panel's edge.
-        let resized = panel_ids.map(|panel| {
+        let resized = std::array::from_fn(|i| {
+            if !dividers[i] {
+                return false;
+            }
             use egui::accesskit::Action;
             let edge = ui
                 .scope_id()
-                .with_salt(egui::IdSalt::new(panel))
+                .with_salt(egui::IdSalt::new(panel_ids[i]))
                 .with("__resize");
             ui.ctx()
                 .read_response(edge)
@@ -2691,7 +2724,7 @@ impl SceneView {
         let place = last.as_ref().is_none_or(|last| {
             (last.width - width).abs() > 0.1
                 || last.narrow != narrow
-                || last.right_visible != right_visible
+                || last.visible != visible
                 || last.shares != shares
         });
         let mut left_panel = egui::Panel::left(panel_ids[0])
@@ -2713,11 +2746,14 @@ impl SceneView {
         } else if place {
             left_panel = left_panel.exact_size(width * shares[0]);
         }
-        let left = left_panel.show(ui, |ui| {
-            self.pane(ui, children[0], nodes, route, depth, events)
-        });
-        let mut measured = [left.response.rect.width() / width.max(1.0), shares[1]];
-        if right_visible {
+        let mut measured = shares;
+        if dividers[0] {
+            let left = left_panel.show(ui, |ui| {
+                self.pane(ui, children[0], nodes, route, depth, events)
+            });
+            measured[0] = left.response.rect.width() / width.max(1.0);
+        }
+        if dividers[1] {
             let remaining = ui.available_width();
             let mut right_panel = egui::Panel::right(panel_ids[1])
                 .resizable(true)
@@ -2743,10 +2779,17 @@ impl SceneView {
             });
             measured[1] = right.response.rect.width() / remaining.max(1.0);
         }
+        let (fill, fill_frame) = if visible[1] {
+            (1, center_frame)
+        } else if visible[2] {
+            (2, right_frame)
+        } else {
+            (0, left_frame)
+        };
         egui::CentralPanel::default()
-            .frame(center_frame)
+            .frame(fill_frame)
             .show(ui, |ui| {
-                self.pane(ui, children[1], nodes, route, depth, events)
+                self.pane(ui, children[fill], nodes, route, depth, events)
             });
         // Only a drag changes a share. A width that content or a small window
         // forced on a panel is nobody's choice.
@@ -2776,7 +2819,7 @@ impl SceneView {
                 PaneShares {
                     width,
                     narrow,
-                    right_visible,
+                    visible,
                     ports,
                     shares,
                     told,
@@ -3777,6 +3820,18 @@ fn validate_controls(
                 }
             }
             "section" => {
+                if let Some(leading) = node.ports.get("leading").and_then(Value::as_str)
+                    && (!children(node).any(|child| child == leading)
+                        || nodes
+                            .get(leading)
+                            .is_none_or(|child| child.family != "control")
+                        || text(node, "frame") == "sidebar")
+                {
+                    return Err(
+                        "section leading must name a control child in a plain or dock section"
+                            .into(),
+                    );
+                }
                 let titles = node
                     .ports
                     .get("titles")
