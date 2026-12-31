@@ -578,6 +578,15 @@ diagnostics, and watch exposes revision/digest/applied_revision/diagnostics.
 `engines/viud/scripts/lib/scenes_io.mix:50`, `engines/viu/src/store.rs:492`,
 `engines/viu/src/store.rs:547`.)
 
+## Behaviour refresh replies
+
+Launcher, Network, Volume, Notes and Toast share the `refresh` command.
+If a refresh is running, an overlapping request returns rc 0 with
+`{"coalesced":true}`. This means the scene will read again. It does not
+confirm that the read has finished or the model has been published.
+Several requests can share that next read. `launcher.refresh` follows
+the same rule.
+
 ## Reload and current limits
 
 Filesystem batches reconcile changes to installed scene.mix, behaviour.mix,

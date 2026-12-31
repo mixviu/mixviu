@@ -9,8 +9,7 @@ $state = {notes: [], offset: 0, sequence: 0, ready: false, model: $m.notes([]), 
 $state.notify = $notifications.empty(true)
 
 fn refresh()
-  $state.ready = $r.ensure_ready($ctx, $state.ready)
-  if not $state.ready then return $r.failure("scene_not_ready", "Waiting for loader readiness") end
+  if not $r.refresh_ready($ctx) then return $r.failure("scene_not_ready", "Waiting for loader readiness") end
   $sequence = $state.sequence
   $panel = $notifications.panel_state($r, $ctx)
   if $sequence != $state.sequence then return $r.failure("superseded", "Panel changed during refresh") end
@@ -100,7 +99,7 @@ fn press($id, $index, $now = time(), $input = "bus")
   $notifications.disarm()
   $state.live = false
   $out = $r.call($NOTIFY, "notify.action", {id: $n.id, action: $a.id, viu_input: $input})
-  return $notifications.settlement($r, $ctx, $n.id, $out)
+  return $notifications.settlement($r, $ctx, $n.id, $out, "notify.action")
 end
 
 fn read_note($id, $now = time(), $input = "bus")
@@ -134,8 +133,13 @@ fn close_note($id)
   if time() < $state.settle_until then return {ok: true, rc: 0, value: {ignored: "settling"}} end
   $notifications.disarm()
   $state.live = false
-  $out = $n.outcome == nil ? $r.call($NOTIFY, "notify.dismiss", {id: $n.id}) : $r.call($NOTIFY, "notify.forget", {ids: [$n.id]})
-  return $notifications.settlement($r, $ctx, $n.id, $out)
+  if $n.outcome != nil then
+    $out = $r.call($NOTIFY, "notify.forget", {ids: [$n.id]})
+    $r.schedule_refresh($ctx)
+    return $out
+  end
+  $out = $r.call($NOTIFY, "notify.dismiss", {id: $n.id})
+  return $notifications.settlement($r, $ctx, $n.id, $out, "notify.dismiss")
 end
 
 on notes.arm_end async
@@ -243,10 +247,7 @@ on bus.connected
 end
 subscribe($NOTIFY .. ".changed")
 subscribe(env("MIX_NODED_SERVICE", "noded") .. ".props.changed")
-$ready = $r.ready($ctx)
--- A failed startup handshake waits for the next registration/connection event.
-$state.ready = $ready.ok
-if $state.ready then $r.schedule_refresh($ctx) end
+$r.schedule_refresh($ctx)
 
 on shell.panel.changed
   -- A hint invalidates input immediately; refresh reads the actual state.

@@ -314,8 +314,9 @@ check(read_file($root .. "/share/scenes/notes/scene.mix") == $cards.notes_scene_
 check(read_file($root .. "/share/scenes/toast/scene.mix") == $cards.toast_scene_source(),
   "share/scenes/toast/scene.mix differs from tools/notification-card.mix")
 
--- A successful handshake is not a successful popup snapshot.
+-- The loopback handshake case also checks the real retry and popup debt.
 $state.ready = false
-check(not $r.loader_registered($ctx, fn($x) = {ok:true}, fn($x) = nil, fn() end) and $state.ready,
-  "a failed popup read is still owed after readiness")
+$state.open = true
+check(not $r.loader_registered($ctx, fn($x) = {ok:true}, fn($x) = nil, fn() end) and $state.ready and $state.open,
+  "a failed snapshot preserves readiness and the previous open state")
 print("shared-helpers-test: ok")

@@ -229,13 +229,26 @@ fn refresh_result($refresh)
   end
 end
 
+-- A direct refresh can be waiting for readiness when an event starts a
+-- newer handshake. Only the newest caller can commit readiness or proceed.
+fn refresh_ready($ctx, $ready_fn = nil)
+  global $state
+  if $state.ready then return true end
+  $ticket = uuid()
+  $state.ready_ticket = $ticket
+  $out = $ready_fn == nil ? ready($ctx) : $ready_fn($ctx)
+  if $state.ready_ticket != $ticket then return false end
+  $state.ready = $out.ok
+  return $state.ready
+end
+
 -- Only requests advance sequence. A local wake owns its original ticket
 -- even when several later requests have joined it before dispatch.
 fn schedule_refresh($ctx, $ready = nil, $start = nil)
   global $state
   $state.sequence = $state.sequence + 1
-  if $ready == nil then $state.ready = ensure_ready($ctx, $state.ready) else $ready() end
-  if not $state.ready or $state.owner != nil or $state.pending != nil then return end
+  $ok = $ready == nil ? refresh_ready($ctx) : $ready()
+  if not $ok or $state.owner != nil or $state.pending != nil then return end
   $state.pending = $state.sequence
   try
     if $start == nil then task_start("refresh", json_encode({ticket:$state.pending}))
@@ -255,6 +268,7 @@ fn reconnect_refresh($event)
   if $event.args.generation == 1 and $state.ready then return false end
   $state.pending = nil
   $state.ready = false
+  $state.ready_ticket = nil
   $state.popup_retry = nil
   $state.popup_read = nil
   return true
@@ -290,7 +304,10 @@ fn handle_refresh($ctx, $event, $refresh, $retry = false, $reply = nil)
       end
       -- Only the notification scenes opt into one delayed recovery. Keep
       -- failed reads dirty after exhaustion, until the next real request.
-      if $retry and not $again and not $out.ok and $state.ready then
+      if $again and not $out.ok then
+        $reason = type($out.value) == "map" ? $out.value.message : nil
+        eprint($ctx.name .. " refresh retry exhausted: " .. ($reason ?? "request failed"))
+      elif $retry and not $out.ok and $state.ready then
         $state.pending = $state.sequence
         try
           task_start("refresh", json_encode({ticket:$state.pending, retry:true}))
@@ -446,7 +463,11 @@ end
 fn popup_failed($retry)
   global $state
   $state.popup_owed = true
-  if $retry or $state.popup_retry != nil then return end
+  if $retry then
+    eprint("scenes.list retry exhausted, popup state still unknown")
+    return
+  end
+  if $state.popup_retry != nil then return end
   $state.popup_retry = uuid()
   try
     task_start("popup.retry", json_encode({ticket:$state.popup_retry}))
@@ -490,7 +511,7 @@ fn read_popups($ctx, $names, $retry = false)
       return $inventory
     end
   catch $message
-    eprint("popup snapshot: " .. to_string($message))
+    if not $retry then eprint("popup snapshot: " .. to_string($message)) end
   end
   if $ticket == $state.popup_read then popup_failed($retry) end
   return nil
@@ -512,9 +533,7 @@ end
 
 fn loader_registered($ctx, $ready_fn = nil, $snapshot_fn = nil, $schedule_fn = nil)
   global $state
-  if $state.ready then return false end
-  $state.ready = ($ready_fn == nil ? ready($ctx) : $ready_fn($ctx)).ok
-  if not $state.ready then return false end
+  if $state.ready or not refresh_ready($ctx, $ready_fn) then return false end
   $open = $snapshot_fn == nil ? popup_snapshot($ctx) : $snapshot_fn($ctx)
   $state.open = $open ?? $state.open
   if $schedule_fn == nil then schedule_refresh($ctx) else $schedule_fn() end
@@ -538,6 +557,7 @@ fn retry_popup($ctx, $event, $set_open)
   if not popup_due($event) then return end
   if not $state.ready then
     loader_registered($ctx, nil, fn($c) = popup_snapshot($c, true))
+    if not $state.ready then popup_failed(true) end
     return
   end
   $open = popup_snapshot($ctx, true)

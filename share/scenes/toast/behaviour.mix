@@ -44,14 +44,18 @@ fn pick($open, $flash, $now)
   return nil
 end
 
+fn clear_buttons()
+  $state.shown_id = 0
+  $state.actions = []
+end
+
 -- visible means the seat may have pixels, even if a show reply was lost.
 -- Only the matching hide acknowledgement can discharge that obligation.
 fn hide_toast()
   $notifications.disarm()
   $state.snapshot = ""
   $state.rendered = ""
-  $state.shown_id = 0
-  $state.actions = []
+  clear_buttons()
   if not $state.visible then return {ok:true, rc:0, value:{}} end
   $out = $r.call($ctx.host, "shell.toast.hide", {scene:$ctx.name})
   if $out.ok then $state.visible = false end
@@ -59,8 +63,7 @@ fn hide_toast()
 end
 
 fn refresh()
-  $state.ready = $r.ensure_ready($ctx, $state.ready)
-  if not $state.ready then return $r.failure("scene_not_ready", "Waiting for loader readiness") end
+  if not $r.refresh_ready($ctx) then return $r.failure("scene_not_ready", "Waiting for loader readiness") end
   $sequence = $state.sequence
   $panel = $notifications.panel_state($r, $ctx)
   if $sequence != $state.sequence then return $r.failure("superseded", "Panel changed during refresh") end
@@ -100,7 +103,7 @@ fn refresh()
   $rendered = json_encode($model)
   $changed = $snapshot != $state.snapshot or $rendered != $state.rendered or not $state.visible
   -- Block presses across the yielding model/show RPCs as well.
-  if $changed then $state.shown_id = 0 end
+  if $changed then clear_buttons() end
   $published = $r.publish_model($ctx, $model)
   if not $published.ok then return $published end
   if $sequence != $state.sequence then return $r.failure("superseded", "Toast changed while publishing") end
@@ -108,7 +111,7 @@ fn refresh()
   $shown = $r.call($ctx.host, "shell.toast.show", {scene: $ctx.name})
   if $sequence != $state.sequence then
     $notifications.disarm()
-    $state.shown_id = 0
+    clear_buttons()
     $state.snapshot = ""
     return $r.failure("superseded", "Toast changed while being presented")
   end
@@ -121,8 +124,7 @@ fn refresh()
   else
     $notifications.disarm()
     -- The host may have shown it, but no button may answer it.
-    $state.shown_id = 0
-    $state.actions = []
+    clear_buttons()
   end
   return $shown
 end
@@ -169,7 +171,7 @@ end
 fn forget_shown($id)
   if $id == $state.shown_id or ($state.armed != nil and $state.snapshot != "" and json_parse($state.snapshot).model.id == $id) then
     $notifications.disarm()
-    $state.shown_id = 0
+    clear_buttons()
     $state.snapshot = ""
   end
 end
@@ -212,7 +214,7 @@ fn press($index, $now = time(), $input = "bus")
       -- Invalidate before the timer/refresh can yield: another press must
       -- wait until the Confirm: model is on screen and has settled.
       $state.settle_until = $now + 1
-      $state.shown_id = 0
+      clear_buttons()
       task_start("toast.arm_end", json_encode({token: $state.arm_token}))
       $r.schedule_refresh($ctx)
       return {ok: true, rc: 0, value: {armed: $action.id}}
@@ -221,10 +223,9 @@ fn press($index, $now = time(), $input = "bus")
   $notifications.disarm()
   $id = $state.shown_id
   -- No press may re-arm or answer these buttons while the RPC yields.
-  $state.shown_id = 0
-  $state.actions = []
+  clear_buttons()
   $out = $r.call($NOTIFY, "notify.action", {id: $id, action: $action.id, viu_input: $input})
-  return $notifications.settlement($r, $ctx, $id, $out)
+  return $notifications.settlement($r, $ctx, $id, $out, "notify.action")
 end
 
 -- The refresh after the panel's change hands this card over (notes.feature).
@@ -264,10 +265,9 @@ on toast.dismiss async
   if $state.shown_id < 1 then $r.respond($r.failure("not_shown", "no notification is showing")); return end
   if len($state.actions) > 0 or $state.flash == nil or $state.flash.id != $state.shown_id then
     $id = $state.shown_id
-    $state.shown_id = 0
-    $state.actions = []
+    clear_buttons()
     $out = $r.call($NOTIFY, "notify.dismiss", {id:$id})
-    $r.respond($notifications.settlement($r, $ctx, $id, $out))
+    $r.respond($notifications.settlement($r, $ctx, $id, $out, "notify.dismiss"))
   else
     $state.flash = nil
     $r.schedule_refresh($ctx)
@@ -288,7 +288,7 @@ on bus.connected
   if $event.args.generation != 1 then $state.notify = $notifications.reconnect($state.notify) end
   $notifications.disarm()
   $state.opened = nil
-  $state.shown_id = 0
+  clear_buttons()
   $r.schedule_refresh($ctx)
 end
 
@@ -298,7 +298,4 @@ end
 subscribe($ctx.host .. ".panel.changed")
 subscribe($NOTIFY .. ".changed")
 subscribe(env("MIX_NODED_SERVICE", "noded") .. ".props.changed")
-$ready = $r.ready($ctx)
--- A failed startup handshake waits for the next registration/connection event.
-$state.ready = $ready.ok
-if $state.ready then $r.schedule_refresh($ctx) end
+$r.schedule_refresh($ctx)

@@ -30,6 +30,7 @@ fn rpc($to, $command, $body)
   if $command == "shell.panel.state" then return {ok: true, value: $panel} end
   push($calls, {command: $command, body: $body})
   check(not $state.live, "input blocked during yielding RPC")
+  if $spy.refusal != nil then return $spy.refusal end
   return {ok:false, rc:21, value:{error_code:"upstream_refused", context:{command:$command, rc:15, reply:{error_code:"ALREADY_ANSWERED"}}}}
 end
 fn publish_model($ctx, $model)
@@ -37,7 +38,7 @@ fn publish_model($ctx, $model)
   $spy.model = $model
   return {ok: true}
 end
-$r = {event_args: fn($event) = $event.args, call: fn($to, $c, $b) = rpc($to, $c, $b), failure: fn($c, $m) = {ok: false, code: $c}, ensure_ready: fn($ctx, $ready) = true, publish_model: fn($ctx, $model) = publish_model($ctx, $model), schedule_refresh: fn($ctx) = schedule()}
+$r = {event_args: fn($event) = $event.args, call: fn($to, $c, $b) = rpc($to, $c, $b), failure: fn($c, $m) = {ok: false, code: $c}, refresh_ready: fn($ctx) = true, publish_model: fn($ctx, $model) = publish_model($ctx, $model), schedule_refresh: fn($ctx) = schedule()}
 '
 $setup = $setup .. '$notifications = require("' .. $root .. '/share/scenes/lib/notify-cache.mix")
 fn relist() $state.notify = $notifications.invalidate($state.notify) end
@@ -59,8 +60,12 @@ $now = 101.5
 press("1", 0)
 check(length($calls) == 0, "Confirm label settles")
 $now = 102
+$state.notify = $notifications.empty(true)
+$state.notify.rows["1"] = $state.notes[0]
+$state.notify.dirty = false
 $out = press("1", 0)
 check($out.ok and length($calls) == 1 and $calls[0].body.action == "yes", "second press answers; already answered is success")
+check($state.notify.dirty, "late answer invalidates the cached open Notes card")
 $state.live = true
 $state.notes = [{id: 2, body: "passive"}]
 close_note("2")
@@ -69,6 +74,19 @@ $state.live = true
 $state.notes = [{id: 2, outcome: {kind: "dismissed"}}]
 close_note("2")
 check($calls[2].command == "notify.forget", "history cross forgets")
+$settled = {rc:15, command:"notify.action", reply:{error_code:"ALREADY_ANSWERED"}}
+for $bad in ["bad", {error_code:"upstream_refused", context:"bad"},
+    {error_code:"upstream_refused", context:merge($settled, {reply:"bad"})},
+    {error_code:"upstream_refused", context:merge($settled, {command:"notify.dismiss"})},
+    {error_code:"upstream_refused", context:merge($settled, {rc:"15"})},
+    {error_code:"upstream_refused", context:merge($settled, {reply:{error_code:"OTHER"}})}]
+  $state.live = true
+  $state.notify.dirty = false
+  $state.notes = [$state.notify.rows["1"]]
+  $spy.refusal = {ok:false, rc:21, value:$bad}
+  check(deep_eq(press("1", 1), $spy.refusal) and not $state.notify.dirty, "preserve malformed or unrelated refusal " .. json_encode($bad))
+end
+$spy.refusal = nil
 $m = require("' .. $root .. '/share/scenes/lib/models.mix")
 $question = {id: 3, summary: "<b>Question</b>", body: "one\ntwo &amp; three", actions: [{id: "a", label: "A"}, {id: "b", label: "B"}, {id: "c", label: "C"}, {id: "d", label: "D"}]}
 $model = $m.notes([$question], {id: "3", index: 3})

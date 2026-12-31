@@ -26,15 +26,13 @@ $state = {ready: false, sequence: 0, model: $view.model(nil), snap: nil,
   watch: nil, started: 0, retry: 5, retrying: false, unavailable: false}
 
 fn republish()
-  $state.ready = $r.ensure_ready($ctx, $state.ready)
-  if not $state.ready then return $r.failure("scene_not_ready", "Waiting for loader readiness") end
+  if not $r.refresh_ready($ctx) then return $r.failure("scene_not_ready", "Waiting for loader readiness") end
   $state.model = $view.model($state.snap, {selected: $state.selected, note: $state.note})
   return $r.publish_model($ctx, $state.model)
 end
 
 fn refresh()
-  $state.ready = $r.ensure_ready($ctx, $state.ready)
-  if not $state.ready then return $r.failure("scene_not_ready", "Waiting for loader readiness") end
+  if not $r.refresh_ready($ctx) then return $r.failure("scene_not_ready", "Waiting for loader readiness") end
   $sequence = $state.sequence
   $snap = $state.unavailable ? {ok: false, reason: "audio service unavailable"} : $a.snapshot($PW_RUNTIME)
   if not $state.ready or $sequence != $state.sequence then return $r.failure("superseded", "A newer audio event replaced this snapshot") end

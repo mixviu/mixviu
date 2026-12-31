@@ -5,7 +5,8 @@ $peer = require("lib/gap_peer.mix")
 $mix = env("MIX_TEST_MIX_EXE", which("mix"))
 $root = dirname(dirname(realpath(script_path())))
 $cases = ["launcher", "panel", "refresh", "launcher.refresh", "lost", "volume", "network",
-  "notes", "toast", "hide", "panel-read", "show", "notes-race", "toast-race", "handshake"]
+  "notes", "toast", "hide", "hide-twice", "panel-read", "show", "notes-race", "toast-race",
+  "handshake", "handshake-twice", "late-ready", "toast-reconnect"]
 if len(args()) == 0 then
   $runs = run_parallel(map($cases, fn($c) = [$mix, realpath(script_path()), $c]), {max: 4, timeout: 20})
   $failed = false
@@ -17,10 +18,10 @@ if len(args()) == 0 then
   exit(0)
 end
 $case = $1
-$name = if contains(["refresh","launcher.refresh","lost"], $case) then "launcher"
+$name = if contains(["refresh","launcher.refresh","lost","late-ready"], $case) then "launcher"
   elif $case == "notes-race" then "notes"
-  elif $case == "handshake" then "volume"
-  elif contains(["hide","panel-read","show","toast-race"], $case) then "toast" else $case end
+  elif starts_with($case, "handshake") then "volume"
+  elif contains(["hide","hide-twice","panel-read","show","toast-race","toast-reconnect"], $case) then "toast" else $case end
 $tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/scene-refresh.XXXXXXXX"]))
 $log = $tmp .. "/log"
 $listener = tcp_listen("127.0.0.1", 0)
@@ -32,6 +33,16 @@ fn check($ok, $why)
   if not $ok then $test.failures = push($test.failures, $why) end
 end
 fn hits($cmd) = len(filter($test.calls, fn($c) = $c == $cmd))
+fn exhausted() = len(filter(lines(read_file($log)), fn($line) = contains($line, "retry exhausted")))
+fn observed()
+  $peer.write_message($socket, {type:"request",command:"fixture.state",from:"fixture",to:"subject",id:"state"}, {})
+  for $i = 1 to 30
+    $msg = $peer.read_message($socket)
+    if $msg.headers.type == "response" and $msg.headers.id == "state" then return $msg.body end
+    serve_frame($msg)
+  end
+  raise("REFRESH", "missing fixture state reply")
+end
 fn change($topic, $cmd, $args = {})
   $peer.write_message($socket, {type:"event", topic:$topic, command:$cmd, from:"fixture", topic_seq:"1"}, $args)
 end
@@ -62,6 +73,10 @@ fn serve_frame($msg)
     return
   end
   if $cmd == $test.fail then
+    if $case == "late-ready" then
+      $peer.respond_to($socket, $msg, {}, 10)
+      return
+    end
     if hits($cmd) == 1 then $test.failed_at = monotonic()
     else check(monotonic() - $test.failed_at >= 0.2, "read retried without delay") end
     $peer.respond_to($socket, $msg, {error_code:"unavailable"}, 10)
@@ -116,16 +131,59 @@ try
   $src = replace($src, "\n  refresh_status()\n", "\n")
   $src = replace($src, "$state.settle_until = time() + 1", "$state.settle_until = 0")
   $src = replace($src, "\nstart_watch()\n", "\n")
-  write_file($tmp .. "/subject.mix", $src)
+  write_file($tmp .. "/subject.mix", $src .. '
+on fixture.state
+  reply(0, json_encode({owed:$state.popup_owed, waiting:$state.popup_retry != nil,
+    visible:$state.visible, id:$state.shown_id, actions:$state.actions}))
+end
+')
+  if $case == "late-ready" then $test.fail = "scenes.ready" end
+  if $case == "handshake-twice" then $test.fail = "scenes.list" end
   $pid = spawn([$mix,"--serve",$tmp .. "/subject.mix","--name","subject"], {
     detach:true, clear_env:true, stdout:{file:$log}, stderr:"stdout",
     env:{HOME:$tmp, PATH:"/usr/bin:/bin", MIX_STATS:"off", SCENE_GENERATION:"1",
       SCENES_LIB:$root .. "/share/scenes/lib", MIX_NODED_URL:"ws://127.0.0.1:" .. tcp_local_addr($listener).port .. "/ws"}})
   $socket = $peer.accept_peer($listener)
-  drain("start", $case == "handshake" ? 0.65 : 0.3)
-  check(hits("scenes.ready") == 1, "one startup handshake")
-  if $case == "handshake" then
+  drain("start", starts_with($case, "handshake") ? 0.65 : 0.3)
+  if $case != "late-ready" then check(hits("scenes.ready") == 1, "one startup handshake") end
+  if $case == "late-ready" then
+    -- Hold the direct owner's handshake. A change finds the loader ready
+    -- first, while a second direct caller has joined the same owner.
+    $test.fail = ""
+    $test.calls = []
+    $test.hold = "scenes.ready"
+    for $id in ["owner", "joined"]
+      $peer.write_message($socket, {type:"request",command:"refresh",from:"fixture",to:"subject",id:$id}, {})
+      drain($id)
+    end
+    check($test.held != nil and len($test.replies) == 1 and $test.replies[0].body.coalesced, "direct overlap accepted")
+    change("apps.changed","apps.changed")
+    drain("new ready")
+    check(hits("scenes.ready") == 2 and hits("emit scenes.confirm") == 1 and hits("apps.list") == 0, "new handshake won")
+    $peer.respond_to($socket, $test.held, {}, 10)
+    drain("old refusal")
+    check(hits("apps.list") == 1 and hits("scenes.list") == 1 and len($test.replies) == 2 and $test.replies[1].headers.rc == "0",
+      "late refusal lost the coalesced read")
+  elif $case == "handshake" then
     check(hits("scenes.list") == 2, "handshake still owes valid snapshot")
+    check(observed().owed == false and exhausted() == 0, "successful retry clears the obligation quietly")
+  elif $case == "handshake-twice" then
+    $seen = observed()
+    check(hits("scenes.list") == 2 and $seen.owed and not $seen.waiting and exhausted() == 1,
+      "successful handshake still owes the popup after two failed reads")
+    $test.fail = ""
+    reconnect_peer()
+    check(hits("scenes.ready") == 1 and hits("scenes.list") == 1 and observed().owed == false,
+      "Volume reconnect replaces the failed snapshot once")
+  elif $case == "toast-reconnect" then
+    check(len(observed().actions) == 1, "initial card has a button")
+    $test.hold = "shell.panel.state"
+    reconnect_peer()
+    $seen = observed()
+    check($test.held != nil and $seen.visible and $seen.id == 0 and len($seen.actions) == 0,
+      "reconnect keeps possible pixels but clears the old buttons")
+    $peer.respond_to($socket, $test.held, {visible:false})
+    drain("resume")
   elif $case == "panel" then
     check(hits("scenes.enable") == 1, "one startup enable")
     reconnect_peer()
@@ -149,6 +207,7 @@ try
       drain("gap")
       check(hits("scenes.list") == 1, "one gap snapshot")
     elif $case == "lost" then
+      check(hits("emit refresh") == 0 and hits("apps.list") == 1, "local wake needs no Bus delivery")
       $test.drop = false
       reconnect_peer()
       check(hits("apps.list") == 1, "lost wake wedged reconnect")
@@ -165,9 +224,11 @@ try
     end
   elif ends_with($case, "-race") then
     for $cmd in [$name .. ".press0", $name == "toast" ? "toast.dismiss" : "note_close"]
+      $before = hits("notify.list")
       $test.replies = []
       $peer.write_message($socket, {type:"request",command:$cmd,from:"fixture",to:"subject",id:$cmd}, {item:{id:"1"}})
       drain($cmd)
+      check(hits("notify.list") == $before + 1, "rc 15 must invalidate the cached open card")
       check(len($test.replies) == 1 and $test.replies[0].headers.rc == "0", $cmd .. " " .. json_encode($test.replies))
     end
     check(hits("notify.action") == 1 and hits("notify.dismiss") == 1, "both refusals exercised")
@@ -179,6 +240,11 @@ try
     $peer.marker($socket,$topic,$popup ? $topic : "notification.created",2)
     drain("retry", 0.65)
     check(hits($test.fail) == 2, "one delayed retry after final gap")
+    check(exhausted() == 1, "report the exhausted read once")
+    if $popup then
+      $seen = observed()
+      check($seen.owed and not $seen.waiting, "failed retry retains popup debt without polling")
+    end
     $read = $test.fail
     $test.fail = ""
     $test.open = true
@@ -186,11 +252,14 @@ try
     change($topic, $popup ? $topic : "notification.read", $popup ? {delta:true,scenes:[]} : {id:1})
     drain("recovery", 0.5)
     check(hits($read) == 1, "read survives exhaustion and stops on success")
+    if $popup then check(observed().owed == false, "valid snapshot discharges debt") end
   else
     check(hits("shell.toast.show") == 1, "initial show")
     $test.open = true
-    change("shell.panel.changed","shell.panel.changed")
-    drain("absorb")
+    if $case != "panel-read" then
+      change("shell.panel.changed","shell.panel.changed")
+      drain("absorb")
+    end
     $test.calls = []
     if $case == "panel-read" then
       $test.fail = "shell.panel.state"
@@ -200,7 +269,7 @@ try
       change("shell.panel.changed","shell.panel.changed")
       drain("show")
       $test.open = true
-      if $case == "hide" then $test.fail = "shell.toast.hide" end
+      if starts_with($case, "hide") then $test.fail = "shell.toast.hide" end
     end
     change("shell.panel.changed","shell.panel.changed")
     drain("during", 0.65)
@@ -208,9 +277,19 @@ try
       $peer.respond_to($socket, $test.held, {})
       drain("after")
       check(hits("shell.toast.hide") == 1, "superseded show left over Notes")
+    elif $case == "hide-twice" then
+      $seen = observed()
+      check(hits("shell.toast.hide") == 2 and $seen.visible and $seen.id == 0 and len($seen.actions) == 0,
+        "two refused hides leave the seat visible without actions")
+      check(exhausted() == 1, "report the second refusal once")
+      $test.fail = ""
+      change("shell.panel.changed","shell.panel.changed")
+      drain("recover")
+      check(hits("shell.toast.hide") == 3 and observed().visible == false, "next activity discharges the hide")
     elif $case == "hide" then
       check(hits("shell.toast.hide") == 2, "failed hide forgotten")
     else
+      check(hits("shell.toast.hide") == 1 and observed().visible == false, "unknown panel state hides a visible card")
       check(hits("shell.toast.show") == 0, "panel failure treated as closed")
     end
   end

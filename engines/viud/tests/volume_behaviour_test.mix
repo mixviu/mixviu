@@ -23,10 +23,8 @@ $pb = require("../../../tests/lib/private_bus.mix")
 $mix = $test_bins.binary("mix")
 $noded = $test_bins.binary("noded")
 $behaviour = $root .. "/share/scenes/volume/behaviour.mix"
-$runtime = read_file($root .. "/share/scenes/lib/runtime.mix")
-if not contains(read_file($behaviour), "on bus.connected\n  if $r.reconnect_refresh($event)") or not contains($runtime, "fn reconnect_refresh($event)\n  global $state\n  if len(keys($event.headers)) != 0 then return false end") then
-  raise("VOLUME_BEHAVIOUR_TEST", "missing shared reconnect guard")
-end
+-- The forged call below and the loopback reconnect exercise both paths
+-- through the shared bus.connected guard.
 for $handler in ["audio.changed async", "audio.retry async"]
   if not contains(read_file($behaviour), "on " .. $handler .. "\n  if len(keys($event.headers)) != 0 then return end\n") then
     raise("VOLUME_BEHAVIOUR_TEST", "missing internal-event guard: " .. $handler)

@@ -152,14 +152,21 @@ end
 
 -- The scene RPC wrapper keeps notifyd's refusal in context. A late press
 -- is harmless, but never report that an expired action was performed.
-fn settlement($r, $ctx, $id, $out)
+fn settled_reply($out, $command)
+  if $out.ok != false or type($out.rc) != "number" or $out.rc != 21 then return false end
+  if type($out.value) != "map" or $out.value.error_code != "upstream_refused" then return false end
+  $why = $out.value.context
+  if type($why) != "map" or type($why.rc) != "number" or $why.rc != 15 or $why.command != $command then return false end
+  return type($why.reply) == "map" and contains(["ALREADY_ANSWERED", "EXPIRED"], $why.reply.error_code)
+end
+
+fn settlement($r, $ctx, $id, $out, $command)
   global $state
-  if not $out.ok and $out.rc == 21 and $out.value.error_code == "upstream_refused" and $out.value.context.rc == 15 then
+  if settled_reply($out, $command) then
     -- A missing settlement event must not restore the old buttons.
     $row = $state.notify.rows[to_string($id)]
     if $row != nil and $row.outcome == nil then $state.notify = invalidate($state.notify) end
-    $reply = $out.value.context.reply
-    $expired = type($reply) == "map" and $reply.error_code == "EXPIRED"
+    $expired = $out.value.context.reply.error_code == "EXPIRED"
     $out = {ok:true, rc:0, value:{ignored:$expired ? "expired" : "already_settled"}}
   end
   $r.schedule_refresh($ctx)

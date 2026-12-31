@@ -198,8 +198,8 @@ end
 -- open already: nothing announces that again.
 fn ready_now()
   if $state.ready then return true end
-  $state.ready = $r.ensure_ready($ctx, false)
-  if $state.ready then set_open($r.popup_snapshot($ctx) ?? $state.open) end
+  if not $r.refresh_ready($ctx) then return false end
+  set_open($r.popup_snapshot($ctx) ?? $state.open)
   return $state.ready
 end
 

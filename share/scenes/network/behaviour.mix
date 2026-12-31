@@ -72,15 +72,13 @@ end
 
 -- Re-publish from the last snapshot (editor changes need no re-read).
 fn republish()
-  $state.ready = $r.ensure_ready($ctx, $state.ready)
-  if not $state.ready then return $r.failure("scene_not_ready", "Waiting for loader readiness") end
+  if not $r.refresh_ready($ctx) then return $r.failure("scene_not_ready", "Waiting for loader readiness") end
   $state.model = panel_model()
   return $r.publish_model($ctx, $state.model)
 end
 
 fn refresh()
-  $state.ready = $r.ensure_ready($ctx, $state.ready)
-  if not $state.ready then return $r.failure("scene_not_ready", "Waiting for loader readiness") end
+  if not $r.refresh_ready($ctx) then return $r.failure("scene_not_ready", "Waiting for loader readiness") end
   $sequence = $state.sequence
   try
     $snap = $n.snapshot()

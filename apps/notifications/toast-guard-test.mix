@@ -53,7 +53,7 @@ fn publish_model($ctx, $m)
   push($models, $m)
   return {ok: true}
 end
-$r = {ensure_ready: fn($ctx, $ready) = true, call: fn($to, $cmd, $body) = rpc($to, $cmd, $body), publish_model: fn($ctx, $m) = publish_model($ctx, $m),
+$r = {refresh_ready: fn($ctx) = true, call: fn($to, $cmd, $body) = rpc($to, $cmd, $body), publish_model: fn($ctx, $m) = publish_model($ctx, $m),
   event_args: fn($e) = $e.args, respond: fn($out) = $out, failure: fn($code, $msg) = {ok: false, code: $code},
   schedule_refresh: fn($ctx) = nil}
 -- The stored card changed behind the scene: list it again.
@@ -79,6 +79,7 @@ $now = 101
 press(0)
 check(len(answers()) == 0 and $state.armed.index == 0, "first press arms only")
 check($state.shown_id == 0 and $state.settle_until == 102, "arm invalidates before async refresh")
+check(len($state.actions) == 0, "arming clears stale actions with the card id")
 press(0, 101.01)
 check(len(answers()) == 0, "fast double click before refresh cannot answer")
 press(0, 103)
@@ -128,7 +129,7 @@ refresh()
 check($state.settle_until == 113, "unchanged refresh does not extend settle")
 press(0, 114)
 forget_shown(1)
-check($state.armed == nil and $state.shown_id == 0, "closing disarms before next refresh")
+check($state.armed == nil and $state.shown_id == 0 and len($state.actions) == 0, "closing clears input before next refresh")
 press(0, 115)
 check(len(answers()) == 3, "closed toast cannot answer")
 $timer_count = len($timers)
