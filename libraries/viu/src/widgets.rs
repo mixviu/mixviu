@@ -433,8 +433,11 @@ impl Widget {
         if let Some(button) = self.scene_button() {
             button.width(ui)
         } else if self.text("style") == "icon" {
-            design::family::button::ButtonGeometry::for_size(self.button_size()).height
-                * toolkit::ui_scale::of(ui.ctx()).density as f32
+            if self.properties["button_size"] == "toolbar" {
+                toolkit::button::IconButton::toolbar_side(ui)
+            } else {
+                toolkit::button::IconButton::side_of(ui.ctx(), self.button_size())
+            }
         } else {
             self.push_button().width(ui)
         }
@@ -2347,14 +2350,17 @@ impl Widgets {
                         response
                     }
                 } else if widget.properties["style"] == "icon" {
+                    let icon = crate::icons::Icon::from_name(widget.text("icon"))
+                        .expect("validated icon");
+                    let button = if widget.properties["button_size"] == "toolbar" {
+                        IconButton::toolbar(ui, icon)
+                    } else {
+                        IconButton::new(icon).control_size(widget.button_size())
+                    };
                     ui.add(
-                        IconButton::new(
-                            crate::icons::Icon::from_name(widget.text("icon"))
-                                .expect("validated icon"),
-                        )
-                        .control_size(widget.button_size())
-                        .selected(widget.properties["selected"] == true)
-                        .tooltip(&widget.label),
+                        button
+                            .selected(widget.properties["selected"] == true)
+                            .tooltip(&widget.label),
                     )
                 } else {
                     ui.add(widget.push_button())

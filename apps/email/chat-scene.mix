@@ -17,6 +17,9 @@ end
 fn icon_button($id,$label,$icon,$enabled=true)
   return control($id,"button",$label,"",{style:"icon",icon:$icon,enabled:$enabled})
 end
+fn toolbar_button($id,$label,$icon,$enabled=true)
+  return control($id,"button",$label,"",{style:"icon",icon:$icon,enabled:$enabled,button_size:"toolbar"})
+end
 fn heading($id,$text)
   return control($id,"label","",$text,{wrap:true})
 end
@@ -312,12 +315,12 @@ fn model($state)
     people:icon_button("chat-people",if $people then "Back to chat" else "People" end,"users"),has_people:$has_people,
     show_add_person:$people and $groups.can_change($p) and $p.question==nil,
     member:control("chat-member","field","Address",$p.add_text ?? "",{placeholder:"Email address"}),
-    member_add:icon_button("chat-member-add","Add somebody","plus"),
+    member_add:toolbar_button("chat-member-add","Add somebody","plus"),
     writing:not $people,
     pane:$has_pane and not $has_form,form:$has_form,attach_enabled:$enabled and not $people and not $p.left,drop_enabled:$enabled and not $people and not $p.left and $has_pane and not $has_form,
     route:heading("chat-route",$head.person),topic:heading("chat-topic",$head.title),has_topic:$head.title!="",
     lines:control("chat-lines","block-list",if $people then "Members" else "Chat lines" end,$rows,$scroll),
-    newer:icon_button("chat-newer",if $n>0 then "New lines ("..to_string($n)..")" else "New lines" end,"arrow-down"),has_newer:$newer and not $people,
+    newer:toolbar_button("chat-newer",if $n>0 then "New lines ("..to_string($n)..")" else "New lines" end,"arrow-down"),has_newer:$newer and not $people,
     newer_count:control("chat-newer-count","label","",if $n>0 then to_string($n) else "" end,{small:true}),
     editor:control("chat-editor","editor","Message",editor_text($text),{
       enabled:$p.available==true and $p.capable==true and $p.sendable!=false,plain:true,rows:2,max_rows:8,submit_chord:"Shift+Enter",
@@ -326,9 +329,9 @@ fn model($state)
     show_blocked:not $people and $why!="" and not $early and not contains($notice,$why) and $send_text=="Send" and ($waiting or not $trouble) and ($p.loaded or $p.id==nil),
     notice:heading("chat-note",$notice),show_notice:$notice!="",
     trouble:heading("chat-trouble",$waiting_note),show_trouble:$waiting_note!="",
-    retry:icon_button("chat-retry","Retry","rotate-cw",($p.available==true or $pending.membership==true) and $p.mutation==nil),
-    discard:icon_button("chat-discard","Discard","trash",$p.mutation==nil),trouble_actions:$trouble,
-    email:icon_button("chat-email","Write an email","mail"),show_email:$email,show_actions:$trouble or $email,
+    retry:toolbar_button("chat-retry","Retry","rotate-cw",($p.available==true or $pending.membership==true) and $p.mutation==nil),
+    discard:toolbar_button("chat-discard","Discard","trash",$p.mutation==nil),trouble_actions:$trouble,
+    email:toolbar_button("chat-email","Write an email","mail"),show_email:$email,show_actions:$trouble or $email,
     add:icon_button("chat-add","Add files","paperclip",$file_count<10),has_draft_files:not $people and len($draft_blocks)>0,
     choosing:$state.picking!=nil and $has_pane and not $has_form,
     chooser:control("chat-chooser","header-form","Add files",{enabled:true,chooser_only:true,identity:"chat-files",fields:[],attachments:[],
@@ -356,6 +359,8 @@ fn model($state)
     $model[$item].properties.context=$context
   end
   $model.start.properties.context=send_context($f)
+  $model.start.properties.button_size="toolbar"
+  $model.new_email.properties.button_size="toolbar"
   $model.address_headers.properties.context=recipient_context($f)
   return $model
 end

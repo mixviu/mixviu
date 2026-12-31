@@ -140,7 +140,7 @@ pub fn draw(ui: &mut Ui, id: &str, v: &Value, events: &mut Vec<Intent>) -> egui:
                     if ui
                         .add_enabled(
                             any,
-                            IconButton::new(Icon::Download).tooltip(text(v, "save_all")),
+                            IconButton::toolbar(ui, Icon::Download).tooltip(text(v, "save_all")),
                         )
                         .clicked()
                     {
@@ -318,6 +318,8 @@ mod tests {
         h.run_steps(2);
         let button = h.get_by_label("Save all");
         assert!(!button.accesskit_node().is_disabled());
+        let toolbar_side = h.ctx.global_style().spacing.interact_size.y * 0.8;
+        assert!((button.rect().width() - toolbar_side).abs() <= 0.5);
         button.click();
         h.run_steps(2);
         assert_eq!(h.state().1.len(), 1);

@@ -1018,14 +1018,20 @@ fn pane_scrollbars_reach_the_edges_with_fixed_content_insets() {
             let bars = scroll_bars(&h);
             assert_eq!(bars.len(), 3, "scale {scale}, chat {chat}: {bars:?}");
             let geo = &h.state().0.geometry;
-            let card = h.output().shapes.iter().find_map(|clipped| match &clipped.shape {
-                egui::Shape::Rect(r)
-                    if r.rect.height() > 300.0 && r.corner_radius != egui::CornerRadius::ZERO =>
-                {
-                    Some(r.rect)
-                }
-                _ => None,
-            }).expect("the rounded Accounts card");
+            let card = h
+                .output()
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Rect(r)
+                        if r.rect.height() > 300.0
+                            && r.corner_radius != egui::CornerRadius::ZERO =>
+                    {
+                        Some(r.rect)
+                    }
+                    _ => None,
+                })
+                .expect("the rounded Accounts card");
             let divider = h
                 .query_all_by_role(egui::accesskit::Role::Splitter)
                 .map(|node| node.rect().center().x)
@@ -1050,7 +1056,7 @@ fn pane_scrollbars_reach_the_edges_with_fixed_content_insets() {
             assert!(folder.right() <= bars[0].left() + tolerance);
             assert!(body.right() <= bars[2].left() + tolerance);
             assert!(folder.left() > geo["root"].left() + 8.0);
-            assert!(body.left() > geo["c"].left());
+            assert!(body.left() > divider);
 
             h.state_mut().0 = scrolling_panes(1, chat);
             h.run_steps(4);

@@ -1318,7 +1318,7 @@ impl SceneView {
                                         if item["separator"]==true {toolkit::bars::divider(ui,16.0);continue;}
                                         if let Some(icon)=item["icon"].as_str().and_then(crate::icons::Icon::from_name) {
                                             if let Some(children)=item["children"].as_array() {
-                                                let button=ui.add_enabled(item["enabled"]!=false,toolkit::button::IconButton::new(icon).size(ui.spacing().interact_size.y*0.8));
+                                                let button=ui.add_enabled(item["enabled"]!=false,toolkit::button::IconButton::toolbar(ui,icon));
                                                 toolkit::menu::button_popup(ui, &button).show(|ui|for child in children {
                                                     if ui.add_enabled(child["enabled"]!=false,egui::Button::new(child["label"].as_str().unwrap_or(""))).clicked(){actions.push(child["id"].clone());}
                                                 });
@@ -1326,7 +1326,7 @@ impl SceneView {
                                             }
                                             let (enabled,label)=(item["enabled"]!=false,item["label"].as_str().unwrap_or(""));
                                             let r=if labels {ui.add_enabled(enabled,toolkit::button::Link::new(icon,label))}
-                                            else{ui.add_enabled(enabled,toolkit::button::IconButton::new(icon).size(ui.spacing().interact_size.y*0.8).tooltip(label))};
+                                            else{ui.add_enabled(enabled,toolkit::button::IconButton::toolbar(ui,icon).tooltip(label))};
                                             if r.clicked(){actions.push(item["id"].clone());}
                                         }
                                     });
@@ -4025,7 +4025,7 @@ fn section_labels_fit(ui: &egui::Ui, items: &[Value]) -> bool {
         if !known {
             0.0
         } else if item["children"].is_array() {
-            ui.spacing().interact_size.y * 0.8
+            toolkit::button::IconButton::toolbar_side(ui)
         } else {
             toolkit::button::Link::width(ui, item["label"].as_str().unwrap_or(""))
         }

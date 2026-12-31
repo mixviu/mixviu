@@ -42,6 +42,7 @@ end
 fn check_icon($button,$id,$label,$icon,$enabled)
   check(deep_eq([$button.id,$button.kind,$button.label,$button.properties.style,$button.properties.icon,$button.properties.enabled ?? true],
     [$id,"button",$label,"icon",$icon,$enabled]),$id.." icon, label and eligibility")
+  check($button.properties.button_size=="toolbar",$id.." uses the reader toolbar size")
   check($nodes[$id].on_intent=="chat.intent" or $nodes[$id].on_intent=="email.intent",$id.." intent route")
 end
 -- Keep the drawing paths shared even when a host lays out a control differently.
