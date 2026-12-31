@@ -6,7 +6,7 @@
 -- The app's own path dialog is drawn when no requester answers, or when its
 -- answer can't be used.
 $op=require("operations.mix")
-$fmt=require("../../libraries/viu/mix/format.mix")
+$fc=require("../../libraries/viu/mix/file-chooser.mix")
 fn body($s,$correlation)
   $save=$s.ui.dialog=="save_as"
   $request={mode:if $save then "save" else "open" end,title:if $save then "Save PNG" else "Open image" end,correlation:$correlation}
@@ -19,7 +19,7 @@ fn body($s,$correlation)
   return $request
 end
 fn wait_for($id)
-  viu_timer("file-chooser",2000,{kind:"file-chooser",request:$id})
+  $fc.arm_poll(2000,{kind:"file-chooser",request:$id})
 end
 fn ask($s)
   $s.chooser_tried=$s.dialog_serial
@@ -37,8 +37,8 @@ fn ask($s)
 end
 fn withdraw($s)
   $id=$s.chooser.id;$s.chooser=nil
-  viu_timer("file-chooser",nil,{})
-  try send "files" "files.choose.cancel" body={request:$id} timeout=2 catch $message end
+  $fc.disarm(false)
+  $fc.cancel($id,2)
   return $s
 end
 -- Run before every render: a dialog opened or closed anywhere is followed here.
@@ -54,19 +54,17 @@ fn failed($s,$message)
 end
 fn apply($s,$kind,$outcome)
   if $s.ui.dialog!=$kind then return $s end
-  if $outcome.response==1 then return $op.answer($s,{answer:"cancel"}) end
-  $uris=if type($outcome.uris)=="list" then $outcome.uris else [] end
-  $path=if $outcome.response==0 and len($uris)==1 then $fmt.file_uri_to_path($uris[0]) else nil end
-  if $path==nil then
-    return failed($s,$outcome.message ?? if $outcome.response==0 then "Choose a local file whose path is UTF-8" else "The file requester failed. Enter the full path." end)
-  end
-  try return $op.answer($s,{answer:if $kind=="open" then "open" else "save" end,path:$path,exact:true,replace:$outcome.replace==true})
+  $decoded=$fc.decode_outcome($outcome,false)
+  if $decoded.status=="cancelled" then return $op.answer($s,{answer:"cancel"}) end
+  if $decoded.status=="invalid_path" then return failed($s,"Choose a local file whose path is UTF-8") end
+  if $decoded.status!="ok" then return failed($s,$decoded.message ?? "The file requester failed. Enter the full path.") end
+  try return $op.answer($s,{answer:if $kind=="open" then "open" else "save" end,path:$decoded.paths[0],exact:true,replace:$decoded.replace})
   catch $message return failed($s,$message) end
 end
 fn chosen($s,$outcome)
-  if $s.chooser==nil or $outcome?.request!=$s.chooser.id then return $s end
+  if not $fc.matches($s.chooser,$outcome) then return $s end
   $kind=$s.chooser.kind;$s.chooser=nil
-  viu_timer("file-chooser",nil,{})
+  $fc.disarm(false)
   return apply($s,$kind,$outcome)
 end
 -- The answer comes as an event. This finds one that was missed, and gives up on
@@ -75,13 +73,13 @@ fn poll($s,$id)
   if $s.chooser==nil or $s.chooser.id!=$id then return $s end
   try
     send "files" "files.choose.result" body={request:$id} timeout=2
-    if $rc==0 and $reply?.state=="done" then
-      $s=chosen($s,$reply.outcome)
+    $step=$fc.classify_poll($rc,$reply,$s.chooser.missed ?? 0,5)
+    if $step.action=="done" then
+      $s=chosen($s,$step.outcome)
       if $s.chooser==nil then return $s end
-    else
-      $waiting=$rc==0 and $reply?.state=="open"
-      $s.chooser.missed=if $waiting then 0 else ($s.chooser.missed ?? 0)+1 end
-      if $waiting or ($rc==-2 and $s.chooser.missed<5) then wait_for($id);return $s end
+    elif $step.action=="wait" then
+      $s.chooser.missed=$step.missed
+      wait_for($id);return $s
     end
   catch $message end
   $s=withdraw($s)
