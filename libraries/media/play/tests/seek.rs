@@ -1,0 +1,108 @@
+use media_play::Source;
+use media_webm::{Demuxer, Video, Writer};
+use std::io::Cursor;
+
+const AV1_WEBM: &[u8] = include_bytes!("../../webm/tests/fixtures/rav1e.webm");
+const MS: u64 = 1_000_000;
+
+fn video() -> Vec<u8> {
+    let input = Demuxer::new(AV1_WEBM).unwrap();
+    let track = &input.tracks[0];
+    let mut writer = Writer::new(
+        Cursor::new(Vec::new()),
+        Video {
+            width: 64,
+            height: 48,
+            codec_private: track.codec_private.to_vec(),
+        },
+        None,
+    )
+    .unwrap();
+    let key = input.packets()[0].data;
+    let inter = input.packets()[1].data;
+    writer.packet(1, 0, 40, true, key).unwrap();
+    writer.packet(1, 40, 11_960, false, inter).unwrap();
+    writer.packet(1, 12_000, 40, true, key).unwrap();
+    writer.finish().unwrap().into_inner()
+}
+
+fn offset(bytes: &[u8], id: [u8; 4]) -> usize {
+    bytes.windows(4).position(|window| window == id).unwrap()
+}
+
+fn picture_time(source: &mut Source, time_ns: u64) -> i64 {
+    source
+        .seek_picture(time_ns, 1)
+        .unwrap()
+        .unwrap()
+        .timestamp_ns
+}
+
+#[test]
+fn cue_boundaries_and_a_held_picture() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("video.mp4");
+    std::fs::write(&path, video()).unwrap();
+    let mut source = Source::open(path).unwrap();
+    let key = 12_000 * MS;
+
+    for (target, cue, picture) in [
+        (9_000 * MS, 0, 40 * MS),
+        (key - 1, 0, 40 * MS),
+        (key, key, key),
+        (key + 1, key, key),
+    ] {
+        assert_eq!(source.seek_keyframe(target).unwrap(), Some(cue));
+        let packet = source.next_packet().unwrap().unwrap();
+        assert!(packet.key_frame);
+        assert_eq!(packet.timestamp as u64 * MS, cue);
+        assert_eq!(picture_time(&mut source, target) as u64, picture);
+    }
+}
+
+#[test]
+fn no_cues_rewinds_before_decoding_forward() {
+    let mut bytes = video();
+    let head = offset(&bytes, [0x11, 0x4d, 0x9b, 0x74]);
+    // SeekHead also contains the Cues ID. The top-level Cues come last.
+    let cues = bytes
+        .windows(4)
+        .rposition(|b| b == [0x1c, 0x53, 0xbb, 0x6b])
+        .unwrap();
+    for at in [head, cues] {
+        bytes[at..at + 4].copy_from_slice(&[0x1a, 0xbc, 0xde, 0xf0]);
+    }
+    let mut source = Source::from_reader(Cursor::new(bytes)).unwrap();
+    while source.next_packet().unwrap().is_some() {}
+    assert_eq!(source.seek_keyframe(12_000 * MS).unwrap(), None);
+    assert_eq!(source.next_packet().unwrap().unwrap().timestamp, 0);
+    let frame = source.seek_picture(9_000 * MS, 1).unwrap().unwrap();
+    assert_eq!(frame.timestamp_ns, 40 * MS as i64);
+}
+
+#[test]
+fn complete_packet_survives_a_cut_inside_its_cluster() {
+    let mut bytes = video();
+    let first_cluster = offset(&bytes, [0x1f, 0x43, 0xb6, 0x75]);
+    let second_cluster =
+        first_cluster + 4 + offset(&bytes[first_cluster + 4..], [0x1f, 0x43, 0xb6, 0x75]);
+    bytes.truncate(second_cluster - 2);
+    let mut source = Source::from_reader(Cursor::new(bytes)).unwrap();
+    assert_eq!(source.seek_keyframe(0).unwrap(), None);
+    let mut decoder = source.video_decoder(1).unwrap();
+    let first = source.next_packet().unwrap().unwrap();
+    let mut pictures = 0;
+    decoder
+        .submit(first.as_packet(), |picture| {
+            assert_eq!(picture.timestamp_ns, 0);
+            pictures += 1;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(pictures, 1);
+    let error = source.next_packet().unwrap_err();
+    assert!(matches!(
+        error.downcast_ref::<media_webm::Error>(),
+        Some(media_webm::Error::Truncated)
+    ));
+}

@@ -155,6 +155,12 @@ impl SceneView {
             frame.set_terminals(terminals);
         }
     }
+    pub fn set_videos(&mut self, videos: crate::video::play::Videos) {
+        self.widgets.set_videos(videos.clone());
+        if let Some(frame) = self.frame.as_mut() {
+            frame.set_videos(videos);
+        }
+    }
     pub fn raster_states(&self) -> Value {
         self.widgets.raster_states()
     }
@@ -1507,6 +1513,12 @@ impl SceneView {
                                     if let Some(command)=node.ports.get("on_intent").and_then(Value::as_str) {
                                         events.push(Event::from_control_intent(command,&self.tree.name,&widget,&self.tree.model,&intent));
                                     }
+                                }
+                                if widget.kind == "video"
+                                    && let Some(command) = node.ports.get("on_intent").and_then(Value::as_str)
+                                {
+                                    let context = widget.properties["context"].as_str().map(str::to_owned);
+                                    self.widgets.videos().register_route(&widget.id, command, &self.tree.name, context);
                                 }
                             }
                             Err(error)=>{ ui.colored_label(Color32::RED,error); }
