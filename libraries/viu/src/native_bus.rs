@@ -1203,7 +1203,10 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(100)).await;
         };
         reached(Some(1)).await;
-        assert_eq!(endpoint.notices.try_recv().unwrap().command, "bus.connected");
+        assert_eq!(
+            endpoint.notices.try_recv().unwrap().command,
+            "bus.connected"
+        );
         let full = crate::notice_queue::MAX_NOTICES;
         for n in 0..full + 1 {
             endpoint.notices.push(
