@@ -632,12 +632,16 @@ end
         })
     };
     let end = Instant::now() + Duration::from_secs(10);
-    // The worker hands over a result before it wakes us. Hold it only once it
-    // has done that for the load and every event, or it stops at an old one.
-    while finished.load(Ordering::SeqCst) as u64 != host.runtime.sequence() + 1 {
-        assert!(Instant::now() < end, "the worker never rests");
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    // The worker hands over a result before it wakes us. It is done when it has
+    // woken us for the load and for every event.
+    let done = |host: &Host| {
+        while finished.load(Ordering::SeqCst) as u64 != host.runtime.sequence() + 1 {
+            assert!(Instant::now() < end, "the worker never rests");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    // Or it would stop at an old event.
+    done(&host);
     let held = hold.lock().unwrap();
     // One event stops the worker with nothing waiting for it, so that one
     // frame's share fills it to the last place.
@@ -687,7 +691,9 @@ end
         );
         std::thread::sleep(Duration::from_millis(1));
     }
-    std::thread::sleep(Duration::from_millis(50));
+    // The host still hears that its last models were taken.
+    settle(&mut host, &ctx);
+    done(&host);
     assert!(rests(&mut host), "nothing left, no frame");
 }
 
