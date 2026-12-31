@@ -38,6 +38,12 @@ generated: by tools/changelog_mirror.mix from libraries/mix/CHANGELOG.md; do not
 
 ### Fixed
 
+- `mix -c 'nosuchcmd && print(1)'` says that the program is missing and exits
+  127. It printed 1 and exited 0, because a bare word is a text in Mix and
+  counts as true. `nosuchcmd || print(1)` did nothing, also with exit 0. In
+  `mix -c` and at the prompt, a text that begins the line in front of `&&` or
+  `||` needs its quotes. A missing name after Mix code is still not reported.
+
 - `data_parse` reads one number, quoted string, boolean or nil on its own, so
   it reads back whatever `data_encode` writes, also through `ssh_mix` with
   `decode: "data"`. It raised "expected Colon". A data file still holds a map
