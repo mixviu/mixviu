@@ -26,7 +26,11 @@ fn shell_models($name,$source)
     $m.has_out=true;$m.out=$models.vol_control({level:75,muted:false},$label)
     $bad.has_note=true;$bad.note=$error
   elif $name=="network" then
-    $m=$models.network({links:[{ifname:$label,up:true}]})
+    $m=$models.network({links:[{ifname:"example",up:true}]})
+    -- network/behaviour.mix adds these display fields after projection.
+    $m.rows[0].display_name=$label
+    $m.rows[0].address_lines=[]
+    $m.rows[0].address_more=""
     $bad.has_note=true;$bad.note=$error
   elif $name=="calendar" then
     $m=$models.calendar(1704067200,0);$m.full=$label
@@ -71,6 +75,7 @@ fn cases($out,$filter)
   $paths.composer="apps/email/composer-scene.mix"
   $paths.viewer="apps/dopus/viewer/scene.mix"
   $paths.shared="tools/scene-pixels/shared.scene.mix"
+  $paths.unsupported="tools/scene-pixels/unsupported.scene.mix"
   $cases=[]
   $index=0
   for $name in sort(keys($paths))
@@ -78,7 +83,9 @@ fn cases($out,$filter)
     if $filter!="" and not contains($name,$filter) then continue end
     $file=$paths[$name];$source=read_file($file)
     $app=starts_with($file,"apps/")
-    if $name=="shared" then
+    if $name=="unsupported" then
+      $samples=[{title:""},{title:$label}]
+    elif $name=="shared" then
       $samples=[{title:"",rows:[]},{title:$label,rows:[{id:"row",cells:[$label]}]}]
     elif $app then
       $samples=app_models($name,split($file,"/")[1],$scratch)
@@ -93,6 +100,7 @@ fn cases($out,$filter)
       $kind=if $i==2 and len($samples)==2 then 1 else $i end
       $state=["hover","press","focus","scroll"][($index+$i)%4]
       if $name=="notes" and $i==1 then $state="scroll" end
+      if $name=="shared" and $i==2 then $state="hover" end
       $width=if $wide then [480,960,1440][$i] else [280,400,680][$i] end
       for $host in $hosts
         $key=join([$name,["empty","long","error"][$kind],to_string($width),$host],"-")
