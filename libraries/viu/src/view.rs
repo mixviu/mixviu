@@ -1710,17 +1710,17 @@ impl SceneView {
                         crate::drawing::show(ui, &key, node);
                     }
                     "image" => {
-                        if text(node,"src")=="brand:cyclops" {
-                            let size=image_extent(node);let w=size.x;let h=size.y;
-                            ui.add(egui::Image::from_bytes("bytes://viu/cyclops.svg",include_bytes!("../../../share/brand/logos/alien-cyclops.svg").as_slice()).fit_to_exact_size(Vec2::new(w,h)));
-                        } else if let Some(icon)=self.scene_icon(node) {
-                            let size=image_extent(node);let w=size.x;let h=size.y;
-                            let colour=node_colour(ui.ctx(),node).unwrap_or(ui.visuals().text_color());
-                            ui.add(icon.image(ui.ctx(),colour).fit_to_exact_size(Vec2::new(w,h)));
-                        } else if text(node,"src").starts_with("raster:") {
-                            let size=image_extent(node);let w=size.x;let h=size.y;
-                            ui.allocate_ui(Vec2::new(w,h), |ui| {
-                                self.scene_images.draw(ui,id,&json!({"phase":"ready","handle":text(node,"src"),"scene_size":[w,h]}));
+                        let size = crate::picture::extent(node, None);
+                        let source = text(node, "src");
+                        if source == "brand:cyclops" {
+                            let image = egui::Image::from_bytes("bytes://viu/cyclops.svg", include_bytes!("../../../share/brand/logos/alien-cyclops.svg").as_slice());
+                            ui.add(crate::picture::image(image, size, None));
+                        } else if let Some(icon) = self.scene_icon(node) {
+                            let colour = node_colour(ui.ctx(), node).unwrap_or(ui.visuals().text_color());
+                            ui.add(icon.image_sized(ui.ctx(), colour, size));
+                        } else if source.starts_with("raster:") {
+                            ui.allocate_ui(size, |ui| {
+                                self.scene_images.draw(ui,id,&json!({"phase":"ready","handle":source,"scene_size":[size.x,size.y]}));
                             });
                         }
                     }
@@ -5221,7 +5221,7 @@ fn intrinsic_text_width(
     }
     if !matches!(node.family.as_str(), "column" | "row" | "grid") {
         let width = match node.family.as_str() {
-            "image" => image_extent(node).x,
+            "image" => crate::picture::extent(node, None).x,
             "drawing" => num(node, "w").unwrap_or(280.),
             "spacer" => num(node, "size").unwrap_or(8.),
             "field" => ui.spacing().text_edit_width,
@@ -5425,32 +5425,6 @@ mod icon_colour_tests;
 #[cfg(test)]
 #[path = "view_list_scroll_tests.rs"]
 mod list_scroll_tests;
-fn image_extent(node: &Node) -> egui::Vec2 {
-    // Share the image painter's sizing contract with intrinsic layout.
-    let default = if text(node, "src").starts_with("raster:") {
-        320.
-    } else if text(node, "src").starts_with("icon:") {
-        24.
-    } else {
-        200.
-    };
-    let w = num(node, "w")
-        .or_else(|| {
-            text(node, "src")
-                .starts_with("icon:")
-                .then(|| num(node, "h"))
-                .flatten()
-        })
-        .unwrap_or(default);
-    egui::vec2(
-        w,
-        num(node, "h").unwrap_or(if text(node, "src").starts_with("raster:") {
-            180.
-        } else {
-            w
-        }),
-    )
-}
 fn prepare_measurements(
     nodes: &mut BTreeMap<String, Node>,
     scene: &str,

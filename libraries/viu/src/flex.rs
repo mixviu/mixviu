@@ -545,9 +545,7 @@ impl<'a> Builder<'a> {
                 crate::view::label::line_height(node)
                     .unwrap_or_else(|| style.line(size))
             }
-            "image" => number(node, "h").unwrap_or_else(|| {
-                toolkit::chrome::Chrome::of(self.measure.0).style.icon_small as f32
-            }),
+            "image" => crate::picture::extent(node, Some(toolkit::chrome::Chrome::of(self.measure.0).style.icon_small as f32)).y,
             "row" => {
                 children(node)
                     .filter_map(|id| self.intrinsic_height(nodes, id, depth + 1))
@@ -662,9 +660,10 @@ impl<'a> Builder<'a> {
             }
             "image" => {
                 let icon = toolkit::chrome::Chrome::of(self.measure.0).style.icon_small as f32;
+                let size = crate::picture::extent(node, Some(icon));
                 style.size = Size {
-                    width: len(number(node, "w").unwrap_or(icon)),
-                    height: len(number(node, "h").unwrap_or(icon)),
+                    width: len(size.x),
+                    height: len(size.y),
                 };
             }
             "text" if flag(node, "elide") || flag(node, "wrap") => {

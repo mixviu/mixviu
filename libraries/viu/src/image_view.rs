@@ -657,10 +657,11 @@ impl Images {
         }
         if let Some(texture) = self.slots.get(id).and_then(|s| s.texture.as_ref()) {
             if let Some(size) = value["scene_size"].as_array() {
-                return ui.add(egui::Image::new(texture).fit_to_exact_size(egui::vec2(
+                let size = egui::vec2(
                     size[0].as_f64().unwrap() as f32,
                     size[1].as_f64().unwrap() as f32,
-                )));
+                );
+                return ui.add(crate::picture::image(egui::Image::new(texture), size, None));
             }
             let natural = self
                 .slots
@@ -1323,6 +1324,20 @@ mod retained_tests {
             );
         }
     }
+    #[test]
+    fn missing_scene_handle_reports_failure_without_loading_a_path() {
+        let mut images = Images::scene();
+        let ctx = egui::Context::default();
+        let value = serde_json::json!({"phase":"ready","handle":"raster:missing","scene_size":[32,24]});
+        let output = ctx.run_ui(Default::default(), |ui| {
+            images.draw(ui, "missing", &value);
+        });
+        assert!(images.slots.is_empty());
+        assert!(output.shapes.iter().any(|s| matches!(&s.shape,
+            egui::Shape::Text(t) if t.galley.job.text.starts_with("Image unavailable"))));
+        output.drop_without_applying_deltas();
+    }
+
     #[test]
     fn retained_raster_draws_after_source_removal_and_releases_on_surface_removal() {
         let dir = tempfile::tempdir().unwrap();

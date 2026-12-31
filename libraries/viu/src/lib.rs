@@ -47,6 +47,7 @@ pub mod http;
 pub mod http_stream;
 pub mod icons;
 pub mod image_view;
+pub mod picture;
 pub mod jobs;
 pub mod launch;
 mod local_ui;

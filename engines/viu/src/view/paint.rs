@@ -725,7 +725,7 @@ pub(crate) fn paint(
                         ));
                     }
                 }
-                "image" => drawn.extend(paint_image(scene, ui, &painter, item, &node, rect, ink)),
+                "image" => drawn.extend(paint_image(scene, ui, clip, item, &node, rect, ink)),
                 _ => {}
             }
         })();
@@ -1018,24 +1018,14 @@ fn paint_frame(
 
 fn paint_image(
     scene: &mut SceneUi,
-    ui: &Ui,
-    painter: &egui::Painter,
+    ui: &mut Ui,
+    clip: Rect,
     item: &Placed,
     node: &Node,
     rect: Rect,
     ink: Color32,
 ) -> Option<(u64, u32, u32, u32)> {
-    // Bad layout geometry must not reach the SVG renderer or request an
-    // effectively infinite texture. Keep valid placements exactly as laid out.
-    let rect = if rect.is_finite() {
-        rect
-    } else {
-        let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
-        Rect::from_min_size(
-            pos2(finite(rect.min.x), finite(rect.min.y)),
-            vec2(viu::icons::REFERENCE_SIZE, viu::icons::REFERENCE_SIZE),
-        )
-    };
+    let rect = viu::picture::placement(rect);
     let ink = panel_colour(&scene.panel, port_text(node, "color")).unwrap_or(ink);
     let key = match &item.source {
         Source::Tree => (String::new(), String::new(), item.id.clone()),
@@ -1044,11 +1034,8 @@ fn paint_image(
     let Some(asset) = scene.images.get(&key).cloned() else {
         // Always visible, in the design foreground, even when no icon theme
         // or application icon is installed.
-        let size = viu::icons::logical_size(
-            number(node, "w")
-                .unwrap_or(16.0)
-                .min(number(node, "h").unwrap_or(16.0)),
-        );
+        let size = viu::picture::extent(node, Some(16.));
+        let size = viu::icons::logical_size(size.x.min(size.y));
         toolkit::icons::image_of(ui.ctx(), toolkit::icons::Icon::Image, size, ink)
             .paint_at(ui, Rect::from_center_size(rect.center(), vec2(size, size)));
         return None;
@@ -1065,25 +1052,10 @@ fn paint_image(
                     egui::TextureOptions::LINEAR,
                 )
             });
-            (cache, texture.id(), Color32::WHITE)
+            (cache, texture.id(), None)
         }
         crate::images::Asset::Svg(svg) => {
-            // Catalogue sizes share the adapters' bounded half-point buckets.
-            // Quantise raster dimensions too, so they cannot defeat the logical
-            // cache key during animation. Foreign artwork keeps its draw size.
-            let (width, height) = if svg.catalogue.is_some() {
-                (
-                    viu::icons::logical_size(rect.width()),
-                    viu::icons::logical_size(rect.height()),
-                )
-            } else {
-                (rect.width(), rect.height())
-            };
-            let (pw, ph) = (
-                (width * ppp).ceil().max(1.0) as u32,
-                (height * ppp).ceil().max(1.0) as u32,
-            );
-            let logical_size = viu::icons::logical_size(width.min(height));
+            let (pw, ph, logical_size) = viu::picture::svg_size(rect.size(), ppp, svg.catalogue.is_some());
             let cache = (svg.id, pw, ph, logical_size.to_bits());
             let texture = match scene.textures.get(&cache) {
                 Some(texture) => texture.id(),
@@ -1099,16 +1071,10 @@ fn paint_image(
                     id
                 }
             };
-            let tint = if svg.symbolic {
-                panel_colour(&scene.panel, port_text(node, "color")).unwrap_or(ink)
-            } else {
-                Color32::WHITE
-            };
-            (cache, texture, tint)
+            (cache, texture, svg.symbolic.then_some(ink))
         }
     };
-    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-    painter.image(texture, rect, uv, tint);
+    viu::picture::paint_at(ui, clip, rect, texture, tint);
     Some(cache)
 }
 
@@ -1151,7 +1117,7 @@ mod image_size_tests {
                 let cache = paint_image(
                     &mut scene,
                     ui,
-                    ui.painter(),
+                    Rect::EVERYTHING,
                     &placed,
                     &node,
                     placed.rect,
@@ -1172,7 +1138,7 @@ mod image_size_tests {
                     paint_image(
                         &mut scene,
                         ui,
-                        ui.painter(),
+                        Rect::EVERYTHING,
                         &placed,
                         &node,
                         placed.rect,
