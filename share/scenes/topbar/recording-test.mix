@@ -6,9 +6,9 @@ $tmp=trim(run_argv_must(["mktemp","-d","/tmp/topbar-recording-XXXXXXXX"]))
 try
   $read="fn read_recording()"..before(after($source,"fn read_recording()"),"\n-- This desk")
   $stop="fn stop_click()"..before(after($source,"on stop_recording"),"\non screenshot.recording")
-  $event="fn recording_event($event)"..before(after($source,"on screenshot.recording"),"\non launch.waiting")
-  $props="fn props($event)"..before(after($source,"on props.changed"),"\non bus.connected")
-  $reconnect="fn connected($event)"..before(after($source,"on bus.connected"),"\non bus.disconnected")
+  $event='fn recording_event($event)'..before(after($source,"on screenshot.recording"),"\non launch.waiting")
+  $props='fn props($event)'..before(after($source,"on props.changed"),"\non bus.connected")
+  $reconnect='fn connected($event)'..before(after($source,"on bus.connected"),"\non bus.disconnected")
   $script='
 $SCREENSHOT="screenshot";$NODED="noded";$APPS="apps";$ctx={}
 $state={ready:true,draws:0,stops:0,reads:0,current:false}
@@ -41,7 +41,9 @@ $notice.args.recording=false
 recording_event($notice)
 check(not $state.recording and $state.draws==2,"stopped event hides Stop")
 $state.current=true
-connected({headers:{}})
+connected({headers:{},args:{generation:1}})
+check(not $state.recording and $state.reads==1,"initial connection does not repeat the startup read")
+connected({headers:{},args:{generation:2}})
 check($state.recording and $state.reads==2,"reconnect reads once")
 stop_click();stop_click()
 check($state.stops==1 and not $state.recording,"Stop is sent once")

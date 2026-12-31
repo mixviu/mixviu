@@ -111,11 +111,13 @@ fn render($s)
   if $has then $right=to_string($s.document.width).." × "..to_string($s.document.height).." · "..to_string(round($s.ui.zoom*100)).."% · "..if $s.document.dirty or $s.saved==nil then "Not saved" else "Saved" end end
   if $video then
     $v=$s.video
-    $right=basename($v.path).." · "..to_string(round($v.seconds*10)/10).." s · "..to_string(round($v.bytes/1024)/1024).." MiB"
+    $right=basename($v.path).." · "..to_string(round($v.seconds*10)/10).." s · "..format_bytes($v.bytes)
   end
   $path=if $s.saved!=nil then $s.saved.path else $s.source end
   $title=if $path==nil then "Screenshot" else basename($path).." — Screenshot" end
-  $model=$frame.apply($model,{icon:"camera",title:$title,menus:$registry.menus($s),toolbar:$header,status:{left:$s.status,right:if $right=="" then [] else [$right] end,icon:nil},native_title:$title,toolbar_minimum:"content.minimum"})
+  $details=if $right=="" then [] else [$right] end
+  if $video then push($details,"Drawing, crop and Copy apply to pictures") end
+  $model=$frame.apply($model,{icon:"camera",title:$title,menus:$registry.menus($s),toolbar:$header,status:{left:$s.status,right:$details,icon:nil},native_title:$title,toolbar_minimum:"content.minimum"})
   $model.macros_open=$s.ui.macros_open;$model.values.macros=false
   $model.width_control.properties.measure_choices=true;$model.size_control.properties.measure_choices=true
   $model.values["gold-actions"]=$registry.describe($s)

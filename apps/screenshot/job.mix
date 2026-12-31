@@ -2,6 +2,9 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 0.2.0
 $record=require("recording.mix")
+fn av_path()
+  return which("av") ?? path_join(env("MIX_PREFIX","/opt/mix"),"bin/av")
+end
 fn av_progress($log,$id)
   for $line in reverse(split($log,"\n"))
     if starts_with($line,"AVP ") then
@@ -18,7 +21,7 @@ fn av_receipt($argv,$take,$cancelled)
   write_atomic($stdout,"",{mode:0o600});write_atomic($stderr,"",{mode:0o600})
   -- Keep the child owned by the Viu job. The receipt and stderr are private
   -- process output; only changed progress is sent to the app over the Bus.
-  $child=spawn(concat(["av","--private"],$argv),{exit_event:true,stdout:{file:$stdout},stderr:{file:$stderr}})
+  $child=spawn(concat([av_path(),"--private"],$argv),{exit_event:true,stdout:{file:$stdout},stderr:{file:$stderr}})
   $last=nil
   try
     while process_alive($child)
@@ -73,7 +76,7 @@ fn render_video($a,$cancelled)
     $rendered=av_receipt(["render",$timeline,"--out",$part,"--progress"],$take,$cancelled)
     if $rendered.frames_out!=$probe.frames or not is_file($part) then raise("FAILED","av did not publish the complete video") end
     $preview=path_join($work,"first.png")
-    run_argv_must(["av","--private","frame",$part,$preview,"--at","0"],{timeout:60})
+    run_argv_must([av_path(),"--private","frame",$part,$preview,"--at","0"],{timeout:60})
     if $cancelled() then raise("CANCELLED","Video cancelled") end
     chmod($preview,0o600)
     run_argv_must(["mv","-nT","--",$preview,$a.preview])

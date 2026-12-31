@@ -117,6 +117,7 @@ $state = {ready: false, clock_armed: false, ticking: false, themed: {"start-here
 fn read_recording()
   $out = $r.call($SCREENSHOT, "screenshot.recording", {})
   $state.recording = $out.ok and $out.value.recording == true
+  $state.recording_read = $out.ok or ($out.absent ?? false)
 end
 
 -- This desk's identity: $MIX_ETC/desk.env, written by the desk installer with
@@ -541,7 +542,7 @@ end
 on bus.connected
   if len(keys($event.headers)) != 0 then return end
   apps_here()
-  read_recording()
+  if $event.args.generation != 1 or not $state.recording_read then read_recording() end
   read_bus_activity()
   read_setting()
   $state.ready = false
