@@ -692,9 +692,9 @@ fn refuse_programs_in_mix(source: Option<&str>, items: &[(Connector, &str)]) -> 
         }
         if !crate::shell::is_external_command(head) || is_mix_sh(piece) {
             // This piece stays as it is. In Mix a `--` hides the rest of the
-            // line from the trial, and a `|` may stand behind a program that
-            // `head` doesn't show, as in `pwd|tee x`.
-            if piece.contains('|') || piece.contains("--") {
+            // line from the trial, and `head` doesn't show the program in
+            // `pwd|tee x` or `"/bin/ls"`.
+            if piece.contains('|') || piece.contains("--") || piece.starts_with(['\'', '"']) {
                 return None;
             }
             continue;
@@ -722,43 +722,41 @@ fn refuse_programs_in_mix(source: Option<&str>, items: &[(Connector, &str)]) -> 
     if !is_mix(&rewritten) {
         return None;
     }
-    // Ready to paste, unless a quote would need an escape or a `$` more thought.
-    let write = if program.contains(['\'', '"', '$']) {
-        "sh '…'".to_string()
+    // `sh` would not know a Mix variable, and would split the value of another
+    // one at its spaces. Only the name of the builtin: no one form fits a pipe
+    // and a variable inside a word.
+    let write = if programs.iter().any(|program| program.contains('$')) {
+        "use `run_argv` (`mix builtins run_argv`), which gives a program the value of a variable"
+            .to_string()
+    } else if program.contains(['\'', '"']) {
+        "write `sh '…'`".to_string()
     } else {
-        format!("sh '{program}'")
+        format!("write `sh '{program}'`")
     };
     let others = match programs.len() - 1 {
         0 => String::new(),
         n => format!(", and the same for {n} more"),
     };
-    // Only the name of the builtin: no one form fits a pipe, a redirect and a
-    // variable inside a word.
-    let variable = if programs.iter().any(|program| program.contains('$')) {
-        " `sh` gets a `$` as it stands: to give a program the value of a Mix variable, use \
-         `run_argv` (`mix builtins run_argv`)."
-    } else {
-        ""
-    };
     Some(format!(
         "{}`{program}` is a program in a text of Mix code, and one text is read as shell or as \
-         Mix, not both — write `{write}`{others}.{variable} Nothing was run.",
+         Mix, not both — {write}{others}. Nothing was run.",
         line_prefix(Some(source), program)
     ))
 }
 
 /// Whether a program line means the same to `sh` as it does here, but for a
 /// `$`. It lists what is known to, and leaves out the rest: brackets,
-/// redirects, a `&`, an escape, a wildcard or `~` beside a quote, `exec`, and
+/// redirects, a `&`, an escape, a `~`, a wildcard beside a quote, `exec`, and
 /// the options of `echo`.
 fn reads_the_same_in_sh(program: &str) -> bool {
-    let known = |c: char| c.is_alphanumeric() || " -_./=:,@+%|$'\"*?~".contains(c);
+    let known = |c: char| c.is_alphanumeric() || " -_./=:,@+%|$'\"*?".contains(c);
+    // Without their quotes: `"exec"` is `exec`.
     let words: Vec<&str> = program
-        .split([' ', '|'])
+        .split([' ', '|', '\'', '"'])
         .filter(|word| !word.is_empty())
         .collect();
     program.chars().all(known)
-        && !(program.contains(['*', '?', '~']) && program.contains(['\'', '"']))
+        && !(program.contains(['*', '?']) && program.contains(['\'', '"']))
         && !words.contains(&"exec")
         && !words
             .windows(2)
@@ -2827,9 +2825,9 @@ mod refusal_tests {
                 "`sh '…'`",
             ),
             (
-                "ls ~/*.txt; if 1 == 1 then print(1) end",
-                "`ls ~/*.txt`",
-                "`sh 'ls ~/*.txt'`",
+                "ls *.txt; if 1 == 1 then print(1) end",
+                "`ls *.txt`",
+                "`sh 'ls *.txt'`",
             ),
             (
                 "echo hi\nfor $x in [1, 2]\n  print($x)\nend",
@@ -2876,9 +2874,10 @@ mod refusal_tests {
         ] {
             let refusal = command_refusal(source);
             assert!(
-                refusal.contains("use `run_argv` (`mix builtins run_argv`)."),
+                refusal.contains("use `run_argv` (`mix builtins run_argv`), which gives"),
                 "{refusal}"
             );
+            assert!(!refusal.contains("`sh '"), "{refusal}");
         }
         assert!(
             !command_refusal("echo hi; if 1 == 1 then print(1) end").contains("run_argv"),
@@ -2933,10 +2932,14 @@ mod refusal_tests {
             "ls | cat 'a b '*; if 1 == 1 then print(1) end",
             "echo -e hi; if 1 == 1 then print(1) end",
             "echo  -e hi; if 1 == 1 then print(1) end",
+            "echo \"-e\" hi; if 1 == 1 then print(1) end",
             "echo hi | exec cat; if 1 == 1 then print(1) end",
+            "echo hi | \"exec\" cat; if 1 == 1 then print(1) end",
+            "ls ~root; if 1 == 1 then print(1) end",
             // A program that its first word doesn't show.
             "echo hi; ls|sort; if 1 == 1 then print(1) end",
             "echo hi; \"/bin/ls\"|sort; if 1 == 1 then print(1) end",
+            "echo hi; \"/bin/ls\"; if 1 == 1 then print(1) end",
         ] {
             assert!(
                 command_refusal(source).contains("`if` is bash, not Mix"),
