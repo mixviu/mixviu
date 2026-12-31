@@ -89,18 +89,24 @@ pub struct Player<R, S, P> {
 impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
     pub fn facts(source: &Source<R>) -> Result<Facts> {
         let facts = source.track_facts()?;
+        let audio = facts.tracks.iter().find(|track| track.kind == 2);
         let track = facts
             .tracks
             .iter()
             .find(|track| track.kind == 1)
             .filter(|track| track.codec == "V_AV1")
-            .ok_or(hint::VideoInputError::NoAv1)?;
-        let width = u32::try_from(track.width).map_err(|_| "video width exceeds limit")?;
-        let height = u32::try_from(track.height).map_err(|_| "video height exceeds limit")?;
-        Layout::picture_bytes(width, height)?;
-        let audio = facts.tracks.iter().find(|track| track.kind == 2);
+            .ok_or_else(|| {
+                if audio.is_some() && !facts.tracks.iter().any(|track| track.kind == 1) {
+                    hint::VideoInputError::SoundOnly
+                } else {
+                    hint::VideoInputError::NoAv1
+                }
+            })?;
+        let width = u32::try_from(track.width).map_err(|_| hint::VideoInputError::Dimensions)?;
+        let height = u32::try_from(track.height).map_err(|_| hint::VideoInputError::Dimensions)?;
+        Layout::picture_bytes(width, height).map_err(|_| hint::VideoInputError::Dimensions)?;
         if audio.is_some_and(|track| track.codec != "A_OPUS") {
-            return Err("WebM sound must use Opus".into());
+            return Err(hint::VideoInputError::NoOpus.into());
         }
         let duration_ns = facts
             .duration
@@ -265,6 +271,7 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
             .facts
             .duration_ns
             .map_or(target, |duration| target.min(duration));
+        self.state(now, Phase::Seeking, None)?;
         let started = Instant::now();
         let cue = if back > 1 {
             self.video.rewind()?;
@@ -284,7 +291,7 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
             back,
             previous: VecDeque::new(),
         });
-        self.state(now, Phase::Seeking, None)
+        Ok(())
     }
 
     pub fn step(&mut self, now: u64, frames: i32) -> Result<()> {
@@ -477,8 +484,8 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
                 (roll.target.saturating_sub(picture.pts) / interval)
                     .saturating_mul(self.video.cost_ns)
             });
-        let expired = timed_out
-            || (roll.mode == SeekMode::Auto && estimate > SEEK_BUDGET.as_nanos() as u64);
+        let expired =
+            timed_out || (roll.mode == SeekMode::Auto && estimate > SEEK_BUDGET.as_nanos() as u64);
         if bounded && expired {
             let Some(cue) = roll.cue else {
                 return Err("seek exceeds the 4 s budget and the file has no matching cues".into());
@@ -555,15 +562,22 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
             return Ok(());
         };
         let result = (|| {
-            if audio.active && audio.lost && reopen && self.sound.flush().is_err() {
+            if audio.active
+                && let Err(error) = self.sound.flush()
+            {
+                if !audio.lost || !reopen {
+                    return Err(error);
+                }
                 self.sound.disconnect();
                 audio.active = false;
             }
             if !audio.active && reopen {
                 audio.active = self.sound.open(audio.channels)?;
+                if audio.active {
+                    self.sound.flush()?;
+                }
             }
             if audio.active {
-                self.sound.flush()?;
                 audio.reset(position, position)?;
             }
             Ok(audio.active)
@@ -639,12 +653,16 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
         Ok(())
     }
 
-    pub fn fail(&mut self, now: u64, message: String) -> Result<()> {
+    pub fn fail(&mut self, now: u64, message: String, hint: Option<String>) -> Result<()> {
         self.freeze(now)?;
         self.roll = None;
         self.fault = true;
         self.state(now, Phase::Paused, None)?;
-        self.error(now, message)
+        self.pictures.event(Event::Error {
+            position_ms: self.clock.position(now) / MS,
+            message,
+            hint,
+        })
     }
 
     pub fn error(&mut self, now: u64, message: String) -> Result<()> {

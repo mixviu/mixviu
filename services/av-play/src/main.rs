@@ -281,13 +281,15 @@ fn run(args: &Args, receiver: &Receiver<Input>, latest: &AtomicU64) -> Result<()
                 Err(message) => player.error(time, message),
             };
             if let Err(error) = result {
-                player.fail(time, error.to_string())?;
+                let hint = hint::playback(&args.file, &*error);
+                player.fail(time, error.to_string(), hint)?;
             }
         }
         if current_seek == latest.load(Ordering::Acquire) {
             let time = now(args.clock, manual_ns);
             if let Err(error) = player.tick(time) {
-                player.fail(time, error.to_string())?;
+                let hint = hint::playback(&args.file, &*error);
+                player.fail(time, error.to_string(), hint)?;
             }
         }
     }
@@ -307,22 +309,12 @@ fn main() {
         .map_err(Into::into)
         .and_then(|(receiver, latest)| run(&args, &receiver, &latest));
     if let Err(error) = result {
-        let hint = if error.is::<hint::VideoInputError>()
-            || error.to_string().contains("WebM sound must use Opus")
-            || error.to_string() == hint::UNSUPPORTED_CONTAINER
-        {
-            Some(hint::video(&args.file, |path| {
-                hint::command([std::ffi::OsStr::new("viewer"), path.as_os_str()])
-            }))
-        } else {
-            None
-        };
         let _ = write_line(
             &mut io::stdout().lock(),
             &Event::Error {
                 position_ms: 0,
                 message: error.to_string(),
-                hint,
+                hint: hint::playback(&args.file, &*error),
             },
         );
         logging::debug::failure("av-play", &error);

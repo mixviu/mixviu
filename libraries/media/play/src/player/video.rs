@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use super::{Facts, SECOND};
-use crate::{DecodedFrame, Result, Source, VideoDecoder, decoder::timestamp_ns};
+use crate::{DecodedFrame, Result, Source, VideoDecoder, decoder::timestamp_ns, hint};
 use std::{
     io::{Read, Seek},
     sync::Arc,
@@ -168,7 +168,7 @@ fn push_picture(
         return Err("video picture size changed during playback or differs from its track".into());
     }
     if matches!(pixels.transfer, 16 | 18) {
-        return Err("PQ and HLG video require conversion to SDR".into());
+        return Err(hint::VideoInputError::Hdr.into());
     }
     let pts = u64::try_from(pts).map_err(|_| "video timestamp before zero")?;
     if last.is_some_and(|last| pts < last) {
