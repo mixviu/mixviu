@@ -5196,7 +5196,7 @@ mod search_input_tests {
         let theme = toolkit::Theme::embedded();
         crate::appearance::install_theme(&ctx, &theme).unwrap();
         let root = Color32::from_rgb(11, 22, 33);
-        let output = ctx.run_ui(
+        let mut output = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(300., 200.))),
                 ..Default::default()
@@ -5213,8 +5213,9 @@ mod search_input_tests {
                 });
             },
         );
-        let fill = output
-            .shapes
+        let shapes = std::mem::take(&mut output.shapes);
+        output.drop_without_applying_deltas();
+        let fill = shapes
             .iter()
             .find_map(|s| match &s.shape {
                 egui::Shape::Rect(r) if r.fill != root && r.rect.height() > 100. => Some(r.fill),
@@ -5224,12 +5225,11 @@ mod search_input_tests {
         let expected = root.blend(fill);
         assert_ne!(expected, root);
         assert!(
-            output.shapes.iter().any(|s| {
+            shapes.iter().any(|s| {
                 matches!(&s.shape, egui::Shape::Mesh(mesh) if mesh.vertices.iter().any(|v| v.color == expected))
             }),
             "missing scroll fade in {expected:?}"
         );
-        output.drop_without_applying_deltas();
     }
 
     #[test]

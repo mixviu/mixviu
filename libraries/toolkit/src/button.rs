@@ -1434,7 +1434,7 @@ mod tests {
             let ctx = egui::Context::default();
             crate::install(&ctx, &theme);
             let mut bounds = Vec::new();
-            let output = ctx.run_ui(Default::default(), |ui| {
+            let mut output = ctx.run_ui(Default::default(), |ui| {
                 let ports = serde_json::json!({"label":"Apply changes"});
                 let scene = SceneButton::parse(|key| ports.get(key));
                 bounds.push(scene.inline(ui, scene.inline_layout(ui, 300.)).rect);
@@ -1450,13 +1450,14 @@ mod tests {
                     .rect,
                 );
             });
+            let shapes = std::mem::take(&mut output.shapes);
+            output.drop_without_applying_deltas();
             let expected = theme.style().body_size as f32;
             for (label, rect) in ["Apply changes", "Save changes", "Automatic mode"]
                 .into_iter()
                 .zip(bounds)
             {
-                let (text, clip) = output
-                    .shapes
+                let (text, clip) = shapes
                     .iter()
                     .find_map(|s| match &s.shape {
                         egui::Shape::Text(t) if t.galley.text() == label => Some((t, s.clip_rect)),
@@ -1474,7 +1475,6 @@ mod tests {
                     "{label}: {ink:?} outside {rect:?}"
                 );
             }
-            output.drop_without_applying_deltas();
         }
     }
 

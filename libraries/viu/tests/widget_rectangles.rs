@@ -471,10 +471,16 @@ fn look_walk_gallery_labels_fit_the_form_at_large_text_scale() {
         );
     }
     for id in ["button", "combo", "toolbar"] {
-        let entry = rows.as_array().unwrap().iter().find(|w| w["id"] == id).unwrap();
+        let entry = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["id"] == id)
+            .unwrap();
         assert!(
-            entry["parts"].as_array().is_some_and(|parts| !parts.is_empty()
-                && parts.iter().all(|p| p["text_size"] == size)),
+            entry["parts"].as_array().is_some_and(
+                |parts| !parts.is_empty() && parts.iter().all(|p| p["text_size"] == size)
+            ),
             "{entry}"
         );
     }

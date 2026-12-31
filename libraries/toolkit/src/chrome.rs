@@ -645,12 +645,8 @@ pub fn style(theme: &Theme) -> Style {
         TextStyle::Small,
         proportional(tokens.text_small as f32 * chrome.text_scale),
     );
-    style
-        .text_styles
-        .insert(TextStyle::Body, body.clone());
-    style
-        .text_styles
-        .insert(TextStyle::Button, body);
+    style.text_styles.insert(TextStyle::Body, body.clone());
+    style.text_styles.insert(TextStyle::Button, body);
     style.text_styles.insert(
         TextStyle::Heading,
         crate::fonts::heading(tokens.text_heading as f32 * chrome.text_scale),
