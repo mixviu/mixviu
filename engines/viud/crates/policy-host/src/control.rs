@@ -226,10 +226,7 @@ fn named_window(op: &WindowOp) -> Option<u64> {
 /// The program an app action is for, or `None` for the person at the desk.
 /// Only the shell passes a person's menu click on, and only it may name somebody
 /// else. Any other caller is itself.
-fn action_caller(
-    asked_by: &comp_model::request::ActionSender,
-    from_menu: bool,
-) -> Option<String> {
+fn action_caller(asked_by: &comp_model::request::ActionSender, from_menu: bool) -> Option<String> {
     if from_menu && asked_by.sender == comp_model::request::SHELL_SERVICE {
         asked_by.driver.clone()
     } else {
@@ -605,25 +602,27 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
             asked_by,
         } => {
             let caller = action_caller(asked_by, true);
-            Some(if world::comp::placement_menu::pick_app(
-                lp,
-                SurfaceId(*id),
-                *generation,
-                *serial,
-                command,
-                caller.as_deref(),
-            ) {
-                ControlReply::Body(
-                    serde_json::json!({"id":id,"generation":generation,"queued":true}),
-                )
-            } else {
-                ControlReply::refused(
-                    "menu_unavailable",
-                    serde_json::json!({
-                        "id":id,"hint":"Reopen the target window's menu and choose an available action."
-                    }),
-                )
-            })
+            Some(
+                if world::comp::placement_menu::pick_app(
+                    lp,
+                    SurfaceId(*id),
+                    *generation,
+                    *serial,
+                    command,
+                    caller.as_deref(),
+                ) {
+                    ControlReply::Body(
+                        serde_json::json!({"id":id,"generation":generation,"queued":true}),
+                    )
+                } else {
+                    ControlReply::refused(
+                        "menu_unavailable",
+                        serde_json::json!({
+                            "id":id,"hint":"Reopen the target window's menu and choose an available action."
+                        }),
+                    )
+                },
+            )
         }
         WindowOp::Action {
             id,

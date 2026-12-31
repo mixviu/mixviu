@@ -181,7 +181,10 @@ fn app_pick_revalidates_the_live_window_and_popup() {
         if let Some(caller) = caller {
             assert_eq!(rc, 0, "{body}");
             assert_eq!(body["queued"], true);
-            assert_eq!(*actions.borrow(), [json!(["term", "child", "file.open", caller])]);
+            assert_eq!(
+                *actions.borrow(),
+                [json!(["term", "child", "file.open", caller])]
+            );
             if case == "keyboard" {
                 assert!(!keyboard.is_grabbed());
                 assert_eq!(keyboard.current_focus(), Some(root));
