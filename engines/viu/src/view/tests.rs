@@ -230,6 +230,39 @@ fn scene_button_context_only_inherits_the_list_click() {
 }
 
 #[test]
+fn scene_button_fits_authored_icon_and_wrapped_label_in_both_hosts() {
+    let source = "---\nscene: 1\nname: choice\ncitizen: test\n---\n```mix\nroot:{widget:column,children:[glyph,caption]}\nglyph:{widget:button,label:Apply,icon:check,icon_size:64,width:12,height:16}\ncaption:{widget:button,label:\"Open another report\",width:45,height:16}\n```\n";
+    for scale in [1., 3.] {
+        let mut desktop = settings::Desktop::default();
+        desktop.ui.text_scale = scale;
+        let look = Arc::new(crate::appearance::build(&crate::appearance::snapshot_of(desktop)).unwrap());
+        for app in [false, true] {
+            let mut panel = SceneUi::with_look(content(source, None, false), look.clone());
+            let mut view = viu::view::SceneView::new(source).unwrap();
+            let ctx = egui::Context::default();
+            panel.setup(&ctx);
+            for _ in 0..2 {
+                let output = ctx.run_ui(Default::default(), |ui| {
+                    let (icon, label) = if app {
+                        view.show(ui);
+                        (view.geometry["glyph"], view.geometry["caption"])
+                    } else {
+                        panel.show(ui, &mut Vec::new());
+                        (panel.layout.nodes["glyph"], panel.layout.nodes["caption"])
+                    };
+                    assert!(icon.width() >= 64. && icon.height() >= 64., "{app} {icon:?}");
+                    assert!(label.height() > 16. && label.top() >= icon.bottom(), "{app} {label:?}");
+                });
+                assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+                    egui::Shape::Text(text) if text.galley.job.text == "Open another report"
+                        && text.galley.rows.len() > 1)));
+                output.drop_without_applying_deltas();
+            }
+        }
+    }
+}
+
+#[test]
 fn list_row_press_routes_once_in_both_renderers() {
     let source = "---\nscene: 1\nname: press\ncitizen: test\n---\n```mix\nroot:{widget:\"column\",children:[\"list\"]}\nlist:{widget:\"list\",rows:[{id:\"one\",cells:[\"One\"]}],row:\"item\",row_height:28,on_click:\"choose\"}\nitem:{widget:\"row\",activate_on_press:true,children:[\"text\"]}\ntext:{widget:\"text\",text:\"{cells[0]}\"}\n```\n";
     for library in [false, true] {
@@ -1117,19 +1150,66 @@ fn the_volume_popup_and_prefs_lay_out_the_shared_scene_alike() {
     }
     // The layout fixture above uses egui defaults in Prefs. Install the
     // popup theme there too before comparing intrinsic label widths.
-    let themed = pixels::layout_with_app_theme(&source, 400, Some(&embedded(false)));
-    let (popup, prefs) = (&themed[0], &themed[1]);
-    for id in ["vo_mute", "vi_mute", "vs_mute"] {
-        assert_eq!(doc.nodes[id].widget, "button");
-        let delta = popup[id].size() - prefs[id].size();
-        if delta.x.abs() > 1.0 || delta.y.abs() > 1.0 {
-            wrong.push(format!(
-                "{id}: popup {:?}, prefs {:?}",
-                popup[id], prefs[id]
-            ));
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    let mut popup = SceneUi::new(content(&source, None, false));
+    let mut prefs = viu::view::SceneView::new(&source).unwrap();
+    let tree = scene::resolve(&doc).unwrap();
+    let mut hosts = Vec::new();
+    for app in [false, true] {
+        let ctx = egui::Context::default();
+        popup.setup(&ctx);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400., 800.))),
+            ..Default::default()
+        };
+        let mut boxes = None;
+        for _ in 0..2 {
+            let output = ctx.run_ui(input.clone(), |ui| {
+                boxes = Some(if app {
+                    prefs.show(ui);
+                    prefs.geometry.clone()
+                } else {
+                    popup.show(ui, &mut Vec::new());
+                    popup.layout.nodes.clone()
+                });
+            });
+            if hosts.len() == usize::from(app) {
+                hosts.push((boxes.take().unwrap(), output.shapes.clone()));
+            } else {
+                hosts[usize::from(app)] = (boxes.take().unwrap(), output.shapes.clone());
+            }
+            output.drop_without_applying_deltas();
         }
     }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    for stem in ["vo", "vi", "vs"] {
+        let id = format!("{stem}_mute");
+        assert_eq!(doc.nodes[&id].widget, "button");
+        let label = tree.nodes[&id].ports["label"].as_str().unwrap();
+        let mut samples = hosts.iter().map(|(boxes, shapes)| {
+            let button = boxes[&id];
+            let row = boxes[&format!("{stem}_btns")];
+            let face = shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Rect(r) if r.rect == button && r.fill != Color32::TRANSPARENT => Some(r.fill),
+                _ => None,
+            }).unwrap_or_else(|| panic!("{id}: missing button face at {button:?}"));
+            let ink = shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.job.text == label && button.contains(t.pos) => {
+                    Some(egui::Rect::from_min_size(t.pos, t.galley.size()))
+                }
+                _ => None,
+            }).unwrap_or_else(|| panic!("{id}: missing label at {button:?}"));
+            assert!(button.contains_rect(ink));
+            assert!((ink.center() - button.center()).abs().max_elem() <= 1.);
+            (button.translate(-row.center().to_vec2()), ink.translate(-button.min.to_vec2()), face)
+        });
+        let (popup, popup_ink, popup_face) = samples.next().unwrap();
+        let (prefs, prefs_ink, prefs_face) = samples.next().unwrap();
+        assert!((popup.size() - prefs.size()).abs().max_elem() <= 1., "{id}: {popup:?} {prefs:?}");
+        assert!((popup.center() - prefs.center()).abs().max_elem() <= 8., "{id}: {popup:?} {prefs:?}");
+        assert!((popup_ink.min - prefs_ink.min).abs().max_elem() <= 1., "{id}: {popup_ink:?} {prefs_ink:?}");
+        assert!((popup_ink.size() - prefs_ink.size()).abs().max_elem() <= 1.);
+        assert_eq!(popup_face, prefs_face, "{id}");
+    }
 }
 
 #[test]

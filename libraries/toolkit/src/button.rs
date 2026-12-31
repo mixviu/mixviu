@@ -237,6 +237,8 @@ pub enum Activation {
 struct PrimaryPress {
     pass: u64,
     owner: Option<egui::Id>,
+    held_owner: Option<Option<egui::Id>>,
+    released_owner: Option<Option<egui::Id>>,
     early: Option<egui::Id>,
     released_early: Option<egui::Id>,
 }
@@ -318,9 +320,6 @@ impl SceneButton {
     /// One activation, including a down and up delivered in the same frame.
     /// Keyboard and accessibility clicks have no pointer release to suppress.
     pub fn activations(&self, response: &Response) -> impl Iterator<Item = Activation> + use<> {
-        if !response.enabled() || !self.enabled {
-            return [None, None].into_iter().flatten();
-        }
         use egui::PointerButton::Primary;
         let ctx = &response.ctx;
         let (down, up, held) = ctx.input(|i| {
@@ -332,6 +331,7 @@ impl SceneButton {
         });
         let mut early = false;
         let mut suppress = false;
+        let enabled = response.enabled() && self.enabled;
         if down || up {
             let key = crate::window_id(ctx.viewport_id(), "scene-button-primary");
             let pass = ctx.cumulative_pass_nr();
@@ -348,23 +348,29 @@ impl SceneButton {
                     })
                     .flatten()
                     .and_then(|pos| press_owner(ctx, pos));
-                let previous = press.and_then(|press| press.early);
+                let previous_early = press.and_then(|press| press.early);
+                let previous_owner = press.and_then(|press| press.held_owner);
                 press = Some(PrimaryPress {
                     pass,
                     owner,
-                    early: if !down && held { previous } else { None },
-                    released_early: if up { previous } else { None },
+                    held_owner: held.then_some(owner),
+                    released_owner: if down && !held { Some(owner) } else { previous_owner },
+                    early: None,
+                    released_early: if up { previous_early } else { None },
                 });
             }
             let mut press = press.unwrap();
-            early = self.activate_on_press && press.owner == Some(response.id);
+            early = enabled && self.activate_on_press && press.owner == Some(response.id);
             if early && held {
                 press.early = Some(response.id);
             }
             suppress = early
                 || press.released_early == Some(response.id)
-                || (down && press.owner != Some(response.id));
+                || press.released_owner.is_some_and(|owner| owner != Some(response.id));
             ctx.data_mut(|d| d.insert_temp(key, press));
+        }
+        if !enabled {
+            return [None, None].into_iter().flatten();
         }
         let click = if suppress && response.clicked_by(Primary) {
             let focused = response.has_focus();

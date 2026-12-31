@@ -1,5 +1,16 @@
 $root = dirname(dirname(dirname(dirname(realpath(script_path())))))
 $probe = require("tests/probe.mix")
+if deep_eq(args(), ["--tab-models"]) then
+  $probe.run_case($root, '
+print(json_encode(model()))
+for $tab in ["other","craft","mixviu"]
+  ui_launcher_tab({args:{tab:$tab}})
+  check($calls.last.ok, "tab change accepted")
+  print(json_encode($calls.models[len($calls.models)-1]))
+end
+')
+  exit(0)
+end
 $probe.run_case($root, '
 check($state.tab=="mixviu", "MixViu is the default")
 -- launcher.search before the first refresh reads the owners live and leaves
@@ -60,11 +71,6 @@ check(len($state.entries)==6,"two native, two foreign, two Craft; no duplicated 
 check(deep_eq(map(model().rows,fn($r)=$r.cells[0]),["Alpha","Zebra"]),"native prefix sorted by name")
 check(model().rows[1].cells[1]=="Native tool","subtitle has no MixViu prefix")
 check(model().rows[1].tip==nil,"registry-only rows keep their original lack of a details tooltip")
-for $tab in ["craft","mixviu","other"]
-  $button=$nodes["tab_"..$tab]
-  $expected = "= \$model.tab == " .. json_encode($tab)
-  check($button.widget=="button" and $button.button_style=="pill" and $button.selected == $expected,"tab selection follows the model")
-end
 ui_filter({args:{value:"Firefox"}})
 check(model().empty,"MixViu search cannot leak a foreign result")
 ui_launcher_tab({args:{tab:"other"}})

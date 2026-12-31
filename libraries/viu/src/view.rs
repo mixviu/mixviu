@@ -83,6 +83,7 @@ pub struct SceneView {
     motion_parent: Option<String>,
     painted: PaintedGalleys,
     frame_palette: u64,
+    context_claimed: bool,
     collect_widget_rects: bool,
     collect_widget_parts: bool,
     layout: Option<crate::scene_layout::Geometry>,
@@ -246,6 +247,7 @@ impl SceneView {
             motion_parent: None,
             painted: PaintedGalleys::default(),
             frame_palette: 0,
+            context_claimed: false,
             frame: None,
             regions: BTreeMap::new(),
             stretch_heights: BTreeMap::new(),
@@ -850,6 +852,7 @@ impl SceneView {
                 .data_mut(|d| d.remove::<String>(crate::widgets::focus_key()));
         }
         let mut events = Vec::new();
+        self.context_claimed = false;
         self.regions.clear();
         self.geometry.clear();
         self.widgets.begin_frame();
@@ -1692,6 +1695,7 @@ impl SceneView {
                         let at = response.secondary_clicked().then(|| response.interact_pointer_pos()).flatten();
                         let entries = context_entries(source);
                         let body = || context_body(&self.tree.name, owner, item);
+                        self.context_claimed |= response.secondary_clicked();
                         if response.enabled() && !entries.is_empty() {
                             if let Some(command) = toolkit::menu::context_over(ui, response.id.with("context-menu"), at, &entries) {
                                 events.push(Event { command: command.into_owned(), body: body() });
@@ -2294,11 +2298,19 @@ impl SceneView {
         {
             response.rect.max.x = response.rect.min.x + constrained_width(node, width);
         }
-        if response.enabled()
-            && node.family != "button"
-            && crate::native_menu::has_context_menu(node)
+        let row_context = route.filter(|(_, list, _)| text(list, "row") == id);
+        let own_context = crate::native_menu::has_context_menu(node)
+            || node.ports.contains_key("on_context");
+        let (owner, source) = if !own_context {
+            row_context.map_or((id, &**node), |(list_id, list, _)| (list_id, list))
+        } else {
+            (id, &**node)
+        };
+        if response.enabled() && node.family != "button"
+            && (crate::native_menu::has_context_menu(source)
+                || source.ports.contains_key("on_context"))
         {
-            let entries = context_entries(node);
+            let entries = context_entries(source);
             let at = ui
                 .input(|i| {
                     i.pointer
@@ -2307,16 +2319,28 @@ impl SceneView {
                         .flatten()
                 })
                 .filter(|pos| {
-                    response.rect.intersect(ui.clip_rect()).contains(*pos)
+                    !self.context_claimed
+                        && response.rect.intersect(ui.clip_rect()).contains(*pos)
                         && ui.ctx().layer_id_at(*pos) == Some(ui.layer_id())
                 });
-            if let Some(command) =
+            self.context_claimed |= at.is_some();
+            let item = route.map(|(_, _, item)| item);
+            if entries.is_empty() {
+                if at.is_some()
+                    && let Some(command) = source.ports.get("on_context").and_then(Value::as_str)
+                {
+                    events.push(Event {
+                        command: command.into(),
+                        body: context_body(&self.tree.name, owner, item),
+                    });
+                }
+            } else if let Some(command) =
                 toolkit::menu::context_over(ui, response.id.with("context-menu"), at, &entries)
             {
                 events.push(Event {
                     command: command.into_owned(),
-                    body: route.map_or_else(|| json!({}), |(_, _, item)| {
-                        context_body(&self.tree.name, id, Some(item))
+                    body: item.map_or_else(|| json!({}), |item| {
+                        context_body(&self.tree.name, owner, Some(item))
                     }),
                 });
             }
@@ -4106,6 +4130,35 @@ mod scene_button_tests {
         SceneView::new(&format!(
             "---\nscene: 1\nname: button-test\ncitizen: test\n---\n```mix\n{{root:{{widget:\"button\",label:\"Remove\",on_click:\"test.remove\",{ports}}}}}\n```\n"
         )).unwrap()
+    }
+
+    #[test]
+    fn launcher_buttons_follow_each_published_tab_model() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mix = std::env::var_os("MIX_TEST_MIX_EXE").unwrap_or_else(|| "mix".into());
+        let output = std::process::Command::new(mix)
+            .current_dir(root)
+            .args(["share/scenes/launcher/applications-test.mix", "--tab-models"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let models: Vec<Value> = String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .filter(|line| line.starts_with('{'))
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(models.len(), 4);
+        let mut view = SceneView::new(include_str!("../../../share/scenes/launcher/scene.mix")).unwrap();
+        for (model, expected) in models.into_iter().zip(["mixviu", "other", "craft", "mixviu"]) {
+            view.apply_model(model).unwrap();
+            for tab in ["mixviu", "other", "craft"] {
+                let node = &view.tree.nodes[&format!("tab_{tab}")];
+                assert_eq!(node.family, "button");
+                assert_eq!(node.ports["button_style"], "pill");
+                assert_eq!(node.ports["selected"], tab == expected);
+            }
+        }
     }
 
     #[test]

@@ -44,6 +44,12 @@ pub(super) struct Text(RefCell<Entries>);
 
 #[cfg(test)]
 impl Text {
+    pub(super) fn line_count(&self) -> usize {
+        self.0.borrow().lines.len()
+    }
+}
+
+impl Text {
     pub(super) fn atlas(&self, ctx: &Context) -> Arc<Galley> {
         self.0
             .borrow()
@@ -52,12 +58,6 @@ impl Text {
             .unwrap_or_else(|| ctx.fonts_mut(|fonts| fonts.layout_job(Default::default())))
     }
 
-    pub(super) fn line_count(&self) -> usize {
-        self.0.borrow().lines.len()
-    }
-}
-
-impl Text {
     pub(super) fn begin(&self, ctx: &Context, installing: bool) {
         let pass = ctx.cumulative_pass_nr();
         let scale = ctx.pixels_per_point();
