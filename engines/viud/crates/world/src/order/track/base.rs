@@ -217,8 +217,7 @@ impl DrawOrder {
         }
         // A malformed cycle has no root. Its entries still draw in their tiers.
         if ordered.len() != v.len() {
-            let emitted: std::collections::HashSet<_> =
-                ordered.iter().map(|&(id, _)| id).collect();
+            let emitted: std::collections::HashSet<_> = ordered.iter().map(|&(id, _)| id).collect();
             ordered.extend(
                 v.into_iter()
                     .filter(|(id, _, _)| !emitted.contains(id))
