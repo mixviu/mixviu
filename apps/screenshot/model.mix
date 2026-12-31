@@ -34,9 +34,9 @@ fn render($s)
   $options=[]
   $take=$registry.item($s,"capture.take",false);$take=delete($take,"icon");$take.primary=true;push($options,$take)
   if $s.record_phase=="recording" then push($options,$registry.item($s,"record.stop",false))
-  elif $s.record_phase=="waiting" then
+  elif contains(["waiting","checking"],$s.record_phase) then
     push($options,$registry.item($s,"record.retry",false))
-    push($options,$registry.item($s,"record.discard",false))
+    if $s.record_phase=="waiting" then push($options,$registry.item($s,"record.discard",false)) end
   else push($options,$registry.item($s,"record.start",false)) end
   if $registry.entry($s,"capture.cancel").enabled then push($options,$registry.item($s,"capture.cancel",false)) end
   for $mode in ["region","screen","window"]

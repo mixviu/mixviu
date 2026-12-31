@@ -83,7 +83,7 @@ fn render_video($a,$cancelled)
     run_argv_must(["mv","-nT","--",$preview,$a.preview])
     if exists($preview,{follow_symlinks:false}) then raise("FAILED","Recording preview already exists") end
     $path=publish_video($part,$a.videos,date_format($take.started_at,"%Y%m%d_%H%M%S"),$take.format)
-    return {rc:0,path:$path,preview:$a.preview,seconds:$probe.frames/30,bytes:stat($path).size,width:$plan.video.width,height:$plan.video.height,source_error:$probe.error}
+    return {rc:0,path:$path,preview:$a.preview,seconds:$probe.frames/30,bytes:stat($path).size,width:$plan.video.width,height:$plan.video.height,source_error:$probe.error ?? if $probe.complete then nil else "interrupted" end}
   catch $message,$error
     return {rc:10,error_code:$error.code,message:$message}
   finally
@@ -157,9 +157,11 @@ fn capture_image($a)
     if $a.op=="record-start" then
       capture_delay($r.delay)
       $take=$a.take;$take.own=$own;$take.started_at=time()
-      $record.receipt($take)
       $target=delete(delete($frame,"path"),"cursor")
-      send $a.comp "comp.record.start" body={request_id:$take.id,target:$target,path:$a.path,cursor:$r.cursor,fps:30,max_seconds:3600,max_bytes:20000000000} timeout=25
+      -- Kept before it is sent: the same request again finds a recording whose answer was lost.
+      $take.request={request_id:$take.id,target:$target,path:$a.path,cursor:$r.cursor,fps:30,max_seconds:3600,max_bytes:20000000000}
+      $record.receipt($take)
+      send $a.comp "comp.record.start" body=$take.request timeout=25
       if $rc!=0 then
         $out.refusal=$reply?.error
         if $rc<0 or $record.take_source($take)!=nil then $out.uncertain=true end

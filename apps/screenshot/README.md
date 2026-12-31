@@ -19,7 +19,9 @@ shows the reason and renders the usable frames.
 Unsaved takes from failed or cancelled encoding stay in Screenshot's private
 state. Use **Try again** or **Discard**. Closing during a recording stops it
 and waits for the video. After a crash, reopening Screenshot offers Stop for
-a known running take, or Try again and Discard for a finished take.
+a known running take, or Try again and Discard for a finished take. If the
+compositor did not answer, **Try again** asks it once more; a recording that
+runs then gets its Stop button back.
 
 ## Bus
 

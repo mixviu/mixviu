@@ -18,8 +18,8 @@ $state.build=$ctx.build
 $state.look.mode=$app_mode.load("screenshot")
 $state=$op.refresh($state)
 fn publish_model($s)
-  $current=$record.state_view($s)
-  if not deep_eq($s.record_published ?? {recording:false,started_at:nil},$current) and $s.connected then
+  $current=$record.untold($s)
+  if $current!=nil and $s.connected then
     try
       if publish($s.record_topic ?? "screenshot.recording",json_encode($current))==0 then $s.record_published=$current end
     catch $message eprint("Screenshot recording state: "..$message) end

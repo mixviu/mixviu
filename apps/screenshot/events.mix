@@ -25,9 +25,17 @@ fn recording_completed($s,$d)
         $s=$op.recover_recording($s,false)
       else $s=$op.forget_recording($s) end
       if $held!=nil then
-        viu_reply("send",$held,10,{error_code:$code,message:$message,hint:$op.record_hint($s,"screenshot.record.start",$code)})
+        if $s.record_phase=="recording" then viu_reply("send",$held,0,$states.info($s))
+        else viu_reply("send",$held,10,{error_code:$code,message:$message,hint:$op.record_hint($s,"screenshot.record.start",$code)}) end
       end
-      if $s.record_close then $s=$op.perform($s,{op:"quit"}) end
+      if $s.record_close then
+        if $s.record_phase=="recording" then return $op.record_stop($s) end
+        if $s.record_phase=="checking" then
+          $s.record_close=false;$s.status="The compositor does not answer, so a recording may still run. Close again to leave it."
+          return $op.raise_window($s)
+        end
+        $s=$op.perform($s,{op:"quit"})
+      end
     end
   elif $op_name=="record-stop" then
     if $ok then

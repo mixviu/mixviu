@@ -7,6 +7,13 @@ end
 fn receipt($take)
   write_atomic(path_join($take.dir,"recording.json"),json_encode($take),{mode:0o600,durability:"full"})
 end
+fn kept($take)
+  try return json_parse(read_file(path_join($take.dir,"recording.json")))
+  catch $message
+    eprint("Screenshot recording receipt: "..$message)
+    return $take
+  end
+end
 fn recover($raw,$comp)
   $found=[]
   for $name in ls($raw)
@@ -16,7 +23,7 @@ fn recover($raw,$comp)
       $meta=stat($dir,{follow_symlinks:false})
       if not $meta.is_dir or $meta.uid!=uid() then continue end
       $take=json_parse(read_file(path_join($dir,"recording.json")))
-      if $take.dir==$dir and directory($raw,$take.id)==$dir and $take.comp==$comp then push($found,$take) end
+      if $take.dir==$dir and directory($raw,$take.id)==$dir and $take.comp==$comp and contains(["webm","mp4"],$take.format) then push($found,$take) end
     catch $message
       eprint("Screenshot recording recovery: "..$message)
     end
@@ -61,6 +68,12 @@ fn timeline($probe,$name,$full)
   $height=max(2,2*floor($probe.height*$scale/2))
   return {version:1,duration_s:$probe.frames/30,video:{width:$width,height:$height,fps:30,segments:[{path:$name,from_slot:0,to_slot:$probe.frames,at_s:0,interrupted:not $probe.complete}]},
     encode:{qp:100,keyint_s:10,chunks:1,threads:4,speed:10,tile_cols:2,tile_rows:2,hold_identical:true}}
+end
+-- What the top bar has not been told yet, or nil. The first state is always told: a Screenshot that
+-- ended without a word may have left a Stop button there.
+fn untold($s)
+  $now=state_view($s)
+  return if deep_eq($s.record_published,$now) then nil else $now end
 end
 fn state_view($s)
   $active=$s.record_phase=="recording"

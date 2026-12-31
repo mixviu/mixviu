@@ -68,6 +68,7 @@ for $mode in ["screen","region","window"]
   $r=capture_image($a)
   check($r.rc==0 and $r.take.session=="owned","start "..$mode.." "..json_encode($r))
   $call=$stub.calls[len($stub.calls)-1]
+  check(deep_eq(json_parse(read_file($root.."/recording.json")).request,$call.args),"the receipt holds the request as it was sent")
   check($call.command=="comp.record.start" and $call.args.cursor and $call.args.max_seconds==3600 and $call.args.max_bytes==20000000000,"record request")
   $target=$call.args.target
   if $mode=="region" then check($target.region.width==641 and $target.output_generation==3,"interactive area")
@@ -99,8 +100,11 @@ $r=render_video($a,fn()=false)
 check(any($stub.heard,fn($m)=$m.topic=="screenshot.record.progress" and $m.body.id==$take.id and $m.body.frames==15 and $m.body.total==30),"progress reaches the app: "..json_encode($stub.heard))
 check($r.rc==0 and $r.seconds==1 and ends_with($r.path,"_2.webm") and stat($r.path).perm==0o600,"retry succeeds: "..json_encode($r))
 check(read_file($a.videos.."/"..$stamp..".webm")=="existing","target not replaced")
+check($r.source_error==nil,"a whole take has no reason")
 $a.take.format="mp4";$a.preview=$root.."/mp4.png"
+write_file($root.."/torn","yes")
 $r=render_video($a,fn()=false)
+check($r.source_error=="interrupted","a torn take says so")
 check($r.rc==0 and ends_with($r.path,".mp4"),"MP4: "..json_encode($r))
 print("PASS recording jobs and timeline")
 '
@@ -109,7 +113,7 @@ print("PASS recording jobs and timeline")
 $argv=args()
 $verb=$argv[1]
 $root=dirname(script_path())
-if $verb=="probe" then print(json_encode({width:641,height:481,fps:30,frames:30,complete:true}))
+if $verb=="probe" then print(json_encode({width:641,height:481,fps:30,frames:30,complete:not is_file($root.."/torn")}))
 elif $verb=="render" then
   if is_file($root.."/fail") then eprint("encoder failed");exit(1) end
   if is_file($root.."/slow") then write_file($root.."/encoding","yes");sleep(4) end
@@ -119,7 +123,7 @@ elif $verb=="frame" then write_new($argv[3],"png",0o600)
 else exit(1) end
 '
   write_new($tmp.."/av","#!"..which("mix").."\n"..$av,0o700)
-  $r=run_argv([which("mix"),$main,$tmp],{timeout:4,env:{PATH:$tmp..":"..env("PATH")}})
+  $r=run_argv([which("mix"),$main,$tmp],{timeout:15,env:{PATH:$tmp..":"..env("PATH")}})
   if not $r.ok then raise("TEST",$r.stderr) end
   print($r.stdout)
 
@@ -129,7 +133,9 @@ else exit(1) end
 end')
   $operations=replace_must($operations,before(after($operations,"fn raise_window($s)\n"),"\nfn surface("),'  return $s
 end')
-  $operations=replace_must($operations,'send $s.comp "comp.record.status" body=$args timeout=5','$rc=0;$reply={state:read_file(dirname($s.raw).."/comp-status"),session:"ours"}')
+  $operations=replace_must($operations,'send $s.comp "comp.record.status" body=$args timeout=5','$state_now=read_file(dirname($s.raw).."/comp-status");$rc=if $state_now=="silent" then -1 else 0 end;$reply={state:$state_now,session:"ours"}')
+  $operations=replace_must($operations,'send $s.comp "comp.record.start" body=$kept.request timeout=5','$owner=read_file(dirname($s.raw).."/comp-owner");write_file(dirname($s.raw).."/asked",json_encode($kept.request))
+      $rc=if $owner=="other" then 10 else 0 end;$reply=if $owner=="other" then {error:"record_busy"} else {session:$owner,recovery_path:"take.vfl"} end')
   $events=replace_must(read_file($dir.."/events.mix"),'require("operations.mix")','require('..json_encode($tmp.."/operations.mix")..')')
   for $module in ["state","core","storage","registry","model","journal","macros","recording"]
     $before='require("'..$module..'.mix")'
@@ -180,11 +186,87 @@ check($open.record_phase=="waiting" and is_dir($take.dir),"finished leftover is 
 $encoding=complete($stopping,{rc:0,terminal:{}})
 $finish=complete($encoding,{rc:0,path:$root.."/final.webm",preview:nil,seconds:2,bytes:42,width:640,height:480})
 check(not is_dir($take.dir) and $finish.close_after,"successful closed recording clears take")
-print("PASS Screenshot recording state, retry, close and recovery")
+
+-- A start whose answer was lost.
+fn comp($now,$owner="ours")
+  write_file($root.."/comp-status",$now);write_file($root.."/comp-owner",$owner)
+  if is_file($root.."/asked") then remove($root.."/asked") end
+end
+fn lost($close=false,$files=true)
+  $s=$states.initial("comp",$root.."/saved",$root.."/raw");$s.connected=true
+  $s=$op.record_start($s,{mode:"screen",cursor:false,delay:0},false)
+  $sent=$s.take;$sent.request={request_id:$sent.id}
+  $record.receipt($sent)
+  if $files then mkdir($sent.dir.."/take.vfl") end
+  if $close then $s=$op.request($s,{op:"quit"}) end
+  return complete($s,{rc:10,uncertain:true,error_code:"RECORD_START_FAILED",message:"no answer"})
+end
+fn enabled($s,$id) = $registry.entry($s,$id).enabled
+
+comp("recording")
+$s=lost()
+check($s.record_phase=="recording" and $s.take.session=="ours" and enabled($s,"record.stop"),"a lost answer: Stop is there")
+check(json_parse(read_file($root.."/asked")).request_id==$s.take.id,"it asks with the request it had sent")
+$again=$op.recover_recording($states.initial("comp",$root.."/saved",$root.."/raw"),true)
+check($again.take.id==$s.take.id and $record.kept($s.take).session=="ours","the receipt has the session now")
+$record.cleanup($root.."/raw",$s.take)
+$s=lost(true)
+check($s.job=="record-stop" and $s.record_close,"closing meanwhile stops it first")
+$record.cleanup($root.."/raw",$s.take)
+
+comp("recording","other")
+$s=lost()
+check($s.record_phase=="waiting" and enabled($s,"record.discard"),"somebody else records: this take is over")
+$s.connected=true
+$s=$op.execute($s,"record.format.mp4",nil,false).state
+$s=$op.execute($s,"record.full",nil,false).state
+check($s.take.format=="mp4" and $s.take.full,"another format or size counts for Try again")
+$record.cleanup($root.."/raw",$s.take)
+$s=lost(false,false)
+check($s.record_phase=="idle" and $s.take==nil,"somebody else records and nothing of ours: idle")
+comp("recording","ours-before")
+$s=lost()
+check($s.record_phase=="waiting" and $s.take.session=="ours-before","ours is over and another one runs")
+$record.cleanup($root.."/raw",$s.take)
+
+comp("idle")
+$s=lost()
+check($s.record_phase=="waiting" and not is_file($root.."/asked"),"nothing runs: it starts nothing")
+$record.cleanup($root.."/raw",$s.take)
+
+comp("silent")
+$s=lost()
+check($s.record_phase=="checking" and enabled($s,"record.retry") and not enabled($s,"record.discard"),"no answer: Try again")
+check(contains($op.record_hint($s,"screenshot.record.start","FAILED"),"record.retry"),"and the hint says so")
+$s=$op.execute($s,"record.retry",nil,false).state
+check($s.record_phase=="checking","still no answer")
+comp("recording")
+check($op.execute($s,"record.retry",nil,false).state.record_phase=="recording","Try again finds it")
+check($op.record_event($s,{session:"ours",state:"recording"}).record_phase=="recording","so does any word from the compositor")
+$closing=$op.request($s,{op:"quit"})
+check($closing.job=="record-stop" and $closing.record_close,"and closing stops it")
+comp("silent")
+check($op.request($s,{op:"quit"}).close_after,"a compositor that is gone does not hold the window")
+$record.cleanup($root.."/raw",$s.take)
+$s=lost(true)
+check($s.record_phase=="checking" and not $s.quitting and not $s.record_close and contains($s.status,"Close again"),"closing meanwhile tells first")
+comp("idle")
+$s=$op.execute($s,"record.retry",nil,false).state
+check($s.record_phase=="waiting" and enabled($s,"record.discard"),"an answer ends the check")
+
+$text=replace_must(read_file($s.take.dir.."/recording.json"),"\"webm\"","\"../x\"")
+write_file($s.take.dir.."/recording.json",$text)
+check(len($record.recover($root.."/raw","comp"))==0,"a format that is no format is not taken into a path")
+
+$bar=$states.initial("comp",$root.."/saved",$root.."/raw")
+check(deep_eq($record.untold($bar),{recording:false,started_at:nil}),"a new Screenshot tells its first state")
+$bar.record_published=$record.untold($bar)
+check($record.untold($bar)==nil,"once")
+print("PASS Screenshot recording state, retry, close, recovery and lost answers")
 '
   $case=$tmp.."/state-case.mix"
   write_new($case,$state_case,0o600)
-  $r=run_argv([which("mix"),$case,$tmp,$dir],{timeout:3})
+  $r=run_argv([which("mix"),$case,$tmp,$dir],{timeout:15})
   if not $r.ok then raise("TEST",$r.stderr) end
   print($r.stdout)
 finally
