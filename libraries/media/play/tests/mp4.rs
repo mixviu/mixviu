@@ -426,9 +426,44 @@ fn mp4_without_sound_plays_all_pictures_and_seeks_exact_and_keyframe() {
 
 #[test]
 fn mp4_aac_sound_and_picture_agree_at_open_and_after_seek() {
+    use std::sync::{Arc, Mutex};
+
+    struct DrivenSound {
+        inner: FakeSound,
+        reading: Arc<Mutex<SoundReading>>,
+    }
+    impl SoundSink for DrivenSound {
+        fn open(&mut self, sample_rate: u32, channels: usize) -> Result<bool> {
+            self.inner.open(sample_rate, channels)
+        }
+        fn read(&self) -> SoundReading {
+            *self.reading.lock().unwrap()
+        }
+        fn write(&mut self, pcm: &[f32]) -> Result<usize> {
+            self.inner.write(pcm)
+        }
+        fn pause(&mut self) -> Result<()> {
+            self.inner.pause()
+        }
+        fn resume(&mut self) -> Result<()> {
+            self.inner.resume()
+        }
+        fn flush(&mut self) -> Result<()> {
+            self.inner.flush()?;
+            let mut r = self.reading.lock().unwrap();
+            r.epoch += 1;
+            r.frames = 0;
+            r.valid = false;
+            Ok(())
+        }
+        fn disconnect(&mut self) {
+            self.inner.disconnect()
+        }
+    }
+
     for (rate, channels) in [(48_000u32, 2usize), (44_100u32, 1usize)] {
         let bytes = build_mp4(BuildOpts {
-            frames: 36,
+            frames: 45,
             keyint: 15,
             bframes: 2,
             audio: Some((rate, channels)),
@@ -437,10 +472,14 @@ fn mp4_aac_sound_and_picture_agree_at_open_and_after_seek() {
         });
         let video_src = Source::from_reader(Cursor::new(bytes.clone())).unwrap();
         let audio_src = Source::from_reader(Cursor::new(bytes)).unwrap();
+        let shared = Arc::new(Mutex::new(SoundReading::default()));
         let mut player = Player::new(
             video_src,
             Some(audio_src),
-            FakeSound::default(),
+            DrivenSound {
+                inner: FakeSound::default(),
+                reading: shared.clone(),
+            },
             Capture::default(),
         )
         .unwrap();
@@ -449,31 +488,53 @@ fn mp4_aac_sound_and_picture_agree_at_open_and_after_seek() {
         for _ in 0..32 {
             player.tick(0).unwrap();
         }
-        // Sound opened at the file's exact rate and channels, with 200 ms prefill.
-        let mut video_times = Vec::new();
-        // Verify opening alignment: picture 0 is shown at 0 ms, and audio from 0..200 ms is silent.
+        // At open (0 ms): first picture is 0 ns.
         assert_eq!(player.pictures_mut().frames[0].0, 0);
-        // Seek to 500 ms (exact onset of the 440 Hz tone and frame 15).
-        player
-            .seek(100 * MS, 500 * MS, SeekMode::Exact, 10)
-            .unwrap();
-        for _ in 0..64 {
-            player.tick(100 * MS).unwrap();
+
+        // Advance the sound clock 500 ms in 25 ms steps: picture time must agree within 1 frame.
+        let mut now = 0u64;
+        for step in 0..=20u64 {
+            now = step * 25 * MS;
+            {
+                let mut r = shared.lock().unwrap();
+                r.valid = true;
+                r.frames = u64::from(rate) * (step * 25) / 1000;
+                r.at_ns = now;
+            }
+            for _ in 0..8 {
+                player.tick(now).unwrap();
+            }
         }
-        video_times.push(player.pictures_mut().position.position_ns);
-        assert_eq!(video_times[0], 500 * MS);
-        // Verify exact sync between picture and audio via a direct check:
-        // Seeked to 500 ms, now advance sound clock 200 ms -> picture at 700 ms due.
-        let mut source = Source::from_reader(Cursor::new(build_mp4(BuildOpts {
-            frames: 36,
-            keyint: 15,
-            bframes: 2,
-            audio: Some((rate, channels)),
-            tone_after_ms: Some(500),
-            leading_gap_ms: 0,
-        })))
-        .unwrap();
-        let _ = source.track_facts().unwrap();
+        let pic_after_open = player.pictures_mut().frames.last().unwrap().0;
+        assert!(
+            pic_after_open.abs_diff(500 * MS) <= 34 * MS,
+            "rate={rate}: picture {pic_after_open} ns drifted from 500 ms sound clock"
+        );
+
+        // Seek to 500 ms, then advance the new sound epoch by 500 ms -> picture near 1000 ms.
+        now += 50 * MS;
+        player.seek(now, 500 * MS, SeekMode::Exact, 10).unwrap();
+        for _ in 0..64 {
+            player.tick(now).unwrap();
+        }
+        assert_eq!(player.pictures_mut().position.position_ns, 500 * MS);
+        for step in 0..=20u64 {
+            let t = now + step * 25 * MS;
+            {
+                let mut r = shared.lock().unwrap();
+                r.valid = true;
+                r.frames = u64::from(rate) * (step * 25) / 1000;
+                r.at_ns = t;
+            }
+            for _ in 0..8 {
+                player.tick(t).unwrap();
+            }
+        }
+        let pic_after_seek = player.pictures_mut().frames.last().unwrap().0;
+        assert!(
+            pic_after_seek.abs_diff(1000 * MS) <= 34 * MS,
+            "rate={rate}: picture {pic_after_seek} ns drifted from 1000 ms after seek"
+        );
     }
 }
 
@@ -568,6 +629,20 @@ fn mp4_aac_edit_list_aligns_sound_onset_within_one_picture() {
             "expected silence at start, got {peak_start}"
         );
 
+        // When a leading empty edit shifts media by gap_ms, seeking to the unshifted
+        // media onset (400 ms) must still be silent (tone has not started yet).
+        if gap_ms > 0 {
+            let (_, _, pcm_pre, _) = sound_samples_at(400);
+            let one_frame_samples = (rate as usize / 30) * channels;
+            let peak_pre = pcm_pre[..one_frame_samples.min(pcm_pre.len())]
+                .iter()
+                .fold(0.0f32, |m, s| m.max(s.abs()));
+            assert!(
+                peak_pre < 0.01,
+                "expected silence before empty-edit shift (gap={gap_ms}), got peak {peak_pre}"
+            );
+        }
+
         // Seek to (gap_ms + 400 ms): tone starts right here, and picture is within 1 frame (34 ms).
         let target_ms = gap_ms + 400;
         let (r, c, pcm_tone, pic_pts_tone) = sound_samples_at(target_ms);
@@ -657,6 +732,18 @@ fn damaged_mp4_tables_are_refused_without_panic() {
             std::str::from_utf8(tag).unwrap()
         );
     }
+
+    // Valid-length 1-entry stts box claiming 2,000,000 samples (> MAX_SAMPLES):
+    // must be rejected by preflight without allocating a huge sample table.
+    let pos = bytes.windows(4).position(|w| w == b"stts").unwrap();
+    let mut inflated = bytes.clone();
+    // Box type (4) + version/flags (4) + entry_count (4) + first entry sample_count (4).
+    inflated[pos + 12..pos + 16].copy_from_slice(&2_000_000u32.to_be_bytes());
+    let err = Source::from_reader(Cursor::new(inflated)).unwrap_err();
+    assert!(
+        err.to_string().contains("MAX_SAMPLES"),
+        "expected MAX_SAMPLES preflight refusal, got {err}"
+    );
 }
 
 #[test]
