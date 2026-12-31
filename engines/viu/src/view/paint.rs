@@ -565,7 +565,14 @@ pub(crate) fn paint(
                     };
                     let colour = panel_colour(&scene.panel, role).unwrap_or(ink);
                     viu::view::label::paint_at(
-                        ui, &painter, &scene.text, &node, item, rect, styles, colour,
+                        ui,
+                        &painter,
+                        &scene.text,
+                        &node,
+                        item,
+                        rect,
+                        styles,
+                        colour,
                     );
                 }
                 "button" => {
@@ -1055,7 +1062,8 @@ fn paint_image(
             (cache, texture.id(), None)
         }
         crate::images::Asset::Svg(svg) => {
-            let (pw, ph, logical_size) = viu::picture::svg_size(rect.size(), ppp, svg.catalogue.is_some());
+            let (pw, ph, logical_size) =
+                viu::picture::svg_size(rect.size(), ppp, svg.catalogue.is_some());
             let cache = (svg.id, pw, ph, logical_size.to_bits());
             let texture = match scene.textures.get(&cache) {
                 Some(texture) => texture.id(),

@@ -542,10 +542,15 @@ impl<'a> Builder<'a> {
                 let style = self.text_style(flag(node, "mono"));
                 let size =
                     fit_range(node, style).map_or_else(|| style.node_size(node), |(_, max)| max);
-                crate::view::label::line_height(node)
-                    .unwrap_or_else(|| style.line(size))
+                crate::view::label::line_height(node).unwrap_or_else(|| style.line(size))
             }
-            "image" => crate::picture::extent(node, Some(toolkit::chrome::Chrome::of(self.measure.0).style.icon_small as f32)).y,
+            "image" => {
+                crate::picture::extent(
+                    node,
+                    Some(toolkit::chrome::Chrome::of(self.measure.0).style.icon_small as f32),
+                )
+                .y
+            }
             "row" => {
                 children(node)
                     .filter_map(|id| self.intrinsic_height(nodes, id, depth + 1))

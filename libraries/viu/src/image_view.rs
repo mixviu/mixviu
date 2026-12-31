@@ -1328,7 +1328,8 @@ mod retained_tests {
     fn missing_scene_handle_reports_failure_without_loading_a_path() {
         let mut images = Images::scene();
         let ctx = egui::Context::default();
-        let value = serde_json::json!({"phase":"ready","handle":"raster:missing","scene_size":[32,24]});
+        let value =
+            serde_json::json!({"phase":"ready","handle":"raster:missing","scene_size":[32,24]});
         let output = ctx.run_ui(Default::default(), |ui| {
             images.draw(ui, "missing", &value);
         });

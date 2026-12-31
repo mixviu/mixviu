@@ -27,7 +27,9 @@ pub enum LineMode {
 impl LineMode {
     pub fn of(node: &scene::Node) -> Option<Self> {
         if super::flag(node, "wrap") {
-            Some(Self::Wrap(super::number(node, "max_lines").unwrap_or(3.) as usize))
+            Some(Self::Wrap(
+                super::number(node, "max_lines").unwrap_or(3.) as usize
+            ))
         } else {
             super::flag(node, "elide").then_some(Self::Elide)
         }
@@ -194,6 +196,11 @@ pub(crate) fn shape(ctx: &Context, job: egui::text::LayoutJob) -> Arc<Galley> {
     ctx.fonts_mut(|fonts| fonts.layout_job(job))
 }
 
-pub(crate) fn plain(text: &str, font: FontId, colour: Color32, width: f32) -> egui::text::LayoutJob {
+pub(crate) fn plain(
+    text: &str,
+    font: FontId,
+    colour: Color32,
+    width: f32,
+) -> egui::text::LayoutJob {
     egui::text::LayoutJob::simple(text.into(), font, colour, width)
 }

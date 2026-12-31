@@ -17,9 +17,18 @@ pub fn extent(node: &Node, square: Option<f32>) -> Vec2 {
     let raster = source.starts_with("raster:");
     let icon = source.starts_with("icon:");
     let width = w.unwrap_or_else(|| {
-        if raster { 320. } else if icon { h.unwrap_or(24.) } else { 200. }
+        if raster {
+            320.
+        } else if icon {
+            h.unwrap_or(24.)
+        } else {
+            200.
+        }
     });
-    vec2(bounded(width), bounded(h.unwrap_or(if raster { 180. } else { width })))
+    vec2(
+        bounded(width),
+        bounded(h.unwrap_or(if raster { 180. } else { width })),
+    )
 }
 
 /// Invalid layout geometry must never turn into an unbounded SVG request.
@@ -46,7 +55,9 @@ pub fn svg_size(size: Vec2, ppp: f32, catalogue: bool) -> (u32, u32, f32) {
 /// An absent tint preserves the original artwork. The same image widget
 /// can allocate inline or paint directly in an existing layout box.
 pub fn image(source: Image<'_>, size: Vec2, tint: Option<Color32>) -> Image<'_> {
-    source.fit_to_exact_size(size).tint(tint.unwrap_or(Color32::WHITE))
+    source
+        .fit_to_exact_size(size)
+        .tint(tint.unwrap_or(Color32::WHITE))
 }
 
 pub fn paint_at(ui: &mut Ui, clip: Rect, rect: Rect, texture: TextureId, tint: Option<Color32>) {

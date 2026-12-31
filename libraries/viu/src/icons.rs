@@ -90,7 +90,12 @@ impl PreparedIcon {
         self.image_sized(ctx, colour, Vec2::splat(self.size))
     }
 
-    pub(crate) fn image_sized(&self, ctx: &egui::Context, colour: Color32, size: Vec2) -> Image<'static> {
+    pub(crate) fn image_sized(
+        &self,
+        ctx: &egui::Context,
+        colour: Color32,
+        size: Vec2,
+    ) -> Image<'static> {
         let image = Image::new(self.source.clone());
         let tint = if let Some(mask) = self.mask {
             if let Some(uri) = image.uri() {

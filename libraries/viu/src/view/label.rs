@@ -2,7 +2,10 @@
 //! Scene labels. Inline placement delegates wrapping and selection to egui.
 //! Placed labels use the solver’s line boxes and bounded word wrapping.
 use super::*;
-use crate::flex::{self, Placed, TextStyle, TextStyles, flag, text::{LineMode, Text, plain, shape}};
+use crate::flex::{
+    self, Placed, TextStyle, TextStyles, flag,
+    text::{LineMode, Text, plain, shape},
+};
 use egui::{Align, Align2, FontId, Painter, Rect, Ui, pos2};
 use std::sync::Arc;
 
@@ -26,7 +29,12 @@ impl<'a> Label<'a> {
             "right" => Align::Max,
             _ => Align::Min,
         };
-        Self { node, size, mode: LineMode::of(node), align }
+        Self {
+            node,
+            size,
+            mode: LineMode::of(node),
+            align,
+        }
     }
 
     fn inline(ui: &Ui, node: &'a Node) -> Self {
@@ -44,9 +52,17 @@ impl<'a> Label<'a> {
         let node = self.node;
         let bold = flag(node, "bold");
         let mono = flag(node, "mono");
-        let mut job = if ["spans", "font", "mono_font"].iter().any(|key| node.ports.contains_key(*key)) {
+        let mut job = if ["spans", "font", "mono_font"]
+            .iter()
+            .any(|key| node.ports.contains_key(*key))
+        {
             crate::spans::job(
-                ui, runs, self.size, mono, bold, ink,
+                ui,
+                runs,
+                self.size,
+                mono,
+                bold,
+                ink,
                 (
                     node.ports.get("font").and_then(Value::as_str),
                     num(node, "weight").unwrap_or(if bold { 700. } else { 400. }),
@@ -55,7 +71,12 @@ impl<'a> Label<'a> {
             )
         } else {
             let font = toolkit::fonts::bound(ui.ctx(), flex::font(self.size, mono, bold));
-            plain(runs[0]["text"].as_str().unwrap_or_default(), font, ink, f32::INFINITY)
+            plain(
+                runs[0]["text"].as_str().unwrap_or_default(),
+                font,
+                ink,
+                f32::INFINITY,
+            )
         };
         for section in &mut job.sections {
             if !matches!(probe, Probe::Baseline) {
@@ -92,17 +113,27 @@ impl<'a> Label<'a> {
                     ui.add(label);
                 }
             }
-            Target::Placed { painter, cache, item, rect, style } => {
+            Target::Placed {
+                painter,
+                cache,
+                item,
+                rect,
+                style,
+            } => {
                 let value = text(self.node, "text");
-                let value = if item.fitted_size.is_some() { flex::first_line(value) } else { value };
+                let value = if item.fitted_size.is_some() {
+                    flex::first_line(value)
+                } else {
+                    value
+                };
                 let font = flex::font(self.size, flag(self.node, "mono"), flag(self.node, "bold"));
                 let width = rect.width();
                 let lines = self.mode.map(|mode| {
                     cache.lines(&item.key, value, &font, width, mode, || match mode {
                         LineMode::Elide => vec![elide_end(ui, value, &font, width)],
-                        LineMode::Wrap(limit) => flex::wrap_text(value, width, limit, &|s| {
-                            line_width(ui, s, &font)
-                        }),
+                        LineMode::Wrap(limit) => {
+                            flex::wrap_text(value, width, limit, &|s| line_width(ui, s, &font))
+                        }
                     })
                 });
                 let x = match self.align {
@@ -112,11 +143,24 @@ impl<'a> Label<'a> {
                 };
                 let height = line_height(self.node).unwrap_or_else(|| style.line(self.size));
                 let draw = |i: usize, line: &str| {
-                    let y = if wrap { rect.top() + (i as f32 + 0.5) * height } else { rect.center().y };
-                    cache.draw(painter, pos2(x, y), Align2([self.align, Align::Center]), line, font.clone(), ink);
+                    let y = if wrap {
+                        rect.top() + (i as f32 + 0.5) * height
+                    } else {
+                        rect.center().y
+                    };
+                    cache.draw(
+                        painter,
+                        pos2(x, y),
+                        Align2([self.align, Align::Center]),
+                        line,
+                        font.clone(),
+                        ink,
+                    );
                 };
                 if let Some(lines) = lines {
-                    for (i, line) in lines.iter().enumerate() { draw(i, line); }
+                    for (i, line) in lines.iter().enumerate() {
+                        draw(i, line);
+                    }
                 } else {
                     draw(0, value);
                 }
@@ -126,8 +170,17 @@ impl<'a> Label<'a> {
 }
 
 enum Target<'a> {
-    Inline { galley: Arc<egui::Galley>, width: f32 },
-    Placed { painter: &'a Painter, rect: Rect, cache: &'a Text, item: &'a Placed, style: TextStyle },
+    Inline {
+        galley: Arc<egui::Galley>,
+        width: f32,
+    },
+    Placed {
+        painter: &'a Painter,
+        rect: Rect,
+        cache: &'a Text,
+        item: &'a Placed,
+        style: TextStyle,
+    },
 }
 
 pub(crate) fn line_height(node: &Node) -> Option<f32> {
@@ -135,18 +188,38 @@ pub(crate) fn line_height(node: &Node) -> Option<f32> {
 }
 
 pub(super) fn inline(
-    ui: &mut Ui, node: &Node, id: String, palette: u64,
-    numbers: &mut crate::numbers::Numbers, painted: &mut PaintedGalleys,
+    ui: &mut Ui,
+    node: &Node,
+    id: String,
+    palette: u64,
+    numbers: &mut crate::numbers::Numbers,
+    painted: &mut PaintedGalleys,
 ) {
     let label = Label::inline(ui, node);
     let ink = node_colour(ui.ctx(), node).unwrap_or_else(|| {
-        if flag(node, "bold") { ui.visuals().strong_text_color() } else { ui.visuals().text_color() }
+        if flag(node, "bold") {
+            ui.visuals().strong_text_color()
+        } else {
+            ui.visuals().text_color()
+        }
     });
     let number = rendered_number(ui, node, numbers);
-    let width = num(node, "max_width").unwrap_or(ui.available_width()).min(ui.available_width()).max(0.);
+    let width = num(node, "max_width")
+        .unwrap_or(ui.available_width())
+        .min(ui.available_width())
+        .max(0.);
     let key = natural_size_key(node).with((
-        "paint", if label.mode.is_some() { width.to_bits() } else { 0 },
-        palette, ui.pixels_per_point().to_bits(), font_state_key(ui), ink.to_array(), number.as_deref(),
+        "paint",
+        if label.mode.is_some() {
+            width.to_bits()
+        } else {
+            0
+        },
+        palette,
+        ui.pixels_per_point().to_bits(),
+        font_state_key(ui),
+        ink.to_array(),
+        number.as_deref(),
     ));
     let galley = painted.get(&id, key).unwrap_or_else(|| {
         record_measurement_work();
@@ -161,19 +234,46 @@ pub(super) fn inline(
 
 #[allow(clippy::too_many_arguments)]
 pub fn paint_at(
-    ui: &mut Ui, painter: &Painter, cache: &Text, node: &Node,
-    item: &Placed, rect: Rect, styles: TextStyles, ink: Color32,
+    ui: &mut Ui,
+    painter: &Painter,
+    cache: &Text,
+    node: &Node,
+    item: &Placed,
+    rect: Rect,
+    styles: TextStyles,
+    ink: Color32,
 ) {
-    if item.fitted_size == Some(0.) { return; }
-    let style = if flag(node, "mono") { styles.mono } else { styles.ui };
+    if item.fitted_size == Some(0.) {
+        return;
+    }
+    let style = if flag(node, "mono") {
+        styles.mono
+    } else {
+        styles.ui
+    };
     let size = item.fitted_size.unwrap_or_else(|| style.node_size(node));
     let clipped = item.fitted_size.map(|_| painter.with_clip_rect(rect));
     let painter = clipped.as_ref().unwrap_or(painter);
-    Label::new(node, size).paint(ui, ink, Target::Placed { painter, rect, cache, item, style });
+    Label::new(node, size).paint(
+        ui,
+        ink,
+        Target::Placed {
+            painter,
+            rect,
+            cache,
+            item,
+            style,
+        },
+    );
 }
 
 fn line_width(ui: &Ui, value: &str, font: &FontId) -> f32 {
-    shape(ui.ctx(), plain(value, font.clone(), Color32::WHITE, f32::INFINITY)).size().x
+    shape(
+        ui.ctx(),
+        plain(value, font.clone(), Color32::WHITE, f32::INFINITY),
+    )
+    .size()
+    .x
 }
 
 pub(super) fn rendered_number(
@@ -197,7 +297,11 @@ pub(super) fn rendered_number(
     })
 }
 
-pub(super) fn text_baseline(ui: &egui::Ui, node: &Node, numbers: &mut crate::numbers::Numbers) -> f32 {
+pub(super) fn text_baseline(
+    ui: &egui::Ui,
+    node: &Node,
+    numbers: &mut crate::numbers::Numbers,
+) -> f32 {
     let number = rendered_number(ui, node, numbers);
     let cache = natural_size_key(node).with((
         "baseline",
@@ -275,7 +379,6 @@ pub fn elide_end(ui: &Ui, text: &str, font: &FontId, width: f32) -> String {
     }
 }
 
-
 pub(super) fn widths(ui: &Ui, node: &Node, number: Option<&str>) -> (f32, f32) {
     let galley = Label::inline(ui, node).measure(ui, number, Probe::Width);
     let natural = galley.size().x;
@@ -286,14 +389,14 @@ pub(super) fn widths(ui: &Ui, node: &Node, number: Option<&str>) -> (f32, f32) {
         for glyph in &row.glyphs {
             seen += 1;
             if seen > 4096 {
-        minimum = natural;
-        break 'rows;
+                minimum = natural;
+                break 'rows;
             }
             if glyph.chr.is_whitespace() {
-        start = None;
+                start = None;
             } else {
-        let begin = *start.get_or_insert(glyph.pos.x);
-        minimum = minimum.max(glyph.max_x() - begin);
+                let begin = *start.get_or_insert(glyph.pos.x);
+                minimum = minimum.max(glyph.max_x() - begin);
             }
         }
         start = None;
@@ -326,18 +429,37 @@ label: {widget: text, text: "fallback", size: 14, font: "Noto Sans", spans: [{te
                 ..Default::default()
             });
             crate::appearance::install_theme(&ctx, &theme).unwrap();
-            crate::fonts::install_with_font_directory(&ctx, 400, 600,
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../share/fonts").as_path());
-            let mut draw = || ctx.run_ui(Default::default(), |ui| { view.show(ui); });
+            crate::fonts::install_with_font_directory(
+                &ctx,
+                400,
+                600,
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../share/fonts")
+                    .as_path(),
+            );
+            let mut draw = || {
+                ctx.run_ui(Default::default(), |ui| {
+                    view.show(ui);
+                })
+            };
             draw().drop_without_applying_deltas();
             let output = draw();
             let tree = output.platform_output.accesskit_update.as_ref().unwrap();
-            assert!(tree.nodes.iter().any(|(_, n)| n.label() == Some("Καλή μέρα")
-                && n.role() == egui::accesskit::Role::Button));
-            assert!(output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t)
+            assert!(
+                tree.nodes
+                    .iter()
+                    .any(|(_, n)| n.label() == Some("Καλή μέρα")
+                        && n.role() == egui::accesskit::Role::Button)
+            );
+            assert!(
+                output
+                    .shapes
+                    .iter()
+                    .any(|s| matches!(&s.shape, egui::Shape::Text(t)
                 if t.galley.job.text == "Καλή μέρα" && t.galley.job.sections.iter().all(|s|
                     s.format.font_id == FontId::new(14. * text_scale as f32,
-                        toolkit::fonts::optional::family("Noto Sans", 400.))))));
+                        toolkit::fonts::optional::family("Noto Sans", 400.)))))
+            );
             output.drop_without_applying_deltas();
         }
     }

@@ -3,11 +3,11 @@
 //! leaves and legacy text/field/toggle use the shared widget dispatch.
 pub mod label;
 mod preparation;
-use label::{rendered_number, text_baseline};
 use crate::templates::{PreparedLists, children, rows, text};
 use crate::widgets::{Intent, Widget, Widgets};
 use egui::emath::GuiRounding;
 use egui::{Color32, Sense, Vec2};
+use label::{rendered_number, text_baseline};
 use scene::{Node, ResolvedScene};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
