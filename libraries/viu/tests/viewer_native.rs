@@ -872,8 +872,13 @@ mod provider_video {
             |w| w.state()["media"]["phase"] == "ready",
         );
 
-        let (rc, body) =
-            call_and_wait(&ctx, id, &mut win, "viu.ui.click", json!({"id": "film.mute"}));
+        let (rc, body) = call_and_wait(
+            &ctx,
+            id,
+            &mut win,
+            "viu.ui.click",
+            json!({"id": "film.mute"}),
+        );
         assert_eq!(rc, 0, "{body}");
         assert_eq!(win.state()["media"]["muted"], true);
 
