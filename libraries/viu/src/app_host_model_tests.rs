@@ -579,6 +579,7 @@ end
 /// some are left, the behaviour hears every one in order, and then all rests.
 #[test]
 fn a_long_queue_is_taken_frame_by_frame_and_then_rests() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
     let mut host = create(
         review_bundle(
             r#"
@@ -593,7 +594,7 @@ end
         Arc::new(|| {}),
     );
     let ctx = egui::Context::default();
-    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let asked = Arc::new(AtomicUsize::new(0));
     let count = asked.clone();
     ctx.set_request_repaint_callback(move |_| {
         count.fetch_add(1, Ordering::SeqCst);
