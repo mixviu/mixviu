@@ -63,8 +63,9 @@ end
 fn open_failed($s,$document)
   if $s.launch_focus==$document then
     $s.launch_focus=nil
-    -- The tab in front now stays there while the other ones come back.
-    if len($s.tabs)>0 then $s=select_tab($s,$s.active) end
+    -- After a request the tab in front stays there while the others come back.
+    -- For the saved front tab restore_active still knows its place.
+    if len($s.tabs)>0 and has_key($s.asked ?? {},$document) then $s=select_tab($s,$s.active) end
   end
   if $s.restore_selection!=nil then $s.restore_selection=delete($s.restore_selection,$document) end
   return $s

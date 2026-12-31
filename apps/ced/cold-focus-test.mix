@@ -192,6 +192,18 @@ try
     $front=if $end=="arrives" then $slow else $first end
     if $held.current($s).document!=$front or $s.launch_focus!=nil then raise("FOCUS",$end..": the wrong tab is in front at the end") end
   end
+  -- Nobody asks for anything and the saved front tab's file is gone, when other
+  -- tabs are there already: its neighbour comes to the front, not the first one.
+  $s=merge($session.restore_session(empty_state(),{value:$saved}),{locations:{}})
+  $waiting=$s.queue;$gone=$s.launch_focus
+  for $i=0 to len($waiting)-1
+    $key=$waiting[$i].payload.document
+    if $key!=$gone then $s=$held.opened_tab($s,{document:$key,path:$waiting[$i].payload.args.path}) end
+    $s.restore=delete($s.restore,$key)
+    if $key==$gone then $s=$held.open_failed($s,$gone) end
+    $s=$held.finish_restore($s)
+  end
+  assert_tab($s,$waiting[$saved.active+1].payload.document,$saved.active,"The neighbour of a saved front tab that is gone must be in front")
   -- A request before the session is read, and nothing to bring back.
   $s=merge(empty_state(),{locations:{}})
   $s=$held.operation($s,"new",{})
