@@ -215,17 +215,22 @@ refresh()
 check(len($ages) == 1, "a refresh sets no second timer")
 check(deep_eq(map(slice($calls, $before, len($calls)), fn($c) = $c.command), ["shell.panel.state", "shell.toast.show"]), "the age costs no Bus call")
 $state.queued = true
+$sequence = $state.sequence
 age_ended($at - 5)
-check($state.age_at == $at, "a replaced timer does nothing")
+check($state.age_at == $at and $state.sequence == $sequence, "a replaced timer does nothing")
 $now = $made + 86400
 age_ended($at)
-check($state.age_at == nil, "the timer is spent")
+check($state.age_at == nil and $state.sequence == $sequence + 1, "the timer is spent and asks for a refresh")
 refresh()
 check($calls[len($calls)-1].command == "shell.toast.hide" and not $state.visible and $state.age_at == nil, "the card leaves the toast")
 check(len(answers()) == $answered and len(filter($calls, fn($c) = $c.command == "notify.dismiss" and $c.body.id == 50)) == 0, "it stays open in notifyd")
 $state.age_at = $now + 5000
 watch_age([merge($news, {created_at: "2026-12-30T11:00:00+10:00"})], $now)
-check($state.age_at == $now + 3600, "a nearer end replaces the timer")
+check($state.age_at == $now + 3600 and len($ages) == 2 and $ages[1].delay == 3600, "a nearer end replaces the timer")
+-- The clock ran on and the timer did not, as after a suspend.
+$now = $now + 7200
+watch_age([$news, merge($news, {created_at: "2026-12-30T15:00:00+10:00"})], $now)
+check(len($ages) == 3 and $ages[2].at == $made + 5 * 3600 + 86400 and $state.age_at == $ages[2].at, "an overdue timer holds back no new one")
 -- A click on the card itself opens the panel, which then gets this card first.
 $reply_rc = 0
 $panel = {visible: false, page: "scene-notes"}
