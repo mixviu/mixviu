@@ -20,6 +20,7 @@ end
 -- and the reply names none. After 15 seconds no
 -- further one is begun, so that a caller can bound its wait. asks_unchecked says
 -- that the windows could not be listed again: a requester may still be covered.
+-- This match relies on the app window being Wayland, since X11 clients can name any X11 window as their parent.
 fn perform($app_id,$pid,$call,$available=true,$asks=nil)
   -- Launch can precede compositor registration. Do not turn that into a notice.
   if not $available then return unavailable() end
@@ -40,7 +41,7 @@ fn perform($app_id,$pid,$call,$available=true,$asks=nil)
     $focused=value($answer.body)
     if $answer.rc!=0 or type($focused)!="map" or $focused.focused!=true then return failure(raw_body($answer.body)) end
     $body={shown:true,target:$focused}
-    if $asks!=nil then
+    if $asks!=nil and type($target.id)=="number" then
       -- It may have opened, or been replaced, since the first list.
       $answer=$call("comp.windows.list",{})
       $list=if $answer.rc==0 then value($answer.body) else nil end
