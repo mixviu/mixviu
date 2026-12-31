@@ -1052,7 +1052,9 @@ fn pane_headers_align_painted_titles_buttons_icons_and_rows() {
                                 assert!(icons.contains(&icon), "{label} {icon:?} in {icons:?}");
                                 let label = text(label);
                                 assert!((label.center().y - centre).abs() <= 0.5);
-                                x = label.right() + gap;
+                                // Font advances are fractional. Compare the next icon
+                                // with the pixel edge of the preceding label.
+                                x = label.right().round() + gap;
                             }
                             continue;
                         }
