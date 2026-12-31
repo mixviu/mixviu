@@ -927,6 +927,38 @@ mod provider_video {
     }
 
     #[test]
+    fn a_list_counts_from_the_file_being_opened() {
+        let _guard = lock();
+        let dir = tempfile::tempdir().unwrap();
+        let clip = json!({"mode": "normal", "width": 64, "height": 48, "duration_ms": 60000});
+        let paths: Vec<_> = ["1.webm", "2.webm", "3.webm"]
+            .iter()
+            .map(|name| write_stub_clip(dir.path(), name, clip.clone()))
+            .collect();
+        let (ctx, id, mut win) = open_real_viewer(
+            json!({"paths": paths, "index": 1, "autoplay": false}),
+            None,
+            None,
+        );
+        // The first answer comes before the file has been read.
+        let (_, state) = call_and_wait(&ctx, id, &mut win, "viewer.state", json!({}));
+        assert_eq!(state["index"], 1, "{state}");
+        assert_eq!(state["files"].as_array().map(Vec::len), Some(3), "{state}");
+        let (rc, _) = call_and_wait(
+            &ctx,
+            id,
+            &mut win,
+            "viewer.execute",
+            json!({"id": "next"}),
+        );
+        assert_eq!(rc, 0);
+        wait_until(&ctx, id, &mut win, Duration::from_secs(4), "the third", |win| {
+            let state = &win.model()["viewer_state"];
+            state["index"] == 2 && state["kind"] == "video"
+        });
+    }
+
+    #[test]
     fn a_playing_film_says_it_stopped_when_replaced_or_closed() {
         let _guard = lock();
         let dir = tempfile::tempdir().unwrap();

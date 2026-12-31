@@ -68,6 +68,8 @@ fn open_viewer($path,$autoplay=true,$at_ms=nil)
   if type($path)!="string" or not starts_with($path,"/") then raise("INVALID_ARGUMENT","Open requires an absolute local path") end
   leave_film("replaced")
   $state.serial=$state.serial+1;$state.busy=true;$state.path=$path;$state.kind="image";$state.media=nil;$state.file_bytes=nil;$state.message="Opening…";$state.hint=nil;$state.video_error=nil;$state.sound_note=nil;$state.sound_noticed=nil;$state.video_note=nil;$state.seek_target_ms=nil;$state.last_bus_edge=nil;$state.pending_open={autoplay:$autoplay,at_ms:$at_ms}
+  $at=index_of($state.files,$path)
+  if $at>=0 then $state.index=$at end
   if $state.image!=nil then viu_raster("release",$state.image.handle);$state.image=nil end
   $job=path_join(dirname(script_path()),"job.mix")
   send "viu-local" "jobs.start" body={id:"viewer-open-"..to_string($state.serial),owner:$state.serial,path:$job,source:read_file($job),command:"job.run",args:{path:$path,paths:$state.explicit_paths ?? nil}}
@@ -148,8 +150,8 @@ fn request_viewer($id,$params)
   try
     $out=execute_viewer($id,$params)
     reply(0,json_encode($out))
-  catch $message
-    reply(10,json_encode({error_code:"INVALID_ARGUMENT",message:$message}))
+  catch $message,$err
+    reply(10,json_encode({error_code:if $err.code=="NOT_READY" then "NOT_READY" else "INVALID_ARGUMENT" end,message:$message}))
   end
 end
 publish_viewer()
@@ -158,6 +160,8 @@ if $app_args[0]!=nil then
     $request=json_parse($app_args[0]);$state.fullscreen=$request.fullscreen ?? false
     $state.explicit_paths=$core.paths($request)
     $path=if $state.explicit_paths!=nil then $state.explicit_paths[$request.index ?? 0] else $request.path end
+    -- Known before the file is read, so next and "2 / 3" are right at once.
+    if $state.explicit_paths!=nil then $state.files=$state.explicit_paths;$state.index=$request.index ?? 0 end
     open_viewer($path,$request.autoplay ?? true,$request.at_ms ?? nil);publish_viewer()
   catch $message $state.busy=false;$state.message=$message;publish_viewer() end
 end
@@ -182,7 +186,7 @@ on app.describe
 end
 on viu.job.completed
   $a=$event.args
-  if $a.tag.owner!=$state.serial then
+  if $a.tag.owner!=$state.serial or ($state.quitting ?? false) then
     if $a.body.image!=nil then viu_raster("release",$a.body.image.handle) end
     return
   end
