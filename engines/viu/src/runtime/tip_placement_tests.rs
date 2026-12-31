@@ -87,6 +87,12 @@ fn panel_tips_use_full_output_logical_geometry_at_fractional_scales() {
     for scale in [1.0, 1.25, 2.5] {
         for edge in ["bottom", "top"] {
             let mut state = State::new();
+            let margin = 18.0;
+            let mut snapshot = crate::appearance::snapshot_of(settings::Desktop::default());
+            snapshot
+                .values
+                .insert("tune.style.tooltip_shadow_margin".into(), json!(margin));
+            state.look = Some(Arc::new(crate::appearance::build(&snapshot).unwrap()));
             state.outputs = json!({"o": {
                 "name": "o", "width": 1536, "height": 864, "scale": scale
             }});
@@ -160,7 +166,6 @@ fn panel_tips_use_full_output_logical_geometry_at_fractional_scales() {
             assert!(presentation.visible);
             let (top, _, _, left) = presentation.margin.unwrap();
             let (width, height) = presentation.size.unwrap();
-            let margin = 12.0;
             assert_eq!(left as f32 + margin, 100.0);
             assert!(width as f32 - 2.0 * margin < 1536.0 * design::tooltip::WIDTH_SHARE);
             let card_top = top as f32 + margin;

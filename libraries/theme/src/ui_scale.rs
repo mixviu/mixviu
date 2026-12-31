@@ -30,24 +30,7 @@ fn finite(value: f64, min: f64, max: f64) -> f64 {
 }
 
 fn text_tokens(style: &mut ResolvedStyle, scale: f64) {
-    for size in [
-        &mut style.body_size,
-        &mut style.small_size,
-        &mut style.heading_size,
-        &mut style.button_link_size,
-        &mut style.dialog_title_size,
-        &mut style.panel_pill_size,
-        &mut style.panel_section_size,
-        &mut style.push_label_size,
-        &mut style.tabs_pro_size,
-        &mut style.tabs_studio_name_size,
-        &mut style.tabs_studio_meta_size,
-        &mut style.title_size,
-        &mut style.value_number_size,
-        &mut style.value_unit_size,
-    ] {
-        *size *= scale;
-    }
+    style.body_size *= scale;
 }
 
 /// Interface font size reaches native controls as well as egui text styles.

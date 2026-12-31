@@ -44,10 +44,13 @@ impl Style {
     pub fn of(ctx: &egui::Context) -> Self {
         let tokens = Chrome::of(ctx).style;
         Self {
-            radius: tokens.field_radius,
-            padding: Margin::symmetric(tokens.field_padding_x as i8, tokens.field_padding_y as i8),
-            height: tokens.field_height as f32,
-            focus_width: tokens.field_focus_width as f32,
+            radius: tokens.control_radius,
+            padding: Margin::symmetric(
+                tokens.space_md.round() as i8,
+                tokens.space_sm.round() as i8,
+            ),
+            height: tokens.control as f32,
+            focus_width: tokens.hairline_width as f32,
             border_width: tokens.hairline_width as f32,
             focus_role: tokens.field_focus_role,
         }
@@ -232,6 +235,7 @@ pub struct ValueField<'a> {
     range: RangeInclusive<f64>,
     unit: Option<&'a str>,
     width: Option<f32>,
+    small: bool,
     step: Option<f64>,
 }
 
@@ -242,6 +246,7 @@ impl<'a> ValueField<'a> {
             range,
             unit: None,
             width: None,
+            small: false,
             step: None,
         }
     }
@@ -259,6 +264,12 @@ impl<'a> ValueField<'a> {
         self
     }
 
+    /// Use a small control in a single-line footer.
+    pub fn small(mut self) -> Self {
+        self.small = true;
+        self
+    }
+
     /// Authored width; a non-default interface size may grow it to fit the text.
     pub fn width(mut self, width: f32) -> Self {
         self.width = Some(width);
@@ -273,24 +284,28 @@ impl Widget for ValueField<'_> {
             range,
             unit,
             width,
+            small,
             step: grid,
         } = self;
         let chrome = Chrome::of(ui.ctx());
-        let field = Style::of(ui.ctx());
+        let mut field = Style::of(ui.ctx());
+        if small {
+            field.height = chrome.style.control_small as f32;
+        }
         let p = chrome.palette;
         let fine = range.end() - range.start() <= chrome.style.fine_span;
-        let number_font = FontId::new(chrome.style.value_number_size as f32, FontFamily::Monospace);
-        let unit_font = FontId::new(chrome.style.value_unit_size as f32, FontFamily::Monospace);
+        let number_font = FontId::monospace(chrome.style.text_title as f32 * chrome.text_scale);
+        let unit_font = FontId::new(
+            chrome.style.text_label as f32 * chrome.text_scale,
+            FontFamily::Monospace,
+        );
         let unit_galley = unit.map(|u| {
             ui.painter()
                 .layout_no_wrap(u.to_owned(), unit_font, p.text_faint)
         });
         let reserve = unit_galley.as_ref().map_or(0.0, |g| {
-            (chrome.style.value_unit_reserve as f32).max(
-                chrome.style.value_unit_inset as f32
-                    + g.size().x
-                    + chrome.style.value_unit_gap as f32,
-            )
+            (chrome.style.value_unit_reserve as f32)
+                .max(chrome.style.space_snug as f32 + g.size().x + chrome.style.space_xs as f32)
         });
         let width = width.unwrap_or(chrome.style.value_width as f32);
         // Preserve every authored layout at the design's interface size.
@@ -440,8 +455,8 @@ impl Widget for ValueField<'_> {
             let x = inner.right()
                 - f32::from(
                     Margin::symmetric(
-                        crate::chrome::Chrome::of(ui.ctx()).style.field_padding_x as i8,
-                        crate::chrome::Chrome::of(ui.ctx()).style.field_padding_y as i8,
+                        crate::chrome::Chrome::of(ui.ctx()).style.space_md.round() as i8,
+                        crate::chrome::Chrome::of(ui.ctx()).style.space_sm.round() as i8,
                     )
                     .right,
                 )
@@ -453,7 +468,7 @@ impl Widget for ValueField<'_> {
         }
         if let Some(galley) = unit_galley {
             let x = rect.right()
-                - crate::chrome::Chrome::of(ui.ctx()).style.value_unit_inset as f32
+                - crate::chrome::Chrome::of(ui.ctx()).style.space_snug as f32
                 - galley.size().x;
             let at = pos2(x, rect.center().y - galley.size().y / 2.0)
                 .round_to_pixels(ui.pixels_per_point());
@@ -581,11 +596,11 @@ impl TextField<'_> {
         let search = self.search && self.rows.is_none() && !self.password;
         let show_clear = search && self.interactive && !self.text.is_empty();
         let clear_height = style.field_clear_height as f32;
-        let clear_space = (style.field_clear_inset as f32 + clear_height) as i8;
-        let gap = style.field_icon_gap as i8;
-        let icon = style.field_search_icon as i8;
-        let inset = style.field_text_padding_x as i8;
-        let mut padding = Margin::symmetric(inset, style.field_text_padding_y as i8);
+        let clear_space = (style.space_xs as f32 + clear_height).round() as i8;
+        let gap = style.space_snug.round() as i8;
+        let icon = style.icon_small.round() as i8;
+        let inset = style.space_md.round() as i8;
+        let mut padding = Margin::symmetric(inset, style.space_sm.round() as i8);
         if search {
             padding.left = inset.saturating_add(icon).saturating_add(gap);
         }
@@ -611,8 +626,8 @@ impl TextField<'_> {
         let rows = self.rows.unwrap_or(1);
         let height = scaled_height(style, font.size, rows);
         let scale = text_scale(font.size);
-        let line_height = style.field_line_height as f32 * scale;
-        font.size = style.field_text_size as f32 * scale;
+        let line_height = style.line_height.max(style.text_label) as f32 * scale;
+        font.size = style.text_label as f32 * scale;
         let row_height = ui.fonts_mut(|fonts| fonts.row_height(&font));
         let old_spacing = ui.spacing().extra_text_line_spacing;
         let old_caret_width = ui.visuals().text_cursor.stroke.width;
@@ -632,7 +647,7 @@ impl TextField<'_> {
             .frame(
                 egui::Frame::new()
                     .inner_margin(padding)
-                    .corner_radius(style.field_text_radius)
+                    .corner_radius(style.control_radius)
                     .fill(chrome.palette.well()),
             )
             .min_size(vec2(0.0, height))
@@ -658,12 +673,12 @@ impl TextField<'_> {
         if focused || self.invalid || chrome.high_contrast {
             ui.painter().rect_stroke(
                 rect,
-                style.field_text_radius,
+                style.control_radius,
                 Stroke::new(
                     if focused {
                         field.focus_width
                     } else {
-                        style.field_border_width as f32
+                        style.hairline_width as f32
                     },
                     border,
                 ),
@@ -673,10 +688,8 @@ impl TextField<'_> {
         if focused && self.invalid {
             ui.painter().rect_stroke(
                 rect.shrink(field.focus_width),
-                style
-                    .field_text_radius
-                    .saturating_sub(field.focus_width as u8),
-                Stroke::new(style.field_border_width as f32, ui.visuals().error_fg_color),
+                style.control_radius.saturating_sub(field.focus_width as u8),
+                Stroke::new(style.hairline_width as f32, ui.visuals().error_fg_color),
                 StrokeKind::Inside,
             );
         }
@@ -728,11 +741,10 @@ pub fn text_height(ctx: &egui::Context, body_size: f32, rows: usize) -> f32 {
 }
 
 fn scaled_height(style: &design::ResolvedStyle, body_size: f32, rows: usize) -> f32 {
-    let line_height = style.field_line_height as f32 * text_scale(body_size);
-    let padding = f32::from(style.field_text_padding_y as i8);
-    (rows.max(1) as f32 * line_height + 2.0 * padding)
-        .ceil()
-        .max(design::text_field::height(style, rows))
+    let line_height = style.line_height.max(style.text_label) as f32 * text_scale(body_size);
+    let padding = f32::from(style.space_sm.round() as i8);
+    let content = rows.max(1) as f32 * line_height + 2.0 * padding;
+    design::geometry::even_min(content.max(design::text_field::height(style, rows)))
 }
 
 impl Widget for TextField<'_> {
@@ -748,7 +760,7 @@ pub fn search(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Respons
 
 /// The installed value of the former `HEIGHT` constant.
 pub fn height_of(ctx: &egui::Context) -> f32 {
-    crate::chrome::Chrome::of(ctx).style.field_height as f32
+    crate::chrome::Chrome::of(ctx).style.control as f32
 }
 
 /// The installed value of the former `VALUE_WIDTH` constant.

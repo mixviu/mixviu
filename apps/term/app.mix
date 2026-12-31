@@ -112,6 +112,7 @@ fn command($s,$name,$args)
   return $out.state
 end
 fn request_paste($s,$handle,$primary,$pointer)
+  $s=$clipboard.asked($s)
   $s.paste_seq=($s.paste_seq ?? 0)+1
   $token="terminal-paste-"..to_string($s.identity.instance).."-"..to_string($s.paste_seq)
   $s.pastes[$token]={handle:$handle,pointer:$pointer,primary:$primary}
@@ -127,7 +128,6 @@ fn paste_files($s,$handle,$paths,$pointer)
   if $rc!=0 then $s.notice=if ($result.error_code ?? "")=="BUSY" then "Term is busy; paste again in a moment" else "The files could not be pasted" end
   else
     $s.files_running=($s.files_running ?? 0)+1
-    if $s.notice!=$clipboard.COPYING then $s.notice=nil end
     viu_timer("terminal-files-slow",800,{kind:"terminal-files-slow"})
   end
   return $s
@@ -144,7 +144,7 @@ fn act($s,$id,$args,$origin)
       if $rc==0 then $s.effective=$result end
     elif $effect.kind=="copy" and $effect.text!=nil then viu_platform("copy","terminal-copy",{text:$effect.text})
     elif $effect.kind=="paste" then
-      if $effect.supplied then $s=$clipboard.apply_text($s,$effect.handle,$effect.text,$native)
+      if $effect.supplied then $s=$clipboard.apply_text($clipboard.asked($s),$effect.handle,$effect.text,$native)
       else $s=request_paste($s,$effect.handle,$effect.primary,false) end
     elif $effect.kind=="font" then $s=font_event($s,{kind:if $effect.reset then "reset" else "zoom" end,size:$effect.size}) end
   end
@@ -304,7 +304,9 @@ on term.intent
     if len($target)==1 then
       $kind=$a.value.kind
       if $kind=="read" then
+        $previous_notice=$state.notice
         $state=request_paste($state,$a.value.handle,$a.value.primary==true,true)
+        if $previous_notice!=$state.notice then $state=publish_term($state) end
       else
         $action=$clipboard.intent_action($kind,$bus.target_handle($state,$bus.active($state))==$a.value.handle)
         if $action==nil then return end
@@ -359,7 +361,7 @@ on viu.files.dropped
   $handle=$bus.target_handle($state,$bus.active($state))
   -- The last pane can close while the file is still held over the window.
   if not any(values($state.layout.panes),fn($p)=$p.handle==$handle) then return end
-  $state=paste_files($state,$handle,$event.args.paths,false)
+  $state=paste_files($clipboard.asked($state),$handle,$event.args.paths,false)
   $state=publish_term($state)
 end
 on term.tabs

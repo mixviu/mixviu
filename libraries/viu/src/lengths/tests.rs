@@ -3,8 +3,7 @@ use super::*;
 
 #[test]
 fn widget_sizes_at_each_density() {
-    use design::{ButtonSize, collection::Metrics, family::button::ButtonGeometry};
-    for (density, row) in [(0.85, 24.), (1.0, 24.), (1.2, 30.)] {
+    for (density, row, control) in [(0.85, 26., 28.), (1., 30., 32.), (1.2, 36., 38.)] {
         let theme = toolkit::Theme::embedded().with_ui(toolkit::ui_scale::CommonUi {
             density,
             ..Default::default()
@@ -13,104 +12,29 @@ fn widget_sizes_at_each_density() {
         toolkit::install(&ctx, &theme);
         ctx.run_ui(Default::default(), |ui| {
             use toolkit::datatable::{Density, row_height};
-            assert_eq!(toolkit::collection::metrics(ui).row, row);
-            assert_eq!(row_height(ui, Density::Compact), 24.);
-            assert_eq!(row_height(ui, Density::Comfortable), 30.);
+            for mode in [Density::Compact, Density::Comfortable] {
+                assert_eq!(row_height(ui, mode), row);
+            }
+            let push = ui.add(toolkit::button::PushButton::primary("Save"));
+            assert_eq!(push.rect.height(), control);
+            let icon = ui.add(toolkit::button::IconButton::new(toolkit::Icon::Check));
+            assert_eq!(icon.rect.height(), control);
         })
         .drop_without_applying_deltas();
         let style = theme.style();
-        let lengths = Lengths::new(&style);
-        for (name, value) in [
-            ("panel_card_inset", 16.),
-            ("panel_card_gap", 6.),
-            ("panel_section_gap", 10.),
-            ("panel_inline_gap", 8.),
-            ("panel_action_size", 28.),
-            ("panel_action_radius", 6.),
-            ("notification_radius", 4.),
-            ("notification_line_height", 18.),
-            ("notification_summary_height", 20.),
-            ("notes_pager_height", 30.),
-            ("notes_pager_label", 12.),
-            ("calendar_column_min", 38.),
-            ("calendar_week_height", 48.),
-        ] {
-            assert_eq!(lengths.0[name], value, "{name} at {density}");
-        }
-        for (m, expected) in [
-            (
-                Metrics::compact(&style),
-                [24., 10., 16., 4., 12., 10.5, 11.5, 12., 6.],
-            ),
-            (
-                Metrics::comfortable(&style),
-                [30., 12., 18., 6., 13., 11.5, 12.5, 14., 8.],
-            ),
-        ] {
-            let actual = [
-                m.row,
-                m.pad,
-                m.icon,
-                m.gap,
-                m.body,
-                m.caption,
-                m.header,
-                m.sort_icon,
-                m.sort_gap,
-            ];
-            assert_eq!(actual, expected);
-        }
-        assert_eq!(style.collection_radius, 6.);
-        assert_eq!(design::text_field::FORM_LABEL_GAP, 12.);
-        for (size, expected) in [
-            (ButtonSize::Sm, [24., 14., 12.]),
-            (ButtonSize::Md, [30., 18., 14.]),
-            (ButtonSize::Lg, [30., 18., 14.]),
-        ] {
-            let g = ButtonGeometry::for_size(&style, size);
-            assert_eq!([g.height, g.icon, g.glyph], expected);
-        }
-        for (name, expected) in [
-            ("button_label_size", 12.5),
-            ("button_control_padding", 8.),
-            ("button_icon_gap", 6.),
-            ("dialog_choice_gap", 6.),
-            ("button_icon_radius", 6.),
-            ("button_border_width", 1.),
-            ("focus_ring", 2.),
-            ("dialog_button_height", 30.),
-            ("dialog_button_min", 84.),
-            ("panel_button_padding_x", 20.),
-            ("panel_button_padding_y", 8.),
-            ("panel_button_icon", 16.),
-            ("panel_button_travel", 1.),
-            ("field_text_height", 24.),
-            ("field_clear_height", 20.),
-            ("field_text_radius", 3.),
-            ("field_text_padding_x", 6.),
-            ("field_text_size", 12.),
-            ("field_line_height", 16.),
-            ("field_text_padding_y", 4.),
-            ("field_border_width", 1.),
-            ("field_caret_width", 2.),
-            ("field_icon_gap", 4.),
-            ("field_search_icon", 16.),
-            ("field_clear_icon", 10.),
-            ("field_clear_inset", 2.),
-            ("tooltip_size", 11.5),
-            ("tooltip_line_height", 16.),
-            ("tooltip_padding_x", 6.),
-            ("tooltip_min_height", 24.),
-            ("tooltip_radius", 4.),
-            ("tooltip_border_width", 1.),
-            ("tooltip_rich_gap", 4.),
-            ("tooltip_preview_width", 240.),
-            ("tooltip_preview_height", 150.),
-            ("tooltip_shadow_margin", 12.),
-            ("tooltip_menu_side_room", 120.),
-        ] {
-            assert_eq!(lengths.0[name], expected, "{name} at {density}");
-        }
+        assert_eq!(style.text_caption, 11.5);
+        assert_eq!(style.icon_small, 16.);
+        assert_eq!(style.text_label, 13.);
+        assert_eq!(style.control_radius, 5);
+        assert_eq!(style.dialog_button_min, 84.);
+    }
+}
+
+fn expected_length(name: &str, value: f64) -> f64 {
+    if name.starts_with("row") || name.starts_with("control") || name == "pane_footer" {
+        design::geometry::even(value)
+    } else {
+        value
     }
 }
 
@@ -129,25 +53,27 @@ fn shared_scene_lengths_follow_density_only_for_layout() {
         for (name, base) in [
             ("space_snug", 6.0),
             ("space_roomy", 12.0),
-            ("row", 28.0),
+            ("row", 30.0),
             ("row_tall", 36.0),
-            ("row_double", 44.0),
-            ("control", 28.0),
+            ("row_double", 48.0),
+            ("control", 32.0),
             ("control_small", 24.0),
             ("pane_footer", 30.0),
-            ("section_gap", 16.0),
-            ("control_row_height", 28.0),
-            ("dialog_padding_x", 12.0),
-            ("dialog_field_gap", 4.0),
+            ("space_lg", 16.0),
+            ("space_sm", 4.0),
         ] {
-            assert_eq!(lengths.0[name], base * factor, "{name} {density:?}");
+            assert_eq!(
+                lengths.0[name],
+                expected_length(name, base * factor),
+                "{name} {density:?}"
+            );
         }
-        for (name, base) in [("pane_header", 44.0), ("pane_control", 32.0)] {
+        for (name, base) in [("pane_header", 44.0), ("control", 32.0)] {
             assert_eq!(lengths.0[name], (base * factor / 2.0).round() * 2.0);
         }
         assert_eq!(lengths.0["pane_inset"], (8.0 * factor).round());
         for (name, size) in [
-            ("text_caption", 11.0),
+            ("text_caption", 11.5),
             ("text_small", 12.0),
             ("text_label", 13.0),
             ("text_title", 14.0),
@@ -186,17 +112,21 @@ fn live_theme_style_scales_only_layout_names_at_continuous_density() {
         for (name, base) in [
             ("space_snug", 6.0),
             ("space_roomy", 12.0),
-            ("row", 28.0),
+            ("row", 30.0),
             ("row_tall", 36.0),
-            ("row_double", 44.0),
-            ("control", 28.0),
+            ("row_double", 48.0),
+            ("control", 32.0),
             ("control_small", 24.0),
             ("pane_footer", 30.0),
-            ("section_gap", 16.0),
+            ("space_lg", 16.0),
         ] {
-            assert_eq!(lengths.0[name], base * density, "{name} {density}");
+            assert_eq!(
+                lengths.0[name],
+                expected_length(name, base * density),
+                "{name} {density}"
+            );
         }
-        for (name, base) in [("pane_header", 44.0), ("pane_control", 32.0)] {
+        for (name, base) in [("pane_header", 44.0), ("control", 32.0)] {
             assert_eq!(
                 lengths.0[name],
                 (base * density / 2.0).round() * 2.0,
@@ -205,7 +135,7 @@ fn live_theme_style_scales_only_layout_names_at_continuous_density() {
         }
         assert_eq!(lengths.0["pane_inset"], (8.0 * density).round());
         for (name, size) in [
-            ("text_caption", 11.0),
+            ("text_caption", 11.5),
             ("text_small", 12.0),
             ("text_label", 13.0),
             ("text_title", 14.0),
@@ -314,7 +244,7 @@ fn bindings_and_cached_list_instances_resolve_after_evaluation() {
     );
     assert_eq!(
         resolved.nodes["root"].ports["row_height"],
-        json!(defaults().0["field_height"])
+        json!(defaults().0["control"])
     );
     let node = lists
         .get_mut("root")
@@ -340,7 +270,7 @@ fn bindings_and_cached_list_instances_resolve_after_evaluation() {
 }
 
 #[test]
-fn shipped_scene_length_ports_keep_their_previous_values() {
+fn shipped_scene_length_ports_use_the_shared_defaults() {
     // Pin existing aliases and the new collection lengths. Numeric lengths
     // pass through unchanged.
     fn before(value: &Value, style: &ResolvedStyle) -> Value {
@@ -348,17 +278,18 @@ fn shipped_scene_length_ports_keep_their_previous_values() {
             Some("design.tool_margin") => json!(style.tool_margin),
             Some("design.tool_bar") => json!(style.tool_bar),
             Some("design.body_size") => json!(style.body_size),
-            Some("design.bar_inset") => json!(style.bars_bar_inset),
+            Some("design.bar_inset") => json!(style.space_md),
             Some("design.bar_padding_y") => json!(style.bar_padding_y),
-            Some("design.small_size") => json!(style.small_size),
+            Some("design.small_size") => json!(style.text_small),
             Some("design.space_xl") => json!(style.space_xl),
             Some("design.space_lg") => json!(style.space_lg),
             Some("design.space_md") => json!(style.space_md),
             Some("design.space_sm") => json!(style.space_sm),
+            Some("design.settings_picker_height") => json!(360.0),
             Some("design.space_xs") => json!(2.0),
             Some("design.space_snug") => json!(6.0),
             Some("design.space_roomy") => json!(12.0),
-            Some("design.text_caption") => json!(11.0),
+            Some("design.text_caption") => json!(11.5),
             Some("design.text_small") => json!(12.0),
             Some("design.text_label") => json!(13.0),
             Some("design.text_title") => json!(14.0),
@@ -367,24 +298,29 @@ fn shipped_scene_length_ports_keep_their_previous_values() {
             Some("design.icon_small") => json!(16.0),
             Some("design.icon_medium") => json!(24.0),
             Some("design.icon_large") => json!(32.0),
-            Some("design.row") => json!(28.0),
+            Some("design.row") => json!(30.0),
             Some("design.row_tall") => json!(36.0),
-            Some("design.row_double") => json!(44.0),
+            Some("design.row_double") => json!(48.0),
             Some("design.control_small") => json!(24.0),
-            Some("design.control") => json!(28.0),
+            Some("design.control") => json!(32.0),
+            Some("design.space_mid") => json!(10.0),
+            Some("design.space_wide") => json!(20.0),
+            Some("design.control_radius") => json!(5.0),
+            Some("design.pane_footer") => json!(30.0),
+            Some("design.pane_header") => json!(44.0),
             Some("design.radius_xs") => json!(4.0),
             Some("design.radius_m") => json!(16.0),
             Some("design.radius_l") => json!(32.0),
             Some("design.radius_xl") => json!(160.0),
-            Some("design.item_spacing_x") => json!(style.item_spacing_x),
-            Some("design.item_spacing_y") => json!(style.item_spacing_y),
-            Some("design.control_row_height") => json!(style.control_row_height),
-            Some("design.dialog_padding_x") => json!(style.dialog_padding_x),
-            Some("design.dialog_field_gap") => json!(style.dialog_field_gap),
+            Some("design.item_spacing_x") => json!(style.space_md),
+            Some("design.item_spacing_y") => json!(style.space_snug),
+            Some("design.control_row_height") => json!(style.control),
+            Some("design.dialog_padding_x") => json!(style.space_roomy),
+            Some("design.dialog_field_gap") => json!(style.space_sm),
             Some("design.radius_s") => json!(f64::from(style.radius_s)),
             Some("design.radius_sm") => json!(f64::from(style.radius_sm)),
             Some("design.radius_pill") => json!(f64::from(style.radius_pill)),
-            Some("design.icon_button") => json!(style.icon_button),
+            Some("design.icon_button") => json!(style.control),
             Some("design.spacing_none") => json!(0.0),
             Some("design.spacing_xxxs") => json!(4.0),
             Some("design.spacing_xs") => json!(12.0),
@@ -394,25 +330,25 @@ fn shipped_scene_length_ports_keep_their_previous_values() {
             Some("design.panel_card_gap") => json!(6.0),
             Some("design.panel_section_gap") => json!(10.0),
             Some("design.panel_inline_gap") => json!(8.0),
-            Some("design.panel_action_size") => json!(28.0),
-            Some("design.panel_action_radius") => json!(6.0),
-            Some("design.notification_radius") => json!(4.0),
+            Some("design.panel_action_size") => json!(32.0),
+            Some("design.panel_action_radius") => json!(5.0),
+            Some("design.notification_radius") => json!(5.0),
             Some("design.notification_summary_height") => json!(20.0),
-            Some("design.notes_header_height") => json!(style.menu_row_height.round()),
+            Some("design.notes_header_height") => json!(style.row.round()),
             Some("design.notification_line_height") => json!(18.0),
             Some("design.notes_pager_height") => json!(30.0),
             Some("design.notes_pager_label") => json!(12.0),
             Some("design.calendar_column_min") => json!(38.0),
             Some("design.calendar_week_height") => json!(48.0),
-            Some("design.menu_row_height") => json!(style.menu_row_height),
-            Some("design.menu_radius") => json!(f64::from(style.menu_radius)),
-            Some("design.menu_row_padding_x") => json!(style.menu_row_padding_x),
-            Some("design.collection_row") => json!(24.0),
-            Some("design.collection_padding") => json!(10.0),
-            Some("design.collection_gap") => json!(4.0),
-            Some("design.collection_radius") => json!(6.0),
-            Some("design.collection_text") => json!(12.0),
-            Some("design.collection_caption") => json!(10.5),
+            Some("design.menu_row_height") => json!(style.row),
+            Some("design.menu_radius") => json!(f64::from(style.control_radius)),
+            Some("design.menu_row_padding_x") => json!(style.space_md),
+            Some("design.collection_row") => json!(30.0),
+            Some("design.collection_padding") => json!(8.0),
+            Some("design.collection_gap") => json!(6.0),
+            Some("design.collection_radius") => json!(5.0),
+            Some("design.collection_text") => json!(13.0),
+            Some("design.collection_caption") => json!(11.5),
             _ => {
                 assert!(
                     !value.as_str().is_some_and(|s| s.starts_with("design.")),

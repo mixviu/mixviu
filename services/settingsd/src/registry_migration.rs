@@ -416,10 +416,28 @@ mod tests {
             tokens.scroll_track_alpha_rest = 0.03;
             tokens.scroll_track_alpha_hot = 0.06;
             tokens.scroll_track_alpha_active = 0.08;
-            tokens.menu_row_padding_x = 8.0;
             tokens.menu_separator_height = 9.2;
-            tokens.menu_title_padding_x = 8.0;
-            tokens.menu_radius = 4;
+            // Shared Plasma metrics replacing the historical per-widget sizes.
+            tokens.control_radius = 5;
+            tokens.text_caption = 11.5;
+            tokens.text_small = 12.0;
+            tokens.text_label = 13.0;
+            tokens.text_title = 14.0;
+            tokens.text_heading = 18.0;
+            tokens.row = 30.0;
+            tokens.control = 32.0;
+            tokens.pane_header = 44.0;
+            tokens.tool_margin = 9.0;
+            tokens.button_icon_share = 0.5;
+            tokens.space_md = 8.0;
+            tokens.space_sm = 4.0;
+            tokens.space_snug = 6.0;
+            tokens.space_roomy = 12.0;
+            tokens.control_small = 24.0;
+            tokens.icon_tiny = 12.0;
+            tokens.icon_minor = 14.0;
+            tokens.icon_small = 16.0;
+            tokens.pane_footer = 30.0;
             tokens.menu_highlight_radius = 0;
             // The frozen source predates the new shared controls and rails.
             tokens.checkbox_box = 16.0;
@@ -430,28 +448,15 @@ mod tests {
             tokens.switch_track_h = 16.0;
             tokens.toggle_knob = 6.0;
             tokens.toggle_knob_inset = 8.0;
-            tokens.toggle_label_gap = 4.0;
             tokens.toggle_tick = 1.5;
             tokens.slider_knob_studio = 6.0;
-            tokens.slider_inset = 6.0;
             tokens.slider_width = 128.0;
-            tokens.slider_height = 24.0;
             tokens.value_width = 72.0;
-            tokens.dialog_title_size = 15.0;
-            tokens.dialog_below_rule = 12.0;
             // Account for the authored Craft dialog and document tab defaults.
             tokens.tabs_pro_close = 16.0;
             tokens.tabs_pro_close_from_right = 20.0;
-            tokens.tabs_pro_close_icon = 12.0;
             tokens.tabs_pro_pad = 44.0;
-            tokens.tabs_pro_size = 11.5;
-            tokens.tabs_pro_title_left = 12.0;
             tokens.tabs_studio_close_from_right = 20.0;
-            tokens.tabs_studio_close_icon = 12.0;
-            tokens.tabs_studio_meta_gap = 4.0;
-            tokens.tabs_studio_meta_size = 10.5;
-            tokens.tabs_studio_name_left = 12.0;
-            tokens.tabs_studio_name_size = 11.5;
             let new = render(
                 settings::EMBEDDED_DEFAULT_SOURCE,
                 design::Scheme::Mono,

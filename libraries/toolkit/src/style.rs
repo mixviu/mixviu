@@ -98,14 +98,11 @@ pub fn pair_style(theme: &Theme) -> Style {
     };
     let tokens = theme.style();
     let spacing = &mut style.spacing;
-    spacing.item_spacing = egui::vec2(tokens.item_spacing_x as f32, tokens.item_spacing_y as f32);
-    spacing.button_padding = egui::vec2(
-        tokens.button_padding_x as f32,
-        tokens.button_padding_y as f32,
-    );
-    spacing.interact_size = egui::Vec2::splat(tokens.interact as f32);
-    spacing.window_margin = Margin::same(tokens.window_margin as i8);
-    spacing.menu_margin = Margin::same(tokens.menu_margin as i8);
+    spacing.item_spacing = egui::vec2(tokens.space_md as f32, tokens.space_snug as f32);
+    spacing.button_padding = egui::vec2(tokens.space_md as f32, tokens.space_sm as f32);
+    spacing.interact_size = egui::Vec2::splat(tokens.control_small as f32);
+    spacing.window_margin = Margin::same(tokens.space_lg.round() as i8);
+    spacing.menu_margin = Margin::same(tokens.space_snug.round() as i8);
     let role = |r| theme::fonts::resolve(theme, r, theme.ui().text_scale as f32);
     let ui = role(theme::fonts::Role::Body);
     let small = role(theme::fonts::Role::Caption);
@@ -127,6 +124,12 @@ pub fn pair_style(theme: &Theme) -> Style {
         ),
     );
 
+    // A source without a form owns its widget and menu radii separately.
+    let (widget_radius, menu_radius) = if theme.dictionary().style.is_none() {
+        (tokens.radius_sm, tokens.radius)
+    } else {
+        (tokens.control_radius, tokens.control_radius)
+    };
     for widget in [
         &mut style.visuals.widgets.noninteractive,
         &mut style.visuals.widgets.inactive,
@@ -134,9 +137,9 @@ pub fn pair_style(theme: &Theme) -> Style {
         &mut style.visuals.widgets.active,
         &mut style.visuals.widgets.open,
     ] {
-        widget.corner_radius = CornerRadius::same(tokens.radius_sm);
+        widget.corner_radius = CornerRadius::same(widget_radius);
     }
-    style.visuals.menu_corner_radius = CornerRadius::same(tokens.radius);
+    style.visuals.menu_corner_radius = CornerRadius::same(menu_radius);
     style.visuals.window_corner_radius = CornerRadius::same(tokens.radius_lg);
     let shadow = &mut style.visuals.popup_shadow;
     *shadow = egui::Shadow {
@@ -184,7 +187,6 @@ fn pair_visuals(theme: &Theme) -> Visuals {
 /// preference, picks the mode.
 pub fn apply(ctx: &egui::Context, theme: &Theme) {
     crate::ui_scale::install(ctx, theme.ui());
-    crate::button::install_scene_style(ctx, theme);
     ctx.data_mut(|d| {
         d.insert_temp(
             egui::Id::unique("toolkit.editor-palette"),
@@ -197,6 +199,7 @@ pub fn apply(ctx: &egui::Context, theme: &Theme) {
     });
     ctx.set_global_style(style(theme));
     crate::chrome::install(ctx, &crate::chrome::Chrome::for_theme(theme));
+    crate::button::install_scene_style(ctx, theme);
     crate::icons::install(ctx, crate::icons::stroke_width(theme));
     crate::fonts::install(ctx, theme);
     ctx.request_repaint();
@@ -469,31 +472,20 @@ mod tests {
                     ..Default::default()
                 })
                 .unwrap();
-            let a = crate::chrome::Chrome::for_theme(&base).style;
-            let b = crate::chrome::Chrome::for_theme(&sized).style;
-            let ratio = f64::from(sized.interface_size_scale());
-            for (before, after) in [
-                (a.body_size, b.body_size),
-                (a.small_size, b.small_size),
-                (a.heading_size, b.heading_size),
-                (a.button_link_size, b.button_link_size),
-                (a.dialog_title_size, b.dialog_title_size),
-                (a.panel_pill_size, b.panel_pill_size),
-                (a.panel_section_size, b.panel_section_size),
-                (a.push_label_size, b.push_label_size),
-                (a.tabs_pro_size, b.tabs_pro_size),
-                (a.tabs_studio_name_size, b.tabs_studio_name_size),
-                (a.tabs_studio_meta_size, b.tabs_studio_meta_size),
-                (a.title_size, b.title_size),
-                (a.value_number_size, b.value_number_size),
-                (a.value_unit_size, b.value_unit_size),
-            ] {
-                assert!((after - before * ratio).abs() < 0.001);
-            }
+            let first = crate::chrome::Chrome::for_theme(&base);
+            let second = crate::chrome::Chrome::for_theme(&sized);
+            let ratio = sized.interface_size_scale();
+            assert!((second.metrics.title_size - first.metrics.title_size * ratio).abs() < 0.001);
+            let (a, b) = (&first.style, &second.style);
+            assert!((b.body_size - a.body_size * f64::from(ratio)).abs() < 0.001);
+            // Scene text steps stay authored until their own layout pass.
+            assert_eq!(a.text_small, b.text_small);
+            assert_eq!(a.text_heading, b.text_heading);
+            assert_eq!(a.text_title, b.text_title);
             assert_eq!(a.mono_size, b.mono_size);
             assert_eq!(a.tool_bar, b.tool_bar);
-            assert_eq!(a.menu_row_height, b.menu_row_height);
-            assert_eq!(a.field_height, b.field_height);
+            assert_eq!(a.row, b.row);
+            assert_eq!(a.control, b.control);
         }
     }
 }

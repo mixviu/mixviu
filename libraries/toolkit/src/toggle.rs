@@ -93,8 +93,8 @@ fn row(
     let width = control.x
         + galley
             .as_ref()
-            .map_or(0.0, |g| chrome.style.toggle_label_gap as f32 + g.size().x);
-    let height = (chrome.style.interact as f32).max(control.y);
+            .map_or(0.0, |g| chrome.style.space_sm as f32 + g.size().x);
+    let height = (chrome.style.control_small as f32).max(control.y);
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     response.widget_info(|| WidgetInfo::selected(role, ui.is_enabled(), checked, label));
     let control = Rect::from_min_size(
@@ -126,7 +126,7 @@ fn paint_label(
 ) {
     if let Some(galley) = galley {
         let at = pos2(
-            control.right() + Chrome::of(painter.ctx()).style.toggle_label_gap as f32,
+            control.right() + Chrome::of(painter.ctx()).style.space_sm as f32,
             control.center().y - galley.size().y / 2.0,
         );
         painter.galley(at.round_to_pixels(painter.pixels_per_point()), galley, ink);

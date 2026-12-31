@@ -321,8 +321,18 @@ impl Dialog {
         } = self;
         let chrome = Chrome::of(ctx);
         let tokens = &chrome.style;
-        let pad = tokens.space_md as i8;
-        let scale = crate::ui_scale::of(ctx);
+        let pad = tokens.space_md.round() as i8;
+        let compact = ctx.content_rect().width() < 640.0 || ctx.content_rect().height() < 480.0;
+        // Resizable bodies such as the chooser need room for two scrolling
+        // regions. Keep the normal insets on content-sized dialogs so their
+        // outside scroll area does not shift a fixed footer.
+        let tight = compact && resize.is_some();
+        let edge = 2.0
+            * if tight {
+                tokens.space_md
+            } else {
+                tokens.space_lg
+            } as f32;
         let frame = egui::Frame::popup(&ctx.global_style())
             .inner_margin(egui::Margin {
                 left: pad,
@@ -335,14 +345,13 @@ impl Dialog {
                 tokens.hairline_width as f32,
                 chrome.palette.card_border,
             ))
-            .corner_radius(tokens.radius_xs);
+            .corner_radius(tokens.control_radius);
         let mut width = width.unwrap_or(Rangef {
             min: tokens.dialog_min_width as f32,
             max: tokens.dialog_max_width as f32,
         });
-        let compact = ctx.content_rect().width() < 640.0 || ctx.content_rect().height() < 480.0;
         if compact {
-            let available = (ctx.content_rect().width() - 32.0).max(0.0);
+            let available = (ctx.content_rect().width() - edge).max(0.0);
             width.max = width.max.min(available);
             width.min = width.min.min(width.max);
         }
@@ -408,15 +417,17 @@ impl Dialog {
                 // The title spans the measured body, including a resized chooser.
                 let title_font = crate::fonts::bound(
                     ctx,
-                    crate::fonts::heading(tokens.dialog_title_size as f32),
+                    crate::fonts::heading(chrome.style.text_title as f32 * chrome.text_scale),
                 );
                 // The installed token already includes accessibility and interface scaling.
                 let line_height = ui.fonts_mut(|fonts| fonts.row_height(&title_font));
-                let title_height = (design::family::style::DIALOG_TITLE_HEIGHT
-                    * scale.density as f32)
-                    .max(line_height + f32::from(pad));
+                let title_height = (tokens.row as f32).max(line_height + f32::from(pad));
                 let (_, title_slot) = ui.allocate_space(egui::vec2(0.0, title_height));
-                let region_gap = (tokens.space_md + tokens.space_sm) as f32;
+                let region_gap = if tight {
+                    tokens.space_sm
+                } else {
+                    tokens.space_md + tokens.space_sm
+                } as f32;
                 ui.add_space(region_gap - ui.spacing().item_spacing.y);
                 // Reserve the title, wrapped footer and modal margins before
                 // sizing the body. A small viewport must clamp both bounds:
@@ -428,10 +439,10 @@ impl Dialog {
                 };
                 let vertical = title_height + region_gap + footer + f32::from(pad);
                 let body_max =
-                    (ctx.content_rect().size() - egui::vec2(32.0, vertical + 32.0)).max(Vec2::ZERO);
+                    (ctx.content_rect().size() - egui::vec2(edge, vertical + edge)).max(Vec2::ZERO);
                 let body = |ui: &mut Ui| {
                     let mut font = egui::TextStyle::Body.resolve(ui.style());
-                    font.size = design::family::style::DIALOG_BODY_SIZE * scale.text_scale as f32;
+                    font.size = tokens.text_small as f32 * chrome.text_scale;
                     ui.style_mut()
                         .text_styles
                         .insert(egui::TextStyle::Body, font);
@@ -634,16 +645,17 @@ impl Footer {
         let style = Chrome::of(ui.ctx()).style;
         let density = crate::button::density(ui.ctx());
         let min = egui::vec2(
-            style.dialog_button_min as f32,
-            style.dialog_button_height as f32,
-        ) * density;
+            style.dialog_button_min as f32 * density,
+            style.control as f32,
+        );
         let size = choices
             .iter()
             .fold(min, |size, choice| size.max(choice.button().size(ui)));
         let available = ui.available_width().max(0.0);
-        let gap = style.dialog_choice_gap as f32 * density;
+        let gap = style.space_snug as f32;
         let width = size.x.min(available);
-        let per_line = (((available + gap) / (width + gap)).floor() as usize).max(1);
+        let per_line = (((available + gap) / (width + gap).max(1.0)).floor() as usize)
+            .clamp(1, choices.len().max(1));
         Self {
             available,
             width,
@@ -721,6 +733,33 @@ mod tests {
             Choice::new("Cancel", Role::Cancel),
             Choice::new("Apply", Role::Other),
         ]
+    }
+
+    #[test]
+    fn tuned_footer_allocates_the_button_hit_rectangle() {
+        let ctx = Context::default();
+        let mut overlay = crate::theme::Overlay::default();
+        for (name, value) in [("control", 42.), ("dialog_button_min", 136.)] {
+            overlay
+                .style
+                .insert(name.into(), design::StyleValueSource::Number(value));
+        }
+        crate::install(
+            &ctx,
+            &crate::Theme::embedded().with_overlay(overlay).unwrap(),
+        );
+        ctx.run_ui(Default::default(), |ui| {
+            let mut rects = Vec::new();
+            button_row(
+                ui,
+                &choices()[..1],
+                OperatingSystem::Nix,
+                &mut rects,
+                &mut Vec::new(),
+            );
+            assert_eq!(rects[0].1.size(), egui::vec2(136., 42.));
+        })
+        .drop_without_applying_deltas();
     }
 
     #[test]

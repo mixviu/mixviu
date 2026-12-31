@@ -5,7 +5,7 @@ use super::*;
 // Authored accent highlights can fall below AA (Pro's white on blue).
 // Narrow forms use the design's hover/text pair, including in light mode.
 fn colours(chrome: &Chrome) -> Chrome {
-    let mut chrome = *chrome;
+    let mut chrome = chrome.clone();
     chrome.palette.menu_highlight = chrome.palette.hover;
     chrome.palette.menu_highlight_text =
         crate::style::readable_on(chrome.palette.hover, chrome.palette.text);

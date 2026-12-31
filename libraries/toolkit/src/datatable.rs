@@ -192,12 +192,8 @@ pub fn rows_json(columns: &[Column], rows: &dyn Rows) -> Value {
         .collect()
 }
 
-pub fn metrics(ui: &Ui, density: Density) -> design::collection::Metrics {
-    let style = crate::chrome::Chrome::of(ui.ctx()).style;
-    match density {
-        Density::Compact => design::collection::Metrics::compact(&style),
-        Density::Comfortable => design::collection::Metrics::comfortable(&style),
-    }
+pub fn metrics(ui: &Ui, _density: Density) -> design::collection::Metrics {
+    collection::metrics(ui)
 }
 
 pub fn cell_font(
@@ -1254,7 +1250,7 @@ fn inline_row(
     let response = row.response();
     let painter = ui.painter().with_clip_rect(clip);
     let chrome = Chrome::of(ui.ctx());
-    let metrics = design::collection::Metrics::compact(&chrome.style);
+    let metrics = design::collection::Metrics::of(&chrome.style);
     let ink = collection::row_ink(ui, false, true);
     let galley =
         painter.layout_no_wrap(label.to_owned(), collection::font(ui, metrics.caption), ink);
@@ -1268,12 +1264,7 @@ fn inline_row(
             .ctx
             .accesskit_node_builder(response.id, |node| node.set_bounds(bounds(rect)));
         if focused {
-            collection::focus_at(
-                &painter,
-                rect,
-                chrome.style.collection_radius as f32,
-                &chrome,
-            );
+            collection::focus_at(&painter, rect, chrome.style.control_radius as f32, &chrome);
         }
         return response
             .clicked()

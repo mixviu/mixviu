@@ -193,6 +193,12 @@ pub fn declared() -> Vec<Transition> {
             remaps: vec![],
             retired: vec![],
         },
+        Transition {
+            from: 13,
+            defaults: vec![],
+            remaps: vec![],
+            retired: vec![],
+        },
     ]
 }
 /// Require every intervening version, exactly once and in order.
@@ -248,6 +254,16 @@ pub fn apply(values: &mut Values, steps: &[&Transition]) -> Vec<Entry> {
                 new,
             })
         };
+        if step.from == 13 {
+            design::size_names::migrate(values, "tune.style.", |old, new, value, chosen| {
+                let code = if value == chosen {
+                    "size_renamed"
+                } else {
+                    "size_conflict"
+                };
+                record(code, old, value.clone(), serde_json::json!({(new): chosen}));
+            });
+        }
         if step.from == 6 {
             let before = values.clone();
             super::theming::migrate(values);
@@ -263,6 +279,29 @@ pub fn apply(values: &mut Values, steps: &[&Transition]) -> Vec<Entry> {
                         before.get(key).cloned().unwrap_or(Value::Null),
                         values.get(key).cloned().unwrap_or(Value::Null),
                     );
+                }
+            }
+        }
+        if step.from == 13 {
+            for (key, value) in values.iter_mut() {
+                let Some(name) = key.strip_prefix("tune.style.") else {
+                    continue;
+                };
+                let Some(entry) = super::tunable(&format!("style.{name}")) else {
+                    continue;
+                };
+                if let (Some(design::TunableRange::Number { min, max, .. }), Some(n)) =
+                    (&entry.range, value.as_f64())
+                {
+                    let bounded = n.clamp(*min, *max);
+                    if entry.kind == "radius" && (value.as_u64().is_none() || bounded != n) {
+                        let next = Value::from(bounded.round() as u64);
+                        record("size_rounded", key, value.clone(), next.clone());
+                        *value = next;
+                    } else if bounded != n {
+                        record("size_bounded", key, value.clone(), bounded.into());
+                        *value = bounded.into();
+                    }
                 }
             }
         }

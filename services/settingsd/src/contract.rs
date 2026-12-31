@@ -308,7 +308,8 @@ mod tests {
         };
         let reply = read(json!(["push_height", "collection_row"])).unwrap();
         assert_eq!(reply["sizes"].as_object().unwrap().len(), 2);
-        assert!(reply["sizes"]["push_height"].as_f64().unwrap() > 0.0);
+        assert_eq!(reply["sizes"]["push_height"], 32.0);
+        assert_eq!(reply["sizes"]["collection_row"], 30.0);
         assert!(read(json!([])).is_err());
         assert!(read(json!(["missing"])).is_err());
     }

@@ -129,6 +129,8 @@ fn readout(unit: &str, name: &str, value: f64, age: u64) -> String {
     )
 }
 fn blocks(ui: &mut Ui, id: &str, items: &Value, interval: f64, events: &mut Vec<Intent>) {
+    let sizes = toolkit::chrome::Chrome::of(ui.ctx()).style;
+    let gap = sizes.space_snug as f32;
     for (index, block) in items.as_array().unwrap().iter().enumerate() {
         let key = format!(
             "{id}.{}",
@@ -162,7 +164,12 @@ fn blocks(ui: &mut Ui, id: &str, items: &Value, interval: f64, events: &mut Vec<
                     }
                 });
             }
-            "gap" => ui.add_space(block["size"].as_f64().unwrap_or(8.0).clamp(0.0, 100.0) as f32),
+            "gap" => ui.add_space(
+                block["size"]
+                    .as_f64()
+                    .unwrap_or(sizes.space_md)
+                    .clamp(0.0, 100.0) as f32,
+            ),
             "chart" => {
                 crate::time_series::draw(ui, &key, &block["chart"]);
             }
@@ -188,7 +195,7 @@ fn blocks(ui: &mut Ui, id: &str, items: &Value, interval: f64, events: &mut Vec<
                     .clamp(1, 16) as usize;
                 egui::Grid::new(&key)
                     .num_columns(columns * 2)
-                    .spacing([18.0, 6.0])
+                    .spacing([gap * 3.0, gap])
                     .show(ui, |ui| {
                         for (i, pair) in block["items"].as_array().unwrap().iter().enumerate() {
                             ui.weak(text(pair, "label"));
@@ -209,10 +216,10 @@ fn blocks(ui: &mut Ui, id: &str, items: &Value, interval: f64, events: &mut Vec<
                         .max((width / 160.0) as usize)
                         .min(n);
                     let cell = Vec2::new(
-                        width / columns as f32 - 6.0,
-                        block["height"].as_f64().unwrap_or(44.0) as f32,
+                        width / columns as f32 - gap,
+                        block["height"].as_f64().unwrap_or(sizes.pane_header) as f32,
                     );
-                    egui::Grid::new(&key).spacing([6.0, 6.0]).show(ui, |ui| {
+                    egui::Grid::new(&key).spacing([gap, gap]).show(ui, |ui| {
                         for (i, item) in items.iter().enumerate() {
                             let values = series_values(&item["values"]);
                             let format = |_, v, age| {
@@ -271,7 +278,7 @@ fn blocks(ui: &mut Ui, id: &str, items: &Value, interval: f64, events: &mut Vec<
                     block["table"].clone(),
                 )
                 .with_properties(
-                    json!({"style":"grid","vscroll":false,"auto_shrink":true,"read_only":true,"resizable":false,"row_padding":block["row_padding"].as_f64().unwrap_or(6.0)}),
+                    json!({"style":"grid","vscroll":false,"auto_shrink":true,"read_only":true,"resizable":false,"row_padding":block["row_padding"].as_f64().unwrap_or(sizes.space_snug)}),
                 );
                 crate::tree_table::draw(
                     ui,
@@ -365,7 +372,9 @@ pub(crate) fn draw(
                                     }
                                 });
                             });
-                            ui.add_space(6.0);
+                            ui.add_space(
+                                toolkit::chrome::Chrome::of(ui.ctx()).style.space_snug as f32,
+                            );
                         }
                     });
                 });

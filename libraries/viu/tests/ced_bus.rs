@@ -118,9 +118,20 @@ end
         let done = runtime.try_completion().unwrap();
         assert!(done.error.is_none(), "{:?}", done.error);
         let reply = done.reply.unwrap();
-        assert_eq!(reply.rc, 0);
         let body = reply.body;
-        assert_eq!(body["shown"], registered);
+        if registered {
+            assert_eq!(reply.rc, 0, "{body}");
+            assert_eq!(body["shown"], true);
+        } else {
+            assert_eq!(reply.rc, 10, "{body}");
+            assert_eq!(body["error_code"], "ACTIVATION");
+            assert_eq!(body["reason"], "compositor_unavailable");
+            assert!(
+                body["hint"]["reason"]
+                    .as_str()
+                    .is_some_and(|s| !s.is_empty())
+            );
+        }
     }
 }
 #[test]
@@ -398,6 +409,9 @@ on test.job
 end
 on test.launch
   $state.launch=$event.args
+end
+on test.asks
+  $state.chooser={body:{mode:"open",title:$event.args.title,correlation:"ced-test"},deadline:monotonic()+90}
 end
 "#,
         );
@@ -1591,6 +1605,7 @@ fn show_forwards_launch_identity_and_holds_past_the_worker_budget() {
         .unwrap();
     assert_eq!(job["payload"]["app_id"], "example.ced");
     assert_eq!(job["payload"]["comp"], "comp-status-test");
+    assert_eq!(job["payload"]["asks"], Value::Null);
     let held = state["waits"]
         .as_object()
         .unwrap()
@@ -1600,6 +1615,35 @@ fn show_forwards_launch_identity_and_holds_past_the_worker_budget() {
     assert!(
         held["timeout_ms"].as_u64().unwrap() > 4 * 15_000,
         "hold must outlast all four sends"
+    );
+}
+
+#[test]
+fn show_names_the_file_requester_it_waits_for() {
+    let mut app = App::new();
+    app.answered("test.asks", json!({"title":"Save As"}));
+    let mut pending = app.command("ced.show", json!({}));
+    assert!(pending.try_recv().is_err());
+    let (_, state) = app.answered("ced.specimen", json!({}));
+    let job = state["running"]
+        .as_object()
+        .unwrap()
+        .values()
+        .find(|j| j["kind"] == "show")
+        .unwrap();
+    assert_eq!(
+        job["payload"]["asks"],
+        json!({"app_id":"mix.dopus.choose","title":"Save As"})
+    );
+    let held = state["waits"]
+        .as_object()
+        .unwrap()
+        .values()
+        .find(|w| w["kind"] == "job")
+        .unwrap();
+    assert!(
+        held["timeout_ms"].as_u64().unwrap() > 8 * 15_000,
+        "hold must outlast five sends, the time to raise and two more sends"
     );
 }
 

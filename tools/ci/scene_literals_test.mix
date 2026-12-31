@@ -139,7 +139,7 @@ try
   mkdir($temp .. "/libraries/design/src/forms")
   copy($here .. "/../../libraries/design/src/forms/mixviu.form.conf.mix",$temp .. "/libraries/design/src/forms/mixviu.form.conf.mix")
   copy($here .. "/scene-size-names.conf.mix",$temp .. "/tools/ci/scene-size-names.conf.mix")
-  $input='{root:{widget:"column",gap:4,padding_x:6,padding_y:3,children:["list","b","icon","title"]}, list:{widget:"list",row:"item",row_height:28}, item:{widget:"row",height:28}, b:{widget:"button",height:28,radius:4}, icon:{widget:"image",src:"icon:home",w:16,h:16}, title:{widget:"text",text:"Café",size:14,width:"= 8 + 16"}}'
+  $input='{root:{widget:"column",gap:4,padding_x:6,padding_y:3,children:["list","b","icon","title"]}, list:{widget:"list",row:"item",row_height:30}, item:{widget:"row",height:30}, b:{widget:"button",height:32,radius:4}, icon:{widget:"image",src:"icon:home",w:16,h:16}, title:{widget:"text",text:"Café",size:14,width:"= 8 + 16"}}'
   $expected='{root:{widget:"column",gap:"design.space_sm",padding_x:"design.space_snug",padding_y:3,children:["list","b","icon","title"]}, list:{widget:"list",row:"item",row_height:"design.row"}, item:{widget:"row",height:"design.row"}, b:{widget:"button",height:"design.control",radius:"design.radius_xs"}, icon:{widget:"image",src:"icon:home",w:"design.icon_small",h:"design.icon_small"}, title:{widget:"text",text:"Café",size:"design.text_title",width:"= 8 + 16"}}'
   $script=$input .. "\n" .. 'fn model(); return {size:14,row_height:28}; end' .. "\n" .. 'fn generated(); return {widget:"text",size:14 + 2}; end' .. "\n" .. '$node.height = 28'
   write_file($scene,$script)
@@ -148,6 +148,22 @@ try
   verify($r.ok and read_file($scene)==replace($script,$input,$expected),"only whole widget lengths with an exact role and value are named: " .. $r.stderr)
   $r=run_argv($name_args,{cwd:$temp,timeout:2})
   verify($r.ok and $r.stdout=="" and read_file($scene)==replace($script,$input,$expected),"a second naming pass makes no edits")
+  -- A tree this large goes out to several processes; inventory() called from
+  -- this file stays in one, so the two can be compared.
+  fn many()
+    return run_argv([$mix,"tools/ci/scene_literals.mix","--baseline"],{cwd:$temp,timeout:60})
+  end
+  for $i=1 to 50
+    write_file($temp .. "/apps/a/part" .. to_string($i) .. ".mix",'root:{widget:"row",gap:' .. to_string($i) .. ',color:"#abcdef"}')
+  end
+  run_argv_must(["git","-C",$temp,"add","."])
+  verify(many().ok,"a large tree is scanned")
+  $split=json_parse(read_file($temp .. "/tools/ci/scene-literals-baseline.json"))
+  $alone=filter($s.inventory($temp,load_data($temp .. "/tools/ci/scene-literals.conf.mix").allow),fn($r)=$r.kind!="token")
+  verify(len($split)>100 and deep_eq($split,json_parse(json_encode($alone))),"several processes find what one finds")
+  write_file($temp .. "/apps/a/part7.mix",'root:{widget:"row",gap:7]')
+  $r=many()
+  verify($r.exit_code==1 and contains($r.stderr,"scan process") and contains($r.stderr,"apps/a/part7.mix"),"several processes ran, and a file that can't be read as a scene fails the scan and is named")
 finally
   remove_dir($temp)
 end

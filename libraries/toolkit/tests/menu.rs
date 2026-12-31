@@ -1014,13 +1014,13 @@ fn a_submenu_with_no_room_beside_or_below_opens_above_its_opener() {
 fn a_submenu_closes_when_its_row_scrolls_out_of_view() {
     let mut h = short_window(Scheme::Ocean);
     open_file(&mut h);
-    // Reveal the whole parent row before opening its submenu. Larger text
-    // puts it partly below this deliberately short viewport on first open.
+    // Bring the fifth row into the short viewport, leaving one row above.
+    let scroll = 3.0 * h.get_by_label("New…").rect().height();
     h.hover_at(h.get_by_label("New…").rect().center());
     h.event(Event::MouseWheel {
         source: egui::MouseWheelSource::Unknown,
         unit: egui::MouseWheelUnit::Point,
-        delta: egui::vec2(0.0, -40.0),
+        delta: egui::vec2(0.0, -scroll),
         phase: egui::TouchPhase::Move,
         modifiers: Modifiers::NONE,
     });

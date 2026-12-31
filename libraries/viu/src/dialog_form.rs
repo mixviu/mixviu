@@ -602,7 +602,9 @@ pub(crate) fn draw(
                     }
                     if !text(value, "error").is_empty() {
                         let color = if value["error_warning"] == true {
-                            ui.add_space(6.0);
+                            ui.add_space(
+                                toolkit::chrome::Chrome::of(ui.ctx()).style.space_snug as f32,
+                            );
                             ui.visuals().warn_fg_color
                         } else {
                             ui.visuals().error_fg_color

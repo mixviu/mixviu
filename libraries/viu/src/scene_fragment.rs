@@ -4,6 +4,8 @@ use crate::{view::SceneView, widgets::Intent};
 use serde_json::{Value, json};
 use std::{cell::RefCell, collections::HashMap};
 
+const MAX_HEIGHT: f32 = 4096.0;
+
 thread_local! {
     static VIEWS: RefCell<HashMap<egui::Id, (String, SceneView)>> = RefCell::new(HashMap::new());
 }
@@ -26,7 +28,7 @@ pub(crate) fn validate(row: &Value) -> Result<(), String> {
     }
     if let Some(value) = row.get("height").filter(|v| !v.is_null()) {
         let height = value.as_f64().ok_or("fragment height budget")?;
-        if !(1.0..=4096.0).contains(&height) {
+        if !(1.0..=f64::from(MAX_HEIGHT)).contains(&height) {
             return Err("fragment height budget".into());
         }
     }
@@ -54,26 +56,39 @@ pub(crate) fn draw(ui: &mut egui::Ui, id: &str, row: &Value, events: &mut Vec<In
         let (_, view) = views.get_mut(&key).unwrap();
         view.apply_model(row["model"].clone())?;
         let width = ui.available_width().max(0.0);
-        let explicit = row["height"].as_f64().map(|h| h.clamp(1.0, 4096.0) as f32);
-        let height_key = key.with("fragment-height");
+        let explicit = row["height"].as_f64().map(|h| h as f32);
+        let height_key = key.with(("fragment-height", source));
         let cached = ui.ctx().data(|d| d.get_temp::<f32>(height_key));
-        let height = explicit.unwrap_or_else(|| cached.unwrap_or(4096.0).clamp(1.0, 4096.0));
-        let shown = ui.allocate_ui(egui::vec2(width, height), |ui| {
-            ui.add_enabled_ui(row["blocked"].is_null(), |ui| {
-                for event in view.show(ui) {
-                    events.push(Intent {
-                        id: id.into(),
-                        action: "fragment".into(),
-                        value: json!({"row":row["id"],"command":event.command,"body":event.body}),
-                    });
-                }
-            });
+        let height = explicit
+            .or(cached)
+            .unwrap_or(MAX_HEIGHT)
+            .clamp(1.0, MAX_HEIGHT);
+        let origin = ui.available_rect_before_wrap().min;
+        let bounds = egui::Rect::from_min_size(origin, egui::vec2(width, height));
+        // The child always lays out against the same height constraint.
+        // Its clipping and the space reserved in the parent use the measured height.
+        let measure = egui::Rect::from_min_size(
+            origin,
+            egui::vec2(width, explicit.unwrap_or(MAX_HEIGHT).clamp(1.0, MAX_HEIGHT)),
+        );
+        let mut child = ui.new_child(egui::UiBuilder::new().id_salt(key).max_rect(measure));
+        child.set_clip_rect(ui.clip_rect().intersect(bounds));
+        view.clear_measured_height();
+        let shown = child.add_enabled_ui(row["blocked"].is_null(), |ui| {
+            for event in view.show(ui) {
+                events.push(Intent {
+                    id: id.into(),
+                    action: "fragment".into(),
+                    value: json!({"row":row["id"],"command":event.command,"body":event.body}),
+                });
+            }
         });
+        ui.allocate_rect(bounds, egui::Sense::hover());
         if explicit.is_none() {
             let measured = view
                 .measured_height()
                 .unwrap_or(shown.response.rect.height())
-                .clamp(1.0, 4096.0);
+                .clamp(1.0, MAX_HEIGHT);
             if cached.is_none_or(|old| (old - measured).abs() > 0.5) {
                 ui.ctx().data_mut(|d| d.insert_temp(height_key, measured));
                 ui.ctx().request_discard("scene fragment height");
@@ -159,6 +174,50 @@ mod tests {
         let mut invalid = row;
         invalid["height"] = json!(5000);
         assert!(validate(&invalid).is_err());
+    }
+
+    #[test]
+    fn omitted_fragment_height_settles_with_reserved_space() {
+        let source = "---\nscene: 1\nname: reserve\ncitizen: test\n---\n```mix\nroot: {widget: column, padding: 0, children: [body]}\nbody: {widget: column, padding: 0, reserve_height: \"= $model.reserve\", children: []}\n```\n";
+        let positions = fragment_positions(source);
+        assert_eq!(positions[0], positions[1], "initial size: {positions:?}");
+        assert_eq!(positions[2], positions[3], "changed size: {positions:?}");
+    }
+
+    #[test]
+    fn tall_fragment_leaves_the_following_setting_within_its_budget() {
+        let source = "---\nscene: 1\nname: tall\ncitizen: test\n---\n```mix\nroot: {widget: column, padding: 0, children: [body]}\nbody: {widget: row, padding: 0, height: 5000, children: []}\n```\n";
+        for position in fragment_positions(source) {
+            assert!(position <= 4096.0, "setting displaced by {position} px");
+        }
+    }
+
+    fn fragment_positions(source: &str) -> [f32; 4] {
+        let ctx = egui::Context::default();
+        ctx.options_mut(|options| options.max_passes = 4.try_into().unwrap());
+        crate::appearance::install(&ctx);
+        let mut positions = [0.0; 4];
+        for (frame, position) in positions.iter_mut().enumerate() {
+            let (width, reserve) = if frame < 2 { (640.0, 1) } else { (520.0, 10) };
+            let row = json!({"id":"fragment","source":source,"model":{"reserve":reserve}});
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 6000.0),
+                )),
+                ..Default::default()
+            };
+            let pass = ctx.cumulative_pass_nr();
+            ctx.run_ui(input, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let top = ui.cursor().top();
+                draw(ui, "browser-budget", &row, &mut Vec::new());
+                *position = ui.label("After").rect.top() - top;
+            })
+            .drop_without_applying_deltas();
+            assert!(ctx.cumulative_pass_nr() - pass <= 2, "frame {frame}");
+        }
+        positions
     }
 
     #[test]

@@ -318,7 +318,7 @@ mod tests {
         h.run_steps(2);
         let button = h.get_by_label("Save all");
         assert!(!button.accesskit_node().is_disabled());
-        let side = toolkit::chrome::Chrome::of(&h.ctx).style.pane_control as f32;
+        let side = toolkit::chrome::Chrome::of(&h.ctx).style.control as f32;
         assert_eq!(button.rect().size(), egui::Vec2::splat(side));
         button.click();
         h.run_steps(2);

@@ -911,7 +911,9 @@ end
 fn toggle_popup($key, $event)
   $command = "scenes.toggle"
   $args = {name: $POPUPS[$key]}
-  $output = $r.event_args($event).output
+  $input = $r.event_args($event)
+  if $input.kind == "click" and $r.scene_input($ctx, $event) == "physical" then $args.autofocus = true end
+  $output = $input.output
   if $output != nil then $args.output = $output end
   $out = $r.call($ctx.loader, $command, $args)
   -- A shipped popup that was never installed (a desktop set up before it

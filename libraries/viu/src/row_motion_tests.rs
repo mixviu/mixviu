@@ -34,20 +34,20 @@ fn drawn_heights(tune: Option<&str>) -> [f32; 3] {
 
 #[test]
 fn tuned_list_row_height_is_drawn() {
-    assert_eq!(drawn_heights(None)[0], 24.);
-    assert_eq!(drawn_heights(Some("collection_row"))[0], 42.);
+    assert_eq!(drawn_heights(None)[0], 30.);
+    assert_eq!(drawn_heights(Some("row"))[0], 42.);
 }
 
 #[test]
 fn tuned_button_height_is_drawn() {
-    assert_eq!(drawn_heights(None)[1], 30.);
-    assert_eq!(drawn_heights(Some("button_height"))[1], 42.);
+    assert_eq!(drawn_heights(None)[1], 32.);
+    assert_eq!(drawn_heights(Some("control"))[1], 42.);
 }
 
 #[test]
 fn tuned_text_field_height_is_drawn() {
-    assert_eq!(drawn_heights(None)[2], 24.);
-    assert_eq!(drawn_heights(Some("field_text_height"))[2], 42.);
+    assert_eq!(drawn_heights(None)[2], 32.);
+    assert_eq!(drawn_heights(Some("control"))[2], 42.);
 }
 
 #[test]
@@ -114,7 +114,7 @@ fn collection_review_sort_headers_hover_and_focus_independently() {
     for (key, cell) in [("table.sort", name), ("table.sort.size", size)] {
         widgets.request_focus(key, None).unwrap();
         // The fill and the ring are drawn inset, as a row's are.
-        let drawn = |rect: Rect| rect.shrink2(egui::vec2(design::collection::ROW_INSET, 0.0));
+        let drawn = |rect: Rect| rect.shrink2(egui::vec2(chrome.style.space_sm as f32, 0.0));
         let out = frame(&mut widgets, vec![egui::Event::PointerMoved(cell.center())]);
         let painted = |fill: bool| -> Vec<Rect> {
             out.shapes

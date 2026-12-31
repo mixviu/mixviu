@@ -89,7 +89,7 @@ impl TooltipUi {
         let card = full.shrink(style.tooltip_shadow_margin as f32);
         let painter = ui.painter();
         let laid = self.tip.layout(&ctx, self.viewport_width, self.scale());
-        let radius = style.tooltip_radius as f32;
+        let radius = style.control_radius as f32;
         painter.add(ui.visuals().popup_shadow.as_shape(card, radius));
         laid.paint(painter, card, surface, ink, border);
         // The well stays visible until the bounded Bus capture supplies pixels.

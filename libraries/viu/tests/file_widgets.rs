@@ -953,7 +953,7 @@ fn pane_headers_align_painted_titles_buttons_icons_and_rows() {
             });
             viu::appearance::install_theme(&ctx, &theme).unwrap();
             let style = &toolkit::chrome::Chrome::of(&ctx).style;
-            let gap = style.item_spacing_x.round() as f32;
+            let gap = style.space_md.round() as f32;
             let group = style.divider_slot.round() as f32;
             for controls in [false, true] {
                 let mut nodes = panes_source();

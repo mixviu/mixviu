@@ -31,7 +31,7 @@ fn card_nodes($spec)
   $buttons = map([0, 1, 2, 3], fn($i) = $ids.button_prefix .. to_string($i))
   $head_children = $ids.more != nil ? [$ids.app, $ids.more, $ids.head_fill, $ids.close] : [$ids.app, $ids.head_fill, $ids.close]
 
-  $app = {color: "panel.muted", elide: true, size: "design.collection_caption", text: "= " .. $expr.app, widget: "text"}
+  $app = {color: "panel.muted", elide: true, size: "design.text_caption", text: "= " .. $expr.app, widget: "text"}
   if $spec.app_max_width != nil then $app.max_width = $spec.app_max_width end
 
   $nodes = {}
@@ -40,21 +40,21 @@ fn card_nodes($spec)
     background: "panel.raised",
     children: [$ids.col],
     on_click: $spec.card_click,
-    padding: "design.collection_padding",
-    radius: "design.notification_radius",
+    padding: "design.space_md",
+    radius: "design.control_radius",
     widget: "row"
   }, $spec.card_extra ?? {})
-  $nodes[$ids.col] = {children: [$ids.head, $ids.text, $ids.actions], fill: true, gap: "design.panel_card_gap", widget: "column"}
-  $nodes[$ids.head] = {align: "center", children: $head_children, gap: "design.space_md", max_height: "design.interact", min_height: "design.interact", shrink: 0, widget: "row"}
+  $nodes[$ids.col] = {children: [$ids.head, $ids.text, $ids.actions], fill: true, gap: "design.space_snug", widget: "column"}
+  $nodes[$ids.head] = {align: "center", children: $head_children, gap: "design.space_md", max_height: "design.control_small", min_height: "design.control_small", shrink: 0, widget: "row"}
   $nodes[$ids.app] = $app
   if $ids.more != nil then
-    $nodes[$ids.more] = {color: "panel.muted", size: "design.collection_caption", text: "= " .. $expr.more, widget: "text"}
+    $nodes[$ids.more] = {color: "panel.muted", size: "design.text_caption", text: "= " .. $expr.more, widget: "text"}
   end
   $nodes[$ids.head_fill] = {widget: "spacer"}
   $nodes[$ids.close] = $controls.dismiss_button($spec.close_label, $spec.close_click)
-  $nodes[$ids.text] = {align_self: "stretch", children: [$ids.sum, $ids.body], gap: "design.panel_card_gap", hidden: "= " .. $expr.summary .. " == '' and " .. $expr.body .. " == ''", widget: "column"}
-  $nodes[$ids.sum] = {bold: true, color: "panel.foreground", elide: true, height: "design.notification_summary_height", hidden: "= " .. $expr.summary .. " == ''", size: "design.collection_text", text: "= " .. $expr.summary, widget: "text"}
-  $nodes[$ids.body] = {color: "panel.muted", elide: true, hidden: "= " .. $expr.body .. " == ''", line_height: "design.notification_line_height", max_lines: 3, size: "design.collection_text", text: "= " .. $expr.body, widget: "text", wrap: true}
+  $nodes[$ids.text] = {align_self: "stretch", children: [$ids.sum, $ids.body], gap: "design.space_snug", hidden: "= " .. $expr.summary .. " == '' and " .. $expr.body .. " == ''", widget: "column"}
+  $nodes[$ids.sum] = {bold: true, color: "panel.foreground", elide: true, height: "design.notification_summary_height", hidden: "= " .. $expr.summary .. " == ''", size: "design.text_label", text: "= " .. $expr.summary, widget: "text"}
+  $nodes[$ids.body] = {color: "panel.muted", elide: true, hidden: "= " .. $expr.body .. " == ''", line_height: "design.notification_line_height", max_lines: 3, size: "design.text_label", text: "= " .. $expr.body, widget: "text", wrap: true}
   $nodes[$ids.actions] = {align: "center", align_self: "stretch", children: $buttons, gap: "design.space_md", hidden: "= not " .. $expr.shown .. "[0]", justify: "end", shrink: 0, widget: "row", wrap: true}
   for $i = 0 to 3
     $idx = to_string($i)
@@ -73,19 +73,19 @@ end
 fn notes_scene_source()
   $shell_order = ["root", "nh", "nh_t", "nh_fill", "nh_clear", "nh_clear_t", "n_empty", "n_list", "n_pager", "n_newer", "n_newer_t", "n_older", "n_older_t"]
   $shell = {
-    root: {background: "panel.background", children: ["nh", "n_empty", "n_list", "n_pager"], fill: true, gap: "design.panel_section_gap", motion: false, padding: "design.panel_card_inset", scroll: true, scroll_key: "= $model.place", widget: "column"},
+    root: {background: "panel.background", children: ["nh", "n_empty", "n_list", "n_pager"], fill: true, gap: "design.space_mid", motion: false, padding: "design.space_lg", scroll: true, scroll_key: "= $model.place", widget: "column"},
     nh: {align: "center", children: ["nh_t", "nh_fill", "nh_clear"], gap: "design.space_md", max_height: "design.notes_header_height", min_height: "design.notes_header_height", shrink: 0, widget: "row"},
     nh_t: $controls.heading({color: "panel.foreground", text: "Notifications"}),
     nh_fill: {widget: "spacer"},
-    nh_clear: {align: "center", background: "panel.raised", children: ["nh_clear_t"], context_menu: [{id: "notes_clear", label: "Clear all"}], height: "design.notes_header_height", hover: "panel.hover", justify: "center", on_click: "notes_clear", padding: "design.menu_row_padding_x", widget: "row"},
+    nh_clear: {align: "center", background: "panel.raised", children: ["nh_clear_t"], context_menu: [{id: "notes_clear", label: "Clear all"}], height: "design.notes_header_height", hover: "panel.hover", justify: "center", on_click: "notes_clear", padding: "design.space_md", widget: "row"},
     nh_clear_t: {color: "panel.foreground", size: "design.text_small", text: "Clear all", widget: "text"},
-    n_empty: {color: "panel.muted", hidden: "= not $model.empty", size: "design.collection_caption", text: "No notifications", widget: "text"},
-    n_list: {fill: true, gap: "design.panel_card_gap", hidden: "= $model.empty", on_click: "note_body", row: "n_row", row_fit: true, rows: "= $model.rows", scroll: false, widget: "list"},
-    n_pager: {align: "center", children: ["n_newer", "n_older"], gap: "design.panel_inline_gap", hidden: "= not ($model.newer or $model.older)", justify: "center", widget: "row"},
-    n_newer: {align: "center", background: "panel.raised", children: ["n_newer_t"], height: "design.notes_pager_height", hidden: "= not $model.newer", hover: "panel.hover", on_click: "notes_newer", padding: "design.panel_section_gap", radius: "design.panel_action_radius", widget: "row"},
-    n_newer_t: {color: "panel.foreground", size: "design.notes_pager_label", text: "Newer", widget: "text"},
-    n_older: {align: "center", background: "panel.raised", children: ["n_older_t"], height: "design.notes_pager_height", hidden: "= not $model.older", hover: "panel.hover", on_click: "notes_older", padding: "design.panel_section_gap", radius: "design.panel_action_radius", widget: "row"},
-    n_older_t: {color: "panel.foreground", size: "design.notes_pager_label", text: "Older", widget: "text"}
+    n_empty: {color: "panel.muted", hidden: "= not $model.empty", size: "design.text_caption", text: "No notifications", widget: "text"},
+    n_list: {fill: true, gap: "design.space_snug", hidden: "= $model.empty", on_click: "note_body", row: "n_row", row_fit: true, rows: "= $model.rows", scroll: false, widget: "list"},
+    n_pager: {align: "center", children: ["n_newer", "n_older"], gap: "design.space_md", hidden: "= not ($model.newer or $model.older)", justify: "center", widget: "row"},
+    n_newer: {align: "center", background: "panel.raised", children: ["n_newer_t"], height: "design.pane_footer", hidden: "= not $model.newer", hover: "panel.hover", on_click: "notes_newer", padding: "design.space_mid", radius: "design.control_radius", widget: "row"},
+    n_newer_t: {color: "panel.foreground", size: "design.text_small", text: "Newer", widget: "text"},
+    n_older: {align: "center", background: "panel.raised", children: ["n_older_t"], height: "design.pane_footer", hidden: "= not $model.older", hover: "panel.hover", on_click: "notes_older", padding: "design.space_mid", radius: "design.control_radius", widget: "row"},
+    n_older_t: {color: "panel.foreground", size: "design.text_small", text: "Older", widget: "text"}
   }
   $card = card_nodes({
     ids: {row: "n_row", col: "n_col", head: "n_head", app: "n_app", more: nil, head_fill: "n_head_fill", close: "n_dismiss", text: "n_text", sum: "n_sum", body: "n_body", actions: "n_buttons", button_prefix: "n_button"},

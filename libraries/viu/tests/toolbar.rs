@@ -294,7 +294,7 @@ properties:{style:"gold",hostable:false},initial:[
             )
             .drop_without_applying_deltas();
             let style = &toolkit::chrome::Chrome::of(&ctx).style;
-            let gap = style.item_spacing_x.round() as f32;
+            let gap = style.space_md.round() as f32;
             let group = gap + style.divider_slot.round() as f32;
             let buttons =
                 ["a", "b", "c", "d", "e"].map(|id| view.geometry[&format!("root.command.{id}")]);

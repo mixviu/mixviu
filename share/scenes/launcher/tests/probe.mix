@@ -13,7 +13,7 @@ fn probe_source($root)
   $body = replace($body, "  send $REL $command body=json_encode($payload) timeout=1800", "  $sent = release_call($REL, $command, $payload)\n  $rc = $sent.rc\n  $result = $sent.body")
   $body = replace($body, "  send $REL releases.check body=json_encode($payload) timeout=600", "  $sent = release_call($REL, \"releases.check\", $payload)\n  $rc = $sent.rc\n  $result = $sent.body")
   $body = $body .. "\nfn set_tab(" .. before(after($s, "fn set_tab("), "\non tab\n")
-  for $h in ["pick", "details", "filter", "primary", "update", "update_all", "launcher.update_all", "remove", "releases.progress", "releases.changed", "launcher.tab", "launch_first", "scenes.changed", "row_action", "launcher.style", "apps.exited", "launcher.launch", "launcher.search", "launcher.actions", "launcher.commands", "apps.changed", "props.changed", "bus.connected", "list.retry"]
+  for $h in ["pick", "details", "filter", "primary", "update", "update_all", "launcher.update_all", "remove", "releases.progress", "releases.changed", "launcher.tab", "launch_first", "scenes.changed", "launcher.open", "row_action", "launcher.style", "apps.exited", "launcher.launch", "launcher.search", "launcher.actions", "launcher.commands", "apps.changed", "props.changed", "bus.connected", "list.retry"]
     $body = $body .. handler($s, $h)
   end
   $body = replace($body, "reply(", "record_reply(")

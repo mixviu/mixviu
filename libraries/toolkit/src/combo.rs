@@ -203,7 +203,7 @@ pub fn show<T: AsRef<str>>(
             crate::chrome::control_focus_ring(
                 ui,
                 response.rect,
-                chrome.style.field_radius as f32,
+                chrome.style.control_radius as f32,
                 &chrome,
             );
         }

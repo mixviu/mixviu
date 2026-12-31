@@ -191,7 +191,7 @@ fn overflowing_commands_are_clipped_without_shrinking_visible_parts() {
     }
     let reply = view.widget_rectangles(&json!({"parts":true})).unwrap();
     let parts = reply[0]["parts"].as_array().unwrap();
-    assert_eq!(reply[0]["gap_size"], "item_spacing_x");
+    assert_eq!(reply[0]["gap_size"], "space_md");
     assert_eq!(parts[0]["part"], "c0");
     assert!(parts.len() < 20);
     assert!(

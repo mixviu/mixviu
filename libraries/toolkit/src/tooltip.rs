@@ -139,10 +139,10 @@ impl Card {
         preview: Option<Vec2>,
     ) -> Self {
         let style = crate::chrome::Chrome::of(ctx).style;
-        let pad = style.tooltip_padding_x as f32;
-        let gap = style.tooltip_rich_gap as f32;
+        let pad = style.space_snug as f32;
+        let gap = style.space_sm as f32;
         let max_width = (viewport_width * tokens::WIDTH_SHARE - 2.0 * pad).max(0.0);
-        let preview = preview.map(|size| size * (max_width / size.x).min(1.0));
+        let preview = preview.map(|size| size * (max_width / size.x.max(1.)).min(1.0));
         let mut width = preview.map_or(0.0, |size| size.x);
         let mut y = preview.map_or(0.0, |size| size.y + gap);
         let text: Vec<_> = lines
@@ -158,8 +158,8 @@ impl Card {
                     FontFamily::Proportional
                 };
                 let format = TextFormat {
-                    font_id: FontId::new(style.tooltip_size as f32 * scale, family),
-                    line_height: Some(style.tooltip_line_height as f32 * scale),
+                    font_id: FontId::new(style.text_caption as f32 * scale, family),
+                    line_height: Some(style.line_height.max(style.text_caption) as f32 * scale),
                     ..Default::default()
                 };
                 let mut job = LayoutJob::simple_format(line.text.to_owned(), format);
@@ -203,14 +203,16 @@ impl Card {
         let style = crate::chrome::Chrome::of(painter.ctx()).style;
         painter.rect(
             rect,
-            style.tooltip_radius as f32,
+            style.control_radius as f32,
             fill,
-            Stroke::new(style.tooltip_border_width as f32, border),
+            Stroke::new(style.hairline_width as f32, border),
             StrokeKind::Inside,
         );
         let painter = painter.with_clip_rect(rect);
+        let offset = ((self.size.y - rect.height()) / 2.0).max(0.0);
         for (at, galley) in &self.text {
-            painter.galley_with_override_text_color(rect.min + *at, galley.clone(), ink);
+            let origin = rect.min + vec2(at.x, at.y - offset.min(self.text[0].0.y));
+            painter.galley_with_override_text_color(origin, galley.clone(), ink);
         }
     }
 }
@@ -388,6 +390,44 @@ pub fn attach_lines(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tall_tuned_card_keeps_ink_in_the_placed_rectangle() {
+        let ctx = Context::default();
+        let mut overlay = crate::theme::Overlay::default();
+        overlay.style.insert(
+            "tooltip_min_height".into(),
+            design::StyleValueSource::Number(60.),
+        );
+        crate::install(
+            &ctx,
+            &crate::Theme::embedded().with_overlay(overlay).unwrap(),
+        );
+        let bounds = Rect::from_min_size(egui::Pos2::ZERO, vec2(200., 26.));
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            let line = Line {
+                text: "Hint",
+                bold: false,
+                gap_before: false,
+            };
+            let card = Card::layout(&ctx, bounds.width(), 1., [line], None);
+            assert_eq!(card.size.y, 60.);
+            let placed = place(&ctx, bounds, bounds, card.size, None);
+            card.paint(
+                ui.painter(),
+                placed,
+                Color32::BLACK,
+                Color32::WHITE,
+                Color32::BLACK,
+            );
+        });
+        output.textures_delta.clear();
+        assert!(output.shapes.iter().any(|item| match &item.shape {
+            egui::Shape::Text(text) =>
+                bounds.contains_rect(Rect::from_min_size(text.pos, text.galley.size())),
+            _ => false,
+        }));
+    }
 
     fn tooltip_frame(
         ctx: &Context,

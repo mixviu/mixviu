@@ -464,7 +464,7 @@ fn idle_frames_repeat_neither_length_resolution_nor_image_requests() {
 
 #[test]
 fn length_tokens_relayout_live_density_but_not_colour() {
-    let source = "---\nscene: 1\nname: length-test\ncitizen: test\nwindow: {\"h\":\"design.title_bar_height\"}\n---\n```mix\nroot: {widget: column, children: [list], padding: \"design.space_sm\"}\nlist: {widget: list, rows: [{id: one, cells: []}], row: item, row_height: \"design.field_height\"}\nitem: {widget: row, children: [], height: \"design.field_height\", padding: \"design.space_sm\"}\n```\n";
+    let source = "---\nscene: 1\nname: length-test\ncitizen: test\nwindow: {\"h\":\"design.title_bar_height\"}\n---\n```mix\nroot: {widget: column, children: [list], padding: \"design.space_sm\"}\nlist: {widget: list, rows: [{id: one, cells: []}], row: item, row_height: \"design.control\"}\nitem: {widget: row, children: [], height: \"design.control\", padding: \"design.space_sm\"}\n```\n";
     let look = |density, mode: &str| {
         let mut desktop = settings::Desktop::default();
         desktop.ui.density = density;
@@ -607,7 +607,7 @@ root: {widget:\"column\", children:[\"single\",\"multi\",\"next\"]}\n\
 single: {widget:\"field\", value:\"\", placeholder:\"Name\"}\n\
 multi: {widget:\"field\", rows:3, value:\"one\\ntwo\\nthree\"}\n\
 next: {widget:\"text\", text:\"Next row\"}\n```\n";
-    for (scale, single, multi) in [(1.0, 24.0, 56.0), (1.25, 28.0, 68.0), (1.5, 32.0, 80.0)] {
+    for (scale, single, multi) in [(1.0, 32.0, 64.0), (1.25, 32.0, 68.0), (1.5, 32.0, 80.0)] {
         let mut scene = SceneUi::new(content(source, None, false));
         scene.apply_appearance(crate::appearance::fixture("dark", scale));
         let ctx = egui::Context::default();
@@ -939,7 +939,7 @@ fn the_volume_popup_and_prefs_lay_out_the_shared_scene_alike() {
     let rows = || prefs.iter().filter(|(id, _)| id.ends_with("_row"));
     assert_eq!(rows().count(), 6);
     for (id, b) in rows() {
-        let height = if id.ends_with("vs_row") { 44. } else { 36. };
+        let height = if id.ends_with("vs_row") { 48. } else { 36. };
         if (b.height() - height).abs() > 2. || b.left() != 16. || (b.right() - 384.).abs() > 1. {
             wrong.push(format!("{id}: prefs {b:?}"));
         }
@@ -1366,7 +1366,7 @@ row_text: {{widget: text, text: "{{cells[0]}}", size: {size}}}
         let look_one = look_at(1.0);
         let look_big = look_at(1.5);
         for (step, size) in [
-            ("caption", "11"),
+            ("caption", "11.5"),
             ("small", "12"),
             ("label", "13"),
             ("title", "14"),
@@ -1522,13 +1522,16 @@ fn shipped_bar(bottom: bool, sized: bool) -> Arc<Content> {
 
 #[test]
 fn shipped_bars_keep_large_text_inside() {
+    // The two-line clock has 52 - 2 * 4 px. Reserve a scaled 11.5 px
+    // caption while it fits. The top clock has a single 32 px control.
+    // Both use 1.2 lines and fit the time to whole pixels.
     for (scale, interface, bottom_size, top_size) in [
         (1., None, 19., 17.),
-        (1.25, None, 19., 21.),
-        (1.5, None, 28., 23.),
-        (2., None, 33., 23.),
-        (3., None, 33., 23.),
-        (3., Some(18.), 33., 23.),
+        (1.25, None, 22., 21.),
+        (1.5, None, 28., 25.),
+        (2., None, 36., 26.),
+        (3., None, 36., 26.),
+        (3., Some(18.), 36., 26.),
     ] {
         let mut desktop = settings::Desktop::default();
         desktop.ui.text_scale = scale;
@@ -1923,7 +1926,7 @@ fn toast_content_has_exact_bottom_padding_and_square_close() {
         let original = include_str!("../../../../share/scenes/toast/scene.mix");
         let old_model = original.lines().find(|s| s.starts_with("model: ")).unwrap();
         let source = original.replace(old_model, &format!("model: {model}"));
-        let padding = toolkit::Theme::embedded().style().collection_padding as f32;
+        let padding = toolkit::Theme::embedded().style().space_md as f32;
         // The shared line boxes, gaps and collection insets.
         let height = 2 * padding as usize + 24 + 6 + 20 + 6 + 18 * lines + 6 + 24;
         let rt = runtime(&source, (360, height as u32));
@@ -3110,8 +3113,8 @@ fn calendar_columns_fill_the_inner_width_at_each_panel_size() {
         let rt = runtime(&source, (width, 700));
         let root = rect_of(&rt, "root");
         assert_eq!(root.width(), width as f32);
-        let left = root.left() + 18.0;
-        let right = root.right() - 18.0;
+        let left = root.left() + 16.0;
+        let right = root.right() - 16.0;
         let column_width = (right - left - 6.0 * 4.0) / 7.0;
         for col in 0..7 {
             let header = rect_of(&rt, &format!("wh_{col}"));
@@ -4552,10 +4555,10 @@ fn a_dialog_frame_reports_its_close_button_and_puts_the_page_below_the_title_bar
     };
     let layout = rt.program.layout();
     let close = layout.close.expect("a framed dialog has a close button");
-    assert_eq!((close.width(), close.height()), (28.0, 24.0));
-    assert!((close.right() - (720.0 - 11.0)).abs() < 0.1);
-    assert!(layout.placed.iter().all(|node| node.rect.top() >= TITLEBAR));
-    assert!(rect_of(&rt, "root").top() >= TITLEBAR);
+    assert_eq!((close.width(), close.height()), (32.0, 32.0));
+    assert!((close.right() - (720.0 - 8.0)).abs() < 0.1);
+    assert!(layout.placed.iter().all(|node| node.rect.top() >= 38.0));
+    assert!(rect_of(&rt, "root").top() >= 38.0);
     let _ = PreparedLists::new();
 }
 
@@ -4786,8 +4789,8 @@ citizen: test
 ```mix
 root: {
   widget: "column",
-  width: 240,
   height: 120,
+  fill: true,
   background: "#ff0000",
   background_inset: ["design.space_sm", "design.space_md", "design.space_sm", "design.space_md"],
   children: ["title"]
@@ -4802,7 +4805,7 @@ title: {
     let mut scene = SceneUi::new(content(source, None, false));
     let ctx = egui::Context::default();
     scene.setup(&ctx);
-    let output = ctx.run_ui(
+    let mut output = ctx.run_ui(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -4812,6 +4815,7 @@ title: {
         },
         |ui| scene.show(ui, &mut Vec::new()),
     );
+    output.textures_delta.clear();
     let root = scene.layout.nodes["root"];
     let red = egui::Color32::from_rgb(0xff, 0x00, 0x00);
     let inset_rect = output
@@ -4915,5 +4919,41 @@ txt: {widget: "text", text: "= $item.label", size: 10, line_height: 12}
     assert!(
         (second.top() - (first.bottom() + 4.0)).abs() < 0.5,
         "second row should follow immediately after 12 px first row + 4 px gap: first={first:?} second={second:?}"
+    );
+}
+
+#[test]
+fn enabling_row_fit_live_matches_loading_it_enabled() {
+    let source = r#"---
+scene: 1
+name: live-fit
+citizen: test
+model: {"fit":false}
+---
+```mix
+root: {widget: "column", children: ["list"]}
+list: {widget: "list", scroll: false, row_fit: "= $model.fit", row: "item", rows: [{id: "first", cells: []}]}
+item: {widget: "row", height: 10, children: []}
+```
+"#;
+    let mut live = runtime(source, (240, 200));
+    assert_eq!(row_of(&live, "list", "first").height(), 24.0);
+    let tree = &live.program.authored.tree;
+    let bindings = scene::bindings::BindingSet::from_resolved(tree);
+    let edited = scene::bindings::reevaluate(tree, &bindings, "model.fit", &json!(true)).unwrap();
+    live.program.authored = Arc::new(Content {
+        lists: crate::templates::validate_templates(&edited.tree).unwrap(),
+        tree: edited.tree,
+        revision: 2,
+        frame: None,
+        dialog: false,
+    });
+    live.program.resolve_lengths();
+    live.tick();
+    let loaded = runtime(&source.replace("\"fit\":false", "\"fit\":true"), (240, 200));
+    assert_eq!(row_of(&loaded, "list", "first").height(), 10.0);
+    assert_eq!(
+        row_of(&live, "list", "first"),
+        row_of(&loaded, "list", "first"),
     );
 }

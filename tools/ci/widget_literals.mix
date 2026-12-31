@@ -1,0 +1,38 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Check production drawing code. Tests and saved reference widgets are
+-- specimens. Zero removes space, max_* limits bound layout, and pixel art,
+-- image dimensions, window extents and glyph construction are not UI sizes.
+$pattern='(?i)(?:\b(?:\w*_)?(?:height|gap|padding|margin|radius|inset|spacing)(?:_[xy])?\s*(?::\s*f32\s*)?[:=(]\s*|(?:add_space|set_min_height|set_height|corner_radius|inner_margin|outer_margin)\(|(?:Margin|CornerRadius)::(?:same|symmetric)\()[1-9]\d*(?:\.\d*)?(?:_f32)?\s*[,;)]'
+$pattern=$pattern..'|(?i)(?:item_spacing|button_padding|interact_size|spacing|margin|padding|gap|radius|inset|height|add_space)\b[^\n]{0,25}(?:vec2|Vec2::new|Vec2::splat|unwrap_or)\(\s*[1-9]\d*\.|\.spacing\(\[[1-9]|(?:vec2|Vec2::new)\((?:ui\.available_width|area\.width)\(\),\s*[1-9]\d*\.'
+$bad=0
+$paths=run_argv_must(["git","ls-files","--","libraries/toolkit/src","libraries/viu/src","engines/viu/src"])
+for $path in lines($paths)
+  if not ends_with($path,".rs") or re_match($path,'/(saved|terminal|tests)/|test[^/]*\.rs$|/(escape_fixture|paired_layout)\.rs$') then continue end
+  $source=read_file($path)
+  $lines=split($source,"\n")
+  for $hit in re_find($source,$pattern)
+    $n=len(re_find(substr($source,0,$hit.start),'\n'))
+    $line=trim($lines[$n])
+    if contains($line,"```mix") or starts_with($line,"//") or re_match($line,'MAX_|max_height|WHEEL_GESTURE_GAP') then continue end
+    if re_match($line,'^height: [0-9]+,$') then continue end
+    -- Glyphs and points are drawing primitives, independent of control corners.
+    if ends_with($path,"titlebar.rs") and $line=="let inset = 2.0;" then continue end
+    if contains($line,'["radius"].as_f64()') and re_match($path,'/(widgets|composition)\.rs$') then continue end
+    $fixture=false
+    for $i=$n to 0 step -1
+      if re_match($lines[$i],'^#\[cfg\(test\)\]') then
+        $fixture=true
+        break
+      end
+      if re_match($lines[$i],'^(pub[^ ]* )?(fn |impl |mod |struct |enum |const )') and $i>0 then
+        $fixture=starts_with($lines[$i-1],"#[cfg(test)]") or starts_with($lines[$i-1],"#[test]")
+        break
+      end
+    end
+    if $fixture then continue end
+    eprint($path..":"..to_string($n+1).." "..$line)
+    $bad=$bad+1
+  end
+end
+if $bad>0 then raise("LITERAL","Use the resolved style for widget sizes") end
+print("widget size literals passed")

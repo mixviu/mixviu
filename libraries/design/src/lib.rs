@@ -72,6 +72,7 @@ mod recipe_compiler;
 pub mod roles;
 pub mod scale;
 pub mod seeds;
+pub mod size_names;
 mod source;
 mod state;
 pub mod surface;

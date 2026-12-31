@@ -2,8 +2,131 @@
 use super::*;
 
 #[test]
+fn nested_control_length_names_resolve_and_report_typos() {
+    let cases = [
+        (
+            "block-list",
+            "/initial/0/space",
+            json!({"initial":[{"kind":"text","space":0}]}),
+        ),
+        (
+            "block-list",
+            "/initial/0/body_max_width",
+            json!({"initial":[{"kind":"collapse","body_max_width":0}]}),
+        ),
+        (
+            "cell-grid",
+            "/initial/0/0/max_width",
+            json!({"initial":[[{"collapse":"Some text","max_width":0}]]}),
+        ),
+        (
+            "canvas",
+            "/properties/shapes/0/radius",
+            json!({"properties":{"shapes":[{"kind":"circle","radius":0}]}}),
+        ),
+        (
+            "composition",
+            "/initial/nodes/0/bottom",
+            json!({"initial":{"nodes":[{"kind":"space","bottom":0}]}}),
+        ),
+        (
+            "composition",
+            "/initial/nodes/0/height_available_minus",
+            json!({"initial":{"nodes":[{"kind":"plot","height_available_minus":0}]}}),
+        ),
+        (
+            "composition",
+            "/initial/nodes/0/series/0/radius",
+            json!({"initial":{"nodes":[{"kind":"plot","series":[{"kind":"points","radius":0}]}]}}),
+        ),
+        (
+            "settings-browser",
+            "/initial/sections/0/rows/0/grid/chip/width",
+            json!({"initial":{"sections":[{"rows":[{"kind":"choice","presentation":"colour-grid","grid":{"chip":{"width":0}}}]}]}}),
+        ),
+        (
+            "settings-browser",
+            "/initial/sections/0/rows/0/grid/item/padding",
+            json!({"initial":{"sections":[{"rows":[{"kind":"choice","presentation":"colour-grid","grid":{"item":{"padding":0}}}]}]}}),
+        ),
+        (
+            "settings-browser",
+            "/initial/sections/0/rows/0/grid/layout/gap",
+            json!({"initial":{"sections":[{"rows":[{"kind":"choice","presentation":"colour-grid","grid":{"layout":{"gap":0}}}]}]}}),
+        ),
+    ];
+    let lengths = crate::lengths::defaults();
+    let mut failures = Vec::new();
+    for (kind, pointer, mut definition) in cases {
+        definition["kind"] = json!(kind);
+        definition["label"] = json!("design.space_mdd");
+        *definition.pointer_mut(pointer).unwrap() = json!("design.space_md");
+        lengths.definition("size-test", 1, &mut definition).unwrap();
+        if definition.pointer(pointer).and_then(Value::as_f64)
+            != lengths.token(&json!("design.space_md"))
+        {
+            failures.push(format!("{kind}{pointer} did not resolve"));
+        }
+        assert_eq!(definition["label"], "design.space_mdd");
+        *definition.pointer_mut(pointer).unwrap() = json!("design.space_mdd");
+        let result = lengths.definition("size-test", 1, &mut definition);
+        if !result.is_err_and(|error| {
+            error.message.contains("size-test")
+                && error.message.contains(pointer.rsplit('/').next().unwrap())
+                && error.message.contains("nearest: design.space_md")
+        }) {
+            failures.push(format!("{kind}{pointer} did not diagnose the typo"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn whole_pixel_icon_sizes_round_tokens_against_live_style() {
+    let theme = toolkit::Theme::embedded().with_ui(settings::model::CommonUi {
+        density: 0.85,
+        ..Default::default()
+    });
+    let lengths = crate::lengths::Lengths::new(&theme.style());
+    for (size, valid) in [
+        (json!("design.icon_button"), true),
+        (json!("design.space_md"), false),
+        (json!(23.8), false),
+    ] {
+        let mut definition = json!({"id":"icon","kind":"icon","label":"","initial":{
+            "name":"plus","size":size,"colour":[0,0,0],"enabled":true,"selected":false
+        }});
+        lengths.definition("icon", 1, &mut definition).unwrap();
+        if valid {
+            assert_eq!(definition["initial"]["size"].as_f64(), Some(28.0));
+        }
+        assert_eq!(Widget::decode(&definition).is_ok(), valid, "{definition}");
+    }
+}
+
+#[test]
+fn compact_dopus_location_rows_retain_the_live_minimum() {
+    let source = include_str!("../../../../apps/dopus/scene.mix");
+    let doc = scene::parse(source).unwrap();
+    let style = toolkit::Theme::embedded()
+        .with_ui(settings::model::CommonUi {
+            density: 0.85,
+            ..Default::default()
+        })
+        .style();
+    let lengths = crate::lengths::Lengths::new(&style);
+    for row in ["left-location-row", "right-location-row"] {
+        for port in ["height", "max_height"] {
+            let actual = lengths.token(&doc.nodes[row].ports[port]).unwrap();
+            let expected = style.control.max(style.control_small + style.space_sm);
+            assert_eq!(actual, expected, "{row}.{port}");
+        }
+    }
+}
+
+#[test]
 fn live_length_changes_invalidate_measurement_nodes_and_cached_rows() {
-    let mut view = SceneView::new("---\nscene: 1\nname: lengths\ncitizen: test\n---\n```mix\nroot: {widget: column, children: [list], padding: \"design.space_sm\", padding_x: \"design.tool_margin\", padding_y: \"design.tool_margin\"}\nlist: {widget: list, rows: [{id: one, cells: []}], row: item, row_height: \"design.field_height\"}\nitem: {widget: row, children: [], height: \"design.field_height\"}\n```\n").unwrap();
+    let mut view = SceneView::new("---\nscene: 1\nname: lengths\ncitizen: test\n---\n```mix\nroot: {widget: column, children: [list], padding: \"design.space_sm\", padding_x: \"design.tool_margin\", padding_y: \"design.tool_margin\"}\nlist: {widget: list, rows: [{id: one, cells: []}], row: item, row_height: \"design.control\"}\nitem: {widget: row, children: [], height: \"design.control\"}\n```\n").unwrap();
     let ctx = egui::Context::default();
     let mut previous = None;
     for (density, mode) in [
@@ -36,11 +159,11 @@ fn live_length_changes_invalidate_measurement_nodes_and_cached_rows() {
         }
         assert_eq!(
             cached.1["list"].ports["row_height"],
-            json!(theme.style().field_height)
+            json!(theme.style().control)
         );
         assert_eq!(
             cached.2["list"].instances["one"]["item"].ports["height"],
-            json!(theme.style().field_height)
+            json!(theme.style().control)
         );
         let current = cached.1.clone();
         if let Some((last, last_density)) = previous {
@@ -128,7 +251,7 @@ row_text: {{widget: text, text: "{{cells[0]}}", size: {size}}}
         let theme_one = theme_at(1.0);
         let theme_big = theme_at(1.5);
         for (step, number) in [
-            ("caption", "11"),
+            ("caption", "11.5"),
             ("small", "12"),
             ("label", "13"),
             ("title", "14"),
@@ -173,13 +296,14 @@ root: {
   widget: "dock",
   children: ["side", "body"],
   placements: {
-    side: {edge: "left", size: 80, min_size: "design.dialog_min_width", panel: true},
+    side: {edge: "left", size: 80, min_size: "design.dialog_min_width", max_fraction: 0.8, panel: true},
     body: {edge: "fill"}
   }
 }
 side: {
   widget: "column",
   background: "#ff0000",
+  fill: true,
   background_inset: ["design.space_sm", "design.space_md", "design.space_sm", "design.space_md"],
   children: ["side_label"]
 }
@@ -233,9 +357,14 @@ dialog: {
     let style = toolkit::chrome::Chrome::of(&ctx).style;
     let min_width = style.dialog_min_width as f32;
     let side = view.geometry["side"];
+    let resolved = &view.measurement_nodes.as_ref().unwrap().1;
+    assert_eq!(
+        resolved["root"].ports["placements"]["side"]["min_size"],
+        json!(style.dialog_min_width)
+    );
     assert!(
-        side.width() >= min_width - 1.0,
-        "placements.*.min_size should widen side panel to {min_width}, got {side:?}"
+        side.width() >= min_width - 24.0,
+        "side panel content bounds: {side:?}"
     );
     let path_field = view.geometry["path_field"];
     assert!(
@@ -414,9 +543,9 @@ right: {{widget: "control", definition: {{id: "right", kind: "button", label: "R
 fn dopus_and_chooser_use_form_tokens_without_viu_metrics() {
     let lengths = crate::lengths::defaults();
     for (name, expected) in [
-        ("design.control_row_height", 28.0),
-        ("design.dialog_padding_x", 12.0),
-        ("design.dialog_field_gap", 4.0),
+        ("design.control", 32.0),
+        ("design.space_roomy", 12.0),
+        ("design.space_sm", 4.0),
     ] {
         assert_eq!(
             lengths.token(&json!(name)),
@@ -511,7 +640,7 @@ fn dopus_and_chooser_use_form_tokens_without_viu_metrics() {
     }
     let left_loc = dopus.geometry["left-location-row"];
     assert!(
-        (left_loc.height() - 28.0).abs() < 1.0,
-        "left-location-row height should come from control_row_height (28): {left_loc:?}"
+        (left_loc.height() - 32.0).abs() < 1.0,
+        "left-location-row height should come from control (32): {left_loc:?}"
     );
 }

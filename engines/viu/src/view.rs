@@ -38,8 +38,6 @@ pub use tip::{Tip, TipAt};
 
 /// Text size where a node names none (Quoin's 13 px).
 pub const TEXT_SIZE: f32 = 13.0;
-/// The dialog frame's title bar (the frozen layout puts `root` at y 32).
-pub const TITLEBAR: f32 = 32.0;
 /// The layout key of the frame's close button.
 pub const CLOSE_ID: &str = "chrome:close";
 
@@ -302,14 +300,14 @@ fn field_rows(node: &Node) -> Option<usize> {
 }
 
 /// The vertical list's intrinsic viewport: gaps occur only between rows.
-pub fn list_height(node: &Node) -> f32 {
+pub fn list_height(node: &Node, fixed_height: f32) -> f32 {
     let count = rows(node).len();
     let shown = if list_scrolls(node) {
         count.min(number(node, "max_rows").unwrap_or(8.0) as usize)
     } else {
         count
     };
-    shown as f32 * number(node, "row_height").unwrap_or(24.0)
+    shown as f32 * fixed_height
         + shown.saturating_sub(1) as f32 * number(node, "gap").unwrap_or(0.0)
 }
 
@@ -367,8 +365,8 @@ fn button_label(node: &Node, icon: Option<toolkit::Icon>) -> &str {
 }
 
 /// Optional host metadata: `window: { ..., "autofocus": "search" }` opts an
-/// edge into keyboard focus when its reveal finishes, including pointer reveals.
-/// This explicit opt-in extends §4.3's usual pointer-does-not-focus rule.
+/// edge into a keyboard request after a press or key reveal finishes.
+/// Hover reveals never request keyboard focus.
 pub fn autofocus(tree: &ResolvedScene) -> Option<&str> {
     let id = tree.window.as_ref()?.get("autofocus")?.as_str()?;
     fn visible(tree: &ResolvedScene, id: &str, target: &str, depth: usize) -> bool {
@@ -585,8 +583,13 @@ impl SceneUi {
         } else {
             Arc::new(PanelStyle::new(theme.clone()))
         };
-        let style = look.map_or_else(|| panel.style, |look| look.length_style);
+        let mut style = look.map_or_else(|| panel.style, |look| look.length_style);
         let scale = look.map_or(1.0, |look| look.text_scale);
+        // Text steps scale in TextStyle::node_size. Their line boxes are
+        // separate lengths shared by the toast and the fitted Notes row.
+        let line_scale = f64::from(scale) * f64::from(theme.interface_size_scale());
+        style.notification_line_height *= line_scale;
+        style.notification_summary_height *= line_scale;
         let images = |tree: &ResolvedScene, lists: &crate::templates::PreparedLists| {
             crate::images::prepare(tree, lists, toolkit::icons::stroke_width(&theme))
         };

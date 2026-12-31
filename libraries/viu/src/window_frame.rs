@@ -350,7 +350,7 @@ impl Metrics {
     pub fn of(ctx: &egui::Context) -> Self {
         ctx.data(|d| d.get_temp::<Self>(egui::Id::unique("viu-window-metrics")))
             .unwrap_or(Self {
-                height: 38.0,
+                height: toolkit::chrome::Chrome::of(ctx).style.title_bar_height as f32,
                 caption_width: 36.0,
                 caption_glyph: 14.0,
                 title_size: 14.0,
@@ -466,7 +466,7 @@ impl WindowFrame {
         }
         ui.ctx()
             .data_mut(|d| d.insert_temp(egui::Id::unique("viu-window-client"), self.client));
-        if !self.client && !header {
+        if toolkit::titlebar::hidden(ui.ctx()) || (!self.client && !header) {
             toolkit::titlebar::hosting::band(ui.ctx(), 0.0);
             return;
         }

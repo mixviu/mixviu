@@ -29,19 +29,11 @@ pub fn build(snapshot: &Snapshot) -> Result<Look, Diagnostic> {
     let look = settings::view::Look::of(&snapshot.values);
     let lengths = toolkit::session_look::look_or(&look, None, &theme);
     let length_style = lengths.style();
-    // Native scene controls and tooltips also need the resolved widget tunes.
-    // Keep the shell's palette, framing and separate text scale intact.
-    let mut overlay = theme.overlay().clone();
-    for (name, value) in &lengths.overlay().style {
-        if design::family::style::WIDGET_SIZES.contains(&name.as_str()) || name == "focus_ring" {
-            overlay.style.insert(name.clone(), value.clone());
-        }
-    }
-    let theme = if &overlay == theme.overlay() {
-        theme
-    } else {
-        theme.clone().with_overlay(overlay).unwrap_or(theme)
-    };
+    // Keep scene measurement and native widgets on the very same theme.
+    // The shell installs its own text scale below.
+    let mut ui = lengths.ui().clone();
+    ui.text_scale = theme.ui().text_scale;
+    let theme = lengths.with_ui(ui);
     Ok(Look {
         theme: Arc::new(theme),
         length_style,
@@ -129,8 +121,8 @@ mod tests {
     #[test]
     fn scene_measurement_and_paint_share_widget_tunes() {
         let mut snapshot = snapshot_of(settings::Desktop::default());
-        let changes = ["button_height", "field_text_height", "tooltip_min_height"]
-            .map(|key| (format!("tune.style.{key}"), 41.into()))
+        let changes = ["control", "dialog_button_min", "tooltip_min_height"]
+            .map(|key| (format!("tune.style.{key}"), 42.into()))
             .into();
         snapshot.values = settings::registry::apply(&snapshot.values, &changes, &[]).unwrap();
         snapshot.effective =
@@ -139,10 +131,11 @@ mod tests {
         let look = build(&snapshot).unwrap();
         let ctx = egui::Context::default();
         install(&ctx, &look.theme, look.text_scale, false);
-        for style in [look.length_style, toolkit::chrome::Chrome::of(&ctx).style] {
-            assert_eq!(style.button_height, 41.);
-            assert_eq!(style.field_text_height, 41.);
-            assert_eq!(style.tooltip_min_height, 41.);
+        let installed = toolkit::chrome::Chrome::of(&ctx);
+        for style in [&look.length_style, installed.style.as_ref()] {
+            assert_eq!(style.control, 42.);
+            assert_eq!(style.dialog_button_min, 42.);
+            assert_eq!(style.tooltip_min_height, 42.);
         }
     }
 

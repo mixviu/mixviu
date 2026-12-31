@@ -70,7 +70,7 @@ fn tool_row($id,$children,$opts={})
   options("tool_row",$opts,["spacing","hidden","wrap","cross_align"])
   if $opts.cross_align!=nil then variant("tool_row","cross_align",$opts.cross_align,["center"]) end
   $style=$opts.spacing ?? "inline"
-  $gaps={inline:"design.panel_inline_gap",compact:"design.collection_gap",roomy:"design.spacing_xs",joined:"design.spacing_none"}
+  $gaps={inline:"design.space_md",compact:"design.space_snug",roomy:"design.spacing_xs",joined:"design.spacing_none"}
   variant("tool_row","spacing",$style,concat(keys($gaps),["native","default"]))
   $row={widget:"row",children:$children}
   if $style=="native" then $row.native_spacing=true

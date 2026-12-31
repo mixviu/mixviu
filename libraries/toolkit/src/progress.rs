@@ -20,7 +20,7 @@ pub fn show(ui: &mut Ui, fraction: f32, fill: Option<Color32>, readout: bool) ->
     let gap = chrome.style.space_sm as f32;
     let width = galley.as_ref().map_or(0.0, |g| g.size().x + gap);
     let height =
-        (chrome.style.interact as f32).max(galley.as_ref().map_or(thickness, |g| g.size().y));
+        (chrome.style.control_small as f32).max(galley.as_ref().map_or(thickness, |g| g.size().y));
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let y = rect.center().y;

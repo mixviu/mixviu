@@ -136,26 +136,13 @@ pub fn round(mut style: ResolvedStyle, roundness: Roundness) -> ResolvedStyle {
     style.radius_sm = xs;
     style.radius = s;
     style.radius_lg = m;
-    style.field_radius = s;
+    style.control_radius = match roundness {
+        Roundness::Round => style.control_radius,
+        Roundness::SlightlyRound => xs,
+        Roundness::Square => 0,
+    };
     style.radius_pill = xl;
     style
-}
-
-/// Lists use compact rows at both compact and standard density. A table
-/// can select either set independently. Preserve continuous legacy values.
-pub fn collection(style: &ResolvedStyle, multiplier: f64) -> crate::collection::Metrics {
-    use crate::collection::Metrics;
-    let step = if multiplier > Density::Standard.multiplier() {
-        Density::Spacious
-    } else if multiplier < Density::Standard.multiplier() {
-        Density::Compact
-    } else {
-        Density::Standard
-    };
-    match step {
-        Density::Compact | Density::Standard => Metrics::compact(style),
-        Density::Spacious => Metrics::comfortable(style),
-    }
 }
 
 /// The density's new tokens alone: the reference's spacing table and the
@@ -194,44 +181,16 @@ pub fn legacy_lengths(style: ResolvedStyle, density: Density) -> ResolvedStyle {
 /// Also used by the toolkit for continuous density values in older profiles.
 pub fn scale_lengths(mut style: ResolvedStyle, density: f64) -> ResolvedStyle {
     for length in [
-        &mut style.push_height,
-        &mut style.dock_margin,
-        &mut style.options_bar,
-        &mut style.status_bar,
         &mut style.tool_bar,
-        &mut style.tool_button,
         &mut style.tool_margin,
         &mut style.rail,
         &mut style.rail_button,
         &mut style.title_bar_height,
         &mut style.menu_title_height,
-        &mut style.menu_row_height,
-        &mut style.menu_row_padding_x,
         &mut style.menu_row_padding_y,
-        &mut style.bar_row_gap,
-        &mut style.bars_bar_inset,
-        &mut style.button_padding_x,
-        &mut style.button_padding_y,
         &mut style.button_push_padding,
-        &mut style.caption_gap,
         &mut style.caption_width,
-        &mut style.control_row_height,
-        &mut style.dialog_above_buttons,
-        &mut style.dialog_above_rule,
-        &mut style.dialog_below_rule,
-        &mut style.dialog_button_gap,
-        &mut style.dialog_field_gap,
-        &mut style.dialog_padding_x,
         &mut style.divider_slot,
-        &mut style.edge_gap,
-        &mut style.field_height,
-        &mut style.field_padding_x,
-        &mut style.field_padding_y,
-        &mut style.icon_button,
-        &mut style.interact,
-        &mut style.item_spacing_x,
-        &mut style.item_spacing_y,
-        &mut style.link_gap,
         &mut style.mark_gap,
         &mut style.md_code_padding_x,
         &mut style.md_code_padding_y,
@@ -241,28 +200,13 @@ pub fn scale_lengths(mut style: ResolvedStyle, density: f64) -> ResolvedStyle {
         &mut style.md_gutter,
         &mut style.md_item_gap,
         &mut style.md_quote_indent,
-        &mut style.menu_margin,
         &mut style.menu_separator_height,
-        &mut style.menu_title_padding_x,
         &mut style.menu_title_padding_y,
-        &mut style.panel_card_after,
-        &mut style.panel_card_margin_bottom,
-        &mut style.panel_card_margin_collapsed,
-        &mut style.panel_card_margin_left,
-        &mut style.panel_card_margin_right,
-        &mut style.panel_card_margin_top,
-        &mut style.panel_header,
-        &mut style.panel_header_after,
-        &mut style.panel_ellipsis_gap,
         &mut style.panel_ellipsis,
-        &mut style.panel_pill_gap,
-        &mut style.panel_pill_pad,
-        &mut style.panel_strip,
         &mut style.search_lead,
-        &mut style.shortcut_gap,
-        &mut style.slider_height,
-        &mut style.slider_row_gap,
         &mut style.space_xs,
+        &mut style.space_mid,
+        &mut style.space_wide,
         &mut style.space_sm,
         &mut style.space_md,
         &mut style.space_snug,
@@ -273,55 +217,42 @@ pub fn scale_lengths(mut style: ResolvedStyle, density: f64) -> ResolvedStyle {
         &mut style.control,
         &mut style.control_small,
         &mut style.pane_footer,
-        &mut style.section_gap,
         &mut style.space_lg,
         &mut style.space_xl,
         &mut style.submenu_gap,
         &mut style.tabs_pro_pad,
-        &mut style.tabs_pro_title_left,
         &mut style.tabs_marker_gap,
-        &mut style.tabs_strip,
-        &mut style.tabs_studio_gap,
-        &mut style.tabs_studio_margin_bottom,
-        &mut style.tabs_studio_margin_left,
-        &mut style.tabs_studio_margin_right,
-        &mut style.tabs_studio_margin_top,
-        &mut style.tabs_studio_meta_gap,
         &mut style.tabs_studio_pad,
-        &mut style.title_bar_margin,
-        &mut style.title_gap,
-        &mut style.toggle_label_gap,
-        &mut style.value_unit_gap,
-        &mut style.window_margin,
         &mut style.bar_padding_y,
     ] {
         *length *= density;
     }
     // Even heights keep both the centre and the edges on whole pixels.
-    for height in [&mut style.pane_header, &mut style.pane_control] {
-        *height = (*height * density / 2.0).round() * 2.0;
+    style.pane_header = even(style.pane_header * density);
+    for height in [
+        &mut style.row,
+        &mut style.row_tall,
+        &mut style.row_double,
+        &mut style.control,
+        &mut style.control_small,
+        &mut style.pane_footer,
+        &mut style.title_bar_height,
+        &mut style.menu_title_height,
+    ] {
+        *height = even(*height);
     }
     style.pane_inset = (style.pane_inset * density).round();
-    // egui margins are whole signed bytes: round and saturate them as the
-    // toolkit does, so a scaled margin cannot wrap.
-    if density != 1.0 {
-        for margin in [
-            &mut style.menu_margin,
-            &mut style.window_margin,
-            &mut style.panel_card_margin_bottom,
-            &mut style.panel_card_margin_collapsed,
-            &mut style.panel_card_margin_left,
-            &mut style.panel_card_margin_right,
-            &mut style.panel_card_margin_top,
-            &mut style.tabs_studio_margin_bottom,
-            &mut style.tabs_studio_margin_left,
-            &mut style.tabs_studio_margin_right,
-            &mut style.tabs_studio_margin_top,
-        ] {
-            *margin = margin.round().clamp(0.0, f64::from(i8::MAX));
-        }
-    }
     style
+}
+
+/// Keep a whole-pixel centre for even icons, without quantising type or strokes.
+pub fn even(height: f64) -> f64 {
+    (height / 2.0).round() * 2.0
+}
+
+/// When content sets a minimum, rounding down could clip the last line.
+pub fn even_min(height: f32) -> f32 {
+    (height / 2.0).ceil() * 2.0
 }
 
 #[cfg(test)]
@@ -368,9 +299,12 @@ mod tests {
         for (_, style) in styles() {
             let compact = legacy_lengths(style, Density::Compact);
             let spacious = legacy_lengths(style, Density::Spacious);
-            assert_eq!(compact.field_height, style.field_height * 0.85);
-            assert_eq!(spacious.title_bar_height, style.title_bar_height * 1.2);
-            assert_eq!(spacious.window_margin, (style.window_margin * 1.2).round());
+            assert_eq!(compact.control, even(style.control * 0.85));
+            assert_eq!(
+                spacious.title_bar_height,
+                even(style.title_bar_height * 1.2)
+            );
+            assert_eq!(spacious.space_lg, style.space_lg * 1.2);
             // Untouched by density: text sizes, radii, the new tokens.
             assert_eq!(compact.body_size, style.body_size);
             assert_eq!(compact.radius, style.radius);
@@ -379,37 +313,13 @@ mod tests {
     }
 
     #[test]
-    fn margins_at_density_two_stay_in_range() {
-        let limit = f64::from(i8::MAX);
-        for (_, mut style) in styles() {
-            let doubled = scale_lengths(style, 2.0);
-            for margin in [
-                doubled.menu_margin,
-                doubled.window_margin,
-                doubled.panel_card_margin_bottom,
-                doubled.panel_card_margin_collapsed,
-                doubled.panel_card_margin_left,
-                doubled.panel_card_margin_right,
-                doubled.panel_card_margin_top,
-                doubled.tabs_studio_margin_bottom,
-                doubled.tabs_studio_margin_left,
-                doubled.tabs_studio_margin_right,
-                doubled.tabs_studio_margin_top,
-            ] {
-                assert_eq!(margin.fract(), 0.0);
-                assert!((0.0..=limit).contains(&margin), "margin {margin}");
-            }
-            assert_eq!(doubled.text_subheading, 16.0);
-
-            style.menu_margin = 80.0;
-            style.window_margin = 100.0;
-            style.panel_card_margin_bottom = 90.0;
-            style.tabs_studio_margin_top = 70.0;
-            let clamped = scale_lengths(style, 2.0);
-            assert_eq!(clamped.menu_margin, limit);
-            assert_eq!(clamped.window_margin, limit);
-            assert_eq!(clamped.panel_card_margin_bottom, limit);
-            assert_eq!(clamped.tabs_studio_margin_top, limit);
+    fn density_scales_heights_once_and_leaves_type_and_strokes_alone() {
+        let (_, style) = styles().remove(0);
+        for (density, row, control) in [(0.85, 26., 28.), (1., 30., 32.), (1.2, 36., 38.)] {
+            let scaled = scale_lengths(style, density);
+            assert_eq!((scaled.row, scaled.control), (row, control));
+            assert_eq!(scaled.text_caption, 11.5);
+            assert_eq!(scaled.hairline_width, style.hairline_width);
         }
     }
 
@@ -461,12 +371,11 @@ mod tests {
                         rounded.radius_sm,
                         rounded.radius,
                         rounded.radius_lg,
-                        rounded.field_radius,
                         rounded.radius_pill
                     ),
-                    (xs, s, m, s, xl)
+                    (xs, s, m, xl)
                 );
-                assert_eq!(rounded.menu_radius, style.menu_radius);
+                assert!(rounded.control_radius <= style.control_radius);
                 assert_eq!(rounded.menu_highlight_radius, style.menu_highlight_radius);
                 assert_eq!(rounded.square_radius, style.square_radius);
                 assert_eq!(rounded.toggle_box_radius, style.toggle_box_radius);
@@ -551,7 +460,6 @@ mod tests {
         expected.radius_sm = 4;
         expected.radius = 8;
         expected.radius_lg = 16;
-        expected.field_radius = 8;
         assert_eq!(applied, expected);
     }
 

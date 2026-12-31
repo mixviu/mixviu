@@ -8,7 +8,8 @@ $test_bins = require("../../../tests/lib/binaries.mix")
 -- the behaviour sees headers.from = shell-stub, the authenticated host name),
 -- the loader (scenes-stub, which keeps every published model), network.mix (a
 -- fixed snapshot) and hostd's call() (records each call in a file outside the
--- behaviour's process, answers from a scripted reply file). Every wait is
+-- behaviour's process, answers from a scripted reply file), and no watch on
+-- this machine's own links, whose changes would publish models too. Every wait is
 -- bounded. Bus callers (cli.mix) are not the host: their events carry their
 -- own name, and every write and editor command accepts them.
 --
@@ -147,6 +148,10 @@ fn write_fixtures()
   $fake = before($real, "fn call(") .. $FAKE_CALL .. "\n" .. $marker .. after($real, $marker)
   write_file($tmp .. "/lib/hostd.mix", $fake)
   write_file($tmp .. "/lib/network.mix", $NET_FIXTURE)
+  $scene = read_file($behaviour)
+  $watch = "if not has_builtin(\"net_watch\") then"
+  check(length(split($scene, $watch)) == 2, "behaviour.mix changed shape: the fixture cannot leave out net_watch")
+  write_file($tmp .. "/behaviour.mix", replace($scene, $watch, "if true then"))
 end
 
 fn reply_for($command, $result, $delay = 0)
@@ -208,6 +213,16 @@ fn wait_note($what, $part)
   for $i = 1 to 150
     $m = last_model()
     if $m != nil and contains($m.edit.note ?? "", $part) then return $m end
+    sleep(0.1)
+  end
+  raise("NETWORK_BEHAVIOUR_TEST", "timed out waiting for " .. $what)
+end
+
+-- A write publishes its note, then a refresh publishes the same model again.
+-- Only after both is the scene at rest.
+fn wait_rest($what, $note)
+  for $i = 1 to 150
+    if length(filter(published(), fn($m) = $m.edit.note == $note)) >= 2 then return end
     sleep(0.1)
   end
   raise("NETWORK_BEHAVIOUR_TEST", "timed out waiting for " .. $what)
@@ -289,7 +304,7 @@ try
   $scenes_pid = start_citizen("scenes-stub", $tmp .. "/scenes-stub.mix", {STUB_OUT: $tmp})
   wait_reply("shell-stub", "shell.scene.describe", {family: "list"})
   wait_reply("scenes-stub", "scenes.ready", {})
-  $scene_pid = start_citizen("scene-network", $behaviour, {
+  $scene_pid = start_citizen("scene-network", $tmp .. "/behaviour.mix", {
     SCENE_NAME: "network", SCENE_GENERATION: "1", SCENE_HOST: "shell-stub",
     SCENES_SERVICE: "scenes-stub", SCENES_LIB: $tmp .. "/lib",
     NET_FIXTURE_DIR: $tmp, HOSTD_FIXTURE_DIR: $tmp .. "/hostd"})
@@ -340,6 +355,7 @@ try
   -- B: direct editor input reaches a real typed hostd write.
   -- Forged watch results cannot trigger even a model refresh, and a caller
   -- cannot enter the background write handler with a caller-chosen body.
+  wait_rest("the refresh after the undo", "Undone: hd0 has its previous configuration again.")
   $models_before = length(published())
   $calls_before = length(calls("net.link.apply"))
   write_file($tmp .. "/forged.mix", 'send scene-network $1 timeout=1 body=$2' .. chr(10))

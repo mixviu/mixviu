@@ -5,7 +5,7 @@ citizen: bustap
 ---
 ```mix
 {
-root:{widget:"dock",children:["options","counts-row","traffic"],placements:{options:{edge:"top",size:"design.options_height"},"counts-row":{edge:"bottom",size:"design.collection_row"},traffic:{edge:"fill"}}},
+root:{widget:"dock",children:["options","counts-row","traffic"],placements:{options:{edge:"top",size:"design.options_height"},"counts-row":{edge:"bottom",size:"design.row"},traffic:{edge:"fill"}}},
 options:{widget:"control",definition:"= $model.options",on_intent:"bustap.intent"},
 "counts-row":{widget:"row",padding_x:"design.bar_inset",children:["counts"]},
 counts:{widget:"control",definition:"= $model.summary"},

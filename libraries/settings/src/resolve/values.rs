@@ -170,40 +170,28 @@ pub fn sizes(
         .style
         .ok_or_else(|| vec![error("appearance.source", "Design has no style family")])?;
     let geometry = look.geometry();
-    let base = design::geometry::spacing(
-        design::geometry::round(raw, geometry.roundness),
-        geometry.density,
+    let usable =
+        crate::registry::usable_tunes(look.tune.0.iter().map(|(key, value)| (key.as_str(), value)));
+    let overlay = crate::registry::style_overlay(raw, geometry, &usable, |_, _| {});
+    let mut tuned = raw
+        .with_values(&overlay)
+        .map_err(|_| vec![error("appearance.source", "Invalid style geometry")])?;
+    let ui = design::active_typography(
+        Some(compiled.candidate.typography()),
+        design::TypographyRole::Ui,
     );
-    let tunes = look
-        .tune
-        .0
-        .iter()
-        .filter_map(|(name, value)| {
-            Some((
-                name.strip_prefix("style.")?.to_owned(),
-                design::StyleValueSource::Number(value.as_f64()?),
-            ))
-        })
-        .collect();
-    let style = design::geometry::legacy_lengths(
-        base.with_values(&tunes).unwrap_or(base),
-        geometry.density,
-    );
-    let tokens = style.values();
-    let collection = if geometry.density.multiplier() > 1.0 {
-        design::collection::Metrics::comfortable(&style)
-    } else {
-        design::collection::Metrics::compact(&style)
-    };
+    let interface = appearance
+        .font_size
+        .map_or(1.0, |size| size as f32 / ui.font_size as f32);
+    tuned.body_size *= look.text_scale;
+    tuned.body_size *= f64::from(interface);
+    tuned.mono_size *= look.text_scale;
+    let tokens = design::geometry::legacy_lengths(tuned, geometry.density).values();
     keys.iter()
         .map(|name| {
-            let size = match name.as_str() {
-                "collection_row" => f64::from(collection.row),
-                "collection_padding" => f64::from(collection.pad),
-                _ => match tokens.get(name) {
-                    Some(design::StyleValueSource::Number(n)) => *n,
-                    _ => return Err(vec![error("keys", "Unknown or non-numeric size")]),
-                },
+            let size = match tokens.get(design::size_names::canonical(name)) {
+                Some(design::StyleValueSource::Number(n)) => *n,
+                _ => return Err(vec![error("keys", "Unknown or non-numeric size")]),
             };
             Ok((name.clone(), size))
         })
