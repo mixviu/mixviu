@@ -323,8 +323,12 @@ impl Dialog {
         let tokens = &chrome.style;
         let pad = tokens.space_md.round() as i8;
         let compact = ctx.content_rect().width() < 640.0 || ctx.content_rect().height() < 480.0;
+        // Resizable bodies such as the chooser need room for two scrolling
+        // regions. Keep the normal insets on content-sized dialogs so their
+        // outside scroll area does not shift a fixed footer.
+        let tight = compact && resize.is_some();
         let edge = 2.0
-            * if compact {
+            * if tight {
                 tokens.space_md
             } else {
                 tokens.space_lg
@@ -419,7 +423,7 @@ impl Dialog {
                 let line_height = ui.fonts_mut(|fonts| fonts.row_height(&title_font));
                 let title_height = (tokens.row as f32).max(line_height + f32::from(pad));
                 let (_, title_slot) = ui.allocate_space(egui::vec2(0.0, title_height));
-                let region_gap = if compact {
+                let region_gap = if tight {
                     tokens.space_sm
                 } else {
                     tokens.space_md + tokens.space_sm
