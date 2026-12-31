@@ -285,6 +285,7 @@ fn shipped_scene_length_ports_use_the_shared_defaults() {
             Some("design.space_lg") => json!(style.space_lg),
             Some("design.space_md") => json!(style.space_md),
             Some("design.space_sm") => json!(style.space_sm),
+            Some("design.settings_picker_height") => json!(360.0),
             Some("design.space_xs") => json!(2.0),
             Some("design.space_snug") => json!(6.0),
             Some("design.space_roomy") => json!(12.0),

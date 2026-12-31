@@ -738,7 +738,7 @@ fn the_volume_popup_and_prefs_lay_out_the_shared_scene_alike() {
     let rows = || prefs.iter().filter(|(id, _)| id.ends_with("_row"));
     assert_eq!(rows().count(), 6);
     for (id, b) in rows() {
-        let height = if id.ends_with("vs_row") { 44. } else { 36. };
+        let height = if id.ends_with("vs_row") { 48. } else { 36. };
         if (b.height() - height).abs() > 2. || b.left() != 16. || (b.right() - 384.).abs() > 1. {
             wrong.push(format!("{id}: prefs {b:?}"));
         }
@@ -1165,7 +1165,7 @@ row_text: {{widget: text, text: "{{cells[0]}}", size: {size}}}
         let look_one = look_at(1.0);
         let look_big = look_at(1.5);
         for (step, size) in [
-            ("caption", "11"),
+            ("caption", "11.5"),
             ("small", "12"),
             ("label", "13"),
             ("title", "14"),
@@ -2909,8 +2909,8 @@ fn calendar_columns_fill_the_inner_width_at_each_panel_size() {
         let rt = runtime(&source, (width, 700));
         let root = rect_of(&rt, "root");
         assert_eq!(root.width(), width as f32);
-        let left = root.left() + 18.0;
-        let right = root.right() - 18.0;
+        let left = root.left() + 16.0;
+        let right = root.right() - 16.0;
         let column_width = (right - left - 6.0 * 4.0) / 7.0;
         for col in 0..7 {
             let header = rect_of(&rt, &format!("wh_{col}"));

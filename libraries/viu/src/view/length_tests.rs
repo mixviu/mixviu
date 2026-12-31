@@ -251,7 +251,7 @@ row_text: {{widget: text, text: "{{cells[0]}}", size: {size}}}
         let theme_one = theme_at(1.0);
         let theme_big = theme_at(1.5);
         for (step, number) in [
-            ("caption", "11"),
+            ("caption", "11.5"),
             ("small", "12"),
             ("label", "13"),
             ("title", "14"),

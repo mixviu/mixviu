@@ -22,6 +22,7 @@ fn mode_choices($s,$key)
   return map(described_choices($s,$key),fn($c)=merge($c,{colour:$mode_swatches[$c.value] ?? "#888888"}))
 end
 fn key_argument($args)
+  if type($args)!="map" then raise("ARGUMENT","parameters must be an object") end
   $io.check_fields($args,["key"],{required:["key"]})
   if type($args.key)!="string" then raise("ARGUMENT","key must be a string") end
   return $args.key
@@ -32,8 +33,8 @@ $busy_hint={command:"prefs.actions",body:{},reason:"A settings operation is runn
 fn key_refusal($s,$message,$error)
   $hint=($error.details ?? {}).hint
   $unread=$error.code=="NOT_WRITABLE" or ($error.code=="KEY" and ($s.stale or len($s.catalog ?? [])==0))
-  if $hint!=nil then
-    -- the raise knew better
+  if $hint?.command!=nil then
+    -- Keep a specific lookup. Generic field checks only supply a reason.
   elif $unread and $s.busy and not $s.uncertain then
     $hint=$busy_hint
   elif $unread and ($s.uncertain or len(keys($s.queue_changes ?? {}))>0) then

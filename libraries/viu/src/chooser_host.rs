@@ -45,8 +45,8 @@ pub fn metrics(ctx: &egui::Context) -> Value {
 }
 /// The least height of a chooser window at the installed text size. `minimum`
 /// is the model's, for text at the default size. The strip under the list may
-/// take 0.4 of the window, and has to hold the name and one choice. So for each
-/// point a field grows, the window needs five more.
+/// take up to 48% of the dock below the title bar. Allow five window points
+/// per extra field point for the name, one choice and the growing path.
 pub fn minimum_height(ctx: &egui::Context, minimum: f32) -> f32 {
     let body = egui::TextStyle::Body.resolve(&ctx.global_style()).size;
     let grown =

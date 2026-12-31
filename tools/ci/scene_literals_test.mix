@@ -139,7 +139,7 @@ try
   mkdir($temp .. "/libraries/design/src/forms")
   copy($here .. "/../../libraries/design/src/forms/mixviu.form.conf.mix",$temp .. "/libraries/design/src/forms/mixviu.form.conf.mix")
   copy($here .. "/scene-size-names.conf.mix",$temp .. "/tools/ci/scene-size-names.conf.mix")
-  $input='{root:{widget:"column",gap:4,padding_x:6,padding_y:3,children:["list","b","icon","title"]}, list:{widget:"list",row:"item",row_height:28}, item:{widget:"row",height:28}, b:{widget:"button",height:28,radius:4}, icon:{widget:"image",src:"icon:home",w:16,h:16}, title:{widget:"text",text:"Café",size:14,width:"= 8 + 16"}}'
+  $input='{root:{widget:"column",gap:4,padding_x:6,padding_y:3,children:["list","b","icon","title"]}, list:{widget:"list",row:"item",row_height:30}, item:{widget:"row",height:30}, b:{widget:"button",height:32,radius:4}, icon:{widget:"image",src:"icon:home",w:16,h:16}, title:{widget:"text",text:"Café",size:14,width:"= 8 + 16"}}'
   $expected='{root:{widget:"column",gap:"design.space_sm",padding_x:"design.space_snug",padding_y:3,children:["list","b","icon","title"]}, list:{widget:"list",row:"item",row_height:"design.row"}, item:{widget:"row",height:"design.row"}, b:{widget:"button",height:"design.control",radius:"design.radius_xs"}, icon:{widget:"image",src:"icon:home",w:"design.icon_small",h:"design.icon_small"}, title:{widget:"text",text:"Café",size:"design.text_title",width:"= 8 + 16"}}'
   $script=$input .. "\n" .. 'fn model(); return {size:14,row_height:28}; end' .. "\n" .. 'fn generated(); return {widget:"text",size:14 + 2}; end' .. "\n" .. '$node.height = 28'
   write_file($scene,$script)

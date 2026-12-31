@@ -1456,9 +1456,11 @@ pub(super) mod tests {
     #[test]
     fn toast_content_grows_and_shrinks_with_the_layout() {
         let mut program = program(768);
-        present(&mut program, &source(LONG_BODY, true), 160, true);
-        present(&mut program, &source("", false), 70, false);
-        present(&mut program, &source("Some details", true), 124, true);
+        // Two 8 px insets, 24 px header, 6 px gap and 20 px summary.
+        // Details add a gap and 18 px per line, actions a gap and 24 px.
+        present(&mut program, &source(LONG_BODY, true), 156, true);
+        present(&mut program, &source("", false), 66, false);
+        present(&mut program, &source("Some details", true), 120, true);
     }
 
     #[test]
@@ -1476,7 +1478,7 @@ pub(super) mod tests {
     #[test]
     fn toast_content_uses_live_design_cap_on_show_and_reload() {
         let source = source(LONG_BODY, true).replace("\"h\":240", "\"h\":\"design.tool_bar\"");
-        for (cap, expected) in [(300., 160), (148., 148)] {
+        for (cap, expected) in [(300., 156), (148., 148)] {
             let mut program = program(768);
             let mut look = (*crate::appearance::fixture("dark", 1.)).clone();
             look.length_style.tool_bar = cap;
