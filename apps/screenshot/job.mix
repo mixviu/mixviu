@@ -21,12 +21,13 @@ fn av_receipt($argv,$take,$cancelled)
   write_atomic($stdout,"",{mode:0o600});write_atomic($stderr,"",{mode:0o600})
   -- Keep the child owned by the Viu job. The receipt and stderr are private
   -- process output; only changed progress is sent to the app over the Bus.
+  -- tail_lines below is a limit in bytes, not a number of lines.
   $child=spawn(concat([av_path(),"--private"],$argv),{exit_event:true,stdout:{file:$stdout},stderr:{file:$stderr}})
   $last=nil
   try
     while process_alive($child)
       if $cancelled() then raise("CANCELLED","Video cancelled") end
-      $update=av_progress(viu_read_optional($stderr,{tail_lines:16}).text,$take.id)
+      $update=av_progress(viu_read_optional($stderr,{tail_lines:8192}).text,$take.id)
       if $update!=nil and not deep_eq($last,$update) then
         $last=$update
         try publish("screenshot.record.progress",json_encode($update)) catch $message end
@@ -37,7 +38,7 @@ fn av_receipt($argv,$take,$cancelled)
     $body=nil
     try $body=json_parse(read_file($stdout)) catch $message end
     if $body==nil then
-      $lines=filter(split(trim(viu_read_optional($stderr,{tail_lines:16}).text),"\n"),fn($line)=not starts_with($line,"AVP ") and $line!="")
+      $lines=filter(split(trim(viu_read_optional($stderr,{tail_lines:8192}).text),"\n"),fn($line)=not starts_with($line,"AVP ") and $line!="")
       raise("AV_FAILED",reverse($lines)[0] ?? "av could not finish the video")
     end
     return $body
