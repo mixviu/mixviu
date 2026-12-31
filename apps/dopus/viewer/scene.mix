@@ -5,8 +5,7 @@ citizen: viewer
 ---
 ```mix
 -- host: viu
-{root:{widget:"column",children:["picture","film","message"]},
-picture:{widget:"control",hidden:"= $model.video_active == true",definition:{id:"picture",kind:"image-canvas",label:"Image",initial:{canvas:true,navigation:true,phase:"none",colour:"design.base",fit:"fit",enabled:false,zoom:1,pan:{x:0,y:0}}},on_intent:"viewer.intent"},
-film:{widget:"control",hidden:"= $model.video_active != true",definition:{id:"film",kind:"video",label:"Video",initial:{source:"",token:0,autoplay:false,fit:"fit",colour:"design.base",controls:true,enabled:false,empty_text:""}},on_intent:"viewer.video.intent"},
+{root:{widget:"column",children:["picture","message"]},
+picture:{widget:"control",definition:{id:"picture",kind:"image-canvas",label:"Image",initial:{canvas:true,navigation:true,phase:"none",colour:"design.base",fit:"fit",enabled:false,zoom:1,pan:{x:0,y:0}}},on_intent:"viewer.intent"},
 message:{widget:"text",text:"= $model.message",color:"design.text_dim",hidden:"= $model.message == ''",wrap:true}}
 ```

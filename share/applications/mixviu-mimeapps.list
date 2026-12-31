@@ -5,7 +5,6 @@ image/webp=mix.viewer.desktop
 image/gif=mix.viewer.desktop
 image/svg+xml=mix.viewer.desktop
 image/avif=mix.viewer.desktop
-video/webm=mix.viewer.desktop
 inode/directory=mix.dopus.desktop
 text/plain=mix.ced.desktop
 text/markdown=mix.ced.desktop

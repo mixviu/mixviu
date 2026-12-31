@@ -302,7 +302,6 @@ icons! {
     PanelBottom => "panel-bottom",
     PanelTop => "panel-top",
     Paperclip => "paperclip",
-    Pause => "pause",
     Pencil => "pencil",
     PenTool => "pen-tool",
     Play => "play",

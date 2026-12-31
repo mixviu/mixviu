@@ -6,6 +6,4 @@ $r=$c.request(["--fullscreen","a.gif"],"/images")
 if $r.path!="/images/a.gif" or not $r.fullscreen then raise("TEST","thin request") end
 $r=$c.request(["/a.png","/b.gif"],"/")
 if len($r.paths)!=2 or $r.index!=0 then raise("TEST","explicit sequence") end
-$filters=$c.chooser_filters()
-if len($filters)!=1 or not contains($filters[0].patterns,"*.[wW][eE][bB][mM]") then raise("TEST","chooser filter includes WebM") end
 print("viewer client: pass")

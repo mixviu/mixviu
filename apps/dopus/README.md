@@ -4,51 +4,26 @@ Run the Mix file manager with `viu run apps/dopus [LEFT [RIGHT]]`. It uses the n
 
 The generic executable also hosts the reusable file chooser: `viu run apps/dopus --choose-service PROFILE_DIR --service files`. Application behaviour and composition remain in `chooser.mix`, `chooser-engine.mix` and `chooser.scene.mix`; Viu owns native viewports, bounded runtime delivery, captures and reply fences.
 
-That same running `files` provider opens picture and video windows on demand.
-Send `files.view {path:"/absolute/image.png", fullscreen:false}`,
-`files.view {path:"/absolute/clip.webm", autoplay:true, at_ms:0}` or
-`files.view {paths:["/absolute/a.png","/absolute/b.webm"], index:1}`;
+That same running `files` provider opens image windows on demand. Send
+`files.view {path:"/absolute/image.png", fullscreen:false}` or
+`files.view {paths:["/absolute/a.png","/absolute/b.gif"], index:1}`;
 the reply contains a `viewport` to address subsequent calls. A single path
-discovers adjacent pictures and WebM videos in its folder; a supplied list
-keeps its order. There are at most eight viewer windows, each composed and
-controlled by the Mix bundle in `viewer/` using Viu's shared retained
-raster/image and `video` primitives.
+discovers adjacent images in its folder; a supplied list keeps its order.
+There are at most eight viewer windows, each composed and controlled by the
+Mix bundle in `viewer/` using Viu's shared retained raster/image primitive.
 
-Use `files.view.actions {viewport}` (which lists only the actions that apply to
-the open file) and `files.view.execute {viewport, id, params}`:
-- Common: `open` (`path`, optional `autoplay`, `at_ms`), `next`, `prev`,
-  `first`, `last`, `fullscreen`, `state`.
-- Pictures: `fit`, `actual`, `zoom` (`params.factor`), `pan`.
-- Videos: `play`, `pause`, `toggle`, `seek` (exactly one of `ms`, `by_ms`,
-  `chapter`; optional `mode`: `auto`, `exact`, `keyframe`), `step` (`frames`),
-  `volume` (`level` 0..1), `mute` (`on`).
+Use `files.view.actions {viewport}` and
+`files.view.execute {viewport, id:"fit", params:{}}` for `open`, `next`,
+`prev`, `first`, `last`, `fit`, `actual`, `zoom` (`params.factor`),
+`fullscreen` and `state`. `files.view.state {viewport}` reports readiness,
+image metadata, navigation and errors; `files.view.close {viewport}` closes
+only that window. `files.view.capture {viewport, name:"image.png"}` uses the
+native GPU readback. The viewport may be omitted when exactly one is open.
 
-`files.view.state {viewport}` reports readiness, image metadata or live `media`
-playback state (or `null` for a picture), navigation and errors;
-`files.view.close {viewport}` closes only that window and ends any player
-helper. `files.view.capture {viewport, name:"image.png"}` uses the native GPU
-readback. The viewport may be omitted when exactly one is open. Playback state
-changes (`playing`, `paused`, `ended`, `error`) are published once each on the
-Bus under `files.view.<event>` (no polling). A film that was playing when its
-window closes or shows another file ends with `paused`, reason `closed` or
-`replaced`.
-
-Left/Right and Home/End navigate for both kinds; Enter toggles fullscreen and
-Escape leaves it. No function key and no modified arrow is bound.
-For pictures, Fit is the default; double-click toggles 1:1, `F`/`1` switch fit
-and 1:1, Ctrl+wheel or `+/-` zooms, and dragging pans.
-For videos, opening directly (double-click, `viewer FILE`, drop, `files.view`)
-plays at once, while stepping in via previous or next opens paused on the first
-picture. At the end, the last picture stays paused and play starts again from
-0 (no auto-advance). The title bar replaces Fit and 1:1 with Play/Pause, and
-the video control keeps its transport bar. Video keys: Space/`K` play or pause,
-`J`/`L` seek -/+10 s, `,`/`.` step one picture while paused, PageUp/PageDown
-chapters, `0` start, `M` mute, Up/Down volume by 5%. Unsupported video files
-(`.mkv`, `.mov`, `.mp4` for now, HEVC) are refused with an `ffmpeg` command to
-convert to AV1 WebM. Playback errors appear in the status line and `state`;
-missing or lost sound is noted once quietly while the picture plays on.
-
-The viewer opens PNG, JPEG, WebP, GIF, SVG, AVIF and WebM (AV1/Opus). GIF playback follows file
+Fit is the default; double-click toggles 1:1, Ctrl+wheel or +/- zooms, and
+dragging pans. Left/Right and Home/End navigate; Enter or the toolbar button
+toggles fullscreen and Escape leaves it. No function key is bound.
+The viewer opens PNG, JPEG, WebP, GIF, SVG and AVIF. GIF playback follows file
 delays (zero delay uses 100 ms), pauses when unfocused or minimised, and
 refuses more than 256 frames or 64 MiB of decoded pixels.
 SVG uses the existing resvg raster-images build, without text/fonts. Its
@@ -61,9 +36,9 @@ script and foreignObject are refused. Only embedded raster data images and
 local fragment references are allowed; nested SVG data images are omitted.
 The same bounded renderer supplies Dopus previews.
 
-Opening a supported picture or WebM video from a lister or its preview button calls this
+Opening a supported image from a lister or its preview button calls this
 provider. `mix apps/viewer/viewer.mix [--fullscreen] FILE|FOLDER` is a thin
-Bus client; `mix.viewer.desktop` keeps the PNG/JPEG/WebP/GIF/SVG/AVIF/WebM open-with
+Bus client; `mix.viewer.desktop` keeps the PNG/JPEG/WebP/GIF/SVG/AVIF open-with
 registration. If the provider is absent, the launcher reports an error.
 It does not start another image implementation.
 

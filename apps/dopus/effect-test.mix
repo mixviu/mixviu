@@ -12,7 +12,7 @@ fn dopus_request_open($body)
   return $answer
 end
 
-effect_test_check(dopus_image("/tmp/photo.GIF") and dopus_image("/tmp/photo.svg") and dopus_image("/tmp/clip.webm"),"supported images and WebM videos go to Dopus Viewer")
+effect_test_check(dopus_image("/tmp/photo.GIF") and dopus_image("/tmp/photo.svg"),"supported images go to Dopus, including SVG")
 $path="/tmp/-a b%é.txt";$asked=nil
 $answer={rc:0,body:{handle:"fixture"}}
 $r=dopus_open_file($path)

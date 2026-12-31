@@ -689,21 +689,13 @@ impl Shell {
                 }
                 self.next_viewer += 1;
                 let id = format!("view-{}", self.next_viewer);
-                let host_meta = json!({
-                    "viewport": id,
-                    "topic_prefix": format!("{}.view", self.bus.service()),
-                });
                 match crate::bundle::Bundle::load(
                     &self.app_dir.join("viewer"),
-                    &[request.args.to_string(), host_meta.to_string()],
+                    &[request.args.to_string()],
                 ) {
                     Ok(bundle) => {
-                        let mut window = crate::app_host::ProviderWindow::new_with_bus(
-                            bundle,
-                            ctx,
-                            viewport(&id),
-                            Some((self.bus.backend(), self.bus.backend_maker())),
-                        );
+                        let mut window =
+                            crate::app_host::ProviderWindow::new(bundle, ctx, viewport(&id));
                         window.follow_session(&self.session.snapshot);
                         self.viewers
                             .insert(id.clone(), Arc::new(Mutex::new(window)));

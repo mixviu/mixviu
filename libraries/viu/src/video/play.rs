@@ -2533,8 +2533,6 @@ pub mod test_stub {
         #[serde(default)]
         end_on_play: bool,
         #[serde(default)]
-        hold_seeks: bool,
-        #[serde(default)]
         error_message: Option<String>,
         #[serde(default)]
         error_hint: Option<String>,
@@ -2612,7 +2610,6 @@ pub mod test_stub {
             sound_status: None,
             sound_message: None,
             end_on_play: false,
-            hold_seeks: false,
             error_message: None,
             error_hint: None,
         });
@@ -2781,7 +2778,6 @@ pub mod test_stub {
 
         let mut stdin = io::stdin().lock();
         let mut playing = false;
-        let mut end_on_play = script.end_on_play;
         loop {
             match read_command(&mut stdin) {
                 Ok(Some(Ok(command))) => {
@@ -2817,8 +2813,7 @@ pub mod test_stub {
                                 );
                                 frame_index += 1;
                             }
-                            if end_on_play {
-                                end_on_play = false;
+                            if script.end_on_play {
                                 playing = false;
                                 let end_ms = script.duration_ms.unwrap_or(position_ms);
                                 position_ms = end_ms;
@@ -2864,9 +2859,6 @@ pub mod test_stub {
                                     dropped_frames: 0,
                                 },
                             );
-                            if script.hold_seeks {
-                                continue;
-                            }
                             position_ms = ms;
                             let exact = mode != media_play_wire::SeekMode::Keyframe;
                             std::thread::sleep(Duration::from_millis(script.slow_ms));
