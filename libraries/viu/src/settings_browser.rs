@@ -4831,12 +4831,22 @@ mod search_input_tests {
     #[test]
     fn pane_sidebar_card_and_row_match_prefs() {
         for mode in design::Mode::ALL {
+            for density in toolkit::ui_scale::DENSITY_STEPS {
+                for text_scale in [1.0, 1.5] {
+                    check_sidebar(mode, density, text_scale);
+                }
+            }
+        }
+    }
+
+    fn check_sidebar(mode: design::Mode, density: f64, text_scale: f64) {
             let theme = toolkit::Theme::for_context(design::DesignContext {
                 mode,
                 ..Default::default()
             })
             .with_ui(settings::model::CommonUi {
-                text_scale: 1.5,
+                text_scale,
+                density,
                 ..Default::default()
             });
             let render = |prefs: bool| {
@@ -4872,7 +4882,7 @@ mod search_input_tests {
                         egui::Shape::Rect(r)
                             if r.rect.width() == 280.0 && r.rect.height() > 500.0 =>
                         {
-                            Some((r.fill, r.corner_radius))
+                            Some((r.rect, r.fill, r.corner_radius))
                         }
                         _ => None,
                     })
@@ -4882,6 +4892,15 @@ mod search_input_tests {
                 } else {
                     "folders.key.one"
                 }];
+                let style = &toolkit::chrome::Chrome::of(&ctx).style;
+                assert_eq!(row.left() - card.0.left(), style.pane_inset as f32);
+                assert_eq!(row.top() - card.0.top(), style.pane_header as f32);
+                if prefs {
+                    let search = geometry["prefs.search"];
+                    assert_eq!(search.left(), row.left());
+                    let centre = card.0.top() + style.pane_header as f32 / 2.0;
+                    assert!((search.center().y - centre).abs() <= 0.5);
+                }
                 let selected = output
                     .shapes
                     .iter()
@@ -4895,11 +4914,9 @@ mod search_input_tests {
                     })
                     .expect("a selected sidebar row");
                 output.drop_without_applying_deltas();
-                let origin = if prefs { SIDEBAR_GAP } else { 0.0 };
-                (card, row.translate(vec2(-origin, 0.0)), selected)
+                (card.1, card.2, row.size(), selected)
             };
             assert_eq!(render(false), render(true), "{mode:?}");
-        }
     }
 
     #[test]

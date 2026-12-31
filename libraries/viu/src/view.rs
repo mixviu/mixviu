@@ -3776,9 +3776,7 @@ fn validate_controls(
                             .get(leading)
                             .is_none_or(|child| child.family != "control"))
                 {
-                    return Err(
-                        "section leading must name a control child".into(),
-                    );
+                    return Err("section leading must name a control child".into());
                 }
                 let titles = node
                     .ports
