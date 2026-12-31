@@ -614,8 +614,9 @@ when `--` and a letter or digit follow the name, whatever comes after: a path, a
 redirect, `&&` or `;` then work as in any shell.
 To use a text there, quote it: `"hello" | wc -c`.
 
-With a space after `--` and more text, the rest is a comment and the line stays
-Mix.
+When `--` stands alone and more follows, the rest is a comment and the line stays
+Mix. A missing name in front of it is then not reported: `nosuchcmd -- a note`
+and `nosuchcmd -- && print(1)` do nothing and exit 0.
 Script files and `mix -` are not affected.
 
 ### The tie-break: real Mix error vs "command not found"

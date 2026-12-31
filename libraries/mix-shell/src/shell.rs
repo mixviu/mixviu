@@ -1649,6 +1649,7 @@ mod unfound_bareword_tests {
             "zqxbare \"a && b\" || print(1)",
             "zqxbare && print(1) || print(2)",
             "zqxbare && print(1) # note",
+            "zqxbare && print(1)\nprint(2)",
         ] {
             assert_external(line);
         }
