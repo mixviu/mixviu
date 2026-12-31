@@ -5,30 +5,25 @@ use egui::{Context, Id, Plugin, Ui, ViewportCommand};
 #[cfg(target_os = "linux")]
 mod owner;
 
-/// Read shape and mask ownership together for this viewport's frame.
+/// Compositor decisions applied together to one native viewport.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct Corners {
-    clipped: bool,
-    square: bool,
+pub struct WindowFrameState {
+    pub clipped: bool,
+    pub square: bool,
+    pub bar_hidden: bool,
 }
 
-impl Corners {
-    #[cfg(target_os = "linux")]
-    fn key(viewport: egui::ViewportId) -> Id {
-        Id::unique(("toolkit.viud-corners", viewport))
+impl WindowFrameState {
+    /// Storage key for this viewport's compositor decisions.
+    pub fn key(viewport: egui::ViewportId) -> Id {
+        Id::unique(("toolkit.viud-frame", viewport))
     }
 
-    #[cfg(target_os = "linux")]
-    fn of(ctx: &Context) -> Self {
+    pub(crate) fn of(ctx: &Context) -> Self {
         // Resolve the viewport before holding Context's data read lock. A
         // pending Bus repaint writer makes a nested Context read deadlock.
         let key = Self::key(ctx.viewport_id());
         ctx.data(|d| d.get_temp::<Self>(key)).unwrap_or_default()
-    }
-
-    #[cfg(not(target_os = "linux"))]
-    fn of(_: &Context) -> Self {
-        Self::default()
     }
 
     fn rounded(self, ctx: &Context) -> bool {
@@ -60,7 +55,8 @@ pub(crate) fn hidden_input(ctx: &Context) {
 #[cfg(any(test, all(target_os = "linux", feature = "shadow")))]
 pub(crate) fn radius(ctx: &Context, frame: design::frame::Frame) -> f32 {
     let key = Id::unique(("egui-wgpu.transparent", ctx.viewport_id()));
-    if Corners::of(ctx).rounded(ctx) && ctx.data(|d| d.get_temp::<bool>(key)) == Some(true) {
+    if WindowFrameState::of(ctx).rounded(ctx) && ctx.data(|d| d.get_temp::<bool>(key)) == Some(true)
+    {
         frame.radius
     } else {
         0.0
@@ -81,7 +77,7 @@ impl Plugin for WindowFrame {
         let fill = egui::Color32::from_rgb(r, g, b).to_normalized_gamma_f32();
         let focused = ctx.input(|i| i.viewport().focused.unwrap_or(i.focused));
         let scale = ctx.input(|i| i.viewport().native_pixels_per_point.unwrap_or(1.0));
-        let corners = Corners::of(ctx);
+        let corners = WindowFrameState::of(ctx);
         let active = corners.rounded(ctx);
         // Winit applies viewport commands after the native frame plugins.
         // A second transparency hint would erase the root's precise region.
@@ -191,11 +187,12 @@ mod tests {
         install(&ctx);
         let child = egui::ViewportId::from_hash_of("corner-child");
         for (viewport, clipped) in [(egui::ViewportId::ROOT, true), (child, false)] {
-            let corners = Corners {
+            let corners = WindowFrameState {
                 clipped,
                 square: clipped,
+                ..Default::default()
             };
-            ctx.data_mut(|d| d.insert_temp(Corners::key(viewport), corners));
+            ctx.data_mut(|d| d.insert_temp(WindowFrameState::key(viewport), corners));
         }
         for (viewport, mask) in [(egui::ViewportId::ROOT, false), (child, true)] {
             let mut input = egui::RawInput {
@@ -231,10 +228,19 @@ mod tests {
         let root = egui::ViewportId::ROOT;
         let frame = crate::chrome::Chrome::of(&ctx).frame;
         assert!(frame.radius > 0.0);
-        assert!(Corners::of(&ctx).rounded(&ctx)); // No viud row.
+        assert!(WindowFrameState::of(&ctx).rounded(&ctx)); // No viud row.
         ctx.data_mut(|d| d.insert_temp(Id::unique(("egui-wgpu.transparent", root)), true));
         for (clipped, square) in [(true, false), (true, true), (true, false), (false, false)] {
-            ctx.data_mut(|d| d.insert_temp(Corners::key(root), Corners { clipped, square }));
+            ctx.data_mut(|d| {
+                d.insert_temp(
+                    WindowFrameState::key(root),
+                    WindowFrameState {
+                        clipped,
+                        square,
+                        ..Default::default()
+                    },
+                )
+            });
             ctx.run_ui(egui::RawInput::default(), |_| {})
                 .drop_without_applying_deltas();
             let expected = if square { 0.0 } else { frame.radius };
