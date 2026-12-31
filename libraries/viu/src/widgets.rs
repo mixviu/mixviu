@@ -2350,8 +2350,8 @@ impl Widgets {
                         response
                     }
                 } else if widget.properties["style"] == "icon" {
-                    let icon = crate::icons::Icon::from_name(widget.text("icon"))
-                        .expect("validated icon");
+                    let icon =
+                        crate::icons::Icon::from_name(widget.text("icon")).expect("validated icon");
                     let button = if widget.properties["button_size"] == "toolbar" {
                         IconButton::toolbar(ui, icon)
                     } else {

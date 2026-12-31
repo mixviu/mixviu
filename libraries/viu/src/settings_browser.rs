@@ -4895,12 +4895,7 @@ mod search_input_tests {
                     })
                     .expect("a selected sidebar row");
                 output.drop_without_applying_deltas();
-                (
-                    card,
-                    row.x_range(),
-                    row.height(),
-                    selected,
-                )
+                (card, row.x_range(), row.height(), selected)
             };
             assert_eq!(render(false), render(true), "{mode:?}");
         }
