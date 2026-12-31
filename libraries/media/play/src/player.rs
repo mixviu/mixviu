@@ -76,6 +76,8 @@ pub struct Player<R, S, P> {
     sound_enabled: bool,
     held: Option<Picture>,
     shown: Option<Arc<DecodedFrame>>,
+    /// The held picture found every slot in use and still has to be shown.
+    owed: bool,
     roll: Option<Roll>,
     forward: u32,
     dropped: u64,
@@ -138,6 +140,7 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
             sound_enabled,
             held: None,
             shown: None,
+            owed: false,
             roll: None,
             forward: 0,
             dropped: 0,
@@ -214,6 +217,13 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
             return Ok(());
         }
         self.freeze(now)?;
+        if self.phase == Phase::Playing {
+            // A picture may have come due since the last tick.
+            let at = self.clock.position(now);
+            if let Some(picture) = self.video.pending.take_if(|next| due(next.pts, at)) {
+                self.show(picture)?;
+            }
+        }
         self.forward = 0;
         self.stalled = false;
         if self.phase != Phase::Ended {
@@ -228,6 +238,8 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
             audio.running = false;
             if let Err(error) = self.sound.pause() {
                 self.sound_failed(now, error)?;
+                // That starts the wall clock for a film that goes on; this one stops.
+                self.clock.pause(now);
             }
         }
         self.publish_position(now);
@@ -288,18 +300,21 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
     }
 
     pub fn step(&mut self, now: u64, frames: i32) -> Result<()> {
-        if self.fault
-            || !matches!(self.phase, Phase::Ready | Phase::Paused | Phase::Ended)
-            || frames == 0
-            || u64::from(frames.unsigned_abs()) > MAX_PICTURES
-        {
-            return self.error(
-                now,
-                "step requires a paused picture and a valid count".into(),
-            );
+        if frames == 0 || u64::from(frames.unsigned_abs()) > MAX_PICTURES {
+            return self.error(now, "step requires a valid count".into());
+        }
+        // The caller sees a phase late, so a step can arrive during a seek or
+        // while playing (a held key does that). It is dropped, not an error:
+        // an error ends the player on the other side.
+        if self.fault || !matches!(self.phase, Phase::Ready | Phase::Paused | Phase::Ended) {
+            return Ok(());
         }
         if frames > 0 {
-            self.forward = frames as u32;
+            // Before the first picture there is nothing to step from, and after
+            // the end nothing to step to: there, play still starts from 0.
+            if self.held.is_some() && self.phase != Phase::Ended {
+                self.forward = frames as u32;
+            }
             return Ok(());
         }
         if let Some(pts) = self.held.as_ref().map(|p| p.pts).filter(|&pts| pts > 0) {
@@ -317,6 +332,14 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
     pub fn tick(&mut self, now: u64) -> Result<()> {
         if self.fault {
             return Ok(());
+        }
+        if self.owed
+            && let Some(held) = self.held.clone()
+            && self.pictures.present(held.pts, &held.pixels)?
+        {
+            self.shown = Some(held.pixels);
+            self.owed = false;
+            self.dropped -= 1;
         }
         if let Some(roll) = self.roll.take() {
             return self.roll_tick(now, roll);
@@ -372,6 +395,7 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
             .eof
             .filter(|&end| position >= end && self.video.pending.is_none())
         {
+            self.stalled = false;
             self.freeze(now)?;
             self.clock.place(now, end, false);
             self.publish_position(now);
@@ -423,6 +447,12 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
             && let Some(picture) = self.video.pending.take()
         {
             if picture.pts > roll.target {
+                if roll.previous.is_empty() {
+                    // The film starts later than the target. No earlier picture
+                    // exists, so this holds for every kind of seek.
+                    let pts = picture.pts;
+                    return self.finish_seek(now, roll, picture, pts, false);
+                }
                 return Err("no picture at or before the seek target".into());
             }
             if roll.back <= 1 {
@@ -463,7 +493,12 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
         if self.video.pending.is_some() || self.video.eof.is_some() {
             if roll.back > 1 {
                 let at = *roll.previous.front().ok_or("no earlier picture")?;
-                return self.start_seek(now, at, SeekMode::Exact, roll.id, 0);
+                self.start_seek(now, at, SeekMode::Exact, roll.id, 0)?;
+                if let Some(next) = self.roll.as_mut() {
+                    // Play may have been pressed on the way back.
+                    next.resume = roll.resume;
+                }
+                return Ok(());
             }
             let picture = roll.candidate.take().ok_or("no picture at seek target")?;
             let at = if roll.back == 1 {
@@ -511,6 +546,7 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
             let pts = picture.pts;
             self.show(picture)?;
             self.clock.place(now, pts, false);
+            self.publish_position(now);
         } else if self.video.eof.is_some() {
             self.forward = 0;
         }
@@ -522,12 +558,14 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
     }
 
     fn show(&mut self, picture: Picture) -> Result<()> {
+        self.owed = false;
         if self.shown.as_ref().is_none_or(|last| {
             !Arc::ptr_eq(last, &picture.pixels) && !same_picture(last, &picture.pixels)
         }) {
             if self.pictures.present(picture.pts, &picture.pixels)? {
                 self.shown = Some(picture.pixels.clone());
             } else {
+                self.owed = true;
                 self.dropped += 1;
             }
         }
@@ -585,6 +623,7 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
             Change::Returned => {
                 let at = self.clock.position(now);
                 self.clock.pause(now);
+                self.publish_position(now);
                 return self.prepare_sound(now, at, false);
             }
             Change::None => {}
@@ -690,7 +729,11 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
         &mut self.pictures
     }
 
+    /// Whether the next tick has work that should not wait. The caller ticks
+    /// either way, every 2 ms when this is false; that is soon enough for a
+    /// picture that waits for a free slot, and leaves the core idle.
     pub fn busy(&self) -> bool {
-        !self.fault && (self.roll.is_some() || self.forward > 0 || self.held.is_none())
+        !self.fault
+            && (self.roll.is_some() || self.forward > 0 || self.held.is_none() || self.stalled)
     }
 }

@@ -45,29 +45,19 @@ impl<R: Read + Seek> Video<R> {
     }
 
     pub fn restart(&mut self, target: u64) -> Result<()> {
-        let cue = self.source.seek_keyframe(target)?;
-        self.reset(cue)
+        self.source.seek_keyframe(target)?;
+        self.reset()
     }
 
     pub fn rewind(&mut self) -> Result<()> {
         self.source.rewind();
-        self.reset(None)
+        self.reset()
     }
 
-    fn reset(&mut self, cue: Option<u64>) -> Result<()> {
+    fn reset(&mut self) -> Result<()> {
         self.decoder = self.source.video_decoder(self.threads)?;
-        if cue.is_some_and(|ns| ns > 0)
-            && let Some(track) = self
-                .source
-                .track_facts()?
-                .tracks
-                .into_iter()
-                .find(|track| track.codec == "V_AV1")
-            && let Some(obus) = track.codec_private.get(4..).filter(|data| !data.is_empty())
-        {
-            self.decoder.configure(obus)?;
-        }
         self.pending = None;
+        self.reference = None;
         self.eof = None;
         self.truncated = false;
         self.last_packet = None;
@@ -77,15 +67,27 @@ impl<R: Read + Seek> Video<R> {
         Ok(())
     }
 
-    /// Demux at most one block. Decode it only for the selected video track.
+    /// Decode at most one block of the video track. The blocks of other tracks
+    /// before it are passed over, a bounded number each time: a still picture
+    /// can have minutes of sound behind it.
     pub fn pump(&mut self, facts: &Facts) -> Result<()> {
+        for _ in 0..512 {
+            if !self.pump_block(facts)? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// True if the block belonged to another track.
+    fn pump_block(&mut self, facts: &Facts) -> Result<bool> {
         if self.eof.is_some() || self.pending.is_some() {
-            return Ok(());
+            return Ok(false);
         }
         match self.source.next_packet() {
             Ok(Some(packet)) => {
                 if packet.track != facts.video_track {
-                    return Ok(());
+                    return Ok(true);
                 }
                 let pts = timestamp_ns(packet.timestamp, facts.scale_ns)?;
                 if pts < 0 || self.last_packet.is_some_and(|last| pts < last) {
@@ -138,7 +140,7 @@ impl<R: Read + Seek> Video<R> {
                 });
             }
         }
-        Ok(())
+        Ok(false)
     }
 }
 
