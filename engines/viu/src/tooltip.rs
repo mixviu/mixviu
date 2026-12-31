@@ -64,9 +64,11 @@ impl TooltipUi {
 
     pub(crate) fn show(&mut self, ui: &mut egui::Ui, _emit: &mut Vec<Message>) {
         let ctx = ui.ctx().clone();
-        if !self.installed.as_ref().is_some_and(|look| {
-            crate::appearance::same_look(look.as_ref(), self.look.as_ref())
-        }) {
+        if !self
+            .installed
+            .as_ref()
+            .is_some_and(|look| crate::appearance::same_look(look.as_ref(), self.look.as_ref()))
+        {
             // A new look: its fonts bind from the next pass. Draw nothing
             // this pass rather than measure with fonts not yet bound.
             self.install(&ctx);
@@ -130,7 +132,9 @@ mod tests {
         };
         let ctx = egui::Context::default();
         tooltip.setup(&ctx);
-        tooltip.update(Message::Appearance(crate::appearance::fixture("light", 1.0)));
+        tooltip.update(Message::Appearance(crate::appearance::fixture(
+            "light", 1.0,
+        )));
         tooltip.update(Message::Appearance(crate::appearance::fixture("dark", 1.5)));
         assert!(installed.upgrade().is_some());
         ctx.run_ui(Default::default(), |ui| tooltip.show(ui, &mut Vec::new()))

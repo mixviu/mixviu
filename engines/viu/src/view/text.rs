@@ -64,7 +64,10 @@ impl Text {
             || entries.context.as_ref() != Some(ctx)
             || entries.viewport != viewport
             || entries.scale != scale
-            || !entries.atlas.as_ref().is_some_and(|old| Arc::ptr_eq(old, &atlas))
+            || !entries
+                .atlas
+                .as_ref()
+                .is_some_and(|old| Arc::ptr_eq(old, &atlas))
         {
             *entries = Entries::default();
             entries.context = (!installing).then(|| ctx.clone());

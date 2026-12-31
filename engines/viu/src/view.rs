@@ -625,9 +625,6 @@ impl SceneUi {
             self.lengths = Some(lengths);
             if let Some(next) = next {
                 self.forget_overridden(&next);
-                if self.content.dialog != next.dialog {
-                    self.installed = None;
-                }
                 self.authored = next;
             }
             if self.content.as_ref() != &draft {
@@ -641,7 +638,6 @@ impl SceneUi {
         self.responsive_layouts = RefCell::default();
         if let Some(look) = appearance {
             self.look = Some(look);
-            self.installed = None;
         }
         let live: std::collections::BTreeSet<_> = self
             .images

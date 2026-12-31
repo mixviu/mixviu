@@ -340,10 +340,14 @@ fn prepared_text_follows_width_scale_and_replacement() {
             .native_pixels_per_point = Some(scale);
         work::take();
         let out = ctx.run_ui(raw, |ui| view.show(ui, &mut Vec::new()));
-        let drawn = out.shapes.iter().filter_map(|s| match &s.shape {
-            egui::Shape::Text(t) => Some((t.galley.job.text.clone(), t.galley.size().x)),
-            _ => None,
-        }).collect::<Vec<_>>();
+        let drawn = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some((t.galley.job.text.clone(), t.galley.size().x)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
         out.drop_without_applying_deltas();
         assert!(!drawn.is_empty());
         assert!(drawn.iter().all(|(_, w)| *w > 0. && *w <= width));
@@ -386,10 +390,14 @@ fn prepared_lines_follow_policy_and_expire_when_unused() {
     view.setup(&ctx);
     let draw = |view: &mut SceneUi| {
         let out = ctx.run_ui(Default::default(), |ui| view.show(ui, &mut Vec::new()));
-        let lines = out.shapes.iter().filter_map(|s| match &s.shape {
-            egui::Shape::Text(t) => Some(t.galley.job.text.clone()),
-            _ => None,
-        }).collect::<Vec<_>>();
+        let lines = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
         out.drop_without_applying_deltas();
         lines
     };

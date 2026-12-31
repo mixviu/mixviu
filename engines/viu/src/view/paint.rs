@@ -605,12 +605,14 @@ pub(crate) fn paint(
                     let painter = fitted_painter.as_ref().unwrap_or(&painter);
                     if flag(&node, "wrap") {
                         let limit = number(&node, "max_lines").unwrap_or(3.0) as usize;
-                        let lines = scene.text.lines(&item.key, text, &font, rect.width(), LineMode::Wrap(limit), || {
-                            super::flex::wrap_text(
-                                text,
-                                rect.width(),
-                                limit,
-                                &|s| {
+                        let lines = scene.text.lines(
+                            &item.key,
+                            text,
+                            &font,
+                            rect.width(),
+                            LineMode::Wrap(limit),
+                            || {
+                                super::flex::wrap_text(text, rect.width(), limit, &|s| {
                                     #[cfg(test)]
                                     super::work::LAYOUTS.update(|n| n + 1);
                                     ui.fonts_mut(|fonts| {
@@ -619,9 +621,9 @@ pub(crate) fn paint(
                                             .size()
                                             .x
                                     })
-                                },
-                            )
-                        });
+                                })
+                            },
+                        );
                         let line_height = number(&node, "line_height")
                             .map(|v| v.clamp(0.1, 4096.))
                             .unwrap_or_else(|| styles.line(mono, size));
@@ -643,9 +645,14 @@ pub(crate) fn paint(
                         return;
                     }
                     let elided = flag(&node, "elide").then(|| {
-                        scene.text.lines(&item.key, text, &font, rect.width(), LineMode::Elide, || {
-                            vec![elide_end(ui, text, &font, rect.width())]
-                        })
+                        scene.text.lines(
+                            &item.key,
+                            text,
+                            &font,
+                            rect.width(),
+                            LineMode::Elide,
+                            || vec![elide_end(ui, text, &font, rect.width())],
+                        )
                     });
                     let text = elided.as_ref().map_or(text, |lines| &lines[0]);
                     let (align, x) = match port_text(&node, "align") {
@@ -653,14 +660,9 @@ pub(crate) fn paint(
                         "right" => (Align2::RIGHT_CENTER, rect.right()),
                         _ => (Align2::LEFT_CENTER, rect.left()),
                     };
-                    scene.text.draw(
-                        painter,
-                        pos2(x, rect.center().y),
-                        align,
-                        text,
-                        font,
-                        colour,
-                    );
+                    scene
+                        .text
+                        .draw(painter, pos2(x, rect.center().y), align, text, font, colour);
                 }
                 "button" => {
                     let enabled = node.ports.get("enabled") != Some(&Value::Bool(false));
