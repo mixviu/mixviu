@@ -299,14 +299,14 @@ fn field_rows(node: &Node) -> Option<usize> {
 }
 
 /// The vertical list's intrinsic viewport: gaps occur only between rows.
-pub fn list_height(node: &Node) -> f32 {
+pub fn list_height(node: &Node, fixed_height: f32) -> f32 {
     let count = rows(node).len();
     let shown = if list_scrolls(node) {
         count.min(number(node, "max_rows").unwrap_or(8.0) as usize)
     } else {
         count
     };
-    shown as f32 * number(node, "row_height").unwrap_or(24.0)
+    shown as f32 * fixed_height
         + shown.saturating_sub(1) as f32 * number(node, "gap").unwrap_or(0.0)
 }
 

@@ -884,6 +884,36 @@ impl SceneView {
                 .as_ref()
                 .is_none_or(|frame| frame.current_revision_drawn())
     }
+    /// A chooser may replace its layout before the owner acknowledges typing.
+    pub(crate) fn inherit_edits(
+        &mut self,
+        previous: &mut Self,
+        ctx: &egui::Context,
+        keep_focus: bool,
+    ) -> bool {
+        let mut restored = false;
+        for (id, node) in &self.tree.nodes {
+            if node.family != "control" {
+                continue;
+            }
+            let Some(new) = node.ports.get("definition") else {
+                continue;
+            };
+            if matches!(new["kind"].as_str(), Some("field" | "multiline" | "editor"))
+                && let Some(old) = previous.tree.nodes.get(id)
+                && old.family == "control"
+                && let Some(old) = old.ports.get("definition")
+                && old["kind"] == new["kind"]
+                && old["id"] == new["id"]
+                && old["properties"]["context"] == new["properties"]["context"]
+                && let Some(key) = new["id"].as_str()
+            {
+                restored |= self.widgets.inherit_edit(&mut previous.widgets, key, ctx, keep_focus);
+            }
+        }
+        restored
+    }
+
     pub fn request_focus(&mut self, id: &str) -> Result<(), String> {
         if let Some(frame) = self
             .frame
@@ -1677,7 +1707,7 @@ impl SceneView {
                                         let width = intrinsic_text_width(ui, &instance[template], instance, &self.tree.model, &mut self.numbers, false, 0);
                                         // Reserve the compound tile before drawing its subtree,
                                         // so the outer placer can wrap at the viewport edge.
-                                        ui.allocate_ui_with_layout(Vec2::new(width, num(node, "row_height").unwrap_or(0.)), egui::Layout::top_down(egui::Align::Min), |ui| {
+                                        ui.allocate_ui_with_layout(Vec2::new(width, num(node, "row_height").unwrap_or_else(|| toolkit::chrome::Chrome::of(ui.ctx()).style.control_small as f32)), egui::Layout::top_down(egui::Align::Min), |ui| {
                                             self.node(ui, template, instance, Some((id, node, item)), depth + 1, events);
                                         });
                                     } else {

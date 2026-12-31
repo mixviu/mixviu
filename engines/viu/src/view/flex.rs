@@ -989,6 +989,9 @@ impl<'a> Builder<'a> {
         let row_fit = flag(node, "row_fit") && !horizontal && !super::list_scrolls(node);
         let template = port_text(node, "row").to_owned();
         let row_height = number(node, "row_height");
+        let fixed_height = row_height.unwrap_or_else(|| {
+            toolkit::chrome::Chrome::of(self.measure.0).style.control_small as f32
+        });
         let gap = number(node, "gap").unwrap_or(0.0);
         let mut cells = Vec::with_capacity(items.len());
         // The sum of the cells' floors (see below): the list's own minimum.
@@ -1059,7 +1062,7 @@ impl<'a> Builder<'a> {
                 inner_style.flex_basis = Dimension::auto();
                 self.tree.set_style(content, inner_style).ok()?;
             } else {
-                cell_style.size.height = len(row_height.unwrap_or(24.0));
+                cell_style.size.height = len(fixed_height);
             }
             let cell = self.tree.new_with_children(cell_style, &[content]).ok()?;
             self.tree
@@ -1126,13 +1129,13 @@ impl<'a> Builder<'a> {
                 style.min_size.height = if row_fit {
                     lpa(0.0)
                 } else {
-                    lpa(super::list_height(node))
+                    lpa(super::list_height(node, fixed_height))
                 };
                 style.max_size.height = LengthPercentageAuto::auto();
                 style.size.height = Dimension::auto();
             }
             if !row_fit && style.size.height == Dimension::auto() && style.flex_grow == 0.0 {
-                style.size.height = len(super::list_height(node));
+                style.size.height = len(super::list_height(node, fixed_height));
             }
         }
         let list = self.tree.new_with_children(style, &cells).ok()?;

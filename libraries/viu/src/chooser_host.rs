@@ -234,11 +234,16 @@ impl Window {
                 {
                     self.view.as_mut().unwrap().apply_model(model.clone())?;
                 } else {
-                    let view = if framed {
+                    let mut view = if framed {
                         crate::gold_frame::mount(source, model.clone())?
                     } else {
                         SceneView::with_model(source, model.clone())?
                     };
+                    let keep_focus = self.applied_focus.as_ref() == Some(&model["focus"])
+                        || model["focus"].is_null();
+                    if !self.view.as_mut().is_some_and(|old| view.inherit_edits(old, ctx, keep_focus)) {
+                        self.applied_focus = None;
+                    }
                     self.view = Some(view);
                     self.active_scene = source.to_owned();
                     self.active_framed = framed;

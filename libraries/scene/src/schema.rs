@@ -271,8 +271,9 @@ fn build(f: &str) -> Option<Vec<Port>> {
     static LIST: [Port; 16] = [
         p("rows", "list", true, None),
         p("row", "string", true, None),
-        pnd("row_height", "24", None),
-        // Absence preserves existing resolved documents and fixed rows.
+        // Preserve absence so a binding can switch between fitted and fixed rows.
+        // Only the fixed renderer supplies the default from its active design.
+        pn("row_height", false, None),
         p("row_fit", "bool", false, None),
         pnd("gap", "0", None),
         pn("max_rows", false, Some(1.0)),
