@@ -151,7 +151,7 @@ fn request_viewer($id,$params)
     $out=execute_viewer($id,$params)
     reply(0,json_encode($out))
   catch $message,$err
-    reply(10,json_encode({error_code:if $err.code=="NOT_READY" then "NOT_READY" else "INVALID_ARGUMENT" end,message:$message}))
+    reply(10,json_encode({error_code:if $err?.code=="NOT_READY" then "NOT_READY" else "INVALID_ARGUMENT" end,message:$message}))
   end
 end
 publish_viewer()

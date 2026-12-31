@@ -940,7 +940,15 @@ mod provider_video {
             None,
             None,
         );
-        // The first answer comes before the file has been read.
+        // Both answers come before the file has been read, or right after.
+        let (rc, body) = call_and_wait(
+            &ctx,
+            id,
+            &mut win,
+            "viewer.execute",
+            json!({"id": "pause"}),
+        );
+        assert!(rc == 0 || body["error_code"] == "NOT_READY", "{body}");
         let (_, state) = call_and_wait(&ctx, id, &mut win, "viewer.state", json!({}));
         assert_eq!(state["index"], 1, "{state}");
         assert_eq!(state["files"].as_array().map(Vec::len), Some(3), "{state}");

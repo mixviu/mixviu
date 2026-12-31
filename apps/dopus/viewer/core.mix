@@ -241,7 +241,7 @@ fn view($s,$id,$p)
 end
 fn destination($s,$id)
   if len($s.files)==0 then return nil end
-  -- While a file is still opening, index belongs to the one before it.
+  -- index is only the fallback, for a file that is not in the list.
   $at=index_of($s.files,$s.path)
   if $at<0 then $at=$s.index end
   $i=if $id=="first" then 0 elif $id=="last" then len($s.files)-1 elif $id=="next" then min($at+1,len($s.files)-1) else max(0,$at-1) end
