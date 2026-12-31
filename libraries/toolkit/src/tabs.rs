@@ -409,15 +409,13 @@ fn strip_tabs(
             crate::chrome::Chrome::of(ui.ctx()).style.space_sm as f32,
         )
     };
+    let body = crate::collection::body_font(ui);
     let name_font = if pro {
-        FontId::new(
-            crate::chrome::Chrome::of(ui.ctx()).style.text_label as f32,
-            FontFamily::Proportional,
-        )
+        body
     } else {
         crate::fonts::bound(
             ui.ctx(),
-            crate::fonts::medium(crate::chrome::Chrome::of(ui.ctx()).style.text_label as f32),
+            crate::fonts::medium(body.size),
         )
     };
     let meta_font = FontId::new(
@@ -756,11 +754,18 @@ pub fn page_tab(ui: &mut Ui, selected: bool, name: &str) -> egui::Response {
     let style = &chrome.style;
     let p = &chrome.palette;
     let font = egui::TextStyle::Button.resolve(ui.style());
-    let galley = ui
-        .painter()
-        .layout_no_wrap(name.to_owned(), font, egui::Color32::PLACEHOLDER);
     let pad = style.space_md as f32;
-    let size = egui::vec2(galley.size().x + 2.0 * pad, style.row as f32);
+    let mut job = egui::text::LayoutJob::single_section(
+        name.to_owned(),
+        egui::TextFormat::simple(font, egui::Color32::PLACEHOLDER),
+    );
+    let width = ui.max_rect().width();
+    job.wrap = egui::text::TextWrapping::truncate_at_width((width - 2.0 * pad).max(0.0));
+    let galley = ui.painter().layout_job(job);
+    let size = egui::vec2(
+        (galley.size().x + 2.0 * pad).min(width),
+        (style.row as f32).max(galley.size().y),
+    );
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     let ink = if selected || response.hovered() {
         p.text
@@ -771,6 +776,7 @@ pub fn page_tab(ui: &mut Ui, selected: bool, name: &str) -> egui::Response {
         ui.painter()
             .rect_filled(rect, style.control_radius as f32, p.hover);
     }
+    let elided = galley.elided;
     ui.painter()
         .galley(rect.center() - galley.size() / 2.0, galley, ink);
     if selected {
@@ -787,7 +793,11 @@ pub fn page_tab(ui: &mut Ui, selected: bool, name: &str) -> egui::Response {
     if response.has_focus() && response.enabled() {
         crate::chrome::control_focus_ring(ui, rect, style.control_radius as f32, &chrome);
     }
-    response
+    if elided {
+        response.with_tooltip(name)
+    } else {
+        response
+    }
 }
 
 /// The installed value of the former `CHEVRON` constant.

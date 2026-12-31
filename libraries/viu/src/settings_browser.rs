@@ -1031,7 +1031,7 @@ pub(crate) fn draw(
                         ui,
                         content,
                         text(p, "title"),
-                        collection::row_font(ui, metrics.body, selected),
+                        collection::row_font(ui, selected),
                         ink,
                         false,
                     );
@@ -5196,6 +5196,8 @@ mod search_input_tests {
         let theme = toolkit::Theme::embedded();
         crate::appearance::install_theme(&ctx, &theme).unwrap();
         let root = Color32::from_rgb(11, 22, 33);
+        let parent = Color32::from_rgba_unmultiplied(150, 20, 60, 96);
+        let fill = Color32::from_rgba_unmultiplied(20, 120, 180, 128);
         let mut output = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(300., 200.))),
@@ -5205,8 +5207,14 @@ mod search_input_tests {
                 egui::Frame::new().fill(root).show(ui, |ui| {
                     ui.spacing_mut().scroll.fade.strength = 1.0;
                     ui.spacing_mut().scroll.fade.size = 12.0;
-                    sidebar_section(ui, "test", false, Some("Test"), |ui| {
-                        toolkit::pane_scroll::show(ui, egui::ScrollArea::vertical(), |ui| {
+                    egui::Frame::new().fill(parent).show(ui, |ui| {
+                        let mut look = Look::of(&theme, &Value::Null);
+                        look.sidebar = fill;
+                        let card = ui.available_rect_before_wrap();
+                        let (mut side, _) = sidebar_card(ui, "test", card, look, false);
+                        toolkit::pane_scroll::show(&mut side, egui::ScrollArea::vertical(), |ui| {
+                            let row = Rect::from_min_size(card.min, vec2(card.width(), 30.0));
+                            collection::row_surface(ui, row, true, false);
                             ui.allocate_space(vec2(100., 800.));
                         });
                     });
@@ -5215,15 +5223,9 @@ mod search_input_tests {
         );
         let shapes = std::mem::take(&mut output.shapes);
         output.drop_without_applying_deltas();
-        let fill = shapes
-            .iter()
-            .find_map(|s| match &s.shape {
-                egui::Shape::Rect(r) if r.fill != root && r.rect.height() > 100. => Some(r.fill),
-                _ => None,
-            })
-            .expect("painted sidebar");
-        let expected = root.blend(fill);
-        assert_ne!(expected, root);
+        assert!(shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.fill == fill)));
+        let expected = root.blend(parent).blend(fill);
+        assert_ne!(expected, root.blend(fill));
         assert!(
             shapes.iter().any(|s| {
                 matches!(&s.shape, egui::Shape::Mesh(mesh) if mesh.vertices.iter().any(|v| v.color == expected))

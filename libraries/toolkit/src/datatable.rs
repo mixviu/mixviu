@@ -202,7 +202,11 @@ pub fn cell_font(
     weak: bool,
     strong: bool,
 ) -> FontId {
-    let body = collection::font(ui, if weak { metrics.caption } else { metrics.body });
+    let body = if weak {
+        collection::font(ui, metrics.caption)
+    } else {
+        collection::body_font(ui)
+    };
     if strong {
         crate::fonts::bound(ui.ctx(), crate::fonts::medium(body.size))
     } else {

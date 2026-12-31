@@ -84,12 +84,7 @@ pub(super) const KEYS: &[K] = &[
     k(
         "shell.panels.<panel>.gap",
         Bool,
-        D::ByCapture(&[
-            ("top", D::Bool(false)),
-            ("bottom", D::Null),
-            ("left", D::Null),
-            ("right", D::Null),
-        ]),
+        D::Bool(false),
     )
     .tier("main"),
     k("shell.panels.<panel>.extend", Bool, D::Bool(true)),

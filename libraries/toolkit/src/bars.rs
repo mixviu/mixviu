@@ -94,20 +94,30 @@ pub fn status<R>(ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> InnerRespo
 
 /// The tool bar at the window's left: a column of tool buttons.
 pub fn tools<R>(ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R> {
-    tool_panel(ui, Chrome::of(ui.ctx()).metrics.bars.tool, contents)
+    tool_panel(ui, 0.0, contents)
+}
+
+fn tool_panel_width(sizes: Sizes, gutter: f32) -> f32 {
+    let margin = f32::from(tool_margin(sizes));
+    sizes.tool.max(sizes.tool_button + 2.0 * margin) + gutter
+}
+
+fn tool_margin(sizes: Sizes) -> i8 {
+    sizes.tool_margin as i8
 }
 
 /// The tool bar's total width, including a gutter for a vertical scroll area.
 pub fn scrolling_tools_width(style: &design::ResolvedStyle) -> f64 {
-    style.tool_bar.max(style.control + 2.0 * style.tool_margin)
-        + f64::from(crate::style::scroll_style(style).allocated_width())
+    f64::from(tool_panel_width(
+        crate::chrome::Metrics::of(style).bars,
+        crate::style::scroll_style(style).allocated_width(),
+    ))
 }
 
 pub fn scrolling_tools<R>(ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R> {
     let chrome = Chrome::of(ui.ctx());
-    let width = scrolling_tools_width(&chrome.style) as f32;
     let scrollbar = crate::style::scroll_style(&chrome.style);
-    tool_panel(ui, width, |ui| {
+    tool_panel(ui, scrollbar.allocated_width(), |ui| {
         ui.spacing_mut().scroll = scrollbar;
         let right = ui.available_rect_before_wrap().right();
         ui.scope_builder(
@@ -118,19 +128,19 @@ pub fn scrolling_tools<R>(ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> I
     })
 }
 
-fn tool_panel<R>(ui: &mut Ui, width: f32, contents: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R> {
+fn tool_panel<R>(ui: &mut Ui, gutter: f32, contents: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R> {
     let chrome = Chrome::of(ui.ctx());
     let sizes = chrome.metrics.bars;
-    let margin = Margin::symmetric(sizes.tool_margin as i8, sizes.tool_margin as i8);
+    let margin = Margin::symmetric(tool_margin(sizes), tool_margin(sizes));
     let frame = frame(ui, margin);
     Panel::left("toolkit-tool-bar")
-        .exact_size(width)
+        .exact_size(tool_panel_width(sizes, gutter))
         .resizable(false)
         .show_separator_line(false)
         .frame(frame)
         .show(ui, |ui| {
             if chrome.style.tool_bar_rule {
-                let r = ui.max_rect().expand(sizes.tool_margin);
+                let r = ui.max_rect().expand(f32::from(tool_margin(sizes)));
                 rule(
                     ui,
                     pos2(r.right() - 0.5, r.top()),

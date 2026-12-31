@@ -2,7 +2,7 @@
 -- Hand-built Bus replies. No display or running app required.
 $rules=require("layout_rules.mix")
 $window={id:7,generation:2}
-$sizes={sizes:{pane_header:24,control:24,row:24,space_md:8,spacing_none:0,space_snug:6}}
+$sizes={sizes:{body_size:13,pane_header:24,control:24,row:24,space_md:8,spacing_none:0,space_snug:6}}
 $clean=[
   {id:"places",kind:"section",window:$window,rect:{x:0,y:40,w:120,h:300},parts:[
     {part:"header",rect:{x:8,y:48,w:104,h:24},text_rect:{x:8,y:53,w:50,h:14},text_size:13}]},
@@ -33,6 +33,7 @@ $pane_slot={id:"dock",kind:"dock",window:$window,rect:{x:0,y:40,w:400,h:300},par
 $top=concat($clean,[$pane_slot])
 expect_layout(len($rules.findings($top,$sizes))==0,"sidebar flush with its slot")
 $top[0].rect.y=49
+$top[0].kind="column"
 catches($top,"pane-top",9)
 $labelled=$clean
 $labelled[3].parts[0].text_size=13.33
@@ -42,6 +43,12 @@ expect_layout(any($mixed_labels,fn($f)=$f.rule=="button-text-size" and $f.a=="pr
 $labelled[3].rect.y=390
 $labelled[3].parts[0].rect.y=390
 expect_layout(not any($rules.findings($labelled,$sizes),fn($f)=$f.rule=="button-text-size"),"separate rows")
+$lone=$labelled[3]
+$lone.parts[0].text_size=11
+$lone.parts[0].text_rect=merge($lone.rect,{w:31})
+$lone.parts[0].text_clip=$lone.rect
+catches([$lone],"control-text-size",2)
+catches([$lone],"label-width",7)
 $side=$clean
 $side[0].parts[0].rect.y=38
 $side[0].parts[0].text_rect.y=43
@@ -124,6 +131,11 @@ $traffic={id:"traffic",kind:"row",window:$window,rect:{x:8,y:0,w:120,h:24},row_c
 $switch={id:"switch",kind:"toggle",window:$window,rect:{x:8,y:6,w:65,h:16}}
 $side_button={id:"side",kind:"button",window:$window,rect:{x:80,y:0,w:24,h:24}}
 catches([$traffic,$switch,$side_button],"row-centre",2)
+for $align in ["start","end","baseline"]
+  $traffic.row_align=$align
+  expect_layout(len($rules.findings([$traffic,$switch,$side_button],$sizes))==0,$align)
+end
+$traffic.row_align="center"
 $switch.rect.y=4
 expect_layout(len($rules.findings([$traffic,$switch,$side_button],$sizes))==0,"centred controls")
 $switch.rect.y=28
@@ -135,11 +147,19 @@ $scroll={id:"scroll",kind:"column",window:$window,rect:{x:0,y:0,w:33,h:42},
 $tools={id:"tools",kind:"command-bar",bar_layout:"vertical",window:$window,rect:{x:0,y:0,w:32,h:55},parts:[
   {part:"first",rect:{x:0,y:0,w:32,h:24}},{part:"last",rect:{x:0,y:30,w:24,h:24}}]}
 catches([$scroll,$tools],"scrollbar-overlap",4)
-catches([$scroll,$tools],"control-clipped",12)
+catches([$scroll,$tools],"control-clipped",4)
 $scroll.scroll.offset_y=12
-expect_layout(len(filter($rules.findings([$scroll,$tools],$sizes),fn($f)=$f.rule=="control-clipped"))==0,"scrolled away from rest")
+catches([$scroll,$tools],"control-clipped",4)
 $tools.parts[0].rect.w=24
 expect_layout(len($rules.findings([$scroll,$tools],$sizes))==0,"reserved gutter")
+$scroll.scroll.children=["outer"]
+$outer={id:"outer",kind:"column",window:$window,rect:$scroll.rect,children:["inner"]}
+$inner={id:"inner",kind:"column",window:$window,rect:$scroll.rect,children:["action"]}
+$action={id:"action",kind:"row",window:$window,clickable:true,rect:{x:0,y:0,w:32,h:24}}
+catches([$scroll,$outer,$inner,$action],"scrollbar-overlap",4)
+$action.rect.w=26
+$action.clip_rect={x:0,y:0,w:23,h:42}
+catches([$scroll,$outer,$inner,$action],"control-clipped",3)
 
 -- Run the unmodified entry script. Only its Bus module is replaced.
 $mix=realpath("/proc/self/exe")

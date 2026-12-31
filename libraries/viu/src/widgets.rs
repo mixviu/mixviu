@@ -3005,7 +3005,7 @@ impl Widgets {
             }
             "radio" | "tabs" => {
                 let response = ui
-                    .horizontal(|ui| {
+                    .horizontal_wrapped(|ui| {
                         for option in widget.choices() {
                             let r = if widget.kind == "radio" {
                                 toolkit::toggle::radio(ui, value == option, option)
@@ -3297,7 +3297,7 @@ impl Widgets {
                         ui,
                         content,
                         label,
-                        collection::font(ui, metrics.body),
+                        collection::body_font(ui),
                         ink,
                         false,
                     );
@@ -3382,7 +3382,7 @@ impl Widgets {
                                     ui,
                                     label,
                                     name,
-                                    collection::font(ui, metrics.body),
+                                    collection::body_font(ui),
                                     ink,
                                     false,
                                 );

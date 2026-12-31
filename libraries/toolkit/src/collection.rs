@@ -16,10 +16,15 @@ pub fn font(ui: &Ui, size: f32) -> FontId {
     font
 }
 
+/// The primary label face shared by forms and collections.
+pub fn body_font(ui: &Ui) -> FontId {
+    TextStyle::Body.resolve(ui.style())
+}
+
 /// A navigation row's font: the selected place is semibold, so it reads even
 /// where the fill is faint.
-pub fn row_font(ui: &Ui, size: f32, selected: bool) -> FontId {
-    let font = font(ui, size);
+pub fn row_font(ui: &Ui, selected: bool) -> FontId {
+    let font = body_font(ui);
     if selected {
         crate::fonts::bound_or(ui.ctx(), crate::fonts::medium(font.size), font.family)
     } else {
@@ -253,6 +258,16 @@ pub fn header_insets(metrics: Metrics, sorted: bool) -> f32 {
         } else {
             0.0
         }
+}
+
+pub fn header_width(ui: &Ui, label: &str, metrics: Metrics, sorted: bool) -> f32 {
+    let ink = ui.visuals().text_color();
+    (ui.painter()
+        .layout_no_wrap(label.to_owned(), font(ui, metrics.header), ink)
+        .size()
+        .x
+        + header_insets(metrics, sorted))
+    .ceil()
 }
 
 pub fn disclosure(ui: &Ui, rect: Rect, expanded: bool, ink: Color32) {
