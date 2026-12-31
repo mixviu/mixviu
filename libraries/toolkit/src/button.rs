@@ -185,7 +185,7 @@ pub(crate) fn install_scene_style(ctx: &egui::Context, theme: &crate::Theme) {
 
 /// Resolved scene ports. The accessor keeps the toolkit independent of the
 /// document format and works for both tree nodes and instantiated list rows.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct SceneButton {
     pub name: String,
     pub enabled: bool,
@@ -204,9 +204,12 @@ pub struct SceneButton {
     outline: String,
     outline_offset: f32,
     outline_width: f32,
+    // Each host retains this specification in its own context. Do not reuse
+    // a galley across passes, since the font atlas may have been rebuilt.
+    measured: std::sync::Mutex<Option<(u64, f32, ButtonLayout)>>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct ButtonLayout {
     pub size: Vec2,
     label: Option<Arc<egui::Galley>>,
@@ -269,6 +272,7 @@ impl SceneButton {
             outline: text("outline").into(),
             outline_offset: number("outline_offset").unwrap_or_default(),
             outline_width: number("outline_width").unwrap_or(1.0),
+            measured: Default::default(),
             icon_only: icon.is_some() && flag("icon_with_label") != Some(true),
         }
     }
@@ -317,6 +321,14 @@ impl SceneButton {
         width: f32,
         shape: impl FnOnce(&str, FontId, f32) -> Arc<egui::Galley>,
     ) -> ButtonLayout {
+        let pass = ctx.cumulative_pass_nr();
+        if let Some((stamp, constraint, layout)) = &*self.measured.lock().unwrap()
+            && *stamp == pass
+            && (*constraint == width
+                || (constraint.is_infinite() && self.width.is_none() && layout.size.x <= width))
+        {
+            return layout.clone();
+        }
         let style = SceneStyle::of(ctx);
         let sizes = &style.sizes;
         let geometry = tokens::ButtonGeometry::for_size(sizes, self.size);
@@ -360,7 +372,9 @@ impl SceneButton {
             (ink.x + padding + room).ceil()
         };
         let size = vec2(self.width.unwrap_or(natural_width).min(width), height);
-        ButtonLayout { size, label, icon }
+        let layout = ButtonLayout { size, label, icon };
+        *self.measured.lock().unwrap() = Some((pass, width, layout.clone()));
+        layout
     }
 
     pub fn inline_layout(&self, ui: &Ui, available: f32) -> ButtonLayout {
@@ -1184,6 +1198,8 @@ mod tests {
                 ports["icon"] = "check".into();
                 let button = SceneButton::parse(|k| ports.get(k));
                 let wide = button.inline_layout(ui, f32::INFINITY);
+                let fitted = button.measure(&ctx, wide.size.x, |_, _, _| panic!("shaped twice"));
+                assert_eq!(fitted.size, wide.size);
                 let room = wide.icon.unwrap().1 + Chrome::of(&ctx).style.space_snug as f32;
                 assert!((wide.size.x - plain.size.x - room).abs() < 1.);
                 let narrow = button.inline_layout(ui, wide.size.x / 2.);

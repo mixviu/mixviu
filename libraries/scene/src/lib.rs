@@ -797,7 +797,10 @@ fn prepare(doc: &SceneDocument) -> PreparedBindings {
                         "binding-eval"
                     },
                     node.line,
-                    format!("binding evaluation failed for {path}: {message}{}", schema::port_hint(port)),
+                    format!(
+                        "binding evaluation failed for {path}: {message}{}",
+                        schema::port_hint(port)
+                    ),
                 )),
             }
         }

@@ -46,7 +46,7 @@ sc_row_title: {"color":"#fcfcfc","elide":true,"fill":true,"size":"design.text_la
 sc_row_name: {"color":"#a1a9b1","size":"design.text_caption","text":"= $item.cells[2]","widget":"text"}
 sc_row_status: {"color":"#a1a9b1","size":"design.text_caption","text":"= $item.cells[3]","widget":"text"}
 sc_row_edge: {"color":"#a1a9b1","size":"design.text_caption","text":"= $item.cells[4]","widget":"text"}
-sc_detail: {"align_self":"stretch","basis":0,"children":["sc_title","sc_status","problems","sc_actions","sc_edit","sc_move"],"gap":"design.space_md","grow":1,"hidden":"= !$model.selected.shown","min_height":0,"widget":"column"}
+sc_detail: {"align_self":"stretch","basis":0,"children":["sc_title","sc_status","problems","sc_actions","sc_edit","sc_move"],"gap":"design.space_sm","grow":1,"hidden":"= !$model.selected.shown","min_height":0,"widget":"column"}
 sc_title: {"bold":true,"color":"#fcfcfc","size":"design.text_heading","text":"= $model.selected.title","widget":"text"}
 sc_status: {"color":"= $model.selected.status_color","elide":true,"size":"design.text_small","text":"= $model.selected.status","widget":"text"}
 problems: {"basis":0,"grow":1,"min_height":0,"row":"pr_row","row_height":"design.row","rows":"= $model.selected.problems","widget":"list"}

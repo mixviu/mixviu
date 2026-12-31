@@ -246,7 +246,11 @@ fn build(f: &str) -> Option<Vec<Port>> {
         pn("icon_size", false, Some(0.0)),
         p("icon_with_label", "bool", false, None),
         pe("button_size", "\"md\"", &["sm", "md", "lg"]),
-        pe("button_style", "\"standard\"", &["standard", "panel", "pill"]),
+        pe(
+            "button_style",
+            "\"standard\"",
+            &["standard", "panel", "pill"],
+        ),
         p("selected", "bool", false, None),
         p("activate_on_press", "bool", false, Some("false")),
         p("outline", "string", false, None),
@@ -1062,7 +1066,7 @@ mod schema_tests {
             assert!(message.contains("save") && message.contains(key) && message.contains(hint));
             assert!(crate::bindings::coerce_port(&bad, Some(port)).is_err());
         }
-        for family in ["row","column","button","dock"] {
+        for family in ["row", "column", "button", "dock"] {
             let port = port_for(family, "outline_offset").unwrap();
             assert_eq!(port.ty, "length");
             for value in [serde_json::json!(-3), serde_json::json!("design.space_sm")] {

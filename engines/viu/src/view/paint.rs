@@ -15,8 +15,7 @@ use serde_json::{Value, json};
 
 use super::flex::{Placed, Source};
 use super::{
-    Route, SceneMessage, SceneUi, colour, field_id, field_rows, flag, hex, linear,
-    number,
+    Route, SceneMessage, SceneUi, colour, field_id, field_rows, flag, hex, linear, number,
 };
 use crate::templates::text as port_text;
 
@@ -152,15 +151,14 @@ fn route_of(scene: &SceneUi, placed: &Placed, node: &Node) -> Arc<Route> {
             let list_node = tree.nodes.get(list).unwrap_or(node);
             // A control inside a row owns its explicit actions. Only the
             // row's passive content inherits the list's activation route.
-            let mut route =
-                if node.ports.contains_key("on_click")
-                    || node.ports.contains_key("on_context")
-                    || node.ports.contains_key("context_menu")
-                {
-                    Route::new(tree, &placed.id, node)
-                } else {
-                    Route::new(tree, list, list_node)
-                };
+            let mut route = if node.ports.contains_key("on_click")
+                || node.ports.contains_key("on_context")
+                || node.ports.contains_key("context_menu")
+            {
+                Route::new(tree, &placed.id, node)
+            } else {
+                Route::new(tree, list, list_node)
+            };
             route.item = crate::templates::rows(list_node)
                 .iter()
                 .find(|row| row["id"].as_str() == Some(item.as_str()))
@@ -683,7 +681,11 @@ pub(crate) fn paint(
                     let response = ui.interact(
                         visible,
                         id,
-                        if button.enabled { Sense::click() } else { Sense::hover() },
+                        if button.enabled {
+                            Sense::click()
+                        } else {
+                            Sense::hover()
+                        },
                     );
                     if response.hovered()
                         && let Some(tip) = node
@@ -698,16 +700,10 @@ pub(crate) fn paint(
                             tip,
                         });
                     }
-                    let layout = super::flex::Measurer(ui.ctx(), &scene.text)
-                        .button(button, rect.width());
+                    let layout =
+                        super::flex::Measurer(ui.ctx(), &scene.text).button(button, rect.width());
                     ui.set_clip_rect(clip.intersect(ui.clip_rect()));
-                    draw_rect = button.paint(
-                        ui,
-                        rect,
-                        &response,
-                        layout,
-                        motion_enabled,
-                    );
+                    draw_rect = button.paint(ui, rect, &response, layout, motion_enabled);
                     match button.activation(&response) {
                         Some(toolkit::button::Activation::PointerPress) => {
                             emit.extend(routed(scene, item, &node, "on_click", "click", true));

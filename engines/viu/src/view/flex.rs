@@ -113,7 +113,8 @@ impl Measurer<'_> {
 
     pub(super) fn button(self, button: &SceneButton, width: f32) -> ButtonLayout {
         button.measure(self.0, width, |label, font, width| {
-            self.1.layout(self.0, label, font, egui::Color32::PLACEHOLDER, width)
+            self.1
+                .layout(self.0, label, font, egui::Color32::PLACEHOLDER, width)
         })
     }
 }
@@ -1172,7 +1173,9 @@ fn leaf_size(
             }
         }
         Leaf::Button(button) => {
-            let size = measure.button(button, known.width.unwrap_or(f32::INFINITY)).size;
+            let size = measure
+                .button(button, known.width.unwrap_or(f32::INFINITY))
+                .size;
             Size {
                 width: size.x,
                 height: size.y,

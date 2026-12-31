@@ -2285,7 +2285,9 @@ impl SceneView {
         {
             response.rect.max.x = response.rect.min.x + constrained_width(node, width);
         }
-        if response.enabled() && let Some(items) = node.ports.get("context_menu") {
+        if response.enabled()
+            && let Some(items) = node.ports.get("context_menu")
+        {
             let entries = crate::native_menu::context_entries(items, None);
             let at = ui
                 .input(|i| {
@@ -4025,7 +4027,10 @@ fn scene_button(
     ui: &egui::Ui,
     node: &Node,
     available: f32,
-) -> (std::sync::Arc<toolkit::button::SceneButton>, toolkit::button::ButtonLayout) {
+) -> (
+    std::sync::Arc<toolkit::button::SceneButton>,
+    toolkit::button::ButtonLayout,
+) {
     use toolkit::button::SceneButton;
     let key = natural_size_key(node).with("scene-button");
     let button = measure_get::<std::sync::Arc<SceneButton>>(ui, key).unwrap_or_else(|| {
@@ -4033,18 +4038,7 @@ fn scene_button(
         measure_put(ui, key, button.clone());
         button
     });
-    // Intrinsic measurement and allocation share a galley within this pass.
-    // A later pass can have a fresh atlas even with identical font settings.
-    let pass = ui.ctx().cumulative_pass_nr();
-    let key = key.with(available.to_bits());
-    let layout = measure_get::<(u64, toolkit::button::ButtonLayout)>(ui, key)
-        .filter(|(stamp, _)| *stamp == pass)
-        .map(|(_, layout)| layout)
-        .unwrap_or_else(|| {
-            let layout = button.inline_layout(ui, available);
-            measure_put(ui, key, (pass, layout.clone()));
-            layout
-        });
+    let layout = button.inline_layout(ui, available);
     (button, layout)
 }
 
@@ -4202,16 +4196,21 @@ mod scene_button_tests {
         let source = "---\nscene: 1\nname: choice\ncitizen: test\n---\n```mix\nroot: {widget:button,label:Save,selected:\"= $model.on\",outline_offset:\"= $model.gap\"}\n```\n";
         let model = json!({"on":true, "gap":-2});
         let mut view = SceneView::with_model(source, model.clone()).unwrap();
-        for (key, value, hint) in [("on",json!(1),"true or false"), ("gap",json!(1025),"1024")] {
+        for (key, value, hint) in [
+            ("on", json!(1), "true or false"),
+            ("gap", json!(1025), "1024"),
+        ] {
             let patch = serde_json::from_value(json!({
                 "base":1,"revision":2,"generation":1,
                 "operations":[{"op":"set","path":[key],"value":value}]
-            })).unwrap();
+            }))
+            .unwrap();
             let error = view.apply_model_patch(&patch).unwrap_err();
             assert!(error.contains(hint), "{error}");
             assert_eq!(view.tree.model, model);
         }
-        view.apply_model(json!({"on":false,"gap":"design.space_md"})).unwrap();
+        view.apply_model(json!({"on":false,"gap":"design.space_md"}))
+            .unwrap();
         assert_eq!(view.tree.nodes["root"].ports["selected"], false);
     }
 

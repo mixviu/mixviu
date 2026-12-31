@@ -71,8 +71,10 @@ pub(super) fn layout_in_both_renderers(source: &str, width: u32) -> Vec<BTreeMap
         .iter_mut()
         .map(|host| {
             let ctx = Context::default();
-            if let Host::Shell(scene) = host {
-                scene.setup(&ctx);
+            // Both sides need the same installed fonts and sizes before measuring.
+            match host {
+                Host::Shell(scene) => scene.setup(&ctx),
+                Host::App(_) => toolkit::install(&ctx, &embedded(false)),
             }
             for frame in 0..3 {
                 ctx.run_ui(

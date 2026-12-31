@@ -280,7 +280,8 @@ schema ports. The schema has twenty entries including window. Both
 | column, row | Measured layout, last-child stretch and toolbar fitting | Flex layout with optional omission and cross-axis alignment |
 | grid | Content weights, equal heights and row rules | Equal tracks, skips missing children |
 | text | Spans, number tracks, font and spacing overrides | Single-line fit, capped wrapping |
-| field, button, toggle | Widget intents, file drag on buttons, toolkit switch | Local drafts, secondary button actions, animated toggle |
+| button | Shared face, inline placement, click and context events, file drag | Shared face, flex placement, click and context events |
+| field, toggle | Widget intents, toolkit switch | Local drafts, animated toggle |
 | list | Viewport, stick-to-bottom and scroll target | Row cells, max_rows, row_fit and empty suppression |
 | image, spacer | Scoped images, default icon size 24, default gap 8 | Prepared assets, default size 16, unsized spacer grows |
 | drawing, section, content, panes, sides, control, dock, band, split | Supported | Drops the whole subtree after validation, including hit targets |

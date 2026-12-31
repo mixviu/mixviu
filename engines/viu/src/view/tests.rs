@@ -88,10 +88,13 @@ fn scene_button_input_and_access_in_both_hosts() {
         let mut desktop = settings::Desktop::default();
         desktop.ui.density = density;
         desktop.ui.text_scale = 1.5;
-        let look = Arc::new(crate::appearance::build(&crate::appearance::snapshot_of(desktop)).unwrap());
+        let look =
+            Arc::new(crate::appearance::build(&crate::appearance::snapshot_of(desktop)).unwrap());
         for app in [false, true] {
             for (enabled, early) in [(true, false), (true, true), (false, true)] {
-                let source = format!("---\nscene: 1\nname: choice\ncitizen: test\n---\n```mix\nroot: {{widget:button,label:Apply,icon:check,selected:true,button_style:pill,width:80,enabled:{enabled},activate_on_press:{early},on_click:apply,on_context:more,outline:\"#ff00ff\",outline_offset:2}}\n```\n");
+                let source = format!(
+                    "---\nscene: 1\nname: choice\ncitizen: test\n---\n```mix\nroot: {{widget:button,label:Apply,icon:check,selected:true,button_style:pill,width:80,enabled:{enabled},activate_on_press:{early},on_click:apply,on_context:more,outline:\"#ff00ff\",outline_offset:2}}\n```\n"
+                );
                 let mut panel = SceneUi::with_look(content(&source, None, false), look.clone());
                 let mut view = viu::view::SceneView::new(&source).unwrap();
                 let ctx = egui::Context::default();
@@ -100,7 +103,10 @@ fn scene_button_input_and_access_in_both_hosts() {
                 let mut frame = |events| {
                     let mut out = Vec::new();
                     let mut rect = egui::Rect::NOTHING;
-                    let raw = RawInput { events, ..Default::default() };
+                    let raw = RawInput {
+                        events,
+                        ..Default::default()
+                    };
                     let mut output = ctx.run_ui(raw, |ui| {
                         if app {
                             out.extend(view.show(ui).into_iter().map(|e| (e.command, e.body)));
@@ -108,25 +114,38 @@ fn scene_button_input_and_access_in_both_hosts() {
                         } else {
                             let mut messages = Vec::new();
                             panel.show(ui, &mut messages);
-                            out.extend(messages.iter().filter_map(event_of).map(|(_, c, b)| (c.to_owned(), b)));
+                            out.extend(
+                                messages
+                                    .iter()
+                                    .filter_map(event_of)
+                                    .map(|(_, c, b)| (c.to_owned(), b)),
+                            );
                             rect = panel.layout.nodes["root"];
                         }
                     });
                     let access = output.platform_output.accesskit_update.take().unwrap();
-                    assert!(access.nodes.iter().any(|(_, n)| n.role() == egui::accesskit::Role::Button
-                        && n.label() == Some("Apply") && n.is_selected() == Some(true)));
+                    assert!(
+                        access
+                            .nodes
+                            .iter()
+                            .any(|(_, n)| n.role() == egui::accesskit::Role::Button
+                                && n.label() == Some("Apply")
+                                && n.is_selected() == Some(true))
+                    );
                     output.drop_without_applying_deltas();
                     (rect, out)
                 };
                 let (rect, _) = frame(vec![]);
                 assert_eq!(rect.width(), 80.);
-                frame(vec![key(Key::Tab,true)]);
-                frame(vec![key(Key::Tab,false)]);
+                frame(vec![key(Key::Tab, true)]);
+                frame(vec![key(Key::Tab, false)]);
                 for k in [Key::Enter, Key::Space] {
-                    let mut events = frame(vec![key(k,true)]).1;
-                    events.extend(frame(vec![key(k,false)]).1);
+                    let mut events = frame(vec![key(k, true)]).1;
+                    events.extend(frame(vec![key(k, false)]).1);
                     assert_eq!(events.len(), usize::from(enabled), "{app} {density} {k:?}");
-                    if enabled { assert_eq!(events[0].0, "apply"); }
+                    if enabled {
+                        assert_eq!(events[0].0, "apply");
+                    }
                 }
                 let pos = rect.center();
                 frame(vec![Event::PointerMoved(pos)]);
@@ -134,11 +153,18 @@ fn scene_button_input_and_access_in_both_hosts() {
                     let primary = button == PointerButton::Primary;
                     for pressed in [true, false] {
                         let (hit, events) = frame(vec![Event::PointerButton {
-                            pos, button, pressed, modifiers: Default::default(),
+                            pos,
+                            button,
+                            pressed,
+                            modifiers: Default::default(),
                         }]);
                         assert_eq!(hit, rect);
                         let expect = enabled && pressed == (early && primary);
-                        assert_eq!(events.len(), usize::from(expect), "{app} {density} {button:?} {pressed}");
+                        assert_eq!(
+                            events.len(),
+                            usize::from(expect),
+                            "{app} {density} {button:?} {pressed}"
+                        );
                         if expect {
                             assert_eq!(events[0].0, if primary { "apply" } else { "more" });
                             assert_eq!(events[0].1["activation"] == "pointer", primary && early);
@@ -1042,7 +1068,10 @@ fn the_volume_popup_and_prefs_lay_out_the_shared_scene_alike() {
         assert_eq!(doc.nodes[id].widget, "button");
         let delta = popup[id].size() - prefs[id].size();
         if delta.x.abs() > 1.0 || delta.y.abs() > 1.0 {
-            wrong.push(format!("{id}: popup {:?}, prefs {:?}", popup[id], prefs[id]));
+            wrong.push(format!(
+                "{id}: popup {:?}, prefs {:?}",
+                popup[id], prefs[id]
+            ));
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
