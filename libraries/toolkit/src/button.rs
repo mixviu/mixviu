@@ -327,6 +327,7 @@ pub enum IconKind {
 pub struct IconButton {
     icon: Icon,
     size: Option<f32>,
+    glyph: Option<f32>,
     selected: bool,
     kind: IconKind,
     tooltip: Option<String>,
@@ -340,6 +341,7 @@ impl IconButton {
         Self {
             icon,
             size: None,
+            glyph: None,
             selected: false,
             kind: IconKind::Bar,
             tooltip: None,
@@ -355,13 +357,18 @@ impl IconButton {
         tokens::ButtonGeometry::for_size(&Chrome::of(ctx).style, size).height * density(ctx)
     }
 
-    /// The compact icon used in a panel toolbar.
+    /// A pane button scales its target with density and keeps the small icon.
     pub fn toolbar(ui: &Ui, icon: Icon) -> Self {
-        Self::new(icon).size(Self::toolbar_side(ui))
+        let style = &Chrome::of(ui.ctx()).style;
+        Self {
+            size: Some(style.pane_control as f32),
+            glyph: Some(style.icon_small as f32),
+            ..Self::new(icon)
+        }
     }
 
     pub fn toolbar_side(ui: &Ui) -> f32 {
-        ui.spacing().interact_size.y * 0.8
+        Chrome::of(ui.ctx()).style.pane_control as f32
     }
 
     /// The box's side; the icon is 52% of it.
@@ -412,6 +419,7 @@ impl Widget for IconButton {
         let Self {
             icon,
             size,
+            glyph,
             selected,
             kind,
             tooltip,
@@ -452,7 +460,9 @@ impl Widget for IconButton {
                 IconKind::Rail => (None, None, p.text_faint),
             };
             let tint = if titlebar { p.text_dim } else { tint };
-            let glyph = if custom_glyph {
+            let glyph = if let Some(side) = glyph {
+                side.min(size)
+            } else if custom_glyph {
                 let glyph = size / crate::ui_scale::of(ui.ctx()).density as f32
                     * chrome.style.button_icon_share as f32;
                 glyph.round()
@@ -764,6 +774,7 @@ pub fn focus_ring(ui: &Ui, rect: Rect, radius: f32, chrome: &Chrome) {
 pub struct Link {
     icon: Icon,
     label: String,
+    pane: bool,
 }
 
 impl Link {
@@ -771,37 +782,59 @@ impl Link {
         Self {
             icon,
             label: label.into(),
+            pane: false,
         }
+    }
+
+    pub fn pane(icon: Icon, label: impl Into<String>) -> Self {
+        Self {
+            pane: true,
+            ..Self::new(icon, label)
+        }
+    }
+
+    fn layout(ui: &Ui, label: &str, pane: bool) -> (Arc<egui::Galley>, Vec2, f32, f32) {
+        let style = &Chrome::of(ui.ctx()).style;
+        let (icon, gap, height) = if pane {
+            (
+                style.icon_small,
+                style.link_gap.round(),
+                style.pane_control as f32,
+            )
+        } else {
+            (
+                style.button_link_icon,
+                style.link_gap,
+                ui.spacing().interact_size.y,
+            )
+        };
+        let font = egui::FontId::proportional(style.button_link_size as f32);
+        let galley = ui
+            .painter()
+            .layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);
+        // Snap each advance before placing its neighbour. Rounding only
+        // when painting lets fractional label widths accumulate in the row.
+        let lead = (icon + gap) as f32;
+        let mut width = lead + galley.size().x;
+        if pane {
+            width = width.round_to_pixels(ui.pixels_per_point());
+        }
+        (galley, vec2(width, height), icon as f32, lead)
+    }
+
+    pub fn pane_width(ui: &Ui, label: &str) -> f32 {
+        Self::layout(ui, label, true).1.x
     }
 
     /// The width it takes in a row.
     pub fn width(ui: &Ui, label: &str) -> f32 {
-        let font = egui::FontId::proportional(
-            crate::chrome::Chrome::of(ui.ctx()).style.button_link_size as f32,
-        );
-        crate::chrome::Chrome::of(ui.ctx()).style.button_link_icon as f32
-            + crate::chrome::Chrome::of(ui.ctx()).style.link_gap as f32
-            + ui.painter()
-                .layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER)
-                .size()
-                .x
+        Self::layout(ui, label, false).1.x
     }
 }
 
 impl Widget for Link {
     fn ui(self, ui: &mut Ui) -> Response {
-        let font = egui::FontId::proportional(
-            crate::chrome::Chrome::of(ui.ctx()).style.button_link_size as f32,
-        );
-        let galley = ui
-            .painter()
-            .layout_no_wrap(self.label.clone(), font, Color32::PLACEHOLDER);
-        let size = vec2(
-            crate::chrome::Chrome::of(ui.ctx()).style.button_link_icon as f32
-                + crate::chrome::Chrome::of(ui.ctx()).style.link_gap as f32
-                + galley.size().x,
-            ui.spacing().interact_size.y,
-        );
+        let (galley, size, icon, lead) = Self::layout(ui, &self.label, self.pane);
         let (rect, response) =
             ui.allocate_exact_size(size, crate::titlebar::sense(ui, Sense::click()));
         response.widget_info(|| WidgetInfo::labeled(Role::Link, ui.is_enabled(), &self.label));
@@ -815,20 +848,11 @@ impl Widget for Link {
             paint_icon(
                 ui,
                 self.icon,
-                pos2(
-                    rect.left()
-                        + crate::chrome::Chrome::of(ui.ctx()).style.button_link_icon as f32 / 2.0,
-                    rect.center().y,
-                ),
-                crate::chrome::Chrome::of(ui.ctx()).style.button_link_icon as f32,
+                pos2(rect.left() + icon / 2.0, rect.center().y),
+                icon,
                 ink,
             );
-            let at = pos2(
-                rect.left()
-                    + crate::chrome::Chrome::of(ui.ctx()).style.button_link_icon as f32
-                    + crate::chrome::Chrome::of(ui.ctx()).style.link_gap as f32,
-                rect.center().y - galley.size().y / 2.0,
-            );
+            let at = pos2(rect.left() + lead, rect.center().y - galley.size().y / 2.0);
             ui.painter()
                 .galley(at.round_to_pixels(ui.pixels_per_point()), galley, ink);
         }

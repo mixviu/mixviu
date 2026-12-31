@@ -937,6 +937,13 @@ pub(crate) fn draw(
                                 .style
                                 .title_control_spacing
                                 as f32;
+                        } else {
+                            let gap = toolkit::panel::item_gap(ui);
+                            if widget.properties["vertical"] == true {
+                                ui.spacing_mut().item_spacing.y = gap;
+                            } else {
+                                ui.spacing_mut().item_spacing.x = gap;
+                            }
                         }
                         let mut items = value.as_array().into_iter().flatten().collect::<Vec<_>>();
                         if gold && hostable {
@@ -944,14 +951,7 @@ pub(crate) fn draw(
                         }
                         for item in items {
                             if item["separator"] == true {
-                                if widget.properties["vertical"] == true {
-                                    toolkit::bars::hairline(ui);
-                                } else {
-                                    toolkit::bars::divider(
-                                        ui,
-                                        toolkit::bars::divider_height_of(ui.ctx()),
-                                    );
-                                }
+                                ui.add_space(toolkit::panel::group_gap(ui));
                                 continue;
                             }
                             let response = if item["primary"] == true {

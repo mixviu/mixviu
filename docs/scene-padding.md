@@ -42,8 +42,11 @@ spacious ×1.2):
 
 These roles also scale with density (compact ×0.85, comfortable ×1,
 spacious ×1.2): `row` (28), `row_tall` (36), `row_double` (44), `control` (28),
-`control_small` (24), `pane_header` (40), `pane_footer` (30), `pane_inset` (8)
-and `section_gap` (16).
+`control_small` (24), `pane_header` (44), `pane_control` (32),
+`pane_footer` (30), `pane_inset` (8) and `section_gap` (16). The pane header
+and its square control round to even pixels (38/28, 44/32, 52/38), `pane_inset`
+rounds to whole pixels, and the control uses `icon_small` at all three
+densities.
 
 When two names share the same default value, pick by intent:
 
@@ -55,7 +58,7 @@ When two names share the same default value, pick by intent:
 - Use a **plain space step** (`space_xs` through `space_xl`) for general gaps
   and padding that should move with the spacing scale.
 
-Keep `pane_*` distinct from the older `panel_*` tokens: `pane_header` (40 px,
+Keep `pane_*` distinct from the older `panel_*` tokens: `pane_header` (44 px,
 density-scaled) is the heading strip of a pane, whereas `panel_header` (24 px)
 is the older dock/panel header height. Likewise, `pane_inset` (8 px) and
 `section_gap` (16 px) are density-scaled shared scene sizes, whereas

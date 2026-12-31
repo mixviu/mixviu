@@ -467,11 +467,16 @@ impl Widget {
                 let items = self.value(model);
                 let items = items.as_array().ok_or("command bar list required")?;
                 let chrome = toolkit::chrome::Chrome::of(ui.ctx());
+                let count = items
+                    .iter()
+                    .filter(|item| item["separator"] != true)
+                    .count();
                 return Ok(items
                     .iter()
                     .map(|item| {
-                        if self.properties["button_size"] == "toolbar"
-                            && item["separator"] != true
+                        if item["separator"] == true {
+                            toolkit::panel::group_gap(ui)
+                        } else if self.properties["button_size"] == "toolbar"
                             && item["icon"].is_string()
                             && item["primary"] != true
                         {
@@ -481,7 +486,7 @@ impl Widget {
                         }
                     })
                     .sum::<f32>()
-                    + ui.spacing().item_spacing.x * items.len().saturating_sub(1) as f32);
+                    + toolkit::panel::item_gap(ui) * count.saturating_sub(1) as f32);
             }
             if toolkit::titlebar::hosting::hosted(ui.ctx()) {
                 return Ok(0.0);

@@ -936,6 +936,140 @@ fn panes_source() -> Value {
     source
 }
 
+#[test]
+fn pane_headers_align_painted_titles_buttons_icons_and_rows() {
+    use egui::{Rect, Shape, Vec2, vec2};
+    for (density, height, side, inset) in [
+        (0.85, 38.0, 28.0, 7.0),
+        (1.0, 44.0, 32.0, 8.0),
+        (1.2, 52.0, 38.0, 10.0),
+    ] {
+        for text_scale in [1.0, 1.5] {
+            let ctx = egui::Context::default();
+            let theme = toolkit::Theme::embedded().with_ui(toolkit::ui_scale::CommonUi {
+                density,
+                text_scale,
+                ..Default::default()
+            });
+            viu::appearance::install_theme(&ctx, &theme).unwrap();
+            let style = &toolkit::chrome::Chrome::of(&ctx).style;
+            let gap = style.item_spacing_x.round() as f32;
+            let group = style.divider_slot.round() as f32;
+            for controls in [false, true] {
+                let mut nodes = panes_source();
+                nodes["root"]["left_fraction"] = json!(0.33);
+                nodes["root"]["right_fraction"] = json!(0.5);
+                let panes = [("a", "sidebar"), ("b", "plain"), ("c", "dock")];
+                for (id, frame) in panes {
+                    let body = format!("{id}-text");
+                    let toggle = format!("{id}-toggle");
+                    nodes[id] = json!({"widget":"section","frame":frame,"focused":true,
+                        "titles":[frame],"children":[body]});
+                    nodes[&body]["text"] = json!(body);
+                    if controls {
+                        nodes[id]["leading"] = json!(toggle);
+                        nodes[id]["children"] = json!([toggle, body]);
+                        nodes[&toggle] = json!({"widget":"control","definition":{
+                            "kind":"command-bar","id":toggle,"label":"Toggle",
+                            "properties":{"style":"gold","hostable":false,"button_size":"toolbar"},
+                            "initial":[{"id":"flip","icon":"panel-left","label":"Toggle","enabled":true}]
+                        }});
+                        if id == "c" {
+                            nodes[id]["actions"] = json!([
+                                {"id":"one","icon":"mail","label":"Reply"},
+                                {"id":"two","icon":"mail","label":"Chat"},
+                                {"id":"three","icon":"mail","label":"Reply All"},
+                                {"separator":true},
+                                {"id":"four","icon":"mail","label":"Delete"}
+                            ]);
+                        }
+                    }
+                }
+                let mut view = SceneView::new(&scene(nodes)).unwrap();
+                let mut render = || {
+                    ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                vec2(1800., 500.),
+                            )),
+                            ..Default::default()
+                        },
+                        |ui| {
+                            view.show(ui);
+                        },
+                    )
+                };
+                render().drop_without_applying_deltas();
+                let output = render();
+                let text = |name: &str| {
+                    output
+                        .shapes
+                        .iter()
+                        .find_map(|s| match &s.shape {
+                            Shape::Text(t) if t.galley.text() == name => {
+                                Some(Rect::from_min_size(t.pos, t.galley.size()))
+                            }
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| panic!("missing {name} at {density}/{text_scale}"))
+                };
+                let icons: Vec<_> = output
+                    .shapes
+                    .iter()
+                    .filter_map(|s| match &s.shape {
+                        Shape::Rect(r) if r.brush.is_some() => Some(r.rect),
+                        _ => None,
+                    })
+                    .collect();
+                let top = view.geometry["a"].top();
+                let centre = top + height / 2.0;
+                for (id, frame) in panes {
+                    let left = view.geometry[id].left() + inset;
+                    let body = view.geometry[&format!("{id}-text")];
+                    assert_eq!(view.geometry[id].top(), top);
+                    assert_eq!(body.left_top(), egui::pos2(left, top + height));
+                    if controls {
+                        let button = view.geometry[&format!("{id}-toggle.command.flip")];
+                        assert_eq!(button.size(), Vec2::splat(side));
+                        assert_eq!(button.left_center(), egui::pos2(left, centre));
+                        assert!(
+                            icons.contains(&Rect::from_center_size(
+                                button.center(),
+                                Vec2::splat(16.0)
+                            ))
+                        );
+                        if id == "c" {
+                            let mut x = button.right() + gap;
+                            for label in ["Reply", "Chat", "Reply All", "Delete"] {
+                                if label == "Delete" {
+                                    x += group;
+                                }
+                                let icon = Rect::from_min_size(
+                                    egui::pos2(x, centre - 8.0),
+                                    Vec2::splat(16.0),
+                                );
+                                assert!(icons.contains(&icon), "{label} {icon:?} in {icons:?}");
+                                let label = text(label);
+                                assert!((label.center().y - centre).abs() <= 0.5);
+                                // Font advances are fractional. Compare the next icon
+                                // with the pixel edge of the preceding label.
+                                x = label.right().round() + gap;
+                            }
+                            continue;
+                        }
+                    }
+                    let title = text(frame);
+                    assert_eq!(title.left(), left + if controls { side + gap } else { 0.0 });
+                    assert_eq!(title.top().fract(), 0.0);
+                    assert!((title.center().y - centre).abs() <= 0.5);
+                }
+                output.drop_without_applying_deltas();
+            }
+        }
+    }
+}
+
 fn scrolling_panes(rows: usize, chat: bool) -> SceneView {
     let folders: Vec<_> = (0..rows)
         .map(|n| json!({"key":format!("folder-{n}"),"cells":[format!("Folder {n}")],

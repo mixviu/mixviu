@@ -134,13 +134,15 @@ fn shared_scene_lengths_follow_density_only_for_layout() {
             ("row_double", 44.0),
             ("control", 28.0),
             ("control_small", 24.0),
-            ("pane_header", 40.0),
             ("pane_footer", 30.0),
-            ("pane_inset", 8.0),
             ("section_gap", 16.0),
         ] {
             assert_eq!(lengths.0[name], base * factor, "{name} {density:?}");
         }
+        for (name, base) in [("pane_header", 44.0), ("pane_control", 32.0)] {
+            assert_eq!(lengths.0[name], (base * factor / 2.0).round() * 2.0);
+        }
+        assert_eq!(lengths.0["pane_inset"], (8.0 * factor).round());
         for (name, size) in [
             ("text_caption", 11.0),
             ("text_small", 12.0),
@@ -186,13 +188,19 @@ fn live_theme_style_scales_only_layout_names_at_continuous_density() {
             ("row_double", 44.0),
             ("control", 28.0),
             ("control_small", 24.0),
-            ("pane_header", 40.0),
             ("pane_footer", 30.0),
-            ("pane_inset", 8.0),
             ("section_gap", 16.0),
         ] {
             assert_eq!(lengths.0[name], base * density, "{name} {density}");
         }
+        for (name, base) in [("pane_header", 44.0), ("pane_control", 32.0)] {
+            assert_eq!(
+                lengths.0[name],
+                (base * density / 2.0).round() * 2.0,
+                "{name} {density}"
+            );
+        }
+        assert_eq!(lengths.0["pane_inset"], (8.0 * density).round());
         for (name, size) in [
             ("text_caption", 11.0),
             ("text_small", 12.0),
