@@ -2264,7 +2264,9 @@ impl Host {
             if list_focused {
                 self.native_shortcuts(ui.ctx(), true);
             }
-            if !self.widget_requests.is_empty() {
+            if self.widget_requests.iter().any(|r| r.args["parts"] == true) {
+                self.view.request_widget_parts();
+            } else if !self.widget_requests.is_empty() {
                 self.view.request_widget_rectangles();
             }
             if !self.layout_queries.is_empty() {

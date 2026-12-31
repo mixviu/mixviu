@@ -83,6 +83,7 @@ pub struct SceneView {
     painted: PaintedGalleys,
     frame_palette: u64,
     collect_widget_rects: bool,
+    collect_widget_parts: bool,
     layout: Option<crate::scene_layout::Geometry>,
     widget_rects: Vec<crate::widget_rects::WidgetRect>,
     frame: Option<Box<SceneView>>,
@@ -132,6 +133,14 @@ impl SceneView {
         self.collect_widget_rects = true;
         if let Some(frame) = self.frame.as_mut() {
             frame.request_widget_rectangles();
+        }
+    }
+    /// Include painted parts in the next rectangle capture.
+    pub fn request_widget_parts(&mut self) {
+        self.collect_widget_rects = true;
+        self.collect_widget_parts = true;
+        if let Some(frame) = self.frame.as_mut() {
+            frame.request_widget_parts();
         }
     }
     /// The most recent requested capture; the host requests a new pass before
@@ -225,6 +234,7 @@ impl SceneView {
             geometry: BTreeMap::new(),
             widget_rects: Vec::new(),
             collect_widget_rects: false,
+            collect_widget_parts: false,
             layout: None,
             widgets: Widgets::default(),
             focus_error: None,
@@ -667,6 +677,7 @@ impl SceneView {
                 self.geometry.clear();
                 self.widget_rects.clear();
                 self.collect_widget_rects = false;
+                self.collect_widget_parts = false;
                 self.shown_revision = None;
             }
             self.geometry.extend(
@@ -829,8 +840,12 @@ impl SceneView {
                 }
                 row.rect = logical(row.rect);
                 row.clip = logical(row.clip);
+                if let Some(parts) = &mut row.parts {
+                    parts.zoom = zoom;
+                }
             }
             self.collect_widget_rects = false;
+            self.collect_widget_parts = false;
         }
         self.shown_revision = Some(self.revision);
         events
@@ -1243,6 +1258,9 @@ impl SceneView {
             |(_, _, item)| format!("{}#{id}", item["id"].as_str().unwrap_or("")),
         );
         let assignment = self.stretch_heights.get(id).copied();
+        let mut capture = (self.collect_widget_parts && route.is_none()).then(|| {
+            crate::widget_rects::Capture::start(ui)
+        });
         let mut accessibility_id = None;
         let mut response = ui
             .push_id(&key, |ui| {
@@ -1313,12 +1331,21 @@ impl SceneView {
                             let mut actions=Vec::new();
                             let shown=if let Some(items)=node.ports.get("actions").and_then(Value::as_array) {
                                 toolkit::panel::group_with_actions(ui,&key,|ui|{
+                                    if let Some(c) = &mut capture { c.add("header",ui.max_rect(),None); }
                                     let labels=section_labels_fit(ui,items);
                                     ui.horizontal(|ui|for item in items {
-                                        if item["separator"]==true {toolkit::bars::divider(ui,16.0);continue;}
+                                        if item["separator"]==true {
+                                            let before=capture.as_ref().map(|_|ui.cursor().min);
+                                            toolkit::bars::divider(ui,16.0);
+                                            if let (Some(c),Some(min))=(&mut capture,before) {
+                                                c.add("separator",egui::Rect::from_min_size(min,egui::vec2(ui.min_rect().right()-min.x,16.0)),None);
+                                            }
+                                            continue;
+                                        }
                                         if let Some(icon)=item["icon"].as_str().and_then(crate::icons::Icon::from_name) {
                                             if let Some(children)=item["children"].as_array() {
                                                 let button=ui.add_enabled(item["enabled"]!=false,toolkit::button::IconButton::new(icon).size(ui.spacing().interact_size.y*0.8));
+                                                if let Some(c) = &mut capture { c.item(item,button.rect); }
                                                 toolkit::menu::button_popup(ui, &button).show(|ui|for child in children {
                                                     if ui.add_enabled(child["enabled"]!=false,egui::Button::new(child["label"].as_str().unwrap_or(""))).clicked(){actions.push(child["id"].clone());}
                                                 });
@@ -1327,6 +1354,7 @@ impl SceneView {
                                             let (enabled,label)=(item["enabled"]!=false,item["label"].as_str().unwrap_or(""));
                                             let r=if labels {ui.add_enabled(enabled,toolkit::button::Link::new(icon,label))}
                                             else{ui.add_enabled(enabled,toolkit::button::IconButton::new(icon).size(ui.spacing().interact_size.y*0.8).tooltip(label))};
+                                            if let Some(c) = &mut capture { c.item(item,r.rect); }
                                             if r.clicked(){actions.push(item["id"].clone());}
                                         }
                                     });
@@ -1336,6 +1364,20 @@ impl SceneView {
                                     for child in children(node){self.node(ui,child,nodes,route,depth+1,events);}
                                 })
                             };
+                            if let Some(c) = &mut capture {
+                                if node.ports.get("actions").is_some_and(Value::is_array) {
+                                    c.add("menu",shown.menu.rect,None);
+                                } else {
+                                    c.add("header",shown.menu.rect,None);
+                                    if titles.len()>1 {
+                                        for i in 0..titles.len() {
+                                            if let Some(r)=ui.ctx().read_response(ui.make_persistent_id(&key).with(("pill",i))) {
+                                                c.add("tab",r.rect,Some(i==shown.state.selected));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             if let Some(command)=node.ports.get("on_action").and_then(Value::as_str) {
                                 for action in actions {events.push(Event{command:command.into(),body:json!({"id":action,"origin":"panel"})});}
                             }
@@ -1420,6 +1462,10 @@ impl SceneView {
                             for ((child,_),rect) in active.into_iter().zip(rectangles) {
                                 let rect=egui::Rect::from_min_size(egui::pos2(area.left()+rect.x,area.top()),Vec2::new(rect.width,area.height()));
                                 self.child_rect(ui,child,rect,nodes,route,depth,events);
+                                if let Some(c)=&mut capture {
+                                    let name=if nodes[child].ports.get("definition").is_some_and(|d|d["properties"]["role"]=="title") {"title"} else {child};
+                                    c.add(name,rect,None);
+                                }
                             }
                         });
                         ui.allocate_rect(area,Sense::hover());
@@ -1471,10 +1517,16 @@ impl SceneView {
                         ui.spacing_mut().item_spacing=spacing;
                         match Widget::decode(&node.ports["definition"]) {
                             Ok(widget)=> {
+                                if capture.is_some() && widget.kind=="tree-table" && widget.properties["style"]=="gold" {
+                                    self.widgets.table_rows=Some(Default::default());
+                                }
                                 for intent in self.widgets.widget(ui,&widget,&self.tree.model) {
                                     if let Some(command)=node.ports.get("on_intent").and_then(Value::as_str) {
                                         events.push(Event::from_control_intent(command,&self.tree.name,&widget,&self.tree.model,&intent));
                                     }
+                                }
+                                if let Some(c)=&mut capture {
+                                    c.control(ui,&widget,&self.tree.model,&mut self.widgets);
                                 }
                             }
                             Err(error)=>{ ui.colored_label(Color32::RED,error); }
@@ -1585,6 +1637,12 @@ impl SceneView {
                                         );
                                         if item["id"].as_str() == scroll_target.as_deref() && scroll_target.is_some() {
                                             ui.scroll_to_rect_animation(egui::Rect::from_min_max(top, egui::pos2(ui.max_rect().right(), ui.cursor().min.y)), Some(egui::Align::Center), egui::style::ScrollAnimation::none());
+                                        }
+                                    }
+                                    if let Some(c)=&mut capture {
+                                        let row_key=format!("{}#{}",item["id"].as_str().unwrap_or_default(),text(node,"row"));
+                                        if let Some(rect)=self.geometry.get(&row_key).or_else(||self.widgets.geometry.get(&row_key)) {
+                                            c.row(item["id"].as_str().unwrap_or("row"),*rect,ui.clip_rect(),item["selected"].as_bool());
                                         }
                                     }
                                 }
@@ -2186,6 +2244,7 @@ impl SceneView {
                     clip: ui.clip_rect(),
                     enabled,
                     focused: false,
+                    parts: capture.map(|c| c.finish(ui,rect,&node.family)),
                 };
                 self.widget_rects.push(row);
             }

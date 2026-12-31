@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Scene identity and last-frame geometry, independent of input automation ids.
 use serde_json::{Value, json};
+mod parts;
+pub(crate) use parts::{Capture, Parts, TableRows};
 
 #[derive(Clone, Debug)]
 pub(crate) struct WidgetRect {
@@ -11,6 +13,7 @@ pub(crate) struct WidgetRect {
     pub clip: egui::Rect,
     pub enabled: bool,
     pub focused: bool,
+    pub parts: Option<Parts>,
 }
 
 pub(crate) fn validate(args: &Value) -> Result<(), String> {
@@ -21,7 +24,7 @@ pub(crate) fn validate(args: &Value) -> Result<(), String> {
         .as_object()
         .unwrap()
         .keys()
-        .find(|k| !["ids", "kinds", "visible_only"].contains(&k.as_str()))
+        .find(|k| !["ids", "kinds", "visible_only", "parts"].contains(&k.as_str()))
     {
         return Err(format!("unknown argument: {key}"));
     }
@@ -34,8 +37,10 @@ pub(crate) fn validate(args: &Value) -> Result<(), String> {
             return Err(format!("{key} must be an array of strings"));
         }
     }
-    if args.get("visible_only").is_some_and(|v| !v.is_boolean()) {
-        return Err("visible_only must be a boolean".into());
+    for key in ["visible_only", "parts"] {
+        if args.get(key).is_some_and(|v| !v.is_boolean()) {
+            return Err(format!("{key} must be a boolean"));
+        }
     }
     Ok(())
 }
@@ -61,6 +66,9 @@ pub(crate) fn query(rows: &[WidgetRect], args: &Value) -> Result<Value, String> 
                 if let Some(label) = &row.label {
                     value["label"] = json!(label);
                 }
+                if args["parts"] == true && let Some(parts) = &row.parts {
+                    parts.append(&mut value);
+                }
                 value
             })
             .collect(),
@@ -68,7 +76,7 @@ pub(crate) fn query(rows: &[WidgetRect], args: &Value) -> Result<Value, String> 
 }
 
 pub(crate) fn descriptor(app: &str) -> Value {
-    json!({"name":format!("{app}.widgets"),"args":{"ids":"array?","kinds":"array?","visible_only":"bool?"},
+    json!({"name":format!("{app}.widgets"),"args":{"ids":"array?","kinds":"array?","visible_only":"bool?","parts":"bool?"},
         "description":"Last-frame scene widget rectangles in surface-local logical coordinates", "read_only":true})
 }
 

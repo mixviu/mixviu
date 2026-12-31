@@ -29,6 +29,80 @@ fn draw_capture(view: &mut SceneView, ctx: &egui::Context, width: f32, height: f
 }
 
 #[test]
+fn parts_are_opt_in_and_use_painted_galleys() {
+    let source = format!(
+        "---\nscene: 1\nname: test\ncitizen: test\n---\n```mix\n{}\n```\n",
+        json!({
+            "root":{"widget":"section","titles":["Inbox"],"children":["save","tools","tabs","status"]},
+            "save":{"widget":"button","label":"Save"},
+            "tools":{"widget":"control","definition":{"id":"tools","kind":"command-bar","label":"","properties":{"hostable":false},"initial":[
+                {"id":"reply","label":"Reply","icon":"mail","enabled":true},
+                {"id":"next","label":"Next","enabled":true}]}},
+            "tabs":{"widget":"control","definition":{"id":"tabs","kind":"tabs","label":"","initial":"all","properties":{"choices":["all","new"]}}},
+            "status":{"widget":"control","definition":{"id":"status","kind":"status-line","label":"","initial":{"left":"Ready","right":["OK"]},"properties":{}}}
+        })
+    );
+    let mut view=SceneView::new(&source).unwrap();
+    let ctx=egui::Context::default();
+    toolkit::install(&ctx,&toolkit::Theme::embedded());
+    viu::icons::install(&ctx);
+    for _ in 0..3 {
+        view.request_widget_parts();
+        draw_capture(&mut view,&ctx,720.,500.,false);
+    }
+    let plain=view.widget_rectangles(&json!({})).unwrap();
+    assert_eq!(plain,view.widget_rectangles(&json!({"parts":false})).unwrap());
+    assert!(plain.as_array().unwrap().iter().all(|v|v.get("parts").is_none()));
+    let query=|id:&str| view.widget_rectangles(&json!({"parts":true,"ids":[id]})).unwrap()[0]["parts"].clone();
+    let header=query("root");
+    assert_eq!(header[0]["part"],"header");
+    assert!(header[0]["text_rect"]["h"].as_f64().unwrap()>0.);
+    let button=query("save");
+    assert!(button[0]["text_size"].as_f64().unwrap()>0.);
+    assert!(button[0]["text_rect"]["w"].as_f64().unwrap()<button[0]["rect"]["w"].as_f64().unwrap());
+    let tools=query("tools");
+    assert_eq!(tools[0]["part"],"reply");
+    assert!(tools[0]["icon_rect"].is_object(),"{tools}");
+    assert_eq!(query("tabs")[0]["selected"],true);
+    assert_eq!(query("status").as_array().unwrap().len(),2);
+    draw(&mut view,&ctx,720.,500.);
+    assert_eq!(plain,view.widget_rectangles(&json!({"parts":true})).unwrap());
+}
+
+#[test]
+fn outline_reports_visible_rows_and_caps_a_tall_viewport() {
+    let rows=(0..200).map(|i|json!({
+        "key":format!("folder-{i}"),"depth":0,"selected":i==0,"focused":false,
+        "branch":true,"expanded":false,"icon":"mail","cells":["Inbox"],"count":3
+    })).collect::<Vec<_>>();
+    let source=format!("---\nscene: 1\nname: test\ncitizen: test\n---\n```mix\n{}\n```\n",json!({
+        "root":{"widget":"control","definition":{"id":"root","kind":"tree-table","label":"",
+        "initial":{"key":"folders","columns":[{"id":"name","label":""}],"rows":rows},
+        "properties":{"style":"outline","row_layout":"sides"}}}
+    }));
+    let mut view=SceneView::new(&source).unwrap();
+    let ctx=egui::Context::default();
+    toolkit::install(&ctx,&toolkit::Theme::embedded());
+    viu::icons::install(&ctx);
+    for height in [180.,7200.] {
+        for _ in 0..3 {
+            view.request_widget_parts();
+            draw_capture(&mut view,&ctx,460.,height,false);
+        }
+        let reply=view.widget_rectangles(&json!({"parts":true})).unwrap();
+        let parts=reply[0]["parts"].as_array().unwrap();
+        assert_eq!(parts[0]["part"],"folder-0");
+        assert_eq!(parts[0]["selected"],true);
+        for role in ["icon","disclosure","label","count"] {
+            assert!(parts.iter().any(|p|p["part"]==role),"missing {role}");
+        }
+        let n=parts.iter().filter(|p|p["selected"].is_boolean()).count();
+        if height<200. {assert!(n>0 && n<12);} else {assert_eq!(n,128);}
+        assert_eq!(reply[0]["truncated"],height>200.);
+    }
+}
+
+#[test]
 fn two_app_scenes_report_scene_ids_and_resize_geometry() {
     for app in ["gallery", "prefs"] {
         let bundle = Bundle::load(
@@ -120,6 +194,7 @@ fn clipping_hidden_nodes_and_filter_validation() {
         json!({"ids":false}),
         json!({"kinds":[2]}),
         json!({"visible_only":1}),
+        json!({"parts":"true"}),
     ] {
         assert!(view.widget_rectangles(&args).is_err());
     }
