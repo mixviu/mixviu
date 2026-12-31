@@ -190,11 +190,7 @@ pub fn sizes(
         geometry.density,
     );
     let tokens = style.values();
-    let collection = if geometry.density.multiplier() > 1.0 {
-        design::collection::Metrics::comfortable(&style)
-    } else {
-        design::collection::Metrics::compact(&style)
-    };
+    let collection = design::geometry::collection(&style, geometry.density.multiplier());
     keys.iter()
         .map(|name| {
             let size = match name.as_str() {

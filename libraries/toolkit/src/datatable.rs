@@ -194,10 +194,7 @@ pub fn rows_json(columns: &[Column], rows: &dyn Rows) -> Value {
 
 pub fn metrics(ui: &Ui, density: Density) -> design::collection::Metrics {
     let style = crate::chrome::Chrome::of(ui.ctx()).style;
-    match density {
-        Density::Compact => design::collection::Metrics::compact(&style),
-        Density::Comfortable => design::collection::Metrics::comfortable(&style),
-    }
+    design::collection::Metrics::for_table(&style, matches!(density, Density::Comfortable))
 }
 
 pub fn cell_font(

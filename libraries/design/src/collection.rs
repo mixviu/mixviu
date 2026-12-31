@@ -17,6 +17,15 @@ pub struct Metrics {
 }
 
 impl Metrics {
+    /// Resolve the table's requested presentation in the same place as lists.
+    pub fn for_table(style: &crate::ResolvedStyle, comfortable: bool) -> Self {
+        if comfortable {
+            Self::comfortable(style)
+        } else {
+            Self::compact(style)
+        }
+    }
+
     pub fn compact(style: &crate::ResolvedStyle) -> Self {
         Self {
             row: style.collection_row as f32,
