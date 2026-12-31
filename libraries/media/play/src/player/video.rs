@@ -57,6 +57,7 @@ impl<R: Read + Seek> Video<R> {
     fn reset(&mut self) -> Result<()> {
         self.decoder = self.source.video_decoder(self.threads)?;
         self.pending = None;
+        self.reference = None;
         self.eof = None;
         self.truncated = false;
         self.last_packet = None;

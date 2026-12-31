@@ -238,6 +238,8 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
             audio.running = false;
             if let Err(error) = self.sound.pause() {
                 self.sound_failed(now, error)?;
+                // That starts the wall clock for a film that goes on; this one stops.
+                self.clock.pause(now);
             }
         }
         self.publish_position(now);
@@ -440,6 +442,11 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
             && let Some(picture) = self.video.pending.take()
         {
             if picture.pts > roll.target {
+                if roll.previous.is_empty() {
+                    // The film starts later than the target.
+                    let pts = picture.pts;
+                    return self.finish_seek(now, roll, picture, pts, false);
+                }
                 return Err("no picture at or before the seek target".into());
             }
             if roll.back <= 1 {
@@ -480,7 +487,12 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
         if self.video.pending.is_some() || self.video.eof.is_some() {
             if roll.back > 1 {
                 let at = *roll.previous.front().ok_or("no earlier picture")?;
-                return self.start_seek(now, at, SeekMode::Exact, roll.id, 0);
+                self.start_seek(now, at, SeekMode::Exact, roll.id, 0)?;
+                if let Some(next) = self.roll.as_mut() {
+                    // Play may have been pressed on the way back.
+                    next.resume = roll.resume;
+                }
+                return Ok(());
             }
             let picture = roll.candidate.take().ok_or("no picture at seek target")?;
             let at = if roll.back == 1 {
