@@ -727,11 +727,13 @@ fn refuse_programs_in_mix(source: Option<&str>, items: &[(Connector, &str)]) -> 
     if !is_mix(&rewritten) {
         return None;
     }
-    // A raw string would hand a `$x` or an escape to `sh` as it stands.
-    let write = if program.contains(['$', '\\', '\n']) {
-        "sh '…'".to_string()
-    } else {
+    // The exact form only for a line that every `sh` reads the same way: a `$x`,
+    // an escape, `{a,b}` or a redirect may not, nor may the options of `echo`.
+    let plain = |c: char| c.is_alphanumeric() || " -_./=:,@+%*?|'\"".contains(c);
+    let write = if program.chars().all(plain) && !program.starts_with("echo -") {
         form(program)
+    } else {
+        "sh '…'".to_string()
     };
     let others = match programs.len() - 1 {
         0 => String::new(),
@@ -2831,6 +2833,16 @@ mod refusal_tests {
             (
                 "ls a\\ b; while false; print(1); end",
                 "`ls a\\ b`",
+                "`sh '…'`",
+            ),
+            (
+                "ls {a,b}; if 1 == 1 then print(1) end",
+                "`ls {a,b}`",
+                "`sh '…'`",
+            ),
+            (
+                "echo -e hi; if 1 == 1 then print(1) end",
+                "`echo -e hi`",
                 "`sh '…'`",
             ),
             (
