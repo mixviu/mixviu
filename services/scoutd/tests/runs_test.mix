@@ -1,0 +1,78 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+-- What a Scout remembers, and what it says when it can't run or can't write.
+$t = require("fixtures/case.mix")
+$mail = "example.mail.arrived"
+$counts = "example.counts"
+
+fn restart($ctx)
+  $t.stop_scout($ctx.scout)
+  $ctx.scout = $t.serve($ctx, "scout", "../scripts/scoutd.mix")
+  $t.until(fn() = $t.request("scout", "scout.execute", {id: "scout.list"}).rc == 0, "scoutd is back")
+  return $ctx.scout
+end
+
+fn unread($n)
+  return $t.next_run("count", fn() $t.event($counts, {unread: $n}) end)
+end
+
+fn sql($ctx, $statements)
+  $db = sqlopen($ctx.vars.MIX_SCOUTD_DB, "rw")
+  for $statement in $statements
+    sqlexec($db, $statement)
+  end
+  sqlclose($db)
+end
+
+fn runs($ctx)
+  $check = {kind: "match", when: [{path: "unread", op: "changed"}]}
+  $t.define([$t.scout("control", ["example.control"]), $t.scout("count", [$counts], $check),
+    $t.scout("closed", ["example.props.audit"]),
+    $t.scout("reads", [$mail], {kind: "match", read: {verb: "example.disk"}, when: [{path: "a", op: "eq", value: 1}]}),
+    {"scouts.reads.actions.read": ["example.disk"]}], 6)
+
+  $closed = $t.summary("closed")
+  $t.check($closed.state == "invalid" and contains($closed.errors[0], "example.props.audit"), "a topic the Bus refuses is named")
+  $reads = $t.summary("reads")
+  $t.check($reads.state == "invalid" and contains($reads.errors[0], "reads"), "a Scout that cannot run yet says so")
+
+  $t.check(unread(3) == "No match" and unread(3) == "No match" and unread(4) == "The rule matched", "changed needs a value to compare with")
+  $ctx.scout = restart($ctx)
+  $t.check(unread(4) == "No match" and unread(5) == "The rule matched", "the value survives a restart")
+  $t.change({"scouts.count.check": merge($check, {when: [{path: "unread", op: "eq", value: 1}]})})
+  $t.until(fn() = $t.execute("scout.get", {scout: "count"}).definition.check.when[0].op == "eq", "another check lands")
+  $t.change({"scouts.count.check": $check})
+  $t.until(fn() = $t.execute("scout.get", {scout: "count"}).definition.check.when[0].op == "changed", "the first check is back")
+  $t.check(unread(6) == "No match", "its old value is not")
+
+  $t.check($t.next_run("mail", fn() $t.event($mail, {folder: "inbox"}) end) == "The rule matched", "a run before the restart")
+  $ctx.scout = restart($ctx)
+  $t.check($t.next_run("mail", fn() $t.event($mail, {folder: "inbox"}) end) == "Already reported", "the cooldown survives a restart")
+
+  $n = len($t.rows("count"))
+  $told = len($t.published("count"))
+  sql($ctx, ["CREATE TRIGGER full BEFORE INSERT ON history BEGIN SELECT RAISE(ABORT, 'disk full'); END"])
+  $t.check(contains(unread(7), "could not be written"), "a run that cannot be recorded says so")
+  $t.flush()
+  $t.check(len($t.rows("count")) == $n and len($t.published("count")) == $told, "it leaves no row and publishes nothing")
+  sql($ctx, ["DROP TRIGGER full"])
+  $t.check(unread(7) == "The rule matched", "and the event counts once the database takes it")
+
+  -- The first version of the database had no basis for the stored values.
+  $t.stop_scout($ctx.scout)
+  sql($ctx, ["ALTER TABLE state DROP COLUMN basis", "PRAGMA user_version=1"])
+  $ctx.scout = $t.serve($ctx, "scout", "../scripts/scoutd.mix")
+  $t.until(fn() = $t.request("scout", "scout.execute", {id: "scout.list"}).rc == 0, "an older database opens")
+  $t.check($t.next_run("mail", fn() $t.event($mail, {folder: "inbox"}) end) == "Already reported", "with its trigger times")
+  $t.check(unread(8) == "No match", "but without values it cannot place")
+
+  $rows = $t.call("scout", "scout.history").rows
+  $t.change({}, ["scouts.mail.*"])
+  $t.until(fn() = len($t.execute("scout.list").scouts) == 5, "delete lands")
+  $t.change($t.record("mail"))
+  $t.until(fn() = len($t.execute("scout.list").scouts) == 6, "the same id again")
+  $t.check($t.next_run("mail", fn() $t.event($mail, {folder: "inbox"}) end) == "The rule matched", "a new Scout has no cooldown")
+  $t.check(len($t.call("scout", "scout.history").rows) == len($rows) + 2, "history stays")
+end
+
+$t.run_case(fn($ctx) runs($ctx) end)

@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- version: 0.1.0
+-- version: 0.2.0
 -- bus-metadata: 2
 $rules = require("lib/scout.mix")
 $node = load_data(env("MIX_NODE_CONFIG", mix_path("etc", "node.conf.mix"))).node
@@ -8,6 +8,12 @@ $binding = {instance: env("MIX_SETTINGS_INSTANCE", $node), profile: "default"}
 $topic = "settingsd.desktop.keys.default.scouts"
 $held = nil
 $scouts = {}
+-- Per Scout: the last trigger and stored values, as in the database, and the last run in memory.
+$live = {}
+-- Topic to the ids of the Scouts it wakes; every topic subscribed to; every topic refused.
+$watch = {}
+$heard = {}
+$refused = {}
 -- Only a read that failed is tried again, less and less often, until one succeeds. A publication
 -- doesn't end it: the broker may have kept that from an earlier settingsd.
 $RETRY_S = 2
@@ -24,17 +30,23 @@ fn open_store($path)
   end
   $db = sqlopen($path, "rw")
   $version = sqlexec($db, "PRAGMA user_version")[0].user_version
-  if $version == 1 then return $db end
-  if $version != 0 then raise("SCOUT_DB", "Unknown Scout database schema") end
-  -- AUTOINCREMENT keeps the sequence even if the last row goes.
+  if $version == 2 then return $db end
+  if $version != 0 and $version != 1 then raise("SCOUT_DB", "Unknown Scout database schema") end
   sqlexec($db, "BEGIN IMMEDIATE")
+  if $version == 0 then create_tables($db) end
+  -- What the stored values were taken by: see basis().
+  sqlexec($db, "ALTER TABLE state ADD COLUMN basis TEXT")
+  sqlexec($db, "PRAGMA user_version=2")
+  sqlexec($db, "COMMIT")
+  return $db
+end
+
+fn create_tables($db)
+  -- AUTOINCREMENT keeps the sequence even if the last row goes.
   sqlexec($db, "CREATE TABLE history (seq INTEGER PRIMARY KEY AUTOINCREMENT, ts_utc TEXT NOT NULL, node TEXT NOT NULL, kind TEXT NOT NULL, class TEXT NOT NULL, ref TEXT, scout TEXT, data TEXT NOT NULL)")
   sqlexec($db, "CREATE INDEX history_scout ON history(scout, seq)")
   sqlexec($db, "CREATE TABLE runs (run TEXT PRIMARY KEY, scout TEXT NOT NULL, status TEXT NOT NULL)")
   sqlexec($db, "CREATE TABLE state (scout TEXT PRIMARY KEY, last_trigger REAL, stored TEXT NOT NULL DEFAULT '{}')")
-  sqlexec($db, "PRAGMA user_version=1")
-  sqlexec($db, "COMMIT")
-  return $db
 end
 
 $db = open_store(env("MIX_SCOUTD_DB", mix_path("var", "scoutd/scout.db")))
@@ -56,17 +68,94 @@ fn valid_prefix($body)
     re_match($body.revision, '^(0|[1-9][0-9]{0,19})$'))
 end
 
+-- Values stored for another check or other topics mean nothing to this one.
+fn basis($d)
+  return hash_sha256(json_encode({check: $d.check, subscriptions: $d.subscriptions}))
+end
+
+fn load_state($id, $last_run)
+  $d = $scouts[$id].definition
+  $row = sqlexec($db, "SELECT last_trigger, stored, basis FROM state WHERE scout = ?", [$id])[0]
+  if $row == nil then return {last_trigger: nil, stored: {}, last_run: $last_run} end
+  if $d != nil and $row.basis == basis($d) then
+    return {last_trigger: $row.last_trigger, stored: json_parse($row.stored), last_run: $last_run}
+  end
+  -- Now, or they would be back when the check is changed back.
+  sqlexec($db, "UPDATE state SET stored = '{}' WHERE scout = ?", [$id])
+  return {last_trigger: $row.last_trigger, stored: {}, last_run: $last_run}
+end
+
+fn save_state($id, $last_trigger, $stored)
+  sqlexec($db, "INSERT INTO state(scout, last_trigger, stored, basis) VALUES(?, ?, ?, ?) ON CONFLICT(scout) DO UPDATE SET last_trigger = excluded.last_trigger, stored = excluded.stored, basis = excluded.basis",
+    [$id, $last_trigger, json_encode($stored), basis($scouts[$id].definition)])
+end
+
+-- Why a Scout cannot run, or nil.
+fn obstacle($d)
+  if has_key($d.check, "read") then return "This version cannot run a check that reads" end
+  for $name in $d.subscriptions
+    if has_key($refused, $name) then return "The Bus refuses a subscription to " .. $name end
+  end
+  return nil
+end
+
+fn wakes()
+  $out = {}
+  for $id in sort(keys($scouts))
+    $d = $scouts[$id].definition
+    if $d == nil or not $d.enabled or obstacle($d) != nil then continue end
+    for $name in $d.subscriptions
+      $out[$name] = concat($out[$name] ?? [], [$id])
+    end
+  end
+  return $out
+end
+
+-- One subscription for each topic, however many Scouts name it.
+fn arm()
+  global $watch, $heard, $refused
+  $refused = {}
+  for $name in keys(wakes())
+    if has_key($heard, $name) or $name == $topic then continue end
+    try
+      subscribe($name)
+      $heard[$name] = true
+    catch $m
+      eprint("scoutd cannot subscribe to " .. $name .. ": " .. $m)
+      $refused[$name] = true
+    end
+  end
+  $watch = wakes()
+  for $name in keys($heard)
+    if has_key($watch, $name) then continue end
+    $heard = delete($heard, $name)
+    try unsubscribe($name) catch $m eprint("scoutd cannot unsubscribe from " .. $name .. ": " .. $m) end
+  end
+end
+
 fn install_prefix($body)
-  global $held, $scouts
+  global $held, $scouts, $live
   $delta = $rules.difference($held ?? {values: {}}, $body)
   $records = $rules.records($body)
   for $id in $delta.removed
     $scouts = delete($scouts, $id)
+    $live = delete($live, $id)
+    sqlexec($db, "DELETE FROM state WHERE scout = ?", [$id])
   end
   for $id in concat($delta.added, $delta.changed)
     $scouts[$id] = $rules.definition($id, $records[$id])
+    $live[$id] = load_state($id, if has_key($live, $id) then $live[$id].last_run else nil end)
   end
   $held = $body
+  arm()
+end
+
+-- A Scout deleted while scoutd was away. Only settingsd itself can say so: the broker may hold an
+-- old publication.
+fn forget_deleted()
+  for $row in sqlexec($db, "SELECT scout FROM state")
+    if not has_key($scouts, $row.scout) then sqlexec($db, "DELETE FROM state WHERE scout = ?", [$row.scout]) end
+  end
 end
 
 fn settled()
@@ -93,17 +182,92 @@ fn read_prefix()
     return
   end
   if $held == nil or $rules.freshness($held, $reply) != "ignore" then install_prefix($reply) end
+  forget_deleted()
   settled()
 end
 
+fn add_row($kind, $data)
+  sqlexec($db, "INSERT INTO history(ts_utc, node, kind, class, ref, scout, data) VALUES(?, ?, ?, ?, ?, ?, ?)",
+    [date_format(time(), "%Y-%m-%dT%H:%M:%SZ", {utc: true}), $node, $kind, "system", $data.run, $data.scout, json_encode($data)])
+end
+
+-- Runs $write in one transaction. What it could not write must not be published.
+fn commit($id, $write)
+  global $live
+  try
+    sqlexec($db, "BEGIN IMMEDIATE")
+    $write()
+    sqlexec($db, "COMMIT")
+    return true
+  catch $m
+    try sqlexec($db, "ROLLBACK") catch $_ $_ = nil end
+    eprint("scoutd could not write to its database for " .. $id .. ": " .. $m)
+    $live[$id].last_run = {at: now_iso(), result: "The database could not be written"}
+    return false
+  end
+end
+
+fn tell($name, $body)
+  if publish($name, json_encode($body)) != 0 then eprint("scoutd could not publish " .. $name) end
+end
+
+-- One wake: test the check, and on a match outside the cooldown one whole run.
+fn wake($id, $cause, $body, $name)
+  global $live
+  $d = $scouts[$id].definition
+  $now = time()
+  $last = $live[$id].last_trigger
+  $seen = $rules.evaluate($d.check, $body, $name, $live[$id].stored)
+  if not $seen.matched or $rules.cooling($last, $d.cooldown_s, $now) then
+    $keep = fn() save_state($id, $last, $seen.stored) end
+    if $seen.dirty and not commit($id, $keep) then return end
+    $live[$id].stored = $seen.stored
+    $live[$id].last_run = {at: now_iso(), result: if $seen.matched then "Already reported" else "No match" end}
+    return
+  end
+  $run = {scout: $id, run: uuid()}
+  $open = fn()
+    sqlexec($db, "INSERT INTO runs(run, scout, status) VALUES(?, ?, ?)", [$run.run, $id, "open"])
+    add_row("triggered", merge($run, {cause: $cause}))
+    save_state($id, $now, $seen.stored)
+  end
+  if not commit($id, $open) then return end
+  $live[$id].stored = $seen.stored
+  $live[$id].last_trigger = $now
+  $live[$id].last_run = {at: now_iso(), result: "The rule matched"}
+  tell("scout.triggered", merge($run, {cause: $cause}))
+  $close = fn()
+    add_row("completed", merge($run, {result: "matched"}))
+    sqlexec($db, "UPDATE runs SET status = ? WHERE run = ?", ["completed", $run.run])
+  end
+  if commit($id, $close) then tell("scout.completed", merge($run, {result: "matched"})) end
+end
+
+-- A publication, whatever command its sender put in it. Only the broker writes these headers.
+fn publication($e)
+  $h = $e.headers
+  if $h.topic == nil or $h.broker_origin != "local" or $h.broker_peer != nil then return end
+  -- An event from before the subscription, a cleared topic and lost records are no news.
+  if $h.topic_replay != nil or $h.topic_op != nil or $h.gap != nil then return end
+  for $id in $watch[$h.topic] ?? []
+    wake($id, "topic", $e.args, $h.topic)
+  end
+end
+
+on "topic.*"
+  publication($event)
+end
+
 on bus.connected
-  if len($event.headers) == 0 then read_prefix() end
+  if len($event.headers) != 0 then publication($event); return end
+  read_prefix()
+  if len($refused) != 0 then arm() end
 end
 
 on timer.tick
   global $retry
   -- A timer of this process has no headers. Anyone on the Bus can send a command of this name.
-  if len(keys($event.headers ?? {})) != 0 then return end
+  if len($event.headers ?? {}) != 0 then publication($event); return end
   if $event.args.tag != "scouts.read" or $event.args.id != $retry then return end
   $retry = nil
   read_prefix()
@@ -115,10 +279,16 @@ fn is_gap($h)
 end
 
 on bus.gap
-  if is_gap($event.headers) then read_prefix() end
+  if is_gap($event.headers) then read_prefix() else publication($event) end
 end
 
 on settingsd.desktop.keys.default.scouts
+  follow($event)
+  -- Such a change can wake a Scout too.
+  publication($event)
+end
+
+fn follow($event)
   $h = $event.headers
   if $h.topic != $topic then return end
   -- Older Mix hosts dispatch a drop marker to the original command.
@@ -147,9 +317,11 @@ fn summary($id)
   $entry = $scouts[$id]
   $d = $entry.definition
   if $d == nil then return {scout: $id, state: "invalid", errors: $entry.errors} end
+  $why = if $d.enabled then obstacle($d) else nil end
+  if $why != nil then return {scout: $id, title: $d.title, state: "invalid", errors: [$why]} end
   return {scout: $id, title: $d.title, state: $d.enabled ? "watching" : "paused",
-    unconfirmed: $rules.has_grant($d), last_run: nil, reads: 0,
-    next_check: if $d.enabled and $d.schedule.every_s == 0 then "Waiting for an event" else nil end}
+    unconfirmed: $rules.has_grant($d), last_run: $live[$id].last_run, reads: 0,
+    next_check: if $d.enabled then "Waiting for an event" else nil end}
 end
 
 $actions = [
@@ -175,7 +347,7 @@ fn execute_query($a)
     return problem("ARGUMENT", "Expected a Scout id", "Set params.scout to an id from scout.list")
   end
   if not has_key($scouts, $p.scout) then return problem("NOT_FOUND", "No such Scout", "Choose an id from scout.list") end
-  return merge(summary($p.scout), $scouts[$p.scout])
+  return merge($scouts[$p.scout], summary($p.scout))
 end
 
 fn history_page($a)
@@ -198,7 +370,7 @@ fn history_page($a)
 end
 
 fn answer($e)
-  if $e.headers.topic != nil or $e.headers.type == "event" then return end
+  if $e.headers.topic != nil or $e.headers.type == "event" then publication($e); return end
   $a = $e.args ?? {}
   if not local_delivery($e) then
     $result_body = problem("LOCAL_ONLY", "Scout queries require a verified local caller", "Use the local node's Unix Bus socket")

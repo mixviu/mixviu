@@ -19,7 +19,7 @@ fn surface($ctx)
   $t.check($t.reads() == $reads, "a local timer.tick request starts no read")
   $file = $ctx.vars.MIX_SCOUTD_DB
   $db = sqlopen($file, "rw")
-  $t.check(stat($file).perm == 0o600 and sqlexec($db, "PRAGMA user_version")[0].user_version == 1, "private versioned database")
+  $t.check(stat($file).perm == 0o600 and sqlexec($db, "PRAGMA user_version")[0].user_version == 2, "private versioned database")
   $t.check(len($t.call("scout", "scout.history").rows) == 0, "no history on load")
   $bad = $t.request("scout", "scout.history", {limit: -1})
   $t.check($bad.rc != 0 and $bad.value.error_code == "ARGUMENT", "reject unbounded history requests")

@@ -54,6 +54,59 @@ fn record($id)
   return $m
 end
 
+-- One without a cooldown, for its own topics and check.
+fn scout($id, $topics, $check = nil)
+  $m = record($id)
+  $key = "scouts." .. $id .. "."
+  $m[$key .. "subscriptions"] = $topics
+  $m[$key .. "cooldown_s"] = 0
+  $m[$key .. "check"] = $check ?? {kind: "match", when: [{path: "folder", op: "eq", value: "inbox"}]}
+  return $m
+end
+
+fn until($done, $label)
+  for $i = 1 to 250
+    if $done() then return end
+    sleep(0.02)
+  end
+  raise("SCOUT_TEST", "waited in vain: " .. $label)
+end
+
+-- Adds Scouts and waits until there are $count.
+fn define($maps, $count)
+  change(reduce($maps, {}, fn($all, $m) = merge($all, $m)))
+  until(fn() = len(execute("scout.list").scouts) == $count, $count .. " Scouts")
+end
+
+fn summary($id)
+  return filter(execute("scout.list").scouts, fn($s) = $s.scout == $id)[0]
+end
+
+fn event($topic, $body, $opts = {})
+  if publish($topic, json_encode($body), $opts) != 0 then raise("PUBLISH", $topic) end
+end
+
+-- What the next run of a Scout, started by $do, came to.
+fn next_run($id, $do)
+  $old = json_encode(summary($id).last_run)
+  $do()
+  until(fn() = json_encode(summary($id).last_run) != $old, "a run of " .. $id)
+  return summary($id).last_run.result
+end
+
+-- Events reach scoutd in order: once it has had this one, it has had all before it.
+fn flush()
+  $_ = next_run("control", fn() event("example.control", {folder: "inbox"}) end)
+end
+
+fn rows($id)
+  return call("scout", "scout.history", {scout: $id}).rows
+end
+
+fn published($id)
+  return filter(call("observer", "fixture.events").events, fn($e) = $e.body.scout == $id)
+end
+
 fn traffic()
   $r = call("observer", "fixture.traffic")
   if $r.lost != 0 or $r.subscription == nil then raise("OBSERVE", json_encode($r)) end
