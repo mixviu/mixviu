@@ -42,9 +42,10 @@ Closing or quitting attempts to stop the current subscription (best effort,
 one-second timeout). noded also reaps all subscriptions with their connection.
 Loss is counted from the holes in `seq`, which noded assigns before any queue:
 messages dropped by the broker and by the app's own full inbox both count
-(`dropped_count` covers only the first, since the last delivery). A message that
-arrives late fills its hole again. Messages lost at the end of a burst show when
-the next one arrives. The total is for the app's lifetime and always shown as
+(`dropped_count` reports only the broker's, and only since the last delivery). A
+message that arrives late is taken off the count again, if its hole is small (at
+most eight) and among the newest 64 numbers. Messages lost at the end of a burst
+show when the next one arrives. The total is for the app's lifetime and always shown as
 "lost", including while paused or filtered; a new subscription starts at `seq` 1.
 Models update at 250 ms intervals, rather than once for every observation.
 

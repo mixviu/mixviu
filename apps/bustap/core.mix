@@ -170,17 +170,19 @@ end
 -- noded numbers every message it means to send, before any queue. So a hole in
 -- seq is a message lost on the way, in the broker or in this app's own inbox;
 -- noded's dropped_count knows only the first kind, and starts again at 0 after
--- each delivery. Two busy senders can swap neighbours: the newest small holes
--- are remembered, so that a late message is taken after all.
-fn skipped($s,$seq)
-  $n=$seq-$s.last_seq-1
-  if $n<=0 then return $s end
-  $s.dropped=$s.dropped+$n
-  if len($s.missing)>=64 then $s.missing={} end
-  if $n<=8 then
-    for $i=$s.last_seq+1 to $seq-1 $s.missing[to_string($i)]=true end
+-- each delivery. Two busy senders can swap neighbours: small holes among the
+-- newest 64 numbers are remembered, so that a late message is not counted lost.
+fn holes($missing,$last,$seq)
+  $n=$seq-$last-1
+  if $n>0 and $n<=8 then
+    for $i=$last+1 to $seq-1 $missing[to_string($i)]=true end
   end
-  return $s
+  if len($missing)>64 then
+    for each $k in keys($missing)
+      if to_number($k)<$seq-64 then $missing=delete($missing,$k) end
+    end
+  end
+  return $missing
 end
 fn received($s,$f,$now,$id)
   -- noded event_wire_template always stamps subscription_id in the header.
@@ -193,12 +195,19 @@ fn received($s,$f,$now,$id)
       $s.missing=delete($s.missing,$late);$s.dropped=$s.dropped-1
       return observed($s,$f,$now)
     end
-    $s=skipped($s,$f.seq);$s.last_seq=$f.seq
+    $s.dropped=$s.dropped+$f.seq-$s.last_seq-1
+    $s.missing=holes($s.missing,$s.last_seq,$f.seq);$s.last_seq=$f.seq
     return observed($s,$f,$now)
   elif $s.retired[$id]!=nil then
-    if $f.seq<=$s.retired[$id].seq then return $s end
-    $s.dropped=$s.dropped+$f.seq-$s.retired[$id].seq-1
-    $s.retired[$id].seq=$f.seq
+    $old=$s.retired[$id];$missing=$old.missing ?? {}
+    if $f.seq<=$old.seq then
+      $late=to_string($f.seq)
+      if $missing[$late]==nil then return $s end
+      $s.retired[$id].missing=delete($missing,$late);$s.dropped=$s.dropped-1
+    else
+      $s.dropped=$s.dropped+$f.seq-$old.seq-1
+      $s.retired[$id].missing=holes($missing,$old.seq,$f.seq);$s.retired[$id].seq=$f.seq
+    end
     $s=poison_reply($s,$f,$now)
   end
   return $s

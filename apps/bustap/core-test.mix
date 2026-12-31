@@ -305,4 +305,15 @@ $s=feed($s,[1000]);check($s.dropped==993 and len($s.missing)==3,"a large hole is
 $s=feed($s,[500]);check($s.dropped==993 and $s.seen==7,"and nothing in it counts as late")
 for $i=1 to 200 $s=feed($s,[1000+$i*2]) end
 check($s.dropped==1193 and len($s.missing)<=72,"the memory of holes is bounded")
+$s=feed($s,[1399]);check($s.dropped==1192,"the newest holes stay when old ones are forgotten")
+$s=feed($s,[1001]);check($s.dropped==1192,"a forgotten one stays lost")
+
+-- A change of filter keeps the old subscription's holes: a late message fills
+-- its own, is not shown, and makes the pairing of replies uncertain as before.
+$s=$core.initial();$s.subscription_id="a";$s=feed($s,[1,3])
+$s.retired.a={seq:$s.last_seq,missing:$s.missing,live:true};$s.subscription_id="b";$s.last_seq=0;$s.missing={}
+$s=feed($s,[2]);check($s.dropped==0 and $s.seen==2,"late after a change of filter: not lost, not shown")
+$s=feed($s,[2]);check($s.dropped==0,"but only once")
+$s=feed($s,[5]);check($s.dropped==1,"a hole after the change counts")
+$s=feed($s,[4]);check($s.dropped==0 and len($s.missing)==0,"and is filled there, not in the new subscription")
 print("bustap rows: kept rows match a fresh drawing; ticks rest when nothing waits")

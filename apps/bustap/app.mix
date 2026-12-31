@@ -49,7 +49,7 @@ fn start_observer($s,$filter)
     return {state:$s,ok:false}
   end
   $old=$s.subscription_id
-  if $old!=nil then $s.retired[$old]={seq:$s.last_seq,live:true} end
+  if $old!=nil then $s.retired[$old]={seq:$s.last_seq,missing:$s.missing,live:true} end
   $s.subscription_id=$started.subscription_id
   $s.filter=$filter;$s.last_seq=0;$s.missing={};$s= $core.reset_pairings($s);$s.status="Live"
   if $old!=nil then
