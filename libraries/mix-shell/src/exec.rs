@@ -684,8 +684,9 @@ fn refuse_programs_in_mix(source: Option<&str>, items: &[(Connector, &str)]) -> 
             continue;
         }
         // Bash's own words, though `[[ $a == $b ]]` parses as a list and a lone
-        // `fi` as a name. A lone `cd` parses too, and `sh` can't do its work.
-        if matches!(head, "[[" | "fi" | "esac") || crate::shell::SHELL_BUILTINS.contains(&head) {
+        // `fi` as a name, and `! ls` as `not`. A lone `cd` parses too, and `sh`
+        // can't do its work.
+        if matches!(head, "[[" | "fi" | "esac" | "!") || crate::shell::SHELL_BUILTINS.contains(&head) {
             return None;
         }
         if !crate::shell::is_external_command(head) || is_mix_sh(piece) {
@@ -701,10 +702,11 @@ fn refuse_programs_in_mix(source: Option<&str>, items: &[(Connector, &str)]) -> 
             return None;
         }
         // Nor does the split go by a lone `&`, a continued line, a heredoc or a
-        // `;` inside `( … )`: the piece may hold more than its program, or less.
+        // `;` inside `( … )` or backticks: the piece may hold more than its
+        // program, or less.
         let unpaired =
             |open: char, close: char| piece.matches(open).count() != piece.matches(close).count();
-        if piece.contains('&')
+        if piece.contains(['&', '`'])
             || piece.contains("<<")
             || piece.ends_with('\\')
             || unpaired('(', ')')
@@ -2897,6 +2899,8 @@ mod refusal_tests {
             "no-such-program-here; if 1 == 1 then print(1) end",
             // A piece that may hold more than its program, or less.
             "echo hi & echo b; if 1 == 1 then print(1) end",
+            "echo `echo a; echo b`; if 1 == 1 then print(1) end",
+            "! ls; echo hi; if 1 == 1 then print(1) end",
             "echo hi | (cat; echo x)\nif 1 == 1 then print(1) end",
             "if 1 == 1 then print(1) end\necho hi | { cat; echo x; }",
             "echo a\\\\; if 1 == 1 then print(1) end",
