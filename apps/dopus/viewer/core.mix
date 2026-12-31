@@ -137,6 +137,62 @@ fn destination($s,$id)
   $i=if $id=="first" then 0 elif $id=="last" then len($s.files)-1 elif $id=="next" then min($s.index+1,len($s.files)-1) else max(0,$s.index-1) end
   return $s.files[$i]
 end
+-- Key tables as data. No F-key and no arrow with a modifier.
+$COMMON_KEYS=[
+  {key:"Enter",id:"fullscreen",params:{}},
+  {key:"Escape",id:"fullscreen",params:{},only_fullscreen:true},
+  {key:"ArrowLeft",id:"prev",params:{}},
+  {key:"ArrowRight",id:"next",params:{}},
+  {key:"Home",id:"first",params:{}},
+  {key:"End",id:"last",params:{}}
+]
+$IMAGE_KEYS=[
+  {key:"F",id:"fit",params:{}},
+  {key:"1",id:"actual",params:{}},
+  {key:"Plus",id:"zoom",params:{factor:1.25},allow_shift:true},
+  {key:"Equals",id:"zoom",params:{factor:1.25},allow_shift:true},
+  {key:"Minus",id:"zoom",params:{factor:0.8}}
+]
+$VIDEO_KEYS=[
+  {key:"Space",id:"toggle",params:{}},
+  {key:"K",id:"toggle",params:{}},
+  {key:"J",id:"seek",params:{by_ms:-10000}},
+  {key:"L",id:"seek",params:{by_ms:10000}},
+  {key:"Comma",id:"step",params:{frames:-1},paused_only:true},
+  {key:"Period",id:"step",params:{frames:1},paused_only:true},
+  {key:"PageUp",id:"seek",params:{chapter:"prev"}},
+  {key:"PageDown",id:"seek",params:{chapter:"next"}},
+  {key:"0",id:"seek",params:{ms:0}},
+  {key:"M",id:"mute",params:{toggle:true}},
+  {key:"ArrowUp",id:"volume",params:{by:0.05}},
+  {key:"ArrowDown",id:"volume",params:{by:-0.05}}
+]
+fn key_table($kind="image")
+  return concat($COMMON_KEYS,if $kind=="video" then $VIDEO_KEYS else $IMAGE_KEYS end)
+end
+fn resolve_key($kind,$event,$fullscreen=false,$phase=nil)
+  if type($event)!="map" then return nil end
+  $k=$event.key ?? ""
+  $ctrl=$event.ctrl ?? false
+  $alt=$event.alt ?? false
+  $shift=$event.shift ?? false
+  $typing=$event.typing ?? false
+  if $k=="Enter" then
+    return if not ($ctrl or $alt or $shift) then {id:"fullscreen",params:{}} else nil end
+  end
+  if $k=="Escape" then
+    return if $fullscreen and not ($ctrl or $alt or $shift) then {id:"fullscreen",params:{}} else nil end
+  end
+  if $typing or $ctrl or $alt then return nil end
+  for $entry in key_table($kind)
+    if $entry.key!=$k then continue end
+    if $shift and not ($entry.allow_shift ?? false) then return nil end
+    if ($entry.only_fullscreen ?? false) and not $fullscreen then return nil end
+    if ($entry.paused_only ?? false) and $phase=="playing" then return nil end
+    return {id:$entry.id,params:$entry.params}
+  end
+  return nil
+end
 fn actions()
   return [{id:"open",label:"Open file or folder",enabled:true},{id:"prev",label:"Previous",shortcut:"ArrowLeft",enabled:true},{id:"next",label:"Next",shortcut:"ArrowRight",enabled:true},{id:"first",label:"First",shortcut:"Home",enabled:true},{id:"last",label:"Last",shortcut:"End",enabled:true},{id:"fit",label:"Fit",shortcut:"F",enabled:true},{id:"actual",label:"1:1",shortcut:"1",enabled:true},{id:"zoom",label:"Zoom",enabled:true},{id:"fullscreen",label:"Fullscreen",shortcut:"Enter",enabled:true},{id:"state",label:"State",enabled:true}]
 end

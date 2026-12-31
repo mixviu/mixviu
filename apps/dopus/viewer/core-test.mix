@@ -67,3 +67,50 @@ check(deep_eq($core.paths({paths:["/b.gif","/a.png"],index:1}),["/b.gif","/a.png
 $caught=false
 try $r=$core.paths({paths:["/a.png"],index:2}) catch $ignored $caught=true end
 check($caught,"reject out of range index")
+-- Key table data checks: no F-keys, no modified arrows, exact video & image bindings.
+for $kind in ["image","video"]
+  $tbl=$core.key_table($kind)
+  for $entry in $tbl
+    check(not re_match($entry.key,"^F[0-9]+$"),"no F-key in "..$kind.." table: "..$entry.key)
+    if starts_with($entry.key,"Arrow") then
+      check(not ($entry.allow_shift ?? false),"arrow key must not allow shift: "..$entry.key)
+    end
+  end
+end
+$plain=fn($k)={key:$k,ctrl:false,alt:false,shift:false,typing:false}
+for $k in ["ArrowLeft","ArrowRight","ArrowUp","ArrowDown"]
+  for $mod in [{ctrl:true,alt:false,shift:false},{ctrl:false,alt:true,shift:false},{ctrl:false,alt:false,shift:true}]
+    $ev=merge({key:$k,typing:false},$mod)
+    check($core.resolve_key("image",$ev,false,nil)==nil,"no modified arrow for image: "..$k)
+    check($core.resolve_key("video",$ev,false,"paused")==nil,"no modified arrow for video: "..$k)
+  end
+end
+for $fk in ["F1","F5","F11","F12"]
+  check($core.resolve_key("image",$plain($fk),false,nil)==nil,"no F-key for image: "..$fk)
+  check($core.resolve_key("video",$plain($fk),false,"paused")==nil,"no F-key for video: "..$fk)
+end
+check($core.resolve_key("video",$plain("Space"),false,"playing").id=="toggle","Space toggles video")
+check($core.resolve_key("video",$plain("K"),false,"paused").id=="toggle","K toggles video")
+check(deep_eq($core.resolve_key("video",$plain("J"),false,"playing"),{id:"seek",params:{by_ms:-10000}}),"J seeks back 10s")
+check(deep_eq($core.resolve_key("video",$plain("L"),false,"playing"),{id:"seek",params:{by_ms:10000}}),"L seeks forward 10s")
+check($core.resolve_key("video",$plain("Comma"),false,"playing")==nil,"Comma ignored while playing")
+check($core.resolve_key("video",$plain("Period"),false,"playing")==nil,"Period ignored while playing")
+check(deep_eq($core.resolve_key("video",$plain("Comma"),false,"paused"),{id:"step",params:{frames:-1}}),"Comma steps back when paused")
+check(deep_eq($core.resolve_key("video",$plain("Period"),false,"paused"),{id:"step",params:{frames:1}}),"Period steps forward when paused")
+check(deep_eq($core.resolve_key("video",$plain("PageUp"),false,"playing"),{id:"seek",params:{chapter:"prev"}}),"PageUp previous chapter")
+check(deep_eq($core.resolve_key("video",$plain("PageDown"),false,"playing"),{id:"seek",params:{chapter:"next"}}),"PageDown next chapter")
+check(deep_eq($core.resolve_key("video",$plain("0"),false,"playing"),{id:"seek",params:{ms:0}}),"0 seeks to start")
+check(deep_eq($core.resolve_key("video",$plain("M"),false,"playing"),{id:"mute",params:{toggle:true}}),"M toggles mute")
+check(deep_eq($core.resolve_key("video",$plain("ArrowUp"),false,"playing"),{id:"volume",params:{by:0.05}}),"Up raises volume 5%")
+check(deep_eq($core.resolve_key("video",$plain("ArrowDown"),false,"playing"),{id:"volume",params:{by:-0.05}}),"Down lowers volume 5%")
+for $common in [["ArrowLeft","prev"],["ArrowRight","next"],["Home","first"],["End","last"],["Enter","fullscreen"]]
+  check($core.resolve_key("image",$plain($common[0]),false,nil).id==$common[1],"image common key "..$common[0])
+  check($core.resolve_key("video",$plain($common[0]),false,"playing").id==$common[1],"video common key "..$common[0])
+end
+check($core.resolve_key("video",$plain("Escape"),true,"playing").id=="fullscreen","Escape leaves fullscreen for video")
+check($core.resolve_key("video",$plain("Escape"),false,"playing")==nil,"Escape ignored outside fullscreen")
+check($core.resolve_key("video",$plain("F"),false,"paused")==nil,"F does not act on video")
+check($core.resolve_key("video",$plain("1"),false,"paused")==nil,"1 does not act on video")
+check($core.resolve_key("image",$plain("Space"),false,nil)==nil,"Space does not act on image")
+check($core.resolve_key("image",$plain("F"),false,nil).id=="fit","F fits image")
+check($core.resolve_key("image",{key:"Plus",ctrl:false,alt:false,shift:true,typing:false},false,nil).id=="zoom","Shift+Plus zooms image")

@@ -210,12 +210,19 @@ on viu.files.dropped
   if $event.args.paths[0]!=nil then $state.explicit_paths=nil;open_viewer($event.args.paths[0],true,nil);publish_viewer() end
 end
 on viu.key
-  $a=$event.args
-  if $a.key=="Enter" and not ($a.ctrl or $a.alt or $a.shift) then $out=execute_viewer("fullscreen",{});return end
-  if $a.key=="Escape" and ($state.fullscreen ?? false) then $out=execute_viewer("fullscreen",{});return end
-  if $a.typing or $a.ctrl or $a.alt or ($a.shift and not contains(["Plus","Equals"],$a.key)) then return end
-  $id={ArrowLeft:"prev",ArrowRight:"next",Home:"first",End:"last",F:"fit","1":"actual",Plus:"zoom",Equals:"zoom",Minus:"zoom"}[$a.key]
-  if $id!=nil then $out=execute_viewer($id,{factor:if $a.key=="Minus" then 0.8 else 1.25 end}) end
+  $phase=if $state.kind=="video" then (live_media()?.phase ?? nil) else nil end
+  $hit=$core.resolve_key($state.kind,$event.args,$state.fullscreen ?? false,$phase)
+  if $hit==nil then return end
+  $id=$hit.id;$p=$hit.params
+  if $id=="mute" and ($p.toggle ?? false) then
+    $m=live_media()
+    $p={on:not ($m?.muted ?? false)}
+  elif $id=="volume" and $p.by!=nil then
+    $m=live_media()
+    $cur=$m?.volume ?? 1
+    $p={level:clamp(round(($cur+$p.by)*20)/20,0,1)}
+  end
+  try $out=execute_viewer($id,$p) catch $ignored end
 end
 on viu.frame.close
   if $state.image!=nil then viu_raster("release",$state.image.handle);$state.image=nil end
