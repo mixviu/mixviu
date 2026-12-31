@@ -14,6 +14,10 @@ fn kept($take)
     return $take
   end
 end
+-- The request goes out again after a restart, so it must be this take's own.
+fn own_request($take)
+  return $take.request==nil or ($take.request.request_id==$take.id and $take.request.path==path_join($take.dir,"take.vfl"))
+end
 fn recover($raw,$comp)
   $found=[]
   for $name in ls($raw)
@@ -23,7 +27,7 @@ fn recover($raw,$comp)
       $meta=stat($dir,{follow_symlinks:false})
       if not $meta.is_dir or $meta.uid!=uid() then continue end
       $take=json_parse(read_file(path_join($dir,"recording.json")))
-      if $take.dir==$dir and directory($raw,$take.id)==$dir and $take.comp==$comp and contains(["webm","mp4"],$take.format) then push($found,$take) end
+      if $take.dir==$dir and directory($raw,$take.id)==$dir and $take.comp==$comp and contains(["webm","mp4"],$take.format) and own_request($take) then push($found,$take) end
     catch $message
       eprint("Screenshot recording recovery: "..$message)
     end

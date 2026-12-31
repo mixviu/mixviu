@@ -31,8 +31,7 @@ fn recording_completed($s,$d)
       if $s.record_close then
         if $s.record_phase=="recording" then return $op.record_stop($s) end
         if $s.record_phase=="checking" then
-          $s.record_close=false;$s.status="The compositor does not answer, so a recording may still run. Close again to leave it."
-          return $op.raise_window($s)
+          return $op.raise_window($op.warn_close($s))
         end
         $s=$op.perform($s,{op:"quit"})
       end

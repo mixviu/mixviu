@@ -133,7 +133,7 @@ else exit(1) end
 end')
   $operations=replace_must($operations,before(after($operations,"fn raise_window($s)\n"),"\nfn surface("),'  return $s
 end')
-  $operations=replace_must($operations,'send $s.comp "comp.record.status" body=$args timeout=5','$state_now=read_file(dirname($s.raw).."/comp-status");$rc=if $state_now=="silent" then -1 else 0 end;$reply={state:$state_now,session:"ours"}')
+  $operations=replace_must($operations,'send $s.comp "comp.record.status" body=$args timeout=5','$state_now=read_file(dirname($s.raw).."/comp-status");$rc=if $state_now=="silent" then -1 else 0 end;$reply=if $args.session==nil or $args.session=="ours" then {state:$state_now,session:"ours"} else {state:if $args.session=="ours-new" then "recording" else "idle" end,session:$args.session} end')
   $operations=replace_must($operations,'send $s.comp "comp.record.start" body=$kept.request timeout=5','$owner=read_file(dirname($s.raw).."/comp-owner");write_file(dirname($s.raw).."/asked",json_encode($kept.request))
       $rc=if $owner=="other" then 10 else 0 end;$reply=if $owner=="other" then {error:"record_busy"} else {session:$owner,recovery_path:"take.vfl"} end')
   $events=replace_must(read_file($dir.."/events.mix"),'require("operations.mix")','require('..json_encode($tmp.."/operations.mix")..')')
@@ -195,7 +195,7 @@ end
 fn lost($close=false,$files=true)
   $s=$states.initial("comp",$root.."/saved",$root.."/raw");$s.connected=true
   $s=$op.record_start($s,{mode:"screen",cursor:false,delay:0},false)
-  $sent=$s.take;$sent.request={request_id:$sent.id}
+  $sent=$s.take;$sent.request={request_id:$sent.id,path:$sent.dir.."/take.vfl"}
   $record.receipt($sent)
   if $files then mkdir($sent.dir.."/take.vfl") end
   if $close then $s=$op.request($s,{op:"quit"}) end
@@ -229,6 +229,11 @@ $s=lost()
 check($s.record_phase=="waiting" and $s.take.session=="ours-before","ours is over and another one runs")
 $record.cleanup($root.."/raw",$s.take)
 
+comp("recording","ours-new")
+$s=lost(false,false)
+check($s.record_phase=="recording" and $s.take.session=="ours-new" and is_dir($s.take.dir) and enabled($s,"record.stop"),"the other one ended and this start began a new one: Stop is there")
+$record.cleanup($root.."/raw",$s.take)
+
 comp("idle")
 $s=lost()
 check($s.record_phase=="waiting" and not is_file($root.."/asked"),"nothing runs: it starts nothing")
@@ -242,11 +247,19 @@ $s=$op.execute($s,"record.retry",nil,false).state
 check($s.record_phase=="checking","still no answer")
 comp("recording")
 check($op.execute($s,"record.retry",nil,false).state.record_phase=="recording","Try again finds it")
-check($op.record_event($s,{session:"ours",state:"recording"}).record_phase=="recording","so does any word from the compositor")
+check($op.record_event($s,{session:"ours",state:"finishing"}).record_phase=="recording","so does any word from the compositor")
 $closing=$op.request($s,{op:"quit"})
 check($closing.job=="record-stop" and $closing.record_close,"and closing stops it")
 comp("silent")
-check($op.request($s,{op:"quit"}).close_after,"a compositor that is gone does not hold the window")
+$bus=$op.dispatch($s,"screenshot.quit",{})
+check($bus.rc==10 and not $bus.state.quitting and contains($bus.body.hint,"screenshot.quit again"),"a quit over the Bus is told first")
+check($op.dispatch($bus.state,"screenshot.quit",{}).body.quitting,"and goes the second time")
+$told=$op.request($s,{op:"quit"})
+check(not $told.quitting and contains($told.status,"Close again"),"closing without an answer tells first")
+check($op.request($told,{op:"quit"}).close_after,"a compositor that is gone does not hold the window for ever")
+check(not enabled($s,"record.stop"),"without a session there is nothing to stop")
+$s.take.session="ours"
+check(enabled($s,"record.stop") and $op.record_stop($s).job=="record-stop","with a session Stop is there")
 $record.cleanup($root.."/raw",$s.take)
 $s=lost(true)
 check($s.record_phase=="checking" and not $s.quitting and not $s.record_close and contains($s.status,"Close again"),"closing meanwhile tells first")
@@ -257,6 +270,12 @@ check($s.record_phase=="waiting" and enabled($s,"record.discard"),"an answer end
 $text=replace_must(read_file($s.take.dir.."/recording.json"),"\"webm\"","\"../x\"")
 write_file($s.take.dir.."/recording.json",$text)
 check(len($record.recover($root.."/raw","comp"))==0,"a format that is no format is not taken into a path")
+
+$text=replace_must(read_file($s.take.dir.."/recording.json"),"\"../x\"","\"webm\"")
+write_file($s.take.dir.."/recording.json",$text)
+check(len($record.recover($root.."/raw","comp"))==1,"a good receipt is found")
+write_file($s.take.dir.."/recording.json",replace_must($text,"/take.vfl\"","/../take.vfl\""))
+check(len($record.recover($root.."/raw","comp"))==0,"a request for another path is not")
 
 $bar=$states.initial("comp",$root.."/saved",$root.."/raw")
 check(deep_eq($record.untold($bar),{recording:false,started_at:nil}),"a new Screenshot tells its first state")
