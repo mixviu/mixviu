@@ -4773,7 +4773,11 @@ end
             super::validate_overlays(&app.host.model).unwrap();
             let output = app.ctx.run_ui(Default::default(), |ui| app.host.frame(ui));
             output.drop_without_applying_deltas();
-            assert_eq!(app.host.overlays.geometry.contains_key("overlay-icon"), valid, "{size}");
+            assert_eq!(
+                app.host.overlays.geometry.contains_key("overlay-icon"),
+                valid,
+                "{size}"
+            );
         }
     }
 

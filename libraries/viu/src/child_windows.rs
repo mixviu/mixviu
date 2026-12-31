@@ -567,7 +567,11 @@ mod tests {
             let mut child = windows.children["new"].lock().unwrap();
             ctx.run_ui(Default::default(), |ui| child.show(ui, "child-test"))
                 .drop_without_applying_deltas();
-            assert_eq!(child.overlays.geometry.contains_key("overlay-icon"), valid, "{size}");
+            assert_eq!(
+                child.overlays.geometry.contains_key("overlay-icon"),
+                valid,
+                "{size}"
+            );
         }
     }
 

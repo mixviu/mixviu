@@ -1975,9 +1975,15 @@ end
             });
         };
         let draw = |events| {
-            ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
-                window.lock().unwrap().show(ui);
-            })
+            ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    window.lock().unwrap().show(ui);
+                },
+            )
             .drop_without_applying_deltas();
         };
         let focused = || ctx.memory(|m| m.focused()).expect("save field kept focus");
@@ -1994,13 +2000,11 @@ end
         draw(vec![egui::Event::Text("X".into())]);
         await_step(&mut shell, "edit");
         assert_eq!(window.lock().unwrap().model["edit"], "aXd");
-        assert_eq!(range().primary.index, 2);
+        assert_eq!(range().primary.index.0, 2);
         let original_id = focused();
         let mut state = egui::TextEdit::load_state(&ctx, original_id).unwrap();
-        let selection = egui::text::CCursorRange::two(
-            egui::text::CCursor::new(2),
-            egui::text::CCursor::new(1),
-        );
+        let selection =
+            egui::text::CCursorRange::two(egui::text::CCursor::new(2), egui::text::CCursor::new(1));
         state.cursor.set_char_range(Some(selection));
         state.store(&ctx, original_id);
 
@@ -2011,7 +2015,11 @@ end
             draw(vec![]);
             assert_ne!(focused(), original_id, "{step}");
             let cursor = range();
-            assert_eq!((cursor.primary.index, cursor.secondary.index), (1, 2), "{step}");
+            assert_eq!(
+                (cursor.primary.index.0, cursor.secondary.index.0),
+                (1, 2),
+                "{step}"
+            );
         }
         draw(vec![egui::Event::Text("Y".into())]);
         await_step(&mut shell, "edit");
@@ -2019,7 +2027,7 @@ end
         window.lock().unwrap().call(json!({"step":"ack"}), false);
         await_step(&mut shell, "ack");
         draw(vec![]);
-        assert_eq!(range().primary.index, 2);
+        assert_eq!(range().primary.index.0, 2);
         draw(vec![egui::Event::Text("Z".into())]);
         await_step(&mut shell, "edit");
         assert_eq!(window.lock().unwrap().model["edit"], "aYZd");
