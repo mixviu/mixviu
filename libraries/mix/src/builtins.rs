@@ -40047,7 +40047,7 @@ mod data_serde_tests {
         // A scalar in front of a colon is still the key of a map body.
         for text in ["\"a\": 1", "true: 1", "nil:\n1"] {
             assert!(
-                matches!(parse(text), Value::Map(m) if m.len() == 1),
+                matches!(parse(text), Value::Map(ref m) if m.len() == 1),
                 "{text}"
             );
         }
