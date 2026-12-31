@@ -12,6 +12,7 @@ $menus = require($LIB .. "/popup-menu.mix")
 $ctx = $r.scene_context("topbar")
 $APPS = env("APPS_SERVICE", "apps")
 $NODED = env("MIX_NODED_SERVICE", "noded")
+$SCREENSHOT = "screenshot"
 $ICON_THEME = env("TOPBAR_ICON_THEME", "")
 -- Popup table: node, logical key and configured loader scene.
 $BUTTONS = {apps_btn:{key:"launcher", name:env("TOPBAR_LAUNCHER_SCENE","launcher")},
@@ -113,6 +114,11 @@ $state = {ready: false, clock_armed: false, ticking: false, themed: {"start-here
   notice: {}, bus_activity: {}, clock: $r.CLOCK, gap: false, event_reads: 0, reading: 0,
   updating: false, draw_due: false, inventory_due: false, setting_due: false}
 
+fn read_recording()
+  $out = $r.call($SCREENSHOT, "screenshot.recording", {})
+  $state.recording = $out.ok and $out.value.recording == true
+end
+
 -- This desk's identity: $MIX_ETC/desk.env, written by the desk installer with
 -- DESK=name and VT=number. Never infer it from hostname or foreground VT.
 fn identity()
@@ -213,6 +219,7 @@ fn build_model()
   $m.apps = $models.topbar_apps($themed)
   $m.bus_activity = $models.topbar_bus_activity($state.bus_activity)
   $m.bus_activity_down = $models.topbar_bus_activity({level: "down"})
+  $m.recording = $state.recording ?? false
   for each $key in ["term", "files", "shot", "settings"]
     $a = $LAUNCH[$key]
     $m[$key] = button($a.label, $a.icon, $a.label)
@@ -404,6 +411,27 @@ end
 on bustap async
   $r.respond(launch("bustap"))
 end
+on stop_recording
+  if $state.recording != true then
+    $r.respond($r.failure("not_recording", "Screenshot is not recording"))
+    return
+  end
+  $out = $r.call($SCREENSHOT, "screenshot.record.stop", {})
+  if $out.ok then
+    $state.recording = false
+    schedule_update()
+  end
+  $r.respond($out)
+end
+
+on screenshot.recording
+  if $event.headers.topic != "screenshot.recording" then return end
+  $recording = $r.event_args($event).recording == true
+  if $state.recording != $recording then
+    $state.recording = $recording
+    schedule_update()
+  end
+end
 
 on launch.waiting async
   if len(keys($event.headers)) != 0 then return end
@@ -486,6 +514,9 @@ on props.changed
   -- Ask again on its arrival, including a missed registration.
   $gap = $event.headers.gap == "true" or $a.gap == true
   $registered = $a.path == "services.registered"
+  $left = $registered and type($a.new) == "list" and not contains($a.new, "screenshot")
+  $recording_left = $left and $state.recording == true
+  if $recording_left then $state.recording = false end
   -- A quick restart can come as one event with the same list before and after.
   $arrived = $r.arrived($a, $APPS) or ($registered and $a.cause == "register:" .. $APPS)
   if $gap or $arrived then
@@ -503,13 +534,14 @@ on props.changed
   if $recover then renew_inventory() end
   $activity = $a.path == "bus.activity" and type($a.new) == "map"
   if $activity then $state.bus_activity = $a.new end
-  $draw = $activity or $recover or $gap or $arrived
+  $draw = $activity or $recover or $gap or $arrived or $recording_left
   if $draw or $clock then schedule_update($draw) end
 end
 
 on bus.connected
   if len(keys($event.headers)) != 0 then return end
   apps_here()
+  read_recording()
   read_bus_activity()
   read_setting()
   $state.ready = false
@@ -517,6 +549,12 @@ on bus.connected
   $state.ready = $ready.ok
   sync_popup_inventory()
   push_model()
+end
+
+on bus.disconnected
+  if len(keys($event.headers)) != 0 or $state.recording != true then return end
+  $state.recording = false
+  schedule_update()
 end
 
 on "settingsd.desktop.keys.default.time"
@@ -583,6 +621,8 @@ subscribe($APPS .. ".changed")
 subscribe($r.scenes_topic($ctx))
 subscribe($NODED .. ".props.changed")
 subscribe($r.CLOCK_TOPIC)
+subscribe("screenshot.recording")
+read_recording()
 read_bus_activity()
 read_setting()
 $ready = $r.ready($ctx)

@@ -30,8 +30,15 @@ fn dialog_form($s)
 end
 fn render($s)
   $has=$s.document!=nil;$editable=$s.ui.dialog==nil
+  $video=$s.video!=nil
   $options=[]
   $take=$registry.item($s,"capture.take",false);$take=delete($take,"icon");$take.primary=true;push($options,$take)
+  if $s.record_phase=="recording" then push($options,$registry.item($s,"record.stop",false))
+  elif $s.record_phase=="waiting" then
+    push($options,$registry.item($s,"record.retry",false))
+    push($options,$registry.item($s,"record.discard",false))
+  else push($options,$registry.item($s,"record.start",false)) end
+  if $registry.entry($s,"capture.cancel").enabled then push($options,$registry.item($s,"capture.cancel",false)) end
   for $mode in ["region","screen","window"]
     $item=$registry.item($s,"capture.mode."..$mode,true);$item.enabled=$item.enabled and not $s.busy;push($options,$item)
   end
@@ -49,13 +56,13 @@ fn render($s)
   $header[3].checked=false
   $header[3].id=if ($s.look.mode ?? $s.effective.mode)=="light" then "view.mode.dark" else "view.mode.light" end
   $files=[]
-  for $id in ["file.save","file.copy"]
+  for $id in if $video then ["file.show_video","file.copy"] else ["file.save","file.copy"] end
     $item=delete($registry.item($s,$id,false),"icon")
     if $id=="file.copy" then $item.label="Copy" end
     push($files,$item)
   end
-  if $has then
-    $drag=$states.drag_file($s);$label="Drag the picture to another app"
+  if $has or $video then
+    $drag=$states.drag_file($s);$label=if $video then "Drag the video to another app" else "Drag the picture to another app" end
     push($files,{id:"file.drag",label:$label,icon:"grip-horizontal",icon_only:true,framed_icon:true,enabled:$drag!=nil and $editable and not $s.busy and not $s.quitting,drag_paths:if $drag==nil then [] else [$drag] end})
   end
   $window_choices=[];$window_labels={}
@@ -70,8 +77,10 @@ fn render($s)
   for $name in ["red","amber","green","teal","black","white"] push($swatches,{id:$name,label:upper(left($name,1))..slice($name,1),colour:$registry.inks[$name]}) end
   $width_name=filter(keys($registry.widths),fn($name)=$registry.widths[$name]==$s.ui.width)[0] ?? "medium"
   $size_name=filter(keys($registry.sizes),fn($name)=$registry.sizes[$name]==$s.ui.text_size)[0] ?? "medium"
-  $preview={phase:if $s.preview==nil then "none" else "ready" end,canvas:true,enabled:$has and $editable and not $s.busy,colour:"design.canvas",fit:"fit",zoom:$s.ui.zoom,pan:$s.ui.pan,crop:if $has then $s.document.crop else nil end,empty_text:if $s.busy then "Taking a screenshot…" else "Take a screenshot (Ctrl+N) or open an image (Ctrl+O)." end}
-  if $s.preview!=nil then $preview.path=$s.preview;$preview.width=$s.document.width;$preview.height=$s.document.height end
+  $preview={phase:if $s.preview==nil then "none" else "ready" end,canvas:true,enabled:$has and $editable and not $s.busy,colour:"design.canvas",fit:"fit",zoom:$s.ui.zoom,pan:$s.ui.pan,crop:if $has then $s.document.crop else nil end,empty_text:if $s.busy then $s.status else "Take a screenshot (Ctrl+N) or open an image (Ctrl+O)." end}
+  if $s.preview!=nil then
+    $preview.path=$s.preview;$preview.width=$s.document?.width ?? $s.video?.width;$preview.height=$s.document?.height ?? $s.video?.height
+  end
   if $has then
     $selected=filter($s.document.objects,fn($o)=$o.id==$s.ui.selected)[0]
     $preview.selection=if $selected==nil then nil else $selected.shape end
@@ -87,7 +96,7 @@ fn render($s)
       $preview.objects=map($s.document.objects,fn($o)=$o.shape)
     end
   end
-  $model={native_header:true,native_status:true,header_search_menu:"Help",native_menus:true,keyboard_events:true,theme_choice:$s.look,window_overrides:{},hide_window:$s.ui.mode!="window",hide_output:$s.ui.mode=="window" or len($s.outputs)<=1,hide_ink:not $has,hide_size:not $has or not contains(["text","number"],$s.ui.tool),hide_text:not $has or $s.ui.tool!="text",hide_file:not $has,
+  $model={native_header:true,native_status:true,header_search_menu:"Help",native_menus:true,keyboard_events:true,theme_choice:$s.look,window_overrides:{},hide_window:$s.ui.mode!="window",hide_output:$s.ui.mode=="window" or len($s.outputs)<=1,hide_ink:not $has,hide_size:not $has or not contains(["text","number"],$s.ui.tool),hide_text:not $has or $s.ui.tool!="text",hide_file:not ($has or $video),
     window_control:combo("window","Window",$window_choices,$window_labels,180,not $s.busy),
     output_control:combo("output","Output",concat(["pointer"],$s.outputs),{pointer:"Output under the pointer"},180,not $s.busy),
     inks_control:{id:"inks",kind:"swatches",label:"Colour",initial:$s.ui.colour,properties:{items:$swatches,read_only:not $editable}},
@@ -100,6 +109,10 @@ fn render($s)
   end
   $right=""
   if $has then $right=to_string($s.document.width).." × "..to_string($s.document.height).." · "..to_string(round($s.ui.zoom*100)).."% · "..if $s.document.dirty or $s.saved==nil then "Not saved" else "Saved" end end
+  if $video then
+    $v=$s.video
+    $right=basename($v.path).." · "..to_string(round($v.seconds*10)/10).." s · "..to_string(round($v.bytes/1024)/1024).." MiB"
+  end
   $path=if $s.saved!=nil then $s.saved.path else $s.source end
   $title=if $path==nil then "Screenshot" else basename($path).." — Screenshot" end
   $model=$frame.apply($model,{icon:"camera",title:$title,menus:$registry.menus($s),toolbar:$header,status:{left:$s.status,right:if $right=="" then [] else [$right] end,icon:nil},native_title:$title,toolbar_minimum:"content.minimum"})
