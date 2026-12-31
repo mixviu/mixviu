@@ -13,7 +13,10 @@ fn input(size: egui::Vec2, scale: f32, time: f64, events: Vec<Event>) -> RawInpu
         events,
         ..Default::default()
     };
-    raw.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().native_pixels_per_point = Some(scale);
+    raw.viewports
+        .get_mut(&egui::ViewportId::ROOT)
+        .unwrap()
+        .native_pixels_per_point = Some(scale);
     raw
 }
 
@@ -43,10 +46,17 @@ impl Host {
     fn widgets(&self, screen: Rect) -> Value {
         match self {
             Self::App(view) => view.widget_rectangles(&json!({})).unwrap(),
-            Self::Shell(scene) => Value::Array(scene.layout.placed.iter().map(|p| {
-                let (rect, clip) = p.scrolled(&scene.layout, &scene.scroll, screen);
-                json!({"id":p.key,"rect":rect_json(rect),"clip":rect_json(clip)})
-            }).collect()),
+            Self::Shell(scene) => Value::Array(
+                scene
+                    .layout
+                    .placed
+                    .iter()
+                    .map(|p| {
+                        let (rect, clip) = p.scrolled(&scene.layout, &scene.scroll, screen);
+                        json!({"id":p.key,"rect":rect_json(rect),"clip":rect_json(clip)})
+                    })
+                    .collect(),
+            ),
         }
     }
 }
@@ -57,17 +67,23 @@ pub(super) fn layout_in_both_renderers(source: &str, width: u32) -> Vec<BTreeMap
         Host::Shell(Box::new(SceneUi::new(content(source, None, false)))),
         Host::App(Box::new(SceneView::new(source).unwrap())),
     ];
-    hosts.iter_mut().map(|host| {
-        let ctx = Context::default();
-        if let Host::Shell(scene) = host {
-            scene.setup(&ctx);
-        }
-        for frame in 0..3 {
-            ctx.run_ui(input(egui::vec2(width as f32, 800.), 1., frame as f64, vec![]), |ui| host.show(ui))
+    hosts
+        .iter_mut()
+        .map(|host| {
+            let ctx = Context::default();
+            if let Host::Shell(scene) = host {
+                scene.setup(&ctx);
+            }
+            for frame in 0..3 {
+                ctx.run_ui(
+                    input(egui::vec2(width as f32, 800.), 1., frame as f64, vec![]),
+                    |ui| host.show(ui),
+                )
                 .drop_without_applying_deltas();
-        }
-        host.boxes().clone()
-    }).collect()
+            }
+            host.boxes().clone()
+        })
+        .collect()
 }
 
 #[derive(serde::Deserialize)]
@@ -92,9 +108,11 @@ impl Case {
         desktop.appearance.mode.clone_from(&self.mode);
         desktop.ui.text_scale = if self.large { 1.5 } else { 1. };
         desktop.ui.reduced_motion = self.reduced;
-        let look = Arc::new(crate::appearance::build(&crate::appearance::snapshot_of(desktop)).unwrap());
+        let mut look = crate::appearance::build(&crate::appearance::snapshot_of(desktop)).unwrap();
+        let mut ui = look.theme.ui().clone();
+        ui.reduced_motion = self.reduced;
+        look.theme = Arc::new((*look.theme).clone().with_ui(ui.clone()));
         if self.host == "app" {
-            let mut ui = look.theme.ui().clone();
             ui.text_scale *= f64::from(look.text_scale);
             viu::appearance::install_theme(ctx, &(*look.theme).clone().with_ui(ui)).unwrap();
             let view = if self.gold {
@@ -109,13 +127,19 @@ impl Case {
         let tree = scene::resolve(&doc).unwrap();
         let dialog = crate::mount::is_dialog(&tree);
         let window = crate::mount::mount_config(&tree).unwrap_or_default();
-        let frame = ((dialog || crate::mount::is_toast(&tree)) && window["chrome"].as_bool().unwrap_or(dialog))
-            .then(|| Frame { title: window["title"].as_str().unwrap_or_default().into() });
+        let frame = ((dialog || crate::mount::is_toast(&tree))
+            && window["chrome"].as_bool().unwrap_or(dialog))
+        .then(|| Frame {
+            title: window["title"].as_str().unwrap_or_default().into(),
+        });
         let content = Arc::new(Content {
             lists: crate::templates::validate_templates(&tree).unwrap(),
-            tree, revision: 1, frame, dialog,
+            tree,
+            revision: 1,
+            frame,
+            dialog,
         });
-        let mut scene = SceneUi::with_look(content, look);
+        let mut scene = SceneUi::with_look(content, Arc::new(look));
         scene.setup(ctx);
         Host::Shell(Box::new(scene))
     }
@@ -133,13 +157,27 @@ fn geometry(host: &Host, ctx: &Context, output: &egui::FullOutput) -> Value {
         if n.supports_action(Action::Focus) {
             focus.push(id.0);
         }
-        access.push(json!({"id":id.0,"role":format!("{:?}",n.role()),"name":n.label(),
-            "value":n.value(),"click":n.supports_action(Action::Click)}));
+        access.push(
+            json!({"id":id.0,"role":format!("{:?}",n.role()),"name":n.label(),
+            "value":n.value(),"click":n.supports_action(Action::Click)}),
+        );
         stack.extend(n.children().iter().rev().copied());
     }
-    let boxes: BTreeMap<_, _> = host.boxes().iter().map(|(k,r)| (k,rect_json(*r))).collect();
-    let clips: Vec<_> = output.shapes.iter().map(|s| rect_json(s.clip_rect)).collect();
-    let hits: Vec<_> = ctx.interactive_rects_last_pass().into_iter().map(rect_json).collect();
+    let boxes: BTreeMap<_, _> = host
+        .boxes()
+        .iter()
+        .map(|(k, r)| (k, rect_json(*r)))
+        .collect();
+    let clips: Vec<_> = output
+        .shapes
+        .iter()
+        .map(|s| rect_json(s.clip_rect))
+        .collect();
+    let hits: Vec<_> = ctx
+        .interactive_rects_last_pass()
+        .into_iter()
+        .map(rect_json)
+        .collect();
     json!({"boxes":boxes,"widgets":host.widgets(ctx.content_rect()),"hits":hits,"clips":clips,
         "access":access,"focus_order":focus,"focused":tree.focus.0})
 }
@@ -148,11 +186,21 @@ fn events(state: &str, pos: Pos2) -> Vec<Event> {
     match state {
         "rest" => vec![],
         "hover" => vec![Event::PointerMoved(pos)],
-        "press" => vec![Event::PointerMoved(pos), Event::PointerButton {
-            pos, button: egui::PointerButton::Primary, pressed:true, modifiers:Default::default(),
-        }],
+        "press" => vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Default::default(),
+            },
+        ],
         "focus" => vec![Event::Key {
-            key:egui::Key::Tab, physical_key:None, pressed:true, repeat:false, modifiers:Default::default(),
+            key: egui::Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
         }],
         "scroll" => wheel_at(pos, 120.),
         _ => panic!("unknown state {state}"),
@@ -163,17 +211,24 @@ fn draw(case: Case, dir: &Path, renderer: &mut WgpuTestRenderer) {
     println!("drawing {}", case.name);
     let ctx = Context::default();
     ctx.enable_accesskit();
+    toolkit::fonts::set_optional_directory(&ctx, std::env::var_os("SCENE_FONTS").unwrap().into());
     let mut host = case.mount(&ctx);
     let size = egui::vec2(case.width, case.height);
     let screen = Rect::from_min_size(Pos2::ZERO, size);
-    for (frame,time) in [0., 0.5, 1., 1.016, 1.096].into_iter().enumerate() {
+    for (frame, time) in [0., 0.5, 1., 1.016, 1.096].into_iter().enumerate() {
         let mut actions = vec![];
         if frame == 3 {
-            let target = ctx.interactive_rects_last_pass().into_iter()
+            let target = ctx
+                .interactive_rects_last_pass()
+                .into_iter()
                 .map(|r| r.intersect(screen))
                 .find(|r| r.is_positive() && r.area() < screen.area() * 0.5)
                 .unwrap_or(screen);
-            let pos = if case.state == "scroll" { screen.center() } else { target.center() };
+            let pos = if case.state == "scroll" {
+                screen.center()
+            } else {
+                target.center()
+            };
             actions = events(&case.state, pos);
         }
         let mut output = ctx.run_ui(input(size, case.scale, time, actions), |ui| host.show(ui));
@@ -184,10 +239,14 @@ fn draw(case: Case, dir: &Path, renderer: &mut WgpuTestRenderer) {
             4 if case.state != "rest" => &case.state,
             _ => continue,
         };
-        let base = dir.join(format!("{}-{suffix}",case.name));
-        let image = renderer.render(&ctx,&output).unwrap();
+        let base = dir.join(format!("{}-{suffix}", case.name));
+        let image = renderer.render(&ctx, &output).unwrap();
         image.save(base.with_extension("png")).unwrap();
-        fs::write(base.with_extension("json"),serde_json::to_vec_pretty(&geometry(&host,&ctx,&output)).unwrap()).unwrap();
+        fs::write(
+            base.with_extension("json"),
+            serde_json::to_vec_pretty(&geometry(&host, &ctx, &output)).unwrap(),
+        )
+        .unwrap();
     }
 }
 
@@ -195,18 +254,30 @@ fn draw(case: Case, dir: &Path, renderer: &mut WgpuTestRenderer) {
 #[ignore = "run with tools/scene-pixels.mix on software GL"]
 fn scene_pixels() {
     let dir = std::path::PathBuf::from(std::env::var_os("SCENE_PIXELS").unwrap());
-    let cases: Vec<Case> = serde_json::from_slice(&fs::read(dir.join("cases.json")).unwrap()).unwrap();
+    let cases: Vec<Case> =
+        serde_json::from_slice(&fs::read(dir.join("cases.json")).unwrap()).unwrap();
     use eframe::egui_wgpu::{RendererOptions, WgpuSetup, wgpu};
-    let WgpuSetup::CreateNew(mut setup) = egui_kittest::wgpu::default_wgpu_setup() else { unreachable!() };
+    let WgpuSetup::CreateNew(mut setup) = egui_kittest::wgpu::default_wgpu_setup() else {
+        unreachable!()
+    };
     setup.instance_descriptor.backends = wgpu::Backends::GL;
-    let state = egui_kittest::wgpu::create_render_state(WgpuSetup::CreateNew(setup), RendererOptions::PREDICTABLE);
+    let state = egui_kittest::wgpu::create_render_state(
+        WgpuSetup::CreateNew(setup),
+        RendererOptions::PREDICTABLE,
+    );
     let info = state.adapter.get_info();
     assert!(info.name.to_lowercase().contains("llvmpipe"), "{info:?}");
     println!("scene pixels: {info:?}");
     let mut renderer = WgpuTestRenderer::from_render_state(state);
+    let mut failed = Vec::new();
     for case in cases {
-        draw(case, &dir, &mut renderer);
+        let name = case.name.clone();
+        let render = || draw(case, &dir, &mut renderer);
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(render)).is_err() {
+            failed.push(name);
+        }
     }
+    assert!(failed.is_empty(), "failed to draw {failed:?}");
 }
 
 // Draw absolute differences from decoded RGBA, including transparent pixels.

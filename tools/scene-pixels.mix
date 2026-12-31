@@ -2,16 +2,24 @@
 -- Worker only. Run from the checkout root. See docs/scene-documents.md.
 $fixtures=require("scene-pixels/cases.mix")
 $o=getopt(args(),{filter:{arg:true}})
-if len($o.errors)>0 or not (deep_eq($o.rest,["prove"]) or len($o.rest)==2) then
-  eprint("usage: mix tools/scene-pixels.mix [--filter NAME] prove | COMMIT_A COMMIT_B")
+if len($o.errors)>0 or not (deep_eq($o.rest,["list"]) or deep_eq($o.rest,["prove"]) or len($o.rest)==2) then
+  eprint("usage: mix tools/scene-pixels.mix [--filter NAME] list | prove | COMMIT_A COMMIT_B")
   exit(64)
 end
 $prove=len($o.rest)==1
 $dir=trim(run_argv_must(["mktemp","-d","/tmp/scene-pixels.XXXXXXXX"]))
 print("Scene captures in "..$dir)
 $cases=$fixtures.cases($dir,$o.opts.filter ?? "")
+if $o.rest[0]=="list" then
+  for $case in $cases
+    print(join([$case.name,$case.state,$case.mode,to_string($case.scale)]," "))
+  end
+  exit(0)
+end
 $io={stdout:"inherit",stderr:"inherit",timeout:1800}
-$env={LIBGL_ALWAYS_SOFTWARE:"1",GALLIUM_DRIVER:"llvmpipe",LP_NUM_THREADS:"1",EGL_PLATFORM:"surfaceless",TZ:"UTC",XDG_CONFIG_HOME:$dir,XDG_DATA_HOME:$dir}
+$env={LIBGL_ALWAYS_SOFTWARE:"1",GALLIUM_DRIVER:"llvmpipe",LP_NUM_THREADS:"1",EGL_PLATFORM:"surfaceless",
+  SCENE_FONTS:realpath("share/fonts"),CARGO_TARGET_DIR:env("CARGO_TARGET_DIR",cwd().."/target"),
+  TZ:"UTC",XDG_CONFIG_HOME:$dir,XDG_DATA_HOME:$dir}
 fn run_test($root,$path,$test)
   $argv=["cargo","test","--locked","-p","viu","--lib","view::tests::pixels::"..$test,"--","--ignored","--exact","--nocapture"]
   $r=run_argv($argv,merge($io,{cwd:$root,env:merge($env,{SCENE_PIXELS:$path})}))
@@ -72,6 +80,9 @@ fn compare_frames($pairs,$tag)
   if len($jobs)>0 then
     write_file($path.."/pairs.json",json_encode($jobs))
     run_test(realpath("."),$path,"scene_difference_images")
+    for $job in $jobs
+      if not is_file($path.."/"..$job[2]..".json") then raise("MISSING",$job[2]) end
+    end
   end
   $results=[]
   for $key,$pair in $pairs
@@ -104,9 +115,12 @@ $changed=compare_frames($revisions,"revisions")
 if $prove and $changed>0 then raise("UNSTABLE","Same build differed") end
 compare_frames($hosts,"hosts")
 if $prove then
-  write_file($dir.."/pairs.json",json_encode([[$dir.."/A/"..$names[0]..".png","","delta"]]))
+  $first=$dir.."/A/"..$names[0]
+  write_file($dir.."/pairs.json",json_encode([[$first..".png","","delta"]]))
   run_test(realpath("."),$dir,"scene_difference_images")
-  $probe=json_parse(read_file($dir.."/delta.json"))
+  write_file($dir.."/probe.json",read_file($first..".json"))
+  if compare_frames({pixel:[$first,$dir.."/probe"]},"control")!=1 then raise("PROBE","Missed pixel") end
+  $probe=json_parse(read_file($dir.."/control/pixel.json"))
   if not deep_eq($probe,{max:1,count:1,bounds:[3,5,3,5]}) then raise("PROBE",json_encode($probe)) end
   print("One-pixel probe "..json_encode($probe))
 end

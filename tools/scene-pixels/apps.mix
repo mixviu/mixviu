@@ -16,7 +16,7 @@ fn file_model($name,$label,$error)
     end
   end
   $m=$chooser.ch_project(fn($op,$a)=nil,{request:{mode:"open",choices:[],accept_label:"Open",title:"Open"},
-    rows:$rows,expanded:{},selected:[],places:[],places_open:true,error:$error,location:"/home/user",
+    rows:$rows,expanded:{},selected:[],places:[],places_open:true,error:$error,location:"/home/user",name:"",
     folder:"/home/user",revision:1,sort:"name",ascending:true,form:{open:false,title:"",body:"",choices:[]}})
   $m.__viu_metrics={dialog_field_gap:6,item_spacing_x:8,item_spacing_y:8,control_row_height:28}
   if $name=="chooser" then return $m end
@@ -61,7 +61,10 @@ fn app_model($name,$label,$error)
     $work=require("../../apps/workshop/model.mix")
     $presentation=require("../../apps/workshop/presentation.mix")
     $chrome=require("../../apps/workshop/frame.mix")
-    $s=$work.initial();$s.filter=$label;$s.answer=$error;$s.busy=false
+    $mesh=require("../../apps/workshop/mesh.mix")
+    $s=$work.initial();$s.mesh=$mesh.initial("local","workshop",0)
+    $s.filter=$label;$s.answer=$error;$s.busy=false
+    if $error!="" then $s.status=$error;$s.connected=false end
     return $chrome.project($s,$presentation.project($s,1000))
   end
   $core=require(path_join($root,$name.."/core.mix"))
