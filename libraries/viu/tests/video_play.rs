@@ -736,7 +736,8 @@ fn hiding_and_showing_settle_whatever_the_helper_is_doing() {
     let mut view = SceneView::with_model(scene_source(), json!({"values": {"film": val}})).unwrap();
     view.set_videos(videos.clone());
     let secs = Duration::from_secs(3);
-    let said = |ev: &[viu::view::Event], action: &str| ev.iter().any(|e| e.body["action"] == action);
+    let said =
+        |ev: &[viu::view::Event], action: &str| ev.iter().any(|e| e.body["action"] == action);
     let viewport = ctx.viewport_id();
     let set_hidden = |hidden: bool| {
         ctx.data_mut(|d| toolkit::decorations::set_window_hidden(d, viewport, hidden));

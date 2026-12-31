@@ -2841,8 +2841,14 @@ mod line_tests {
             Ok(Some(Err(_)))
         ));
         let mut two = io::Cursor::new(b"ab\ncd".to_vec());
-        assert_eq!(read_bounded_line(&mut two, 3).unwrap(), Some(Ok(b"ab\n".to_vec())));
-        assert_eq!(read_bounded_line(&mut two, 3).unwrap(), Some(Ok(b"cd".to_vec())));
+        assert_eq!(
+            read_bounded_line(&mut two, 3).unwrap(),
+            Some(Ok(b"ab\n".to_vec()))
+        );
+        assert_eq!(
+            read_bounded_line(&mut two, 3).unwrap(),
+            Some(Ok(b"cd".to_vec()))
+        );
         assert_eq!(read_bounded_line(&mut two, 3).unwrap(), None);
     }
 }
