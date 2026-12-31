@@ -141,6 +141,23 @@ pub fn round(mut style: ResolvedStyle, roundness: Roundness) -> ResolvedStyle {
     style
 }
 
+/// Lists use compact rows at both compact and standard density. A table
+/// can select either set independently. Preserve continuous legacy values.
+pub fn collection(style: &ResolvedStyle, multiplier: f64) -> crate::collection::Metrics {
+    use crate::collection::Metrics;
+    let step = if multiplier > Density::Standard.multiplier() {
+        Density::Spacious
+    } else if multiplier < Density::Standard.multiplier() {
+        Density::Compact
+    } else {
+        Density::Standard
+    };
+    match step {
+        Density::Compact | Density::Standard => Metrics::compact(style),
+        Density::Spacious => Metrics::comfortable(style),
+    }
+}
+
 /// The density's new tokens alone: the reference's spacing table and the
 /// client-decorated header padding for `density`.
 pub fn spacing(mut style: ResolvedStyle, density: Density) -> ResolvedStyle {

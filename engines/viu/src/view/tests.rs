@@ -1662,7 +1662,7 @@ fn toast_content_has_exact_bottom_padding_and_square_close() {
         let original = include_str!("../../../../share/scenes/toast/scene.mix");
         let old_model = original.lines().find(|s| s.starts_with("model: ")).unwrap();
         let source = original.replace(old_model, &format!("model: {model}"));
-        let padding = design::collection::COMPACT.pad;
+        let padding = toolkit::Theme::embedded().style().collection_padding as f32;
         // The shared line boxes, gaps and collection insets.
         let height = 2 * padding as usize + 24 + 6 + 20 + 6 + 18 * lines + 6 + 24;
         let rt = runtime(&source, (360, height as u32));

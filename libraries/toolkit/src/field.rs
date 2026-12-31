@@ -575,19 +575,22 @@ impl TextField<'_> {
     }
 
     pub fn show(self, ui: &mut Ui) -> egui::text_edit::TextEditOutput {
-        use design::text_field as tokens;
-
         let chrome = Chrome::of(ui.ctx());
+        let style = &chrome.style;
         let field = Style::of(ui.ctx());
         let search = self.search && self.rows.is_none() && !self.password;
         let show_clear = search && self.interactive && !self.text.is_empty();
-        let clear_space = (tokens::CLEAR_INSET + tokens::SMALL_CONTROL_HEIGHT) as i8;
-        let mut padding = Margin::symmetric(tokens::PADDING_X, tokens::PADDING_Y);
+        let clear_height = style.field_clear_height as f32;
+        let clear_space = (style.field_clear_inset as f32 + clear_height) as i8;
+        let gap = style.field_icon_gap as i8;
+        let icon = style.field_search_icon as i8;
+        let inset = style.field_text_padding_x as i8;
+        let mut padding = Margin::symmetric(inset, style.field_text_padding_y as i8);
         if search {
-            padding.left += tokens::SEARCH_ICON + tokens::ICON_GAP;
+            padding.left = inset.saturating_add(icon).saturating_add(gap);
         }
         if show_clear {
-            padding.right = clear_space + tokens::ICON_GAP;
+            padding.right = clear_space.saturating_add(gap);
         }
         let mut edit = if let Some(rows) = self.rows {
             TextEdit::multiline(self.text).desired_rows(rows)
@@ -606,16 +609,16 @@ impl TextField<'_> {
             .body_font
             .unwrap_or_else(|| egui::TextStyle::Body.resolve(ui.style()));
         let rows = self.rows.unwrap_or(1);
-        let height = text_height(font.size, rows);
+        let height = scaled_height(style, font.size, rows);
         let scale = text_scale(font.size);
-        let line_height = tokens::BODY_LINE_HEIGHT * scale;
-        font.size = tokens::BODY_SIZE * scale;
+        let line_height = style.field_line_height as f32 * scale;
+        font.size = style.field_text_size as f32 * scale;
         let row_height = ui.fonts_mut(|fonts| fonts.row_height(&font));
         let old_spacing = ui.spacing().extra_text_line_spacing;
         let old_caret_width = ui.visuals().text_cursor.stroke.width;
         // A tall font can require negative spacing to keep the Craft line advance.
         ui.spacing_mut().extra_text_line_spacing = line_height - row_height;
-        ui.visuals_mut().text_cursor.stroke.width = tokens::CARET_WIDTH;
+        ui.visuals_mut().text_cursor.stroke.width = style.field_caret_width as f32;
         let mut output = edit
             .hint_text(
                 egui::RichText::new(&self.hint)
@@ -629,7 +632,7 @@ impl TextField<'_> {
             .frame(
                 egui::Frame::new()
                     .inner_margin(padding)
-                    .corner_radius(tokens::CONTROL_RADIUS)
+                    .corner_radius(style.field_text_radius)
                     .fill(chrome.palette.well()),
             )
             .min_size(vec2(0.0, height))
@@ -655,12 +658,12 @@ impl TextField<'_> {
         if focused || self.invalid || chrome.high_contrast {
             ui.painter().rect_stroke(
                 rect,
-                tokens::CONTROL_RADIUS,
+                style.field_text_radius,
                 Stroke::new(
                     if focused {
                         field.focus_width
                     } else {
-                        tokens::BORDER_WIDTH
+                        style.field_border_width as f32
                     },
                     border,
                 ),
@@ -670,25 +673,23 @@ impl TextField<'_> {
         if focused && self.invalid {
             ui.painter().rect_stroke(
                 rect.shrink(field.focus_width),
-                tokens::CONTROL_RADIUS.saturating_sub(field.focus_width as u8),
-                Stroke::new(tokens::BORDER_WIDTH, ui.visuals().error_fg_color),
+                style
+                    .field_text_radius
+                    .saturating_sub(field.focus_width as u8),
+                Stroke::new(style.field_border_width as f32, ui.visuals().error_fg_color),
                 StrokeKind::Inside,
             );
         }
         if search {
-            let side = f32::from(tokens::SEARCH_ICON);
-            let centre = pos2(
-                rect.left() + f32::from(tokens::PADDING_X) + side / 2.0,
-                rect.center().y,
-            );
+            let side = f32::from(icon);
+            let centre = pos2(rect.left() + f32::from(inset) + side / 2.0, rect.center().y);
             paint_icon(ui, Icon::Search, centre, side, palette.text_faint);
             if show_clear && !self.text.is_empty() {
                 let centre = pos2(
-                    rect.right() - f32::from(clear_space) + tokens::SMALL_CONTROL_HEIGHT / 2.0,
+                    rect.right() - f32::from(clear_space) + clear_height / 2.0,
                     rect.center().y,
                 );
-                let target =
-                    Rect::from_center_size(centre, egui::Vec2::splat(tokens::SMALL_CONTROL_HEIGHT));
+                let target = Rect::from_center_size(centre, egui::Vec2::splat(clear_height));
                 let label = self.clear_label.as_deref().unwrap_or("Clear search");
                 let clear = ui
                     .interact(target, response.id.with("clear"), Sense::click())
@@ -696,7 +697,13 @@ impl TextField<'_> {
                 clear.widget_info(|| {
                     WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label)
                 });
-                paint_icon(ui, Icon::X, centre, tokens::CLEAR_ICON, palette.text_faint);
+                paint_icon(
+                    ui,
+                    Icon::X,
+                    centre,
+                    style.field_clear_icon as f32,
+                    palette.text_faint,
+                );
                 if clear.clicked() {
                     self.text.clear();
                     response.request_focus();
@@ -716,13 +723,16 @@ fn text_scale(body_size: f32) -> f32 {
 /// Minimum outer height for the resolved body size and requested line count.
 /// Round up to whole points so the scene layout can round its cell edges
 /// without cutting into the scaled line advance or its padding.
-pub fn text_height(body_size: f32, rows: usize) -> f32 {
-    use design::text_field as tokens;
+pub fn text_height(ctx: &egui::Context, body_size: f32, rows: usize) -> f32 {
+    scaled_height(&Chrome::of(ctx).style, body_size, rows)
+}
 
-    let line_height = tokens::BODY_LINE_HEIGHT * text_scale(body_size);
-    (rows.max(1) as f32 * line_height + 2.0 * f32::from(tokens::PADDING_Y))
+fn scaled_height(style: &design::ResolvedStyle, body_size: f32, rows: usize) -> f32 {
+    let line_height = style.field_line_height as f32 * text_scale(body_size);
+    let padding = f32::from(style.field_text_padding_y as i8);
+    (rows.max(1) as f32 * line_height + 2.0 * padding)
         .ceil()
-        .max(tokens::height(rows))
+        .max(design::text_field::height(style, rows))
 }
 
 impl Widget for TextField<'_> {

@@ -71,7 +71,17 @@ the text steps unchanged: `text_caption` (11), `text_small` (12),
 
 Use `design.text_*` in scenes rather than the older `*_size` tokens
 (`small_size`, `body_size`, `title_size`, `heading_size`). A `text_*` step
-behaves like typing its number: the renderer applies font and text scale once,
-without scaling a separately specified box or line height. The older `*_size`
-tokens are pre-scaled in the resolved style and carry `__design_size`, which
-also scales a node's `height` and `line_height` in `engines/viu`.
+behaves like typing its number: the renderer and toolkit apply font and text
+scale once, without scaling a separately specified box or line height. The
+older `*_size` tokens are pre-scaled in the resolved style and carry
+`__design_size`, which also scales a node's `height` and `line_height` in
+`engines/viu`.
+
+### Widget and panel lengths
+
+Lists use the compact collection sizes (24 px rows) at compact and
+comfortable density. Spacious uses the roomy sizes (30 px rows). A table
+can select either set independently. Text can still grow a row to fit.
+The panel, notification, Notes pager and calendar lengths keep their
+fixed defaults at every density. The Notes header still follows the
+rounded menu row height.

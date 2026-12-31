@@ -681,12 +681,13 @@ pub(crate) fn paint(
                         });
                     }
                     let panel = port_text(&node, "button_style") == "panel";
+                    let sizes = toolkit::chrome::Chrome::of(ui.ctx()).style;
                     let rect = if panel {
                         let travel = toolkit::scene_motion::scalar(
                             ui.ctx(),
                             id.with("press"),
                             if interaction == InteractionState::Pressed {
-                                button_tokens::PANEL_PRESS_TRAVEL
+                                sizes.panel_button_travel
                             } else {
                                 0.0
                             },
@@ -702,14 +703,14 @@ pub(crate) fn paint(
                     key.focus_visible = enabled && !panel && response.has_focus();
                     let theme = scene.theme();
                     let cell = theme.design().tables().button.cell(key);
-                    let geometry = button_tokens::ButtonGeometry::for_size(key.size);
+                    let geometry = button_tokens::ButtonGeometry::for_size(&sizes, key.size);
                     let icon = toolkit::Icon::from_name(port_text(&node, "icon"));
                     let label = super::button_label(&node, icon);
                     let icon_only = icon.is_some() && label.is_empty();
-                    let size = styles.button_size(panel);
+                    let size = styles.button_size(panel, &sizes);
                     let icon = icon.map(|icon| {
                         let side = if panel {
-                            button_tokens::PANEL_ICON_SIZE
+                            sizes.panel_button_icon as f32
                         } else if icon_only {
                             geometry.glyph
                         } else {
@@ -722,17 +723,19 @@ pub(crate) fn paint(
                             label,
                             size,
                             icon.map(|(_, side)| side),
+                            sizes.button_icon_gap as f32,
                             rect.width(),
                         )
                     });
                     ui.set_clip_rect(clip.intersect(ui.clip_rect()));
                     toolkit::button::Face::for_scene(
+                        &sizes,
                         cell,
                         key.variant,
                         panel,
                         icon_only,
                         rect.height(),
-                        button_tokens::ICON_GAP,
+                        sizes.button_icon_gap as f32,
                     )
                     .paint(ui, rect, label, icon);
                     if response.clicked() {

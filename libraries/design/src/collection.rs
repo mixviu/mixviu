@@ -16,34 +16,39 @@ pub struct Metrics {
     pub sort_gap: f32,
 }
 
-pub const COMPACT: Metrics = Metrics {
-    row: 24.0,
-    pad: 10.0,
-    icon: 16.0,
-    gap: 4.0,
-    body: 12.0,
-    caption: 10.5,
-    header: 11.5,
-    sort_icon: 12.0,
-    sort_gap: 6.0,
-};
+impl Metrics {
+    pub fn compact(style: &crate::ResolvedStyle) -> Self {
+        Self {
+            row: style.collection_row as f32,
+            pad: style.collection_padding as f32,
+            icon: style.collection_icon as f32,
+            gap: style.collection_gap as f32,
+            body: style.collection_text as f32,
+            caption: style.collection_caption as f32,
+            header: style.collection_header as f32,
+            sort_icon: style.collection_sort_icon as f32,
+            sort_gap: style.collection_sort_gap as f32,
+        }
+    }
 
-pub const COMFORTABLE: Metrics = Metrics {
-    row: 30.0,
-    pad: 12.0,
-    icon: 18.0,
-    gap: 6.0,
-    body: 13.0,
-    caption: 11.5,
-    header: 12.5,
-    sort_icon: 14.0,
-    sort_gap: 8.0,
-};
+    pub fn comfortable(style: &crate::ResolvedStyle) -> Self {
+        Self {
+            row: style.collection_roomy_row as f32,
+            pad: style.collection_roomy_padding as f32,
+            icon: style.collection_roomy_icon as f32,
+            gap: style.collection_roomy_gap as f32,
+            body: style.collection_roomy_text as f32,
+            caption: style.collection_roomy_caption as f32,
+            header: style.collection_roomy_header as f32,
+            sort_icon: style.collection_roomy_sort_icon as f32,
+            sort_gap: style.collection_roomy_sort_gap as f32,
+        }
+    }
+}
 
 /// A row's hover and selection fill: a rounded shape inset from both ends of
 /// the row, so it never touches the pane's edge. `pad` is measured from the
 /// row's own edge and must stay clear of the inset.
-pub const ROW_RADIUS: f32 = 6.0;
 pub const ROW_INSET: f32 = 4.0;
 
 /// What a sidebar list adds to `pad` and to `gap`: its icons sit well inside

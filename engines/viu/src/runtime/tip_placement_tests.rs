@@ -160,7 +160,7 @@ fn panel_tips_use_full_output_logical_geometry_at_fractional_scales() {
             assert!(presentation.visible);
             let (top, _, _, left) = presentation.margin.unwrap();
             let (width, height) = presentation.size.unwrap();
-            let margin = crate::tooltip::MARGIN;
+            let margin = 12.0;
             assert_eq!(left as f32 + margin, 100.0);
             assert!(width as f32 - 2.0 * margin < 1536.0 * design::tooltip::WIDTH_SHARE);
             let card_top = top as f32 + margin;

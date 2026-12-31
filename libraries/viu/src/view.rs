@@ -3845,7 +3845,7 @@ mod scene_button_tests {
         output.textures_delta.clear();
         assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
             Shape::Rect(rect) if rect.fill == expected_fill
-                && rect.rect.width() == design::family::button::PANEL_PADDING_X
+                && rect.rect.width() == theme.style().panel_button_padding_x as f32
                 && rect.corner_radius == egui::CornerRadius::same(cell.radius.round() as u8)
         )));
         assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,

@@ -91,12 +91,12 @@ impl TextStyle {
 }
 
 impl TextStyles {
-    pub(super) fn button_size(self, panel: bool) -> f32 {
+    pub(super) fn button_size(self, panel: bool, style: &design::ResolvedStyle) -> f32 {
         // The UI scale already includes both text and interface size.
         if panel {
             self.ui.size
         } else {
-            self.ui.size(Some(button_tokens::LABEL_SIZE))
+            self.ui.size(Some(style.button_label_size as f32))
         }
     }
 
@@ -125,9 +125,10 @@ impl Measurer<'_> {
         label: &str,
         size: f32,
         icon: Option<f32>,
+        gap: f32,
         width: f32,
     ) -> std::sync::Arc<egui::Galley> {
-        let room = width - icon.map_or(0.0, |side| side + button_tokens::ICON_GAP);
+        let room = width - icon.map_or(0.0, |side| side + gap);
         let font = super::paint::font(size, false, false);
         self.0.fonts_mut(|fonts| {
             fonts.layout(
@@ -902,7 +903,9 @@ impl<'a> Builder<'a> {
                     .ok()?
             }
             "button" => {
+                let sizes = toolkit::chrome::Chrome::of(self.measure.0).style;
                 let geometry = button_tokens::ButtonGeometry::for_size(
+                    &sizes,
                     super::button_key(node, design::InteractionState::Resting).size,
                 );
                 let icon = toolkit::Icon::from_name(port_text(node, "icon"));
@@ -928,7 +931,7 @@ impl<'a> Builder<'a> {
                 let leaf = Leaf::Button {
                     icon: icon.map(|_| {
                         number(node, "icon_size").unwrap_or(if panel {
-                            button_tokens::PANEL_ICON_SIZE
+                            sizes.panel_button_icon as f32
                         } else if label.is_empty() {
                             geometry.glyph
                         } else {
@@ -1217,10 +1220,11 @@ fn leaf_size(
             panel,
             height,
         } => {
+            let sizes = toolkit::chrome::Chrome::of(measure.0).style;
             if *panel && label.is_empty() {
                 Size {
-                    width: button_tokens::PANEL_PADDING_X,
-                    height: line(false, styles.ui.size) + button_tokens::PANEL_PADDING_Y,
+                    width: sizes.panel_button_padding_x as f32,
+                    height: line(false, styles.ui.size) + sizes.panel_button_padding_y as f32,
                 }
             } else if let Some(icon) = icon.filter(|_| label.is_empty()) {
                 let side = geometry.height.max(icon);
@@ -1229,17 +1233,18 @@ fn leaf_size(
                     height: side,
                 }
             } else {
-                let size = styles.button_size(*panel);
+                let size = styles.button_size(*panel, &sizes);
                 let width = known.width.unwrap_or(f32::INFINITY);
-                let text = measure.button(label, size, *icon, width).size();
-                let icon_room = icon.map_or(0.0, |side| side + button_tokens::ICON_GAP);
+                let gap = sizes.button_icon_gap as f32;
+                let text = measure.button(label, size, *icon, gap, width).size();
+                let icon_room = icon.map_or(0.0, |side| side + gap);
                 let (padding, natural) = if *panel {
                     (
-                        button_tokens::PANEL_PADDING_X,
-                        line(false, size) + button_tokens::PANEL_PADDING_Y,
+                        sizes.panel_button_padding_x as f32,
+                        line(false, size) + sizes.panel_button_padding_y as f32,
                     )
                 } else {
-                    (2.0 * geometry.padding(), geometry.height)
+                    (2.0 * geometry.padding(&sizes), geometry.height)
                 };
                 Size {
                     width: (text.x + icon_room + padding).ceil(),
@@ -1251,7 +1256,7 @@ fn leaf_size(
             width: 160.0,
             height: rows.map_or_else(
                 || line(false, styles.ui.size) + 8.0,
-                |rows| toolkit::field::text_height(styles.ui.size, rows),
+                |rows| toolkit::field::text_height(measure.0, styles.ui.size, rows),
             ),
         },
         Leaf::Toggle { label } => {
