@@ -167,6 +167,8 @@ impl<R: Read + Seek> Reader<R> {
             track_numbers: Vec::new(),
         };
         let mut targets = Vec::new();
+        // The file's one Info and one Tracks, once read.
+        let mut read = Vec::new();
         while this.next < end {
             this.source.seek(SeekFrom::Start(this.next))?;
             let h = this.segment_child()?;
@@ -199,29 +201,32 @@ impl<R: Read + Seek> Reader<R> {
                 }
             }
             this.metadata_element(&h)?;
+            if matches!(h.id, 0x1549a966 | 0x1654ae6b) {
+                read.push(h.id);
+            }
             this.next = h.end;
         }
+        // A SeekHead is a hint: an entry that names nothing usable is left out,
+        // and one can't put a second Info or Tracks beside those already read.
         for (id, offset) in targets {
             let pos = this
                 .segment
                 .checked_add(offset)
                 .ok_or(Error::SizeOverflow)?;
-            if pos < this.next {
+            if pos < this.next || read.contains(&id) {
                 continue;
             }
             this.source.seek(SeekFrom::Start(pos))?;
             let h = match header(&mut this.source, end) {
-                Err(Error::Truncated)
-                    if partial && (this.unknown_segment_end || pos < this.segment_end) =>
-                {
-                    continue;
-                }
-                result => result?,
+                Err(Error::Io(error)) => return Err(Error::Io(error)),
+                Err(_) => continue,
+                Ok(h) if h.id != id => continue,
+                Ok(h) => h,
             };
-            if h.id != id {
-                return Err(Error::Invalid("SeekHead target"));
-            }
             this.metadata_element(&h)?;
+            if id != CUES {
+                read.push(id);
+            }
         }
         this.track_numbers = this.metadata()?.tracks.iter().map(|t| t.number).collect();
         this.next = this.first;
