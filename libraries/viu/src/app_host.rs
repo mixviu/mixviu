@@ -1784,7 +1784,7 @@ impl Host {
                 break;
             }
             match self.bus.notices.try_recv() {
-                Ok(n) => {
+                Some(n) => {
                     self.facilities.notice(&n);
                     if self.drive.is_some() && n.command == "bus.connected" {
                         toolkit::drive::set_service(ctx, Some(&self.service));
@@ -1805,8 +1805,13 @@ impl Host {
                         .runtime
                         .notify_delivery(command, args, n.headers, n.generation);
                 }
-                Err(_) => break,
+                None => break,
             }
+        }
+        // The rest in the next frame. Without capacity the worker wakes us
+        // when it has finished something.
+        if self.runtime.has_capacity() && !self.bus.notices.is_empty() {
+            ctx.request_repaint();
         }
         if let Some(projected) = self
             .output

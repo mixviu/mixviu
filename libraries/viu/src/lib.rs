@@ -55,6 +55,7 @@ mod native_events;
 pub mod native_menu;
 mod native_primitives;
 mod native_registration;
+pub mod notice_queue;
 mod native_theme;
 pub mod navigation_list;
 pub mod raster;
