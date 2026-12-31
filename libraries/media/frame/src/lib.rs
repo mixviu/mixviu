@@ -145,7 +145,7 @@ impl Bgra {
                 });
             let own = bands.next();
             let others: Vec<_> = bands.map(|band| scope.spawn(band)).collect();
-            let own = own.map_or(Ok(()), |band| band());
+            let own = own.map_or(Ok(()), |mut band| band());
             others.into_iter().fold(own, |result, band| {
                 let band = band
                     .join()
@@ -422,7 +422,15 @@ mod tests {
             })
             .collect();
         let source = Bgra::new(61, 47, noise).unwrap();
-        for (w, h) in [(30, 23), (31, 24), (122, 94), (61, 5), (7, 47), (90, 11), (1, 1)] {
+        for (w, h) in [
+            (30, 23),
+            (31, 24),
+            (122, 94),
+            (61, 5),
+            (7, 47),
+            (90, 11),
+            (1, 1),
+        ] {
             let plain = resample_plainly(&source, w, h);
             assert_eq!(source.resample(w, h).unwrap(), plain, "{w}x{h}");
             for threads in [0, 1, 2, 3, 5, 200] {
