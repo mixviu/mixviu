@@ -53,6 +53,9 @@
 
 - Shell command lines ignore an unquoted, unescaped `#` comment at the start of a word.
 
+- An apostrophe inside double quotes no longer hides the pipe behind it:
+  `echo "it's" | wc -c` printed `it's | wc -c`.
+
 - A shell command line in `mix -c` goes on after a line that ends in `|`, `&&` or
   `||`, as in any shell. It was refused with "empty command segment" or "empty
   command in list".

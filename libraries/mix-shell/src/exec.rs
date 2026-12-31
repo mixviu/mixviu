@@ -1210,7 +1210,7 @@ fn split_on_pipes(s: &str) -> Vec<&str> {
         }
         match ch {
             '\\' => escape = true,
-            '\'' => in_single = true,
+            '\'' if !in_double => in_single = true,
             '"' => in_double = !in_double,
             // A `|` inside an open `$( ... )` belongs to the inner command, so
             // consume the whole span quote-awarely (see `cmdsubst_span_end`).
@@ -3755,18 +3755,39 @@ mod redirect_tests {
         use Connector::{Always, And, Or};
         for (line, expected) in [
             ("a |\nb", vec![(Always, "a |\nb")]),
-            ("a | \n\n\t\nb\nc", vec![(Always, "a | \n\n\t\nb"), (Always, "c")]),
-            ("a |\nb |\nc && d", vec![(Always, "a |\nb |\nc"), (And, "d")]),
+            (
+                "a | \n\n\t\nb\nc",
+                vec![(Always, "a | \n\n\t\nb"), (Always, "c")],
+            ),
+            (
+                "a |\nb |\nc && d",
+                vec![(Always, "a |\nb |\nc"), (And, "d")],
+            ),
             ("a ||\nb |\nc", vec![(Always, "a"), (Or, "b |\nc")]),
             // Only an open `|` right before the line end carries it.
             ("a | b\nc", vec![(Always, "a | b"), (Always, "c")]),
             ("a \\|\nb", vec![(Always, "a \\|"), (Always, "b")]),
             ("a '|'\nb", vec![(Always, "a '|'"), (Always, "b")]),
             ("a \"|\"\nb", vec![(Always, "a \"|\""), (Always, "b")]),
-            ("a $(b |\nc)\nd", vec![(Always, "a $(b |\nc)"), (Always, "d")]),
+            (
+                "a $(b |\nc)\nd",
+                vec![(Always, "a $(b |\nc)"), (Always, "d")],
+            ),
             ("a | ;\nb", vec![(Always, "a |"), (Always, "b")]),
         ] {
             assert_eq!(split_command_list(line), Ok(expected), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn an_apostrophe_in_double_quotes_does_not_hide_a_pipe() {
+        for (line, expected) in [
+            (r#"a "it's" | b"#, vec![r#"a "it's" "#, " b"]),
+            (r#"a "it's | b" | c"#, vec![r#"a "it's | b" "#, " c"]),
+            (r#"a '"' | b"#, vec![r#"a '"' "#, " b"]),
+            (r#"a 'x | "y' | b"#, vec![r#"a 'x | "y' "#, " b"]),
+        ] {
+            assert_eq!(split_on_pipes(line), expected, "{line:?}");
         }
     }
 
