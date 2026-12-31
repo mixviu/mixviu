@@ -1042,7 +1042,7 @@ fn focus_ring_shown(
     active && focused && !(is_selected && lone())
 }
 
-fn selected(value: &Value, row: &Value) -> bool {
+pub(crate) fn selected(value: &Value, row: &Value) -> bool {
     value
         .get("selected_keys")
         .map_or(row["selected"] == true, |keys| {
@@ -1711,14 +1711,45 @@ fn draw_gold(
     value: &Value,
     events: &mut Vec<Intent>,
 ) -> egui::Response {
+    gold_rows(ui, widget, value, events, None)
+}
+
+pub(crate) fn gold_rows(
+    ui: &mut Ui,
+    widget: &Widget,
+    value: &Value,
+    events: &mut Vec<Intent>,
+    capture: Option<&crate::widget_rects::TableRows>,
+) -> egui::Response {
     use toolkit::datatable::{
         Align, Cell, Column, DataTable, Everything, Order, Pick, RowStyle, Rows, SelectionMode,
         TableEvent, TableState, Total, Width,
     };
     struct Model<'a> {
         rows: &'a [Value],
+        capture: Option<&'a crate::widget_rects::TableRows>,
+        state: &'a TableState,
     }
     impl Rows for Model<'_> {
+        fn custom(&self, ui: &mut Ui, row: usize, column: &str) -> bool {
+            if let Some(capture) = self.capture {
+                // Gold has no implicit expander. Only a branch marker that
+                // paint_cell actually draws can be a disclosure.
+                let data = &self.rows[row];
+                let markers = (data["branch"] == true)
+                    .then(|| COLUMN_KEYS.iter().position(|key| *key == column))
+                    .flatten()
+                    .and_then(|i| data["markers"][i].as_array());
+                capture.cell(
+                    row,
+                    ui.max_rect(),
+                    ui.clip_rect(),
+                    self.state.is_selected(text(data, "key")),
+                    markers.map(Vec::as_slice).unwrap_or_default(),
+                );
+            }
+            false
+        }
         fn len(&self) -> usize {
             self.rows.len()
         }
@@ -1819,6 +1850,8 @@ fn draw_gold(
     };
     let rows = Model {
         rows: table_rows(value),
+        capture,
+        state: &state,
     };
     let strings = toolkit::Strings::new(&catalogue);
     ui.scope(|ui| {

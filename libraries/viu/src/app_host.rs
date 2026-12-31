@@ -220,6 +220,19 @@ fn fullscreen_is_requested_once_after_context_creation() {
     }
 }
 impl Host {
+    fn answer_widget_requests(&mut self) {
+        for request in self.widget_requests.drain(..) {
+            match self.view.widget_rectangles(&request.args) {
+                Ok(body) => crate::widget_rects::reply(&self.bus, request, body),
+                Err(message) => {
+                    let _ = request
+                        .reply
+                        .send((10, json!({"error_code":"ARGUMENT","message":message})));
+                }
+            }
+        }
+    }
+
     fn publication_result(&mut self, generation: u64, revision: u64, result: Result<(), String>) {
         #[cfg(feature = "test-support")]
         if let Some(audit) = &mut self.publication_audit {
@@ -2264,7 +2277,10 @@ impl Host {
             if list_focused {
                 self.native_shortcuts(ui.ctx(), true);
             }
-            if !self.widget_requests.is_empty() {
+            let parts = self.widget_requests.iter().any(|r| r.args["parts"] == true);
+            if parts {
+                self.view.request_widget_parts();
+            } else if !self.widget_requests.is_empty() {
                 self.view.request_widget_rectangles();
             }
             if !self.layout_queries.is_empty() {
@@ -2323,15 +2339,8 @@ impl Host {
                 );
                 ui.ctx().request_repaint();
             }
-            for request in self.widget_requests.drain(..) {
-                match self.view.widget_rectangles(&request.args) {
-                    Ok(body) => crate::widget_rects::reply(&self.bus, request, body),
-                    Err(message) => {
-                        let _ = request
-                            .reply
-                            .send((10, json!({"error_code":"ARGUMENT","message":message})));
-                    }
-                }
+            if !parts {
+                self.answer_widget_requests();
             }
             self.measurements.view(started.elapsed().as_micros() as u64);
             if let Some(at) = self.input_at.take() {
@@ -2416,6 +2425,9 @@ impl Host {
             if self.framed {
                 let reserved = self.view.allocated_region("gold-captions");
                 self.window_frame.finish_captions(ui, reserved);
+                if parts {
+                    self.view.caption_parts(ui, &self.window_frame.geometry);
+                }
                 self.window_frame.edges(ui);
                 self.view
                     .geometry
@@ -2431,6 +2443,9 @@ impl Host {
                     self.facilities.finish(ui.ctx());
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                 }
+            }
+            if parts {
+                self.answer_widget_requests();
             }
             self.dispatching_ui = false;
             if self.error != error_shown {

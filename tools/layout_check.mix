@@ -1,0 +1,40 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- mix tools/layout_check.mix APP [--json]
+$rules=require("ci/layout_rules.mix")
+$bus=require("ci/layout_bus.mix")
+$cli=args()
+if len($cli)<1 or len($cli)>2 or trim($cli[0])=="" or starts_with($cli[0],"-") or (len($cli)==2 and $cli[1]!="--json") then
+  eprint("usage: mix tools/layout_check.mix APP [--json]")
+  exit(2)
+end
+$app=$cli[0]
+fn layout_read($service,$command,$body)
+  $answer=$bus.query($service,$command,$body)
+  if $answer.code!=0 then raise("BUS",$command.." failed ("..to_string($answer.code)..") "..to_string($answer.body)) end
+  return $answer.body
+end
+try
+  $widgets=layout_read($app,$app..".widgets",{parts:true,visible_only:true})
+  if type($widgets)!="list" then raise("WIDGETS","Expected a widget array") end
+  $sizes=layout_read("settingsd","settings.get",{binding:$bus.binding(),view:"sizes",keys:$rules.size_keys()})
+  if type($sizes.sizes)!="map" or $sizes.stale==true then raise("SIZES","No current resolved sizes") end
+  $exceptions=json_parse(read_file(path_join(dirname(realpath(script_path())),"layout_exceptions.json")))
+  $report=$rules.report($widgets,$sizes,$exceptions)
+  $found=$report.findings
+  $partial=filter($widgets,fn($w)=$w.truncated==true)
+  if len($partial)>0 then
+    eprint(fmt("Truncated parts for %d controls including %s",len($partial),$partial[0].id))
+  end
+  if $report.truncated then eprint("Findings truncated to the worst 256") end
+  if $cli[1]=="--json" then print(json_encode($found))
+  else
+    for $f in $found
+      print(fmt("%s  %s %.2f  %s %.2f  difference %.2f px",$f.rule,$f.a,$f.first,$f.b,$f.second,$f.difference))
+    end
+  end
+  if len($found)>0 then exit(1) end
+  if len($partial)>0 then exit(2) end
+catch $message
+  eprint($message)
+  exit(2)
+end
