@@ -288,15 +288,14 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
     }
 
     pub fn step(&mut self, now: u64, frames: i32) -> Result<()> {
-        if self.fault
-            || !matches!(self.phase, Phase::Ready | Phase::Paused | Phase::Ended)
-            || frames == 0
-            || u64::from(frames.unsigned_abs()) > MAX_PICTURES
-        {
-            return self.error(
-                now,
-                "step requires a paused picture and a valid count".into(),
-            );
+        if frames == 0 || u64::from(frames.unsigned_abs()) > MAX_PICTURES {
+            return self.error(now, "step requires a valid count".into());
+        }
+        // The caller sees a phase late, so a step can arrive during a seek or
+        // while playing (a held key does that). It is dropped, not an error:
+        // an error ends the player on the other side.
+        if self.fault || !matches!(self.phase, Phase::Ready | Phase::Paused | Phase::Ended) {
+            return Ok(());
         }
         if frames > 0 {
             self.forward = frames as u32;
