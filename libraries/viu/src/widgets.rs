@@ -1780,7 +1780,7 @@ impl Widgets {
             // Keep the direction too. The cursor is the second endpoint.
             self.focus_selection = egui::TextEdit::load_state(ctx, *edit)
                 .and_then(|s| s.cursor.char_range())
-                .map(|range| [range.secondary.index, range.primary.index]);
+                .map(|range| [range.secondary.index.0, range.primary.index.0]);
             return true;
         }
         false
