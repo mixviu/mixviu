@@ -50,7 +50,10 @@ fn revision_preparation_is_atomic_and_idle_frames_do_no_work() {
     draw(&mut view);
     assert_eq!(PASSES.get(), mounted + 3);
     let good = view.measurement_nodes.as_ref().unwrap().1.clone();
-    assert!(view.apply_model_patch(&set("pad", "design.missing")).is_err());
+    assert!(
+        view.apply_model_patch(&set("pad", "design.missing"))
+            .is_err()
+    );
     assert_eq!(view.revision, 2);
     assert_eq!(view.model()["pad"], 5);
     for _ in 0..60 {

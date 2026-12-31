@@ -421,6 +421,7 @@ pub struct SceneUi {
     motion: toolkit::scene_motion::SceneMotion,
     content: Arc<Content>,
     authored: Arc<Content>,
+    lengths: Option<viu::lengths::Lengths>,
     look: Option<Arc<Look>>,
     fallback_theme: Option<Arc<Theme>>,
     /// Local text of the fields being edited, by instance key, until the
@@ -481,6 +482,7 @@ impl SceneUi {
             images: Default::default(),
             content: authored.clone(),
             authored,
+            lengths: None,
             look: None,
             fallback_theme,
             edits: BTreeMap::new(),
@@ -540,32 +542,35 @@ impl SceneUi {
         let images = |tree: &ResolvedScene, lists: &crate::templates::PreparedLists| {
             crate::images::prepare(tree, lists, toolkit::icons::stroke_width(&theme))
         };
-        let previous = self
-            .look
-            .as_ref()
-            .map_or_else(|| self.theme().style(), |look| look.length_style);
         let lengths = viu::lengths::Lengths::new(&style);
-        if next.is_some()
-            || scale != self.text_scale()
-            || (style != previous && lengths != viu::lengths::Lengths::new(&previous))
-        {
-            let mut draft = (**authored).clone();
-            let result = viu::preparation::prepare(
-                &mut draft.tree,
-                &mut draft.lists,
+        if next.is_some() || scale != self.text_scale() || self.lengths.as_ref() != Some(&lengths) {
+            let mut tree = authored.tree.clone();
+            let prepared = match viu::preparation::prepare(
+                &mut tree,
+                viu::preparation::Rows::Checked(&authored.lists),
                 &lengths,
                 viu::preparation::TextScale::Panel(scale),
                 images,
-            );
-            let Ok(prepared) = result else {
-                tracing::error!(error = ?result.err(), "scene length validation failed");
-                return;
+            ) {
+                Ok(prepared) => prepared,
+                Err(error) => {
+                    tracing::error!(?error, "scene length validation failed");
+                    return;
+                }
+            };
+            let draft = Content {
+                tree,
+                lists: prepared.lists,
+                revision: authored.revision,
+                frame: authored.frame.clone(),
+                dialog: authored.dialog,
             };
             #[cfg(test)]
             {
                 self.resolutions += 1;
             }
-            self.images = prepared;
+            self.images = prepared.images;
+            self.lengths = Some(lengths);
             if let Some(next) = next {
                 self.forget_overridden(&next);
                 if self.content.dialog != next.dialog {

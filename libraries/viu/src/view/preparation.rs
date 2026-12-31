@@ -2,7 +2,8 @@
 //! App inputs and caches for the shared preparation pass.
 use super::*;
 use crate::lengths::Lengths;
-use crate::preparation::{TextScale, prepare};
+use crate::preparation::{Rows, TextScale, prepare};
+use std::borrow::Cow;
 use std::sync::Arc;
 
 type Icons = BTreeMap<String, BTreeMap<u32, crate::icons::PreparedIcon>>;
@@ -34,7 +35,9 @@ fn icons<'a>(
     for node in nodes.chain(rows) {
         let src = text(node, "src");
         if node.family == "image"
-            && let Some(icon) = src.strip_prefix("icon:").and_then(crate::icons::Icon::from_name)
+            && let Some(icon) = src
+                .strip_prefix("icon:")
+                .and_then(crate::icons::Icon::from_name)
         {
             let width = image_extent(node).x;
             icons
@@ -53,19 +56,22 @@ impl Drawing {
         families: Option<&BTreeSet<String>>,
         appearance: &Appearance,
     ) -> Result<(PreparedLists, Self), String> {
-        let lists = crate::templates::prepare_lists(tree)
-            .map_err(|error| crate::templates::template_error(tree, error).to_string())?;
-        let drawing = Self::resolve(tree, &lists, &appearance.lengths, appearance.inputs)?;
+        let (lists, drawing) = Self::resolve(
+            tree,
+            Rows::Instantiate(tree),
+            &appearance.lengths,
+            appearance.inputs,
+        )?;
         validate_controls(tree, &drawing.nodes, families)?;
-        Ok((lists, drawing))
+        Ok((lists.into_owned(), drawing))
     }
 
-    fn resolve(
+    fn resolve<'a>(
         tree: &ResolvedScene,
-        lists: &PreparedLists,
+        rows: Rows<'a>,
         lengths: &Lengths,
         inputs: Option<Inputs>,
-    ) -> Result<Self, String> {
+    ) -> Result<(Cow<'a, PreparedLists>, Self), String> {
         // Keep the model (up to 8 MiB) and binding sources in the authored tree.
         let mut draft = ResolvedScene {
             name: tree.name.clone(),
@@ -78,16 +84,17 @@ impl Drawing {
             model: Value::Null,
             bindings: Default::default(),
         };
-        let mut lists = lists.clone();
-        let icons = prepare(&mut draft, &mut lists, lengths, TextScale::App, |tree, lists| {
-            inputs.map_or_else(Icons::new, |i| icons(tree.nodes.values(), lists, i.icons))
-        })
-        .map_err(|error| error.message)?;
-        Ok(Self {
+        let request = |scene: &ResolvedScene, lists: &PreparedLists| {
+            inputs.map_or_else(Icons::new, |i| icons(scene.nodes.values(), lists, i.icons))
+        };
+        let prepared = prepare(&mut draft, rows, lengths, TextScale::App, request)
+            .map_err(|error| crate::templates::template_error(tree, error).to_string())?;
+        let drawing = Self {
             nodes: draft.nodes.into_iter().collect(),
-            lists,
-            icons,
-        })
+            lists: prepared.lists,
+            icons: prepared.images,
+        };
+        Ok((prepared.authored, drawing))
     }
 }
 
@@ -154,7 +161,8 @@ impl SceneView {
             || lengths != self.appearance.lengths
             || previous.is_some_and(|p| p.scale != inputs.scale || p.density != inputs.density)
         {
-            let drawing = Drawing::resolve(&self.tree, &self.lists, &lengths, Some(inputs))?;
+            let rows = Rows::Checked(&self.lists);
+            let (_, drawing) = Drawing::resolve(&self.tree, rows, &lengths, Some(inputs))?;
             self.publish_drawing(drawing);
         } else if previous.is_none_or(|p| p.icons != inputs.icons) {
             self.appearance.icons = icons(nodes.values(), lists, inputs.icons);

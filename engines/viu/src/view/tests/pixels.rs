@@ -316,10 +316,12 @@ fn scene_pixels() {
     }
     assert!(failed.is_empty(), "failed to draw {failed:?}");
     for case in &cases {
-        if case.name.contains("-long-") && matches!(
-            case.name.split('-').next(),
-            Some("volume" | "launcher" | "calendar" | "email")
-        ) {
+        if case.name.contains("-long-")
+            && matches!(
+                case.name.split('-').next(),
+                Some("volume" | "launcher" | "calendar" | "email")
+            )
+        {
             time_frames(case);
         }
     }

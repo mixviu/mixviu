@@ -7,6 +7,7 @@ use crate::lengths::Lengths;
 use crate::templates::PreparedLists;
 use scene::{Diagnostic, Node, ResolvedScene};
 use serde_json::{Value, json};
+use std::borrow::Cow;
 
 #[cfg(test)]
 thread_local! {
@@ -38,30 +39,59 @@ impl TextScale {
     }
 }
 
-/// A palette change can reuse resolved geometry but still change asset
-/// precedence. Ask the host for images only after all sizes have succeeded.
-pub fn prepare<A>(
+/// The panel store instantiates rows at ingress. Apps can do that here.
+/// Keep the unscaled instances so later looks need no binding evaluation.
+pub enum Rows<'a> {
+    Instantiate(&'a ResolvedScene),
+    Checked(&'a PreparedLists),
+}
+
+pub struct Prepared<'a, A> {
+    pub authored: Cow<'a, PreparedLists>,
+    pub lists: PreparedLists,
+    pub images: A,
+}
+
+/// Resolve a private drawing tree. Ask for images only after document,
+/// window and every row have passed validation.
+pub fn prepare<'a, A>(
     tree: &mut ResolvedScene,
-    lists: &mut PreparedLists,
+    rows: Rows<'a>,
     lengths: &Lengths,
     text: TextScale,
     images: impl FnOnce(&ResolvedScene, &PreparedLists) -> A,
-) -> Result<A, Diagnostic> {
-    let resolve = |(id, node): (&String, &mut Node)| {
+) -> Result<Prepared<'a, A>, Diagnostic> {
+    let authored = match rows {
+        Rows::Instantiate(source) => Cow::Owned(crate::templates::prepare_lists(source)?),
+        Rows::Checked(lists) => Cow::Borrowed(lists),
+    };
+    let mut lists = authored.as_ref().clone();
+    let resolve = |id: &str, node: &mut Node| {
         lengths.node(id, node)?;
         text.apply(node);
         Ok::<_, Diagnostic>(())
     };
-    tree.nodes.iter_mut().try_for_each(resolve)?;
+    for (id, node) in &mut tree.nodes {
+        resolve(id, node)?;
+    }
     if let Some(window) = &mut tree.window {
         lengths.window(window)?;
     }
     for list in lists.values_mut() {
         for nodes in list.instances.values_mut() {
-            nodes.iter_mut().try_for_each(resolve)?;
+            for (id, node) in nodes {
+                resolve(id, node)?;
+                if let Rows::Instantiate(source) = rows {
+                    crate::templates::validate_instance(source, id, node)?;
+                }
+            }
         }
     }
     #[cfg(test)]
     PASSES.set(PASSES.get() + 1);
-    Ok(images(tree, lists))
+    Ok(Prepared {
+        images: images(tree, &lists),
+        authored,
+        lists,
+    })
 }
