@@ -28,7 +28,7 @@ n_body: {"wrap":true,"max_lines":3,"color":"panel.muted","elide":true,"hidden":"
 n_empty: {"color":"panel.muted","hidden":"= not $model.empty","size":"design.collection_caption","text":"No notifications","widget":"text"}
 n_head: {widget:"row",align:"center",gap:"design.space_md",min_height:"design.interact",max_height:"design.interact",shrink:0,children:["n_app","n_head_fill","n_dismiss"]}
 n_head_fill: {widget:"spacer"}
-n_dismiss: {widget:"button",label:"Dismiss",icon:"x",icon_size:"design.icon_small",width:24,height:"design.control_small",on_click:"note_close"}
+n_dismiss: {"height":"design.control_small","icon":"x","icon_size":"design.icon_small","label":"Dismiss","on_click":"note_close","widget":"button","width":"design.control_small"}
 n_button0: {widget:"button",label:"= $item.labels[0]",height:"design.control_small",on_click:"notes.press0",hidden:"= not $item.shown[0]",tone:"primary"}
 n_button1: {widget:"button",label:"= $item.labels[1]",height:"design.control_small",on_click:"notes.press1",hidden:"= not $item.shown[1]"}
 n_button2: {widget:"button",label:"= $item.labels[2]",height:"design.control_small",on_click:"notes.press2",hidden:"= not $item.shown[2]"}

@@ -6,7 +6,7 @@ window: {"autofocus":"name","chrome":true,"h":240,"kind":"dialog","title":"Renam
 model: {"cancel":"","hint":"","index":0,"name":"","note":"","prompt":"","save":""}
 ---
 ```mix
-root: {"background":"panel.background","enter":"menu","exit":"menu","children":["prompt","name","note","actions"],"fill":true,"gap":10,"padding":"design.space_lg","widget":"column"}
+root: {"background":"panel.background","enter":"menu","exit":"menu","children":["prompt","name","note","actions"],"fill":true,"gap":"design.space_md","padding":"design.space_lg","widget":"column"}
 prompt: {"bold":true,"size":"design.text_label","text":"= $model.prompt","widget":"text"}
 name: {"on_change":"rename.edit","on_submit":"rename.save","placeholder":"= $model.hint","value":"= $model.name","widget":"field","width":308}
 note: {"color":"panel.muted","size":"design.text_caption","text":"= $model.note","widget":"text"}

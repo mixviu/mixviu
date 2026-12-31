@@ -1,0 +1,17 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Static scene records for the shared dismiss and edge-setting controls.
+fn dismiss_button($label, $action)
+  return {
+    widget: "button", label: $label, on_click: $action, icon: "x",
+    icon_size: "design.icon_small", width: "design.control_small",
+    height: "design.control_small"
+  }
+end
+
+fn edge_step_button($node, $order)
+  $width = if $order then "design.control" else "design.control_small" end
+  return merge($node, {
+    widget: "row", align: "center", justify: "center", height: "design.control",
+    min_width: $width, max_width: $width
+  })
+end

@@ -13,13 +13,13 @@ head: {"align":"center","children":["head_t","head_fill","head_n"],"gap":"design
 head_t: {"bold":true,"color":"panel.foreground","size":"design.text_heading","text":"Applications","widget":"text"}
 head_fill: {"widget":"spacer"}
 head_n: {"color":"panel.muted","size":"design.text_caption","text":"= $model.count","widget":"text"}
-search: {"on_change":"filter","on_submit":"launch_first","placeholder":"Search…","value":"= $model.query","field_style":"legacy","widget":"field","width":380}
+search: {"on_change":"filter","on_submit":"launch_first","placeholder":"Search…","value":"= $model.query","field_style":"legacy","widget":"field","width":"fill"}
 status_box: {"children":["status"],"hidden":"= $model.status == \"\"","tooltip":"= {title: $model.status}","widget":"column"}
 status: {"color":"panel.muted","elide":true,"size":"design.text_caption","text":"= $model.status","widget":"text"}
-list: {"fill":true,"gap":"design.panel_card_gap","on_click":"pick","on_context":"details","row":"app_row","row_height":52,"rows":"= $model.rows","scroll":false,"widget":"list"}
-app_row: {"align":"center","background":"= $item.cells[7]","children":["app_icon","app_col","app_running","app_progress","app_open","app_badge","app_remove"],"gap":"design.panel_inline_gap","height":52,"hover":"panel.hover","padding":"design.space_md","radius":"design.radius_s","tooltip":"= if $item.tip != nil then {title: $item.tip} else nil end","widget":"row"}
+list: {"fill":true,"gap":"design.panel_card_gap","on_click":"pick","on_context":"details","row":"app_row","row_height":"design.row_double","rows":"= $model.rows","scroll":false,"widget":"list"}
+app_row: {"align":"center","background":"= $item.cells[7]","children":["app_icon","app_col","app_running","app_progress","app_open","app_badge","app_remove"],"gap":"design.panel_inline_gap","height":"design.row_double","hover":"panel.hover","padding":"design.space_md","radius":"design.radius_s","tooltip":"= if $item.tip != nil then {title: $item.tip} else nil end","widget":"row"}
 app_icon: {"h":"design.icon_large","src":"= $item.cells[2]","w":"design.icon_large","widget":"image"}
-app_col: {"children":["app_name","app_sub"],"fill":true,"gap":1,"widget":"column"}
+app_col: {"children":["app_name","app_sub"],"fill":true,"gap":"design.space_xs","widget":"column"}
 app_name: {"color":"= $item.cells[5]","elide":true,"size":"design.text_title","text":"= $item.cells[0]","widget":"text"}
 app_sub: {"color":"panel.muted","elide":true,"size":"design.text_caption","text":"= $item.cells[1]","widget":"text"}
 app_open: {"align":"center","children":["app_open_i"],"height":"design.panel_action_size","hidden":"= not $item.open","hover":"panel.hover","justify":"center","max_width":"design.panel_action_size","min_width":"design.panel_action_size","on_click":"primary","radius":"design.panel_action_radius","tooltip":{"title":"Open app"},"widget":"row"}
@@ -29,11 +29,11 @@ app_remove: {"align":"center","children":["app_remove_i"],"height":"design.panel
 app_remove_i: {"color":"panel.foreground","src":"icon:trash","widget":"image"}
 empty: {"color":"panel.muted","hidden":"= not $model.empty","text":"= $model.empty_text","widget":"text"}
 tabs: {"align":"center","children":["tab_mixviu","tab_craft","tab_other","tabs_fill","update_all"],"gap":"design.space_snug","widget":"row","wrap":false}
-tab_mixviu: {"align":"center","background":"= $model.tabs.mixviu.background","children":["tab_mixviu_t"],"height":"design.control","hover":"panel.hover","justify":"center","on_click":"tab","padding":10,"radius":14,"widget":"row"}
+tab_mixviu: {"align":"center","background":"= $model.tabs.mixviu.background","children":["tab_mixviu_t"],"height":"design.control","hover":"panel.hover","justify":"center","on_click":"tab","padding":"design.space_md","radius":"design.radius_m","widget":"row"}
 tab_mixviu_t: {"bold":"= $model.tabs.mixviu.bold","color":"= $model.tabs.mixviu.color","size":"design.text_small","text":"MixViu","widget":"text"}
-tab_craft: {"align":"center","background":"= $model.tabs.craft.background","children":["tab_craft_t"],"height":"design.control","hover":"panel.hover","justify":"center","on_click":"tab","padding":10,"radius":14,"widget":"row"}
+tab_craft: {"align":"center","background":"= $model.tabs.craft.background","children":["tab_craft_t"],"height":"design.control","hover":"panel.hover","justify":"center","on_click":"tab","padding":"design.space_md","radius":"design.radius_m","widget":"row"}
 tab_craft_t: {"bold":"= $model.tabs.craft.bold","color":"= $model.tabs.craft.color","size":"design.text_small","text":"Craft","widget":"text"}
-tab_other: {"align":"center","background":"= $model.tabs.other.background","children":["tab_other_t"],"height":"design.control","hover":"panel.hover","justify":"center","on_click":"tab","padding":10,"radius":14,"widget":"row"}
+tab_other: {"align":"center","background":"= $model.tabs.other.background","children":["tab_other_t"],"height":"design.control","hover":"panel.hover","justify":"center","on_click":"tab","padding":"design.space_md","radius":"design.radius_m","widget":"row"}
 tab_other_t: {"bold":"= $model.tabs.other.bold","color":"= $model.tabs.other.color","size":"design.text_small","text":"Other","widget":"text"}
 tabs_fill: {"widget":"spacer"}
 update_all: {"align":"center","background":"panel.raised","children":["update_all_i","update_all_t"],"gap":"design.panel_inline_gap","height":"design.panel_action_size","hidden":"= $model.update_all == \"\"","hover":"panel.hover","justify":"center","on_click":"update_all","padding_x":"design.space_sm","radius":"design.panel_action_radius","tooltip":{"title":"Update every app in this tab that has a newer release"},"widget":"row"}

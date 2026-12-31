@@ -314,7 +314,7 @@ fn scan($source,$file = "fixture.mix",$json = false,$prefix = [],$bound_port="",
         $frame=$frames[len($frames)-1]
         $node=$records.fields[to_string($frame.start)] ?? {}
         $role=size_role($port,$node,$frame.label,has_key($records.templates,$frame.label))
-        if $frame.close=="}" and $role!=nil then
+        if $frame.close=="}" then
           $row.role=$role; $row.span=$lexed.offsets[$i]; $row.line=$lexed.lines[$i]+1
         end
       end

@@ -296,7 +296,7 @@ citizen: calc
     "align": "center",
     "color": "= $model.keys[\"0\"].ink",
     "fill": true,
-    "size": 23,
+    "size": "design.text_display",
     "text": "0",
     "widget": "text"
   },
@@ -304,7 +304,7 @@ citizen: calc
     "align": "center",
     "color": "= $model.keys[\"1\"].ink",
     "fill": true,
-    "size": 23,
+    "size": "design.text_display",
     "text": "1",
     "widget": "text"
   },
@@ -312,7 +312,7 @@ citizen: calc
     "align": "center",
     "color": "= $model.keys[\"2\"].ink",
     "fill": true,
-    "size": 23,
+    "size": "design.text_display",
     "text": "2",
     "widget": "text"
   },
@@ -320,7 +320,7 @@ citizen: calc
     "align": "center",
     "color": "= $model.keys[\"3\"].ink",
     "fill": true,
-    "size": 23,
+    "size": "design.text_display",
     "text": "3",
     "widget": "text"
   },
@@ -328,7 +328,7 @@ citizen: calc
     "align": "center",
     "color": "= $model.keys[\"4\"].ink",
     "fill": true,
-    "size": 23,
+    "size": "design.text_display",
     "text": "4",
     "widget": "text"
   },
@@ -336,7 +336,7 @@ citizen: calc
     "align": "center",
     "color": "= $model.keys[\"5\"].ink",
     "fill": true,
-    "size": 23,
+    "size": "design.text_display",
     "text": "5",
     "widget": "text"
   },
@@ -344,7 +344,7 @@ citizen: calc
     "align": "center",
     "color": "= $model.keys[\"6\"].ink",
     "fill": true,
-    "size": 23,
+    "size": "design.text_display",
     "text": "6",
     "widget": "text"
   },
@@ -352,7 +352,7 @@ citizen: calc
     "align": "center",
     "color": "= $model.keys[\"7\"].ink",
     "fill": true,
-    "size": 23,
+    "size": "design.text_display",
     "text": "7",
     "widget": "text"
   },
@@ -360,7 +360,7 @@ citizen: calc
     "align": "center",
     "color": "= $model.keys[\"8\"].ink",
     "fill": true,
-    "size": 23,
+    "size": "design.text_display",
     "text": "8",
     "widget": "text"
   },
@@ -368,7 +368,7 @@ citizen: calc
     "align": "center",
     "color": "= $model.keys[\"9\"].ink",
     "fill": true,
-    "size": 23,
+    "size": "design.text_display",
     "text": "9",
     "widget": "text"
   },
@@ -376,7 +376,7 @@ citizen: calc
     "align": "center",
     "color": "= $model.keys[\"add\"].ink",
     "fill": true,
-    "size": 23,
+    "size": "design.text_display",
     "text": "+",
     "widget": "text"
   },
@@ -384,7 +384,7 @@ citizen: calc
     "align": "center",
     "color": "= $model.keys[\"clear\"].ink",
     "fill": true,
-    "size": 23,
+    "size": "design.text_display",
     "text": "= $model.clear_label",
     "widget": "text"
   },
@@ -392,7 +392,7 @@ citizen: calc
     "align": "center",
     "color": "= $model.keys[\"decimal\"].ink",
     "fill": true,
-    "size": 23,
+    "size": "design.text_display",
     "text": ".",
     "widget": "text"
   },
@@ -400,7 +400,7 @@ citizen: calc
     "align": "center",
     "color": "= $model.keys[\"divide\"].ink",
     "fill": true,
-    "size": 23,
+    "size": "design.text_display",
     "text": "÷",
     "widget": "text"
   },
@@ -408,7 +408,7 @@ citizen: calc
     "align": "center",
     "color": "= $model.keys[\"equals\"].ink",
     "fill": true,
-    "size": 23,
+    "size": "design.text_display",
     "text": "=",
     "widget": "text"
   },
@@ -416,7 +416,7 @@ citizen: calc
     "align": "center",
     "color": "= $model.keys[\"multiply\"].ink",
     "fill": true,
-    "size": 23,
+    "size": "design.text_display",
     "text": "×",
     "widget": "text"
   },
@@ -424,7 +424,7 @@ citizen: calc
     "align": "center",
     "color": "= $model.keys[\"percent\"].ink",
     "fill": true,
-    "size": 23,
+    "size": "design.text_display",
     "text": "%",
     "widget": "text"
   },
@@ -432,7 +432,7 @@ citizen: calc
     "align": "center",
     "color": "= $model.keys[\"sign\"].ink",
     "fill": true,
-    "size": 23,
+    "size": "design.text_display",
     "text": "±",
     "widget": "text"
   },
@@ -440,7 +440,7 @@ citizen: calc
     "align": "center",
     "color": "= $model.keys[\"subtract\"].ink",
     "fill": true,
-    "size": 23,
+    "size": "design.text_display",
     "text": "−",
     "widget": "text"
   },
@@ -462,7 +462,7 @@ citizen: calc
     "fill": true,
     "gap": "design.space_md",
     "padding": "design.space_lg",
-    "radius": 12,
+    "radius": "design.radius_m",
     "widget": "column"
   },
   "ring0": {
@@ -473,7 +473,7 @@ citizen: calc
     ],
     "grow": 2,
     "padding": "design.space_xs",
-    "radius": 10,
+    "radius": "design.radius_s",
     "widget": "column"
   },
   "ring1": {
@@ -484,7 +484,7 @@ citizen: calc
     ],
     "grow": 1,
     "padding": "design.space_xs",
-    "radius": 10,
+    "radius": "design.radius_s",
     "widget": "column"
   },
   "ring2": {
@@ -495,7 +495,7 @@ citizen: calc
     ],
     "grow": 1,
     "padding": "design.space_xs",
-    "radius": 10,
+    "radius": "design.radius_s",
     "widget": "column"
   },
   "ring3": {
@@ -506,7 +506,7 @@ citizen: calc
     ],
     "grow": 1,
     "padding": "design.space_xs",
-    "radius": 10,
+    "radius": "design.radius_s",
     "widget": "column"
   },
   "ring4": {
@@ -517,7 +517,7 @@ citizen: calc
     ],
     "grow": 1,
     "padding": "design.space_xs",
-    "radius": 10,
+    "radius": "design.radius_s",
     "widget": "column"
   },
   "ring5": {
@@ -528,7 +528,7 @@ citizen: calc
     ],
     "grow": 1,
     "padding": "design.space_xs",
-    "radius": 10,
+    "radius": "design.radius_s",
     "widget": "column"
   },
   "ring6": {
@@ -539,7 +539,7 @@ citizen: calc
     ],
     "grow": 1,
     "padding": "design.space_xs",
-    "radius": 10,
+    "radius": "design.radius_s",
     "widget": "column"
   },
   "ring7": {
@@ -550,7 +550,7 @@ citizen: calc
     ],
     "grow": 1,
     "padding": "design.space_xs",
-    "radius": 10,
+    "radius": "design.radius_s",
     "widget": "column"
   },
   "ring8": {
@@ -561,7 +561,7 @@ citizen: calc
     ],
     "grow": 1,
     "padding": "design.space_xs",
-    "radius": 10,
+    "radius": "design.radius_s",
     "widget": "column"
   },
   "ring9": {
@@ -572,7 +572,7 @@ citizen: calc
     ],
     "grow": 1,
     "padding": "design.space_xs",
-    "radius": 10,
+    "radius": "design.radius_s",
     "widget": "column"
   },
   "ringadd": {
@@ -583,7 +583,7 @@ citizen: calc
     ],
     "grow": 1,
     "padding": "design.space_xs",
-    "radius": 10,
+    "radius": "design.radius_s",
     "widget": "column"
   },
   "ringclear": {
@@ -594,7 +594,7 @@ citizen: calc
     ],
     "grow": 1,
     "padding": "design.space_xs",
-    "radius": 10,
+    "radius": "design.radius_s",
     "widget": "column"
   },
   "ringdecimal": {
@@ -605,7 +605,7 @@ citizen: calc
     ],
     "grow": 1,
     "padding": "design.space_xs",
-    "radius": 10,
+    "radius": "design.radius_s",
     "widget": "column"
   },
   "ringdivide": {
@@ -616,7 +616,7 @@ citizen: calc
     ],
     "grow": 1,
     "padding": "design.space_xs",
-    "radius": 10,
+    "radius": "design.radius_s",
     "widget": "column"
   },
   "ringequals": {
@@ -627,7 +627,7 @@ citizen: calc
     ],
     "grow": 1,
     "padding": "design.space_xs",
-    "radius": 10,
+    "radius": "design.radius_s",
     "widget": "column"
   },
   "ringmultiply": {
@@ -638,7 +638,7 @@ citizen: calc
     ],
     "grow": 1,
     "padding": "design.space_xs",
-    "radius": 10,
+    "radius": "design.radius_s",
     "widget": "column"
   },
   "ringpercent": {
@@ -649,7 +649,7 @@ citizen: calc
     ],
     "grow": 1,
     "padding": "design.space_xs",
-    "radius": 10,
+    "radius": "design.radius_s",
     "widget": "column"
   },
   "ringsign": {
@@ -660,7 +660,7 @@ citizen: calc
     ],
     "grow": 1,
     "padding": "design.space_xs",
-    "radius": 10,
+    "radius": "design.radius_s",
     "widget": "column"
   },
   "ringsubtract": {
@@ -671,12 +671,12 @@ citizen: calc
     ],
     "grow": 1,
     "padding": "design.space_xs",
-    "radius": 10,
+    "radius": "design.radius_s",
     "widget": "column"
   },
   "root": {"widget": "dock", "children": ["shortcut-help","body"], "placements": {"shortcut-help": {"edge": "top","size": 0}, "body": {"edge": "fill"}}},
   "shortcut-help": {"widget": "control", "definition": {id:"shortcut-help",kind:"dialog-form",label:"Keyboard shortcuts",initial:{open:false,title:"Keyboard shortcuts",body:"",choices:[]},properties:{style:"gold"}}, "on_intent": "calc.help.close"},
-  "body": {"widget": "column", "background": "design.canvas", "padding": 18, "reserve_height": 0, "children": ["layout"]},
+  "body": {"widget": "column", "background": "design.canvas", "padding": "design.space_lg", "reserve_height": 0, "children": ["layout"]},
   "layout": {"widget": "dock", "children": ["hint","readout","keypad"], "placements": {"hint": {"edge": "bottom","size": "content"}, "readout": {"edge": "top","size": "content"}, "keypad": {"edge": "fill"}}},
   "keypad": {
     "background": "design.canvas",
@@ -688,9 +688,9 @@ citizen: calc
       "row4"
     ],
     "fill": true,
-    "gap": 10,
-    "padding_top": 10,
-    "padding_bottom": 10,
+    "gap": "design.space_md",
+    "padding_top": "design.space_md",
+    "padding_bottom": "design.space_md",
     "widget": "column"
   },
   "row0": {

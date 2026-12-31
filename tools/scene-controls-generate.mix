@@ -1,0 +1,60 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Scene documents contain strict data. Refresh their shared control records
+-- from the Mix owner after editing the helper.
+$shared = require("../share/scenes/lib/scene-controls.mix")
+
+fn refresh_controls($source, $controls)
+  $lines = []
+  $seen = {}
+  for $line in split($source, "\n")
+    $id = split($line, ":")[0]
+    if has_key($controls, $id) then
+      $node = data_parse(trim(substr($line, len($id) + 1)))
+      $line = $id .. ": " .. json_encode($controls[$id]($node))
+      $seen[$id] = true
+    end
+    push($lines, $line)
+  end
+  if len(keys($seen)) != len(keys($controls)) then
+    raise("SCENE_CONTROLS", "Missing shared control: " .. join(filter(keys($controls), fn($id) = not has_key($seen, $id)), ", "))
+  end
+  return join($lines, "\n")
+end
+
+fn expected_controls($scene)
+  if $scene == "notes" then
+    return {n_dismiss: fn($node) = $shared.dismiss_button($node.label, $node.on_click)}
+  end
+  if $scene == "toast" then
+    return {t_close: fn($node) = $shared.dismiss_button($node.label, $node.on_click)}
+  end
+  $controls = {}
+  for $edge in ["top", "bottom", "left", "right"]
+    for $step in ["minus", "plus"]
+      $controls["size_" .. $edge .. "_" .. $step] = fn($node) = $shared.edge_step_button($node, false)
+    end
+    if $scene == "editor" then
+      for $step in ["up", "down"]
+        $controls["order_" .. $edge .. "_" .. $step] = fn($node) = $shared.edge_step_button($node, true)
+      end
+    end
+  end
+  return $controls
+end
+
+if ends_with(script_path() ?? "", "/scene-controls-generate.mix") then
+  $argv = args()
+  if len($argv) > 1 or (len($argv) == 1 and $argv[0] != "--check") then
+    raise("SCENE_CONTROLS", "Usage: mix tools/scene-controls-generate.mix [--check]")
+  end
+  $root = dirname(dirname(realpath(script_path())))
+  for $scene in ["notes", "toast", "editor", "settings"]
+    $path = path_join($root, "share/scenes/" .. $scene .. "/scene.mix")
+    $source = read_file($path)
+    $updated = refresh_controls($source, expected_controls($scene))
+    if $source != $updated then
+      if $argv[0] == "--check" then raise("SCENE_CONTROLS", "Stale shared controls in " .. $scene) end
+      write_file($path, $updated)
+    end
+  end
+end

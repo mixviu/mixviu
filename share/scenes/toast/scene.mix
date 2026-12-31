@@ -12,7 +12,7 @@ head: {"align":"center","children":["t_app","t_more","head_fill","t_close"],"gap
 t_app: {"max_width":220,"color":"panel.muted","elide":true,"size":"design.collection_caption","text":"= $model.app","widget":"text"}
 t_more: {"color":"panel.muted","size":"design.collection_caption","text":"= $model.more","widget":"text"}
 head_fill: {"widget":"spacer"}
-t_close: {"label":"Close","icon":"x","icon_size":"design.icon_small","width":24,"height":"design.control_small","on_click":"toast.dismiss","widget":"button"}
+t_close: {"height":"design.control_small","icon":"x","icon_size":"design.icon_small","label":"Close","on_click":"toast.dismiss","widget":"button","width":"design.control_small"}
 t_text: {"children":["t_sum","t_body"],"align_self":"stretch","gap":"design.panel_card_gap","hidden":"= $model.summary == '' and $model.body == ''","widget":"column"}
 t_sum: {"bold":true,"color":"panel.foreground","elide":true,"height":"design.notification_summary_height","hidden":"= $model.summary == ''","size":"design.collection_text","text":"= $model.summary","widget":"text"}
 t_body: {"wrap":true,"max_lines":3,"color":"panel.muted","elide":true,"hidden":"= $model.body == ''","line_height":"design.notification_line_height","size":"design.collection_text","text":"= $model.body","widget":"text"}
