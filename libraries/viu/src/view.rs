@@ -3,9 +3,7 @@
 //! leaves and legacy text/field/toggle use the shared widget dispatch.
 pub mod label;
 mod preparation;
-#[cfg(test)]
-use label::rendered_number;
-use label::text_baseline;
+use label::{rendered_number, text_baseline};
 use crate::templates::{PreparedLists, children, rows, text};
 use crate::widgets::{Intent, Widget, Widgets};
 use egui::emath::GuiRounding;
