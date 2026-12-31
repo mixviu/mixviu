@@ -4,5 +4,5 @@
 -- Shared native macro worker job, run on the app's owned job evaluator.
 on job.run
   $answer=viu_macros($event.args.command,$event.args.body)
-  reply($answer.rc,json_encode($answer.body))
+  reply(0,json_encode({macro_reply:true,rc:$answer.rc,body:$answer.body}))
 end

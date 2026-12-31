@@ -104,14 +104,24 @@ fn macro_flush($s,$app_dir)
   end
   return $s
 end
+fn macro_unknown_verb($command,$prefix)
+  $valid=join($MACRO_COMMANDS,", ")
+  return {error_code:"UNKNOWN_COMMAND",message:"Unknown macro command "..$command.."; valid verbs: "..$valid,reason:"unknown_macro_verb",hint:{reason:"Use "..$prefix..".macros.<verb> where verb is one of: "..$valid}}
+end
+fn macro_unwrap($d)
+  if $d.rc==0 and type($d.body)=="map" and $d.body.macro_reply==true and type($d.body.rc)=="number" and type($d.body.body)=="map" then
+    return {rc:$d.body.rc,body:$d.body.body}
+  end
+  $msg=if type($d.body)=="map" and type($d.body.message)=="string" then $d.body.message elif $d.body!=nil then to_string($d.body) else "Macro worker failed" end
+  return {rc:10,body:{error_code:"INTERNAL",message:$msg}}
+end
 fn macro_completed($s,$d,$send_reply=nil)
   $active=$s.macro_active ?? {};$handle=$active[$d.tag.id]
   if $handle==nil then return $s end
-  $rc=if type($d.body)=="map" then $d.rc else 10 end
-  $body=if type($d.body)=="map" then $d.body else {error_code:"INTERNAL",message:to_string($d.body ?? "Macro worker failed")} end
+  $out=macro_unwrap($d)
   try
-    if $send_reply!=nil then $send_reply($handle,$rc,$body)
-    else viu_reply("send",$handle,$rc,$body) end
+    if $send_reply!=nil then $send_reply($handle,$out.rc,$out.body)
+    else viu_reply("send",$handle,$out.rc,$out.body) end
   catch $message end
   $s.macro_active=delete($active,$d.tag.id)
   return $s

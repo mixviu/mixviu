@@ -165,7 +165,7 @@ fn action_list($s)
     $a.enabled=enabled($s,$a.id);$a.reason=if $a.enabled then nil else "disabled" end;$a.checked=nil
     $checked=$theme.axis_checked($a.id,theme_choice($s))
     if $checked!=nil then $a.checked=$checked
-    elif $a.id=="view.mode" then $a.checked=theme_view($s).effective.mode=="light" end
+    elif $a.id=="view.mode" then $a.checked=false end
     push($out,$a)
   end
   return {actions:$out}
@@ -225,8 +225,20 @@ end
 fn shortcuts($s)
   return $frame.shortcuts(action_list($s).actions,$s.bindings)
 end
+fn attach_bindings($rows,$bindings)
+  $out=[]
+  for $row in $rows
+    if ($row.separator ?? false)==true then push($out,$row)
+    elif $row.children!=nil then push($out,merge($row,{children:attach_bindings($row.children,$bindings)}))
+    else
+      if $bindings[$row.id]!=nil then $row=merge($row,{shortcut_binding:$row.shortcut}) end
+      push($out,$row)
+    end
+  end
+  return $out
+end
 fn menus($s)
-  return $frame.menus($menu_template.menus,action_list($s).actions,{menu_id:fn($t)=lower($t),bindings:$s.bindings})
+  return attach_bindings($frame.menus($menu_template.menus,action_list($s).actions,{menu_id:fn($t)=lower($t)}),$s.bindings ?? {})
 end
 fn dialog_form($s)
   $d=$s.ui.dialog

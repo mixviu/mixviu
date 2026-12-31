@@ -43,16 +43,15 @@ check($tb[2].id=="view.search" and $tb[2].icon=="search","search button")
 check($tb[3].id=="help.shortcuts" and $tb[3].icon=="keyboard","shortcuts button")
 check($tb[4].id=="view.mode" and $tb[4].icon=="sun","dark mode shows sun")
 
-$tb_light=$frame.toolbar($actions,{
+$checked_mode_actions=map($actions,fn($a)=if $a.id=="view.mode" then merge($a,{checked:true}) else $a end)
+$tb_light=$frame.toolbar($checked_mode_actions,{
   mode:"light",
-  plain:true,
-  macro_anchor:true,
-  mode_checked:false,
+  macros:{macro_anchor:true},
   search:false
 })
-check(len($tb_light)==3,"search:false omits search")
-check($tb_light[0].macro_anchor==true and $tb_light[0].plain==true,"macro_anchor and plain flags propagate")
-check($tb_light[2].icon=="moon" and $tb_light[2].checked==false,"light mode shows moon and honours mode_checked")
+check(deep_eq(map($tb_light,fn($b)=$b.id),["help.macros","help.shortcuts","view.mode"]),"search:false keeps exact button IDs without Search")
+check($tb_light[0].macro_anchor==true,"macro_anchor propagates on macros spec")
+check($tb_light[2].icon=="moon" and $tb_light[2].checked==false,"light mode shows moon and forces mode button unchecked even if action had checked:true")
 
 -- 3. Unified menu builder: group + theme extraction form.
 $grouped=$frame.menus([
@@ -65,19 +64,20 @@ check(len($grouped[0].children)==3 and $grouped[0].children[1].separator==true,"
 $view_children=$grouped[1].children
 $theme_menu=filter($view_children,fn($r)=$r.id=="theme-menu")[0]
 check($theme_menu!=nil and $theme_menu.label=="Theme","Theme submenu extracted")
--- Theme submenu separates schemes(0) / session(2) / mode(3) / decorations(5).
-check(len(filter($theme_menu.children,fn($r)=$r.separator==true))==3,"Theme submenu separates axis groups")
+-- Theme submenu separates schemes(0) / session(2) / mode(3) / decorations(5) in exact order.
+$theme_order=map($theme_menu.children,fn($r)=if $r.separator==true then "---" else $r.id end)
+check(deep_eq($theme_order,["view.theme.ocean","---","view.theme.session","---","view.mode.light","---","view.decorations.auto"]),"Theme submenu exact row and separator order")
 
--- 4. Unified menu builder: template form with bindings and nested submenus.
+-- 4. Unified menu builder: template form with nested submenus.
 $tpl=$frame.menus([
   {id:"file",title:"File",rows:[
     {id:"file.refresh"},
     {separator:true},
     {label:"Theme",id:"theme-menu",submenu:[{id:"view.theme.ocean"},{separator:true},{id:"view.mode.light"}]}
   ]}
-],$actions,{bindings:{"file.refresh":{shortcut:"F5"}}})
+],$actions)
 check(len($tpl)==1 and $tpl[0].id=="file","template menu keeps explicit id")
-check($tpl[0].children[0].shortcut_binding=="Ctrl+R","bindings adds shortcut_binding when present")
+check($tpl[0].children[0].id=="file.refresh" and $tpl[0].children[0].shortcut=="Ctrl+R","template row binds label and shortcut")
 check($tpl[0].children[1].separator==true,"template preserves separators")
 check($tpl[0].children[2].id=="theme-menu" and len($tpl[0].children[2].children)==3,"template builds nested submenu")
 

@@ -69,7 +69,8 @@ on files.chosen
   if $state.chooser!=nil and $event.args?.request==$state.chooser.id then $state=$chooser.chosen($state,$event.args);$state=publish_model($state) end
 end
 on viu.timer
-  if $event.args.value?.kind=="file-chooser" then $state=$chooser.poll($state,$event.args.value.request);$state=publish_model($state) end
+  if $event.args.value?.kind=="file-chooser" then $state=$chooser.poll($state,$event.args.value.request);$state=publish_model($state)
+  elif $event.args.value?.kind=="file-chooser-deadline" then $state=$chooser.expire($state,$event.args.value.request);$state=publish_model($state) end
 end
 on bus.connected
   subscribe("files.chosen")

@@ -27,17 +27,18 @@ fn ask($s)
   try
     send "files" "files.choose" body=body($s,"screenshot-"..uuid()) timeout=3
     if $rc==0 and type($reply?.request)=="string" then
-      $s.chooser={id:$reply.request,kind:$s.ui.dialog,serial:$s.dialog_serial}
+      $s.chooser={id:$reply.request,kind:$s.ui.dialog,serial:$s.dialog_serial,deadline:monotonic()+90,polls:0,missed:0}
       wait_for($reply.request)
+      $fc.arm_deadline(90000,{kind:"file-chooser-deadline",request:$reply.request})
     end
   catch $message
     eprint("Screenshot file requester: "..$message)
   end
   return $s
 end
-fn withdraw($s)
+fn withdraw($s,$set_timer=nil)
   $id=$s.chooser.id;$s.chooser=nil
-  $fc.disarm(false)
+  $fc.disarm(true,$set_timer)
   $fc.cancel($id,2)
   return $s
 end
@@ -56,7 +57,7 @@ fn apply($s,$kind,$outcome)
   if $s.ui.dialog!=$kind then return $s end
   $decoded=$fc.decode_outcome($outcome,false)
   if $decoded.status=="cancelled" then return $op.answer($s,{answer:"cancel"}) end
-  if $decoded.status=="invalid_path" then return failed($s,"Choose a local file whose path is UTF-8") end
+  if $decoded.status=="invalid_path" then return failed($s,$decoded.message ?? "Choose a local file whose path is UTF-8") end
   if $decoded.status!="ok" then return failed($s,$decoded.message ?? "The file requester failed. Enter the full path.") end
   try return $op.answer($s,{answer:if $kind=="open" then "open" else "save" end,path:$decoded.paths[0],exact:true,replace:$decoded.replace})
   catch $message return failed($s,$message) end
@@ -64,13 +65,23 @@ end
 fn chosen($s,$outcome)
   if not $fc.matches($s.chooser,$outcome) then return $s end
   $kind=$s.chooser.kind;$s.chooser=nil
-  $fc.disarm(false)
+  $fc.disarm(true)
   return apply($s,$kind,$outcome)
+end
+fn expire($s,$id,$set_timer=nil)
+  if $s.chooser==nil or $s.chooser.id!=$id then return $s end
+  $s=withdraw($s,$set_timer)
+  return failed($s,"The file requester did not answer. Enter the full path.")
 end
 -- The answer comes as an event. This finds one that was missed, and gives up on
 -- a requester that stopped answering or whose answer is not ours.
-fn poll($s,$id)
+fn poll($s,$id,$set_timer=nil)
   if $s.chooser==nil or $s.chooser.id!=$id then return $s end
+  $polls=($s.chooser.polls ?? 0)+1
+  if ($s.chooser.deadline!=nil and monotonic()>=$s.chooser.deadline) or $polls>45 then
+    return expire($s,$id,$set_timer)
+  end
+  $s.chooser.polls=$polls
   try
     send "files" "files.choose.result" body={request:$id} timeout=2
     $step=$fc.classify_poll($rc,$reply,$s.chooser.missed ?? 0,5)
@@ -79,9 +90,8 @@ fn poll($s,$id)
       if $s.chooser==nil then return $s end
     elif $step.action=="wait" then
       $s.chooser.missed=$step.missed
-      wait_for($id);return $s
+      $fc.arm_poll(2000,{kind:"file-chooser",request:$id},$set_timer);return $s
     end
   catch $message end
-  $s=withdraw($s)
-  return failed($s,"The file requester did not answer. Enter the full path.")
+  return expire($s,$id,$set_timer)
 end

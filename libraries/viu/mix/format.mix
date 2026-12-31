@@ -5,9 +5,9 @@ fn bytes($n)
   if $n==nil or type($n)!="number" then return "—" end
   $v=max(0,$n)
   if $v<1024 then return fmt("%.0f B",$v) end
-  $units=["KiB","MiB","GiB","TiB"]
+  $units=["KiB","MiB","GiB","TiB","PiB"]
   $v=$v/1024;$i=0
-  while $v>=1024 and $i<3
+  while $v>=1024 and $i<4
     $v=$v/1024;$i=$i+1
   end
   return (if $v<10 then fmt("%.1f",$v) else fmt("%.0f",$v) end).." "..$units[$i]

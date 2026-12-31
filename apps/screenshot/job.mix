@@ -84,7 +84,7 @@ on job.run
       $out={op:"open",rc:0,path:$a.path,handle:$opened.handle,document:$opened.document}
     elif $a.op=="show" then
       $res=$show.activate($a.comp,"mix.screenshot",$a.pid)
-      $out=if $res.rc==0 then {op:"show",rc:0,result:$res.body} else {op:"show",rc:$res.rc,error_code:$res.body.error_code,message:$res.body.message} end
+      $out=if $res.rc==0 then {op:"show",rc:0,result:$res.body} else {op:"show",rc:$res.rc,error_code:$res.body.error_code,message:$res.body.message,reason:$res.body.reason,hint:$res.body.hint} end
     elif $a.op=="render" or $a.op=="export" or $a.op=="copy" then
       -- The person agreed to replace this file: write beside it, then rename over it.
       $over=$a.op=="export" and $a.paths==nil and ($a.replace ?? false) and exists($a.path,{follow_symlinks:false})

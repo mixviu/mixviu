@@ -8,14 +8,22 @@ fn menus($s)
   try $last=$workshop_menus_projection catch $uninitialised $last=nil end
   if $last!=nil and deep_eq($last.actions,$actions) then return $last.value end
   $group=fn($a)=if contains(["file.quit","edit.copy","mesh.ping","bus.observe","help.about"],$a.id) or starts_with($a.id,"view.traffic") then 1 else 0 end
+  $traffic=filter($actions,fn($a)=$a.menu=="View" and starts_with($a.id,"view.traffic."))
+  $main=filter($actions,fn($a)=not ($a.menu=="View" and starts_with($a.id,"view.traffic.")))
   $out=$frame.menus([
     {title:"File",group:$group},
     {title:"Edit",group:$group},
-    {title:"View",group:$group,theme:{position:"first"},submenus:[{id:"traffic-placement",label:"Traffic placement",match:fn($a)=starts_with($a.id,"view.traffic.")}]},
+    {title:"View",group:$group,theme:{position:"first"}},
     {title:"Bus",group:$group},
     {title:"Macros",group:$group},
     {title:"Help",group:$group}
-  ],$actions)
+  ],$main)
+  if len($traffic)>0 then
+    $sub={id:"traffic-placement",label:"Traffic placement",enabled:true,children:map($traffic,fn($a)={id:$a.id,label:$a.label,enabled:$a.enabled,checked:$a.checked,shortcut:$a.shortcut})}
+    for $i=0 to len($out)-1
+      if $out[$i].id=="View" then $out[$i].children=push($out[$i].children,$sub) end
+    end
+  end
   $workshop_menus_projection={actions:$actions,value:$out}
   return $out
 end

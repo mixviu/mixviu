@@ -48,7 +48,6 @@ fn render($s)
     leading:[{id:"capture.take",icon:"camera"}],
     search:false,
     mode:$mode,
-    mode_checked:false,
     mode_action:{id:if $mode=="light" then "view.mode.dark" else "view.mode.light" end,action_id:"view.mode"}
   })
   $files=[]

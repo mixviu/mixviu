@@ -23,6 +23,8 @@ check($f.bytes(1073741824)=="1.0 GiB","1 GiB")
 check($f.bytes(15*1073741824)=="15 GiB","15 GiB")
 check($f.bytes(1099511627776)=="1.0 TiB","1 TiB")
 check($f.bytes(12*1099511627776)=="12 TiB","12 TiB")
+check($f.bytes(1125899906842624)=="1.0 PiB","1 PiB")
+check($f.bytes(12*1125899906842624)=="12 PiB","12 PiB")
 
 -- Uptime formatting.
 check($f.uptime(nil)=="—","nil uptime -> em dash")

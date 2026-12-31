@@ -97,7 +97,7 @@ fn chosen($s,$outcome)
   $decoded=$fc.decode_outcome($outcome,true)
   if $decoded.status=="cancelled" then return finish_error(clear_failure($s),$pending,"File selection cancelled","cancelled") end
   if $decoded.status=="failed" then return finish_error($s,$pending,$decoded.message ?? "File selection failed","chooser_failed") end
-  if $decoded.status!="ok" then return finish_error($s,$pending,"Choose a local file with a UTF-8 path","invalid_path") end
+  if $decoded.status!="ok" then return finish_error($s,$pending,$decoded.message ?? "Choose a local file with a UTF-8 path","invalid_path") end
   $paths=$decoded.paths
   $s=clear_failure($s)
   if $pending.body.mode=="open" then
@@ -127,7 +127,7 @@ fn completed($s,$job,$completion)
   $pending=$s.chooser
   if $pending==nil or $pending.body.correlation!=$job.payload.correlation then return $s end
   if monotonic()>=$pending.deadline then return expire($s) end
-  $step=$fc.classify_poll($completion.rc,$completion.body)
+  $step=if $job.kind=="choose" then $fc.classify_choose($completion.rc,$completion.body) else $fc.classify_poll($completion.rc,$completion.body,$pending.missed ?? 0,5) end
   if $step.action=="unavailable" then return fallback($s,$pending,$step.message) end
   if $step.action=="done" then
     if matches_outcome($s,$step.outcome) then return chosen($s,$step.outcome) end
@@ -135,6 +135,10 @@ fn completed($s,$job,$completion)
   end
   if $step.action=="wait" then
     if $job.kind=="choose" and $step.request!=nil then $s.chooser.id=$step.request end
+    if $job.kind!="choose" then
+      if ($step.missed ?? 0)>0 then $s.chooser.missed=$step.missed
+      elif has_key($s.chooser,"missed") then $s.chooser=delete($s.chooser,"missed") end
+    end
     -- Without an acknowledgement, only files.chosen can identify the request.
     if $s.chooser.id==nil then return $s end
     $fc.arm_poll(5000,{kind:"file-chooser",correlation:$pending.body.correlation})

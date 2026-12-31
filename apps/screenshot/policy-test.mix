@@ -81,6 +81,24 @@ try
   if $spaced.ui.dialog!="save_as" or $spaced.ui.path!=path_join($tmp,"a.png ") or not contains($spaced.dialog_error,"already exists") then raise("CHOOSER","the chosen name was changed") end
   $broken=$chooser.apply($answered,"save_as",{response:2})
   if not contains($broken.dialog_error,"requester failed") or not $model.dialog_form($broken).open then raise("CHOOSER","a failed requester must say so and leave the app's own dialog") end
+  $custom_invalid=$chooser.apply($answered,"save_as",{response:0,uris:["sftp://example.org/a.png"],message:"Remote locations cannot be saved"})
+  if $custom_invalid.dialog_error!="Remote locations cannot be saved" then raise("CHOOSER","requester message on invalid_path must be shown: "..to_string($custom_invalid.dialog_error)) end
+  $expired_chooser=merge($asking,{chooser:{id:"r1",kind:"save_as",serial:4,deadline:0,polls:0}})
+  $cleared=[]
+  fn rec_timer($id,$delay,$val)
+    global $cleared;push($cleared,{id:$id,delay:$delay})
+    return nil
+  end
+  $timed_out=$chooser.poll($expired_chooser,"r1",fn($i,$d,$v)=rec_timer($i,$d,$v))
+  if $timed_out.chooser!=nil or not contains($timed_out.dialog_error,"did not answer") or len($cleared)!=2 then raise("CHOOSER","expired screenshot chooser poll must stop, disarm both timers, and report error") end
+  $show_reply=nil
+  fn rec_show($h,$rc,$body)
+    global $show_reply;$show_reply={handle:$h,rc:$rc,body:$body}
+    return nil
+  end
+  $showing=merge($s,{busy:true,serial:9,pending:{op:"show"},pending_reply:"tok-show"})
+  $shown_fail=$events.completed($showing,{tag:{id:"screenshot-work",owner:9},rc:0,body:{op:"show",rc:10,error_code:"ACTIVATION",message:"compositor is unavailable",reason:"compositor_unavailable",hint:{reason:"retry"}}},"screenshot",fn($h,$rc,$b)=rec_show($h,$rc,$b))
+  if $show_reply==nil or $show_reply.rc!=10 or $show_reply.body.error_code!="ACTIVATION" or $show_reply.body.reason!="compositor_unavailable" or $show_reply.body.hint==nil then raise("SHOW","screenshot.show refusal must keep rc 10, ACTIVATION, reason and hint") end
   $view=$model.render($s)
   $shot={path:"/tmp/a.png",width:0,height:4294967295,annotated:false,saved_at:"",ignored:1}
   if len(keys($storage.ledger_shot($shot)))!=5 then raise("LEDGER","unknown fields must be removed like gold's Saved type") end
@@ -146,6 +164,12 @@ try
   write_file(path_join($d.raw,"other.png"),"x")
   $storage.prune($d.raw)
   if len(filter(ls($d.raw),fn($n)=starts_with($n,"preview-")))!=20 or not exists(path_join($d.raw,"other.png")) then raise("DRAG","prune kept the wrong files") end
+  $smenus=$registry.menus($s)
+  $sview=filter($smenus,fn($m)=$m.id=="View")[0]
+  $szout=filter($sview.children,fn($c)=$c.id=="view.zoom_out")[0]
+  $shelp=filter($smenus,fn($m)=$m.id=="Help")[0]
+  $ssh=filter($shelp.children,fn($c)=$c.id=="help.shortcuts")[0]
+  if $szout.shortcut!="Ctrl+Minus" or $szout.icon_only!=false or $ssh.shortcut!="Ctrl+Slash" or $ssh.icon!="keyboard" then raise("MENUS","Screenshot menus lost icons or shortcut formatting") end
   print("Screenshot gold initial registry, document/busy admission and corrected capture shapes pass")
 finally
   if is_dir($tmp) then remove_dir($tmp) end

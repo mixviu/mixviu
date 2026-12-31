@@ -28,7 +28,7 @@ fn menus($s)
 end
 fn toolbar($s)
   -- Gold titlebar::icon_bar leaves the mode button untoggled in both modes.
-  return $frame.toolbar(registry($s),{shortcuts:"help.keys",mode:$s.effective.mode ?? $s.look.appearance.mode,mode_checked:false})
+  return $frame.toolbar(registry($s),{shortcuts:"help.keys",mode:$s.effective.mode ?? $s.look.appearance.mode})
 end
 fn terminal_shortcuts($s)
   $out=[]

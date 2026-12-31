@@ -5,7 +5,7 @@ fn failure($message)
   return {rc:10,body:{error_code:"ACTIVATION",message:$message,reason:"show_failed"}}
 end
 fn unavailable()
-  return {rc:0,body:{shown:false,reason:"compositor_unavailable"}}
+  return {rc:10,body:{error_code:"ACTIVATION",message:"compositor is unavailable",reason:"compositor_unavailable",hint:{reason:"Wait for the compositor service to register, then retry"}}}
 end
 fn raw_body($body)
   return if type($body)=="string" then $body else json_encode($body) end

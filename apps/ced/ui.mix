@@ -4,34 +4,63 @@
 fn ui_form($open,$title,$body,$field=nil,$instance=0)
   return {open:$open,title:$title,body:$body,field:$field,instance:$instance,choices:[{id:"ok",label:if $title=="Save As" then "Save" elif $title=="Go to Line" then "Go" else "OK" end,enabled:true,default:true},{id:"cancel",label:"Cancel",enabled:true,cancel:true}]}
 end
+fn ced_menu_row($s,$ced_core,$a)
+  $shortcut=if contains(["edit.cut","edit.copy","edit.paste"],$a.id) and len($s.keys[$a.id] ?? [])==0 then "" else ($a.keys[0] ?? "") end
+  $checked=$a.checked
+  if starts_with($a.id,"view.markdown.") then $checked=len($s.tabs)>0 and ($s.previews[$ced_core.current($s).document] ?? "source")==split($a.id,".")[2]
+  elif $a.id=="edit.overwrite" then $checked=len($s.tabs)>0 and $ced_core.current($s).overwrite
+  elif contains(["view.whitespace","view.line_numbers","view.remote_carets","view.problems","view.output"],$a.id) then $checked=$s[split($a.id,".")[1]] end
+  return merge($a,{shortcut:$shortcut,checked:$checked})
+end
+fn ced_trim_checked($rows)
+  $out=[]
+  for $r in $rows
+    if ($r.separator ?? false)==true then push($out,$r)
+    elif $r.children!=nil then push($out,merge($r,{children:ced_trim_checked($r.children)}))
+    else push($out,if $r.checked==nil then delete($r,"checked") else $r end) end
+  end
+  return $out
+end
 fn ced_menus($s)
   $ced_core=require("core.mix")
   $ced_actions=require("actions.mix")
   $ced_menus=require("menus.mix")
   $theme=require("../../libraries/viu/mix/theme.mix")
   $frame=require("../../libraries/viu/mix/gold-frame.mix")
-  $rows=$ced_actions.action_rows($s)
-  $group=fn($a)=$ced_menus.menu_group($a.id)
-  $transform=fn($row,$a)
-    $row.shortcut=if contains(["edit.cut","edit.copy","edit.paste"],$a.id) and len($s.keys[$a.id] ?? [])==0 then "" else ($a.keys[0] ?? "") end
-    if starts_with($a.id,"view.markdown.") then $row.checked=len($s.tabs)>0 and ($s.previews[$ced_core.current($s).document] ?? "source")==split($a.id,".")[2]
-    elif $a.id=="edit.overwrite" then $row.checked=len($s.tabs)>0 and $ced_core.current($s).overwrite
-    elif contains(["view.whitespace","view.line_numbers","view.remote_carets","view.problems","view.output"],$a.id) then $row.checked=$s[split($a.id,".")[1]]
-    elif $a.checked==nil then $row=delete($row,"checked") end
-    return $row
-  end
+  $rows=map(filter($ced_actions.action_rows($s),fn($a)=$a.id!="mail.headers"),fn($a)=ced_menu_row($s,$ced_core,$a))
+  $md_items=filter($rows,fn($a)=$a.menu=="View" and starts_with($a.id,"view.markdown."))
+  $rows=filter($rows,fn($a)=not ($a.menu=="View" and starts_with($a.id,"view.markdown.")))
   $view_first=["view.zoom_in","view.zoom_out","view.zoom_reset","view.clear_markers","view.reload_settings"]
-  return $frame.menus([
-    {title:"File",group:$group,filter:fn($a)=$a.id!="mail.headers"},
+  $rows=concat(
+    filter($rows,fn($a)=$a.menu!="View" and $a.menu!="Help"),
+    filter($rows,fn($a)=$a.menu=="View" and contains($view_first,$a.id)),
+    filter($rows,fn($a)=$a.menu=="View" and not contains($view_first,$a.id)),
+    filter($rows,fn($a)=$a.menu=="Help" and $a.id=="help.macros"),
+    filter($rows,fn($a)=$a.menu=="Help" and $a.id!="help.macros")
+  )
+  $group=fn($a)=$ced_menus.menu_group($a.id)
+  $menus=ced_trim_checked($frame.menus([
+    {title:"File",group:$group},
     {title:"Edit",group:$group},
     {title:"Search",group:$group},
-    {title:"View",group:$group,reorder:fn($items)=concat(filter($items,fn($a)=contains($view_first,$a.id)),filter($items,fn($a)=not contains($view_first,$a.id))),submenus:[
-      {id:"markdown",label:"Markdown",separator:true,always:true,match:fn($a)=starts_with($a.id,"view.markdown."),enabled:fn($items)=any($items,fn($a)=$a.enabled)},
-      {id:"theme",label:"Theme",separator:true,always:true,match:fn($a)=false,rows:$theme.theme_rows($s.local_theme,{theme:"theme",captions:"captions"})}
-    ]},
+    {title:"View",group:$group},
     {title:"Tabs",group:$group},
-    {title:"Help",group:$group,reorder:fn($items)=concat(filter($items,fn($a)=$a.id=="help.macros"),filter($items,fn($a)=$a.id!="help.macros"))}
-  ],$rows,{menu_id:fn($t)="menu-"..lower($t),transform:$transform})
+    {title:"Help",group:$group}
+  ],$rows,{menu_id:fn($t)="menu-"..lower($t)}))
+  $md_rows=ced_trim_checked(map($md_items,fn($a)={id:$a.id,label:$a.label,enabled:$a.enabled,checked:$a.checked,shortcut:$a.shortcut}))
+  $md_sub={id:"markdown",label:"Markdown",enabled:any($md_rows,fn($a)=$a.enabled),children:$md_rows}
+  $theme_sub={id:"theme",label:"Theme",enabled:true,children:$theme.theme_rows($s.local_theme,{theme:"theme",captions:"captions"})}
+  for $i=0 to len($menus)-1
+    if $menus[$i].id=="menu-view" then
+      $c=$menus[$i].children
+      if len($c)>0 then push($c,{separator:true}) end
+      push($c,$md_sub)
+      push($c,{separator:true})
+      push($c,$theme_sub)
+      $menus[$i].children=$c
+    end
+  end
+  return $menus
 end
 fn ced_toolbar($s)
   $ced_core=require("core.mix")
@@ -40,8 +69,7 @@ fn ced_toolbar($s)
   $enabled=$ced_dialogs.dialog_view($s)==nil
   $t=if len($s.tabs)>0 then $ced_core.current($s) else nil end
   return $frame.toolbar([],{
-    macro_anchor:true,
-    macros:{label:"Macros",enabled:$enabled},
+    macros:{label:"Macros",enabled:$enabled,macro_anchor:true},
     search:{label:"Find",enabled:$enabled and len($s.tabs)>0},
     shortcuts:{id:"help.keys",label:"Keyboard Shortcuts",enabled:$enabled},
     mode_action:{label:"Toggle light/dark mode",enabled:true},

@@ -115,6 +115,11 @@ end
   verify($ui_busy.open_dialog and $ui_busy.chooser==nil and $ui_busy.status_failure=="dialog_busy","A shortcut also leaves the existing dialog in place")
   $refusal=$chooser.completed($r.state,$job,{rc:10,body:{message:"Requester busy"}})
   verify(not $refusal.open_dialog and $refusal.status=="Failed: Requester busy","An application refusal stays visible without opening the fallback")
+  $early_timeout=$chooser.completed($r.state,$job,{rc:-2,body:nil})
+  verify($early_timeout.chooser==nil and $early_timeout.status_failure=="choose" and not $early_timeout.open_dialog,"Initial choose failure with rc -2 and no request id fails immediately instead of waiting 90s")
+  $unknown_macro=$bus.bus_command($s,{command:"ced.macros.bogus",args:{},headers:{}})
+  $unknown_macro_reply=json_parse(read_file($reply_file))
+  verify($unknown_macro_reply.rc==10 and $unknown_macro_reply.body.error_code=="UNKNOWN_COMMAND" and contains($unknown_macro_reply.body.message,"ced.macros.bogus") and contains($unknown_macro_reply.body.message,"list") and contains($unknown_macro_reply.body.message,"copy"),"Unknown ced.macros.* verb says it is unknown and names valid verbs")
   $busy=$actions.ui_action($ready,"file.open","shortcut")
   verify($busy.status=="Failed: Finish the open dialog first" and $busy.chooser.id==$event.request,"Shortcut reports a concurrent chooser in the status bar")
   $poll={kind:"choose-result",payload:{correlation:$event.correlation,request:$event.request}}

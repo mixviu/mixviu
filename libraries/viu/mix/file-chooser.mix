@@ -31,14 +31,28 @@ end
 
 fn decode_outcome($outcome,$multiple=true)
   if type($outcome)!="map" then return {status:"failed",message:nil} end
+  $msg=if type($outcome.message)=="string" and $outcome.message!="" then $outcome.message else nil end
   if $outcome.response==1 then return {status:"cancelled"} end
-  if $outcome.response!=0 then return {status:"failed",message:$outcome.message} end
+  if $outcome.response!=0 then return {status:"failed",message:$msg} end
   $uris=if type($outcome.uris)=="list" then $outcome.uris else [] end
   $paths=map($uris,fn($uri)=$_fmt.file_uri_to_path($uri))
   if len($paths)==0 or any($paths,fn($path)=$path==nil) or (not $multiple and len($paths)!=1) then
-    return {status:"invalid_path"}
+    return {status:"invalid_path",message:$msg}
   end
   return {status:"ok",paths:$paths,replace:$outcome.replace==true}
+end
+
+fn classify_choose($rc,$body)
+  if type($body)=="map" and $body.unavailable!=nil then
+    return {action:"unavailable",message:$body.unavailable}
+  end
+  if $rc==0 and type($body)=="map" and $body.state=="done" then
+    return {action:"done",outcome:$body.outcome}
+  end
+  if $rc==0 and type($body)=="map" and ($body.waiting==true or type($body.request)=="string") then
+    return {action:"wait",request:if type($body.request)=="string" then $body.request else nil end}
+  end
+  return {action:"fail",message:if type($body)=="map" then $body.message else nil end}
 end
 
 fn classify_poll($rc,$body,$missed=0,$max_missed=5)
@@ -48,12 +62,12 @@ fn classify_poll($rc,$body,$missed=0,$max_missed=5)
   if $rc==0 and type($body)=="map" and $body.state=="done" then
     return {action:"done",outcome:$body.outcome}
   end
-  if $rc==0 and type($body)=="map" and ($body.waiting==true or $body.state=="open" or type($body.request)=="string") then
-    return {action:"wait",request:if type($body.request)=="string" then $body.request else nil end,missed:0}
+  if $rc==0 and type($body)=="map" and ($body.waiting==true or $body.state=="open") then
+    return {action:"wait",missed:0}
   end
   $next_missed=$missed+1
   if $rc==-2 and $next_missed<$max_missed then
-    return {action:"wait",request:nil,missed:$next_missed}
+    return {action:"wait",missed:$next_missed}
   end
   return {action:"fail",message:if type($body)=="map" then $body.message else nil end}
 end

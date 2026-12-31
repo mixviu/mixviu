@@ -20,15 +20,14 @@ end
 fn framed($s)
   $model=model($s)
   $free=$s.ui.dialog==nil
-  $toolbar=$frame.toolbar($actions.action_list($s).actions,{
+  $toolbar=map($frame.toolbar($actions.action_list($s).actions,{
     leading:[{id:"sidebar.toggle",label:"Sidebar",icon:"panel-left",enabled:$free}],
-    plain:true,
     macros:{label:"Macros",enabled:$free},
     search:{label:"Search preferences",enabled:$free},
     shortcuts:{id:"help.shortcuts",label:"Keyboard shortcuts",enabled:$free},
     mode_action:{label:"Light or dark interface",enabled:true},
     mode:$actions.theme_view($s).effective.mode
-  })
+  }),fn($b)=merge($b,{plain:true}))
   $model=$frame.apply($model,{icon:"settings",title:"Preferences",menus:$actions.menus($s),toolbar:$toolbar,status:nil})
   $model.frame.menu.properties.native_menu=true
   $model.theme_choice=$actions.theme_choice($s)

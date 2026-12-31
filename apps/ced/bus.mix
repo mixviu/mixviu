@@ -147,9 +147,14 @@ fn bus_command($s,$e)
       end
     end
     return check_calls(hold_call($s,$e,{kind:"open",documents:$docs,new:$new,line:$a.line,col:$a.col,timeout_ms:60000}))
-  elif $macro_policy.macro_verb($command,"ced")!=nil then
+  elif starts_with($command,"ced.macros.") then
+    $verb=$macro_policy.macro_verb($command,"ced")
+    if $verb==nil then
+      $unknown=$macro_policy.macro_unknown_verb($command,"ced")
+      return refused($s,$unknown.error_code,$unknown.message,$unknown.reason,$unknown.hint)
+    end
     $s=hold_call($s,$e,{kind:"job",timeout_ms:60000})
-    return $ced_core.pump($ced_core.queue_job($s,"macro",{call:$e.headers["viu-call"],command:$macro_policy.macro_verb($command,"ced"),args:$a}))
+    return $ced_core.pump($ced_core.queue_job($s,"macro",{call:$e.headers["viu-call"],command:$verb,args:$a}))
   elif $command=="ced.actions" then reply(0,json_encode({actions:$action_io.rows($ced_actions.action_rows($s))}));return $s
   elif $command=="app.describe" then
     reply(0,json_encode({contract:"ctk-app-control.v0",app:"ced",title:"MixViu Editor",view:if len($s.tabs)>0 then tab_row($ced_core.current($s)).name else "" end,version:$ctx.version ?? "0.1.2",description:"The MixViu Editor: a viu editor over the edit Bus service",controls:[],commands:$s.commands}));return $s

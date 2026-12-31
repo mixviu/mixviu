@@ -124,7 +124,7 @@ on job.run
     reply(0,json_encode($v));return
   elif $job.kind=="macro" then
     $answer=viu_macros($a.command,$a.args)
-    reply($answer.rc,json_encode($answer.body));return
+    reply(0,json_encode({macro_reply:true,rc:$answer.rc,body:$answer.body}));return
   elif $job.kind=="session-load" then reply(0,json_encode(load_session()));return
   elif $job.kind=="recovered-list" then send "edit" "edit.list" body={} timeout=5;reply($rc,json_encode($reply));return
   elif $job.kind=="discard-recovery" then send "edit" "edit.close" body={buffer:$a.buffer,force:true,origin:"human:ced"} timeout=5;reply($rc,json_encode($reply));return

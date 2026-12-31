@@ -85,6 +85,20 @@ fn item($s,$id,$icons_only)
   if $icons[$id]!=nil then $item.icon=$icons[$id] end
   return $item
 end
+fn decorate_menu($rows)
+  $out=[]
+  for $row in $rows
+    if ($row.separator ?? false)==true then push($out,$row)
+    elif $row.children!=nil then push($out,merge($row,{children:decorate_menu($row.children)}))
+    else
+      $r=merge($row,{icon_only:false})
+      if $r.shortcut!=nil then $r.shortcut=replace(replace($r.shortcut,"+-","+Minus"),"+/","+Slash") end
+      if $icons[$r.id]!=nil then $r.icon=$icons[$r.id] end
+      push($out,$r)
+    end
+  end
+  return $out
+end
 fn menus($s)
-  return $frame.menus($menu_template,describe($s),{icons:$icons,icon_only:false,submenu_id:fn($row,$prefix)=$prefix..$row.label,format_shortcut:fn($sc)=replace(replace($sc,"+-","+Minus"),"+/","+Slash")})
+  return decorate_menu($frame.menus($menu_template,describe($s),{submenu_id:fn($row,$prefix)=$prefix..$row.label}))
 end

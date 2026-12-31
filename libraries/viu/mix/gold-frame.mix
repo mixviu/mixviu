@@ -63,7 +63,7 @@ fn _action_index($actions)
   return $by
 end
 
-fn _toolbar_item($spec,$by,$plain)
+fn _toolbar_item($spec,$by)
   $lookup_id=$spec.action_id ?? $spec.id
   $found=if $lookup_id!=nil then $by[$lookup_id] else nil end
   $item=if $found!=nil then merge($found,{}) else {} end
@@ -71,20 +71,17 @@ fn _toolbar_item($spec,$by,$plain)
     if $k!="action_id" then $item[$k]=$spec[$k] end
   end
   if $item.icon_only==nil then $item.icon_only=true end
-  if $plain==true and $item.plain==nil then $item.plain=true end
   return $item
 end
 
 fn toolbar($actions,$opts=nil)
   $opts=$opts ?? {}
   $by=_action_index($actions)
-  $plain=$opts.plain
   $specs=[]
   for $lead in ($opts.leading ?? []) push($specs,$lead) end
   $macros=$opts.macros ?? true
   if $macros!=false then
     $m=if type($macros)=="map" then merge({id:"help.macros",icon:"scroll-text"},$macros) else {id:"help.macros",icon:"scroll-text"} end
-    if $opts.macro_anchor==true then $m.macro_anchor=true end
     push($specs,$m)
   end
   $search=$opts.search ?? true
@@ -100,10 +97,10 @@ fn toolbar($actions,$opts=nil)
   $mode_act=$opts.mode_action ?? true
   if $mode_act!=false then
     $mo=if type($mode_act)=="map" then merge({id:"view.mode",icon:mode_icon($opts.mode)},$mode_act) else {id:"view.mode",icon:mode_icon($opts.mode)} end
-    if has_key($opts,"mode_checked") then $mo.checked=$opts.mode_checked end
+    $mo.checked=false
     push($specs,$mo)
   end
-  return map($specs,fn($spec)=_toolbar_item($spec,$by,$plain))
+  return map($specs,fn($spec)=_toolbar_item($spec,$by))
 end
 
 fn theme_group($id)
@@ -113,16 +110,9 @@ fn theme_group($id)
   return 5
 end
 
-fn _menu_row($row,$by,$opts)
+fn _menu_row($row,$by)
   $a=if $row.id!=nil then $by[$row.id] else nil end
-  $shortcut=$row.shortcut ?? ($a?.shortcut)
-  if $shortcut!=nil and $opts.format_shortcut!=nil then $shortcut=$opts.format_shortcut($shortcut) end
-  $out={id:$row.id ?? lower($row.label ?? ""),label:$row.label ?? ($a?.label ?? ""),enabled:if $a!=nil then $a.enabled else ($row.enabled ?? true) end,checked:if has_key($row,"checked") then $row.checked else $a?.checked end,shortcut:$shortcut}
-  if $opts.icon_only!=nil then $out.icon_only=$opts.icon_only end
-  if $opts.icons!=nil and $opts.icons[$out.id]!=nil then $out.icon=$opts.icons[$out.id] end
-  if $opts.bindings!=nil and $a!=nil and $opts.bindings[$a.id]!=nil then $out.shortcut_binding=$a.shortcut end
-  if $opts.transform!=nil then $out=$opts.transform($out,$a) end
-  return $out
+  return {id:$row.id ?? lower($row.label ?? ""),label:$row.label ?? ($a?.label ?? ""),enabled:if $a!=nil then $a.enabled else ($row.enabled ?? true) end,checked:if has_key($row,"checked") then $row.checked else $a?.checked end,shortcut:$row.shortcut ?? ($a?.shortcut)}
 end
 
 fn _build_rows($rows,$by,$opts,$prefix)
@@ -135,7 +125,7 @@ fn _build_rows($rows,$by,$opts,$prefix)
       $id=$row.id ?? (if $opts.submenu_id!=nil then $opts.submenu_id($row,$prefix) else lower($label) end)
       push($out,{id:$id,label:$label,enabled:$row.enabled ?? true,children:_build_rows($sub,$by,$opts,$id..".")})
     else
-      push($out,_menu_row($row,$by,$opts))
+      push($out,_menu_row($row,$by))
     end
   end
   return $out
@@ -146,34 +136,19 @@ fn _menu_children($entry,$actions,$by,$opts)
   $rows=$entry.rows ?? $entry.children
   if $rows!=nil then return _build_rows($rows,$by,$opts,($entry.prefix ?? "")) end
   $items=filter($actions,fn($a)=$a.menu==$title)
-  if $entry.filter!=nil then $items=filter($items,$entry.filter) end
-  if $entry.reorder!=nil then $items=$entry.reorder($items) end
   $children=[];$last=nil;$theme=[];$tg_last=nil
   $extract_theme=$entry.theme!=nil
-  $subs=$entry.submenus ?? []
-  $buckets={}
-  for $s in $subs $buckets[$s.id]=[] end
   for $a in $items
-    $matched_sub=nil
-    for $s in $subs
-      if $s.match($a) then $matched_sub=$s.id;break end
-    end
-    if $matched_sub!=nil then
-      $list=$buckets[$matched_sub]
-      push($list,_menu_row({id:$a.id},$by,$opts))
-      $buckets[$matched_sub]=$list
-      continue
-    end
     if $extract_theme and $_theme.is_theme_action($a.id) then
       $tg=theme_group($a.id)
       if $tg_last!=nil and $tg_last!=$tg then push($theme,{separator:true}) end
-      push($theme,_menu_row({id:$a.id},$by,$opts))
+      push($theme,_menu_row({id:$a.id},$by))
       $tg_last=$tg
       continue
     end
     $g=if $entry.group!=nil then $entry.group($a) else 0 end
     if $last!=nil and $last!=$g then push($children,{separator:true}) end
-    push($children,_menu_row({id:$a.id},$by,$opts))
+    push($children,_menu_row({id:$a.id},$by))
     $last=$g
   end
   if $extract_theme and len($theme)>0 then
@@ -183,14 +158,6 @@ fn _menu_children($entry,$actions,$by,$opts)
     else
       if len($children)>0 then push($children,{separator:true}) end
       push($children,$tm)
-    end
-  end
-  for $s in $subs
-    $items_sub=if $s.rows!=nil then $s.rows else $buckets[$s.id] end
-    if len($items_sub)>0 or ($s.always ?? false) then
-      if ($s.separator ?? false) and len($children)>0 then push($children,{separator:true}) end
-      $enabled=if $s.enabled!=nil then $s.enabled($items_sub) else true end
-      push($children,{id:$s.id,label:$s.label,enabled:$enabled,children:$items_sub})
     end
   end
   return $children
