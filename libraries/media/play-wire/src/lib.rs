@@ -56,6 +56,14 @@ pub struct Slot {
     pub serial: u64,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Colour {
+    pub primaries: u16,
+    pub transfer: u16,
+    pub matrix: u16,
+    pub full_range: bool,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum Command {
@@ -107,6 +115,7 @@ pub enum Event {
         #[serde(flatten)]
         slot: Slot,
         pts_ns: i64,
+        colour: Colour,
     },
     State {
         phase: Phase,
@@ -221,6 +230,12 @@ mod tests {
             Event::Frame {
                 slot: Slot { slot: 1, serial: 2 },
                 pts_ns: 30_000_000,
+                colour: Colour {
+                    primaries: 1,
+                    transfer: 1,
+                    matrix: 1,
+                    full_range: false,
+                },
             },
             Event::State {
                 phase: Phase::Paused,

@@ -82,7 +82,17 @@ impl<R: Read + Seek> Source<R> {
         if cue.is_none() {
             self.rewind();
         }
-        Ok(cue.map(|ticks| ticks * scale_ns))
+        cue.map(|ticks| ticks.checked_mul(scale_ns).ok_or("cue timestamp overflow".into()))
+            .transpose()
+    }
+
+    pub(crate) fn seek_audio_cluster(&mut self, target_ns: u64) -> Result<bool> {
+        let scale_ns = self.webm.metadata()?.scale_ns;
+        let found = self.webm.seek_cluster(target_ns / scale_ns)?.is_some();
+        if !found {
+            self.rewind();
+        }
+        Ok(found)
     }
 
     pub fn video_decoder(&self, threads: u8) -> Result<VideoDecoder> {
@@ -103,6 +113,11 @@ impl<R: Read + Seek> Source<R> {
             .find(|t| t.codec == "A_OPUS")
             .ok_or("no Opus track")?;
         OpusDecoder::new(track.number, track.codec_private)
+    }
+
+    pub(crate) fn player_packet(&mut self) -> Result<Option<OwnedPacket>> {
+        // Keep the concrete WebM error for distinguishing an interrupted file.
+        Ok(self.webm.next_packet()?)
     }
 
     /// Decode the picture shown at the target, including inside a long hold.

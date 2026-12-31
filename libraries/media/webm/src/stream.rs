@@ -335,6 +335,16 @@ impl<R: Read + Seek> Reader<R> {
     /// Seek to a video cue at/before container ticks. Audio preroll is the
     /// caller's responsibility. No matching cue leaves the cursor unchanged.
     pub fn seek(&mut self, timestamp: u64) -> Result<Option<u64>> {
+        self.seek_cue(timestamp, false)
+    }
+
+    /// Verify the same cue as seek, but start at its cluster header so blocks
+    /// preceding the keyframe are available for audio preroll.
+    pub fn seek_cluster(&mut self, timestamp: u64) -> Result<Option<u64>> {
+        self.seek_cue(timestamp, true)
+    }
+
+    fn seek_cue(&mut self, timestamp: u64, preroll: bool) -> Result<Option<u64>> {
         if !self.cues_loaded {
             let mut at = self.first;
             while at < self.end {
@@ -395,7 +405,8 @@ impl<R: Read + Seek> Reader<R> {
                 }
                 if p.track == video && p.key_frame && u64::try_from(p.timestamp).ok() == Some(time)
                 {
-                    (self.next, self.cluster_end, self.base) = before;
+                    (self.next, self.cluster_end, self.base) =
+                        if preroll { (pos, 0, 0) } else { before };
                     return Ok(Some(time));
                 }
                 if self.next >= self.cluster_end {
