@@ -14,7 +14,7 @@ use std::{
 };
 
 /// Room for a burst that arrives while the app draws or its script runs.
-const MAX_NOTICES: usize = 1024;
+pub(crate) const MAX_NOTICES: usize = 1024;
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 
 /// The most notices the app takes in one frame.

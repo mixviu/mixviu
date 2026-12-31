@@ -1178,6 +1178,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_full_inbox_still_hears_of_a_lost_connection_and_the_new_one() {
+        let mut broker = test_broker::Broker::bounce_stable();
+        let endpoint = Endpoint::start(
+            "reader".into(),
+            broker.url.clone(),
+            Vec::new(),
+            "app.quit".into(),
+            Arc::new(|| {}),
+        );
+        // `None` waits for the first connection to go.
+        let reached = async |generation: Option<u64>| {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while !endpoint.client().is_some_and(|client| match generation {
+                    Some(n) => client.is_connected() && client.connection_generation() == n,
+                    None => !client.is_connected(),
+                }) {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap();
+            // Its notice follows the state at once.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        };
+        reached(Some(1)).await;
+        assert_eq!(endpoint.notices.try_recv().unwrap().command, "bus.connected");
+        let full = crate::notice_queue::MAX_NOTICES;
+        for n in 0..full + 1 {
+            endpoint.notices.push(
+                Notice {
+                    command: "article.changed".into(),
+                    args: json!({ "n": n }),
+                    headers: BTreeMap::new(),
+                    generation: 1,
+                },
+                8,
+            );
+        }
+        broker.stop();
+        reached(None).await;
+        broker.bounce();
+        reached(Some(2)).await;
+        let told: Vec<_> = std::iter::from_fn(|| endpoint.notices.try_recv())
+            .skip(full)
+            .map(|notice| (notice.command, notice.args["generation"].as_u64()))
+            .collect();
+        assert_eq!(told[0], ("bus.overflow".into(), None));
+        assert_eq!(told[1].0, "bus.disconnected");
+        assert_eq!(told[2], ("bus.connected".into(), Some(2)));
+        assert_eq!(told.len(), 3);
+    }
+
+    #[tokio::test]
     async fn notices_say_which_connection_they_came_over() {
         use ::bus::native_client::NodedClient;
 
