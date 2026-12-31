@@ -18,6 +18,7 @@ $setup = '$notifications = require(' .. json_encode($root .. "/share/scenes/lib/
 $now = 100
 $calls = []
 $timers = []
+$ages = []
 $models = []
 $reenter = false
 $reply_rc = 0
@@ -30,7 +31,7 @@ fn check($ok, $why)
   if not $ok then raise("TOAST_GUARD", $why) end
 end
 fn start_timer($name, $body)
-  push($timers, json_parse($body))
+  if $name == "toast.age_end" then push($ages, json_parse($body)) else push($timers, json_parse($body)) end
 end
 -- What the toast shows by the time the panel is open, if something else.
 $meanwhile = nil
@@ -182,6 +183,49 @@ check($top.note.id == 20 and $top.more == 1, "without a critical card the oldest
 $alarm = {id: 19, app: "MixViu", urgency: "critical", actions: []}
 $top = pick(concat([$alarm], concat($mail, [$ask])), nil, $now)
 check($top.note.id == 22 and $top.more == 3, "an answerable critical question outranks an older buttonless critical card")
+-- A critical card without buttons has the toast for a day, by the age of its record.
+$made = date_parse("2026-12-30T10:00:00+10:00")
+$news = {id: 50, urgency: "critical", summary: "Backup failed", actions: [], created_at: "2026-12-30T10:00:00.5+10:00"}
+check(pick([$news], nil, $made + 86399).note.id == 50, "a second before its day ends it shows")
+check(pick([$news], nil, $made + 86400) == nil, "at a day it leaves")
+$week = $made + 8 * 86400
+$buttons = merge($news, {id: 51, actions: [{id: "ok", label: "OK"}]})
+check(pick([$buttons], nil, $week).note.id == 51 and pick([merge($buttons, {urgency: "normal"})], nil, $week).note.id == 51, "a card with buttons stays, critical or not")
+$pile = []
+for $i = 1 to 29
+  push($pile, merge($news, {id: 100 + $i}))
+end
+$pile = concat($pile, [merge($news, {id: 200, created_at: "2027-01-06T10:00:00+10:00"}), merge($news, {id: 201, created_at: "2027-01-06T11:00:00+10:00"})])
+$top = pick($pile, nil, $made + 7 * 86400 + 7200)
+check($top.note.id == 200 and $top.more == 1, "a pile of old ones neither shows nor counts")
+check(pick([merge($news, {created_at: "yesterday"})], nil, $week).note.id == 50, "a time that cannot be read counts as new")
+$panel = {visible: false, page: "scene-notes"}
+$state.flash = nil
+$state.age_at = nil
+$note = $news
+$reply_rc = 0
+$ages = []
+$answered = len(answers())
+$now = $made + 3600
+relist()
+check($state.visible and len($ages) == 1 and $ages[0].delay == 82800, "one timer, for the end of its day")
+$at = $ages[0].at
+$before = len($calls)
+refresh()
+check(len($ages) == 1, "a refresh sets no second timer")
+check(deep_eq(map(slice($calls, $before, len($calls)), fn($c) = $c.command), ["shell.panel.state", "shell.toast.show"]), "the age costs no Bus call")
+$state.queued = true
+age_ended($at - 5)
+check($state.age_at == $at, "a replaced timer does nothing")
+$now = $made + 86400
+age_ended($at)
+check($state.age_at == nil, "the timer is spent")
+refresh()
+check($calls[len($calls)-1].command == "shell.toast.hide" and not $state.visible and $state.age_at == nil, "the card leaves the toast")
+check(len(answers()) == $answered and len(filter($calls, fn($c) = $c.command == "notify.dismiss" and $c.body.id == 50)) == 0, "it stays open in notifyd")
+$state.age_at = $now + 5000
+watch_age([merge($news, {created_at: "2026-12-30T11:00:00+10:00"})], $now)
+check($state.age_at == $now + 3600, "a nearer end replaces the timer")
 -- A click on the card itself opens the panel, which then gets this card first.
 $reply_rc = 0
 $panel = {visible: false, page: "scene-notes"}
