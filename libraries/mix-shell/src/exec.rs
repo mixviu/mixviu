@@ -694,7 +694,13 @@ fn refuse_programs_in_mix(source: Option<&str>, items: &[(Connector, &str)]) -> 
             // This piece stays as it is. In Mix a `--` hides the rest of the
             // line from the trial, and `head` doesn't show the program in
             // `pwd|tee x` or `"/bin/ls"`.
-            if piece.contains('|') || piece.contains("--") || piece.starts_with(['\'', '"']) {
+            // `date>stamp` parses as a comparison.
+            let name = head.split(['<', '>']).next().unwrap_or("");
+            if piece.contains('|')
+                || piece.contains("--")
+                || piece.starts_with(['\'', '"'])
+                || (name != head && crate::shell::is_external_command(name))
+            {
                 return None;
             }
             continue;
@@ -745,12 +751,12 @@ fn refuse_programs_in_mix(source: Option<&str>, items: &[(Connector, &str)]) -> 
 /// Whether a program line means the same to `sh` as it does here, but for a
 /// `$`: one program with plain words. A wildcard finds hidden files here, a
 /// pipe stops when one of its programs is missing, and `sh` has its own
-/// `printf` and its own options of `echo`.
+/// `printf`, `test` and `kill`, and its own options of `echo`.
 fn reads_the_same_in_sh(program: &str) -> bool {
     let known = |c: char| c.is_alphanumeric() || " -_./=:,@+%$".contains(c);
     program.chars().all(known)
         && match head_word(program) {
-            "printf" => false,
+            "printf" | "test" | "kill" => false,
             "echo" => !program.contains(" -"),
             _ => true,
         }
@@ -2924,10 +2930,13 @@ mod refusal_tests {
             "echo  -e hi; if 1 == 1 then print(1) end",
             "echo \"-e\" hi; if 1 == 1 then print(1) end",
             "printf %q a; if 1 == 1 then print(1) end",
+            "test -a a.txt; if 1 == 1 then print(1) end",
             "echo hi | cat; if 1 == 1 then print(1) end",
             "ls ~root; if 1 == 1 then print(1) end",
             // A program that its first word doesn't show.
             "echo hi; ls|sort; if 1 == 1 then print(1) end",
+            "echo hi; date>stamp; if 1 == 1 then print(1) end",
+            "echo hi; sort<stamp; if 1 == 1 then print(1) end",
             "echo hi; \"/bin/ls\"|sort; if 1 == 1 then print(1) end",
             "echo hi; \"/bin/ls\"; if 1 == 1 then print(1) end",
         ] {
