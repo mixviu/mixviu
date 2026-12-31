@@ -16,8 +16,11 @@ const PROBE_TIMEOUT: Duration = Duration::from_millis(100);
 
 /// Checks whether the configured PipeWire Unix socket accepts a connection.
 pub fn reachable() -> bool {
-    let remote =
-        PathBuf::from(std::env::var_os("PIPEWIRE_REMOTE").unwrap_or_else(|| "pipewire-0".into()));
+    let remote = PathBuf::from(
+        std::env::var_os("PIPEWIRE_REMOTE")
+            .filter(|remote| !remote.is_empty())
+            .unwrap_or_else(|| "pipewire-0".into()),
+    );
     let runtime =
         std::env::var_os("PIPEWIRE_RUNTIME_DIR").or_else(|| std::env::var_os("XDG_RUNTIME_DIR"));
     let path = if remote.is_absolute() {
@@ -203,10 +206,10 @@ impl Output {
         Ok(state.push(samples))
     }
 
-    /// Never `valid` once a control call has found the output failed.
+    /// Never `valid` once the output has failed or its owner has exited.
     pub fn clock(&self) -> Clock {
         let mut clock = self.state.lock().unwrap().clock;
-        clock.valid &= self.commands.is_some();
+        clock.valid &= self.live_commands().is_ok();
         clock
     }
     pub fn pause(&mut self) -> Result<()> {
@@ -558,7 +561,9 @@ mod tests {
     #[test]
     fn exited_owner_returns_promptly() {
         let (mut output, thread) = fake_output(|_| {});
+        output.state.lock().unwrap().clock.valid = true;
         thread.join().unwrap();
+        assert!(!output.clock().valid);
         let start = Instant::now();
         for error in [
             output.pause().unwrap_err(),
