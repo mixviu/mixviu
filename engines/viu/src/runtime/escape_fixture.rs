@@ -117,7 +117,7 @@ impl Bar {
     }
 
     pub(crate) fn click_clock(&mut self) {
-        let pos = self.program.views["test"].1.layout().nodes["clock"].center();
+        let pos = self.program.views["test"].view.layout().nodes["clock"].center();
         self.draw(vec![egui::Event::PointerMoved(pos)]);
         let calls = self.draw(vec![egui::Event::PointerButton {
             pos,

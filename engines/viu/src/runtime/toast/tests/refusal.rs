@@ -51,7 +51,7 @@ fn panel_keeps_look_after_refused_content() {
     let ctx = egui::Context::default();
     panel.setup(&ctx);
     draw(&mut panel, &ctx);
-    let first = panel.views["test"].1.revision();
+    let first = panel.views["test"].view.revision();
     let look = change_look(&panel.state);
     let replace = |panel: &Program, bad| {
         let mut state = panel.state.lock().unwrap();
@@ -62,20 +62,27 @@ fn panel_keeps_look_after_refused_content() {
     };
     replace(&panel, true);
     draw(&mut panel, &ctx);
-    let attempts = panel.views["test"].1.attempts;
+    let attempts = panel.views["test"].view.attempts;
     for _ in 0..3 {
         draw(&mut panel, &ctx);
     }
     let refused = &panel.views["test"];
-    let kept = Arc::ptr_eq(&refused.1.theme(), &look.theme);
-    let pending = (refused.1.revision(), refused.3, panel.last["test"].1);
-    let repeated = refused.1.attempts - attempts;
+    let kept = Arc::ptr_eq(&refused.view.theme(), &look.theme);
+    let pending = (
+        refused.view.revision(),
+        refused.projection,
+        panel.last["test"].1,
+    );
+    let repeated = refused.view.attempts - attempts;
     replace(&panel, false);
     draw(&mut panel, &ctx);
     let good = &panel.views["test"];
-    assert_eq!(good.1.revision(), first + 2);
-    assert!(Arc::ptr_eq(&good.1.theme(), &look.theme), "lost panel look");
-    assert!(good.3);
+    assert_eq!(good.view.revision(), first + 2);
+    assert!(
+        Arc::ptr_eq(&good.view.theme(), &look.theme),
+        "lost panel look"
+    );
+    assert!(good.projection);
     assert!(kept);
     assert_eq!(pending, (first, false, first));
     assert_eq!(repeated, 0);
@@ -101,19 +108,22 @@ fn toast_keeps_look_after_refused_content() {
     replace(&mut toast, first, false);
     let look = change_look(&toast.state);
     replace(&mut toast, first + 1, true);
-    let attempts = toast.views["test"].1.attempts;
+    let attempts = toast.views["test"].view.attempts;
     for _ in 0..3 {
         draw(&mut toast, &ctx);
     }
     let refused = &toast.views["test"];
-    let kept = Arc::ptr_eq(&refused.1.theme(), &look.theme);
-    let pending = (refused.1.revision(), refused.3);
-    let repeated = refused.1.attempts - attempts;
+    let kept = Arc::ptr_eq(&refused.view.theme(), &look.theme);
+    let pending = (refused.view.revision(), refused.projection);
+    let repeated = refused.view.attempts - attempts;
     replace(&mut toast, first + 2, false);
     let good = &toast.views["test"];
-    assert_eq!(good.1.revision(), first + 2);
-    assert!(Arc::ptr_eq(&good.1.theme(), &look.theme), "lost toast look");
-    assert_eq!(good.3, Some("t_text"));
+    assert_eq!(good.view.revision(), first + 2);
+    assert!(
+        Arc::ptr_eq(&good.view.theme(), &look.theme),
+        "lost toast look"
+    );
+    assert_eq!(good.projection, Some("t_text"));
     assert!(kept);
     assert_eq!(pending, (first, None));
     assert_eq!(repeated, 0);

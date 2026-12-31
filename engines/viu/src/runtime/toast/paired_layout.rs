@@ -340,7 +340,7 @@ impl PairFixture {
 
         (
             SurfaceLayout::capture(
-                self.program.views["test"].1.layout(),
+                self.program.views["test"].view.layout(),
                 toast_paint,
                 toast_origin,
                 TOAST_NODES,
@@ -492,7 +492,7 @@ fn shell_button_ok_follows_text_size_on_both_cards() {
                 ..SHORT
             });
             fixture.paired_layout(380, 1.);
-            let layout = fixture.program.views["test"].1.layout();
+            let layout = fixture.program.views["test"].view.layout();
             let last = layout.nodes["b3"];
             let scroll = layout
                 .lists

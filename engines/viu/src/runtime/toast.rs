@@ -348,12 +348,10 @@ struct Handover {
     input_passthrough: bool,
 }
 
-type ToastView = (String, SceneUi, u64, Option<&'static str>);
-
 struct ToastProgram {
     state: Shared,
     send: tokio::sync::mpsc::UnboundedSender<Outgoing>,
-    views: BTreeMap<String, ToastView>,
+    views: BTreeMap<String, SurfaceView<Option<&'static str>>>,
     handovers: BTreeMap<String, Handover>,
 }
 impl LayerProgram for ToastProgram {
@@ -530,30 +528,21 @@ impl LayerProgram for ToastProgram {
             ..
         } = card.clone();
         ui.set_opacity(handover.opacity);
-        let create = || {
-            let mut view = SceneUi::with_session(content.clone(), look.clone());
-            view.setup(ui.ctx());
-            (name.clone(), view, look_revision, scroll)
-        };
-        let entry = self.views.entry(output.clone()).or_insert_with(create);
-        if entry.0 != name {
-            *entry = create();
-        }
-        let replace = entry.1.revision() != content.revision || entry.3 != scroll;
-        if replace || entry.2 != look_revision {
-            entry.1.refresh(
-                replace.then_some(content),
-                (entry.2 != look_revision).then_some(look).flatten(),
-            );
-            entry.2 = look_revision;
-            entry.3 = scroll;
-        }
+        let entry = SurfaceView::mount(
+            self.views.entry(output.clone()),
+            ui.ctx(),
+            &name,
+            content,
+            look,
+            look_revision,
+            scroll,
+        );
         let mut messages = Vec::new();
         readback::paint(
             &self.state,
             (output.clone(), "toast".into()),
             &name,
-            &mut entry.1,
+            &mut entry.view,
             ui,
             &mut messages,
             (info, || {
@@ -583,21 +572,21 @@ impl LayerProgram for ToastProgram {
                 stamp_output(&mut body, &self.state.lock().unwrap(), &output);
                 let _ = self.send.send(scene_input(ui.ctx(), to, command, body));
             }
-            entry.1.update(message);
+            entry.view.update(message);
         }
     }
     fn presented(&mut self, info: &SurfaceInfo) {
         let output = info.output.as_deref().unwrap_or("default");
-        if let Some((name, view, ..)) = self.views.get(output) {
+        if let Some(entry) = self.views.get(output) {
             self.state
                 .lock()
                 .unwrap()
                 .layouts
-                .presented((output.into(), "toast".into()), name);
+                .presented((output.into(), "toast".into()), &entry.name);
             let _ = self.send.send(Outgoing::Presented(
-                name.clone(),
+                entry.name.clone(),
                 info.output.clone().unwrap_or_default(),
-                view.revision(),
+                entry.view.revision(),
             ));
         }
     }
@@ -610,8 +599,8 @@ impl LayerProgram for ToastProgram {
             .skipped(&(output.into(), "toast".into()));
     }
     fn frame(&mut self, info: &SurfaceInfo, time: u32) {
-        if let Some((name, ..)) = self.views.get(info.output.as_deref().unwrap_or("default")) {
-            let _ = self.send.send(Outgoing::Frame(name.clone(), time));
+        if let Some(entry) = self.views.get(info.output.as_deref().unwrap_or("default")) {
+            let _ = self.send.send(Outgoing::Frame(entry.name.clone(), time));
         }
     }
     fn removed(&mut self, _: &egui::Context, info: &SurfaceInfo) {
@@ -776,7 +765,7 @@ pub(super) mod tests {
         for _ in 0..3 {
             draw(&mut program, vec![]);
         }
-        let layout = program.views["test"].1.layout();
+        let layout = program.views["test"].view.layout();
         let button = layout.placed.iter().find(|item| item.id == "b0").unwrap();
         let focus = egui::Id::unique(("scene-node", &button.key));
         ctx.memory_mut(|m| m.request_focus(focus));
@@ -1261,7 +1250,7 @@ pub(super) mod tests {
             ));
             ctx.run_ui(input.clone(), |ui| program.show(ui, &info))
                 .drop_without_applying_deltas();
-            let toast = program.views["test"].1.layout();
+            let toast = program.views["test"].view.layout();
             for (toast_id, notes_id) in [
                 ("t_app", "n_app"),
                 ("t_sum", "n_sum"),
@@ -1322,7 +1311,7 @@ pub(super) mod tests {
             )
             .drop_without_applying_deltas();
         }
-        let layout = program.views["test"].1.layout();
+        let layout = program.views["test"].view.layout();
         if actions && layout.lists.contains_key("t_text") {
             assert!(layout.lists["t_text"].rect.bottom() <= layout.nodes["t_actions"].top());
         }

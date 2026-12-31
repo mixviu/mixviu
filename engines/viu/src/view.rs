@@ -534,7 +534,11 @@ impl SceneUi {
 
     /// Stage content and appearance together. A refused revision must not
     /// change the next restyle's source, local edits, scroll or live images.
-    pub(crate) fn refresh(&mut self, next: Option<Arc<Content>>, appearance: Option<Arc<Look>>) {
+    pub(crate) fn refresh(
+        &mut self,
+        next: Option<Arc<Content>>,
+        appearance: Option<Arc<Look>>,
+    ) -> bool {
         let authored = next.as_ref().unwrap_or(&self.authored);
         let look = appearance.as_ref().or(self.look.as_ref());
         let theme = look
@@ -563,7 +567,7 @@ impl SceneUi {
                 Ok(prepared) => prepared,
                 Err(error) => {
                     tracing::error!(?error, "scene length validation failed");
-                    return;
+                    return false;
                 }
             };
             let draft = Content {
@@ -606,6 +610,7 @@ impl SceneUi {
             })
             .collect();
         self.textures.retain(|(id, ..), _| live.contains(id));
+        true
     }
 
     /// The text metrics layout and paint use: the design's ui and mono roles
@@ -789,7 +794,9 @@ impl SceneUi {
 
     pub fn update(&mut self, message: SceneMessage) {
         match message {
-            SceneMessage::Replace(content) => self.refresh(Some(content), None),
+            SceneMessage::Replace(content) => {
+                self.refresh(Some(content), None);
+            }
             SceneMessage::Appearance(look) => self.apply_appearance(look),
             SceneMessage::Input(_, key, value) => {
                 self.edits.insert(key, value);
