@@ -1625,6 +1625,47 @@ async fn mesh_window_commands_cross_ingress_in_order() {
     responders.abort_all();
 }
 
+/// An app takes a menu or title bar action for the person at this desk, so
+/// only a caller on this machine may ask the compositor for one.
+#[tokio::test]
+async fn an_app_action_from_another_machine_is_refused() {
+    let (ingress, source, _) = test_ingress();
+    let mut responders = JoinSet::new();
+    let permits = Arc::new(Semaphore::new(PORT_QUEUE_CAPACITY));
+    let (reply_sender, mut replies) = tokio_mpsc::channel(4);
+    let reply_timeouts = Arc::new(AtomicU64::new(0));
+    for (id, origin) in [(1, "local"), (2, "mesh")] {
+        let mut action = command("comp.window.action", id);
+        action.args = json!({"id": 7, "generation": 3, "command": "file.close"});
+        action.body = action.args.to_string();
+        action.headers.insert("broker_origin".into(), origin.into());
+        handle_incoming(
+            &ingress,
+            &mut responders,
+            &permits,
+            &reply_sender,
+            &reply_timeouts,
+            "comp-nested",
+            action,
+        );
+    }
+    let Ok(PortCommand::Window(admitted)) = source.try_recv() else {
+        panic!("the local action is admitted");
+    };
+    assert!(matches!(admitted.op, WindowOp::Action { .. }));
+    assert!(source.try_recv().is_err(), "the other one stops here");
+    let refused = tokio::time::timeout(Duration::from_secs(3), replies.recv())
+        .await
+        .expect("the refusal is sent at once")
+        .expect("a refusal");
+    assert_eq!(refused.id.as_deref(), Some("2"));
+    assert_eq!(refused.rc, 10);
+    let body: Value = serde_json::from_str(&refused.body).unwrap();
+    assert_eq!(body["error_code"], "forbidden");
+    assert!(body["hint"].is_string());
+    responders.abort_all();
+}
+
 #[tokio::test]
 async fn placement_intents_and_tiles_query_route_through_control_order() {
     let (ingress, source, _) = test_ingress();
