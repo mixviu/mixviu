@@ -700,10 +700,8 @@ fn refuse_programs_in_mix(source: Option<&str>, items: &[(Connector, &str)]) -> 
                 || piece.contains("--")
                 || piece.starts_with(['\'', '"'])
                 || (name != head && crate::shell::is_external_command(name))
-                // `$1` may name a program.
-                || head
-                    .strip_prefix('$')
-                    .is_some_and(|name| name.starts_with(|c: char| c.is_ascii_digit()))
+                // `$TOOL>stamp` runs what the variable names.
+                || (head.starts_with('$') && !has_mix_statement_head(piece))
             {
                 return None;
             }
@@ -754,13 +752,13 @@ fn refuse_programs_in_mix(source: Option<&str>, items: &[(Connector, &str)]) -> 
 
 /// Whether a program line means the same to `sh` as it does here, but for a
 /// `$`: one program with plain words. A wildcard finds hidden files here, a
-/// pipe stops when one of its programs is missing, and `sh` has its own
-/// `printf`, `test`, `kill`, `time` and `pwd`, and its own options of `echo`.
+/// pipe stops when one of its programs is missing, and `sh` has some programs
+/// of its own, such as `printf`, and its own options of `echo`.
 fn reads_the_same_in_sh(program: &str) -> bool {
     let known = |c: char| c.is_alphanumeric() || " -_./=:,@+%$".contains(c);
     program.chars().all(known)
         && match head_word(program) {
-            "printf" | "test" | "kill" | "time" | "pwd" => false,
+            "printf" | "test" | "kill" | "time" | "pwd" | "true" | "false" => false,
             "echo" => !program.contains(" -"),
             _ => true,
         }
@@ -2843,6 +2841,11 @@ mod refusal_tests {
                 "`sh 'ls -l'`, and the same for 1 more",
             ),
             (
+                "echo hi; $n = 1; if $n == 1 then print(1) end",
+                "`echo hi`",
+                "`sh 'echo hi'`",
+            ),
+            (
                 "if 1 == 1 then; true; else; false; end; echo hi",
                 "`echo hi`",
                 "`sh 'echo hi'`",
@@ -2945,7 +2948,10 @@ mod refusal_tests {
             "echo hi; date>stamp; if 1 == 1 then print(1) end",
             "echo hi; sort<stamp; if 1 == 1 then print(1) end",
             "echo hi; $1>stamp; if 1 == 1 then print(1) end",
+            "echo hi; $TOOL>stamp; if 1 == 1 then print(1) end",
+            "echo hi; $(cat tool)>stamp; if 1 == 1 then print(1) end",
             "pwd --physical; if 1 == 1 then print(1) end",
+            "true --version; if 1 == 1 then print(1) end",
             "echo hi; \"/bin/ls\"|sort; if 1 == 1 then print(1) end",
             "echo hi; \"/bin/ls\"; if 1 == 1 then print(1) end",
         ] {
