@@ -122,7 +122,7 @@ fn execute_viewer($id,$params)
       if ($state.busy ?? false) and $core.is_video($state.path ?? "") then raise("NOT_READY",basename($state.path).." is still opening; try again once files.view.state gives kind video") end
       raise("INVALID_ARGUMENT","Action '"..$id.."' applies only to a video; available actions: "..$core.action_names($state.kind))
     end
-    if contains(["play","pause","toggle","seek","step"],$id) and (viu_video("state","film")?.phase ?? "none")=="none" then
+    if contains(["play","pause","toggle","seek","step"],$id) and (live_media()?.phase ?? "none")=="none" then
       raise("NOT_READY",basename($state.path).." is still opening; try again in a moment")
     end
     if $id=="play" then

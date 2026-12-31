@@ -941,29 +941,25 @@ mod provider_video {
             None,
         );
         // Both answers come before the file has been read, or right after.
-        let (rc, body) = call_and_wait(
-            &ctx,
-            id,
-            &mut win,
-            "viewer.execute",
-            json!({"id": "pause"}),
-        );
+        let (rc, body) =
+            call_and_wait(&ctx, id, &mut win, "viewer.execute", json!({"id": "pause"}));
         assert!(rc == 0 || body["error_code"] == "NOT_READY", "{body}");
         let (_, state) = call_and_wait(&ctx, id, &mut win, "viewer.state", json!({}));
         assert_eq!(state["index"], 1, "{state}");
         assert_eq!(state["files"].as_array().map(Vec::len), Some(3), "{state}");
-        let (rc, _) = call_and_wait(
+        let (rc, _) = call_and_wait(&ctx, id, &mut win, "viewer.execute", json!({"id": "next"}));
+        assert_eq!(rc, 0);
+        wait_until(
             &ctx,
             id,
             &mut win,
-            "viewer.execute",
-            json!({"id": "next"}),
+            Duration::from_secs(4),
+            "the third",
+            |win| {
+                let state = &win.model()["viewer_state"];
+                state["index"] == 2 && state["kind"] == "video"
+            },
         );
-        assert_eq!(rc, 0);
-        wait_until(&ctx, id, &mut win, Duration::from_secs(4), "the third", |win| {
-            let state = &win.model()["viewer_state"];
-            state["index"] == 2 && state["kind"] == "video"
-        });
     }
 
     #[test]
