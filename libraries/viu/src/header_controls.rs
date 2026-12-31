@@ -399,7 +399,7 @@ pub fn draw(ui: &mut Ui, id: &str, v: &Value, events: &mut Vec<Intent>) -> egui:
                                             }
                                         }
                                         if v["native_spacing"] == true {
-                                            ui.add_space(form::GAP - 2.0);
+                                            ui.add_space(toolkit::chrome::Chrome::of(ui.ctx()).style.space_snug as f32);
                                             ui.with_layout(
                                                 egui::Layout::left_to_right(egui::Align::Center),
                                                 |ui| {

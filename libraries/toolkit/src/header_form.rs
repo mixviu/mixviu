@@ -4,8 +4,6 @@
 use crate::field;
 use crate::tooltip::TooltipResponse;
 use egui::Ui;
-/// Space between a row label and its field, and before caller-drawn buttons.
-pub const GAP: f32 = 8.0;
 
 pub fn column(ui: &Ui, labels: impl IntoIterator<Item = String>) -> f32 {
     let font = egui::TextStyle::Body.resolve(ui.style());
@@ -60,7 +58,7 @@ pub fn row_of<R>(
             let id = ui.id();
             return add(ui, id);
         }
-        ui.spacing_mut().item_spacing.x = GAP;
+        ui.spacing_mut().item_spacing.x = crate::chrome::Chrome::of(ui.ctx()).style.space_md as f32;
         let label = ui
             .allocate_ui_with_layout(
                 egui::vec2(column, height),

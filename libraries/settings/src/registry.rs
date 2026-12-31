@@ -834,7 +834,9 @@ pub fn tuned_style(base: design::ResolvedStyle, tunes: &Values) -> design::Resol
     let style = usable_tunes(tunes.iter().map(|(k, v)| (k.as_str(), v))).style();
     base.with_values(&style).unwrap_or_else(|_| {
         style.into_iter().fold(base, |current, pair| {
-            current.with_values(&BTreeMap::from([pair])).unwrap_or(current)
+            current
+                .with_values(&BTreeMap::from([pair]))
+                .unwrap_or(current)
         })
     })
 }

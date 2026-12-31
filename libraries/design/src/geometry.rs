@@ -295,7 +295,10 @@ mod tests {
             let compact = legacy_lengths(style, Density::Compact);
             let spacious = legacy_lengths(style, Density::Spacious);
             assert_eq!(compact.control, even(style.control * 0.85));
-            assert_eq!(spacious.title_bar_height, even(style.title_bar_height * 1.2));
+            assert_eq!(
+                spacious.title_bar_height,
+                even(style.title_bar_height * 1.2)
+            );
             assert_eq!(spacious.space_lg, style.space_lg * 1.2);
             // Untouched by density: text sizes, radii, the new tokens.
             assert_eq!(compact.body_size, style.body_size);

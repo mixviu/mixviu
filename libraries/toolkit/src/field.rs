@@ -286,11 +286,8 @@ impl Widget for ValueField<'_> {
                 .layout_no_wrap(u.to_owned(), unit_font, p.text_faint)
         });
         let reserve = unit_galley.as_ref().map_or(0.0, |g| {
-            (chrome.style.value_unit_reserve as f32).max(
-                chrome.style.space_snug as f32
-                    + g.size().x
-                    + chrome.style.space_xs as f32,
-            )
+            (chrome.style.value_unit_reserve as f32)
+                .max(chrome.style.space_snug as f32 + g.size().x + chrome.style.space_xs as f32)
         });
         let width = width.unwrap_or(chrome.style.value_width as f32);
         // Preserve every authored layout at the design's interface size.
@@ -673,9 +670,7 @@ impl TextField<'_> {
         if focused && self.invalid {
             ui.painter().rect_stroke(
                 rect.shrink(field.focus_width),
-                style
-                    .control_radius
-                    .saturating_sub(field.focus_width as u8),
+                style.control_radius.saturating_sub(field.focus_width as u8),
                 Stroke::new(style.hairline_width as f32, ui.visuals().error_fg_color),
                 StrokeKind::Inside,
             );

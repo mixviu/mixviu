@@ -406,10 +406,8 @@ impl Dialog {
                     ui.set_max_width(width.max);
                 }
                 // The title spans the measured body, including a resized chooser.
-                let title_font = crate::fonts::bound(
-                    ctx,
-                    crate::fonts::heading(tokens.text_title as f32),
-                );
+                let title_font =
+                    crate::fonts::bound(ctx, crate::fonts::heading(tokens.text_title as f32));
                 // The installed token already includes accessibility and interface scaling.
                 let line_height = ui.fonts_mut(|fonts| fonts.row_height(&title_font));
                 let title_height = (design::family::style::DIALOG_TITLE_HEIGHT
@@ -643,7 +641,8 @@ impl Footer {
         let available = ui.available_width().max(0.0);
         let gap = style.space_snug as f32;
         let width = size.x.min(available);
-        let per_line = (((available + gap) / (width + gap).max(1.0)).floor() as usize).clamp(1, choices.len().max(1));
+        let per_line = (((available + gap) / (width + gap).max(1.0)).floor() as usize)
+            .clamp(1, choices.len().max(1));
         Self {
             available,
             width,

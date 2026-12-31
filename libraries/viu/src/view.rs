@@ -1733,7 +1733,7 @@ impl SceneView {
                                 let end=text(node,"end");
                                 if nodes.get(end).is_some_and(|n|n.ports.get("hidden")!=Some(&json!(true))) {
                                     self.node(ui,end,nodes,route,depth+1,events);
-                                    ui.add_space(8.0);
+                                    ui.add_space(toolkit::chrome::Chrome::of(ui.ctx()).style.space_md as f32);
                                 }
                                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                                     ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));

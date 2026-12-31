@@ -469,13 +469,9 @@ pub fn section_label(ui: &mut Ui, text: &str) -> Response {
 pub fn drop_line(ui: &Ui, a: Pos2, b: Pos2) {
     let vertical = (b.x - a.x).abs() < (b.y - a.y).abs();
     let inset = if vertical {
-        crate::chrome::Chrome::of(ui.ctx())
-            .style
-            .space_xs as f32
+        crate::chrome::Chrome::of(ui.ctx()).style.space_xs as f32
     } else {
-        crate::chrome::Chrome::of(ui.ctx())
-            .style
-            .space_sm as f32
+        crate::chrome::Chrome::of(ui.ctx()).style.space_sm as f32
     };
     let along = (b - a).normalized() * inset;
     let accent = Chrome::of(ui.ctx()).palette.accent;

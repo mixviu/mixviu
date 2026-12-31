@@ -402,10 +402,7 @@ impl Metrics {
             caption_gap: pt(style.space_sm),
             resize_edge: pt(style.resize_edge),
             resize_corner: pt(style.resize_corner),
-            menu_title_padding: vec2(
-                pt(style.space_md),
-                pt(style.menu_title_padding_y),
-            ),
+            menu_title_padding: vec2(pt(style.space_md), pt(style.menu_title_padding_y)),
             menu_title_height: pt(style.menu_title_height),
             menu_min_width: pt(style.menu_min_width),
             menu_row_height: pt(style.row),
@@ -617,10 +614,7 @@ pub fn style(theme: &Theme) -> Style {
 
     let spacing = &mut style.spacing;
     spacing.item_spacing = vec2(tokens.space_md as f32, tokens.space_snug as f32);
-    spacing.button_padding = vec2(
-        tokens.space_md as f32,
-        tokens.space_sm as f32,
-    );
+    spacing.button_padding = vec2(tokens.space_md as f32, tokens.space_sm as f32);
     spacing.interact_size = Vec2::splat(tokens.control_small as f32);
     spacing.slider_width = tokens.slider_width as f32;
     spacing.combo_width = tokens.combo_width as f32;

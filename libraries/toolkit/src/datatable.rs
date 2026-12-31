@@ -1264,12 +1264,7 @@ fn inline_row(
             .ctx
             .accesskit_node_builder(response.id, |node| node.set_bounds(bounds(rect)));
         if focused {
-            collection::focus_at(
-                &painter,
-                rect,
-                chrome.style.control_radius as f32,
-                &chrome,
-            );
+            collection::focus_at(&painter, rect, chrome.style.control_radius as f32, &chrome);
         }
         return response
             .clicked()

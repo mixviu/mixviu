@@ -783,13 +783,14 @@ pub(crate) fn paint(
                         };
                         child.put(rect, edit)
                     } else {
+                        let sizes = toolkit::chrome::Chrome::of(child.ctx()).style;
                         let edit = egui::TextEdit::singleline(&mut text)
                             .id(field)
                             .interactive(child.is_enabled())
                             .hint_text(hint)
                             .password(flag(&node, "password"))
                             .font(font(styles.ui.size, false, false))
-                            .margin(egui::Margin::symmetric(7, 4));
+                            .margin(egui::Margin::symmetric(sizes.space_md.round() as i8, sizes.space_sm.round() as i8));
                         child.put(rect, edit)
                     };
                     let route = route_of(scene, item, &node);

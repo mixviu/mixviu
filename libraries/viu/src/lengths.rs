@@ -40,14 +40,8 @@ impl Lengths {
         // Retain the old scene vocabulary where it names a composite metric
         // or an existing token by another name. No second spacing scale.
         for (name, value) in [
-            (
-                "mark_slot",
-                style.mark + style.mark_gap + style.space_mid,
-            ),
-            (
-                "collapsed_dock",
-                style.control + 2.0 * style.space_md,
-            ),
+            ("mark_slot", style.mark + style.mark_gap + style.space_mid),
+            ("collapsed_dock", style.control + 2.0 * style.space_md),
             ("status_height", style.pane_footer),
             ("options_height", style.pane_header),
             ("tools_width", style.tool_bar),
@@ -64,7 +58,9 @@ impl Lengths {
 
     pub fn token(&self, value: &Value) -> Option<f64> {
         self.0
-            .get(design::size_names::canonical(value.as_str()?.strip_prefix("design.")?))
+            .get(design::size_names::canonical(
+                value.as_str()?.strip_prefix("design.")?,
+            ))
             .copied()
     }
 

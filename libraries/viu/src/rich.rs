@@ -976,10 +976,8 @@ pub(crate) fn draw(
                                 };
                                 ui.add_space(pad);
                             }
-                            ui.spacing_mut().item_spacing.x = toolkit::chrome::Chrome::of(ui.ctx())
-                                .style
-                                .space_snug
-                                as f32;
+                            ui.spacing_mut().item_spacing.x =
+                                toolkit::chrome::Chrome::of(ui.ctx()).style.space_snug as f32;
                         } else {
                             let gap = toolkit::panel::item_gap(ui);
                             if widget.properties["vertical"] == true {
@@ -1160,7 +1158,7 @@ pub(crate) fn draw(
                                 &format!("{id}.preview"),
                                 &widget.properties["preview"],
                             );
-                            ui.add_space(8.0);
+                            ui.add_space(toolkit::chrome::Chrome::of(ui.ctx()).style.space_md as f32);
                         }
                         let body_font =
                             toolkit::collection::font(ui, toolkit::collection::metrics(ui).body);
@@ -1186,7 +1184,7 @@ pub(crate) fn draw(
                                 }
                                 ui.add(egui::Label::new(text).wrap());
                             }
-                            ui.add_space(4.0);
+                            ui.add_space(toolkit::chrome::Chrome::of(ui.ctx()).style.space_sm as f32);
                         }
                     });
             })

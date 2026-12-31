@@ -197,8 +197,7 @@ fn narrow_frames_fit_with_whole_controls() {
                         );
                         assert!(
                             rect.width() + ROUNDING
-                                >= (chrome.style.control as f32)
-                                    .min(chrome.metrics.caption_width),
+                                >= (chrome.style.control as f32).min(chrome.metrics.caption_width),
                             "{case}, too little space for a caption"
                         );
                         assert_eq!(rect.y_range(), band.y_range(), "{case}, cut caption");

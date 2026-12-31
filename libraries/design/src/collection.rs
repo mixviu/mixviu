@@ -30,7 +30,6 @@ impl Metrics {
             sort_gap: style.space_snug as f32,
         }
     }
-
 }
 
 /// A row's hover and selection fill: a rounded shape inset from both ends of

@@ -177,7 +177,9 @@ pub fn migrate<T: Clone>(
         let source = format!("{prefix}{old}");
         if let Some(value) = values.remove(&source) {
             let target = format!("{prefix}{new}");
-            let chosen = values.entry(target.clone()).or_insert_with(|| value.clone());
+            let chosen = values
+                .entry(target.clone())
+                .or_insert_with(|| value.clone());
             // Record the source even if the two values were identical.
             report(&source, &target, &value, chosen);
         }

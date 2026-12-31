@@ -190,10 +190,7 @@ pub fn resolve(value: &Value) -> Result<crate::appearance::ResolvedAppearance, S
     };
     let spacing = &mut style.spacing;
     spacing.item_spacing = egui::vec2(tokens.space_md as f32, tokens.space_snug as f32);
-    spacing.button_padding = egui::vec2(
-        tokens.space_md as f32,
-        tokens.space_sm as f32,
-    );
+    spacing.button_padding = egui::vec2(tokens.space_md as f32, tokens.space_sm as f32);
     spacing.interact_size = egui::Vec2::splat(tokens.control_small as f32);
     spacing.window_margin = Margin::same(tokens.space_lg as i8);
     spacing.menu_margin = Margin::same(tokens.space_snug as i8);

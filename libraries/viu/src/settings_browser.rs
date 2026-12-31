@@ -442,10 +442,7 @@ impl Look {
     }
 
     fn card_margin(&self) -> egui::Margin {
-        egui::Margin::symmetric(
-            self.row_pad() as i8,
-            self.sizes.space_sm as i8,
-        )
+        egui::Margin::symmetric(self.row_pad() as i8, self.sizes.space_sm as i8)
     }
 
     pub fn radius(r: f32) -> CornerRadius {
@@ -1312,10 +1309,7 @@ pub(crate) fn draw(
                                 ink,
                             );
                             let (rect, response) = ui.allocate_exact_size(
-                                vec2(
-                                    galley.size().x + look.sizes.space_wide,
-                                    extra_height,
-                                ),
+                                vec2(galley.size().x + look.sizes.space_wide, extra_height),
                                 Sense::hover(),
                             );
                             ui.painter().galley(
@@ -2287,7 +2281,8 @@ fn draw_control(
             let columns = count("layout", "columns", 2);
             let rows = count("column", "rows", 3);
             let font_size = length("name", "size", look.sizes.text_small);
-            let height = length("item", "height", look.sizes.settings_item_height).max(text_height(ui, font_size));
+            let height = length("item", "height", look.sizes.settings_item_height)
+                .max(text_height(ui, font_size));
             let padding = length("item", "padding", look.sizes.settings_colour_chip_padding);
             let radius = length("item", "radius", look.sizes.settings_colour_chip_radius);
             let gap = length("layout", "gap", look.sizes.space_snug);
@@ -3305,10 +3300,7 @@ fn draw_inline_row(
                 } else {
                     egui::Grid::new("form-row")
                         .num_columns(2)
-                        .spacing([
-                            design::text_field::FORM_LABEL_GAP,
-                            look.sizes.space_mid,
-                        ])
+                        .spacing([design::text_field::FORM_LABEL_GAP, look.sizes.space_mid])
                         .show(ui, |ui| {
                             let title = ui
                                 .allocate_ui_with_layout(

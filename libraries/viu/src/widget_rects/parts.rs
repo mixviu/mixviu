@@ -259,11 +259,7 @@ impl Capture {
                 let menu = widget.kind == "menubar";
                 if !menu && props["vertical"] != true {
                     let title = props["style"] == "gold" && props["hostable"] != false;
-                    self.parts.gap_size = Some(if title {
-                        "space_snug"
-                    } else {
-                        "space_md"
-                    });
+                    self.parts.gap_size = Some(if title { "space_snug" } else { "space_md" });
                 }
                 let prefix = if menu { "menu" } else { "command" };
                 let mut previous: Option<Rect> = None;

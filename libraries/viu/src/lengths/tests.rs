@@ -60,7 +60,11 @@ fn shared_scene_lengths_follow_density_only_for_layout() {
             ("space_lg", 16.0),
             ("space_sm", 4.0),
         ] {
-            assert_eq!(lengths.0[name], expected_length(name, base * factor), "{name} {density:?}");
+            assert_eq!(
+                lengths.0[name],
+                expected_length(name, base * factor),
+                "{name} {density:?}"
+            );
         }
         for (name, base) in [("pane_header", 44.0), ("control", 32.0)] {
             assert_eq!(lengths.0[name], (base * factor / 2.0).round() * 2.0);
@@ -114,7 +118,11 @@ fn live_theme_style_scales_only_layout_names_at_continuous_density() {
             ("pane_footer", 30.0),
             ("space_lg", 16.0),
         ] {
-            assert_eq!(lengths.0[name], expected_length(name, base * density), "{name} {density}");
+            assert_eq!(
+                lengths.0[name],
+                expected_length(name, base * density),
+                "{name} {density}"
+            );
         }
         for (name, base) in [("pane_header", 44.0), ("control", 32.0)] {
             assert_eq!(

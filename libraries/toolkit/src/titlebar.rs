@@ -918,14 +918,9 @@ fn right_group<S>(
         if let Some((command, true)) = command {
             fired.push((command.id, Origin::Ui));
         }
-        x -= width
-            + crate::chrome::Chrome::of(ui.ctx())
-                .style
-                .space_snug as f32;
+        x -= width + crate::chrome::Chrome::of(ui.ctx()).style.space_snug as f32;
     }
-    x + crate::chrome::Chrome::of(ui.ctx())
-        .style
-        .space_snug as f32
+    x + crate::chrome::Chrome::of(ui.ctx()).style.space_snug as f32
 }
 
 /// Paint a title in an embedding frame's allocated native title region.

@@ -2520,11 +2520,12 @@ impl Host {
             let settings = self.window_settings(&self.model);
             self.window_frame.show(ui, &self.title, &settings);
             self.window_frame.content_edges(ui);
-            ui.add_space(24.0);
+            let sizes = toolkit::chrome::Chrome::of(ui.ctx()).style;
+            ui.add_space(sizes.space_xl as f32);
             // Clear of the resize strips at the window's edges, which would take
             // a press at the start of the text.
             egui::Frame::NONE
-                .inner_margin(egui::Margin::same(16))
+                .inner_margin(egui::Margin::same(sizes.space_lg.round() as i8))
                 .show(ui, |ui| open_error(ui, &self.error));
             self.window_frame.edges(ui);
             if self.window_frame.close_requested {
@@ -2613,7 +2614,8 @@ fn error_line(ui: &mut egui::Ui, message: &str) {
         ui.skip_ahead_auto_ids(1);
         return;
     }
-    let margin = egui::Margin::symmetric(8, 6);
+    let sizes = toolkit::chrome::Chrome::of(ui.ctx()).style;
+    let margin = egui::Margin::symmetric(sizes.space_md.round() as i8, sizes.space_snug.round() as i8);
     let mut job = egui::text::LayoutJob::simple(
         message.into(),
         egui::TextStyle::Body.resolve(ui.style()),

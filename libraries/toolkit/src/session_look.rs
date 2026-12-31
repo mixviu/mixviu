@@ -712,12 +712,7 @@ mod tests {
                     "{case}"
                 );
                 assert_eq!(
-                    (
-                        new.radius_sm,
-                        new.radius,
-                        new.radius_lg,
-                        new.radius_pill
-                    ),
+                    (new.radius_sm, new.radius, new.radius_lg, new.radius_pill),
                     (xs, s, m, xl),
                     "{case}"
                 );
