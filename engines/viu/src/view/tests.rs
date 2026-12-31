@@ -191,6 +191,15 @@ fn scene_button_input_and_access_in_both_hosts() {
 
 #[test]
 fn scene_button_context_only_inherits_the_list_click() {
+    check_scene_button_list_route(egui::PointerButton::Primary, "choose", "root");
+}
+
+#[test]
+fn scene_button_empty_menu_preserves_the_context_action() {
+    check_scene_button_list_route(egui::PointerButton::Secondary, "more", "action");
+}
+
+fn check_scene_button_list_route(button: egui::PointerButton, command: &str, node: &str) {
     use egui::{Event, PointerButton, RawInput};
     let source = "---\nscene: 1\nname: choice\ncitizen: test\n---\n```mix\nroot:{widget:list,rows:[{id:one,cells:[]}],row:action,row_height:30,scroll:false,on_click:choose,on_context:list_menu}\naction:{widget:button,label:More,on_context:more,context_menu:[]}\n```\n";
     for app in [false, true] {
@@ -216,19 +225,14 @@ fn scene_button_context_only_inherits_the_list_click() {
         };
         let hit = frame(vec![]).0;
         let pos = hit.center();
-        for (button, command, node) in [
-            (PointerButton::Primary, "choose", "root"),
-            (PointerButton::Secondary, "more", "action"),
-        ] {
-            frame(vec![Event::PointerMoved(pos)]);
-            let pointer = |pressed| Event::PointerButton { pos, button, pressed, modifiers: Default::default() };
-            assert!(frame(vec![pointer(true)]).1.is_empty());
-            let (_, out) = frame(vec![pointer(false)]);
-            assert_eq!(out.len(), 1, "{app}: {out:?}");
-            assert_eq!(out[0].0, command);
-            assert_eq!(out[0].1["node"], node);
-            assert_eq!(out[0].1["item"]["id"], "one");
-        }
+        frame(vec![Event::PointerMoved(pos)]);
+        let pointer = |pressed| Event::PointerButton { pos, button, pressed, modifiers: Default::default() };
+        assert!(frame(vec![pointer(true)]).1.is_empty());
+        let (_, out) = frame(vec![pointer(false)]);
+        assert_eq!(out.len(), 1, "{app}: {out:?}");
+        assert_eq!(out[0].0, command);
+        assert_eq!(out[0].1["node"], node);
+        assert_eq!(out[0].1["item"]["id"], "one");
     }
 }
 
