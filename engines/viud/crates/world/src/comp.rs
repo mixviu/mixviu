@@ -722,6 +722,10 @@ impl CompState {
 
     fn end_panel_authority(&mut self, id: SurfaceId) {
         let focused = self.focused == Some(id);
+        let sibling = panels::sibling_close_source(self, id);
+        self.panels
+            .sibling_grants
+            .retain(|opened, source| *opened != id && *source != id);
         let saved = self.panels.keyboard_returns.remove(&id).or_else(|| {
             if focused {
                 self.panels.queued_panel_return(id)
@@ -734,7 +738,15 @@ impl CompState {
         self.panels.released_returns.remove(&id);
         let protected = self.panels.protected_returns.remove(&id);
         self.panels.input_authority.remove(&id);
-        if (focused || (protected && self.panels.ended_return.is_none()))
+        if let Some(source) = sibling {
+            // The press reached the opener just before the opened layer
+            // unmapped. The focus queue may still hold its return on `id`.
+            let saved = self.panels.keyboard_returns.remove(&source).or(saved);
+            panels::consume_input(self, source);
+            if let Some((_, prior)) = saved {
+                self.panels.ended_return = Some((source, prior));
+            }
+        } else if (focused || (protected && self.panels.ended_return.is_none()))
             && let Some((_, prior)) = saved
         {
             self.panels.ended_return = Some((id, prior));
