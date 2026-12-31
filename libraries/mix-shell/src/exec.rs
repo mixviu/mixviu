@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
+use std::borrow::Cow;
 use std::env;
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -221,8 +222,9 @@ pub fn exit_code(status: ExitStatus) -> i32 {
 /// `|` pipes and a trailing `&` stay inside each pipeline (handled by
 /// `parse_pipeline`). Callers expand `$VAR`s PER-PIECE after this split so a
 /// variable's value can never introduce a control operator (no injection).
-/// A single trailing `;` is allowed (drops its empty tail); any other empty
-/// piece (leading/interior, or a dangling `&&`/`||`) is an error.
+/// Blank lines are skipped. A single trailing `;` is allowed (drops its empty
+/// tail); an empty piece before an explicit separator or a dangling
+/// `&&`/`||` is an error.
 pub fn parse_command_list(
     line: &str,
     vars: &dyn ShellVarResolver,
@@ -253,8 +255,8 @@ pub fn parse_command_list(
 /// Split a command line into `&&`/`||`/`;` list items WITHOUT resolving or
 /// expanding anything — the structural half of `parse_command_list`. Each item
 /// is the trimmed RAW piece text plus its preceding connector. A single
-/// trailing `;` is allowed (its empty tail is dropped); any other empty piece
-/// (leading/interior, or a dangling `&&`/`||`) is an error. Because no resolver
+/// trailing `;` is allowed (its empty tail is dropped). Blank lines are
+/// skipped, but explicit separators still require a command. Because no resolver
 /// runs here, this is the safe entry for execution paths: callers expand and
 /// run each piece via `execute_command_list_outcome` only when its connector
 /// selects it, so a `$(...)` in a skipped branch is never executed.
@@ -282,10 +284,6 @@ pub fn split_command_list(line: &str) -> Result<Vec<(Connector, &str)>, String> 
     Ok(out)
 }
 
-/// Split on unquoted top-level `&&`, `||`, and `;`. Single `&` (background)
-/// and `|` (pipe) are NOT split points. Backslash escapes are honoured only
-/// OUTSIDE single quotes (shell single quotes are fully literal); inside any
-/// quotes, operators are not split points.
 /// Given `bytes` and the index `open` of the first byte INSIDE a `$( ... )`
 /// command substitution (i.e. just past the `$(`), return the index one past
 /// the matching `)`, scanning QUOTE-AWARELY exactly like `lex_dollar`: parens
@@ -325,6 +323,66 @@ fn cmdsubst_span_end(bytes: &[u8], open: usize) -> usize {
     bytes.len()
 }
 
+/// Remove unquoted, unescaped shell comments at word boundaries, keeping
+/// their newlines. Substitutions own their contents.
+pub fn strip_shell_comments(source: &str) -> Cow<'_, str> {
+    let bytes = source.as_bytes();
+    let mut clean = None;
+    let mut start = 0;
+    let mut i = 0;
+    let mut quote = None;
+    let mut word_start = true;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' if quote != Some(b'\'') => {
+                if bytes.get(i + 1) != Some(&b'\n') {
+                    word_start = false;
+                }
+                i += 2;
+                continue;
+            }
+            b'\'' | b'"' if quote.is_none() => quote = Some(bytes[i]),
+            b if quote == Some(b) => quote = None,
+            b'$' if quote != Some(b'\'') && bytes.get(i + 1) == Some(&b'(') => {
+                i = cmdsubst_span_end(bytes, i + 2);
+                word_start = false;
+                continue;
+            }
+            b'`' if quote != Some(b'\'') => {
+                i += 1;
+                while i < bytes.len() && bytes[i] != b'`' {
+                    i += if bytes[i] == b'\\' { 2 } else { 1 };
+                }
+            }
+            b'#' if quote.is_none() && word_start => {
+                clean
+                    .get_or_insert_with(|| String::with_capacity(source.len()))
+                    .push_str(&source[start..i]);
+                i = source[i..].find('\n').map_or(bytes.len(), |end| i + end);
+                start = i;
+                continue;
+            }
+            b' ' | b'\t' | b'\n' | b';' | b'&' | b'|' | b'(' | b')' if quote.is_none() => {
+                word_start = true;
+                i += 1;
+                continue;
+            }
+            _ => {}
+        }
+        word_start = false;
+        i += 1;
+    }
+    match clean {
+        Some(mut clean) => {
+            clean.push_str(&source[start..]);
+            Cow::Owned(clean)
+        }
+        None => Cow::Borrowed(source),
+    }
+}
+
+/// Split on unquoted top-level `&&`, `||`, `;` and newlines.
+/// A newline with no command before it has no effect on the list.
 pub fn split_on_control_ops(s: &str) -> Vec<(Connector, &str)> {
     let mut parts = Vec::new();
     let mut start = 0;
@@ -373,8 +431,11 @@ pub fn split_on_control_ops(s: &str) -> Vec<(Connector, &str)> {
             // filename contained the newline, never running `rm`, exiting 0 —
             // the same trap as the login-shell two-line command.
             '\n' if !in_double => {
-                parts.push((conn, &s[start..i]));
-                conn = Connector::Always;
+                let piece = &s[start..i];
+                if !piece.trim().is_empty() {
+                    parts.push((conn, piece));
+                    conn = Connector::Always;
+                }
                 start = i + 1;
             }
             '&' if !in_double && bytes.get(i + 1) == Some(&b'&') => {
@@ -2832,6 +2893,56 @@ mod refusal_tests {
             "line 2: `if` is bash, not Mix — write `if EXPR then … end`. \
              The whole command list was refused; write the Mix form instead."
         );
+    }
+
+    #[test]
+    fn shell_comments_end_at_the_physical_newline() {
+        for (source, expected) in [
+            ("# header\necho hi", "\necho hi"),
+            ("# only a comment", ""),
+            ("echo hi # note", "echo hi "),
+            ("echo hi # a <b", "echo hi "),
+            ("echo hi # a | b; false", "echo hi "),
+            ("false # x", "false "),
+            ("echo hi # cat <<EOF", "echo hi "),
+            ("echo hi # it's", "echo hi "),
+            ("echo hi\t# café\necho bye # second", "echo hi\t\necho bye "),
+            ("echo hi;# first\necho bye", "echo hi;\necho bye"),
+            ("sleep 0 &# note", "sleep 0 &"),
+            ("sleep 0 & # note", "sleep 0 & "),
+            ("true |# note", "true |"),
+            ("(# one\n)# two", "(\n)"),
+            (
+                r#"echo "$(echo # inside)" $((1 # inside)) `echo # inside` # outside"#,
+                r#"echo "$(echo # inside)" $((1 # inside)) `echo # inside` "#,
+            ),
+        ] {
+            let result = strip_shell_comments(source);
+            assert_eq!(result, expected, "{source:?}");
+            assert!(matches!(result, Cow::Owned(_)), "{source:?}");
+        }
+        for source in [
+            "a#b",
+            "'# x'",
+            "\"# x\"",
+            r"\# x",
+            r"echo a\ #b",
+            "$#",
+            "${#name}",
+            "${x#y}",
+            "https://example.com/#part",
+            "$(echo # inside\necho hi)",
+            r#"$(echo ")" # inside)"#,
+            "$((1 # inside))",
+            "`echo # inside`",
+            r"`echo \` # inside`",
+            "git log -- path",
+            "cargo test -- --nocapture",
+        ] {
+            let result = strip_shell_comments(source);
+            assert_eq!(result, source, "{source:?}");
+            assert!(matches!(result, Cow::Borrowed(_)), "{source:?}");
+        }
     }
 
     #[test]

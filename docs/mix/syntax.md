@@ -18,7 +18,7 @@ stamp is checked by `cargo test -p mix --test man_pages`; ask
 1. **Every variable has a `$` sigil** — `$x = 1`, never `x = 1`. A bare `x = 1` is read as a shell command (run the program `x` with args `=` and `1`).
 2. **Concatenation is `..`** — `"a" .. $x`, never `.` (that's field access). Never build text with `+`: it is **addition**, and only joins when one side is not numeric, so `"4" + "5"` is the number `9`, not `"45"` (digit strings read from input, `chars()` or `split()` hit this silently). `..` always joins. See [operators](operators.md#-has-a-scalar-string-fallback--prefer--for-text).
 3. **Statements end at a newline or `;`.** Newlines are the readable script style; `;` is the compact `mix -c` / generated-source form.
-4. **`--` and `#` start a line comment.** No block comments (`/* */`).
+4. **Mix code uses `--` and `#` for line comments.** Shell commands use `#` at the start of a word.
 5. **Blocks close with `end`.** No `do` keyword.
 
 ```mix
@@ -42,9 +42,7 @@ The second snippet isn't a Mix error at all — the classifier saw a bareword he
 
 ## Comments
 
-Two line-comment forms, identical behaviour: `--` (ARexx/Lua/Haskell flavour) and
-`#` (shell flavour). Both run to the end of the line. There are **no block
-comments** — `/* ... */` is not recognised.
+In Mix code, `--` and `#` both start line comments. Mix has no block comment syntax.
 
 Comments own the rest of their **physical line**. A semicolon inside a comment
 does not resume execution: `print(1); -- note; print(2)` prints only `1`.
@@ -62,20 +60,19 @@ print($y)
 Non-ASCII inside a comment is fine for the lexer, but keep comments ASCII as a
 house convention.
 
-> **`mix -c` gotcha — a leading comment line swallows the whole input.** The
-> classifier trims the input and, if it *starts* with `#` or `--`, treats the
-> entire `-c` argument as an empty (comment-only) line — it does **not** strip
-> the first line and run the rest. So this prints nothing:
->
+On a shell command line, an unquoted, unescaped `#` starts a comment at the
+start of the source or after an unquoted, unescaped space, tab, newline or
+`; & | ( )`. The comment ends at the next newline. Quoted hashes, escaped
+hashes and hashes in words such as `a#b` and URL fragments stay literal.
+Command and arithmetic substitutions keep their own text. Shell commands
+keep `--` as an argument, as in `git log -- path`.
+
 ```text
-$ mix -c '# header
-print(42)'
-(no output)
+$ mix -c 'echo hi # a | b; false
+echo bye'
+hi
+bye
 ```
->
-> Put the comment *after* the first real statement, or run from a file / stdin
-> (`mix script.mix`, `mix -`), where the input is parsed as source rather than
-> classified as one `-c` command. A leading comment in a script is normal.
 
 ## Statement separators — newline and `;`
 
@@ -740,7 +737,7 @@ inside a heredoc body, which does interpolate `$(...)`.
 ### Running scripts vs one-liners
 
 - `mix script.mix` / `mix -` (stdin) — normally a whole-file Mix **script** (`echo hi` remains a Mix parse error). An explicitly continued command line is the narrow exception: its physical lines are assembled, then the complete logical line enters the strict classifier fallback.
-- `mix -c '<line>'` — a one-liner: the **whole argument** is classified as one unit (hence the leading-comment gotcha above). Use `;` or real newlines for multiple Mix statements.
+- `mix -c '<line>'` — the **whole argument** is classified as one unit. Use `;` or real newlines for multiple Mix statements.
 - `mix -i -c '<line>'` — interactive flavour: loads `~/.mixrc` (aliases + PATH) before classifying, so an aliased head resolves.
 
 See [invocation](invocation.md) for the full launch matrix.

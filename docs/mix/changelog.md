@@ -53,6 +53,8 @@ generated: by tools/changelog_mirror.mix from libraries/mix/CHANGELOG.md; do not
   each line of the text ran as a command. At the prompt only its first line is
   refused.
 
+- Shell command lines ignore an unquoted, unescaped `#` comment at the start of a word.
+
 - A web call that waits for long looks for an interrupt ten times a second
   instead of a hundred. An idle event stream used 0.7% of a core for it.
 
