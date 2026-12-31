@@ -1859,12 +1859,14 @@ impl Host {
             let request = self.held_requests.remove(position).unwrap();
             self.request(request, ctx);
         }
-        for _ in 0..32 {
+        let mut taken = 0;
+        while taken < crate::notice_queue::PER_FRAME {
             if !self.runtime.has_capacity() {
                 break;
             }
+            taken += 1;
             match self.bus.notices.try_recv() {
-                Ok(n) => {
+                Some(n) => {
                     self.facilities.notice(&n);
                     if self.drive.is_some() && n.command == "bus.connected" {
                         toolkit::drive::set_service(ctx, Some(&self.service));
@@ -1881,12 +1883,27 @@ impl Host {
                         }
                         None => (n.command, n.args),
                     };
-                    let _ = self
+                    if self
                         .runtime
-                        .notify_delivery(command, args, n.headers, n.generation);
+                        .notify_delivery(command, args, n.headers, n.generation)
+                        .is_err()
+                    {
+                        // There was room, and nobody else sends: the worker
+                        // has ended, and no handler is left to be told.
+                        self.bus.notices.lost(1);
+                        break;
+                    }
                 }
-                Err(_) => break,
+                None => break,
             }
+        }
+        // The rest in the next frame. A busy worker wakes us when it has
+        // finished something; until then there is nothing to draw for.
+        if taken == crate::notice_queue::PER_FRAME
+            && self.runtime.has_capacity()
+            && !self.bus.notices.is_empty()
+        {
+            ctx.request_repaint();
         }
         if let Some(projected) = self
             .output

@@ -109,6 +109,19 @@ IDs/order; inconsistent published definitions refuse instead of diverging from
 that catalogue. A dynamic application registry is a later scope. Existing native
 Bus ingress bounds, NOT_READY/BUSY and model-ready reply boundaries remain.
 
+Bus events wait for a busy app, up to 1,024 of them or 4 MiB; a larger one is
+taken when no other event waits. What does not fit is lost, and one
+`on bus.overflow` says so where the loss was, with the count in
+`$event.args.dropped`. An app that follows changes reads its state again there.
+After a loss the queue takes no event until it is half empty. The host's own notices
+`bus.connected`, `bus.disconnected` and `bus.overflow` are not events in this
+sense: they are always kept and count toward neither limit.
+
+A loss in the Bus client, which has two small queues of its own, can be told
+ahead of older events that still wait there. With `bus_metadata_v2` that client
+also loses every event over 64 KiB, and it can report several lost events as
+one, so the count is then only a lower bound.
+
 This adapter is isolated lab code. Existing viud, production/reference apps
 and the preserved VT4 binaries remain available. No viud split, replacement
 broker, main merge, production acceptance or performance-parity claim follows.
