@@ -55,6 +55,14 @@ impl Text {
 }
 
 impl Text {
+    pub(super) fn atlas(&self, ctx: &Context) -> Arc<Galley> {
+        self.0
+            .borrow()
+            .atlas
+            .clone()
+            .unwrap_or_else(|| ctx.fonts_mut(|fonts| fonts.layout_job(Default::default())))
+    }
+
     /// Return the held atlas marker so geometry measured with old fonts expires too.
     pub fn begin(&self, ctx: &Context, installing: bool) -> Arc<Galley> {
         let pass = ctx.cumulative_pass_nr();
