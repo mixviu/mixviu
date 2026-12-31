@@ -97,7 +97,8 @@ fn hold_place($p)
 end
 -- Offer a last-page read when there may be more than the count shows.
 fn behind($p)
-  return $p.detached==true and ($p.more_new==true or (($p.meta ?? {}).newestSeq ?? 0)>last($p) or not_loaded($p))
+  return $p.detached==true and ($p.more_new==true or (($p.meta ?? {}).newestSeq ?? 0)>last($p) or
+    (not_loaded($p) and any($p.missing ?? [],fn($what)=$what!="older")))
 end
 fn merge_lines($old,$fresh)
   $rows={}
@@ -342,7 +343,9 @@ fn plan($p,$active,$focused)
     if $p.parentId!=nil then push($ids,$p.parentId) end
     return {op:"get",purpose:"meta",args:{ids:$ids}}
   end
-  if $p.window!=nil then return $p.window end
+  -- A line of mine without its receipt may be in what a refresh still has to read, and not in the last page.
+  $refresh_first=($p.window ?? {}).returning==true and $p.pending!=nil and ($p.reload or $p.scan!=nil)
+  if $p.window!=nil and not $refresh_first then return $p.window end
   -- Without a first page there is nothing to refresh: ask for that page again.
   if $p.reload and not $p.loaded then
     return if $p.match!=nil then window($p.id,"around",$p.match) else window($p.id,"tail") end
@@ -489,7 +492,7 @@ fn apply_page($p,$r,$q)
     elif $q.purpose=="tail" then
       $p=came(merge($p,{detached:false,match:nil,scan:nil,more_new:false,arrivals:{}}),["end"])
       if not $q.returning or $old_last!=last($p) then $p.jump=$p.jump+1 end
-      if not $q.returning and $r.more and len($p.lines)<100 then
+      if $r.more and len($p.lines)<100 then
         $p.window=merge(window($p.id,"before",first($p),100-len($p.lines)),{purpose:"fill"})
       end
     end

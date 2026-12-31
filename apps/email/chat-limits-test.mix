@@ -156,7 +156,7 @@ equal(chat_last(),400)
 bottom()
 last_page(rows(300,399),400)
 
--- Wait for an outstanding refresh, then ask for the last page even if it reports no news.
+-- Wait for the details on their way, then ask for the last page instead of the refresh they were part of.
 held(400)
 notice(400,"lines")
 bottom()
@@ -170,10 +170,56 @@ $jump=current().jump
 $serial=$s.serial
 for $i=1 to 10 bottom() end
 equal([$s.serial-$serial,current().detached,current().lines,current().jump],[1,true,rows(1,400),$jump])
--- The server can return a short last page when the lines are large.
-last_page(rows(391,400),400)
+-- The server can return a short last page when the lines are large. The lines above it are asked for at once.
+answer_ok(page("c",rows(391,400),400,true))
+equal([current().detached,running().purpose,running().args],[false,"fill",{chatId:"c",before:391,limit:90}])
+answer_ok(page("c",rows(301,390),400,true))
 bottom()
-equal([$s.serial-$serial,current().jump,current().more],[1,$jump,true])
+equal([$s.serial-$serial,current().jump,current().more,current().lines,running()],[2,$jump,true,rows(301,400),nil])
+
+-- My line waits without a receipt, and the refresh that will find it is under way. Coming down lets the refresh
+-- end first: the last page does not have that line.
+fn returning($mine,$running)
+  held(400)
+  if $mine then $s.panes[$s.active].pending={lineId:"mine",mine:true,text:"Mine",files:[],state:"unknown",at_ms:$epoch,expired:true} end
+  notice(400,"lines")
+  if not $running then bottom() end
+  answer_ok({list:[row("c",600,600)]})
+  if $running then
+    equal([running().purpose,running().args.after],["sync",0])
+    bottom()
+    answer_ok(page("c",my_rows(1,100),600,true))
+  end
+end
+fn my_rows($from,$to)=map(rows($from,$to),fn($line)=if $line.seq==50 then merge($line,{lineId:"mine",mine:true,text:"Mine"}) else $line end)
+for $running in [true,false]
+  returning(true,$running)
+  while running().purpose=="sync"
+    $from=running().args.after
+    answer_ok(page("c",my_rows($from+1,$from+100),600,true))
+  end
+  equal([current().pending,current().detached],[nil,true])
+  last_page(rows(501,600),600)
+  -- With nothing of mine on its way the last page replaces all that the refresh would have read.
+  returning(false,$running)
+  last_page(rows(501,600),600)
+end
+
+-- That refresh can fail. The last page is still asked for.
+returning(true,true)
+fail()
+equal(running().purpose,"tail")
+answer_ok(page("c",rows(501,600),600,true))
+equal([current().detached,current().pending.lineId,running()],[false,"mine",nil])
+
+-- An older page that did not come says nothing about newer lines.
+held(400)
+$s.panes[$s.active].more=true
+$s.panes[$s.active].lines=rows(101,400)
+go({kind:"scroll",at_bottom:false,at_top:true})
+equal(running().purpose,"before")
+fail()
+equal([current().note,shown().has_newer],["Couldn’t load the chat.",false])
 
 -- Leave the bottom before the reply. The stale answer can neither replace the lines nor start another read.
 held(400)
