@@ -2672,6 +2672,25 @@ fn create_with_theme(
     file_theme: Option<toolkit::Theme>,
     terminal_wake: Option<crate::runtime::Wake>,
 ) -> Host {
+    create_with_bus(
+        bundle,
+        wake,
+        #[cfg(feature = "test-support")]
+        test_cpu_probe,
+        file_theme,
+        terminal_wake,
+        None,
+    )
+}
+
+fn create_with_bus(
+    bundle: Bundle,
+    wake: crate::runtime::Wake,
+    #[cfg(feature = "test-support")] test_cpu_probe: bool,
+    file_theme: Option<toolkit::Theme>,
+    terminal_wake: Option<crate::runtime::Wake>,
+    shared_bus: Option<(crate::runtime::BackendFactory, crate::runtime::BackendMaker)>,
+) -> Host {
     let headless = bundle.manifest.surface == "headless" && bundle.startup.is_some();
     let service = bundle.manifest.service.clone();
     let saved = bundle.manifest.saved_version.map(|v| {
@@ -2913,7 +2932,9 @@ fn create_with_theme(
     };
     let mut jobs = crate::jobs::Jobs::new(bundle.manifest.job_limit, wake.clone());
     let local_ui = crate::local_ui::LocalUi::new(wake.clone());
-    jobs.set_native_backend(bus.backend_maker());
+    let (bus_factory, bus_maker) =
+        shared_bus.unwrap_or_else(|| (bus.backend(), bus.backend_maker()));
+    jobs.set_native_backend(bus_maker);
     let mut job_services = services.clone();
     // Stream events belong to the root evaluator, not short-lived job evaluators.
     job_services.http_streams = None;
@@ -2921,7 +2942,7 @@ fn create_with_theme(
     let mut runtime = Runtime::with_services(
         32,
         wake.clone(),
-        Some(jobs.backend(Some(local_ui.backend(bus.backend())))),
+        Some(jobs.backend(Some(local_ui.backend(bus_factory)))),
         services,
     );
     runtime.load(bundle.program).expect("load behaviour");
@@ -3099,16 +3120,30 @@ pub struct ProviderWindow {
 /// How long a provider window holds early requests for a slow first frame.
 const PROVIDER_READY_HOLD: Duration = Duration::from_secs(10);
 impl ProviderWindow {
-    pub fn new(mut bundle: Bundle, ctx: &egui::Context, id: egui::ViewportId) -> Self {
+    pub fn new(bundle: Bundle, ctx: &egui::Context, id: egui::ViewportId) -> Self {
+        Self::new_with_bus(bundle, ctx, id, None)
+    }
+
+    pub fn new_with_bus(
+        mut bundle: Bundle,
+        ctx: &egui::Context,
+        id: egui::ViewportId,
+        shared_bus: Option<(crate::runtime::BackendFactory, crate::runtime::BackendMaker)>,
+    ) -> Self {
         bundle.manifest.bus = false;
         bundle.manifest.follow_settings = false;
         let context = ctx.clone();
-        let mut host = create(
+        let mut host = create_with_bus(
             bundle,
             Arc::new(move || {
                 context.request_repaint_of(id);
                 context.request_repaint_of(egui::ViewportId::ROOT);
             }),
+            #[cfg(feature = "test-support")]
+            false,
+            None,
+            None,
+            shared_bus,
         );
         host.session = None;
         Self {
@@ -3127,6 +3162,9 @@ impl ProviderWindow {
             for (key, value) in fields {
                 state[key] = value.clone();
             }
+        }
+        if state["kind"] == "video" {
+            state["media"] = self.host.videos.state_of("film");
         }
         state
     }

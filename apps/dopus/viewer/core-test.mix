@@ -128,3 +128,51 @@ check(deep_eq(map($vid_paused,fn($a)=$a.id),["prev","next","toggle","fullscreen"
 check($vid_paused[2].icon=="play" and $vid_paused[2].label=="Play","paused video shows play icon")
 $vid_playing=$core.toolbar("video",true)
 check($vid_playing[2].icon=="pause" and $vid_playing[2].label=="Pause","playing video shows pause icon")
+-- files.view autoplay and at_ms validation.
+check($core.paths({path:"/a.webm",autoplay:false,at_ms:1500,fullscreen:true})==nil,"files.view accepts autoplay and at_ms")
+for $bad_req in [{path:"/a.webm",autoplay:"yes"},{path:"/a.webm",at_ms:-1},{path:"/a.webm",at_ms:1.5},{path:"/a.webm",bogus:true}]
+  $err=""
+  try $_p=$core.paths($bad_req) catch $m $err=$m end
+  check($err!="","reject invalid files.view option: "..json_encode($bad_req))
+end
+-- seek with none, one, and two of its options, plus mode and chapter resolution.
+for $bad_seek in [{},{mode:"exact"},{ms:100,by_ms:100},{ms:100,chapter:0},{by_ms:100,chapter:"next"},{ms:100,by_ms:100,chapter:0},{ms:-1},{ms:1.5},{by_ms:1.5},{chapter:-1},{chapter:"jump"},{ms:0,mode:"fast"},{ms:0,extra:1}]
+  $err=""
+  try $_s=$core.parse_seek($bad_seek) catch $m $err=$m end
+  check($err!="","reject invalid seek: "..json_encode($bad_seek))
+  check(contains($err,"ms") or contains($err,"mode") or contains($err,"chapter"),"seek refusal names valid options: "..$err)
+end
+check(deep_eq($core.parse_seek({ms:500}),{kind:"ms",ms:500,mode:"auto"}),"seek ms default mode")
+check(deep_eq($core.parse_seek({by_ms:-10000,mode:"exact"}),{kind:"by_ms",by_ms:-10000,mode:"exact"}),"seek by_ms exact")
+check(deep_eq($core.parse_seek({chapter:"next",mode:"keyframe"}),{kind:"chapter",chapter:"next",mode:"keyframe"}),"seek chapter next")
+check(deep_eq($core.parse_seek({chapter:1}),{kind:"chapter",chapter:1,mode:"auto"}),"seek chapter index")
+$media={position_ms:12000,duration_ms:30000,chapters:[{ms:0,title:"Intro"},{ms:10000,title:"Mid"},{ms:20000,title:"End"}]}
+check($core.resolve_seek_ms($core.parse_seek({by_ms:-15000}),$media).ms==0,"by_ms clamps at 0")
+check($core.resolve_seek_ms($core.parse_seek({by_ms:50000}),$media).ms==30000,"by_ms clamps at duration")
+check($core.resolve_seek_ms($core.parse_seek({chapter:"next"}),$media).ms==20000,"next chapter")
+check($core.resolve_seek_ms($core.parse_seek({chapter:"prev"}),$media).ms==10000,"prev chapter")
+check($core.resolve_seek_ms($core.parse_seek({chapter:2}),$media).ms==20000,"chapter by index")
+-- step, volume, mute option validation.
+check($core.parse_step({frames:-1})==-1 and $core.parse_step({frames:1})==1,"valid step")
+for $bad_step in [{},{frames:0},{frames:0.5},{frames:1,extra:true}]
+  $err=""
+  try $_st=$core.parse_step($bad_step) catch $m $err=$m end
+  check(contains($err,"frames"),"step refusal names frames: "..$err)
+end
+check($core.parse_volume({level:0})==0 and $core.parse_volume({level:0.5})==0.5 and $core.parse_volume({level:1})==1,"valid volume")
+for $bad_vol in [{},{level:-0.1},{level:1.1},{level:"loud"},{level:0.5,extra:1}]
+  $err=""
+  try $_v=$core.parse_volume($bad_vol) catch $m $err=$m end
+  check(contains($err,"level"),"volume refusal names level: "..$err)
+end
+check($core.parse_mute({on:true})==true and $core.parse_mute({on:false})==false,"valid mute")
+for $bad_mute in [{},{on:1},{on:"yes"},{on:true,extra:1}]
+  $err=""
+  try $_mu=$core.parse_mute($bad_mute) catch $m $err=$m end
+  check(contains($err,"on"),"mute refusal names on: "..$err)
+end
+-- Image action refused when a video is open, naming video actions.
+$vs=$core.initial();$vs.kind="video"
+$err=""
+try $_v=$core.view($vs,"fit",{}) catch $m $err=$m end
+check(contains($err,"play") and contains($err,"seek"),"refusing image action on video names video actions")

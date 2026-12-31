@@ -121,15 +121,122 @@ fn refusal($path,$exists)
   $command=$tool.." "..shell_quote($path).." "..shell_quote($out)
   return {message:$what.." is not supported here: "..$reason..". Convert it with `"..$command.."` ("..$pkg..", not part of MixViu), then open "..basename($out)..".",hint:{command:$command,reason:$reason}}
 end
+fn is_whole($n)
+  return type($n)=="number" and $n==floor($n)
+end
+fn reject_unknown($p,$allowed,$action)
+  if type($p)!="map" then raise("INVALID_ARGUMENT",$action.." requires an object with options: "..(if len($allowed)==0 then "(none)" else join($allowed,", ") end)) end
+  for $k in keys($p)
+    if not contains($allowed,$k) then
+      raise("INVALID_ARGUMENT","Unknown option '"..$k.."' for "..$action.."; allowed options: "..(if len($allowed)==0 then "(none)" else join($allowed,", ") end))
+    end
+  end
+end
+fn require_no_options($p,$action)
+  if $p==nil then return end
+  if type($p)!="map" or len(keys($p))>0 then raise("INVALID_ARGUMENT",$action.." takes no options") end
+end
+fn parse_open($p)
+  reject_unknown($p,["path","autoplay","at_ms"],"open")
+  if type($p.path)!="string" or not starts_with($p.path,"/") then raise("INVALID_ARGUMENT","open requires path (absolute local path); allowed options: path, autoplay, at_ms") end
+  if $p.autoplay!=nil and type($p.autoplay)!="bool" then raise("INVALID_ARGUMENT","open autoplay must be boolean; allowed options: path, autoplay, at_ms") end
+  if $p.at_ms!=nil and (not is_whole($p.at_ms) or $p.at_ms<0) then raise("INVALID_ARGUMENT","open at_ms must be a nonnegative whole number; allowed options: path, autoplay, at_ms") end
+  return {path:$p.path,autoplay:$p.autoplay ?? true,at_ms:$p.at_ms ?? nil}
+end
+fn parse_seek($p)
+  reject_unknown($p,["ms","by_ms","chapter","mode"],"seek")
+  $targets=0
+  if $p.ms!=nil then $targets=$targets+1 end
+  if $p.by_ms!=nil then $targets=$targets+1 end
+  if $p.chapter!=nil then $targets=$targets+1 end
+  if $targets!=1 then
+    raise("INVALID_ARGUMENT","seek requires exactly one of ms, by_ms, chapter (optional mode: auto, exact, keyframe)")
+  end
+  $mode=$p.mode ?? "auto"
+  if not contains(["auto","exact","keyframe"],$mode) then
+    raise("INVALID_ARGUMENT","seek mode must be auto, exact, or keyframe")
+  end
+  if $p.ms!=nil then
+    if not is_whole($p.ms) or $p.ms<0 then raise("INVALID_ARGUMENT","seek ms must be a nonnegative whole number; options: ms, by_ms, chapter, mode") end
+    return {kind:"ms",ms:$p.ms,mode:$mode}
+  elif $p.by_ms!=nil then
+    if not is_whole($p.by_ms) then raise("INVALID_ARGUMENT","seek by_ms must be a whole number; options: ms, by_ms, chapter, mode") end
+    return {kind:"by_ms",by_ms:$p.by_ms,mode:$mode}
+  else
+    $ch=$p.chapter
+    if $ch=="prev" or $ch=="next" or (is_whole($ch) and $ch>=0) then
+      return {kind:"chapter",chapter:$ch,mode:$mode}
+    end
+    raise("INVALID_ARGUMENT","seek chapter must be 'prev', 'next', or a nonnegative whole number; options: ms, by_ms, chapter, mode")
+  end
+end
+fn resolve_seek_ms($spec,$media)
+  $pos=$media?.position_ms ?? 0
+  $dur=$media?.duration_ms
+  $ms=0
+  if $spec.kind=="ms" then
+    $ms=$spec.ms
+  elif $spec.kind=="by_ms" then
+    $ms=max(0,$pos+$spec.by_ms)
+    if $dur!=nil then $ms=min($dur,$ms) end
+  else
+    $chapters=$media?.chapters ?? []
+    if len($chapters)==0 then raise("INVALID_ARGUMENT","This video has no chapters") end
+    $starts=map($chapters,fn($c)=$c.ms ?? $c.start_ms ?? (if $c.t!=nil then round($c.t*1000) else 0 end))
+    $ch=$spec.chapter
+    if type($ch)=="number" then
+      if $ch>=len($starts) then raise("INVALID_ARGUMENT","chapter index out of range; valid indices are 0.."..to_string(len($starts)-1)) end
+      $ms=$starts[$ch]
+    elif $ch=="next" then
+      $found=nil
+      for $t in $starts
+        if $t>$pos then $found=$t;break end
+      end
+      $ms=$found ?? $starts[-1]
+    else
+      $found=nil
+      for $t in $starts
+        if $t<$pos then $found=$t end
+      end
+      $ms=$found ?? $starts[0]
+    end
+  end
+  return {ms:floor(max(0,$ms)),mode:$spec.mode}
+end
+fn parse_step($p)
+  reject_unknown($p,["frames"],"step")
+  if not is_whole($p.frames) or $p.frames==0 then raise("INVALID_ARGUMENT","step requires frames (non-zero whole number, e.g. 1 or -1)") end
+  return $p.frames
+end
+fn parse_volume($p)
+  reject_unknown($p,["level"],"volume")
+  if type($p.level)!="number" or $p.level<0 or $p.level>1 then raise("INVALID_ARGUMENT","volume requires level (number from 0 to 1)") end
+  return $p.level
+end
+fn parse_mute($p)
+  reject_unknown($p,["on"],"mute")
+  if type($p.on)!="bool" then raise("INVALID_ARGUMENT","mute requires on (true or false)") end
+  return $p.on
+end
+fn action_names($kind="image")
+  return join(map(actions($kind),fn($a)=$a.id),", ")
+end
 fn view($s,$id,$p)
+  if ($s.kind ?? "image")=="video" then
+    raise("INVALID_ARGUMENT","Action '"..to_string($id).."' does not apply to a video; available actions: "..action_names("video"))
+  end
   if $id=="fit" or $id=="actual" then
+    require_no_options($p,$id)
     $s.actual=$id=="actual";$s.zoom=1;$s.pan={x:0,y:0}
   elif $id=="zoom" then
+    reject_unknown($p,["factor"],"zoom")
     if type($p.factor)!="number" or $p.factor<=0 or $p.factor>100 then raise("INVALID_ARGUMENT","zoom requires factor > 0 and <= 100") end
     $s.zoom=clamp($s.zoom*$p.factor,0.1,8);$s.pan={x:0,y:0}
   elif $id=="pan" then
+    reject_unknown($p,["x","y"],"pan")
+    if type($p.x)!="number" or type($p.y)!="number" then raise("INVALID_ARGUMENT","pan requires numeric x and y") end
     $s.pan.x=clamp($s.pan.x+$p.x,-1000000,1000000);$s.pan.y=clamp($s.pan.y+$p.y,-1000000,1000000)
-  else raise("INVALID_ARGUMENT","Unknown view action") end
+  else raise("INVALID_ARGUMENT","Unknown action '"..to_string($id).."'; available actions: "..action_names($s.kind ?? "image")) end
   return $s
 end
 fn destination($s,$id)
@@ -227,14 +334,18 @@ fn toolbar($kind="image",$playing=false)
 end
 
 fn paths($r)
-  if type($r)!="map" or ($r.path==nil and $r.paths==nil) or ($r.path!=nil and $r.paths!=nil) then raise("INVALID_ARGUMENT","Supply path or paths") end
+  if type($r)!="map" then raise("INVALID_ARGUMENT","Supply path or paths (allowed options: path, paths, index, fullscreen, autoplay, at_ms)") end
+  reject_unknown($r,["path","paths","index","fullscreen","autoplay","at_ms"],"files.view")
+  if ($r.path==nil and $r.paths==nil) or ($r.path!=nil and $r.paths!=nil) then raise("INVALID_ARGUMENT","Supply path or paths (allowed options: path, paths, index, fullscreen, autoplay, at_ms)") end
   if $r.fullscreen!=nil and type($r.fullscreen)!="bool" then raise("INVALID_ARGUMENT","fullscreen must be boolean") end
+  if $r.autoplay!=nil and type($r.autoplay)!="bool" then raise("INVALID_ARGUMENT","autoplay must be boolean") end
+  if $r.at_ms!=nil and (not is_whole($r.at_ms) or $r.at_ms<0) then raise("INVALID_ARGUMENT","at_ms must be a nonnegative whole number") end
   if $r.paths==nil then
     if type($r.path)!="string" or not starts_with($r.path,"/") then raise("INVALID_ARGUMENT","path must be absolute") end
     return nil
   end
   if type($r.paths)!="list" or len($r.paths)==0 or len($r.paths)>4096 or any($r.paths,fn($p)=type($p)!="string" or not starts_with($p,"/")) then raise("INVALID_ARGUMENT","paths requires 1..4096 absolute paths") end
   $index=$r.index ?? 0
-  if type($index)!="number" or $index!=floor($index) or $index<0 or $index>=len($r.paths) then raise("INVALID_ARGUMENT","index is outside paths") end
+  if not is_whole($index) or $index<0 or $index>=len($r.paths) then raise("INVALID_ARGUMENT","index is outside paths") end
   return $r.paths
 end

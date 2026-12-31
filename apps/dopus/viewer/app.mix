@@ -6,6 +6,25 @@ $core=require("core.mix")
 $frame=require("../../../libraries/viu/mix/gold-frame.mix")
 $ctx=viu_context()
 $state=$core.initial()
+$host_meta={}
+if $app_args[1]!=nil then
+  try $host_meta=json_parse($app_args[1]) catch $ignored $host_meta={} end
+end
+$viewport_id=$host_meta.viewport ?? nil
+$topic_prefix=$host_meta.topic_prefix ?? "viewer"
+fn emit_bus_edge($edge,$payload)
+  global $state
+  $sig=$edge..":"..to_string($payload.reason ?? "")..":"..to_string($payload.message ?? "")
+  if $state.last_bus_edge==$sig then return end
+  $state.last_bus_edge=$sig
+  $body=merge($payload,{event:$edge,path:$state.path})
+  if $viewport_id!=nil then $body.viewport=$viewport_id end
+  $topic=$topic_prefix.."."..$edge
+  try
+    $_pub=publish($topic,json_encode($body),{retain:false,command:$topic})
+  catch $ignored
+  end
+end
 fn live_media()
   if $state.kind!="video" then return nil end
   try
@@ -56,12 +75,48 @@ fn start_or_restart_play()
 end
 fn execute_viewer($id,$params)
   global $state
-  if $id=="open" then $state.explicit_paths=nil;open_viewer($params.path,$params.autoplay ?? true,$params.at_ms ?? nil)
+  if $id=="open" then
+    $o=$core.parse_open($params)
+    $state.explicit_paths=nil
+    open_viewer($o.path,$o.autoplay,$o.at_ms)
   elif contains(["next","prev","first","last"],$id) then
+    $core.require_no_options($params,$id)
     $path=$core.destination($state,$id)
     if $path!=nil and $path!=$state.path then open_viewer($path,false,nil) end
-  elif $id=="fullscreen" then $state.fullscreen=not ($state.fullscreen ?? false)
-  elif $id!="state" then $state=$core.view($state,$id,$params) end
+  elif $id=="fullscreen" then
+    $core.require_no_options($params,"fullscreen")
+    $state.fullscreen=not ($state.fullscreen ?? false)
+  elif $id=="state" then
+    $core.require_no_options($params,"state")
+  elif contains(["play","pause","toggle","seek","step","volume","mute"],$id) then
+    if $state.kind!="video" then
+      raise("INVALID_ARGUMENT","Action '"..$id.."' applies only to a video; available actions: "..$core.action_names($state.kind))
+    end
+    if $id=="play" then
+      $core.require_no_options($params,"play")
+      start_or_restart_play()
+    elif $id=="pause" then
+      $core.require_no_options($params,"pause")
+      viu_video("pause","film")
+    elif $id=="toggle" then
+      $core.require_no_options($params,"toggle")
+      $st=viu_video("state","film")
+      if $st.phase=="playing" then viu_video("pause","film") else start_or_restart_play() end
+    elif $id=="seek" then
+      $spec=$core.parse_seek($params)
+      $target=$core.resolve_seek_ms($spec,live_media())
+      viu_video("seek","film",$target)
+    elif $id=="step" then
+      $frames=$core.parse_step($params)
+      viu_video("step","film",{frames:$frames})
+    elif $id=="volume" then
+      $level=$core.parse_volume($params)
+      viu_video("volume","film",{level:$level})
+    elif $id=="mute" then
+      $on=$core.parse_mute($params)
+      viu_video("mute","film",{on:$on})
+    end
+  else $state=$core.view($state,$id,$params) end
   $state.media=live_media()
   publish_viewer()
   return $state
@@ -92,7 +147,7 @@ on viewer.execute
   request_viewer($event.args.id,$event.args.params ?? {})
 end
 on viewer.actions
-  reply(0,json_encode({actions:$core.actions()}))
+  reply(0,json_encode({actions:$core.actions($state.kind)}))
 end
 on viewer.state
   $state.media=live_media()
@@ -171,13 +226,18 @@ on viewer.video.intent
     elif $act=="playing" then
       $state.video_error=nil;$state.message="";$state.hint=nil
       $state.media=live_media()
+      emit_bus_edge("playing",{position_ms:$v.position_ms ?? ($state.media?.position_ms ?? 0)})
       publish_viewer()
     elif $act=="paused" then
       $state.media=live_media()
+      emit_bus_edge("paused",{position_ms:$v.position_ms ?? ($state.media?.position_ms ?? 0),reason:$v.reason ?? "user"})
       publish_viewer()
     elif $act=="ended" then
       if type($v.message)=="string" and $v.message!="" then $state.video_note=$v.message end
       $state.media=live_media()
+      $ep={position_ms:$v.position_ms ?? ($state.media?.position_ms ?? 0)}
+      if type($v.message)=="string" and $v.message!="" then $ep.message=$v.message end
+      emit_bus_edge("ended",$ep)
       publish_viewer()
     elif $act=="sound" then
       $status=$v.status ?? ""
@@ -196,6 +256,7 @@ on viewer.video.intent
       $state.message=$msg
       $state.hint=if $hint!="" then {command:$hint,reason:$msg} else nil end
       $state.media=live_media()
+      emit_bus_edge("error",{position_ms:$v.position_ms ?? ($state.media?.position_ms ?? 0),message:$msg,hint:$hint})
       publish_viewer()
     end
   catch $message
