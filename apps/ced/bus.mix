@@ -217,7 +217,11 @@ fn bus_command($s,$e)
       $s=$ced_core.queue_job($s,"action-publish",{body:viu_action_event($a.id,"bus",$a.params,nil)})
       return $ced_core.pump(hold_call($ced_core.begin_exit($s),$e,{kind:"quit",action:$a.id,timeout_ms:30000}))
     end
-    try $out=$ced_actions.do_action($s,$a.id,$params.args ?? {},caller($e.headers),$index,$e.headers["viu-call"],"bus",$a.params)
+    $args=$params.args ?? {}
+    -- Behind a menu pick that a program made, the person is asked about unsaved
+    -- changes too: nobody would see the refusal.
+    if from_comp($e.headers) and $a.id=="file.close" then $args.prompt=true end
+    try $out=$ced_actions.do_action($s,$a.id,$args,caller($e.headers),$index,$e.headers["viu-call"],"bus",$a.params)
     catch $message,$error return refused($s,if contains(["INVALID_ARGUMENT","NOT_FOUND","UNKNOWN_ACTION"],$error.code) then $error.code else "CONFLICT" end,$message) end
     $s=$out.state
     if $out.kind=="light-apply" then return hold_call($s,$e,{kind:"job",timeout_ms:10000}) end

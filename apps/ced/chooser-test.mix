@@ -299,12 +299,16 @@ end
   $saved=$mail.mail_completed($saving,$mail_job,{rc:0,body:{text:"saved",hash:"body"}})
   $mail_receipt=json_parse(read_file($receipt))
   verify($saved.waits["mail-save"]==nil and $mail_receipt.token=="mail-save" and $mail_receipt.rc==0 and $mail_receipt.body.result.message=="Saved","Mail completion releases the held call with the save outcome")
-  -- A window menu pick is the person, who is asked about unsaved changes; a program is refused instead.
+  -- A window menu pick asks the person about unsaved changes, also when a program made it. A program that closes the tab itself is refused.
   $closing=merge($s,{actions:[{id:"file.close",enabled:true}],queue:[],waits:{}})
-  for $case in [[{broker_origin:"local",from:"comp"},true],[{broker_origin:"local",from:"comp",comp_caller:"local:agent"},false],[{broker_origin:"local",from:"example"},false],[{broker_origin:"mesh",from:"comp",broker_service:"comp",broker_peer:"example"},false]]
+  for $case in [[{broker_origin:"local",from:"comp"},true],[{broker_origin:"local",from:"comp",comp_caller:"local:agent"},true],[{broker_origin:"local",from:"example"},false],[{broker_origin:"local",from:"example",comp_caller:"local:agent"},false],[{broker_origin:"mesh",from:"comp",broker_service:"comp",broker_peer:"example"},false]]
     $call={command:"ced.execute",args:{id:"file.close"},headers:merge($case[0],{"viu-call":"close-call"})}
-    verify($bus.bus_command($closing,$call).close_prompt==$case[1],"Close asks only the person at this desk: "..json_encode($case[0]))
+    verify($bus.bus_command($closing,$call).close_prompt==$case[1],"Close asks the person only behind a menu pick at this desk: "..json_encode($case[0]))
   end
+  $forced={command:"ced.execute",args:{id:"file.close",params:{args:{force:true}}},headers:{broker_origin:"local",from:"comp",comp_caller:"local:agent","viu-call":"force-call"}}
+  verify($bus.bus_command($closing,$forced).close_prompt==false,"A forced close asks nobody")
+  $own={command:"ced.execute",args:{id:"file.close",params:{args:{prompt:true}}},headers:{broker_origin:"local",from:"example","viu-call":"own-call"}}
+  verify($bus.bus_command($closing,$own).close_prompt==nil,"A program cannot ask for the dialog itself")
   -- The dialog of a menu pick stays until it is answered: no call waits that would time out and close it.
   $menu_call={command:"ced.execute",args:{id:"file.save"},headers:{broker_origin:"local",from:"comp","viu-call":"menu-save"}}
   $naming=merge($s,{actions:[{id:"file.save"},{id:"file.save_as"}],tabs:[{document:"1",idle:true,phase:"live"}],queue:[],waits:{}})
