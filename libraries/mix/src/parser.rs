@@ -2970,7 +2970,13 @@ impl Parser {
         let mut after = match self.peek() {
             Token::Number(_) | Token::True | Token::False | Token::Nil => 1,
             Token::String(_) if self.current_token_is_quoted() => 1,
-            Token::Minus if matches!(self.peek_ahead(1), Token::Number(_)) => 2,
+            // `- 5` with a space is an item of somebody's list, not a number.
+            Token::Minus
+                if matches!(self.peek_ahead(1), Token::Number(_))
+                    && self.tokens[self.pos].offset + 1 == self.tokens[self.pos + 1].offset =>
+            {
+                2
+            }
             _ => return self.parse_data(),
         };
         while matches!(self.peek_ahead(after), Token::Newline) {
