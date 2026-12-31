@@ -13,7 +13,7 @@ head: {"align":"center","children":["head_t","head_fill","head_n"],"gap":"design
 head_t: {"bold":true,"color":"panel.foreground","size":"design.text_heading","text":"Applications","widget":"text"}
 head_fill: {"widget":"spacer"}
 head_n: {"color":"panel.muted","size":"design.text_caption","text":"= $model.count","widget":"text"}
-search: {"on_change":"filter","on_submit":"launch_first","placeholder":"Search…","value":"= $model.query","field_style":"legacy","widget":"field","width":"fill"}
+search: {"on_change":"filter","on_submit":"launch_first","placeholder":"Search…","value":"= $model.query","field_style":"legacy","widget":"field","fill":true,"align_self":"stretch"}
 status_box: {"children":["status"],"hidden":"= $model.status == \"\"","tooltip":"= {title: $model.status}","widget":"column"}
 status: {"color":"panel.muted","elide":true,"size":"design.text_caption","text":"= $model.status","widget":"text"}
 list: {"fill":true,"gap":"design.panel_card_gap","on_click":"pick","on_context":"details","row":"app_row","row_height":"design.row_double","rows":"= $model.rows","scroll":false,"widget":"list"}
