@@ -65,6 +65,10 @@ pub(crate) fn validate_overlays(model: &Value) -> Result<(), String> {
 mod publication_audit;
 struct Host {
     clear_context: Option<egui::Context>,
+    #[cfg(target_os = "linux")]
+    window_handle: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    #[cfg(target_os = "linux")]
+    window_export: Option<toolkit::window_parent::Export>,
     #[cfg(feature = "test-support")]
     publication_audit: Option<publication_audit::Audit>,
     initial_fullscreen: bool,
@@ -2920,6 +2924,8 @@ fn create_with_theme(
         terminals: Some(terminals.clone()),
         ..Default::default()
     };
+    #[cfg(target_os = "linux")]
+    let window_handle = services.window_handle.clone();
     let mut jobs = crate::jobs::Jobs::new(bundle.manifest.job_limit, wake.clone());
     let local_ui = crate::local_ui::LocalUi::new(wake.clone());
     jobs.set_native_backend(bus.backend_maker());
@@ -2943,6 +2949,10 @@ fn create_with_theme(
     design_validation.observe(&file_theme);
     Host {
         clear_context: None,
+        #[cfg(target_os = "linux")]
+        window_handle,
+        #[cfg(target_os = "linux")]
+        window_export: None,
         initial_fullscreen: bundle.manifest.fullscreen,
         widget_command: format!("{}.widgets", bundle.manifest.app()),
         widget_requests: Vec::new(),
@@ -3592,6 +3602,15 @@ pub fn run_from(mut args: Vec<String>, started: Instant) -> eframe::Result {
                 Some(terminal_wake(cc.egui_ctx.clone())),
             );
             host.clear_context = Some(cc.egui_ctx.clone());
+            #[cfg(target_os = "linux")]
+            if let Some(export) = cc
+                .winit_window()
+                .cloned()
+                .and_then(toolkit::window_parent::Export::new)
+            {
+                *host.window_handle.lock().unwrap() = Some(export.handle().to_owned());
+                host.window_export = Some(export);
+            }
             crate::appearance::install_theme(&cc.egui_ctx, &host.file_theme)
                 .map_err(std::io::Error::other)?;
             host.selection = crate::terminal::clipboard::Clipboard::window(cc);

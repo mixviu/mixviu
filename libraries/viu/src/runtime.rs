@@ -51,6 +51,8 @@ pub struct Services {
     pub chooser: Option<crate::chooser::Service>,
     pub annotations: crate::annotation::Documents,
     pub clipboard: Option<crate::clipboard::Clipboard>,
+    /// The root toplevel's private export, shared with its job evaluators.
+    pub window_handle: Arc<std::sync::Mutex<Option<String>>>,
     pub options: Json,
 }
 
@@ -367,6 +369,7 @@ impl Runtime {
                         if let Some(chooser)=services.chooser.clone(){eval.register("viu_chooser",chooser.binding());}
                         eval.register("viu_settings",crate::native_primitives::settings_values());
                         eval.register("viu_token",crate::native_primitives::token());
+                        eval.register("viu_window_handle",crate::native_primitives::window_handle(services.window_handle.clone()));
                         eval.register("viu_fonts",crate::native_primitives::installed_fonts());
                         if let Some(documents)=services.documents.clone(){eval.register("viu_text_document",documents.binding());}
                         if let Some(terminals)=services.terminals.clone(){eval.register("viu_terminal",terminals.binding());}

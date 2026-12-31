@@ -390,17 +390,18 @@ fn bind(
     window: RawWindowHandle,
     display: RawDisplayHandle,
 ) -> Option<Box<dyn Send + Sync>> {
+    // SAFETY: the painter supplies the live handles and owns the import.
+    let parent = unsafe { crate::window_parent::bind(ctx, viewport, window, display) };
+    let corners = follow_window(ctx, viewport, window, display);
     #[cfg(feature = "layer")]
     {
         // SAFETY: the painter drops this guard before the wgpu surface.
-        let files = unsafe { crate::file_drag::register_surface(ctx, viewport, window, display) }?;
-        Some(Box::new((
-            files,
-            follow_window(ctx, viewport, window, display),
-        )))
+        let files = unsafe { crate::file_drag::register_surface(ctx, viewport, window, display) };
+        if files.is_some() {
+            return Some(Box::new((files, corners, parent)));
+        }
     }
-    #[cfg(not(feature = "layer"))]
-    follow_window(ctx, viewport, window, display)
+    (corners.is_some() || parent.is_some()).then(|| Box::new((corners, parent)) as _)
 }
 
 fn follow_window(

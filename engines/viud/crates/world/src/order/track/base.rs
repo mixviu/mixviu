@@ -93,26 +93,20 @@ impl DrawOrder {
     /// Move `id` above every component in its OWN tier. Lazily registers an
     /// unknown id at CONTENT (raise is a window/content op).
     pub fn raise(&mut self, id: ComponentId) {
-        if let Some(parent) = self.parents.get(&id).copied() {
-            // Families are registered against their root, never another child.
-            if parent != id {
-                self.raise(parent);
+        let family: Vec<_> = self.ancestors(id).collect();
+        for member in family.into_iter().rev() {
+            if let Some(entry) = self.entries.iter_mut().find(|(c, _, _)| *c == member) {
+                entry.2 = self.next;
+                self.next += 1.0;
+            } else if member == id {
+                self.insert_top(id, DrawLayer::CONTENT);
             }
-        }
-        if self.entries.iter().any(|(c, _, _)| *c == id) {
-            let key = self.next;
-            self.next += 1.0;
-            if let Some(entry) = self.entries.iter_mut().find(|(c, _, _)| *c == id) {
-                entry.2 = key;
-            }
-        } else {
-            self.insert_top(id, DrawLayer::CONTENT);
         }
     }
 
     /// Send a normal window (and its transient family) to the back.
     pub fn lower(&mut self, id: ComponentId) -> Option<ComponentId> {
-        let root = self.parents.get(&id).copied().unwrap_or(id);
+        let root = self.ancestors(id).last()?;
         let first = self
             .entries
             .iter()
@@ -143,9 +137,14 @@ impl DrawOrder {
 
     pub fn set_parent(&mut self, id: ComponentId, parent: Option<ComponentId>) {
         self.parents.remove(&id);
-        if let Some(parent) = parent.filter(|parent| *parent != id) {
+        if let Some(parent) = parent.filter(|&parent| !self.ancestors(parent).any(|p| p == id)) {
             self.parents.insert(id, parent);
         }
+    }
+
+    fn ancestors(&self, id: ComponentId) -> impl Iterator<Item = ComponentId> + '_ {
+        std::iter::successors(Some(id), |id| self.parents.get(id).copied())
+            .take(self.parents.len() + 1)
     }
 
     pub fn key(&self, id: ComponentId) -> Option<OrderKey> {
@@ -181,31 +180,30 @@ impl DrawOrder {
             });
             start = end;
         }
-        // A transient follows its root above the root's content. Native xdg
-        // popups already draw inside their parent's drawable.
-        let children: Vec<_> = v
-            .iter()
-            .copied()
-            .filter(|(id, layer, _)| {
-                self.parents.get(id).is_some_and(|parent| {
-                    v.iter().any(|(candidate, parent_layer, _)| {
-                        candidate == parent && parent_layer == layer
-                    })
-                })
-            })
-            .collect();
-        v.retain(|(id, _, _)| !children.iter().any(|(child, _, _)| child == id));
-        for child in children.into_iter().rev() {
-            if let Some(index) = v
-                .iter()
-                .position(|(id, _, _)| Some(id) == self.parents.get(&child.0))
+        if self.parents.is_empty() {
+            return v.into_iter().map(|(id, _, key)| (id, key)).collect();
+        }
+        // Emit each same-tier family parent-first, keeping sibling order.
+        // Native xdg popups already draw inside their parent's drawable.
+        let layers: std::collections::HashMap<_, _> =
+            v.iter().map(|&(id, layer, _)| (id, layer)).collect();
+        let mut children = std::collections::HashMap::<_, Vec<_>>::new();
+        let mut pending = Vec::new();
+        for (id, layer, key) in v.into_iter().rev() {
+            if let Some(parent) = self.parents.get(&id)
+                && layers.get(parent) == Some(&layer)
             {
-                v.insert(index + 1, child);
+                children.entry(*parent).or_default().push((id, key));
             } else {
-                v.push(child);
+                pending.push((id, key));
             }
         }
-        v.into_iter().map(|(c, _, k)| (c, k)).collect()
+        let mut ordered = Vec::with_capacity(layers.len());
+        while let Some((id, key)) = pending.pop() {
+            ordered.push((id, key));
+            pending.extend(children.remove(&id).into_iter().flatten());
+        }
+        ordered
     }
 }
 
@@ -215,6 +213,23 @@ pub static DRAW_ORDER_MUT: TokenMut<DrawOrder> = TokenMut::new(&DRAW_ORDER);
 #[cfg(test)]
 mod visual_tests {
     use super::*;
+
+    #[test]
+    fn cycles_are_refused_and_a_deep_child_lowers_its_family() {
+        let [root, dialog, leaf, peer] = [1, 2, 3, 4].map(|n| ComponentId(Uuid::from_u128(n)));
+        let mut order = DrawOrder::new();
+        for id in [root, dialog, leaf, peer] {
+            order.insert_top(id, DrawLayer::CONTENT);
+        }
+        order.set_parent(dialog, Some(root));
+        order.set_parent(leaf, Some(dialog));
+        order.set_parent(root, Some(leaf));
+        order.raise(leaf);
+        let ids = |o: &DrawOrder| o.ordered().into_iter().map(|(id, _)| id).collect::<Vec<_>>();
+        assert_eq!(ids(&order), vec![peer, root, dialog, leaf]);
+        assert_eq!(order.lower(leaf), Some(root));
+        assert_eq!(ids(&order), vec![root, dialog, leaf, peer]);
+    }
 
     #[test]
     fn above_fullscreen_and_transient_share_draw_and_reverse_hit_order() {

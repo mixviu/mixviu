@@ -526,7 +526,8 @@ fn _initial_mapped(state: &mut Loop, window: Window) {
     let mut geometry = window.geometry();
     geometry.size = shell::configured_size(&window);
 
-    // An X11 CHILD is placed against its parent, not against the camera.
+    // Centre a Wayland transient on its parent. An X11 child keeps its
+    // client-selected offset from its parent.
     //
     // A menu, tooltip or dialog is positioned by its client in X space — a space the
     // compositor knows nothing about and must not read as a canvas location. What carries across is the
@@ -556,6 +557,22 @@ fn _initial_mapped(state: &mut Loop, window: Window) {
         .is_none()
         .then(|| {
             let space = &state.inner.space_state().state;
+            if let Some(surface) = window.toplevel().and_then(|top| top.parent()) {
+                let parent = space.elements().find(|w| find::is_surface(w, &surface))?;
+                let bounds = space.element_geometry(parent)?;
+                let at = bounds.loc
+                    + Point::from((
+                        (bounds.size.w - geometry.size.w) / 2,
+                        (bounds.size.h - geometry.size.h) / 2,
+                    ));
+                return Some(world::comp::usable::inside_parent_output(
+                    &state.inner.comp,
+                    space,
+                    parent,
+                    at,
+                    geometry.size,
+                ));
+            }
             let (parent, offset) =
                 protocols::window::child::parent_offset(space.elements(), &window, fallback)?;
             space.element_location(&parent).map(|at| at + offset)

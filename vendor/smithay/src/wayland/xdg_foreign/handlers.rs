@@ -104,8 +104,7 @@ where
     fn destroyed(&self, state: &mut D, _client: ClientId, _resource: &ZxdgExportedV2) {
         // Revoke the previously exported surface.
         // This invalidates any relationship the importer may have set up using the xdg_imported created given the handle sent via xdg_exported.handle.
-        invalidate_all_relationships(state, &self.handle);
-        state.xdg_foreign_state().exported.remove(&self.handle);
+        revoke(state, &self.handle);
     }
 }
 
@@ -251,11 +250,16 @@ where
     }
 }
 
-fn invalidate_all_relationships<D>(state: &mut D, handle: &XdgForeignHandle)
+pub(super) fn revoke<D>(state: &mut D, handle: &XdgForeignHandle)
 where
     D: XdgForeignHandler + XdgShellHandler,
 {
     invalidate_relationship_for(state, handle, None);
+    if let Some(export) = state.xdg_foreign_state().exported.remove(handle) {
+        for import in export.imported_by {
+            import.destroyed();
+        }
+    }
 }
 
 fn invalidate_relationship_for<D>(
