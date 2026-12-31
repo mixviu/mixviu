@@ -111,6 +111,7 @@ fn a_pipe_from_mix_goes_on_after_a_line_end() {
             "print(\"x\") | tr x z | # note\n\ncat; print(\"y\")",
             "z\ny\n",
         ),
+        ("print(\"x\") | tr x z |\n  # note\ncat", "z\n"),
         ("\"text\" |\ncat", "text"),
         ("print(\"x\") | cat\nprint(\"y\")", "x\ny\n"),
         ("print(\"x\") | sed 's/x/|/'\nprint(\"y\")", "|\ny\n"),
@@ -154,10 +155,16 @@ fn a_pipe_from_mix_goes_on_after_a_line_end() {
         );
     }
 
-    // The external command does not take the end of the block with it either.
-    let output = mix(&["-c", "if true then\n  print(1) | cat |\nend\nprint(2)"]);
-    assert_success(&output);
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "2\n");
+    // The external command takes neither the end of the block with it, nor a
+    // `--` line: it gets the raw text, and its shell knows no such comment.
+    for source in [
+        "if true then\n  print(1) | cat |\nend\nprint(2)",
+        "print(1) | cat |\n-- note\nprint(2)",
+    ] {
+        let output = mix(&["-c", source]);
+        assert_success(&output);
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "2\n", "{source:?}");
+    }
 
     let output = repl(dir.path(), "print(\"x\") |\ncat\n");
     assert_success(&output);

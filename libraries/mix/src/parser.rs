@@ -910,13 +910,7 @@ impl Parser {
             while !matches!(self.peek(), Token::Newline | Token::Semicolon | Token::Eof) {
                 self.advance();
             }
-            if !self.line_ends_in_open_pipe(start) {
-                break;
-            }
-            let line_end = self.pos;
-            self.skip_newlines();
-            if self.at_end_of_statement() {
-                self.pos = line_end;
+            if !self.pass_open_pipe(start) {
                 break;
             }
         }
@@ -937,23 +931,39 @@ impl Parser {
             .to_string()
     }
 
-    /// Whether the external command that began at source offset `start` goes
-    /// on after the newline at the cursor: only white space or a `#` comment
-    /// follows its last `|`.
-    fn line_ends_in_open_pipe(&self, start: usize) -> bool {
-        let (Some(newline), Some(last)) = (
-            self.tokens.get(self.pos),
-            self.pos.checked_sub(1).and_then(|at| self.tokens.get(at)),
-        ) else {
+    /// Pass the newlines at the cursor when the external command that began at
+    /// source offset `start` goes on after them: its last token is a `|`, and
+    /// only blank lines and `#` comments follow. The external shell gets the
+    /// raw text, and to it `--` is no comment.
+    fn pass_open_pipe(&mut self, start: usize) -> bool {
+        let Some(last) = self.pos.checked_sub(1).and_then(|at| self.tokens.get(at)) else {
             return false;
         };
-        if newline.token != Token::Newline || last.token != Token::Pipe || last.offset < start {
+        if last.token != Token::Pipe
+            || last.offset < start
+            || !matches!(self.peek(), Token::Newline)
+        {
             return false;
         }
-        self.source
-            .get(last.offset + 1..newline.offset)
-            .and_then(|rest| rest.iter().find(|c| !c.is_whitespace()))
-            .is_none_or(|c| *c == '#')
+        let from = last.offset + 1;
+        let line_end = self.pos;
+        self.skip_newlines();
+        let next = self
+            .tokens
+            .get(self.pos)
+            .map_or(self.source.len(), |t| t.offset);
+        let only_comments = self.source.get(from..next).is_some_and(|gap| {
+            gap.split(|c| *c == '\n').all(|line| {
+                line.iter()
+                    .find(|c| !c.is_whitespace())
+                    .is_none_or(|c| *c == '#')
+            })
+        });
+        if only_comments && !self.at_end_of_statement() {
+            return true;
+        }
+        self.pos = line_end;
+        false
     }
 
     fn parse_variable_stmt(&mut self) -> MixResult<StmtKind> {
