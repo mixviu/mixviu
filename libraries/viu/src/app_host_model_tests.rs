@@ -587,7 +587,9 @@ fn a_long_queue_is_taken_frame_by_frame_and_then_rests() {
     let asked = Arc::new(AtomicUsize::new(0));
     // Holding this stops the worker where it has just finished an event.
     let hold = Arc::new(Mutex::new(()));
-    let (count, gate, owner) = (asked.clone(), hold.clone(), std::thread::current().id());
+    // The events that the worker has left behind for good.
+    let finished = Arc::new(AtomicUsize::new(0));
+    let (count, gate, done) = (asked.clone(), hold.clone(), finished.clone());
     let mut host = create(
         review_bundle(
             r#"
@@ -602,8 +604,9 @@ end
         ),
         Arc::new(move || {
             count.fetch_add(1, Ordering::SeqCst);
-            if std::thread::current().id() != owner {
+            if std::thread::current().name() == Some("viu-mix") {
                 drop(gate.lock());
+                done.fetch_add(1, Ordering::SeqCst);
             }
         }),
     );
@@ -629,6 +632,12 @@ end
         })
     };
     let end = Instant::now() + Duration::from_secs(10);
+    // The worker hands over a result before it wakes us. Hold it only once it
+    // has done that for the load and every event, or it stops at an old one.
+    while finished.load(Ordering::SeqCst) as u64 != host.runtime.sequence() + 1 {
+        assert!(Instant::now() < end, "the worker never rests");
+        std::thread::sleep(Duration::from_millis(1));
+    }
     let held = hold.lock().unwrap();
     // One event stops the worker with nothing waiting for it, so that one
     // frame's share fills it to the last place.

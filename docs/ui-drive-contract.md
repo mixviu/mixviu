@@ -143,11 +143,12 @@ that list. Native single-surface replies retain their existing shape.
 
 A generic `viu run` root reply also includes the
 [`launch` map](viu-baseline.md#uistats) with monotonic launch milestones and
-the first three recorded frame timings. Its `bus` map counts the Bus events that
-waited for the app since it started: `most_waiting` is the most at one time (without
-the notices `bus.connected`, `bus.disconnected` and `bus.overflow`), and `lost` is
-how many never reached it, in the Bus client or for want of room. With
-`bus_metadata_v2`, `lost` is only a lower bound (see
+the first three recorded frame timings. Asked without `viewport`, it has a `bus`
+map too, which counts the Bus events that waited for the app since it started:
+`most_waiting` is the most at one time (without the notices `bus.connected`,
+`bus.disconnected` and `bus.overflow`), and `lost` is how many never reached it,
+in the Bus client or for want of room. With `bus_metadata_v2`, `lost` is only a
+lower bound (see
 [events and admission](scene-widget-adapter.md#events-and-admission)).
 
 Each available statistics record retains `frames_drawn`, the last 256

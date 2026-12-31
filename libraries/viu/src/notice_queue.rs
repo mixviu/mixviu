@@ -112,6 +112,22 @@ impl NoticeQueue {
         self.state().entries.is_empty()
     }
 
+    /// The last thing told: what a test waits for.
+    #[cfg(test)]
+    pub(crate) fn last(&self) -> Option<String> {
+        Some(match self.state().entries.back()? {
+            Entry::Notice { notice, .. } => notice.command.clone(),
+            Entry::Lost(_) => "bus.overflow".into(),
+        })
+    }
+
+    /// Events that came here or are known to be lost, while nobody takes any.
+    #[cfg(test)]
+    pub(crate) fn accounted(&self) -> u64 {
+        let state = self.state();
+        state.notices as u64 + state.lost
+    }
+
     /// Since the start: how many were lost, and the most that ever waited.
     pub(crate) fn stats(&self) -> serde_json::Value {
         let state = self.state();

@@ -117,9 +117,10 @@ After a loss the queue takes no event until it is half empty. The host's own not
 `bus.connected`, `bus.disconnected` and `bus.overflow` are not events in this
 sense: they are always kept and count toward neither limit.
 
-A loss in the Bus client, which has a small queue of its own, can be told ahead
-of up to 32 older events. With `bus_metadata_v2` that client can report several
-lost events as one, so the count is then only a lower bound.
+A loss in the Bus client, which has two small queues of its own, can be told
+ahead of older events that still wait there. With `bus_metadata_v2` that client
+also loses every event over 64 KiB, and it can report several lost events as
+one, so the count is then only a lower bound.
 
 This adapter is isolated lab code. Existing viud, production/reference apps
 and the preserved VT4 binaries remain available. No viud split, replacement

@@ -1145,8 +1145,10 @@ mod tests {
         })
         .await
         .unwrap();
-        // The app reads nothing until the last one is on its way, and some more.
+        // The app reads nothing until all are here or lost. Sent in parts that
+        // fit the broker's own queue of 256: what it drops, nobody is told of.
         const BURST: u64 = 2000;
+        const PART: u64 = 128;
         let caller = NodedClient::connect_anonymous(&broker.url).await.unwrap();
         for n in 0..BURST {
             let event = ::bus::BusMessage::new()
@@ -1155,8 +1157,16 @@ mod tests {
                 .with_header("command", "article.changed")
                 .with_body(&json!({ "n": n }).to_string());
             caller.send_raw(&event).await.unwrap();
+            if (n + 1) % PART == 0 || n + 1 == BURST {
+                tokio::time::timeout(Duration::from_secs(10), async {
+                    while endpoint.notices.accounted() <= n {
+                        tokio::time::sleep(Duration::from_millis(1)).await;
+                    }
+                })
+                .await
+                .expect("every event arrives or is counted");
+            }
         }
-        tokio::time::sleep(Duration::from_millis(500)).await;
         let (mut seen, mut lost) = (Vec::new(), 0);
         let end = std::time::Instant::now() + Duration::from_secs(10);
         while seen.len() as u64 + lost < BURST && std::time::Instant::now() < end {
@@ -1188,22 +1198,17 @@ mod tests {
             "app.quit".into(),
             Arc::new(|| {}),
         );
-        // `None` waits for the first connection to go.
-        let reached = async |generation: Option<u64>| {
+        // The state of the connection runs ahead of its notice: wait for that.
+        let told = async |command: &str| {
             tokio::time::timeout(Duration::from_secs(10), async {
-                while !endpoint.client().is_some_and(|client| match generation {
-                    Some(n) => client.is_connected() && client.connection_generation() == n,
-                    None => !client.is_connected(),
-                }) {
+                while endpoint.notices.last().as_deref() != Some(command) {
                     tokio::time::sleep(Duration::from_millis(5)).await;
                 }
             })
             .await
-            .unwrap();
-            // Its notice follows the state at once.
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            .unwrap_or_else(|_| panic!("no {command}"));
         };
-        reached(Some(1)).await;
+        told("bus.connected").await;
         assert_eq!(
             endpoint.notices.try_recv().unwrap().command,
             "bus.connected"
@@ -1221,9 +1226,9 @@ mod tests {
             );
         }
         broker.stop();
-        reached(None).await;
+        told("bus.disconnected").await;
         broker.bounce();
-        reached(Some(2)).await;
+        told("bus.connected").await;
         let told: Vec<_> = std::iter::from_fn(|| endpoint.notices.try_recv())
             .skip(full)
             .map(|notice| (notice.command, notice.args["generation"].as_u64()))
