@@ -235,16 +235,9 @@ impl<R: Read + Seek> Source<R> {
         let mut last = None;
         let mut passed = false;
         let target = i128::from(target_ns);
-        let mut emit = |frame: DecodedFrame| {
-            let pts = i128::from(frame.timestamp_ns);
-            if pts <= target {
-                last = Some(frame);
-            } else {
-                passed = true;
-            }
-            Ok(())
-        };
-        while !passed && let Some(packet) = self.next_packet()? {
+        while !passed
+            && let Some(packet) = self.next_packet()?
+        {
             if packet.track != track_number {
                 continue;
             }
@@ -260,10 +253,22 @@ impl<R: Read + Seek> Source<R> {
                 }
             }
             previous = Some(packet.timestamp);
-            decoder.submit(packet.as_packet(), &mut emit)?;
+            decoder.submit(packet.as_packet(), |frame| {
+                if i128::from(frame.timestamp_ns) <= target {
+                    last = Some(frame);
+                } else {
+                    passed = true;
+                }
+                Ok(())
+            })?;
         }
         if !passed {
-            decoder.finish(&mut emit)?;
+            decoder.finish(|frame| {
+                if i128::from(frame.timestamp_ns) <= target {
+                    last = Some(frame);
+                }
+                Ok(())
+            })?;
         }
         Ok(last)
     }
