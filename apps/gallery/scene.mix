@@ -145,9 +145,9 @@ citizen: gallery
 "icons-button": {"definition":"= {id: 'icons-button', kind: 'button', label: $item.tooltip, initial: '', properties: {style: 'icon', icon: $item.name}}","widget":"control"}
 
 -- Video
-"video-page": {"children":["video-heading","video-picker","video-status","video-stage"],"fill":true,"gap":8,"hidden":"= ($model.values['motion-pages'] ?? 'Widgets') != 'Video'","widget":"column"}
+"video-page": {"children":["video-heading","video-picker","video-status","video-stage"],"fill":true,"gap":"design.space_sm","hidden":"= ($model.values['motion-pages'] ?? 'Widgets') != 'Video'","widget":"column"}
 "video-heading": {"bold":true,"text":"Video · local playback via av-play","widget":"text"}
-"video-picker": {"children":["video-path","video-open","video-choose"],"gap":8,"shrink":0,"widget":"row"}
+"video-picker": {"children":["video-path","video-open","video-choose"],"gap":"design.space_sm","shrink":0,"widget":"row"}
 "video-path": {"definition":{"id":"video-path","initial":"","kind":"field","label":"Clip path","properties":{"placeholder":"/home/user/clip.webm"}},"on_intent":"gallery.video","widget":"control"}
 "video-open": {"label":"Open","on_click":"gallery.video","widget":"button"}
 "video-choose": {"label":"Choose…","on_click":"gallery.video","widget":"button"}
