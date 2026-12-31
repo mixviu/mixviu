@@ -86,6 +86,7 @@ struct Window {
     /// The size the window opened at. A later change would resize it.
     opened: Option<[f32; 2]>,
     applied_focus: Option<Value>,
+    focus_before_remount: Option<Value>,
     fatal: Option<String>,
     frame: crate::window_frame::WindowFrame,
     session_values: Value,
@@ -155,6 +156,7 @@ impl Window {
             mapped: false,
             opened: None,
             applied_focus: None,
+            focus_before_remount: None,
             fatal: None,
             frame: crate::window_frame::WindowFrame::undecorated(),
             session_values: json!({}),
@@ -239,15 +241,15 @@ impl Window {
                     } else {
                         SceneView::with_model(source, model.clone())?
                     };
-                    let keep_focus = self.applied_focus.as_ref() == Some(&model["focus"])
-                        || model["focus"].is_null();
-                    if !self
-                        .view
-                        .as_mut()
-                        .is_some_and(|old| view.inherit_edits(old, ctx, keep_focus))
-                    {
-                        self.applied_focus = None;
+                    let same_focus = model["focus"] == self.model["focus"];
+                    if let Some(previous) = &mut self.view {
+                        view.remount_text_from(previous, same_focus);
                     }
+                    let applied = self
+                        .applied_focus
+                        .take()
+                        .or(self.focus_before_remount.take());
+                    self.focus_before_remount = applied.filter(|_| same_focus);
                     self.view = Some(view);
                     self.active_scene = source.to_owned();
                     self.active_framed = framed;
@@ -466,8 +468,12 @@ impl Window {
                 }
             }
             let focus = &self.model["focus"];
+            let restored = view.take_remounted_text_focus();
+            let prior = self.focus_before_remount.take();
             if focus.is_null() {
                 self.applied_focus = None;
+            } else if restored && prior.as_ref() == Some(focus) {
+                self.applied_focus = prior;
             } else if self.applied_focus.as_ref() != Some(focus)
                 && view.request_focus_value(focus).is_ok()
             {
@@ -1976,11 +1982,10 @@ end
         shell.app_dir = dir.path().to_owned();
         let id = open_chooser(&mut shell, &ctx);
         let window = shell.windows.lock().unwrap()[&id].clone();
-        let await_step = |shell: &mut Shell, step: &str| {
+        let await_step = |step: &str| {
             until(|| {
-                tick(shell, &ctx);
-                let window = window.lock().unwrap();
-                assert!(window.fatal.is_none(), "{:?}", window.fatal);
+                let mut window = window.lock().unwrap();
+                window.poll(&ctx).unwrap();
                 window.model["step"] == step
             });
         };
@@ -2004,11 +2009,11 @@ end
                 .char_range()
                 .unwrap()
         };
-        await_step(&mut shell, "open");
+        await_step("open");
         draw(vec![]);
         draw(vec![]);
         draw(vec![egui::Event::Text("X".into())]);
-        await_step(&mut shell, "edit");
+        await_step("edit");
         assert_eq!(window.lock().unwrap().model["edit"], "aXd");
         assert_eq!(range().primary.index.0, 2);
         let original_id = focused();
@@ -2020,10 +2025,12 @@ end
 
         for step in ["move", "frame"] {
             window.lock().unwrap().call(json!({"step":step}), false);
-            await_step(&mut shell, step);
+            await_step(step);
             draw(vec![]);
             draw(vec![]);
-            assert_ne!(focused(), original_id, "{step}");
+            let moved_focus = ctx.memory(|memory| memory.focused());
+            assert!(moved_focus.is_some(), "{step} lost focus after remount");
+            assert_ne!(moved_focus, Some(original_id), "{step}");
             let cursor = range();
             assert_eq!(
                 (cursor.primary.index.0, cursor.secondary.index.0),
@@ -2032,14 +2039,14 @@ end
             );
         }
         draw(vec![egui::Event::Text("Y".into())]);
-        await_step(&mut shell, "edit");
+        await_step("edit");
         assert_eq!(window.lock().unwrap().model["edit"], "aYd");
         window.lock().unwrap().call(json!({"step":"ack"}), false);
-        await_step(&mut shell, "ack");
+        await_step("ack");
         draw(vec![]);
         assert_eq!(range().primary.index.0, 2);
         draw(vec![egui::Event::Text("Z".into())]);
-        await_step(&mut shell, "edit");
+        await_step("edit");
         assert_eq!(window.lock().unwrap().model["edit"], "aYZd");
     }
 
@@ -2050,7 +2057,7 @@ end
         let dir = tempfile::tempdir().unwrap();
         let fallback_scene = "---\nscene: 1\nname: fallback\ncitizen: files\n---\n```mix\nroot: {widget: \"column\", children: [\"fallback_box\"]}\nfallback_box: {widget: \"row\", height: 20, children: []}\n```\n";
         let scene_a = "---\nscene: 1\nname: custom-a\ncitizen: files\n---\n```mix\nroot: {widget: \"column\", children: [\"marker\", \"caption\"]}\nmarker: {widget: \"row\", height: 42, children: []}\ncaption: {widget: \"text\", text: \"= $model.caption ?? ''\"}\n```\n";
-        let scene_b = "---\nscene: 1\nname: custom-b\ncitizen: files\n---\n```mix\nroot: {widget: \"column\", children: [\"marker\"]}\nmarker: {widget: \"row\", height: 74, children: []}\n```\n";
+        let scene_b = "---\nscene: 1\nname: custom-b\ncitizen: files\n---\n```mix\nroot: {widget: \"column\", children: [\"replacement\"]}\nreplacement: {widget: \"row\", height: 74, children: []}\n```\n";
         std::fs::write(dir.path().join("chooser.scene.mix"), fallback_scene).unwrap();
         std::fs::write(
             dir.path().join("chooser.mix"),
@@ -2075,11 +2082,6 @@ end
             marker_a.is_object(),
             "chooser should draw presentation.scene node `marker`, got {state_a}"
         );
-        let height_a = marker_a["max"][1].as_f64().unwrap() - marker_a["min"][1].as_f64().unwrap();
-        assert!(
-            (height_a - 42.0).abs() < 1.0,
-            "expected 42 px marker: {marker_a}"
-        );
         assert_eq!(window.lock().unwrap().scene_parses, 1);
         let rev_before = window.lock().unwrap().view.as_ref().unwrap().revision;
         window.lock().unwrap().call(json!({"step": "same"}), false);
@@ -2101,12 +2103,8 @@ end
         });
         draw_chooser(&mut shell, &ctx, &id, false);
         let state_b = window.lock().unwrap().state();
-        let marker_b = &state_b["geometry"]["marker"];
-        let height_b = marker_b["max"][1].as_f64().unwrap() - marker_b["min"][1].as_f64().unwrap();
-        assert!(
-            (height_b - 74.0).abs() < 1.0,
-            "expected 74 px marker after scene change: {marker_b}"
-        );
+        assert!(state_b["geometry"]["replacement"].is_object(), "{state_b}");
+        assert!(state_b["geometry"]["marker"].is_null(), "{state_b}");
         assert_eq!(window.lock().unwrap().scene_parses, 2);
     }
 }

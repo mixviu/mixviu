@@ -4585,8 +4585,8 @@ citizen: test
 ```mix
 root: {
   widget: "column",
-  width: 240,
   height: 120,
+  fill: true,
   background: "#ff0000",
   background_inset: ["design.space_sm", "design.space_md", "design.space_sm", "design.space_md"],
   children: ["title"]
@@ -4601,7 +4601,7 @@ title: {
     let mut scene = SceneUi::new(content(source, None, false));
     let ctx = egui::Context::default();
     scene.setup(&ctx);
-    let output = ctx.run_ui(
+    let mut output = ctx.run_ui(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -4611,6 +4611,7 @@ title: {
         },
         |ui| scene.show(ui, &mut Vec::new()),
     );
+    output.textures_delta.clear();
     let root = scene.layout.nodes["root"];
     let red = egui::Color32::from_rgb(0xff, 0x00, 0x00);
     let inset_rect = output

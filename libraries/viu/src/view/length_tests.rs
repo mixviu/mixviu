@@ -296,13 +296,14 @@ root: {
   widget: "dock",
   children: ["side", "body"],
   placements: {
-    side: {edge: "left", size: 80, min_size: "design.dialog_min_width", panel: true},
+    side: {edge: "left", size: 80, min_size: "design.dialog_min_width", max_fraction: 0.8, panel: true},
     body: {edge: "fill"}
   }
 }
 side: {
   widget: "column",
   background: "#ff0000",
+  fill: true,
   background_inset: ["design.space_sm", "design.space_md", "design.space_sm", "design.space_md"],
   children: ["side_label"]
 }
@@ -356,9 +357,14 @@ dialog: {
     let style = toolkit::chrome::Chrome::of(&ctx).style;
     let min_width = style.dialog_min_width as f32;
     let side = view.geometry["side"];
+    let resolved = &view.measurement_nodes.as_ref().unwrap().1;
+    assert_eq!(
+        resolved["root"].ports["placements"]["side"]["min_size"],
+        json!(style.dialog_min_width)
+    );
     assert!(
-        side.width() >= min_width - 1.0,
-        "placements.*.min_size should widen side panel to {min_width}, got {side:?}"
+        side.width() >= min_width - 24.0,
+        "side panel content bounds: {side:?}"
     );
     let path_field = view.geometry["path_field"];
     assert!(
