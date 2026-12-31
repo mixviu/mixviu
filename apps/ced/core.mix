@@ -57,6 +57,15 @@ fn select_tab($s,$index)
   end
   return $s
 end
+fn open_failed($s,$document)
+  if $s.launch_focus==$document then
+    $s.launch_focus=nil
+    -- The tab in front now stays there while the other ones come back.
+    if len($s.tabs)>0 then $s=select_tab($s,$s.active) end
+  end
+  if $s.restore_selection!=nil then $s.restore_selection=delete($s.restore_selection,$document) end
+  return $s
+end
 fn focus_document($s,$document)
   for $i=0 to len($s.tabs)-1
     if $s.tabs[$i].document==$document then $s.active=$i;break end

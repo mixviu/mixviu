@@ -154,6 +154,28 @@ try
   if not deep_eq(map(slice($s.queue,0,2),fn($j)=$j.payload.document),[$newer,$older]) then raise("FOCUS","Both requests must open before the restored tabs") end
   $s=$held.opened_tab($held.opened_tab($s,{document:$newer}),{document:$older,path:"/tmp/ced-older.md"})
   if $held.current($s).document!=$newer then raise("FOCUS","An older request must not take the front from the newest") end
+  -- The second of two requests fails: the first one stays in front.
+  $s=merge($session.restore_session(empty_state(),{value:$saved}),{locations:{}})
+  $waiting=$s.queue
+  $s=$held.operation($s,"open",{path:"/tmp/ced-first.md"});$first=$s.last_open
+  $s=$held.opened_tab($s,{document:$first,path:"/tmp/ced-first.md"})
+  $s=$held.operation($s,"open",{path:"/tmp/ced-gone.md"})
+  $s=$held.open_failed($s,$s.last_open)
+  for $job in $waiting
+    $s=$held.opened_tab($s,{document:$job.payload.document,path:$job.payload.args.path})
+    $s.restore=delete($s.restore,$job.payload.document)
+    $s=$held.finish_restore($s)
+    if $held.current($s).document!=$first then raise("FOCUS","After a failed request the tab in front must stay there") end
+  end
+  if $s.launch_focus!=nil or $s.restore_selection!=nil then raise("FOCUS","Nothing may stay pending after the restore") end
+  -- A request before the session is read, and nothing to bring back.
+  $s=merge(empty_state(),{locations:{}})
+  $s=$held.operation($s,"new",{})
+  $s=$held.opened_tab($s,{document:$s.last_open})
+  $s=$held.finish_restore($session.restore_session($s,{}))
+  if $s.launch_focus!=nil then raise("FOCUS","An empty session must leave nothing pending") end
+  $s=$held.opened_tab($held.operation($s,"new",{}),{document:"2"})
+  if $held.current($s).document!="2" then raise("FOCUS","A later tab must come to the front") end
 finally
   run_argv_must(["rm","-r","--",$dir])
 end
