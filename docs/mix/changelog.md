@@ -36,6 +36,13 @@ generated: by tools/changelog_mirror.mix from libraries/mix/CHANGELOG.md; do not
   `decode: "data"`. It raised "expected Colon". A data file still holds a map
   or a list.
 
+- A Bus message named like an event of the process itself (`timer.tick`,
+  `fs.changed`, `net.changed`, `audio.changed`, `uevent.received` and the four
+  of `proc.*`) no longer runs that event's handler. Any client could start a
+  service's timed work that way. A request gets `UNKNOWN_COMMAND`, an ordinary
+  event is dropped, and `HELP` and the list of commands leave these names out.
+  A broker's drop marker still reaches `on bus.gap` or `topic.*`.
+
 - `mix --serve` answers reserved Bus commands itself during a top-level
   `sleep` in start-up, once the script has an `on` handler. Before, the
   script's own handler got them, or nobody answered. Accepted `QUIT` and
