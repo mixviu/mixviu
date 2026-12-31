@@ -4334,6 +4334,39 @@ mod scene_button_tests {
     }
 
     #[test]
+    fn scene_button_menu_keeps_the_row_item_through_command_pick() {
+        let source = "---\nscene: 1\nname: menu-test\ncitizen: test\n---\n```mix\nroot:{widget:list,rows:[{id:one,cells:[]}],row:action,scroll:false,context_menu:[{id:choose,label:Choose}]}\naction:{widget:button,label:More}\n```\n";
+        let ctx = egui::Context::default();
+        toolkit::install(&ctx, &toolkit::Theme::embedded());
+        let mut view = SceneView::new(source).unwrap();
+        let mut draw = |events| {
+            let mut result = Vec::new();
+            ctx.run_ui(RawInput { events, ..Default::default() }, |ui| {
+                result = view.show(ui);
+            }).drop_without_applying_deltas();
+            (view.geometry["one#action"].center(), result)
+        };
+        let pos = draw(vec![]).0;
+        draw(vec![InputEvent::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            draw(vec![InputEvent::PointerButton {
+                pos, pressed, button: PointerButton::Secondary, modifiers: Default::default(),
+            }]);
+        }
+        assert!(toolkit::menu::is_open(&ctx));
+        let mut picked = Vec::new();
+        for key in [egui::Key::ArrowDown, egui::Key::Enter] {
+            picked.extend(draw(vec![InputEvent::Key {
+                key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default(),
+            }]).1);
+        }
+        assert_eq!(picked.len(), 1, "{picked:?}");
+        assert_eq!(picked[0].command, "choose");
+        assert_eq!(picked[0].body["node"], "root");
+        assert_eq!(picked[0].body["item"]["id"], "one");
+    }
+
+    #[test]
     fn scene_button_checks_outline_token_range_after_resolution() {
         let src = "---\nscene: 1\nname: token-test\ncitizen: test\n---\n```mix\nroot: {widget:button,label:Apply,outline_offset:design.space_md}\n```\n";
         let mut view = button_view("outline_offset:\"design.space_md\"");

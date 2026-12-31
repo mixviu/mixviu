@@ -151,7 +151,10 @@ fn scene_button_input_and_access_in_both_hosts() {
                     }
                 }
                 let events = frame(vec![Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
-                    action: egui::accesskit::Action::Click, target: access_id, data: None,
+                    action: egui::accesskit::Action::Click,
+                    target_tree: egui::accesskit::TreeId::ROOT,
+                    target_node: access_id,
+                    data: None,
                 }), Event::PointerButton {
                     pos: rect.right_bottom() + egui::vec2(100., 100.),
                     button: PointerButton::Primary, pressed: false, modifiers: Default::default(),
