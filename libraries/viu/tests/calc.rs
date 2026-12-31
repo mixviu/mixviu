@@ -1065,14 +1065,39 @@ fn large_text_keeps_every_digit_and_key_whole() {
             ..Default::default()
         });
         viu::appearance::install_theme(&ctx, &theme).unwrap();
-        for (expression, digits) in [
-            ("12345678+0", "12345678"),
-            ("0-999999999999*999999999999", "-9.99999999998e+23"),
+        for (expression, digits, normal) in [
+            ("7+0", "7", 46.),
+            ("1234567+0", "1234567", 46.),
+            ("12345678+0", "12345678", 46.),
+            ("1234567890+0", "1234567890", 46.),
+            ("12345678901+0", "12345678901", 34.),
+            ("0-12345678901.2", "-12345678901.2", 34.),
+            ("0-1/3", "-0.333333333333", 28.),
+            ("0-999999999999*999999999999", "-9.99999999998e+23", 28.),
         ] {
             let model = call("calc.expression", json!({"expression":expression}))
                 .model
                 .unwrap();
             assert_eq!(model["display"], digits);
+            let grown = f64::from(scale.min(1.5));
+            let drawn_size = |name: &str| model[name].as_f64().unwrap() * f64::from(scale);
+            for (name, size) in [("key_size", 23.), ("pending_size", 12.), ("hint_size", 11.)] {
+                assert!(
+                    (drawn_size(name) - size * grown).abs() < 0.01,
+                    "{scale}: {name} is drawn at {}",
+                    drawn_size(name)
+                );
+            }
+            let room = if scale > 1. {
+                300. / (0.6 * digits.len() as f64)
+            } else {
+                normal
+            };
+            assert!(
+                (drawn_size("display_size") - (normal * grown).min(room)).abs() < 0.01,
+                "{scale}: {digits} is drawn at {}",
+                drawn_size("display_size")
+            );
             let mut view = SceneView::with_frame(&scene, model, &frame).unwrap();
             let mut drawn = Vec::new();
             for _ in 0..6 {
@@ -1095,16 +1120,17 @@ fn large_text_keeps_every_digit_and_key_whole() {
                         egui::Shape::Text(text) => Some((
                             text.galley.job.text.clone(),
                             text.galley.elided,
-                            s.clip_rect
-                                .expand(1.)
-                                .contains_rect(text.visual_bounding_rect()),
+                            s.clip_rect.contains_rect(text.visual_bounding_rect()),
                         )),
                         _ => None,
                     })
                     .collect();
                 output.drop_without_applying_deltas();
             }
-            for text in [digits, "0", "8", "÷", "=", "STANDARD"] {
+            for text in [
+                digits, "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", ".", "%", "+", "−", "×",
+                "÷", "=", "±", "AC", "STANDARD",
+            ] {
                 let shown: Vec<_> = drawn.iter().filter(|(job, ..)| job == text).collect();
                 assert!(!shown.is_empty(), "{scale}: no {text} in {drawn:?}");
                 assert!(
