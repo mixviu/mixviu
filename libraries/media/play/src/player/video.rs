@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use super::{Facts, SECOND};
+use super::Facts;
 use crate::{DecodedFrame, Result, Source, VideoDecoder, decoder::timestamp_ns, hint};
 use std::{
     io::{Read, Seek},
     sync::Arc,
-    time::Instant,
 };
 
 #[derive(Clone)]
@@ -18,7 +17,6 @@ pub(super) struct Video<R> {
     pub pending: Option<Picture>,
     pub eof: Option<u64>,
     pub truncated: bool,
-    pub cost_ns: u64,
     decoder: VideoDecoder,
     reference: Option<Arc<DecodedFrame>>,
     last_packet: Option<i64>,
@@ -37,7 +35,6 @@ impl<R: Read + Seek> Video<R> {
             pending: None,
             eof: None,
             truncated: false,
-            cost_ns: 0,
             reference: None,
             last_packet: None,
             last_picture: None,
@@ -47,10 +44,9 @@ impl<R: Read + Seek> Video<R> {
         })
     }
 
-    pub fn restart(&mut self, target: u64) -> Result<Option<u64>> {
+    pub fn restart(&mut self, target: u64) -> Result<()> {
         let cue = self.source.seek_keyframe(target)?;
-        self.reset(cue)?;
-        Ok(cue)
+        self.reset(cue)
     }
 
     pub fn rewind(&mut self) -> Result<()> {
@@ -81,10 +77,6 @@ impl<R: Read + Seek> Video<R> {
         Ok(())
     }
 
-    pub fn frame_interval(&self) -> Option<u64> {
-        (self.last_interval > 0).then_some(self.last_interval)
-    }
-
     /// Demux at most one block. Decode it only for the selected video track.
     pub fn pump(&mut self, facts: &Facts) -> Result<()> {
         if self.eof.is_some() || self.pending.is_some() {
@@ -111,7 +103,6 @@ impl<R: Read + Seek> Video<R> {
                     None => facts.frame_ns.unwrap_or(self.last_interval),
                 };
                 self.last_end = self.last_end.max(pts_ns.saturating_add(duration));
-                let start = Instant::now();
                 self.decoder.submit_changes(
                     packet.as_packet(),
                     &mut self.reference,
@@ -125,12 +116,6 @@ impl<R: Read + Seek> Video<R> {
                         )
                     },
                 )?;
-                let cost = start.elapsed().as_nanos().min(u128::from(SECOND)) as u64;
-                self.cost_ns = if self.cost_ns == 0 {
-                    cost
-                } else {
-                    (self.cost_ns * 7 + cost) / 8
-                };
             }
             result => {
                 self.truncated = match result {

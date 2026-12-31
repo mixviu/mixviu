@@ -19,11 +19,10 @@ use std::{
     collections::VecDeque,
     io::{Read, Seek},
     sync::Arc,
-    time::{Duration, Instant},
 };
 use video::{Picture, Video, same_picture};
 
-const SEEK_BUDGET: Duration = Duration::from_secs(4);
+const SEEK_BUDGET: u64 = 4 * SECOND;
 
 pub trait SoundSink {
     /// Return false when sound is disabled or the backend is unavailable.
@@ -57,10 +56,8 @@ struct Roll {
     id: u64,
     target: u64,
     mode: SeekMode,
-    cue: Option<u64>,
-    key: Option<Picture>,
     candidate: Option<Picture>,
-    started: Instant,
+    started: u64,
     resume: bool,
     back: usize,
     previous: VecDeque<u64>,
@@ -272,21 +269,17 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
             .duration_ns
             .map_or(target, |duration| target.min(duration));
         self.state(now, Phase::Seeking, None)?;
-        let started = Instant::now();
-        let cue = if back > 1 {
+        if back > 1 {
             self.video.rewind()?;
-            None
         } else {
-            self.video.restart(target)?
-        };
+            self.video.restart(target)?;
+        }
         self.roll = Some(Roll {
             id,
             target,
             mode,
-            cue,
-            key: None,
             candidate: None,
-            started,
+            started: now,
             resume,
             back,
             previous: VecDeque::new(),
@@ -419,10 +412,14 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
     }
 
     fn roll_tick(&mut self, now: u64, mut roll: Roll) -> Result<()> {
+        let bounded = roll.mode == SeekMode::Auto;
+        let timed_out = bounded && now.saturating_sub(roll.started) >= SEEK_BUDGET;
+        if timed_out && let Some(picture) = roll.candidate.take() {
+            let pts = picture.pts;
+            return self.finish_seek(now, roll, picture, pts, false);
+        }
         self.video.pump(&self.facts)?;
-        let bounded = roll.back <= 1 && (roll.mode == SeekMode::Auto || roll.cue.is_none());
-        let timed_out = bounded && roll.started.elapsed() >= SEEK_BUDGET;
-        if roll.key.is_none()
+        if roll.candidate.is_none()
             && let Some(picture) = self.video.pending.take()
         {
             if picture.pts > roll.target {
@@ -431,17 +428,20 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
             if roll.back <= 1 {
                 self.show(picture.clone())?;
             }
-            roll.key = Some(picture.clone());
-            roll.candidate = Some(picture.clone());
             roll.previous.push_back(picture.pts);
             if roll.mode == SeekMode::Keyframe || (picture.pts == roll.target && roll.back == 0) {
                 let exact = picture.pts == roll.target;
                 let pts = picture.pts;
                 return self.finish_seek(now, roll, picture, pts, exact);
             }
+            if timed_out {
+                let pts = picture.pts;
+                return self.finish_seek(now, roll, picture, pts, false);
+            }
+            roll.candidate = Some(picture);
         }
         if let Some(picture) = self.video.pending.as_ref() {
-            if picture.pts == roll.target && roll.back == 0 && !timed_out {
+            if picture.pts == roll.target && roll.back == 0 {
                 let picture = self.video.pending.take().unwrap();
                 let pts = picture.pts;
                 return self.finish_seek(now, roll, picture, pts, true);
@@ -457,10 +457,10 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
                 roll.candidate = Some(picture);
             }
         }
-        if roll.key.is_none() && self.video.eof.is_some() {
+        if roll.candidate.is_none() && self.video.eof.is_some() {
             return Err("no picture at seek target".into());
         }
-        if !timed_out && (self.video.pending.is_some() || self.video.eof.is_some()) {
+        if self.video.pending.is_some() || self.video.eof.is_some() {
             if roll.back > 1 {
                 let at = *roll.previous.front().ok_or("no earlier picture")?;
                 return self.start_seek(now, at, SeekMode::Exact, roll.id, 0);
@@ -474,28 +474,6 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
                     .map_or(roll.target, |end| roll.target.min(end))
             };
             return self.finish_seek(now, roll, picture, at, true);
-        }
-        let estimate = roll
-            .candidate
-            .as_ref()
-            .filter(|picture| roll.key.as_ref().is_some_and(|key| picture.pts > key.pts))
-            .zip(self.facts.frame_ns.or_else(|| self.video.frame_interval()))
-            .map_or(0, |(picture, interval)| {
-                (roll.target.saturating_sub(picture.pts) / interval)
-                    .saturating_mul(self.video.cost_ns)
-            });
-        let expired =
-            timed_out || (roll.mode == SeekMode::Auto && estimate > SEEK_BUDGET.as_nanos() as u64);
-        if bounded && expired {
-            let Some(cue) = roll.cue else {
-                return Err("seek exceeds the 4 s budget and the file has no matching cues".into());
-            };
-            if let Some(picture) = roll.key.take() {
-                self.video.restart(cue)?;
-                // The restarted decoder must consume the keyframe again.
-                self.video.pending = None;
-                return self.finish_seek(now, roll, picture, cue, false);
-            }
         }
         self.roll = Some(roll);
         Ok(())
