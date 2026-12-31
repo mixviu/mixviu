@@ -685,7 +685,7 @@ fn refuse_programs_in_mix(source: Option<&str>, items: &[(Connector, &str)]) -> 
         // Bash's own words, though `[[ $a == $b ]]` parses as a list and a lone
         // `fi` as a name, and `! ls` as `not`. A lone `cd` parses too, and `sh`
         // can't do its work.
-        if matches!(head, "[[" | "fi" | "esac" | "done" | "!")
+        if matches!(head, "[[" | "fi" | "esac" | "done" | "!" | "time")
             || crate::shell::SHELL_BUILTINS.contains(&head)
         {
             return None;
@@ -693,12 +693,13 @@ fn refuse_programs_in_mix(source: Option<&str>, items: &[(Connector, &str)]) -> 
         if !crate::shell::is_external_command(head) || is_mix_sh(piece) {
             // This piece stays as it is. In Mix a `--` hides the rest of the
             // line from the trial, and `head` doesn't show the program in
-            // `pwd|tee x`, `"/bin/ls"` or `$TOOL`. `date>stamp` parses as a
-            // comparison.
+            // `pwd|tee x`, `"/bin/ls"` or `$TOOL`. `date>stamp` and
+            // `2>err` parse as comparisons, `(ls -l)` as a subtraction.
             let name = head.split(['<', '>']).next().unwrap_or("");
             if piece.contains('|')
                 || piece.contains("--")
-                || piece.starts_with(['\'', '"', '$'])
+                || piece.starts_with(['\'', '"', '$', '('])
+                || piece.starts_with(|c: char| c.is_ascii_digit())
                 || (name != head && crate::shell::is_external_command(name))
             {
                 return None;
@@ -756,7 +757,7 @@ fn reads_the_same_in_sh(program: &str) -> bool {
     let known = |c: char| c.is_alphanumeric() || " -_./=:,@+%$".contains(c);
     program.chars().all(known)
         && match head_word(program) {
-            "printf" | "test" | "kill" | "time" | "pwd" | "true" | "false" => false,
+            "printf" | "test" | "kill" | "pwd" | "true" | "false" => false,
             "echo" => !program.contains(" -"),
             _ => true,
         }
@@ -2947,6 +2948,10 @@ mod refusal_tests {
             "true --version; if 1 == 1 then print(1) end",
             "echo hi; \"/bin/ls\"|sort; if 1 == 1 then print(1) end",
             "echo hi; \"/bin/ls\"; if 1 == 1 then print(1) end",
+            "echo hi; (ls -l); if 1 == 1 then print(1) end",
+            "echo hi; 2>err; if 1 == 1 then print(1) end",
+            "time; echo hi; if 1 == 1 then print(1) end",
+            "pwd; if 1 == 1 then print(1) end",
         ] {
             assert!(
                 command_refusal(source).contains("`if` is bash, not Mix"),
