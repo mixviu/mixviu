@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Scene layout, binding/template preparation and event adaptation. Control
 //! leaves and legacy text/field/toggle use the shared widget dispatch.
+pub mod label;
 mod preparation;
+pub mod row;
 use crate::templates::{PreparedLists, children, rows, text};
 use crate::widgets::{Intent, Widget, Widgets};
 use egui::emath::GuiRounding;
 use egui::{Color32, Sense, Vec2};
+use label::{rendered_number, text_baseline};
 use scene::{Node, ResolvedScene};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -838,7 +841,7 @@ impl SceneView {
                 family.hash(&mut hash);
                 names.hash(&mut hash);
             }
-            // Scene text sizes take the text scale (spans::job), so a scale
+            // Scene text sizes take the text scale (label::Label), so a scale
             // change must miss every cached galley and measurement.
             text_scale.to_bits().hash(&mut hash);
             hash.finish()
@@ -1648,29 +1651,8 @@ impl SceneView {
                         }
                     }
                     "text" => {
-
-                        let colour=node_colour(ui.ctx(),node).unwrap_or(if node.ports.get("bold")==Some(&Value::Bool(true)){ui.visuals().strong_text_color()}else{ui.visuals().text_color()});
-                        let number = rendered_number(ui, node, &mut self.numbers);
-                        let width=num(node,"max_width").unwrap_or(ui.available_width()).min(ui.available_width()).max(0.);
-                        let wrapped=node.ports.get("wrap")==Some(&Value::Bool(true));
-                        let elided=node.ports.get("elide")==Some(&Value::Bool(true)) && !wrapped;
-                            let cache=natural_size_key(node).with(("paint",if wrapped || elided {width.to_bits()}else{0},self.frame_palette,ui.pixels_per_point().to_bits(),font_state_key(ui),colour.to_array(),number.as_deref()));
                         let paint_id=route.map_or_else(||key.clone(),|(list,_,_)|format!("{list}/{key}"));
-                        let galley=self.painted.get(&paint_id,cache).unwrap_or_else(||{
-                            record_measurement_work();
-                            let plain=json!([{"text":number.as_deref().unwrap_or_else(||text(node,"text"))}]);
-                            let spans=node.ports.get("spans").unwrap_or(&plain);
-                            let family=(node.ports.get("font").and_then(Value::as_str),num(node,"weight").unwrap_or(if node.ports.get("bold")==Some(&Value::Bool(true)){700.}else{400.}),node.ports.get("mono_font").and_then(Value::as_str));
-                            let mut job=crate::spans::job(ui,spans,num(node,"size").unwrap_or(13.),node.ports.get("mono")==Some(&Value::Bool(true)),node.ports.get("bold")==Some(&Value::Bool(true)),colour,family);
-                            job.halign=match text(node,"align"){ "center"=>egui::Align::Center,"right"=>egui::Align::Max,_=>egui::Align::Min};
-                            for section in &mut job.sections{section.format.extra_letter_spacing=num(node,"letter_spacing").unwrap_or(0.);section.format.line_height=num(node,"line_height").map(|v|v.clamp(0.1,4096.));}
-                            job.justify=false;job.wrap.max_width=if wrapped || elided {width}else{f32::INFINITY};
-                            if elided {job.wrap.max_rows=1;job.wrap.break_anywhere=true;job.wrap.overflow_character=Some('…');}
-                            let galley=ui.fonts_mut(|f|f.layout_job(job));self.painted.put(paint_id,cache,galley.clone());galley
-                        });
-                        let label=egui::Label::new(galley);
-                        let label=if node.ports.get("wrap")==Some(&Value::Bool(true)){label.wrap()}else{label.extend()};
-                        if node.ports.get("fill")==Some(&Value::Bool(true)){ui.add_sized(egui::vec2(width,0.),label);}else{ui.add(label);}
+                        label::inline(ui, node, paint_id, self.frame_palette, &mut self.numbers, &mut self.painted);
                     }
                     "button" => {
                         use toolkit::tooltip::TooltipResponse;
@@ -1743,17 +1725,17 @@ impl SceneView {
                         crate::drawing::show(ui, &key, node);
                     }
                     "image" => {
-                        if text(node,"src")=="brand:cyclops" {
-                            let size=image_extent(node);let w=size.x;let h=size.y;
-                            ui.add(egui::Image::from_bytes("bytes://viu/cyclops.svg",include_bytes!("../../../share/brand/logos/alien-cyclops.svg").as_slice()).fit_to_exact_size(Vec2::new(w,h)));
-                        } else if let Some(icon)=self.scene_icon(node) {
-                            let size=image_extent(node);let w=size.x;let h=size.y;
-                            let colour=node_colour(ui.ctx(),node).unwrap_or(ui.visuals().text_color());
-                            ui.add(icon.image(ui.ctx(),colour).fit_to_exact_size(Vec2::new(w,h)));
-                        } else if text(node,"src").starts_with("raster:") {
-                            let size=image_extent(node);let w=size.x;let h=size.y;
-                            ui.allocate_ui(Vec2::new(w,h), |ui| {
-                                self.scene_images.draw(ui,id,&json!({"phase":"ready","handle":text(node,"src"),"scene_size":[w,h]}));
+                        let size = crate::picture::extent(node, None);
+                        let source = text(node, "src");
+                        if source == "brand:cyclops" {
+                            let image = egui::Image::from_bytes("bytes://viu/cyclops.svg", include_bytes!("../../../share/brand/logos/alien-cyclops.svg").as_slice());
+                            ui.add(crate::picture::image(image, size, None));
+                        } else if let Some(icon) = self.scene_icon(node) {
+                            let colour = node_colour(ui.ctx(), node).unwrap_or(ui.visuals().text_color());
+                            ui.add(icon.image_sized(ui.ctx(), colour, size));
+                        } else if source.starts_with("raster:") {
+                            ui.allocate_ui(size, |ui| {
+                                self.scene_images.draw(ui,id,&json!({"phase":"ready","handle":source,"scene_size":[size.x,size.y]}));
                             });
                         }
                     }
@@ -1880,7 +1862,8 @@ impl SceneView {
                                     .max_rect(egui::Rect::from_min_max(origin, origin))
                                     .sense(Sense::click()))
                             });
-                        let background = scene_paint(ui.ctx(),text(node,"background")).unwrap_or(Color32::TRANSPARENT);
+                        let colours = row::Colours::read(node, |role| scene_paint(ui.ctx(), role));
+                        let background = colours.normal.unwrap_or(Color32::TRANSPARENT);
                         let radial_shape = ui.painter().add(egui::Shape::Noop);
                         let frame_width = num(node,"width").or(num(node,"min_width")).or_else(|| (node.ports.get("fill")==Some(&Value::Bool(true)) || num(node,"grow").unwrap_or(0.)>0. || num(node,"shrink").unwrap_or(0.)>0. || num(node,"basis").unwrap_or(0.)>0.).then(||ui.available_width())).map(|width|constrained_width(node,width));
                         let bound_width=num(node,"width").or_else(||(node.ports.get("fill")==Some(&Value::Bool(true)) || num(node,"grow").unwrap_or(0.)>0. || num(node,"shrink").unwrap_or(0.)>0. || num(node,"basis").unwrap_or(0.)>0.).then(||ui.available_width().max(num(node,"min_width").unwrap_or(0.)))).map(|width|constrained_width(node,width));
@@ -2251,7 +2234,10 @@ impl SceneView {
                         if let Some(assignment)=assignment {
                             assignment.apply(&mut response.rect);
                         }
-                        if !node.ports.contains_key("background_radials") {let mut background_rect=response.rect;if let Some(a)=node.ports.get("background_inset").and_then(Value::as_array).filter(|a|a.len()==4){let v:Vec<f32>=a.iter().map(|v|bounded_layout(v.as_f64().unwrap_or(0.) as f32,1e6)).collect();background_rect.min+=egui::vec2(v[3],v[0]);background_rect.max-=egui::vec2(v[1],v[2]);background_rect.max=background_rect.max.max(background_rect.min);}ui.painter().set(radial_shape,egui::Shape::rect_filled(background_rect,num(node,"radius").unwrap_or(0.),background));}
+                        if !node.ports.contains_key("background_radials") {
+                            let rect = row::background_rect(node, response.rect);
+                            ui.painter().set(radial_shape, egui::Shape::rect_filled(rect, num(node,"radius").unwrap_or(0.), background));
+                        }
                         if let Some(radials)=node.ports.get("background_radials") { ui.painter().set(radial_shape,self.backdrops.shape(ui.ctx(),&key,response.rect,background,radials)); }
                         if is_list_row
                             || node.ports.contains_key("on_click")
@@ -2282,7 +2268,7 @@ impl SceneView {
                             }
                             if (hit.hovered() || has_row_button && hit.contains_pointer())
                                 && !ui.input(|i| i.pointer.any_down())
-                                && let Some(hover) = scene_paint(ui.ctx(),text(node,"hover")) {
+                                && let Some(hover) = colours.hover {
                                 ui.painter().set(radial_shape,egui::Shape::rect_filled(response.rect,num(node,"radius").unwrap_or(0.),hover));
                             }
                             let on_press = node.ports.get("activate_on_press") == Some(&Value::Bool(true));
@@ -4615,15 +4601,7 @@ fn num(node: &Node, port: &str) -> Option<f32> {
 /// The `color` port of a text or symbolic icon: hex, `panel.*` or `design.*`.
 /// `None` when it is missing or unknown, so the painter keeps its own ink.
 fn node_colour(ctx: &egui::Context, node: &Node) -> Option<Color32> {
-    let name = text(node, "color");
-    color(name).or_else(|| {
-        let role = if name.starts_with("panel.") {
-            name
-        } else {
-            name.strip_prefix("design.")?
-        };
-        crate::appearance::colour(ctx, role)
-    })
+    scene_paint(ctx, text(node, "color"))
 }
 fn color(s: &str) -> Option<Color32> {
     let s = s.strip_prefix('#')?;
@@ -4637,67 +4615,6 @@ fn color(s: &str) -> Option<Color32> {
         byte(4)?,
         if s.len() == 8 { byte(6)? } else { 255 },
     ))
-}
-
-fn rendered_number(
-    ui: &egui::Ui,
-    node: &Node,
-    numbers: &mut crate::numbers::Numbers,
-) -> Option<String> {
-    node.ports.get("number").map(|spec| {
-        // Use the stable, list-scoped identity, independent of the animation sample.
-        let identity = node
-            .ports
-            .get("__measure_identity")
-            .and_then(Value::as_u64)
-            .unwrap_or(node as *const Node as usize as u64);
-        numbers.text(
-            ui,
-            &identity.to_string(),
-            spec,
-            node.ports.get("motion") != Some(&Value::Bool(false)),
-        )
-    })
-}
-
-fn text_baseline(ui: &egui::Ui, node: &Node, numbers: &mut crate::numbers::Numbers) -> f32 {
-    let number = rendered_number(ui, node, numbers);
-    let cache = natural_size_key(node).with((
-        "baseline",
-        number.as_deref(),
-        ui.pixels_per_point().to_bits(),
-        font_state_key(ui),
-    ));
-    if let Some(v) = measure_get::<f32>(ui, cache) {
-        return v;
-    }
-    let bounded_runs = measurement_runs(node, true, number.as_deref());
-    let bold = node.ports.get("bold") == Some(&Value::Bool(true));
-    let mut job = crate::spans::job(
-        ui,
-        &bounded_runs,
-        num(node, "size").unwrap_or(13.),
-        node.ports.get("mono") == Some(&Value::Bool(true)),
-        bold,
-        Color32::WHITE,
-        (
-            node.ports.get("font").and_then(Value::as_str),
-            num(node, "weight").unwrap_or(if bold { 700. } else { 400. }),
-            node.ports.get("mono_font").and_then(Value::as_str),
-        ),
-    );
-    for s in &mut job.sections {
-        s.format.line_height = num(node, "line_height").map(|v| v.clamp(0.1, 4096.));
-    }
-    record_measurement_work();
-    let g = ui.fonts_mut(|f| f.layout_job(job));
-    let value = g
-        .rows
-        .first()
-        .and_then(|r| r.glyphs.first().map(|glyph| r.pos.y + glyph.pos.y))
-        .unwrap_or(0.);
-    measure_put(ui, cache, value);
-    value
 }
 
 fn bounded_layout(value: f32, maximum: f32) -> f32 {
@@ -5296,47 +5213,7 @@ fn intrinsic_text_width(
             font_state_key(ui),
         ));
         let sizes = measure_get::<(f32, f32)>(ui, cache).unwrap_or_else(|| {
-            let runs = measurement_runs(node, false, number.as_deref());
-            let bold = node.ports.get("bold") == Some(&Value::Bool(true));
-            let mut job = crate::spans::job(
-                ui,
-                &runs,
-                num(node, "size").unwrap_or(13.),
-                node.ports.get("mono") == Some(&Value::Bool(true)),
-                bold,
-                Color32::WHITE,
-                (
-                    node.ports.get("font").and_then(Value::as_str),
-                    num(node, "weight").unwrap_or(if bold { 700. } else { 400. }),
-                    node.ports.get("mono_font").and_then(Value::as_str),
-                ),
-            );
-            for s in &mut job.sections {
-                s.format.extra_letter_spacing = num(node, "letter_spacing").unwrap_or(0.);
-            }
-            record_measurement_work();
-            let galley = ui.fonts_mut(|f| f.layout_job(job));
-            let natural = galley.size().x;
-            let mut minimum = 0.0_f32;
-            let mut start = None;
-            let mut seen = 0;
-            'rows: for row in &galley.rows {
-                for glyph in &row.glyphs {
-                    seen += 1;
-                    if seen > 4096 {
-                        minimum = natural;
-                        break 'rows;
-                    }
-                    if glyph.chr.is_whitespace() {
-                        start = None;
-                    } else {
-                        let begin = *start.get_or_insert(glyph.pos.x);
-                        minimum = minimum.max(glyph.max_x() - begin);
-                    }
-                }
-                start = None;
-            }
-            let result = (natural, minimum);
+            let result = label::widths(ui, node, number.as_deref());
             measure_put(ui, cache, result);
             result
         });
@@ -5373,7 +5250,7 @@ fn intrinsic_text_width(
     }
     if !matches!(node.family.as_str(), "column" | "row" | "grid") {
         let width = match node.family.as_str() {
-            "image" => image_extent(node).x,
+            "image" => crate::picture::extent(node, None).x,
             "drawing" => num(node, "w").unwrap_or(280.),
             "spacer" => num(node, "size").unwrap_or(8.),
             "field" => ui.spacing().text_edit_width,
@@ -5549,15 +5426,10 @@ fn paint_outline(ui: &egui::Ui, node: &Node, rect: egui::Rect) {
         }
     }
     if let Some(outline) = scene_paint(ui.ctx(), text(node, "outline")) {
-        toolkit::button::paint_outline(
-            ui.painter(),
-            rect.shrink(0.5),
-            num(node, "radius").unwrap_or_else(|| {
-                toolkit::chrome::Chrome::of(ui.ctx()).style.control_radius as f32
-            }),
-            num(node, "outline_offset").unwrap_or_default(),
-            egui::Stroke::new(num(node, "outline_width").unwrap_or(1.0), outline),
-        );
+        let radius = num(node, "radius").unwrap_or_else(|| {
+            toolkit::chrome::Chrome::of(ui.ctx()).style.control_radius as f32
+        });
+        row::outline(ui.painter(), node, rect.shrink(0.5), radius, outline);
     }
 }
 
@@ -5577,32 +5449,6 @@ mod icon_colour_tests;
 #[cfg(test)]
 #[path = "view_list_scroll_tests.rs"]
 mod list_scroll_tests;
-fn image_extent(node: &Node) -> egui::Vec2 {
-    // Share the image painter's sizing contract with intrinsic layout.
-    let default = if text(node, "src").starts_with("raster:") {
-        320.
-    } else if text(node, "src").starts_with("icon:") {
-        24.
-    } else {
-        200.
-    };
-    let w = num(node, "w")
-        .or_else(|| {
-            text(node, "src")
-                .starts_with("icon:")
-                .then(|| num(node, "h"))
-                .flatten()
-        })
-        .unwrap_or(default);
-    egui::vec2(
-        w,
-        num(node, "h").unwrap_or(if text(node, "src").starts_with("raster:") {
-            180.
-        } else {
-            w
-        }),
-    )
-}
 fn prepare_measurements(
     nodes: &mut BTreeMap<String, Node>,
     scene: &str,
@@ -5754,41 +5600,6 @@ fn font_state_key(ui: &egui::Ui) -> u64 {
     ui.ctx()
         .data(|d| d.get_temp::<u64>(egui::Id::unique("scene-font-state")))
         .unwrap_or(0)
-}
-fn measurement_runs(node: &Node, first_line: bool, number: Option<&str>) -> Value {
-    let mut left = 4096;
-    let mut out = Vec::new();
-    if let Some(runs) = node.ports.get("spans").and_then(Value::as_array) {
-        for run in runs.iter().take(64) {
-            let source = run["text"].as_str().unwrap_or("");
-            let text: String = source
-                .chars()
-                .take(left)
-                .take_while(|c| !first_line || *c != '\n')
-                .collect();
-            left -= text.chars().count();
-            let mut bounded = serde_json::Map::new();
-            for key in ["bold", "mono", "role", "color", "highlight", "strike"] {
-                if let Some(v) = run.get(key) {
-                    bounded.insert(key.into(), v.clone());
-                }
-            }
-            bounded.insert("text".into(), json!(text));
-            out.push(Value::Object(bounded));
-            if left == 0 || first_line && source.as_bytes().iter().take(4096).any(|c| *c == b'\n') {
-                break;
-            }
-        }
-    } else {
-        let text: String = number
-            .unwrap_or_else(|| text(node, "text"))
-            .chars()
-            .take(4096)
-            .take_while(|c| !first_line || *c != '\n')
-            .collect();
-        out.push(json!({"text":text}));
-    }
-    Value::Array(out)
 }
 fn cross_align<'a>(node: &'a Node, fallback: &'a str) -> &'a str {
     node.ports
