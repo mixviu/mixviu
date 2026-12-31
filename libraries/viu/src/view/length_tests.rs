@@ -8,9 +8,9 @@ fn nested_control_length_names_resolve_and_report_typos() {
         ("block-list", "/initial/0/body_max_width", json!({"initial":[{"kind":"collapse","body_max_width":0}]})),
         ("cell-grid", "/initial/0/0/max_width", json!({"initial":[[{"collapse":"Some text","max_width":0}]]})),
         ("canvas", "/properties/shapes/0/radius", json!({"properties":{"shapes":[{"kind":"circle","radius":0}]}})),
-        ("composition", "/initial/0/bottom", json!({"initial":[{"kind":"space","bottom":0}]})),
-        ("composition", "/initial/0/height_available_minus", json!({"initial":[{"kind":"plot","height_available_minus":0}]})),
-        ("composition", "/initial/0/series/0/radius", json!({"initial":[{"kind":"plot","series":[{"kind":"points","radius":0}]}]})),
+        ("composition", "/initial/nodes/0/bottom", json!({"initial":{"nodes":[{"kind":"space","bottom":0}]}})),
+        ("composition", "/initial/nodes/0/height_available_minus", json!({"initial":{"nodes":[{"kind":"plot","height_available_minus":0}]}})),
+        ("composition", "/initial/nodes/0/series/0/radius", json!({"initial":{"nodes":[{"kind":"plot","series":[{"kind":"points","radius":0}]}]}})),
         ("settings-browser", "/initial/sections/0/rows/0/grid/chip/width", json!({"initial":{"sections":[{"rows":[{"kind":"choice","presentation":"colour-grid","grid":{"chip":{"width":0}}}]}]}})),
         ("settings-browser", "/initial/sections/0/rows/0/grid/item/padding", json!({"initial":{"sections":[{"rows":[{"kind":"choice","presentation":"colour-grid","grid":{"item":{"padding":0}}}]}]}})),
         ("settings-browser", "/initial/sections/0/rows/0/grid/layout/gap", json!({"initial":{"sections":[{"rows":[{"kind":"choice","presentation":"colour-grid","grid":{"layout":{"gap":0}}}]}]}})),
@@ -45,7 +45,7 @@ fn whole_pixel_icon_sizes_round_tokens_against_live_style() {
     });
     let lengths = crate::lengths::Lengths::new(&theme.style());
     for (size, valid) in [(json!("design.icon_button"), true), (json!("design.space_md"), false), (json!(23.8), false)] {
-        let mut definition = json!({"id":"icon","kind":"icon","initial":{
+        let mut definition = json!({"id":"icon","kind":"icon","label":"","initial":{
             "name":"plus","size":size,"colour":[0,0,0],"enabled":true,"selected":false
         }});
         lengths.definition("icon", 1, &mut definition).unwrap();

@@ -4766,7 +4766,7 @@ end
         crate::appearance::install_theme(&app.ctx, &theme).unwrap();
         for (size, valid) in [("design.icon_button", true), ("design.space_md", false)] {
             app.host.model["native_overlays"] = serde_json::json!([{
-                "command":"intent","definition":{"id":"overlay-icon","kind":"icon","initial":{
+                "command":"intent","definition":{"id":"overlay-icon","kind":"icon","label":"","initial":{
                     "name":"plus","size":size,"colour":[0,0,0],"enabled":true,"selected":false
                 }}
             }]);

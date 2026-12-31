@@ -553,7 +553,7 @@ mod tests {
         for (size, valid) in [("design.icon_button", true), ("design.space_md", false)] {
             let mut model = framed_model();
             model["native_overlays"] = json!([{
-                "command":"intent","definition":{"id":"overlay-icon","kind":"icon","initial":{
+                "command":"intent","definition":{"id":"overlay-icon","kind":"icon","label":"","initial":{
                     "name":"plus","size":size,"colour":[0,0,0],"enabled":true,"selected":false
                 }}
             }]);
