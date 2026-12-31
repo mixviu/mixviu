@@ -20,4 +20,14 @@ $state=$s.session_retry($state)
 if $state.retry!=3 then raise("SESSION_RETRY","Expected the longer delayed retry") end
 $state=$s.session_retry($state)
 if $state.retry!=nil then raise("SESSION_RETRY","Recovery must settle without a timer") end
+-- Decimal revision newer compare, wrong_target retargeting, and display scale stops.
+if not $s.session_newer("9007199254740994","9007199254740993") or $s.session_newer("10","10") or $s.session_newer("9","10") then raise("SESSION_NEWER","Decimal revision newer compare failed") end
+$rt=$s.session_retarget({status:"wrong_target",binding:{instance:"desktop",profile:"default"}},false,"default")
+if not deep_eq($rt,{instance:"desktop",profile:"default"}) then raise("SESSION_RETARGET","Expected valid retarget binding") end
+if $s.session_retarget({status:"wrong_target",binding:{instance:"desktop",profile:"default"}},true,"default")!=nil then raise("SESSION_RETARGET","Must not retarget twice") end
+if $s.session_retarget({status:"wrong_target",binding:{instance:"desktop",profile:"other"}},false,"default")!=nil then raise("SESSION_RETARGET","Must match profile") end
+if $s.session_retarget({status:"wrong_target",binding:{instance:"",profile:"default"}},false,"default")!=nil then raise("SESSION_RETARGET","Empty instance refused") end
+if not deep_eq($s.scale_stops(),[100,125,150,175,200,225,250,275,300]) then raise("SCALE_STOPS","Canonical scale stops") end
+if not $s.valid_scale(nil) or not $s.valid_scale(150) or $s.valid_scale(130) or $s.valid_scale("150") then raise("VALID_SCALE","Scale validation") end
+if $s.snap_scale(130)!=125 or $s.snap_scale(50)!=100 or $s.snap_scale(500)!=300 or $s.snap_scale("bad")!=100 then raise("SNAP_SCALE","Scale snapping") end
 print("Session snapshot, refusal recovery, hint revision and retry checks passed")

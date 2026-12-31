@@ -1,5 +1,6 @@
 -- host: viu
 -- SPDX-License-Identifier: MIT OR Apache-2.0
+$io=require("../../libraries/viu/mix/action-io.mix")
 -- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- Appearance draft/fence/receipt state, adapted from gold appearance.rs.
 $registry=require("catalog.mix")
@@ -67,11 +68,6 @@ fn options($catalog,$axis)
 end
 fn initial()
   return {catalog:[],current:nil,base:nil,edited:{},conflicts:[],sent:nil,uncertain:nil,confirm:false,accepted:false,hold:false,syncing:false,incarnation:nil,revision:nil,job:nil,serial:0,read:false,settings:"unknown",custom_source:false,problem:nil,problem_source:nil,tries:0}
-end
-fn drop_axes($value,$skip)
-  $out={}
-  for $key in keys($value) if not contains($skip,$key) then $out[$key]=$value[$key] end end
-  return $out
 end
 fn current_of($values,$catalog)
   $out={}
@@ -160,7 +156,7 @@ fn edit($l,$args)
   if $l.base==nil then $l.base=$e end
   for $axis in keys($axes)
     $l.edited[$axis]=$axes[$axis]
-    if deep_eq($axes[$axis],$e[$axis]) then $l.edited=drop_axes($l.edited,[$axis]) end
+    if deep_eq($axes[$axis],$e[$axis]) then $l.edited=$io.omit($l.edited,[$axis]) end
   end
   $l.conflicts=filter($l.conflicts,fn($axis)=contains(keys($l.edited),$axis))
   return $l
@@ -186,7 +182,7 @@ fn observe($l,$reply)
   $l.current=$c;$l.syncing=false;$l.read=false
   $conflicts=[]
   for $axis in keys($l.edited)
-    if deep_eq($l.edited[$axis],$c[$axis]) and $l.sent==nil then $l.edited=drop_axes($l.edited,[$axis])
+    if deep_eq($l.edited[$axis],$c[$axis]) and $l.sent==nil then $l.edited=$io.omit($l.edited,[$axis])
     elif $l.base!=nil and not deep_eq($l.base[$axis],$c[$axis]) and not deep_eq($l.edited[$axis],$c[$axis]) then push($conflicts,$axis) end
   end
   $l.conflicts=$conflicts

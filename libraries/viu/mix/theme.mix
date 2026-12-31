@@ -1,0 +1,140 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Shared theme scheme catalogue (from design source), 5-axis checks, and theme_edit.
+$AXES=[["theme","scheme"],["mode","mode"],["style","style"],["decorations","decorations"],["captions","caption_side"]]
+$AXIS_KEYS=["scheme","style","mode","decorations","caption_side"]
+$_DESIGN_REL="libraries/design/src/defaults/revision-1.theme.conf.mix"
+
+fn _find_design_file($rel)
+  $starts=[]
+  $sp=script_path()
+  if $sp!=nil then push($starts,dirname($sp)) end
+  push($starts,cwd())
+  for $start in $starts
+    $dir=$start
+    for $i=0 to 6
+      $candidate=path_join($dir,$rel)
+      if is_file($candidate) then return $candidate end
+      $parent=dirname($dir)
+      if $parent==$dir then break end
+      $dir=$parent
+    end
+  end
+  raise("DESIGN_SOURCE","Cannot locate "..$rel.." from "..to_string($sp ?? cwd()))
+end
+
+fn _load_scheme_catalogue()
+  $doc=load_data(_find_design_file($_DESIGN_REL))
+  $bases=$doc.design.v1.palette.bases
+  $order=unique(map(filter($doc.design.v1.modifiers ?? [],fn($m)=has_key($bases,($m.when ?? {}).scheme ?? "")),fn($m)=$m.when.scheme))
+  for $k in sort(keys($bases))
+    if not contains($order,$k) then push($order,$k) end
+  end
+  return {ids:$order,labels:map($order,fn($id)=[$id,$bases[$id].name ?? (upper(left($id,1))..slice($id,1))])}
+end
+
+$_CATALOGUE=_load_scheme_catalogue()
+
+fn schemes()
+  return $_CATALOGUE.ids
+end
+
+fn scheme_labels()
+  return $_CATALOGUE.labels
+end
+
+fn axes()
+  return $AXES
+end
+
+fn allowed($overrides=nil)
+  $base={scheme:$_CATALOGUE.ids,mode:["light","dark"],style:[],decorations:["auto","csd","ssd"],caption_side:["auto","left","center","right"]}
+  return if $overrides==nil then $base else merge($base,$overrides) end
+end
+
+fn is_theme_action($id)
+  if type($id)!="string" then return false end
+  for $axis in $AXES
+    if starts_with($id,"view."..$axis[0]..".") then return true end
+  end
+  return false
+end
+
+fn axis_checked($id,$choice,$fields=nil)
+  if type($id)!="string" then return nil end
+  for $axis in $AXES
+    $prefix="view."..$axis[0].."."
+    if starts_with($id,$prefix) then
+      $name=slice($id,len($prefix))
+      $field=if $fields!=nil then ($fields[$axis[0]] ?? $axis[1]) else $axis[1] end
+      $selected=($choice ?? {})[$field]
+      return if $name=="session" then $selected==nil elif $name=="auto" then ($selected ?? "auto")=="auto" else $selected==$name end
+    end
+  end
+  return nil
+end
+
+fn action_edit($id,$effective_mode="dark")
+  if $id=="view.mode" then
+    return {mode:if ($effective_mode ?? "dark")=="dark" then "light" else "dark" end}
+  end
+  if type($id)!="string" then return nil end
+  for $axis in $AXES
+    $prefix="view."..$axis[0].."."
+    if starts_with($id,$prefix) then
+      $name=slice($id,len($prefix))
+      $edit={}
+      $edit[$axis[1]]=if $name=="session" then nil else $name end
+      return $edit
+    end
+  end
+  return nil
+end
+
+fn theme_edit($choice,$args,$allowed_map=nil)
+  $pool=$allowed_map ?? allowed()
+  $updated=merge($choice ?? {},{})
+  for $key in $AXIS_KEYS
+    if contains(keys($args),$key) then
+      $v=$args[$key]
+      $values=$pool[$key] ?? []
+      if $v!=nil and type($v)!="string" then
+        return {ok:false,error_code:"ARGUMENT",message:$key.." must be a name or null",hint:{reason:if len($values)>0 then "Use one of: "..join($values,", ")..", or null to follow the session" else "Pass null to follow the session" end,allowed:$values}}
+      end
+      if $v!=nil and not contains($values,$v) then
+        return {ok:false,error_code:"ARGUMENT",message:"unknown "..$key.." "..json_encode($v),hint:{reason:if len($values)>0 then "Use one of: "..join($values,", ")..", or null to follow the session" else "Pass null to follow the session" end,allowed:$values}}
+      end
+    end
+  end
+  for $key in $AXIS_KEYS
+    if contains(keys($args),$key) then $updated[$key]=$args[$key] end
+  end
+  return {ok:true,choice:$updated}
+end
+
+fn theme_rows($choice,$fields=nil)
+  $rows=[]
+  for $group in [
+    ["theme",$_CATALOGUE.labels],
+    ["theme",[["session","Session theme"]]],
+    ["decorations",[["auto","Automatic title bar"],["csd","App title bar (CSD)"],["ssd","System title bar (SSD)"]]],
+    ["captions",[["auto","Style default captions"],["left","Captions left"],["center","Captions centre"],["right","Captions right"]]]]
+    if len($rows)>0 and $group[0]!="captions" then push($rows,{separator:true}) end
+    $axis=$group[0]
+    for $row in $group[1]
+      $id="view."..$axis.."."..$row[0]
+      push($rows,{id:$id,label:$row[1],enabled:true,checked:axis_checked($id,$choice,$fields)})
+    end
+  end
+  return $rows
+end
+
+fn apply_theme_changed($effective,$pin=nil)
+  $out=merge($effective ?? {},{})
+  if type($pin)=="string" then $out.mode=$pin
+  elif type($pin)=="map" then
+    for $k in keys($pin)
+      if $pin[$k]!=nil then $out[$k]=$pin[$k] end
+    end
+  end
+  return $out
+end

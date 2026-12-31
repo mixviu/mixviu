@@ -1,0 +1,30 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$io=require("action-io.mix")
+
+fn check($cond,$msg)
+  if not $cond then raise("ACTION_IO_TEST",$msg) end
+end
+
+-- check_fields accepts valid map and checks allowed/required/type with code + hint.
+$io.check_fields({a:1,b:2},["a","b"],{required:["a"]})
+$io.check_fields({},[])
+
+$caught=nil
+try $io.check_fields("nope",["a"]) catch $m,$e $caught={code:$e.code,message:$m,hint:$e.details?.hint} end
+check($caught!=nil and $caught.code=="ARGUMENT" and $caught.hint!=nil,"non-map rejected with ARGUMENT and hint")
+
+$caught=nil
+try $io.check_fields({a:1,extra:2},["a"],{code:"INVALID_ARGS",where:"update"}) catch $m,$e $caught={code:$e.code,message:$m,hint:$e.details?.hint} end
+check($caught!=nil and $caught.code=="INVALID_ARGS" and starts_with($caught.message,"update:") and contains($caught.message,"extra") and $caught.hint!=nil,"unknown field uses custom code, where prefix, and hint")
+
+$caught=nil
+try $io.check_fields({},["key","value"],{required:["key"]}) catch $m,$e $caught={code:$e.code,message:$m,hint:$e.details?.hint} end
+check($caught!=nil and $caught.code=="ARGUMENT" and contains($caught.message,"missing field") and $caught.hint!=nil,"missing required field rejected with hint")
+
+-- omit drops listed keys without mutating the original map.
+$orig={a:1,b:2,c:3}
+$filtered=$io.omit($orig,["b","missing"])
+check(deep_eq($filtered,{a:1,c:3}),"omit drops listed keys")
+check(deep_eq($orig,{a:1,b:2,c:3}),"omit leaves original map intact")
+
+print("action-io.mix tests passed")

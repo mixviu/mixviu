@@ -1,15 +1,10 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Host configuration only: none of these settings come from Bus parameters.
+$io=require("../../libraries/viu/mix/action-io.mix")
 fn defaults()
   return {av:["/opt/mix/bin/av"], runner:["systemd-run"], control:["systemctl"],
     roots:[mix_path("var","av/runs",{tier:"user"})], cpu:1, mem:"8G", max_cpu:1, max_mem:"8G",
     max_output_bytes:68719476736, decode_max_bytes:"64G", max_jobs:1}
-end
-fn check_fields($a,$allowed)
-  if type($a)!="map" then raise("AV_PARAMS","object required") end
-  for $k in keys($a)
-    if not contains($allowed,$k) then raise("AV_PARAMS","unknown field: "..$k) end
-  end
 end
 fn positive($v,$name)
   if type($v)!="number" or $v<1 or floor($v)!=$v then raise("AV_PARAMS",$name..": positive integer required") end
@@ -107,7 +102,7 @@ fn perform($s,$id,$a)
   $action=nil
   for $row in actions() if $row.id==$id then $action=$row end end
   if $action==nil then raise("UNKNOWN_ACTION","unknown av action") end
-  check_fields($a,keys($action.schema.properties))
+  $io.check_fields($a,keys($action.schema.properties),{code:"AV_PARAMS"})
   for $k in $action.schema.required if $a[$k]==nil then raise("AV_PARAMS","missing "..$k) end end
   if $id=="av.status" then
     if $a.job==nil then
