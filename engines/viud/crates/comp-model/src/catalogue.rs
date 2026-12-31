@@ -269,7 +269,7 @@ pub fn actions() -> serde_json::Value {
             json!({"type":"object","additionalProperties":false,"required":["id","generation","show"],
                 "properties":{"id":{"type":"integer","minimum":1},"generation":{"type":"integer","minimum":1},
                     "show":{"type":"boolean"},"remember":{"type":"boolean"}},
-                "description":"Show or hide the title bar on a compositor-decorated window. With remember, update the default for its app."})
+                "description":"Show or hide the title bar. Wayland clients drawing their own bar follow the window row. With remember, update the default for this app."})
         } else { serde_json::Value::Null }
     })).collect::<Vec<_>>()})
 }

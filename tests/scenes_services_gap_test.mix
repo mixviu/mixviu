@@ -50,6 +50,9 @@ $vars = {HOME: $tmp, PATH: "/usr/bin:/bin", MIX_STATS: "off",
   MIX_DAYLIGHT_RESUME: "off", MIX_DAYLIGHT_ZONES: $root .. "/share/daylight/zones.mx",
   MIX_DAYLIGHT_LOCALTIME: $tmp .. "/localtime", MIX_STREAMD_CONF: $tmp .. "/stream.conf.mix",
   MIX_STREAMD_DB: $tmp .. "/streams.db"}
+-- With pw-dump installed but no PipeWire running, the sound watch ends at once
+-- and the scene asks for readiness without a marker. So it finds no pw-dump here.
+if $case == "volume" then $vars.PATH = $tmp end
 
 fn check($ok, $message)
   if not $ok then raise("GAP_TEST", $case .. ": " .. $message) end

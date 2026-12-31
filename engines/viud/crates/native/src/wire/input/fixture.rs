@@ -11,9 +11,14 @@ use smithay::backend::input::{
 use world::state::{CoordinateTrait, Loop};
 
 pub fn contact(state: &mut Loop, action: u8, position: (u16, u16)) -> bool {
-    if action == b'k' {
+    if matches!(action, b'k' | b'K' | b'r') {
         let time = state.inner.start_time.elapsed().as_millis() as u32;
         for key_state in [KeyState::Pressed, KeyState::Released] {
+            if (action == b'K' && key_state == KeyState::Released)
+                || (action == b'r' && key_state == KeyState::Pressed)
+            {
+                continue;
+            }
             let event = Key {
                 time,
                 code: smithay::input::keyboard::Keycode::new(38), // a (XKB)
