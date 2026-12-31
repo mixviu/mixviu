@@ -499,7 +499,7 @@ fn mp4_aac_sound_and_picture_agree_at_open_and_after_seek() {
                 let mut r = shared.lock().unwrap();
                 r.valid = true;
                 r.frames = u64::from(rate) * (step * 25) / 1000;
-                r.at_ns = now;
+                r.monotonic_ns = now;
             }
             for _ in 0..8 {
                 player.tick(now).unwrap();
@@ -524,7 +524,7 @@ fn mp4_aac_sound_and_picture_agree_at_open_and_after_seek() {
                 let mut r = shared.lock().unwrap();
                 r.valid = true;
                 r.frames = u64::from(rate) * (step * 25) / 1000;
-                r.at_ns = t;
+                r.monotonic_ns = t;
             }
             for _ in 0..8 {
                 player.tick(t).unwrap();
@@ -739,7 +739,9 @@ fn damaged_mp4_tables_are_refused_without_panic() {
     let mut inflated = bytes.clone();
     // Box type (4) + version/flags (4) + entry_count (4) + first entry sample_count (4).
     inflated[pos + 12..pos + 16].copy_from_slice(&2_000_000u32.to_be_bytes());
-    let err = Source::from_reader(Cursor::new(inflated)).unwrap_err();
+    let err = Source::from_reader(Cursor::new(inflated))
+        .err()
+        .expect("inflated stts must be refused");
     assert!(
         err.to_string().contains("MAX_SAMPLES"),
         "expected MAX_SAMPLES preflight refusal, got {err}"
