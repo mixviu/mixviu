@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Scene layout, binding/template preparation and event adaptation. Control
 //! leaves and legacy text/button/field/toggle use the shared widget dispatch.
-use crate::templates::{PreparedLists, children, rows, text, validate_templates};
+mod preparation;
+use crate::templates::{PreparedLists, children, rows, text};
 use crate::widgets::{Intent, Widget, Widgets};
 use egui::emath::GuiRounding;
 use egui::{Color32, Sense, Vec2};
@@ -92,7 +93,7 @@ pub struct SceneView {
     natural_heights: BTreeMap<String, f32>,
     measurement_hashes: BTreeMap<String, (Node, u64)>,
     measurement_nodes: Option<MeasurementNodes>,
-    length_style: Option<design::ResolvedStyle>,
+    appearance: preparation::Appearance,
     tree: ResolvedScene,
     bindings: scene::bindings::BindingSet,
     model_bytes: usize,
@@ -230,11 +231,11 @@ impl SceneView {
             validate_model_budget(model)?;
         }
         let tree = scene::resolve(&document).map_err(|e| scene::format_diagnostics(&e))?;
-        let lists = validate_templates(&tree).map_err(|e| e.to_string())?;
-        validate_controls(&tree, None)?;
+        let appearance = preparation::Appearance::default();
+        let (lists, drawing) = preparation::Drawing::revision(&tree, None, &appearance)?;
         let bindings = scene::bindings::BindingSet::from_resolved(&tree);
         let model_bytes = crate::model_patch::model_bytes(&tree.model);
-        Ok(Self {
+        let mut view = Self {
             motion: toolkit::scene_motion::SceneMotion::default(),
             numbers: crate::numbers::Numbers::default(),
             backdrops: crate::backdrop::Backdrops::default(),
@@ -248,7 +249,7 @@ impl SceneView {
             natural_heights: BTreeMap::new(),
             measurement_hashes: BTreeMap::new(),
             measurement_nodes: None,
-            length_style: None,
+            appearance,
             tree,
             bindings,
             model_bytes,
@@ -270,7 +271,9 @@ impl SceneView {
             evaluated_last_apply: 0,
             #[cfg(test)]
             scroll_layouts: Vec::new(),
-        })
+        };
+        view.publish_drawing(drawing);
+        Ok(view)
     }
 
     pub fn model(&self) -> &Value {
@@ -309,8 +312,11 @@ impl SceneView {
             }
             #[cfg(feature = "test-support")]
             let rebound = started.map(|_| crate::app_host::test_support::thread_cpu());
-            let lists = validate_templates(&self.tree).map_err(|e| e.to_string())?;
-            validate_controls(&self.tree, self.font_families.as_ref())?;
+            let (lists, drawing) = preparation::Drawing::revision(
+                &self.tree,
+                self.font_families.as_ref(),
+                &self.appearance,
+            )?;
             self.validate_hosted_overlays(&self.tree)?;
             #[cfg(feature = "test-support")]
             let validated = started.map(|_| crate::app_host::test_support::thread_cpu());
@@ -318,6 +324,8 @@ impl SceneView {
                 frame.apply_model_patch(patch)?;
             }
             self.lists = lists;
+            self.revision += 1;
+            self.publish_drawing(drawing);
             #[cfg(feature = "test-support")]
             if let (Some(started), Some(edited), Some(rebound), Some(validated)) =
                 (started, edited, rebound, validated)
@@ -333,7 +341,6 @@ impl SceneView {
         match result {
             Ok(()) => {
                 self.model_bytes = edit.bytes;
-                self.revision += 1;
                 Ok(())
             }
             Err(error) => {
@@ -576,8 +583,11 @@ impl SceneView {
                 crate::app_host::test_support::thread_cpu(),
             )
         });
-        let lists = validate_templates(&candidate).map_err(|e| e.to_string())?;
-        validate_controls(&candidate, self.font_families.as_ref())?;
+        let (lists, drawing) = preparation::Drawing::revision(
+            &candidate,
+            self.font_families.as_ref(),
+            &self.appearance,
+        )?;
         #[cfg(feature = "test-support")]
         let rebuilt = probe.map(|_| {
             (
@@ -593,6 +603,7 @@ impl SceneView {
         self.tree = candidate;
         self.lists = lists;
         self.revision += 1;
+        self.publish_drawing(drawing);
         #[cfg(feature = "test-support")]
         if let (Some(start), Some(validated), Some(diffed), Some(rebuilt)) =
             (probe, validated, diffed, rebuilt)
@@ -640,7 +651,11 @@ impl SceneView {
                 .collect::<BTreeSet<_>>()
         });
         if self.font_families.as_ref() != Some(&families) {
-            validate_controls(&self.tree, Some(&families))?;
+            validate_controls(
+                &self.tree,
+                &self.measurement_nodes.as_ref().unwrap().1,
+                Some(&families),
+            )?;
             self.font_families = Some(families);
         }
         Ok(())
@@ -721,10 +736,8 @@ impl SceneView {
         self.show_content(ui)
     }
     fn show_content(&mut self, ui: &mut egui::Ui) -> Vec<Event> {
-        let length_style = toolkit::chrome::Chrome::of(ui.ctx()).style;
-        if self.length_style.as_ref() != Some(&length_style) {
-            self.measurement_nodes = None;
-            self.length_style = Some(length_style);
+        if let Err(error) = self.sync_appearance(ui) {
+            self.focus_error = Some(error);
         }
         if self.app_key_focus()
             && !toolkit::titlebar::window_menu_open(ui.ctx(), ui.ctx().viewport_id())
@@ -768,54 +781,6 @@ impl SceneView {
         self.regions.clear();
         self.geometry.clear();
         self.widgets.begin_frame();
-        if self
-            .measurement_nodes
-            .as_ref()
-            .is_none_or(|(revision, ..)| *revision != self.revision)
-        {
-            let mut nodes: BTreeMap<String, Node> = self.tree.nodes.clone().into_iter().collect();
-            let mut lengths = crate::lengths::Lengths::new(&length_style);
-            let collection = toolkit::collection::metrics(ui);
-            lengths.collections(collection, toolkit::collection::height(ui, collection));
-            for (id, node) in &mut nodes {
-                if let Err(error) = lengths.node(id, node) {
-                    self.focus_error = Some(error.message);
-                    return Vec::new();
-                }
-            }
-            let mut alive = BTreeSet::new();
-            prepare_measurements(
-                &mut nodes,
-                &self.tree.name,
-                &self.tree.model,
-                &mut self.measurement_hashes,
-                &mut alive,
-            );
-            let mut lists = self.lists.clone();
-            for (list_id, list) in lists.iter_mut() {
-                for (item_id, nodes) in list.instances.iter_mut() {
-                    for (id, node) in nodes.iter_mut() {
-                        if let Err(error) = lengths.node(id, node) {
-                            self.focus_error = Some(error.message);
-                            return Vec::new();
-                        }
-                    }
-                    prepare_measurements(
-                        nodes,
-                        &format!("{}/{list_id}/{item_id}", self.tree.name),
-                        &self.tree.model,
-                        &mut self.measurement_hashes,
-                        &mut alive,
-                    );
-                }
-            }
-            self.measurement_hashes.retain(|id, _| alive.contains(id));
-            self.measurement_nodes = Some((
-                self.revision,
-                std::sync::Arc::new(nodes),
-                std::sync::Arc::new(lists),
-            ));
-        }
         let nodes = self.measurement_nodes.as_ref().unwrap().1.clone();
         self.node(ui, "root", &nodes, None, 0, &mut events);
         self.painted.end();
@@ -1644,10 +1609,10 @@ impl SceneView {
                         if text(node,"src")=="brand:cyclops" {
                             let size=image_extent(node);let w=size.x;let h=size.y;
                             ui.add(egui::Image::from_bytes("bytes://viu/cyclops.svg",include_bytes!("../../../share/brand/logos/alien-cyclops.svg").as_slice()).fit_to_exact_size(Vec2::new(w,h)));
-                        } else if let Some(icon)=text(node,"src").strip_prefix("icon:").and_then(crate::icons::Icon::from_name) {
+                        } else if let Some(icon)=self.scene_icon(node) {
                             let size=image_extent(node);let w=size.x;let h=size.y;
                             let colour=node_colour(ui.ctx(),node).unwrap_or(ui.visuals().text_color());
-                            ui.add(crate::icons::image_of(ui.ctx(),icon,w,colour).fit_to_exact_size(Vec2::new(w,h)));
+                            ui.add(icon.image(ui.ctx(),colour).fit_to_exact_size(Vec2::new(w,h)));
                         } else if text(node,"src").starts_with("raster:") {
                             let size=image_extent(node);let w=size.x;let h=size.y;
                             ui.allocate_ui(Vec2::new(w,h), |ui| {
@@ -3591,16 +3556,9 @@ impl Event {
 
 fn validate_controls(
     tree: &ResolvedScene,
+    nodes: &BTreeMap<String, Node>,
     families: Option<&BTreeSet<String>>,
 ) -> Result<(), String> {
-    let mut nodes = tree.nodes.clone();
-    let lengths = crate::lengths::defaults();
-    for (id, node) in &mut nodes {
-        lengths.node(id, node).map_err(|e| e.message)?;
-    }
-    if let Some(mut window) = tree.window.clone() {
-        lengths.window(&mut window).map_err(|e| e.message)?;
-    }
     let templates = crate::templates::template_ids(tree);
     if let Some(families) = families {
         for node in nodes.values() {
@@ -3635,7 +3593,7 @@ fn validate_controls(
             }
         }
     }
-    for (id, node) in &nodes {
+    for (id, node) in nodes {
         if node
             .ports
             .get("slot_only")

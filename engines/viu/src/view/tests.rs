@@ -238,6 +238,51 @@ pub(super) fn content(source: &str, frame: Option<Frame>, dialog: bool) -> Arc<C
 }
 
 #[test]
+fn one_preparation_per_change_and_none_while_drawing() {
+    use crate::images::REQUESTS;
+    let source = "---\nscene: 1\nname: revisions\ncitizen: test\n---\n```mix\nroot: {widget: column, children: [entry, glyph], padding: \"design.space_sm\"}\nentry: {widget: field, value: \"draft\"}\nglyph: {widget: image, src: \"icon:bell\", w: 20, h: 20}\n```\n";
+    REQUESTS.set(0);
+    let mut view = SceneUi::with_look(
+        content(source, None, false),
+        crate::appearance::fixture("dark", 1.0),
+    );
+    assert_eq!((view.resolutions, REQUESTS.get()), (1, 1));
+    let key = crate::images::key("glyph", None);
+    let asset = |view: &SceneUi| match &view.images[&key] {
+        crate::images::Asset::Svg(svg) => svg.id,
+        _ => panic!("expected catalogue icon"),
+    };
+    let first = asset(&view);
+    let mut next = content(&source.replace("icon:bell", "icon:check"), None, false);
+    Arc::make_mut(&mut next).revision = 2;
+    view.update(SceneMessage::Replace(next.clone()));
+    assert_ne!(first, asset(&view));
+    assert_eq!((view.resolutions, REQUESTS.get()), (2, 2));
+    view.apply_appearance(crate::appearance::fixture("light", 1.0));
+    assert_eq!((view.resolutions, REQUESTS.get()), (2, 3));
+    view.apply_appearance(crate::appearance::fixture("light", 1.5));
+    assert_eq!((view.resolutions, REQUESTS.get()), (3, 4));
+    view.edits.insert("/root/entry".into(), "local".into());
+    let good = view.content.clone();
+    let mut bad = (*next).clone();
+    bad.revision += 1;
+    bad.tree.nodes["entry"].ports["value"] = json!("override");
+    bad.tree.nodes["root"].ports["padding"] = json!("design.missing_size");
+    view.update(SceneMessage::Replace(Arc::new(bad)));
+    assert!(Arc::ptr_eq(&good, &view.content));
+    assert!(Arc::ptr_eq(&next, &view.authored));
+    assert_eq!(view.edits["/root/entry"], "local");
+    let ctx = egui::Context::default();
+    view.setup(&ctx);
+    for _ in 0..60 {
+        ctx.run_ui(Default::default(), |ui| view.show(ui, &mut Vec::new()))
+            .drop_without_applying_deltas();
+    }
+    assert!(view.layout.nodes.contains_key("entry"));
+    assert_eq!((view.resolutions, REQUESTS.get()), (3, 4));
+}
+
+#[test]
 fn length_tokens_relayout_live_density_but_not_colour() {
     let source = "---\nscene: 1\nname: length-test\ncitizen: test\nwindow: {\"h\":\"design.title_bar_height\"}\n---\n```mix\nroot: {widget: column, children: [list], padding: \"design.space_sm\"}\nlist: {widget: list, rows: [{id: one, cells: []}], row: item, row_height: \"design.field_height\"}\nitem: {widget: row, children: [], height: \"design.field_height\", padding: \"design.space_sm\"}\n```\n";
     let look = |density, mode: &str| {

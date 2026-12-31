@@ -9,6 +9,63 @@ fn patch(operations: Value) -> crate::model_patch::Patch {
 }
 
 #[test]
+fn revision_preparation_is_atomic_and_idle_frames_do_no_work() {
+    use crate::preparation::PASSES;
+    let source = "---\nscene: 1\nname: revisions\ncitizen: test\n---\n```mix\nroot: {widget: column, children: [label], padding: \"= $model.pad\"}\nlabel: {widget: text, text: \"= $model.label\"}\n```\n";
+    PASSES.set(0);
+    let mut view = SceneView::with_model(source, json!({"pad":4,"label":"one"})).unwrap();
+    assert_eq!(PASSES.get(), 1);
+    let ctx = egui::Context::default();
+    let draw = |view: &mut SceneView| {
+        ctx.run_ui(Default::default(), |ui| {
+            view.show(ui);
+        })
+        .drop_without_applying_deltas();
+    };
+    let install = |mode, text_scale| {
+        let theme = toolkit::Theme::embedded()
+            .with_choice(&toolkit::theme::Choice {
+                mode: Some(mode),
+                ..Default::default()
+            })
+            .unwrap()
+            .with_ui(settings::model::CommonUi {
+                text_scale,
+                ..Default::default()
+            });
+        crate::appearance::install_theme(&ctx, &theme).unwrap();
+    };
+    install(design::Mode::Dark, 1.0);
+    draw(&mut view);
+    let mounted = PASSES.get();
+    view.apply_model(json!({"pad":5,"label":"two"})).unwrap();
+    assert_eq!(PASSES.get(), mounted + 1);
+    let set = |path, value| patch(json!([{"op":"set","path":[path],"value":value}]));
+    view.apply_model_patch(&set("label", "three")).unwrap();
+    assert_eq!(PASSES.get(), mounted + 2);
+    install(design::Mode::Light, 1.0);
+    draw(&mut view);
+    assert_eq!(PASSES.get(), mounted + 2);
+    install(design::Mode::Light, 1.5);
+    draw(&mut view);
+    assert_eq!(PASSES.get(), mounted + 3);
+    let good = view.measurement_nodes.as_ref().unwrap().1.clone();
+    assert!(view.apply_model_patch(&set("pad", "design.missing")).is_err());
+    assert_eq!(view.revision, 2);
+    assert_eq!(view.model()["pad"], 5);
+    for _ in 0..60 {
+        draw(&mut view);
+    }
+    assert!(std::sync::Arc::ptr_eq(
+        &good,
+        &view.measurement_nodes.as_ref().unwrap().1
+    ));
+    assert_eq!(good["label"].ports["text"], "three");
+    assert!(view.geometry.contains_key("label"));
+    assert_eq!(PASSES.get(), mounted + 3);
+}
+
+#[test]
 fn dotted_root_index_read_matches_full_publication() {
     let source = "---\nscene: 1\nname: dotted\ncitizen: test\n---\n```mix\nroot: {widget: \"text\", text: '= $model[\"a.b\"]'}\n```\n";
     let mut view = SceneView::with_model(source, json!({"a.b":"before"})).unwrap();

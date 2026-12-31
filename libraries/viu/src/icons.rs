@@ -48,30 +48,57 @@ pub fn install_style(ctx: &egui::Context, stroke: f32, mask: [u8; 4]) {
 /// Theme-aware native icon adapter. Contexts without an installed design keep
 /// the existing catalogue's two-unit Lucide stroke and opaque white mask.
 pub fn image_of(ctx: &egui::Context, icon: Icon, size: f32, colour: Color32) -> Image<'static> {
-    let draw_size = icons::draw_size(size);
-    let size = icons::logical_size(size);
-    let Some((stroke, mask)) =
-        ctx.data(|d| d.get_temp::<(f32, [u8; 4])>(egui::Id::unique("viu-icon-style")))
-    else {
-        return image(icon, draw_size, colour);
-    };
-    let mask_key = format!(
-        "{:02x}{:02x}{:02x}{:02x}",
-        mask[0], mask[1], mask[2], mask[3]
-    );
-    let bytes = source_sized(icon, stroke, size);
-    let [r, g, b, a] = icons::tint(colour.to_array(), mask);
-    let uri = format!(
-        "bytes://viu-lucide/{}@{stroke}@{size}@{mask_key}.svg",
-        icon.name()
-    );
-    toolkit::icons::track_uri(ctx, "viu.icon-uris", &uri);
-    Image::new(ImageSource::Bytes {
-        uri: Cow::Owned(uri),
-        bytes: bytes.into_bytes().into(),
-    })
-    .fit_to_exact_size(Vec2::splat(draw_size))
-    .tint(Color32::from_rgba_premultiplied(r, g, b, a))
+    PreparedIcon::new(icon, size, style(ctx)).image(ctx, colour)
+}
+
+pub(crate) type Style = Option<(f32, [u8; 4])>;
+
+pub(crate) fn style(ctx: &egui::Context) -> Style {
+    ctx.data(|d| d.get_temp(egui::Id::unique("viu-icon-style")))
+}
+
+pub(crate) struct PreparedIcon {
+    source: ImageSource<'static>,
+    size: f32,
+    mask: Option<[u8; 4]>,
+}
+
+impl PreparedIcon {
+    pub(crate) fn new(icon: Icon, size: f32, style: Style) -> Self {
+        let draw_size = icons::draw_size(size);
+        let size = icons::logical_size(size);
+        let uri = if let Some((stroke, [r, g, b, a])) = style {
+            format!(
+                "bytes://viu-lucide/{}@{stroke}@{size}@{r:02x}{g:02x}{b:02x}{a:02x}.svg",
+                icon.name()
+            )
+        } else {
+            format!("bytes://viu-lucide/{}@{size}.svg", icon.name())
+        };
+        let bytes = source_sized(icon, style.map_or(2.0, |s| s.0), size);
+        Self {
+            source: ImageSource::Bytes {
+                uri: Cow::Owned(uri),
+                bytes: bytes.into_bytes().into(),
+            },
+            size: draw_size,
+            mask: style.map(|s| s.1),
+        }
+    }
+
+    pub(crate) fn image(&self, ctx: &egui::Context, colour: Color32) -> Image<'static> {
+        let mut image = Image::new(self.source.clone()).fit_to_exact_size(Vec2::splat(self.size));
+        if let Some(mask) = self.mask {
+            if let Some(uri) = image.uri() {
+                toolkit::icons::track_uri(ctx, "viu.icon-uris", uri);
+            }
+            let [r, g, b, a] = icons::tint(colour.to_array(), mask);
+            image = image.tint(Color32::from_rgba_premultiplied(r, g, b, a));
+        } else {
+            image = image.tint(colour);
+        }
+        image
+    }
 }
 
 pub fn button(

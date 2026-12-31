@@ -214,7 +214,37 @@ fn events(state: &str, pos: Pos2) -> Vec<Event> {
     }
 }
 
-fn draw(case: Case, dir: &Path, renderer: &mut WgpuTestRenderer) {
+// Time the host separately from readback, PNG encoding and GPU work. Run
+// after capture so the extra mounts cannot warm caches for the comparison.
+fn time_frames(case: &Case) {
+    use std::time::Instant;
+    let mut first = Vec::new();
+    let mut rest = Vec::new();
+    for _ in 0..9 {
+        let ctx = Context::default();
+        ctx.enable_accesskit();
+        let fonts = std::env::var_os("SCENE_FONTS").unwrap();
+        toolkit::fonts::set_optional_directory(&ctx, fonts.into());
+        let size = egui::vec2(case.width, case.height);
+        let start = Instant::now();
+        let mut host = case.mount(&ctx);
+        for (frame, time) in [0., 0.5, 1.].into_iter().enumerate() {
+            let draw = Instant::now();
+            let output = ctx.run_ui(input(size, case.scale, time, vec![]), |ui| host.show(ui));
+            match frame {
+                0 => first.push(start.elapsed().as_micros()),
+                2 => rest.push(draw.elapsed().as_micros()),
+                _ => {}
+            }
+            output.drop_without_applying_deltas();
+        }
+    }
+    first.sort_unstable();
+    rest.sort_unstable();
+    println!("FRAME_US {} first={} rest={}", case.name, first[4], rest[4]);
+}
+
+fn draw(case: &Case, dir: &Path, renderer: &mut WgpuTestRenderer) {
     println!("drawing {}", case.name);
     let ctx = Context::default();
     ctx.enable_accesskit();
@@ -277,7 +307,7 @@ fn scene_pixels() {
     println!("scene pixels: {info:?}");
     let mut renderer = WgpuTestRenderer::from_render_state(state);
     let mut failed = Vec::new();
-    for case in cases {
+    for case in &cases {
         let name = case.name.clone();
         let render = || draw(case, &dir, &mut renderer);
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(render)).is_err() {
@@ -285,6 +315,14 @@ fn scene_pixels() {
         }
     }
     assert!(failed.is_empty(), "failed to draw {failed:?}");
+    for case in &cases {
+        if case.name.contains("-long-") && matches!(
+            case.name.split('-').next(),
+            Some("volume" | "launcher" | "calendar" | "email")
+        ) {
+            time_frames(case);
+        }
+    }
 }
 
 // Draw absolute differences from decoded RGBA, including transparent pixels.

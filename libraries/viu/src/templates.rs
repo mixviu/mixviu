@@ -25,13 +25,17 @@ pub type PreparedLists = BTreeMap<String, ListData>;
 
 /// The ingress preflight. Model-only patches call it on the candidate tree.
 pub fn validate_templates(tree: &ResolvedScene) -> Result<PreparedLists, Value> {
-    prepare_lists(tree).map_err(|diagnostic| {
-        json!({
-            "error_code": "scene_template",
-            "message": diagnostic.message,
-            "scene": tree.name,
-            "diagnostics": [diagnostic],
-        })
+    crate::lengths::validate(tree)
+        .and_then(|()| prepare_lists(tree))
+        .map_err(|diagnostic| template_error(tree, diagnostic))
+}
+
+pub(crate) fn template_error(tree: &ResolvedScene, diagnostic: Diagnostic) -> Value {
+    json!({
+        "error_code": "scene_template",
+        "message": diagnostic.message,
+        "scene": tree.name,
+        "diagnostics": [diagnostic],
     })
 }
 
@@ -44,8 +48,7 @@ fn nested_list(line: usize) -> Diagnostic {
     }
 }
 
-fn prepare_lists(tree: &ResolvedScene) -> Result<PreparedLists, Diagnostic> {
-    crate::lengths::validate(tree)?;
+pub(crate) fn prepare_lists(tree: &ResolvedScene) -> Result<PreparedLists, Diagnostic> {
     let set = BindingSet::from_resolved(tree);
     if tree.templates.is_empty() && !set.bindings.values().any(|binding| binding.reads_item) {
         return Ok(BTreeMap::new());

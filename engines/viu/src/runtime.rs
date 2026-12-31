@@ -1474,21 +1474,21 @@ impl LayerProgram for Program {
             )
         };
         if !same_scene {
-            let mut view = SceneUi::new(content.clone());
+            let mut view = SceneUi::with_session(content.clone(), look.clone());
             view.setup(ui.ctx());
-            self.views
-                .insert(output.clone(), (name.clone(), view, 0, bus_down));
+            self.views.insert(
+                output.clone(),
+                (name.clone(), view, look_revision, bus_down),
+            );
         }
         let entry = self.views.get_mut(&output).expect("panel view");
-        if same_scene && refresh {
-            entry.1.update(SceneMessage::Replace(content.clone()));
-            entry.3 = bus_down;
-        }
-        if entry.2 != look_revision {
-            if let Some(look) = look {
-                entry.1.update(SceneMessage::Appearance(look));
-            }
+        if same_scene && (refresh || entry.2 != look_revision) {
+            entry.1.refresh(
+                refresh.then(|| content.clone()),
+                (entry.2 != look_revision).then_some(look).flatten(),
+            );
             entry.2 = look_revision;
+            entry.3 = bus_down;
         }
         let mut messages = Vec::new();
         let (content_rect, border_rect) = crate::panels::inner_edge(&self.edge, ui.max_rect());
