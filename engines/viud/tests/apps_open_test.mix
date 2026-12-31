@@ -412,4 +412,7 @@ finally
   if $bus != nil then $pb.stop($bus) end
   run_argv_must(["rm", "-rf", "--", $tmp])
 end
-check(monotonic() - $began <= 5, "standalone budget exceeded")
+-- Each case above is a real launch or refusal: 4.5 s in all on a quiet worker and up to
+-- 6.4 s on a GitHub runner. The limit is for a hang or a test that has grown threefold.
+$took = monotonic() - $began
+check($took <= 15, "took " .. to_string($took) .. " s, the limit is 15 s")

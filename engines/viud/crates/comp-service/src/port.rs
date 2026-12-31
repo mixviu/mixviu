@@ -1007,7 +1007,9 @@ trait WorkerClient: Send + Sync + 'static {
     fn close(&self) -> WorkerFuture<'_, ()>;
     /// Subscribe once; the supervised client replays it on every reconnect.
     fn subscribe_topic<'a>(&'a self, topic: &'a str) -> WorkerFuture<'a, Result<(), String>>;
-    /// A request nobody waits on (`type: request`, no reply read).
+    /// A request nobody waits on (`type: request`, no reply read). It carries
+    /// an id all the same: a receiver takes one without an id for an event,
+    /// whose handler has no caller to answer.
     fn send<'a>(
         &'a self,
         to: &'a str,
@@ -1098,7 +1100,13 @@ impl WorkerClient for SupervisedClient {
         body: Value,
     ) -> WorkerFuture<'a, Result<(), String>> {
         Box::pin(async move {
-            SupervisedClient::send(self, to, command, body)
+            // Plain `send` puts no id on it; this one does.
+            let body = if body.is_null() {
+                String::new()
+            } else {
+                body.to_string()
+            };
+            SupervisedClient::send_with_headers(self, to, command, &BTreeMap::new(), &body)
                 .await
                 .map_err(|error| error.to_string())
         })
@@ -1783,7 +1791,25 @@ fn dispatch_incoming(
                     value,
                     generation,
                 } => ingress.request_set_fenced(path, value, generation),
-                Request::Window(op) => ingress.request_window(op),
+                Request::Window(op) => {
+                    // The app takes the action for the person at this desk.
+                    if matches!(op, WindowOp::Action { .. }) && !from_local_broker(&command) {
+                        let reply = ControlReply::refused(
+                            "forbidden",
+                            json!({
+                                "message": "An app action from a window menu or title bar needs a caller on this machine",
+                                "hint": "Send the app its own <app>.execute with the action id instead."
+                            }),
+                        );
+                        queue_reply(
+                            reply_sender,
+                            reply_timeouts,
+                            PendingReply::new(command, reply.into_wire()),
+                        );
+                        return;
+                    }
+                    ingress.request_window(op)
+                }
                 Request::Input(op) => {
                     if let Err(refusal) = crate::capture_admission::admit_input(&op, operator) {
                         queue_reply(

@@ -10,7 +10,7 @@ $APPS = env("APPS_SERVICE", "apps")
 $REL = env("RELEASES_SERVICE", "releases")
 $prefix = env("MIX_PREFIX", "/opt/mix")
 $share = env("MIX_SHARE", $prefix .. "/share")
-$state = {query: "", tab: "mixviu", variant: "A", entries: [], icons: {}, icon_run: 0, selected: "", busy: "", phase: "", note: "", result: "",
+$state = {query: "", asked: 0, asks: 0, tab: "mixviu", variant: "A", entries: [], icons: {}, icon_run: 0, selected: "", busy: "", phase: "", note: "", result: "",
   open: false, sequence: 0, fresh: -1, ready: false, errors: {},
   op: "", batch: nil, catalogue: [], checking: false, check_due: 0, unchecked: [],
   retry: {series: 0, tries: 0, waiting: false}}
@@ -45,7 +45,14 @@ end
 fn popup_changed($open)
   if $open == nil then return end
   $opened = $open and not $state.open
+  $closed = $state.open and not $open
   set_open($open)
+  -- The next search starts empty: typed text would go behind the old one.
+  -- A late close must not take the search that came with a new opening.
+  if $closed and $state.asked == 0 and $state.query != "" then
+    $state.query = ""
+    publish_view()
+  end
   if $opened then $r.schedule_refresh($ctx, fn() = ready_now()) end
 end
 
@@ -322,7 +329,7 @@ fn releases_op($op, $app, $launch = nil, $in_batch = false)
   $r.schedule_refresh($ctx, fn() = ready_now())
   if $code == 0 and $launch != nil then
     $out = $r.call($APPS, "apps.reload", {})
-    if $out.ok then $out = $r.call($APPS, "apps.launch", {id:$launch}) end
+    if $out.ok then $out = $r.launch($ctx, $APPS, $launch) end
     if not $out.ok then
       $state.result = "Installed " .. $app .. "; could not start: " .. to_string($out.value.message ?? $out.value)
       publish_view()
@@ -361,7 +368,7 @@ end
 fn primary($e)
   if $e == nil then return $r.failure("no_selection", "Select an app first") end
   if $e.installed then
-    $out = $r.call($APPS, "apps.launch", {id: $e.launch_id})
+    $out = $r.launch($ctx, $APPS, $e.launch_id)
     if not $out.ok then
       $state.result = "Could not start " .. $e.title .. ": " .. to_string($out.value.message ?? $out.value.error ?? "launch failed")
       publish_view()
@@ -442,7 +449,7 @@ on launcher.launch async
       return
     end
   end
-  $out = $r.call($APPS, "apps.launch", {id: $id})
+  $out = $r.launch($ctx, $APPS, $id)
   if $out.ok then $out = $r.popup($ctx, "close") end
   $r.respond($out)
 end
@@ -569,9 +576,15 @@ on launcher.open async
   if $a.query != nil and type($a.query) != "string" then $r.respond($r.failure("invalid_args", "query must be a string")); return end
   $state.tab = $tab
   if $a.query != nil then $state.query = slice($a.query, 0, 128) end
+  $state.asks = $state.asks + 1
+  $ask = $state.asks
+  if $a.query != nil then $state.asked = $ask end
   $state.selected = ""
   $r.schedule_refresh($ctx, fn() = ready_now())
-  $r.respond($r.popup($ctx, "open"))
+  $out = $r.popup($ctx, "open")
+  -- Only the newest search that came with an opening ends its own wait.
+  if $state.asked == $ask then $state.asked = 0 end
+  $r.respond($out)
 end
 on launcher.close async
   $r.respond($r.popup($ctx, "close"))

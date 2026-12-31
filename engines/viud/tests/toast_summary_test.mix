@@ -50,7 +50,9 @@ fn chosen()
   $choice = pick($notifications.ordered($state.notify), nil, time())
   return $choice == nil ? nil : $choice.note.id
 end
-' .. "\nfn pick(" .. before(after($source, "fn pick("), "\nfn refresh()") ..
+' .. "\n$CRITICAL_S = " .. before(after($source, "\n$CRITICAL_S = "), "\n") ..
+  "\nfn ends_at(" .. before(after($source, "\nfn ends_at("), "\n-- One local timer") ..
+  "\nfn pick(" .. before(after($source, "fn pick("), "\nfn refresh()") ..
   "\nfn notification_event(" .. before(after($source, "fn notification_event("), "\non \"topic.*\"") .. '
 check($notifications.read_notifications($r, $NOTIFY).ok and chosen() == 1 and $fixture.lists == 1, "one initial read")
 deliver(1, "notification.created", {id: 2, urgency: "critical"})

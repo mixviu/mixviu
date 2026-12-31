@@ -281,8 +281,18 @@ mod native_bus {
         assert_eq!(actions["actions"].as_array().unwrap().len(), 10);
         let (rc, menus) = call(&mut host, &rt, &client, "calc.ui.menu.list", json!({}));
         assert_eq!(rc, 0);
+        let (rc, bar) = call(
+            &mut host,
+            &rt,
+            &client,
+            "calc.ui.menu.list",
+            json!({"bar":true}),
+        );
+        assert_eq!(rc, 0);
         let mut count = 0;
-        for menu in menus["menus"].as_array().unwrap() {
+        for (index, menu) in menus["menus"].as_array().unwrap().iter().enumerate() {
+            assert_eq!(bar["menus"][index]["title"], menu["title"]);
+            assert_eq!(bar["menus"][index]["rows"], menu["rows"]);
             for row in menu["rows"].as_array().unwrap() {
                 let registered = actions["actions"]
                     .as_array()

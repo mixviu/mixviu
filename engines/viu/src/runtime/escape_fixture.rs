@@ -97,6 +97,7 @@ impl Bar {
                 |ui| self.program.show(ui, &self.info),
             )
             .drop_without_applying_deltas();
+        let _ = toolkit::drive::logic(&self.ctx);
         let mut calls = Vec::new();
         while let Ok(message) = self.receive.try_recv() {
             match message {
@@ -110,6 +111,9 @@ impl Bar {
                     &edge,
                     PanelInput::SetMode(PanelMode::parse(&mode).unwrap()),
                 ),
+                Outgoing::SceneInput(service, command, args, "bus", ..) => {
+                    calls.push((service, command, args))
+                }
                 _ => panic!("unexpected outgoing message"),
             }
         }
@@ -146,20 +150,31 @@ impl Bar {
     }
 
     pub(crate) fn hold(&mut self, output: &str, edge: &str, page: &str, held: bool) {
+        self.hold_with_autofocus(output, edge, page, held, None);
+    }
+
+    fn hold_with_autofocus(
+        &mut self,
+        output: &str,
+        edge: &str,
+        page: &str,
+        held: bool,
+        autofocus: Option<&str>,
+    ) {
         let command = bus::IncomingCommand {
             generation: 0,
-            from: "scenes".into(),
+            from: mode::loader_service(),
             command: "shell.panel.hold".into(),
             id: None,
             args: json!({}),
             body: "{}".into(),
-            headers: BTreeMap::new(),
+            headers: BTreeMap::from([("broker_origin".into(), "local".into())]),
         };
         let (rc, reply) = dispatch_inner(
             &mut self.program.state.lock().unwrap(),
             "shell",
             &command,
-            &json!({"output":output,"edge":edge,"owner":"scenes","held":held,"page":page}),
+            &json!({"output":output,"edge":edge,"owner":"scenes","held":held,"page":page,"autofocus":autofocus}),
         );
         assert_eq!(rc, 0, "{reply}");
     }
@@ -220,4 +235,639 @@ impl Bar {
             .panel(output, edge)
             .snapshot()
     }
+}
+
+fn launcher() -> Bar {
+    let mut bar = Bar::with_calendar(PanelInput::Hide, "left", "test", "left");
+    bar.info.width = 440;
+    bar.info.height = 864;
+    bar
+}
+
+fn activate_apps(bar: &Bar, activation: &str) {
+    let mut opener = Bar::new(PanelInput::Reveal);
+    opener.program.state = bar.program.state.clone();
+    toolkit::drive::install(&opener.ctx, "shell");
+    opener.draw(vec![]);
+    let layout = opener.program.views["test"].1.layout();
+    let button = layout
+        .placed
+        .iter()
+        .find(|item| item.id == "apps_btn")
+        .unwrap();
+    let focus = egui::Id::unique(("scene-node", &button.key));
+    let pos = layout.nodes["apps_btn"].center();
+    let calls = match activation {
+        "hover" => opener.draw(vec![egui::Event::PointerMoved(pos)]),
+        "press" => {
+            opener.draw(vec![egui::Event::PointerMoved(pos)]);
+            opener.draw(vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }])
+        }
+        "key" | "bus" => {
+            opener.ctx.memory_mut(|m| m.request_focus(focus));
+            if activation == "key" {
+                opener.draw(vec![egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }])
+            } else {
+                assert!(
+                    toolkit::drive::request(&opener.ctx, 1, "ui.key", &json!({"key":"Space"}))
+                        .is_none()
+                );
+                (0..6).flat_map(|_| opener.draw(vec![])).collect()
+            }
+        }
+        _ => unreachable!(),
+    };
+    let (citizen, _, body) = calls
+        .iter()
+        .find(|(_, command, body)| {
+            command
+                == if activation == "hover" {
+                    "popup_hover"
+                } else {
+                    "apps"
+                }
+                && body["node"] == "apps_btn"
+        })
+        .unwrap_or_else(|| panic!("{activation}: {calls:?}"));
+    assert_eq!(citizen, "scene-topbar");
+    assert_eq!(body["activation"] == "pointer", activation == "press");
+}
+
+fn hold_launcher(bar: &mut Bar, citizen: &str) {
+    bar.hold_with_autofocus("o_test", "left", "scene-launcher", true, Some(citizen));
+    assert_eq!(bar.page("left").as_deref(), Some("scene-launcher"));
+    assert_eq!(bar.snapshot("left").target_fraction, 1.0);
+}
+
+#[test]
+fn launcher_autofocus_waits_for_reveal_and_grant() {
+    for (activation, grants) in [
+        ("press", true),
+        ("key", true),
+        ("hover", false),
+        ("refused", false),
+    ] {
+        let mut bar = launcher();
+        activate_apps(
+            &bar,
+            if activation == "refused" {
+                "press"
+            } else {
+                activation
+            },
+        );
+        hold_launcher(&mut bar, "scene-topbar");
+        assert!(bar.snapshot("left").visible_fraction < 1.0);
+        bar.program.presentation(&bar.ctx, &bar.info);
+        assert!(matches!(bar.receive.try_recv(), Ok(Outgoing::Register(..))));
+        assert!(
+            bar.receive.try_recv().is_err(),
+            "{activation} requested before settling"
+        );
+
+        bar.program.state.lock().unwrap().started -= Duration::from_secs(1);
+        bar.program.presentation(&bar.ctx, &bar.info);
+        if activation != "hover" {
+            let Ok(Outgoing::PanelKeyboard(key, Some(ticket))) = bar.receive.try_recv() else {
+                panic!("{activation} did not request focus after settling");
+            };
+            assert_eq!(key, ("test".into(), "left".into()));
+            assert!(
+                !bar.ctx
+                    .memory(|memory| memory.has_focus(view::field_id("search")))
+            );
+            finish_panel_autofocus(&mut bar.program.state.lock().unwrap(), key, ticket, grants);
+        }
+        bar.program.presentation(&bar.ctx, &bar.info);
+        assert!(
+            bar.receive.try_recv().is_err(),
+            "{activation} generated an extra request"
+        );
+        bar.draw(Vec::new());
+        assert_eq!(
+            bar.ctx
+                .memory(|memory| memory.has_focus(view::field_id("search"))),
+            grants
+        );
+        if !grants {
+            let pos = bar.program.views["test"].1.layout().nodes["search"].center();
+            for pressed in [true, false] {
+                bar.draw(vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]);
+            }
+        }
+        let events = bar.draw(vec![egui::Event::Text("a".into())]);
+        assert!(
+            events
+                .iter()
+                .any(|(_, command, body)| command == "filter" && body["value"] == "a"),
+            "{activation}: {events:?}"
+        );
+
+        bar.hold("o_test", "left", "scene-launcher", false);
+        bar.program.presentation(&bar.ctx, &bar.info);
+        assert!(matches!(
+            bar.receive.try_recv(),
+            Ok(Outgoing::PanelKeyboard(_, None))
+        ));
+        bar.program.presentation(&bar.ctx, &bar.info);
+        assert!(bar.receive.try_recv().is_err());
+    }
+}
+
+#[test]
+fn launcher_autofocus_checks_the_scene_and_spends_a_fresh_physical_event() {
+    for denied in [
+        "other citizen",
+        "newer click",
+        "already used",
+        "expired",
+        "bus event",
+    ] {
+        let mut bar = launcher();
+        activate_apps(&bar, "press");
+        match denied {
+            "already used" => {
+                hold_launcher(&mut bar, "scene-topbar");
+                bar.hold("o_test", "left", "scene-launcher", false);
+            }
+            "expired" => {
+                bar.program
+                    .state
+                    .lock()
+                    .unwrap()
+                    .autofocus_events
+                    .0
+                    .get_mut("scene-topbar")
+                    .unwrap()
+                    .deadline -= AUTOFOCUS_EVENT_AGE;
+            }
+            "bus event" => activate_apps(&bar, "bus"),
+            "newer click" => note_edge_event(&bar, "scene-calendar", "click", "top"),
+            _ => {}
+        }
+        hold_launcher(
+            &mut bar,
+            if denied == "other citizen" {
+                "scene-calendar"
+            } else {
+                "scene-topbar"
+            },
+        );
+        if denied == "newer click" {
+            present_launcher(&mut bar);
+            assert!(
+                bar.receive.try_recv().is_err(),
+                "the older click asked for focus"
+            );
+        }
+        let key = ("test".into(), "left".into());
+        assert!(
+            !bar.program
+                .state
+                .lock()
+                .unwrap()
+                .autofocus
+                .contains_key(&key),
+            "{denied}"
+        );
+    }
+    let mut bar = launcher();
+    activate_apps(&bar, "press");
+    activate_apps(&bar, "hover");
+    hold_launcher(&mut bar, "scene-topbar");
+    present_launcher(&mut bar);
+    assert!(
+        matches!(
+            bar.receive.try_recv(),
+            Ok(Outgoing::PanelKeyboard(_, Some(_)))
+        ),
+        "hover cleared the click"
+    );
+}
+
+fn note_edge_event(bar: &Bar, citizen: &str, kind: &str, edge: &str) {
+    bar.program.state.lock().unwrap().autofocus_events.note(
+        &bar.ctx,
+        citizen,
+        &json!({"kind": kind}),
+        Some(&("test".into(), edge.into())),
+    );
+}
+
+fn present_launcher(bar: &mut Bar) {
+    bar.program.presentation(&bar.ctx, &bar.info);
+    bar.program.state.lock().unwrap().started -= Duration::from_secs(1);
+    bar.program.presentation(&bar.ctx, &bar.info);
+    assert!(matches!(bar.receive.try_recv(), Ok(Outgoing::Register(..))));
+}
+
+fn grant_launcher_keyboard(bar: &mut Bar) -> (Key, u64) {
+    activate_apps(bar, "press");
+    hold_launcher(bar, "scene-topbar");
+    present_launcher(bar);
+    let Ok(Outgoing::PanelKeyboard(key, Some(ticket))) = bar.receive.try_recv() else {
+        panic!("launcher did not ask for keyboard");
+    };
+    finish_panel_autofocus(
+        &mut bar.program.state.lock().unwrap(),
+        key.clone(),
+        ticket,
+        true,
+    );
+    bar.draw(vec![]);
+    assert!(bar.ctx.memory(|m| m.has_focus(view::field_id("search"))));
+    (key, ticket)
+}
+
+#[test]
+fn page_change_releases_launcher_keyboard() {
+    for press in [false, true] {
+        let mut bar = launcher();
+        let (key, _) = grant_launcher_keyboard(&mut bar);
+        if press {
+            activate_apps(&bar, "press");
+        }
+        bar.hold("o_test", "left", "scene-calendar", true);
+        assert_eq!(bar.page("left").as_deref(), Some("scene-calendar"));
+        bar.program.presentation(&bar.ctx, &bar.info);
+        assert!(
+            matches!(bar.receive.try_recv(), Ok(Outgoing::PanelKeyboard(released, None)) if released == key),
+            "page change did not release the keyboard (sibling press: {press})"
+        );
+        bar.hold("o_test", "left", "scene-calendar", false);
+        bar.program.presentation(&bar.ctx, &bar.info);
+        assert!(bar.receive.try_recv().is_err(), "close released twice");
+    }
+}
+
+fn mount_replacement(bar: &Bar) {
+    let source = include_str!("../../../../share/scenes/launcher/scene.mix")
+        .replace("name: launcher", "name: replacement")
+        .replace("citizen: scene-launcher", "citizen: scene-replacement")
+        .replace("search", "second_field");
+    bar.program
+        .state
+        .lock()
+        .unwrap()
+        .store
+        .request_mounted(
+            SceneCommand::Load,
+            &source,
+            &Value::Null,
+            Some(&SceneMount {
+                output: "test",
+                owner: "scenes",
+                accepted_at: 3,
+            }),
+        )
+        .unwrap();
+}
+
+fn keyboard_messages(bar: &mut Bar) -> Vec<(Key, bool)> {
+    let mut sent = Vec::new();
+    while let Ok(message) = bar.receive.try_recv() {
+        if let Outgoing::PanelKeyboard(key, ticket) = message {
+            sent.push((key, ticket.is_some()));
+        }
+    }
+    sent
+}
+
+#[test]
+fn a_held_page_that_is_away_for_a_moment_still_earns_the_keyboard() {
+    for back in [true, false] {
+        let mut bar = launcher();
+        mount_replacement(&bar);
+        let (key, _) = grant_launcher_keyboard(&mut bar);
+        activate_apps(&bar, "press");
+        bar.hold_with_autofocus(
+            "o_test",
+            "left",
+            "scene-replacement",
+            true,
+            Some("scene-topbar"),
+        );
+        let hold_page = |bar: &Bar, page: &str| {
+            let mut state = bar.program.state.lock().unwrap();
+            state.holds.get_mut(&key).unwrap().page = Some(page.into());
+        };
+        // A hold names only a page that is there, so take it away afterwards.
+        hold_page(&bar, "scene-away");
+        bar.program.presentation(&bar.ctx, &bar.info);
+        assert!(
+            keyboard_messages(&mut bar).is_empty(),
+            "decided without the page"
+        );
+        if back {
+            hold_page(&bar, "scene-replacement");
+        } else {
+            let mut state = bar.program.state.lock().unwrap();
+            let Some(PanelAutofocus::Reveal(request)) = state.autofocus.get_mut(&key) else {
+                panic!("the request did not wait for the page");
+            };
+            request.deadline -= AUTOFOCUS_EVENT_AGE;
+        }
+        bar.program.presentation(&bar.ctx, &bar.info);
+        bar.program.state.lock().unwrap().started -= Duration::from_secs(1);
+        bar.program.presentation(&bar.ctx, &bar.info);
+        // A page that is back asks; one that stays away gives the keyboard back.
+        assert_eq!(keyboard_messages(&mut bar), [(key.clone(), back)]);
+    }
+}
+
+#[test]
+fn page_change_to_an_autofocus_page_keeps_the_keyboard() {
+    for outcome in ["grant", "refuse", "expire"] {
+        let mut bar = launcher();
+        mount_replacement(&bar);
+        let (key, first_ticket) = grant_launcher_keyboard(&mut bar);
+        activate_apps(&bar, "press");
+        bar.hold_with_autofocus(
+            "o_test",
+            "left",
+            "scene-replacement",
+            true,
+            Some("scene-topbar"),
+        );
+        assert_eq!(bar.page("left").as_deref(), Some("scene-replacement"));
+        if outcome == "expire" {
+            let mut state = bar.program.state.lock().unwrap();
+            let Some(PanelAutofocus::Reveal(request)) = state.autofocus.get_mut(&key) else {
+                panic!("replacement has no pending autofocus");
+            };
+            request.deadline -= AUTOFOCUS_EVENT_AGE;
+        }
+        bar.program.presentation(&bar.ctx, &bar.info);
+        if outcome != "expire" {
+            let Ok(Outgoing::PanelKeyboard(next, Some(ticket))) = bar.receive.try_recv() else {
+                panic!("replacement did not acquire before releasing");
+            };
+            assert_eq!(next, key);
+            assert_ne!(ticket, first_ticket);
+            assert!(bar.receive.try_recv().is_err());
+            finish_panel_autofocus(
+                &mut bar.program.state.lock().unwrap(),
+                key.clone(),
+                ticket,
+                outcome == "grant",
+            );
+        }
+        if outcome == "grant" {
+            bar.draw(vec![]);
+            assert!(
+                bar.ctx
+                    .memory(|m| m.has_focus(view::field_id("second_field")))
+            );
+        } else {
+            bar.program.presentation(&bar.ctx, &bar.info);
+            assert!(
+                matches!(bar.receive.try_recv(), Ok(Outgoing::PanelKeyboard(released, None)) if released == key),
+                "{outcome} did not release the keyboard"
+            );
+        }
+        assert!(bar.receive.try_recv().is_err());
+    }
+}
+
+#[test]
+fn press_inside_the_panel_keeps_the_keyboard_across_a_page_change() {
+    let mut bar = launcher();
+    let (key, _) = grant_launcher_keyboard(&mut bar);
+    let pos = bar.program.views["test"].1.layout().nodes["tab_craft"].center();
+    bar.draw(vec![egui::Event::PointerMoved(pos)]);
+    let calls: Vec<_> = [true, false]
+        .into_iter()
+        .flat_map(|pressed| {
+            bar.draw(vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }])
+        })
+        .collect();
+    assert!(
+        calls
+            .iter()
+            .any(|(citizen, command, body)| citizen == "scene-launcher"
+                && command == "tab"
+                && body["kind"] == "click"),
+        "{calls:?}"
+    );
+    bar.hold("o_test", "left", "scene-calendar", true);
+    assert_eq!(bar.page("left").as_deref(), Some("scene-calendar"));
+    bar.program.presentation(&bar.ctx, &bar.info);
+    assert!(
+        bar.receive.try_recv().is_err(),
+        "page change released after a press inside"
+    );
+    bar.hold("o_test", "left", "scene-calendar", false);
+    bar.program.presentation(&bar.ctx, &bar.info);
+    assert!(
+        matches!(bar.receive.try_recv(), Ok(Outgoing::PanelKeyboard(released, None)) if released == key)
+    );
+    bar.program.presentation(&bar.ctx, &bar.info);
+    assert!(bar.receive.try_recv().is_err());
+}
+
+#[test]
+fn launcher_autofocus_waits_for_the_field_to_be_available() {
+    let mut bar = launcher();
+    let source = include_str!("../../../../share/scenes/launcher/scene.mix");
+    let disabled = source.replacen("search: {\"", "search: {\"enabled\":false,\"", 1);
+    let load = |bar: &Bar, source| {
+        bar.program
+            .state
+            .lock()
+            .unwrap()
+            .store
+            .request_mounted(
+                SceneCommand::Load,
+                source,
+                &Value::Null,
+                Some(&SceneMount {
+                    output: "test",
+                    owner: "scenes",
+                    accepted_at: 1,
+                }),
+            )
+            .unwrap();
+    };
+    load(&bar, &disabled);
+    activate_apps(&bar, "press");
+    hold_launcher(&mut bar, "scene-topbar");
+    bar.program.presentation(&bar.ctx, &bar.info);
+    bar.program.state.lock().unwrap().started -= Duration::from_secs(1);
+    bar.program.presentation(&bar.ctx, &bar.info);
+    assert!(matches!(bar.receive.try_recv(), Ok(Outgoing::Register(..))));
+    let Ok(Outgoing::PanelKeyboard(key, Some(ticket))) = bar.receive.try_recv() else {
+        panic!("launcher did not ask for keyboard");
+    };
+    finish_panel_autofocus(&mut bar.program.state.lock().unwrap(), key, ticket, true);
+    bar.draw(vec![]);
+    assert!(!bar.ctx.memory(|m| m.has_focus(view::field_id("search"))));
+
+    load(&bar, source);
+    bar.draw(vec![]);
+    assert!(bar.ctx.memory(|m| m.has_focus(view::field_id("search"))));
+}
+
+#[tokio::test]
+async fn slow_launcher_grant_does_not_block_the_shell_or_outlive_close() {
+    let broker = test_broker::Broker::start();
+    let _settings = idle_bus::Service::start(&broker, "settingsd").await;
+    let (comp, mut commands, comp_forward) = idle_bus::native(&broker, "comp").await;
+    let comp = Arc::new(comp);
+    let reply_client = comp.clone();
+    let outputs = launcher().program.state.lock().unwrap().outputs.clone();
+    let (focus_send, mut focus_recv) = tokio::sync::mpsc::unbounded_channel();
+    let comp_task = tokio::spawn(async move {
+        while let Some(command) = commands.recv().await {
+            if command.command == "comp.panel.focus" {
+                focus_send.send(command).unwrap();
+            } else if !command.is_topic_delivery() {
+                let body = if command.command == "comp.props.get" {
+                    outputs.to_string()
+                } else {
+                    "{}".into()
+                };
+                reply_client
+                    .respond_parts(
+                        command.generation,
+                        &command.from,
+                        &command.command,
+                        command.id.as_deref(),
+                        0,
+                        &body,
+                    )
+                    .await
+                    .unwrap();
+            }
+        }
+    });
+    let mut bar = launcher();
+    let (shell, incoming, forward) = idle_bus::native(&broker, "shell").await;
+    let (_, receive) = tokio::sync::mpsc::unbounded_channel();
+    let outgoing = std::mem::replace(&mut bar.receive, receive);
+    let task = tokio::spawn(worker_connected(
+        shell,
+        "shell".into(),
+        "comp".into(),
+        bar.program.state.clone(),
+        outgoing,
+        incoming,
+    ));
+    let key = ("test".into(), "left".into());
+    for change in ["close", "replace", "reopen"] {
+        activate_apps(&bar, "press");
+        hold_launcher(&mut bar, "scene-topbar");
+        bar.program.presentation(&bar.ctx, &bar.info);
+        bar.program.state.lock().unwrap().started -= Duration::from_secs(1);
+        bar.program.presentation(&bar.ctx, &bar.info);
+        let acquire = idle_bus::ready(
+            &format!("in-flight acquire before {change}"),
+            focus_recv.recv(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&acquire.body).unwrap()["acquire"],
+            true
+        );
+
+        let receipt = idle_bus::ready(
+            "shell while compositor waits",
+            comp.call("shell", "test.checkpoint", json!({})),
+        )
+        .await
+        .unwrap();
+        assert_eq!(receipt, json!({"settled":true}));
+        assert!(matches!(
+            bar.program.state.lock().unwrap().autofocus.get(&key),
+            Some(PanelAutofocus::Requested(..))
+        ));
+
+        if change == "replace" {
+            bar.hold("o_test", "left", "scene-calendar", true);
+        } else {
+            bar.hold("o_test", "left", "scene-launcher", false);
+        }
+        bar.program.presentation(&bar.ctx, &bar.info);
+        if change == "reopen" {
+            activate_apps(&bar, "hover");
+            hold_launcher(&mut bar, "scene-topbar");
+            bar.program.state.lock().unwrap().started -= Duration::from_secs(1);
+            bar.program.presentation(&bar.ctx, &bar.info);
+        }
+        let acknowledge = |command: bus::IncomingCommand, rc, body: &'static str| {
+            let responder = comp.clone();
+            async move {
+                responder
+                    .respond_parts(
+                        command.generation,
+                        &command.from,
+                        &command.command,
+                        command.id.as_deref(),
+                        rc,
+                        body,
+                    )
+                    .await
+                    .unwrap();
+            }
+        };
+        if change != "reopen" {
+            acknowledge(acquire, 0, r#"{"accepted":true}"#).await;
+        }
+        // A timed-out reply still leaves an admitted request ahead of release.
+        let release = idle_bus::ready("ordered release", focus_recv.recv())
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&release.body).unwrap()["acquire"],
+            false
+        );
+        acknowledge(release, 10, r#"{"error":"busy"}"#).await;
+        let retry = idle_bus::ready("release retry", focus_recv.recv())
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&retry.body).unwrap()["acquire"],
+            false
+        );
+        acknowledge(retry, 0, r#"{"accepted":true}"#).await;
+
+        bar.draw(vec![]);
+        assert!(!bar.ctx.memory(|m| m.has_focus(view::field_id("search"))));
+        assert!(
+            !bar.program
+                .state
+                .lock()
+                .unwrap()
+                .autofocus
+                .contains_key(&key)
+        );
+    }
+    task.abort();
+    forward.abort();
+    comp_task.abort();
+    comp_forward.abort();
 }

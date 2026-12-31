@@ -258,6 +258,10 @@ struct State {
     preferences: crate::preferences::Preferences,
     selected: BTreeMap<Key, String>,
     holds: BTreeMap<Key, PanelHold>,
+    autofocus_events: AutofocusEvents,
+    autofocus: BTreeMap<Key, PanelAutofocus>,
+    keyboard_requested: BTreeSet<Key>,
+    keyboard_releases: BTreeSet<Key>,
     closing_notes: BTreeSet<String>,
     notes_reveals: BTreeMap<String, toast::NotesReveal>,
     visible_toast_cards: BTreeSet<String>,
@@ -267,6 +271,63 @@ struct State {
     errors: BTreeMap<String, String>,
     bus_wake: Arc<tokio::sync::Notify>,
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PanelAutofocus {
+    Reveal(PanelAutofocusRequest),
+    Requested(PanelAutofocusRequest),
+    Granted,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PanelAutofocusRequest {
+    ticket: u64,
+    deadline: Instant,
+    release_on_failure: bool,
+}
+
+const AUTOFOCUS_EVENT_AGE: Duration = Duration::from_secs(3);
+
+struct AutofocusEvent {
+    source: Key,
+    deadline: Instant,
+}
+
+#[derive(Default)]
+struct AutofocusEvents(BTreeMap<String, AutofocusEvent>);
+
+impl AutofocusEvents {
+    fn note(&mut self, ctx: &egui::Context, citizen: &str, body: &Value, source: Option<&Key>) {
+        if toolkit::drive::input_request(ctx).is_some() || toolkit::layer::other_seat_input(ctx) {
+            self.0.remove(citizen);
+        } else if matches!(body["kind"].as_str(), Some("click" | "submit" | "context"))
+            && let Some(source) = source
+        {
+            self.0.retain(|name, _| name == citizen);
+            self.0.insert(
+                citizen.into(),
+                AutofocusEvent {
+                    source: source.clone(),
+                    deadline: Instant::now() + AUTOFOCUS_EVENT_AGE,
+                },
+            );
+        }
+    }
+
+    fn from_edge(&self, key: &Key) -> bool {
+        self.0
+            .values()
+            .any(|event| &event.source == key && event.deadline > Instant::now())
+    }
+
+    fn take(&mut self, citizen: &str) -> Option<Instant> {
+        self.0
+            .remove(citizen)
+            .map(|event| event.deadline)
+            .filter(|deadline| *deadline > Instant::now())
+    }
+}
+
 struct PanelHold {
     owner: String,
     page: Option<String>,
@@ -274,11 +335,92 @@ struct PanelHold {
     opened_at: u64,
 }
 
+async fn panel_keyboard(
+    state: &Shared,
+    client: &bus::SupervisedClient,
+    comp: &str,
+    key: Key,
+    ticket: Option<u64>,
+) {
+    if let Some(ticket) = ticket {
+        let mut state = state.lock().unwrap();
+        if !matches!(state.autofocus.get(&key),
+            Some(PanelAutofocus::Requested(request)) if request.ticket == ticket && request.deadline > Instant::now())
+        {
+            finish_panel_autofocus(&mut state, key, ticket, false);
+            return;
+        }
+    }
+    let (output, edge) = &key;
+    let generation = client.connection_generation();
+    let args = json!({"output":output,"edge":edge,"surface":format!("viu-panel-{edge}"),
+        "acquire":ticket.is_some(),"generation":generation})
+    .to_string();
+    loop {
+        let reply = client
+            .call_with_headers_raw_within(
+                comp,
+                "comp.panel.focus",
+                &BTreeMap::new(),
+                &args,
+                Duration::from_secs(1),
+            )
+            .await;
+        let body = reply
+            .as_ref()
+            .ok()
+            .and_then(|(_, body, _)| serde_json::from_str::<Value>(body).ok());
+        if let Some(ticket) = ticket {
+            let granted =
+                matches!(reply, Ok((0, _, _))) && body.is_some_and(|v| v["accepted"] == true);
+            finish_panel_autofocus(&mut state.lock().unwrap(), key, ticket, granted);
+            return;
+        }
+        // A busy reply refused admission, so the release still needs sending.
+        if !body.is_some_and(|v| v["error"] == "busy")
+            || client.connection_generation() != generation
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+fn finish_panel_autofocus(state: &mut State, key: Key, ticket: u64, granted: bool) {
+    let Some(PanelAutofocus::Requested(request)) = state.autofocus.get(&key).copied() else {
+        return;
+    };
+    if request.ticket != ticket {
+        return;
+    }
+    if granted {
+        state.autofocus.insert(key.clone(), PanelAutofocus::Granted);
+        if let Some(ctx) = state.contexts.get(&key) {
+            ctx.request_repaint();
+        }
+        state.wake();
+    } else {
+        state.autofocus.remove(&key);
+        if request.release_on_failure {
+            state.release_panel_keyboard(&key);
+            if let Some(ctx) = state.contexts.get(&key) {
+                ctx.request_repaint();
+            }
+            state.wake();
+        }
+    }
+}
 fn is_bar(edge: &str) -> bool {
     matches!(edge, "top" | "bottom")
 }
 
 impl State {
+    fn release_panel_keyboard(&mut self, key: &Key) {
+        if self.keyboard_requested.remove(key) {
+            self.keyboard_releases.insert(key.clone());
+        }
+    }
+
     fn panel_anchor(&self, output: &str, edge: &str) -> Option<(f64, f64)> {
         self.holds.get(&(output.into(), edge.into()))?.anchor
     }
@@ -390,6 +532,10 @@ impl State {
             tips: BTreeMap::new(),
             selected: BTreeMap::new(),
             holds: BTreeMap::new(),
+            autofocus_events: AutofocusEvents::default(),
+            autofocus: BTreeMap::new(),
+            keyboard_requested: BTreeSet::new(),
+            keyboard_releases: BTreeSet::new(),
             closing_notes: BTreeSet::new(),
             notes_reveals: BTreeMap::new(),
             visible_toast_cards: BTreeSet::new(),
@@ -419,6 +565,7 @@ impl State {
             self.bus_outage_warned = false;
             if !connected {
                 self.engaged_corners.clear();
+                self.autofocus_events.0.clear();
             }
             self.wake();
         }
@@ -721,6 +868,15 @@ impl State {
     }
     fn content(&self, output: &str, edge: &str) -> Option<(String, Arc<Content>)> {
         let effective = self.effective_page(output, edge);
+        self.content_for_page(output, edge, effective.as_deref())
+    }
+
+    fn content_for_page(
+        &self,
+        output: &str,
+        edge: &str,
+        page: Option<&str>,
+    ) -> Option<(String, Arc<Content>)> {
         self.store
             .scenes()
             .filter_map(|(name, entry)| {
@@ -728,11 +884,11 @@ impl State {
                 if mount::is_dialog(tree) || mount::is_toast(tree) || self.page_edge(tree) != edge {
                     return None;
                 }
-                let page = mount::page_id(tree);
-                if effective.as_ref().is_some_and(|selected| selected != &page) {
+                let id = mount::page_id(tree);
+                if page.is_some_and(|page| page != id) {
                     return None;
                 }
-                let seat = self.store.pages().seat(&page)?;
+                let seat = self.store.pages().seat(&id)?;
                 if seat.output != output && seat.output != comp_model::snapshot::output_key(output)
                 {
                     return None;
@@ -888,11 +1044,14 @@ impl State {
     }
 }
 enum Outgoing {
+    ReadMenu(std::sync::Weak<window_menu::Popup>),
+    PickApp(std::sync::Weak<window_menu::Popup>, Value),
     #[cfg(test)]
     Checkpoint(tokio::sync::oneshot::Sender<()>),
     Fire(String, String, Value),
     SceneInput(String, String, Value, &'static str),
     Register(String, String),
+    PanelKeyboard(Key, Option<u64>),
     #[cfg(test)]
     Mode(String, String, String),
     Presented(String, String, u64),
@@ -1355,6 +1514,45 @@ impl LayerProgram for Program {
         if mode_changed {
             state.bus_wake.notify_one();
         }
+        let mut acquire = None;
+        if let Some(PanelAutofocus::Reveal(request)) = state.autofocus.get(&key).copied() {
+            // None while the held page is away, as when its scene is loaded again.
+            let has_field = content
+                .as_ref()
+                .filter(|(_, c)| {
+                    state.holds.get(&key).and_then(|hold| hold.page.as_deref())
+                        == Some(mount::page_id(&c.tree).as_str())
+                })
+                .map(|(_, c)| view::autofocus(&c.tree).is_some());
+            let left = request.deadline.saturating_duration_since(Instant::now());
+            if has_field == Some(false) || left.is_zero() {
+                state.autofocus.remove(&key);
+                if request.release_on_failure {
+                    state.release_panel_keyboard(&key);
+                }
+            } else if has_field.is_none()
+                || !snap.mapped
+                || snap.visible_fraction != 1.0
+                || snap.target_fraction != 1.0
+            {
+                // Look again by the deadline, even if nothing else moves.
+                ctx.request_repaint_after(left);
+            } else {
+                state
+                    .autofocus
+                    .insert(key.clone(), PanelAutofocus::Requested(request));
+                acquire = Some(request.ticket);
+            }
+        }
+        if state.keyboard_releases.remove(&key) {
+            let _ = self.send.send(Outgoing::PanelKeyboard(key.clone(), None));
+        }
+        if let Some(ticket) = acquire {
+            state.keyboard_requested.insert(key.clone());
+            let _ = self
+                .send
+                .send(Outgoing::PanelKeyboard(key.clone(), Some(ticket)));
+        }
         if !has_content || !snap.mapped {
             state.clear_panel_tip(output, &self.edge);
             if let Some((_, view, _, _)) = self.views.get_mut(output) {
@@ -1512,6 +1710,19 @@ impl LayerProgram for Program {
         let mut content_ui = ui.new_child(egui::UiBuilder::new().max_rect(content_rect));
         content_ui.set_clip_rect(ui.clip_rect().intersect(content_rect));
         let origin = self.surface_origins.get(&output).copied();
+        let key = (output.clone(), self.edge.clone());
+        let focus_field = |view: &SceneUi| {
+            if let Some(field) = view::autofocus(&content.tree) {
+                let mut state = self.state.lock().unwrap();
+                if state.autofocus.get(&key) == Some(&PanelAutofocus::Granted)
+                    && view.focus_field(ui.ctx(), field)
+                {
+                    state.autofocus.remove(&key);
+                    ui.ctx().request_repaint();
+                }
+            }
+        };
+        focus_field(&entry.1);
         readback::paint(
             &self.state,
             (output.clone(), self.edge.clone()),
@@ -1521,6 +1732,7 @@ impl LayerProgram for Program {
             &mut messages,
             (info, || origin),
         );
+        focus_field(&entry.1);
         if let Some(error) = self.state.lock().unwrap().errors.get(&name)
             && crate::dev_loop::error_strip(
                 ui,
@@ -1546,6 +1758,11 @@ impl LayerProgram for Program {
                 continue;
             }
             if let Some((to, command, mut body)) = view::event_of(&message) {
+                self.state
+                    .lock()
+                    .unwrap()
+                    .autofocus_events
+                    .note(ui.ctx(), to, &body, Some(&key));
                 stamp_output(&mut body, &self.state.lock().unwrap(), &output);
                 let _ = self.send.send(scene_input(ui.ctx(), to, command, body));
             }
@@ -1633,6 +1850,9 @@ impl LayerProgram for Program {
         let key = (output.into(), self.edge.clone());
         let mut state = self.state.lock().unwrap();
         state.contexts.remove(&key);
+        state.autofocus.remove(&key);
+        state.keyboard_requested.remove(&key);
+        state.keyboard_releases.remove(&key);
         state.layouts.visibility(&key, None);
         state.clear_panel_tip(output, &self.edge);
         if self.edge == "right" {
@@ -2445,6 +2665,24 @@ async fn worker_connected(
         format!("{scenes}.scenes.changed")
     };
     let client = Arc::new(client);
+    // One sender connection and a FIFO keep every release behind its acquire.
+    // The shell loop must remain free to process the close while that RPC waits.
+    let (keyboard_send, mut keyboard_receive) = tokio::sync::mpsc::unbounded_channel();
+    let mut keyboard_worker = tokio::task::JoinSet::new();
+    let (keyboard_state, keyboard_client, keyboard_comp) =
+        (state.clone(), client.clone(), comp.clone());
+    keyboard_worker.spawn(async move {
+        while let Some((key, ticket)) = keyboard_receive.recv().await {
+            panel_keyboard(
+                &keyboard_state,
+                &keyboard_client,
+                &keyboard_comp,
+                key,
+                ticket,
+            )
+            .await;
+        }
+    });
     let _previews = crate::thumbnails::start(
         client.clone(),
         comp.clone(),
@@ -2790,12 +3028,24 @@ async fn worker_connected(
                 match action {
                     #[cfg(test)]
                     Outgoing::Checkpoint(checkpoint)=>{outgoing_checkpoints.push(checkpoint);}
+                    Outgoing::ReadMenu(popup)=>{tokio::spawn(window_menu::read(state.clone(),client.clone(),popup));}
+                    Outgoing::PickApp(popup,args)=>{
+                        let state=state.clone();
+                        let client=client.clone();
+                        let comp=comp.clone();
+                        tokio::spawn(async move {
+                            if let Err((message,hint))=window_menu::pick_app(&state,&client,&comp,popup,args).await {
+                                eprintln!("INFO window menu refused: {message}. {hint}");
+                            }
+                        });
+                    }
                     Outgoing::Fire(to,command,body)=>{let _=client.send(&to,&command,body).await;}
                     Outgoing::SceneInput(to,command,body,input)=>{
                         let headers = BTreeMap::from([("viu_input".into(), input.into())]);
                         let _ = client.send_with_headers(&to, &command, &headers, &body.to_string()).await;
                     }
                     Outgoing::Register(output,edge)=>{state.lock().unwrap().panel(&output,&edge);reported.remove(&(output,edge));}
+                    Outgoing::PanelKeyboard(key,ticket)=>{ let _ = keyboard_send.send((key,ticket)); }
                     #[cfg(test)]
                     Outgoing::Mode(output,edge,mode)=>{if let Some(mode)=PanelMode::parse(&mode) {state.lock().unwrap().input(&output,&edge,PanelInput::SetMode(mode));}}
                     Outgoing::Presented(name,_output,revision)=>{state.lock().unwrap().store.set_mounted(&name,Some(Mounted {handle:revision,revision}));}
@@ -2892,7 +3142,27 @@ async fn worker_connected(
                     continue;
                 }
                 let previous_seq = state.lock().unwrap().mode_seq;
-                let (mut rc,mut body)=if SceneCommand::parse(&service, &command.command) == Some(SceneCommand::PanelOrder) {
+                let (mut rc,mut body)=if SceneCommand::parse(&service, &command.command) == Some(SceneCommand::WindowMenu)
+                    && command.header("broker_origin") != Some("mesh") {
+                    match window_menu::drive(&state,&comp,&args) {
+                        Ok((body, action)) => {
+                            match action {
+                                Some(Outgoing::Fire(to,command,args)) => {
+                                    let _=client.send(&to,&command,args).await;
+                                    (0,body)
+                                }
+                                Some(Outgoing::PickApp(popup,args)) => {
+                                    match window_menu::pick_app(&state,&client,&comp,popup,args).await {
+                                        Ok(()) => (0,body),
+                                        Err((message,hint)) => (10,json!({"error_code":"MENU_REFUSED","message":message,"hint":hint})),
+                                    }
+                                }
+                                _ => (0,body),
+                            }
+                        }
+                        Err((message,hint)) => (10,json!({"error_code":"MENU_REFUSED","message":message,"hint":hint})),
+                    }
+                } else if SceneCommand::parse(&service, &command.command) == Some(SceneCommand::PanelOrder) {
                     order::apply(&state, &client, &command, &args).await
                 } else { dispatch(&state,&service,&command,&args) };
                 let settings_seq = {
@@ -3110,7 +3380,7 @@ fn dispatch(
     if command.header("broker_origin") == Some("mesh") {
         return (
             10,
-            json!({"error_code":"FORBIDDEN","message":"Furniture authority requires a local broker caller"}),
+            json!({"error_code":"FORBIDDEN","message":"Furniture authority requires a local broker caller","hint":"Call from the local broker."}),
         );
     }
     if SceneCommand::parse(service, &command.command) == Some(SceneCommand::Stats) {
@@ -3297,6 +3567,36 @@ fn dispatch_inner(
                     return (10, json!({"error_code":"BAD_ARGUMENT"}));
                 }
                 let page = page.and_then(Value::as_str);
+                let new_page = !shared
+                    .holds
+                    .get(&key)
+                    .is_some_and(|hold| hold.page.as_deref() == page);
+                if new_page {
+                    let same_edge_press = shared.autofocus_events.from_edge(&key);
+                    if let Some(page) = page
+                        && command.from == mode::loader_service()
+                        && command.header("broker_origin") == Some("local")
+                        && let Some(citizen) = args["autofocus"].as_str()
+                        && shared
+                            .content_for_page(&output, edge, Some(page))
+                            .is_none_or(|(_, c)| view::autofocus(&c.tree).is_some())
+                        && let Some(deadline) = shared.autofocus_events.take(citizen)
+                    {
+                        let request = PanelAutofocusRequest {
+                            ticket: shared.panel_revision,
+                            deadline,
+                            release_on_failure: shared.keyboard_requested.contains(&key),
+                        };
+                        shared
+                            .autofocus
+                            .insert(key.clone(), PanelAutofocus::Reveal(request));
+                    } else {
+                        if !same_edge_press {
+                            shared.release_panel_keyboard(&key);
+                        }
+                        shared.autofocus.remove(&key);
+                    }
+                }
                 // An idempotent hold or anchor update keeps its place.
                 let opened_at = shared
                     .holds
@@ -3324,6 +3624,18 @@ fn dispatch_inner(
                     },
                 );
             } else {
+                if shared.keyboard_requested.remove(&key)
+                    || shared
+                        .holds
+                        .get(&key)
+                        .is_some_and(|hold| hold.page.is_some())
+                        && shared
+                            .content(&output, edge)
+                            .is_some_and(|(_, content)| view::autofocus(&content.tree).is_some())
+                {
+                    shared.keyboard_releases.insert(key.clone());
+                }
+                shared.autofocus.remove(&key);
                 let hold = shared.holds.remove(&key);
                 if let Some(page) = hold.and_then(|hold| hold.page) {
                     let now = shared.started.elapsed();

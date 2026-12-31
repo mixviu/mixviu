@@ -364,6 +364,27 @@ try
   $lazy_graph = $u.closure($lazy.roots, $lazy.sources, $scan_files, [], $scan_temp, $lazy.pairs)
   verify(deep_eq($lazy_graph, $eager_graph), "on-demand closure matches eager closure through cycles")
   verify(contains($lazy_graph.covered,"spec/tests/two_test.mix") and not contains($lazy_graph.covered,"spec/tests/untracked_test.mix") and not contains($lazy_graph.covered,"spec/tests/orphan_test.mix"), "on-demand reads cannot cover untracked or deeper-module tests")
+  -- One process per package: two packages, the same roots and the same graph.
+  $two = $scan_meta
+  $two.workspace_members = ["spec", "other"]
+  mkdir($scan_temp .. "/other/src", {parents:true})
+  write_file($scan_temp .. "/other/src/lib.rs", "#[test] fn other() {}")
+  $two.packages = push($two.packages, {id:"other",name:"other",features:{},targets:[{kind:["lib"],test:true,src_path:"/repo/other/src/lib.rs"}]})
+  $two_files = concat($scan_files, ["other/src/lib.rs"])
+  $script = realpath(dirname(script_path()) .. "/unrun_tests.mix")
+  $alone = $u.root_scan({}, $two, $two_files, $scan_temp)
+  $split = $u.package_roots($two, $two_files, $scan_temp, $script)
+  verify(contains($split.roots, "other/src/lib.rs") and deep_eq($split.roots, $alone.roots), "one process per package finds the same roots")
+  verify(deep_eq($u.closure($split.roots, {}, $two_files, [], $scan_temp, {}, $split.scans), $u.closure($alone.roots, $alone.sources, $two_files, [], $scan_temp, $alone.pairs)), "one process per package gives the same graph")
+  verify(has_key($split.scans, "spec/src/checks.rs") and contains($split.scans["spec/src/checks.rs"].found, "spec/tests/one_test.mix"), "a package scan brings the references of its roots")
+  write_file($scan_temp .. "/other/src/lib.rs", "#[path = r\"x.rs\"] mod x; #[test] fn other() {}")
+  $scan_error = ""
+  try
+    $u.package_roots($two, $two_files, $scan_temp, $script)
+  catch $message, $error
+    $scan_error = $error.code .. ": " .. $message
+  end
+  verify(contains($scan_error, "UNRUN_SCAN") and contains($scan_error, "package other") and contains($scan_error, "unsupported Rust path attribute"), "a package that cannot be scanned fails the check and is named")
   $no_paths = $u.closure(["tools/ci.mix"],{"tools/ci.mix":'glob("extra/tests/*")'},[],[])
   verify(len($no_paths.errors) == 1, "raw path prefilter retains parity for selectors without a Mix suffix")
   verify(rejected_pattern(fn() = $u.closure(["spec/check.rs"],{"spec/check.rs":'run_test_script("name"'},[],[])), "raw path prefilter retains unclosed named harness validation")

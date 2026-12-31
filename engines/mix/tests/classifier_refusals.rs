@@ -289,3 +289,40 @@ fn a_keyword_refusal_names_its_line() {
     assert!(!out.contains('a'), "the list must not start: {out}");
     assert!(err.contains("line 2: `for` is bash"), "{err}");
 }
+
+#[test]
+fn the_text_of_a_bash_heredoc_never_runs() {
+    // Quotes, a bash assignment, a keyword or a blank line in the text must
+    // not change the refusal: the text belongs to the program, not to Mix.
+    for text in [
+        "echo THIS RAN",
+        "don't\necho THIS RAN",
+        "X=1\necho THIS RAN",
+        "for x in y\n\necho THIS RAN",
+    ] {
+        for head in [
+            "cat <<'EOF'",
+            "true && cat <<EOF | wc -l",
+            "cd / && cat <<EOF",
+        ] {
+            let source = format!("{head}\n{text}\nEOF");
+            let (code, out, err) = run(&["-c", &source]);
+            assert_eq!(code, 1, "{source}: {err}");
+            assert_eq!(out, "", "{source}");
+            assert!(err.contains("line 1: `<<` after a program"), "{err}");
+            assert!(err.contains("{stdin: TEXT}"), "{err}");
+        }
+    }
+    let (code, _, err) = run(&["-c", "cat <<< hello"]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("here-string"), "{err}");
+    // A Mix heredoc is a value, and one inside `$(...)` is for the shell.
+    for (source, wanted) in [
+        ("print(<<EOF\nhi there\nEOF\n)", "hi there\n"),
+        ("echo $(cat <<'EOF'\nhi there\nEOF\n)", "hi there\n"),
+        ("echo 'a <<EOF b'", "a <<EOF b\n"),
+    ] {
+        let (code, out, err) = run(&["-c", source]);
+        assert_eq!((code, out.as_str()), (0, wanted), "{source}: {err}");
+    }
+}
