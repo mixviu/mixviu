@@ -6190,6 +6190,9 @@ dependencies = [
 name = "media-play"
 version = "0.1.2"
 dependencies = [
+ "craft-audio",
+ "craft-media",
+ "craft-video",
  "media-av1",
  "media-opus",
  "media-play-wire",

@@ -1,21 +1,23 @@
-use super::{OutputBudget, Result, charge_wav_header};
+use crate::{DecodedFrame, Result, hint::VideoInputError};
 use craft_audio::aac;
 use craft_media::bitstream::unescape_rbsp;
 use craft_media::isobmff::{self, CodecConfig, Mp4File, Track, TrackKind};
 use craft_video::h264::decode::{Decoder, params::Sps};
-use media_av1::DecodedFrame;
-use serde_json::{Value, json};
-use std::{
-    fs::File,
-    io::{BufWriter, Write},
-};
-mod preflight;
-pub(super) use preflight::EntryLimit;
+use std::fs::File;
 
-fn open(file: &File) -> Result<Mp4File> {
+mod preflight;
+pub use preflight::{EntryLimit, MAX_SAMPLES};
+
+pub const INPUT_LIMIT: u64 = 256 * 1024 * 1024;
+
+fn open(file: &File, input_limit: u64) -> Result<Mp4File> {
     let len = file.metadata()?.len();
-    if len > super::INPUT_LIMIT {
-        return Err("INPUT_LIMIT: MP4 input exceeds 256 MiB".into());
+    if len > input_limit {
+        return Err(format!(
+            "INPUT_LIMIT: MP4 input exceeds {} MiB",
+            input_limit / (1024 * 1024)
+        )
+        .into());
     }
     preflight::check(file, len)?;
     let movie = isobmff::open(file)?;
@@ -35,7 +37,7 @@ fn open(file: &File) -> Result<Mp4File> {
 }
 
 #[derive(Debug)]
-pub(super) struct UnsupportedEdit(&'static str);
+pub struct UnsupportedEdit(pub &'static str);
 
 impl std::fmt::Display for UnsupportedEdit {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -46,7 +48,7 @@ impl std::fmt::Display for UnsupportedEdit {
 impl std::error::Error for UnsupportedEdit {}
 
 #[derive(Debug)]
-pub(super) struct NegativeVideoTimestamp;
+pub struct NegativeVideoTimestamp;
 
 impl std::fmt::Display for NegativeVideoTimestamp {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -69,7 +71,7 @@ fn edits<'a>(track: &'a Track, kind: &'static str) -> Result<(u64, Option<&'a is
     }
 }
 
-fn check_sps(nal: &[u8], remaining: u64) -> Result<()> {
+fn check_sps(nal: &[u8], remaining: Option<u64>) -> Result<()> {
     if nal.len() > u16::MAX as usize || nal.first().is_none_or(|header| header & 31 != 7) {
         return Err("MP4: invalid AVC sequence parameter set".into());
     }
@@ -87,24 +89,45 @@ fn check_sps(nal: &[u8], remaining: u64) -> Result<()> {
     if width > 8192 || height > 8192 {
         return Err("MP4: AVC coded dimensions exceed 8192x8192".into());
     }
-    if width * height * 3 / 2 > remaining {
+    if let Some(remaining) = remaining
+        && width * height * 3 / 2 > remaining
+    {
         return Err("OUTPUT_LIMIT_EXCEEDED: decode-memory admission requires one AVC frame to fit the remaining output budget".into());
     }
     Ok(())
 }
 
-pub(super) struct Source<'a> {
+pub struct AacPlan {
+    pub sample_rate: u32,
+    pub channels: usize,
+    pub silence_frames: usize,
+    pub audio_frames: usize,
+}
+
+pub struct Source<'a> {
     file: &'a File,
     movie: Mp4File,
 }
 
 impl<'a> Source<'a> {
-    pub(super) fn open(file: &'a File) -> Result<Self> {
-        let movie = open(file)?;
+    pub fn open(file: &'a File) -> Result<Self> {
+        Self::open_with_limit(file, INPUT_LIMIT)
+    }
+
+    pub fn open_with_limit(file: &'a File, input_limit: u64) -> Result<Self> {
+        let movie = open(file, input_limit)?;
         Ok(Self { file, movie })
     }
 
-    pub(super) fn has_hevc(&self) -> bool {
+    pub fn movie(&self) -> &Mp4File {
+        &self.movie
+    }
+
+    pub fn file(&self) -> &'a File {
+        self.file
+    }
+
+    pub fn has_hevc(&self) -> bool {
         self.movie
             .tracks
             .iter()
@@ -112,7 +135,7 @@ impl<'a> Source<'a> {
             .any(|entry| matches!(&entry.format.0, b"hvc1" | b"hev1" | b"dvh1" | b"dvhe"))
     }
 
-    pub(super) fn is_audio_only(&self) -> bool {
+    pub fn is_audio_only(&self) -> bool {
         self.movie.tracks.iter().all(|t| t.kind != TrackKind::Video)
             && self.movie.tracks.iter().any(|t| {
                 t.kind == TrackKind::Audio
@@ -143,7 +166,7 @@ impl<'a> Source<'a> {
             return Ok((index, track, codec));
         }
         if kind == TrackKind::Video {
-            return Err(super::VideoInputError::NoAvc.into());
+            return Err(VideoInputError::NoAvc.into());
         }
         Err("MP4: no AAC track".into())
     }
@@ -155,7 +178,7 @@ impl<'a> Source<'a> {
         })
     }
 
-    pub(super) fn video_info(&self) -> Result<(Option<f64>, Option<u64>, u64)> {
+    pub fn video_info(&self) -> Result<(Option<f64>, Option<u64>, u64)> {
         let (_, track, _) = self.avc()?;
         let count = track.samples.len() as u64;
         if count > 500_000 {
@@ -169,10 +192,11 @@ impl<'a> Source<'a> {
         Ok((rate, interval, count))
     }
 
-    pub(super) fn video(
+    pub fn video<B>(
         &self,
-        budget: &mut OutputBudget,
-        mut emit: impl FnMut(DecodedFrame, &mut OutputBudget) -> Result<()>,
+        budget: &mut B,
+        mut remaining: impl FnMut(&B) -> Option<u64>,
+        mut emit: impl FnMut(DecodedFrame, &mut B) -> Result<()>,
     ) -> Result<()> {
         let (index, track, config) = self.avc()?;
         if let (_, Some(edit)) = edits(track, "AVC")? {
@@ -191,13 +215,13 @@ impl<'a> Source<'a> {
             }
         }
         for nal in &config.sps {
-            check_sps(nal, budget.limit - budget.used)?;
+            check_sps(nal, remaining(budget))?;
         }
         let mut decoder = Decoder::with_threads(4);
         decoder.configure_avcc(&config.to_bytes())?;
         let mut count = 0;
         let mut emit_pictures = |pictures: Vec<craft_video::h264::decode::Picture>,
-                                 budget: &mut OutputBudget|
+                                 budget: &mut B|
          -> Result<()> {
             for picture in pictures {
                 emit(
@@ -240,7 +264,7 @@ impl<'a> Source<'a> {
                     .split_at_checked(len)
                     .ok_or("MP4: truncated AVC NAL")?;
                 if nal.first().is_some_and(|header| header & 31 == 7) {
-                    check_sps(nal, budget.limit - budget.used)?;
+                    check_sps(nal, remaining(budget))?;
                 }
                 rest = tail;
             }
@@ -263,23 +287,22 @@ impl<'a> Source<'a> {
         })
     }
 
-    pub(super) fn check_audio_edits(&self) -> Result<()> {
+    pub fn check_audio_edits(&self) -> Result<()> {
         let (_, track, _) = self.aac()?;
         edits(track, "AAC")?;
         Ok(())
     }
 
-    pub(super) fn audio(&self, output: &mut File, budget: &mut OutputBudget) -> Result<()> {
+    pub fn audio<B>(
+        &self,
+        state: &mut B,
+        on_plan: impl FnOnce(AacPlan, &mut B) -> Result<()>,
+        mut on_pcm: impl FnMut(&[Vec<f32>], usize, usize, &mut B) -> Result<()>,
+    ) -> Result<()> {
         let (index, track, config) = self.aac()?;
         let mut decoder = aac::Decoder::new(&config.asc)?;
         let rate = decoder.sample_rate();
         let channels = decoder.channels();
-        let spec = hound::WavSpec {
-            channels: channels.try_into()?,
-            sample_rate: rate,
-            bits_per_sample: 32,
-            sample_format: hound::SampleFormat::Float,
-        };
         let rescale = |ticks: u64, timescale: u32| -> Result<usize> {
             let scale = u128::from(timescale);
             Ok(((u128::from(ticks) * u128::from(rate) + scale / 2) / scale).try_into()?)
@@ -295,21 +318,16 @@ impl<'a> Source<'a> {
             ),
         };
         let silence = rescale(gap, self.movie.timescale)?;
-        charge_wav_header(spec, budget)?;
-        let payload = (frames as u64)
-            .checked_add(silence as u64)
-            .and_then(|n| n.checked_mul(channels as u64 * 4))
-            .filter(|bytes| *bytes <= u64::from(u32::MAX) - 128)
-            .ok_or("OUTPUT_LIMIT_EXCEEDED: float WAV size")?;
-        budget.charge(payload)?;
+        on_plan(
+            AacPlan {
+                sample_rate: rate,
+                channels,
+                silence_frames: silence,
+                audio_frames: frames,
+            },
+            state,
+        )?;
         let mut remaining = frames;
-        let mut buffered = BufWriter::new(output);
-        let mut writer = hound::WavWriter::new(&mut buffered, spec)?;
-        for _ in 0..silence {
-            for _ in 0..channels {
-                writer.write_sample(0.0f32)?;
-            }
-        }
         for i in 0..track.samples.len() {
             if remaining == 0 {
                 break;
@@ -323,64 +341,12 @@ impl<'a> Source<'a> {
             let start = skip.min(len);
             skip -= start;
             let n = (len - start).min(remaining);
-            for frame in start..start + n {
-                for plane in &pcm {
-                    writer.write_sample(plane[frame])?;
-                }
-            }
+            on_pcm(&pcm, start, n, state)?;
             remaining -= n;
         }
         if remaining != 0 {
             return Err("MP4: AAC track is shorter than its declared duration".into());
         }
-        writer.finalize()?;
-        buffered.flush()?;
         Ok(())
     }
-}
-
-pub(super) fn probe(source: &Source<'_>) -> Result<Value> {
-    let movie = &source.movie;
-    let mut tracks = Vec::new();
-    let mut frames = 0;
-    let mut packets = 0;
-    let mut keyframes = 0;
-    for track in &movie.tracks {
-        if !matches!(track.kind, TrackKind::Video | TrackKind::Audio) {
-            continue;
-        }
-        let is_video = track.kind == TrackKind::Video;
-        let samples = track.samples.len();
-        packets += samples;
-        if is_video {
-            frames += samples;
-            keyframes += track.samples.iter().filter(|sample| sample.is_sync).count();
-        }
-        let entry = track.entries.first();
-        let codec = entry.map(|entry| match entry.codec {
-            CodecConfig::Avc(_) => "V_MPEG4/ISO/AVC".into(),
-            CodecConfig::Aac(_) => "A_AAC".into(),
-            _ => String::from_utf8_lossy(&entry.format.0).into_owned(),
-        });
-        let audio = entry.and_then(|entry| entry.audio.as_ref());
-        let sample_ticks: u64 = track.samples.iter().map(|s| u64::from(s.duration)).sum();
-        let fps = (is_video && sample_ticks != 0 && track.timescale != 0)
-            .then(|| samples as f64 * f64::from(track.timescale) / sample_ticks as f64);
-        tracks.push(json!({
-            "number": track.id, "codec": codec, "width": track.width, "height": track.height,
-            "fps": fps, "sample_rate": audio.map(|a| a.sample_rate),
-            "channels": audio.map(|a| a.channels), "packets": samples
-        }));
-    }
-    let timescale = f64::from(movie.timescale);
-    let chapters: Vec<_> = movie
-        .read_chapters(source.file)?
-        .iter()
-        .map(|chapter| json!({"t": chapter.start as f64 / timescale, "title": chapter.title}))
-        .collect();
-    Ok(json!({
-        "container": "mp4", "duration": movie.duration as f64 / timescale,
-        "tracks": tracks, "chapters": chapters, "frames": frames,
-        "packets": packets, "keyframes": keyframes, "cues": 0
-    }))
 }

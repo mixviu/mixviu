@@ -1,4 +1,4 @@
-pub use media_play::hint::{HEVC, Refusal, command, ffmpeg_path, refuse, video};
+pub use media_play::hint::{HEVC, Refusal, command, ffmpeg_path, mp4_rewrite, refuse, video};
 
 #[cfg(feature = "image-png")]
 use std::path::Path;

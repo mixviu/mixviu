@@ -1,10 +1,10 @@
-use super::Result;
+use crate::Result;
 use craft_media::isobmff::boxes::BoxHeader;
 use std::{fs::File, os::unix::fs::FileExt};
 
 // Bound total sample expansion across tracks and fragments before craft-media
 // builds its sample vectors and indexes. The input cap alone does not do this.
-const MAX_SAMPLES: u64 = 1_000_000;
+pub const MAX_SAMPLES: u64 = 1_000_000;
 const MAX_TRACKS: u32 = 256;
 const MAX_BOXES: u32 = 250_000;
 const MAX_EDITS: u32 = 16;
@@ -13,8 +13,8 @@ const MAX_GROUP_DESCRIPTIONS: u32 = 256;
 const MAX_TOTAL_GROUP_DESCRIPTIONS: u32 = MAX_TRACKS * MAX_GROUP_DESCRIPTIONS;
 
 #[derive(Debug)]
-pub(in crate::decode) struct EntryLimit {
-    pub(in crate::decode) kind: &'static str,
+pub struct EntryLimit {
+    pub kind: &'static str,
     count: u32,
     cap: u32,
     total: bool,
@@ -54,7 +54,7 @@ pub(super) fn check(file: &File, len: u64) -> Result<()> {
 
 fn sample_limit(len: u64) -> u64 {
     // A 4-bit stz2 table packs two samples into each byte.
-    (2 * len).min(MAX_SAMPLES)
+    len.saturating_mul(2).min(MAX_SAMPLES)
 }
 
 struct Scan<'a> {

@@ -1,6 +1,8 @@
-//! Incremental video input and AV1/Opus decoding.
+//! Incremental video input and AV1/Opus (and optional MP4 H.264/AAC) decoding.
 mod decoder;
 pub mod hint;
+#[cfg(feature = "mp4")]
+pub mod mp4;
 pub mod player;
 mod source;
 

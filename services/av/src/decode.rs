@@ -1,8 +1,9 @@
 use crate::audio_file::{self, Samples};
+use craft_media::isobmff::{CodecConfig, TrackKind};
 use md5::{Digest, Md5};
 use media_audio::pending::Pending;
 pub use media_play::hint::VideoInputError;
-use media_play::{Container, MAX_PICTURES, VideoDecoder, hint};
+use media_play::{Container, MAX_PICTURES, VideoDecoder, hint, mp4};
 use media_webm::Demuxer;
 use serde_json::json;
 use std::{
@@ -11,7 +12,6 @@ use std::{
     io::{self, BufReader, BufWriter, Cursor, Read, Write},
     path::{Component, Path, PathBuf},
 };
-mod mp4;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const INPUT_LIMIT: u64 = 256 * 1024 * 1024;
 const DEFAULT_MAX_OUTPUT_BYTES: u64 = 64 * 1024 * 1024 * 1024;
@@ -182,14 +182,14 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
         return probe_webm(&Demuxer::new(&bytes)?);
     }
     let mut source = if is_mp4 {
-        let source = mp4_rewrite(mp4::Source::open(&file), input_path, |path| {
+        let source = hint::mp4_rewrite(mp4::Source::open(&file), input_path, |path| {
             decoded_command(path, wav.is_none())
         })?;
         if source.has_hevc() {
             return transcode(crate::hint::HEVC);
         }
         if probe {
-            return print_probe(mp4::probe(&source)?);
+            return print_probe(probe_mp4(&source)?);
         }
         Source::Mp4(source)
     } else {
@@ -206,7 +206,7 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
     if (audio_webm || audio_mp4) && (wants_video || wav.is_none()) {
         if let Source::Mp4(source) = &source {
             let default_wav = input_path.with_extension("wav");
-            mp4_rewrite(source.check_audio_edits(), input_path, |path| {
+            hint::mp4_rewrite(source.check_audio_edits(), input_path, |path| {
                 wav_command(
                     path.as_os_str(),
                     wav.as_deref().unwrap_or(default_wav.as_os_str()),
@@ -224,7 +224,7 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
         );
     }
     let edit_result = |result: Result<()>| -> Result<()> {
-        mp4_rewrite(result, input_path, |path| decoded_command(path, false))
+        hint::mp4_rewrite(result, input_path, |path| decoded_command(path, false))
     };
     let input_path = lexical_path(input_path)?;
     let paths: Vec<_> = [&y4m, &framemd5, &wav]
@@ -360,7 +360,7 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
                     Ok(())
                 })?;
             }
-            Source::Mp4(source) => edit_result(source.audio(&mut wav.file, &mut budget))?,
+            Source::Mp4(source) => edit_result(write_mp4_wav(source, &mut wav.file, &mut budget))?,
         }
     }
     let receipt = serde_json::to_string(
@@ -498,7 +498,7 @@ impl Source<'_> {
         mut emit: impl FnMut(media_av1::DecodedFrame, &mut OutputBudget) -> Result<()>,
     ) -> Result<()> {
         match self {
-            Self::Mp4(source) => source.video(budget, emit),
+            Self::Mp4(source) => source.video(budget, |budget| Some(budget.limit - budget.used), emit),
             Self::Webm(source) => {
                 let mut decoder = source.video_decoder(4)?;
                 let mut emit = |frame| emit(frame, budget);
@@ -648,43 +648,102 @@ fn wav_command(input: &OsStr, wav: &OsStr, limit: Option<u64>, json: bool) -> St
     crate::hint::command(argv)
 }
 
-pub(super) fn mp4_rewrite<T>(
-    result: Result<T>,
-    input: &Path,
-    next: impl FnOnce(&Path) -> String,
-) -> Result<T> {
-    let error = match result {
-        Ok(value) => return Ok(value),
-        Err(error) => error,
-    };
-    let source = crate::hint::ffmpeg_path(input);
-    let entry_limit = error.downcast_ref::<mp4::EntryLimit>();
-    let (rewrite, explanation) = if entry_limit.is_some_and(|limit| limit.kind == "sgpd") {
-        (
-            format!("ffmpeg -n -i {source} -sn -dn -c:v libx264 -pix_fmt yuv420p -c:a aac"),
-            "External ffmpeg re-encodes the audio and video into new MP4 sample tables. Re-encoding can change decoded samples.",
-        )
-    } else if entry_limit.is_some() || error.is::<mp4::UnsupportedEdit>() {
-        (
-            format!("ffmpeg -ignore_editlist 1 -i {source} -c copy -use_editlist 0"),
-            "External ffmpeg rebuilds the MP4 tables without edit lists, dropping any edit timing and AAC priming trim.",
-        )
-    } else if error.is::<mp4::NegativeVideoTimestamp>() {
-        (
-            format!(
-                "ffmpeg -i {source} -vf setpts=PTS-STARTPTS -c:v libx264 -pix_fmt yuv420p -c:a copy"
-            ),
-            "External ffmpeg re-encodes AVC with presentation starting at zero.",
-        )
-    } else {
-        return Err(error);
-    };
-    let mut rewritten = input.as_os_str().to_owned();
-    rewritten.push(".rewritten.mp4");
-    let rewritten = Path::new(&rewritten);
-    let output = crate::hint::ffmpeg_path(rewritten);
-    let command = format!("{rewrite} {output} && {}", next(rewritten));
-    crate::hint::refuse(format!("{error}. {explanation}"), command)
+fn write_mp4_wav(
+    source: &mp4::Source<'_>,
+    output: &mut File,
+    budget: &mut OutputBudget,
+) -> Result<()> {
+    let mut buffered = BufWriter::new(output);
+    let mut writer: Option<hound::WavWriter<&mut BufWriter<&mut File>>> = None;
+    {
+        let mut slot = Some(&mut buffered);
+        source.audio(
+            &mut (budget, &mut writer),
+            |plan, (budget, writer)| {
+                let spec = hound::WavSpec {
+                    channels: plan.channels.try_into()?,
+                    sample_rate: plan.sample_rate,
+                    bits_per_sample: 32,
+                    sample_format: hound::SampleFormat::Float,
+                };
+                charge_wav_header(spec, budget)?;
+                let payload = (plan.audio_frames as u64)
+                    .checked_add(plan.silence_frames as u64)
+                    .and_then(|n| n.checked_mul(plan.channels as u64 * 4))
+                    .filter(|bytes| *bytes <= u64::from(u32::MAX) - 128)
+                    .ok_or("OUTPUT_LIMIT_EXCEEDED: float WAV size")?;
+                budget.charge(payload)?;
+                let mut wav_writer = hound::WavWriter::new(slot.take().expect("WAV output"), spec)?;
+                for _ in 0..plan.silence_frames {
+                    for _ in 0..plan.channels {
+                        wav_writer.write_sample(0.0f32)?;
+                    }
+                }
+                **writer = Some(wav_writer);
+                Ok(())
+            },
+            |pcm, start, n, (_, writer)| {
+                let wav_writer = writer.as_mut().expect("WAV writer initialized");
+                for frame in start..start + n {
+                    for plane in pcm {
+                        wav_writer.write_sample(plane[frame])?;
+                    }
+                }
+                Ok(())
+            },
+        )?;
+        if let Some(wav_writer) = writer.take() {
+            wav_writer.finalize()?;
+        }
+    }
+    buffered.flush()?;
+    Ok(())
+}
+
+fn probe_mp4(source: &mp4::Source<'_>) -> Result<serde_json::Value> {
+    let movie = source.movie();
+    let mut tracks = Vec::new();
+    let mut frames = 0;
+    let mut packets = 0;
+    let mut keyframes = 0;
+    for track in &movie.tracks {
+        if !matches!(track.kind, TrackKind::Video | TrackKind::Audio) {
+            continue;
+        }
+        let is_video = track.kind == TrackKind::Video;
+        let samples = track.samples.len();
+        packets += samples;
+        if is_video {
+            frames += samples;
+            keyframes += track.samples.iter().filter(|sample| sample.is_sync).count();
+        }
+        let entry = track.entries.first();
+        let codec = entry.map(|entry| match entry.codec {
+            CodecConfig::Avc(_) => "V_MPEG4/ISO/AVC".into(),
+            CodecConfig::Aac(_) => "A_AAC".into(),
+            _ => String::from_utf8_lossy(&entry.format.0).into_owned(),
+        });
+        let audio = entry.and_then(|entry| entry.audio.as_ref());
+        let sample_ticks: u64 = track.samples.iter().map(|s| u64::from(s.duration)).sum();
+        let fps = (is_video && sample_ticks != 0 && track.timescale != 0)
+            .then(|| samples as f64 * f64::from(track.timescale) / sample_ticks as f64);
+        tracks.push(json!({
+            "number": track.id, "codec": codec, "width": track.width, "height": track.height,
+            "fps": fps, "sample_rate": audio.map(|a| a.sample_rate),
+            "channels": audio.map(|a| a.channels), "packets": samples
+        }));
+    }
+    let timescale = f64::from(movie.timescale);
+    let chapters: Vec<_> = movie
+        .read_chapters(source.file())?
+        .iter()
+        .map(|chapter| json!({"t": chapter.start as f64 / timescale, "title": chapter.title}))
+        .collect();
+    Ok(json!({
+        "container": "mp4", "duration": movie.duration as f64 / timescale,
+        "tracks": tracks, "chapters": chapters, "frames": frames,
+        "packets": packets, "keyframes": keyframes, "cues": 0
+    }))
 }
 
 fn receipt_line(receipt: &str) -> io::Result<()> {
@@ -985,13 +1044,11 @@ pub fn visit_video(
             return Err(VideoInputError::Hevc.into());
         }
         source.video_info()?;
-        // Frame grabs write image files, not decode output, so the decoder
-        // gets the default output budget for its per-frame size check.
-        let mut budget = OutputBudget {
-            limit: DEFAULT_MAX_OUTPUT_BYTES,
-            used: 0,
-        };
-        return source.video(&mut budget, |frame, _| emit(frame));
+        return source.video(
+            &mut (),
+            |_| Some(DEFAULT_MAX_OUTPUT_BYTES),
+            |frame, _| emit(frame),
+        );
     }
     if !prefix.starts_with(b"\x1a\x45\xdf\xa3") {
         return Err(VideoInputError::Container.into());
