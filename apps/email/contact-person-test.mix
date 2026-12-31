@@ -46,6 +46,9 @@ equal($w.rc,0)
 finish_job($j,$w.body)
 equal(map($rows,fn($row)=$row.key),[$surface_key.make("one","mail","both")])
 equal(contact_reader({chat:{form:true}}).person_addresses.initial,"a@example.com, b@example.com, c@example.com")
+$edit=contact_reader({chat:{form:true}}).person_edit
+equal([$edit.id,$edit.label,$edit.properties.style,$edit.properties.icon,$edit.properties.enabled],
+  ["person-edit","Edit","icon","pencil",true])
 equal(contact_reader_intent({id:"person-edit"}).rc,0)
 equal([$mail_form.account,$mail_form.contact],["two",$contact_cache.card_key("two","contact")])
 equal(form_submit("save").rc,0)

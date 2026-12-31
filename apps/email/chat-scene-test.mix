@@ -39,6 +39,12 @@ end
 fn check($condition,$message)
   if not $condition then raise("TEST",$message) end
 end
+fn check_icon($button,$id,$label,$icon,$enabled)
+  check(deep_eq([$button.id,$button.kind,$button.label,$button.properties.style,$button.properties.icon,$button.properties.enabled ?? true],
+    [$id,"button",$label,"icon",$icon,$enabled]),$id.." icon, label and eligibility")
+  check($button.properties.button_size=="toolbar",$id.." uses the reader toolbar size")
+  check($nodes[$id].on_intent=="chat.intent" or $nodes[$id].on_intent=="email.intent",$id.." intent route")
+end
 -- Keep the drawing paths shared even when a host lays out a control differently.
 for $path in ["surface.mix","kind-mail.mix","kind-chat.mix","chat-scene.mix","composer.mix"]
   $shared=if $path=="composer.mix" then "composer_view" elif starts_with($path,"kind-") then "view" else "message_view" end
@@ -205,6 +211,11 @@ $message={id:"mail",subject:"An email",text:"Email body",from:[{email:"person@ex
   attachments:[{partId:"part",blobId:"blob",name:"note.txt",type:"text/plain",size:7,undecodable:false}]}
 $rows=[{key:$surface_key.make("a","mail","mail"),kind:"mail",depth:0,branch:false,expanded:false,selected:false,focused:false,cells:["An email","person@example.com","Today"]}]
 verify_scene("ordinary mail",true)
+check_icon($nodes["held-stop"].definition,"held-stop","Stop","x",true)
+check_icon($nodes["held-time"].definition,"held-time","Change time","calendar-clock",true)
+$files=email_scene_model().attachment_tiles
+check($files.id=="reader-files" and $files.initial.save_all=="Save all" and $files.initial.items[0].enabled and
+  $nodes["reader-files"].on_intent=="email.intent","reader attachment action contract")
 $add=filter(email_scene_model().reader_actions,fn($a)=$a.label=="Add to contacts")[0]
 check(starts_with($add.id,"mail.add_contact."),"an unknown sender has Add to contacts")
 $inbound=$message
@@ -216,6 +227,8 @@ $message=$inbound
 $plain=message_new({})
 check($plain.rc==0 and email_scene_model().chat.has_text and not email_scene_model().chat.has_way,"mail-only New Message")
 verify_scene("mail-only New Message")
+check_icon(email_scene_model().chat.start,"chat-start","Send email","send",false)
+check_icon(email_scene_model().chat.new_email,"chat-new-email","Full editor","external-link",true)
 chat_owner_close()
 $message_drafts={}
 
@@ -229,6 +242,7 @@ $wire_data.a.person="person@example.com";$wire_data.a.person_name="Example"
 $message_before=$message;$message=nil
 check(message_new({},true).rc==0,"New Message for the person")
 $person_model=email_scene_model()
+check_icon($person_model.person_edit,"person-edit","Add to contacts","contact",false)
 check($person_model.native_table.initial.select_everything==nil and $person_model.list_titles[0]=="Example","person title and no select everything link")
 check($person_model.native_focus.id=="chat-new-text" and $person_model.chat.address.initial=="person@example.com","ready to write to this person")
 verify_scene("person and New Message")
@@ -253,6 +267,21 @@ check(byte_length($oversized.text)>65536,"the submitted text must retain the ful
 $chat_state.panes[$slot].draft="A draft"
 $chat_state.panes[$slot].pending=merge($line,{state:"failed"})
 verify_scene("chat in trouble")
+$failed=$chat_scene.model($chat_state)
+check_icon($failed.retry,"chat-retry","Retry","rotate-cw",true)
+check_icon($failed.discard,"chat-discard","Discard","trash",true)
+check_icon($failed.email,"chat-email","Write an email","mail",true)
+check_icon($failed.member_add,"chat-member-add","Add somebody","plus",true)
+check_icon($failed.newer,"chat-newer","New lines","arrow-down",true)
+check($failed.show_trouble or $failed.show_notice,"actions keep the failure explanation")
+$busy=$chat_state
+$busy.panes[$slot].mutation={kind:"retry"}
+check_icon($chat_scene.model($busy).retry,"chat-retry","Retry","rotate-cw",false)
+check_icon($chat_scene.model($busy).discard,"chat-discard","Discard","trash",false)
+$away=$chat_state
+$away.panes[$slot].available=false
+check_icon($chat_scene.model($away).retry,"chat-retry","Retry","rotate-cw",false)
+check_icon($chat_scene.model($away).discard,"chat-discard","Discard","trash",true)
 $chat_state.files_enabled=true
 $chat_state.panes[$slot].files=[{id:1,path:"/tmp/note.txt",state:"failed"}]
 verify_scene("open chat, files on")
@@ -316,6 +345,13 @@ end
 
 $chat_state=$chat.update_pane($chat_state,{kind:"new",account:"a"},0).state
 verify_scene("New Chat form")
+check_icon($chat_scene.model($chat_state).start,"chat-start","Start chat","send",false)
+check_icon($chat_scene.model($chat_state).new_email,"chat-new-email","Write an email","mail",true)
+$filled=$chat_state
+$filled.form.to="person@example.test"
+check_icon($chat_scene.model($filled).start,"chat-start","Start chat","send",true)
+$filled.form.busy=true
+check_icon($chat_scene.model($filled).new_email,"chat-new-email","Write an email","mail",false)
 $form_context=$chat_scene.model($chat_state).address.properties.context
 $forms=[
   {id:"chat-address",action:"set",value:"person@example.com"},

@@ -1640,31 +1640,27 @@ pub(crate) fn draw(
                 if value["busy"] == true {
                     ui.weak(value["loading"].as_str().unwrap_or("Loading…"));
                 }
-                egui::ScrollArea::vertical()
+                let scroll = egui::ScrollArea::vertical()
                     .id_salt((id, "sides"))
-                    .auto_shrink(false)
-                    .show(ui, |ui| {
-                        let rows = table_rows(value);
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        for row in rows {
-                            let key = text(row, "key");
-                            ui.push_id(key, |ui| {
-                                let (response, _) = paint_outline_row(
-                                    ui,
-                                    row,
-                                    selected(value, row),
-                                    OutlineRow::Sides,
-                                );
-                                geometry.insert(format!("{id}.key.{key}"), response.rect);
-                                if response.clicked() {
-                                    emit(events, id, "select", json!({"key":key}));
-                                }
-                            });
-                        }
-                        if value["busy"] != true {
-                            outline_empty(ui, value, rows.is_empty(), "No items");
-                        }
-                    });
+                    .auto_shrink(false);
+                toolkit::pane_scroll::show(ui, scroll, |ui| {
+                    let rows = table_rows(value);
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for row in rows {
+                        let key = text(row, "key");
+                        ui.push_id(key, |ui| {
+                            let (response, _) =
+                                paint_outline_row(ui, row, selected(value, row), OutlineRow::Sides);
+                            geometry.insert(format!("{id}.key.{key}"), response.rect);
+                            if response.clicked() {
+                                emit(events, id, "select", json!({"key":key}));
+                            }
+                        });
+                    }
+                    if value["busy"] != true {
+                        outline_empty(ui, value, rows.is_empty(), "No items");
+                    }
+                });
             })
             .response;
     }
@@ -2401,15 +2397,28 @@ fn paint_outline_row(
     let counted = kind == OutlineRow::Counted;
     use toolkit::collection;
     let metrics = collection::metrics(ui);
-    let (rect, response) = ui.allocate_exact_size(
-        vec2(ui.available_width(), collection::height(ui, metrics)),
-        Sense::click(),
-    );
+    let sidebar = if counted {
+        crate::settings_browser::sidebar_look(ui)
+    } else {
+        None
+    };
+    let height = collection::height(ui, metrics);
+    let metrics = if sidebar.is_some() {
+        collection::sidebar_metrics(ui)
+    } else {
+        metrics
+    };
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
     let label = row["cells"][0].as_str().unwrap_or("");
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, label)
     });
-    let mut content = rect.shrink2(vec2(metrics.pad, 0.0));
+    let mut content = if sidebar.is_some() {
+        collection::sidebar_content(rect, metrics)
+    } else {
+        rect.shrink2(vec2(metrics.pad, 0.0))
+    };
     let indent = (metrics.icon * number(row, "depth", 0.)).min(content.width());
     content.min.x += indent;
     let slot = |x| {
@@ -2418,7 +2427,6 @@ fn paint_outline_row(
             Vec2::splat(metrics.icon),
         )
     };
-    let secondary = collection::row_ink(ui, selected, true);
     let toggle = (kind != OutlineRow::Sides && row["branch"] == true).then(|| {
         let disclosure = slot(content.left()).intersect(content);
         let toggle = ui.interact(disclosure, response.id.with("expand"), Sense::click());
@@ -2430,7 +2438,17 @@ fn paint_outline_row(
         toggle.accessible_name(text(row, name))
     });
     let hovered = response.hovered() || toggle.as_ref().is_some_and(egui::Response::hovered);
-    collection::row_surface(ui, rect, selected, hovered);
+    let (ink, secondary, icon_ink) = if let Some(look) = sidebar {
+        crate::settings_browser::sidebar_row_inks(ui, rect, look, selected, hovered)
+    } else {
+        collection::row_surface(ui, rect, selected, hovered);
+        let secondary = collection::row_ink(ui, selected, true);
+        (
+            collection::row_ink(ui, selected, false),
+            secondary,
+            secondary,
+        )
+    };
     if let Some(toggle) = &toggle {
         collection::disclosure(ui, toggle.rect, row["expanded"] == true, secondary);
     }
@@ -2439,10 +2457,10 @@ fn paint_outline_row(
     }
     if let Some(glyph) = crate::icons::Icon::from_name(text(row, "icon")) {
         let icon_rect = slot(content.left()).intersect(content);
-        let ink = if row["error"] == true && counted && !selected {
+        let ink = if row["error"] == true && counted && (!selected || sidebar.is_some()) {
             ui.visuals().error_fg_color
         } else {
-            secondary
+            icon_ink
         };
         crate::icons::image_of(ui.ctx(), glyph, metrics.icon, ink).paint_at(ui, icon_rect);
         content.min.x = (content.left() + metrics.icon + metrics.gap).min(content.right());
@@ -2487,8 +2505,10 @@ fn paint_outline_row(
     }
     let ink = if row["error"] == true && !counted && !selected {
         ui.visuals().error_fg_color
+    } else if muted {
+        secondary
     } else {
-        collection::row_ink(ui, selected, muted)
+        ink
     };
     collection::label(ui, content, label, font, ink, false);
     if response.has_focus() || toggle.as_ref().is_some_and(egui::Response::has_focus) {
@@ -2548,41 +2568,39 @@ fn draw_counted_outline(
         }
     }
     ui.scope(|ui| {
-        egui::ScrollArea::vertical()
+        let scroll = egui::ScrollArea::vertical()
             .id_salt((id, "outline"))
-            .auto_shrink(false)
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                for row in rows {
-                    let key = text(row, "key");
-                    ui.push_id(key, |ui| {
-                        let (response, toggle) =
-                            paint_outline_row(ui, row, selected(value, row), OutlineRow::Counted);
-                        geometry.insert(format!("{id}.key.{key}"), response.rect);
-                        if let Some(toggle) = toggle {
-                            geometry.insert(format!("{id}.expand.{key}"), toggle.rect);
-                            if toggle.clicked() {
-                                if keyboard {
-                                    ui.memory_mut(|m| m.request_focus(focus_id));
-                                }
-                                emit(events, id, "expand", json!({"key":key}));
-                            }
-                        }
-                        if response.clicked() {
+            .auto_shrink(false);
+        toolkit::pane_scroll::show(ui, scroll, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for row in rows {
+                let key = text(row, "key");
+                ui.push_id(key, |ui| {
+                    let (response, toggle) =
+                        paint_outline_row(ui, row, selected(value, row), OutlineRow::Counted);
+                    geometry.insert(format!("{id}.key.{key}"), response.rect);
+                    if let Some(toggle) = toggle {
+                        geometry.insert(format!("{id}.expand.{key}"), toggle.rect);
+                        if toggle.clicked() {
                             if keyboard {
                                 ui.memory_mut(|m| m.request_focus(focus_id));
                             }
-                            emit(events, id, "select", json!({"key":key}));
+                            emit(events, id, "expand", json!({"key":key}));
                         }
-                        if focused(value, row)
-                            && (!keyboard || ui.memory(|m| m.has_focus(focus_id)))
-                        {
-                            toolkit::collection::row_focus(ui, response.rect);
+                    }
+                    if response.clicked() {
+                        if keyboard {
+                            ui.memory_mut(|m| m.request_focus(focus_id));
                         }
-                    });
-                }
-                outline_empty(ui, value, rows.is_empty(), "No items");
-            });
+                        emit(events, id, "select", json!({"key":key}));
+                    }
+                    if focused(value, row) && (!keyboard || ui.memory(|m| m.has_focus(focus_id))) {
+                        toolkit::collection::row_focus(ui, response.rect);
+                    }
+                });
+            }
+            outline_empty(ui, value, rows.is_empty(), "No items");
+        });
     })
     .response
 }

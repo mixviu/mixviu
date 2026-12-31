@@ -51,6 +51,25 @@ pub(crate) fn hidden_input(ctx: &Context) {
     let _ = ctx;
 }
 
+/// The straight part of the frame's side, where content can reach its edge.
+pub(crate) fn straight_side(ctx: &Context) -> egui::Rangef {
+    let rect = ctx.content_rect();
+    let corners = Corners::of(ctx);
+    let rounded = !corners.square
+        && ctx.input(|i| {
+            !i.viewport().maximized.unwrap_or(false) && !i.viewport().fullscreen.unwrap_or(false)
+        });
+    let radius = if rounded {
+        crate::chrome::Chrome::of(ctx)
+            .frame
+            .radius
+            .min(rect.height() / 2.0)
+    } else {
+        0.0
+    };
+    egui::Rangef::new(rect.top() + radius, rect.bottom() - radius)
+}
+
 // Its only caller is the shadow module, compiled with the `shadow` feature.
 #[cfg(any(test, all(target_os = "linux", feature = "shadow")))]
 pub(crate) fn radius(ctx: &Context, frame: design::frame::Frame) -> f32 {
