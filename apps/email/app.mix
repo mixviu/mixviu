@@ -325,7 +325,15 @@ on viu.job.completed
   end
   if $d.tag.owner.composer_document!=nil then composer_document_completed($d.tag.owner.composer_document,$d.rc,$d.body);publish_email();return end
   if $d.tag.owner.desktop!=nil then viu_reply("finish",$d.tag.owner.desktop,{rc:$d.rc,body:$d.body});return end
-  if $d.tag.owner.id!=nil then wire_completed($d);publish_email();return end
+  if $d.tag.owner.id!=nil then
+    wire_completed($d)
+    if not $pane_open.list and $wire_reader_removal!=nil then
+      $id=$wire_reader_removal.account
+      $open_id=(($wire_data[$id] ?? {}).message ?? {}).id
+      if $open_id!=nil and contains($wire_reader_removal.ids,$open_id) then item_forget_mail($id,$open_id) end
+    end
+    publish_email();return
+  end
   wire_pump();chat_moves_pump()
   if $busy and $d.tag.owner==$serial then
     $busy=false
