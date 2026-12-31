@@ -9,15 +9,15 @@ use std::{cell::RefCell, collections::BTreeMap};
 const LIMIT: usize = 128;
 
 #[derive(Default)]
-pub(crate) struct TableRows(RefCell<BTreeMap<usize, Rect>>);
+pub(crate) struct TableRows(RefCell<BTreeMap<usize, (Rect,bool)>>);
 
 impl TableRows {
-    pub fn cell(&self, index: usize, rect: Rect, clip: Rect) {
+    pub fn cell(&self, index: usize, rect: Rect, clip: Rect, selected:bool) {
         if rect.intersect(clip).is_positive() {
             let mut rows = self.0.borrow_mut();
             if rows.len() <= LIMIT {
-                let row = rows.entry(index).or_insert(Rect::NOTHING);
-                *row = row.union(rect);
+                let row = rows.entry(index).or_insert((Rect::NOTHING,selected));
+                row.0 = row.0.union(rect);
             }
         }
     }
@@ -187,9 +187,9 @@ impl Capture {
                 self.counted=props["style"]=="outline" && props["row_layout"]=="sides";
                 let rows = value["rows"].as_array().map(Vec::as_slice).unwrap_or_default();
                 if let Some(cells)=widgets.table_rows.take() {
-                    for (index,r) in cells.0.into_inner() {
+                    for (index,(r,selected)) in cells.0.into_inner() {
                         let row=&rows[index];
-                        self.row(row["key"].as_str().unwrap_or("row"),r,ui.clip_rect(),Some(crate::tree_table::selected(value,row)));
+                        self.row(row["key"].as_str().unwrap_or("row"),r,ui.clip_rect(),Some(selected));
                     }
                     return;
                 }
@@ -247,8 +247,10 @@ impl Capture {
         }
         let items=&mut self.parts.items;
         if kind=="menubar" && items.is_empty() {
+            let metrics=toolkit::chrome::Chrome::of(ui.ctx()).metrics;
             for (name,(r,_,_)) in self.menu.iter().zip(&paint.texts) {
-                items.push(Part::new(name,*r));
+                let size=egui::vec2(r.width()+2.0*metrics.menu_title_padding.x,metrics.menu_title_height);
+                items.push(Part::new(name,Rect::from_center_size(r.center(),size)));
             }
             for &r in &paint.icons {items.push(Part::new("icon",r));}
         }
@@ -281,7 +283,7 @@ impl Capture {
                     expanded.push(text);
                 }
             } else {
-                if p.name!="separator" && !(action_header && p.name=="header") {
+                if !matches!(p.name.as_str(),"separator"|"content"|"scrollbar") && !(action_header && p.name=="header") {
                     paint.fill(&mut p);
                 }
                 expanded.push(p);

@@ -33,13 +33,13 @@ fn parts_are_opt_in_and_use_painted_galleys() {
     let source = format!(
         "---\nscene: 1\nname: test\ncitizen: test\n---\n```mix\n{}\n```\n",
         json!({
-            "root":{"widget":"section","titles":["Inbox"],"children":["save","tools","tabs","status"]},
+            "root":{"widget":"section","titles":["Inbox"],"children":["save","entry","tabs","tools"]},
+            "entry":{"widget":"control","definition":{"id":"entry","kind":"field","label":"","initial":"Subject"}},
             "save":{"widget":"button","label":"Save"},
             "tools":{"widget":"control","definition":{"id":"tools","kind":"command-bar","label":"","properties":{"hostable":false},"initial":[
                 {"id":"reply","label":"Reply","icon":"mail","enabled":true},
                 {"id":"next","label":"Next","enabled":true}]}},
-            "tabs":{"widget":"control","definition":{"id":"tabs","kind":"tabs","label":"","initial":"all","properties":{"choices":["all","new"]}}},
-            "status":{"widget":"control","definition":{"id":"status","kind":"status-line","label":"","initial":{"left":"Ready","right":["OK"]},"properties":{}}}
+            "tabs":{"widget":"control","definition":{"id":"tabs","kind":"tabs","label":"","initial":"all","properties":{"choices":["all","new"]}}}
         })
     );
     let mut view=SceneView::new(&source).unwrap();
@@ -64,9 +64,34 @@ fn parts_are_opt_in_and_use_painted_galleys() {
     assert_eq!(tools[0]["part"],"reply");
     assert!(tools[0]["icon_rect"].is_object(),"{tools}");
     assert_eq!(query("tabs")[0]["selected"],true);
-    assert_eq!(query("status").as_array().unwrap().len(),2);
+    assert!(query("entry")[0]["text_rect"].is_object());
     draw(&mut view,&ctx,720.,500.);
     assert_eq!(plain,view.widget_rectangles(&json!({"parts":true})).unwrap());
+}
+
+#[test]
+fn status_and_gold_table_report_painted_parts() {
+    let source=scene(json!({
+        "root":{"widget":"dock","children":["status","table"],"placements":{"status":{"edge":"bottom","size":"design.status_height"},"table":{"edge":"fill"}}},
+        "status":{"widget":"control","definition":{"id":"status","kind":"status-line","label":"","initial":{"left":"Ready","right":["OK"]},"properties":{}}},
+        "table":{"widget":"control","definition":{"id":"table","kind":"tree-table","label":"",
+            "initial":{"key":"m","columns":[{"id":"name","label":"Name"}],"rows":[
+                {"key":"message","depth":0,"selected":false,"focused":false,"branch":false,"expanded":false,"cells":["Hello"]}
+            ]},"properties":{"style":"gold","pager":false}}}
+    }));
+    let mut view=SceneView::new(&source).unwrap();
+    let ctx=egui::Context::default();
+    toolkit::install(&ctx,&toolkit::Theme::embedded());
+    for _ in 0..3 {
+        view.request_widget_parts();
+        draw_capture(&mut view,&ctx,720.,500.,false);
+    }
+    let status=view.widget_rectangles(&json!({"parts":true,"ids":["status"]})).unwrap();
+    assert_eq!(status[0]["parts"].as_array().map(Vec::len),Some(2),"{status}");
+    let table=view.widget_rectangles(&json!({"parts":true,"ids":["table"]})).unwrap();
+    for part in ["header","message","label"] {
+        assert!(table[0]["parts"].as_array().unwrap().iter().any(|p|p["part"]==part),"{table}");
+    }
 }
 
 #[test]
@@ -518,6 +543,15 @@ fn populated_bus_reply_has_a_compositor_window_fence() {
     assert_eq!(body[0]["id"], "gold-header");
     assert_eq!(body[0]["window"], json!({"id":7,"generation":2}));
     assert!(body[0]["rect"]["w"].as_f64().unwrap() > 0.);
+    let (rc, band) = bus_widget_query(
+        Some((
+            0,
+            json!({"windows":[{"id":7,"generation":2,"pid":std::process::id()}]}),
+        )),
+        json!({"ids":["gold-band"],"parts":true}),
+    );
+    assert_eq!(rc,0,"{band}");
+    assert!(band[0]["parts"].as_array().is_some_and(|parts| !parts.is_empty()),"{band}");
 }
 
 #[cfg(feature = "test-support")]
@@ -583,6 +617,11 @@ fn repeated_template_instances_are_laid_out_but_omitted_from_reply() {
             .iter()
             .all(|r| r["id"] == "root" || r["id"] == "list")
     );
+    view.request_widget_parts();
+    draw_capture(&mut view,&ctx,400.,200.,false);
+    let list=view.widget_rectangles(&json!({"parts":true,"ids":["list"]})).unwrap();
+    assert_eq!(list[0]["parts"][0]["part"],"a","{list}");
+    assert_eq!(list[0]["truncated"],false);
 }
 
 #[test]

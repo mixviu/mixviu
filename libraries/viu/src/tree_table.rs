@@ -1728,11 +1728,12 @@ pub(crate) fn gold_rows(
     struct Model<'a> {
         rows: &'a [Value],
         capture: Option<&'a crate::widget_rects::TableRows>,
+        state: &'a TableState,
     }
     impl Rows for Model<'_> {
         fn custom(&self, ui: &mut Ui, row: usize, _: &str) -> bool {
             if let Some(capture) = self.capture {
-                capture.cell(row, ui.max_rect(), ui.clip_rect());
+                capture.cell(row, ui.max_rect(), ui.clip_rect(), self.state.is_selected(text(&self.rows[row], "key")));
             }
             false
         }
@@ -1837,6 +1838,7 @@ pub(crate) fn gold_rows(
     let rows = Model {
         rows: table_rows(value),
         capture,
+        state: &state,
     };
     let strings = toolkit::Strings::new(&catalogue);
     ui.scope(|ui| {

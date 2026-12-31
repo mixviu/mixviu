@@ -1377,6 +1377,10 @@ impl SceneView {
                                         }
                                     }
                                 }
+                                if shown.inner.is_some() {
+                                    let content=children(node).filter_map(|id| self.widgets.geometry.get(id).or_else(||self.geometry.get(id))).copied().filter(|r|r.is_positive()).reduce(egui::Rect::union);
+                                    if let Some(r)=content { c.add("content",r,None); }
+                                }
                             }
                             if let Some(command)=node.ports.get("on_action").and_then(Value::as_str) {
                                 for action in actions {events.push(Event{command:command.into(),body:json!({"id":action,"origin":"panel"})});}
@@ -1642,7 +1646,7 @@ impl SceneView {
                                     if let Some(c)=&mut capture {
                                         let row_key=format!("{}#{}",item["id"].as_str().unwrap_or_default(),text(node,"row"));
                                         if let Some(rect)=self.geometry.get(&row_key).or_else(||self.widgets.geometry.get(&row_key)) {
-                                            c.row(item["id"].as_str().unwrap_or("row"),*rect,ui.clip_rect(),item["selected"].as_bool());
+                                            c.row(item["id"].as_str().unwrap_or("row"),*rect,ui.clip_rect(),Some(item["selected"]==true));
                                         }
                                     }
                                 }
