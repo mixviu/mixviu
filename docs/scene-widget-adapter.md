@@ -113,7 +113,9 @@ Bus events wait for a busy app, up to 1,024 of them or 4 MiB; a larger one is
 taken when no other waits. What does not fit
 is lost, and one `on bus.overflow` says so where the loss was, with the count in
 `$event.args.dropped`. An app that follows changes reads its state again there.
-After a loss the queue takes nothing until it is half empty.
+After a loss the queue takes nothing until it is half empty. A loss in the Bus
+client, which has a small queue of its own, can be told ahead of up to 32 older
+events.
 Its own `bus.connected` and `bus.disconnected` are never lost.
 
 This adapter is isolated lab code. Existing viud, production/reference apps

@@ -607,6 +607,8 @@ end
             }
         }),
     );
+    // The bundle is Workshop's, which takes all notices as one command.
+    host.notice_command = None;
     let ctx = egui::Context::default();
     let count = asked.clone();
     ctx.set_request_repaint_callback(move |_| {

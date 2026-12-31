@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! What the Bus tells an app that wants no reply, kept until the app has time.
 //!
-//! The queue is bounded in number and in bytes. A notice that finds it full is
+//! The queue is bounded in number and in bytes, but for word of the connection
+//! and of a loss. A notice that finds it full is
 //! lost, and the app is told: one `bus.overflow` stands where the loss was, so
 //! the app first handles what came before, then knows that it has to read
 //! again, then goes on with what came after. It then takes nothing until it is
@@ -50,7 +51,7 @@ impl NoticeQueue {
     }
 
     /// Take a notice of `bytes` on the wire, or count it as lost. One that is
-    /// larger than the whole limit is taken when nothing else waits.
+    /// larger than the whole limit is taken when no other counts.
     pub(crate) fn push(&self, notice: Notice, bytes: usize) {
         let mut state = self.state();
         if state.closed && state.notices <= MAX_NOTICES / 2 && state.bytes <= MAX_BYTES / 2 {
