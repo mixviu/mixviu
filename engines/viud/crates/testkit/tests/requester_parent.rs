@@ -284,7 +284,9 @@ fn transient_parent_is_listed_and_diffed_until_its_window_row_goes() {
     assert!(changes(edges.pass(&mut lp, identity)).is_empty());
 
     // The parent can cease to have a row before the child drops the link.
-    lp.inner.comp.apply(SurfaceEvent::Dormant(parent_handle.clone()));
+    lp.inner
+        .comp
+        .apply(SurfaceEvent::Dormant(parent_handle.clone()));
     let child = lp.inner.comp.registry.id_for_handle(&child_handle).unwrap();
     assert_eq!(
         lp.inner.comp.registry.get(child).unwrap().transient_for(),
