@@ -127,8 +127,15 @@ impl Lengths {
                 && let Some(shapes) = properties.get_mut("shapes").and_then(Value::as_array_mut)
             {
                 for (i, shape) in shapes.iter_mut().enumerate() {
-                    if shape["kind"] == "circle" && let Some(v) = shape.get_mut("radius") {
-                        self.value(id, &format!("definition.properties.shapes[{i}].radius"), line, v)?;
+                    if shape["kind"] == "circle"
+                        && let Some(v) = shape.get_mut("radius")
+                    {
+                        self.value(
+                            id,
+                            &format!("definition.properties.shapes[{i}].radius"),
+                            line,
+                            v,
+                        )?;
                     }
                 }
             }
@@ -165,8 +172,15 @@ impl Lengths {
                 "cell-grid" => {
                     for (i, row) in initial.as_array_mut().into_iter().flatten().enumerate() {
                         for (j, cell) in row.as_array_mut().into_iter().flatten().enumerate() {
-                            if cell.get("collapse").is_some() && let Some(v) = cell.get_mut("max_width") {
-                                self.value(id, &format!("definition.initial[{i}][{j}].max_width"), line, v)?;
+                            if cell.get("collapse").is_some()
+                                && let Some(v) = cell.get_mut("max_width")
+                            {
+                                self.value(
+                                    id,
+                                    &format!("definition.initial[{i}][{j}].max_width"),
+                                    line,
+                                    v,
+                                )?;
                             }
                         }
                     }
@@ -204,9 +218,23 @@ impl Lengths {
                                 section.get_mut("rows").and_then(Value::as_array_mut)
                             {
                                 for (r, row) in rows.iter_mut().enumerate() {
-                                    if row["kind"] == "choice" && row["presentation"] == "colour-grid" {
-                                        for ptr in ["/chip/width", "/chip/height", "/item/padding", "/item/radius", "/item/height", "/item/outline_width", "/name/size", "/layout/gap", "/column/gap"] {
-                                            if let Some(v) = row.get_mut("grid").and_then(|g| g.pointer_mut(ptr)) {
+                                    if row["kind"] == "choice"
+                                        && row["presentation"] == "colour-grid"
+                                    {
+                                        for ptr in [
+                                            "/chip/width",
+                                            "/chip/height",
+                                            "/item/padding",
+                                            "/item/radius",
+                                            "/item/height",
+                                            "/item/outline_width",
+                                            "/name/size",
+                                            "/layout/gap",
+                                            "/column/gap",
+                                        ] {
+                                            if let Some(v) =
+                                                row.get_mut("grid").and_then(|g| g.pointer_mut(ptr))
+                                            {
                                                 self.value(id, &format!("definition.initial.sections[{s}].rows[{r}].grid{ptr}"), line, v)?;
                                             }
                                         }
@@ -368,9 +396,13 @@ impl Lengths {
                         self.value(id, &format!("{path}.{key}"), line, v)?;
                     }
                 }
-                if kind == "plot" && let Some(series) = map.get_mut("series").and_then(Value::as_array_mut) {
+                if kind == "plot"
+                    && let Some(series) = map.get_mut("series").and_then(Value::as_array_mut)
+                {
                     for (i, item) in series.iter_mut().enumerate() {
-                        if item["kind"] == "points" && let Some(v) = item.get_mut("radius") {
+                        if item["kind"] == "points"
+                            && let Some(v) = item.get_mut("radius")
+                        {
                             self.value(id, &format!("{path}.series[{i}].radius"), line, v)?;
                         }
                     }

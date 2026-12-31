@@ -734,7 +734,6 @@ pub(crate) fn paint(
                         key.variant,
                         panel,
                         icon_only,
-                        rect.height(),
                         sizes.space_snug as f32,
                     )
                     .paint(ui, rect, label, icon);

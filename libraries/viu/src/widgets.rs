@@ -1773,7 +1773,8 @@ impl Widgets {
         }
         if keep_focus
             && let Some((key, edit)) = &previous.focused_edit
-            && key == id && ctx.memory(|memory| memory.has_focus(*edit))
+            && key == id
+            && ctx.memory(|memory| memory.has_focus(*edit))
         {
             self.focus = Some(id.into());
             // Keep the direction too. The cursor is the second endpoint.

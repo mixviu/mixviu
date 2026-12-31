@@ -241,7 +241,11 @@ impl Window {
                     };
                     let keep_focus = self.applied_focus.as_ref() == Some(&model["focus"])
                         || model["focus"].is_null();
-                    if !self.view.as_mut().is_some_and(|old| view.inherit_edits(old, ctx, keep_focus)) {
+                    if !self
+                        .view
+                        .as_mut()
+                        .is_some_and(|old| view.inherit_edits(old, ctx, keep_focus))
+                    {
                         self.applied_focus = None;
                     }
                     self.view = Some(view);

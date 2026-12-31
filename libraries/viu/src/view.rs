@@ -908,7 +908,9 @@ impl SceneView {
                 && old["properties"]["context"] == new["properties"]["context"]
                 && let Some(key) = new["id"].as_str()
             {
-                restored |= self.widgets.inherit_edit(&mut previous.widgets, key, ctx, keep_focus);
+                restored |= self
+                    .widgets
+                    .inherit_edit(&mut previous.widgets, key, ctx, keep_focus);
             }
         }
         restored

@@ -53,7 +53,6 @@ impl Face {
         variant: ButtonVariant,
         panel: bool,
         icon_only: bool,
-        height: f32,
         icon_gap: f32,
     ) -> Self {
         let colour = |c: design::LinearRgba| {
@@ -67,10 +66,8 @@ impl Face {
         };
         let radius = if panel {
             cell.radius as f32
-        } else if icon_only {
-            style.control_radius as f32
         } else {
-            height / 2.0
+            style.control_radius as f32
         };
         let border = if panel || (variant == ButtonVariant::Default && !icon_only) {
             let line = if panel {
@@ -302,7 +299,6 @@ impl Widget for SceneButton<'_> {
                 self.variant,
                 self.panel,
                 self.icon_only(),
-                rect.height(),
                 self.gap(ui.ctx(), &style.sizes),
             )
             .paint(ui, rect, label, self.icon(&style.sizes));
@@ -714,11 +710,7 @@ impl Widget for PushButton {
             }
         };
         Face {
-            radius: if self.icon_only() && !self.hide_label {
-                style.control_radius as f32
-            } else {
-                size.y / 2.0
-            },
+            radius: style.control_radius as f32,
             fill,
             border,
             focus: if response.has_focus() {

@@ -125,9 +125,7 @@ pub fn show<T: AsRef<str>>(
         } else {
             ui.ctx()
                 .read_response(button)
-                .map_or(ui.visuals().widgets.inactive, |r| {
-                    *ui.style().interact(&r)
-                })
+                .map_or(ui.visuals().widgets.inactive, |r| *ui.style().interact(&r))
         };
         let icon = egui::Atom::paint(
             egui::Vec2::splat(ui.spacing().icon_width),

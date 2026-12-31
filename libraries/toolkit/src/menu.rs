@@ -3415,19 +3415,19 @@ mod tests {
     }
 
     #[test]
-    fn command_menu_corners_are_independent_of_other_surfaces() {
+    fn menus_and_popups_share_control_corners() {
         let ctx = Context::default();
         crate::install(&ctx, &crate::Theme::embedded());
         ctx.run_ui(Default::default(), |ui| {
             let chrome = Chrome::of(ui.ctx());
             let point = egui::CornerRadius::same;
-            assert_eq!(frame(ui).corner_radius, point(4));
+            assert_eq!(frame(ui).corner_radius, point(5));
             assert_eq!(frame(ui).corner_radius, point(chrome.style.control_radius));
             assert_eq!(chrome.metrics.menu_highlight_radius, 0);
             assert_ne!(chrome.metrics.radius, chrome.style.control_radius);
             assert_eq!(
                 Frame::popup(ui.style()).corner_radius,
-                point(chrome.metrics.radius)
+                point(chrome.style.control_radius)
             );
             assert_eq!(
                 Frame::window(ui.style()).corner_radius,

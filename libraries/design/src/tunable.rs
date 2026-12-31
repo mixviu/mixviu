@@ -38,6 +38,7 @@ fn size_limits(name: &str, min: f64, max: f64) -> (f64, f64) {
         "tooltip_shadow_margin" | "pane_inset" => (0., 32.),
         "settings_page_width" | "settings_condensed_width" => (320., 1600.),
         "settings_sidebar_width" | "settings_drawer_width" => (160., 640.),
+        "settings_append_button_slot" => (32., 320.),
         "settings_swatch_size" => (16., 96.),
         "settings_card_row_height" | "settings_item_height" => (20., 80.),
         "settings_label_room" | "button_push_padding" => (8., 80.),

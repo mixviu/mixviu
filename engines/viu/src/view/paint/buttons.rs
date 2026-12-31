@@ -190,7 +190,7 @@ fn shell_button_labels_fit() {
             let size = if port_text(node, "button_style") == "panel" {
                 scene.text_styles().ui.size
             } else {
-                12.5 * scale
+                scene.theme().style().text_label as f32 * scale
             };
             assert_eq!(
                 text.galley.job.sections[0].format.font_id.size, size,

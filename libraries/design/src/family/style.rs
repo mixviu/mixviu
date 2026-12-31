@@ -414,11 +414,17 @@ macro_rules! style {
                 -> Result<Self, Vec<DesignDiagnostic>>
             {
                 let mut tokens = self.values();
-                tokens.extend(values.clone());
+                let mut overrides = values.clone();
+                crate::size_names::migrate(&mut overrides, "", |old, new, value, chosen| {
+                    if value != chosen {
+                        eprintln!("ignoring conflicting {old}, keeping {new}");
+                    }
+                });
+                tokens.extend(overrides);
                 let mut reader = Reader { tokens: &tokens, path: "style".into(), errors: Vec::new() };
                 let value = read(&mut reader);
                 validate_constraints(&value, "style", &mut reader.errors);
-                for name in values.keys().filter(|name| !TOKENS.contains(&name.as_str())) {
+                for name in tokens.keys().filter(|name| !TOKENS.contains(&name.as_str())) {
                     reader.errors.push(DesignDiagnostic::error("unknown-style-token", format!("style.{name}"), "unknown style token"));
                 }
                 if reader.errors.is_empty() { Ok(value) } else { Err(reader.errors) }

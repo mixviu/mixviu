@@ -700,7 +700,7 @@ pub(crate) fn visuals(theme: &Theme, chrome: &Chrome) -> Visuals {
     v.selection.bg_fill = p.selection(style);
     v.selection.stroke = Stroke::new(style.hairline_width as f32, p.accent_text);
 
-    let radius = CornerRadius::same(m.radius_sm);
+    let radius = CornerRadius::same(style.control_radius);
     let stroke = |role| Stroke::new(style.hairline_width as f32, p.widget_stroke(style, role));
     let w = &mut v.widgets;
     let states = [
@@ -731,7 +731,7 @@ pub(crate) fn visuals(theme: &Theme, chrome: &Chrome) -> Visuals {
         }
     }
     v.window_corner_radius = CornerRadius::same(m.radius_lg);
-    v.menu_corner_radius = CornerRadius::same(m.radius);
+    v.menu_corner_radius = CornerRadius::same(style.control_radius);
     // §2.5. A transparent shadow role (Classic) draws nothing.
     v.window_shadow = Shadow {
         offset: [

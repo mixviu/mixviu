@@ -990,7 +990,9 @@ impl<'a> Builder<'a> {
         let template = port_text(node, "row").to_owned();
         let row_height = number(node, "row_height");
         let fixed_height = row_height.unwrap_or_else(|| {
-            toolkit::chrome::Chrome::of(self.measure.0).style.control_small as f32
+            toolkit::chrome::Chrome::of(self.measure.0)
+                .style
+                .control_small as f32
         });
         let gap = number(node, "gap").unwrap_or(0.0);
         let mut cells = Vec::with_capacity(items.len());

@@ -17,6 +17,8 @@ fn widget_sizes_at_each_density() {
             }
             let push = ui.add(toolkit::button::PushButton::primary("Save"));
             assert_eq!(push.rect.height(), control);
+            let icon = ui.add(toolkit::button::IconButton::new(toolkit::Icon::Check));
+            assert_eq!(icon.rect.height(), control);
         })
         .drop_without_applying_deltas();
         let style = theme.style();
