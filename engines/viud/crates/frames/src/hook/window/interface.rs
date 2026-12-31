@@ -458,13 +458,18 @@ fn _initial_mapped(state: &mut Loop, window: Window) {
             if let Some(surface) = window.toplevel().and_then(|top| top.parent()) {
                 let parent = space.elements().find(|w| find::is_surface(w, &surface))?;
                 let bounds = space.element_geometry(parent)?;
-                return Some(
-                    bounds.loc
-                        + Point::from((
-                            (bounds.size.w - geometry.size.w) / 2,
-                            (bounds.size.h - geometry.size.h) / 2,
-                        )),
-                );
+                let at = bounds.loc
+                    + Point::from((
+                        (bounds.size.w - geometry.size.w) / 2,
+                        (bounds.size.h - geometry.size.h) / 2,
+                    ));
+                return Some(world::comp::usable::inside_parent_output(
+                    &state.inner.comp,
+                    space,
+                    parent,
+                    at,
+                    geometry.size,
+                ));
             }
             let (parent, offset) =
                 protocols::window::child::parent_offset(space.elements(), &window, fallback)?;

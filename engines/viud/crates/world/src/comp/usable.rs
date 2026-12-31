@@ -83,6 +83,27 @@ pub fn inside_usable(
     inside_area(area, at, size)
 }
 
+/// Clamp a Wayland transient to the usable area of its parent's output.
+pub fn inside_parent_output(
+    comp: &super::CompState,
+    space: &smithay::desktop::Space<Window>,
+    parent: &Window,
+    at: Point<i32, Logical>,
+    size: Size<i32, Logical>,
+) -> Point<i32, Logical> {
+    let Some((_, area)) = space
+        .element_bbox(parent)
+        .and_then(|bounds| super::geometry::usable_around(comp, space, bounds))
+    else {
+        return at;
+    };
+    if size.w > area.size.w || size.h > area.size.h {
+        return area.loc;
+    }
+    Point::<f64, Logical>::from(inside_area(area, (f64::from(at.x), f64::from(at.y)), size))
+        .to_i32_round()
+}
+
 pub(super) fn inside_area(
     area: Rectangle<i32, Logical>,
     at: (f64, f64),

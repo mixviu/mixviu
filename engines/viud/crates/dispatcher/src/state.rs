@@ -2610,6 +2610,7 @@ mod handler_impls {
             self.schedule_redraw(RedrawReason::Map);
         }
         fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
+            XdgForeignState::revoke_toplevel(self, surface.wl_surface());
             self.push_surface_event(crate::wire::trait_::surface_event::SurfaceEvent::Dormant(
                 crate::wire::trait_::surface_event::SurfaceHandle::wl(surface.wl_surface()),
             ));
