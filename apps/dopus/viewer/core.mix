@@ -16,8 +16,27 @@ fn extension($path)
   $name=re_replace(basename($path),"^\\.+","")
   return if contains($name,".") then lower(split($name,".")[-1]) else "" end
 end
+$IMAGE_EXTS=["png","jpg","jpeg","webp","gif","svg","avif"]
+-- Video extensions Viewer opens. Adding MP4 later is adding "mp4" here.
+$VIDEO_EXTS=["webm"]
+$HEVC_EXTS=["hevc","h265","265"]
+$REFUSED_VIDEO_EXTS=["mp4","m4v","mkv","mov","avi","flv","wmv","ts","mts","m2ts","ogv","mpg","mpeg","3gp","3g2"]
+fn is_image($path)
+  return contains($IMAGE_EXTS,extension($path))
+end
+fn is_video($path)
+  return contains($VIDEO_EXTS,extension($path))
+end
+fn is_refused_video($path)
+  $ext=extension($path)
+  return not is_video($path) and (contains($HEVC_EXTS,$ext) or contains($REFUSED_VIDEO_EXTS,$ext))
+end
 fn supported($path)
-  return contains(["png","jpg","jpeg","webp","gif","svg","avif"],extension($path))
+  return is_image($path) or is_video($path)
+end
+-- Shell-quoted path for ffmpeg; a leading dash would be read as a flag.
+fn ffmpeg_path($path)
+  return shell_quote(if starts_with($path,"-") then "./"..$path else $path end)
 end
 -- Where a conversion lands: the first of stem.png, stem-converted.png,
 -- stem-converted-2.png … that $exists(path) says is free (never overwrite).
@@ -31,16 +50,45 @@ fn png_target($path,$exists)
   end
   return $out
 end
+-- Where a video conversion lands: IN.av1.webm (matching media-play hint.rs),
+-- falling back to stem-converted.av1.webm if taken (never overwrite).
+fn webm_target($path,$exists)
+  $out=$path..".av1.webm"
+  if not $exists($out) then return $out end
+  $stem=re_replace($path,"\\.[^./]*$","")
+  $n=1
+  while $n<100
+    $candidate=$stem.."-converted"..(if $n==1 then "" else "-"..to_string($n) end)..".av1.webm"
+    if not $exists($candidate) then return $candidate end
+    $n=$n+1
+  end
+  return $out
+end
+fn video_convert_command($path,$exists)
+  $out=webm_target($path,$exists)
+  return "ffmpeg -i "..ffmpeg_path($path).." -c:v libaom-av1 -c:a libopus "..ffmpeg_path($out).." && viewer "..shell_quote($out)
+end
 -- A helpful refusal for a file the viewer cannot decode: what, why, and the
 -- exact command (real file names, external tool named) that makes it viewable.
 -- nil for a format the viewer handles, so its own decode error stands.
 fn refusal($path,$exists)
   if supported($path) then return nil end
   $ext=extension($path)
-  $formats="the viewer opens PNG, JPEG, WebP, GIF, SVG and AVIF"
+  $formats="the viewer opens PNG, JPEG, WebP, GIF, SVG, AVIF and WebM"
   if $ext=="" then
     $command="file "..shell_quote($path)
     return {message:"This file has no extension, and "..$formats..". Check what it is with `"..$command.."` (file(1), not part of MixViu), then rename or convert it.",hint:{command:$command,reason:"no file extension; "..$formats}}
+  end
+  if contains($HEVC_EXTS,$ext) then
+    $reason="HEVC (H.265) is patent-encumbered and av does not decode it"
+    $command=video_convert_command($path,$exists)
+    return {message:$reason..". Convert it with `"..$command.."` (ffmpeg, not part of MixViu).",hint:{command:$command,reason:$reason}}
+  end
+  if contains($REFUSED_VIDEO_EXTS,$ext) then
+    $what=upper($ext)
+    $reason=if $ext=="mp4" then "MP4 support is not built in; "..$formats else "unsupported video container; "..$formats end
+    $command=video_convert_command($path,$exists)
+    return {message:$what.." is not supported here: "..$reason..". Convert it with `"..$command.."` (ffmpeg, not part of MixViu).",hint:{command:$command,reason:$reason}}
   end
   $out=png_target($path,$exists)
   if contains(["heic","heif","hif"],$ext) then
