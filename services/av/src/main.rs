@@ -45,7 +45,7 @@ const USAGE: &str = concat!(
        av gif VIDEO OUT.gif [--from TIME --to TIME] [--fps 12] [--width 480] [--loop N]
        av slideshow DIR|FILES... OUT.webm|OUT.mp4 [--each 3s] [--size WxH]
        av redact IN OUT.png|OUT.jpg|OUT.avif|OUT.webp --regions FILE.json [--factor N]
-       av probe IMAGE [--json]
+       av probe IMAGE|TAKE.vfl [--json]
        av help | av --help
        av --version
 

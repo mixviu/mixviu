@@ -19,7 +19,7 @@ enum AudioPackets {
 type Directories = Vec<Input>;
 #[derive(Clone, Debug)]
 enum Input {
-    Vfl(Arc<Directory>),
+    Vfl(Arc<Directory>, bool),
     Still(Arc<Still>),
     Frames(Arc<FrameSeq>),
     Solid([u8; 3]),
@@ -306,6 +306,7 @@ fn is_svg(path: &Path) -> bool {
 const SOURCE_LIMIT: usize = 256;
 use std::collections::{HashMap, HashSet};
 struct VflSource {
+    complete: bool,
     directory: Arc<Directory>,
     count: u64,
     width: u64,
@@ -324,8 +325,9 @@ struct SourceCatalog {
     scans: usize,
 }
 impl SourceCatalog {
-    fn get(&mut self, base: &Path, relative: &Path) -> Result<Arc<VflSource>> {
+    fn get(&mut self, base: &Path, relative: &Path, interrupted: bool) -> Result<Arc<VflSource>> {
         if let Some(source) = self.paths.get(relative) {
+            require_vfl_completion(source.complete, interrupted)?;
             return Ok(source.clone());
         }
         let directory = Arc::new(
@@ -341,20 +343,23 @@ impl SourceCatalog {
             return refuse("segment_path_escape");
         }
         let source = if let Some(source) = self.resolved.get(&resolved) {
+            require_vfl_completion(source.complete, interrupted)?;
             source.clone()
         } else {
             let mut r = Reader::from_directory(directory.clone())?;
-            if r.fps() != 30 || !r.complete() {
+            if r.fps() != 30 {
                 return refuse("segment_complete_30fps_required");
             }
+            require_vfl_completion(r.complete(), interrupted)?;
             #[cfg(test)]
             {
                 self.scans += 1;
             }
             let source = Arc::new(VflSource {
-                count: r.frame_count()?,
+                count: usable_vfl_frames(&mut r)?,
                 width: u64::from(r.width()),
                 height: u64::from(r.height()),
+                complete: r.complete(),
                 directory,
             });
             self.resolved.insert(resolved, source.clone());
@@ -362,6 +367,37 @@ impl SourceCatalog {
         };
         self.paths.insert(relative.to_path_buf(), source.clone());
         Ok(source)
+    }
+}
+
+fn require_vfl_completion(complete: bool, interrupted: bool) -> Result<()> {
+    if !complete && !interrupted {
+        return crate::hint::refuse(
+            "segment_complete_30fps_required",
+            "Set \"interrupted\": true on the VFL segment to use an interrupted 30 fps take.".into(),
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn usable_vfl_frames(take: &mut Reader) -> Result<u64> {
+    let frames = take.frame_count()?;
+    if frames == 0 {
+        return Err("The VFL take has no usable frames".into());
+    }
+    Ok(frames)
+}
+
+fn report_interrupted(receipt: &mut serde_json::Value, timeline: &Timeline, inputs: &[Input]) {
+    let paths: std::collections::BTreeSet<_> = timeline
+        .video
+        .segments
+        .iter()
+        .zip(inputs)
+        .filter_map(|(segment, input)| matches!(input, Input::Vfl(_, true)).then_some(&segment.path))
+        .collect();
+    if !paths.is_empty() {
+        receipt["interrupted_sources"] = serde_json::json!(paths);
     }
 }
 fn source_paths(segments: &[Segment]) -> Result<Vec<PathBuf>> {
@@ -635,6 +671,7 @@ struct Segment {
     still: bool,
     fonts: Vec<PathBuf>,
     frames: bool,
+    interrupted: bool,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -647,6 +684,7 @@ struct SegmentSpec {
     from_slot: Option<u64>,
     to_slot: Option<u64>,
     duration_s: Option<f64>,
+    interrupted: Option<bool>,
     at_s: f64,
 }
 impl TryFrom<SegmentSpec> for Segment {
@@ -675,12 +713,16 @@ impl TryFrom<SegmentSpec> for Segment {
                 return Err("render: segment_kind_fields".into());
             }
             out.path = path;
+            out.interrupted = s.interrupted.unwrap_or(false);
             out.from_slot = s.from_slot.ok_or("render: segment_from_slot")?;
             out.to_slot = s.to_slot.ok_or("render: segment_to_slot")?;
         } else {
             // A frame sequence may start part way in; it never takes to_slot
             // (duration_s sets the length, and slots past its last frame hold it).
-            if s.to_slot.is_some() || (s.from_slot.is_some() && s.frames.is_none()) {
+            if s.to_slot.is_some()
+                || s.interrupted.is_some()
+                || (s.from_slot.is_some() && s.frames.is_none())
+            {
                 return Err("render: segment_kind_fields".into());
             }
             let duration = s.duration_s.ok_or("render: segment_duration_s")?;
@@ -885,12 +927,12 @@ impl Timeline {
                     source
                 }
             } else {
-                let source = catalog.get(base, &relative)?;
+                let source = catalog.get(base, &relative, s.interrupted)?;
                 if s.from_slot >= source.count || s.to_slot > source.count {
                     return refuse("segment_trim_outside_vfl");
                 }
                 (
-                    Input::Vfl(source.directory.clone()),
+                    Input::Vfl(source.directory.clone(), !source.complete),
                     source.width,
                     source.height,
                 )
@@ -1047,7 +1089,7 @@ fn pad_frame(b: Bgra, width: usize, height: usize) -> Result<Bgra> {
 impl Source {
     fn new(input: Input, width: usize, height: usize, stats: &mut ScaleStats) -> Result<Self> {
         let (reader, current) = match input {
-            Input::Vfl(directory) => (Some(Reader::from_directory(directory)?), None),
+            Input::Vfl(directory, _) => (Some(Reader::from_directory(directory)?), None),
             Input::Frames(seq) => {
                 return Ok(Self {
                     reader: None,
@@ -1991,6 +2033,7 @@ fn run_inner(
         receipt["audio"]["codec"] = serde_json::json!("aac");
         receipt["encode"] = options.receipt(true);
     }
+    report_interrupted(&mut receipt, &t, &directories);
     let receipt = serde_json::to_string(&receipt)?;
     pending.publish()?;
     pending.commit();
@@ -2051,6 +2094,7 @@ fn silent(
         receipt["video_codec"] = serde_json::json!("h264");
         receipt["encode"] = options.receipt(true);
     }
+    report_interrupted(&mut receipt, t, directories);
     let receipt = serde_json::to_string(&receipt)?;
     pending.publish()?;
     pending.commit();
@@ -2090,8 +2134,9 @@ pub fn run_video_only(path: &Path, out: &Path, mp4: bool) -> Result<u8> {
         Format::Mp4(_) => mp4::mux(file, &mut reader, &t, video, None)?,
         Format::Webm => mux_webm(file, &mut reader, &t, video, None, &[], 0)?,
     };
-    let receipt = serde_json::json!({"published":true, "frames_out":frame(t.duration_s),
+    let mut receipt = serde_json::json!({"published":true, "frames_out":frame(t.duration_s),
         "keyframes":keyframes, "bytes":pending.file.metadata()?.len()});
+    report_interrupted(&mut receipt, &t, &directories);
     pending.publish()?;
     pending.commit();
     deliver_receipt(&serde_json::to_string(&receipt)?, 0)
@@ -2804,13 +2849,13 @@ mod tests {
         assert_eq!(catalog.opens, 1);
         assert_eq!(catalog.scans, 1);
         assert_eq!(directories.len(), 10000);
-        let Input::Vfl(first) = &directories[0] else {
+        let Input::Vfl(first, false) = &directories[0] else {
             panic!("VFL expected")
         };
         assert!(
             directories
                 .iter()
-                .all(|d| matches!(d, Input::Vfl(d) if Arc::ptr_eq(d, first)))
+                .all(|d| matches!(d, Input::Vfl(d, false) if Arc::ptr_eq(d, first)))
         );
         // A new alias still needs a confined open, but shares the retained
         // descriptor and scan after descriptor resolution.
