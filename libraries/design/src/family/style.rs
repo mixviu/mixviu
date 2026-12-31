@@ -659,6 +659,27 @@ style! {
     small_size: f64 = LENGTH,
     space_lg: f64 = LENGTH,
     space_md: f64 = LENGTH,
+    space_snug: f64 = LENGTH,
+    space_roomy: f64 = LENGTH,
+    // Authored scene sizes. The renderer scales text as it does a literal.
+    text_caption: f64 = LENGTH,
+    text_small: f64 = LENGTH,
+    text_label: f64 = LENGTH,
+    text_title: f64 = LENGTH,
+    text_heading: f64 = LENGTH,
+    text_display: f64 = LENGTH,
+    icon_small: f64 = LENGTH,
+    icon_medium: f64 = LENGTH,
+    icon_large: f64 = LENGTH,
+    row: f64 = LENGTH,
+    row_tall: f64 = LENGTH,
+    row_double: f64 = LENGTH,
+    control: f64 = LENGTH,
+    control_small: f64 = LENGTH,
+    pane_header: f64 = LENGTH,
+    pane_footer: f64 = LENGTH,
+    pane_inset: f64 = LENGTH,
+    section_gap: f64 = LENGTH,
     space_sm: f64 = LENGTH,
     space_xl: f64 = LENGTH,
     space_xs: f64 = LENGTH,
@@ -961,8 +982,13 @@ fn filled_tokens(
     };
     let scheme = default_scheme(family, name);
     for token in TOKENS.iter().filter(|token| !REQUIRED.contains(token)) {
+        // Older styles inherit new shared sizes from the house form. Keep
+        // frozen compatibility defaults ahead of it for historical tokens.
         if !filled.contains_key(*token)
-            && let Some((value, _)) = table.token(token, name, base, scheme)
+            && let Some(value) = table
+                .token(token, name, base, scheme)
+                .map(|(value, _)| value)
+                .or_else(|| crate::form::Form::Mixviu.tokens().get(*token))
         {
             filled.insert((*token).into(), value.clone());
         }

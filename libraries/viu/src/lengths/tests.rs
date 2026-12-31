@@ -2,6 +2,49 @@
 use super::*;
 
 #[test]
+fn shared_scene_lengths_follow_density_only_for_layout() {
+    use design::geometry::{Density, Geometry, apply};
+    let style = toolkit::Theme::embedded().raw_style();
+    for (density, factor) in Density::ALL.into_iter().zip([0.85, 1.0, 1.2]) {
+        let lengths = Lengths::new(&apply(
+            style,
+            &Geometry {
+                density,
+                ..Default::default()
+            },
+        ));
+        for (name, base) in [
+            ("space_snug", 6.0),
+            ("space_roomy", 12.0),
+            ("row", 28.0),
+            ("row_tall", 36.0),
+            ("row_double", 44.0),
+            ("control", 28.0),
+            ("control_small", 24.0),
+            ("pane_header", 40.0),
+            ("pane_footer", 30.0),
+            ("pane_inset", 8.0),
+            ("section_gap", 16.0),
+        ] {
+            assert_eq!(lengths.0[name], base * factor, "{name} {density:?}");
+        }
+        for (name, size) in [
+            ("text_caption", 11.0),
+            ("text_small", 12.0),
+            ("text_label", 13.0),
+            ("text_title", 14.0),
+            ("text_heading", 18.0),
+            ("text_display", 24.0),
+            ("icon_small", 16.0),
+            ("icon_medium", 24.0),
+            ("icon_large", 32.0),
+        ] {
+            assert_eq!(lengths.0[name], size, "{name} {density:?}");
+        }
+    }
+}
+
+#[test]
 fn every_scalar_length_port_accepts_and_resolves_a_token() {
     let lengths = defaults();
     let mut checked = 0;
@@ -113,6 +156,27 @@ fn shipped_scene_length_ports_keep_their_previous_values() {
             Some("design.space_lg") => json!(style.space_lg),
             Some("design.space_md") => json!(style.space_md),
             Some("design.space_sm") => json!(style.space_sm),
+            Some("design.space_xs") => json!(2.0),
+            Some("design.space_snug") => json!(6.0),
+            Some("design.space_roomy") => json!(12.0),
+            Some("design.text_caption") => json!(11.0),
+            Some("design.text_small") => json!(12.0),
+            Some("design.text_label") => json!(13.0),
+            Some("design.text_title") => json!(14.0),
+            Some("design.text_heading") => json!(18.0),
+            Some("design.text_display") => json!(24.0),
+            Some("design.icon_small") => json!(16.0),
+            Some("design.icon_medium") => json!(24.0),
+            Some("design.icon_large") => json!(32.0),
+            Some("design.row") => json!(28.0),
+            Some("design.row_tall") => json!(36.0),
+            Some("design.row_double") => json!(44.0),
+            Some("design.control_small") => json!(24.0),
+            Some("design.control") => json!(28.0),
+            Some("design.radius_xs") => json!(4.0),
+            Some("design.radius_m") => json!(16.0),
+            Some("design.radius_l") => json!(32.0),
+            Some("design.radius_xl") => json!(160.0),
             Some("design.radius_s") => json!(f64::from(style.radius_s)),
             Some("design.radius_sm") => json!(f64::from(style.radius_sm)),
             Some("design.radius_pill") => json!(f64::from(style.radius_pill)),
