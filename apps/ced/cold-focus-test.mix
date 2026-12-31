@@ -112,6 +112,7 @@ try
     $s.queue=slice($s.queue,4)
     $s=$held.operation($s,if $ask=="new" then "new" else "open" end,if $ask=="new" then {} elif $ask=="open" then {path:$named} else {path:$jobs[8].payload.args.path} end)
     $asked=$s.last_open
+    $s=$held.front_first($s)
     if $s.queue[0].payload.document!=$asked then raise("FOCUS",$ask.." must open before the tabs that still wait") end
     if len($s.queue)!=len($jobs)-4+if $ask=="open a waiting file" then 0 else 1 end then raise("FOCUS",$ask.." must keep every restored tab") end
     $there=false
@@ -125,6 +126,23 @@ try
     end
     if len($s.tabs)!=len($jobs)+if $ask=="open a waiting file" then 0 else 1 end or $held.current($s).document!=$asked then raise("FOCUS",$ask.." must be in front after restore") end
   end
+  -- Nobody asks for anything: the saved tab opens first and stays in front, and
+  -- its later jobs go before those of the other tabs, in their own order.
+  $s=$held.front_first($session.restore_session(empty_state(),{value:$saved}))
+  $front=$s.queue[0].payload.document
+  if $s.queue[0].payload.args.path!=$saved.tabs[$saved.active].path then raise("FOCUS","The tab that was in front must open first") end
+  $jobs=$s.queue
+  $s=$held.opened_tab($s,{document:$front,path:$jobs[0].payload.args.path})
+  for $job in slice($jobs,1)
+    $key=$job.payload.document
+    $s=$held.opened_tab($s,{document:$key,path:$job.payload.args.path})
+    if $held.current($s).document!=$front then raise("FOCUS","The saved tab must stay in front while the others come back") end
+  end
+  $s.queue=[]
+  for $job in [["caret","2"],["io",$front],["classify","2"],["classify",$front]] $s=$held.queue_job($s,$job[0],{document:$job[1]}) end
+  if not deep_eq(map($held.front_first($s).queue,fn($j)=[$j.kind,$j.payload.document]),[["io",$front],["classify",$front],["caret","2"],["classify","2"]]) then raise("FOCUS","The jobs of the front tab go first and keep their order") end
+  $s.restore={}
+  if $held.current($held.finish_restore($s)).document!=$front then raise("FOCUS","The saved tab must be in front after restore") end
 finally
   run_argv_must(["rm","-r","--",$dir])
 end

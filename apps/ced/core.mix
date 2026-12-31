@@ -32,11 +32,13 @@ fn remember_launch_focus($s)
   if not $s.session_loaded or len(keys($s.restore))>0 then $s.launch_focus=$s.last_open end
   return $s
 end
--- It opens before them too: until it is there, typed text goes to another tab.
-fn ahead_of_restore($s)
-  if len(keys($s.restore))==0 then return $s end
-  $asked=fn($j)=$j.kind=="open" and $j.payload.document==$s.last_open
-  $s.queue=concat(filter($s.queue,$asked),filter($s.queue,fn($j)=not $asked($j)))
+-- The document in front, or the one that will be, goes first. It takes no keys
+-- until its own jobs are done, and at the start every tab has several. The jobs
+-- of one document keep their order.
+fn front_first($s)
+  $front=$s.launch_focus ?? $s.tabs[$s.active]?.document
+  if $front==nil or len($s.queue)<2 then return $s end
+  $s.queue=concat(filter($s.queue,fn($j)=$j.payload.document==$front),filter($s.queue,fn($j)=$j.payload.document!=$front))
   return $s
 end
 fn select_tab($s,$index)
@@ -270,6 +272,7 @@ fn pump($s)
       if $s.outcomes[$id].ok and any($s.tabs,fn($t)=$t.document==$key) then $tab=viu_document("state",$key,{});$s=queue_job($s,"close",{document:$key,buffer:$tab.buffer,force:false}) end
     end
   end
+  $s=front_first($s)
   while len($s.queue)>0 and len(keys($s.running))<4
     $job=$s.queue[0];$s.queue=slice($s.queue,1)
     if $job.kind=="session-save" and any(values($s.running),fn($j)=$j.kind=="session-save") then $s.queue=concat([$job],$s.queue);break end
@@ -300,11 +303,11 @@ fn operation($s,$op,$a)
       if $op=="open" and $s.tabs[$i].path==$a.path then $s.active=$i;$s.last_open=$s.tabs[$i].document;return locate_open(remember_launch_focus($s),$s.last_open,$position) end
     end
     for $job in concat($s.queue,values($s.running))
-      if $op=="open" and $job.kind=="open" and $job.payload.args.path==$a.path then $s.last_open=$job.payload.document;if $position!=nil then $s.locations[$s.last_open]=$position end;return remember_launch_focus(ahead_of_restore($s)) end
+      if $op=="open" and $job.kind=="open" and $job.payload.args.path==$a.path then $s.last_open=$job.payload.document;if $position!=nil then $s.locations[$s.last_open]=$position end;return remember_launch_focus($s) end
     end
     $s.next_tab=$s.next_tab+1;$s.last_open=to_string($s.next_tab)
     if $position!=nil then $s.locations[$s.last_open]=$position end
-    return pump(ahead_of_restore(queue_job(remember_launch_focus($s),"open",{document:to_string($s.next_tab),args:if $op=="new" then {text:$a.text ?? "",language:$a.language ?? "text"} else {path:$a.path,create:$a.create ?? false} end})))
+    return pump(queue_job(remember_launch_focus($s),"open",{document:to_string($s.next_tab),args:if $op=="new" then {text:$a.text ?? "",language:$a.language ?? "text"} else {path:$a.path,create:$a.create ?? false} end}))
   end
   $t=current($s)
   if $op=="apply" then return pump($s) end
