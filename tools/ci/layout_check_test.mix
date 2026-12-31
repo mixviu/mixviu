@@ -1,0 +1,71 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Hand-built Bus replies. No display or running app required.
+$rules=require("layout_rules.mix")
+$window={id:7,generation:2}
+$sizes={sizes:{panel_header:24,icon_button:24,field_height:24,collection_row:24,space_md:8,spacing_none:0}}
+$clean=[
+  {id:"places",kind:"section",window:$window,rect:{x:0,y:40,w:120,h:300},parts:[
+    {part:"header",rect:{x:8,y:48,w:104,h:24},text_rect:{x:8,y:53,w:50,h:14},text_size:13}]},
+  {id:"mail",kind:"section",window:$window,rect:{x:120,y:40,w:160,h:300},parts:[
+    {part:"header",rect:{x:128,y:48,w:144,h:24},text_rect:{x:128,y:53,w:50,h:14},text_size:13}]},
+  {id:"reader",kind:"command-bar",window:$window,rect:{x:280,y:48,w:160,h:24},parts:[
+    {part:"reply",rect:{x:288,y:48,w:24,h:24},icon_rect:{x:292,y:52,w:16,h:16}},
+    {part:"forward",rect:{x:320,y:48,w:24,h:24},icon_rect:{x:324,y:52,w:16,h:16}},
+    {part:"delete",rect:{x:352,y:48,w:24,h:24},icon_rect:{x:356,y:52,w:16,h:16}}]},
+  {id:"previous",kind:"button",window:$window,rect:{x:248,y:48,w:24,h:24},parts:[
+    {part:"button",rect:{x:248,y:48,w:24,h:24},icon_rect:{x:252,y:52,w:16,h:16}}]},
+  {id:"folders",kind:"tree-table",window:$window,rect:{x:8,y:80,w:112,h:240},parts:[
+    {part:"inbox",rect:{x:8,y:80,w:92,h:24},selected:true},
+    {part:"label",rect:{x:16,y:85,w:50,h:14},text_rect:{x:16,y:85,w:50,h:14},text_size:13},
+    {part:"scrollbar",rect:{x:108,y:80,w:12,h:240}}]}
+]
+fn expect_layout($condition,$detail)
+  if not $condition then raise("TEST",json_encode($detail)) end
+end
+fn catches($page,$rule,$amount)
+  $found=$rules.findings($page,$sizes)
+  expect_layout(any($found,fn($f)=$f.rule==$rule and abs($f.difference)==$amount and $f.a!=$f.b and $f.first-$f.second==$f.difference),[$rule,$found])
+end
+$ok=$rules.findings($clean,$sizes)
+expect_layout(len($ok)==0,$ok)
+$side=$clean
+$side[0].parts[0].rect.y=38
+$side[0].parts[0].text_rect.y=43
+catches($side,"header-line",10)
+$buttons=$clean
+$buttons[3].rect.y=46
+$buttons[3].parts[0].rect.y=46
+$buttons[3].parts[0].icon_rect.y=50
+catches($buttons,"button-line",2)
+$uneven=$clean
+$uneven[2].parts[2].rect.x=355
+$uneven[2].parts[2].icon_rect.x=359
+catches($uneven,"gap",3)
+$mixed=$side
+$mixed[2]=$uneven[2]
+$mixed[1].parts[0].text_size=12
+$mixed[0].parts[0].rect.x=10
+$mixed[3].parts[0].icon_rect.y=54
+$mixed[4].parts[2].rect.x=105
+$mixed[4].parts[0].rect.h=26
+for $case in [["text-size",1],["pane-inset",2],["inset",2],["centre",2],["scrollbar",3],["height",2]]
+  catches($mixed,$case[0],$case[1])
+end
+$found=$rules.findings($mixed,$sizes)
+expect_layout(abs($found[0].difference)==10,$found)
+$separate=$side
+$separate[0].window.generation=3
+expect_layout(len($rules.findings($separate,$sizes))==0,"generation")
+$edge=$clean
+$edge[0].parts[0].text_rect.y=52.5
+expect_layout(len($rules.findings($edge,$sizes))==0,"tolerance")
+$grouped=$uneven
+$grouped[2].parts=[$uneven[2].parts[0],$uneven[2].parts[1],{part:"separator",rect:{x:346,y:48,w:6,h:24}},$uneven[2].parts[2]]
+expect_layout(len($rules.findings($grouped,$sizes))==0,"separate tool groups")
+$section=$uneven
+$section[2].kind="section"
+catches($section,"gap",3)
+$gap=$rules.findings($uneven,$sizes)[0]
+expect_layout(len($rules.findings($uneven,$sizes,[merge($gap,{reason:"intentional spacing"})]))==0,"exception")
+expect_layout(len($rules.findings($uneven,$sizes,[$gap]))==1,"reason required")
+print("layout_check fixtures passed")

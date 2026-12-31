@@ -1330,7 +1330,7 @@ fn focus_ring_shown(
     active && focused && !(is_selected && lone())
 }
 
-fn selected(value: &Value, row: &Value) -> bool {
+pub(crate) fn selected(value: &Value, row: &Value) -> bool {
     value
         .get("selected_keys")
         .map_or(row["selected"] == true, |keys| {
@@ -2116,14 +2116,37 @@ fn draw_gold(
     value: &Value,
     events: &mut Vec<Intent>,
 ) -> egui::Response {
+    gold_rows(ui, widget, value, events, None)
+}
+
+pub(crate) fn gold_rows(
+    ui: &mut Ui,
+    widget: &Widget,
+    value: &Value,
+    events: &mut Vec<Intent>,
+    capture: Option<&crate::widget_rects::TableRows>,
+) -> egui::Response {
     use toolkit::datatable::{
         Align, Cell, Column, DataTable, Everything, Order, Pick, RowForm, RowStyle, Rows,
         SelectionMode, TableEvent, TableState, Total, Width,
     };
     struct Model<'a> {
         rows: &'a [Value],
+        capture: Option<&'a crate::widget_rects::TableRows>,
+        state: &'a TableState,
     }
     impl Rows for Model<'_> {
+        fn custom(&self, ui: &mut Ui, row: usize, _: &str) -> bool {
+            if let Some(capture) = self.capture {
+                capture.cell(
+                    row,
+                    ui.max_rect(),
+                    ui.clip_rect(),
+                    self.state.is_selected(text(&self.rows[row], "key")),
+                );
+            }
+            false
+        }
         fn len(&self) -> usize {
             self.rows.len()
         }
@@ -2236,6 +2259,8 @@ fn draw_gold(
     };
     let rows = Model {
         rows: table_rows(value),
+        capture,
+        state: &state,
     };
     let label = |key: &str| {
         COLUMN_KEYS

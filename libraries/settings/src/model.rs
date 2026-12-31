@@ -297,6 +297,8 @@ pub struct ReadRequest {
 pub enum View {
     #[default]
     Values,
+    /// Numeric design tokens, selected by exact name in `keys`.
+    Sizes,
     Look,
     Snapshot,
 }

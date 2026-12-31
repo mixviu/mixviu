@@ -1634,6 +1634,7 @@ impl EditorEnter {
 
 #[derive(Default)]
 pub struct Widgets {
+    pub(crate) table_rows: Option<crate::widget_rects::TableRows>,
     dialogs: crate::dialog_form::Dialogs,
     edits: BTreeMap<String, TextEdits>,
     text_contexts: BTreeMap<String, String>,
@@ -2196,6 +2197,9 @@ impl Widgets {
                 events,
             ),
 
+            "tree-table" if self.table_rows.is_some() && widget.properties["style"] == "gold" => {
+                crate::tree_table::gold_rows(ui, widget, value, events, self.table_rows.as_ref())
+            }
             "tree-table" => crate::tree_table::draw(ui, widget, value, &mut self.geometry, events),
             "menubar" if self.gold_menus => self.native_menu.draw(ui, widget, value, events),
             "menubar" | "command-bar" | "property-grid" | "dialog-form" | "settings-browser" => {
