@@ -8659,10 +8659,40 @@ impl Evaluator {
         self.globals.borrow().prelude_loaded
     }
 
-    /// Load the standard prelude (utility functions).
-    /// Checks the user's config dir for a `prelude.mix` override first —
-    /// `$MIX_ETC`, else `$MIX_ROOT/etc`, else `~/.config/mix` — and
-    /// falls back to the built-in prelude.
+    /// The source of the prelude a run starts with, and the path of the
+    /// override it comes from (`None` for the built-in one). The override is
+    /// `prelude.mix` in the user's config dir: `$MIX_ETC`, else
+    /// `$MIX_ROOT/etc`, else `~/.config/mix`. An override that can't be read
+    /// is an error, not a reason to take the built-in prelude.
+    pub fn prelude_source() -> MixResult<(String, Option<std::path::PathBuf>)> {
+        const BUILTIN_PRELUDE: &str = include_str!("../std/prelude.mix");
+        let Some(home) = dirs_home() else {
+            return Ok((BUILTIN_PRELUDE.to_string(), None));
+        };
+        let etc = std::env::var_os("MIX_ETC")
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("MIX_ROOT").map(|r| std::path::PathBuf::from(r).join("etc"))
+            })
+            .unwrap_or_else(|| home.join(".config/mix"));
+        let user_prelude = etc.join("prelude.mix");
+        if !user_prelude.exists() {
+            return Ok((BUILTIN_PRELUDE.to_string(), None));
+        }
+        match std::fs::read_to_string(&user_prelude) {
+            Ok(s) => Ok((s, Some(user_prelude))),
+            Err(e) => Err(MixError::structured(
+                "PRELUDE_FAILED",
+                format!(
+                    "prelude override unreadable ({}): {e}",
+                    user_prelude.display()
+                ),
+            )),
+        }
+    }
+
+    /// Load the standard prelude (utility functions), as
+    /// [`Self::prelude_source`] finds it.
     ///
     /// B10 (TODO-mix 2026-09-24): failures used to be PRINTED and
     /// suppressed — a configured prelude that failed to parse or raised
@@ -8671,41 +8701,13 @@ impl Evaluator {
     /// so the caller can refuse to start, and the two cases are
     /// distinguished in the message ("override failed" vs "no override").
     pub async fn load_prelude(&mut self) -> MixResult<()> {
-        const BUILTIN_PRELUDE: &str = include_str!("../std/prelude.mix");
         // NOTE: prelude_loaded is set only AFTER a successful load (F3,
         // review 2026-09-29). Setting it up front meant a failed prelude
         // left the flag true — exec_require would then believe modules
         // could see prelude functions that never loaded, failing deep
         // inside requests instead of at the surface.
 
-        // Check for user override
-        let (source, override_path) = if let Some(home) = dirs_home() {
-            let etc = std::env::var_os("MIX_ETC")
-                .map(std::path::PathBuf::from)
-                .or_else(|| {
-                    std::env::var_os("MIX_ROOT").map(|r| std::path::PathBuf::from(r).join("etc"))
-                })
-                .unwrap_or_else(|| home.join(".config/mix"));
-            let user_prelude = etc.join("prelude.mix");
-            if user_prelude.exists() {
-                match std::fs::read_to_string(&user_prelude) {
-                    Ok(s) => (s, Some(user_prelude)),
-                    Err(e) => {
-                        return Err(MixError::structured(
-                            "PRELUDE_FAILED",
-                            format!(
-                                "prelude override unreadable ({}): {e}",
-                                user_prelude.display()
-                            ),
-                        ));
-                    }
-                }
-            } else {
-                (BUILTIN_PRELUDE.to_string(), None)
-            }
-        } else {
-            (BUILTIN_PRELUDE.to_string(), None)
-        };
+        let (source, override_path) = Self::prelude_source()?;
 
         let mut lexer = crate::lexer::Lexer::new(&source);
         match lexer.tokenize().and_then(|tokens| {
@@ -19109,8 +19111,10 @@ impl Evaluator {
                 let mut parser = crate::parser::Parser::new_speculative(tokens, &content);
                 let result = parser.parse_program();
                 if result.is_ok() {
+                    // Not `eprintln!`, which panics when nobody reads stderr.
+                    use std::io::Write;
                     for warning in parser.take_deprecations() {
-                        eprintln!("{}", warning);
+                        let _ = writeln!(std::io::stderr(), "{warning}");
                     }
                 }
                 result
