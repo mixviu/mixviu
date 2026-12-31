@@ -241,7 +241,7 @@ fn model($state)
   $send=($has_pane and $why=="" and (trim($text)!="" or ($enabled and $file_count>0)))
   $send_text=if contains(["Wait for the files to finish adding.","Retry or remove the file.","This account can’t use files in chats. Remove them first."],$why) then $why else "Send" end
   $n=len(keys($p.arrivals ?? {}))
-  $newer=$n>0 or $chat.behind($p)
+  $newer=$p.gone!=true and ($n>0 or $chat.behind($p))
   $generation=pane_context($state)
   $draft_blocks=draft_rows($p.files ?? [],$enabled)
   $unreachable=$f.unreachable==true and ($f.note ?? "")!=""

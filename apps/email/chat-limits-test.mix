@@ -122,130 +122,155 @@ fail()
 answer_ok({list:[row("c",1065,1065)]})
 equal([keys(current().events),running().args],[["900"],{chatId:"c",limit:100}])
 
--- Long history, and nothing newer: a refresh holds the place, and scrolling down makes the pane live again.
-scrolled_up(400)
-$s.panes[$s.active].bottom=false
-notice(400,"lines")
-answer_ok({list:[row("c",400,400)]})
-for $i=0 to 3 answer_ok(page("c",rows($i*100+1,$i*100+100),400,$i<3)) end
-equal([current().detached,shown().has_newer,running()],[true,false,nil])
-go({kind:"scroll",at_bottom:true,at_top:false})
-equal([current().detached,current().upper,len(current().lines),chat_last()],[false,nil,100,400])
--- The same when the reader comes down while the refresh is still running.
-scrolled_up(400)
-notice(400,"lines")
-answer_ok({list:[row("c",400,400)]})
-answer_ok(page("c",rows(1,100),400,true))
-answer_ok(page("c",rows(101,200),400,true))
-answer_ok(page("c",rows(201,300),400,true))
-go({kind:"scroll",at_bottom:true,at_top:false})
-answer_ok(page("c",rows(301,400),400))
-equal([current().detached,chat_last(),shown().has_newer],[false,400,false])
-scrolled_up(400)
-$s.panes[$s.active].detached=true
-$s.panes[$s.active].upper=400
-notice(400,"lines")
-go({kind:"scroll",at_bottom:true,at_top:false})
-equal(current().detached,true)
-answer_ok({list:[row("c",400,400)]})
-answer_sync(400)
-equal([current().detached,len(current().lines),chat_last()],[false,100,400])
--- Not while an answer is on its way, for it can name a newer line; nor after a read of one failed.
 fn held($last)
   scrolled_up($last)
   $s.panes[$s.active].detached=true
   $s.panes[$s.active].upper=$last
 end
-held(400)
-notice(0,"chat")
-go({kind:"scroll",at_bottom:true,at_top:false})
-equal(current().detached,true)
-answer_ok({chatId:"c",pages:[],meta:{list:[row("c",401,401)]}})
-equal([current().detached,shown().has_newer],[true,true])
-held(400)
-notice(0,"chat")
-go({kind:"scroll",at_bottom:true,at_top:false})
-answer_ok({chatId:"c",pages:[],meta:{list:[row("c",400,400)]}})
-equal([current().detached,shown().has_newer],[false,false])
-held(400)
-$s.panes[$s.active].meta.newestSeq=400
-notice(401)
+fn bottom($at_bottom=true)
+  go({kind:"scroll",at_bottom:$at_bottom,at_top:false})
+end
+fn last_page($rows,$last,$more=true)
+  equal((running() ?? {}).args,{chatId:"c",limit:100})
+  answer_ok(page("c",$rows,$last,$more))
+  equal(deep_eq(current().lines,$rows),true)
+  equal([current().detached,current().upper,running(),shown().has_newer],[false,nil,nil,false])
+end
+
+-- A named read failed before the place was held. Only the last page fills in the hole.
+scrolled_up(290)
+notice(291)
 fail()
-equal([running(),shown().has_newer],[nil,true])
-go({kind:"scroll",at_bottom:true,at_top:false})
-equal(current().detached,true)
-answer_details(400)
-equal([current().detached,shown().has_newer],[false,false])
--- A chat that is gone has nothing newer either.
+arrive(292,302)
+equal([current().detached,current().upper,any(current().lines,fn($row)=$row.seq==291)],[true,302,false])
+bottom()
+last_page(rows(203,302),302)
+
+-- Details know the last line was deleted, but the sync that would remove it failed.
 held(400)
-notice(0,"chat")
+notice(400,"lines")
+answer_ok({list:[row("c",399,399)]})
+equal(running().purpose,"sync")
 fail()
+equal(chat_last(),400)
+bottom()
+last_page(rows(300,399),400)
+
+-- Wait for an outstanding refresh, then ask for the last page even if it reports no news.
+held(400)
+notice(400,"lines")
+bottom()
+answer_ok({list:[row("c",400,400)]})
+equal([current().detached,len(current().lines)],[true,400])
+last_page(rows(301,400),400)
+
+-- Ten scroll reports cost one request. The held lines stay on screen, and an unchanged end does not jump.
+held(400)
+$jump=current().jump
+$serial=$s.serial
+for $i=1 to 10 bottom() end
+equal([$s.serial-$serial,current().detached,current().lines,current().jump],[1,true,rows(1,400),$jump])
+-- The server can return a short last page when the lines are large.
+last_page(rows(391,400),400)
+bottom()
+equal([$s.serial-$serial,current().jump,current().more],[1,$jump,true])
+
+-- Leave the bottom before the reply. The stale answer can neither replace the lines nor start another read.
+held(400)
+bottom()
+bottom(false)
+answer_ok(page("c",rows(311,410),410,true))
+equal([current().detached,len(current().lines),chat_last(),running()],[true,400,400,nil])
+
+-- Reaching the bottom again before the stale reply needs a fresh read.
+held(400)
+bottom()
+$old=running()
+bottom(false)
+bottom()
+answer_to($old,ok(page("c",rows(311,410),410,true)))
+equal([current().detached,current().lines,running().ticket],[true,rows(1,400),$old.ticket+1])
+last_page(rows(301,400),400)
+
+-- Failure leaves the same page, a note and a retry button. More bottom reports do not retry it.
+held(400)
+bottom()
+fail()
+equal([current().detached,current().lines,current().note,shown().has_newer],
+  [true,rows(1,400),"Couldn’t load the chat.",true])
+equal(shown().notice.initial,"Couldn’t refresh the chat.")
+bottom()
+equal(running(),nil)
+bottom(false)
+bottom()
+last_page(rows(302,401),401)
+equal(current().note,"")
+
+held(400)
+bottom()
+fail()
+go({kind:"newer"})
+equal([current().detached,current().lines],[true,rows(1,400)])
+last_page(rows(301,400),400)
+equal(current().note,"")
+
+-- A later search document keeps its own place. The old last page does not land there.
+held(400)
+bottom()
+$old=running()
+answer_to(merge($old,{slot:$chat.key("a","d")}),ok(page("d",[line(1)],1)))
+equal([current().detached,running().ticket],[true,$old.ticket])
+go({kind:"open",account:"a",chatId:"c",matchSeq:250})
+answer_to($old,ok(page("c",rows(311,410),410,true)))
+equal([current().match,running().args],[250,{chatId:"c",around:250,limit:100}])
+answer_ok(page("c",rows(240,260),410,true))
+bottom()
+equal([current().detached,running()],[true,nil])
+
+-- Once details say the chat is gone there is no held place or phantom New lines.
+held(400)
+arrive(450,450)
+answer_details(450)
+equal(shown().has_newer,true)
 notice(0,"chat")
 answer_ok({chatId:"c",pages:[],meta:{list:[]}})
-equal([current().gone,current().unsure],[true,false])
--- A newer line that is deleted again is no longer newer.
+bottom()
+equal([current().gone,current().detached,shown().has_newer,running()],[true,false,false,nil])
+
+-- It can also disappear between the last details and the last-page request.
+held(400)
+bottom()
+answer_to(running(),{rc:10,body:{error_code:"NOT_FOUND"}})
+equal([current().gone,current().detached,shown().has_newer,running()],[true,false,false,nil])
+
+-- The server skipped 401. Deleting 402 must not invent a newer line at 401.
+held(400)
+arrive(402,402)
+notice(402)
+answer_ok({chatId:"c",pages:[page("c",[],402)]})
+answer_details(400)
+equal(shown().has_newer,false)
+bottom()
+last_page(rows(301,400),402)
+
+-- A refresh that stops early offers New lines even when the details don't name any.
 scrolled_up(400)
-$s.panes[$s.active].detached=true
-$s.panes[$s.active].upper=400
-arrive(401,401)
-equal(shown().has_newer,true)
-$s.panes[$s.active].meta.newestSeq=400
-notice(401)
-answer_ok({chatId:"c",pages:[page("c",[],401)]})
-equal([shown().has_newer,current().seen],[false,400])
--- With something newer it stays held, and New lines leads there.
-scrolled_up(298)
-arrive(299,303)
-go({kind:"scroll",at_bottom:true,at_top:false})
-equal([current().detached,shown().has_newer],[true,true])
--- Also when the count was full before the place was held.
-scrolled_up(200)
-arrive(201,250)
-arrive(251,301)
-arrive(302,310)
-equal([len(keys(current().arrivals)),chat_last()],[101,301])
-go({kind:"scroll",at_bottom:true,at_top:false})
-equal([current().detached,shown().has_newer],[true,true])
-go({kind:"newer"})
-answer_ok(page("c",rows(211,310),310,true))
-equal([current().detached,current().seen,chat_last()],[false,310,310])
--- A refresh that stops early knows there is more, also when the details don't say so.
-scrolled_up(400)
-$s.panes[$s.active].lower=0
 notice(500,"lines")
-fail()
+answer_ok({list:[row("c",400,400)]})
 for $i=0 to 3 answer_ok(page("c",rows($i*100+1,$i*100+100),500,true)) end
 equal([current().detached,current().upper,len(keys(current().arrivals)),shown().has_newer],[true,400,0,true])
-go({kind:"scroll",at_bottom:true,at_top:false})
-equal([current().detached,shown().has_newer],[true,true])
+bottom()
+last_page(rows(401,500),500)
 
--- A flood behind a held place, and the details can't be read: nobody knows what follows, so it isn't the end.
-scrolled_up(400)
-$s.panes[$s.active].detached=true
-$s.panes[$s.active].upper=400
-answer_details(400)
-equal(shown().has_newer,false)
-notice(500,"lines")
-fail()
-answer_sync(400)
-equal([current().detached,running(),shown().has_newer],[true,nil,true])
-go({kind:"scroll",at_bottom:true,at_top:false})
-equal([current().detached,shown().has_newer],[true,true])
--- Details that do arrive settle it.
-go({kind:"scroll",at_bottom:false,at_top:false})
-answer_details(400)
-equal(shown().has_newer,false)
-go({kind:"scroll",at_bottom:true,at_top:false})
-equal([current().detached,chat_last()],[false,400])
-
--- Lines I send while scrolled up count towards the limit as well. The jump to the end makes the pane live.
+-- Lines I send while scrolled up count towards the limit as well.
 scrolled_up(300)
 $s.panes[$s.active].pending={lineId:"line-301",seq:301,mine:true,text:"Line 301",files:[],state:"waiting",at_ms:$epoch}
 notice(301)
-answer_ok({chatId:"c",pages:[page("c",[line(301,"delivered",true)],301)]})
+$mine=line(301,"delivered",true)
+answer_ok({chatId:"c",pages:[page("c",[$mine],301)]})
 equal([current().pending,len(current().lines),current().detached],[nil,301,true])
-go({kind:"scroll",at_bottom:true,at_top:false})
-equal([current().detached,len(current().lines),chat_last(),shown().has_newer],[false,100,301,false])
+bottom()
+last_page(concat(rows(202,300),[$mine]),301)
 
 -- The end failed to load and my line was found: the end is asked for again, once.
 refresh(true)

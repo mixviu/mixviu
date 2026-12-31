@@ -75,11 +75,6 @@ fn last($p)
   return if len($p.lines)==0 then 0 else $p.lines[len($p.lines)-1].seq end
 end
 fn trim_tail($p)
-  -- Also when an answer lands: the reader may have come down while it was on its way.
-  if $p.bottom and caught_up($p) then
-    $p.detached=false
-    $p.upper=nil
-  end
   if $p.bottom and not $p.detached then
     $p.arrivals={}
     $p.new_edge=last($p)
@@ -94,22 +89,15 @@ end
 -- Scrolled up, nothing is trimmed, so every new line would stay. Past the limit this place stays as it is, and
 -- later lines only count as new, as they do beside a match.
 fn hold_place($p)
-  if not $p.bottom and not $p.detached and len($p.lines)>$HELD then
+  if not $p.bottom and not $p.detached and not $p.gone and len($p.lines)>$HELD then
     $p.detached=true
     $p.upper=last($p)
   end
   return $p
 end
--- Whether the chat goes on after a held place. The count of new lines has a limit, so it can't tell. When the
--- details could not be read nobody knows, and the reader is told so rather than shown an end that may not be one.
+-- Offer a last-page read when there may be more than the count shows.
 fn behind($p)
-  return $p.detached==true and ($p.unsure==true or max(($p.meta ?? {}).newestSeq ?? 0,$p.seen ?? 0)>last($p))
-end
--- At the end of a held place, with nothing after it: that is the end of the chat, so the pane is live again.
--- Only when nothing is asked or waits to be asked: any answer can name a newer line.
-fn caught_up($p)
-  $quiet=$p.running==nil and $p.scan==nil and not $p.reload and $p.meta_due!=true and len(keys($p.events))==0
-  return $p.detached and $p.match==nil and $p.loaded and $quiet and not behind($p)
+  return $p.detached==true and ($p.more_new==true or (($p.meta ?? {}).newestSeq ?? 0)>last($p) or not_loaded($p))
 end
 fn merge_lines($old,$fresh)
   $rows={}
@@ -137,9 +125,10 @@ fn came($p,$what)
   return $p
 end
 fn meta($p,$row)
-  $p.unsure=false
   $p.gone=$row==nil
   if $p.gone then
+    $p=merge($p,{meta:nil,detached:false,upper:nil,arrivals:{},more_new:false,scan:nil,reload:false})
+    if ($p.window ?? {}).returning then $p.window=nil end
     $p.available=false
     $p.note="This chat is no longer available."
     return $p
@@ -242,12 +231,9 @@ fn exact($p,$seq,$line)
     $p.meta.stuck=if $line==nil or $line.state=="delivered" then nil else merge($p.meta.stuck,{state:$line.state,reason:$line.reason}) end
   end
   if $line==nil then
-    -- Gone, so it is no longer the newest one.
-    if $p.seen==$seq then $p.seen=$seq-1 end
     $p.arrivals=delete($p.arrivals,to_string($seq))
     return replace_pending($p,$seq)
   end
-  $p.seen=max($p.seen ?? 0,$seq)
   if $line.mine then $p=same_reason($p,$line) end
   $sending=$line.mine and $p.pending!=nil and $p.pending.lineId==$line.lineId
   $p=observe($p,$line)
@@ -273,16 +259,14 @@ fn drop_arrivals($p,$to)
   end
   return $p
 end
-fn newest($p)
+fn newest($p,$keep_place=false)
   $p.hold_history=false
   if $p.detached then
+    if ($p.running ?? {}).purpose=="tail" and $p.running.document==$p.document then return $p end
     -- Lines still on their way are for the place we leave.
     if ($p.running ?? {}).op=="lines" then $p.running.document=nil end
-    $p.detached=false
-    $p.upper=nil
-    $p.loaded=false
     $p.scan=nil
-    $p.match=nil
+    if not $keep_place then $p=merge($p,{detached:false,upper:nil,loaded:false,match:nil}) end
     $p.window=window($p.id,"tail")
   else
     if not $p.loaded and ($p.running ?? {}).op!="lines" then $p.reload=true end
@@ -372,7 +356,7 @@ fn plan($p,$active,$focused)
       seqs:sort(map(filter(keys($p.events),fn($k)=$k!="meta"),fn($k)=to_number($k)))}}
   end
   $tail=last($p)
-  if $active and $focused and not $p.people and $p.loaded and $p.bottom and not $p.detached and $tail>max($p.last_read,$p.read_tried) then
+  if $active and $focused and not $p.people and $p.loaded and $p.bottom and not $p.detached and not $p.gone and $tail>max($p.last_read,$p.read_tried) then
     return {op:"set",purpose:"read",args:{chatId:$p.id,patch:{readTo:$tail}}}
   end
   return nil
@@ -462,7 +446,6 @@ fn apply_page($p,$r,$q)
       end
       -- Nobody has asked about the lines after this one yet, but there are some.
       $upper=$scan.after
-      $p.seen=max($p.seen ?? 0,$upper+1)
     end
     $p.lines=filter($p.lines,fn($line)=$line.seq<=$scan.lower or ($upper!=nil and $line.seq>$upper))
     $p.lines=merge_lines($p.lines,$scan.lines)
@@ -483,10 +466,12 @@ fn apply_page($p,$r,$q)
     $p.scan=nil
     $p.loaded=true
     $p=hold_place($p)
+    if $p.detached then $p.more_new=$r.more or len($r.lines)>len($rows) end
     if $p.bottom and not $p.detached and len($p.lines)<100 and $p.more then $p.window=window($p.id,"tail") end
     return $p
   end
   if $q.purpose=="tail" or $q.purpose=="around" then
+    $old_last=last($p)
     $p.lines=$r.lines
     $p.loaded=true
     $p.more=$r.more
@@ -502,12 +487,9 @@ fn apply_page($p,$r,$q)
       $p.lines=filter($p.lines,fn($line)=$line.seq>=$pivot)
       $p=drop_arrivals($p,$p.new_edge)
     elif $q.purpose=="tail" then
-      $p.detached=false
-      $p.unsure=false
-      $p.seen=last($p)
-      $p.jump=$p.jump+1
-      $p.arrivals={}
-      if $r.more and len($p.lines)<100 then
+      $p=came(merge($p,{detached:false,match:nil,scan:nil,more_new:false,arrivals:{}}),["end"])
+      if not $q.returning or $old_last!=last($p) then $p.jump=$p.jump+1 end
+      if not $q.returning and $r.more and len($p.lines)<100 then
         $p.window=merge(window($p.id,"before",first($p),100-len($p.lines)),{purpose:"fill"})
       end
     end
@@ -670,13 +652,15 @@ fn refused($p,$q,$code)
   elif contains(["discard","find-discard"],$q.purpose) then
     $p.mutation=nil
     $p.note="Couldn’t discard the line. Try again."
+  elif $q.op=="lines" and $p.detached and $code=="NOT_FOUND" then
+    return meta($p,nil)
   elif $q.purpose=="sync" then
     $p.scan=nil
     $p=missed($p,"page","Couldn’t refresh the chat.")
   elif $q.purpose!="read" then
     -- Scrolling asks for an older page again. News that got lost takes a whole new page.
-    if contains(["meta","events"],$q.purpose) and $p.detached then $p.unsure=true end
-    $what=if $q.purpose=="meta" then "details" elif contains(["before","fill"],$q.purpose) then "older" else "page" end
+    $what=if $q.purpose=="meta" then "details" elif $q.purpose=="tail" and $p.detached then "end"
+      elif contains(["before","fill"],$q.purpose) then "older" else "page" end
     $p=missed($p,$what,"Couldn’t load the chat.")
   end
   if $code=="LEFT" and $p.group then $p=$groups.departed($p,false) end
@@ -690,10 +674,7 @@ end
 fn answer($p,$e)
   $q=$p.running
   $p.running=nil
-  if $q.op=="lines" and $q.document!=$p.document then
-    $p.scan=nil
-    return $p
-  end
+  if $q.op=="lines" and $q.document!=$p.document then return $p end
   $r=$e.result ?? {}
   if $r.rc!=0 then
     $code=if $e.result==nil and $q.purpose=="send" then "OUTCOME_UNKNOWN" else ($r.body ?? {}).error_code end
@@ -946,17 +927,28 @@ fn interact($p,$e,$enabled,$now)
       $p.mutation="discard"
     end
   elif $e.kind=="scroll" and type($e.at_bottom)=="bool" and type($e.at_top)=="bool" then
-    if $e.at_bottom and not $p.bottom then $p.hold_history=false end
+    if $e.at_bottom and not $p.bottom then
+      $p.hold_history=false
+      $tail_pending=($p.running ?? {}).purpose=="tail" and $p.running.document==$p.document
+      if $p.detached and $p.match==nil and $p.loaded and not $tail_pending and ($p.window ?? {}).purpose!="tail" then
+        $p.window=merge(window($p.id,"tail"),{returning:true})
+      end
+    elif not $e.at_bottom then
+      -- Keep the in-flight ticket until it answers, but its page no longer fits.
+      if ($p.window ?? {}).returning then $p.window=nil end
+      if ($p.running ?? {}).returning then $p.running.document=nil end
+    end
     $p.bottom=$e.at_bottom
     $p.at_top=$e.at_top
     $p=trim_tail($p)
     -- Reaching the top asks for the page before it; the list keeps its place.
-    if $p.at_top and $p.loaded and $p.more and first($p)>1 and $p.window==nil and ($p.running ?? {}).purpose!="before" then
+    if ($p.at_top and (not $p.detached or not $p.bottom or $p.match!=nil) and $p.loaded and $p.more and first($p)>1 and
+        $p.window==nil and ($p.running ?? {}).purpose!="before") then
       $p.window=window($p.id,"before",first($p))
       $p.hold_history=$p.bottom
     end
   elif $e.kind=="newer" and $p.id!=nil then
-    $p=newest($p)
+    $p=newest($p,true)
   elif $e.kind=="timer" and $p.pending!=nil and $p.pending.lineId==$e.lineId and $p.pending.deadline==$e.deadline and $now>=$e.deadline then
     $p.pending.expired=true
   end
