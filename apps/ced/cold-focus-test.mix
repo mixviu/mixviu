@@ -138,11 +138,22 @@ try
     $s=$held.opened_tab($s,{document:$key,path:$job.payload.args.path})
     if $held.current($s).document!=$front then raise("FOCUS","The saved tab must stay in front while the others come back") end
   end
+  $order=fn($s)=map($held.front_first($s).queue,fn($j)=[$j.kind,$j.payload.document])
   $s.queue=[]
-  for $job in [["caret","2"],["io",$front],["classify","2"],["classify",$front]] $s=$held.queue_job($s,$job[0],{document:$job[1]}) end
-  if not deep_eq(map($held.front_first($s).queue,fn($j)=[$j.kind,$j.payload.document]),[["io",$front],["classify",$front],["caret","2"],["classify","2"]]) then raise("FOCUS","The jobs of the front tab go first and keep their order") end
+  for $job in [["open","2"],["caret","3"],["io",$front],["probe",nil],["open","asked"],["classify",$front]] $s=$held.queue_job($s,$job[0],{document:$job[1]}) end
+  if not deep_eq($order($s),[["io",$front],["classify",$front],["open","asked"],["open","2"],["caret","3"],["probe",nil]]) then raise("FOCUS","The front tab goes first, then what somebody asked for, and the rest keeps its order") end
   $s.restore={}
-  if $held.current($held.finish_restore($s)).document!=$front then raise("FOCUS","The saved tab must be in front after restore") end
+  if not deep_eq($order($s),map($s.queue,fn($j)=[$j.kind,$j.payload.document])) then raise("FOCUS","After the restore the queue keeps its order") end
+  $s=$held.finish_restore($s)
+  if $held.current($s).document!=$front or $s.launch_focus!=nil then raise("FOCUS","The saved tab must be in front after restore, with nothing pending") end
+  -- Two requests in a row; the first one ends last.
+  $s=merge($session.restore_session(empty_state(),{value:$saved}),{locations:{}})
+  $s=$held.operation($s,"open",{path:"/tmp/ced-older.md"});$older=$s.last_open
+  $s=$held.operation($s,"new",{});$newer=$s.last_open
+  $s=$held.front_first($s)
+  if not deep_eq(map(slice($s.queue,0,2),fn($j)=$j.payload.document),[$newer,$older]) then raise("FOCUS","Both requests must open before the restored tabs") end
+  $s=$held.opened_tab($held.opened_tab($s,{document:$newer}),{document:$older,path:"/tmp/ced-older.md"})
+  if $held.current($s).document!=$newer then raise("FOCUS","An older request must not take the front from the newest") end
 finally
   run_argv_must(["rm","-r","--",$dir])
 end
