@@ -655,7 +655,11 @@ end
         frame(&mut host);
         assert!(!host.runtime.has_capacity(), "one frame fills the worker");
         assert!(!host.bus.notices.is_empty(), "a frame takes its share");
-        assert_eq!(asked.load(Ordering::SeqCst), 0, "no frame for a busy worker");
+        assert_eq!(
+            asked.load(Ordering::SeqCst),
+            0,
+            "no frame for a busy worker"
+        );
     }
     drop(held);
     // The worker that goes on asks for the first one.
