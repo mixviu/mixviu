@@ -592,10 +592,11 @@ fn a_long_queue_is_taken_frame_by_frame_and_then_rests() {
         review_bundle(
             r#"
 $ctx=viu_context();$heard=0;$wrong=0
+send "viu-local" "scenes.model" body={generation:$ctx.generation,revision:1,value:{label:"0"}}
 on test.event
   if $event.args.n!=$heard then $wrong=$wrong+1 end
   $heard=$heard+1
-  send "viu-local" "scenes.model" body={generation:$ctx.generation,revision:$heard,value:{label:to_string($heard).." "..to_string($wrong)}}
+  send "viu-local" "scenes.model" body={generation:$ctx.generation,revision:$heard+1,value:{label:to_string($heard).." "..to_string($wrong)}}
 end
 "#,
         ),
