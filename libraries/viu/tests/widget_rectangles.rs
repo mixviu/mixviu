@@ -13,19 +13,43 @@ fn draw_capture(view: &mut SceneView, ctx: &egui::Context, width: f32, height: f
     if capture {
         view.request_widget_rectangles();
     }
+    paint(view, ctx, width, height, Vec::new()).drop_without_applying_deltas();
+}
+
+fn paint(
+    view: &mut SceneView,
+    ctx: &egui::Context,
+    width: f32,
+    height: f32,
+    events: Vec<egui::Event>,
+) -> egui::FullOutput {
     ctx.run_ui(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
                 egui::vec2(width, height),
             )),
+            events,
             ..Default::default()
         },
         |ui| {
             view.show(ui);
         },
     )
-    .drop_without_applying_deltas();
+}
+
+fn check_galley(output: &egui::FullOutput, part: &serde_json::Value, label: &str) {
+    let text = output.shapes.iter().find_map(|s| match &s.shape {
+        egui::Shape::Text(t) if t.galley.text() == label => Some(t),
+        _ => None,
+    });
+    let t = text.unwrap_or_else(|| panic!("missing galley for {label}"));
+    let r = t.galley.rect.translate(t.pos.to_vec2());
+    assert_eq!(
+        part["text_rect"],
+        json!({"x":r.left(),"y":r.top(),"w":r.width(),"h":r.height()})
+    );
+    assert_eq!(part["text_size"], t.galley.job.sections[0].format.font_id.size);
 }
 
 #[test]
@@ -50,6 +74,8 @@ fn parts_are_opt_in_and_use_painted_galleys() {
         view.request_widget_parts();
         draw_capture(&mut view, &ctx, 720., 500., false);
     }
+    view.request_widget_parts();
+    let output = paint(&mut view, &ctx, 720., 500., Vec::new());
     let plain = view.widget_rectangles(&json!({})).unwrap();
     assert_eq!(
         plain,
@@ -69,17 +95,15 @@ fn parts_are_opt_in_and_use_painted_galleys() {
     };
     let header = query("root");
     assert_eq!(header[0]["part"], "header");
-    assert!(header[0]["text_rect"]["h"].as_f64().unwrap() > 0.);
+    check_galley(&output, &header[0], "Inbox");
     let button = query("save");
-    assert!(button[0]["text_size"].as_f64().unwrap() > 0.);
-    assert!(
-        button[0]["text_rect"]["w"].as_f64().unwrap() < button[0]["rect"]["w"].as_f64().unwrap()
-    );
+    check_galley(&output, &button[0], "Save");
     let tools = query("tools");
     assert_eq!(tools[0]["part"], "reply");
     assert!(tools[0]["icon_rect"].is_object(), "{tools}");
     assert_eq!(query("tabs")[0]["selected"], true);
-    assert!(query("entry")[0]["text_rect"].is_object());
+    check_galley(&output, &query("entry")[0], "Subject");
+    output.drop_without_applying_deltas();
     draw(&mut view, &ctx, 720., 500.);
     assert_eq!(
         plain,
@@ -93,17 +117,21 @@ fn status_and_gold_table_report_painted_parts() {
         "root":{"widget":"dock","children":["status","table"],"placements":{"status":{"edge":"bottom","size":"design.status_height"},"table":{"edge":"fill"}}},
         "status":{"widget":"control","definition":{"id":"status","kind":"status-line","label":"","initial":{"left":"Ready","right":["OK"]},"properties":{}}},
         "table":{"widget":"control","definition":{"id":"table","kind":"tree-table","label":"",
-            "initial":{"key":"m","columns":[{"id":"name","label":"Name"}],"rows":[
-                {"key":"message","depth":0,"selected":false,"focused":false,"branch":false,"expanded":false,"cells":["Hello"]}
+            "initial":{"key":"m","columns":[{"id":"name","label":"Name","width":180}],"rows":[
+                {"key":"message","depth":0,"selected":false,"focused":false,"branch":true,"expanded":false,"cells":["Hello"],"markers":[["chevron-right","mail"]]},
+                {"key":"bare","depth":0,"selected":false,"focused":false,"branch":true,"expanded":false,"cells":["Bare"]}
             ]},"properties":{"style":"gold","pager":false}}}
     }));
     let mut view = SceneView::new(&source).unwrap();
     let ctx = egui::Context::default();
     toolkit::install(&ctx, &toolkit::Theme::embedded());
+    viu::icons::install(&ctx);
     for _ in 0..3 {
         view.request_widget_parts();
         draw_capture(&mut view, &ctx, 720., 500., false);
     }
+    view.request_widget_parts();
+    let output = paint(&mut view, &ctx, 720., 500., Vec::new());
     let status = view
         .widget_rectangles(&json!({"parts":true,"ids":["status"]}))
         .unwrap();
@@ -115,16 +143,44 @@ fn status_and_gold_table_report_painted_parts() {
     let table = view
         .widget_rectangles(&json!({"parts":true,"ids":["table"]}))
         .unwrap();
-    for part in ["header", "message", "label"] {
-        assert!(
-            table[0]["parts"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|p| p["part"] == part),
-            "{table}"
-        );
+    let parts = table[0]["parts"].as_array().unwrap();
+    let names = parts.iter().map(|p| p["part"].as_str().unwrap()).collect::<Vec<_>>();
+    assert_eq!(
+        names,
+        ["header", "message", "disclosure", "icon", "label", "bare", "label"],
+        "{table}"
+    );
+    assert_eq!(parts[1]["rect"]["w"], 180.0);
+    assert_eq!(parts[2]["rect"], parts[2]["icon_rect"]);
+    assert!(parts[2]["rect"]["x"].as_f64() > parts[3]["rect"]["x"].as_f64());
+    check_galley(&output, &parts[0], "Name");
+    check_galley(&output, &parts[4], "Hello");
+    check_galley(&output, &parts[6], "Bare");
+    output.drop_without_applying_deltas();
+}
+
+#[test]
+fn overflowing_commands_are_clipped_without_shrinking_visible_parts() {
+    let items = (0..20)
+        .map(|n| json!({"id":format!("c{n}"),"label":"Command","enabled":true}))
+        .collect::<Vec<_>>();
+    let source = scene(json!({
+        "root":{"widget":"control","definition":{"id":"root","kind":"command-bar","label":"",
+            "initial":items,"properties":{"hostable":false}}}
+    }));
+    let mut view = SceneView::new(&source).unwrap();
+    let ctx = egui::Context::default();
+    toolkit::install(&ctx, &toolkit::Theme::embedded());
+    for _ in 0..3 {
+        view.request_widget_parts();
+        draw_capture(&mut view, &ctx, 160., 80., false);
     }
+    let reply = view.widget_rectangles(&json!({"parts":true})).unwrap();
+    let parts = reply[0]["parts"].as_array().unwrap();
+    assert_eq!(reply[0]["gap_size"], "item_spacing_x");
+    assert_eq!(parts[0]["part"], "c0");
+    assert!(parts.len() < 20);
+    assert!(parts.iter().all(|p| p["rect"]["x"].as_f64().unwrap() < 160.));
 }
 
 #[test]
@@ -158,8 +214,8 @@ fn outline_reports_visible_rows_and_caps_a_tall_viewport() {
         let parts = reply[0]["parts"].as_array().unwrap();
         assert_eq!(parts[0]["part"], "folder-0");
         assert_eq!(parts[0]["selected"], true);
-        for role in ["icon", "disclosure", "label", "count"] {
-            assert!(parts.iter().any(|p| p["part"] == role), "missing {role}");
+        for (i, role) in ["disclosure", "icon", "label", "count"].iter().enumerate() {
+            assert_eq!(parts[i + 1]["part"], *role);
         }
         let n = parts.iter().filter(|p| p["selected"].is_boolean()).count();
         if height < 200. {
@@ -168,6 +224,33 @@ fn outline_reports_visible_rows_and_caps_a_tall_viewport() {
             assert_eq!(n, 128);
         }
         assert_eq!(reply[0]["truncated"], height > 200.);
+        if height < 200. {
+            let events = vec![
+                egui::Event::PointerMoved(egui::pos2(40., 80.)),
+                egui::Event::MouseWheel {
+                    source: egui::MouseWheelSource::Unknown,
+                    phase: egui::TouchPhase::Move,
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0., -900.),
+                    modifiers: Default::default(),
+                },
+            ];
+            paint(&mut view, &ctx, 460., height, events).drop_without_applying_deltas();
+            for _ in 0..20 {
+                draw(&mut view, &ctx, 460., height);
+            }
+            view.request_widget_parts();
+            draw_capture(&mut view, &ctx, 460., height, false);
+            let scrolled = view.widget_rectangles(&json!({"parts":true})).unwrap();
+            let visible = scrolled[0]["parts"].as_array().unwrap();
+            assert!(visible.iter().any(|p| p["part"] == "disclosure"));
+            for p in visible {
+                assert_ne!(p["part"], "folder-0");
+                let r = &p["rect"];
+                let top = r["y"].as_f64().unwrap();
+                assert!(top < 180. && top + r["h"].as_f64().unwrap() > 0., "{p}");
+            }
+        }
     }
 }
 

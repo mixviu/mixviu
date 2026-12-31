@@ -13,7 +13,7 @@ pub(crate) struct WidgetRect {
     pub clip: egui::Rect,
     pub enabled: bool,
     pub focused: bool,
-    pub parts: Option<Parts>,
+    pub parts: Option<Box<Parts>>,
 }
 
 pub(crate) fn validate(args: &Value) -> Result<(), String> {
@@ -47,6 +47,7 @@ pub(crate) fn validate(args: &Value) -> Result<(), String> {
 
 pub(crate) fn query(rows: &[WidgetRect], args: &Value) -> Result<Value, String> {
     validate(args)?;
+    let mut remaining = 4096;
     let matches = |key: &str, value: &str| {
         args.get(key)
             .is_none_or(|a| a.as_array().unwrap().iter().any(|v| v == value))
@@ -69,7 +70,7 @@ pub(crate) fn query(rows: &[WidgetRect], args: &Value) -> Result<Value, String> 
                 if args["parts"] == true
                     && let Some(parts) = &row.parts
                 {
-                    parts.append(&mut value);
+                    parts.append(&mut value, &mut remaining);
                 }
                 value
             })
