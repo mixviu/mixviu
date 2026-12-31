@@ -260,6 +260,8 @@ fn a_missing_program_fails_its_chain() {
         "nosuchcmd || print(1)",
         "nosuchcmd && nosuchother",
         "nosuchcmd && zqxnext a",
+        "nosuchcmd && \"a\nb\"",
+        "nosuchcmd || \"a\nb\"",
     ] {
         missing(&run_c(dir.path(), line), line, "nosuchcmd");
     }

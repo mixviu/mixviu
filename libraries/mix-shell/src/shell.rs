@@ -1653,6 +1653,9 @@ mod unfound_bareword_tests {
             "zqxbare &&\nprint(1)",
             "zqxbare ||\nprint(1)",
             "zqxbare --x &&\nprint(1)",
+            "zqxbare && \"a\nb\"",
+            "zqxbare || 'a\nb'",
+            "zqxbare | head \"a\nb\"",
         ] {
             assert_external(line);
         }
