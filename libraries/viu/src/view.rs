@@ -155,11 +155,10 @@ impl SceneView {
             frame.set_terminals(terminals);
         }
     }
+    /// Only the content gets the players. The frame draws first with widgets
+    /// of its own, and a pass that doesn't draw a player ends it.
     pub fn set_videos(&mut self, videos: crate::video::play::Videos) {
-        self.widgets.set_videos(videos.clone());
-        if let Some(frame) = self.frame.as_mut() {
-            frame.set_videos(videos);
-        }
+        self.widgets.set_videos(videos);
     }
     pub fn raster_states(&self) -> Value {
         self.widgets.raster_states()
