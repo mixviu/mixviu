@@ -488,6 +488,7 @@ fn stop_apps($request)
   $timeout = ($request.timeout_ms ?? 5000) / 1000
   -- Commit state before any comp send. Never write a copied
   -- table or row back after a send: proc.exited may have deleted it.
+  $marked = []
   for $r in $selected
     push($stopping, {handle: $r.handle, pid: $r.pid})
     if $live[$r.handle] == nil then continue end
@@ -500,12 +501,24 @@ fn stop_apps($request)
     $live[$r.handle].reason = $force ? "force" : "stop"
     $live[$r.handle].stop_token = uuid()
     $live[$r.handle].deadline = monotonic() + $timeout
-    save_live()
-    record_row("stop_request", $live[$r.handle])
+    push($marked, $r.handle)
+  end
+  -- One write for the whole request, before any signal. A write per app made a
+  -- stop of 120 apps write all 120 rows 120 times before it answered.
+  if len($marked) > 0 then save_live() end
+  $unrecorded = nil
+  for $handle in $marked
+    -- Every marked app is stopped, also when history cannot take its row. The
+    -- reply says so: an error would read as if nothing had been stopped.
+    try
+      record_row("stop_request", $live[$handle])
+    catch $why
+      $unrecorded = $unrecorded ?? $why
+    end
     if $force then
-      signal_app($r.handle, 9)
+      signal_app($handle, 9)
     else
-      push($pending, {handle: $r.handle, token: $live[$r.handle].stop_token})
+      push($pending, {handle: $handle, token: $live[$handle].stop_token})
     end
   end
   if len($pending) > 0 then
@@ -530,7 +543,9 @@ fn stop_apps($request)
       end
     end
   end
-  return {rc: 0, body: {stopping: $stopping}}
+  if $unrecorded == nil then return {rc: 0, body: {stopping: $stopping}} end
+  eprint("apps.stop: not in the history: " .. $unrecorded)
+  return {rc: 0, body: {stopping: $stopping, history_error: $unrecorded}}
 end
 
 fn adopt_live()
