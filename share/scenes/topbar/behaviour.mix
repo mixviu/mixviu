@@ -67,20 +67,22 @@ fn leave_popup($node)
   $VISITS[$node] = nil
   return {ok:true,rc:0,value:{left:true}}
 end
-fn press_popup($key,$args,$call)
+fn press_popup($key,$args,$call,$autofocus = false)
   $target=$POPUPS[$key]
+  $open={name:$target}
+  if $autofocus then $open.autofocus=true end
   if $args.activation!="pointer" then
-    $answer=$call($ctx.loader,"scenes.toggle",{name:$target})
+    $answer=$call($ctx.loader,"scenes.toggle",$open)
     if $args.node!=nil then $VISITS[$args.node]=$answer.value.open==true ? "click" : "closed" end
     return $answer
   end
   $node=$args.node
   -- A pending/completed hover visit always opens idempotently. It must never
   -- toggle shut, even if the hover RPC completes before this press.
-  if $VISITS[$node]=="hover" then return $call($ctx.loader,"scenes.open",{name:$target}) end
+  if $VISITS[$node]=="hover" then return $call($ctx.loader,"scenes.open",$open) end
   $command=$VISITS[$node]=="closed" ? "scenes.open" : "scenes.toggle"
   $VISITS[$node]="click"
-  return $call($ctx.loader,$command,{name:$target})
+  return $call($ctx.loader,$command,$open)
 end
 fn hover_popup($node,$call)
   $row=$BUTTONS[$node]
@@ -369,7 +371,8 @@ fn power($key)
 end
 
 on apps
-  $r.respond(press_popup("launcher",$r.event_args($event),fn($t,$c,$a)=$r.call($t,$c,$a)))
+  $args = $r.event_args($event)
+  $r.respond(press_popup("launcher",$args,fn($t,$c,$a)=$r.call($t,$c,$a),$args.kind=="click" and $r.scene_input($ctx,$event)=="physical"))
 end
 on calendar
   $r.respond(press_popup("calendar",$r.event_args($event),fn($t,$c,$a)=$r.call($t,$c,$a)))

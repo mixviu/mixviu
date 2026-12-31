@@ -14,11 +14,11 @@ fn notice($reason)
   if $reason=="NoFocus" then return "Not copied: click in the terminal first, then copy again" end
   return "The clipboard could not be read"
 end
+-- A paste that lands leaves the notice alone: asked() cleared the old one, so this is about another paste.
 fn apply_text($s,$handle,$text,$native)
   if not any(values($s.layout.panes),fn($p)=$p.handle==$handle) then return $s end
   try
     $result=$native("paste",$handle,{text:$text})
-    $s.notice=nil
   catch $message $s.notice=$message end
   return $s
 end
@@ -30,14 +30,17 @@ end
 fn files_completed($s,$done,$native)
   $owner=$done.tag.owner;$body=nil
   try $body=if type($done.body)=="string" then json_parse($done.body) else $done.body end catch $message end
-  $copying=$s.notice==$COPYING and ($s.files_running ?? 0)>0
-  if $s.notice==$COPYING and not $copying then $s.notice=nil end
+  if $s.notice==$COPYING and ($s.files_running ?? 0)==0 then $s.notice=nil end
   if $done.rc!=0 or type($body)!="map" then $s.notice="The files could not be pasted"
   elif $body.message!=nil then $s.notice=$body.message
-  elif $body.text!="" then
-    $s=apply_text($s,$owner.handle,$body.text,$native)
-    if $copying and $s.notice==nil then $s.notice=$COPYING end
+  elif $body.text!="" then $s=apply_text($s,$owner.handle,$body.text,$native)
   elif not $owner.pointer then $s.notice=notice("Empty") end
+  return $s
+end
+-- Somebody pastes or drops. What an earlier paste left goes, unless one is still being read or
+-- copied: then this one belongs to the same burst, and the notice may be about a paste that was lost.
+fn asked($s)
+  if ($s.files_running ?? 0)==0 and len($s.pastes ?? {})==0 then $s.notice=nil end
   return $s
 end
 fn completed($s,$answer,$native)

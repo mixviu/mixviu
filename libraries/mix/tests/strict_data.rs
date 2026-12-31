@@ -8,7 +8,7 @@
 //! round-trips through `Value::write_mix_data`; every executable Mix
 //! construct is rejected as `MixError::StrictDataViolation`.
 
-use mix::{error::MixError, parse_data, value::Value};
+use mix::{error::MixError, parse_data, parse_data_text, value::Value};
 
 fn p(src: &str) -> Value {
     parse_data(src).expect("strict-data parse should accept this fixture")
@@ -282,9 +282,12 @@ fn rejects_duplicate_key_inside_braces() {
 #[test]
 fn rejects_top_level_scalar() {
     // Per the design decision, top-level scalars are not supported —
-    // the file shape is map body, `[ list ]`, or `{ map }`.
+    // the file shape is map body, `[ list ]`, or `{ map }`. Only
+    // `parse_data_text`, behind the `data_parse` builtin, reads one.
     let e = rejects("42");
     assert_violation(&e, "non-identifier map key");
+    rejects("\"text\"");
+    assert_eq!(parse_data_text("42").unwrap(), Value::Number(42.0));
 }
 
 // --- Round-trip property -----------------------------------------------------

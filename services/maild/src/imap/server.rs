@@ -15,6 +15,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use tokio::net::TcpListener;
 
+use crate::activation::ACCEPT_ERROR_DELAY;
 use crate::db::Db;
 use crate::imap::config::ImapConfig;
 use crate::imap::session::{self, AccountSlots};
@@ -168,13 +169,12 @@ pub async fn start_with_listeners(
                                 continue;
                             }
                         };
-                        let acceptor = tokio_rustls::TlsAcceptor::from(server_config);
                         let shutdown = stopping.clone();
                         active_task.send_modify(|n| *n += 1);
                         let active_guard = ActiveSession(active_task.clone());
                         tokio::spawn(async move {
                             let _active = active_guard;
-                            match acceptor.accept(stream).await {
+                            match crate::tls::accept(stream, server_config).await {
                                 Ok(tls_stream) => {
                                     // Recover SNI before splitting —
                                     // `tokio::io::split` consumes the
@@ -216,6 +216,7 @@ pub async fn start_with_listeners(
                     }
                     Err(e) => {
                         tracing::error!(error = %e, "IMAPS accept error");
+                        tokio::time::sleep(ACCEPT_ERROR_DELAY).await;
                     }
                 }
             }
