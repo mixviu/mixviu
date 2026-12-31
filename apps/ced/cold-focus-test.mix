@@ -96,6 +96,39 @@ for $phase in ["queued","running","attached"]
   assert_tab($s,$document,1,"The reused "..$phase.." document must stay focused after restore")
 end
 
+-- Ctrl+N, a menu, a recent file and the file requester all go through
+-- operation. Hold its job pump still, so that no host is needed.
+$dir=path_join(env("TMPDIR","/tmp"),"ced-focus-"..uuid())
+mkdir($dir)
+try
+  $source=replace(read_file(path_join(dirname(script_path()),"core.mix")),"require(\"","require(\""..dirname(script_path()).."/")
+  write_file(path_join($dir,"core.mix"),replace($source,"return pump(","return held(").."\nfn held($s) = $s\n")
+  $held=require(path_join($dir,"core.mix"))
+  for $ask in ["new","open","open a waiting file"]
+    $s=merge($session.restore_session(empty_state(),{value:$saved}),{locations:{}})
+    $jobs=$s.queue
+    -- Four restored files are being read when the person asks.
+    for $job in slice($jobs,0,4) $s.running[$job.id]=$job end
+    $s.queue=slice($s.queue,4)
+    $s=$held.operation($s,if $ask=="new" then "new" else "open" end,if $ask=="new" then {} elif $ask=="open" then {path:$named} else {path:$jobs[8].payload.args.path} end)
+    $asked=$s.last_open
+    if $s.queue[0].payload.document!=$asked then raise("FOCUS",$ask.." must open before the tabs that still wait") end
+    if len($s.queue)!=len($jobs)-4+if $ask=="open a waiting file" then 0 else 1 end then raise("FOCUS",$ask.." must keep every restored tab") end
+    $there=false
+    for $job in concat(slice($jobs,0,4),$s.queue)
+      $key=$job.payload.document
+      $s=$held.opened_tab($s,{document:$key,path:$job.payload.args.path})
+      $s.restore=delete($s.restore,$key)
+      $s=$held.finish_restore($s)
+      if $key==$asked then $there=true end
+      if $there and $held.current($s).document!=$asked then raise("FOCUS",$ask.." must keep the front while the session comes back") end
+    end
+    if len($s.tabs)!=len($jobs)+if $ask=="open a waiting file" then 0 else 1 end or $held.current($s).document!=$asked then raise("FOCUS",$ask.." must be in front after restore") end
+  end
+finally
+  run_argv_must(["rm","-r","--",$dir])
+end
+
 $s=complete_open(request_open(empty_state()))
 $s=$core.select_tab($s,0)
 $s=$session.restore_session($s,{value:$saved})
