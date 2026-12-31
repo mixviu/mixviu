@@ -157,6 +157,25 @@ fn stop_scout($pid)
   raise("STOP", "scoutd did not release its name")
 end
 
+fn start_scout($ctx)
+  $pid = serve($ctx, "scout", "../scripts/scoutd.mix")
+  until(fn() = request("scout", "scout.execute", {id: "scout.list"}).rc == 0, "scoutd is back")
+  return $pid
+end
+
+fn restart($ctx)
+  stop_scout($ctx.scout)
+  return start_scout($ctx)
+end
+
+fn sql($ctx, $statements)
+  $db = sqlopen($ctx.vars.MIX_SCOUTD_DB, "rw")
+  for $statement in $statements
+    sqlexec($db, $statement)
+  end
+  sqlclose($db)
+end
+
 fn run_case($test)
   $dir = env("TMPDIR", "/tmp") .. "/scout-" .. uuid()
   $bus = $pb.start({dir: $dir, name: "fixture"})
