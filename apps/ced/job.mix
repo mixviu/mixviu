@@ -6,10 +6,6 @@ $ced_session=require("session.mix")
 $ced_light=require("light.mix")
 $action_io=require("action-io.mix")
 $show=require("../../libraries/viu/mix/window-show.mix")
-fn compositor($service,$command,$body)
-  send $service $command body=$body timeout=15
-  return {rc:$rc,body:$reply ?? $result}
-end
 $macros=require("../../libraries/viu/mix/macro-policy.mix");$app_call=require("../../libraries/viu/mix/app-call.mix")
 fn load_session()
   $dirs=viu_app_dirs("ced");$path=if $dirs!=nil then path_join($dirs.state,"session.json") else nil end
@@ -133,7 +129,7 @@ on job.run
     reply(0,json_encode({path:$a.request.path,tabs:map($a.documents,fn($d)=to_number($d)),shown:$shown,stale:$stale}));return
   elif $job.kind=="show" then
     $service=$a.comp ?? env("MIX_COMP_SERVICE","comp")
-    $out=$show.perform($a.app_id ?? "mix.ced",pid(),fn($command,$body)=compositor($service,$command,$body),port_exists($service))
+    $out=$show.activate($service,$a.app_id ?? "mix.ced",pid())
     reply($out.rc,json_encode($out.body));return
   elif $job.kind=="find" then
     $v=viu_document("find",$a.document,$a.query)

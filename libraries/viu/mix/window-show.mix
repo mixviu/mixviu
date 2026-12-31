@@ -42,3 +42,10 @@ fn completion($done)
     return failure(raw_body($done.body))
   catch $message return failure($message) end
 end
+fn compositor($comp,$command,$args,$timeout=15)
+  send $comp $command body=$args timeout=$timeout
+  return {rc:$rc,body:$reply ?? $result}
+end
+fn activate($comp,$app_id,$pid,$timeout=15)
+  return perform($app_id,$pid,fn($command,$args)=compositor($comp,$command,$args,$timeout),port_exists($comp))
+end

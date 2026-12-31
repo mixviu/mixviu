@@ -1,6 +1,7 @@
 -- host: viu
 $app_mode=require("../../libraries/viu/mix/app-mode.mix")
 $theme=require("../../libraries/viu/mix/theme.mix")
+$window_show=require("../../libraries/viu/mix/window-show.mix")
 $fetch=require("fetch.mix")
 $wire=require("wire.mix")
 $commands=require("actions.mix")
@@ -280,19 +281,8 @@ on monitor.quit
 end
 on monitor.show
   $comp=$app_launch.comp ?? env("MIX_COMP_SERVICE","comp")
-  send $comp "comp.window.wait" body={match:{app_id:"mix.monitor"},until:"mapped",timeout_ms:10000}
-  if $rc!=0 then reply(10,json_encode({error_code:"ACTIVATION",message:to_string($result)}));return end
-  send $comp "comp.windows.list" body={}
-  if $rc!=0 then reply(10,json_encode({error_code:"ACTIVATION",message:to_string($result)}));return end
-  $windows=filter($reply.windows ?? [],fn($w)=$w.app_id=="mix.monitor" and $w.pid==$ctx.pid)
-  if len($windows)==0 then reply(10,json_encode({error_code:"ACTIVATION",message:"window not known to viud"}));return end
-  $w=$windows[0];$target={id:$w.id,generation:$w.generation}
-  send $comp "comp.window.restore" body=$target
-  if $rc!=0 or $reply.minimized!=false then reply(10,json_encode({error_code:"ACTIVATION",message:to_string($result)}));return end
-  $target.raise=true
-  send $comp "comp.window.focus" body=$target
-  if $rc!=0 or $reply.focused!=true then reply(10,json_encode({error_code:"ACTIVATION",message:to_string($result)}));return end
-  reply(0,json_encode($reply))
+  $out=$window_show.activate($comp,"mix.monitor",$ctx.pid)
+  reply($out.rc,json_encode($out.body))
 end
 on viu.macros.changed
   $state.macros_open=$event.args.open;publish_monitor($state)
