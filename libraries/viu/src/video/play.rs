@@ -834,9 +834,19 @@ impl Session {
         let mut ready = false;
         let mut want_8k_retry = false;
         let mut scratch = Vec::new();
+        if writer_thread.is_none() {
+            let mut s = self.state.lock().unwrap();
+            let pos = s.current_position_ms();
+            s.record_error_once(
+                &self.control_id,
+                pos,
+                "Could not start background thread for video helper".into(),
+                "Play again to retry".into(),
+            );
+        }
 
         loop {
-            if self.stopped.load(Ordering::Acquire) {
+            if self.is_over(&self.state.lock().unwrap()) {
                 break;
             }
             let wait = if !ready {
@@ -918,6 +928,9 @@ impl Session {
                             let mut initial_gain: Option<f32> = None;
                             {
                                 let mut s = self.state.lock().unwrap();
+                                if self.is_over(&s) {
+                                    break;
+                                }
                                 s.ready = true;
                                 s.phase = Phase::Ready;
                                 s.width = Some(width);
@@ -1097,10 +1110,7 @@ impl Session {
                                             json!({"position_ms": position_ms}),
                                         );
                                     }
-                                    Phase::Ready
-                                    | Phase::None
-                                    | Phase::Opening
-                                    | Phase::Error => {}
+                                    Phase::Ready | Phase::None | Phase::Opening | Phase::Error => {}
                                 }
                             }
                         }
@@ -1180,6 +1190,9 @@ impl Session {
                                 break;
                             }
                             let mut s = self.state.lock().unwrap();
+                            if self.is_over(&s) {
+                                break;
+                            }
                             let hint = hint.unwrap_or_else(|| {
                                 "Try playing again, or inspect the file with av probe".into()
                             });
