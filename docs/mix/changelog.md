@@ -63,8 +63,14 @@ generated: by tools/changelog_mirror.mix from libraries/mix/CHANGELOG.md; do not
 
 - A relative `require` or `include` in an `on` handler goes by the file that
   registered the handler. It looked in the working directory.
+
+- `mix health` goes on when one service is busy: it waits at most 500 ms for
+  each, shows `busy (socket queue full)` and checks the next. It could stop at
+  the first busy one. `mix doctor` says `busy` instead of `unreachable`.
+
 - `run_parallel` refuses `cwd`, `env` and other options of a job on the batch
   with the form that works: `{argv: [...], cwd: ...}` for each job.
+
 - Bare hyphenated commands in `send`, `emit` and implicit `address` sends
   read whole using the target-name rule, including keyword heads and
   leading-zero/multi-dot numeric segments. Expression-form `send` uses the
