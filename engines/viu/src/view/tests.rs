@@ -419,12 +419,12 @@ fn settled_panel_does_no_theme_comparison_role_resolution_or_text_layout() {
     for _ in 0..3 {
         draw();
     }
-    let [_, roles, layouts] = work::take();
-    assert!(roles > 0 && layouts > 0);
+    let [_, roles, layouts, scenes] = work::take();
+    assert!(roles > 0 && layouts > 0 && scenes > 0);
     for _ in 0..60 {
         draw();
     }
-    assert_eq!(work::take(), [0, 0, 0]);
+    assert_eq!(work::take(), [0, 0, 0, 0]);
 }
 
 #[test]
@@ -1015,6 +1015,7 @@ fn responsive_grid_source(columns: serde_json::Value, count: usize) -> String {
     )
 }
 
+mod kept_layout;
 mod pixels;
 use pixels::layout_in_both_renderers;
 

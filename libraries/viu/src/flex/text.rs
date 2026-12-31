@@ -55,7 +55,8 @@ impl Text {
 }
 
 impl Text {
-    pub fn begin(&self, ctx: &Context, installing: bool) {
+    /// Return the held atlas marker so geometry measured with old fonts expires too.
+    pub fn begin(&self, ctx: &Context, installing: bool) -> Arc<Galley> {
         let pass = ctx.cumulative_pass_nr();
         let scale = ctx.pixels_per_point();
         let viewport = ctx.viewport_id();
@@ -79,7 +80,7 @@ impl Text {
             entries.viewport = viewport;
             entries.scale = scale;
         }
-        entries.atlas = Some(atlas);
+        entries.atlas = Some(atlas.clone());
         if entries.pass != pass {
             // Keep just the entries used in the previous pass.
             entries.galleys.retain(|_, galleys| {
@@ -89,6 +90,7 @@ impl Text {
             entries.lines.retain(|_, entry| entry.used + 1 >= pass);
             entries.pass = pass;
         }
+        atlas
     }
 
     pub fn layout(

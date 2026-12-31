@@ -282,7 +282,6 @@ pub struct SceneLayout {
     pub close: Option<Rect>,
     /// Layout-hidden subtrees, keyed by instance path.
     pub omitted: Vec<String>,
-    pub responsive: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1542,7 +1541,6 @@ pub fn layout(
         height: height.map_or(AvailableSpace::MaxContent, AvailableSpace::Definite),
     };
     let mut omitted = Vec::new();
-    let responsive = !optional.is_empty() || !fitted.is_empty();
     if !optional.is_empty() {
         compute(&mut tree, page, available, styles, measure, true);
         // The builder records descendants first. Their final sizes can
@@ -1577,7 +1575,6 @@ pub fn layout(
     }
     let mut out = SceneLayout {
         omitted,
-        responsive,
         ..SceneLayout::default()
     };
     collect(&tree, page, body.min, None, &[], &mut out);

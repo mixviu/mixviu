@@ -5,9 +5,10 @@ pub(super) use viu::flex::text::LAYOUTS;
 
 thread_local! {
     pub(crate) static ROLES: Cell<usize> = const { Cell::new(0) };
+    pub(super) static SCENE_LAYOUTS: Cell<usize> = const { Cell::new(0) };
 }
 
-pub(super) fn take() -> [usize; 3] {
+pub(super) fn take() -> [usize; 4] {
     #[cfg(debug_assertions)]
     let (comparisons, toolkit_roles) = (
         toolkit::theme::FULL_COMPARISONS.take(),
@@ -15,5 +16,10 @@ pub(super) fn take() -> [usize; 3] {
     );
     #[cfg(not(debug_assertions))]
     let (comparisons, toolkit_roles) = (0, 0);
-    [comparisons, ROLES.take() + toolkit_roles, LAYOUTS.take()]
+    [
+        comparisons,
+        ROLES.take() + toolkit_roles,
+        LAYOUTS.take(),
+        SCENE_LAYOUTS.take(),
+    ]
 }
