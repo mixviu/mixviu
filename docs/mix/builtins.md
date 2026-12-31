@@ -227,7 +227,7 @@ Since 0.29.0 every builtin carries a structured contract — per-argument names/
   is_dir          Test if path is a directory
   is_file         Test if path is a regular file
   mix_path        Resolve prefix/share/lib/etc/var/run/cache or a logical path. Override > MIX_ROOT > layout.mx > uid/XDG defaults. Optional tier: system or user. Relative paths cannot escape
-  realpath        Canonicalise (expand) a path: resolve every symlink + `.`/`..` to the absolute real path (like `readlink -f` / realpath(3)). The path MUST exist. realpath(path) -> string | nil (nil ONLY when a component is missing; a permission/IO/symlink-loop/non-UTF-8 failure RAISES — v0.103.14). NORMALISATION ONLY, not a race-free authorization primitive: canonicalise-then-use is not atomic, so for an exec/open safety check, exec/open the RETURNED canonical path (which has no symlinks to re-traverse), not the original (v0.31.2)
+  realpath        Canonicalise a path: resolve every symlink + `.`/`..` to the absolute real path (like `readlink -f` / realpath(3)). It does not expand `~`, `*` or `$VAR`. The path MUST exist. realpath(path) -> string | nil (nil ONLY when a component is missing; a permission/IO/symlink-loop/non-UTF-8 failure RAISES — v0.103.14). NORMALISATION ONLY, not a race-free authorization primitive: canonicalise-then-use is not atomic, so for an exec/open safety check, exec/open the RETURNED canonical path (which has no symlinks to re-traverse), not the original (v0.31.2)
   glob            List files matching a glob pattern: * and ? within a name, bracket classes ([abc], [a-z], [!x] or [^x]; a bracket-only component that matches no entry is taken as a literal name), ** for zero or more directory levels (v0.2.1). Matches names, so a dangling symlink is listed
   ls              List directory entries
   mkdir           Create directory: mkdir(path[, {parents}]). parents defaults to true (create_dir_all). {parents: false} creates only the final component and fails if the parent is missing — the form to use when the parent was placed deliberately and re-creating it would hide its removal (v0.42.0)
@@ -281,7 +281,7 @@ Since 0.29.0 every builtin carries a structured contract — per-argument names/
   timer_once      One-shot CLOCK_MONOTONIC timer owned by this evaluator generation; delivers timer.tick {id,tag,missed,due_at,now}. Candidates may prepare timers; retirement closes them
   interval        Repeating absolute monotonic timer, minimum 0.1 seconds (TIMER_PERIOD); use the frame clock for animation. Late delivery coalesces to one timer.tick; missed counts skipped deadlines
   cancel_timer    Cancel this generation's timer and discard pending delivery; true only if still live
-  env             Get environment variable value ("" if unset); env(name, default) returns default when unset or empty; env("HOME") is the home directory
+  env             Get environment variable value ("" if unset); env(name, default) returns default when unset or empty; env("HOME") is the home directory, or "" when HOME is unset
   time            Return current Unix timestamp as float
   monotonic       Return CLOCK_MONOTONIC seconds as a float — the kernel monotonic clock (the one compositor FRAME_TRACE start_us/end_us stamp), never stepped by NTP or wall-clock adjustment, so it never goes backwards and differences are true elapsed intervals. The epoch is unspecified (on Linux it counts from boot); use time() for calendar timestamps, this for measuring and for correlating with compositor traces
   pid             Return current process ID
