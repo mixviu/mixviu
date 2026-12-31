@@ -1,0 +1,16 @@
+[package]
+name = "media-play"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+media-av1 = { path = "../av1", default-features = false, features = ["decode-asm"] }
+media-opus = { path = "../opus" }
+media-webm = { path = "../webm" }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
