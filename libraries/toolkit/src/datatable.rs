@@ -178,16 +178,17 @@ pub fn rows_json(columns: &[Column], rows: &dyn Rows) -> Value {
         .collect()
 }
 
-fn metrics(density: Density) -> design::collection::Metrics {
+fn metrics(ui: &Ui, density: Density) -> design::collection::Metrics {
+    let style = crate::chrome::Chrome::of(ui.ctx()).style;
     match density {
-        Density::Compact => design::collection::COMPACT,
-        Density::Comfortable => design::collection::COMFORTABLE,
+        Density::Compact => design::collection::Metrics::compact(&style),
+        Density::Comfortable => design::collection::Metrics::comfortable(&style),
     }
 }
 
 /// The height of one row, including any room needed by accessibility text scaling.
 pub fn row_height(ui: &Ui, density: Density) -> f32 {
-    collection::height(ui, metrics(density))
+    collection::height(ui, metrics(ui, density))
 }
 
 /// The keyboard focus target of the table with target id `id`.
@@ -517,7 +518,7 @@ impl<'a> DataTable<'a> {
             focused,
             scroll_to,
         } = *pass;
-        let metrics = metrics(self.state.density);
+        let metrics = metrics(ui, self.state.density);
         // TableBuilder owns the row backgrounds, including across cell gaps.
         let chrome = Chrome::of(ui.ctx());
         ui.visuals_mut().selection.bg_fill = chrome.palette.menu_highlight;

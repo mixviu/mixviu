@@ -141,6 +141,23 @@ pub fn round(mut style: ResolvedStyle, roundness: Roundness) -> ResolvedStyle {
     style
 }
 
+/// Lists use compact rows at both compact and standard density. A table
+/// can select either set independently. Preserve continuous legacy values.
+pub fn collection(style: &ResolvedStyle, multiplier: f64) -> crate::collection::Metrics {
+    use crate::collection::Metrics;
+    let step = if multiplier > Density::Standard.multiplier() {
+        Density::Spacious
+    } else if multiplier < Density::Standard.multiplier() {
+        Density::Compact
+    } else {
+        Density::Standard
+    };
+    match step {
+        Density::Compact | Density::Standard => Metrics::compact(style),
+        Density::Spacious => Metrics::comfortable(style),
+    }
+}
+
 /// The density's new tokens alone: the reference's spacing table and the
 /// client-decorated header padding for `density`.
 pub fn spacing(mut style: ResolvedStyle, density: Density) -> ResolvedStyle {
@@ -170,8 +187,12 @@ pub fn spacing(mut style: ResolvedStyle, density: Density) -> ResolvedStyle {
 /// The legacy layout tokens at `density`'s multiplier, exactly as the
 /// toolkit's `ui_scale` scales them today (the same tokens, the same
 /// margin rounding), so `comfortable` changes nothing.
-pub fn legacy_lengths(mut style: ResolvedStyle, density: Density) -> ResolvedStyle {
-    let density = density.multiplier();
+pub fn legacy_lengths(style: ResolvedStyle, density: Density) -> ResolvedStyle {
+    scale_lengths(style, density.multiplier())
+}
+
+/// Also used by the toolkit for continuous density values in older profiles.
+pub fn scale_lengths(mut style: ResolvedStyle, density: f64) -> ResolvedStyle {
     for length in [
         &mut style.push_height,
         &mut style.dock_margin,
@@ -241,6 +262,17 @@ pub fn legacy_lengths(mut style: ResolvedStyle, density: Density) -> ResolvedSty
         &mut style.space_xs,
         &mut style.space_sm,
         &mut style.space_md,
+        &mut style.space_snug,
+        &mut style.space_roomy,
+        &mut style.row,
+        &mut style.row_tall,
+        &mut style.row_double,
+        &mut style.control,
+        &mut style.control_small,
+        &mut style.pane_header,
+        &mut style.pane_footer,
+        &mut style.pane_inset,
+        &mut style.section_gap,
         &mut style.space_lg,
         &mut style.space_xl,
         &mut style.submenu_gap,

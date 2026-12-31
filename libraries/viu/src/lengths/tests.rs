@@ -2,6 +2,162 @@
 use super::*;
 
 #[test]
+fn widget_sizes_at_each_density() {
+    use design::{ButtonSize, collection::Metrics, family::button::ButtonGeometry};
+    for (density, row) in [(0.85, 24.), (1.0, 24.), (1.2, 30.)] {
+        let theme = toolkit::Theme::embedded().with_ui(toolkit::ui_scale::CommonUi {
+            density,
+            ..Default::default()
+        });
+        let ctx = egui::Context::default();
+        toolkit::install(&ctx, &theme);
+        ctx.run_ui(Default::default(), |ui| {
+            use toolkit::datatable::{Density, row_height};
+            assert_eq!(toolkit::collection::metrics(ui).row, row);
+            assert_eq!(row_height(ui, Density::Compact), 24.);
+            assert_eq!(row_height(ui, Density::Comfortable), 30.);
+        })
+        .drop_without_applying_deltas();
+        let style = theme.style();
+        let lengths = Lengths::new(&style);
+        for (name, value) in [
+            ("panel_card_inset", 16.),
+            ("panel_card_gap", 6.),
+            ("panel_section_gap", 10.),
+            ("panel_inline_gap", 8.),
+            ("panel_action_size", 28.),
+            ("panel_action_radius", 6.),
+            ("notification_radius", 4.),
+            ("notification_line_height", 18.),
+            ("notification_summary_height", 20.),
+            ("notes_pager_height", 30.),
+            ("notes_pager_label", 12.),
+            ("calendar_column_min", 38.),
+            ("calendar_week_height", 48.),
+        ] {
+            assert_eq!(lengths.0[name], value, "{name} at {density}");
+        }
+        for (m, expected) in [
+            (
+                Metrics::compact(&style),
+                [24., 10., 16., 4., 12., 10.5, 11.5, 12., 6.],
+            ),
+            (
+                Metrics::comfortable(&style),
+                [30., 12., 18., 6., 13., 11.5, 12.5, 14., 8.],
+            ),
+        ] {
+            let actual = [
+                m.row,
+                m.pad,
+                m.icon,
+                m.gap,
+                m.body,
+                m.caption,
+                m.header,
+                m.sort_icon,
+                m.sort_gap,
+            ];
+            assert_eq!(actual, expected);
+        }
+        assert_eq!(style.collection_radius, 6.);
+        assert_eq!(design::text_field::FORM_LABEL_GAP, 12.);
+        for (size, expected) in [
+            (ButtonSize::Sm, [24., 14., 12.]),
+            (ButtonSize::Md, [30., 18., 14.]),
+            (ButtonSize::Lg, [30., 18., 14.]),
+        ] {
+            let g = ButtonGeometry::for_size(&style, size);
+            assert_eq!([g.height, g.icon, g.glyph], expected);
+        }
+        for (name, expected) in [
+            ("button_label_size", 12.5),
+            ("button_control_padding", 8.),
+            ("button_icon_gap", 6.),
+            ("dialog_choice_gap", 6.),
+            ("button_icon_radius", 6.),
+            ("button_border_width", 1.),
+            ("focus_ring", 2.),
+            ("dialog_button_height", 30.),
+            ("dialog_button_min", 84.),
+            ("panel_button_padding_x", 20.),
+            ("panel_button_padding_y", 8.),
+            ("panel_button_icon", 16.),
+            ("panel_button_travel", 1.),
+            ("field_text_height", 24.),
+            ("field_clear_height", 20.),
+            ("field_text_radius", 3.),
+            ("field_text_padding_x", 6.),
+            ("field_text_size", 12.),
+            ("field_line_height", 16.),
+            ("field_text_padding_y", 4.),
+            ("field_border_width", 1.),
+            ("field_caret_width", 2.),
+            ("field_icon_gap", 4.),
+            ("field_search_icon", 16.),
+            ("field_clear_icon", 10.),
+            ("field_clear_inset", 2.),
+            ("tooltip_size", 11.5),
+            ("tooltip_line_height", 16.),
+            ("tooltip_padding_x", 6.),
+            ("tooltip_min_height", 24.),
+            ("tooltip_radius", 4.),
+            ("tooltip_border_width", 1.),
+            ("tooltip_rich_gap", 4.),
+            ("tooltip_preview_width", 240.),
+            ("tooltip_preview_height", 150.),
+            ("tooltip_shadow_margin", 12.),
+            ("tooltip_menu_side_room", 120.),
+        ] {
+            assert_eq!(lengths.0[name], expected, "{name} at {density}");
+        }
+    }
+}
+
+#[test]
+fn shared_scene_lengths_follow_density_only_for_layout() {
+    use design::geometry::{Density, Geometry, apply};
+    let style = toolkit::Theme::embedded().raw_style();
+    for (density, factor) in Density::ALL.into_iter().zip([0.85, 1.0, 1.2]) {
+        let lengths = Lengths::new(&apply(
+            style,
+            &Geometry {
+                density,
+                ..Default::default()
+            },
+        ));
+        for (name, base) in [
+            ("space_snug", 6.0),
+            ("space_roomy", 12.0),
+            ("row", 28.0),
+            ("row_tall", 36.0),
+            ("row_double", 44.0),
+            ("control", 28.0),
+            ("control_small", 24.0),
+            ("pane_header", 40.0),
+            ("pane_footer", 30.0),
+            ("pane_inset", 8.0),
+            ("section_gap", 16.0),
+        ] {
+            assert_eq!(lengths.0[name], base * factor, "{name} {density:?}");
+        }
+        for (name, size) in [
+            ("text_caption", 11.0),
+            ("text_small", 12.0),
+            ("text_label", 13.0),
+            ("text_title", 14.0),
+            ("text_heading", 18.0),
+            ("text_display", 24.0),
+            ("icon_small", 16.0),
+            ("icon_medium", 24.0),
+            ("icon_large", 32.0),
+        ] {
+            assert_eq!(lengths.0[name], size, "{name} {density:?}");
+        }
+    }
+}
+
+#[test]
 fn every_scalar_length_port_accepts_and_resolves_a_token() {
     let lengths = defaults();
     let mut checked = 0;
