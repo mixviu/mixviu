@@ -107,11 +107,10 @@ mod tests {
     #[test]
     fn scene_measurement_and_paint_share_widget_tunes() {
         let mut snapshot = snapshot_of(settings::Desktop::default());
-        for key in ["button_height", "field_text_height", "tooltip_min_height"] {
-            snapshot
-                .values
-                .insert(format!("tune.style.{key}"), 41.into());
-        }
+        let changes = ["button_height", "field_text_height", "tooltip_min_height"]
+            .map(|key| (format!("tune.style.{key}"), 41.into()))
+            .into();
+        snapshot.values = settings::registry::apply(&snapshot.values, &changes, &[]).unwrap();
         snapshot.effective =
             settings::resolve::values::resolve(&snapshot.values, settings::EMBEDDED_DEFAULT_SOURCE)
                 .unwrap();
