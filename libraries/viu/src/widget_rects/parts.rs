@@ -60,7 +60,10 @@ impl Parts {
         for (key, &rect) in geometry {
             if let Some(name) = key.strip_prefix("window.caption.") {
                 let mut part = Part::new(name, rect);
-                part.icon = Some(Rect::from_center_size(rect.center(), egui::Vec2::splat(size)));
+                part.icon = Some(Rect::from_center_size(
+                    rect.center(),
+                    egui::Vec2::splat(size),
+                ));
                 self.items.push(part);
             }
         }
