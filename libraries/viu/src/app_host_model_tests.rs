@@ -624,29 +624,34 @@ end
             8,
         );
     }
+    // As in an app: egui tells of one request for each pass.
+    let frame = |host: &mut Host| {
+        asked.store(0, Ordering::SeqCst);
+        ctx.run_ui(egui::RawInput::default(), |ui| host.pump(ui.ctx()))
+            .drop_without_applying_deltas();
+    };
+    // Frames until one asks for no other.
+    let rests = |host: &mut Host| {
+        (0..50).any(|_| {
+            frame(host);
+            asked.load(Ordering::SeqCst) == 0
+        })
+    };
     let end = Instant::now() + Duration::from_secs(10);
     let held = hold.lock().unwrap();
     while host.runtime.has_capacity() {
-        host.pump(&ctx);
+        frame(&mut host);
         assert!(Instant::now() < end, "the worker never fills");
         std::thread::sleep(Duration::from_millis(1));
     }
     assert!(!host.bus.notices.is_empty(), "a frame takes its share");
     std::thread::sleep(Duration::from_millis(50));
-    // What the worker has finished may still ask for a frame: take that first.
-    host.pump(&ctx);
-    asked.store(0, Ordering::SeqCst);
-    host.pump(&ctx);
-    assert_eq!(
-        asked.load(Ordering::SeqCst),
-        0,
-        "no frame for a busy worker"
-    );
+    assert!(rests(&mut host), "no frame for a busy worker");
     drop(held);
     // The worker that goes on asks for the first one.
     while host.view.model()["label"] != "100 0" {
-        if asked.swap(0, Ordering::SeqCst) > 0 {
-            host.pump(&ctx);
+        if asked.load(Ordering::SeqCst) > 0 {
+            frame(&mut host);
         }
         assert!(
             Instant::now() < end,
@@ -656,10 +661,8 @@ end
         );
         std::thread::sleep(Duration::from_millis(1));
     }
-    settle(&mut host, &ctx);
-    asked.store(0, Ordering::SeqCst);
-    host.pump(&ctx);
-    assert_eq!(asked.load(Ordering::SeqCst), 0, "nothing left, no frame");
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(rests(&mut host), "nothing left, no frame");
 }
 
 /// Pump until the ticks rest, or fail.
