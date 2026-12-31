@@ -13,7 +13,12 @@ end
 fn value($body)
   return if type($body)=="string" then json_parse($body) else $body end
 end
-fn perform($app_id,$pid,$call,$available=true)
+-- $asks is the window of another program that this app waits for, such as a
+-- file requester: {app_id,title}. It comes last, so that it is on top and has
+-- the keyboard. The reply names it as asks once it does. A window row does not
+-- say which request it belongs to: if several have that title, all of them come
+-- to the front and the reply names none.
+fn perform($app_id,$pid,$call,$available=true,$asks=nil)
   -- Launch can precede compositor registration. Do not turn that into a notice.
   if not $available then return unavailable() end
   try
@@ -32,7 +37,26 @@ fn perform($app_id,$pid,$call,$available=true)
     $answer=$call("comp.window.focus",merge($target,{raise:true}))
     $focused=value($answer.body)
     if $answer.rc!=0 or type($focused)!="map" or $focused.focused!=true then return failure(raw_body($answer.body)) end
-    return {rc:0,body:{shown:true,target:$focused}}
+    $body={shown:true,target:$focused}
+    if $asks!=nil then
+      -- It may have opened, or been replaced, since the first list.
+      $answer=$call("comp.windows.list",{})
+      $list=if $answer.rc==0 then value($answer.body) else nil end
+      $windows=if type($list)=="map" and type($list.windows)=="list" then $list.windows else [] end
+      $fronts=filter($windows,fn($w)=type($w)=="map" and $w.app_id==$asks.app_id and $w.title==$asks.title)
+      for $w in $fronts
+        $front={id:$w.id,generation:$w.generation}
+        if $call("comp.window.restore",$front).rc==0 then
+          $answer=$call("comp.window.focus",merge($front,{raise:true}))
+          $raised=if $answer.rc==0 then value($answer.body) else nil end
+          if type($raised)=="map" and $raised.focused==true then
+            $body.target.focused=false
+            if len($fronts)==1 then $body.asks=$raised end
+          end
+        end
+      end
+    end
+    return {rc:0,body:$body}
   catch $message return failure($message) end
 end
 fn completion($done)

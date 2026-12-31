@@ -143,11 +143,10 @@ fn cancel($s)
   return $s
 end
 fn raise_window($s)
-  -- While the file requester is up, this window would cover it.
-  if ($s.headless ?? false) or $s.chooser!=nil then return $s end
+  if $s.headless ?? false then return $s end
   $path=path_join(dirname(script_path()),"job.mix")
   try
-    send "viu-local" "jobs.start" body={id:"screenshot-raise",owner:$s.serial,path:$path,source:read_file($path),command:"job.run",args:{op:"show",comp:$s.comp,pid:pid()},timeout:30}
+    send "viu-local" "jobs.start" body={id:"screenshot-raise",owner:$s.serial,path:$path,source:read_file($path),command:"job.run",args:{op:"show",comp:$s.comp,pid:pid(),asks:$s.chooser?.window},timeout:30}
   catch $message end
   return $s
 end
@@ -375,7 +374,7 @@ fn dispatch($s,$command,$a)
       elif $command=="screenshot.select" then $s=select_ui($s,$a);$body={ui:$s.ui}
       elif $command=="screenshot.show" then
         if $s.headless ?? false then raise("HEADLESS","a headless instance has no window") end
-        $s=work($s,{op:"show"},true);$deferred=true
+        $s=work($s,{op:"show",asks:$s.chooser?.window},true);$deferred=true
       elif $command=="screenshot.quit" then $state.clean($s);$s=perform($s,{op:"quit"});$s=$journal.record_action($s,"file.quit",nil,nil);$body={quitting:true}
       elif $command=="screenshot.targets" then $s=refresh($s);$body={windows:$s.windows,outputs:$s.outputs}
       else raise("UNKNOWN_COMMAND","unknown screenshot command") end
