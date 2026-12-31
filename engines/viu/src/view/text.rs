@@ -44,6 +44,14 @@ pub(super) struct Text(RefCell<Entries>);
 
 #[cfg(test)]
 impl Text {
+    pub(super) fn atlas(&self, ctx: &Context) -> Arc<Galley> {
+        self.0
+            .borrow()
+            .atlas
+            .clone()
+            .unwrap_or_else(|| ctx.fonts_mut(|fonts| fonts.layout_job(Default::default())))
+    }
+
     pub(super) fn line_count(&self) -> usize {
         self.0.borrow().lines.len()
     }

@@ -144,6 +144,10 @@ fn node_of<'a>(scene: &'a SceneUi, placed: &Placed) -> Option<&'a Node> {
 /// The route an interaction on `placed` takes: its own node's in the
 /// document, the list's (with the row item) inside a row.
 fn route_of(scene: &SceneUi, placed: &Placed, node: &Node) -> Arc<Route> {
+    row_route(scene, placed, node, node.ports.contains_key("on_click"))
+}
+
+fn row_route(scene: &SceneUi, placed: &Placed, node: &Node, own: bool) -> Arc<Route> {
     let tree = &scene.content.tree;
     match &placed.source {
         Source::Tree => Arc::new(Route::new(tree, &placed.id, node)),
@@ -151,10 +155,7 @@ fn route_of(scene: &SceneUi, placed: &Placed, node: &Node) -> Arc<Route> {
             let list_node = tree.nodes.get(list).unwrap_or(node);
             // A control inside a row owns its explicit actions. Only the
             // row's passive content inherits the list's activation route.
-            let mut route = if node.ports.contains_key("on_click")
-                || node.ports.contains_key("on_context")
-                || node.ports.contains_key("context_menu")
-            {
+            let mut route = if own {
                 Route::new(tree, &placed.id, node)
             } else {
                 Route::new(tree, list, list_node)
@@ -177,8 +178,9 @@ fn secondary(
     if !response.secondary_clicked() {
         return None;
     }
-    let route = route_of(scene, item, node);
-    let ports = if node.ports.contains_key("context_menu") {
+    let own = node.ports.contains_key("on_context") || viu::native_menu::has_context_menu(node);
+    let route = row_route(scene, item, node, own);
+    let ports = if own {
         &node.ports
     } else {
         &scene
@@ -192,7 +194,9 @@ fn secondary(
     if let Some(rows) = ports.get("context_menu") {
         let point = response.interact_pointer_pos()?;
         let entries = viu::native_menu::context_entries(rows, route.context.as_deref());
-        return (!entries.is_empty()).then_some(SceneMessage::Menu(route, point, entries));
+        if !entries.is_empty() {
+            return Some(SceneMessage::Menu(route, point, entries));
+        }
     }
     route
         .context
@@ -704,14 +708,15 @@ pub(crate) fn paint(
                         super::flex::Measurer(ui.ctx(), &scene.text).button(button, rect.width());
                     ui.set_clip_rect(clip.intersect(ui.clip_rect()));
                     draw_rect = button.paint(ui, rect, &response, layout, motion_enabled);
-                    match button.activation(&response) {
-                        Some(toolkit::button::Activation::PointerPress) => {
+                    for activation in button.activations(&response) {
+                        match activation {
+                        toolkit::button::Activation::PointerPress => {
                             emit.extend(routed(scene, item, &node, "on_click", "click", true));
                         }
-                        Some(toolkit::button::Activation::Click) => {
+                        toolkit::button::Activation::Click => {
                             emit.push(SceneMessage::Click(route_of(scene, item, &node)));
                         }
-                        None => {}
+                        }
                     }
                     // A right click: the button's own on_context (or, inside a
                     // list row, the list's).

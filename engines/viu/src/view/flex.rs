@@ -112,7 +112,7 @@ impl Measurer<'_> {
     }
 
     pub(super) fn button(self, button: &SceneButton, width: f32) -> ButtonLayout {
-        button.measure(self.0, width, |label, font, width| {
+        button.measure(self.0, width, self.1.atlas(self.0), |label, font, width| {
             self.1
                 .layout(self.0, label, font, egui::Color32::PLACEHOLDER, width)
         })
@@ -878,13 +878,18 @@ impl<'a> Builder<'a> {
             "button" => {
                 let button = SceneButton::parse(|key| node.ports.get(key));
                 let mut style = style;
-                let height = number(node, "height");
-                if !button.label().is_empty() && self.styles.ui.scale > 1.0 {
-                    // A definite height bypasses flex's intrinsic measurement.
-                    // Let the label own its height at the final row width.
-                    if height.is_some() {
-                        style.size.height = Dimension::auto();
+                if node.ports.contains_key("height") {
+                    // A definite height bypasses the content measurement.
+                    style.size.height = Dimension::auto();
+                }
+                if let Some(width) = number(node, "width") {
+                    let fitted = self.measure.button(&button, width).size.x;
+                    if fitted > width {
+                        style.size.width = Dimension::length(fitted);
+                        style.min_size.width = lpa(fitted);
                     }
+                }
+                if !button.label().is_empty() && self.styles.ui.scale > 1.0 {
                     if style.size.width == Dimension::auto() {
                         if !node.ports.contains_key("min_width") {
                             style.min_size.width = lpa(0.0);

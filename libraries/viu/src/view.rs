@@ -1671,26 +1671,35 @@ impl SceneView {
                         };
                         self.widgets.remember(ui, &key, &response);
                         let target = route.map(|(list_id, list, item)| {
-                            if ["on_click", "on_context", "context_menu"].iter().any(|p| node.ports.contains_key(*p)) {
+                            if node.ports.contains_key("on_click") {
                                 (id, &**node, item)
                             } else {
                                 (list_id, list, item)
                             }
                         });
-                        if let Some(activation) = button.activation(&response) {
+                        for activation in button.activations(&response) {
                             let start = events.len();
                             route_event(&self.tree.name,id,node,target,events);
                             if activation == toolkit::button::Activation::PointerPress {
                                 for event in &mut events[start..] { event.body["activation"] = json!("pointer"); }
                             }
                         }
-                        let (owner, source) = target.map_or((id, &**node), |(id, node, _)| (id, node));
-                        if response.secondary_clicked() && !source.ports.contains_key("context_menu")
+                        let own = node.ports.contains_key("on_context") || crate::native_menu::has_context_menu(node);
+                        let (owner, source, item) = match route {
+                            Some((list_id, list, item)) if !own => (list_id, list, Some(item)),
+                            route => (id, &**node, route.map(|(_, _, item)| item)),
+                        };
+                        let at = response.secondary_clicked().then(|| response.interact_pointer_pos()).flatten();
+                        let entries = context_entries(source);
+                        let body = || context_body(&self.tree.name, owner, item);
+                        if response.enabled() && !entries.is_empty() {
+                            if let Some(command) = toolkit::menu::context_over(ui, response.id.with("context-menu"), at, &entries) {
+                                events.push(Event { command: command.into_owned(), body: body() });
+                            }
+                        } else if at.is_some()
                             && let Some(command) = source.ports.get("on_context").and_then(Value::as_str)
                         {
-                            let mut body = json!({"scene":self.tree.name,"node":owner,"kind":"context"});
-                            if let Some((_, _, item)) = target { body["item"] = item.clone(); }
-                            events.push(Event { command: command.into(), body });
+                            events.push(Event { command: command.into(), body: body() });
                         }
                     }
                     "field" | "toggle" => {
@@ -2286,9 +2295,10 @@ impl SceneView {
             response.rect.max.x = response.rect.min.x + constrained_width(node, width);
         }
         if response.enabled()
-            && let Some(items) = node.ports.get("context_menu")
+            && node.family != "button"
+            && crate::native_menu::has_context_menu(node)
         {
-            let entries = crate::native_menu::context_entries(items, None);
+            let entries = context_entries(node);
             let at = ui
                 .input(|i| {
                     i.pointer
@@ -2305,7 +2315,9 @@ impl SceneView {
             {
                 events.push(Event {
                     command: command.into_owned(),
-                    body: json!({}),
+                    body: route.map_or_else(|| json!({}), |(_, _, item)| {
+                        context_body(&self.tree.name, id, Some(item))
+                    }),
                 });
             }
         }
@@ -4223,12 +4235,7 @@ mod scene_button_tests {
             let mut hit = Rect::NOTHING;
             ctx.run_ui(RawInput::default(), |ui| {
                 assert!(view.show(ui).is_empty());
-                hit = *view
-                    .widgets
-                    .geometry
-                    .values()
-                    .next()
-                    .expect("button hit target");
+                hit = view.geometry["root"];
             })
             .drop_without_applying_deltas();
             let mut activation = Vec::new();
@@ -4257,6 +4264,47 @@ mod scene_button_tests {
             }
         }
     }
+
+    #[test]
+    fn app_dock_paints_the_authored_outline_offset() {
+        let src = "---\nscene: 1\nname: dock-test\ncitizen: test\n---\n```mix\nroot: {widget:dock,children:[body],placements:{body:{edge:fill}},outline:\"#ff00ff\",outline_offset:4}\nbody: {widget:spacer,size:10}\n```\n";
+        let mut view = SceneView::new(src).unwrap();
+        let ctx = egui::Context::default();
+        toolkit::install(&ctx, &toolkit::Theme::embedded());
+        let output = ctx.run_ui(Default::default(), |ui| {
+            view.show(ui);
+        });
+        let expected = view.geometry["root"].shrink(0.5).expand(4.);
+        assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+            Shape::Rect(r) if r.stroke.color == Color32::MAGENTA && r.rect == expected)));
+        output.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn scene_button_checks_outline_token_range_after_resolution() {
+        let src = "---\nscene: 1\nname: token-test\ncitizen: test\n---\n```mix\nroot: {widget:button,label:Apply,outline_offset:design.space_md}\n```\n";
+        let mut view = button_view("outline_offset:\"design.space_md\"");
+        let mut style = toolkit::Theme::embedded().style();
+        style.space_md = 1025.;
+        let error = crate::lengths::Lengths::new(&style).scene(&mut view.tree).unwrap_err();
+        assert_eq!(error.code, "port-max");
+        assert!(error.message.contains("1024"));
+        assert!(SceneView::new(src).is_ok());
+    }
+}
+
+fn context_entries(node: &Node) -> Vec<toolkit::menu::Entry> {
+    node.ports.get("context_menu").map_or_else(Vec::new, |items| {
+        crate::native_menu::context_entries(items, None)
+    })
+}
+
+fn context_body(scene: &str, owner: &str, item: Option<&Value>) -> Value {
+    let mut body = json!({"scene":scene,"node":owner,"kind":"context"});
+    if let Some(item) = item {
+        body["item"] = item.clone();
+    }
+    body
 }
 
 fn route_event(

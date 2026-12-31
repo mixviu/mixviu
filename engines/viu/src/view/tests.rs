@@ -91,9 +91,9 @@ fn scene_button_input_and_access_in_both_hosts() {
         let look =
             Arc::new(crate::appearance::build(&crate::appearance::snapshot_of(desktop)).unwrap());
         for app in [false, true] {
-            for (enabled, early) in [(true, false), (true, true), (false, true)] {
+            for (enabled, early, selected) in [(true, false, true), (true, true, false), (false, true, true)] {
                 let source = format!(
-                    "---\nscene: 1\nname: choice\ncitizen: test\n---\n```mix\nroot: {{widget:button,label:Apply,icon:check,selected:true,button_style:pill,width:80,enabled:{enabled},activate_on_press:{early},on_click:apply,on_context:more,outline:\"#ff00ff\",outline_offset:2}}\n```\n"
+                    "---\nscene: 1\nname: choice\ncitizen: test\n---\n```mix\nroot: {{widget:button,label:Apply,icon:check,selected:{selected},button_style:pill,width:80,enabled:{enabled},activate_on_press:{early},on_click:apply,on_context:more,outline:\"#ff00ff\",outline_offset:2}}\n```\n"
                 );
                 let mut panel = SceneUi::with_look(content(&source, None, false), look.clone());
                 let mut view = viu::view::SceneView::new(&source).unwrap();
@@ -124,35 +124,45 @@ fn scene_button_input_and_access_in_both_hosts() {
                         }
                     });
                     let access = output.platform_output.accesskit_update.take().unwrap();
-                    assert!(
-                        access
+                    let (access_id, node) = access
                             .nodes
                             .iter()
-                            .any(|(_, n)| n.role() == egui::accesskit::Role::Button
-                                && n.label() == Some("Apply")
-                                && n.is_selected() == Some(true))
-                    );
+                            .find(|(_, n)| n.role() == egui::accesskit::Role::Button
+                                && n.label() == Some("Apply")).unwrap();
+                    assert_eq!(node.is_selected(), Some(selected));
+                    assert_eq!(node.is_disabled(), !enabled);
+                    let access_id = *access_id;
                     output.drop_without_applying_deltas();
-                    (rect, out)
+                    (rect, out, access_id)
                 };
-                let (rect, _) = frame(vec![]);
+                let (rect, _, access_id) = frame(vec![]);
                 assert_eq!(rect.width(), 80.);
                 frame(vec![key(Key::Tab, true)]);
                 frame(vec![key(Key::Tab, false)]);
                 for k in [Key::Enter, Key::Space] {
-                    let mut events = frame(vec![key(k, true)]).1;
+                    let outside = rect.right_bottom() + egui::vec2(100., 100.);
+                    let mut events = frame(vec![key(k, true), Event::PointerButton {
+                        pos: outside, button: PointerButton::Primary, pressed: false, modifiers: Default::default()
+                    }]).1;
                     events.extend(frame(vec![key(k, false)]).1);
                     assert_eq!(events.len(), usize::from(enabled), "{app} {density} {k:?}");
                     if enabled {
                         assert_eq!(events[0].0, "apply");
                     }
                 }
+                let events = frame(vec![Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+                    action: egui::accesskit::Action::Click, target: access_id, data: None,
+                }), Event::PointerButton {
+                    pos: rect.right_bottom() + egui::vec2(100., 100.),
+                    button: PointerButton::Primary, pressed: false, modifiers: Default::default(),
+                }]).1;
+                assert_eq!(events.len(), usize::from(enabled));
                 let pos = rect.center();
                 frame(vec![Event::PointerMoved(pos)]);
                 for button in [PointerButton::Primary, PointerButton::Secondary] {
                     let primary = button == PointerButton::Primary;
                     for pressed in [true, false] {
-                        let (hit, events) = frame(vec![Event::PointerButton {
+                        let (hit, events, _) = frame(vec![Event::PointerButton {
                             pos,
                             button,
                             pressed,
@@ -172,6 +182,49 @@ fn scene_button_input_and_access_in_both_hosts() {
                     }
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn scene_button_context_only_inherits_the_list_click() {
+    use egui::{Event, PointerButton, RawInput};
+    let source = "---\nscene: 1\nname: choice\ncitizen: test\n---\n```mix\nroot:{widget:list,rows:[{id:one,cells:[]}],row:action,row_height:30,scroll:false,on_click:choose,on_context:list_menu}\naction:{widget:button,label:More,on_context:more,context_menu:[]}\n```\n";
+    for app in [false, true] {
+        let mut panel = SceneUi::new(content(source, None, false));
+        let mut view = viu::view::SceneView::new(source).unwrap();
+        let ctx = egui::Context::default();
+        panel.setup(&ctx);
+        let mut frame = |events| {
+            let mut out = Vec::new();
+            let mut hit = egui::Rect::NOTHING;
+            ctx.run_ui(RawInput { events, ..Default::default() }, |ui| {
+                if app {
+                    out.extend(view.show(ui).into_iter().map(|e| (e.command, e.body)));
+                    hit = view.geometry["one#action"];
+                } else {
+                    let mut messages = Vec::new();
+                    panel.show(ui, &mut messages);
+                    out.extend(messages.iter().filter_map(event_of).map(|(_, c, b)| (c.to_owned(), b)));
+                    hit = panel.layout.placed.iter().find(|p| p.id == "action").unwrap().rect;
+                }
+            }).drop_without_applying_deltas();
+            (hit, out)
+        };
+        let hit = frame(vec![]).0;
+        let pos = hit.center();
+        for (button, command, node) in [
+            (PointerButton::Primary, "choose", "root"),
+            (PointerButton::Secondary, "more", "action"),
+        ] {
+            frame(vec![Event::PointerMoved(pos)]);
+            let pointer = |pressed| Event::PointerButton { pos, button, pressed, modifiers: Default::default() };
+            assert!(frame(vec![pointer(true)]).1.is_empty());
+            let (_, out) = frame(vec![pointer(false)]);
+            assert_eq!(out.len(), 1, "{app}: {out:?}");
+            assert_eq!(out[0].0, command);
+            assert_eq!(out[0].1["node"], node);
+            assert_eq!(out[0].1["item"]["id"], "one");
         }
     }
 }
