@@ -1,5 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 0.1.0
+$theme=require("../../libraries/viu/mix/theme.mix")
+$frame=require("../../libraries/viu/mix/gold-frame.mix")
 $definitions=json_parse(read_file(path_join(dirname(script_path()),"actions.json")))
 $menu_template=json_parse(read_file(path_join(dirname(script_path()),"menus.json")))
 $tools=["select","crop","arrow","line","rectangle","ellipse","pen","highlighter","redact","text","number"]
@@ -53,12 +55,8 @@ fn checked($s,$id)
   if starts_with($id,"annotate.width.") then return $widths[slice($id,15)]==$s.ui.width end
   if starts_with($id,"annotate.size.") then return $sizes[slice($id,14)]==$s.ui.text_size end
   if $id=="view.mode" then return false end
-  for $pair in [{prefix:"view.theme.",field:"scheme"},{prefix:"view.mode.",field:"mode"},{prefix:"view.style.",field:"style"},{prefix:"view.decorations.",field:"decorations"},{prefix:"view.captions.",field:"captions"}]
-    if starts_with($id,$pair.prefix) then
-      $selected=$s.look[$pair.field] ?? if contains(["decorations","captions"],$pair.field) then "auto" else "session" end
-      return slice($id,len($pair.prefix))==$selected
-    end
-  end
+  $axis=$theme.axis_checked($id,$s.look,{captions:"captions"})
+  if $axis!=nil then return $axis end
   return nil
 end
 fn describe($s)
@@ -87,21 +85,20 @@ fn item($s,$id,$icons_only)
   if $icons[$id]!=nil then $item.icon=$icons[$id] end
   return $item
 end
-fn menus($s)
-  return menu_rows($s,$menu_template,"")
-end
-fn menu_rows($s,$rows,$prefix)
+fn decorate_menu($rows)
   $out=[]
-  for $r in $rows
-    if $r.separator==true then push($out,$r)
-    elif $r.children!=nil then
-      $id=$prefix..$r.label
-      push($out,{id:$id,label:$r.label,enabled:true,children:menu_rows($s,$r.children,$id..".")})
+  for $row in $rows
+    if ($row.separator ?? false)==true then push($out,$row)
+    elif $row.children!=nil then push($out,merge($row,{children:decorate_menu($row.children)}))
     else
-      $r=item($s,$r.id,false)
+      $r=merge($row,{icon_only:false})
       if $r.shortcut!=nil then $r.shortcut=replace(replace($r.shortcut,"+-","+Minus"),"+/","+Slash") end
+      if $icons[$r.id]!=nil then $r.icon=$icons[$r.id] end
       push($out,$r)
     end
   end
   return $out
+end
+fn menus($s)
+  return decorate_menu($frame.menus($menu_template,describe($s),{submenu_id:fn($row,$prefix)=$prefix..$row.label}))
 end

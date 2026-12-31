@@ -28,9 +28,14 @@ fn create($source=nil,$root=nil)
   $policy=replace_must($policy,'$run_root=mix_path("prefix","run")','$run_root="/srv/mixtest/run"')
   $policy=replace_must($policy,'$session=session_id(env("MIX_RUN",""),env("MIX_VT",""))','$session="4"')
   write_file($root.."/monitor/signal-policy.mix",$policy)
-  $core=read_file($root.."/monitor/core.mix")
-  $core=replace_must($core,'require("../../libraries/viu/mix/gold-frame.mix")',"require("..json_encode(path_join($source,"../../libraries/viu/mix/gold-frame.mix"))..")")
-  write_file($root.."/monitor/core.mix",$core)
+  $shared_dir=path_join($source,"../../libraries/viu/mix")
+  for $file in glob($root.."/monitor/*.mix")
+    $text=read_file($file)
+    if contains($text,'require("../../libraries/viu/mix/') then
+      $text=replace($text,'require("../../libraries/viu/mix/','require('..json_encode($shared_dir.."/")..'.."')
+      write_file($file,$text)
+    end
+  end
   return $root
   catch $message, $error
     $removed=run_argv_must(["rm","-r",$root])

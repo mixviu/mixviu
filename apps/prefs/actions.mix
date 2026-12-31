@@ -2,6 +2,8 @@
 -- Copyright 2026 Mark Constable <mc@mixviu.ai>
 $look=require("look.mix")
 $app_mode=require("../../libraries/viu/mix/app-mode.mix")
+$theme=require("../../libraries/viu/mix/theme.mix")
+$frame=require("../../libraries/viu/mix/gold-frame.mix")
 $session=require("../../libraries/viu/mix/session.mix")
 $n=require("navigation.mix")
 $email=require("email.mix")
@@ -79,13 +81,14 @@ fn choose_theme($s,$args)
   $allowed={}
   for $axis in ["scheme","mode","style","decorations","caption_side"] $allowed[$axis]=$look.options($s.catalog,$axis) end
   for $axis in keys($allowed)
-    if $axis=="mode" and len($s.catalog)==0 and $app_mode.valid($args[$axis]) then continue end
+    if $axis=="mode" and len($s.catalog)==0 and $app_mode.valid($args[$axis]) then $allowed.mode=["light","dark"];continue end
     if len($s.catalog)==0 and contains(keys($args),$axis) and $args[$axis]!=nil then raise("NOT_READY","The option catalogue is unavailable until settings.describe succeeds") end
-    if contains(keys($args),$axis) and $args[$axis]!=nil and not contains($allowed[$axis],$args[$axis]) then raise("ARGUMENT","unknown "..$axis.." "..json_encode($args[$axis])) end
   end
+  $edit=$theme.theme_edit(theme_choice($s),$args,$allowed)
+  if not $edit.ok then raise($edit.error_code,$edit.message,{hint:$edit.hint}) end
   for $axis in keys($allowed)
     if contains(keys($args),$axis) then
-      $value=$args[$axis]
+      $value=$edit.choice[$axis]
       if $axis=="mode" and $value=="auto" then $value=nil end
       $s.ui[if $axis=="caption_side" then "theme_captions" else "theme_"..$axis end]=$value
     end
@@ -160,15 +163,9 @@ fn action_list($s)
     $keys=($s.bindings[$a.id] ?? {}).keys ?? []
     if len($keys)>1 then $a.more=slice($keys,1) end
     $a.enabled=enabled($s,$a.id);$a.reason=if $a.enabled then nil else "disabled" end;$a.checked=nil
-    $parts=split($a.id,".")
-    if len($parts)==3 and $parts[0]=="view" then
-      $field={theme:"theme_scheme",style:"theme_style",mode:"theme_mode",decorations:"theme_decorations",captions:"theme_captions"}[$parts[1]]
-      if $field!=nil then
-        $value=$s.ui[$field]
-        if $value==nil and contains(["decorations","captions"],$parts[1]) then $value="auto" end
-        $a.checked=if $parts[2]=="session" then $value==nil else $value==$parts[2] end
-      end
-    elif $a.id=="view.mode" then $a.checked=theme_view($s).effective.mode=="light" end
+    $checked=$theme.axis_checked($a.id,theme_choice($s))
+    if $checked!=nil then $a.checked=$checked
+    elif $a.id=="view.mode" then $a.checked=false end
     push($out,$a)
   end
   return {actions:$out}
@@ -226,37 +223,22 @@ fn described_surface($s,$surface)
   return merge($surface,{commands:$commands})
 end
 fn shortcuts($s)
+  return $frame.shortcuts(action_list($s).actions,$s.bindings)
+end
+fn attach_bindings($rows,$bindings)
   $out=[]
-  for $a in action_list($s).actions
-    $bound=$s.bindings[$a.id] ?? {}
-    $keys=$bound.keys ?? (if $a.shortcut==nil then [] else [$a.shortcut] end)
-    for $key in $keys $entry=$a;$entry.shortcut=$key;push($out,$entry) end
+  for $row in $rows
+    if ($row.separator ?? false)==true then push($out,$row)
+    elif $row.children!=nil then push($out,merge($row,{children:attach_bindings($row.children,$bindings)}))
+    else
+      if $bindings[$row.id]!=nil then $row=merge($row,{shortcut_binding:$row.shortcut}) end
+      push($out,$row)
+    end
   end
   return $out
 end
 fn menus($s)
-  $all=action_list($s).actions;$out=[]
-  for $menu in $menu_template.menus
-    push($out,{id:lower($menu.title),label:$menu.title,enabled:true,children:menu_rows($menu.rows,$all,$s.bindings)})
-  end
-  return $out
-end
-fn menu_rows($rows,$all,$bindings)
-  $out=[]
-  for $row in $rows
-    if $row.separator ?? false then push($out,{separator:true});continue end
-    $item={id:$row.id ?? lower($row.label),label:$row.label,enabled:$row.enabled,shortcut:$row.shortcut}
-    if $row.submenu!=nil then $item.children=menu_rows($row.submenu,$all,$bindings)
-    else
-      $a=filter($all,fn($a)=$a.id==$row.id)[0]
-      if $a!=nil then
-        $item.enabled=$a.enabled;$item.checked=$a.checked
-        if $bindings[$a.id]!=nil then $item.shortcut_binding=$a.shortcut end
-      end
-    end
-    push($out,$item)
-  end
-  return $out
+  return attach_bindings($frame.menus($menu_template.menus,action_list($s).actions,{menu_id:fn($t)=lower($t)}),$s.bindings ?? {})
 end
 fn dialog_form($s)
   $d=$s.ui.dialog

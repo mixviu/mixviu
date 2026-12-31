@@ -36,10 +36,6 @@ fn path($value)
   if not starts_with($value,"/") then $value=path_join(cwd(),$value) end
   return $value
 end
-fn check_fields($a,$allowed)
-  if type($a)!="map" then raise("ARGUMENT","arguments must be a JSON object") end
-  for $key in keys($a) if not contains($allowed,$key) then raise("ARGUMENT","unknown field "..$key) end end
-end
 fn export_path($value,$capture_dir=nil)
   $value=path($value)
   $parent=dirname($value)

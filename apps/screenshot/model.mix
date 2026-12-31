@@ -43,11 +43,13 @@ fn render($s)
   end
   push($tools,{separator:true})
   for $id in ["edit.undo","edit.redo","edit.delete_selected"] push($tools,$registry.item($s,$id,true)) end
-  $header=[]
-  for $id in ["capture.take","help.macros","help.shortcuts","view.mode"] push($header,$registry.item($s,$id,true)) end
-  $header[3].icon=if ($s.look.mode ?? $s.effective.mode)=="light" then "moon" else "sun" end
-  $header[3].checked=false
-  $header[3].id=if ($s.look.mode ?? $s.effective.mode)=="light" then "view.mode.dark" else "view.mode.light" end
+  $mode=$s.look.mode ?? $s.effective.mode
+  $header=$frame.toolbar($registry.describe($s),{
+    leading:[{id:"capture.take",icon:"camera"}],
+    search:false,
+    mode:$mode,
+    mode_action:{id:if $mode=="light" then "view.mode.dark" else "view.mode.light" end,action_id:"view.mode"}
+  })
   $files=[]
   for $id in ["file.save","file.copy"]
     $item=delete($registry.item($s,$id,false),"icon")

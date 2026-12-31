@@ -59,4 +59,16 @@ $s.placeholder=nil
 check($ui.tab_items($s)[0].closable==nil,"An ordinary only tab keeps its close cross")
 $s.tabs=[tab("0"),tab("1","/tmp/a.txt")];$s.placeholder="0"
 check(not any($ui.tab_items($s),fn($i)=$i.closable==false),"With a second tab open both keep their close cross")
+$ced_menus=$ui.ced_menus(merge($s,{previews:{},whitespace:false,line_numbers:true,remote_carets:true,problems:false,output:false,local_theme:{mode:"dark"}}))
+for $m in $ced_menus
+  for $c in $m.children
+    check($c.id!="mail.headers","mail.headers must stay hidden in "..$m.id)
+  end
+end
+$cview=filter($ced_menus,fn($m)=$m.id=="menu-view")[0]
+check(any($cview.children,fn($c)=$c.id=="markdown") and any($cview.children,fn($c)=$c.id=="theme"),"View menu keeps Markdown and Theme submenus")
+$chelp=filter($ced_menus,fn($m)=$m.id=="menu-help")[0]
+check($chelp.children[0].id=="help.macros","Help menu keeps Macros first")
+$ctb=$ui.ced_toolbar(merge($s,{look:{appearance:{mode:"light"}},local_theme:{mode:"light"}}))
+check($ctb[0].macro_anchor==true and $ctb[3].checked==false and $ctb[3].icon=="moon","Ced toolbar keeps macro_anchor and unchecked moon button in light mode")
 print("Ced tab action and session contracts PASS")

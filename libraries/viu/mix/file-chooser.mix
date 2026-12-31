@@ -1,0 +1,96 @@
+-- host: viu
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Shared Dopus file chooser (files.choose / files.choose.result / files.chosen)
+-- polling, outcome matching, URI decoding, and timer helpers.
+$_fmt=require("format.mix")
+
+fn _timer($id,$delay_ms,$payload,$set_timer)
+  if $set_timer!=nil then $set_timer($id,$delay_ms,$payload)
+  else viu_timer($id,$delay_ms,$payload) end
+end
+
+fn arm_poll($delay_ms,$payload,$set_timer=nil)
+  _timer("file-chooser",$delay_ms,$payload,$set_timer)
+end
+
+fn arm_deadline($delay_ms,$payload,$set_timer=nil)
+  _timer("file-chooser-deadline",$delay_ms,$payload,$set_timer)
+end
+
+fn disarm($with_deadline=false,$set_timer=nil)
+  _timer("file-chooser",nil,{},$set_timer)
+  if $with_deadline then _timer("file-chooser-deadline",nil,{},$set_timer) end
+end
+
+fn matches($pending,$outcome)
+  if $pending==nil or type($outcome)!="map" or type($outcome.request)!="string" then return false end
+  if $pending.correlation!=nil and $outcome.correlation!=$pending.correlation then return false end
+  if $pending.id!=nil and $pending.id!=$outcome.request then return false end
+  return true
+end
+
+fn decode_outcome($outcome,$multiple=true)
+  if type($outcome)!="map" then return {status:"failed",message:nil} end
+  $msg=if type($outcome.message)=="string" and $outcome.message!="" then $outcome.message else nil end
+  if $outcome.response==1 then return {status:"cancelled"} end
+  if $outcome.response!=0 then return {status:"failed",message:$msg} end
+  $uris=if type($outcome.uris)=="list" then $outcome.uris else [] end
+  $paths=map($uris,fn($uri)=$_fmt.file_uri_to_path($uri))
+  if len($paths)==0 or any($paths,fn($path)=$path==nil) or (not $multiple and len($paths)!=1) then
+    return {status:"invalid_path",message:$msg}
+  end
+  return {status:"ok",paths:$paths,replace:$outcome.replace==true}
+end
+
+fn classify_choose($rc,$body)
+  if type($body)=="map" and $body.unavailable!=nil then
+    return {action:"unavailable",message:$body.unavailable}
+  end
+  if $rc==0 and type($body)=="map" and $body.state=="done" then
+    return {action:"done",outcome:$body.outcome}
+  end
+  if $rc==0 and type($body)=="map" and ($body.waiting==true or type($body.request)=="string") then
+    return {action:"wait",request:if type($body.request)=="string" then $body.request else nil end}
+  end
+  return {action:"fail",message:if type($body)=="map" then $body.message else nil end}
+end
+
+fn classify_poll($rc,$body,$missed=0,$max_missed=5)
+  if type($body)=="map" and $body.unavailable!=nil then
+    return {action:"unavailable",message:$body.unavailable}
+  end
+  if $rc==0 and type($body)=="map" and $body.state=="done" then
+    return {action:"done",outcome:$body.outcome}
+  end
+  if $rc==0 and type($body)=="map" and ($body.waiting==true or $body.state=="open") then
+    return {action:"wait",missed:0}
+  end
+  $next_missed=$missed+1
+  if $rc==-2 and $next_missed<$max_missed then
+    return {action:"wait",missed:$next_missed}
+  end
+  return {action:"fail",message:if type($body)=="map" then $body.message else nil end}
+end
+
+fn probe($command,$body,$timeout=2)
+  try
+    if not port_exists("files") then
+      return {rc:0,body:{unavailable:"The DOpus requester service is unavailable."}}
+    end
+    send "files" $command body=$body timeout=$timeout
+    if $rc==-2 or contains(["TIMEOUT","OWNER_TIMEOUT"],$reply?.error_code) then
+      return {rc:0,body:{waiting:true}}
+    end
+    if $reply?.error_code=="OWNER_CLOSED" or ($rc!=0 and not port_exists("files")) then
+      return {rc:0,body:{unavailable:"The DOpus requester service is unavailable."}}
+    end
+    return {rc:$rc,body:$reply}
+  catch $message
+    return {rc:10,body:{message:$message}}
+  end
+end
+
+fn cancel($id,$timeout=2)
+  if type($id)!="string" or $id=="" then return end
+  try send "files" "files.choose.cancel" body={request:$id} timeout=$timeout catch $message end
+end

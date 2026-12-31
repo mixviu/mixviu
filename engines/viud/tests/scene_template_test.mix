@@ -14,6 +14,14 @@ $fixtures = dirname(realpath($0)) .. "/fixtures/scenes"
 $old = require("fixtures/scenes/old_builders.mix")
 $models = require($root .. "/share/scenes/lib/models.mix")
 $runtime = require($root .. "/share/scenes/lib/runtime.mix")
+$literal_tool = require($root .. "/tools/ci/scene_literals.mix")
+$scene_length_keys = $literal_tool.length_keys()
+$exact_lengths = {}
+for each $role, $names in $literal_tool.name_table($root)
+  for each $size, $name in $names
+    $exact_lengths["design." .. $name] = to_number($size)
+  end
+end
 $record = contains(args(), "--record")
 -- The toast's height policy moved from behaviour.mix into the host's shared
 -- Notes layout (engines/viu/src/runtime/toast.rs, #836); its tests live there.
@@ -721,6 +729,9 @@ fn visible($id, $nodes, $values, $prefix, $click)
   for each $port, $value in $node
     if $port == "widget" or $port == "children" then continue end
     if bound($value) then $value = $values[$prefix .. $id .. "." .. $port] end
+    if contains($scene_length_keys, $port) and type($value) == "string" then
+      $value = $exact_lengths[$value] ?? $value
+    end
     if $value != nil then $ports[$port] = $value end
   end
   if $ports.hidden == true then return nil end
