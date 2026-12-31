@@ -680,8 +680,12 @@ fn refuse_programs_in_mix(source: Option<&str>, items: &[(Connector, &str)]) -> 
         // `ls -l` alone parses as Mix, a subtraction; the author means the
         // program. Only `sh '…'` is Mix although `sh` is on PATH.
         let head = head_word(piece);
-        // A lone `cd` parses as Mix too, and `sh` can't do its work.
-        if crate::shell::SHELL_BUILTINS.contains(&head) {
+        if matches!(*piece, "true" | "false") {
+            continue;
+        }
+        // Bash's own words, though `[[ $a == $b ]]` parses as a list and a lone
+        // `fi` as a name. A lone `cd` parses too, and `sh` can't do its work.
+        if matches!(head, "[[" | "fi" | "esac") || crate::shell::SHELL_BUILTINS.contains(&head) {
             return None;
         }
         if !crate::shell::is_external_command(head) || is_mix_sh(piece) {
@@ -2819,6 +2823,11 @@ mod refusal_tests {
                 "`sh '…'`",
             ),
             (
+                "if 1 == 1 then; true; else; false; end; echo hi",
+                "`echo hi`",
+                "`sh 'echo hi'`",
+            ),
+            (
                 "echo hi; sh -l; if 1 == 1 then print(1) end",
                 "`echo hi`",
                 "`sh 'echo hi'`, and the same for 1 more",
@@ -2851,6 +2860,21 @@ mod refusal_tests {
             !command_refusal("echo hi; if 1 == 1 then print(1) end").contains("run_argv"),
             "no variable, no such advice"
         );
+    }
+
+    #[test]
+    fn a_bash_word_that_parses_as_mix_keeps_its_own_hint() {
+        for (source, word) in [
+            ("echo hi; [[ 1 == 1 ]]", "`[[`"),
+            ("echo hi; fi; echo b", "`fi`"),
+            ("echo hi; esac; echo b", "`esac`"),
+        ] {
+            let refusal = command_refusal(source);
+            assert!(
+                refusal.contains(&format!("{word} is bash, not Mix")),
+                "{refusal}"
+            );
+        }
     }
 
     #[test]
