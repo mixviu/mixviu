@@ -17,7 +17,7 @@ $NOTIFY = env("NOTIFY_SERVICE", "notify")
 $FLASH_S = 6
 -- flash: the passive notification on show and when it hides (time()).
 -- opened: the card that was clicked, until the panel has it, and when to forget it.
-$state = {ready: false, queued: false, sequence: 0, shown_id: 0, actions: [], visible: false,
+$state = {ready: false, sequence: 0, shown_id: 0, actions: [], visible: false,
   panel_visible: false, flash: nil, opened: nil, snapshot: "", rendered: "", settle_until: 0, armed: nil, arm_token: 0}
 $state.notify = $notifications.empty()
 
@@ -44,16 +44,31 @@ fn pick($open, $flash, $now)
   return nil
 end
 
+-- visible means the seat may have pixels, even if a show reply was lost.
+-- Only the matching hide acknowledgement can discharge that obligation.
+fn hide_toast()
+  $notifications.disarm()
+  $state.snapshot = ""
+  $state.rendered = ""
+  $state.shown_id = 0
+  $state.actions = []
+  if not $state.visible then return {ok:true, rc:0, value:{}} end
+  $out = $r.call($ctx.host, "shell.toast.hide", {scene:$ctx.name})
+  if $out.ok then $state.visible = false end
+  return $out
+end
+
 fn refresh()
   $state.ready = $r.ensure_ready($ctx, $state.ready)
   if not $state.ready then return $r.failure("scene_not_ready", "Waiting for loader readiness") end
   $sequence = $state.sequence
-  $out = $notifications.read_notifications($r, $NOTIFY)
-  if not $out.ok then return $out end
-  if $sequence != $state.sequence then return $r.failure("superseded", "A newer notification event replaced this snapshot") end
-  $panel = $r.call($ctx.host, "shell.panel.state", {edge: "right"})
+  $panel = $notifications.panel_state($r, $ctx)
   if $sequence != $state.sequence then return $r.failure("superseded", "Panel changed during refresh") end
-  $absorbed = $panel.ok and $panel.value.visible == true and $panel.value.target_fraction != 0 and $panel.value.page == "scene-notes"
+  if not $panel.ok then
+    hide_toast()
+    return $panel
+  end
+  $absorbed = $panel.value.visible and $panel.value.target_fraction != 0 and $panel.value.page == "scene-notes"
   if $absorbed then $state.flash = nil end
   -- The toast may have moved on while the panel opened: the clicked card wins.
   $clicked = if $state.opened != nil and time() < $state.opened.until then $state.opened.id else $state.shown_id end
@@ -61,23 +76,20 @@ fn refresh()
   if $absorbed then $state.opened = nil end
   if $absorbed != $state.panel_visible then $notifications.disarm() end
   $state.panel_visible = $absorbed
-  $choice = $absorbed ? nil : pick($notifications.ordered($state.notify), $state.flash, time())
-  if $choice == nil then
-    $notifications.disarm()
-    $state.snapshot = ""
-    $state.rendered = ""
-    $state.shown_id = 0
-    $state.actions = []
-    if $featured > 0 then
-      $r.call("scene-notes", "notes.feature", {id: $featured})
-      if $sequence != $state.sequence then return $r.failure("superseded", "Panel changed during hand-over") end
+  if $absorbed then
+    $hidden = hide_toast()
+    if $sequence == $state.sequence and $featured > 0 then
+      $r.call("scene-notes", "notes.feature", {id:$featured})
     end
-    if $state.visible then
-      $state.visible = false
-      return $r.call($ctx.host, "shell.toast.hide", {scene: $ctx.name})
-    end
-    return {ok: true, rc: 0, value: {}}
+    if not $hidden.ok then return $hidden end
   end
+  if $sequence != $state.sequence then return $r.failure("superseded", "Panel changed during hand-over") end
+  $out = $notifications.read_notifications($r, $NOTIFY)
+  if not $out.ok then return $out end
+  if $sequence != $state.sequence then return $r.failure("superseded", "A newer notification event replaced this snapshot") end
+  if $absorbed then return $hidden end
+  $choice = pick($notifications.ordered($state.notify), $state.flash, time())
+  if $choice == nil then return hide_toast() end
   $model = $m.toast($choice.note, $choice.more)
   $snapshot = json_encode({model: $model, actions: $choice.note.actions ?? []})
   if $snapshot != $state.snapshot then $notifications.disarm() end
@@ -91,6 +103,8 @@ fn refresh()
   if $changed then $state.shown_id = 0 end
   $published = $r.publish_model($ctx, $model)
   if not $published.ok then return $published end
+  if $sequence != $state.sequence then return $r.failure("superseded", "Toast changed while publishing") end
+  $state.visible = true
   $shown = $r.call($ctx.host, "shell.toast.show", {scene: $ctx.name})
   if $sequence != $state.sequence then
     $notifications.disarm()
@@ -104,19 +118,17 @@ fn refresh()
     $state.rendered = $rendered
     $state.shown_id = $model.id
     $state.actions = $choice.note.actions ?? []
-    $state.visible = true
   else
     $notifications.disarm()
-    -- Not on screen: no button may answer it. The next event retries.
+    -- The host may have shown it, but no button may answer it.
     $state.shown_id = 0
     $state.actions = []
-    $state.visible = false
   end
   return $shown
 end
 
 on refresh async
-  $r.handle_refresh($ctx, $event, fn() = refresh())
+  $r.handle_refresh($ctx, $event, fn() = refresh(), true)
 end
 
 -- A new passive notification flashes; the hide is a local timer task.
@@ -212,9 +224,7 @@ fn press($index, $now = time(), $input = "bus")
   $state.shown_id = 0
   $state.actions = []
   $out = $r.call($NOTIFY, "notify.action", {id: $id, action: $action.id, viu_input: $input})
-  $r.schedule_refresh($ctx)
-  if $out.rc == 15 then return {ok: true, rc: 0, value: {}} end
-  return $out
+  return $notifications.settlement($r, $ctx, $id, $out)
 end
 
 -- The refresh after the panel's change hands this card over (notes.feature).
@@ -253,9 +263,11 @@ on toast.dismiss async
   $notifications.disarm()
   if $state.shown_id < 1 then $r.respond($r.failure("not_shown", "no notification is showing")); return end
   if len($state.actions) > 0 or $state.flash == nil or $state.flash.id != $state.shown_id then
-    $out = $r.call($NOTIFY, "notify.dismiss", {id: $state.shown_id})
-    $r.schedule_refresh($ctx)
-    $r.respond($out)
+    $id = $state.shown_id
+    $state.shown_id = 0
+    $state.actions = []
+    $out = $r.call($NOTIFY, "notify.dismiss", {id:$id})
+    $r.respond($notifications.settlement($r, $ctx, $id, $out))
   else
     $state.flash = nil
     $r.schedule_refresh($ctx)
@@ -272,15 +284,11 @@ on props.changed
 end
 
 on bus.connected
-  if $event.args.generation == 1 and $state.ready then return end
+  if not $r.reconnect_refresh($event) then return end
   if $event.args.generation != 1 then $state.notify = $notifications.reconnect($state.notify) end
   $notifications.disarm()
   $state.opened = nil
   $state.shown_id = 0
-  $state.visible = false
-  $state.ready = false
-  $ready = $r.ready($ctx)
-  $state.ready = $ready.ok
   $r.schedule_refresh($ctx)
 end
 

@@ -15,7 +15,7 @@ $ctx = {host: "shell"}
 $panel = {visible: true, page: "scene-notes"}
 $listing = []
 $spy = {model: nil}
-$state = {notes: [{id: 1, summary: "Question", actions: [{id: "yes", label: "Yes", confirm: true}, {id: "no", label: "No"}]}], live: true, armed: nil, arm_token: 0, settle_until: 101, offset: 0}
+$state = {notify:{rows:{}}, notes: [{id: 1, summary: "Question", actions: [{id: "yes", label: "Yes", confirm: true}, {id: "no", label: "No"}]}], live: true, armed: nil, arm_token: 0, settle_until: 101, offset: 0}
 fn clock() = $now
 fn schedule() end
 fn answer($rc, $body) end
@@ -30,7 +30,7 @@ fn rpc($to, $command, $body)
   if $command == "shell.panel.state" then return {ok: true, value: $panel} end
   push($calls, {command: $command, body: $body})
   check(not $state.live, "input blocked during yielding RPC")
-  return {ok: false, rc: 15}
+  return {ok:false, rc:21, value:{error_code:"upstream_refused", context:{command:$command, rc:15, reply:{error_code:"ALREADY_ANSWERED"}}}}
 end
 fn publish_model($ctx, $model)
   check(not $state.live, "input blocked during publish")

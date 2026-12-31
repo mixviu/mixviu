@@ -11,7 +11,7 @@ $REL = env("RELEASES_SERVICE", "releases")
 $prefix = env("MIX_PREFIX", "/opt/mix")
 $share = env("MIX_SHARE", $prefix .. "/share")
 $state = {query: "", tab: "mixviu", variant: "A", entries: [], icons: {}, icon_run: 0, selected: "", busy: "", phase: "", note: "", result: "",
-  open: false, sequence: 0, fresh: -1, queued: false, ready: false, errors: {},
+  open: false, sequence: 0, fresh: -1, ready: false, errors: {},
   op: "", batch: nil, catalogue: [], checking: false, check_due: 0, unchecked: [],
   retry: {series: 0, tries: 0, waiting: false}}
 $tabs = ["mixviu", "craft", "other"]
@@ -42,10 +42,17 @@ fn set_open($open)
   $state.open = $open
 end
 
+fn popup_changed($open)
+  if $open == nil then return end
+  $opened = $open and not $state.open
+  set_open($open)
+  if $opened then $r.schedule_refresh($ctx, fn() = ready_now()) end
+end
+
 -- What was lost before a gap can be a new icon theme, a program or the opening
 -- of the panel, and the mark comes with whichever event is next.
 fn heard($event)
-  if $event.headers.gap != "true" then return false end
+  if not $r.event_gap($event) then return false end
   drop_icons()
   if $state.ready then set_open($r.popup_snapshot($ctx) ?? $state.open) end
   $r.schedule_refresh($ctx, fn() = ready_now())
@@ -368,7 +375,7 @@ fn primary($e)
 end
 
 on refresh async
-  $r.handle_refresh($ctx, $event, fn() = refresh(), fn() = ready_now())
+  $r.handle_refresh($ctx, $event, fn() = refresh())
 end
 on list.retry async
   if len(keys($event.headers)) != 0 then return end
@@ -546,7 +553,7 @@ on launcher.actions
   ]}))
 end
 on launcher.refresh async
-  $r.respond($r.refresh_result(fn() = refresh()))
+  $r.handle_refresh($ctx, $event, fn() = refresh())
 end
 on launcher.select
   $a = $r.event_args($event)
@@ -573,13 +580,15 @@ on launcher async
   $r.schedule_refresh($ctx, fn() = ready_now())
   $r.respond($r.popup($ctx, "toggle"))
 end
+on popup.retry async
+  $r.popup_wait($event)
+end
+on popup.retry
+  $r.retry_popup($ctx, $event, fn($open) = popup_changed($open))
+end
 on scenes.changed
-  heard($event)
-  $open = $r.popup_event($ctx, $event)
-  if $open == nil then return end
-  $opened = $open and not $state.open
-  set_open($open)
-  if $opened then $r.schedule_refresh($ctx, fn() = ready_now()) end
+  if heard($event) then return end
+  popup_changed($r.popup_event($ctx, $event))
 end
 on releases.changed
   heard($event)
@@ -630,8 +639,7 @@ on props.changed
   $r.schedule_refresh($ctx, fn() = ready_now())
 end
 on bus.connected
-  if len(keys($event.headers)) != 0 then return end
-  $state.ready = false
+  if not $r.reconnect_refresh($event) then return end
   -- What changed while the Bus was away was never announced here.
   drop_icons()
   $r.schedule_refresh($ctx, fn() = ready_now())

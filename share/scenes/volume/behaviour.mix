@@ -21,7 +21,7 @@ $PW_RUNTIME = env("PIPEWIRE_RUNTIME_DIR", "/run/user/" .. to_string(uid()))
 -- Streams come and go with every app that plays a sound, so they are
 -- watched as well as devices.
 $FACILITIES = ["sink", "source", "sink-input", "server", "card"]
-$state = {ready: false, queued: false, sequence: 0, model: $view.model(nil), snap: nil,
+$state = {ready: false, sequence: 0, model: $view.model(nil), snap: nil,
   selected: nil, note: "", socket_note: "", open: false,
   watch: nil, started: 0, retry: 5, retrying: false, unavailable: false}
 
@@ -125,6 +125,12 @@ fn set_open($open)
   $state.open = $open
 end
 
+on popup.retry async
+  $r.popup_wait($event)
+end
+on popup.retry
+  $r.retry_popup($ctx, $event, fn($open) = set_open($open))
+end
 on scenes.changed
   set_open($r.popup_event($ctx, $event))
 end
@@ -307,17 +313,9 @@ on bus.gap
   $r.popup_gap_recover($ctx, fn($open) = set_open($open))
 end
 on bus.connected
-  if len(keys($event.headers)) != 0 then return end
-  $state.ready = false
-  $ready = $r.ready($ctx)
-  $state.ready = $ready.ok
-  $state.open = $r.popup_snapshot($ctx) ?? $state.open
-  $r.schedule_refresh($ctx)
+  if $r.reconnect_refresh($event) then $r.loader_registered($ctx) end
 end
 subscribe($NODED .. ".props.changed")
 subscribe($r.scenes_topic($ctx))
-$ready = $r.ready($ctx)
--- A failed startup handshake waits for the next registration/connection event.
-$state.ready = $ready.ok
 start_watch()
-if $state.ready then $r.schedule_refresh($ctx) end
+$r.loader_registered($ctx)

@@ -46,6 +46,7 @@ fn rpc($to, $cmd, $body)
     $again = press(0, 103)
     check(not $again.ok and $again.code == "not_shown" and $state.armed == nil, "press during action RPC cannot re-arm")
   end
+  if $reply_rc == 15 then return {ok:false, rc:21, value:{error_code:"upstream_refused", context:{command:$cmd, rc:15, reply:{error_code:"EXPIRED"}}}} end
   return {ok: $reply_rc == 0, rc: $cmd == "notify.action" ? $reply_rc : 0, value: if $cmd == "notify.list" then [$note] elif $cmd == "shell.panel.state" then $panel else {} end}
 end
 fn publish_model($ctx, $m)
@@ -70,7 +71,6 @@ $text = "Click the bell: this card should sink into the top of the panel."
 $card = $m.toast({id: 5, summary: "<b>A &amp; B</b>", body: $text .. "\nNext paragraph."}, 0)
 check($card.summary == "A & B" and $card.body == $text .. "\nNext paragraph.", "the layout receives the same plain text as Notes")
 $state.ready = true
-$state.queued = true
 refresh()
 check($calls[len($calls)-1].command == "shell.toast.show" and $calls[len($calls)-1].body.h == nil, "the toast seat sizes the card")
 press(0, 100.999)
@@ -163,7 +163,8 @@ check($state.visible, "other panel page does not absorb")
 $reply_rc = 15
 $state.shown_id = 4
 $state.actions = [{id: "ok", label: "OK"}]
-check(press(0, $now + 2).ok, "a concurrent panel answer is success")
+check(press(0, $now + 2).value.ignored == "expired", "an expired action is ignored")
+check($state.notify.dirty, "the cache still has the open card and must reconcile")
 $mail = [{id: 20, app: "Thunderbird", urgency: "normal", actions: [{id: "activate", label: "Activate"}, {id: "read", label: "Mark as Read"}]}, {id: 21, app: "Thunderbird", urgency: "normal", actions: [{id: "delete", label: "Delete"}]}]
 $ask = {id: 22, app: "MixViu", urgency: "critical", actions: [{id: "ok", label: "Restart now"}, {id: "cancel", label: "Cancel"}]}
 $top = pick(concat($mail, [$ask]), nil, $now)

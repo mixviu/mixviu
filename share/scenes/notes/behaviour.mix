@@ -5,16 +5,17 @@ $m = require($LIB .. "/models.mix")
 $notifications = require($LIB .. "/notify-cache.mix")
 $ctx = $r.scene_context("notes")
 $NOTIFY = env("NOTIFY_SERVICE", "notify")
-$state = {notes: [], offset: 0, sequence: 0, queued: false, ready: false, model: $m.notes([]), snapshot: "", rendered: "", settle_until: 0, armed: nil, arm_token: 0, live: false, panel_visible: false, newest: 0, arrivals: 0}
+$state = {notes: [], offset: 0, sequence: 0, ready: false, model: $m.notes([]), snapshot: "", rendered: "", settle_until: 0, armed: nil, arm_token: 0, live: false, panel_visible: false, newest: 0, arrivals: 0}
 $state.notify = $notifications.empty(true)
 
 fn refresh()
   $state.ready = $r.ensure_ready($ctx, $state.ready)
   if not $state.ready then return $r.failure("scene_not_ready", "Waiting for loader readiness") end
   $sequence = $state.sequence
-  $panel = $r.call($ctx.host, "shell.panel.state", {edge: "right"})
+  $panel = $notifications.panel_state($r, $ctx)
   if $sequence != $state.sequence then return $r.failure("superseded", "Panel changed during refresh") end
-  $visible = $panel.ok and $panel.value.visible == true and $panel.value.page == "scene-notes"
+  if not $panel.ok then $state.live = false; return $panel end
+  $visible = $panel.value.visible and $panel.value.page == "scene-notes"
   $offset = $visible ? $state.offset : 0
   if not $visible then $state.featured = nil end
   $out = $notifications.read_notifications($r, $NOTIFY)
@@ -71,7 +72,7 @@ fn refresh()
 end
 
 on refresh async
-  $r.handle_refresh($ctx, $event, fn() = refresh())
+  $r.handle_refresh($ctx, $event, fn() = refresh(), true)
 end
 
 fn find_note($id)
@@ -99,9 +100,7 @@ fn press($id, $index, $now = time(), $input = "bus")
   $notifications.disarm()
   $state.live = false
   $out = $r.call($NOTIFY, "notify.action", {id: $n.id, action: $a.id, viu_input: $input})
-  $r.schedule_refresh($ctx)
-  if $out.rc == 15 then return {ok: true, rc: 0, value: {}} end
-  return $out
+  return $notifications.settlement($r, $ctx, $n.id, $out)
 end
 
 fn read_note($id, $now = time(), $input = "bus")
@@ -136,9 +135,7 @@ fn close_note($id)
   $notifications.disarm()
   $state.live = false
   $out = $n.outcome == nil ? $r.call($NOTIFY, "notify.dismiss", {id: $n.id}) : $r.call($NOTIFY, "notify.forget", {ids: [$n.id]})
-  $r.schedule_refresh($ctx)
-  if $out.rc == 15 then return {ok: true, rc: 0, value: {}} end
-  return $out
+  return $notifications.settlement($r, $ctx, $n.id, $out)
 end
 
 on notes.arm_end async
@@ -238,13 +235,10 @@ on notifications.confirm async
 end
 
 on bus.connected
-  if $event.args.generation == 1 and $state.ready then return end
+  if not $r.reconnect_refresh($event) then return end
   if $event.args.generation != 1 then $state.notify = $notifications.reconnect($state.notify) end
   $notifications.disarm()
   $state.live = false
-  $state.ready = false
-  $ready = $r.ready($ctx)
-  $state.ready = $ready.ok
   $r.schedule_refresh($ctx)
 end
 subscribe($NOTIFY .. ".changed")

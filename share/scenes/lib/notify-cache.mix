@@ -113,6 +113,11 @@ fn read_notifications($r, $service = "notify")
     $out = $r.call($service, "notify.list", list_args($state.notify))
     if not $out.ok then return $out end
     if type($out.value) != "list" then return $r.failure("notify_invalid_reply", "notify.list must return a list") end
+    for $note in $out.value
+      if type($note) != "map" or type($note.id) != "number" then
+        return $r.failure("notify_invalid_reply", "Expected a notification with a numeric id")
+      end
+    end
     $rows = $out.value
     return $out
   finally
@@ -143,6 +148,35 @@ fn run_notification_confirm($event, $on_invalidate, $wait_fn = nil, $now_fn = ni
   finally
     $state.notify.confirming = false
   end
+end
+
+-- The scene RPC wrapper keeps notifyd's refusal in context. A late press
+-- is harmless, but never report that an expired action was performed.
+fn settlement($r, $ctx, $id, $out)
+  global $state
+  if not $out.ok and $out.rc == 21 and $out.value.error_code == "upstream_refused" and $out.value.context.rc == 15 then
+    -- A missing settlement event must not restore the old buttons.
+    $row = $state.notify.rows[to_string($id)]
+    if $row != nil and $row.outcome == nil then $state.notify = invalidate($state.notify) end
+    $reply = $out.value.context.reply
+    $expired = type($reply) == "map" and $reply.error_code == "EXPIRED"
+    $out = {ok:true, rc:0, value:{ignored:$expired ? "expired" : "already_settled"}}
+  end
+  $r.schedule_refresh($ctx)
+  return $out
+end
+
+fn panel_state($r, $ctx)
+  try
+    $out = $r.call($ctx.host, "shell.panel.state", {edge:"right"})
+  catch $message
+    return $r.failure("panel_unavailable", to_string($message))
+  end
+  if not $out.ok then return $out end
+  if type($out.value) != "map" or type($out.value.visible) != "bool" or ($out.value.visible and type($out.value.page) != "string") then
+    return $r.failure("panel_invalid_reply", "Expected panel visibility and page")
+  end
+  return $out
 end
 
 fn disarm()
