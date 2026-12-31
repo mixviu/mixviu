@@ -13,7 +13,10 @@ end
 fn value($body)
   return if type($body)=="string" then json_parse($body) else $body end
 end
-fn perform($app_id,$pid,$call,$available=true)
+-- $asks is the window of another program that this app waits for, such as a
+-- file requester: {app_id,title}. It comes last, so that it is on top and has
+-- the keyboard. The reply names it as asks once it does.
+fn perform($app_id,$pid,$call,$available=true,$asks=nil)
   -- Launch can precede compositor registration. Do not turn that into a notice.
   if not $available then return unavailable() end
   try
@@ -32,7 +35,19 @@ fn perform($app_id,$pid,$call,$available=true)
     $answer=$call("comp.window.focus",merge($target,{raise:true}))
     $focused=value($answer.body)
     if $answer.rc!=0 or type($focused)!="map" or $focused.focused!=true then return failure(raw_body($answer.body)) end
-    return {rc:0,body:{shown:true,target:$focused}}
+    $body={shown:true,target:$focused}
+    if $asks!=nil then
+      for $w in filter($windows,fn($w)=type($w)=="map" and $w.app_id==$asks.app_id and $w.title==$asks.title)
+        $front={id:$w.id,generation:$w.generation}
+        $call("comp.window.restore",$front)
+        $answer=$call("comp.window.focus",merge($front,{raise:true}))
+        $raised=if $answer.rc==0 then value($answer.body) else nil end
+        if type($raised)=="map" and $raised.focused==true then
+          $body.target.focused=false;$body.asks=$raised
+        end
+      end
+    end
+    return {rc:0,body:$body}
   catch $message return failure($message) end
 end
 fn completion($done)

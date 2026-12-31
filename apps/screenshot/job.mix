@@ -1,6 +1,11 @@
 -- host: viu
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 0.2.0
+$show=require("../../libraries/viu/mix/window-show.mix")
+fn compositor($service,$command,$body)
+  send $service $command body=$body timeout=15
+  return {rc:$rc,body:$result}
+end
 fn check_cancelled()
   if viu_cancelled() then raise("CANCELLED","cancelled") end
 end
@@ -82,18 +87,10 @@ on job.run
       $opened=viu_document("open",{path:$a.path})
       $out={op:"open",rc:0,path:$a.path,handle:$opened.handle,document:$opened.document}
     elif $a.op=="show" then
-      send $a.comp "comp.window.wait" body={match:{app_id:"mix.screenshot"},until:"mapped",timeout_ms:10000} timeout=15
-      if $rc!=0 then raise("FAILED",to_string($result)) end
-      send $a.comp "comp.windows.list" body={} timeout=5
-      if $rc!=0 then raise("FAILED",to_string($result)) end
-      $rows=filter($reply.windows,fn($w)=$w.app_id=="mix.screenshot" and $w.pid==$a.pid)
-      if len($rows)!=1 then raise("FAILED","own window is not mapped") end
-      $target={id:$rows[0].id,generation:$rows[0].generation}
-      send $a.comp "comp.window.restore" body=$target timeout=5
-      if $rc!=0 or $reply.minimized!=false then raise("FAILED","window restoration failed") end
-      send $a.comp "comp.window.focus" body={id:$target.id,generation:$target.generation,raise:true} timeout=5
-      if $rc!=0 or $reply.focused!=true then raise("FAILED","window focus failed") end
-      $out={op:"show",rc:0,result:{shown:true,target:$reply}}
+      $service=$a.comp
+      $done=$show.perform("mix.screenshot",$a.pid,fn($command,$body)=compositor($service,$command,$body),true,$a.asks)
+      if $done.rc!=0 then raise("FAILED",$done.body.message) end
+      $out={op:"show",rc:0,result:$done.body}
     elif $a.op=="render" or $a.op=="export" or $a.op=="copy" then
       -- The person agreed to replace this file: write beside it, then rename over it.
       $over=$a.op=="export" and $a.paths==nil and ($a.replace ?? false) and exists($a.path,{follow_symlinks:false})
