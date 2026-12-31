@@ -30,6 +30,11 @@
 - A web call that waits for long looks for an interrupt ten times a second
   instead of a hundred. An idle event stream used 0.7% of a core for it.
 
+- Twenty-seven more names from other languages lead to the Mix form, at run
+  time and in lint: `last($list)` to `$list[-1]`, `to_int` to `to_number`,
+  `file_size(path)` to `stat(path).size`. Most had no hint at all, and
+  `list_dir` was sent to `is_dir` instead of `ls`.
+
 - A relative `require` or `include` in an `on` handler goes by the file that
   registered the handler. It looked in the working directory.
 - `run_parallel` refuses `cwd`, `env` and other options of a job on the batch
