@@ -37,6 +37,8 @@ end
 $meanwhile = nil
 -- The card on show is closed while the host is still showing it.
 $closed_in_show = false
+-- The one command that the host refuses.
+$refused = ""
 fn rpc($to, $cmd, $body)
   global $note, $meanwhile, $closed_in_show
   push($calls, {command: $cmd, body: $body})
@@ -56,7 +58,8 @@ fn rpc($to, $cmd, $body)
     $again = press(0, 103)
     check(not $again.ok and $again.code == "not_shown" and $state.armed == nil, "press during action RPC cannot re-arm")
   end
-  return {ok: $reply_rc == 0, rc: $cmd == "notify.action" ? $reply_rc : 0, value: if $cmd == "notify.list" then ($note == nil ? [] : [$note]) elif $cmd == "shell.panel.state" then $panel else {} end}
+  if $cmd == $refused then return {ok: false, rc: 10} end
+  return {ok: $reply_rc == 0, rc:$cmd == "notify.action" ? $reply_rc : 0, value: if $cmd == "notify.list" then ($note == nil ? [] : [$note]) elif $cmd == "shell.panel.state" then $panel else {} end}
 end
 fn publish_model($ctx, $m)
   push($models, $m)
@@ -81,7 +84,12 @@ $card = model_of({id: 5, summary: "<b>A &amp; B</b>", body: $text .. "\nNext par
 check($card.summary == "A & B" and $card.body == $text .. "\nNext paragraph.", "the layout receives the same plain text as Notes")
 $state.ready = true
 $state.queued = true
+$first = $note
+$note = nil
 refresh()
+check($calls[len($calls)-1].command == "shell.toast.hide" and not $state.visible, "a card left by the run before this one leaves the screen")
+$note = $first
+relist()
 check($calls[len($calls)-1].command == "shell.toast.show" and $calls[len($calls)-1].body.h == nil, "the toast seat sizes the card")
 press(0, 100.999)
 check(len(answers()) == 0 and $state.armed == nil, "settle ignores press")
@@ -288,6 +296,28 @@ refresh()
 check(last_featured() == 34, "is forgotten: the bell later gets the card on show")
 $before = len($calls)
 check(not open_notes(nil, 1100).ok and len($calls) == $before, "no card, no panel")
+fn hides() = len(filter($calls, fn($c) = $c.command == "shell.toast.hide"))
+show_card(35)
+check($state.visible and $state.shown_id == 35, "a card is on screen")
+$note = nil
+$refused = "shell.toast.hide"
+relist()
+check($state.visible, "a hide that failed is not taken for done")
+$refused = ""
+$before = hides()
+refresh()
+refresh()
+check(hides() == $before + 1 and not $state.visible, "the next refresh hides the card, once")
+show_card(36)
+$refused = "shell.toast.show"
+$note = {id: 37, urgency: "critical", summary: "Refused", actions: []}
+relist()
+check($state.shown_id == 0 and $state.visible, "a refused show leaves the card before it on screen, and no press answers")
+$refused = ""
+$note = nil
+$before = hides()
+relist()
+check(hides() == $before + 1 and not $state.visible, "that card leaves when nothing is open")
 $panel.visible = false
 $note = {id: 40, urgency: "low", summary: "Closed at once", actions: []}
 $state.flash = {id: 40, until: $now + $FLASH_S}

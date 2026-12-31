@@ -21,7 +21,9 @@ $CRITICAL_S = 86400
 -- flash: the passive notification on show and when it hides (time()).
 -- opened: the card that was clicked, until the panel has it, and when to forget it.
 -- age_at: when the running toast.age_end task looks at the ages again.
-$state = {ready: false, queued: false, sequence: 0, shown_id: 0, actions: [], visible: false,
+-- visible: a card may be on screen. True at the start too: the run before this
+-- one may have left its card. Only a hide that worked clears it.
+$state = {ready: false, queued: false, sequence: 0, shown_id: 0, actions: [], visible: true,
   panel_visible: false, flash: nil, opened: nil, age_at: nil, snapshot: "", rendered: "", settle_until: 0, armed: nil, arm_token: 0}
 $state.notify = $notifications.empty()
 
@@ -167,8 +169,11 @@ fn refresh()
       if $sequence != $state.sequence then return $r.failure("superseded", "Panel changed during hand-over") end
     end
     if $state.visible then
-      $state.visible = false
-      return $r.call($ctx.host, "shell.toast.hide", {scene: $ctx.name})
+      $hidden = $r.call($ctx.host, "shell.toast.hide", {scene: $ctx.name})
+      -- A hide that failed may have left the card there: the next refresh hides
+      -- it again. With nothing on screen a hide does no harm.
+      if $hidden.ok then $state.visible = false end
+      return $hidden
     end
     return {ok: true, rc: 0, value: {}}
   end
@@ -185,10 +190,10 @@ fn refresh()
   if $changed then $state.shown_id = 0 end
   $published = $r.publish_model($ctx, $model)
   if not $published.ok then return $published end
+  -- From here a card may be on screen, also when a newer event replaces it
+  -- meanwhile or the answer is lost. A refused show leaves the card before it.
+  $state.visible = true
   $shown = $r.call($ctx.host, "shell.toast.show", {scene: $ctx.name})
-  -- The card is on screen even when a newer event has replaced it meanwhile,
-  -- so the next refresh must know that there is something to hide.
-  if $shown.ok then $state.visible = true end
   if $sequence != $state.sequence then
     disarm()
     $state.shown_id = 0
@@ -203,10 +208,11 @@ fn refresh()
     $state.actions = $choice.note.actions ?? []
   else
     disarm()
-    -- Not on screen: no button may answer it. The next event retries.
+    -- Not on screen: no button may answer it. The next event retries, and an
+    -- empty snapshot makes that a change.
     $state.shown_id = 0
     $state.actions = []
-    $state.visible = false
+    $state.snapshot = ""
   end
   return $shown
 end
@@ -435,7 +441,8 @@ on bus.connected
   $state.opened = nil
   $state.age_at = nil
   $state.shown_id = 0
-  $state.visible = false
+  $state.visible = true
+  $state.snapshot = ""
   $state.ready = false
   $ready = $r.ready($ctx)
   $state.ready = $ready.ok
