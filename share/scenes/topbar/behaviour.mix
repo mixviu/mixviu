@@ -253,7 +253,7 @@ fn open_click($key)
   $arrivals = $state.arrivals
   $waits = false
   try
-    $out = $r.call($APPS, "apps.launch", {id: $LAUNCH[$key].app})
+    $out = $r.launch($ctx, $APPS, $LAUNCH[$key].app)
     $waits = unreached($out)
   finally
     if $waits then
