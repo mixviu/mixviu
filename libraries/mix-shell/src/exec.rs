@@ -667,7 +667,6 @@ fn refuse_programs_in_mix(source: Option<&str>, items: &[(Connector, &str)]) -> 
         return None;
     }
     let is_mix = |text: &str| crate::shell::probe_parse_mix_result(text).is_ok();
-    let form = |program: &str| format!("sh '{}'", program.replace('\'', "\\'"));
     let is_mix_sh = |piece: &str| {
         piece.strip_prefix("sh").is_some_and(|rest| {
             rest.trim_start().starts_with(['\'', '"', '$', '(']) && is_mix(piece)
@@ -679,14 +678,14 @@ fn refuse_programs_in_mix(source: Option<&str>, items: &[(Connector, &str)]) -> 
     for (index, (connector, piece)) in items.iter().enumerate() {
         // `ls -l` alone parses as Mix, a subtraction; the author means the
         // program. Only `sh '…'` is Mix although `sh` is on PATH.
-        let head = head_word(piece);
+        let head = head_word(piece).split(['|', '<', '>']).next()?;
         if matches!(*piece, "true" | "false") {
             continue;
         }
         // Bash's own words, though `[[ $a == $b ]]` parses as a list and a lone
-        // `fi` as a name, and `! ls` as `not`. A lone `cd` parses too, and `sh`
-        // can't do its work.
-        if matches!(head, "[[" | "fi" | "esac" | "!")
+        // `fi` as a name, `! ls` as `not`, and a `--` can hide a `do` from the
+        // trial. A lone `cd` parses too, and `sh` can't do its work.
+        if matches!(head, "[[" | "fi" | "esac" | "do" | "!")
             || crate::shell::SHELL_BUILTINS.contains(&head)
         {
             return None;
@@ -727,11 +726,11 @@ fn refuse_programs_in_mix(source: Option<&str>, items: &[(Connector, &str)]) -> 
     if !is_mix(&rewritten) {
         return None;
     }
-    // The exact form only for a line that every `sh` reads the same way: a `$x`,
-    // an escape, `{a,b}` or a redirect may not, nor may the options of `echo`.
-    let plain = |c: char| c.is_alphanumeric() || " -_./=:,@+%*?|'\"".contains(c);
+    // The exact form only for plain words, which every shell reads the same way.
+    // Mix and `sh` differ on `'a-'*`, a `$x`, `{a,b}` and the options of `echo`.
+    let plain = |c: char| c.is_alphanumeric() || " -_./=:,@+%".contains(c);
     let write = if program.chars().all(plain) && !program.starts_with("echo -") {
-        form(program)
+        format!("sh '{program}'")
     } else {
         "sh '…'".to_string()
     };
@@ -2813,7 +2812,17 @@ mod refusal_tests {
             (
                 "if 1 == 1 then; print(1); end; print(2); ls 'a b'",
                 "`ls 'a b'`",
-                "`sh 'ls \\'a b\\''`",
+                "`sh '…'`",
+            ),
+            (
+                "echo hi; ls|sort; ls 'a-'*; if 1 == 1 then print(1) end",
+                "`echo hi`",
+                "`sh 'echo hi'`, and the same for 2 more",
+            ),
+            (
+                "ls 'a-'*; if 1 == 1 then print(1) end",
+                "`ls 'a-'*`",
+                "`sh '…'`",
             ),
             (
                 "echo hi\nfor $x in [1, 2]\n  print($x)\nend",
@@ -2823,7 +2832,7 @@ mod refusal_tests {
             (
                 "echo hi | sort; echo 'é'; if 1 == 1 then; print(1); end; echo b",
                 "`echo hi | sort`",
-                "`sh 'echo hi | sort'`, and the same for 2 more",
+                "`sh '…'`, and the same for 2 more",
             ),
             (
                 "sh 'true'; ls -l; echo hi; if 1 == 1 then print(1) end",
@@ -2891,6 +2900,7 @@ mod refusal_tests {
             ("echo hi; [[ 1 == 1 ]]", "`[[`"),
             ("echo hi; fi; echo b", "`fi`"),
             ("echo hi; esac; echo b", "`esac`"),
+            ("echo hi\nwhile true --; do break\ndone", "`while`"),
         ] {
             let refusal = command_refusal(source);
             assert!(
