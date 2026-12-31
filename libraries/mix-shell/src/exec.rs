@@ -682,6 +682,9 @@ pub fn refuse_bash_keywords_in(
             {
                 return Err(error.to_string());
             }
+            if let Some(refusal) = refuse_programs_in_mix(source, items) {
+                return Err(refusal);
+            }
             return Err(format!(
                 "{}`{kw}` is bash, not Mix — {equivalent}. The whole command list was refused; \
                  write the Mix form instead.",
@@ -690,6 +693,116 @@ pub fn refuse_bash_keywords_in(
         }
     }
     Ok(())
+}
+
+/// The refusal of a text that is Mix but for the programs in it, such as
+/// `git status; if $a then … end`. Its block is in Mix form already, so naming
+/// the keyword would tell the author to write what they wrote.
+///
+/// The advice is tried first: `None` unless the text parses as Mix once each
+/// program on PATH stands as `sh '…'`. So real Bash, a program that doesn't
+/// exist, a shell builtin (`sh 'cd /'` moves another process) and a program
+/// line that `sh` may read in another way keep the hint about the keyword.
+fn refuse_programs_in_mix(source: Option<&str>, items: &[(Connector, &str)]) -> Option<String> {
+    let source = source?;
+    // The split doesn't know a comment: what follows a `#` may be no program.
+    if source.contains('#') {
+        return None;
+    }
+    let is_mix = |text: &str| crate::shell::probe_parse_mix_result(text).is_ok();
+    let is_mix_sh = |piece: &str| {
+        piece.strip_prefix("sh").is_some_and(|rest| {
+            rest.trim_start().starts_with(['\'', '"', '$', '(']) && is_mix(piece)
+        })
+    };
+    let mut rewritten = String::with_capacity(source.len());
+    let mut copied = 0;
+    let mut programs = Vec::new();
+    for (index, (connector, piece)) in items.iter().enumerate() {
+        // `ls -l` alone parses as Mix, a subtraction; the author means the
+        // program. Only `sh '…'` is Mix although `sh` is on PATH.
+        let head = head_word(piece);
+        if matches!(*piece, "true" | "false") {
+            continue;
+        }
+        // Bash's own words, though `[[ $a == $b ]]` parses as a list and a lone
+        // `fi` as a name, and `! ls` as `not`. A lone `cd` parses too, and `sh`
+        // can't do its work.
+        if matches!(head, "[[" | "fi" | "esac" | "done" | "!" | "time")
+            || crate::shell::SHELL_BUILTINS.contains(&head)
+        {
+            return None;
+        }
+        if !crate::shell::is_external_command(head) || is_mix_sh(piece) {
+            // This piece stays as it is. In Mix a `--` hides the rest of the
+            // line from the trial, and `head` doesn't show the program in
+            // `pwd|tee x`, `"/bin/ls"` or `$TOOL`. `date>stamp`
+            // parses as a comparison, `(ls -l)` as a subtraction.
+            let name = head.split(['<', '>']).next().unwrap_or("");
+            if piece.contains('|')
+                || piece.contains("--")
+                || piece.starts_with(['\'', '"', '$', '('])
+                || (name != head && crate::shell::is_external_command(name))
+            {
+                return None;
+            }
+            continue;
+        }
+        // `&&` and `||` go by a program's exit code, `sh` gives its output.
+        let next = items.get(index + 1).map(|(next, _)| next);
+        if [Some(connector), next]
+            .into_iter()
+            .flatten()
+            .any(|c| !matches!(c, Connector::Always))
+        {
+            return None;
+        }
+        if !reads_the_same_in_sh(piece) {
+            return None;
+        }
+        let start = (piece.as_ptr() as usize).checked_sub(source.as_ptr() as usize)?;
+        rewritten.push_str(source.get(copied..start)?);
+        rewritten.push_str("sh ''");
+        copied = start + piece.len();
+        programs.push(*piece);
+    }
+    let program = *programs.first()?;
+    rewritten.push_str(source.get(copied..)?);
+    if !is_mix(&rewritten) {
+        return None;
+    }
+    // `sh` would not know a Mix variable, and would split the value of another
+    // one at its spaces. Only the name of the builtin: no one form fits a pipe
+    // and a variable inside a word.
+    let write = if programs.iter().any(|program| program.contains('$')) {
+        "use `run_argv` (`mix builtins run_argv`), which gives a program the value of a variable"
+            .to_string()
+    } else {
+        format!("write `sh '{program}'`")
+    };
+    let others = match programs.len() - 1 {
+        0 => String::new(),
+        n => format!(", and the same for {n} more"),
+    };
+    Some(format!(
+        "{}`{program}` is a program in a text of Mix code, and one text is read as shell or as \
+         Mix, not both — {write}{others}. Nothing was run.",
+        line_prefix(Some(source), program)
+    ))
+}
+
+/// Whether a program line means the same to `sh` as it does here, but for a
+/// `$`: one program with plain words. A wildcard finds hidden files here, a
+/// pipe stops when one of its programs is missing, and `sh` has some programs
+/// of its own, such as `printf`, and its own options of `echo`.
+fn reads_the_same_in_sh(program: &str) -> bool {
+    let known = |c: char| c.is_alphanumeric() || " -_./=:,@+%$".contains(c);
+    program.chars().all(known)
+        && match head_word(program) {
+            "printf" | "test" | "kill" | "pwd" | "true" | "false" => false,
+            "echo" => !program.contains(" -"),
+            _ => true,
+        }
 }
 
 fn has_mix_statement_head(piece: &str) -> bool {
@@ -2767,6 +2880,154 @@ mod refusal_tests {
             "line 2: `for` is bash, not Mix — write `for $i = 1 to N … end`. \
              The whole command list was refused; write the Mix form instead."
         );
+    }
+
+    #[test]
+    fn a_program_in_mix_code_is_named_with_its_form() {
+        for (source, program, write) in [
+            (
+                "echo hi; if 1 == 1 then print(\"ok\") end",
+                "`echo hi`",
+                "`sh 'echo hi'`",
+            ),
+            (
+                "if 1 == 1 then; print(1); end; print(2); ls a.txt",
+                "`ls a.txt`",
+                "`sh 'ls a.txt'`",
+            ),
+            (
+                "echo hi\nfor $x in [1, 2]\n  print($x)\nend",
+                "line 1: `echo hi`",
+                "`sh 'echo hi'`",
+            ),
+            (
+                "echo hi; echo é; if 1 == 1 then; print(1); end; echo b",
+                "`echo hi`",
+                "`sh 'echo hi'`, and the same for 2 more",
+            ),
+            (
+                "sh 'true'; ls -l; echo hi; if 1 == 1 then print(1) end",
+                "`ls -l`",
+                "`sh 'ls -l'`, and the same for 1 more",
+            ),
+            (
+                "if 1 == 1 then; true; else; false; end; echo hi",
+                "`echo hi`",
+                "`sh 'echo hi'`",
+            ),
+            (
+                "echo hi; sh -l; if 1 == 1 then print(1) end",
+                "`echo hi`",
+                "`sh 'echo hi'`, and the same for 1 more",
+            ),
+        ] {
+            assert_eq!(
+                command_refusal(source),
+                format!(
+                    "{program} is a program in a text of Mix code, and one text is read as shell \
+                     or as Mix, not both — write {write}. Nothing was run."
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn a_program_with_a_mix_variable_is_sent_to_run_argv() {
+        for source in [
+            "for $x in [1, 2]; echo $x; end",
+            "for $x in [1, 2]; ls; echo $x; end",
+            "for $n in [1, 2]; echo n=$n; end",
+        ] {
+            let refusal = command_refusal(source);
+            assert!(
+                refusal.contains("use `run_argv` (`mix builtins run_argv`), which gives"),
+                "{refusal}"
+            );
+            assert!(!refusal.contains("`sh '"), "{refusal}");
+        }
+        assert!(
+            !command_refusal("echo hi; if 1 == 1 then print(1) end").contains("run_argv"),
+            "no variable, no such advice"
+        );
+    }
+
+    #[test]
+    fn a_bash_word_that_parses_as_mix_keeps_its_own_hint() {
+        for (source, word) in [
+            ("echo hi; [[ 1 == 1 ]]", "`[[`"),
+            ("echo hi; fi; echo b", "`fi`"),
+            ("echo hi; esac; echo b", "`esac`"),
+            ("echo hi; done; echo b", "`done`"),
+            // Mix takes a `--` and the rest of its line as a comment.
+            ("echo hi\nwhile true --; do break\ndone", "`while`"),
+            (
+                "echo hi\nwhile true --; do(printf x); break\ndone",
+                "`while`",
+            ),
+        ] {
+            let refusal = command_refusal(source);
+            assert!(
+                refusal.contains(&format!("{word} is bash, not Mix")),
+                "{refusal}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_text_that_sh_would_not_mend_keeps_the_bash_hint() {
+        for source in [
+            "echo hi; if [ -f x ]; then echo y; fi",
+            "if ls; then ls; end; git status; fi",
+            // `&&` goes by the exit code, which `sh` doesn't give.
+            "echo hi && if 1 == 1 then print(1) end",
+            "echo hi || if 1 == 1 then print(1) end",
+            "if 1 == 1 then print(1) end && echo hi",
+            // `sh` can't change this process's directory.
+            "cd /; echo hi; if 1 == 1 then print(1) end",
+            "cd; echo hi; if 1 == 1 then print(1) end",
+            "no-such-program-here; if 1 == 1 then print(1) end",
+            // A piece that may hold more than its program, or less.
+            "echo hi & echo b; if 1 == 1 then print(1) end",
+            "echo `echo a; echo b`; if 1 == 1 then print(1) end",
+            "echo hi; ! ls; if 1 == 1 then print(1) end",
+            "echo hi | (cat; echo x)\nif 1 == 1 then print(1) end",
+            "if 1 == 1 then print(1) end\necho hi | { cat; echo x; }",
+            "echo a\\\\; if 1 == 1 then print(1) end",
+            // `sh` may read these in another way.
+            "ls a\\ b; if 1 == 1 then print(1) end",
+            "ls {a,b}; if 1 == 1 then print(1) end",
+            "ls > out; if 1 == 1 then print(1) end",
+            "echo hi; ls 'a b'; if 1 == 1 then print(1) end",
+            "echo \"it's\" | cat; if 1 == 1 then print(1) end",
+            "ls *.txt; if 1 == 1 then print(1) end",
+            "ls a?; if 1 == 1 then print(1) end",
+            "echo -e hi; if 1 == 1 then print(1) end",
+            "echo  -e hi; if 1 == 1 then print(1) end",
+            "echo \"-e\" hi; if 1 == 1 then print(1) end",
+            "printf %q a; if 1 == 1 then print(1) end",
+            "test -a a.txt; if 1 == 1 then print(1) end",
+            "echo hi | cat; if 1 == 1 then print(1) end",
+            "ls ~root; if 1 == 1 then print(1) end",
+            // A program that its first word doesn't show.
+            "echo hi; ls|sort; if 1 == 1 then print(1) end",
+            "echo hi; date>stamp; if 1 == 1 then print(1) end",
+            "echo hi; sort<stamp; if 1 == 1 then print(1) end",
+            "echo hi; $1>stamp; if 1 == 1 then print(1) end",
+            "echo hi; $TOOL>stamp; if 1 == 1 then print(1) end",
+            "echo hi; $(cat tool)>stamp; if 1 == 1 then print(1) end",
+            "pwd --physical; if 1 == 1 then print(1) end",
+            "true --version; if 1 == 1 then print(1) end",
+            "echo hi; \"/bin/ls\"|sort; if 1 == 1 then print(1) end",
+            "echo hi; \"/bin/ls\"; if 1 == 1 then print(1) end",
+            "echo hi; (ls -l); if 1 == 1 then print(1) end",
+            "time; echo hi; if 1 == 1 then print(1) end",
+            "pwd; if 1 == 1 then print(1) end",
+        ] {
+            assert!(
+                command_refusal(source).contains("`if` is bash, not Mix"),
+                "{source}"
+            );
+        }
     }
 }
 
