@@ -12,8 +12,14 @@ fn shipped_bars_reserve_their_button_height_and_vertical_padding() {
             });
             let lengths = Lengths::new(&theme.style());
             for (source, id) in [
-                (include_str!("../../../../share/scenes/panel/scene.mix"), "launcher_btn"),
-                (include_str!("../../../../share/scenes/topbar/scene.mix"), "apps_btn"),
+                (
+                    include_str!("../../../../share/scenes/panel/scene.mix"),
+                    "launcher_btn",
+                ),
+                (
+                    include_str!("../../../../share/scenes/topbar/scene.mix"),
+                    "apps_btn",
+                ),
             ] {
                 let doc = scene::parse(source).unwrap();
                 let mut window = doc.window.unwrap();

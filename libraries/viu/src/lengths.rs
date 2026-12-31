@@ -51,7 +51,10 @@ impl Lengths {
             ("tools_width", toolkit::bars::scrolling_tools_width(style)),
             ("bar_inset", style.space_md),
             ("topbar_button", topbar_button),
-            ("topbar_height", (topbar_button + 2.0 * style.space_xs).ceil()),
+            (
+                "topbar_height",
+                (topbar_button + 2.0 * style.space_xs).ceil(),
+            ),
             ("panel_button", panel_button),
             ("panel_height", (panel_button + 2.0 * style.space_md).ceil()),
             // The toast starts at a whole logical surface coordinate. Use

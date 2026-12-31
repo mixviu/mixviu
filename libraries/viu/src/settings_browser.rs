@@ -5223,7 +5223,11 @@ mod search_input_tests {
         );
         let shapes = std::mem::take(&mut output.shapes);
         output.drop_without_applying_deltas();
-        assert!(shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.fill == fill)));
+        assert!(
+            shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.fill == fill))
+        );
         let expected = root.blend(parent).blend(fill);
         assert_ne!(expected, root.blend(fill));
         assert!(

@@ -27,7 +27,15 @@ struct TableRow {
 pub(crate) struct TableRows(RefCell<BTreeMap<usize, TableRow>>);
 
 impl TableRows {
-    pub fn cell(&self, index: usize, rect: Rect, clip: Rect, selected: bool, secondary: bool, markers: &[Value]) {
+    pub fn cell(
+        &self,
+        index: usize,
+        rect: Rect,
+        clip: Rect,
+        selected: bool,
+        secondary: bool,
+        markers: &[Value],
+    ) {
         if rect.intersect(clip).is_positive() {
             let mut rows = self.0.borrow_mut();
             if rows.len() > LIMIT && !rows.contains_key(&index) {
@@ -314,7 +322,8 @@ impl Capture {
         let geometry = &widgets.geometry;
         self.kind.clone_from(&widget.kind);
         match widget.kind.as_str() {
-            "button" | "combo" | "field" | "label" | "checkbox" | "toggle" | "menu" | "dialog" | "number" => {
+            "button" | "combo" | "field" | "label" | "checkbox" | "toggle" | "menu" | "dialog"
+            | "number" => {
                 if let Some(&r) = geometry.get(id) {
                     self.add(
                         props["role"].as_str().unwrap_or(&widget.kind),
@@ -486,7 +495,8 @@ impl Capture {
         }
         if self.parts.items.is_empty()
             && self.menu.is_empty()
-            && !self.row_label && !matches!(
+            && !self.row_label
+            && !matches!(
                 kind,
                 "button" | "field" | "status-line" | "band" | "tree-table" | "list"
             )
@@ -628,8 +638,14 @@ impl Capture {
                     let centre = r.intersect(clip).center();
                     text.secondary = secondary
                         || (self.sidebar_metadata && i > 0)
-                        || self.secondary_cells.iter().any(|cell| cell.contains(centre))
-                        || self.secondary_columns.iter().any(|column| column.contains(centre.x));
+                        || self
+                            .secondary_cells
+                            .iter()
+                            .any(|cell| cell.contains(centre))
+                        || self
+                            .secondary_columns
+                            .iter()
+                            .any(|column| column.contains(centre.x));
                     expanded.push(text);
                 }
             } else {

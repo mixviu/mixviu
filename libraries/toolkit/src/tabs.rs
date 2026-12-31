@@ -413,10 +413,7 @@ fn strip_tabs(
     let name_font = if pro {
         body
     } else {
-        crate::fonts::bound(
-            ui.ctx(),
-            crate::fonts::medium(body.size),
-        )
+        crate::fonts::bound(ui.ctx(), crate::fonts::medium(body.size))
     };
     let meta_font = FontId::new(
         crate::chrome::Chrome::of(ui.ctx()).style.text_caption as f32,

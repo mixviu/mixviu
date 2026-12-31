@@ -19,6 +19,7 @@
 //! `text` on and `text_dim` off.
 
 use crate::chrome::{self, Chrome};
+use crate::tooltip::TooltipResponse;
 use design::family::style::{Switch as SwitchStyle, Toggle as ToggleStyle};
 use egui::accesskit::Action;
 use egui::emath::GuiRounding;
@@ -93,15 +94,14 @@ fn row(
             label.to_owned(),
             egui::TextFormat::simple(font, Color32::PLACEHOLDER),
         );
-        job.wrap =
-            egui::text::TextWrapping::truncate_at_width((width - control.x - gap).max(0.0));
+        job.wrap = egui::text::TextWrapping::truncate_at_width((width - control.x - gap).max(0.0));
         ui.painter().layout_job(job)
     });
     let elided = galley.as_ref().is_some_and(|g| g.elided);
     let width = control.x
-        + galley
-            .as_ref()
-            .map_or(0.0, |g| (gap + g.size().x).min((width - control.x).max(0.0)));
+        + galley.as_ref().map_or(0.0, |g| {
+            (gap + g.size().x).min((width - control.x).max(0.0))
+        });
     let height = (chrome.style.control_small as f32)
         .max(control.y)
         .max(galley.as_ref().map_or(0.0, |g| g.size().y));
@@ -113,7 +113,11 @@ fn row(
     );
     (
         control.round_to_pixels(ui.pixels_per_point()),
-        if elided { response.with_tooltip(label) } else { response },
+        if elided {
+            response.with_tooltip(label)
+        } else {
+            response
+        },
         galley,
     )
 }

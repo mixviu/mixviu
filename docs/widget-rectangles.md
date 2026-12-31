@@ -68,13 +68,14 @@ captures once. Only replies that ask for parts include them.
            "text_rect":{"x":38,"y":56,"w":36,"h":14},"text_size":12.5}]}
 ```
 
-All boxes use the entry's surface coordinates. Parts replies include
-`clip_rect` when the layout clip is finite. A partly visible part keeps its
+All boxes use the entry's surface coordinates. Parts replies include the
+viewport `zoom` and `clip_rect` when the layout clip is finite. A partly visible part keeps its
 full box for centre comparisons. Vertical command bars also keep the
 allocation of wholly clipped tools. Other wholly clipped parts are omitted.
 A part uses the item's id or a role. Role names can repeat. The optional text box is the painted
-galley at its draw position, including alignment offsets. The size comes
-from its first text section. The icon box comes from the painted image.
+galley at its draw position, including alignment offsets. The `text_clip`
+describes where the galley can draw. The size comes from its first text
+section. The icon box comes from the painted image.
 No field values or row text are added. A missing box means no matching
 paint was observed.
 
@@ -87,12 +88,15 @@ paint was observed.
   Server decorations belong to the compositor.
 * Sections report a header, visible tabs or actions, and content when open.
   Buttons, fields, labels, tabs and status lines report their painted parts.
-* Rows publish their authored `row_children`. A scrolling scene column
+* Containers publish their authored `children`. Rows also publish them as
+  `row_children` and can report explicit `row_align` and `clickable`.
+  A scrolling scene column
   can publish its `scroll.viewport`, `scroll.offset_y` and
   `scroll.children` together with the scrollbar's full-width hit target.
 * Lists and tree tables report at most 128 rows intersecting the viewport.
   Row keys identify rows, followed in order by their disclosure, icons, label,
-  cells and count where drawn. Gold tables draw explicit cell markers only.
+  cells and count where drawn. Cells and row labels with a secondary text
+  role report `secondary: true`. Gold tables draw explicit cell markers only.
   On a branch, a painted `chevron-right` or `chevron-down` marker is the
   disclosure. The branch flag alone draws nothing. Table headings use
   `header`. A visible vertical

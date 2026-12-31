@@ -404,13 +404,18 @@ mod focus_ring_tests {
                 screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(310., 180.))),
                 ..Default::default()
             },
-            |ui| { draw(ui, &widget, &value, &mut BTreeMap::new(), &mut Vec::new()); },
+            |ui| {
+                draw(ui, &widget, &value, &mut BTreeMap::new(), &mut Vec::new());
+            },
         );
         for label in ["Subject", "From", "Date"] {
-            assert!(output.shapes.iter().any(|shape| {
-                matches!(&shape.shape, egui::Shape::Text(t)
+            assert!(
+                output.shapes.iter().any(|shape| {
+                    matches!(&shape.shape, egui::Shape::Text(t)
                     if t.galley.text() == label && !t.galley.elided)
-            }), "missing full {label} header");
+                }),
+                "missing full {label} header"
+            );
         }
         output.textures_delta.clear();
     }
@@ -2185,7 +2190,9 @@ pub(crate) fn gold_rows(
                 // paint_cell actually draws can be a disclosure.
                 let data = &self.rows[row];
                 let index = COLUMN_KEYS.iter().position(|key| *key == column).unwrap();
-                let markers = (data["branch"] == true).then(|| data["markers"][index].as_array()).flatten();
+                let markers = (data["branch"] == true)
+                    .then(|| data["markers"][index].as_array())
+                    .flatten();
                 capture.cell(
                     row,
                     ui.max_rect(),
@@ -2240,17 +2247,31 @@ pub(crate) fn gold_rows(
         .iter()
         .enumerate()
         .map(|(index, column)| {
-            let sampled = gold_sample_width(ui, &widget.id, column, table_rows(value), index, state.density);
+            let sampled = gold_sample_width(
+                ui,
+                &widget.id,
+                column,
+                table_rows(value),
+                index,
+                state.density,
+            );
             let minimum = number(column, "min_width", 40.0);
             let flexible = column["fraction"].is_number() || column["remainder"] == true;
             let header = if flexible && !state.widths.contains_key(text(column, "id")) {
-                let sorted = state.sort.as_ref().is_some_and(|sort| sort.column == text(column, "id"));
+                let sorted = state
+                    .sort
+                    .as_ref()
+                    .is_some_and(|sort| sort.column == text(column, "id"));
                 collection::header_width(ui, text(column, "label"), metrics, sorted)
             } else {
                 minimum
             };
             let required = sampled.unwrap_or_else(|| {
-                if flexible { header } else { number(column, "width", 90.0) }
+                if flexible {
+                    header
+                } else {
+                    number(column, "width", 90.0)
+                }
             });
             (sampled, minimum, required.max(minimum))
         })

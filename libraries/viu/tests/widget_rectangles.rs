@@ -548,20 +548,46 @@ fn narrow_scrolling_form_wraps_choices_and_reserves_the_scroll_track() {
         toolkit::install(&ctx, &theme);
         let parts = published_parts_at(&mut view, &ctx, 235., 700.);
         let entry = |id: &str| {
-            parts.as_array().unwrap().iter().find(|w| w["id"] == id).unwrap()
+            parts
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|w| w["id"] == id)
+                .unwrap()
         };
-        let scrollbar = entry("root")["parts"].as_array().unwrap().iter()
-            .find(|p| p["part"] == "scrollbar").unwrap()["rect"]["x"].as_f64().unwrap() as f32;
-        for id in ["field", "push", "tabs.Gamma", "radio.Gamma", "tabs.Extraordinarily long tab name", "radio.Extraordinarily long radio name"] {
+        let scrollbar = entry("root")["parts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["part"] == "scrollbar")
+            .unwrap()["rect"]["x"]
+            .as_f64()
+            .unwrap() as f32;
+        for id in [
+            "field",
+            "push",
+            "tabs.Gamma",
+            "radio.Gamma",
+            "tabs.Extraordinarily long tab name",
+            "radio.Extraordinarily long radio name",
+        ] {
             let bounds = view.geometry[id];
-            assert!(bounds.right() <= scrollbar + 0.5, "{id}: {bounds:?}, bar at {scrollbar}");
+            assert!(
+                bounds.right() <= scrollbar + 0.5,
+                "{id}: {bounds:?}, bar at {scrollbar}"
+            );
         }
         for id in ["field", "tabs", "radio"] {
             let labels = entry(id)["parts"].as_array().unwrap();
             assert!(!labels.is_empty());
-            assert!(labels.iter().all(|p| {
-                p["text_size"].as_f64().is_some_and(|size| (size - base.style().body_size * scale).abs() < 0.01)
-            }), "{id}: {labels:?}");
+            assert!(
+                labels.iter().all(|p| {
+                    p["text_size"]
+                        .as_f64()
+                        .is_some_and(|size| (size - base.style().body_size * scale).abs() < 0.01)
+                }),
+                "{id}: {labels:?}"
+            );
         }
     }
 }
@@ -579,9 +605,8 @@ fn widget_and_clip_geometry_share_the_scroll_viewport_zoom() {
         let button = rows.iter().find(|w| w["id"] == "save").unwrap();
         assert_eq!(scroll["scroll"]["children"], json!(["box"]));
         assert_eq!(button["zoom"], zoom);
-        let right = |rect: &serde_json::Value| {
-            rect["x"].as_f64().unwrap() + rect["w"].as_f64().unwrap()
-        };
+        let right =
+            |rect: &serde_json::Value| rect["x"].as_f64().unwrap() + rect["w"].as_f64().unwrap();
         assert!(right(&button["rect"]) <= right(&button["clip_rect"]));
         let gutter = right(&scroll["scroll"]["viewport"]) - right(&button["clip_rect"]);
         assert!((0.0..=40.0 * f64::from(zoom)).contains(&gutter), "{parts}");
@@ -590,14 +615,23 @@ fn widget_and_clip_geometry_share_the_scroll_viewport_zoom() {
 
 #[test]
 fn shipped_panel_actions_are_named_shared_buttons_and_activate_with_the_keyboard() {
-    use egui_kittest::{Harness, kittest::{NodeT, Queryable}};
+    use egui_kittest::{
+        Harness,
+        kittest::{NodeT, Queryable},
+    };
     for (scene, actions) in [
-        (include_str!("../../../share/scenes/calendar/scene.mix"), &[("cal_today", "Today", "cal_today")][..]),
-        (include_str!("../../../share/scenes/notes/scene.mix"), &[
-            ("nh_clear", "Clear all", "notes_clear"),
-            ("n_newer", "Newer", "notes_newer"),
-            ("n_older", "Older", "notes_older"),
-        ][..]),
+        (
+            include_str!("../../../share/scenes/calendar/scene.mix"),
+            &[("cal_today", "Today", "cal_today")][..],
+        ),
+        (
+            include_str!("../../../share/scenes/notes/scene.mix"),
+            &[
+                ("nh_clear", "Clear all", "notes_clear"),
+                ("n_newer", "Newer", "notes_newer"),
+                ("n_older", "Older", "notes_older"),
+            ][..],
+        ),
     ] {
         let mut model = scene::parse(scene).unwrap().model.unwrap();
         if actions.len() > 1 {
@@ -620,27 +654,44 @@ fn shipped_panel_actions_are_named_shared_buttons_and_activate_with_the_keyboard
             h.run_steps(3);
             let rects = h.state().0.widget_rectangles(&json!({"ids":[id]})).unwrap();
             assert_eq!(rects[0]["kind"], "button", "{label}");
-            h.get_by_role_and_label(egui::accesskit::Role::Button, label).focus();
+            h.get_by_role_and_label(egui::accesskit::Role::Button, label)
+                .focus();
             h.run_steps(2);
-            assert!(h.get_by_role_and_label(egui::accesskit::Role::Button, label).is_focused());
+            assert!(
+                h.get_by_role_and_label(egui::accesskit::Role::Button, label)
+                    .is_focused()
+            );
             h.state_mut().1.clear();
             h.key_press(egui::Key::Enter);
             h.run_steps(2);
-            assert_eq!(h.state().1.iter().filter(|event| event.command == command).count(), 1, "{label}");
+            assert_eq!(
+                h.state()
+                    .1
+                    .iter()
+                    .filter(|event| event.command == command)
+                    .count(),
+                1,
+                "{label}"
+            );
         }
     }
 }
 
 #[test]
 fn launcher_search_keeps_its_accessible_name_and_submits_after_typing() {
-    use egui_kittest::{Harness, kittest::{NodeT, Queryable}};
+    use egui_kittest::{
+        Harness,
+        kittest::{NodeT, Queryable},
+    };
     let view = SceneView::new(include_str!("../../../share/scenes/launcher/scene.mix")).unwrap();
     let mut h = Harness::builder()
         .with_size(egui::vec2(440.0, 700.0))
         .with_accessibility_check(false)
         .with_context_setup(|ctx| toolkit::install(ctx, &toolkit::Theme::embedded()))
         .build_ui_state(
-            |ui, (view, events): &mut (SceneView, Vec<viu::view::Event>)| events.extend(view.show(ui)),
+            |ui, (view, events): &mut (SceneView, Vec<viu::view::Event>)| {
+                events.extend(view.show(ui))
+            },
             (view, Vec::new()),
         );
     h.run_steps(3);
@@ -651,7 +702,12 @@ fn launcher_search_keeps_its_accessible_name_and_submits_after_typing() {
     assert!(h.get_by_label("Search…").is_focused());
     h.key_press(egui::Key::Enter);
     h.run_steps(2);
-    assert!(h.state().1.iter().any(|event| event.command == "launch_first" && event.body["value"] == "editor"));
+    assert!(
+        h.state()
+            .1
+            .iter()
+            .any(|event| event.command == "launch_first" && event.body["value"] == "editor")
+    );
 }
 
 #[test]

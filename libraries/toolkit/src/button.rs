@@ -1470,7 +1470,10 @@ mod tests {
                         _ => None,
                     })
                     .unwrap_or_else(|| panic!("missing complete label {label}"));
-                assert!((text.galley.job.sections[0].format.font_id.size - expected).abs() < 0.01, "{label}");
+                assert!(
+                    (text.galley.job.sections[0].format.font_id.size - expected).abs() < 0.01,
+                    "{label}"
+                );
                 assert!(!text.galley.elided, "{label}");
                 let ink = text.galley.rect.translate(text.pos.to_vec2());
                 assert!(

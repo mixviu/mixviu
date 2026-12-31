@@ -81,12 +81,7 @@ pub(super) const KEYS: &[K] = &[
         D::Text("all"),
     )
     .constraints(&["C7"]),
-    k(
-        "shell.panels.<panel>.gap",
-        Bool,
-        D::Bool(false),
-    )
-    .tier("main"),
+    k("shell.panels.<panel>.gap", Bool, D::Bool(false)).tier("main"),
     k("shell.panels.<panel>.extend", Bool, D::Bool(true)),
     k(
         "shell.panels.<panel>.appearance",

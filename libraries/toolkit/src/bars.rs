@@ -145,7 +145,11 @@ pub fn scrolling_tools<R>(ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> I
     })
 }
 
-fn tool_panel<R>(ui: &mut Ui, gutter: f32, contents: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R> {
+fn tool_panel<R>(
+    ui: &mut Ui,
+    gutter: f32,
+    contents: impl FnOnce(&mut Ui) -> R,
+) -> InnerResponse<R> {
     let chrome = Chrome::of(ui.ctx());
     let sizes = chrome.metrics.bars;
     let margin = Margin::symmetric(tool_margin(sizes), tool_margin(sizes));

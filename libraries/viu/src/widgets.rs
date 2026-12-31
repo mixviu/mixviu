@@ -3284,14 +3284,7 @@ impl Widgets {
                         metrics,
                         ink,
                     );
-                    collection::label(
-                        ui,
-                        content,
-                        label,
-                        collection::body_font(ui),
-                        ink,
-                        false,
-                    );
+                    collection::label(ui, content, label, collection::body_font(ui), ink, false);
                     if header.has_focus() {
                         collection::row_focus(ui, rect);
                     }
