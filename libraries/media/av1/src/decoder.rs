@@ -53,11 +53,20 @@ impl Drop for Picture {
 }
 impl Decoder {
     pub fn new(threads: u8, max_frames: u64) -> Result<Self, Error> {
-        Self::open(threads, max_frames, None, 8192 * 4320)
+        Self::open(threads, 1, max_frames, None, 8192 * 4320)
+    }
+
+    pub fn new_with_delay(
+        threads: u8,
+        max_frame_delay: u8,
+        max_frames: u64,
+    ) -> Result<Self, Error> {
+        Self::open(threads, max_frame_delay, max_frames, None, 8192 * 4320)
     }
 
     fn open(
         threads: u8,
+        max_frame_delay: u8,
         max_frames: u64,
         still_side: Option<u32>,
         max_pixels: u32,
@@ -72,7 +81,7 @@ impl Decoder {
             settings.assume_init()
         };
         settings.n_threads = threads.into();
-        settings.max_frame_delay = 1;
+        settings.max_frame_delay = max_frame_delay.into();
         settings.frame_size_limit = max_pixels;
         settings.strict_std_compliance = 1;
         // SAFETY: the pinned Dav1dLogger is two nullable pointer Options;
@@ -172,6 +181,24 @@ impl Decoder {
         }
         self.closed = true;
         self.drain(&mut |p| emit(video_frame(p)?)).map(|_| ())
+    }
+    pub fn finish_changes(
+        &mut self,
+        previous: &mut Option<Arc<DecodedFrame>>,
+        mut emit: impl FnMut(i64, Option<Arc<DecodedFrame>>) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        if self.closed {
+            return Err(Error("decoder is closed".into()));
+        }
+        self.closed = true;
+        self.drain(&mut |p| {
+            let changed = changed_frame(p, previous.as_deref())?.map(Arc::new);
+            if let Some(frame) = &changed {
+                *previous = Some(frame.clone());
+            }
+            emit(p.m.timestamp, changed)
+        })
+        .map(|_| ())
     }
     /// Drain a complete pass before resubmitting the same sequence from its
     /// opening keyframe. Keep rav1d's workers and the cumulative frame limit.
@@ -318,7 +345,7 @@ pub fn decode_still(
     if max_pixels == 0 {
         return Err(Error("invalid still pixel limit".into()));
     }
-    let mut decoder = Decoder::open(1, 1, Some(max_side), max_pixels.min(STILL_PIXELS))?;
+    let mut decoder = Decoder::open(1, 1, 1, Some(max_side), max_pixels.min(STILL_PIXELS))?;
     let mut picture = None;
     let mut emit = |p: &Dav1dPicture| {
         picture = Some(still_picture(p)?);

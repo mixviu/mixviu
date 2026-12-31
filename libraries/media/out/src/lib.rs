@@ -3,9 +3,51 @@
 use anyhow::{Result, anyhow, bail, ensure};
 use pipewire::{self as pw, spa};
 use std::collections::VecDeque;
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+
+const OPEN_TIMEOUT: Duration = Duration::from_secs(6);
+const CONTROL_TIMEOUT: Duration = Duration::from_secs(6);
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(100);
+const PROBE_TIMEOUT: Duration = Duration::from_millis(100);
+
+/// Checks whether the configured PipeWire Unix socket accepts a connection.
+pub fn reachable() -> bool {
+    let remote =
+        PathBuf::from(std::env::var_os("PIPEWIRE_REMOTE").unwrap_or_else(|| "pipewire-0".into()));
+    let runtime =
+        std::env::var_os("PIPEWIRE_RUNTIME_DIR").or_else(|| std::env::var_os("XDG_RUNTIME_DIR"));
+    let path = if remote.is_absolute() {
+        remote
+    } else if let Some(runtime) = runtime.filter(|dir| !dir.is_empty()) {
+        PathBuf::from(runtime).join(remote)
+    } else {
+        return false;
+    };
+
+    // A full Unix socket backlog can block connect. Keep at most one probe in flight.
+    static PROBING: AtomicBool = AtomicBool::new(false);
+    if PROBING.swap(true, Ordering::Relaxed) {
+        return false;
+    }
+    let (send, result) = mpsc::channel();
+    if std::thread::Builder::new()
+        .name("media-out-probe".into())
+        .spawn(move || {
+            let connected = UnixStream::connect(path).is_ok();
+            PROBING.store(false, Ordering::Relaxed);
+            let _ = send.send(connected);
+        })
+        .is_err()
+    {
+        PROBING.store(false, Ordering::Relaxed);
+        return false;
+    }
+    result.recv_timeout(PROBE_TIMEOUT).unwrap_or(false)
+}
 
 /// A cycle-granularity estimate, frozen while paused; frames use the input rate.
 #[derive(Clone, Copy, Debug, Default)]
@@ -101,8 +143,9 @@ type Request = (Command, mpsc::SyncSender<Result<()>>);
 /// Own from a player thread. Control methods synchronously acknowledge completion.
 pub struct Output {
     state: Arc<Mutex<State>>,
-    commands: mpsc::SyncSender<Request>,
-    thread: Option<JoinHandle<()>>,
+    commands: Option<mpsc::SyncSender<Request>>,
+    owner_done: mpsc::Receiver<()>,
+    control_timeout: Duration,
 }
 
 impl Output {
@@ -117,43 +160,32 @@ impl Output {
         let state = Arc::new(Mutex::new(State::new(channels, capacity_frames)));
         let (commands, receiver) = mpsc::sync_channel(1);
         let (ready, opened) = mpsc::sync_channel(1);
+        let (alive, owner_done) = mpsc::channel();
         let shared = state.clone();
-        let thread = std::thread::Builder::new()
+        std::thread::Builder::new()
             .name("media-out".into())
             .spawn(move || {
                 let result = serve(rate, channels, shared, receiver, &ready);
                 if let Err(error) = result {
                     let _ = ready.try_send(Err(error));
                 }
+                drop(alive);
             })?;
-        let mut output = Self {
+        let output = Self {
             state,
-            commands,
-            thread: Some(thread),
+            commands: Some(commands),
+            owner_done,
+            control_timeout: CONTROL_TIMEOUT,
         };
-        match opened.recv_timeout(Duration::from_secs(6)) {
-            Ok(Ok(())) => Ok(output),
-            result => {
-                // Disconnect requests before joining: the owner observes it within 5 ms.
-                let (dummy, _) = mpsc::sync_channel(1);
-                output.commands = dummy;
-                if let Some(thread) = output.thread.take() {
-                    let _ = thread.join();
-                }
-                match result {
-                    Ok(Err(e)) => Err(e),
-                    _ => bail!("PipeWire open timed out or owner exited"),
-                }
-            }
+        match opened.recv_timeout(OPEN_TIMEOUT) {
+            Ok(result) => result.map(|()| output),
+            Err(_) => bail!("PipeWire open timed out or owner exited"),
         }
     }
 
     /// Accepts whole interleaved frames, returns frames accepted (zero when full).
     pub fn write(&mut self, samples: &[f32]) -> Result<usize> {
-        ensure!(
-            !self.thread.as_ref().is_none_or(|t| t.is_finished()),
-            "PipeWire owner exited"
-        );
+        self.live_commands()?;
         let mut state = self.state.lock().unwrap();
         ensure!(
             samples.len().is_multiple_of(state.channels),
@@ -177,32 +209,55 @@ impl Output {
     }
     pub fn close(mut self) -> Result<()> {
         let result = self.request(Command::Close);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-        result
+        result.and(self.stop_owner())
+    }
+
+    fn live_commands(&self) -> Result<&mpsc::SyncSender<Request>> {
+        let commands = self
+            .commands
+            .as_ref()
+            .ok_or_else(|| anyhow!("PipeWire output failed; reopen the output"))?;
+        ensure!(
+            self.owner_done.try_recv() == Err(mpsc::TryRecvError::Empty),
+            "PipeWire owner exited"
+        );
+        Ok(commands)
     }
 
     fn request(&mut self, command: Command) -> Result<()> {
         let (sender, receiver) = mpsc::sync_channel(1);
-        self.commands
-            .send((command, sender))
-            .map_err(|_| anyhow!("PipeWire owner exited"))?;
-        receiver
-            .recv_timeout(Duration::from_secs(6))
-            .map_err(|_| anyhow!("PipeWire control failed"))?
+        self.live_commands()?
+            .try_send((command, sender))
+            .map_err(|error| match error {
+                mpsc::TrySendError::Full(_) => anyhow!("PipeWire control queue is full"),
+                mpsc::TrySendError::Disconnected(_) => anyhow!("PipeWire owner exited"),
+            })?;
+        match receiver.recv_timeout(self.control_timeout) {
+            Ok(result) => result,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                drop(self.commands.take());
+                bail!("PipeWire control timed out; reopen the output")
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => bail!("PipeWire owner exited"),
+        }
+    }
+
+    fn stop_owner(&mut self) -> Result<()> {
+        // The thread handle is detached. The owner drops its sender after PipeWire cleanup.
+        if self.commands.take().is_some() {
+            ensure!(
+                self.owner_done.recv_timeout(SHUTDOWN_TIMEOUT)
+                    == Err(mpsc::RecvTimeoutError::Disconnected),
+                "PipeWire shutdown timed out; reopen the output"
+            );
+        }
+        Ok(())
     }
 }
 
 impl Drop for Output {
     fn drop(&mut self) {
-        if self.thread.is_some() {
-            let (dummy, _) = mpsc::sync_channel(1);
-            self.commands = dummy;
-            if let Some(thread) = self.thread.take() {
-                let _ = thread.join();
-            }
-        }
+        let _ = self.stop_owner();
     }
 }
 
@@ -368,6 +423,128 @@ fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::thread::JoinHandle;
+
+    const TEST_CONTROL_TIMEOUT: Duration = Duration::from_millis(20);
+    const PROMPT: Duration = Duration::from_millis(500);
+
+    fn fake_output(
+        owner: impl FnOnce(mpsc::Receiver<Request>) + Send + 'static,
+    ) -> (Output, JoinHandle<()>) {
+        let (commands, receiver) = mpsc::sync_channel(1);
+        let (alive, owner_done) = mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            owner(receiver);
+            drop(alive);
+        });
+        (
+            Output {
+                state: Arc::new(Mutex::new(State::new(1, 8))),
+                commands: Some(commands),
+                owner_done,
+                control_timeout: TEST_CONTROL_TIMEOUT,
+            },
+            thread,
+        )
+    }
+
+    fn stalled_output() -> (Output, mpsc::Sender<()>, JoinHandle<()>) {
+        let (release, wait) = mpsc::channel();
+        let (output, thread) = fake_output(move |_commands| {
+            let _ = wait.recv_timeout(Duration::from_secs(2));
+        });
+        (output, release, thread)
+    }
+
+    #[test]
+    fn stalled_control_requires_reopen() {
+        let (mut output, release, thread) = stalled_output();
+        let start = Instant::now();
+        let error = output.pause().unwrap_err().to_string();
+        assert!(error.contains("control timed out"), "{error}");
+        assert!(start.elapsed() >= TEST_CONTROL_TIMEOUT);
+        assert!(start.elapsed() < PROMPT);
+
+        let start = Instant::now();
+        for error in [
+            output.flush().unwrap_err(),
+            output.write(&[0.]).unwrap_err(),
+            output.close().unwrap_err(),
+        ] {
+            assert!(error.to_string().contains("reopen the output"), "{error}");
+        }
+        assert!(start.elapsed() < PROMPT);
+        assert!(!thread.is_finished());
+        drop(release);
+        thread.join().unwrap();
+
+        let (mut output, release, thread) = stalled_output();
+        assert!(output.resume().is_err());
+        let start = Instant::now();
+        drop(output);
+        assert!(start.elapsed() < PROMPT);
+        assert!(!thread.is_finished());
+        drop(release);
+        thread.join().unwrap();
+    }
+
+    #[test]
+    fn full_command_queue_returns_promptly() {
+        let (mut output, release, thread) = stalled_output();
+        let (reply, _answer) = mpsc::sync_channel(1);
+        assert!(
+            output
+                .live_commands()
+                .unwrap()
+                .try_send((Command::Flush, reply))
+                .is_ok()
+        );
+        let start = Instant::now();
+        let error = output.pause().unwrap_err().to_string();
+        assert!(error.contains("queue is full"), "{error}");
+        assert!(start.elapsed() < PROMPT);
+
+        let start = Instant::now();
+        drop(output);
+        assert!(start.elapsed() < PROMPT);
+        assert!(!thread.is_finished());
+        drop(release);
+        thread.join().unwrap();
+    }
+
+    #[test]
+    fn close_bounds_cleanup_after_acknowledgement() {
+        let (release, wait) = mpsc::channel::<()>();
+        let (mut output, thread) = fake_output(move |commands| {
+            let (command, reply) = commands.recv().unwrap();
+            assert!(matches!(command, Command::Close));
+            reply.try_send(Ok(())).unwrap();
+            let _ = wait.recv_timeout(Duration::from_secs(2));
+        });
+        output.control_timeout = PROMPT;
+        let start = Instant::now();
+        let error = output.close().unwrap_err().to_string();
+        assert!(error.contains("shutdown timed out"), "{error}");
+        assert!(start.elapsed() < PROMPT);
+        assert!(!thread.is_finished());
+        drop(release);
+        thread.join().unwrap();
+    }
+
+    #[test]
+    fn exited_owner_returns_promptly() {
+        let (mut output, thread) = fake_output(|_| {});
+        thread.join().unwrap();
+        let start = Instant::now();
+        for error in [
+            output.pause().unwrap_err(),
+            output.write(&[0.]).unwrap_err(),
+            output.close().unwrap_err(),
+        ] {
+            assert_eq!(error.to_string(), "PipeWire owner exited");
+        }
+        assert!(start.elapsed() < PROMPT);
+    }
 
     #[test]
     fn bounded_ring_wrap_and_underflow() {
@@ -409,21 +586,34 @@ mod tests {
     }
 
     #[test]
+    fn empty_runtime_directory_is_unreachable() {
+        const CHILD: &str = "MEDIA_OUT_TEST_EMPTY_RUNTIME";
+        if std::env::var_os(CHILD).is_some() {
+            assert!(!reachable());
+            return;
+        }
+        // Set PipeWire's environment in a child, away from the parallel live test.
+        let dir = std::env::temp_dir().join(format!("media-out-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::empty_runtime_directory_is_unreachable"])
+            .env(CHILD, "1")
+            .env("PIPEWIRE_RUNTIME_DIR", &dir)
+            .env_remove("PIPEWIRE_REMOTE")
+            .output();
+        std::fs::remove_dir(dir).unwrap();
+        let result = result.unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stdout)
+        );
+    }
+
+    #[test]
     fn real_stream_when_reachable() {
-        let remote = std::env::var("PIPEWIRE_REMOTE").unwrap_or_else(|_| "pipewire-0".into());
-        let path = if remote.starts_with('/') {
-            std::path::PathBuf::from(remote)
-        } else {
-            let runtime =
-                std::env::var("PIPEWIRE_RUNTIME_DIR").or_else(|_| std::env::var("XDG_RUNTIME_DIR"));
-            let Ok(runtime) = runtime else {
-                eprintln!("SKIP: no PipeWire runtime directory");
-                return;
-            };
-            std::path::PathBuf::from(runtime).join(remote)
-        };
-        if let Err(e) = std::os::unix::net::UnixStream::connect(&path) {
-            eprintln!("SKIP: PipeWire unreachable at {}: {e}", path.display());
+        if !reachable() {
+            eprintln!("SKIP: PipeWire socket unreachable");
             return;
         }
         let mut output =

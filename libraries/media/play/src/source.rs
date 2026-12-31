@@ -86,13 +86,33 @@ impl<R: Read + Seek> Source<R> {
     }
 
     pub fn video_decoder(&self, threads: u8) -> Result<VideoDecoder> {
+        self.video_decoder_with_delay(threads, 1)
+    }
+
+    pub fn video_decoder_with_delay(
+        &self,
+        threads: u8,
+        max_frame_delay: u8,
+    ) -> Result<VideoDecoder> {
         let facts = self.track_facts()?;
         let track = facts
             .tracks
             .iter()
             .find(|t| t.codec == "V_AV1")
             .ok_or(hint::VideoInputError::NoAv1)?;
-        VideoDecoder::new(track.number, facts.scale_ns, threads)
+        VideoDecoder::new_with_delay(track.number, facts.scale_ns, threads, max_frame_delay)
+    }
+
+    pub fn cues(&mut self) -> Result<Vec<(u64, u64)>> {
+        let _ = self.webm.seek(0)?;
+        self.webm.rewind();
+        let meta = self.webm.metadata()?;
+        let scale_ns = meta.scale_ns;
+        Ok(meta
+            .cues
+            .iter()
+            .map(|c| (c.timestamp.saturating_mul(scale_ns), c.cluster_position))
+            .collect())
     }
 
     pub fn opus_decoder(&self) -> Result<OpusDecoder> {

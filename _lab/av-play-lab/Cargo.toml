@@ -1,0 +1,15 @@
+[package]
+name = "av-play-lab"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+libc.workspace = true
+media-out = { path = "../../libraries/media/out" }
+media-play = { path = "../../libraries/media/play" }
+serde_json.workspace = true
+
+[lints]
+workspace = true

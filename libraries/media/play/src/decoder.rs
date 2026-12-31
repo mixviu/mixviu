@@ -1,6 +1,7 @@
 use crate::{DecodedFrame, Result};
 use media_opus::{Channels, Decoder as _};
 use media_webm::Packet;
+use std::sync::Arc;
 
 pub const MAX_PICTURES: u64 = 500_000;
 
@@ -13,10 +14,19 @@ pub struct VideoDecoder {
 
 impl VideoDecoder {
     pub fn new(track: u64, scale_ns: u64, threads: u8) -> Result<Self> {
+        Self::new_with_delay(track, scale_ns, threads, 1)
+    }
+
+    pub fn new_with_delay(
+        track: u64,
+        scale_ns: u64,
+        threads: u8,
+        max_frame_delay: u8,
+    ) -> Result<Self> {
         Ok(Self {
             track,
             scale_ns,
-            decoder: media_av1::Decoder::new(threads, MAX_PICTURES)?,
+            decoder: media_av1::Decoder::new_with_delay(threads, max_frame_delay, MAX_PICTURES)?,
         })
     }
 
@@ -35,11 +45,50 @@ impl VideoDecoder {
         with_output(emit, |emit| self.decoder.submit(packet.data, ns, emit))
     }
 
+    pub fn submit_changes(
+        &mut self,
+        packet: Packet<'_>,
+        previous: &mut Option<Arc<DecodedFrame>>,
+        mut emit: impl FnMut(i64, Option<Arc<DecodedFrame>>) -> Result<()>,
+    ) -> Result<()> {
+        if packet.track != self.track {
+            return Ok(());
+        }
+        let ns = (i128::from(packet.timestamp) * i128::from(self.scale_ns))
+            .try_into()
+            .map_err(|_| "TIMESTAMP_OVERFLOW")?;
+        let mut callback_error = None;
+        let result = self
+            .decoder
+            .submit_changes(packet.data, ns, previous, |ts, frame| {
+                emit(ts, frame).map_err(|error| {
+                    callback_error = Some(error);
+                    media_av1::Error("video output callback stopped".into())
+                })
+            });
+        callback_error.map_or_else(|| result.map_err(Into::into), Err)
+    }
+
     pub fn finish(&mut self, emit: impl FnMut(DecodedFrame) -> Result<()>) -> Result<()> {
         with_output(emit, |emit| self.decoder.finish(emit))
     }
 
-    pub(crate) fn configure(&mut self, obus: &[u8]) -> Result<()> {
+    pub fn finish_changes(
+        &mut self,
+        previous: &mut Option<Arc<DecodedFrame>>,
+        mut emit: impl FnMut(i64, Option<Arc<DecodedFrame>>) -> Result<()>,
+    ) -> Result<()> {
+        let mut callback_error = None;
+        let result = self.decoder.finish_changes(previous, |ts, frame| {
+            emit(ts, frame).map_err(|error| {
+                callback_error = Some(error);
+                media_av1::Error("video output callback stopped".into())
+            })
+        });
+        callback_error.map_or_else(|| result.map_err(Into::into), Err)
+    }
+
+    pub fn configure(&mut self, obus: &[u8]) -> Result<()> {
         self.decoder.submit(obus, 0, |_| {
             Err(media_av1::Error(
                 "unexpected picture in AV1 configuration".into(),
