@@ -33,12 +33,17 @@ fn decode_sparse_webm_over_256_mib() {
     fs::write(&small, WEBM).unwrap();
     let large = dir.path().join("large.dat");
     let mut file = File::create(&large).unwrap();
-    let segment_size = WEBM.windows(4).position(|b| b == [0x18, 0x53, 0x80, 0x67]).unwrap() + 4;
+    let segment_size = WEBM
+        .windows(4)
+        .position(|b| b == [0x18, 0x53, 0x80, 0x67])
+        .unwrap()
+        + 4;
     // Make the Segment size unknown so top-level Void elements can follow
     // the fixture's Cues without changing any relative offsets.
     assert_eq!(WEBM[segment_size], 1);
     file.write_all(&WEBM[..segment_size]).unwrap();
-    file.write_all(&[1, 255, 255, 255, 255, 255, 255, 255]).unwrap();
+    file.write_all(&[1, 255, 255, 255, 255, 255, 255, 255])
+        .unwrap();
     file.write_all(&WEBM[segment_size + 8..]).unwrap();
     for _ in 0..5 {
         let gap: u64 = 60 * 1024 * 1024;
@@ -55,7 +60,8 @@ fn decode_sparse_webm_over_256_mib() {
     let mut source = Source::from_reader(CountedFile {
         file: File::open(&large).unwrap(),
         bytes_read: &mut bytes_read,
-    }).unwrap();
+    })
+    .unwrap();
     let mut decoder = source.video_decoder(1).unwrap();
     let mut pictures = 0;
     let mut emit = |_| {
@@ -73,9 +79,17 @@ fn decode_sparse_webm_over_256_mib() {
     let decode = |input: &std::path::Path, output: &str| {
         let output = dir.path().join(output);
         let run = Command::new(env!("CARGO_BIN_EXE_av"))
-            .arg("decode").arg(input).arg("--framemd5").arg(&output)
-            .output().unwrap();
-        assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+            .arg("decode")
+            .arg(input)
+            .arg("--framemd5")
+            .arg(&output)
+            .output()
+            .unwrap();
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
         fs::read(output).unwrap()
     };
     assert_eq!(decode(&small, "small.md5"), decode(&large, "large.md5"));

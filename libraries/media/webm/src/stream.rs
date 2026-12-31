@@ -231,7 +231,8 @@ impl<R: Read + Seek> Reader<R> {
     fn segment_child(&mut self) -> Result<Header> {
         let h = declared_header(&mut self.source, self.end)?;
         if h.end > self.end
-            && !(self.partial && h.id == CLUSTER
+            && !(self.partial
+                && h.id == CLUSTER
                 && (self.unknown_segment_end || h.end <= self.segment_end))
         {
             return Err(Error::Truncated);
@@ -348,6 +349,7 @@ impl<R: Read + Seek> Reader<R> {
                     break;
                 }
             }
+            self.cues_loaded = true;
         }
         let meta = self.metadata()?;
         let Some(video) = meta.tracks.iter().find(|t| t.kind == 1).map(|t| t.number) else {

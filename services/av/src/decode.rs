@@ -1,8 +1,8 @@
 use crate::audio_file::{self, Samples};
 use md5::{Digest, Md5};
 use media_audio::pending::Pending;
-use media_play::{Container, MAX_PICTURES, VideoDecoder, hint};
 pub use media_play::hint::VideoInputError;
+use media_play::{Container, MAX_PICTURES, VideoDecoder, hint};
 use media_webm::Demuxer;
 use serde_json::json;
 use std::{
@@ -487,7 +487,7 @@ impl Source<'_> {
                     }
                     source.rewind();
                 }
-                video_timing(default_ns, scale_ns, duration, timing.into_iter())
+                video_timing(default_ns, scale_ns, duration, timing.iter().copied())
             }
         }
     }
@@ -628,10 +628,7 @@ fn wav_only(
 ) -> Result<u8> {
     let default_output = Path::new(input).with_extension("wav");
     let wav = wav.unwrap_or_else(|| default_output.as_os_str());
-    crate::hint::refuse(
-        hint::WAV_ONLY,
-        wav_command(input, wav, limit, json),
-    )
+    crate::hint::refuse(hint::WAV_ONLY, wav_command(input, wav, limit, json))
 }
 
 fn wav_command(input: &OsStr, wav: &OsStr, limit: Option<u64>, json: bool) -> String {
@@ -729,9 +726,7 @@ fn duration_frame_limit(
                     }
                 }
                 if let Some(last) = previous {
-                    let ticks = timestamp
-                        .checked_sub(last)
-                        .ok_or("TIMESTAMP_OVERFLOW")?;
+                    let ticks = timestamp.checked_sub(last).ok_or("TIMESTAMP_OVERFLOW")?;
                     let Ok(ticks) = u64::try_from(ticks) else {
                         return Ok(MAX_PICTURES);
                     };
@@ -747,7 +742,9 @@ fn duration_frame_limit(
         if !frames.is_finite() {
             return Err("TIMESTAMP_OVERFLOW: container duration".into());
         }
-        return Ok((frames as u64).saturating_add(FRAME_MARGIN).min(MAX_PICTURES));
+        return Ok((frames as u64)
+            .saturating_add(FRAME_MARGIN)
+            .min(MAX_PICTURES));
     }
     // Without Segment Duration or a nominal frame interval there is no
     // independent duration/rate bound. The byte budget and 500k ceiling remain.
@@ -870,8 +867,7 @@ fn rate_from_timing(
             let (mut low, mut high) = (0, 0);
             let mut fits = true;
             for (i, (timestamp, duration)) in packets.clone().enumerate() {
-                let elapsed =
-                    (i128::from(timestamp) - i128::from(first)).checked_mul(quantum)?;
+                let elapsed = (i128::from(timestamp) - i128::from(first)).checked_mul(quantum)?;
                 let residual = elapsed.checked_sub(i as i128 * period_numerator)?;
                 low = low.min(residual);
                 high = high.max(residual);
@@ -911,9 +907,7 @@ fn video_duration(
     for (timestamp, duration) in packets {
         if let Some(duration) = duration.filter(|n| *n > 0) {
             return Ok(Some(
-                duration
-                    .checked_mul(scale_ns)
-                    .ok_or("TIMESTAMP_OVERFLOW")?,
+                duration.checked_mul(scale_ns).ok_or("TIMESTAMP_OVERFLOW")?,
             ));
         }
         if let Some(last) = previous
@@ -1019,7 +1013,12 @@ pub fn visit_video(
         .iter()
         .filter(|p| p.track == track.number)
         .map(|p| (p.timestamp, p.duration));
-    let (_, _, limit) = video_timing(track.default_duration_ns, demuxer.scale_ns, demuxer.duration, timing)?;
+    let (_, _, limit) = video_timing(
+        track.default_duration_ns,
+        demuxer.scale_ns,
+        demuxer.duration,
+        timing,
+    )?;
     let mut count = 0;
     let mut decoder = VideoDecoder::new(track.number, demuxer.scale_ns, 4)?;
     let mut emit = |frame| {
@@ -1042,7 +1041,11 @@ mod tests {
     use std::{io::Cursor, process::Command};
 
     fn audio(d: &Demuxer<'_>, output: &mut File, budget: &mut OutputBudget) -> Result<()> {
-        let track = d.tracks.iter().find(|t| t.codec == "A_OPUS").ok_or("no Opus track")?;
+        let track = d
+            .tracks
+            .iter()
+            .find(|t| t.codec == "A_OPUS")
+            .ok_or("no Opus track")?;
         let decoder = media_play::OpusDecoder::new(track.number, track.codec_private)?;
         write_webm_wav(output, budget, decoder, |emit| {
             for packet in d.packets() {

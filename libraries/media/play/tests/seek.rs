@@ -31,7 +31,11 @@ fn offset(bytes: &[u8], id: [u8; 4]) -> usize {
 }
 
 fn picture_time(source: &mut Source, time_ns: u64) -> i64 {
-    source.seek_picture(time_ns, 1).unwrap().unwrap().timestamp_ns
+    source
+        .seek_picture(time_ns, 1)
+        .unwrap()
+        .unwrap()
+        .timestamp_ns
 }
 
 #[test]
@@ -61,7 +65,10 @@ fn no_cues_rewinds_before_decoding_forward() {
     let mut bytes = video();
     let head = offset(&bytes, [0x11, 0x4d, 0x9b, 0x74]);
     // SeekHead also contains the Cues ID. The top-level Cues come last.
-    let cues = bytes.windows(4).rposition(|b| b == [0x1c, 0x53, 0xbb, 0x6b]).unwrap();
+    let cues = bytes
+        .windows(4)
+        .rposition(|b| b == [0x1c, 0x53, 0xbb, 0x6b])
+        .unwrap();
     for at in [head, cues] {
         bytes[at..at + 4].copy_from_slice(&[0x1a, 0xbc, 0xde, 0xf0]);
     }
@@ -85,11 +92,13 @@ fn complete_packet_survives_a_cut_inside_its_cluster() {
     let mut decoder = source.video_decoder(1).unwrap();
     let first = source.next_packet().unwrap().unwrap();
     let mut pictures = 0;
-    decoder.submit(first.as_packet(), |picture| {
-        assert_eq!(picture.timestamp_ns, 0);
-        pictures += 1;
-        Ok(())
-    }).unwrap();
+    decoder
+        .submit(first.as_packet(), |picture| {
+            assert_eq!(picture.timestamp_ns, 0);
+            pictures += 1;
+            Ok(())
+        })
+        .unwrap();
     assert_eq!(pictures, 1);
     let error = source.next_packet().unwrap_err();
     assert!(matches!(

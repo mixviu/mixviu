@@ -41,7 +41,9 @@ impl VideoDecoder {
 
     pub(crate) fn configure(&mut self, obus: &[u8]) -> Result<()> {
         self.decoder.submit(obus, 0, |_| {
-            Err(media_av1::Error("unexpected picture in AV1 configuration".into()))
+            Err(media_av1::Error(
+                "unexpected picture in AV1 configuration".into(),
+            ))
         })?;
         Ok(())
     }
@@ -116,7 +118,11 @@ impl OpusDecoder {
     }
 
     /// Decode one packet, applying discard padding, pre-skip and gain.
-    pub fn submit(&mut self, packet: Packet<'_>, emit: impl FnOnce(&[f32]) -> Result<()>) -> Result<()> {
+    pub fn submit(
+        &mut self,
+        packet: Packet<'_>,
+        emit: impl FnOnce(&[f32]) -> Result<()>,
+    ) -> Result<()> {
         if packet.track != self.track {
             return Ok(());
         }
@@ -131,8 +137,16 @@ impl OpusDecoder {
         if padding > len {
             return Err("Opus discard padding exceeds packet".into());
         }
-        let start_pad = if packet.discard_padding_ns < 0 { padding } else { 0 };
-        let end_pad = if packet.discard_padding_ns > 0 { padding } else { 0 };
+        let start_pad = if packet.discard_padding_ns < 0 {
+            padding
+        } else {
+            0
+        };
+        let end_pad = if packet.discard_padding_ns > 0 {
+            padding
+        } else {
+            0
+        };
         let skipped = self.skip.min(len - start_pad - end_pad);
         self.skip -= skipped;
         let samples = &mut pcm[(start_pad + skipped) * n..(len - end_pad) * n];

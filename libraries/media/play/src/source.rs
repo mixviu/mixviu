@@ -111,13 +111,19 @@ impl<R: Read + Seek> Source<R> {
     pub fn seek_picture(&mut self, target_ns: u64, threads: u8) -> Result<Option<DecodedFrame>> {
         let cue = self.seek_keyframe(target_ns)?;
         let facts = self.track_facts()?;
-        let track = facts.tracks.iter().find(|t| t.codec == "V_AV1")
+        let track = facts
+            .tracks
+            .iter()
+            .find(|t| t.codec == "V_AV1")
             .ok_or(hint::VideoInputError::NoAv1)?;
         let track_number = track.number;
         let scale_ns = facts.scale_ns;
         let mut decoder = VideoDecoder::new(track_number, scale_ns, threads)?;
         if cue.is_some_and(|ns| ns > 0)
-            && let Some(obus) = track.codec_private.get(4..).filter(|bytes| !bytes.is_empty())
+            && let Some(obus) = track
+                .codec_private
+                .get(4..)
+                .filter(|bytes| !bytes.is_empty())
         {
             decoder.configure(obus)?;
         }
