@@ -2010,7 +2010,7 @@ end
         draw(vec![egui::Event::Text("X".into())]);
         await_step(&mut shell, "edit");
         assert_eq!(window.lock().unwrap().model["edit"], "aXd");
-        assert_eq!(range().primary.index, 2);
+        assert_eq!(range().primary.index.0, 2);
         let original_id = focused();
         let mut state = egui::TextEdit::load_state(&ctx, original_id).unwrap();
         let selection =
@@ -2026,7 +2026,7 @@ end
             assert_ne!(focused(), original_id, "{step}");
             let cursor = range();
             assert_eq!(
-                (cursor.primary.index, cursor.secondary.index),
+                (cursor.primary.index.0, cursor.secondary.index.0),
                 (1, 2),
                 "{step}"
             );
@@ -2037,7 +2037,7 @@ end
         window.lock().unwrap().call(json!({"step":"ack"}), false);
         await_step(&mut shell, "ack");
         draw(vec![]);
-        assert_eq!(range().primary.index, 2);
+        assert_eq!(range().primary.index.0, 2);
         draw(vec![egui::Event::Text("Z".into())]);
         await_step(&mut shell, "edit");
         assert_eq!(window.lock().unwrap().model["edit"], "aYZd");
