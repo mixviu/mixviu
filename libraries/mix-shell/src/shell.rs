@@ -261,7 +261,7 @@ pub fn classify_input_fns(
             // `nosuchcmd | head -1` (PipeToExternal feeds the string's text
             // to `head`) all reported success for a command that does not
             // exist. When the first command is an unfound bareword with
-            // plain arguments, alone or before a `|` — or followed by a
+            // plain arguments, alone or before a `|`, `&&` or `||` — or by a
             // `--option`, whatever follows, the Mix reading being a comment
             // — the shell's command-not-found (name on stderr, exit 127,
             // nothing on stdout) must win. Both guards read the line without
@@ -518,18 +518,22 @@ struct Word {
 /// other shape.
 ///
 /// The scanner reads the first command: a head word plus argument words, quotes
-/// grouping, up to the end of the line or the first `|`. The head must be a
-/// pure identifier that is not a Mix keyword (`nil` has no binary and stays
+/// grouping, up to the end of the line or the first `|`, `&&` or `||`. The
+/// head must be a pure identifier that is not a Mix keyword (`nil` has no binary and stays
 /// Mix), a builtin (`upper` stays a value) or a defined function. Argument
 /// words are bare identifier characters, `-`-led options, or quoted text.
 /// What follows a `|` is not read: it goes to a shell on either reading, and a
-/// text to pipe is quoted (`"hello" | wc -c` stays Mix).
+/// text to pipe is quoted (`"hello" | wc -c` stays Mix). Nor is what follows
+/// `&&` or `||`: as a Mix text the missing name counted as true, so
+/// `nosuchcmd && print(1)` printed 1 and `nosuchcmd || print(1)` did nothing,
+/// both with exit 0. On the shell path the name fails, `&&` stops there, and
+/// `||` runs what follows as a program.
 ///
 /// Deliberately conservative — anything else keeps today's classification,
 /// because the guard only ever moves lines whose Mix reading silently
 /// discards them:
-///   - `;`, `&&`, `||`, `&`, `<`, `>` in the first command, and a newline
-///     anywhere (chains, lists, redirects — the semicolon-list guard and the
+///   - `;`, a lone `&`, `<`, `>` in the first command, and a newline
+///     anywhere (lists, redirects — the semicolon-list guard and the
 ///     failed-parse tie-break own those; the glued-`--option` rule above is
 ///     the one deliberate exception, and it reads only the head and the word
 ///     after it);
@@ -549,7 +553,7 @@ fn is_unfound_bareword_command(work: &str, functions: &HashSet<String>) -> bool 
     let mut cur = Word::default();
     let mut in_word = false;
     let mut quote: Option<char> = None;
-    let mut piped = false;
+    let mut more = false;
 
     for (at, c) in work.char_indices() {
         match quote {
@@ -575,18 +579,20 @@ fn is_unfound_bareword_command(work: &str, functions: &HashSet<String>) -> bool 
                         in_word = false;
                     }
                 }
-                '\n' | '\r' | ';' | '&' | '<' | '>' => return false,
-                '|' => {
-                    let tail = &work[at + 1..];
-                    // `||` is a Mix chain operator; a pipe into nothing and a
-                    // further line are not one pipeline.
-                    if tail.starts_with('|')
-                        || tail.trim().is_empty()
-                        || tail.contains(['\n', '\r'])
-                    {
+                '\n' | '\r' | ';' | '<' | '>' => return false,
+                '|' | '&' => {
+                    let rest = &work[at + 1..];
+                    let tail = match rest.strip_prefix(c) {
+                        Some(chained) => chained,
+                        None if c == '|' => rest,
+                        None => return false, // a lone `&`
+                    };
+                    // An operator before nothing, or before a further line,
+                    // is not one command line.
+                    if tail.trim().is_empty() || tail.contains(['\n', '\r']) {
                         return false;
                     }
-                    piped = true;
+                    more = true;
                     break;
                 }
                 _ => {
@@ -612,7 +618,7 @@ fn is_unfound_bareword_command(work: &str, functions: &HashSet<String>) -> bool 
     let comment = arguments
         .iter()
         .enumerate()
-        .any(|(i, word)| word.bare == "--" && !word.quoted && (piped || i + 1 < arguments.len()));
+        .any(|(i, word)| word.bare == "--" && !word.quoted && (more || i + 1 < arguments.len()));
     !head.quoted
         && is_plain_identifier(&head.bare)
         && is_unfound_bareword(&head.bare, functions)

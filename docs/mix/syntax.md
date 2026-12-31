@@ -607,15 +607,15 @@ $ mix -c 'nosuchcmd --check src/main.rs'
 mix: nosuchcmd: No such file or directory (os error 2)
 ```
 
-This holds for the name alone, with plain or quoted arguments, and with a pipe
-into another command after it. It holds too when `--` and a letter or digit
-follow the name, whatever comes after: a path, a redirect, `&&` or `;` then work
-as in any shell.
-To pipe a text, quote it: `"hello" | wc -c`.
+This holds for the name alone, with plain or quoted arguments, and with a pipe,
+`&&` or `||` after it. The missing program fails: `&&` stops there, and `||`
+runs what follows, which must then be a program and not Mix code. It holds too
+when `--` and a letter or digit follow the name, whatever comes after: a path, a
+redirect, `&&` or `;` then work as in any shell.
+To use a text there, quote it: `"hello" | wc -c`.
 
 With a space after `--` and more text, the rest is a comment and the line stays
-Mix. So do `nosuchcmd # note`, `nosuchcmd && print(1)` and
-`nosuchcmd || print(1)`: none of them reports the missing name.
+Mix.
 Script files and `mix -` are not affected.
 
 ### The tie-break: real Mix error vs "command not found"
