@@ -154,8 +154,23 @@ try
     sleep(0.1)
   end
   check($cleared,"a fixed save clears Ced's loader verdict with the new digest")
-  $snap=snapshot($selection)
-  $r=rpc("scenes","scenes.editor.action",{action:"remove",selection:$selection,state_token:$snap.state_token,confirmed:true})
+  rpc("ced","fixture.close",{path:$path})
+  check(len(rpc("ced","ced.tabs",{}).tabs)==0,"close the edited source before removing Notes")
+  -- A rescan can still move the inventory after Ced receives its verdict.
+  -- Confirm only the saved Notes revision, using a fresh token each time.
+  $removal={rc:nil}
+  for each $i in range(1,30)
+    $snap=snapshot($selection)
+    $notes=filter($snap.inventory.scenes,fn($row)=$row.name=="notes")[0]
+    if $notes.accepted_digest==hash_sha256($good) and $notes.converged then
+      $removal=call("scenes","scenes.editor.action",{action:"remove",selection:$selection,state_token:$snap.state_token,confirmed:true})
+      if $removal.rc==0 then break end
+      check($removal.rc==10 and $removal.result.failure.code=="SCENES_STALE" and is_dir($tmp .. "/scenes/notes"),"only a stale confirmation may be retried")
+    end
+    sleep(0.1)
+  end
+  check($removal.rc==0,"Notes must settle before confirmed removal")
+  $r=$removal.result
   check($r.selection.scene==nil and not is_dir($tmp .. "/scenes/notes") and is_dir($tmp .. "/scenes/.recovery"),"confirmed native removal retains recovery data")
   $r=rpc("scenes","scenes.editor.open",{view:"arrange",first_run:true})
   check($r.source=="application" and logs("apps","apps.launch")[0].args.uris[0]=="mix-scene-editor:arrange/","default cold activation launches the desktop app")

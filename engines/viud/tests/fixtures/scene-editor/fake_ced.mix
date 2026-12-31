@@ -38,6 +38,12 @@ on ced.open
   reply(0, json_encode({tabs:$opened}))
 end
 
+on fixture.close
+  $path = req().path
+  $st.tabs = filter($st.tabs, fn($tab) = $tab.path != $path)
+  reply(0, json_encode({tabs:$st.tabs}))
+end
+
 on ced.tabs
   note("ced.tabs", req())
   reply(0, json_encode({active:length($st.tabs) > 0 ? $st.tabs[length($st.tabs) - 1].tab : nil, tabs:$st.tabs}))
