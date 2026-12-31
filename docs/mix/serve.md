@@ -1058,6 +1058,10 @@ and `on fs.changed`. Prefer `proc.exited`, `net.changed`, props and subscription
 when they already describe the change. `/proc` and `/sys` reads have no such
 filesystem notification.
 
+No Bus message can stand in for a tick: one named `timer.tick` never runs this
+handler. See [Bus messaging](bus.md#serve-mode--mix-as-a-daemon-citizen) for the
+other names.
+
 `$event.args` contains `{id, tag, missed, due_at, now}`. Times use `monotonic()`
 seconds (CLOCK_MONOTONIC). `due_at` is the earliest outstanding deadline;
 `missed` counts additional elapsed deadlines. A busy pump delivers one tick,
