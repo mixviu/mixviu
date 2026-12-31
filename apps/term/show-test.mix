@@ -44,10 +44,12 @@ check(deep_eq($out,{rc:0,body:{shown:true,target:{id:3,generation:7,focused:fals
 check(deep_eq(slice(call_log(),2),[{command:"comp.window.restore",args:{id:3,generation:7}},{command:"comp.window.focus",args:{id:3,generation:7,raise:true}},{command:"comp.windows.list",args:{}},{command:"comp.window.restore",args:{id:5,generation:9}},{command:"comp.window.focus",args:{id:5,generation:9,raise:true}}]),"the requester is raised after the app, and no other window is")
 $shown={rc:0,body:{shown:true,target:$focus.body}}
 $gone={rc:10,body:"no such window"}
-for $case in [{answers:[$list],why:"is not on screen"},{answers:[$gone],why:"cannot be looked up"},{answers:[$both,$gone],why:"has just closed"},{answers:[$both,$raise,$gone],why:"closes before it has the keyboard"},{answers:[$both,$raise,{rc:0,body:{id:5,generation:9,focused:false}}],why:"does not get the keyboard"}]
+for $case in [{answers:[$list],why:"is not on screen"},{answers:[$both,$gone],why:"has just closed"},{answers:[$both,$raise,$gone],why:"closes before it has the keyboard"},{answers:[$both,$raise,{rc:0,body:{id:5,generation:9,focused:false}}],why:"does not get the keyboard"}]
   $out=perform(concat([$wait,$both,$restore,$focus],$case.answers),$asks)
   check(deep_eq($out,$shown) and len(call_log())==4+len($case.answers),"the app is shown when a requester "..$case.why)
 end
+$out=perform([$wait,$both,$restore,$focus,$gone],$asks)
+check(deep_eq($out,{rc:0,body:{shown:true,target:$focus.body,asks_unchecked:true}}),"the reply says that the requester was not looked up")
 -- Two with that title: both come to the front, and the reply does not guess.
 $two={rc:0,body:{windows:concat([{id:7,generation:7,app_id:"example.files",title:"Save PNG",pid:50}],$both.body.windows)}}
 $out=perform([$wait,$two,$restore,$focus,$two,$raise,$asked,$raise,{rc:0,body:{id:7,generation:7,focused:true}}],$asks)
