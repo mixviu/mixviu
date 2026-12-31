@@ -183,6 +183,13 @@ impl SceneView {
             .and_then(|frame| frame.allocated_region(id))
             .or_else(|| self.regions.get(id).copied())
     }
+    pub(crate) fn measured_height(&self) -> Option<f32> {
+        self.natural_heights
+            .get("root")
+            .copied()
+            .or_else(|| self.geometry.get("root").map(|r| r.height()))
+            .filter(|h| h.is_finite() && *h > 0.0)
+    }
     pub fn new(source: &str) -> Result<Self, String> {
         Self::prepare(source, None)
     }
@@ -1963,7 +1970,9 @@ impl SceneView {
                                     let shown=egui::ScrollArea::vertical().id_salt(&key).min_scrolled_height(0.0).max_height(flex_height.unwrap_or_else(||ui.available_height())).show(ui,|ui| { ui.vertical(|ui| draw(ui)); });
                                     #[cfg(test)]
                                     self.scroll_layouts.push((key.clone(),shown.inner_rect,shown.content_size,shown.state.clamped_offset().y));
-                                    let _=shown;
+                                    if flex_height.is_none() {
+                                        self.natural_heights.insert(id.into(),shown.content_size.y+scene_padding(node,"padding_top")+scene_padding(node,"padding_bottom"));
+                                    }
 
 
                                 } else {
