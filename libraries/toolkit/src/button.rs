@@ -1114,7 +1114,7 @@ mod tests {
                 height(Scheme::Forest),
                 height(Scheme::Mono)
             ),
-            (30.0, 30.0, 30.0)
+            (32.0, 32.0, 32.0)
         );
     }
 
@@ -1124,7 +1124,7 @@ mod tests {
             (crate::style::default_tokens().control as f32
                 * crate::style::default_tokens().button_icon_share as f32)
                 .round(),
-            15.0
+            16.0
         );
         assert_eq!(
             (22.0 * crate::style::default_tokens().button_icon_share as f32).round(),

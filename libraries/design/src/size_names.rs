@@ -185,4 +185,3 @@ pub fn migrate<T: Clone>(
         }
     }
 }
-

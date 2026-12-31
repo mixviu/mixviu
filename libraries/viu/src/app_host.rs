@@ -2615,7 +2615,8 @@ fn error_line(ui: &mut egui::Ui, message: &str) {
         return;
     }
     let sizes = toolkit::chrome::Chrome::of(ui.ctx()).style;
-    let margin = egui::Margin::symmetric(sizes.space_md.round() as i8, sizes.space_snug.round() as i8);
+    let margin =
+        egui::Margin::symmetric(sizes.space_md.round() as i8, sizes.space_snug.round() as i8);
     let mut job = egui::text::LayoutJob::simple(
         message.into(),
         egui::TextStyle::Body.resolve(ui.style()),
@@ -4790,7 +4791,11 @@ end
             super::validate_overlays(&app.host.model).unwrap();
             let output = app.ctx.run_ui(Default::default(), |ui| app.host.frame(ui));
             output.drop_without_applying_deltas();
-            assert_eq!(app.host.overlays.geometry.contains_key("overlay-icon"), valid, "{size}");
+            assert_eq!(
+                app.host.overlays.geometry.contains_key("overlay-icon"),
+                valid,
+                "{size}"
+            );
         }
     }
 

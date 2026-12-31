@@ -618,6 +618,29 @@ mod tests {
     }
 
     #[test]
+    fn checker_matches_application_geometry_with_old_and_invalid_tunes() {
+        use settings::view::View;
+        for step in design::geometry::Density::ALL {
+            let values = settings::registry::Values::from([
+                ("appearance.density".into(), step.name().into()),
+                ("appearance.roundness".into(), "square".into()),
+                ("tune.style.collection_row".into(), 34.into()),
+                ("tune.style.control".into(), 0.into()),
+                ("tune.style.space_md".into(), 9.into()),
+            ]);
+            let app = look(&Look::of(&values), None).unwrap().style();
+            let keys = ["collection_row", "row", "control", "space_md", "control_radius"].map(String::from);
+            let answer = settings::resolve::values::sizes(&values, settings::EMBEDDED_DEFAULT_SOURCE, &keys).unwrap();
+            assert_eq!(app.row, design::geometry::even(34. * step.multiplier()));
+            assert_eq!(answer["collection_row"], app.row);
+            assert_eq!(answer["row"], app.row);
+            assert_eq!(answer["control"], app.control);
+            assert_eq!(answer["space_md"], app.space_md);
+            assert_eq!(answer["control_radius"], f64::from(app.control_radius));
+        }
+    }
+
+    #[test]
     fn the_default_look_is_mono_and_round() {
         let theme = look(&look_of(&[]), None).expect("drawable");
         assert_eq!(theme.scheme(), Scheme::Mono);

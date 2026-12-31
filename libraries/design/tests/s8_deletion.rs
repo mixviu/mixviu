@@ -54,10 +54,28 @@ fn s8_deletion_preserves_every_house_token_in_twelve_contexts() {
             expected.scroll_track_alpha_hot = 0.06;
             expected.scroll_track_alpha_active = 0.08;
             // The Craft app menu pass updates these lengths in the house form.
-            expected.space_md = 8.0;
             expected.menu_separator_height = 9.2;
+            // Shared Plasma metrics replacing the historical per-widget sizes.
+            expected.control_radius = 5;
+            expected.text_caption = 11.5;
+            expected.text_small = 12.0;
+            expected.text_label = 13.0;
+            expected.text_title = 14.0;
+            expected.text_heading = 18.0;
+            expected.row = 30.0;
+            expected.control = 32.0;
+            expected.pane_header = 44.0;
+            expected.tool_margin = 9.0;
+            expected.button_icon_share = 0.5;
             expected.space_md = 8.0;
-            expected.control_radius = 4;
+            expected.space_sm = 4.0;
+            expected.space_snug = 6.0;
+            expected.space_roomy = 12.0;
+            expected.control_small = 24.0;
+            expected.icon_tiny = 12.0;
+            expected.icon_minor = 14.0;
+            expected.icon_small = 16.0;
+            expected.pane_footer = 30.0;
             expected.menu_highlight_radius = 0;
             // Compact Craft control geometry adopted after the frozen fixture.
             expected.checkbox_box = 16.0;
@@ -68,28 +86,15 @@ fn s8_deletion_preserves_every_house_token_in_twelve_contexts() {
             expected.switch_track_h = 16.0;
             expected.toggle_knob = 6.0;
             expected.toggle_knob_inset = 8.0;
-            expected.space_sm = 4.0;
             expected.toggle_tick = 1.5;
             expected.slider_knob_studio = 6.0;
-            expected.space_snug = 6.0;
             expected.slider_width = 128.0;
-            expected.control_small = 24.0;
             expected.value_width = 72.0;
-            expected.text_title = 15.0;
-            expected.space_roomy = 12.0;
             // The Craft dialog and document tab tokens have their own defaults.
             expected.tabs_pro_close = 16.0;
             expected.tabs_pro_close_from_right = 20.0;
-            expected.icon_tiny = 12.0;
             expected.tabs_pro_pad = 44.0;
-            expected.text_label = 11.5;
-            expected.space_roomy = 12.0;
             expected.tabs_studio_close_from_right = 20.0;
-            expected.icon_tiny = 12.0;
-            expected.space_sm = 4.0;
-            expected.text_caption = 10.5;
-            expected.space_roomy = 12.0;
-            expected.text_label = 11.5;
             assert_eq!(
                 compile(&after, context.clone()).dictionary().style.unwrap(),
                 expected,

@@ -3,7 +3,7 @@
 
 use crate::chrome::Chrome;
 use crate::icons::{Icon, image_of};
-use design::collection::{DISCLOSURE_BASE, DISCLOSURE_DEPTH, Metrics, ROW_INSET};
+use design::collection::{DISCLOSURE_BASE, DISCLOSURE_DEPTH, Metrics};
 use egui::{Color32, FontId, Rect, Response, Stroke, StrokeKind, TextStyle, Ui, pos2, vec2};
 
 pub fn metrics(ui: &Ui) -> Metrics {
@@ -38,8 +38,8 @@ pub fn height(ui: &Ui, metrics: Metrics) -> f32 {
 pub fn sidebar_metrics(ui: &Ui) -> Metrics {
     let metrics = metrics(ui);
     Metrics {
-        pad: metrics.pad + design::collection::SIDEBAR_SPACE,
-        gap: metrics.gap + design::collection::SIDEBAR_SPACE,
+        pad: metrics.pad + metrics.inset,
+        gap: metrics.gap + metrics.inset,
         ..metrics
     }
 }
@@ -48,7 +48,7 @@ pub fn sidebar_metrics(ui: &Ui) -> Metrics {
 /// the end of the row's shape than the icon sits from its start.
 pub fn sidebar_content(row: Rect, metrics: Metrics) -> Rect {
     let mut content = row.shrink2(vec2(metrics.pad, 0.0));
-    content.max.x = row.right() - 2.0 * ROW_INSET;
+    content.max.x = row.right() - 2.0 * metrics.inset;
     content
 }
 
@@ -90,7 +90,7 @@ pub fn row_surface(ui: &Ui, rect: Rect, selected: bool, hovered: bool) {
             ui.visuals().widgets.hovered.weak_bg_fill
         };
         let radius = chrome.style.control_radius as f32;
-        ui.painter().rect_filled(row_shape(rect), radius, fill);
+        ui.painter().rect_filled(row_shape(rect, &chrome), radius, fill);
     }
 }
 
@@ -101,14 +101,14 @@ pub fn row_surface_inactive(ui: &Ui, rect: Rect) {
 }
 
 /// Where a row's fill and focus ring are drawn inside the row.
-fn row_shape(rect: Rect) -> Rect {
-    rect.shrink2(vec2(ROW_INSET.min(rect.width() / 4.0), 0.0))
+fn row_shape(rect: Rect, chrome: &Chrome) -> Rect {
+    rect.shrink2(vec2((chrome.style.space_sm as f32).min(rect.width() / 4.0), 0.0))
 }
 
 /// The focus ring round a row's fill.
 pub fn row_focus(ui: &Ui, rect: Rect) {
-    let radius = Chrome::of(ui.ctx()).style.control_radius as f32;
-    focus(ui, row_shape(rect), radius);
+    let chrome = Chrome::of(ui.ctx());
+    focus_at(ui.painter(), row_shape(rect, &chrome), chrome.style.control_radius as f32, &chrome);
 }
 
 pub fn focus(ui: &Ui, rect: Rect, radius: f32) {

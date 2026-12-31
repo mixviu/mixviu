@@ -988,6 +988,21 @@ fn tunables_are_the_design_catalogue_with_r4_codes() {
 }
 
 #[test]
+fn widget_ranges_refuse_collapsed_and_unbounded_sizes() {
+    for (name, bad, range) in [
+        ("control", 0, "22..72"),
+        ("settings_swatch_size", 0, "16..96"),
+        ("dialog_button_min", 0, "32..320"),
+        ("tooltip_min_height", 1000, "16..64"),
+        ("settings_page_width", -1, "320..1600"),
+    ] {
+        let path = format!("tune.style.{name}");
+        let errors = set(&[(&path, json!(bad))]).unwrap_err();
+        assert!(errors[0].message.contains(range), "{errors:?}");
+    }
+}
+
+#[test]
 fn sizes_migrate_once_in_declared_order() {
     let mut values = Values::from([
         ("tune.style.button_height".into(), json!(34)),

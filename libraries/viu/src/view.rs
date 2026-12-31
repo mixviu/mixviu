@@ -92,7 +92,7 @@ pub struct SceneView {
     natural_heights: BTreeMap<String, f32>,
     measurement_hashes: BTreeMap<String, (Node, u64)>,
     measurement_nodes: Option<MeasurementNodes>,
-    length_style: Option<design::ResolvedStyle>,
+    length_style: Option<std::sync::Arc<design::ResolvedStyle>>,
     tree: ResolvedScene,
     bindings: scene::bindings::BindingSet,
     model_bytes: usize,
@@ -724,7 +724,7 @@ impl SceneView {
         let length_style = toolkit::chrome::Chrome::of(ui.ctx()).style;
         if self.length_style.as_ref() != Some(&length_style) {
             self.measurement_nodes = None;
-            self.length_style = Some(length_style);
+            self.length_style = Some(length_style.clone());
         }
         if self.app_key_focus()
             && !toolkit::titlebar::window_menu_open(ui.ctx(), ui.ctx().viewport_id())

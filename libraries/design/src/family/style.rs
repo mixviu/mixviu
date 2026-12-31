@@ -395,11 +395,6 @@ impl Reader<'_> {
 
 /// The resolved style's fields, each one token: its type and its span.
 macro_rules! style {
-    (widget_sizes { $($size:ident: $kind:ty = $bounds:expr,)+ } $($rest:tt)*) => {
-        /// Shared widget lengths used by the scene host alongside its native theme.
-        pub const WIDGET_SIZES: &[&str] = &[$(stringify!($size)),+];
-        style! { $($rest)* $($size: $kind = $bounds,)+ }
-    };
     ($($(#[doc = $doc:literal])* $field:ident: $ty:ty = $range:expr),+ $(,)?) => {
         /// One style, every token resolved.
         #[derive(Clone, Copy, Debug, PartialEq)]
@@ -441,31 +436,6 @@ macro_rules! style {
 }
 
 style! {
-    widget_sizes {
-        line_height: f64 = LENGTH,
-        control_radius: u8 = RADIUS,
-        icon_tiny: f64 = LENGTH,
-        icon_minor: f64 = LENGTH,
-        space_mid: f64 = LENGTH,
-        space_wide: f64 = LENGTH,
-        // Buttons
-        panel_button_travel: f64 = LENGTH,
-        // Text fields
-        field_clear_height: f64 = LENGTH,
-        field_caret_width: f64 = LENGTH,
-        field_clear_icon: f64 = LENGTH,
-        // Tooltips
-        tooltip_min_height: f64 = LENGTH,
-        tooltip_preview_width: f64 = LENGTH,
-        tooltip_preview_height: f64 = LENGTH,
-        tooltip_shadow_margin: f64 = LENGTH,
-        tooltip_menu_side_room: f64 = LENGTH,
-        // Fixed panel lengths
-        notification_line_height: f64 = LENGTH,
-        notification_summary_height: f64 = LENGTH,
-        calendar_column_min: f64 = LENGTH,
-        calendar_week_height: f64 = LENGTH,
-    }
     // The renderer.
     widgets: Widgets = NONE,
     faces: Faces = NONE,
@@ -780,14 +750,30 @@ style! {
     pane_header: f64 = LENGTH,
     pane_footer: f64 = LENGTH,
     pane_inset: f64 = LENGTH,
+    line_height: f64 = LENGTH,
+    control_radius: u8 = RADIUS,
+    icon_tiny: f64 = LENGTH,
+    icon_minor: f64 = LENGTH,
+    space_mid: f64 = LENGTH,
+    space_wide: f64 = LENGTH,
+    // Buttons
+    panel_button_travel: f64 = LENGTH,
+    // Text fields
+    field_clear_height: f64 = LENGTH,
+    field_caret_width: f64 = LENGTH,
+    field_clear_icon: f64 = LENGTH,
+    // Tooltips
+    tooltip_min_height: f64 = LENGTH,
+    tooltip_preview_width: f64 = LENGTH,
+    tooltip_preview_height: f64 = LENGTH,
+    tooltip_shadow_margin: f64 = LENGTH,
+    tooltip_menu_side_room: f64 = LENGTH,
+    // Fixed panel lengths
+    notification_line_height: f64 = LENGTH,
+    notification_summary_height: f64 = LENGTH,
+    calendar_column_min: f64 = LENGTH,
+    calendar_week_height: f64 = LENGTH,
 }
-
-/// Flat dialog title strip and corner action extent in logical points.
-pub const DIALOG_TITLE_HEIGHT: f32 = 30.0;
-/// Regular dialog copy in the compact type scale.
-pub const DIALOG_BODY_SIZE: f32 = 12.0;
-/// Compact height of a dock header containing more than one panel tab.
-pub const PANEL_TAB_HEIGHT: f32 = 28.0;
 
 impl ResolvedStyle {
     /// Maximum interval between clicks for client and server title bars.
@@ -1075,6 +1061,23 @@ mod tests {
     use crate::{DesignCompileResult, DesignContext, Mode, SourceIdentity};
 
     #[test]
+    fn old_style_sizes_resolve_before_defaults() {
+        let mut family = embedded().v1.families.style.unwrap();
+        let mut tokens = crate::form::Form::Mixviu.tokens().clone();
+        tokens.remove("control");
+        tokens.insert("button_height".into(), StyleValueSource::Number(52.));
+        tokens.insert("icon_button".into(), StyleValueSource::Number(46.));
+        family.styles.insert("custom".into(), tokens);
+        family.schemes.insert("studio".into(), "custom".into());
+        let style = compile_family(&family, Scheme::Studio).unwrap();
+        assert_eq!(style.control, 46.);
+        for &(old, new) in crate::size_names::ALIASES {
+            assert!(!TOKENS.contains(&old), "{old}");
+            assert!(TOKENS.contains(&new), "{new}");
+        }
+    }
+
+    #[test]
     fn required_names_match_the_frozen_source() {
         let old = crate::parse_design_source(
             SourceIdentity::new("frozen"),
@@ -1084,12 +1087,12 @@ mod tests {
         let family = old.v1.families.style.unwrap();
         let names = family.styles["studio"]
             .keys()
-            .filter(|name| !RETIRED.contains(&name.as_str()))
+            .filter(|name| !RETIRED.contains(&name.as_str()) && crate::size_names::canonical(name) == name.as_str())
             .map(String::as_str)
             .collect::<BTreeSet<_>>();
-        assert_eq!(REQUIRED.len(), 40);
+        assert_eq!(REQUIRED.len(), 33);
         assert_eq!(REQUIRED.into_iter().collect::<BTreeSet<_>>(), names);
-        assert_eq!(&TOKENS[..40], REQUIRED);
+        assert_eq!(&TOKENS[..REQUIRED.len()], REQUIRED);
     }
 
     #[test]
@@ -1271,7 +1274,7 @@ mod tests {
             "v4"
         );
         assert_eq!(
-            origins["design.v1.families.style.styles.all.field_radius"],
+            origins["design.v1.families.style.styles.all.focus_ring"],
             "v2"
         );
         let diagnostics = crate::compat::diagnostics(&origins);
@@ -1337,10 +1340,8 @@ mod tests {
             "control",
             "control_small",
             "pane_header",
-            "pane_control",
             "pane_footer",
             "pane_inset",
-            "section_gap",
         ] {
             let path = format!("{PATH}.styles.custom.{token}");
             assert_eq!(
@@ -1365,16 +1366,16 @@ mod tests {
         assert_eq!(
             dictionary
                 .defaulted
-                .get(&format!("{PATH}.styles.custom.field_radius"))
+                .get(&format!("{PATH}.styles.custom.focus_ring"))
                 .map(String::as_str),
             Some("v2")
         );
         assert_eq!(
             dictionary
                 .defaulted
-                .get(&format!("{PATH}.styles.custom.menu_radius"))
+                .get(&format!("{PATH}.styles.custom.control_radius"))
                 .map(String::as_str),
-            Some("v4")
+            Some("house-form")
         );
     }
 

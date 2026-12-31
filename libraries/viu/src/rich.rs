@@ -1158,7 +1158,9 @@ pub(crate) fn draw(
                                 &format!("{id}.preview"),
                                 &widget.properties["preview"],
                             );
-                            ui.add_space(toolkit::chrome::Chrome::of(ui.ctx()).style.space_md as f32);
+                            ui.add_space(
+                                toolkit::chrome::Chrome::of(ui.ctx()).style.space_md as f32,
+                            );
                         }
                         let body_font =
                             toolkit::collection::font(ui, toolkit::collection::metrics(ui).body);
@@ -1184,7 +1186,9 @@ pub(crate) fn draw(
                                 }
                                 ui.add(egui::Label::new(text).wrap());
                             }
-                            ui.add_space(toolkit::chrome::Chrome::of(ui.ctx()).style.space_sm as f32);
+                            ui.add_space(
+                                toolkit::chrome::Chrome::of(ui.ctx()).style.space_sm as f32,
+                            );
                         }
                     });
             })

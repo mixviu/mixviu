@@ -114,7 +114,7 @@ fn collection_review_sort_headers_hover_and_focus_independently() {
     for (key, cell) in [("table.sort", name), ("table.sort.size", size)] {
         widgets.request_focus(key, None).unwrap();
         // The fill and the ring are drawn inset, as a row's are.
-        let drawn = |rect: Rect| rect.shrink2(egui::vec2(design::collection::ROW_INSET, 0.0));
+        let drawn = |rect: Rect| rect.shrink2(egui::vec2(chrome.style.space_sm as f32, 0.0));
         let out = frame(&mut widgets, vec![egui::Event::PointerMoved(cell.center())]);
         let painted = |fill: bool| -> Vec<Rect> {
             out.shapes

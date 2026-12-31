@@ -316,13 +316,13 @@ fn strip(
         Frame::new()
             .fill(chrome.palette.canvas)
             .inner_margin(Margin {
-                left: crate::chrome::Chrome::of(ui.ctx()).style.space_md as i8,
-                right: crate::chrome::Chrome::of(ui.ctx()).style.space_md as i8,
-                top: crate::chrome::Chrome::of(ui.ctx()).style.space_snug as i8,
+                left: crate::chrome::Chrome::of(ui.ctx()).style.space_md.round() as i8,
+                right: crate::chrome::Chrome::of(ui.ctx()).style.space_md.round() as i8,
+                top: crate::chrome::Chrome::of(ui.ctx()).style.space_snug.round() as i8,
                 bottom: if attached {
                     0
                 } else {
-                    crate::chrome::Chrome::of(ui.ctx()).style.space_sm as i8
+                    crate::chrome::Chrome::of(ui.ctx()).style.space_sm.round() as i8
                 },
             })
     };

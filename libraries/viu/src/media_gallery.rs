@@ -281,7 +281,8 @@ pub(crate) fn draw(
                         widths.fill((available - gaps) / count);
                         total = available;
                     }
-                    let height = (toolkit::chrome::Chrome::of(ui.ctx()).style.control as f32).max(text_height(ui, 14.0));
+                    let height = (toolkit::chrome::Chrome::of(ui.ctx()).style.control as f32)
+                        .max(text_height(ui, 14.0));
                     let (area, _) = ui.allocate_exact_size(vec2(available, height), Sense::hover());
                     let mut x = area.center().x - total / 2.0;
                     for (index, (choice, width)) in choices.iter().zip(widths).enumerate() {
@@ -357,7 +358,11 @@ pub(crate) fn draw(
                         + 32.0
                         + if folder { 24.0 } else { 0.0 };
                     let (rect, r) = ui.allocate_exact_size(
-                        vec2(width, (toolkit::chrome::Chrome::of(ui.ctx()).style.control as f32).max(text_height(ui, 14.0))),
+                        vec2(
+                            width,
+                            (toolkit::chrome::Chrome::of(ui.ctx()).style.control as f32)
+                                .max(text_height(ui, 14.0)),
+                        ),
                         Sense::click(),
                     );
                     let mut x = rect.left() + 4.0;

@@ -2715,7 +2715,7 @@ impl Widgets {
                         {
                             let style = toolkit::chrome::Chrome::of(ui.ctx()).style;
                             let border = style.hairline_width as f32;
-                            let padding = egui::vec2(style.space_md as i8 as f32, border);
+                            let padding = egui::vec2(style.space_md.round() as i8 as f32, border);
                             let rect = response.rect.shrink2(padding);
                             if output.galley.size().x > rect.width() {
                                 let font = &section.format.font_id;
@@ -3027,7 +3027,10 @@ impl Widgets {
                     }
                     // The enclosing native control contributes the final
                     // item gap; retain the six-point trailing ink inset once.
-                    ui.add_space(toolkit::chrome::Chrome::of(ui.ctx()).style.space_snug as f32 - ui.spacing().item_spacing.x);
+                    ui.add_space(
+                        toolkit::chrome::Chrome::of(ui.ctx()).style.space_snug as f32
+                            - ui.spacing().item_spacing.x,
+                    );
                 })
                 .response
             }

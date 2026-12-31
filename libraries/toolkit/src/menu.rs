@@ -3401,7 +3401,7 @@ mod tests {
             }
             let mut chrome = Chrome::of(&ctx);
             chrome.metrics.menu_min_width = 160.0;
-            chrome.style.menu_search_width = 220.0;
+            std::sync::Arc::make_mut(&mut chrome.style).menu_search_width = 220.0;
             crate::chrome::install(&ctx, &chrome);
             let menu = if cached {
                 draw_help(&ctx, false, vec2(800.0, 600.0)).unwrap()

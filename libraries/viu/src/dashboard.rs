@@ -365,7 +365,9 @@ pub(crate) fn draw(
                                     }
                                 });
                             });
-                            ui.add_space(toolkit::chrome::Chrome::of(ui.ctx()).style.space_snug as f32);
+                            ui.add_space(
+                                toolkit::chrome::Chrome::of(ui.ctx()).style.space_snug as f32,
+                            );
                         }
                     });
                 });

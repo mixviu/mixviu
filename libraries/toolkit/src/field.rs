@@ -45,7 +45,7 @@ impl Style {
         let tokens = Chrome::of(ctx).style;
         Self {
             radius: tokens.control_radius,
-            padding: Margin::symmetric(tokens.space_md as i8, tokens.space_sm as i8),
+            padding: Margin::symmetric(tokens.space_md.round() as i8, tokens.space_sm.round() as i8),
             height: tokens.control as f32,
             focus_width: tokens.hairline_width as f32,
             border_width: tokens.hairline_width as f32,
@@ -437,8 +437,8 @@ impl Widget for ValueField<'_> {
             let x = inner.right()
                 - f32::from(
                     Margin::symmetric(
-                        crate::chrome::Chrome::of(ui.ctx()).style.space_md as i8,
-                        crate::chrome::Chrome::of(ui.ctx()).style.space_sm as i8,
+                        crate::chrome::Chrome::of(ui.ctx()).style.space_md.round() as i8,
+                        crate::chrome::Chrome::of(ui.ctx()).style.space_sm.round() as i8,
                     )
                     .right,
                 )
@@ -578,11 +578,11 @@ impl TextField<'_> {
         let search = self.search && self.rows.is_none() && !self.password;
         let show_clear = search && self.interactive && !self.text.is_empty();
         let clear_height = style.field_clear_height as f32;
-        let clear_space = (style.space_xs as f32 + clear_height) as i8;
-        let gap = style.space_snug as i8;
-        let icon = style.icon_small as i8;
-        let inset = style.space_md as i8;
-        let mut padding = Margin::symmetric(inset, style.space_sm as i8);
+        let clear_space = (style.space_xs as f32 + clear_height).round() as i8;
+        let gap = style.space_snug.round() as i8;
+        let icon = style.icon_small.round() as i8;
+        let inset = style.space_md.round() as i8;
+        let mut padding = Margin::symmetric(inset, style.space_sm.round() as i8);
         if search {
             padding.left = inset.saturating_add(icon).saturating_add(gap);
         }
@@ -608,7 +608,7 @@ impl TextField<'_> {
         let rows = self.rows.unwrap_or(1);
         let height = scaled_height(style, font.size, rows);
         let scale = text_scale(font.size);
-        let line_height = style.line_height as f32 * scale;
+        let line_height = style.line_height.max(style.text_label) as f32 * scale;
         font.size = style.text_label as f32 * scale;
         let row_height = ui.fonts_mut(|fonts| fonts.row_height(&font));
         let old_spacing = ui.spacing().extra_text_line_spacing;
@@ -723,8 +723,8 @@ pub fn text_height(ctx: &egui::Context, body_size: f32, rows: usize) -> f32 {
 }
 
 fn scaled_height(style: &design::ResolvedStyle, body_size: f32, rows: usize) -> f32 {
-    let line_height = style.line_height as f32 * text_scale(body_size);
-    let padding = f32::from(style.space_sm as i8);
+    let line_height = style.line_height.max(style.text_label) as f32 * text_scale(body_size);
+    let padding = f32::from(style.space_sm.round() as i8);
     (rows.max(1) as f32 * line_height + 2.0 * padding)
         .ceil()
         .max(design::text_field::height(style, rows))

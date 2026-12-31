@@ -25,6 +25,50 @@ pub struct Tunable {
     pub label: String,
 }
 
+// Settings accepts bounded edits. Historical sources still parse using the
+// original source grammar. The registry transition records any clamped edits.
+fn size_limits(name: &str, min: f64, max: f64) -> (f64, f64) {
+    match name {
+        "row" | "control" | "pane_footer" | "menu_title_height" => (22., 72.),
+        "control_small" | "field_clear_height" => (16., 48.),
+        "row_double" | "row_tall" | "pane_header" | "title_bar_height" => (28., 96.),
+        "tooltip_min_height" => (16., 64.),
+        "tooltip_preview_width" | "tooltip_preview_height" => (32., 640.),
+        "tooltip_width" | "tooltip_menu_side_room" => (80., 800.),
+        "tooltip_shadow_margin" | "pane_inset" => (0., 32.),
+        "settings_page_width" | "settings_condensed_width" => (320., 1600.),
+        "settings_sidebar_width" | "settings_drawer_width" => (160., 640.),
+        "settings_swatch_size" => (16., 96.),
+        "settings_card_row_height" | "settings_item_height" => (20., 80.),
+        "settings_label_room" | "button_push_padding" => (8., 80.),
+        "dialog_button_min" => (32., 320.),
+        "dialog_max_width" | "dialog_min_width" => (200., 1000.),
+        "line_height" | "notification_line_height" | "notification_summary_height" => (12., 48.),
+        "body_size" | "mono_size" | "settings_drawer_title_size" => (8., 48.),
+        "text_caption" | "text_label" | "text_small" => (9., 22.),
+        "icon_small" | "icon_minor" | "icon_tiny" | "field_clear_icon" => (8., 32.),
+        "icon_medium" | "icon_large" => (12., 64.),
+        "control_radius" | "menu_highlight_radius" => (0., 20.),
+        "hairline_width" | "field_caret_width" | "focus_ring" => (0.5, 4.),
+        "space_xs" | "space_sm" | "space_snug" | "space_md" => (0., 16.),
+        "scroll_width" | "scroll_width_hot" | "scroll_allocated" => (1., 32.),
+        "scroll_handle_min" => (4., 96.),
+        "scroll_margin" | "scroll_outer_margin" | "tool_margin" => (0., 24.),
+        "tool_bar" | "rail" | "rail_button" => (20., 120.),
+        "button_icon_share" | "dialog_resize_max_share" => (0.1, 1.),
+        _ if name.starts_with("text_") => (10., 56.),
+        _ if name.starts_with("space_") => (0., 48.),
+        _ if name.starts_with("settings_") && name.ends_with("_width") => (16., 800.),
+        _ if name.starts_with("settings_") && name.ends_with("_height") => (6., 640.),
+        _ if name.starts_with("settings_") => (1., 128.),
+        _ if name.starts_with("header_padding_") => (0., 32.),
+        _ if name.starts_with("spacing_") => (0., 192.),
+        _ if name.ends_with("_width") && max == 1000. => (1., 1000.),
+        _ if name.ends_with("_height") && max == 1000. => (1., 640.),
+        _ => (min, max),
+    }
+}
+
 pub(crate) fn style_entry(
     name: &str,
     ty: &str,
@@ -32,6 +76,7 @@ pub(crate) fn style_entry(
     max: f64,
     variants: Option<Vec<String>>,
 ) -> Tunable {
+    let (min, max) = size_limits(name, min, max);
     let kind = if variants.is_some() {
         "choice"
     } else {
@@ -374,7 +419,7 @@ pub(crate) fn style_entry(
         kind,
         range,
         since: "0.9.0",
-        aliases: if name == "field_radius" {
+        aliases: if name == "control_radius" {
             vec!["style.fieldradius".into()]
         } else {
             Vec::new()

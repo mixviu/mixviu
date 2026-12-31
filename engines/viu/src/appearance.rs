@@ -109,7 +109,8 @@ mod tests {
         let look = build(&snapshot).unwrap();
         let ctx = egui::Context::default();
         install(&ctx, &look.theme, look.text_scale, false);
-        for style in [look.length_style, toolkit::chrome::Chrome::of(&ctx).style] {
+        let installed = toolkit::chrome::Chrome::of(&ctx);
+        for style in [&look.length_style, installed.style.as_ref()] {
             assert_eq!(style.control, 42.);
             assert_eq!(style.dialog_button_min, 42.);
             assert_eq!(style.tooltip_min_height, 42.);

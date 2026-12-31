@@ -282,6 +282,25 @@ pub fn apply(values: &mut Values, steps: &[&Transition]) -> Vec<Entry> {
                 }
             }
         }
+        if step.from == 13 {
+            for (key, value) in values.iter_mut() {
+                let Some(name) = key.strip_prefix("tune.style.") else { continue };
+                let Some(entry) = super::tunable(&format!("style.{name}")) else { continue };
+                if let (Some(design::TunableRange::Number { min, max, .. }), Some(n)) =
+                    (&entry.range, value.as_f64())
+                {
+                    let bounded = n.clamp(*min, *max);
+                    if entry.kind == "radius" && (value.as_u64().is_none() || bounded != n) {
+                        let next = Value::from(bounded.round() as u64);
+                        record("size_rounded", key, value.clone(), next.clone());
+                        *value = next;
+                    } else if bounded != n {
+                        record("size_bounded", key, value.clone(), bounded.into());
+                        *value = bounded.into();
+                    }
+                }
+            }
+        }
         if step.from == 5
             && let Some((old, new)) = crate::migrate::shared_mono_size(values)
         {

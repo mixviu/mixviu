@@ -55,10 +55,28 @@ fn house_form_dump_is_byte_equal_to_main_tokens() {
                 old_style.scroll_allocated = 6.0;
                 old_style.scroll_handle_min = 16.0;
                 old_style.scroll_margin = 0.0;
-                old_style.space_md = 8.0;
                 old_style.menu_separator_height = 9.2;
+                // Shared Plasma metrics replacing the historical per-widget sizes.
+                old_style.control_radius = 5;
+                old_style.text_caption = 11.5;
+                old_style.text_small = 12.0;
+                old_style.text_label = 13.0;
+                old_style.text_title = 14.0;
+                old_style.text_heading = 18.0;
+                old_style.row = 30.0;
+                old_style.control = 32.0;
+                old_style.pane_header = 44.0;
+                old_style.tool_margin = 9.0;
+                old_style.button_icon_share = 0.5;
                 old_style.space_md = 8.0;
-                assert_eq!(old_style.control_radius, 4);
+                old_style.space_sm = 4.0;
+                old_style.space_snug = 6.0;
+                old_style.space_roomy = 12.0;
+                old_style.control_small = 24.0;
+                old_style.icon_tiny = 12.0;
+                old_style.icon_minor = 14.0;
+                old_style.icon_small = 16.0;
+                old_style.pane_footer = 30.0;
                 old_style.menu_highlight_radius = 0;
                 let changes: Vec<_> = old_style
                     .values()

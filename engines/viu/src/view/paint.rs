@@ -790,7 +790,10 @@ pub(crate) fn paint(
                             .hint_text(hint)
                             .password(flag(&node, "password"))
                             .font(font(styles.ui.size, false, false))
-                            .margin(egui::Margin::symmetric(sizes.space_md.round() as i8, sizes.space_sm.round() as i8));
+                            .margin(egui::Margin::symmetric(
+                                sizes.space_md.round() as i8,
+                                sizes.space_sm.round() as i8,
+                            ));
                         child.put(rect, edit)
                     };
                     let route = route_of(scene, item, &node);

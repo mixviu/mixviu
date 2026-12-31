@@ -185,7 +185,10 @@ mod tests {
             let (width, reserve) = if frame < 2 { (640.0, 1) } else { (520.0, 10) };
             let row = json!({"id":"fragment","source":source,"model":{"reserve":reserve}});
             let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 6000.0))),
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 6000.0),
+                )),
                 ..Default::default()
             };
             ctx.run_ui(input, |ui| {
@@ -193,7 +196,8 @@ mod tests {
                 let top = ui.cursor().top();
                 draw(ui, "browser-budget", &row, &mut Vec::new());
                 *position = ui.label("After").rect.top() - top;
-            }).drop_without_applying_deltas();
+            })
+            .drop_without_applying_deltas();
         }
         positions
     }

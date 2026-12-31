@@ -192,8 +192,8 @@ pub fn resolve(value: &Value) -> Result<crate::appearance::ResolvedAppearance, S
     spacing.item_spacing = egui::vec2(tokens.space_md as f32, tokens.space_snug as f32);
     spacing.button_padding = egui::vec2(tokens.space_md as f32, tokens.space_sm as f32);
     spacing.interact_size = egui::Vec2::splat(tokens.control_small as f32);
-    spacing.window_margin = Margin::same(tokens.space_lg as i8);
-    spacing.menu_margin = Margin::same(tokens.space_snug as i8);
+    spacing.window_margin = Margin::same(tokens.space_lg.round() as i8);
+    spacing.menu_margin = Margin::same(tokens.space_snug.round() as i8);
     spacing.slider_width = tokens.slider_width as f32;
     spacing.combo_width = tokens.combo_width as f32;
     spacing.icon_width = tokens.icon_width as f32;

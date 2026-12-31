@@ -442,7 +442,7 @@ impl Look {
     }
 
     fn card_margin(&self) -> egui::Margin {
-        egui::Margin::symmetric(self.row_pad() as i8, self.sizes.space_sm as i8)
+        egui::Margin::symmetric(self.row_pad() as i8, self.sizes.space_sm.round() as i8)
     }
 
     pub fn radius(r: f32) -> CornerRadius {
@@ -3300,7 +3300,7 @@ fn draw_inline_row(
                 } else {
                     egui::Grid::new("form-row")
                         .num_columns(2)
-                        .spacing([design::text_field::FORM_LABEL_GAP, look.sizes.space_mid])
+                        .spacing([look.sizes.space_roomy, look.sizes.space_mid])
                         .show(ui, |ui| {
                             let title = ui
                                 .allocate_ui_with_layout(

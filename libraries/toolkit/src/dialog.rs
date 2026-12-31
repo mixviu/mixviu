@@ -322,7 +322,6 @@ impl Dialog {
         let chrome = Chrome::of(ctx);
         let tokens = &chrome.style;
         let pad = tokens.space_md as i8;
-        let scale = crate::ui_scale::of(ctx);
         let frame = egui::Frame::popup(&ctx.global_style())
             .inner_margin(egui::Margin {
                 left: pad,
@@ -410,8 +409,7 @@ impl Dialog {
                     crate::fonts::bound(ctx, crate::fonts::heading(tokens.text_title as f32));
                 // The installed token already includes accessibility and interface scaling.
                 let line_height = ui.fonts_mut(|fonts| fonts.row_height(&title_font));
-                let title_height = (design::family::style::DIALOG_TITLE_HEIGHT
-                    * scale.density as f32)
+                let title_height = (tokens.row as f32)
                     .max(line_height + f32::from(pad));
                 let (_, title_slot) = ui.allocate_space(egui::vec2(0.0, title_height));
                 let region_gap = (tokens.space_md + tokens.space_sm) as f32;
@@ -429,7 +427,7 @@ impl Dialog {
                     (ctx.content_rect().size() - egui::vec2(32.0, vertical + 32.0)).max(Vec2::ZERO);
                 let body = |ui: &mut Ui| {
                     let mut font = egui::TextStyle::Body.resolve(ui.style());
-                    font.size = design::family::style::DIALOG_BODY_SIZE * scale.text_scale as f32;
+                    font.size = tokens.text_small as f32;
                     ui.style_mut()
                         .text_styles
                         .insert(egui::TextStyle::Body, font);
@@ -720,6 +718,21 @@ mod tests {
             Choice::new("Cancel", Role::Cancel),
             Choice::new("Apply", Role::Other),
         ]
+    }
+
+    #[test]
+    fn tuned_footer_allocates_the_button_hit_rectangle() {
+        let ctx = Context::default();
+        let mut overlay = crate::theme::Overlay::default();
+        for (name, value) in [("control", 42.), ("dialog_button_min", 136.)] {
+            overlay.style.insert(name.into(), design::StyleValueSource::Number(value));
+        }
+        crate::install(&ctx, &crate::Theme::embedded().with_overlay(overlay).unwrap());
+        ctx.run_ui(Default::default(), |ui| {
+            let mut rects = Vec::new();
+            button_row(ui, &choices()[..1], OperatingSystem::Nix, &mut rects, &mut Vec::new());
+            assert_eq!(rects[0].1.size(), egui::vec2(136., 42.));
+        }).drop_without_applying_deltas();
     }
 
     #[test]

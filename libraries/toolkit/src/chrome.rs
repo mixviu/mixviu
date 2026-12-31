@@ -446,7 +446,7 @@ impl Metrics {
 }
 
 /// Everything the title bar and menus draw with.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Chrome {
     /// The installed design mode. egui's contrast base can differ (Pro Light
     /// has grey chrome), so it cannot identify the window's mode choice.
@@ -456,7 +456,7 @@ pub struct Chrome {
     /// Interface font ratio; at 1.0 controls retain their authored geometry.
     pub interface_size_scale: f32,
     /// The forms the chrome takes (the theme's style).
-    pub style: ResolvedStyle,
+    pub style: std::sync::Arc<ResolvedStyle>,
     pub palette: Palette,
     pub metrics: Metrics,
     /// Who draws the title bar, and where its captions go.
@@ -488,10 +488,11 @@ impl Chrome {
         if let Some(tuned) = theme.tuned() {
             chrome.palette = chrome.palette.with_roles(&tuned.chrome);
             let alphas = tuned.alphas;
-            chrome.style.weak_alpha = alphas.weak;
-            chrome.style.primary_hover_alpha = alphas.primary_hover;
-            chrome.style.primary_press_alpha = alphas.primary_press;
-            chrome.style.icon_mask = alphas.icon_mask;
+            let style = std::sync::Arc::make_mut(&mut chrome.style);
+            style.weak_alpha = alphas.weak;
+            style.primary_hover_alpha = alphas.primary_hover;
+            style.primary_press_alpha = alphas.primary_press;
+            style.icon_mask = alphas.icon_mask;
             chrome.metrics.primary_alpha =
                 [alphas.primary_hover as f32, alphas.primary_press as f32];
         }
@@ -521,7 +522,7 @@ impl Chrome {
             mode: theme.mode(),
             high_contrast: theme.contrast() == design::Contrast::High,
             interface_size_scale: theme.interface_size_scale(),
-            style,
+            style: std::sync::Arc::new(style),
             palette,
             metrics,
             decorations: theme.decorations(),
@@ -551,9 +552,9 @@ impl Chrome {
     /// the context's current style in the hue schemes' style.
     pub fn of(ctx: &Context) -> Self {
         let mut chrome: Self = ctx.data(|d| d.get_temp(key())).unwrap_or_else(|| {
-            static PLAIN: std::sync::OnceLock<ResolvedStyle> = std::sync::OnceLock::new();
-            let tokens = *PLAIN
-                .get_or_init(|| Theme::for_context(design::DesignContext::revision_one()).style());
+            static PLAIN: std::sync::OnceLock<std::sync::Arc<ResolvedStyle>> = std::sync::OnceLock::new();
+            let tokens = PLAIN
+                .get_or_init(|| std::sync::Arc::new(Theme::for_context(design::DesignContext::revision_one()).style()));
             let style = ctx.global_style();
             Self {
                 mode: if style.visuals.dark_mode {
@@ -563,9 +564,9 @@ impl Chrome {
                 },
                 high_contrast: false,
                 interface_size_scale: 1.0,
-                style: tokens,
+                style: tokens.clone(),
                 palette: Palette::from_visuals(&style.visuals),
-                metrics: Metrics::from_egui(&style, &tokens),
+                metrics: Metrics::from_egui(&style, tokens),
                 decorations: Decorations::default(),
                 captions: CaptionSide::default(),
                 menu_style: design::MenuStyle::default(),
@@ -599,14 +600,14 @@ pub fn client_side(ctx: &Context) {
 
 /// Make `chrome` the one [`Chrome::of`] returns on `ctx`.
 pub fn install(ctx: &Context, chrome: &Chrome) {
-    ctx.data_mut(|d| d.insert_temp(key(), *chrome));
+    ctx.data_mut(|d| d.insert_temp(key(), chrome.clone()));
 }
 
 /// The complete egui style of chrome widgets (§1.5, §2).
 pub fn style(theme: &Theme) -> Style {
     let chrome = Chrome::for_theme(theme);
     let m = chrome.metrics;
-    let tokens = chrome.style;
+    let tokens = &chrome.style;
     let mut style = Style {
         visuals: visuals(theme, &chrome),
         ..Style::default()
@@ -618,14 +619,14 @@ pub fn style(theme: &Theme) -> Style {
     spacing.interact_size = Vec2::splat(tokens.control_small as f32);
     spacing.slider_width = tokens.slider_width as f32;
     spacing.combo_width = tokens.combo_width as f32;
-    spacing.menu_margin = Margin::same(tokens.space_snug as i8);
-    spacing.window_margin = Margin::same(tokens.space_lg as i8);
+    spacing.menu_margin = Margin::same(tokens.space_snug.round() as i8);
+    spacing.window_margin = Margin::same(tokens.space_lg.round() as i8);
     spacing.icon_width = tokens.icon_width as f32;
     spacing.tooltip_width = tokens.tooltip_width as f32;
     spacing.menu_width = m.menu_min_width;
     // Thin floating bars, or solid ones (Classic, §3.19). egui's presets
     // carry exactly the specified widths, margins and opacities.
-    spacing.scroll = crate::style::egui_scroll_style(&tokens);
+    spacing.scroll = crate::style::egui_scroll_style(tokens);
 
     let interaction = &mut style.interaction;
     interaction.tooltip_delay = tokens.tooltip_delay as f32;
