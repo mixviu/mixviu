@@ -153,6 +153,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn prepared_icon_clones_share_svg_storage() {
+        for style in [None, Some((1.5, [255; 4]))] {
+            let icon = PreparedIcon::new(Icon::Bell, 24.0, style);
+            let ImageSource::Bytes { bytes, .. } = &icon.source else {
+                panic!("expected SVG bytes");
+            };
+            let copy = icon.source.clone();
+            let ImageSource::Bytes { bytes: cloned, .. } = copy else {
+                panic!("expected SVG bytes");
+            };
+            assert!(std::ptr::eq(bytes.as_ref(), cloned.as_ref()));
+        }
+    }
+
+    #[test]
     fn bad_sizes_load_and_animated_sizes_have_bounded_identities() {
         let ctx = egui::Context::default();
         install(&ctx);

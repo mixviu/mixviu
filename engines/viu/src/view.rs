@@ -417,6 +417,8 @@ struct CachedLayout {
 /// One scene surface's program.
 pub struct SceneUi {
     #[cfg(test)]
+    pub(crate) attempts: usize,
+    #[cfg(test)]
     resolutions: usize,
     motion: toolkit::scene_motion::SceneMotion,
     content: Arc<Content>,
@@ -475,6 +477,8 @@ impl SceneUi {
         fallback_theme: Option<Arc<Theme>>,
     ) -> SceneUi {
         let mut ui = SceneUi {
+            #[cfg(test)]
+            attempts: 0,
             #[cfg(test)]
             resolutions: 0,
             motion: toolkit::scene_motion::SceneMotion::default(),
@@ -544,6 +548,10 @@ impl SceneUi {
         };
         let lengths = viu::lengths::Lengths::new(&style);
         if next.is_some() || scale != self.text_scale() || self.lengths.as_ref() != Some(&lengths) {
+            #[cfg(test)]
+            {
+                self.attempts += 1;
+            }
             let mut tree = authored.tree.clone();
             let prepared = match viu::preparation::prepare(
                 &mut tree,

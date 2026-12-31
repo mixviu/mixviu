@@ -659,6 +659,8 @@ pub(super) fn start(
 pub(super) mod tests {
     use super::*;
 
+    mod refusal;
+
     const SOURCE: &str = include_str!("../../../../share/scenes/toast/scene.mix");
 
     fn source(body: &str, actions: bool) -> String {

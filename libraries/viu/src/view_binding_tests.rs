@@ -9,7 +9,7 @@ fn patch(operations: Value) -> crate::model_patch::Patch {
 }
 
 #[test]
-fn revision_preparation_is_atomic_and_idle_frames_do_no_work() {
+fn revision_preparation_is_atomic_and_idle_frames_do_not_prepare() {
     use crate::preparation::PASSES;
     let source = "---\nscene: 1\nname: revisions\ncitizen: test\n---\n```mix\nroot: {widget: column, children: [label], padding: \"= $model.pad\"}\nlabel: {widget: text, text: \"= $model.label\"}\n```\n";
     PASSES.set(0);
@@ -114,6 +114,12 @@ fn frame_refusal_rolls_back_root_model_ports_and_revision() {
     let mut view = SceneView::with_frame(content, model.clone(), frame).unwrap();
     let nodes = view.tree.nodes.clone();
     let frame_nodes = view.frame.as_ref().unwrap().tree.nodes.clone();
+    let before = |view: &SceneView| {
+        let (_, nodes, lists) = view.measurement_nodes.as_ref().unwrap();
+        (view.model_bytes, nodes.clone(), lists.clone())
+    };
+    let root_drawing = before(&view);
+    let frame_drawing = before(view.frame.as_ref().unwrap());
     let bad = patch(
         json!([{"op":"set","path":["label"],"value":"after"},{"op":"set","path":["values","field"],"value":42}]),
     );
@@ -125,6 +131,12 @@ fn frame_refusal_rolls_back_root_model_ports_and_revision() {
     assert_eq!(frame.model(), &model);
     assert_eq!(frame.tree.nodes, frame_nodes);
     assert_eq!(frame.revision, 0);
+    for (scene, (bytes, nodes, lists)) in [(&view, root_drawing), (frame.as_ref(), frame_drawing)] {
+        let drawn = scene.measurement_nodes.as_ref().unwrap();
+        assert_eq!(scene.model_bytes, bytes);
+        assert!(std::sync::Arc::ptr_eq(&drawn.1, &nodes));
+        assert!(std::sync::Arc::ptr_eq(&drawn.2, &lists));
+    }
 }
 
 #[test]

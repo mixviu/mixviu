@@ -238,7 +238,7 @@ pub(super) fn content(source: &str, frame: Option<Frame>, dialog: bool) -> Arc<C
 }
 
 #[test]
-fn one_preparation_per_change_and_none_while_drawing() {
+fn idle_frames_repeat_neither_length_resolution_nor_image_requests() {
     use crate::images::REQUESTS;
     let source = "---\nscene: 1\nname: revisions\ncitizen: test\n---\n```mix\nroot: {widget: column, children: [entry, glyph], padding: \"design.space_sm\"}\nentry: {widget: field, value: \"draft\"}\nglyph: {widget: image, src: \"icon:bell\", w: 20, h: 20}\n```\n";
     REQUESTS.set(0);
