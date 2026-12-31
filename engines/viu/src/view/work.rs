@@ -3,11 +3,14 @@
 use std::cell::Cell;
 
 thread_local! {
-    pub(super) static COMPARISONS: Cell<usize> = const { Cell::new(0) };
     pub(crate) static ROLES: Cell<usize> = const { Cell::new(0) };
     pub(super) static LAYOUTS: Cell<usize> = const { Cell::new(0) };
 }
 
 pub(super) fn take() -> [usize; 3] {
-    [COMPARISONS.take(), ROLES.take(), LAYOUTS.take()]
+    [
+        toolkit::theme::FULL_COMPARISONS.take(),
+        ROLES.take() + toolkit::style::ROLE_RESOLUTIONS.take(),
+        LAYOUTS.take(),
+    ]
 }

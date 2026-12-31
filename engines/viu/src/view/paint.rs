@@ -55,14 +55,24 @@ fn scheme_accent(theme: &toolkit::Theme) -> Color32 {
     )
 }
 
-// Semantic aliases resolve at paint time, so cached task/tray models recolour
-// on a session update. The cache belongs to the theme, never a scene model.
-pub(super) fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32> {
+#[cfg(test)]
+fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32> {
+    let resolved = roles(theme, design::scale::DEFAULT_STRENGTH).ok();
+    lookup(theme.mode(), resolved.as_ref(), role)
+}
+
+fn panel_colour(panel: &super::PanelStyle, role: &str) -> Option<Color32> {
+    lookup(panel.theme.mode(), panel.roles.as_ref(), role)
+}
+
+// Motion and hover can change the alias during a frame. The roles themselves
+// belong to the prepared look.
+fn lookup(mode: design::Mode, roles: Option<&design::roles::Roles>, role: &str) -> Option<Color32> {
     if !role.starts_with("panel.") {
         return hex(role);
     }
     if let Some(name) = role.strip_prefix("panel.accent-ink.") {
-        let fill = scene_colour(theme, &format!("panel.accent.{name}"))?;
+        let fill = lookup(mode, roles, &format!("panel.accent.{name}"))?;
         return Some(linear(design::desktop_palette::tile_ink(
             design::roles::from_bytes(fill.to_array()),
         )));
@@ -78,35 +88,18 @@ pub(super) fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32
         return Some(PREVIEWS.with(|cache| {
             *cache
                 .borrow_mut()
-                .entry((scheme, theme.mode()))
+                .entry((scheme, mode))
                 .or_insert_with(|| {
                     let preview = toolkit::Theme::for_context(design::DesignContext {
                         scheme,
-                        mode: theme.mode(),
+                        mode,
                         ..Default::default()
                     });
                     scheme_accent(&preview)
                 })
         }));
     }
-    thread_local! {
-        static CACHE: std::cell::RefCell<Option<(toolkit::Theme, design::roles::Roles)>> = const { std::cell::RefCell::new(None) };
-    }
-    CACHE.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        if cache.as_ref().is_none_or(|(key, _)| {
-            #[cfg(test)]
-            super::work::COMPARISONS.update(|n| n + 1);
-            key != theme
-        }) {
-            *cache = Some((
-                theme.clone(),
-                roles(theme, design::scale::DEFAULT_STRENGTH).ok()?,
-            ));
-        }
-        let (_, roles) = cache.as_ref()?;
-        roles.panel(role.strip_prefix("panel.")?).map(linear)
-    })
+    roles?.panel(role.strip_prefix("panel.")?).map(linear)
 }
 
 #[cfg(test)]
@@ -461,14 +454,14 @@ pub(crate) fn paint(
             match node.family.as_str() {
                 "column" | "row" => {
                     let selected = port_text(&node, "background") == "panel.selected";
-                    let normal = scene_colour(&scene.theme(), port_text(&node, "background"));
-                    let hover = scene_colour(&scene.theme(), port_text(&node, "hover")).or(normal);
+                    let normal = panel_colour(&scene.panel, port_text(&node, "background"));
+                    let hover = panel_colour(&scene.panel, port_text(&node, "hover")).or(normal);
                     // Selected labels use their paired ink. A generic hover
                     // surface must not replace that ink's contrasting fill.
-                    let hover = if normal == scene_colour(&scene.theme(), "panel.selected")
-                        && hover == scene_colour(&scene.theme(), "panel.hover")
+                    let hover = if normal == panel_colour(&scene.panel, "panel.selected")
+                        && hover == panel_colour(&scene.panel, "panel.hover")
                     {
-                        scene_colour(&scene.theme(), "panel.selected-hover")
+                        panel_colour(&scene.panel, "panel.selected-hover")
                     } else {
                         hover
                     };
@@ -542,7 +535,7 @@ pub(crate) fn paint(
                         });
                     }
                     if let Some(fill) = if hovered { hover } else { normal } {
-                        if Some(fill) == scene_colour(&scene.theme(), "panel.hover") {
+                        if Some(fill) == panel_colour(&scene.panel, "panel.hover") {
                             hover_surfaces.insert(item.key.clone());
                         } else {
                             hover_surfaces.remove(&item.key);
@@ -564,8 +557,8 @@ pub(crate) fn paint(
                         }
                         painter.rect_filled(background_rect, radius, fill);
                         let border = if selected {
-                            scene_colour(
-                                &scene.theme(),
+                            panel_colour(
+                                &scene.panel,
                                 if hovered {
                                     "panel.selected-hover-border"
                                 } else {
@@ -573,7 +566,7 @@ pub(crate) fn paint(
                                 },
                             )
                         } else {
-                            scene_colour(&scene.theme(), port_text(&node, "outline"))
+                            panel_colour(&scene.panel, port_text(&node, "outline"))
                         };
                         if let Some(border) = border {
                             painter.rect_stroke(
@@ -599,7 +592,7 @@ pub(crate) fn paint(
                     } else {
                         role
                     };
-                    let colour = scene_colour(&scene.theme(), role).unwrap_or(ink);
+                    let colour = panel_colour(&scene.panel, role).unwrap_or(ink);
                     let mut text = port_text(&node, "text").to_owned();
                     let fitted_painter = item.fitted_size.map(|_| {
                         text.truncate(text.lines().next().map_or(0, str::len));
@@ -920,7 +913,7 @@ pub(crate) fn paint(
         }
     }
     // Register bars after content so they own presses in the gutter.
-    let scroll_style = toolkit::style::scroll_style(&scene.theme().style());
+    let scroll_style = scene.panel.scroll;
     for item in &placed {
         let id = item.scroll_id();
         let Some(area) = scene
@@ -1169,7 +1162,7 @@ fn paint_image(
             vec2(viu::icons::REFERENCE_SIZE, viu::icons::REFERENCE_SIZE),
         )
     };
-    let ink = scene_colour(&scene.theme(), port_text(node, "color")).unwrap_or(ink);
+    let ink = panel_colour(&scene.panel, port_text(node, "color")).unwrap_or(ink);
     let key = match &item.source {
         Source::Tree => (String::new(), String::new(), item.id.clone()),
         Source::Row { list, item: row } => (list.clone(), row.clone(), item.id.clone()),
@@ -1233,7 +1226,7 @@ fn paint_image(
                 }
             };
             let tint = if svg.symbolic {
-                scene_colour(&scene.theme(), port_text(node, "color")).unwrap_or(ink)
+                panel_colour(&scene.panel, port_text(node, "color")).unwrap_or(ink)
             } else {
                 Color32::WHITE
             };

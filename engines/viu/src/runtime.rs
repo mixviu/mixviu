@@ -1550,22 +1550,15 @@ impl LayerProgram for Program {
         let mut messages = Vec::new();
         let (content_rect, border_rect) = crate::panels::inner_edge(&self.edge, ui.max_rect());
         ui.set_opacity(opacity);
-        let theme = entry.view.theme();
-        // The strip belongs to the layer surface, so it shares the panel's
-        // offset and lifetime. During motion it remains plain panel surface.
+        // During motion the strip remains plain panel surface.
         let strip = if fully_visible {
-            toolkit::style::roles(&theme)
-                .colour("border")
-                .expect("panel border role")
+            view::colour(entry.view.palette().border)
         } else {
-            design::surface::shared(&theme.dictionary().colours, theme.mode()).1
+            let theme = entry.view.theme();
+            let surface = design::surface::shared(&theme.dictionary().colours, theme.mode()).1;
+            toolkit::style::colour(surface)
         };
-        let [r, g, b, a] = strip.to_srgba8();
-        ui.painter().rect_filled(
-            border_rect,
-            0.0,
-            egui::Color32::from_rgba_unmultiplied(r, g, b, a),
-        );
+        ui.painter().rect_filled(border_rect, 0.0, strip);
         let mut content_ui = ui.new_child(egui::UiBuilder::new().max_rect(content_rect));
         content_ui.set_clip_rect(ui.clip_rect().intersect(content_rect));
         let origin = self.surface_origins.get(&output).copied();

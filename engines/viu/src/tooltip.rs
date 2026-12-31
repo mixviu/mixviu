@@ -70,7 +70,6 @@ impl TooltipUi {
 
     pub(crate) fn show(&mut self, ui: &mut egui::Ui, _emit: &mut Vec<Message>) {
         let ctx = ui.ctx().clone();
-        let theme = self.theme();
         if self.installed != Some(self.identity()) {
             // A new look: its fonts bind from the next pass. Draw nothing
             // this pass rather than measure with fonts not yet bound.
@@ -78,12 +77,17 @@ impl TooltipUi {
             ctx.request_repaint();
             return;
         }
-        let palette = crate::appearance::page(&theme, false);
+        let (palette, style) = if let Some(look) = &self.look {
+            let panel = look.panel();
+            (panel.palette, panel.style)
+        } else {
+            let theme = self.theme();
+            (crate::appearance::page(&theme, false), theme.style())
+        };
         let surface = crate::view::colour(palette.base.surface);
         let ink = crate::view::colour(palette.base.foreground);
         let border = crate::view::colour(palette.border);
         let full = ui.max_rect();
-        let style = theme.style();
         let card = full.shrink(style.tooltip_shadow_margin as f32);
         let painter = ui.painter();
         let laid = self.tip.layout(&ctx, self.viewport_width, self.scale());
