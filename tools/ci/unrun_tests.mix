@@ -386,7 +386,8 @@ fn selectors($file, $source, $rules, $pair = nil)
   return $unknown
 end
 
-fn closure($seeds, $sources, $files, $rules, $root = nil, $pairs = {})
+-- $scans: what reference_scan() found in files that were scanned already.
+fn closure($seeds, $sources, $files, $rules, $root = nil, $pairs = {}, $scans = {})
   $covered = unique($seeds)
   $seen = []
   $pending = $covered
@@ -398,13 +399,23 @@ fn closure($seeds, $sources, $files, $rules, $root = nil, $pairs = {})
     if contains($seen, $file) then continue end
     push($seen, $file)
     if ends_with($file, ".conf.mix") or contains(["tools/ci/unrun_tests.mix", "tools/ci/unrun_tests_test.mix"], $file) then continue end
+    -- Parity applies to CI scripts and declared test runners, not arbitrary
+    -- helper/test code that enumerates its own fixture directories.
+    $parity = $file == "tools/ci.mix" or dirname($file) == "tools/ci" or contains(map($rules, fn($r) = $r.source), $file)
+    if not $parity and has_key($scans, $file) then
+      $skipped = concat($skipped, $scans[$file].skipped)
+      for $ref in $scans[$file].found
+        if not contains($covered, $ref) then
+          push($covered, $ref)
+          push($pending, $ref)
+        end
+      end
+      continue
+    end
     if not has_key($sources, $file) then
       if $root == nil or not contains($files, $file) or not (ends_with($file, ".rs") or ends_with($file, ".mix")) then continue end
       $sources[$file] = read_file($root .. "/" .. $file)
     end
-    -- Parity applies to CI scripts and declared test runners, not arbitrary
-    -- helper/test code that enumerates its own fixture directories.
-    $parity = $file == "tools/ci.mix" or dirname($file) == "tools/ci" or contains(map($rules, fn($r) = $r.source), $file)
     -- Whole literal interiors must occur verbatim in the raw source. Keep
     -- parity checks (including tests/* without .mix) and named Rust harness
     -- validation even when no literal path can contribute another edge.
@@ -602,6 +613,45 @@ fn root_scan($sources, $metadata, $inventory = nil, $root = nil)
   return {roots:unique($roots), sources:$sources, pairs:$pairs}
 end
 
+-- One package: its roots, as in root_scan(), and what each of them refers to.
+fn package_scan($metadata, $files, $root)
+  $scan = root_scan({}, $metadata, $files, $root)
+  $scans = {}
+  for $file in $scan.roots
+    if $file == "tools/ci.mix" then continue end
+    $source = $scan.sources[$file]
+    -- The same condition as in closure(): nothing else can hold a reference.
+    if contains($source, ".mix") or contains($source, "run_test_script") then
+      $scans[$file] = reference_scan($file, $source, $files, $scan.pairs[$file] ?? source_pair($source, ends_with($file, ".rs")))
+    else
+      $scans[$file] = {found: [], skipped: []}
+    end
+  end
+  return {package: $metadata.packages[0].id, roots: $scan.roots, scans: $scans}
+end
+
+-- The same roots as root_scan(), one process per package. A debug mix spends
+-- nearly all of the check in lexing Rust sources, and each package is scanned
+-- on its own. A process that fails, or that answers for another package, fails
+-- the check.
+fn package_roots($metadata, $files, $root, $script = nil)
+  $packages = filter($metadata.packages, fn($p) = contains($metadata.workspace_members, $p.id))
+  $mix = realpath("/proc/self/exe")
+  $jobs = map($packages, fn($p) = {argv: [$mix, $script ?? script_path(), "--package-roots"], cwd: $root, timeout: 900, max_output: 64000000,
+    stdin: json_encode({files: $files, metadata: {packages: [$p], workspace_members: [$p.id], workspace_root: $metadata.workspace_root}})})
+  $results = run_parallel($jobs, {max: 6})
+  $roots = ["tools/ci.mix"]; $scans = {}
+  for $i = 0 to len($packages) - 1
+    $r = $results[$i]
+    if not $r.ok or $r.stdout_truncated then raise("UNRUN_SCAN", "scan of package " .. $packages[$i].name .. " failed: " .. ($r.error ?? "") .. " " .. $r.stderr) end
+    $reply = json_parse($r.stdout)
+    if $reply.package != $packages[$i].id then raise("UNRUN_SCAN", "scan of package " .. $packages[$i].name .. " answered for " .. to_string($reply.package)) end
+    $roots = concat($roots, $reply.roots)
+    for $file in keys($reply.scans); $scans[$file] = $reply.scans[$file]; end
+  end
+  return {roots: unique($roots), scans: $scans}
+end
+
 fn rust_ci_selection($ci)
   -- CI selects all workspace packages, mix separately with test-hooks.
   -- Pool options precede `--` and change concurrency only. The package,
@@ -626,6 +676,13 @@ fn service_names($source)
   $loop = $loops[0]
   $start = $loop.start + index_of($loop.match, "[")
   return data_parse(substr($pair.clean, $start, $loop.end - $start))
+end
+
+-- For package_roots() only: one package on stdin, its roots on stdout.
+if len(args()) == 1 and args()[0] == "--package-roots" then
+  $input = json_parse(read_stdin())
+  print(json_encode(package_scan($input.metadata, $input.files, ".")))
+  exit(0)
 end
 
 if contains(args(), "--check") or contains(args(), "--report") then
@@ -662,8 +719,8 @@ if contains(args(), "--check") or contains(args(), "--report") then
   if $app_hash != "ee22eaa1e63ecac05741c0e866be1ae7d314d07eba48eec6d9ffc7de94f23fe0" then
     raise("UNRUN_PATTERN", "Rust app test selector changed: libraries/viu/tests/app_mix.rs")
   end
-  $root_scan = root_scan($sources, rust_metadata($sources["tools/ci.mix"]), $files, ".")
-  $graph = closure($root_scan.roots, $root_scan.sources, $files, $rules, ".", $root_scan.pairs)
+  $scan = package_roots(rust_metadata($sources["tools/ci.mix"]), $files, ".")
+  $graph = closure($scan.roots, $sources, $files, $rules, ".", {}, $scan.scans)
   $covered = $graph.covered
   if contains(args(), "--report") then
     for $note in $graph.skipped print($note) end
