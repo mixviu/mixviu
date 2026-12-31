@@ -4470,3 +4470,68 @@ fn a_launcher_search_or_tab_starts_at_the_first_match() {
         );
     }
 }
+
+#[test]
+fn design_tokens_resolve_in_text_fit_and_background_inset() {
+    let source = r#"---
+scene: 1
+name: fit-inset-tokens
+citizen: test
+---
+```mix
+root: {
+  widget: "column",
+  width: 240,
+  height: 120,
+  background: "#ff0000",
+  background_inset: ["design.space_sm", "design.space_md", "design.space_sm", "design.space_md"],
+  children: ["title"]
+}
+title: {
+  widget: "text",
+  text: "Fit token check",
+  fit: {min: "design.text_caption", max: "design.text_display"}
+}
+```
+"#;
+    let mut scene = SceneUi::new(content(source, None, false));
+    let ctx = egui::Context::default();
+    scene.setup(&ctx);
+    let output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(240.0, 120.0),
+            )),
+            ..Default::default()
+        },
+        |ui| scene.show(ui, &mut Vec::new()),
+    );
+    let root = scene.layout.nodes["root"];
+    let red = egui::Color32::from_rgb(0xff, 0x00, 0x00);
+    let inset_rect = output
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            egui::Shape::Rect(r) if r.fill == red => Some(r.rect),
+            _ => None,
+        })
+        .expect("inset red rect drawn");
+    assert!(
+        (inset_rect.left() - root.left() - 8.0).abs() < 1.0
+            && (root.right() - inset_rect.right() - 8.0).abs() < 1.0
+            && (inset_rect.top() - root.top() - 4.0).abs() < 1.0
+            && (root.bottom() - inset_rect.bottom() - 4.0).abs() < 1.0,
+        "expected (8,4,8,4) inset from {root:?}, got {inset_rect:?}"
+    );
+    assert!(
+        scene.layout.nodes["title"].height() >= 11.0,
+        "fitted text should render with resolved design.text_* bounds"
+    );
+    let reversed = source.replace(
+        "min: \"design.text_caption\", max: \"design.text_display\"",
+        "min: \"design.text_display\", max: \"design.text_caption\"",
+    );
+    let tree = scene::resolve(&scene::parse(&reversed).unwrap()).unwrap();
+    assert!(viu::lengths::validate(&tree).is_err());
+}

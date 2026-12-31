@@ -52,3 +52,134 @@ fn live_length_changes_invalidate_measurement_nodes_and_cached_rows() {
         previous = Some((current, density));
     }
 }
+
+#[test]
+fn design_tokens_resolve_in_nested_ports_and_control_definitions() {
+    let source = r#"---
+scene: 1
+name: nested-lengths
+citizen: test
+---
+```mix
+root: {
+  widget: "dock",
+  children: ["side", "body"],
+  placements: {
+    side: {edge: "left", size: 80, min_size: "design.dialog_min_width", panel: true},
+    body: {edge: "fill"}
+  }
+}
+side: {
+  widget: "column",
+  background: "#ff0000",
+  background_inset: ["design.space_sm", "design.space_md", "design.space_sm", "design.space_md"],
+  children: ["side_label"]
+}
+side_label: {
+  widget: "control",
+  definition: {id: "side_label", kind: "label", label: "", initial: "design.space_md", properties: {size: "design.text_heading"}}
+}
+body: {
+  widget: "column",
+  children: ["path_field", "subject_label", "dialog"]
+}
+path_field: {
+  widget: "control",
+  definition: {id: "path_field", kind: "field", label: "", initial: "/home/user/design.space_md", properties: {width: "design.dialog_min_width"}}
+}
+subject_label: {
+  widget: "control",
+  definition: {id: "subject_label", kind: "label", label: "", initial: "Re: design.space_md", properties: {}}
+}
+dialog: {
+  widget: "control",
+  definition: {
+    id: "dialog",
+    kind: "dialog-form",
+    label: "",
+    initial: {open: true, title: "design.space_lg", body: "design.space_md", width: "design.dialog_min_width", choices: [{id: "ok", label: "OK", enabled: true}]},
+    properties: {style: "gold"}
+  }
+}
+```
+"#;
+    let mut view = SceneView::new(source).expect("nested design tokens should validate");
+    let ctx = egui::Context::default();
+    crate::appearance::install(&ctx);
+    let mut output = egui::FullOutput::default();
+    for _ in 0..3 {
+        output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(960.0, 540.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                view.show(ui);
+            },
+        );
+        output.textures_delta.clear();
+    }
+    let style = toolkit::chrome::Chrome::of(&ctx).style;
+    let min_width = style.dialog_min_width as f32;
+    let side = view.geometry["side"];
+    assert!(
+        side.width() >= min_width - 1.0,
+        "placements.*.min_size should widen side panel to {min_width}, got {side:?}"
+    );
+    let path_field = view.geometry["path_field"];
+    assert!(
+        (path_field.width() - min_width).abs() < 4.0,
+        "control definition.properties.width should size field to {min_width}, got {path_field:?}"
+    );
+    let red = egui::Color32::from_rgb(0xff, 0x00, 0x00);
+    let inset_rect = output
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            egui::Shape::Rect(r) if r.fill == red => Some(r.rect),
+            _ => None,
+        })
+        .expect("inset red rect drawn");
+    assert!(
+        (inset_rect.left() - side.left() - style.space_md as f32).abs() < 1.0
+            && (side.right() - inset_rect.right() - style.space_md as f32).abs() < 1.0
+            && (inset_rect.top() - side.top() - style.space_sm as f32).abs() < 1.0
+            && (side.bottom() - inset_rect.bottom() - style.space_sm as f32).abs() < 1.0,
+        "background_inset tokens did not inset {inset_rect:?} inside {side:?}"
+    );
+    // Data that looks like a design.* size name must never be rewritten.
+    let drawn_text: Vec<String> = output
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+            _ => None,
+        })
+        .collect();
+    for literal in [
+        "design.space_md",
+        "/home/user/design.space_md",
+        "Re: design.space_md",
+        "design.space_lg",
+    ] {
+        assert!(
+            drawn_text.iter().any(|t| t.contains(literal)),
+            "expected untouched literal {literal:?} in {drawn_text:?}"
+        );
+    }
+    // Unknown token on a control size key names the control, key and nearest valid token.
+    let bad = source.replace(
+        "width: \"design.dialog_min_width\"",
+        "width: \"design.space_mdd\"",
+    );
+    let err = SceneView::new(&bad)
+        .err()
+        .expect("unknown control token refused");
+    assert!(
+        err.contains("path_field") && err.contains("width") && err.contains("space_md"),
+        "expected control, key and nearest valid name in: {err}"
+    );
+}

@@ -433,7 +433,11 @@ impl SceneView {
         let node = self.tree.nodes.get(id).ok_or("unknown scene node")?;
         match node.family.as_str() {
             "control" => {
-                Widget::decode(&node.ports["definition"])?.admit(&self.tree.model, action, value)
+                let mut definition = node.ports["definition"].clone();
+                crate::lengths::defaults()
+                    .definition(id, node.line, &mut definition)
+                    .map_err(|e| e.message)?;
+                Widget::decode(&definition)?.admit(&self.tree.model, action, value)
             }
             "split" => {
                 let min = num(node, "minimum").unwrap_or(0.1);
@@ -3580,7 +3584,9 @@ fn validate_controls(
                             if key == "size" && v == "content" && matches!(edge, "top" | "bottom") {
                                 continue;
                             }
-                            if key == "size" && crate::lengths::defaults().token(v).is_some() {
+                            if matches!(key, "size" | "min_size")
+                                && crate::lengths::defaults().token(v).is_some()
+                            {
                                 continue;
                             }
                             if v.as_f64().is_none_or(|n| {

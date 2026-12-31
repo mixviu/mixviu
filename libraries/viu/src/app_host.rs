@@ -51,7 +51,12 @@ pub(crate) fn validate_overlays(model: &Value) -> Result<(), String> {
             if !overlay["command"].is_string() {
                 return Err("overlay requires an intent command".into());
             }
-            let widget = crate::widgets::Widget::decode(&overlay["definition"])?;
+            let mut definition = overlay["definition"].clone();
+            let id = definition["id"].as_str().unwrap_or("overlay").to_owned();
+            crate::lengths::defaults()
+                .definition(&id, 1, &mut definition)
+                .map_err(|e| e.message)?;
+            let widget = crate::widgets::Widget::decode(&definition)?;
             if !ids.insert(widget.id.clone()) {
                 return Err("duplicate overlay identity".into());
             }
@@ -2345,7 +2350,12 @@ impl Host {
                 .cloned()
                 .collect::<Vec<_>>()
             {
-                let widget = crate::widgets::Widget::decode(&overlay["definition"])
+                let mut definition = overlay["definition"].clone();
+                let id = definition["id"].as_str().unwrap_or("overlay").to_owned();
+                let lengths =
+                    crate::lengths::Lengths::new(&toolkit::chrome::Chrome::of(ui.ctx()).style);
+                let _ = lengths.definition(&id, 1, &mut definition);
+                let widget = crate::widgets::Widget::decode(&definition)
                     .expect("validated overlay");
                 let command = overlay["command"].as_str().unwrap();
                 for intent in self.overlays.widget(ui, &widget, &self.model) {

@@ -613,6 +613,35 @@ pub fn text_fit_range(value: &JsonValue) -> Option<(f32, f32)> {
         .then_some((min as f32, max as f32))
 }
 
+pub(crate) fn valid_text_fit(value: &JsonValue, allow_tokens: bool) -> bool {
+    let Some(range) = value.as_object().filter(|r| r.len() == 2) else {
+        return false;
+    };
+    let (Some(min), Some(max)) = (range.get("min"), range.get("max")) else {
+        return false;
+    };
+    if allow_tokens && (length_token(min) || length_token(max)) {
+        let ok = |v: &JsonValue| {
+            length_token(v)
+                || v.as_f64()
+                    .is_some_and(|n| n.is_finite() && (n as f32) > 0.0 && n <= 1e6)
+        };
+        return ok(min) && ok(max);
+    }
+    text_fit_range(value).is_some()
+}
+
+pub(crate) fn valid_background_inset(value: &JsonValue, allow_tokens: bool) -> bool {
+    value.as_array().is_some_and(|a| {
+        a.len() == 4
+            && a.iter().all(|n| {
+                (allow_tokens && length_token(n))
+                    || n.as_f64()
+                        .is_some_and(|n| n.is_finite() && (0.0..=1e6).contains(&n))
+            })
+    })
+}
+
 pub(crate) fn check_port_value(
     id: &str,
     line: usize,
@@ -621,7 +650,7 @@ pub(crate) fn check_port_value(
     out: &mut Vec<Diagnostic>,
 ) {
     let k = p.name;
-    if k == "fit" && p.ty == "object" && text_fit_range(v).is_none() {
+    if k == "fit" && p.ty == "object" && !valid_text_fit(v, true) {
         out.push(Diagnostic::error(
             "text-fit-range",
             line,
@@ -836,15 +865,7 @@ pub(crate) fn check_port_value(
             format!("{k} on {id}: {message}"),
         ));
     }
-    if k == "background_inset"
-        && !v.as_array().is_some_and(|a| {
-            a.len() == 4
-                && a.iter().all(|n| {
-                    n.as_f64()
-                        .is_some_and(|n| n.is_finite() && (0.0..=1e6).contains(&n))
-                })
-        })
-    {
+    if k == "background_inset" && !valid_background_inset(v, true) {
         out.push(Diagnostic::error(
             "port-type",
             line,
