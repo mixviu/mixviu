@@ -4596,6 +4596,22 @@ list: {
   row: "item",
   rows: [{id: "first", label: "One"}, {id: "second", label: "Two"}]
 }
+item: {widget: "row", height: 12, children: ["txt"]}
+txt: {widget: "text", text: "= $item.label", size: 10, line_height: 12}
+```
+"#;
+    let rt = runtime(source, (240, 200));
+    let first = row_of(&rt, "list", "first");
+    let second = row_of(&rt, "list", "second");
+    assert!(
+        (first.height() - 12.0).abs() < 0.5,
+        "row_fit without row_height should fit 12 px row instead of 24 px default: {first:?}"
+    );
+    assert!(
+        (second.top() - (first.bottom() + 4.0)).abs() < 0.5,
+        "second row should follow immediately after 12 px first row + 4 px gap: first={first:?} second={second:?}"
+    );
+}
 
 #[test]
 fn enabling_row_fit_live_matches_loading_it_enabled() {
@@ -4611,38 +4627,24 @@ list: {widget: "list", scroll: false, row_fit: "= $model.fit", row: "item", rows
 item: {widget: "row", height: 10, children: []}
 ```
 "#;
-    let initial = content(source, None, false);
-    let bindings = scene::bindings::BindingSet::from_resolved(&initial.tree);
-    let edited = scene::bindings::reevaluate(&initial.tree, &bindings, "model.fit", &serde_json::json!(true)).unwrap();
-    let mut live = UiRuntime::headless(
-        SceneUi::new(Arc::new(Content {
-            lists: crate::templates::validate_templates(&edited.tree).unwrap(),
-            tree: edited.tree,
-            revision: 2,
-            frame: None,
-            dialog: false,
-        })),
-        (240, 200),
-        1.0,
-    );
+    let mut live = runtime(source, (240, 200));
+    assert_eq!(row_of(&live, "list", "first").height(), 24.0);
+    let tree = &live.program.authored.tree;
+    let bindings = scene::bindings::BindingSet::from_resolved(tree);
+    let edited = scene::bindings::reevaluate(tree, &bindings, "model.fit", &json!(true)).unwrap();
+    live.program.authored = Arc::new(Content {
+        lists: crate::templates::validate_templates(&edited.tree).unwrap(),
+        tree: edited.tree,
+        revision: 2,
+        frame: None,
+        dialog: false,
+    });
+    live.program.resolve_lengths();
     live.tick();
     let loaded = runtime(&source.replace("\"fit\":false", "\"fit\":true"), (240, 200));
     assert_eq!(row_of(&loaded, "list", "first").height(), 10.0);
-    assert_eq!(row_of(&live, "list", "first"), row_of(&loaded, "list", "first"));
-}
-item: {widget: "row", height: 12, children: ["txt"]}
-txt: {widget: "text", text: "= $item.label", size: 10, line_height: 12}
-```
-"#;
-    let rt = runtime(source, (240, 200));
-    let first = row_of(&rt, "list", "first");
-    let second = row_of(&rt, "list", "second");
-    assert!(
-        (first.height() - 12.0).abs() < 0.5,
-        "row_fit without row_height should fit 12 px row instead of 24 px default: {first:?}"
-    );
-    assert!(
-        (second.top() - (first.bottom() + 4.0)).abs() < 0.5,
-        "second row should follow immediately after 12 px first row + 4 px gap: first={first:?} second={second:?}"
+    assert_eq!(
+        row_of(&live, "list", "first"),
+        row_of(&loaded, "list", "first"),
     );
 }
