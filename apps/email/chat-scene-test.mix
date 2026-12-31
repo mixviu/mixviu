@@ -194,7 +194,9 @@ fn verify_pane_button($case,$header,$id="list-toggle")
   $model=email_scene_model()
   $node=$nodes[$id]
   $button=resolve_definition($node.definition,$model)
-  check($node.hidden!=true and $button.initial[0].icon=="panel-left",$case.." has a list toggle")
+  $icon=if $button.kind=="button" then $button.properties.icon else $button.initial[0].icon end
+  check($node.hidden!=true and $icon=="panel-left",$case.." has a list toggle")
+  check(($button.kind=="command-bar")==($nodes[$header].widget=="section"),$case.." uses a bar only in a fixed-height header")
   check(($nodes[$header].leading ?? $nodes[$header].children[0])==$id,$case.." puts the list toggle first")
   if $native then
     $probe=$nodes

@@ -42,7 +42,9 @@ for $pair in [["places","view.toggle-places","Ctrl+B"],["list","view.toggle-list
     check(apply_email($id,"bus").rc==0 and $pane_open[$side]==$open,$side.." action changes visibility")
     $menu=filter($actions.menus(action_context()),fn($m)=$m.id=="View")[0]
     $row=filter($menu.children,fn($a)=$a.id==$id)[0]
-    $button=$actions.pane_button($side.."-toggle",$id,action_context()).initial[0]
+    $button=$actions.pane_button($side.."-toggle",$id,action_context(),true).initial[0]
+    $plain=$actions.pane_button("chat-list-toggle",$id,action_context()).properties
+    check($plain.selected==$open and $plain.enabled and $plain.icon=="panel-left",$side.." plain button follows visibility")
     check($row.checked==$open and $button.checked==$open and $button.icon=="panel-left",$side.." tick and icon follow visibility")
     check($row.shortcut==$pair[2] and any($actions.palette(action_context()),fn($a)=$a.id==$id and $a.enabled),$side.." binding and command search")
   end
