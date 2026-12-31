@@ -27,12 +27,19 @@ use crate::stats::UsageStats;
 use crate::token::StringPart;
 use crate::value::Value;
 
+use crate::native_events::is_native_event;
 #[cfg(feature = "native-workers")]
 use crate::native_workers::is_worker_event as is_native_worker_event;
 
 #[cfg(not(feature = "native-workers"))]
 fn is_native_worker_event(_: &str) -> bool {
     false
+}
+
+/// Whether a service handles `command` itself though the script has an `on` for
+/// it. Such a name is no command of the service, so no list of them holds it.
+fn is_local_event(command: &str, native_workers: bool) -> bool {
+    is_native_event(command) || native_workers && is_native_worker_event(command)
 }
 
 impl Evaluator {
@@ -7104,7 +7111,7 @@ impl Evaluator {
                 .handlers
                 .iter()
                 .filter(|(name, entries)| {
-                    !(entries.is_empty() || native_workers && is_native_worker_event(name))
+                    !(entries.is_empty() || is_local_event(name, native_workers))
                 })
                 .map(|(cmd, _)| cmd.clone())
                 .collect();
@@ -7150,6 +7157,18 @@ impl Evaluator {
         {
             tracing::error!(command = %event.command, error = %e, "UNKNOWN_COMMAND reply failed");
         }
+    }
+
+    /// Refuse a Bus message that has the name of an event this process makes
+    /// itself, such as `timer.tick`. A handler for it acts on its own timer,
+    /// watch or child, and can't tell a message with that name apart.
+    async fn refuse_native_name(&self, event: &IncomingEvent) -> bool {
+        if !is_native_event(&event.command) {
+            return false;
+        }
+        tracing::debug!(command = %event.command, "a Bus message named like a native event");
+        self.refuse_unknown_command(event).await;
+        true
     }
 
     /// Dispatch an event: classify the registered chain for
@@ -7202,6 +7221,9 @@ impl Evaluator {
 
     /// True once the next Bus delivery must wait for the pump to resume.
     async fn dispatch_yield_event(&mut self, event: IncomingEvent) -> MixResult<bool> {
+        if self.refuse_native_name(&event).await {
+            return Ok(false);
+        }
         match self.try_handle_reserved(&event).await {
             Some(ReservedDispatch::Continue) => {}
             Some(ReservedDispatch::Stop(action)) => {
@@ -7227,8 +7249,7 @@ impl Evaluator {
                         .iter()
                         .filter(|(cmd, _)| {
                             cmd.as_str() != TOPIC_FALLBACK
-                                && !(runtime.supports_native_workers()
-                                    && is_native_worker_event(cmd))
+                                && !is_local_event(cmd, runtime.supports_native_workers())
                         })
                         .map(|(cmd, entries)| HelpCommand {
                             name: cmd,
@@ -7667,7 +7688,7 @@ impl Evaluator {
                     .iter()
                     .filter(|(name, _)| {
                         name.as_str() != TOPIC_FALLBACK
-                            && !(runtime.supports_native_workers() && is_native_worker_event(name))
+                            && !is_local_event(name, runtime.supports_native_workers())
                     })
                     // A command is free only if every handler explicitly
                     // declares it a query.
@@ -7802,7 +7823,14 @@ impl Evaluator {
                     }
                 } => match ev {
                     BusArrival::AdmissionChanged => continue,
-                    BusArrival::Incoming(event) => event,
+                    BusArrival::Incoming(event) => {
+                        if let Some(event) = &event
+                            && self.refuse_native_name(event).await
+                        {
+                            continue;
+                        }
+                        event
+                    }
                 },
             };
 
@@ -20803,6 +20831,85 @@ mod invocation_reply_tests {
         eval.execute_script_source("sleep(0.01)").await.unwrap();
         eval.run_event_pump().await.unwrap();
         assert_eq!(bus.incoming_polls.get(), open_polls);
+    }
+
+    /// The names of `native_events::is_native_event`, sent over the Bus: once
+    /// while the script sleeps and once while it waits for events.
+    #[cfg(feature = "tokio-sleep")]
+    #[tokio::test]
+    async fn a_bus_message_named_like_a_native_event_reaches_no_handler() {
+        const NAMES: [&str; 9] = [
+            "timer.tick",
+            "fs.changed",
+            "proc.exited",
+            "proc.line",
+            "proc.overflow",
+            "proc.watch_exited",
+            "net.changed",
+            "uevent.received",
+            "audio.changed",
+        ];
+        let (send, receive) = tokio::sync::mpsc::unbounded_channel();
+        let mut bus = RecordingReplyHandler::new();
+        Rc::get_mut(&mut bus).unwrap().incoming = Some(tokio::sync::Mutex::new(receive));
+        let message = |command: &str, kind: &str| super::IncomingEvent {
+            generation: 1,
+            command: command.into(),
+            headers: [
+                ("type".into(), kind.into()),
+                ("id".into(), "1".into()),
+                ("from".into(), "other".into()),
+            ]
+            .into(),
+            body: r#"{"tag":"forged"}"#.into(),
+            caller: None,
+        };
+        let mut eval = super::Evaluator::new();
+        eval.set_bus_handler(bus.clone());
+        let mut script = String::from("$ran = []\n");
+        for name in NAMES {
+            script += &format!("on {name}\n  push($ran, $event.args.tag)\nend\n");
+        }
+        script += "on own.command\n  push($ran, \"command\")\n  timer_once(0.01, \"own\")\nend\n";
+        eval.execute_script_source(&script).await.unwrap();
+
+        for name in NAMES {
+            send.send(message(name, "request")).unwrap();
+            send.send(message(name, "event")).unwrap();
+        }
+        eval.execute_script_source("sleep(0.05)").await.unwrap();
+        assert_eq!(bus.calls.borrow().len(), NAMES.len(), "asked in a sleep");
+
+        for name in NAMES {
+            send.send(message(name, "request")).unwrap();
+            send.send(message(name, "event")).unwrap();
+        }
+        // The real tick of the timer that this command starts still arrives.
+        send.send(message("own.command", "event")).unwrap();
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_millis(500),
+            eval.run_event_pump(),
+        )
+        .await;
+        eval.execute_script_source("$seen = join($ran, \" \")")
+            .await
+            .unwrap();
+        assert!(
+            matches!(eval.get_global("seen"), Some(super::Value::String(s)) if s.as_str() == "command own"),
+            "{:?}",
+            eval.get_global("seen")
+        );
+        let calls = bus.calls.borrow();
+        assert_eq!(calls.len(), 2 * NAMES.len());
+        for (call, name) in calls.iter().zip(NAMES.iter().cycle()) {
+            assert_eq!((call.command.as_str(), call.rc), (*name, 10));
+            assert!(call.body.contains("UNKNOWN_COMMAND"), "{}", call.body);
+            assert!(
+                call.body.contains(r#""available":["own.command"]"#),
+                "{}",
+                call.body
+            );
+        }
     }
 
     #[cfg(all(feature = "native-workers", feature = "tokio-sleep"))]

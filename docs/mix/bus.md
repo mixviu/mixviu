@@ -894,6 +894,14 @@ handover). A wire-delivered `lifecycle.commit` is refused with `rc 10`
 before any author handler and is filtered from `HELP`: an external caller
 cannot run a loader's commit behaviour ahead of or behind the real commit.
 
+**The events of a process are its own.** `timer.tick`, `fs.changed`,
+`proc.exited`, `proc.line`, `proc.overflow`, `proc.watch_exited`,
+`net.changed`, `uevent.received` and `audio.changed` come only from the
+timers, watches and children of the process itself. A Bus message with one of
+these names never reaches a handler: a request gets `UNKNOWN_COMMAND` (`rc
+10`), an event is dropped, and `HELP` does not list them. Give a topic or
+command of your own another name.
+
 A live citizen answers the standard commands like any Rust daemon (captured
 before `RELOAD` was added to the list and `read_only` to every descriptor):
 

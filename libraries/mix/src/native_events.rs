@@ -807,6 +807,23 @@ impl Queue {
     }
 }
 
+/// The events made here. From the Bus such a name is only a claim.
+/// A WebSocket's events are not among them: the script names those itself.
+pub(crate) fn is_native_event(command: &str) -> bool {
+    matches!(
+        command,
+        "timer.tick"
+            | "fs.changed"
+            | "proc.exited"
+            | "proc.line"
+            | "proc.overflow"
+            | "proc.watch_exited"
+            | "net.changed"
+            | "uevent.received"
+            | "audio.changed"
+    )
+}
+
 pub(crate) fn event(command: &str, body: serde_json::Value) -> IncomingEvent {
     IncomingEvent {
         caller: None,
