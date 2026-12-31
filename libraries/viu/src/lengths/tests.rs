@@ -11,9 +11,13 @@ fn widget_sizes_at_each_density() {
         });
         let ctx = egui::Context::default();
         toolkit::install(&ctx, &theme);
-        let _ = ctx.run_ui(Default::default(), |ui| {
+        ctx.run_ui(Default::default(), |ui| {
+            use toolkit::datatable::{Density, row_height};
             assert_eq!(toolkit::collection::metrics(ui).row, row);
-        });
+            assert_eq!(row_height(ui, Density::Compact), 24.);
+            assert_eq!(row_height(ui, Density::Comfortable), 30.);
+        })
+        .drop_without_applying_deltas();
         let lengths = Lengths::new(&theme.style());
         for (name, value) in [
             ("panel_card_inset", 16.),
