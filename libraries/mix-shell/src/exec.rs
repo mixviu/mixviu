@@ -668,10 +668,12 @@ fn refuse_programs_in_mix(source: Option<&str>, items: &[(Connector, &str)]) -> 
     let mut copied = 0;
     let mut programs = Vec::new();
     for (index, (connector, piece)) in items.iter().enumerate() {
+        // `ls -l` alone parses as Mix, a subtraction; the author means the
+        // program. Only `sh '…'` is Mix although `sh` is on PATH.
         let head = head_word(piece);
         if crate::shell::SHELL_BUILTINS.contains(&head)
             || !crate::shell::is_external_command(head)
-            || is_mix(piece)
+            || (head == "sh" && is_mix(piece))
         {
             continue;
         }
@@ -2782,6 +2784,11 @@ mod refusal_tests {
                 "echo hi | sort; echo 'é'; if 1 == 1 then; print(1); end; echo b",
                 "`echo hi | sort`",
                 "`sh 'echo hi | sort'`, and the same for 2 more",
+            ),
+            (
+                "sh 'true'; ls -l; echo hi; if 1 == 1 then print(1) end",
+                "`ls -l`",
+                "`sh 'ls -l'`, and the same for 1 more",
             ),
             ("for $x in [1, 2]; echo $x; end", "`echo $x`", "`sh '…'`"),
             (
