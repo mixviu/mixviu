@@ -12,6 +12,11 @@ use crate::strings::Strings;
 use crate::tooltip::TooltipResponse;
 pub mod hosting;
 mod window_menu;
+/// The compositor's decision for this viewport, independent of frame ownership.
+pub fn hidden(ctx: &egui::Context) -> bool {
+    crate::WindowFrameState::of(ctx).bar_hidden
+}
+
 /// Whether the CSD window menu currently owns keyboard input.
 pub fn window_menu_open(ctx: &egui::Context, viewport: egui::ViewportId) -> bool {
     window_menu::is_open(ctx, viewport)
@@ -95,7 +100,11 @@ fn seamless_of(ctx: &egui::Context) -> bool {
 /// The title bar's height: 32 pt in Pro, 38 in Studio and Classic, one
 /// control plus an item gap above and below in the hue schemes.
 pub fn height(ui: &Ui) -> f32 {
-    Chrome::of(ui.ctx()).metrics.title_bar_height
+    if hidden(ui.ctx()) {
+        0.0
+    } else {
+        Chrome::of(ui.ctx()).metrics.title_bar_height
+    }
 }
 
 /// What a caption button does.
@@ -275,6 +284,10 @@ pub fn show_with<S>(
     let (p, m) = (chrome.palette, chrome.metrics);
     let server = chrome.decorations == Decorations::Server;
     request_decorations(ui.ctx(), server);
+    if hidden(ui.ctx()) {
+        hosting::band(ui.ctx(), 0.0);
+        return fired;
+    }
     let height = if server
         && controls.is_empty()
         && crate::menu::effective(ui.ctx()) == design::MenuStyle::Titlebar

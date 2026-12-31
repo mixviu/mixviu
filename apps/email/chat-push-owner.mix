@@ -17,5 +17,9 @@ fn push_chat_event($account,$epoch,$event)
   for $id in require("item-key.mix").ids($account,"chat",$affected.rows)
     $chat_live.queued=$owned_chat_live.enqueue($chat_live.queued,merge($event,{chatId:$id}))
   end
+  if $owned_chat_live.crowded($chat_live.queued) then
+    $chat_live.queued={}
+    $chat_live.refresh=true
+  end
   chat_live_ready()
 end

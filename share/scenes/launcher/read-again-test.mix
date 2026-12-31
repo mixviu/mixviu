@@ -24,6 +24,42 @@ set_open(true)
 check(again().ok and len($state.entries) > 0 and asked([]), "a good read asks for no retry")
 $had = $state.entries
 
+ui_filter({args: {value: "calc"}})
+ui_scenes_changed({opened: nil})
+check($state.query == "calc" and model().query == "calc", "another scene that opens or closes leaves the search alone")
+ui_scenes_changed({opened: false})
+check($state.query == "" and $calls.models[len($calls.models) - 1].query == "", "a closed launcher forgets its search")
+ui_launcher_open({args: {query: "calc"}})
+ui_scenes_changed({opened: true})
+check($state.query == "calc", "a search given with the opening stays")
+fn late_close($op)
+  ui_scenes_changed({opened: false})
+  return {ok: true, rc: 0, value: {}}
+end
+$popup = $r.popup
+$r.popup = fn($c, $op) = late_close($op)
+ui_launcher_open({args: {query: "term"}})
+ui_scenes_changed({opened: true})
+check($state.query == "term" and model().query == "term", "a close that arrives late leaves it alone")
+-- An opening without a search is answered while the first one still waits.
+fn other_opening()
+  $r.popup = fn($c, $op) = {ok: true, rc: 0, value: {}}
+  ui_launcher_open({args: {}})
+  return late_close("open")
+end
+$r.popup = fn($c, $op) = other_opening()
+ui_launcher_open({args: {query: "term"}})
+ui_scenes_changed({opened: true})
+check($state.query == "term", "another opening does not end its wait")
+$r.popup = fn($c, $op) = late_close($op)
+ui_launcher_open({args: {}})
+check($state.query == "", "without a search of its own a late close still clears")
+$r.popup = $popup
+ui_scenes_changed({opened: true})
+ui_filter({args: {value: ""}})
+again()
+$calls.tasks = []
+
 $calls.read_fail = "apps.list"
 check(not again().ok and asked([1]) and $calls.tasks[0].name == "list.retry", "a failed list is asked for again")
 check(deep_eq($state.entries, $had), "the old list stays meanwhile")

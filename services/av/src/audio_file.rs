@@ -2,6 +2,7 @@ use craft_audio::{flac, vorbis};
 use craft_media::ogg;
 use media_audio::{Audio, WavFormat, pending::Pending, timeline::CodecOutput};
 use media_opus::{Channels, Decoder as _, FRAME_SAMPLES, OpusDecoder};
+use media_play::OpusInfo;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -30,33 +31,6 @@ impl std::fmt::Display for OggOpus {
 
 impl std::error::Error for OggOpus {}
 
-/// The fields of a mono or stereo `OpusHead` (RFC 7845 section 5.1, mapping
-/// family 0) that decoding needs.
-pub(super) struct OpusInfo {
-    pub(super) channels: Channels,
-    pub(super) pre_skip: u16,
-    /// Linear output gain.
-    pub(super) gain: f32,
-}
-
-impl OpusInfo {
-    pub(super) fn parse(h: &[u8]) -> Result<Self> {
-        // A later minor version may append fields.
-        if h.len() < 19 || &h[..8] != b"OpusHead" || h[8] > 15 || h[18] != 0 {
-            return Err("unsupported OpusHead".into());
-        }
-        let channels = match h[9] {
-            1 => Channels::Mono,
-            2 => Channels::Stereo,
-            _ => return Err("unsupported Opus channels".into()),
-        };
-        Ok(Self {
-            channels,
-            pre_skip: u16::from_le_bytes([h[10], h[11]]),
-            gain: 10f32.powf(f32::from(i16::from_le_bytes([h[16], h[17]])) / (256.0 * 20.0)),
-        })
-    }
-}
 pub(super) type Tags = BTreeMap<String, String>;
 pub(super) const TAG_FLAGS: &[&str] = &["--title", "--artist", "--album", "--date", "--comment"];
 pub(super) const FLAGS: &[&str] = &[

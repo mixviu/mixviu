@@ -135,9 +135,17 @@ fn check_bundle($stage)
   -- Read errors fail closed. Lossy UTF-8 keeps ASCII path spellings intact
   -- even in binary assets, without requiring a worker-side grep program.
   -- Asset symlinks point at real members, which are scanned separately.
+  $refused = []
   for $path in walk($stage, {strict: true, follow_symlinks: false})
     if stat($path, {follow_symlinks: false}).is_file then
-      check_text($path, bytes_to_string(read_file_bytes($path), {lossy: true}))
+      $text = bytes_to_string(read_file_bytes($path), {lossy: true})
+      try
+        check_text($path, $text)
+      catch $message, $error
+        if $error.code != "HOST_ROOT" then raise($error.code, $message) end
+        push($refused, $message)
+      end
     end
   end
+  if len($refused) > 0 then raise("HOST_ROOT", join(sort($refused), "\n")) end
 end

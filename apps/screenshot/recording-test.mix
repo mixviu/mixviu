@@ -1,0 +1,194 @@
+-- host: viu
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+$record=require("recording.mix")
+$dir=dirname(realpath(script_path()))
+$tmp=trim(run_argv_must(["mktemp","-d","/tmp/screenshot-record-test-XXXXXXXX"]))
+fn check($ok,$message)
+  if not $ok then raise("TEST",$message) end
+end
+try
+  for $row in [[641,481,false,640,480],[640,480,false,640,480],[3840,2160,false,1920,1080],[3840,2160,true,3840,2160]]
+    $t=$record.timeline({width:$row[0],height:$row[1],frames:241,complete:false},"take.vfl.part",$row[2])
+    check($t.video.width==$row[3] and $t.video.height==$row[4],"timeline dimensions")
+    check($t.duration_s==241/30 and $t.video.segments[0].to_slot==241 and $t.video.segments[0].interrupted,"interrupted timeline range")
+  end
+  -- Exercise the job with controlled compositor replies and a real child
+  -- process for the encoder. Keep the production job code in the fixture.
+  $lines=[]
+  for $line in split(before(read_file($dir.."/job.mix"),"\non job.run"),"\n")
+    if starts_with(trim($line),'send $a.comp "') then
+      $command=before(after($line,'send $a.comp "'),'"')
+      $body=before(after($line," body=")," timeout=")
+      $line='$answer=comp_reply('..json_encode($command)..","..$body..")\n"..'$rc=$answer.rc;$reply=$answer.body;$result=$reply'
+    end
+    $line=replace($line,'require("../../','require("'..dirname(dirname($dir)).."/")
+    $line=replace($line,"try publish(","try heard(")
+    push($lines,replace($line,'require("recording.mix")','require('..json_encode($dir.."/recording.mix")..')'))
+  end
+  $main=$tmp.."/test.mix"
+  $fixture='
+$root=$1
+$stub={heard:[],calls:[],refusal:nil,cancel:false,area:"selected"}
+fn check($ok,$message)
+  if not $ok then raise("TEST",$message) end
+end
+fn viu_cancelled() = false
+-- Like the real one: the last whole lines within that many bytes.
+fn viu_read_optional($path,$opts)
+  $text=read_file($path)
+  if len($text)<=$opts.tail_lines then return {text:$text} end
+  $end=slice($text,len($text)-$opts.tail_lines)
+  return {text:if contains($end,"\n") then after($end,"\n") else "" end}
+end
+fn heard($topic,$body)
+  global $stub
+  $stub.heard=push($stub.heard,{topic:$topic,body:json_parse($body)})
+  return 1
+end
+fn comp_reply($verb,$a)
+  $stub.calls=push($stub.calls,{command:$verb,args:$a})
+  if $verb=="comp.windows.list" then return {rc:0,body:{windows:[{app_id:"mix.screenshot",pid:pid(),id:1,generation:2}]}} end
+  if $verb=="comp.window.minimize" then return {rc:0,body:{minimized:true}} end
+  if $verb=="comp.window.restore" then return {rc:0,body:{minimized:false}} end
+  if $verb=="comp.region.select" then return {rc:0,body:{status:$stub.area,output:"test",output_generation:3,region:{x:0,y:0,width:641,height:481}}} end
+  if $verb=="comp.record.start" then
+    if $stub.refusal!=nil then return {rc:10,body:$stub.refusal} end
+    return {rc:0,body:{session:"owned",recovery_path:$a.path.."."..repeat("a",64)..".part"}}
+  end
+  return {rc:0,body:{}}
+end
+'
+  $exercises='
+$take={id:uuid(),dir:$root,comp:"comp",format:"webm",full:false,started_at:time()}
+$a={take:$take,op:"record-start",path:$root.."/take.vfl",comp:"comp",pid:pid(),hide:true,focus:true}
+for $mode in ["screen","region","window"]
+  $a.request={mode:$mode,cursor:true,delay:0,output:"test",window:{id:9,generation:1}}
+  $stub.calls=[]
+  $r=capture_image($a)
+  check($r.rc==0 and $r.take.session=="owned","start "..$mode.." "..json_encode($r))
+  $call=$stub.calls[len($stub.calls)-1]
+  check($call.command=="comp.record.start" and $call.args.cursor and $call.args.max_seconds==3600 and $call.args.max_bytes==20000000000,"record request")
+  $target=$call.args.target
+  if $mode=="region" then check($target.region.width==641 and $target.output_generation==3,"interactive area")
+  elif $mode=="window" then check($target.window.id==9 and $target.output==nil,"window")
+  else check($target.output=="test" and $target.region==nil,"screen") end
+end
+for $bad in [{error:"record_busy"},{error:"record_failed",message:"Not enough space"}]
+  $stub.refusal=$bad;$stub.calls=[]
+  $r=capture_image($a)
+  check($r.rc==10 and $r.error_code==$bad.error and any($stub.calls,fn($c)=$c.command=="comp.window.restore"),"refusal restores Screenshot: "..json_encode({reply:$r,calls:$stub.calls}))
+end
+$stub.refusal=nil;$stub.area="cancelled";$stub.calls=[];$a.request.mode="region"
+$r=capture_image($a)
+check($r.rc==10 and not any($stub.calls,fn($c)=$c.command=="comp.record.start") and any($stub.calls,fn($c)=$c.command=="comp.window.restore"),"cancelled selection restores Screenshot")
+
+$take.dir=$root.."/input";mkdir($take.dir.."/take.vfl")
+$a={take:$take,videos:$root.."/Videos",preview:$root.."/preview.png"}
+$stamp=date_format($take.started_at,"%Y%m%d_%H%M%S")
+mkdir($a.videos);write_file($a.videos.."/"..$stamp..".webm","existing")
+write_file($root.."/fail","yes")
+$r=render_video($a,fn()=false)
+check($r.rc==10 and is_dir($take.dir.."/take.vfl"),"failure holds take: "..json_encode($r))
+remove($root.."/fail")
+write_file($root.."/slow","yes")
+$r=render_video($a,fn()=is_file($root.."/encoding"))
+check($r.error_code=="CANCELLED" and is_dir($take.dir.."/take.vfl"),"Cancel holds take: "..json_encode($r))
+remove($root.."/slow")
+$r=render_video($a,fn()=false)
+check(any($stub.heard,fn($m)=$m.topic=="screenshot.record.progress" and $m.body.id==$take.id and $m.body.frames==15 and $m.body.total==30),"progress reaches the app: "..json_encode($stub.heard))
+check($r.rc==0 and $r.seconds==1 and ends_with($r.path,"_2.webm") and stat($r.path).perm==0o600,"retry succeeds: "..json_encode($r))
+check(read_file($a.videos.."/"..$stamp..".webm")=="existing","target not replaced")
+$a.take.format="mp4";$a.preview=$root.."/mp4.png"
+$r=render_video($a,fn()=false)
+check($r.rc==0 and ends_with($r.path,".mp4"),"MP4: "..json_encode($r))
+print("PASS recording jobs and timeline")
+'
+  write_new($main,$fixture..join($lines,"\n").."\n"..$exercises,0o600)
+  $av='
+$argv=args()
+$verb=$argv[1]
+$root=dirname(script_path())
+if $verb=="probe" then print(json_encode({width:641,height:481,fps:30,frames:30,complete:true}))
+elif $verb=="render" then
+  if is_file($root.."/fail") then eprint("encoder failed");exit(1) end
+  if is_file($root.."/slow") then write_file($root.."/encoding","yes");sleep(4) end
+  eprint("AVP "..json_encode({v:1,event:"progress",stage:"video",frames_out:15,frames_total:30,frames_encoded:2}));sleep(0.5)
+  write_new($argv[4],"video",0o600);print(json_encode({frames_out:30}))
+elif $verb=="frame" then write_new($argv[3],"png",0o600)
+else exit(1) end
+'
+  write_new($tmp.."/av","#!"..which("mix").."\n"..$av,0o700)
+  $r=run_argv([which("mix"),$main,$tmp],{timeout:4,env:{PATH:$tmp..":"..env("PATH")}})
+  if not $r.ok then raise("TEST",$r.stderr) end
+  print($r.stdout)
+
+  $operations=read_file($dir.."/operations.mix")
+  $operations=replace_must($operations,before(after($operations,"fn work($s,$payload,$hold)\n"),"\nfn render("),'  $s.serial=$s.serial+1;$s.pending=$payload;$s.busy=true;$s.job=$payload.op
+  return $s
+end')
+  $operations=replace_must($operations,before(after($operations,"fn raise_window($s)\n"),"\nfn surface("),'  return $s
+end')
+  $operations=replace_must($operations,'send $s.comp "comp.record.status" body=$args timeout=5','$rc=0;$reply={state:read_file(dirname($s.raw).."/comp-status"),session:"ours"}')
+  $events=replace_must(read_file($dir.."/events.mix"),'require("operations.mix")','require('..json_encode($tmp.."/operations.mix")..')')
+  $operations=replace($operations,'require("../../','require("'..dirname(dirname($dir)).."/")
+  $events=replace($events,'require("../../','require("'..dirname(dirname($dir)).."/")
+  for $module in ["state","core","storage","registry","model","journal","macros","recording"]
+    $before='require("'..$module..'.mix")'
+    $after='require('..json_encode($dir.."/"..$module..".mix")..')'
+    $operations=replace($operations,$before,$after)
+    $events=replace($events,$before,$after)
+  end
+  write_new($tmp.."/operations.mix",$operations,0o600)
+  write_new($tmp.."/events.mix",$events,0o600)
+  copy($dir.."/actions.json",$tmp.."/actions.json")
+  copy($dir.."/menus.json",$tmp.."/menus.json")
+  $state_case='
+$root=$1;$dir=$2
+$op=require("operations.mix");$events=require("events.mix")
+$states=require($dir.."/state.mix");$record=require($dir.."/recording.mix")
+$registry=require($dir.."/registry.mix")
+fn check($ok,$message)
+  if not $ok then raise("TEST",$message) end
+end
+fn complete($s,$body) = $events.completed($s,{tag:{id:"screenshot-work",owner:$s.serial},rc:0,body:$body},"screenshot")
+$s=$states.initial("comp",$root.."/saved",$root.."/raw")
+$s=$op.record_start($s,{mode:"screen",cursor:false,delay:0},false)
+$take=$s.take;$take.session="ours"
+mkdir($take.dir.."/take.vfl");$record.receipt($take)
+$s=complete($s,{rc:0,take:$take})
+check($record.state_view($s).recording,"start publishes active state")
+check($registry.entry($s,"record.stop").enabled,"Stop is enabled")
+check(deep_eq($op.record_event($s,{session:"foreign",state:"failed"}),$s),"foreign terminal event ignored")
+$stopping=$op.request($s,{op:"quit"})
+check($stopping.job=="record-stop" and $stopping.record_close and not $stopping.close_after,"close waits for Stop")
+$ended=$op.record_event($s,{session:"ours",state:"failed",error:"target dimensions changed"})
+check($ended.job=="record-stop" and contains($ended.record_reason,"window changed size"),"terminal event stops and explains")
+$encoding=complete($ended,{rc:0,terminal:{error:"target dimensions changed"}})
+check($encoding.job=="record-video" and contains($encoding.status,"Making the video"),"interrupted take encodes")
+for $code in ["FAILED","CANCELLED"]
+  $failed=complete($encoding,{rc:10,error_code:$code})
+  check($failed.record_phase=="waiting" and is_dir($take.dir),"failed or cancelled take is kept")
+  $encoding=$op.record_video($failed)
+  check($encoding.job=="record-video","retry starts another job")
+end
+$fresh=$states.initial("comp",$root.."/saved",$root.."/raw")
+write_file($root.."/comp-status","recording")
+$open=$op.recover_recording($fresh,true)
+check($open.record_phase=="recording" and $open.take.session=="ours","running leftover offers Stop")
+write_file($root.."/comp-status","idle")
+$open=$op.recover_recording($fresh,true)
+check($open.record_phase=="waiting" and is_dir($take.dir),"finished leftover is offered for recovery")
+$encoding=complete($stopping,{rc:0,terminal:{}})
+$finish=complete($encoding,{rc:0,path:$root.."/final.webm",preview:nil,seconds:2,bytes:42,width:640,height:480})
+check(not is_dir($take.dir) and $finish.close_after,"successful closed recording clears take")
+print("PASS Screenshot recording state, retry, close and recovery")
+'
+  $case=$tmp.."/state-case.mix"
+  write_new($case,$state_case,0o600)
+  $r=run_argv([which("mix"),$case,$tmp,$dir],{timeout:3})
+  if not $r.ok then raise("TEST",$r.stderr) end
+  print($r.stdout)
+finally
+  remove_dir($tmp)
+end

@@ -2103,7 +2103,7 @@ fn drive_popups_inner($s)
     $h = $s.holds[$edge]
     -- A remount can move the open scene before the next panel snapshot.
     if $h.name != $s.open or $s.scenes[$h.name].edge != $edge then
-      $s = hold_command($s, $edge, false, nil)
+      $s = hold_command($s, $edge, false, nil, nil, $s.open != nil)
       $s.holds = delete($s.holds, $edge)
     end
   end
@@ -2151,16 +2151,33 @@ fn drive_popups_inner($s)
   if $p.held != true or $p.hold_owner != $s.me or $p.page != $e.page or not deep_eq($s.holds[$e.edge].anchor, $s.open_anchor) then
     $s = hold_command($s, $e.edge, true, $e.page, $s.open_anchor)
     $s.holds[$e.edge] = {name:$s.open,anchor:$s.open_anchor}
+    $s.open_autofocus = nil
     $p = $s.panels[$e.edge]
   end
   if $p.visible and $p.held then $s.scenes[$s.open].pending = false end
   return $s
 end
 
-fn hold_command($s, $edge, $held, $page, $anchor = nil)
+fn popup_args($s, $event)
+  $args = $event.args ?? {}
+  $requested = $args.autofocus == true
+  $args = delete($args, "autofocus")
+  if not $requested then return $args end
+  $headers = $event.headers ?? {}
+  $from = $headers.from ?? ""
+  if $headers.broker_origin == "local" and starts_with($from, "scene-") then
+    $scene = $s.scenes[slice($from, 6)]
+    if $scene.ready and $scene.pid != nil then $args.autofocus = $from end
+  end
+  return $args
+end
+
+fn hold_command($s, $edge, $held, $page, $anchor = nil, $successor = false)
   $args = {edge:$edge,owner:$s.me,held:$held}
+  if not $held and $successor then $args.successor = true end
   if $page != nil then $args.page = $page end
   if $anchor != nil then $args.anchor = $anchor end
+  if $held and $s.open_autofocus != nil and $s.open_autofocus.name == $s.open then $args.autofocus = $s.open_autofocus.citizen end
   if $s.panel_output != nil then $args.output = $s.panel_output end
   $r = $s.io.rpc($s.host, "shell.panel.hold", $args)
   if type($r) != "map" then fail("SCENES_SNAPSHOT", "missing hold receipt", {}) end
@@ -4182,6 +4199,7 @@ fn request_inner($s, $command, $args)
       if $opening then
         $s.open = $name
         $s.open_anchor = $args.anchor
+        $s.open_autofocus = type($args.autofocus) == "string" ? {name:$name,citizen:$args.autofocus} : nil
         $s.scenes[$name].pending = true
       elif $s.open == $name then
         $s.open = nil

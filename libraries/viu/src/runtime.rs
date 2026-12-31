@@ -47,10 +47,13 @@ pub struct Services {
     pub documents: Option<crate::documents::Documents>,
     pub rasters: Option<crate::raster::Rasters>,
     pub terminals: Option<crate::terminal::sessions::Sessions>,
+    pub videos: Option<crate::video::play::Videos>,
     pub macros: Option<macros::Session>,
     pub chooser: Option<crate::chooser::Service>,
     pub annotations: crate::annotation::Documents,
     pub clipboard: Option<crate::clipboard::Clipboard>,
+    /// The root toplevel's private export, shared with its job evaluators.
+    pub window_handle: Arc<std::sync::Mutex<Option<String>>>,
     pub options: Json,
 }
 
@@ -367,9 +370,11 @@ impl Runtime {
                         if let Some(chooser)=services.chooser.clone(){eval.register("viu_chooser",chooser.binding());}
                         eval.register("viu_settings",crate::native_primitives::settings_values());
                         eval.register("viu_token",crate::native_primitives::token());
+                        eval.register("viu_window_handle",crate::native_primitives::window_handle(services.window_handle.clone()));
                         eval.register("viu_fonts",crate::native_primitives::installed_fonts());
                         if let Some(documents)=services.documents.clone(){eval.register("viu_text_document",documents.binding());}
                         if let Some(terminals)=services.terminals.clone(){eval.register("viu_terminal",terminals.binding());}
+                        if let Some(videos)=services.videos.clone(){eval.register("viu_video",videos.binding());}
                         if let Some(timers)=services.timers.clone(){eval.register("viu_timer",timers.binding());}
                         if let Some(state)=services.ui_state.clone(){eval.register("viu_ui_state",state.binding());eval.register("viu_exit",state.exit_binding());}
                         if let Some(rasters)=services.rasters.clone(){eval.register("viu_raster",rasters.binding());}

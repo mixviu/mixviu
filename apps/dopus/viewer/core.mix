@@ -3,7 +3,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $fmt=require("../../../libraries/viu/mix/format.mix")
 fn initial()
-  return {path:nil,files:[],index:0,image:nil,busy:false,serial:0,actual:false,zoom:1,pan:{x:0,y:0},message:"Open an image or drop a file or folder here."}
+  return {path:nil,files:[],index:0,kind:"image",image:nil,file_bytes:nil,media:nil,busy:false,serial:0,video_token:0,video_autoplay:false,video_pending_at_ms:nil,video_pending_autoplay:false,video_error:nil,sound_note:nil,sound_noticed:nil,video_note:nil,seek_target_ms:nil,last_bus_edge:nil,actual:false,zoom:1,pan:{x:0,y:0},message:"Open an image or video, or drop a file or folder here."}
 end
 -- The status line about the open image, in the units and names Dopus uses.
 fn details($im)
@@ -11,8 +11,49 @@ fn details($im)
   $format=if $im.format=="WebP" then "WebP" else upper($im.format) end
   return to_string($im.original_size[0]).." × "..to_string($im.original_size[1]).." · "..$fmt.bytes($im.file_bytes).." · "..$format..(if $im.text_not_rendered ?? false then " · text not rendered" else "" end)
 end
+fn pad2($n)
+  return if $n<10 then "0"..to_string($n) else to_string($n) end
+end
+fn format_duration($ms)
+  $secs=floor(max(0,$ms)/1000)
+  $hours=floor($secs/3600)
+  $mins=floor(($secs%3600)/60)
+  $rem=$secs%60
+  return if $hours>0 then to_string($hours)..":"..pad2($mins)..":"..pad2($rem) else to_string($mins)..":"..pad2($rem) end
+end
+fn video_details($media,$file_bytes,$sound_note,$video_note)
+  $parts=[]
+  if $media!=nil and $media.width!=nil and $media.height!=nil then
+    push($parts,to_string($media.width).." × "..to_string($media.height))
+  end
+  if $file_bytes!=nil then push($parts,$fmt.bytes($file_bytes)) end
+  if len($parts)>0 then push($parts,"WebM") end
+  if $media!=nil and $media.duration_ms!=nil then push($parts,format_duration($media.duration_ms)) end
+  if type($sound_note)=="string" and $sound_note!="" then push($parts,$sound_note) end
+  if type($video_note)=="string" and $video_note!="" then push($parts,$video_note) end
+  return join($parts," · ")
+end
+$IMAGE_EXTS=["png","jpg","jpeg","webp","gif","svg","avif"]
+-- Video extensions Viewer opens. Adding MP4 later is adding "mp4" here.
+$VIDEO_EXTS=["webm"]
+$HEVC_EXTS=["hevc","h265","265"]
+$REFUSED_VIDEO_EXTS=["mp4","m4v","mkv","mov","avi","flv","wmv","ts","mts","m2ts","ogv","mpg","mpeg","3gp","3g2"]
+fn is_image($path)
+  return contains($IMAGE_EXTS,$fmt.extension($path))
+end
+fn is_video($path)
+  return contains($VIDEO_EXTS,$fmt.extension($path))
+end
+fn is_refused_video($path)
+  $ext=$fmt.extension($path)
+  return not is_video($path) and (contains($HEVC_EXTS,$ext) or contains($REFUSED_VIDEO_EXTS,$ext))
+end
 fn supported($path)
-  return contains(["png","jpg","jpeg","webp","gif","svg","avif"],$fmt.extension($path))
+  return is_image($path) or is_video($path)
+end
+-- Shell-quoted path for ffmpeg; a leading dash would be read as a flag.
+fn ffmpeg_path($path)
+  return shell_quote(if starts_with($path,"-") then "./"..$path else $path end)
 end
 -- Where a conversion lands: the first of stem.png, stem-converted.png,
 -- stem-converted-2.png … that $exists(path) says is free (never overwrite).
@@ -26,16 +67,45 @@ fn png_target($path,$exists)
   end
   return $out
 end
+-- Where a video conversion lands: IN.av1.webm (matching media-play hint.rs),
+-- falling back to stem-converted.av1.webm if taken (never overwrite).
+fn webm_target($path,$exists)
+  $out=$path..".av1.webm"
+  if not $exists($out) then return $out end
+  $stem=re_replace($path,"\\.[^./]*$","")
+  $n=1
+  while $n<100
+    $candidate=$stem.."-converted"..(if $n==1 then "" else "-"..to_string($n) end)..".av1.webm"
+    if not $exists($candidate) then return $candidate end
+    $n=$n+1
+  end
+  return $out
+end
+fn video_convert_command($path,$exists)
+  $out=webm_target($path,$exists)
+  return "ffmpeg -i "..ffmpeg_path($path).." -c:v libaom-av1 -c:a libopus "..ffmpeg_path($out).." && viewer "..shell_quote($out)
+end
 -- A helpful refusal for a file the viewer cannot decode: what, why, and the
 -- exact command (real file names, external tool named) that makes it viewable.
 -- nil for a format the viewer handles, so its own decode error stands.
 fn refusal($path,$exists)
   if supported($path) then return nil end
   $ext=$fmt.extension($path)
-  $formats="the viewer opens PNG, JPEG, WebP, GIF, SVG and AVIF"
+  $formats="the viewer opens PNG, JPEG, WebP, GIF, SVG, AVIF and WebM"
   if $ext=="" then
     $command="file "..shell_quote($path)
     return {message:"This file has no extension, and "..$formats..". Check what it is with `"..$command.."` (file(1), not part of MixViu), then rename or convert it.",hint:{command:$command,reason:"no file extension; "..$formats}}
+  end
+  if contains($HEVC_EXTS,$ext) then
+    $reason="HEVC (H.265) is patent-encumbered and av does not decode it"
+    $command=video_convert_command($path,$exists)
+    return {message:$reason..". Convert it with `"..$command.."` (ffmpeg, not part of MixViu).",hint:{command:$command,reason:$reason}}
+  end
+  if contains($REFUSED_VIDEO_EXTS,$ext) then
+    $what=upper($ext)
+    $reason=if $ext=="mp4" then "MP4 support is not built in; "..$formats else "unsupported video container; "..$formats end
+    $command=video_convert_command($path,$exists)
+    return {message:$what.." is not supported here: "..$reason..". Convert it with `"..$command.."` (ffmpeg, not part of MixViu).",hint:{command:$command,reason:$reason}}
   end
   $out=png_target($path,$exists)
   if contains(["heic","heif","hif"],$ext) then
@@ -46,15 +116,122 @@ fn refusal($path,$exists)
   $command=$tool.." "..shell_quote($path).." "..shell_quote($out)
   return {message:$what.." is not supported here: "..$reason..". Convert it with `"..$command.."` ("..$pkg..", not part of MixViu), then open "..basename($out)..".",hint:{command:$command,reason:$reason}}
 end
+fn is_whole($n)
+  return type($n)=="number" and $n==floor($n)
+end
+fn reject_unknown($p,$allowed,$action)
+  if type($p)!="map" then raise("INVALID_ARGUMENT",$action.." requires an object with options: "..(if len($allowed)==0 then "(none)" else join($allowed,", ") end)) end
+  for $k in keys($p)
+    if not contains($allowed,$k) then
+      raise("INVALID_ARGUMENT","Unknown option '"..$k.."' for "..$action.."; allowed options: "..(if len($allowed)==0 then "(none)" else join($allowed,", ") end))
+    end
+  end
+end
+fn require_no_options($p,$action)
+  if $p==nil then return end
+  if type($p)!="map" or len(keys($p))>0 then raise("INVALID_ARGUMENT",$action.." takes no options") end
+end
+fn parse_open($p)
+  reject_unknown($p,["path","autoplay","at_ms"],"open")
+  if type($p.path)!="string" or not starts_with($p.path,"/") then raise("INVALID_ARGUMENT","open requires path (absolute local path); allowed options: path, autoplay, at_ms") end
+  if $p.autoplay!=nil and type($p.autoplay)!="bool" then raise("INVALID_ARGUMENT","open autoplay must be boolean; allowed options: path, autoplay, at_ms") end
+  if $p.at_ms!=nil and (not is_whole($p.at_ms) or $p.at_ms<0) then raise("INVALID_ARGUMENT","open at_ms must be a nonnegative whole number; allowed options: path, autoplay, at_ms") end
+  return {path:$p.path,autoplay:$p.autoplay ?? true,at_ms:$p.at_ms ?? nil}
+end
+fn parse_seek($p)
+  reject_unknown($p,["ms","by_ms","chapter","mode"],"seek")
+  $targets=0
+  if $p.ms!=nil then $targets=$targets+1 end
+  if $p.by_ms!=nil then $targets=$targets+1 end
+  if $p.chapter!=nil then $targets=$targets+1 end
+  if $targets!=1 then
+    raise("INVALID_ARGUMENT","seek requires exactly one of ms, by_ms, chapter (optional mode: auto, exact, keyframe)")
+  end
+  $mode=$p.mode ?? "auto"
+  if not contains(["auto","exact","keyframe"],$mode) then
+    raise("INVALID_ARGUMENT","seek mode must be auto, exact, or keyframe")
+  end
+  if $p.ms!=nil then
+    if not is_whole($p.ms) or $p.ms<0 then raise("INVALID_ARGUMENT","seek ms must be a nonnegative whole number; options: ms, by_ms, chapter, mode") end
+    return {kind:"ms",ms:$p.ms,mode:$mode}
+  elif $p.by_ms!=nil then
+    if not is_whole($p.by_ms) then raise("INVALID_ARGUMENT","seek by_ms must be a whole number; options: ms, by_ms, chapter, mode") end
+    return {kind:"by_ms",by_ms:$p.by_ms,mode:$mode}
+  else
+    $ch=$p.chapter
+    if $ch=="prev" or $ch=="next" or (is_whole($ch) and $ch>=0) then
+      return {kind:"chapter",chapter:$ch,mode:$mode}
+    end
+    raise("INVALID_ARGUMENT","seek chapter must be 'prev', 'next', or a nonnegative whole number; options: ms, by_ms, chapter, mode")
+  end
+end
+fn resolve_seek_ms($spec,$media,$heading=nil)
+  $pos=$heading ?? $media?.position_ms ?? 0
+  $dur=$media?.duration_ms
+  $ms=0
+  if $spec.kind=="ms" then
+    $ms=$spec.ms
+  elif $spec.kind=="by_ms" then
+    $ms=max(0,$pos+$spec.by_ms)
+    if $dur!=nil then $ms=min($dur,$ms) end
+  else
+    $chapters=$media?.chapters ?? []
+    if len($chapters)==0 then raise("INVALID_ARGUMENT","This video has no chapters") end
+    $starts=map($chapters,fn($c)=$c.ms ?? $c.start_ms ?? (if $c.t!=nil then round($c.t*1000) else 0 end))
+    $ch=$spec.chapter
+    if type($ch)=="number" then
+      if $ch>=len($starts) then raise("INVALID_ARGUMENT","chapter index out of range; valid indices are 0.."..to_string(len($starts)-1)) end
+      $ms=$starts[$ch]
+    elif $ch=="next" then
+      $found=nil
+      for $t in $starts
+        if $t>$pos then $found=$t;break end
+      end
+      $ms=$found ?? $starts[-1]
+    else
+      $found=nil
+      for $t in $starts
+        if $t<$pos then $found=$t end
+      end
+      $ms=$found ?? $starts[0]
+    end
+  end
+  return {ms:floor(max(0,$ms)),mode:$spec.mode}
+end
+fn parse_step($p)
+  reject_unknown($p,["frames"],"step")
+  if not is_whole($p.frames) or $p.frames==0 then raise("INVALID_ARGUMENT","step requires frames (non-zero whole number, e.g. 1 or -1)") end
+  return $p.frames
+end
+fn parse_volume($p)
+  reject_unknown($p,["level"],"volume")
+  if type($p.level)!="number" or $p.level<0 or $p.level>1 then raise("INVALID_ARGUMENT","volume requires level (number from 0 to 1)") end
+  return $p.level
+end
+fn parse_mute($p)
+  reject_unknown($p,["on"],"mute")
+  if type($p.on)!="bool" then raise("INVALID_ARGUMENT","mute requires on (true or false)") end
+  return $p.on
+end
+fn action_names($kind="image")
+  return join(map(actions($kind),fn($a)=$a.id),", ")
+end
 fn view($s,$id,$p)
+  if ($s.kind ?? "image")=="video" then
+    raise("INVALID_ARGUMENT","Action '"..to_string($id).."' does not apply to a video; available actions: "..action_names("video"))
+  end
   if $id=="fit" or $id=="actual" then
+    require_no_options($p,$id)
     $s.actual=$id=="actual";$s.zoom=1;$s.pan={x:0,y:0}
   elif $id=="zoom" then
+    reject_unknown($p,["factor"],"zoom")
     if type($p.factor)!="number" or $p.factor<=0 or $p.factor>100 then raise("INVALID_ARGUMENT","zoom requires factor > 0 and <= 100") end
     $s.zoom=clamp($s.zoom*$p.factor,0.1,8);$s.pan={x:0,y:0}
   elif $id=="pan" then
+    reject_unknown($p,["x","y"],"pan")
+    if type($p.x)!="number" or type($p.y)!="number" then raise("INVALID_ARGUMENT","pan requires numeric x and y") end
     $s.pan.x=clamp($s.pan.x+$p.x,-1000000,1000000);$s.pan.y=clamp($s.pan.y+$p.y,-1000000,1000000)
-  else raise("INVALID_ARGUMENT","Unknown view action") end
+  else raise("INVALID_ARGUMENT","Unknown action '"..to_string($id).."'; available actions: "..action_names($s.kind ?? "image")) end
   return $s
 end
 fn destination($s,$id)
@@ -62,19 +239,108 @@ fn destination($s,$id)
   $i=if $id=="first" then 0 elif $id=="last" then len($s.files)-1 elif $id=="next" then min($s.index+1,len($s.files)-1) else max(0,$s.index-1) end
   return $s.files[$i]
 end
-fn actions()
+-- Key tables as data. No F-key and no arrow with a modifier.
+$COMMON_KEYS=[
+  {key:"Enter",id:"fullscreen",params:{}},
+  {key:"Escape",id:"fullscreen",params:{},only_fullscreen:true},
+  {key:"ArrowLeft",id:"prev",params:{}},
+  {key:"ArrowRight",id:"next",params:{}},
+  {key:"Home",id:"first",params:{}},
+  {key:"End",id:"last",params:{}}
+]
+$IMAGE_KEYS=[
+  {key:"F",id:"fit",params:{}},
+  {key:"1",id:"actual",params:{}},
+  {key:"Plus",id:"zoom",params:{factor:1.25},allow_shift:true},
+  {key:"Equals",id:"zoom",params:{factor:1.25},allow_shift:true},
+  {key:"Minus",id:"zoom",params:{factor:0.8}}
+]
+$VIDEO_KEYS=[
+  {key:"Space",id:"toggle",params:{}},
+  {key:"K",id:"toggle",params:{}},
+  {key:"J",id:"seek",params:{by_ms:-10000}},
+  {key:"L",id:"seek",params:{by_ms:10000}},
+  {key:"Comma",id:"step",params:{frames:-1},paused_only:true},
+  {key:"Period",id:"step",params:{frames:1},paused_only:true},
+  {key:"PageUp",id:"seek",params:{chapter:"prev"}},
+  {key:"PageDown",id:"seek",params:{chapter:"next"}},
+  {key:"0",id:"seek",params:{ms:0}},
+  {key:"M",id:"mute",params:{toggle:true}},
+  {key:"ArrowUp",id:"volume",params:{by:0.05}},
+  {key:"ArrowDown",id:"volume",params:{by:-0.05}}
+]
+fn key_table($kind="image")
+  return concat($COMMON_KEYS,if $kind=="video" then $VIDEO_KEYS else $IMAGE_KEYS end)
+end
+fn resolve_key($kind,$event,$fullscreen=false,$phase=nil)
+  if type($event)!="map" then return nil end
+  $k=$event.key ?? ""
+  $ctrl=$event.ctrl ?? false
+  $alt=$event.alt ?? false
+  $shift=$event.shift ?? false
+  $typing=$event.typing ?? false
+  if $k=="Enter" then
+    return if not ($ctrl or $alt or $shift) then {id:"fullscreen",params:{}} else nil end
+  end
+  if $k=="Escape" then
+    return if $fullscreen and not ($ctrl or $alt or $shift) then {id:"fullscreen",params:{}} else nil end
+  end
+  if $typing or $ctrl or $alt then return nil end
+  for $entry in key_table($kind)
+    if $entry.key!=$k then continue end
+    if $shift and not ($entry.allow_shift ?? false) then return nil end
+    if ($entry.only_fullscreen ?? false) and not $fullscreen then return nil end
+    if ($entry.paused_only ?? false) and $phase=="playing" then return nil end
+    return {id:$entry.id,params:$entry.params}
+  end
+  return nil
+end
+fn actions($kind="image")
+  if $kind=="video" then
+    return [
+      {id:"open",label:"Open file or folder",enabled:true},
+      {id:"prev",label:"Previous",shortcut:"ArrowLeft",enabled:true},
+      {id:"next",label:"Next",shortcut:"ArrowRight",enabled:true},
+      {id:"first",label:"First",shortcut:"Home",enabled:true},
+      {id:"last",label:"Last",shortcut:"End",enabled:true},
+      {id:"play",label:"Play",enabled:true},
+      {id:"pause",label:"Pause",enabled:true},
+      {id:"toggle",label:"Play or Pause",shortcut:"Space",enabled:true},
+      {id:"seek",label:"Seek",enabled:true},
+      {id:"step",label:"Step frame",enabled:true},
+      {id:"volume",label:"Volume",enabled:true},
+      {id:"mute",label:"Mute",shortcut:"M",enabled:true},
+      {id:"fullscreen",label:"Fullscreen",shortcut:"Enter",enabled:true},
+      {id:"state",label:"State",enabled:true}
+    ]
+  end
   return [{id:"open",label:"Open file or folder",enabled:true},{id:"prev",label:"Previous",shortcut:"ArrowLeft",enabled:true},{id:"next",label:"Next",shortcut:"ArrowRight",enabled:true},{id:"first",label:"First",shortcut:"Home",enabled:true},{id:"last",label:"Last",shortcut:"End",enabled:true},{id:"fit",label:"Fit",shortcut:"F",enabled:true},{id:"actual",label:"1:1",shortcut:"1",enabled:true},{id:"zoom",label:"Zoom",enabled:true},{id:"fullscreen",label:"Fullscreen",shortcut:"Enter",enabled:true},{id:"state",label:"State",enabled:true}]
+end
+fn toolbar($kind="image",$playing=false)
+  if $kind=="video" then
+    return [
+      {id:"prev",label:"Previous",shortcut:"ArrowLeft",enabled:true},
+      {id:"next",label:"Next",shortcut:"ArrowRight",enabled:true},
+      {id:"toggle",label:if $playing then "Pause" else "Play" end,icon:if $playing then "pause" else "play" end,shortcut:"Space",enabled:true},
+      {id:"fullscreen",label:"Fullscreen",shortcut:"Enter",enabled:true}
+    ]
+  end
+  return filter(actions("image"),fn($a)=contains(["prev","next","fit","actual","fullscreen"],$a.id))
 end
 
 fn paths($r)
-  if type($r)!="map" or ($r.path==nil and $r.paths==nil) or ($r.path!=nil and $r.paths!=nil) then raise("INVALID_ARGUMENT","Supply path or paths") end
+  if type($r)!="map" then raise("INVALID_ARGUMENT","Supply path or paths (allowed options: path, paths, index, fullscreen, autoplay, at_ms)") end
+  reject_unknown($r,["path","paths","index","fullscreen","autoplay","at_ms"],"files.view")
+  if ($r.path==nil and $r.paths==nil) or ($r.path!=nil and $r.paths!=nil) then raise("INVALID_ARGUMENT","Supply path or paths (allowed options: path, paths, index, fullscreen, autoplay, at_ms)") end
   if $r.fullscreen!=nil and type($r.fullscreen)!="bool" then raise("INVALID_ARGUMENT","fullscreen must be boolean") end
+  if $r.autoplay!=nil and type($r.autoplay)!="bool" then raise("INVALID_ARGUMENT","autoplay must be boolean") end
+  if $r.at_ms!=nil and (not is_whole($r.at_ms) or $r.at_ms<0) then raise("INVALID_ARGUMENT","at_ms must be a nonnegative whole number") end
   if $r.paths==nil then
     if type($r.path)!="string" or not starts_with($r.path,"/") then raise("INVALID_ARGUMENT","path must be absolute") end
     return nil
   end
   if type($r.paths)!="list" or len($r.paths)==0 or len($r.paths)>4096 or any($r.paths,fn($p)=type($p)!="string" or not starts_with($p,"/")) then raise("INVALID_ARGUMENT","paths requires 1..4096 absolute paths") end
   $index=$r.index ?? 0
-  if type($index)!="number" or $index!=floor($index) or $index<0 or $index>=len($r.paths) then raise("INVALID_ARGUMENT","index is outside paths") end
+  if not is_whole($index) or $index<0 or $index>=len($r.paths) then raise("INVALID_ARGUMENT","index is outside paths") end
   return $r.paths
 end

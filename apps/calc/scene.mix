@@ -20,7 +20,7 @@ citizen: calc
     "align": "center",
     "color": "design.text_dim",
     "fill": true,
-    "size": "design.text_caption",
+    "size": "= $model.hint_size",
     "text": "= $model.hint",
     "widget": "text"
   },
@@ -296,7 +296,7 @@ citizen: calc
     "align": "center",
     "color": "= $model.keys[\"0\"].ink",
     "fill": true,
-    "size": "design.text_display",
+    "size": "= $model.key_size",
     "text": "0",
     "widget": "text"
   },
@@ -304,7 +304,7 @@ citizen: calc
     "align": "center",
     "color": "= $model.keys[\"1\"].ink",
     "fill": true,
-    "size": "design.text_display",
+    "size": "= $model.key_size",
     "text": "1",
     "widget": "text"
   },
@@ -312,7 +312,7 @@ citizen: calc
     "align": "center",
     "color": "= $model.keys[\"2\"].ink",
     "fill": true,
-    "size": "design.text_display",
+    "size": "= $model.key_size",
     "text": "2",
     "widget": "text"
   },
@@ -320,7 +320,7 @@ citizen: calc
     "align": "center",
     "color": "= $model.keys[\"3\"].ink",
     "fill": true,
-    "size": "design.text_display",
+    "size": "= $model.key_size",
     "text": "3",
     "widget": "text"
   },
@@ -328,7 +328,7 @@ citizen: calc
     "align": "center",
     "color": "= $model.keys[\"4\"].ink",
     "fill": true,
-    "size": "design.text_display",
+    "size": "= $model.key_size",
     "text": "4",
     "widget": "text"
   },
@@ -336,7 +336,7 @@ citizen: calc
     "align": "center",
     "color": "= $model.keys[\"5\"].ink",
     "fill": true,
-    "size": "design.text_display",
+    "size": "= $model.key_size",
     "text": "5",
     "widget": "text"
   },
@@ -344,7 +344,7 @@ citizen: calc
     "align": "center",
     "color": "= $model.keys[\"6\"].ink",
     "fill": true,
-    "size": "design.text_display",
+    "size": "= $model.key_size",
     "text": "6",
     "widget": "text"
   },
@@ -352,7 +352,7 @@ citizen: calc
     "align": "center",
     "color": "= $model.keys[\"7\"].ink",
     "fill": true,
-    "size": "design.text_display",
+    "size": "= $model.key_size",
     "text": "7",
     "widget": "text"
   },
@@ -360,7 +360,7 @@ citizen: calc
     "align": "center",
     "color": "= $model.keys[\"8\"].ink",
     "fill": true,
-    "size": "design.text_display",
+    "size": "= $model.key_size",
     "text": "8",
     "widget": "text"
   },
@@ -368,7 +368,7 @@ citizen: calc
     "align": "center",
     "color": "= $model.keys[\"9\"].ink",
     "fill": true,
-    "size": "design.text_display",
+    "size": "= $model.key_size",
     "text": "9",
     "widget": "text"
   },
@@ -376,7 +376,7 @@ citizen: calc
     "align": "center",
     "color": "= $model.keys[\"add\"].ink",
     "fill": true,
-    "size": "design.text_display",
+    "size": "= $model.key_size",
     "text": "+",
     "widget": "text"
   },
@@ -384,7 +384,7 @@ citizen: calc
     "align": "center",
     "color": "= $model.keys[\"clear\"].ink",
     "fill": true,
-    "size": "design.text_display",
+    "size": "= $model.key_size",
     "text": "= $model.clear_label",
     "widget": "text"
   },
@@ -392,7 +392,7 @@ citizen: calc
     "align": "center",
     "color": "= $model.keys[\"decimal\"].ink",
     "fill": true,
-    "size": "design.text_display",
+    "size": "= $model.key_size",
     "text": ".",
     "widget": "text"
   },
@@ -400,7 +400,7 @@ citizen: calc
     "align": "center",
     "color": "= $model.keys[\"divide\"].ink",
     "fill": true,
-    "size": "design.text_display",
+    "size": "= $model.key_size",
     "text": "÷",
     "widget": "text"
   },
@@ -408,7 +408,7 @@ citizen: calc
     "align": "center",
     "color": "= $model.keys[\"equals\"].ink",
     "fill": true,
-    "size": "design.text_display",
+    "size": "= $model.key_size",
     "text": "=",
     "widget": "text"
   },
@@ -416,7 +416,7 @@ citizen: calc
     "align": "center",
     "color": "= $model.keys[\"multiply\"].ink",
     "fill": true,
-    "size": "design.text_display",
+    "size": "= $model.key_size",
     "text": "×",
     "widget": "text"
   },
@@ -424,7 +424,7 @@ citizen: calc
     "align": "center",
     "color": "= $model.keys[\"percent\"].ink",
     "fill": true,
-    "size": "design.text_display",
+    "size": "= $model.key_size",
     "text": "%",
     "widget": "text"
   },
@@ -432,7 +432,7 @@ citizen: calc
     "align": "center",
     "color": "= $model.keys[\"sign\"].ink",
     "fill": true,
-    "size": "design.text_display",
+    "size": "= $model.key_size",
     "text": "±",
     "widget": "text"
   },
@@ -440,7 +440,7 @@ citizen: calc
     "align": "center",
     "color": "= $model.keys[\"subtract\"].ink",
     "fill": true,
-    "size": "design.text_display",
+    "size": "= $model.key_size",
     "text": "−",
     "widget": "text"
   },
@@ -448,7 +448,7 @@ citizen: calc
     "align": "right",
     "color": "design.text_dim",
     "fill": true,
-    "size": "design.text_small",
+    "size": "= $model.pending_size",
     "text": "= $model.pending",
     "widget": "text"
   },

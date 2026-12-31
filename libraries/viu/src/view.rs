@@ -180,6 +180,11 @@ impl SceneView {
             frame.set_terminals(terminals);
         }
     }
+    /// Only the content gets the players. The frame draws first with widgets
+    /// of its own, and a pass that doesn't draw a player ends it.
+    pub fn set_videos(&mut self, videos: crate::video::play::Videos) {
+        self.widgets.set_videos(videos);
+    }
     pub fn raster_states(&self) -> Value {
         self.widgets.raster_states()
     }
@@ -663,6 +668,38 @@ impl SceneView {
         }
         geometry.complete(&self.tree, &self.lists);
         Some((self.tree.name.clone(), self.revision, geometry))
+    }
+
+    /// Resolve the bar on demand, independent of what popup was last painted.
+    pub fn menu_list(&self, ctx: &egui::Context) -> Value {
+        let tree = &self.frame.as_deref().unwrap_or(self).tree;
+        let mut menus = tree.nodes.values().filter_map(|node| {
+            let def = node.ports.get("definition")?;
+            (def["kind"] == "menubar" && node.ports.get("hidden") != Some(&Value::Bool(true)))
+                .then_some(def)
+        });
+        // Gold frames have an authored menu node. In other scenes a single
+        // visible menubar can be read without guessing among multiple bars.
+        let definition = if self.frame.is_some() {
+            tree.nodes
+                .get("gold-menu")
+                .and_then(|node| node.ports.get("definition"))
+        } else {
+            menus.next().filter(|_| menus.next().is_none())
+        };
+        definition
+            .and_then(|def| {
+                let widget = Widget::decode(def).ok()?;
+                let items = widget.value(&tree.model);
+                let model = crate::rich::menu_model(ctx, items);
+                let mut result = toolkit::drive::menu_list(&model);
+                // The native Menu has no enabled field on its title.
+                for (index, item) in items.as_array()?.iter().enumerate() {
+                    result["menus"][index]["enabled"] = item["enabled"].clone();
+                }
+                Some(result)
+            })
+            .unwrap_or_else(|| toolkit::drive::menu_list(&[]))
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui) -> Vec<Event> {
@@ -1611,6 +1648,12 @@ impl SceneView {
                                     if let Some(command)=node.ports.get("on_intent").and_then(Value::as_str) {
                                         events.push(Event::from_control_intent(command,&self.tree.name,&widget,&self.tree.model,&intent));
                                     }
+                                }
+                                if widget.kind == "video"
+                                    && let Some(command) = node.ports.get("on_intent").and_then(Value::as_str)
+                                {
+                                    let context = widget.properties["context"].as_str().map(str::to_owned);
+                                    self.widgets.videos().register_route(&widget.id, command, &self.tree.name, context);
                                 }
                                 if let Some(c)=&mut capture {
                                     c.control(ui,&widget,&self.tree.model,&mut self.widgets);
@@ -3164,6 +3207,17 @@ impl SceneView {
             if nodes
                 .get(child)
                 .is_some_and(|n| n.ports.get("hidden") == Some(&Value::Bool(true)))
+            {
+                continue;
+            }
+            // A missing slot normally falls back to the authored dock size.
+            // A bare window must also drop that fallback, including child windows.
+            if nodes.get(child).is_some_and(|node| {
+                matches!(
+                    node.ports.get("window_slot").and_then(Value::as_str),
+                    Some("window.header" | "window.header.content")
+                )
+            }) && toolkit::titlebar::hidden(ui.ctx())
             {
                 continue;
             }

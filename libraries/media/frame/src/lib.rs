@@ -1,5 +1,5 @@
 //! Packed straight-alpha BGRA operations and centred BT.709 limited-range 420.
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Bgra {
@@ -33,6 +33,19 @@ fn size(w: usize, h: usize) -> Result<usize, InvalidFrame> {
     w.checked_mul(h)
         .and_then(|n| n.checked_mul(4))
         .ok_or(InvalidFrame)
+}
+
+/// The first and last source index of one output value's taps, which are in
+/// source order and never empty.
+fn span(taps: &[(usize, f32)]) -> (usize, usize) {
+    (taps[0].0, taps[taps.len() - 1].0)
+}
+
+fn zeroed<T: Clone + Default>(n: usize) -> Result<Vec<T>, InvalidFrame> {
+    let mut zeros = Vec::new();
+    zeros.try_reserve_exact(n).map_err(|_| InvalidFrame)?;
+    zeros.resize(n, T::default());
+    Ok(zeros)
 }
 
 impl Bgra {
@@ -83,6 +96,16 @@ impl Bgra {
     /// Straight alpha is filtered independently; composite before scaling when
     /// transparent colour fringes are unwanted. Quantisation occurs only once.
     pub fn resample(&self, width: usize, height: usize) -> Result<Self, InvalidFrame> {
+        self.resample_on(width, height, 1)
+    }
+    /// [`Self::resample`] with its rows shared among up to `threads` threads
+    /// (0 counts as 1). The pixels are the same for every number of threads.
+    pub fn resample_on(
+        &self,
+        width: usize,
+        height: usize,
+        threads: usize,
+    ) -> Result<Self, InvalidFrame> {
         size(width, height)?;
         if (width, height) == (self.width, self.height) {
             return Ok(self.clone());
@@ -123,46 +146,92 @@ impl Bgra {
         }
         let wx = weights(self.width, width);
         let wy = weights(self.height, height);
-        let n = width
-            .checked_mul(self.height)
-            .and_then(|n| n.checked_mul(4))
-            .ok_or(InvalidFrame)?;
-        let mut horizontal = Vec::new();
-        horizontal.try_reserve_exact(n).map_err(|_| InvalidFrame)?;
-        horizontal.resize(n, 0.0f32);
-        for y in 0..self.height {
-            for (x, taps) in wx.iter().enumerate() {
-                let out = &mut horizontal[(y * width + x) * 4..(y * width + x + 1) * 4];
-                for &(sx, w) in taps {
-                    for (d, s) in out
-                        .iter_mut()
-                        .zip(&self.pixels[(y * self.width + sx) * 4..(y * self.width + sx + 1) * 4])
-                    {
-                        *d += f32::from(*s) * w;
-                    }
-                }
+        let mut pixels = zeroed(size(width, height)?)?;
+        // The most source rows that one output row needs. All threads together
+        // keep no more of them than the source has, as a memory estimate counts.
+        let kept = wy
+            .iter()
+            .map(|taps| span(taps).1 - span(taps).0 + 1)
+            .max()
+            .unwrap_or(1);
+        let threads = threads.min(height).min(self.height / (kept + 1)).max(1);
+        self.resample_bands(&wx, &wy, kept, threads, &mut pixels)?;
+        Self::new(width, height, pixels)
+    }
+    fn resample_bands(
+        &self,
+        wx: &[Vec<(usize, f32)>],
+        wy: &[Vec<(usize, f32)>],
+        kept: usize,
+        threads: usize,
+        out: &mut [u8],
+    ) -> Result<(), InvalidFrame> {
+        let rows = wy.len().div_ceil(threads);
+        let bands = Mutex::new(wy.chunks(rows).zip(out.chunks_mut(rows * wx.len() * 4)));
+        let work = || -> Result<(), InvalidFrame> {
+            loop {
+                let band = bands.lock().unwrap_or_else(PoisonError::into_inner).next();
+                let Some((wy, out)) = band else {
+                    return Ok(());
+                };
+                self.resample_band(wx, wy, kept, out)?;
             }
-        }
-        let mut out = Self::solid(width, height, [0; 4])?;
-        let mut row = vec![0.0f32; width * 4];
-        for (y, taps) in wy.iter().enumerate() {
+        };
+        std::thread::scope(|scope| {
+            // A thread that can't start leaves its band to the others.
+            let others: Vec<_> = (1..threads)
+                .map_while(|_| std::thread::Builder::new().spawn_scoped(scope, work).ok())
+                .collect();
+            others.into_iter().fold(work(), |result, other| {
+                let other = other
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+                result.and(other)
+            })
+        })
+    }
+    /// The output rows whose vertical taps are `wy`. Only the filtered source
+    /// rows that one output row needs, at most `kept`, stay in a ring.
+    fn resample_band(
+        &self,
+        wx: &[Vec<(usize, f32)>],
+        wy: &[Vec<(usize, f32)>],
+        kept: usize,
+        out: &mut [u8],
+    ) -> Result<(), InvalidFrame> {
+        let stride = wx.len() * 4;
+        let mut ring: Vec<f32> = zeroed(kept.checked_mul(stride).ok_or(InvalidFrame)?)?;
+        let mut row: Vec<f32> = zeroed(stride)?;
+        let mut next = 0;
+        for (taps, out) in wy.iter().zip(out.chunks_exact_mut(stride)) {
+            let (first, last) = span(taps);
+            next = next.max(first);
+            while next <= last {
+                let source = &self.pixels[next * self.width * 4..(next + 1) * self.width * 4];
+                let slot = next % kept * stride;
+                for (taps, out) in wx.iter().zip(ring[slot..slot + stride].chunks_exact_mut(4)) {
+                    let mut sum = [0.0f32; 4];
+                    for &(x, w) in taps {
+                        for (d, s) in sum.iter_mut().zip(&source[x * 4..x * 4 + 4]) {
+                            *d += f32::from(*s) * w;
+                        }
+                    }
+                    out.copy_from_slice(&sum);
+                }
+                next += 1;
+            }
             row.fill(0.0);
-            for &(sy, w) in taps {
-                for (d, s) in row
-                    .iter_mut()
-                    .zip(&horizontal[sy * width * 4..(sy + 1) * width * 4])
-                {
+            for &(y, w) in taps {
+                let slot = y % kept * stride;
+                for (d, s) in row.iter_mut().zip(&ring[slot..slot + stride]) {
                     *d += s * w;
                 }
             }
-            for (d, s) in out.pixels[y * width * 4..(y + 1) * width * 4]
-                .iter_mut()
-                .zip(&row)
-            {
+            for (d, s) in out.iter_mut().zip(&row) {
                 *d = s.round().clamp(0.0, 255.0) as u8;
             }
         }
-        Ok(out)
+        Ok(())
     }
     pub fn pad(
         &self,
@@ -321,6 +390,84 @@ mod tests {
         .unwrap();
         assert!((i16::from(board.pixels()[0]) - 128).abs() <= 1);
         assert!(flat.resample(0, 2).is_err());
+    }
+    /// Both passes over the whole picture, one after the other, with the taps
+    /// worked out for each value: slow, and with nothing shared or kept back.
+    fn resample_plainly(source: &Bgra, width: usize, height: usize) -> Bgra {
+        fn taps(src: usize, dst: usize, i: usize) -> Vec<(usize, f32)> {
+            let scale = src as f64 / dst as f64;
+            let stretch = scale.max(1.0);
+            let centre = (i as f64 + 0.5) * scale - 0.5;
+            let lo = (centre - 2.0 * stretch).ceil() as isize;
+            let hi = (centre + 2.0 * stretch).floor() as isize;
+            let weight = |j: isize| {
+                let x = ((j as f64 - centre) / stretch).abs();
+                (if x < 1.0 {
+                    (1.5 * x - 2.5) * x * x + 1.0
+                } else if x < 2.0 {
+                    ((-0.5 * x + 2.5) * x - 4.0) * x + 2.0
+                } else {
+                    0.0
+                }) as f32
+            };
+            let sum: f32 = (lo..=hi).map(weight).sum();
+            (lo..=hi)
+                .map(|j| (j.clamp(0, src as isize - 1) as usize, weight(j) / sum))
+                .collect()
+        }
+        let mut wide = Vec::new();
+        for y in 0..source.height {
+            for x in 0..width {
+                for c in 0..4 {
+                    wide.push(taps(source.width, width, x).iter().fold(0.0, |sum, t| {
+                        sum + f32::from(source.pixels[(y * source.width + t.0) * 4 + c]) * t.1
+                    }));
+                }
+            }
+        }
+        let mut pixels = Vec::new();
+        for y in 0..height {
+            for i in 0..width * 4 {
+                let sum: f32 = taps(source.height, height, y)
+                    .iter()
+                    .fold(0.0, |sum, t| sum + wide[t.0 * width * 4 + i] * t.1);
+                pixels.push(sum.round().clamp(0.0, 255.0) as u8);
+            }
+        }
+        Bgra::new(width, height, pixels).unwrap()
+    }
+    #[test]
+    fn resample_gives_the_same_pixels_on_any_number_of_threads() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let noise = (0..61 * 47 * 4)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                seed as u8
+            })
+            .collect();
+        let source = Bgra::new(61, 47, noise).unwrap();
+        for (w, h) in [
+            (30, 23),
+            (31, 24),
+            (122, 94),
+            (61, 5),
+            (7, 47),
+            (90, 11),
+            (3, 2),
+            (1, 1),
+        ] {
+            let plain = resample_plainly(&source, w, h);
+            assert_eq!(source.resample(w, h).unwrap(), plain, "{w}x{h}");
+            for threads in [0, 1, 2, 3, 5, 200] {
+                assert_eq!(
+                    source.resample_on(w, h, threads).unwrap(),
+                    plain,
+                    "{w}x{h} on {threads}"
+                );
+            }
+        }
     }
     #[test]
     fn primaries_and_odd_edges() {

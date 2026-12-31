@@ -9,6 +9,7 @@ use crate::panels::PanelCommand;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SceneCommand {
     Stats,
+    WindowMenu,
     Load,
     Validate,
     Patch,
@@ -19,6 +20,8 @@ pub enum SceneCommand {
     Watch,
     /// Measured from the renderer, not the store.
     Layout,
+    /// Consume a physical edge event and request a compositor launch token.
+    LaunchToken,
     List,
     /// Map / unmap the dialog seat (Scene Editor plan §4.3 Q2).
     DialogShow,
@@ -78,6 +81,8 @@ impl SceneCommand {
                 &name,
                 if kind == Self::Stats {
                     &["output", "viewport"]
+                } else if kind == Self::WindowMenu {
+                    &["op", "path", "serial"]
                 } else {
                     &[]
                 },
@@ -98,6 +103,7 @@ impl SceneCommand {
         let kind = under(command, "shell").or_else(|| under(command, service))?;
         Some(match kind {
             "ui.stats" => Self::Stats,
+            "ui.menu" => Self::WindowMenu,
             "scene.load" => Self::Load,
             "scene.validate" => Self::Validate,
             "scene.patch" => Self::Patch,
@@ -107,6 +113,7 @@ impl SceneCommand {
             "scene.unload" => Self::Unload,
             "scene.watch" => Self::Watch,
             "scene.layout" => Self::Layout,
+            "launch.token" => Self::LaunchToken,
             "scenes.list" => Self::List,
             "dialog.show" => Self::DialogShow,
             "dialog.hide" => Self::DialogHide,
@@ -193,8 +200,10 @@ impl SceneCommand {
                 | Self::PanelOrder
                 | Self::PanelResize
                 | Self::MenuOpen
+                | Self::WindowMenu
                 | Self::MenuChoose
                 | Self::MenuClose
+                | Self::LaunchToken
                 | Self::Panel { .. }
         )
     }
@@ -203,6 +212,7 @@ impl SceneCommand {
     pub fn names(service: &str) -> Vec<String> {
         [
             "ui.stats",
+            "ui.menu",
             "scene.load",
             "scene.validate",
             "scene.patch",
@@ -212,6 +222,7 @@ impl SceneCommand {
             "scene.unload",
             "scene.watch",
             "scene.layout",
+            "launch.token",
             "scenes.list",
             "dialog.show",
             "dialog.hide",

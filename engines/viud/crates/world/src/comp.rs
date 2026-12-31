@@ -632,10 +632,11 @@ impl CompState {
             }
             SurfaceEvent::CurrentDesktop(desktop) => self.desktop_requests.push(desktop),
             SurfaceEvent::TransientFor { handle, owner } => {
-                // Not projected (the surfaces rows carry no owner), so no
-                // content bump: only the next move reads it.
-                if let Some(id) = self.registry.id_for_handle(&handle) {
-                    let _ = self.registry.set_transient_for(id, owner);
+                if let Some(id) = self.registry.id_for_handle(&handle)
+                    && self.registry.set_transient_for(id, owner) == Ok(true)
+                {
+                    self.revision = self.revision.wrapping_add(1);
+                    self.mark_input_geometry_dirty();
                 }
             }
             SurfaceEvent::LayerAck { handle, serial } => {
@@ -722,6 +723,10 @@ impl CompState {
 
     fn end_panel_authority(&mut self, id: SurfaceId) {
         let focused = self.focused == Some(id);
+        let sibling = panels::sibling_close_source(self, id);
+        self.panels
+            .sibling_grants
+            .retain(|opened, source| *opened != id && *source != id);
         let saved = self.panels.keyboard_returns.remove(&id).or_else(|| {
             if focused {
                 self.panels.queued_panel_return(id)
@@ -734,7 +739,15 @@ impl CompState {
         self.panels.released_returns.remove(&id);
         let protected = self.panels.protected_returns.remove(&id);
         self.panels.input_authority.remove(&id);
-        if (focused || (protected && self.panels.ended_return.is_none()))
+        if let Some(source) = sibling {
+            // The press reached the opener just before the opened layer
+            // unmapped. The focus queue may still hold its return on `id`.
+            let saved = self.panels.keyboard_returns.remove(&source).or(saved);
+            panels::consume_input(self, source);
+            if let Some((_, prior)) = saved {
+                self.panels.ended_return = Some((source, prior));
+            }
+        } else if (focused || (protected && self.panels.ended_return.is_none()))
             && let Some((_, prior)) = saved
         {
             self.panels.ended_return = Some((id, prior));

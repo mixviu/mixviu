@@ -107,6 +107,7 @@ for $case in [
   "share/scenes/launcher/update-all-test.mix",
   "share/scenes/launcher/precache-test.mix",
   "share/scenes/launcher/read-again-test.mix",
+  "share/scenes/topbar/recording-test.mix",
   "engines/viud/tests/scenes_ready_restart_test.mix",
   "engines/viud/tests/scenes_ready_late_test.mix",
   "engines/viud/tests/scenes_boot_upgrade_test.mix",

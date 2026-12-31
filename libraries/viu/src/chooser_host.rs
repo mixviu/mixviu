@@ -120,7 +120,16 @@ impl Window {
                 citizen: "files-window".into(),
             })
             .map_err(|e| format!("{e:?}"))?;
-        let sequence=worker.event("chooser.open".into(),json!({"id":id,"caller":open.open.caller,"request":open.open.request.body().map_err(|e|e.message)?,"home":home,"profile":profile})).map_err(|e|format!("{e:?}"))?;
+        let mut request = open.open.request.body().map_err(|e| e.message)?;
+        if let Some(body) = request.as_object_mut() {
+            body.remove("parent_window");
+        }
+        let sequence = worker
+            .event(
+                "chooser.open".into(),
+                json!({"id":id,"caller":open.open.caller,"request":request,"home":home,"profile":profile}),
+            )
+            .map_err(|e| format!("{e:?}"))?;
         let captures = std::env::var_os("XDG_RUNTIME_DIR")
             .map(PathBuf::from)
             .unwrap_or_default()
@@ -623,6 +632,8 @@ impl Shell {
             if prepared.contains_key(id) || window.lock().unwrap().engine_pending {
                 return true;
             }
+            #[cfg(target_os = "linux")]
+            toolkit::window_parent::clear_parent(ctx, viewport(id));
             ctx.send_viewport_cmd_to(viewport(id), egui::ViewportCommand::Close);
             false
         });
@@ -721,13 +732,21 @@ impl Shell {
                 }
                 self.next_viewer += 1;
                 let id = format!("view-{}", self.next_viewer);
+                let host_meta = json!({
+                    "viewport": id,
+                    "topic_prefix": format!("{}.view", self.bus.service()),
+                });
                 match crate::bundle::Bundle::load(
                     &self.app_dir.join("viewer"),
-                    &[request.args.to_string()],
+                    &[request.args.to_string(), host_meta.to_string()],
                 ) {
                     Ok(bundle) => {
-                        let mut window =
-                            crate::app_host::ProviderWindow::new(bundle, ctx, viewport(&id));
+                        let mut window = crate::app_host::ProviderWindow::new_with_bus(
+                            bundle,
+                            ctx,
+                            viewport(&id),
+                            Some((self.bus.backend(), self.bus.backend_maker())),
+                        );
                         window.follow_session(&self.session.snapshot);
                         self.viewers
                             .insert(id.clone(), Arc::new(Mutex::new(window)));
@@ -1051,6 +1070,12 @@ impl eframe::App for Shell {
             if !self.windows.lock().unwrap().contains_key(&id) {
                 match Window::new(&open, &self.app_dir, &self.profile, &self.home, ctx) {
                     Ok(window) => {
+                        #[cfg(target_os = "linux")]
+                        toolkit::window_parent::set_parent(
+                            ctx,
+                            viewport(&id),
+                            &open.open.request.parent_window,
+                        );
                         self.windows
                             .lock()
                             .unwrap()
@@ -1239,7 +1264,18 @@ pub fn run(
         Box::new(move |cc| {
             crate::decorations::initialise(cc);
             toolkit::decorations::initialise_window(&cc.egui_ctx, cc.winit_window().cloned());
+            #[cfg(target_os = "linux")]
+            if let Some(window) = cc.winit_window().cloned() {
+                toolkit::window_parent::install_importer(&cc.egui_ctx, window);
+            }
             crate::appearance::install(&cc.egui_ctx);
+            if let Some(state) = cc.wgpu_render_state.as_ref() {
+                state
+                    .renderer
+                    .write()
+                    .callback_resources
+                    .insert(state.target_format);
+            }
             cc.egui_ctx.set_embed_viewports(false);
             cc.egui_ctx
                 .send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);

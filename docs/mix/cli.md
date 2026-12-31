@@ -92,7 +92,7 @@ mix config
 ```text
 version:  mix 0.21.2
 home:     /home/user
-prelude:  /home/user/.mix/crates/mix-lib-mix/std/prelude.mix
+prelude:  built-in prelude
 rc file:  /home/user/.mixrc
 os:       linux
 arch:     x86_64
@@ -308,8 +308,8 @@ mix build       disabled; use the CBC build service
 mix clean       disabled; use the CBC build service
 mix update      disabled; use the CBC build service
 mix test        disabled; use mix tools/ci.mix test on CBC/CI
-mix self check  syntax-check ~/.mixrc and std/prelude.mix without executing them
-mix check FILE  syntax-check one .mix file (lex + parse, no execution)
+mix self check  syntax-check ~/.mixrc and the prelude without executing them
+mix check FILE… syntax-check .mix files (lex + parse, no execution)
 ```
 
 Push the branch, then run `mix tools/ci.mix <stage>` on CI or through CBC:
@@ -323,7 +323,8 @@ fault injection enable the debug-only `test-hooks` feature; ordinary builds
 ignore those test variables, and release builds refuse that feature.
 
 `mix check` is a fast parse-only gate — perfect for a pre-commit hook or
-validating a script before shipping it:
+validating a script before shipping it. It checks every file it is given and
+exits 1 if one of them doesn't parse or can't be read, or if it gets no file:
 
 ```mix
 mix check /tmp/ok.mix      -- a well-formed file
@@ -335,9 +336,13 @@ OK: /tmp/ok.mix
 /tmp/bad.mix: Parse error at line 2:1: expected variable, got Eof
 ```
 
-`mix self check` validates your two startup files. `~/.mixrc` is treated as a
-hybrid Mix-plus-shell file (it tolerates bareword shell lines), while
-`std/prelude.mix` must be strict, whole-file-valid Mix:
+`mix self check` validates the two files a shell starts with, and exits 1 if
+one of them is bad. `~/.mixrc` is treated as a hybrid Mix-plus-shell file (it
+tolerates bareword shell lines); without one there is nothing to check. The
+prelude must be strict, whole-file-valid Mix. It is the one in the binary, or
+your own `prelude.mix` (see `mix man invocation`), named by its path. Nothing is
+run, so a program that is only on a `PATH` set in one of the two files counts as
+an unknown command:
 
 ```mix
 mix self check
@@ -345,7 +350,7 @@ mix self check
 
 ```text
 ~/.mixrc: OK
-std/prelude.mix: OK
+built-in prelude: OK
 ```
 
 (A `.mixrc` that mixes bareword shell lines with Mix reports

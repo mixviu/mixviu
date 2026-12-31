@@ -75,6 +75,8 @@ pub struct Service {
     pub responses: Arc<Mutex<BTreeMap<String, Value>>>,
     pub client: Arc<SupervisedClient>,
     pub calls: Arc<Mutex<Vec<(String, Instant)>>>,
+    #[allow(dead_code)] // The last body of each command.
+    pub bodies: Arc<Mutex<BTreeMap<String, String>>>,
     pub fail_reads: Arc<AtomicUsize>,
     #[allow(dead_code)] // Shared fixture; only chrome exercises form failures.
     pub fail_forms: Arc<AtomicUsize>,
@@ -98,6 +100,8 @@ impl Service {
         let command_responses = responses.clone();
         let calls = Arc::new(Mutex::new(Vec::new()));
         let captured = calls.clone();
+        let bodies = Arc::new(Mutex::new(BTreeMap::new()));
+        let last_bodies = bodies.clone();
         let current = Arc::new(Mutex::new(snapshot(1, "first")));
         let answer = current.clone();
         let fail_reads = Arc::new(AtomicUsize::new(0));
@@ -114,6 +118,10 @@ impl Service {
                 if command.is_topic_delivery() {
                     continue;
                 }
+                last_bodies
+                    .lock()
+                    .unwrap()
+                    .insert(command.command.clone(), command.body.clone());
                 captured
                     .lock()
                     .unwrap()
@@ -170,6 +178,7 @@ impl Service {
             responses,
             client,
             calls,
+            bodies,
             current,
             fail_reads,
             fail_forms,
