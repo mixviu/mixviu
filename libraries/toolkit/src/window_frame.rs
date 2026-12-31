@@ -54,12 +54,7 @@ pub(crate) fn hidden_input(ctx: &Context) {
 /// The straight part of the frame's side, where content can reach its edge.
 pub(crate) fn straight_side(ctx: &Context) -> egui::Rangef {
     let rect = ctx.content_rect();
-    let corners = Corners::of(ctx);
-    let rounded = !corners.square
-        && ctx.input(|i| {
-            !i.viewport().maximized.unwrap_or(false) && !i.viewport().fullscreen.unwrap_or(false)
-        });
-    let radius = if rounded {
+    let radius = if WindowFrameState::of(ctx).rounded(ctx) {
         crate::chrome::Chrome::of(ctx)
             .frame
             .radius

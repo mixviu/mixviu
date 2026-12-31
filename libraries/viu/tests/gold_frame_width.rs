@@ -285,7 +285,8 @@ fn wide_frames_keep_the_plasma_rectangles() {
                 };
                 let right = width as f32;
                 let caption_left = right - 138.0;
-                let toolbar_left = caption_left - if sparse { 4.0 * 38.0 } else { 5.0 * 38.0 + 4.0 };
+                let toolbar_left =
+                    caption_left - if sparse { 4.0 * 38.0 } else { 5.0 * 38.0 + 4.0 };
                 // The same title and typeface as before. Use the full window
                 // centre when it fits, otherwise centre in the remaining slot.
                 let natural = 138.781_25;

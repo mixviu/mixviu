@@ -2629,7 +2629,13 @@ impl Layout {
     /// `min_width` applies to the top level only: a submenu is as wide as
     /// its rows (measured, §3.5).
     fn new(ui: &Ui, chrome: &Chrome, entries: &[Entry], min_width: f32) -> Self {
-        Self::with_row_height(ui, chrome, entries, min_width, chrome.metrics.menu_row_height)
+        Self::with_row_height(
+            ui,
+            chrome,
+            entries,
+            min_width,
+            chrome.metrics.menu_row_height,
+        )
     }
 
     fn with_row_height(
