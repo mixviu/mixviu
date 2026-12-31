@@ -238,6 +238,28 @@ pub(super) fn content(source: &str, frame: Option<Frame>, dialog: bool) -> Arc<C
 }
 
 #[test]
+fn settled_panel_does_no_theme_comparison_role_resolution_or_text_layout() {
+    let source = "---\nscene: 1\nname: settled\ncitizen: test\n---\n```mix\nroot: {widget: column, children: [label, action], background: \"panel.background\"}\nlabel: {widget: text, text: \"Ready\", color: \"panel.foreground\"}\naction: {widget: button, label: \"Open\", on_click: \"open\"}\n```\n";
+    let ctx = egui::Context::default();
+    work::take();
+    let mut view = SceneUi::new(content(source, None, false));
+    view.setup(&ctx);
+    let mut draw = || {
+        ctx.run_ui(Default::default(), |ui| view.show(ui, &mut Vec::new()))
+            .drop_without_applying_deltas();
+    };
+    for _ in 0..3 {
+        draw();
+    }
+    let [_, roles, layouts] = work::take();
+    assert!(roles > 0 && layouts > 0);
+    for _ in 0..60 {
+        draw();
+    }
+    assert_eq!(work::take(), [0, 0, 0]);
+}
+
+#[test]
 fn idle_frames_repeat_neither_length_resolution_nor_image_requests() {
     use crate::images::REQUESTS;
     let source = "---\nscene: 1\nname: revisions\ncitizen: test\n---\n```mix\nroot: {widget: column, children: [entry, glyph], padding: \"design.space_sm\"}\nentry: {widget: field, value: \"draft\"}\nglyph: {widget: image, src: \"icon:bell\", w: 20, h: 20}\n```\n";

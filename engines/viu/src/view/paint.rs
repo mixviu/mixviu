@@ -26,6 +26,8 @@ use crate::templates::text as port_text;
 mod buttons;
 
 pub(super) fn roles(theme: &toolkit::Theme, strength: f64) -> Result<design::roles::Roles, String> {
+    #[cfg(test)]
+    super::work::ROLES.update(|n| n + 1);
     let accent = design::roles::from_bytes(scheme_accent(theme).to_array());
     let override_accent = theme
         .context()
@@ -92,7 +94,11 @@ pub(super) fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32
     }
     CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
-        if cache.as_ref().is_none_or(|(key, _)| key != theme) {
+        if cache.as_ref().is_none_or(|(key, _)| {
+            #[cfg(test)]
+            super::work::COMPARISONS.update(|n| n + 1);
+            key != theme
+        }) {
             *cache = Some((
                 theme.clone(),
                 roles(theme, design::scale::DEFAULT_STRENGTH).ok()?,
@@ -641,6 +647,8 @@ pub(crate) fn paint(
                         "right" => (Align2::RIGHT_CENTER, rect.right()),
                         _ => (Align2::LEFT_CENTER, rect.left()),
                     };
+                    #[cfg(test)]
+                    super::work::LAYOUTS.update(|n| n + 1);
                     painter.text(pos2(x, rect.center().y), align, text, font, colour);
                 }
                 "button" => {

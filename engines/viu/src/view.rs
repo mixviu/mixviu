@@ -25,6 +25,8 @@ use toolkit::theme::Theme;
 use crate::appearance::Look;
 use crate::templates::{children, rows, text as port_text};
 
+#[cfg(test)]
+pub(crate) mod work;
 mod flex;
 mod paint;
 pub(crate) mod readback;

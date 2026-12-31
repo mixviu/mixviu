@@ -50,6 +50,8 @@ impl Look {
     }
 }
 pub(crate) fn page(theme: &Theme, _dialog: bool) -> Palette {
+    #[cfg(test)]
+    crate::view::work::ROLES.update(|n| n + 1);
     Palette::from_roles(&toolkit::style::roles(theme))
 }
 pub(crate) fn install(ctx: &egui::Context, theme: &Theme, text_scale: f32, dialog: bool) {

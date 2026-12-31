@@ -110,6 +110,8 @@ pub(super) struct Measurer<'a>(pub(super) &'a egui::Context);
 
 impl Measurer<'_> {
     fn text(self, text: &str, size: f32, mono: bool, bold: bool) -> Vec2 {
+        #[cfg(test)]
+        super::work::LAYOUTS.update(|n| n + 1);
         let font = super::paint::font(size, mono, bold);
         self.0.fonts_mut(|fonts| {
             fonts
@@ -129,6 +131,8 @@ impl Measurer<'_> {
         width: f32,
     ) -> std::sync::Arc<egui::Galley> {
         let room = width - icon.map_or(0.0, |side| side + gap);
+        #[cfg(test)]
+        super::work::LAYOUTS.update(|n| n + 1);
         let font = super::paint::font(size, false, false);
         self.0.fonts_mut(|fonts| {
             fonts.layout(
