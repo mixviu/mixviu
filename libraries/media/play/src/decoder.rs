@@ -49,7 +49,9 @@ impl VideoDecoder {
                 if let Some(frame) = frame {
                     current = Some(frame);
                 }
-                let frame = current.as_ref().expect("first frame must be new");
+                let Some(frame) = current.as_ref() else {
+                    return Err(media_av1::Error("the first picture is missing".into()));
+                };
                 emit(pts, frame.clone()).map_err(|error| {
                     callback_error = Some(error);
                     media_av1::Error("video output callback stopped".into())

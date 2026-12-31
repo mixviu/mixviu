@@ -88,7 +88,7 @@ fn webm_target($path,$exists)
 end
 fn video_convert_command($path,$exists)
   $out=webm_target($path,$exists)
-  return "ffmpeg -i "..ffmpeg_path($path).." -c:v libaom-av1 -c:a libopus "..ffmpeg_path($out).." && viewer "..shell_quote($out)
+  return "ffmpeg -i "..ffmpeg_path($path).." -c:v libaom-av1 -c:a libopus "..ffmpeg_path($out).." && viewer "..ffmpeg_path($out)
 end
 -- A helpful refusal for a file the viewer cannot decode: what, why, and the
 -- exact command (real file names, external tool named) that makes it viewable.
@@ -175,7 +175,7 @@ fn resolve_seek_ms($spec,$media,$heading=nil)
   $dur=$media?.duration_ms
   $ms=0
   if $spec.kind=="ms" then
-    $ms=$spec.ms
+    $ms=if $dur!=nil then min($dur,$spec.ms) else $spec.ms end
   elif $spec.kind=="by_ms" then
     $ms=max(0,$pos+$spec.by_ms)
     if $dur!=nil then $ms=min($dur,$ms) end
@@ -241,7 +241,10 @@ fn view($s,$id,$p)
 end
 fn destination($s,$id)
   if len($s.files)==0 then return nil end
-  $i=if $id=="first" then 0 elif $id=="last" then len($s.files)-1 elif $id=="next" then min($s.index+1,len($s.files)-1) else max(0,$s.index-1) end
+  -- index is only the fallback, for a file that is not in the list.
+  $at=index_of($s.files,$s.path)
+  if $at<0 then $at=$s.index end
+  $i=if $id=="first" then 0 elif $id=="last" then len($s.files)-1 elif $id=="next" then min($at+1,len($s.files)-1) else max(0,$at-1) end
   return $s.files[$i]
 end
 -- Key tables as data. No F-key and no arrow with a modifier.
@@ -295,7 +298,7 @@ fn resolve_key($kind,$event,$fullscreen=false,$phase=nil)
     if $entry.key!=$k then continue end
     if $shift and not ($entry.allow_shift ?? false) then return nil end
     if ($entry.only_fullscreen ?? false) and not $fullscreen then return nil end
-    if ($entry.paused_only ?? false) and $phase=="playing" then return nil end
+    if ($entry.paused_only ?? false) and contains(["playing","seeking"],$phase) then return nil end
     return {id:$entry.id,params:$entry.params}
   end
   return nil
@@ -341,6 +344,7 @@ fn paths($r)
   if $r.autoplay!=nil and type($r.autoplay)!="bool" then raise("INVALID_ARGUMENT","autoplay must be boolean") end
   if $r.at_ms!=nil and (not is_whole($r.at_ms) or $r.at_ms<0) then raise("INVALID_ARGUMENT","at_ms must be a nonnegative whole number") end
   if $r.paths==nil then
+    if $r.index!=nil then raise("INVALID_ARGUMENT","index goes with paths, not with path") end
     if type($r.path)!="string" or not starts_with($r.path,"/") then raise("INVALID_ARGUMENT","path must be absolute") end
     return nil
   end

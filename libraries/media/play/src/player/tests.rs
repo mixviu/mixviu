@@ -13,6 +13,7 @@ struct Capture {
     events: Vec<Event>,
     frames: Vec<u64>,
     position: Position,
+    refuse: usize,
 }
 
 impl PictureSink for Capture {
@@ -22,6 +23,10 @@ impl PictureSink for Capture {
     }
 
     fn present(&mut self, pts: u64, _: &DecodedFrame) -> Result<bool> {
+        if self.refuse > 0 {
+            self.refuse -= 1;
+            return Ok(false);
+        }
         self.frames.push(pts / MS);
         Ok(true)
     }
@@ -37,6 +42,7 @@ struct FakeSound {
     playing: bool,
     queued: usize,
     samples: Vec<f32>,
+    dead: bool,
 }
 
 impl SoundSink for FakeSound {
@@ -55,6 +61,9 @@ impl SoundSink for FakeSound {
     }
 
     fn pause(&mut self) -> Result<()> {
+        if self.dead {
+            return Err("the sound server has gone".into());
+        }
         self.playing = false;
         Ok(())
     }
@@ -228,6 +237,183 @@ fn exact_seek_replaces_an_in_progress_seek() {
         })
         .collect();
     assert_eq!(landed, [(2, 500, true)]);
+}
+
+#[test]
+fn steps_during_a_seek_or_while_playing_are_dropped_without_an_error() {
+    let mut player = player(clip(false), false);
+    player.seek(0, 500 * MS, SeekMode::Exact, 1).unwrap();
+    player.tick(0).unwrap();
+    assert_eq!(player.phase, Phase::Seeking);
+    player.step(0, 1).unwrap();
+    player.step(0, -1).unwrap();
+    tick(&mut player, 0);
+    assert_eq!(seeked_events(&player), [(1, 500, true)]);
+    let landed = player.held.as_ref().unwrap().pts;
+
+    // A held key: the first step back is a seek, the others arrive during it.
+    for _ in 0..4 {
+        player.step(0, -1).unwrap();
+    }
+    tick(&mut player, 0);
+    assert_eq!(player.phase, Phase::Paused);
+    let back = player.held.as_ref().unwrap().pts;
+    assert!(back < landed);
+    player.step(0, 1).unwrap();
+    tick(&mut player, 0);
+    assert_eq!(player.held.as_ref().unwrap().pts, landed);
+
+    player.play(0).unwrap();
+    player.step(0, 1).unwrap();
+    assert_eq!(player.phase, Phase::Playing);
+    assert!(
+        !player
+            .pictures
+            .events
+            .iter()
+            .any(|event| matches!(event, Event::Error { .. }))
+    );
+}
+
+#[test]
+fn a_picture_that_found_no_free_slot_is_shown_later() {
+    let mut player = player(clip(false), false);
+    tick(&mut player, 0);
+    player.pictures.refuse = 2;
+    // The clip's pictures are all alike, and one like the last is not sent.
+    player.shown = None;
+    player.step(0, 1).unwrap();
+    for _ in 0..16 {
+        if player.pictures.refuse == 2 {
+            player.tick(0).unwrap();
+        }
+    }
+    assert_eq!(player.pictures.frames, [0]);
+    assert_eq!(player.dropped, 1);
+    tick(&mut player, 0);
+    assert_eq!(player.pictures.frames, [0, 40]);
+    assert_eq!(player.dropped, 0);
+}
+
+#[test]
+fn pausing_shows_the_picture_that_has_just_come_due() {
+    let mut player = player(clip(false), false);
+    tick(&mut player, 0);
+    player.play(0).unwrap();
+    tick(&mut player, 10);
+    assert_eq!(player.held.as_ref().unwrap().pts, 0);
+    player.pause(45 * MS, PauseReason::User).unwrap();
+    assert_eq!(player.held.as_ref().unwrap().pts, 40 * MS);
+    assert_eq!(player.pictures.position.position_ns, 45 * MS);
+}
+
+#[test]
+fn a_pause_after_the_sound_server_died_stops_the_clock() {
+    let mut player = player(clip(true), true);
+    player.play(0).unwrap();
+    tick(&mut player, 0);
+    player.sound.reading = SoundReading {
+        epoch: player.sound.reading.epoch,
+        frames: 0,
+        monotonic_ns: 40 * MS,
+        valid: true,
+    };
+    tick(&mut player, 40);
+    tick(&mut player, 200);
+    player.sound.dead = true;
+    player.pause(200 * MS, PauseReason::User).unwrap();
+    let paused = player.pictures.position;
+    assert!(!paused.playing);
+    assert_eq!(player.clock.position(9_000 * MS), paused.position_ns);
+}
+
+#[test]
+fn a_film_that_starts_after_zero_plays_again_from_its_first_picture() {
+    let mut player = player(sequenced_clip(&[200], 3, false), false);
+    tick(&mut player, 0);
+    player.seek(0, 0, SeekMode::Exact, 7).unwrap();
+    tick(&mut player, 0);
+    assert_eq!(seeked_events(&player), [(7, 200, false)]);
+    assert_eq!(player.held.as_ref().unwrap().pts, 200 * MS);
+}
+
+#[test]
+fn play_pressed_while_several_steps_back_are_under_way_is_kept() {
+    let mut player = player(clip(false), false);
+    player.seek(0, 500 * MS, SeekMode::Exact, 1).unwrap();
+    tick(&mut player, 0);
+    player.step(0, -2).unwrap();
+    player.tick(0).unwrap();
+    assert_eq!(player.phase, Phase::Seeking);
+    player.play(0).unwrap();
+    tick(&mut player, 0);
+    assert_eq!(player.phase, Phase::Playing);
+}
+
+#[test]
+fn a_step_on_needs_a_picture_and_leaves_the_end_alone() {
+    let mut player = player(clip(false), false);
+    player.step(0, 1).unwrap();
+    tick(&mut player, 0);
+    assert_eq!(player.held.as_ref().unwrap().pts, 0);
+    player.play(0).unwrap();
+    for ms in (0..60_000).step_by(40) {
+        if player.phase != Phase::Ended {
+            tick(&mut player, ms);
+        }
+    }
+    assert_eq!(player.phase, Phase::Ended);
+    player.step(60_000 * MS, 1).unwrap();
+    tick(&mut player, 60_000);
+    assert_eq!(player.phase, Phase::Ended);
+    player.play(60_000 * MS).unwrap();
+    tick(&mut player, 60_000);
+    assert_eq!(player.held.as_ref().unwrap().pts, 0);
+    assert_eq!(player.phase, Phase::Playing);
+}
+
+#[test]
+fn a_still_picture_of_minutes_does_not_stop_the_sound() {
+    let demo = Demuxer::new(WEBM).unwrap();
+    let key = demo.packets()[0].data;
+    let mut writer = Writer::new(
+        Cursor::new(Vec::new()),
+        TrackVideo {
+            width: 64,
+            height: 48,
+            codec_private: demo.tracks[0].codec_private.to_vec(),
+        },
+        Some(Opus {
+            channels: 1,
+            pre_skip: 0,
+            input_sample_rate: 48_000,
+        }),
+    )
+    .unwrap();
+    writer.packet(1, 0, 40, true, key).unwrap();
+    for at in (0..120_000).step_by(20) {
+        writer.packet(2, at, 20, true, SILENCE).unwrap();
+    }
+    writer.packet(1, 120_000, 40, true, key).unwrap();
+    let mut player = player(writer.finish().unwrap().into_inner(), true);
+    player.play(0).unwrap();
+    for ms in (0..3_000).step_by(100) {
+        player.sound.reading = SoundReading {
+            epoch: player.sound.reading.epoch,
+            frames: ms * 48,
+            monotonic_ns: (ms + 1) * MS,
+            valid: true,
+        };
+        tick(&mut player, ms + 1);
+    }
+    assert!(player.sound.playing);
+    assert!(!player.pictures.events.iter().any(|event| matches!(
+        event,
+        Event::State {
+            reason: Some(PauseReason::Stall),
+            ..
+        }
+    )));
 }
 
 #[test]
