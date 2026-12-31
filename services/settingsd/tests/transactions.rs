@@ -1239,7 +1239,7 @@ fn registry_13_keeps_old_sizes_and_refuses_display_only_names() {
     assert_eq!(record.registry_version, 13);
     assert_eq!(record.values["tune.style.icon_button"], json!(38.0));
     let old = &record.values["tune.style.tabs_studio_close_radius"];
-    assert_eq!(old, json!(7.5));
+    assert_eq!(*old, json!(7.5));
     let tunes = registry::usable_tunes([("tune.style.tabs_studio_close_radius", old)]);
     assert_eq!(tunes.accepted["style.control_radius"], 8);
     let tunes = registry::usable_tunes([("tune.style.field_radius", &json!(7))]);
