@@ -1852,8 +1852,9 @@ impl SceneView {
                             if text(node,"bar")=="options" {toolkit::bars::options(ui,&mut draw);}else{toolkit::bars::tools(ui,&mut draw);}
                             return;
                         }
-                        let list_row_hit = route
-                            .is_some_and(|(_, list, _)| text(list, "row") == id)
+                        let is_list_row = route.is_some_and(|(_, list, _)| text(list, "row") == id);
+                        let has_row_button = is_list_row && has_button(node, nodes, 0);
+                        let list_row_hit = has_row_button
                             .then(|| {
                                 // Register before the children so their hits take priority.
                                 // Set the final extent on the same Ui without adding a tab stop.
@@ -1863,7 +1864,6 @@ impl SceneView {
                                     .max_rect(egui::Rect::from_min_max(origin, origin))
                                     .sense(Sense::click()))
                             });
-                        let is_list_row = list_row_hit.is_some();
                         let background = scene_paint(ui.ctx(),text(node,"background")).unwrap_or(Color32::TRANSPARENT);
                         let radial_shape = ui.painter().add(egui::Shape::Noop);
                         let frame_width = num(node,"width").or(num(node,"min_width")).or_else(|| (node.ports.get("fill")==Some(&Value::Bool(true)) || num(node,"grow").unwrap_or(0.)>0. || num(node,"shrink").unwrap_or(0.)>0. || num(node,"basis").unwrap_or(0.)>0.).then(||ui.available_width())).map(|width|constrained_width(node,width));
@@ -2257,7 +2257,7 @@ impl SceneView {
                                 let radius = num(node, "radius").unwrap_or(chrome.style.control_radius as f32);
                                 toolkit::chrome::control_focus_ring(ui, response.rect, radius, &chrome);
                             }
-                            if (hit.hovered() || is_list_row && hit.contains_pointer())
+                            if (hit.hovered() || has_row_button && hit.contains_pointer())
                                 && !ui.input(|i| i.pointer.any_down())
                                 && let Some(hover) = scene_paint(ui.ctx(),text(node,"hover")) {
                                 ui.painter().set(radial_shape,egui::Shape::rect_filled(response.rect,num(node,"radius").unwrap_or(0.),hover));
@@ -4424,6 +4424,14 @@ mod scene_button_tests {
         assert_eq!(error.code, "port-max");
         assert!(error.message.contains("1024"));
     }
+}
+
+fn has_button(node: &Node, nodes: &BTreeMap<String, Node>, depth: usize) -> bool {
+    depth < 128 && node.ports.get("hidden") != Some(&Value::Bool(true))
+        && (node.family == "button"
+            || children(node)
+                .filter_map(|child| nodes.get(child))
+                .any(|child| has_button(child, nodes, depth + 1)))
 }
 
 fn context_entries(node: &Node) -> Vec<toolkit::menu::Entry> {
