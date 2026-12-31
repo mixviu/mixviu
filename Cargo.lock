@@ -798,6 +798,9 @@ name = "av-play"
 version = "0.1.2"
 dependencies = [
  "clap",
+ "craft-audio",
+ "craft-media",
+ "craft-video",
  "libc",
  "logging",
  "media-out",
