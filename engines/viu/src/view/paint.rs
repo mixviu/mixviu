@@ -86,17 +86,14 @@ fn lookup(mode: design::Mode, roles: Option<&design::roles::Roles>, role: &str) 
             static PREVIEWS: std::cell::RefCell<std::collections::BTreeMap<(design::Scheme, design::Mode), Color32>> = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
         }
         return Some(PREVIEWS.with(|cache| {
-            *cache
-                .borrow_mut()
-                .entry((scheme, mode))
-                .or_insert_with(|| {
-                    let preview = toolkit::Theme::for_context(design::DesignContext {
-                        scheme,
-                        mode,
-                        ..Default::default()
-                    });
-                    scheme_accent(&preview)
-                })
+            *cache.borrow_mut().entry((scheme, mode)).or_insert_with(|| {
+                let preview = toolkit::Theme::for_context(design::DesignContext {
+                    scheme,
+                    mode,
+                    ..Default::default()
+                });
+                scheme_accent(&preview)
+            })
         }));
     }
     roles?.panel(role.strip_prefix("panel.")?).map(linear)
@@ -602,21 +599,23 @@ pub(crate) fn paint(
                     });
                     let painter = fitted_painter.as_ref().unwrap_or(&painter);
                     if flag(&node, "wrap") {
-                        let lines = scene.text.lines(&item.key, &font, rect.width(), || super::flex::wrap_text(
-                            &text,
-                            rect.width(),
-                            number(&node, "max_lines").unwrap_or(3.0) as usize,
-                            &|s| {
-                                #[cfg(test)]
-                                super::work::LAYOUTS.update(|n| n + 1);
-                                ui.fonts_mut(|fonts| {
-                                    fonts
-                                        .layout_no_wrap(s.to_owned(), font.clone(), colour)
-                                        .size()
-                                        .x
-                                })
-                            },
-                        ));
+                        let lines = scene.text.lines(&item.key, &font, rect.width(), || {
+                            super::flex::wrap_text(
+                                &text,
+                                rect.width(),
+                                number(&node, "max_lines").unwrap_or(3.0) as usize,
+                                &|s| {
+                                    #[cfg(test)]
+                                    super::work::LAYOUTS.update(|n| n + 1);
+                                    ui.fonts_mut(|fonts| {
+                                        fonts
+                                            .layout_no_wrap(s.to_owned(), font.clone(), colour)
+                                            .size()
+                                            .x
+                                    })
+                                },
+                            )
+                        });
                         let line_height = number(&node, "line_height")
                             .map(|v| v.clamp(0.1, 4096.))
                             .unwrap_or_else(|| styles.line(mono, size));
@@ -626,7 +625,8 @@ pub(crate) fn paint(
                                 "right" => (Align2::RIGHT_CENTER, rect.right()),
                                 _ => (Align2::LEFT_CENTER, rect.left()),
                             };
-                            scene.text.draw(painter,
+                            scene.text.draw(
+                                painter,
                                 pos2(x, rect.top() + (i as f32 + 0.5) * line_height),
                                 align,
                                 line,
@@ -639,14 +639,22 @@ pub(crate) fn paint(
                     if flag(&node, "elide") {
                         text = scene.text.lines(&item.key, &font, rect.width(), || {
                             vec![elide_end(ui, &text, &font, rect.width())]
-                        })[0].clone();
+                        })[0]
+                            .clone();
                     }
                     let (align, x) = match port_text(&node, "align") {
                         "center" => (Align2::CENTER_CENTER, rect.center().x),
                         "right" => (Align2::RIGHT_CENTER, rect.right()),
                         _ => (Align2::LEFT_CENTER, rect.left()),
                     };
-                    scene.text.draw(painter, pos2(x, rect.center().y), align, &text, font, colour);
+                    scene.text.draw(
+                        painter,
+                        pos2(x, rect.center().y),
+                        align,
+                        &text,
+                        font,
+                        colour,
+                    );
                 }
                 "button" => {
                     let enabled = node.ports.get("enabled") != Some(&Value::Bool(false));
@@ -844,7 +852,8 @@ pub(crate) fn paint(
                     );
                     let label = port_text(&node, "label");
                     if !label.is_empty() {
-                        scene.text.draw(&painter,
+                        scene.text.draw(
+                            &painter,
                             pos2(switch.right() + 8.0, rect.center().y),
                             Align2::LEFT_CENTER,
                             label,
@@ -1107,7 +1116,8 @@ fn paint_frame(
     let display =
         design::active_typography(Some(theme.typography()), design::TypographyRole::UiDisplay);
     let size = display.font_size as f32 * theme.interface_size_scale() * scene.text_scale();
-    scene.text.draw(ui.painter(),
+    scene.text.draw(
+        ui.painter(),
         pos2(rect.left() + 12.0, rect.center().y),
         Align2::LEFT_CENTER,
         title,
@@ -1134,7 +1144,8 @@ fn paint_frame(
         ui.painter()
             .rect_filled(close, 4.0, ui.visuals().widgets.hovered.weak_bg_fill);
     }
-    scene.text.draw(ui.painter(),
+    scene.text.draw(
+        ui.painter(),
         close.center(),
         Align2::CENTER_CENTER,
         "×",

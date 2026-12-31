@@ -33,7 +33,9 @@ impl Text {
         let mut entries = self.0.borrow_mut();
         // A cleared atlas invalidates the glyph coordinates in every galley.
         // Fonts installed in this pass may bind only in the following one.
-        if installing || entries.context.as_ref() != Some(ctx) || entries.scale != scale
+        if installing
+            || entries.context.as_ref() != Some(ctx)
+            || entries.scale != scale
             || fill < entries.atlas_fill
         {
             *entries = Entries::default();
@@ -86,12 +88,15 @@ impl Text {
     ) -> Arc<[String]> {
         let mut entries = self.0.borrow_mut();
         if let Some((face, room, lines)) = entries.lines.get(key)
-            && face == font && *room == width
+            && face == font
+            && *room == width
         {
             return lines.clone();
         }
         let lines: Arc<[String]> = split().into();
-        entries.lines.insert(key.into(), (font.clone(), width, lines.clone()));
+        entries
+            .lines
+            .insert(key.into(), (font.clone(), width, lines.clone()));
         lines
     }
 

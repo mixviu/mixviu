@@ -25,13 +25,13 @@ use toolkit::theme::Theme;
 use crate::appearance::Look;
 use crate::templates::{children, rows, text as port_text};
 
-#[cfg(test)]
-pub(crate) mod work;
 mod flex;
 mod paint;
-mod text;
 pub(crate) mod readback;
+mod text;
 pub(crate) mod tip;
+#[cfg(test)]
+pub(crate) mod work;
 
 pub(crate) use flex::SceneLayout;
 pub use tip::{Tip, TipAt};
@@ -518,7 +518,9 @@ impl SceneUi {
             text: text::Text::default(),
             panel: look.as_ref().map_or_else(
                 || {
-                    let theme = fallback_theme.clone().unwrap_or_else(|| embedded(authored.dialog));
+                    let theme = fallback_theme
+                        .clone()
+                        .unwrap_or_else(|| embedded(authored.dialog));
                     Arc::new(PanelStyle::new(theme))
                 },
                 |look| look.panel().clone(),
@@ -750,7 +752,12 @@ impl SceneUi {
             .look
             .as_ref()
             .map_or(0, |look| Arc::as_ptr(look) as usize);
-        crate::appearance::install_with_palette(ctx, &self.theme(), self.text_scale(), self.palette());
+        crate::appearance::install_with_palette(
+            ctx,
+            &self.theme(),
+            self.text_scale(),
+            self.palette(),
+        );
         self.responsive_layouts = RefCell::default();
         self.fonts_pass = Some(ctx.cumulative_pass_nr());
         self.installed = Some((identity, self.content.dialog));
@@ -772,7 +779,12 @@ impl SceneUi {
             .as_ref()
             .map_or(0, |look| Arc::as_ptr(look) as usize);
         if self.installed != Some((identity, self.content.dialog)) {
-            crate::appearance::install_with_palette(&ctx, &self.theme(), self.text_scale(), self.palette());
+            crate::appearance::install_with_palette(
+                &ctx,
+                &self.theme(),
+                self.text_scale(),
+                self.palette(),
+            );
             self.responsive_layouts = RefCell::default();
             self.fonts_pass = Some(ctx.cumulative_pass_nr());
             self.installed = Some((identity, self.content.dialog));
@@ -802,7 +814,8 @@ impl SceneUi {
     }
 
     fn layout_at(&self, ctx: &egui::Context, bounds: egui::Rect) -> SceneLayout {
-        self.text.begin(ctx, self.fonts_pass == Some(ctx.cumulative_pass_nr()));
+        self.text
+            .begin(ctx, self.fonts_pass == Some(ctx.cumulative_pass_nr()));
         let mut cache = self.responsive_layouts.borrow_mut();
         let slot = &mut cache[usize::from(bounds.height().is_finite())];
         let pixels_per_point = ctx.pixels_per_point();

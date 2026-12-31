@@ -267,12 +267,19 @@ fn prepared_text_follows_width_scale_and_replacement() {
     view.setup(&ctx);
     let draw = |view: &mut SceneUi, width, scale| {
         let mut raw = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 300.))),
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(width, 300.),
+            )),
             ..Default::default()
         };
-        raw.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().native_pixels_per_point = Some(scale);
+        raw.viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .native_pixels_per_point = Some(scale);
         work::take();
-        ctx.run_ui(raw, |ui| view.show(ui, &mut Vec::new())).drop_without_applying_deltas();
+        ctx.run_ui(raw, |ui| view.show(ui, &mut Vec::new()))
+            .drop_without_applying_deltas();
         work::take()[2]
     };
     for _ in 0..3 {
