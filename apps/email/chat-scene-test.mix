@@ -210,7 +210,7 @@ $message={id:"mail",subject:"An email",text:"Email body",from:[{email:"person@ex
   attachments:[{partId:"part",blobId:"blob",name:"note.txt",type:"text/plain",size:7,undecodable:false}]}
 $rows=[{key:$surface_key.make("a","mail","mail"),kind:"mail",depth:0,branch:false,expanded:false,selected:false,focused:false,cells:["An email","person@example.com","Today"]}]
 verify_scene("ordinary mail",true)
-check_icon($nodes["held-stop"].definition,"held-stop","Stop","square",true)
+check_icon($nodes["held-stop"].definition,"held-stop","Stop","x",true)
 check_icon($nodes["held-time"].definition,"held-time","Change time","calendar-clock",true)
 $files=email_scene_model().attachment_tiles
 check($files.id=="reader-files" and $files.initial.save_all=="Save all" and $files.initial.items[0].enabled and
@@ -241,6 +241,7 @@ $wire_data.a.person="person@example.com";$wire_data.a.person_name="Example"
 $message_before=$message;$message=nil
 check(message_new({},true).rc==0,"New Message for the person")
 $person_model=email_scene_model()
+check_icon($person_model.person_edit,"person-edit","Add to contacts","contact",false)
 check($person_model.native_table.initial.select_everything==nil and $person_model.list_titles[0]=="Example","person title and no select everything link")
 check($person_model.native_focus.id=="chat-new-text" and $person_model.chat.address.initial=="person@example.com","ready to write to this person")
 verify_scene("person and New Message")
@@ -348,6 +349,8 @@ check_icon($chat_scene.model($chat_state).new_email,"chat-new-email","Write an e
 $filled=$chat_state
 $filled.form.to="person@example.test"
 check_icon($chat_scene.model($filled).start,"chat-start","Start chat","send",true)
+$filled.form.busy=true
+check_icon($chat_scene.model($filled).new_email,"chat-new-email","Write an email","mail",false)
 $form_context=$chat_scene.model($chat_state).address.properties.context
 $forms=[
   {id:"chat-address",action:"set",value:"person@example.com"},

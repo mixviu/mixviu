@@ -289,6 +289,44 @@ mod tests {
         time::{Duration, Instant},
     };
 
+    #[test]
+    fn pane_save_all_icon_has_a_label_and_keeps_its_enable_rule() {
+        use egui_kittest::{
+            Harness,
+            kittest::{NodeT, Queryable},
+        };
+        use serde_json::{Value, json};
+
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| toolkit::install(ctx, &toolkit::Theme::embedded()))
+            .build_ui_state(
+                |ui, (value, events)| {
+                    super::draw(ui, "reader-files", value, events);
+                },
+                (
+                    json!({"expanded":false,"title":"Attachments","actions":"Attachment actions",
+                        "save_all":"Save all","items":[{"enabled":false}]}),
+                    Vec::new(),
+                ),
+            );
+        let button = h.get_by_label("Save all");
+        assert!(button.accesskit_node().is_disabled());
+        button.click();
+        h.run_steps(2);
+        assert!(h.state().1.is_empty());
+        h.state_mut().0["items"][0]["enabled"] = json!(true);
+        h.run_steps(2);
+        let button = h.get_by_label("Save all");
+        assert!(!button.accesskit_node().is_disabled());
+        button.click();
+        h.run_steps(2);
+        assert_eq!(h.state().1.len(), 1);
+        let intent = &h.state().1[0];
+        assert_eq!(intent.id, "reader-files");
+        assert_eq!(intent.action, "save-all");
+        assert_eq!(intent.value, Value::Null);
+    }
+
     thread_local! {
         static CONTEND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }

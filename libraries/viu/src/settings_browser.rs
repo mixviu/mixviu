@@ -755,6 +755,10 @@ pub(crate) fn sidebar_section(
         look,
         focused,
     );
+    let padding = side.spacing().item_spacing.y;
+    let scroll = &mut side.spacing_mut().scroll;
+    scroll.bar_width = scroll.bar_width.min(padding);
+    scroll.floating_width = scroll.floating_width.min(scroll.bar_width);
     for title in titles {
         let ink = look.ink.map_or(side.visuals().text_color(), |_| look.text);
         side.label(egui::RichText::new(*title).strong().color(ink));

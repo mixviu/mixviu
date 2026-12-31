@@ -2771,6 +2771,14 @@ impl SceneView {
         let frame = ui.stack().frame();
         let right = (area.right() + f32::from(frame.inner_margin.right) + frame.stroke.width)
             .min(ui.clip_rect().right());
+        let area = if nodes
+            .get(child)
+            .is_some_and(|node| text(node, "frame") == "sidebar")
+        {
+            area
+        } else {
+            toolkit::pane_scroll::window_side(ui, area, right)
+        };
         let mut inner = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(area)
