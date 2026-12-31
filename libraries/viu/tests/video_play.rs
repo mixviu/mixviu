@@ -592,15 +592,21 @@ fn hidden_pauses_with_reason_hidden_and_resumes_only_if_automatic() {
         ev.iter().any(|e| e.body["action"] == "playing")
     });
 
+    let set_hidden = |hidden: bool| {
+        ctx.data_mut(|d| {
+            toolkit::decorations::set_window_hidden(d, ctx.viewport_id(), hidden);
+        });
+    };
+
     // Window becomes hidden -> automatic pause (reason: hidden).
-    videos.set_hidden(true);
+    set_hidden(true);
     let paused = pump_until(&ctx, &mut view, Duration::from_secs(3), |ev| {
         ev.iter().any(|e| e.body["action"] == "paused")
     });
     assert!(paused.iter().any(|e| e.body["value"]["reason"] == "hidden"));
 
     // Window becomes visible -> auto-resumes.
-    videos.set_hidden(false);
+    set_hidden(false);
     pump_until(&ctx, &mut view, Duration::from_secs(3), |ev| {
         ev.iter().any(|e| e.body["action"] == "playing")
     });
@@ -611,9 +617,31 @@ fn hidden_pauses_with_reason_hidden_and_resumes_only_if_automatic() {
         ev.iter()
             .any(|e| e.body["action"] == "paused" && e.body["value"]["reason"] == "user")
     });
-    videos.set_hidden(true);
+    set_hidden(true);
+    let _ = pump_scene(
+        &ctx,
+        &mut view,
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(640.0, 480.0),
+            )),
+            ..Default::default()
+        },
+    );
     std::thread::sleep(Duration::from_millis(50));
-    videos.set_hidden(false);
+    set_hidden(false);
+    let _ = pump_scene(
+        &ctx,
+        &mut view,
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(640.0, 480.0),
+            )),
+            ..Default::default()
+        },
+    );
     std::thread::sleep(Duration::from_millis(100));
     let events = pump_scene(
         &ctx,
