@@ -137,13 +137,13 @@ fn a_sequence_header_in_the_track_alone_is_enough() {
     let mut bytes = video();
     // Turn the Sequence Header of both key pictures into padding, in place.
     let key = Demuxer::new(AV1_WEBM).unwrap().packets()[0].data.to_vec();
-    assert_eq!(key[0], 0x0a);
+    assert_eq!(key[..3], [0x12, 0, 0x0a]);
     let at: Vec<_> = (0..=bytes.len() - key.len())
         .filter(|&i| bytes[i..].starts_with(&key))
         .collect();
     assert_eq!(at.len(), 2);
     for i in at {
-        bytes[i] = 0x7a;
+        bytes[i + 2] = 0x7a;
     }
 
     let mut source = Source::from_reader(Cursor::new(bytes)).unwrap();
