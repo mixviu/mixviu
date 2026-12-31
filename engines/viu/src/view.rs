@@ -28,7 +28,10 @@ use crate::templates::{children, rows, text as port_text};
 mod flex;
 mod paint;
 pub(crate) mod readback;
+mod text;
 pub(crate) mod tip;
+#[cfg(test)]
+pub(crate) mod work;
 
 pub(crate) use flex::SceneLayout;
 pub use tip::{Tip, TipAt};
@@ -385,22 +388,6 @@ pub fn field_id(id: &str) -> egui::Id {
     egui::Id::unique(("scene-field", id))
 }
 
-/// A text size that comes from the design already has its final size, so layout
-/// does not scale it again (`TextStyle::node_size`). The person's text size
-/// still applies to it, and the line and box it was designed for grow with it.
-fn grow_design_text(node: &mut Node, text_scale: f64) {
-    if text_scale == 1.0 || node.ports.get("__design_size") != Some(&Value::Bool(true)) {
-        return;
-    }
-    for port in ["size", "line_height", "height"] {
-        if let Some(value) = node.ports.get_mut(port)
-            && let Some(number) = value.as_f64()
-        {
-            *value = json!(number * text_scale);
-        }
-    }
-}
-
 /// The embedded design a scene draws with before the session look arrives:
 /// an edge page in dark mode (Quoin's panel token), a dialog as the design
 /// selects.
@@ -428,11 +415,42 @@ struct CachedLayout {
     layout: SceneLayout,
 }
 
+/// Resolved once per session look. The panel aliases and the page use
+/// different accent policies, so keep both sets of colours.
+#[derive(Debug)]
+pub(crate) struct PanelStyle {
+    theme: Arc<Theme>,
+    pub(crate) palette: decor::Palette,
+    pub(crate) style: design::ResolvedStyle,
+    pub(crate) scroll: egui::style::ScrollStyle,
+    roles: Option<design::roles::Roles>,
+}
+
+impl PanelStyle {
+    pub(crate) fn new(theme: Arc<Theme>) -> Self {
+        let style = theme.style();
+        Self {
+            palette: crate::appearance::page(&theme, false),
+            roles: paint::roles(&theme, design::scale::DEFAULT_STRENGTH).ok(),
+            scroll: toolkit::style::scroll_style(&style),
+            style,
+            theme,
+        }
+    }
+}
+
 /// One scene surface's program.
 pub struct SceneUi {
+    #[cfg(test)]
+    pub(crate) attempts: usize,
+    #[cfg(test)]
+    resolutions: usize,
     motion: toolkit::scene_motion::SceneMotion,
     content: Arc<Content>,
     authored: Arc<Content>,
+    lengths: Option<viu::lengths::Lengths>,
+    panel: Arc<PanelStyle>,
+    text: text::Text,
     look: Option<Arc<Look>>,
     fallback_theme: Option<Arc<Theme>>,
     /// Local text of the fields being edited, by instance key, until the
@@ -464,18 +482,50 @@ pub struct SceneUi {
 
 impl SceneUi {
     pub fn new(content: Arc<Content>) -> SceneUi {
+        Self::with_session(content, None)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_look(content: Arc<Content>, look: Arc<Look>) -> SceneUi {
+        Self::with_session(content, Some(look))
+    }
+
+    pub(crate) fn with_session(content: Arc<Content>, look: Option<Arc<Look>>) -> SceneUi {
+        Self::start(content, look, None)
+    }
+
+    pub(crate) fn with_theme(content: Arc<Content>, theme: Arc<Theme>) -> SceneUi {
+        Self::start(content, None, Some(theme))
+    }
+
+    fn start(
+        authored: Arc<Content>,
+        look: Option<Arc<Look>>,
+        fallback_theme: Option<Arc<Theme>>,
+    ) -> SceneUi {
         let mut ui = SceneUi {
+            #[cfg(test)]
+            attempts: 0,
+            #[cfg(test)]
+            resolutions: 0,
             motion: toolkit::scene_motion::SceneMotion::default(),
             hover: tip::Hover::default(),
-            images: crate::images::prepare(
-                &content.tree,
-                &content.lists,
-                toolkit::icons::DEFAULT_STROKE,
+            images: Default::default(),
+            content: authored.clone(),
+            lengths: None,
+            text: text::Text::default(),
+            panel: look.as_ref().map_or_else(
+                || {
+                    let theme = fallback_theme
+                        .clone()
+                        .unwrap_or_else(|| embedded(authored.dialog));
+                    Arc::new(PanelStyle::new(theme))
+                },
+                |look| look.panel().clone(),
             ),
-            authored: content.clone(),
-            content,
+            authored,
             look: None,
-            fallback_theme: None,
+            fallback_theme,
             edits: BTreeMap::new(),
             toggles: BTreeMap::new(),
             textures: BTreeMap::new(),
@@ -486,32 +536,12 @@ impl SceneUi {
             installed: None,
             focused: None,
         };
-        ui.resolve_lengths();
-        ui
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_look(content: Arc<Content>, look: Arc<Look>) -> SceneUi {
-        let mut ui = Self::new(content);
-        ui.apply_appearance(look);
-        ui
-    }
-
-    pub(crate) fn with_theme(content: Arc<Content>, theme: Arc<Theme>) -> SceneUi {
-        let mut ui = Self::new(content);
-        ui.fallback_theme = Some(theme);
-        ui.resolve_lengths();
+        ui.refresh(Some(ui.authored.clone()), look);
         ui
     }
 
     pub(crate) fn theme(&self) -> Arc<Theme> {
-        match &self.look {
-            Some(look) => look.theme.clone(),
-            None => self
-                .fallback_theme
-                .clone()
-                .unwrap_or_else(|| embedded(self.content.dialog)),
-        }
+        self.panel.theme.clone()
     }
 
     fn text_scale(&self) -> f32 {
@@ -520,7 +550,7 @@ impl SceneUi {
 
     /// The scene palette: the look's, or the embedded design's.
     pub(crate) fn palette(&self) -> decor::Palette {
-        crate::appearance::page(&self.theme(), self.content.dialog)
+        self.panel.palette
     }
 
     /// The opaque page: the secondary pair's surface for an edge, the base
@@ -530,69 +560,102 @@ impl SceneUi {
     }
 
     pub(crate) fn apply_appearance(&mut self, look: Arc<Look>) {
-        self.look = Some(look.clone());
-        self.resolve_lengths();
-        // Theme precedence can change while stroke and scene content stay fixed.
-        {
-            self.images = crate::images::prepare(
-                &self.content.tree,
-                &self.content.lists,
-                toolkit::icons::stroke_width(&look.theme),
-            );
-            let live: std::collections::BTreeSet<_> = self
-                .images
-                .values()
-                .map(|asset| match asset {
-                    crate::images::Asset::Svg(svg) => svg.id,
-                    crate::images::Asset::Raster(raster) => raster.id,
-                })
-                .collect();
-            self.textures.retain(|(id, ..), _| live.contains(id));
-        }
-        self.installed = None;
+        self.refresh(None, Some(look));
     }
 
-    fn resolve_lengths(&mut self) {
-        self.responsive_layouts = RefCell::default();
-        let mut style = self
-            .look
-            .as_ref()
-            .map_or_else(|| self.theme().style(), |look| look.length_style);
-        let text_scale = f64::from(self.text_scale());
+    /// Stage content and appearance together. A refused revision must not
+    /// change the next restyle's source, local edits, scroll or live images.
+    pub(crate) fn refresh(
+        &mut self,
+        next: Option<Arc<Content>>,
+        appearance: Option<Arc<Look>>,
+    ) -> bool {
+        let authored = next.as_ref().unwrap_or(&self.authored);
+        let look = appearance.as_ref().or(self.look.as_ref());
+        let theme = look
+            .map(|look| look.theme.clone())
+            .or_else(|| self.fallback_theme.clone())
+            .unwrap_or_else(|| embedded(authored.dialog));
+        let panel = if Arc::ptr_eq(&theme, &self.panel.theme) {
+            self.panel.clone()
+        } else if let Some(look) = look {
+            look.panel().clone()
+        } else {
+            Arc::new(PanelStyle::new(theme.clone()))
+        };
+        let mut style = look.map_or_else(|| panel.style, |look| look.length_style);
+        let scale = look.map_or(1.0, |look| look.text_scale);
         // Text steps scale in TextStyle::node_size. Their line boxes are
         // separate lengths shared by the toast and the fitted Notes row.
-        let scale = text_scale * f64::from(self.theme().interface_size_scale());
-        style.notification_line_height *= scale;
-        style.notification_summary_height *= scale;
+        let line_scale = f64::from(scale) * f64::from(theme.interface_size_scale());
+        style.notification_line_height *= line_scale;
+        style.notification_summary_height *= line_scale;
+        let images = |tree: &ResolvedScene, lists: &crate::templates::PreparedLists| {
+            crate::images::prepare(tree, lists, toolkit::icons::stroke_width(&theme))
+        };
         let lengths = viu::lengths::Lengths::new(&style);
-        let mut content = (*self.authored).clone();
-        let result = lengths.scene(&mut content.tree).and_then(|()| {
-            for node in content.tree.nodes.values_mut() {
-                grow_design_text(node, text_scale);
+        if next.is_some() || scale != self.text_scale() || self.lengths.as_ref() != Some(&lengths) {
+            #[cfg(test)]
+            {
+                self.attempts += 1;
             }
-            for list in content.lists.values_mut() {
-                for nodes in list.instances.values_mut() {
-                    for (id, node) in nodes {
-                        lengths.node(id, node)?;
-                        grow_design_text(node, text_scale);
-                    }
+            let mut tree = authored.tree.clone();
+            let prepared = match viu::preparation::prepare(
+                &mut tree,
+                viu::preparation::Rows::Checked(&authored.lists),
+                &lengths,
+                viu::preparation::TextScale::Panel(scale),
+                images,
+            ) {
+                Ok(prepared) => prepared,
+                Err(error) => {
+                    tracing::error!(?error, "scene length validation failed");
+                    return false;
                 }
+            };
+            let draft = Content {
+                tree,
+                lists: prepared.lists,
+                revision: authored.revision,
+                frame: authored.frame.clone(),
+                dialog: authored.dialog,
+            };
+            #[cfg(test)]
+            {
+                self.resolutions += 1;
             }
-            Ok(())
-        });
-        match result {
-            Ok(()) => {
-                if self.content.as_ref() != &content {
-                    self.content = Arc::new(content);
+            self.images = prepared.images;
+            self.lengths = Some(lengths);
+            if let Some(next) = next {
+                self.forget_overridden(&next);
+                if self.content.dialog != next.dialog {
+                    self.installed = None;
                 }
-                self.images = crate::images::prepare(
-                    &self.content.tree,
-                    &self.content.lists,
-                    toolkit::icons::stroke_width(&self.theme()),
-                );
+                self.authored = next;
             }
-            Err(error) => tracing::error!(?error, "scene length validation failed"),
+            if self.content.as_ref() != &draft {
+                self.content = Arc::new(draft);
+            }
+        } else {
+            self.images = images(&self.content.tree, &self.content.lists);
         }
+        self.panel = panel;
+        self.text = text::Text::default();
+        self.responsive_layouts = RefCell::default();
+        if let Some(look) = appearance {
+            self.look = Some(look);
+            self.installed = None;
+        }
+        let live: std::collections::BTreeSet<_> = self
+            .images
+            .values()
+            .map(|asset| match asset {
+                crate::images::Asset::Svg(svg) => svg.id,
+                crate::images::Asset::Raster(raster) => raster.id,
+            })
+            .collect();
+        self.textures.retain(|(id, ..), _| live.contains(id));
+        true
     }
 
     /// The text metrics layout and paint use: the design's ui and mono roles
@@ -692,7 +755,12 @@ impl SceneUi {
             .look
             .as_ref()
             .map_or(0, |look| Arc::as_ptr(look) as usize);
-        crate::appearance::install(ctx, &self.theme(), self.text_scale(), self.content.dialog);
+        crate::appearance::install_with_palette(
+            ctx,
+            &self.theme(),
+            self.text_scale(),
+            self.palette(),
+        );
         self.responsive_layouts = RefCell::default();
         self.fonts_pass = Some(ctx.cumulative_pass_nr());
         self.installed = Some((identity, self.content.dialog));
@@ -714,7 +782,12 @@ impl SceneUi {
             .as_ref()
             .map_or(0, |look| Arc::as_ptr(look) as usize);
         if self.installed != Some((identity, self.content.dialog)) {
-            crate::appearance::install(&ctx, &self.theme(), self.text_scale(), self.content.dialog);
+            crate::appearance::install_with_palette(
+                &ctx,
+                &self.theme(),
+                self.text_scale(),
+                self.palette(),
+            );
             self.responsive_layouts = RefCell::default();
             self.fonts_pass = Some(ctx.cumulative_pass_nr());
             self.installed = Some((identity, self.content.dialog));
@@ -744,6 +817,8 @@ impl SceneUi {
     }
 
     fn layout_at(&self, ctx: &egui::Context, bounds: egui::Rect) -> SceneLayout {
+        self.text
+            .begin(ctx, self.fonts_pass == Some(ctx.cumulative_pass_nr()));
         let mut cache = self.responsive_layouts.borrow_mut();
         let slot = &mut cache[usize::from(bounds.height().is_finite())];
         let pixels_per_point = ctx.pixels_per_point();
@@ -755,14 +830,14 @@ impl SceneUi {
             return cached.layout.clone();
         }
         let styles = self.text_styles();
-        let scroll = toolkit::style::scroll_style(&self.theme().style());
+        let scroll = self.panel.scroll;
         let layout = flex::layout(
             &self.content,
             bounds,
             styles,
             &self.images,
             scroll.allocated_width(),
-            flex::Measurer(ctx),
+            flex::Measurer(ctx, &self.text),
         );
         let settled = self.fonts_pass != Some(ctx.cumulative_pass_nr());
         *slot = (settled && layout.responsive).then(|| CachedLayout {
@@ -777,17 +852,7 @@ impl SceneUi {
     pub fn update(&mut self, message: SceneMessage) {
         match message {
             SceneMessage::Replace(content) => {
-                self.forget_overridden(&content);
-                self.images = crate::images::prepare(
-                    &content.tree,
-                    &content.lists,
-                    toolkit::icons::stroke_width(&self.theme()),
-                );
-                if self.content.dialog != content.dialog {
-                    self.installed = None;
-                }
-                self.authored = content;
-                self.resolve_lengths();
+                self.refresh(Some(content), None);
             }
             SceneMessage::Appearance(look) => self.apply_appearance(look),
             SceneMessage::Input(_, key, value) => {

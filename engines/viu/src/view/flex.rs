@@ -106,16 +106,17 @@ impl TextStyles {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Measurer<'a>(pub(super) &'a egui::Context);
+pub(super) struct Measurer<'a>(
+    pub(super) &'a egui::Context,
+    pub(super) &'a super::text::Text,
+);
 
 impl Measurer<'_> {
     fn text(self, text: &str, size: f32, mono: bool, bold: bool) -> Vec2 {
         let font = super::paint::font(size, mono, bold);
-        self.0.fonts_mut(|fonts| {
-            fonts
-                .layout_no_wrap(text.to_owned(), font, egui::Color32::WHITE)
-                .size()
-        })
+        self.1
+            .layout(self.0, text, font, egui::Color32::WHITE, f32::INFINITY)
+            .size()
     }
 
     // Reserve the same icon and gap as Face. Only break a label when it
@@ -130,14 +131,13 @@ impl Measurer<'_> {
     ) -> std::sync::Arc<egui::Galley> {
         let room = width - icon.map_or(0.0, |side| side + gap);
         let font = super::paint::font(size, false, false);
-        self.0.fonts_mut(|fonts| {
-            fonts.layout(
-                label.to_owned(),
-                font,
-                egui::Color32::PLACEHOLDER,
-                room.max(0.0),
-            )
-        })
+        self.1.layout(
+            self.0,
+            label,
+            font,
+            egui::Color32::PLACEHOLDER,
+            room.max(0.0),
+        )
     }
 }
 

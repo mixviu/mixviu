@@ -13,6 +13,7 @@ pub struct Look {
     pub text_scale: f32,
     pub window_style: ChromeStyle,
     native: decor::appearance::Look,
+    panel: std::sync::OnceLock<Arc<crate::view::PanelStyle>>,
 }
 pub fn build(snapshot: &Snapshot) -> Result<Look, Diagnostic> {
     let native = decor::appearance::build(snapshot)?;
@@ -31,25 +32,38 @@ pub fn build(snapshot: &Snapshot) -> Result<Look, Diagnostic> {
         text_scale: native.text_scale,
         window_style: native.window_style,
         native,
+        panel: Default::default(),
     })
 }
 impl Look {
+    pub(crate) fn panel(&self) -> &Arc<crate::view::PanelStyle> {
+        self.panel
+            .get_or_init(|| Arc::new(crate::view::PanelStyle::new(self.theme.clone())))
+    }
     pub fn chrome(&self, style: ChromeStyle) -> ChromeTheme {
         self.native.chrome(style)
     }
-    pub fn palette(&self, dialog: bool) -> Palette {
-        page(&self.theme, dialog)
+    pub fn palette(&self, _dialog: bool) -> Palette {
+        self.panel().palette
     }
 }
 pub(crate) fn page(theme: &Theme, _dialog: bool) -> Palette {
     Palette::from_roles(&toolkit::style::roles(theme))
 }
 pub(crate) fn install(ctx: &egui::Context, theme: &Theme, text_scale: f32, dialog: bool) {
+    install_with_palette(ctx, theme, text_scale, page(theme, dialog));
+}
+
+pub(crate) fn install_with_palette(
+    ctx: &egui::Context,
+    theme: &Theme,
+    text_scale: f32,
+    palette: Palette,
+) {
     let mut ui = theme.ui().clone();
     ui.text_scale *= f64::from(text_scale);
     let scaled = theme.clone().with_ui(ui);
     toolkit::install(ctx, &scaled);
-    let palette = page(theme, dialog);
     let fill = crate::view::colour(palette.base.surface);
     let ink = crate::view::colour(palette.base.foreground);
     ctx.global_style_mut(|style| {

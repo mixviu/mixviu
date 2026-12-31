@@ -238,6 +238,110 @@ pub(super) fn content(source: &str, frame: Option<Frame>, dialog: bool) -> Arc<C
 }
 
 #[test]
+fn settled_panel_does_no_theme_comparison_role_resolution_or_text_layout() {
+    let source = "---\nscene: 1\nname: settled\ncitizen: test\n---\n```mix\nroot: {widget: column, children: [label, action], background: \"panel.background\"}\nlabel: {widget: text, text: \"Ready\", color: \"panel.foreground\"}\naction: {widget: button, label: \"Open\", on_click: \"open\"}\n```\n";
+    let ctx = egui::Context::default();
+    work::take();
+    let mut view = SceneUi::new(content(source, None, false));
+    view.setup(&ctx);
+    let mut draw = || {
+        ctx.run_ui(Default::default(), |ui| view.show(ui, &mut Vec::new()))
+            .drop_without_applying_deltas();
+    };
+    for _ in 0..3 {
+        draw();
+    }
+    let [_, roles, layouts] = work::take();
+    assert!(roles > 0 && layouts > 0);
+    for _ in 0..60 {
+        draw();
+    }
+    assert_eq!(work::take(), [0, 0, 0]);
+}
+
+#[test]
+fn prepared_text_follows_width_scale_and_replacement() {
+    let source = "---\nscene: 1\nname: lines\ncitizen: test\n---\n```mix\nroot: {widget: column, children: [line, note], fill: true}\nline: {widget: text, text: \"One two three four five\", elide: true}\nnote: {widget: text, text: \"One two three four five\", wrap: true}\n```\n";
+    let ctx = egui::Context::default();
+    let mut view = SceneUi::new(content(source, None, false));
+    view.setup(&ctx);
+    let draw = |view: &mut SceneUi, width, scale| {
+        let mut raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(width, 300.),
+            )),
+            ..Default::default()
+        };
+        raw.viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .native_pixels_per_point = Some(scale);
+        work::take();
+        ctx.run_ui(raw, |ui| view.show(ui, &mut Vec::new()))
+            .drop_without_applying_deltas();
+        work::take()[2]
+    };
+    for _ in 0..3 {
+        draw(&mut view, 300., 1.);
+    }
+    assert_eq!(draw(&mut view, 300., 1.), 0);
+    assert!(draw(&mut view, 80., 1.) > 0);
+    assert_eq!(draw(&mut view, 80., 1.), 0);
+    assert!(draw(&mut view, 80., 1.5) > 0);
+    assert_eq!(draw(&mut view, 80., 1.5), 0);
+    let next = content(&source.replace("One", "Six"), None, false);
+    view.update(SceneMessage::Replace(next));
+    assert!(draw(&mut view, 80., 1.5) > 0);
+    assert_eq!(draw(&mut view, 80., 1.5), 0);
+}
+
+#[test]
+fn idle_frames_repeat_neither_length_resolution_nor_image_requests() {
+    use crate::images::REQUESTS;
+    let source = "---\nscene: 1\nname: revisions\ncitizen: test\n---\n```mix\nroot: {widget: column, children: [entry, glyph], padding: \"design.space_sm\"}\nentry: {widget: field, value: \"draft\"}\nglyph: {widget: image, src: \"icon:bell\", w: 20, h: 20}\n```\n";
+    REQUESTS.set(0);
+    let mut view = SceneUi::with_look(
+        content(source, None, false),
+        crate::appearance::fixture("dark", 1.0),
+    );
+    assert_eq!((view.resolutions, REQUESTS.get()), (1, 1));
+    let key = crate::images::key("glyph", None);
+    let asset = |view: &SceneUi| match &view.images[&key] {
+        crate::images::Asset::Svg(svg) => svg.id,
+        _ => panic!("expected catalogue icon"),
+    };
+    let first = asset(&view);
+    let mut next = content(&source.replace("icon:bell", "icon:check"), None, false);
+    Arc::make_mut(&mut next).revision = 2;
+    view.update(SceneMessage::Replace(next.clone()));
+    assert_ne!(first, asset(&view));
+    assert_eq!((view.resolutions, REQUESTS.get()), (2, 2));
+    view.apply_appearance(crate::appearance::fixture("light", 1.0));
+    assert_eq!((view.resolutions, REQUESTS.get()), (2, 3));
+    view.apply_appearance(crate::appearance::fixture("light", 1.5));
+    assert_eq!((view.resolutions, REQUESTS.get()), (3, 4));
+    view.edits.insert("/root/entry".into(), "local".into());
+    let good = view.content.clone();
+    let mut bad = (*next).clone();
+    bad.revision += 1;
+    bad.tree.nodes["entry"].ports["value"] = json!("override");
+    bad.tree.nodes["root"].ports["padding"] = json!("design.missing_size");
+    view.update(SceneMessage::Replace(Arc::new(bad)));
+    assert!(Arc::ptr_eq(&good, &view.content));
+    assert!(Arc::ptr_eq(&next, &view.authored));
+    assert_eq!(view.edits["/root/entry"], "local");
+    let ctx = egui::Context::default();
+    view.setup(&ctx);
+    for _ in 0..60 {
+        ctx.run_ui(Default::default(), |ui| view.show(ui, &mut Vec::new()))
+            .drop_without_applying_deltas();
+    }
+    assert!(view.layout.nodes.contains_key("entry"));
+    assert_eq!((view.resolutions, REQUESTS.get()), (3, 4));
+}
+
+#[test]
 fn length_tokens_relayout_live_density_but_not_colour() {
     let source = "---\nscene: 1\nname: length-test\ncitizen: test\nwindow: {\"h\":\"design.title_bar_height\"}\n---\n```mix\nroot: {widget: column, children: [list], padding: \"design.space_sm\"}\nlist: {widget: list, rows: [{id: one, cells: []}], row: item, row_height: \"design.control\"}\nitem: {widget: row, children: [], height: \"design.control\", padding: \"design.space_sm\"}\n```\n";
     let look = |density, mode: &str| {
@@ -683,32 +787,8 @@ fn responsive_grid_source(columns: serde_json::Value, count: usize) -> String {
     )
 }
 
-// Exercise the renderer used by scene apps as well as the engine's Taffy
-// scene renderer. Both expose the rectangles actually painted.
-fn layout_in_both_renderers(source: &str, width: u32) -> Vec<BTreeMap<String, egui::Rect>> {
-    let native = runtime(source, (width, 800));
-    let mut library = viu::view::SceneView::new(source).unwrap();
-    let ctx = egui::Context::default();
-    for _ in 0..3 {
-        ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(width as f32, 800.),
-                )),
-                ..Default::default()
-            },
-            |ui| {
-                assert!(library.show(ui).is_empty());
-            },
-        )
-        .drop_without_applying_deltas();
-    }
-    vec![
-        native.program.layout.nodes.clone(),
-        library.geometry.clone(),
-    ]
-}
+mod pixels;
+use pixels::layout_in_both_renderers;
 
 #[test]
 fn the_volume_popup_and_prefs_lay_out_the_shared_scene_alike() {

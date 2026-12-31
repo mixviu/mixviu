@@ -1,0 +1,133 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Worker only. Run from the checkout root. See docs/scene-documents.md.
+$fixtures=require("scene-pixels/cases.mix")
+$o=getopt(args(),{filter:{arg:true}})
+if len($o.errors)>0 or not (deep_eq($o.rest,["list"]) or deep_eq($o.rest,["prove"]) or len($o.rest)==2) then
+  eprint("usage: mix tools/scene-pixels.mix [--filter NAME] list | prove | COMMIT_A COMMIT_B")
+  exit(64)
+end
+$prove=len($o.rest)==1
+$dir=trim(run_argv_must(["mktemp","-d","/tmp/scene-pixels.XXXXXXXX"]))
+print("Scene captures in "..$dir)
+$cases=$fixtures.cases($dir,$o.opts.filter ?? "")
+if $o.rest[0]=="list" then
+  for $case in $cases
+    print(join([$case.name,$case.state,$case.mode,to_string($case.scale)]," "))
+  end
+  exit(0)
+end
+$io={stdout:"inherit",stderr:"inherit",timeout:1800}
+$env={LIBGL_ALWAYS_SOFTWARE:"1",GALLIUM_DRIVER:"llvmpipe",LP_NUM_THREADS:"1",EGL_PLATFORM:"surfaceless",
+  SCENE_FONTS:realpath("share/fonts"),CARGO_TARGET_DIR:env("CARGO_TARGET_DIR",cwd().."/target"),
+  TZ:"UTC",XDG_CONFIG_HOME:$dir,XDG_DATA_HOME:$dir}
+fn run_test($root,$path,$test)
+  $argv=["cargo","test","--locked","-p","viu","--lib","view::tests::pixels::"..$test,"--","--ignored","--exact","--nocapture"]
+  -- Archived trees have the same package names and versions as the checkout.
+  -- Keep each side's build artefacts separate, including when both are archives.
+  $vars=merge($env,{SCENE_PIXELS:$path})
+  if $root!=realpath(".") then
+    $vars.CARGO_TARGET_DIR=$env.CARGO_TARGET_DIR.."/scene-pixels-"..basename($root)
+  end
+  $r=run_argv($argv,merge($io,{cwd:$root,env:$vars}))
+  if not $r.ok then raise("DRAW","Failed "..$test.." in "..$root) end
+end
+
+fn checkout($ref,$side)
+  $sha=trim(run_argv_must(["git","rev-parse","--verify","--end-of-options",$ref.."^{commit}"]))
+  print($side.." "..$sha)
+  if $sha==trim(run_argv_must(["git","rev-parse","HEAD"])) then return realpath(".") end
+  $tree=$dir.."/source-"..$side
+  mkdir($tree)
+  $archive=$tree..".tar"
+  run_argv_must(["git","archive","-o",$archive,$sha],$io)
+  run_argv_must(["tar","-xf",$archive,"-C",$tree],$io)
+  -- Allow a base older than the harness. Install only the test adapter.
+  $view="/engines/viu/src/view/tests"
+  if not is_dir($tree..$view) then mkdir($tree..$view) end
+  write_file($tree..$view.."/pixels.rs",read_file("."..$view.."/pixels.rs"))
+  $file=$tree..$view..".rs"
+  if not contains(read_file($file),"mod pixels;") then
+    write_file($file,read_file($file).."\nmod pixels;\n")
+  end
+  return $tree
+end
+
+fn capture($root,$side)
+  $path=$dir.."/"..$side
+  mkdir($path)
+  write_file($path.."/cases.json",json_encode($cases))
+  $start=monotonic()
+  run_test($root,$path,"scene_pixels")
+  $names=[]
+  for $case in $cases
+    for $sample in ["first","rest",$case.state]
+      $name=$case.name.."-"..$sample
+      if not is_file($path.."/"..$name..".png") or not is_file($path.."/"..$name..".json") then
+        raise("MISSING",$name)
+      end
+      push($names,$name)
+    end
+  end
+  print($side.." "..to_string(len($names)).." pictures in "..to_string(round(monotonic()-$start)).." s including build")
+  return $names
+end
+
+fn compare_frames($pairs,$tag)
+  $path=$dir.."/"..$tag
+  mkdir($path)
+  $jobs=[];$changed={}
+  for $key,$pair in $pairs
+    $a=$pair[0];$b=$pair[1]
+    $changed[$key]=read_file($a..".json")!=read_file($b..".json")
+    if read_file_bytes($a..".png")!=read_file_bytes($b..".png") then
+      push($jobs,[$a..".png",$b..".png",$key])
+    end
+  end
+  if len($jobs)>0 then
+    write_file($path.."/pairs.json",json_encode($jobs))
+    run_test(realpath("."),$path,"scene_difference_images")
+    for $job in $jobs
+      if not is_file($path.."/"..$job[2]..".json") then raise("MISSING",$job[2]) end
+    end
+  end
+  $results=[]
+  for $key,$pair in $pairs
+    $stats=$path.."/"..$key..".json"
+    $delta=if is_file($stats) then json_parse(read_file($stats)) else {max:0,count:0,bounds:nil} end
+    if $changed[$key] or $delta.count>0 then
+      $row={case:$key,geometry:$changed[$key],pixels:$delta,a:$pair[0]..".png",b:$pair[1]..".png"}
+      print($tag.." "..json_encode($row))
+      push($results,$row)
+    end
+  end
+  write_file($path.."/report.json",json_encode($results))
+  print($tag.." differences "..to_string(len($results)).."/"..to_string(len($pairs)))
+  return len($results)
+end
+
+$a=if $prove then realpath(".") else checkout($o.rest[0],"A") end
+$b=if $prove then $a else checkout($o.rest[1],"B") end
+$names=capture($a,"A")
+capture($b,"B")
+$revisions={};$hosts={}
+for $name in $names
+  $revisions[$name]=[$dir.."/A/"..$name,$dir.."/B/"..$name]
+  if contains($name,"-app-") then
+    $other=replace($name,"-app-","-shell-")
+    if contains($names,$other) then $hosts[$name]=[$dir.."/B/"..$name,$dir.."/B/"..$other] end
+  end
+end
+$changed=compare_frames($revisions,"revisions")
+if $prove and $changed>0 then raise("UNSTABLE","Same build differed") end
+compare_frames($hosts,"hosts")
+if $prove then
+  $first=$dir.."/A/"..$names[0]
+  write_file($dir.."/pairs.json",json_encode([[$first..".png","","delta"]]))
+  run_test(realpath("."),$dir,"scene_difference_images")
+  write_file($dir.."/probe.json",read_file($first..".json"))
+  if compare_frames({pixel:[$first,$dir.."/probe"]},"control")!=1 then raise("PROBE","Missed pixel") end
+  $probe=json_parse(read_file($dir.."/control/pixel.json"))
+  if not deep_eq($probe,{max:1,count:1,bounds:[3,5,3,5]}) then raise("PROBE",json_encode($probe)) end
+  print("One-pixel probe "..json_encode($probe))
+end
+if $changed>0 then exit(1) end
