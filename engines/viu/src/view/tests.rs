@@ -4596,6 +4596,40 @@ list: {
   row: "item",
   rows: [{id: "first", label: "One"}, {id: "second", label: "Two"}]
 }
+
+#[test]
+fn enabling_row_fit_live_matches_loading_it_enabled() {
+    let source = r#"---
+scene: 1
+name: live-fit
+citizen: test
+model: {"fit":false}
+---
+```mix
+root: {widget: "column", children: ["list"]}
+list: {widget: "list", scroll: false, row_fit: "= $model.fit", row: "item", rows: [{id: "first", cells: []}]}
+item: {widget: "row", height: 10, children: []}
+```
+"#;
+    let initial = content(source, None, false);
+    let bindings = scene::bindings::BindingSet::from_resolved(&initial.tree);
+    let edited = scene::bindings::reevaluate(&initial.tree, &bindings, "model.fit", &serde_json::json!(true)).unwrap();
+    let mut live = UiRuntime::headless(
+        SceneUi::new(Arc::new(Content {
+            lists: crate::templates::validate_templates(&edited.tree).unwrap(),
+            tree: edited.tree,
+            revision: 2,
+            frame: None,
+            dialog: false,
+        })),
+        (240, 200),
+        1.0,
+    );
+    live.tick();
+    let loaded = runtime(&source.replace("\"fit\":false", "\"fit\":true"), (240, 200));
+    assert_eq!(row_of(&loaded, "list", "first").height(), 10.0);
+    assert_eq!(row_of(&live, "list", "first"), row_of(&loaded, "list", "first"));
+}
 item: {widget: "row", height: 12, children: ["txt"]}
 txt: {widget: "text", text: "= $item.label", size: 10, line_height: 12}
 ```
