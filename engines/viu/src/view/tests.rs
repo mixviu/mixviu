@@ -201,7 +201,7 @@ fn scene_button_empty_menu_preserves_the_context_action() {
 
 fn check_scene_button_list_route(button: egui::PointerButton, command: &str, node: &str) {
     use egui::{Event, PointerButton, RawInput};
-    let source = "---\nscene: 1\nname: choice\ncitizen: test\n---\n```mix\nroot:{widget:list,rows:[{id:one,cells:[]}],row:action,row_height:30,scroll:false,on_click:choose,on_context:list_menu}\naction:{widget:button,label:More,on_context:more,context_menu:[]}\n```\n";
+    let source = "---\nscene: 1\nname: choice\ncitizen: test\n---\n```mix\nroot:{widget:list,rows:[{id:one,cells:[]}],row:item,row_height:30,scroll:false,on_click:choose,on_context:list_menu}\nitem:{widget:row,children:[action]}\naction:{widget:button,label:More,on_context:more,context_menu:[]}\n```\n";
     for app in [false, true] {
         let mut panel = SceneUi::new(content(source, None, false));
         let mut view = viu::view::SceneView::new(source).unwrap();
@@ -1171,8 +1171,8 @@ fn the_volume_popup_and_prefs_lay_out_the_shared_scene_alike() {
         };
         let mut boxes = BTreeMap::new();
         let mut shapes = Vec::new();
-        for _ in 0..2 {
-            let mut output = ctx.run_ui(input.clone(), |ui| {
+        for time in [0., 0.5, 1.] {
+            let mut output = ctx.run_ui(egui::RawInput { time: Some(time), ..input.clone() }, |ui| {
                 boxes = if app {
                     prefs.show(ui);
                     prefs.geometry.clone()

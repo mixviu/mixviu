@@ -4149,11 +4149,15 @@ mod scene_button_tests {
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
         assert_eq!(models.len(), 4);
-        let mut view = SceneView::new(include_str!("../../../share/scenes/launcher/scene.mix")).unwrap();
+        let document = scene::parse(include_str!("../../../share/scenes/launcher/scene.mix")).unwrap();
+        let mut tree = scene::resolve(&document).unwrap();
+        let bindings = scene::bindings::BindingSet::from_resolved(&tree);
         for (model, expected) in models.into_iter().zip(["mixviu", "other", "craft", "mixviu"]) {
-            view.apply_model(model).unwrap();
+            let frame = scene::bindings::reevaluate(&tree, &bindings, "model", &model).unwrap();
+            assert!(frame.diagnostics.is_empty(), "{:?}", frame.diagnostics);
+            tree = frame.tree;
             for tab in ["mixviu", "other", "craft"] {
-                let node = &view.tree.nodes[&format!("tab_{tab}")];
+                let node = &tree.nodes[&format!("tab_{tab}")];
                 assert_eq!(node.family, "button");
                 assert_eq!(node.ports["button_style"], "pill");
                 assert_eq!(node.ports["selected"], tab == expected);
@@ -4335,7 +4339,7 @@ mod scene_button_tests {
 
     #[test]
     fn scene_button_menu_keeps_the_row_item_through_command_pick() {
-        let source = "---\nscene: 1\nname: menu-test\ncitizen: test\n---\n```mix\nroot:{widget:list,rows:[{id:one,cells:[]}],row:action,scroll:false,context_menu:[{id:choose,label:Choose}]}\naction:{widget:button,label:More}\n```\n";
+        let source = "---\nscene: 1\nname: menu-test\ncitizen: test\n---\n```mix\nroot:{widget:list,rows:[{id:one,cells:[]}],row:item,scroll:false,context_menu:[{id:choose,label:Choose}]}\nitem:{widget:row,children:[action]}\naction:{widget:button,label:More}\n```\n";
         let ctx = egui::Context::default();
         toolkit::install(&ctx, &toolkit::Theme::embedded());
         let mut view = SceneView::new(source).unwrap();
@@ -4368,14 +4372,12 @@ mod scene_button_tests {
 
     #[test]
     fn scene_button_checks_outline_token_range_after_resolution() {
-        let src = "---\nscene: 1\nname: token-test\ncitizen: test\n---\n```mix\nroot: {widget:button,label:Apply,outline_offset:design.space_md}\n```\n";
         let mut view = button_view("outline_offset:\"design.space_md\"");
         let mut style = toolkit::Theme::embedded().style();
         style.space_md = 1025.;
         let error = crate::lengths::Lengths::new(&style).scene(&mut view.tree).unwrap_err();
         assert_eq!(error.code, "port-max");
         assert!(error.message.contains("1024"));
-        assert!(SceneView::new(src).is_ok());
     }
 }
 

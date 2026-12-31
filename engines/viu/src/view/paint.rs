@@ -710,12 +710,12 @@ pub(crate) fn paint(
                     draw_rect = button.paint(ui, rect, &response, layout, motion_enabled);
                     for activation in button.activations(&response) {
                         match activation {
-                        toolkit::button::Activation::PointerPress => {
-                            emit.extend(routed(scene, item, &node, "on_click", "click", true));
-                        }
-                        toolkit::button::Activation::Click => {
-                            emit.push(SceneMessage::Click(route_of(scene, item, &node)));
-                        }
+                            toolkit::button::Activation::PointerPress => {
+                                emit.extend(routed(scene, item, &node, "on_click", "click", true));
+                            }
+                            toolkit::button::Activation::Click => {
+                                emit.push(SceneMessage::Click(route_of(scene, item, &node)));
+                            }
                         }
                     }
                     // A right click: the button's own on_context (or, inside a
