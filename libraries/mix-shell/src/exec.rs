@@ -686,7 +686,9 @@ fn refuse_programs_in_mix(source: Option<&str>, items: &[(Connector, &str)]) -> 
         // Bash's own words, though `[[ $a == $b ]]` parses as a list and a lone
         // `fi` as a name, and `! ls` as `not`. A lone `cd` parses too, and `sh`
         // can't do its work.
-        if matches!(head, "[[" | "fi" | "esac" | "!") || crate::shell::SHELL_BUILTINS.contains(&head) {
+        if matches!(head, "[[" | "fi" | "esac" | "!")
+            || crate::shell::SHELL_BUILTINS.contains(&head)
+        {
             return None;
         }
         if !crate::shell::is_external_command(head) || is_mix_sh(piece) {
