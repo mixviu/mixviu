@@ -162,7 +162,10 @@ end
 on email.intent
   $a=$event.args
   if not $fixture then
-    if $a.action=="command" and contains(["places-toggle","pim-places-toggle","account-places-toggle","list-toggle","chat-list-toggle","new-list-toggle","person-list-toggle","pim-list-toggle"],$a.id) then
+    if $a.action=="activate" and contains(["chat-list-toggle","new-list-toggle","person-list-toggle"],$a.id) then
+      $r=execute_email("view.toggle-list","panel");reply($r.rc,json_encode($r.body));return
+    end
+    if $a.action=="command" and contains(["places-toggle","pim-places-toggle","account-places-toggle","list-toggle","pim-list-toggle"],$a.id) then
       $r=execute_email($a.value.command,"panel");reply($r.rc,json_encode($r.body));return
     end
     $r=surface_intent($a);publish_email();reply($r.rc,json_encode($r.body));return
