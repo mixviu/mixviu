@@ -35,7 +35,7 @@ for $ext in ["hevc","h265","265"]
   check(contains($hr.hint.reason,"HEVC (H.265) is patent-encumbered"),"hevc refusal uses hint.rs text for ."..$ext)
   check($hr.hint.command=="ffmpeg -i '/p/shot."..$ext.."' -c:v libaom-av1 -c:a libopus '/p/shot."..$ext..".av1.webm' && viewer '/p/shot."..$ext..".av1.webm'","hevc refusal command for ."..$ext)
 end
-check($core.refusal("-clip.mkv",$none).hint.command=="ffmpeg -i './-clip.mkv' -c:v libaom-av1 -c:a libopus './-clip.mkv.av1.webm' && viewer '-clip.mkv.av1.webm'","leading dash quoted safely for ffmpeg")
+check($core.refusal("-clip.mkv",$none).hint.command=="ffmpeg -i './-clip.mkv' -c:v libaom-av1 -c:a libopus './-clip.mkv.av1.webm' && viewer './-clip.mkv.av1.webm'","leading dash quoted safely for ffmpeg")
 check($core.refusal("/p/a.mkv",fn($p)=contains(["/p/a.mkv.av1.webm","/p/a-converted.av1.webm"],$p)).hint.command=="ffmpeg -i '/p/a.mkv' -c:v libaom-av1 -c:a libopus '/p/a-converted-2.av1.webm' && viewer '/p/a-converted-2.av1.webm'","never overwrite existing webm conversion")
 check($core.refusal("/p/it's.tif",$none).hint.command=="magick '/p/it'\\''s.tif' '/p/it'\\''s.png'","quoted fallback hint")
 check($core.refusal("/p/README",$none).hint.command=="file '/p/README'","no extension: identify, don't claim a conversion")
@@ -178,3 +178,9 @@ $vs=$core.initial();$vs.kind="video"
 $err=""
 try $_v=$core.view($vs,"fit",{}) catch $m $err=$m end
 check(contains($err,"play") and contains($err,"seek"),"refusing image action on video names video actions")
+$err=nil
+try $_ix=$core.paths({path:"/p/a.png",index:1}) catch $m $err=$m end
+check(contains(to_string($err),"index goes with paths"),"index without paths is refused")
+$opening={files:["/p/a","/p/b","/p/c","/p/d"],index:0,path:"/p/c"}
+check($core.destination($opening,"next")=="/p/d" and $core.destination($opening,"prev")=="/p/b","next counts from the file being opened")
+check($core.destination(merge($opening,{path:"/q/x"}),"next")=="/p/b","a file outside the list counts from the index")

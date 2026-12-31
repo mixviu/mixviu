@@ -927,6 +927,57 @@ mod provider_video {
     }
 
     #[test]
+    fn a_playing_film_says_it_stopped_when_replaced_or_closed() {
+        let _guard = lock();
+        let dir = tempfile::tempdir().unwrap();
+        let script = json!({
+            "mode": "normal",
+            "width": 64,
+            "height": 48,
+            "duration_ms": 60000,
+            "frames": [{"pts_ns": 0, "y": 100, "u": 128, "v": 128}],
+        });
+        let first = write_stub_clip(dir.path(), "1.webm", script.clone());
+        let second = write_stub_clip(dir.path(), "2.webm", script);
+        let published = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
+        let (ctx, id, mut win) = open_real_viewer(
+            json!({"path": first}),
+            Some(json!({"viewport": "view-5", "topic_prefix": "files.view"})),
+            Some(published.clone()),
+        );
+        let heard = |topic: &str, file: &str, reason: Option<&str>| {
+            published.lock().unwrap().iter().any(|(t, body)| {
+                t == topic
+                    && body["path"].as_str().is_some_and(|p| p.ends_with(file))
+                    && reason.is_none_or(|r| body["reason"] == r)
+            })
+        };
+        let secs = Duration::from_secs(4);
+        wait_until(&ctx, id, &mut win, secs, "the first plays", |_| {
+            heard("files.view.playing", "1.webm", None)
+        });
+        let (rc, body) = call_and_wait(
+            &ctx,
+            id,
+            &mut win,
+            "viewer.execute",
+            json!({"id": "open", "params": {"path": second}}),
+        );
+        assert_eq!(rc, 0, "{body}");
+        wait_until(&ctx, id, &mut win, secs, "the first has stopped", |_| {
+            heard("files.view.paused", "1.webm", Some("replaced"))
+        });
+        wait_until(&ctx, id, &mut win, secs, "the second plays", |_| {
+            heard("files.view.playing", "2.webm", None)
+        });
+        let (rc, _) = call_and_wait(&ctx, id, &mut win, "viewer.close", json!({}));
+        assert_eq!(rc, 0);
+        wait_until(&ctx, id, &mut win, secs, "the second has stopped", |_| {
+            heard("files.view.paused", "2.webm", Some("closed"))
+        });
+    }
+
+    #[test]
     fn viewer_ended_then_play_starts_from_zero() {
         let _guard = lock();
         let dir = tempfile::tempdir().unwrap();

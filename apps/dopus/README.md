@@ -29,7 +29,9 @@ playback state (or `null` for a picture), navigation and errors;
 helper. `files.view.capture {viewport, name:"image.png"}` uses the native GPU
 readback. The viewport may be omitted when exactly one is open. Playback state
 changes (`playing`, `paused`, `ended`, `error`) are published once each on the
-Bus under `files.view.<event>` (no polling).
+Bus under `files.view.<event>` (no polling). A film that was playing when its
+window closes or shows another file ends with `paused`, reason `closed` or
+`replaced`.
 
 Left/Right and Home/End navigate for both kinds; Enter toggles fullscreen and
 Escape leaves it. No function key and no modified arrow is bound.

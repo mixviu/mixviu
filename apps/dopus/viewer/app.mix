@@ -25,6 +25,12 @@ fn emit_bus_edge($edge,$payload)
   catch $ignored
   end
 end
+-- Whoever heard "playing" must also hear that it stopped.
+fn leave_film($reason)
+  if $state.kind=="video" and starts_with($state.last_bus_edge ?? "","playing:") then
+    emit_bus_edge("paused",{position_ms:live_media()?.position_ms ?? 0,reason:$reason})
+  end
+end
 fn live_media()
   if $state.kind!="video" then return nil end
   try
@@ -60,6 +66,7 @@ end
 fn open_viewer($path,$autoplay=true,$at_ms=nil)
   global $state
   if type($path)!="string" or not starts_with($path,"/") then raise("INVALID_ARGUMENT","Open requires an absolute local path") end
+  leave_film("replaced")
   $state.serial=$state.serial+1;$state.busy=true;$state.path=$path;$state.kind="image";$state.media=nil;$state.file_bytes=nil;$state.message="Opening…";$state.hint=nil;$state.video_error=nil;$state.sound_note=nil;$state.sound_noticed=nil;$state.video_note=nil;$state.seek_target_ms=nil;$state.last_bus_edge=nil;$state.pending_open={autoplay:$autoplay,at_ms:$at_ms}
   if $state.image!=nil then viu_raster("release",$state.image.handle);$state.image=nil end
   $job=path_join(dirname(script_path()),"job.mix")
@@ -73,11 +80,21 @@ fn seek_film($ms,$mode)
   $state.seek_target_ms=$ms
 end
 fn start_or_restart_play()
+  global $state
   $st=viu_video("state","film")
   if $st.phase=="ended" then
     seek_film(0,"exact")
   end
+  -- A new try may fail in the same way, and that must be heard again.
+  if $st.phase=="error" then $state.last_bus_edge=nil end
   viu_video("play","film")
+end
+-- During a seek the film still counts as playing if it was before.
+fn toggle_play()
+  $st=viu_video("state","film")
+  if $st.phase=="playing" or ($st.phase=="seeking" and starts_with($state.last_bus_edge ?? "","playing:")) then
+    viu_video("pause","film")
+  else start_or_restart_play() end
 end
 fn execute_viewer($id,$params)
   global $state
@@ -96,6 +113,7 @@ fn execute_viewer($id,$params)
     $core.require_no_options($params,"state")
   elif contains(["play","pause","toggle","seek","step","volume","mute"],$id) then
     if $state.kind!="video" then
+      if ($state.busy ?? false) and $core.is_video($state.path ?? "") then raise("NOT_READY",basename($state.path).." is still opening; try again once files.view.state gives kind video") end
       raise("INVALID_ARGUMENT","Action '"..$id.."' applies only to a video; available actions: "..$core.action_names($state.kind))
     end
     if $id=="play" then
@@ -106,8 +124,7 @@ fn execute_viewer($id,$params)
       viu_video("pause","film")
     elif $id=="toggle" then
       $core.require_no_options($params,"toggle")
-      $st=viu_video("state","film")
-      if $st.phase=="playing" then viu_video("pause","film") else start_or_restart_play() end
+      toggle_play()
     elif $id=="seek" then
       $spec=$core.parse_seek($params)
       $target=$core.resolve_seek_ms($spec,live_media(),$state.seek_target_ms)
@@ -145,6 +162,7 @@ if $app_args[0]!=nil then
   catch $message $state.busy=false;$state.message=$message;publish_viewer() end
 end
 on viewer.close
+  leave_film("closed")
   if $state.image!=nil then viu_raster("release",$state.image.handle);$state.image=nil end
   $state.kind="image";$state.media=nil
   $state.quitting=true;publish_viewer();reply(0,"{}")
@@ -211,8 +229,7 @@ on viewer.video.intent
   if contains(["ready","seeked","playing","paused","ended","error"],$act) and live_media()?.phase!="seeking" then $state.seek_target_ms=nil end
   try
     if $act=="toggle" then
-      $st=viu_video("state","film")
-      if $st.phase=="playing" then viu_video("pause","film") else start_or_restart_play() end
+      toggle_play()
     elif $act=="seek" then
       seek_film($v.ms ?? 0,$v.mode ?? "auto")
     elif $act=="mute" then
@@ -295,6 +312,7 @@ on viu.key
   try $out=execute_viewer($id,$p) catch $ignored end
 end
 on viu.frame.close
+  leave_film("closed")
   if $state.image!=nil then viu_raster("release",$state.image.handle);$state.image=nil end
   $state.kind="image";$state.media=nil
   $state.quitting=true;publish_viewer()
