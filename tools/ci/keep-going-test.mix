@@ -27,6 +27,16 @@ try
     check(contains($summary, "FAILED TEST: fixture::" .. $name), "summary missing test")
     check(contains($summary, $order .. " " .. $name), "summary missing step")
   end
+  $times = re_find($r.stdout, "(?m)^STEP_SECONDS [0-9.]+ (.*)$")
+  check(len($times) == 3 and contains($r.stdout, "::group::Slowest of 3 steps"), "summary missing the time of each step")
+  check(index_of($r.stdout, "STEP_SECONDS") < index_of($r.stdout, "::group::Failed steps and tests"), "failures must come last")
+  $slow = $temp .. "/slow.mix"
+  write_file($slow, '$steps = require(' .. json_encode(path_join(dirname(realpath(script_path())), "steps.mix")) .. ")\n" ..
+    '$steps.summary({failed: [], fatal: false, took: [{label: "quick", seconds: 1}, {label: "slow", seconds: 90.26}, {label: "middle", seconds: 9}]})' .. "\n" ..
+    '$steps.summary({failed: [], fatal: false, took: [{label: "only", seconds: 1}]})' .. "\n")
+  $r = run_argv([$mix, $slow], {timeout: 3})
+  check($r.ok and contains($r.stdout, "(100 s in all)\nSTEP_SECONDS 90.3 slow\nSTEP_SECONDS 9 middle\nSTEP_SECONDS 1 quick\n"), "slowest step first: " .. $r.stdout)
+  check(not contains($r.stdout, "only"), "one step needs no table")
   -- The 2026-12-29 rehearsal listed three failures and not the fourth, which
   -- had aborted the binary.
   $abort = "test a::fails ... FAILED\ntest a::passes ... ok\n\nthread 'a::other' (11) panicked at src/a.rs:1:1:\nboom\n\nthread 'a::aborts' (12) panicked at src/a.rs:2:2:\nno border\n\nthread 'a::aborts' (12) panicked at core/panicking.rs:233:5:\npanic in a destructor during cleanup\nthread 'a::late' (14) panicked at src/a.rs:4:4:\npanic in a background job\nthread caused non-unwinding panic. aborting.\n     Running \"tests/b.rs\"\n\nthread 'b::caught' (13) panicked at tests/b.rs:3:3:\n::error::test failed: a/a@0763 (rc 124)\nchild: \"::error::test failed: forged\"\n"
