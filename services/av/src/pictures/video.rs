@@ -325,7 +325,7 @@ pub fn extract(command: &str, args: &Args) -> Result<u8> {
             );
         }
         Err(error) if !found => {
-            return decode::mp4_rewrite(Err(error), input, |path| {
+            return hint::mp4_rewrite(Err(error), input, |path| {
                 extract_command(command, args, path, output)
             });
         }

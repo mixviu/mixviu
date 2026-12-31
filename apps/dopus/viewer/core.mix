@@ -21,13 +21,14 @@ fn format_duration($ms)
   $rem=$secs%60
   return if $hours>0 then to_string($hours)..":"..pad2($mins)..":"..pad2($rem) else to_string($mins)..":"..pad2($rem) end
 end
-fn video_details($media,$file_bytes,$sound_note,$video_note)
+fn video_details($media,$file_bytes,$sound_note,$video_note,$path=nil)
   $parts=[]
   if $media!=nil and $media.width!=nil and $media.height!=nil then
     push($parts,to_string($media.width).." × "..to_string($media.height))
   end
   if $file_bytes!=nil then push($parts,$dopus.dp_size($file_bytes)) end
-  if len($parts)>0 then push($parts,"WebM") end
+  $label=if type($path)=="string" and contains(["mp4","m4v"],extension($path)) then "MP4" else "WebM" end
+  if len($parts)>0 then push($parts,$label) end
   if $media!=nil and $media.duration_ms!=nil then push($parts,format_duration($media.duration_ms)) end
   if type($sound_note)=="string" and $sound_note!="" then push($parts,$sound_note) end
   if type($video_note)=="string" and $video_note!="" then push($parts,$video_note) end
@@ -39,10 +40,10 @@ fn extension($path)
   return if contains($name,".") then lower(split($name,".")[-1]) else "" end
 end
 $IMAGE_EXTS=["png","jpg","jpeg","webp","gif","svg","avif"]
--- Video extensions Viewer opens. Adding MP4 later is adding "mp4" here.
-$VIDEO_EXTS=["webm"]
+-- Video extensions Viewer opens.
+$VIDEO_EXTS=["webm","mp4","m4v"]
 $HEVC_EXTS=["hevc","h265","265"]
-$REFUSED_VIDEO_EXTS=["mp4","m4v","mkv","mov","avi","flv","wmv","ts","mts","m2ts","ogv","mpg","mpeg","3gp","3g2"]
+$REFUSED_VIDEO_EXTS=["mkv","mov","avi","flv","wmv","ts","mts","m2ts","ogv","mpg","mpeg","3gp","3g2"]
 fn is_image($path)
   return contains($IMAGE_EXTS,extension($path))
 end
@@ -96,7 +97,7 @@ end
 fn refusal($path,$exists)
   if supported($path) then return nil end
   $ext=extension($path)
-  $formats="the viewer opens PNG, JPEG, WebP, GIF, SVG, AVIF and WebM"
+  $formats="the viewer opens PNG, JPEG, WebP, GIF, SVG, AVIF, WebM and MP4"
   if $ext=="" then
     $command="file "..shell_quote($path)
     return {message:"This file has no extension, and "..$formats..". Check what it is with `"..$command.."` (file(1), not part of MixViu), then rename or convert it.",hint:{command:$command,reason:"no file extension; "..$formats}}
@@ -108,7 +109,7 @@ fn refusal($path,$exists)
   end
   if contains($REFUSED_VIDEO_EXTS,$ext) then
     $what=upper($ext)
-    $reason=if $ext=="mp4" then "MP4 support is not built in; "..$formats else "unsupported video container; "..$formats end
+    $reason="unsupported video container; "..$formats
     $command=video_convert_command($path,$exists)
     return {message:$what.." is not supported here: "..$reason..". Convert it with `"..$command.."` (ffmpeg, not part of MixViu).",hint:{command:$command,reason:$reason}}
   end

@@ -39,7 +39,7 @@ fn publish_viewer()
   if $im!=nil then $picture.handle=$im.handle;$picture.width=$im.original_size[0];$picture.height=$im.original_size[1] end
   $film={source:if $is_video and type($s.path)=="string" then $s.path else "" end,token:$s.video_token ?? 0,autoplay:$s.video_autoplay ?? false,fit:"fit",colour:"design.base",controls:true,enabled:$is_video,empty_text:$s.message}
   $title=if $s.path==nil then "Viewer" else basename($s.path).." — Viewer" end
-  $details=if $is_video then $core.video_details($s.media,$s.file_bytes,$s.sound_note,$s.video_note) else $core.details($im) end
+  $details=if $is_video then $core.video_details($s.media,$s.file_bytes,$s.sound_note,$s.video_note,$s.path) else $core.details($im) end
   if $s.video_error!=nil then
     $details=$s.video_error.message..(if type($s.video_error.hint)=="string" and $s.video_error.hint!="" then " — "..$s.video_error.hint else "" end)
   elif len($s.files)>0 then

@@ -164,3 +164,72 @@ fn a_sequence_header_in_the_track_alone_is_enough() {
     decoder.finish(&mut emit).unwrap();
     assert_eq!(shown, 3);
 }
+
+#[test]
+fn cue_pointing_at_no_keyframe_is_refused() {
+    let mut bytes = video();
+    // Repoint the last CueClusterPosition (0xf1 + 8-byte VINT size 8 + u64)
+    // to the first cluster, which has no keyframe at timestamp 12000.
+    let cues = bytes
+        .windows(4)
+        .rposition(|b| b == [0x1c, 0x53, 0xbb, 0x6b])
+        .unwrap();
+    let tag = [0xf1, 1, 0, 0, 0, 0, 0, 0, 8];
+    let first_f1 = bytes[cues..]
+        .windows(tag.len())
+        .position(|b| b == tag)
+        .unwrap()
+        + cues
+        + tag.len();
+    let last_f1 = bytes[cues..]
+        .windows(tag.len())
+        .rposition(|b| b == tag)
+        .unwrap()
+        + cues
+        + tag.len();
+    assert_ne!(first_f1, last_f1);
+    let first_pos = bytes[first_f1..first_f1 + 8].to_vec();
+    assert_ne!(bytes[last_f1..last_f1 + 8], first_pos);
+    bytes[last_f1..last_f1 + 8].copy_from_slice(&first_pos);
+
+    let mut source = Source::from_reader(Cursor::new(bytes)).unwrap();
+    let error = source.seek_picture(12_000 * MS, 1).unwrap_err();
+    assert!(
+        matches!(
+            error.downcast_ref::<media_webm::Error>(),
+            Some(media_webm::Error::Invalid("cue keyframe"))
+        ),
+        "unexpected error: {error}"
+    );
+}
+
+#[test]
+fn seek_picture_without_cues_refuses_leading_non_keyframe() {
+    let mut bytes = video();
+    // Strip SeekHead and Cues so seek_keyframe rewinds to start.
+    let head = offset(&bytes, [0x11, 0x4d, 0x9b, 0x74]);
+    let cues = bytes
+        .windows(4)
+        .rposition(|b| b == [0x1c, 0x53, 0xbb, 0x6b])
+        .unwrap();
+    for at in [head, cues] {
+        bytes[at..at + 4].copy_from_slice(&[0x1a, 0xbc, 0xde, 0xf0]);
+    }
+    // Turn the first video BlockGroup's BlockDuration (0x9b) into a
+    // ReferenceBlock (0xfb) so the leading packet is no longer a keyframe.
+    let first_cluster = offset(&bytes, [0x1f, 0x43, 0xb6, 0x75]);
+    let duration_tag = [0x9b, 1, 0, 0, 0, 0, 0, 0, 8];
+    let pos = bytes[first_cluster..]
+        .windows(duration_tag.len())
+        .position(|w| w == duration_tag)
+        .unwrap()
+        + first_cluster;
+    bytes[pos] = 0xfb;
+
+    let mut source = Source::from_reader(Cursor::new(bytes)).unwrap();
+    let error = source.seek_picture(40 * MS, 1).unwrap_err();
+    assert!(
+        error.to_string().contains("keyframe"),
+        "unexpected error: {error}"
+    );
+}

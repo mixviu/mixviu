@@ -40,7 +40,7 @@ struct FakeSound {
 }
 
 impl SoundSink for FakeSound {
-    fn open(&mut self, _: usize) -> Result<bool> {
+    fn open(&mut self, _: u32, _: usize) -> Result<bool> {
         Ok(true)
     }
 

@@ -1152,4 +1152,148 @@ mod provider_video {
         assert_eq!(playing_body["viewport"], "view-1");
         assert_eq!(playing_body["event"], "playing");
     }
+
+    #[test]
+    fn viewer_opens_mp4_in_folder_order_and_judges_hevc_by_content() {
+        let _guard = lock();
+        let dir = tempfile::tempdir().unwrap();
+        let png = write_png(dir.path(), "01-first.png");
+        let mp4 = write_stub_clip(
+            dir.path(),
+            "02-clip.mp4",
+            json!({
+                "mode": "normal",
+                "width": 64,
+                "height": 48,
+                "duration_ms": 2000,
+                "frames": [
+                    {"pts_ns": 0, "y": 90, "u": 128, "v": 128},
+                    {"pts_ns": 100_000_000, "y": 150, "u": 128, "v": 128},
+                ],
+            }),
+        );
+        let m4v = write_stub_clip(
+            dir.path(),
+            "03-hevc-name.m4v",
+            json!({
+                "mode": "normal",
+                "width": 64,
+                "height": 48,
+                "duration_ms": 1500,
+                "frames": [{"pts_ns": 0, "y": 120, "u": 128, "v": 128}],
+            }),
+        );
+        let hevc_content = write_stub_clip(
+            dir.path(),
+            "04-iphone.mp4",
+            json!({
+                "mode": "refuse",
+                "error_message": "HEVC (H.265) is patent-encumbered and av does not decode it. Use ffmpeg first.",
+                "error_hint": "ffmpeg -i /p/04-iphone.mp4 -c:v libaom-av1 -c:a libopus /p/04-iphone.mp4.av1.webm && viewer /p/04-iphone.mp4.av1.webm",
+            }),
+        );
+        let webm = write_stub_clip(
+            dir.path(),
+            "05-last.webm",
+            json!({
+                "mode": "normal",
+                "width": 64,
+                "height": 48,
+                "duration_ms": 1000,
+                "frames": [{"pts_ns": 0, "y": 110, "u": 128, "v": 128}],
+            }),
+        );
+
+        // Open 02-clip.mp4 directly: it plays, shows MP4 in status, and folder order includes all five.
+        let (ctx, id, mut win) = open_real_viewer(json!({"path": mp4}), None, None);
+        wait_until(
+            &ctx,
+            id,
+            &mut win,
+            Duration::from_secs(4),
+            "mp4 opens and plays",
+            |w| {
+                let s = w.state();
+                s["kind"] == "video"
+                    && s["media"]["phase"] == "playing"
+                    && w.model()["status_detail"]
+                        .as_str()
+                        .unwrap_or("")
+                        .contains("MP4")
+            },
+        );
+        let state = win.state();
+        let files: Vec<&str> = state["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(
+            files,
+            vec![
+                png.to_str().unwrap(),
+                mp4.to_str().unwrap(),
+                m4v.to_str().unwrap(),
+                hevc_content.to_str().unwrap(),
+                webm.to_str().unwrap(),
+            ]
+        );
+
+        // Next goes to 03-hevc-name.m4v: an HEVC-sounding name with valid content opens normally (paused).
+        let (rc, _) = call_and_wait(
+            &ctx,
+            id,
+            &mut win,
+            "viewer.execute",
+            json!({"id": "next", "params": {}}),
+        );
+        assert_eq!(rc, 0);
+        wait_until(
+            &ctx,
+            id,
+            &mut win,
+            Duration::from_secs(4),
+            "hevc-named m4v opens by content",
+            |w| {
+                let s = w.state();
+                s["kind"] == "video"
+                    && s["path"] == m4v.to_str().unwrap()
+                    && s["media"]["phase"] == "ready"
+            },
+        );
+
+        // Next goes to 04-iphone.mp4: ordinary .mp4 ending with HEVC content is refused with hint.
+        let (rc, _) = call_and_wait(
+            &ctx,
+            id,
+            &mut win,
+            "viewer.execute",
+            json!({"id": "next", "params": {}}),
+        );
+        assert_eq!(rc, 0);
+        wait_until(
+            &ctx,
+            id,
+            &mut win,
+            Duration::from_secs(4),
+            "mp4 with HEVC content is refused with hint",
+            |w| {
+                let s = w.state();
+                s["kind"] == "video"
+                    && s["path"] == hevc_content.to_str().unwrap()
+                    && s["media"]["phase"] == "error"
+                    && w.model()["status_detail"]
+                        .as_str()
+                        .unwrap_or("")
+                        .contains("HEVC (H.265)")
+            },
+        );
+        assert!(
+            win.state()["hint"]["command"]
+                .as_str()
+                .unwrap()
+                .contains("ffmpeg -i /p/04-iphone.mp4")
+        );
+    }
 }

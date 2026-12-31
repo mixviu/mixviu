@@ -8,10 +8,10 @@ mod clock;
 mod tests;
 mod video;
 
-use crate::{DecodedFrame, MAX_PICTURES, Result, Source, hint};
+use crate::{Container, DecodedFrame, MAX_PICTURES, Result, Source, hint};
 use audio::Audio;
 pub use clock::SoundReading;
-use clock::{Change, Clock, MS, RATE, SECOND, due};
+use clock::{Change, Clock, MS, SECOND, due};
 use media_play_wire::{
     Event, Layout, PauseReason, Phase, Position, SeekMode, SoundStatus, VERSION,
 };
@@ -26,7 +26,7 @@ const SEEK_BUDGET: u64 = 4 * SECOND;
 
 pub trait SoundSink {
     /// Return false when sound is disabled or the backend is unavailable.
-    fn open(&mut self, channels: usize) -> Result<bool>;
+    fn open(&mut self, sample_rate: u32, channels: usize) -> Result<bool>;
     fn read(&self) -> SoundReading;
     fn write(&mut self, pcm: &[f32]) -> Result<usize>;
     fn pause(&mut self) -> Result<()>;
@@ -42,6 +42,7 @@ pub trait PictureSink {
     fn event(&mut self, event: Event) -> Result<()>;
 }
 
+#[derive(Debug)]
 pub struct Facts {
     pub width: u32,
     pub height: u32,
@@ -85,32 +86,50 @@ pub struct Player<R, S, P> {
 
 impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
     pub fn facts(source: &Source<R>) -> Result<Facts> {
+        if source.has_hevc() {
+            return Err(hint::VideoInputError::Hevc.into());
+        }
+        let container = source.container();
         let facts = source.track_facts()?;
         let audio = facts.tracks.iter().find(|track| track.kind == 2);
+        let (want_video, want_audio, no_video, no_audio) = match container {
+            Container::Webm => (
+                "V_AV1",
+                "A_OPUS",
+                hint::VideoInputError::NoAv1,
+                hint::VideoInputError::NoOpus,
+            ),
+            Container::Mp4 => (
+                "V_MPEG4/ISO/AVC",
+                "A_AAC",
+                hint::VideoInputError::NoAvc,
+                hint::VideoInputError::NoAac,
+            ),
+        };
         let track = facts
             .tracks
             .iter()
             .find(|track| track.kind == 1)
-            .filter(|track| track.codec == "V_AV1")
+            .filter(|track| track.codec == want_video)
             .ok_or_else(|| {
                 if audio.is_some() && !facts.tracks.iter().any(|track| track.kind == 1) {
                     hint::VideoInputError::SoundOnly
                 } else {
-                    hint::VideoInputError::NoAv1
+                    no_video
                 }
             })?;
         let width = u32::try_from(track.width).map_err(|_| hint::VideoInputError::Dimensions)?;
         let height = u32::try_from(track.height).map_err(|_| hint::VideoInputError::Dimensions)?;
         Layout::picture_bytes(width, height).map_err(|_| hint::VideoInputError::Dimensions)?;
-        if audio.is_some_and(|track| track.codec != "A_OPUS") {
-            return Err(hint::VideoInputError::NoOpus.into());
+        if audio.is_some_and(|track| track.codec != want_audio) {
+            return Err(no_audio.into());
         }
         let duration_ns = facts
             .duration
             .map(|ticks| ticks * facts.scale_ns as f64)
             .filter(|ns| ns.is_finite() && *ns > 0.0 && *ns < i64::MAX as f64)
             .map(|ns| ns.round() as u64);
-        Ok(Facts {
+        let result = Facts {
             width,
             height,
             duration_ns,
@@ -118,20 +137,27 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
             has_sound: audio.is_some(),
             video_track: track.number,
             scale_ns: facts.scale_ns,
-        })
+        };
+        source.check_playback_edits()?;
+        Ok(result)
     }
 
     pub fn new(source: Source<R>, audio: Option<Source<R>>, sound: S, pictures: P) -> Result<Self> {
         let facts = Self::facts(&source)?;
         let sound_enabled = audio.is_some();
         let audio = audio.map(Audio::new).transpose()?;
+        let mut clock = Clock::default();
+        if let Some(audio) = &audio {
+            clock.set_rate(audio.sample_rate);
+        }
+        let video_track = facts.video_track;
         Ok(Self {
             facts,
-            video: Video::new(source)?,
+            video: Video::new(source, video_track)?,
             audio,
             sound,
             pictures,
-            clock: Clock::default(),
+            clock,
             published: None,
             phase: Phase::Ready,
             sound_status: None,
@@ -323,14 +349,14 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
         }
         if self.held.is_none() {
             self.video.pump(&self.facts)?;
-            if let Some(first) = self.video.pending.take() {
+            if let Some(first) = self.video.pending.pop_front() {
                 self.show(first)?;
                 if self.phase == Phase::Playing {
                     self.start_clock(now);
                     self.publish_position(now);
                 }
             } else if self.video.eof.is_some() {
-                return Err("WebM contains no decodable pictures".into());
+                return Err("video contains no decodable pictures".into());
             }
             return Ok(());
         }
@@ -350,10 +376,10 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
         let mut due_picture = None;
         for _ in 0..8 {
             self.video.pump(&self.facts)?;
-            match self.video.pending.as_ref() {
+            match self.video.pending.front() {
                 Some(picture) if due(picture.pts, position) => {
                     if due_picture
-                        .replace(self.video.pending.take().unwrap())
+                        .replace(self.video.pending.pop_front().unwrap())
                         .is_some()
                     {
                         self.dropped += 1;
@@ -370,7 +396,7 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
         if let Some(end) = self
             .video
             .eof
-            .filter(|&end| position >= end && self.video.pending.is_none())
+            .filter(|&end| position >= end && self.video.pending.is_empty())
         {
             self.freeze(now)?;
             self.clock.place(now, end, false);
@@ -387,7 +413,7 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
                 }),
             });
         }
-        let caught_up = self.video.pending.is_some() || self.video.eof.is_some();
+        let caught_up = !self.video.pending.is_empty() || self.video.eof.is_some();
         if self.stalled && caught_up {
             self.stalled = false;
             self.start_clock(now);
@@ -419,35 +445,36 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
             return self.finish_seek(now, roll, picture, pts, false);
         }
         self.video.pump(&self.facts)?;
-        if roll.candidate.is_none()
-            && let Some(picture) = self.video.pending.take()
-        {
-            if picture.pts > roll.target {
-                return Err("no picture at or before the seek target".into());
+        while let Some(front_pts) = self.video.pending.front().map(|p| p.pts) {
+            if roll.candidate.is_none() {
+                let picture = self.video.pending.pop_front().unwrap();
+                if picture.pts > roll.target {
+                    return Err("no picture at or before the seek target".into());
+                }
+                if roll.back <= 1 {
+                    self.show(picture.clone())?;
+                }
+                roll.previous.push_back(picture.pts);
+                if roll.mode == SeekMode::Keyframe || (picture.pts == roll.target && roll.back == 0)
+                {
+                    let exact = picture.pts == roll.target;
+                    let pts = picture.pts;
+                    return self.finish_seek(now, roll, picture, pts, exact);
+                }
+                if timed_out {
+                    let pts = picture.pts;
+                    return self.finish_seek(now, roll, picture, pts, false);
+                }
+                roll.candidate = Some(picture);
+                continue;
             }
-            if roll.back <= 1 {
-                self.show(picture.clone())?;
-            }
-            roll.previous.push_back(picture.pts);
-            if roll.mode == SeekMode::Keyframe || (picture.pts == roll.target && roll.back == 0) {
-                let exact = picture.pts == roll.target;
-                let pts = picture.pts;
-                return self.finish_seek(now, roll, picture, pts, exact);
-            }
-            if timed_out {
-                let pts = picture.pts;
-                return self.finish_seek(now, roll, picture, pts, false);
-            }
-            roll.candidate = Some(picture);
-        }
-        if let Some(picture) = self.video.pending.as_ref() {
-            if picture.pts == roll.target && roll.back == 0 {
-                let picture = self.video.pending.take().unwrap();
+            if front_pts == roll.target && roll.back == 0 {
+                let picture = self.video.pending.pop_front().unwrap();
                 let pts = picture.pts;
                 return self.finish_seek(now, roll, picture, pts, true);
             }
-            if picture.pts <= roll.target {
-                let picture = self.video.pending.take().unwrap();
+            if front_pts <= roll.target {
+                let picture = self.video.pending.pop_front().unwrap();
                 if roll.back > 1 && roll.previous.back() != Some(&picture.pts) {
                     if roll.previous.len() == roll.back {
                         roll.previous.pop_front();
@@ -455,12 +482,14 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
                     roll.previous.push_back(picture.pts);
                 }
                 roll.candidate = Some(picture);
+                continue;
             }
+            break;
         }
         if roll.candidate.is_none() && self.video.eof.is_some() {
             return Err("no picture at seek target".into());
         }
-        if self.video.pending.is_some() || self.video.eof.is_some() {
+        if !self.video.pending.is_empty() || self.video.eof.is_some() {
             if roll.back > 1 {
                 let at = *roll.previous.front().ok_or("no earlier picture")?;
                 return self.start_seek(now, at, SeekMode::Exact, roll.id, 0);
@@ -506,7 +535,7 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
 
     fn forward_tick(&mut self, now: u64) -> Result<()> {
         self.video.pump(&self.facts)?;
-        if let Some(picture) = self.video.pending.take() {
+        if let Some(picture) = self.video.pending.pop_front() {
             self.forward -= 1;
             let pts = picture.pts;
             self.show(picture)?;
@@ -550,7 +579,7 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
                 audio.active = false;
             }
             if !audio.active && reopen {
-                audio.active = self.sound.open(audio.channels)?;
+                audio.active = self.sound.open(audio.sample_rate, audio.channels)?;
                 if audio.active {
                     self.sound.flush()?;
                 }

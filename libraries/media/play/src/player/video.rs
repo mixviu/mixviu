@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use super::Facts;
-use crate::{DecodedFrame, Result, Source, VideoDecoder, decoder::timestamp_ns, hint};
+use crate::{
+    Container, DecodedFrame, Result, Source, VideoDecoder,
+    decoder::{same_picture as same_frame, timestamp_ns},
+    hint,
+};
 use std::{
+    collections::VecDeque,
     io::{Read, Seek},
     sync::Arc,
 };
@@ -14,7 +19,7 @@ pub(super) struct Picture {
 
 pub(super) struct Video<R> {
     pub source: Source<R>,
-    pub pending: Option<Picture>,
+    pub pending: VecDeque<Picture>,
     pub eof: Option<u64>,
     pub truncated: bool,
     decoder: VideoDecoder,
@@ -27,12 +32,13 @@ pub(super) struct Video<R> {
 }
 
 impl<R: Read + Seek> Video<R> {
-    pub fn new(source: Source<R>) -> Result<Self> {
+    pub fn new(mut source: Source<R>, track: u64) -> Result<Self> {
+        source.select_track(track);
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(4) as u8);
         Ok(Self {
             decoder: source.video_decoder(threads)?,
             source,
-            pending: None,
+            pending: VecDeque::new(),
             eof: None,
             truncated: false,
             reference: None,
@@ -56,7 +62,7 @@ impl<R: Read + Seek> Video<R> {
 
     fn reset(&mut self) -> Result<()> {
         self.decoder = self.source.video_decoder(self.threads)?;
-        self.pending = None;
+        self.pending.clear();
         self.eof = None;
         self.truncated = false;
         self.last_packet = None;
@@ -66,9 +72,9 @@ impl<R: Read + Seek> Video<R> {
         Ok(())
     }
 
-    /// Demux at most one block. Decode it only for the selected video track.
+    /// Demux at most one block/sample. Decode it only for the selected video track.
     pub fn pump(&mut self, facts: &Facts) -> Result<()> {
-        if self.eof.is_some() || self.pending.is_some() {
+        if self.eof.is_some() || !self.pending.is_empty() {
             return Ok(());
         }
         match self.source.next_packet() {
@@ -77,11 +83,16 @@ impl<R: Read + Seek> Video<R> {
                     return Ok(());
                 }
                 let pts = timestamp_ns(packet.timestamp, facts.scale_ns)?;
-                if pts < 0 || self.last_packet.is_some_and(|last| pts < last) {
+                if pts < 0
+                    || (self.source.container() == Container::Webm
+                        && self.last_packet.is_some_and(|last| pts < last))
+                {
                     return Err("video timestamps went backwards or before zero".into());
                 }
                 let pts_ns = pts as u64;
-                if let Some(last) = self.last_packet {
+                if let Some(last) = self.last_packet
+                    && pts > last
+                {
                     self.last_interval = pts_ns - last as u64;
                 }
                 self.last_packet = Some(pts);
@@ -134,7 +145,7 @@ impl<R: Read + Seek> Video<R> {
 fn push_picture(
     facts: &Facts,
     last: &mut Option<u64>,
-    pending: &mut Option<Picture>,
+    pending: &mut VecDeque<Picture>,
     pts: i64,
     pixels: Arc<DecodedFrame>,
 ) -> Result<()> {
@@ -149,23 +160,22 @@ fn push_picture(
         return Err("decoded video timestamps went backwards".into());
     }
     *last = Some(pts);
-    *pending = Some(Picture { pts, pixels });
+    pending.push_back(Picture { pts, pixels });
     Ok(())
 }
 
 pub(super) fn same_picture(left: &DecodedFrame, right: &DecodedFrame) -> bool {
-    left.width == right.width
-        && left.height == right.height
-        && left.primaries == right.primaries
-        && left.transfer == right.transfer
-        && left.matrix == right.matrix
-        && left.full_range == right.full_range
-        && left.planes == right.planes
+    same_frame(left, right)
 }
 
 pub(super) fn is_truncated(error: &(dyn std::error::Error + 'static)) -> bool {
-    matches!(
+    let webm = matches!(
         error.downcast_ref::<media_webm::Error>(),
         Some(media_webm::Error::Truncated)
-    )
+    );
+    #[cfg(feature = "mp4")]
+    if error.is::<crate::mp4::Truncated>() {
+        return true;
+    }
+    webm
 }
