@@ -43,8 +43,7 @@ mod protocol {
 
 #[cfg(target_os = "linux")]
 use protocol::{
-    zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1,
-    zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1,
+    zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1, zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1,
 };
 
 #[cfg(target_os = "linux")]

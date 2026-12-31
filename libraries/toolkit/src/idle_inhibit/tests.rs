@@ -207,7 +207,7 @@ impl TestCompositor {
 
         let thread = thread::spawn(move || {
             let mut display: Display<Server> = Display::new().unwrap();
-            let dh = display.handle();
+            let mut dh = display.handle();
             dh.create_global::<Server, server_compositor::WlCompositor, ()>(1, ());
             if advertise_inhibit {
                 dh.create_global::<Server, ServerManager, ()>(1, ());
