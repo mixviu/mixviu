@@ -99,9 +99,7 @@ pub fn tools<R>(ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> InnerRespon
 
 /// The tool bar's total width, including a gutter for a vertical scroll area.
 pub fn scrolling_tools_width(style: &design::ResolvedStyle) -> f64 {
-    style
-        .tool_bar
-        .max(style.control + 2.0 * style.tool_margin)
+    style.tool_bar.max(style.control + 2.0 * style.tool_margin)
         + f64::from(crate::style::scroll_style(style).allocated_width())
 }
 
