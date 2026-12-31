@@ -790,3 +790,213 @@ fn mp4_reads_one_sample_at_a_time() {
     let after_first = read.get();
     assert_eq!(after_first - after_open, p0.data.len());
 }
+
+fn rss_kib() -> Option<u64> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix("VmRSS:") {
+            return rest.split_whitespace().next()?.parse().ok();
+        }
+    }
+    None
+}
+
+#[test]
+fn large_sparse_mp4_opens_reading_tables_only_up_to_4_gib() {
+    struct CountedFile {
+        file: std::fs::File,
+        bytes: std::rc::Rc<std::cell::Cell<usize>>,
+    }
+    impl Read for CountedFile {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.file.read(buf)?;
+            self.bytes.set(self.bytes.get() + n);
+            Ok(n)
+        }
+    }
+    impl Seek for CountedFile {
+        fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+            self.file.seek(pos)
+        }
+    }
+
+    let mut bytes = build_mp4(BuildOpts {
+        frames: 15,
+        keyint: 15,
+        bframes: 0,
+        audio: Some((48_000, 2)),
+        tone_after_ms: None,
+        leading_gap_ms: 0,
+    });
+    // Rewrite the trailing top-level mdat size to 0 (extends to EOF) so we can
+    // pad the file sparsely past 256 MiB without moving any sample offsets.
+    let mdat = bytes
+        .windows(4)
+        .rposition(|w| w == b"mdat")
+        .expect("mdat box")
+        - 4;
+    bytes[mdat..mdat + 4].copy_from_slice(&0u32.to_be_bytes());
+
+    let dir = tempfile::tempdir().unwrap();
+    let sparse_path = dir.path().join("sparse-512m.mp4");
+    std::fs::write(&sparse_path, &bytes).unwrap();
+    let target_len = 512 * 1024 * 1024u64;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&sparse_path)
+        .unwrap()
+        .set_len(target_len)
+        .unwrap();
+    assert_eq!(std::fs::metadata(&sparse_path).unwrap().len(), target_len);
+
+    // av's strict MP4 reader still keeps its 256 MiB limit.
+    let av_file = std::fs::File::open(&sparse_path).unwrap();
+    let av_err = media_play::mp4::Source::open(&av_file)
+        .err()
+        .expect("av must keep 256 MiB limit");
+    assert!(av_err.to_string().contains("256 MiB"), "{av_err}");
+
+    // Playback opens the 512 MiB sparse MP4 reading only the box headers and moov tables.
+    let rss_before = rss_kib().unwrap_or(0);
+    let read = std::rc::Rc::new(std::cell::Cell::new(0));
+    let mut src = Source::from_reader(CountedFile {
+        file: std::fs::File::open(&sparse_path).unwrap(),
+        bytes: read.clone(),
+    })
+    .unwrap();
+    let open_bytes = read.get();
+    let rss_after = rss_kib().unwrap_or(0);
+    eprintln!(
+        "LARGE_MP4_OPEN file_bytes={target_len} bytes_read={open_bytes} rss_before_kib={rss_before} rss_after_kib={rss_after}"
+    );
+    assert!(
+        open_bytes < 64 * 1024,
+        "opening 512 MiB MP4 read {open_bytes} bytes (expected tables only)"
+    );
+    let pic = src.seek_picture(0, 1).unwrap().unwrap();
+    assert_eq!(pic.timestamp_ns, 0);
+
+    // Over 4 GiB is refused with an ffmpeg hint.
+    let over_4g = dir.path().join("over-4g.mp4");
+    std::fs::write(&over_4g, &bytes[..16]).unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&over_4g)
+        .unwrap()
+        .set_len(4 * 1024 * 1024 * 1024 + 1)
+        .unwrap();
+    let err = Source::open(&over_4g)
+        .err()
+        .expect("over 4 GiB must be refused");
+    assert!(err.to_string().contains("4096 MiB"), "{err}");
+    let h = hint::playback(&over_4g, &*err).unwrap();
+    assert!(h.contains("ffmpeg -i") && h.contains("&& viewer"), "{h}");
+}
+
+#[test]
+#[ignore = "4K H.264 decode speed measurement (1 and 4 threads) on CBC"]
+fn measure_4k_h264_decode_speed() {
+    const W4K: usize = 3840;
+    const H4K: usize = 2160;
+    const FRAMES: usize = 60;
+    let mut cfg = EncoderConfig::new(W4K as u32, H4K as u32, 30, 1);
+    cfg.profile = Profile::High;
+    cfg.preset = Preset::Speed;
+    cfg.rate = RateControl::Crf(18.0);
+    cfg.color = ColorConfig {
+        primaries: 1,
+        transfer: 1,
+        matrix: 1,
+        full_range: false,
+    };
+    cfg.keyint = 30;
+    cfg.bframes = 2;
+    cfg.scenecut = false;
+    cfg.format = PacketFormat::LengthPrefixed;
+    cfg.threads = 4;
+
+    let mut enc = Encoder::new(cfg).unwrap();
+    let avcc = AvcConfig::parse(&enc.avcc()).unwrap();
+    let mut y = vec![32u8; W4K * H4K];
+    let u = vec![128u8; (W4K / 2) * (H4K / 2)];
+    let v = vec![128u8; (W4K / 2) * (H4K / 2)];
+    let mut packets = Vec::new();
+    for i in 0..FRAMES {
+        // Draw a moving bright bar and horizontal gradient so frames have real motion.
+        let bar_x = (i * 60) % (W4K - 256);
+        for row in 0..H4K {
+            let line = &mut y[row * W4K..(row + 1) * W4K];
+            let base = ((row / 16 + i * 3) % 180 + 32) as u8;
+            line.fill(base);
+            line[bar_x..bar_x + 256].fill(220);
+        }
+        let frame = YuvFrame {
+            y: &y,
+            u: &u,
+            v: &v,
+            y_stride: W4K,
+            uv_stride: W4K / 2,
+        };
+        packets.extend(enc.encode(&frame, i as i64).unwrap());
+    }
+    packets.extend(enc.flush());
+    assert_eq!(packets.len(), FRAMES);
+
+    let mut min_offset = 0i64;
+    for (dts, pkt) in packets.iter().enumerate() {
+        min_offset = min_offset.min(pkt.pts - dts as i64);
+    }
+    let shift = (-min_offset) as u64;
+    let mut writer_opts = WriterOptions::new(Brand::Mp4);
+    writer_opts.movie_timescale = 48_000;
+    let mut writer = Mp4Writer::new(Cursor::new(Vec::new()), writer_opts).unwrap();
+    let mut video_cfg = TrackConfig::new(SampleEntry::avc(avcc, W4K as u16, H4K as u16), 30);
+    if shift > 0 {
+        video_cfg.edits.push(Edit {
+            segment_duration: FRAMES as u64 * 1600,
+            media_time: shift as i64,
+            media_rate: 0x0001_0000,
+        });
+    }
+    let vid = writer.add_track(video_cfg).unwrap();
+    for (dts, pkt) in packets.iter().enumerate() {
+        let pts = pkt.pts + shift as i64;
+        writer
+            .write_sample(
+                vid,
+                WriteSample {
+                    data: &pkt.data,
+                    duration: 1,
+                    composition_offset: i32::try_from(pts - dts as i64).unwrap(),
+                    is_sync: pkt.keyframe,
+                },
+            )
+            .unwrap();
+    }
+    let mp4 = writer.finish_faststart().unwrap().into_inner();
+    let mp4_len = mp4.len();
+
+    let run = |threads: u8| -> (f64, f64) {
+        let mut src = Source::from_reader(Cursor::new(mp4.clone())).unwrap();
+        let mut dec = src.video_decoder(threads).unwrap();
+        let start = std::time::Instant::now();
+        let mut count = 0usize;
+        let mut emit = |f: DecodedFrame| {
+            assert_eq!((f.width, f.height), (W4K, H4K));
+            count += 1;
+            Ok(())
+        };
+        while let Some(pkt) = src.next_packet().unwrap() {
+            dec.submit(pkt.as_packet(), &mut emit).unwrap();
+        }
+        dec.finish(&mut emit).unwrap();
+        let secs = start.elapsed().as_secs_f64();
+        assert_eq!(count, FRAMES);
+        (secs * 1000.0, FRAMES as f64 / secs)
+    };
+    let (t1_ms, fps1) = run(1);
+    let (t4_ms, fps4) = run(4);
+    println!(
+        "DECODE_4K_H264 frames={FRAMES} mp4_bytes={mp4_len} t1_ms={t1_ms:.1} fps1={fps1:.2} t4_ms={t4_ms:.1} fps4={fps4:.2}"
+    );
+}
