@@ -946,6 +946,7 @@ fn scrolling_panes(rows: usize, chat: bool) -> SceneView {
         .collect();
     let mut nodes = panes_source();
     nodes.as_object_mut().unwrap().remove("a-text");
+    nodes.as_object_mut().unwrap().remove("b-text");
     nodes.as_object_mut().unwrap().remove("c-text");
     nodes["a"] = json!({"widget":"section","frame":"sidebar","titles":["Accounts"],
         "children":["folders"]});
@@ -953,6 +954,13 @@ fn scrolling_panes(rows: usize, chat: bool) -> SceneView {
         "id":"folders","kind":"tree-table","label":"Accounts","initial":{
             "key":"folders","columns":[{"id":"name","label":""}],"rows":folders
         },"properties":{"style":"outline","row_layout":"sides","keyboard":true}
+    }});
+    nodes["b"] = json!({"widget":"section","titles":["Inbox"],"children":["messages"]});
+    nodes["messages"] = json!({"widget":"control","definition":{
+        "id":"messages","kind":"tree-table","label":"Messages","initial":{
+            "key":"messages","columns":[{"id":"subject","label":"Subject","remainder":true}],
+            "rows":folders
+        },"properties":{"style":"gold","pager":false}
     }});
     if chat {
         nodes["c"] =
@@ -1003,29 +1011,44 @@ fn pane_scroll_harness(
 
 #[test]
 fn pane_scrollbars_reach_the_edges_with_fixed_content_insets() {
+    use egui_kittest::kittest::Queryable;
     for scale in [1.0, 2.5] {
         for chat in [false, true] {
             let mut h = pane_scroll_harness(scale, 48, chat);
             let bars = scroll_bars(&h);
-            assert_eq!(bars.len(), 2, "scale {scale}, chat {chat}: {bars:?}");
+            assert_eq!(bars.len(), 3, "scale {scale}, chat {chat}: {bars:?}");
             let geo = &h.state().0.geometry;
-            // The left pane is a full 20% and the card has the Prefs edge gap.
-            let card_right = geo["root"].left() + geo["root"].width() * 0.2 - 8.0;
-            let right = geo["root"].right();
+            let card = h.output().shapes.iter().find_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(r)
+                    if r.rect.height() > 300.0 && r.corner_radius != egui::CornerRadius::ZERO =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            }).expect("the rounded Accounts card");
+            let divider = h
+                .query_all_by_role(egui::accesskit::Role::Splitter)
+                .map(|node| node.rect().center().x)
+                .fold(f32::NEG_INFINITY, f32::max);
+            let right = h.ctx.content_rect().right();
             let tolerance = 0.5 / scale;
             assert!(
-                (bars[0].right() - card_right).abs() <= tolerance,
-                "{bars:?} vs card {card_right}"
+                (bars[0].right() - card.right()).abs() <= tolerance,
+                "{bars:?} vs card {card:?}"
             );
             assert!(
-                (bars[1].right() - right).abs() <= tolerance,
+                (bars[1].right() - divider).abs() <= tolerance,
+                "{bars:?} vs divider {divider}"
+            );
+            assert!(
+                (bars[2].right() - right).abs() <= tolerance,
                 "{bars:?} vs right {right}"
             );
             let folder = geo["folders.key.folder-0"];
             let body_key = if chat { "lines.line-0" } else { "prose" };
             let body = geo[body_key];
             assert!(folder.right() <= bars[0].left() + tolerance);
-            assert!(body.right() <= bars[1].left() + tolerance);
+            assert!(body.right() <= bars[2].left() + tolerance);
             assert!(folder.left() > geo["root"].left() + 8.0);
             assert!(body.left() > geo["c"].left());
 
@@ -1041,10 +1064,15 @@ fn pane_scrollbars_reach_the_edges_with_fixed_content_insets() {
 
 #[test]
 fn pane_divider_and_scrollbar_each_own_their_drag() {
+    use egui_kittest::kittest::Queryable;
     for scale in [1.0, 2.5] {
         let mut h = pane_scroll_harness(scale, 48, false);
         let start_y = h.state().0.geometry["folders.key.folder-0"].top();
         let bar = scroll_bars(&h)[0];
+        let divider_x = h
+            .query_all_by_role(egui::accesskit::Role::Splitter)
+            .map(|node| node.rect().center().x)
+            .fold(f32::INFINITY, f32::min);
         let mut drag = |from: egui::Pos2, to: egui::Pos2| {
             let button = |pos, pressed| egui::Event::PointerButton {
                 pos,
@@ -1069,7 +1097,7 @@ fn pane_divider_and_scrollbar_each_own_their_drag() {
         let (scrolled, resized) = drag(from, from + egui::vec2(0.0, 60.0));
         assert!(scrolled < start_y - 10.0);
         assert_eq!(resized, 0);
-        let divider = egui::pos2(bar.right() + 8.0, from.y);
+        let divider = egui::pos2(divider_x, from.y);
         let (after, resized) = drag(divider, divider + egui::vec2(50.0, 30.0));
         assert!(resized > 0, "the divider did not move at scale {scale}");
         assert_eq!(after, scrolled);

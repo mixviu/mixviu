@@ -4825,10 +4825,14 @@ mod search_input_tests {
     }
 
     #[test]
-    fn prefs_and_email_draw_the_same_sidebar_card_and_row() {
+    fn pane_sidebar_card_and_row_match_prefs() {
         for mode in design::Mode::ALL {
             let theme = toolkit::Theme::for_context(design::DesignContext {
                 mode,
+                ..Default::default()
+            })
+            .with_ui(settings::model::CommonUi {
+                text_scale: 1.5,
                 ..Default::default()
             });
             let render = |prefs: bool| {
@@ -4864,7 +4868,7 @@ mod search_input_tests {
                         egui::Shape::Rect(r)
                             if r.rect.width() == 280.0 && r.rect.height() > 500.0 =>
                         {
-                            Some(*r)
+                            Some((r.fill, r.corner_radius))
                         }
                         _ => None,
                     })
@@ -4881,19 +4885,17 @@ mod search_input_tests {
                         egui::Shape::Rect(r)
                             if row.contains_rect(r.rect) && r.rect.height() == row.height() =>
                         {
-                            Some(*r)
+                            Some((r.fill, r.corner_radius))
                         }
                         _ => None,
                     })
                     .expect("a selected sidebar row");
                 output.drop_without_applying_deltas();
                 (
-                    card.fill,
-                    card.corner_radius,
+                    card,
                     row.x_range(),
                     row.height(),
-                    selected.fill,
-                    selected.corner_radius,
+                    selected,
                 )
             };
             assert_eq!(render(false), render(true), "{mode:?}");
