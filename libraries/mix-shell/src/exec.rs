@@ -700,6 +700,10 @@ fn refuse_programs_in_mix(source: Option<&str>, items: &[(Connector, &str)]) -> 
                 || piece.contains("--")
                 || piece.starts_with(['\'', '"'])
                 || (name != head && crate::shell::is_external_command(name))
+                // `$1` may name a program.
+                || head
+                    .strip_prefix('$')
+                    .is_some_and(|name| name.starts_with(|c: char| c.is_ascii_digit()))
             {
                 return None;
             }
@@ -751,12 +755,12 @@ fn refuse_programs_in_mix(source: Option<&str>, items: &[(Connector, &str)]) -> 
 /// Whether a program line means the same to `sh` as it does here, but for a
 /// `$`: one program with plain words. A wildcard finds hidden files here, a
 /// pipe stops when one of its programs is missing, and `sh` has its own
-/// `printf`, `test`, `kill` and `time`, and its own options of `echo`.
+/// `printf`, `test`, `kill`, `time` and `pwd`, and its own options of `echo`.
 fn reads_the_same_in_sh(program: &str) -> bool {
     let known = |c: char| c.is_alphanumeric() || " -_./=:,@+%$".contains(c);
     program.chars().all(known)
         && match head_word(program) {
-            "printf" | "test" | "kill" | "time" => false,
+            "printf" | "test" | "kill" | "time" | "pwd" => false,
             "echo" => !program.contains(" -"),
             _ => true,
         }
@@ -2940,6 +2944,8 @@ mod refusal_tests {
             "echo hi; ls|sort; if 1 == 1 then print(1) end",
             "echo hi; date>stamp; if 1 == 1 then print(1) end",
             "echo hi; sort<stamp; if 1 == 1 then print(1) end",
+            "echo hi; $1>stamp; if 1 == 1 then print(1) end",
+            "pwd --physical; if 1 == 1 then print(1) end",
             "echo hi; \"/bin/ls\"|sort; if 1 == 1 then print(1) end",
             "echo hi; \"/bin/ls\"; if 1 == 1 then print(1) end",
         ] {
