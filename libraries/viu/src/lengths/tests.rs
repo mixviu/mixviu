@@ -307,6 +307,7 @@ fn shipped_scene_length_ports_use_the_shared_defaults() {
             Some("design.space_wide") => json!(20.0),
             Some("design.control_radius") => json!(5.0),
             Some("design.pane_footer") => json!(30.0),
+            Some("design.pane_inset") => json!(8.0),
             Some("design.pane_header") => json!(44.0),
             Some("design.pane_inset") => json!(8.0),
             Some("design.radius_xs") => json!(4.0),
