@@ -1,4 +1,5 @@
 $text_pane=require("../../libraries/viu/mix/text-pane.mix")
+$theme=require("../../libraries/viu/mix/theme.mix")
 $pane=$text_pane.profile()
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Gold registry/menu data; Mix owns availability, targets and effects.
@@ -13,13 +14,8 @@ fn registry($s)
     $a.enabled=if contains(["pane.next","pane.prev","pane.focus_left","pane.focus_right","pane.focus_up","pane.focus_down"],$a.id) then $split elif contains(["tab.next","tab.prev"],$a.id) then len($s.layout.tabs)>1 elif starts_with($a.id,"tab.") or starts_with($a.id,"pane.") or starts_with($a.id,"edit.") or starts_with($a.id,"scroll.") then $running else true end
     $a.reason=if $a.enabled then nil else "disabled" end
     if $s.bindings[$a.id]!=nil then $a.shortcut=$s.bindings[$a.id].shortcut end
-    for $axis in [["theme","scheme"],["mode","mode"],["style","style"],["decorations","decorations"],["captions","caption_side"]]
-      $prefix="view."..$axis[0].."."
-      if starts_with($a.id,$prefix) then
-        $value=strip_prefix($a.id,$prefix);$choice=$s.choice[$axis[1]]
-        $a.checked=if $value=="session" then $choice==nil elif $value=="auto" then ($choice ?? "auto")=="auto" else $choice==$value end
-      end
-    end
+    $checked=$theme.axis_checked($a.id,$s.choice)
+    if $checked!=nil then $a.checked=$checked end
     -- Gold theme_menu registers this toggle with an always-false checked readback.
     if $a.id=="view.mode" then $a.checked=false end
     push($out,$a)
@@ -131,16 +127,9 @@ fn invoke($s,$id,$args,$native)
   elif $id=="help.keys" then $s.dialog="keys"
   elif $id=="help.about" then $s.dialog="about"
   elif $id=="view.search" then $s.search_open=true
-  elif $id=="view.mode" then
-    $s.choice.mode=if ($s.effective.mode ?? $s.look.appearance.mode)=="dark" then "light" else "dark" end;push($effects,{kind:"theme",choice:$s.choice})
-  elif starts_with($id,"view.") then
-    for $axis in [["theme","scheme"],["mode","mode"],["style","style"],["decorations","decorations"],["captions","caption_side"]]
-      $prefix="view."..$axis[0].."."
-      if starts_with($id,$prefix) then
-        $value=strip_prefix($id,$prefix);$s.choice[$axis[1]]=if $value=="session" then nil else $value end
-        push($effects,{kind:"theme",choice:$s.choice})
-      end
-    end
+  elif $id=="view.mode" or $theme.is_theme_action($id) then
+    $edit=$theme.action_edit($id,$s.effective.mode ?? $s.look.appearance.mode)
+    if $edit!=nil then $s.choice=merge($s.choice,$edit);push($effects,{kind:"theme",choice:$s.choice}) end
   end
   if $command!=nil then
     $out=$bus.dispatch($s,$command,$params,$native);$s=$out.state

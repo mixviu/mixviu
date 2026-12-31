@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $actions=require("actions.mix")
+$shared_theme=require("../../libraries/viu/mix/theme.mix")
 fn registry($s) return $actions.registry($s) end
 fn menus($s)
   global $workshop_menus_projection
@@ -12,7 +13,7 @@ fn menus($s)
     for $a in filter($actions,fn($a)=$a.menu==$menu)
       $group=if contains(["file.quit","edit.copy","mesh.ping","bus.observe","help.about"],$a.id) or starts_with($a.id,"view.traffic") then 1 else 0 end
       -- Prefix checks stay explicit: identifiers are public command data.
-      $is_theme=starts_with($a.id,"view.theme.") or starts_with($a.id,"view.mode.") or starts_with($a.id,"view.style.") or starts_with($a.id,"view.decorations.") or starts_with($a.id,"view.captions.")
+      $is_theme=$shared_theme.is_theme_action($a.id)
       $row={id:$a.id,label:$a.label,enabled:$a.enabled,checked:$a.checked,shortcut:$a.shortcut}
       if starts_with($a.id,"view.traffic.") then push($placement,$row)
       elif $is_theme then

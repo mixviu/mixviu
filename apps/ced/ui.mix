@@ -8,6 +8,7 @@ fn ced_menus($s)
   $ced_core=require("core.mix")
   $ced_actions=require("actions.mix")
   $ced_menus=require("menus.mix")
+  $theme=require("../../libraries/viu/mix/theme.mix")
   $menus=[];$rows=$ced_actions.action_rows($s)
   for $menu in ["File","Edit","Search","View","Tabs","Help"]
     $children=[];$last_group=nil;$markdown=[]
@@ -32,7 +33,7 @@ fn ced_menus($s)
     end
     if $menu=="View" then
       push($children,{separator:true});push($children,{id:"markdown",label:"Markdown",enabled:any($markdown,fn($a)=$a.enabled),children:$markdown})
-      push($children,{separator:true});push($children,{id:"theme",label:"Theme",enabled:true,children:$ced_menus.theme_rows($s)})
+      push($children,{separator:true});push($children,{id:"theme",label:"Theme",enabled:true,children:$theme.theme_rows($s.local_theme,{theme:"theme",captions:"captions"})})
     end
     push($menus,{id:"menu-"..lower($menu),label:$menu,enabled:true,children:$children})
   end

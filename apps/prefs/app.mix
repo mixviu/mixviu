@@ -3,6 +3,7 @@
 -- version: 0.1.0
 -- lint: globals app_args
 $app_mode=require("../../libraries/viu/mix/app-mode.mix")
+$theme=require("../../libraries/viu/mix/theme.mix")
 $core=require("core.mix");$ctx=viu_context()
 $nav=require("navigation.mix")
 $pages=require("pages.mix")
@@ -232,12 +233,11 @@ fn execute_origin($s,$id,$params,$origin)
   elif $id=="apps.install" then
     $r=$actions.selected($s)
     $s=if $r.installed!=nil then release_request($s,"releases.update",{apps:[$r.app]}) else release_request($s,"releases.install",{app:$r.app}) end
-  elif $id=="view.mode" then $s=$actions.choose_theme($s,{mode:if $actions.theme_view($s).effective.mode=="light" then "dark" else "light" end})
+  elif $id=="view.mode" then $s=$actions.choose_theme($s,$theme.action_edit($id,$actions.theme_view($s).effective.mode))
   elif starts_with($id,"view.section.") then $s=$nav.set_section($s,{name:substr($id,13)})
   elif starts_with($id,"view.") then
-    $parts=split($id,".");$axis={theme:"scheme",style:"style",mode:"mode",decorations:"decorations",captions:"caption_side"}[$parts[1]]
-    if $axis==nil then raise("UNKNOWN_COMMAND","Unknown theme action") end
-    $choice={};$choice[$axis]=if $parts[2]=="session" then nil else $parts[2] end
+    $choice=$theme.action_edit($id)
+    if $choice==nil then raise("UNKNOWN_COMMAND","Unknown theme action") end
     $s=$actions.choose_theme($s,$choice)
   else raise("UNKNOWN_COMMAND","Action implementation pending: "..$id) end
   $s=enter_page($s)

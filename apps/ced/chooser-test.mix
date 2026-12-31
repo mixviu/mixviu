@@ -32,6 +32,7 @@ end
 ")
   for $f in ["actions","bus","chooser","dialogs","mail","session","ui"]
     $source=read_file(path_join($app,$f..".mix"))
+    $source=replace($source,'require("../../libraries/viu/mix/','require('..json_encode(path_join($app,"../../libraries/viu/mix").."/")..'.."')
     $source=replace(replace($source,"viu_action_event(","record_action("),"viu_timer(","record_timer(")
     $source=replace($source,"monotonic()","test_time()")
     $source=$source.."\nfn test_time() = to_number(read_file("..json_encode($clock).."))\n"

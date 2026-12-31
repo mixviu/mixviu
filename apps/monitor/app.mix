@@ -1,5 +1,6 @@
 -- host: viu
 $app_mode=require("../../libraries/viu/mix/app-mode.mix")
+$theme=require("../../libraries/viu/mix/theme.mix")
 $fetch=require("fetch.mix")
 $wire=require("wire.mix")
 $commands=require("actions.mix")
@@ -236,14 +237,13 @@ fn execute_monitor($s,$id,$origin)
     send "viu-local" "native.copy" body={text:$p.cmdline ?? $p.name}
     if $rc!=0 then return {state:$s,rc:$rc,body:$reply} end
   else
-    $axis=if starts_with($id,"view.theme.") then "scheme" elif starts_with($id,"view.style.") then "style" elif starts_with($id,"view.decorations.") then "decorations" elif starts_with($id,"view.captions.") then "caption_side" else "mode" end
-    $parts=split($id,".");$value=$parts[len($parts)-1]
+    $effective_mode="dark"
     if $id=="view.mode" then
       send "viu-local" "native.theme" body=$s.theme_choice
       if $rc!=0 then return {state:$s,rc:$rc,body:$reply} end
-      $value=if $reply.mode=="dark" then "light" else "dark" end
+      $effective_mode=$reply.mode
     end
-    $edit={};$edit[$axis]=if $value=="session" then nil else $value end
+    $edit=$theme.action_edit($id,$effective_mode)
     $answer=theme_monitor($s,$edit);$s=$answer.state
     if $answer.rc!=0 then return $answer end
   end
@@ -252,8 +252,8 @@ fn execute_monitor($s,$id,$origin)
   return {state:$s,rc:0,body:{executed:$id}}
 end
 fn theme_monitor($s,$args)
-  $edit=$commands.theme_edit($s.theme_choice,$args)
-  if not $edit.ok then return {state:$s,rc:10,body:{error_code:"ARGUMENT",message:$edit.message}} end
+  $edit=$theme.theme_edit($s.theme_choice,$args)
+  if not $edit.ok then return {state:$s,rc:10,body:{error_code:$edit.error_code,message:$edit.message,hint:$edit.hint}} end
   send "viu-local" "native.theme" body=$edit.choice
   if $rc!=0 then return {state:$s,rc:$rc,body:$reply} end
   $s.theme_choice=$edit.choice;$s.theme_effective=$reply
