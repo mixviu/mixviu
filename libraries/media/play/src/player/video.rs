@@ -67,15 +67,27 @@ impl<R: Read + Seek> Video<R> {
         Ok(())
     }
 
-    /// Demux at most one block. Decode it only for the selected video track.
+    /// Decode at most one block of the video track. The blocks of other tracks
+    /// before it are passed over, a bounded number each time: a still picture
+    /// can have minutes of sound behind it.
     pub fn pump(&mut self, facts: &Facts) -> Result<()> {
+        for _ in 0..512 {
+            if !self.pump_block(facts)? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// True if the block belonged to another track.
+    fn pump_block(&mut self, facts: &Facts) -> Result<bool> {
         if self.eof.is_some() || self.pending.is_some() {
-            return Ok(());
+            return Ok(false);
         }
         match self.source.next_packet() {
             Ok(Some(packet)) => {
                 if packet.track != facts.video_track {
-                    return Ok(());
+                    return Ok(true);
                 }
                 let pts = timestamp_ns(packet.timestamp, facts.scale_ns)?;
                 if pts < 0 || self.last_packet.is_some_and(|last| pts < last) {
@@ -128,7 +140,7 @@ impl<R: Read + Seek> Video<R> {
                 });
             }
         }
-        Ok(())
+        Ok(false)
     }
 }
 
