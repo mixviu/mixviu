@@ -16,7 +16,7 @@ fn in_between($ctx)
   $r = ask("resume", "mail")
   $w = writes()
   $t.check($r.rc == 0 and len($w) == 3, "edits of another Scout in between cost the caller nothing " .. json_encode($r))
-  $t.check(all($w, fn($x) = deep_eq($x.changes, {"scouts.mail.enabled": true}) and $x.reset == []), "each try writes the one field")
+  $t.check(all($w, fn($x) = deep_eq($x.changes, {"scouts.mail.enabled": true}) and len($x.reset) == 0), "each try writes the one field")
   $t.check($t.call("settingsd", "stub.seen").values["scouts.old.title"] == "Edited", "and nothing is written over")
 
   $_ = $t.call("settingsd", "stub.set", {steps: ["edit mail"]})
