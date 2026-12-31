@@ -282,22 +282,23 @@ impl Widget {
     pub fn decode(value: &Value) -> Result<Self, String> {
         // Scene numbers deliberately resolve as f64. Typed native payloads
         // (RGBA bytes, IDs and pixel extents) still require integral JSON.
-        let value = native_numbers(value);
+        let mut value = native_numbers(value);
         let field = |name| {
             value[name]
                 .as_str()
                 .ok_or_else(|| format!("widget missing {name}"))
         };
-        let mut widget = Self::new(
-            field("id")?,
-            field("kind")?,
-            field("label")?,
-            value["initial"].clone(),
-        );
-        widget.properties = value
-            .get("properties")
-            .cloned()
-            .unwrap_or_else(|| json!({}));
+        let id = field("id")?.to_owned();
+        let kind = field("kind")?.to_owned();
+        let label = field("label")?.to_owned();
+        let object = value.as_object_mut().expect("widget fields are named");
+        let widget = Self {
+            id,
+            kind,
+            label,
+            initial: object.remove("initial").unwrap_or(Value::Null),
+            properties: object.remove("properties").unwrap_or_else(|| json!({})),
+        };
         if widget.id.is_empty() || !widget.properties.is_object() {
             return Err("widget requires a non-empty ID and object properties".into());
         }
@@ -432,8 +433,11 @@ impl Widget {
         if let Some(button) = self.scene_button() {
             button.width(ui)
         } else if self.text("style") == "icon" {
-            design::family::button::ButtonGeometry::for_size(self.button_size()).height
-                * toolkit::ui_scale::of(ui.ctx()).density as f32
+            if self.properties["button_size"] == "toolbar" {
+                toolkit::button::IconButton::toolbar_side(ui)
+            } else {
+                toolkit::button::IconButton::side_of(ui.ctx(), self.button_size())
+            }
         } else {
             self.push_button().width(ui)
         }
@@ -465,7 +469,17 @@ impl Widget {
                 let chrome = toolkit::chrome::Chrome::of(ui.ctx());
                 return Ok(items
                     .iter()
-                    .map(|item| command_width(ui, &chrome, item))
+                    .map(|item| {
+                        if self.properties["button_size"] == "toolbar"
+                            && item["separator"] != true
+                            && item["icon"].is_string()
+                            && item["primary"] != true
+                        {
+                            toolkit::button::IconButton::toolbar_side(ui)
+                        } else {
+                            command_width(ui, &chrome, item)
+                        }
+                    })
                     .sum::<f32>()
                     + ui.spacing().item_spacing.x * items.len().saturating_sub(1) as f32);
             }
@@ -774,7 +788,7 @@ impl Widget {
             "image-fill" => return crate::image_view::validate_fill(value),
             "image-canvas" => return crate::image_view::validate_canvas(value),
             "composition" => return crate::composition::validate(value),
-            "tree-table" => return crate::tree_table::validate(value),
+            "tree-table" => return crate::tree_table::validate_style(value, &self.properties),
             "terminal" => return crate::terminal::view::validate(value),
             "icon" => {
                 value["name"]
@@ -1186,7 +1200,7 @@ impl Widget {
             return crate::rich::admit(&self.kind, self.value(model), action, value);
         }
         if self.kind == "tree-table" && action != "set" {
-            return crate::tree_table::admit(self.value(model), action, value);
+            return crate::tree_table::admit(self.value(model), &self.properties, action, value);
         }
         if action == "activate" && self.kind == "icon" && self.value(model)["enabled"] != true {
             return Err("DISABLED".into());
@@ -2346,14 +2360,17 @@ impl Widgets {
                         response
                     }
                 } else if widget.properties["style"] == "icon" {
+                    let icon =
+                        crate::icons::Icon::from_name(widget.text("icon")).expect("validated icon");
+                    let button = if widget.properties["button_size"] == "toolbar" {
+                        IconButton::toolbar(ui, icon)
+                    } else {
+                        IconButton::new(icon).control_size(widget.button_size())
+                    };
                     ui.add(
-                        IconButton::new(
-                            crate::icons::Icon::from_name(widget.text("icon"))
-                                .expect("validated icon"),
-                        )
-                        .control_size(widget.button_size())
-                        .selected(widget.properties["selected"] == true)
-                        .tooltip(&widget.label),
+                        button
+                            .selected(widget.properties["selected"] == true)
+                            .tooltip(&widget.label),
                     )
                 } else {
                     ui.add(widget.push_button())

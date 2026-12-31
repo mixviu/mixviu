@@ -1,0 +1,70 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+include "people-fixture.mix"
+include "forms.mix"
+$contacts_cap=$contact_cache.capability()
+$wire_sessions.one.raw.accounts.server.accountCapabilities[$contacts_cap]={}
+$wire_sessions.two.raw.accounts.second.accountCapabilities[$contacts_cap]={}
+$book="12345678-1234-1234-1234-123456789abc"
+$wire_data.one.books=[{id:$book,name:"Main"}]
+$wire_data.two.books=[{id:$book,name:"Home"},{id:"second",name:"Other"}]
+$mail_settings.default_account="two"
+$wire_data.one.contact_cards=[{id:"other",uid:"u1",name:{full:"Ann One"},emails:{a:{address:"A@example.com"}}}]
+$card={id:"contact",uid:"u2",name:{full:"Ann"},addressBookIds:{},emails:{a:{address:"a@example.com"},b:{address:"b@example.com"},c:{address:"c@example.com"}}}
+$card.addressBookIds[$book]=true
+$wire_data.two.contact_cards=[$card]
+contacts_rebuild()
+equal(len(contact_command("email.contacts",{}).body.contacts),1)
+equal(contact_command("email.contact.get",{id:"contact"}).body.name,"Ann")
+tree_people("one")
+$rows_for_ann=filter(navigation_rows(),fn($r)=starts_with($r.key,"one/person/"))
+equal(len($rows_for_ann),1)
+equal($rows_for_ann[0].count,6)
+equal($rows_for_ann[0].cells,["Ann"])
+contacts_written("one",{to:"b@example.com"})
+tree_click("one/all-contacts")
+equal($mode,"contacts")
+equal(map(contacts_table("Ann"),fn($row)=$row.cells[0]),["Home","Ann"])
+equal(surface_intent({id:"pim-list",value:{key:$contact_cache.card_key("two","contact")}}).rc,0)
+$j=last_job()
+equal([$j.args.person,$chat_state.form.to],[["a@example.com","b@example.com","c@example.com"],"b@example.com"])
+$transport=fn($packet)
+  $call=$packet.methodCalls[0]
+  if $call[0]=="Email/query" then
+    equal($call[1][$cap].person,["a@example.com","b@example.com","c@example.com"])
+    $body={accountId:"server",ids:["both"],position:0,total:1,queryState:"q"}
+    $body[$cap]={chats:{}}
+  else
+    equal($call[1].ids,["both"])
+    $body={accountId:"server",list:[{id:"both",subject:"To two",from:[$me],to:[$ann,$bob]}]}
+  end
+  return {status:200,body:json_encode({methodResponses:[[$call[0],$body,$call[2]]]})}
+end
+$w=$chat_view.fetch_list($entries[0],$wire_sessions.one,$j.args,$transport)
+equal($w.rc,0)
+finish_job($j,$w.body)
+equal(map($rows,fn($row)=$row.key),[$surface_key.make("one","mail","both")])
+equal(contact_reader({chat:{form:true}}).person_addresses.initial,"a@example.com, b@example.com, c@example.com")
+$edit=contact_reader({chat:{form:true}}).person_edit
+equal([$edit.id,$edit.label,$edit.properties.style,$edit.properties.icon,$edit.properties.enabled],
+  ["person-edit","Edit","icon","pencil",true])
+equal(contact_reader_intent({id:"person-edit"}).rc,0)
+equal([$mail_form.account,$mail_form.contact],["two",$contact_cache.card_key("two","contact")])
+equal(form_submit("save").rc,0)
+equal([last_job().command,last_job().account],["email.contact.update","two"])
+$mail_form=nil
+equal(contact_command("email.contact.create",{account:"one",name:"New",emails:["new@example.com"]}).rc,0)
+equal([last_job().command,last_job().account],["email.contact.create","two"])
+equal(contact_command("email.contact.delete",{id:"contact"}).body.error_code,"CONFIRM")
+chat_owner_close()
+$message_drafts={}
+$wire_sessions.one.raw.capabilities={}
+$wire_sessions.one.raw.accounts.server.accountCapabilities[$cap]=nil
+show_person($ann.email)
+equal($owned_chat_scene.model($chat_state).has_way,false)
+equal($chat_state.form.to,"b@example.com")
+fn config_save()=true
+equal(contacts_home_set({account:"one"}).body.account,"one")
+equal(contacts_home_set({account:nil}).body.account,"two")
+print("Joined person, history, unread sum, source editing, home and mail-only view pass")

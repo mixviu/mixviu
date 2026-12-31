@@ -33,7 +33,7 @@ fn answer($body)
   chat_owner_answer(newest(),{rc:0,body:$body})
 end
 
-$names=["email.chat.open","email.chat.new","email.chat.send","email.chat.retry","email.chat.discard","email.list.show"]
+$names=["email.message.new","email.chat.open","email.chat.new","email.chat.send","email.chat.retry","email.chat.discard","email.list.show"]
 $contract=json_parse(read_file(path_join(dirname(script_path()),"contract.json")))
 $app=read_file(path_join(dirname(script_path()),"app.mix"))
 $advertised=$actions.registry({bindings:{},theme_choice:{},theme_effective:{},chat:chat_owner_actions()})
@@ -45,7 +45,7 @@ for $name in $names
 end
 equal(chat_owner_command("email.chat.send",{text:"No chat"}).body.error_code,"DISABLED")
 equal(chat_owner_command("email.chat.open",{id:"chat-1",matchSeq:4}).rc,0)
-equal($mail_selection,['["local","chat-1"]'])
+equal($mail_selection,['["local","chat","chat-1"]'])
 equal(newest().args.ids,["chat-1"])
 $row={id:"chat-1",kind:"pair",topic:"Lunch",peer:{email:"person@example.com",available:true},newestAt:"2026-12-27T00:00:00Z",
   muted:false,archived:false,starred:false,unread:0,lastSeq:4,newestSeq:4,lines:1,stuck:nil,matchSeq:nil}
@@ -99,18 +99,18 @@ $mode="mail"
 $chat_state.form=$saved_form
 $wire_sessions.local.raw.accounts.server.accountCapabilities[$cap].maySend=false
 equal(chat_owner_command("email.chat.new",{}).body.message,"The selected account can’t send chats.")
-print("chat Bus: six commands, action discovery, validation and text-free info pass")
+print("chat Bus: seven commands, action discovery, validation and text-free info pass")
 
 $context={bindings:{},theme_choice:{},theme_effective:{},composable:true,chat:chat_owner_actions()}
 $disabled=filter($actions.palette($context),fn($item)=$item.id=="email.chat.new")[0]
 equal($disabled.enabled,false)
 equal($disabled.label,"New Chat (this account can’t send chats)")
-equal($actions.menus($context)[0].children[1],merge($disabled,{checked:nil,shortcut:nil}))
+equal($actions.menus($context)[0].children[2],merge($disabled,{checked:nil,shortcut:nil}))
 $wire_sessions.local.raw.accounts.server.accountCapabilities[$cap].maySend=true
 $context.chat=chat_owner_actions()
 $file=$actions.menus($context)[0]
 equal($file.label,"File")
-equal(map(slice($file.children,0,2),fn($item)=$item.label),["New Email","New Chat"])
+equal(map(slice($file.children,0,3),fn($item)=$item.label),["New Message","New Email","New Chat"])
 equal(filter($actions.palette($context),fn($item)=$item.id=="email.chat.new")[0].enabled,true)
 -- Another account is selected: the same menus, with New Chat greyed.
 $chat_labels=map($actions.menus($context),fn($menu)=$menu.label)
@@ -119,10 +119,10 @@ $active="plain"
 $context.chat=chat_owner_actions()
 equal([$context.chat.offered,$context.chat.read,$context.chat.send],[true,false,false])
 equal(map($actions.menus($context),fn($menu)=$menu.label),$chat_labels)
-equal(map(slice($actions.menus($context)[0].children,0,2),fn($item)=[$item.label,$item.enabled]),
-  [["New Email",true],["New Chat (this account can’t send chats)",false]])
+equal(map(slice($actions.menus($context)[0].children,0,3),fn($item)=[$item.label,$item.enabled]),
+  [["New Message",true],["New Email",true],["New Chat (this account can’t send chats)",false]])
 $active="local"
 $context.chat={}
-equal(any($actions.menus($context),fn($menu)=$menu.id=="Mail"),true)
+equal(any($actions.menus($context),fn($menu)=$menu.id=="Mail"),false)
 equal(any($actions.palette($context),fn($item)=$item.id=="email.chat.new"),false)
 print("chat view: File and palette open New Chat on the selected address")

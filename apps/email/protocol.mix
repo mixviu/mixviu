@@ -65,10 +65,12 @@ fn pointer($id)
   return replace(replace($id,"~","~0"),"/","~1")
 end
 -- All slice reads honour maxObjectsInGet, which may be smaller than set.
-fn slice_get($e,$s,$ids,$properties)
+fn slice_get($e,$s,$ids,$properties,$transport=nil)
   $out={list:[],notFound:[]};$at=0;$limit=object_limit($s,"maxObjectsInGet")
   while $at<len($ids)
-    $r=call($e,$s,"Email/get",{ids:slice($ids,$at,$at+$limit),properties:$properties});$at=$at+$limit
+    $args={ids:slice($ids,$at,$at+$limit),properties:$properties}
+    $r=if $transport==nil then call($e,$s,"Email/get",$args) else call($e,$s,"Email/get",$args,$transport) end
+    $at=$at+$limit
     $out.list=concat($out.list,$r.list ?? []);$out.notFound=concat($out.notFound,$r.notFound ?? [])
   end
   return $out
@@ -170,16 +172,21 @@ fn post($e,$s,$body,$read=false)
   if $r.status>=400 and $r.status<500 and $r.status!=408 then $email_protocol_transport.ambiguous=false end
   return $r
 end
-fn call($e,$s,$method,$args)
+fn call($e,$s,$method,$args,$transport=nil)
   global $email_protocol_transport
   $args.accountId=$s.account
-  $r=post($e,$s,json_encode({using:$s.using,methodCalls:[[$method,$args,"c0"]]}),re_match($method,"/(get|query)$"))
+  $packet={using:$s.using,methodCalls:[[$method,$args,"c0"]]}
+  $r=if $transport==nil then post($e,$s,json_encode($packet),re_match($method,"/(get|query)$")) else $transport($packet) end
   if $r.status!=200 then raise(status_code($r.status),"JMAP HTTP "..to_string($r.status)) end
   $reply=json_parse($r.body);note_state($reply)
   if type($reply.methodResponses)!="list" or len($reply.methodResponses)!=1 then raise("SERVER","Invalid JMAP response count") end
   $v=$reply.methodResponses[0]
   if len($v)!=3 or $v[2]!="c0" or type($v[1])!="map" then raise("SERVER","Invalid JMAP response identity") end
-  if $v[0]=="error" then $email_protocol_transport.ambiguous=false;raise(method_code($v[1].type),redact("JMAP "..to_string($v[1].type)..": "..to_string($v[1].description ?? ""),$e,$s)) end
+  if $v[0]=="error" then
+    $email_protocol_transport.ambiguous=false
+    $code=if $method=="Item/query" and $v[1].type=="invalidArguments" then "INVALID_ARGUMENT" else method_code($v[1].type) end
+    raise($code,redact("JMAP "..to_string($v[1].type)..": "..to_string($v[1].description ?? ""),$e,$s))
+  end
   if $v[0]!=$method then raise("SERVER","JMAP method did not match request") end
   return $v[1]
 end
@@ -224,9 +231,9 @@ fn list_query($s,$a)
   $offset=$arguments.number($a,"offset") ?? 0;$limit=min(object_limit($s,"maxObjectsInGet"),max(1,$arguments.number($a,"limit") ?? 100))
   return {filter:$filter,sort:[{property:$a.sort ?? "receivedAt",isAscending:$a.ascending ?? false}],position:$offset,limit:$limit,calculateTotal:true}
 end
-fn list_emails($e,$s,$ids)
+fn list_emails($e,$s,$ids,$transport=nil)
   if len($ids)==0 then return [] end
-  $get=call($e,$s,"Email/get",{ids:$ids})
+  $get=call($e,$s,"Email/get",{ids:$ids},$transport)
   $by={};for $m in $get.list $by[$m.id]=$m end
   if not deep_eq(sort(keys($by)),sort($ids)) then raise("SERVER","Query/get identities changed") end
   return emails(map($ids,fn($id)=$by[$id]))

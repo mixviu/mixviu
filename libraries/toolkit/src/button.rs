@@ -350,6 +350,15 @@ impl IconButton {
         tokens::ButtonGeometry::for_size(size).height * density(ctx)
     }
 
+    /// The compact icon used in a panel toolbar.
+    pub fn toolbar(ui: &Ui, icon: Icon) -> Self {
+        Self::new(icon).size(Self::toolbar_side(ui))
+    }
+
+    pub fn toolbar_side(ui: &Ui) -> f32 {
+        ui.spacing().interact_size.y * 0.8
+    }
+
     /// The box's side; the icon is 52% of it.
     pub fn size(mut self, size: f32) -> Self {
         self.size = Some(size);

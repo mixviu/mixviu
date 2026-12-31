@@ -230,6 +230,21 @@ isn't reported as a resize. A bottom edge with `size: "content"` and
 `separator: false` leaves out its line.
 `split` owns a divider, bounded ratio and double-click reset. Numeric
 admission uses the same native point precision as pointer-generated values.
+
+`panes` takes three children in left, centre, right order. The boolean
+`left_visible`, `center_visible` and `right_visible` ports default to true.
+If all three are false the centre is shown. The remaining panes fill the
+width, with dividers only between visible neighbours. Visibility changes retain
+the saved `left_fraction` and `right_fraction`. With `keyboard: true`, Tab
+and Shift+Tab cycle through the visible panes.
+Below `compact_below`, the visible panes are offered as tabs. An app can set
+`report_compact: true` to receive `{compact: true/false}` via `on_change` at
+initial layout and when crossing that breakpoint.
+
+A plain or dock `section` can name a control child in its `leading` port.
+The control appears before the header titles or actions. A hidden control
+takes up no header space.
+
 Dock `outline`/`outline_width` ports draw app-selected focus or status borders
 without changing the allocated child geometry. A dock whose `focused` is true has
 an outline in high contrast only; use it for the active one of several panes.

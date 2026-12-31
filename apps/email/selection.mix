@@ -1,11 +1,14 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- host: viu
 -- lint: globals active total mail_selection message box mail_sort wire_generations wire_data
--- lint: globals wire_sessions chat_owner_visible wire_start wire_receipt form_open
+-- lint: globals wire_sessions item_open_key wire_start form_open
+-- lint: globals item_is_held wire_receipt
 -- Folder-wide selection resolves IDs before asking or writing. A ticket,
 -- connection generation and mailbox fence every page; Escape drops the ticket.
 $mail_everything=false;$bulk_fetches={};$bulk_serial=0
 $selection_chat=require("chat-view.mix")
+$selection_key=require("item-key.mix")
+$selection_kinds=require("item-kinds.mix")
 fn grouped($n)
   $s=to_string($n);$out=""
   while len($s)>3 $out=","..substr($s,len($s)-3)..$out;$s=substr($s,0,len($s)-3) end
@@ -26,33 +29,94 @@ end
 fn selection_receipt($f,$result)
   if $f.token!=nil then wire_receipt("finish",$f.token,$result) end
 end
-fn selection_targets($account)
+fn selection_keys($account)
   $d=$wire_data[$account] ?? {}
-  $ids=if $account==$active then $mail_selection else ($d.table ?? {}).selection ?? [] end
-  if len($ids)==0 then
-    if $account==$active and $selection_chat.availability($wire_sessions[$account]).read and chat_owner_visible() then
-      return {ids:[],skipped:1}
+  $keys=if $account==$active then $mail_selection else ($d.table ?? {}).selection ?? [] end
+  if len($keys)>0 or $d.person!=nil then return $keys end
+  $opened=if $account==$active then item_open_key() else $d.open_key end
+  return if $opened==nil then [] else [$opened] end
+end
+fn selection_scope($account,$keys=nil)
+  $keys=unique($keys ?? selection_keys($account))
+  $counts={}
+  for $key in $keys
+    $item=$selection_key.read($key) ?? {}
+    if $item.account==$account then
+      $kind=if $item.kind=="mail" and item_is_held($account,$key) then "held" else $item.kind end
+      $counts[$kind]=($counts[$kind] ?? 0)+1
     end
-    $opened=if $account==$active then $message else $d.message end
-    if $opened!=nil then $ids=[$opened.id] end
   end
-  return $selection_chat.mail_targets($d.chat_ids ?? {},$ids)
+  return {count:len($keys),counts:$counts,mixed:len(keys($counts))>1,actions:if $counts.held!=nil then [] else $selection_kinds.actions($keys) end}
+end
+fn selection_allows($scope,$id)
+  return any($scope.actions,fn($action)=$action.id==$id)
+end
+fn selection_check($scope,$action)
+  if $action=="mail.delete" and ($scope.counts.event!=nil or $scope.counts.held!=nil) then return {rc:0,body:{notice:selection_read_only_notice($scope)}} end
+  if $scope.mixed and not selection_allows($scope,$action) then
+    return {rc:10,body:{error_code:"MIXED_SELECTION",message:"This action is unavailable for the selected kinds. Select only emails or choose a shared action."}}
+  end
+  if ($scope.counts.event ?? 0)>0 and not selection_allows($scope,$action) then
+    return {rc:10,body:{error_code:"READ_ONLY",message:"Events are read-only here. Select an email for this action."}}
+  end
+  if $scope.counts.held!=nil then return {rc:10,body:{error_code:"HELD",message:"Open the held email for Stop or Change time."}} end
+  return {rc:0,body:{}}
+end
+fn selection_set_notice($notice)
+  global $status
+  $status=$notice
+end
+fn selection_read_only_notice($scope)
+  $lines=[]
+  for $kind in [{id:"event",label:"event"},{id:"held",label:"held email"}]
+    $n=$scope.counts[$kind.id] ?? 0
+    if $n>0 then push($lines,grouped($n).." "..$kind.label..(if $n==1 then " was" else "s were" end).." left alone.") end
+  end
+  if ($scope.counts.chat ?? 0)>0 then push($lines,"Chats were left alone.") end
+  return join($lines," ")
+end
+fn selection_targets($account,$keys=nil)
+  $d=$wire_data[$account] ?? {}
+  $keys=$keys ?? selection_keys($account)
+  $ids=$selection_key.ids($account,"mail",filter($keys,fn($key)=not item_is_held($account,$key)))
+  if $d.person!=nil then
+    $visible=map($d.emails ?? [],fn($m)=$m.id)
+    $wanted=filter($ids,fn($id)=contains($visible,$id))
+    return {ids:$wanted,skipped:len($keys)-len($wanted)}
+  end
+  return {ids:$ids,skipped:len($keys)-len($ids)}
 end
 fn selection_notice($count)
   global $status
   if $count>0 then $status="Chats were left alone." end
 end
-fn selection_mail_id($account,$targets)
-  $opened=(($wire_data[$account] ?? {}).message ?? {}).id
+fn selection_primary_id($account,$targets)
+  $opened=($selection_key.read(($wire_data[$account] ?? {}).open_key) ?? {}).id
   return if contains($targets.ids,$opened) then $opened else $targets.ids[0] end
 end
 fn selection_rows($account,$rows)
-  return $selection_chat.mail_targets(($wire_data[$account] ?? {}).chat_ids ?? {},map($rows,fn($r)=$r.key)).ids
+  return filter(map($rows,fn($r)=$r.key),fn($key)=selection_mail_row($account,$key))
 end
-fn selection_act($action)
+fn selection_mail_row($account,$key)
+  $item=$selection_key.read($key) ?? {}
+  return $item.account==$account and $item.kind=="mail"
+end
+fn selection_act($action,$keys=nil)
+  global $status
   if $bulk_fetches[$active]!=nil then return {rc:0,body:{}} end
-  if not $mail_everything then
-    $target=selection_targets($active)
+  if not $mail_everything or $keys!=nil then
+    $scope=selection_scope($active,$keys)
+    $id=if $action=="read" then "mail.mark_unread" else "mail."..$action end
+    $check=selection_check($scope,$id)
+    if $check.rc!=0 then return $check end
+    $target=selection_targets($active,$keys)
+    if $check.body.notice!=nil then
+      $status=$check.body.notice
+      if len($target.ids)==0 then return {rc:10,body:{error_code:"READ_ONLY",message:$status.." Select an email to delete."}} end
+      $out=selection_apply($active,$target.ids,$action)
+      if $out.rc==0 then $out.body.notice=$status end
+      return $out
+    end
     selection_notice($target.skipped)
     if len($target.ids)==0 and $target.skipped>0 then return $selection_chat.refusal() end
     return selection_apply($active,$target.ids,$action)
@@ -61,6 +125,7 @@ fn selection_act($action)
 end
 fn selection_folder($action,$command,$args,$event)
   global $bulk_fetches,$bulk_serial,$status
+  if ($wire_data[$active] ?? {}).person!=nil then return {rc:10,body:{error_code:"DISABLED",message:"Select rows on this page."}} end
   if $bulk_fetches[$active]!=nil then return {rc:10,body:{error_code:"BUSY",message:"The selected emails are being listed."}} end
   $count=selection_count()
   $data=$wire_data[$active] ?? {}
@@ -92,6 +157,7 @@ fn selection_page($f)
 end
 fn selection_completed($job,$answer)
   global $bulk_fetches,$status
+  if ($wire_data[$job.account] ?? {}).person!=nil then selection_cancel($job.account);return end
   $f=$bulk_fetches[$job.account]
   if $f==nil or $f.ticket!=$job.args.ticket or $f.generation!=($wire_generations[$job.account] ?? 0) or ($wire_data[$job.account] ?? {}).box!=$f.mailbox then return end
   if $answer.rc!=0 then
@@ -119,11 +185,11 @@ fn selection_completed($job,$answer)
     return
   end
   $bulk_fetches=delete($bulk_fetches,$job.account)
+  $targets=$selection_chat.mail_targets(($wire_data[$job.account] ?? {}).chat_ids ?? {},$f.ids)
+  selection_notice($targets.skipped)
   if $f.command==nil then
-    selection_apply($job.account,$f.ids,$f.action)
+    selection_apply($job.account,$targets.ids,$f.action)
   else
-    $targets=$selection_chat.mail_targets(($wire_data[$job.account] ?? {}).chat_ids ?? {},$f.ids)
-    selection_notice($targets.skipped)
     if len($targets.ids)==0 then
       selection_receipt($f,{rc:0,body:{ids:[],done:[],failed:[],partial:false}})
       return
@@ -134,12 +200,9 @@ fn selection_completed($job,$answer)
   end
 end
 fn selection_apply($account,$ids,$action)
-  $targets=$selection_chat.mail_targets(($wire_data[$account] ?? {}).chat_ids ?? {},$ids)
-  selection_notice($targets.skipped)
-  $ids=$targets.ids
   if len($ids)==0 then return {rc:0,body:{}} end
   if contains(["delete","move"],$action) then return form_open($action,$ids,$account) end
-  $a={account:$account,ids:$ids}
+  $a={account:$account,keys:map($ids,fn($id)=$selection_key.make($account,"mail",$id))}
   if contains(["junk","not_junk"],$action) then $a.from=($wire_data[$account] ?? {}).box;$a.junk=$action=="junk";return wire_start("email.junk",$a,nil,"mutation") end
   $flag=$action=="flag";$keyword=if $flag then "$flagged" else "$seen" end
   $items=filter(($wire_data[$account] ?? {}).emails ?? [],fn($m)=contains($ids,$m.id))
