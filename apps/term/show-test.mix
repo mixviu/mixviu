@@ -44,6 +44,9 @@ $out=perform([$wait,$list,$restore,$focus,$both,$raise,$asked],$asks)
 check(deep_eq($out,{rc:0,body:{shown:true,target:{id:3,generation:7,focused:false},asks:$asked.body}}),"the reply names the requester that has the keyboard")
 check(deep_eq(slice(call_log(),2),[{command:"comp.window.restore",args:{id:3,generation:7}},{command:"comp.window.focus",args:{id:3,generation:7,raise:true}},{command:"comp.windows.list",args:{}},{command:"comp.window.restore",args:{id:5,generation:9}},{command:"comp.window.focus",args:{id:5,generation:9,raise:true}}]),"only the app's matching requester is restored and focused")
 $shown={rc:0,body:{shown:true,target:$focus.body}}
+$missing_id={rc:0,body:{windows:[{generation:7,app_id:"example.term",pid:42}]}}
+$out=perform([$wait,$missing_id,$restore,$focus,$both,$raise,$asked],$asks)
+check(deep_eq($out,$shown) and len(call_log())==4,"a missing target id never matches a parentless requester")
 $gone={rc:10,body:"no such window"}
 for $case in [{answers:[$list],why:"is not on screen"},{answers:[{rc:0,body:{windows:$unrelated}}],why:"belongs to another window or has no parent"},{answers:[$both,$gone],why:"has just closed"},{answers:[$both,$raise,$gone],why:"closes before it has the keyboard"},{answers:[$both,$raise,{rc:0,body:{id:5,generation:9,focused:false}}],why:"does not get the keyboard"}]
   $out=perform(concat([$wait,$both,$restore,$focus],$case.answers),$asks)
