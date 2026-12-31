@@ -2958,6 +2958,40 @@ impl Parser {
         Ok(value)
     }
 
+    /// Parse strict-data TEXT, as `data_parse` receives it: everything
+    /// [`Self::parse_data`] accepts, and also one scalar on its own, so that
+    /// whatever `data_encode` writes can be read back. A data FILE still
+    /// holds a map or a list.
+    ///
+    /// The scalar must be the whole input, and a string must be quoted: one
+    /// bare word (`error`, `Killed`) is program output, not data.
+    pub fn parse_data_text(&mut self) -> MixResult<Value> {
+        self.skip_newlines();
+        let mut after = match self.peek() {
+            Token::Number(_) | Token::True | Token::False | Token::Nil => 1,
+            Token::String(_) if self.current_token_is_quoted() => 1,
+            Token::Minus if matches!(self.peek_ahead(1), Token::Number(_)) => 2,
+            _ => return self.parse_data(),
+        };
+        while matches!(self.peek_ahead(after), Token::Newline) {
+            after += 1;
+        }
+        if matches!(self.peek_ahead(after), Token::Eof) {
+            self.parse_data_value()
+        } else {
+            self.parse_data()
+        }
+    }
+
+    /// Whether the current token starts with a quote in the source: a bare
+    /// word and a quoted string are the same token.
+    fn current_token_is_quoted(&self) -> bool {
+        self.tokens
+            .get(self.pos)
+            .and_then(|t| self.source.get(t.offset))
+            .is_some_and(|c| matches!(c, '"' | '\''))
+    }
+
     fn strict_data_semicolon_error(&self) -> MixError {
         MixError::StrictDataViolation {
             construct: "semicolon statement separator `;`".into(),

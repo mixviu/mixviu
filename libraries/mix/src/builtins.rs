@@ -17506,11 +17506,12 @@ fn builtin_data_encode(args: Vec<Value>) -> MixResult<Option<Value>> {
 /// `data_parse(string)` — parse a strict-data `.conf.mix` string into a
 /// Mix value. The inverse of [`builtin_data_encode`]; the same
 /// strict-data grammar the daemon-side serde reader uses, exposed to
-/// scripts so a config written by `data_encode` can be read back.
+/// scripts so a config written by `data_encode` can be read back. Unlike a
+/// data file, the text may be one scalar (see [`crate::parse_data_text`]).
 fn builtin_data_parse(args: Vec<Value>) -> MixResult<Option<Value>> {
     expect_args("data_parse", &args, 1)?;
     let s = args[0].to_mix_string();
-    let val = crate::parse_data(&s).map_err(|e| MixError::RuntimeError {
+    let val = crate::parse_data_text(&s).map_err(|e| MixError::RuntimeError {
         span: None,
         msg: format!("data_parse: {e}"),
     })?;
@@ -39999,6 +40000,56 @@ mod data_serde_tests {
                 assert_eq!(back.get("multi"), Some(&Value::String("a\nb".into())));
             }
             other => panic!("expected map, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_scalar_on_its_own_round_trips() {
+        for v in [
+            Value::Nil,
+            Value::Bool(true),
+            Value::Bool(false),
+            Value::Number(0.0),
+            Value::Number(-1.5),
+            Value::Number(1e20),
+            Value::String(String::new()),
+            Value::String("a b".into()),
+            Value::String("true".into()),
+            Value::String("~/x: \"${n}\" $(id)\n#\\".into()),
+        ] {
+            let text = encode(v.clone());
+            assert_eq!(parse(&text), v, "{text}");
+            assert_eq!(parse(&format!("\n{text}\n\n")), v, "{text}");
+        }
+    }
+
+    #[test]
+    fn only_one_quoted_or_literal_scalar_is_data() {
+        for text in [
+            "error",
+            "\"a\" \"b\"",
+            "5 6",
+            "5;",
+            "- 5 6",
+            "-x",
+            "f()",
+            "\"f\"()",
+            "$x",
+            "$(id)",
+            "\"${x}\"",
+            "1 + 1",
+        ] {
+            assert!(
+                call_builtin("data_parse", vec![Value::String(text.into())]).is_err(),
+                "{text}"
+            );
+        }
+        // A scalar in front of a colon is still the key of a map body.
+        for text in ["\"a\": 1", "true: 1", "nil:\n1"] {
+            assert!(
+                matches!(parse(text), Value::Map(m) if m.len() == 1),
+                "{text}"
+            );
         }
     }
 
