@@ -1437,7 +1437,6 @@ impl SceneView {
                                     let actions=&mut actions;
                                     let capture_ref=&mut capture;
                                     move |ui: &mut egui::Ui|{
-                                        if let Some(c) = capture_ref.as_mut() { c.add("header",ui.max_rect(),None); }
                                         let labels=section_labels_fit(ui,items);
                                         for item in items {
                                             if item["separator"]==true {
@@ -1477,10 +1476,10 @@ impl SceneView {
                                 self.child_rect(&mut header,leading,rect,nodes,route,depth,events);
                             }
                             if let Some(c) = &mut capture {
+                                c.add("header",shown.header,None);
                                 if node.ports.get("actions").is_some_and(Value::is_array) {
                                     c.add("menu",shown.menu.rect,None);
                                 } else {
-                                    c.add("header",shown.header,None);
                                     if titles.len()>1 {
                                         for i in 0..titles.len() {
                                             if let Some(r)=ui.ctx().read_response(ui.make_persistent_id(&key).with(("pill",i))) {
@@ -2770,12 +2769,12 @@ impl SceneView {
             {
                 // The card supplies the tint and focus ring. Keep the same
                 // outer geometry as panes containing a column of sections.
-                return toolkit::bars::dock_frame(&pane_ctx)
+                return pane_dock_frame(&pane_ctx)
                     .fill(Color32::TRANSPARENT)
                     .stroke(egui::Stroke::new(1.0, Color32::TRANSPARENT));
             }
             let ring = focused_pane_ring(&pane_ctx, text(node, "focus") == which);
-            toolkit::bars::dock_frame(&pane_ctx).stroke(egui::Stroke::new(1.0, ring))
+            pane_dock_frame(&pane_ctx).stroke(egui::Stroke::new(1.0, ring))
         };
         let left_frame = frame("left");
         let right_frame = frame("right");
@@ -3242,7 +3241,7 @@ impl SceneView {
                 let panel = if placement["frame"] == "native" {
                     panel
                 } else {
-                    panel.frame(toolkit::bars::dock_frame(ui.ctx()))
+                    panel.frame(pane_dock_frame(ui.ctx()))
                 };
                 panel.show(&mut panel_ui, |ui| {
                     self.node(ui, child, nodes, route, depth + 1, events)
@@ -3306,7 +3305,11 @@ impl SceneView {
                 let panel = if placement["frame"] == "native" {
                     panel
                 } else {
-                    panel.frame(toolkit::bars::dock_frame(ui.ctx()))
+                    panel.frame(if horizontal {
+                        pane_dock_frame(ui.ctx())
+                    } else {
+                        toolkit::bars::dock_frame(ui.ctx())
+                    })
                 };
                 let shown = panel.show(&mut panel_ui, |ui| {
                     self.node(ui, child, nodes, route, depth + 1, events)
@@ -3335,7 +3338,7 @@ impl SceneView {
             }
             if edge == "fill" && placement["native_panel"] == true {
                 egui::CentralPanel::default()
-                    .frame(toolkit::bars::dock_frame(ui.ctx()))
+                    .frame(pane_dock_frame(ui.ctx()))
                     .show(ui, |ui| {
                         self.node(ui, child, nodes, route, depth + 1, events)
                     });
@@ -5150,6 +5153,13 @@ fn intrinsic_text_width(
     (content + scene_padding(node, "padding_left") + scene_padding(node, "padding_right"))
         .max(num(node, "min_width").unwrap_or(0.))
         .min(num(node, "max_width").unwrap_or(1e6))
+}
+
+/// The window header already sets the top edge for side-by-side panes.
+fn pane_dock_frame(ctx: &egui::Context) -> egui::Frame {
+    let mut frame = toolkit::bars::dock_frame(ctx);
+    frame.inner_margin.top = 0;
+    frame
 }
 
 /// Resolve a scene inset for layout, measurement and paint in both renderers.

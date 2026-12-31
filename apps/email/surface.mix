@@ -465,6 +465,7 @@ fn email_scene_model()
   $look=merge(action_context(),{fixture:$fixture,accounts:len($entries),connected:$connected,status:$status})
   if not $fixture then
     $current=wire_entry($active);$state=$wire_views[$active] ?? {}
+    $look.connection_error=$state.state=="failed" or $state.state=="no_password" or $push.state=="refused"
     $look.status=if $current==nil then "" else $current.name.." — "..(if $current.enabled==false then "Turned off" elif $state.state=="ready" then "Connected" elif $state.state=="connecting" then "Connecting…" else "Not connected" end) end
     if $status!="" then $look.status=$look.status.." — "..$status end
     if $push.state=="refused" then $look.status=$look.status.." — Live updates off: sign-in refused" end

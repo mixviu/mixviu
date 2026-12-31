@@ -19,7 +19,8 @@ width:{widget:"control",hidden:"= $model.hide_ink",definition:"= $model.width_co
 text_size:{widget:"control",hidden:"= $model.hide_size",definition:"= $model.size_control",on_intent:"screenshot.intent"},
 text:{widget:"control",hidden:"= $model.hide_text",definition:"= $model.text_control",on_intent:"screenshot.intent"},
 file_actions:{widget:"control",hidden:"= $model.hide_file",definition:{id:"file_actions",kind:"command-bar",label:"File",initial:[],properties:{hostable:false,style:"gold",reverse:true}},on_intent:"screenshot.intent"},
-"tool-rail":{widget:"column",bar:"tools",children:["tools"]},
+"tool-rail":{widget:"column",bar:"tools",children:["tool-scroll"]},
+"tool-scroll":{widget:"column",scroll:true,fill:true,children:["tools"]},
 tools:{widget:"control",definition:{id:"tools",kind:"command-bar",label:"Annotate",initial:[],properties:{vertical:true,hostable:false,style:"gold"}},on_intent:"screenshot.intent"},
 preview:{widget:"control",definition:{id:"preview",kind:"image-canvas",label:"Picture",initial:{canvas:true,phase:"none",colour:"design.canvas",fit:"fit",enabled:false,zoom:1,pan:{x:0,y:0},empty_text:"Take a screenshot (Ctrl+N) or open an image (Ctrl+O)."}},on_intent:"screenshot.intent"}
 }

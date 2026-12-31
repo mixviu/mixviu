@@ -1862,6 +1862,15 @@ fn draw_grid(
     ui.scope(|ui| {
         let read_only = widget.properties["read_only"] == true;
         ui.spacing_mut().item_spacing.y = 0.0;
+        if widget.properties["frame"] == "dock" {
+            let scroll = &mut ui.spacing_mut().scroll;
+            scroll.bar_outer_margin = 0.0;
+            if scroll.floating {
+                scroll.floating_allocated_width = scroll
+                    .floating_allocated_width
+                    .max(scroll.bar_width + scroll.bar_inner_margin);
+            }
+        }
         let palette = toolkit::chrome::Chrome::of(ui.ctx()).palette;
         ui.visuals_mut().selection.bg_fill = palette.menu_highlight;
         ui.visuals_mut().selection.stroke.color = palette.menu_highlight_text;
