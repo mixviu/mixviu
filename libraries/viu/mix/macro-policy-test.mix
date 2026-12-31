@@ -1,0 +1,40 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$mp=require("macro-policy.mix")
+
+fn check($cond,$msg)
+  if not $cond then raise("MACRO_POLICY_TEST",$msg) end
+end
+
+-- Canonical 12 macro verbs and verb extraction.
+$cmds=$mp.macro_commands()
+check(len($cmds)==12 and contains($cmds,"list") and contains($cmds,"copy"),"canonical 12 macro commands")
+check($mp.macro_verb("ced.macros.list","ced")=="list","extracts ced verb")
+check($mp.macro_verb("screenshot.macros.put","screenshot")=="put","extracts screenshot verb")
+check($mp.macro_verb("ced.macros.bogus","ced")==nil,"rejects unknown verb")
+check($mp.macro_verb("other.macros.list","ced")==nil,"rejects wrong app prefix")
+
+-- Shared macro-job.mix path resolves to an existing file.
+$job=$mp.macro_job_path(path_join(dirname(script_path()),"../../../apps/screenshot"))
+check(is_file($job),"macro_job_path points to existing libraries/viu/mix/macro-job.mix: "..$job)
+
+-- Queued request + completion reply normalization.
+$s={}
+$s=$mp.macro_request($s,"test-macro-","list",{},"tok-1")
+check(len($s.macro_queue)==1 and $s.macro_queue[0].id=="test-macro-1" and $s.macro_queue[0].command=="list" and $s.macro_queue[0].reply=="tok-1","queues deferred macro request")
+
+$sent=[]
+fn rec_send($handle,$rc,$body)
+  global $sent;push($sent,{handle:$handle,rc:$rc,body:$body})
+  return nil
+end
+$s.macro_active={"test-macro-1":"tok-1","test-macro-2":"tok-2","test-macro-3":"tok-3"}
+$s=$mp.macro_completed($s,{tag:{id:"test-macro-1"},rc:0,body:{macros:[]}},fn($h,$r,$b)=rec_send($h,$r,$b))
+$s=$mp.macro_completed($s,{tag:{id:"test-macro-2"},rc:10,body:{error_code:"NOT_FOUND",message:"missing"}},fn($h,$r,$b)=rec_send($h,$r,$b))
+$s=$mp.macro_completed($s,{tag:{id:"test-macro-3"},rc:20,body:"worker crashed"},fn($h,$r,$b)=rec_send($h,$r,$b))
+check(len(keys($s.macro_active))==0,"all completed entries removed")
+check(len($sent)==3,"all three replies sent")
+check($sent[0].rc==0 and deep_eq($sent[0].body,{macros:[]}),"success passed through")
+check($sent[1].rc==10 and $sent[1].body.error_code=="NOT_FOUND","app error passed through")
+check($sent[2].rc==10 and $sent[2].body.error_code=="INTERNAL","non-map crash normalized to INTERNAL")
+
+print("macro-policy.mix tests passed")

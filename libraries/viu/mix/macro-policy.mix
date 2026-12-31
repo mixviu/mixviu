@@ -74,3 +74,45 @@ fn macro_publish($s)
   send "viu-local" "scenes.model" body={generation:viu_context().generation,value:{form:$s.form}}
   if $rc!=0 then raise("MODEL_PUBLISH",to_string($result)) end
 end
+$MACRO_COMMANDS=["list","reload","run","status","output","stop","new","get","put","remove","move","copy"]
+fn macro_commands()
+  return $MACRO_COMMANDS
+end
+fn macro_verb($command,$prefix)
+  $head=$prefix..".macros."
+  if type($command)!="string" or not starts_with($command,$head) then return nil end
+  $verb=slice($command,len($head))
+  return if contains($MACRO_COMMANDS,$verb) then $verb else nil end
+end
+fn macro_job_path($app_dir)
+  return path_join($app_dir,"../../libraries/viu/mix/macro-job.mix")
+end
+fn macro_request($s,$id_prefix,$suffix,$body,$reply_handle=nil)
+  $s.macro_sequence=($s.macro_sequence ?? 0)+1
+  $handle=if $reply_handle!=nil then $reply_handle else viu_reply("keep") end
+  $request={id:$id_prefix..to_string($s.macro_sequence),owner:$s.macro_sequence,command:$suffix,body:$body,reply:$handle}
+  $s.macro_queue=push($s.macro_queue ?? [],$request)
+  return $s
+end
+fn macro_flush($s,$app_dir)
+  while len($s.macro_queue ?? [])>0
+    $request=$s.macro_queue[0];$path=macro_job_path($app_dir)
+    send "viu-local" "jobs.start" body={id:$request.id,owner:$request.owner,path:$path,source:read_file($path),command:"job.run",args:{command:$request.command,body:$request.body},timeout:3600}
+    if $rc!=0 then break end
+    $active=$s.macro_active ?? {};$active[$request.id]=$request.reply;$s.macro_active=$active
+    $s.macro_queue=slice($s.macro_queue,1)
+  end
+  return $s
+end
+fn macro_completed($s,$d,$send_reply=nil)
+  $active=$s.macro_active ?? {};$handle=$active[$d.tag.id]
+  if $handle==nil then return $s end
+  $rc=if type($d.body)=="map" then $d.rc else 10 end
+  $body=if type($d.body)=="map" then $d.body else {error_code:"INTERNAL",message:to_string($d.body ?? "Macro worker failed")} end
+  try
+    if $send_reply!=nil then $send_reply($handle,$rc,$body)
+    else viu_reply("send",$handle,$rc,$body) end
+  catch $message end
+  $s.macro_active=delete($active,$d.tag.id)
+  return $s
+end

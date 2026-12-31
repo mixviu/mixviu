@@ -94,9 +94,8 @@ on viu.job.completed
       $state=$ced_light.completed($state,$job,$completion)
     end
     $state=$ced_mail.mail_completed($state,$job,$completion)
-    if contains(["show","diagnostics"],$job.kind) and $job.payload.call!=nil then $state=$ced_bus.finish_call($state,$job.payload.call,$completion.rc,$completion.body) end
+    if contains(["show","diagnostics","macro"],$job.kind) and $job.payload.call!=nil then $state=$ced_bus.finish_call($state,$job.payload.call,$completion.rc,$completion.body) end
     if $job.kind=="macro-panel" and $completion.rc==0 then $state.macro_panel=$completion.body end
-    if $job.kind=="macro" then $state=$ced_bus.finish_call($state,$job.payload.call,if $completion.rc==0 then $completion.body.rc else 10 end,if $completion.rc==0 then $completion.body.body else $completion.body end) end
     if $job.kind=="notify" and $completion.rc==0 then
       if type($completion.body)!="map" then
         $completion.rc=10
