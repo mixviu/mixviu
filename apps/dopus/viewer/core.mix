@@ -3,7 +3,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $dopus=require("../core.mix")
 fn initial()
-  return {path:nil,files:[],index:0,kind:"image",image:nil,file_bytes:nil,media:nil,busy:false,serial:0,video_token:0,video_autoplay:false,video_pending_at_ms:nil,video_pending_autoplay:false,video_error:nil,sound_note:nil,sound_noticed:nil,video_note:nil,last_bus_edge:nil,actual:false,zoom:1,pan:{x:0,y:0},message:"Open an image or video, or drop a file or folder here."}
+  return {path:nil,files:[],index:0,kind:"image",image:nil,file_bytes:nil,media:nil,busy:false,serial:0,video_token:0,video_autoplay:false,video_pending_at_ms:nil,video_pending_autoplay:false,video_error:nil,sound_note:nil,sound_noticed:nil,video_note:nil,seek_target_ms:nil,last_bus_edge:nil,actual:false,zoom:1,pan:{x:0,y:0},message:"Open an image or video, or drop a file or folder here."}
 end
 -- The status line about the open image, in the units and names Dopus uses.
 fn details($im)
@@ -170,8 +170,8 @@ fn parse_seek($p)
     raise("INVALID_ARGUMENT","seek chapter must be 'prev', 'next', or a nonnegative whole number; options: ms, by_ms, chapter, mode")
   end
 end
-fn resolve_seek_ms($spec,$media)
-  $pos=$media?.position_ms ?? 0
+fn resolve_seek_ms($spec,$media,$heading=nil)
+  $pos=$heading ?? $media?.position_ms ?? 0
   $dur=$media?.duration_ms
   $ms=0
   if $spec.kind=="ms" then

@@ -152,6 +152,7 @@ check($core.resolve_seek_ms($core.parse_seek({by_ms:50000}),$media).ms==30000,"b
 check($core.resolve_seek_ms($core.parse_seek({chapter:"next"}),$media).ms==20000,"next chapter")
 check($core.resolve_seek_ms($core.parse_seek({chapter:"prev"}),$media).ms==10000,"prev chapter")
 check($core.resolve_seek_ms($core.parse_seek({chapter:2}),$media).ms==20000,"chapter by index")
+check($core.resolve_seek_ms($core.parse_seek({by_ms:-5000}),$media,25000).ms==20000,"by_ms counts from a seek under way")
 -- step, volume, mute option validation.
 check($core.parse_step({frames:-1})==-1 and $core.parse_step({frames:1})==1,"valid step")
 for $bad_step in [{},{frames:0},{frames:0.5},{frames:1,extra:true}]

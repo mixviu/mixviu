@@ -2383,6 +2383,8 @@ pub mod test_stub {
         #[serde(default)]
         end_on_play: bool,
         #[serde(default)]
+        hold_seeks: bool,
+        #[serde(default)]
         error_message: Option<String>,
         #[serde(default)]
         error_hint: Option<String>,
@@ -2459,6 +2461,7 @@ pub mod test_stub {
             sound_status: None,
             sound_message: None,
             end_on_play: false,
+            hold_seeks: false,
             error_message: None,
             error_hint: None,
         });
@@ -2709,6 +2712,9 @@ pub mod test_stub {
                                     dropped_frames: 0,
                                 },
                             );
+                            if script.hold_seeks {
+                                continue;
+                            }
                             position_ms = ms;
                             let exact = mode != media_play_wire::SeekMode::Keyframe;
                             writer.set_position(Position {
