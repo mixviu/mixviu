@@ -67,6 +67,8 @@ fn restore_session($s,$body)
     if has_key($value,$field) then $s.rollback[$field]=$value[$field] end
   end
   if $s.restore_selection==nil then $s.restore_active=$value.active end
+  -- The newest request failed before this, and an older one is there or on its way.
+  if $s.launch_focus==nil and len(keys($s.asked ?? {}))>0 then $s.restore_selection=$s.restore_selection ?? {} end
   for $i=0 to len($value.tabs)-1
     $tab=$value.tabs[$i]
     -- An explicit Open may arrive while the startup read is in flight.
