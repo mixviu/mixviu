@@ -941,6 +941,11 @@ fn the_snapshot_view_is_schema_3_and_expands_to_the_accepted_snapshot() {
         "the default contexts share one design"
     );
     let expanded = settings::compact::decode(read["snapshot"].clone()).unwrap();
+    let wire = serde_json::to_vec(&read["snapshot"]).unwrap().len();
+    let bytes = expanded.encoded_len().unwrap();
+    println!("Default snapshot in bytes: wire={wire} expanded={bytes} limit={MAX_SNAPSHOT_BYTES}");
+    assert!(wire <= MAX_SNAPSHOT_BYTES + settings::compact::MAX_OVERHEAD_BYTES);
+    assert!(bytes <= MAX_SNAPSHOT_BYTES);
     assert_eq!(expanded.values, default_values());
     assert_eq!(expanded.effective, state.snapshot.effective);
     assert_eq!(expanded.revision, state.snapshot.revision);
