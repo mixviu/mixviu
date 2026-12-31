@@ -1089,7 +1089,7 @@ mod time_modifier_tests {
 // panics and that its classification DECISION is deterministic.
 #[cfg(test)]
 mod prop_tests {
-    use super::{InputKind, classify_input};
+    use super::{InputKind, classify_input, is_command_like_semicolon_list};
     use proptest::prelude::*;
     use std::collections::HashMap;
 
@@ -1167,7 +1167,10 @@ mod prop_tests {
         }
         // This guard reads `;` only. A missing name before `&&` or `||` is
         // `is_unfound_bareword_command`'s, with its narrower head.
-        assert!(!is_command_like_semicolon_list("zqxfoo && zqxbar", "zqxfoo"));
+        assert!(!is_command_like_semicolon_list(
+            "zqxfoo && zqxbar",
+            "zqxfoo"
+        ));
     }
 
     #[test]
