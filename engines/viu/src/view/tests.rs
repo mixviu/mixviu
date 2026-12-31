@@ -1116,10 +1116,16 @@ row_text: {{widget: text, text: "{{cells[0]}}", size: {size}}}
             let token = format!(r#""design.text_{step}""#);
             let one_token = draw(&token, &look_one);
             let one_literal = draw(size, &look_one);
-            assert_eq!(one_token, one_literal, "{step} scale=1.0 font={font_size:?}");
+            assert_eq!(
+                one_token, one_literal,
+                "{step} scale=1.0 font={font_size:?}"
+            );
             let big_token = draw(&token, &look_big);
             let big_literal = draw(size, &look_big);
-            assert_eq!(big_token, big_literal, "{step} scale=1.5 font={font_size:?}");
+            assert_eq!(
+                big_token, big_literal,
+                "{step} scale=1.5 font={font_size:?}"
+            );
             for i in 0..3 {
                 assert!(
                     big_token.1[i].1 > one_token.1[i].1,
