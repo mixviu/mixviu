@@ -3191,7 +3191,7 @@ impl Widgets {
                     .position(|option| value == *option)
                     .unwrap_or(0);
                 let width = widget.properties["width"].as_f64().map(|v| v as f32);
-                let r = toolkit::combo::show(ui, id, &mut selected, &choices, width);
+                let r = toolkit::combo::show_control(ui, id, &mut selected, &choices, width);
                 let r = named(r, widget);
                 if r.changed() {
                     changed = choices.get(selected).map(|v| json!(v));
@@ -3442,31 +3442,29 @@ impl Widgets {
                 r
             }
             "menu" => {
-                toolkit::menu::button(
-                    ui,
-                    format!("{} · {}", widget.text("text"), value.as_str().unwrap_or("")),
-                    |ui| {
-                        for option in widget.choices() {
-                            let r = icon_button(
-                                ui,
-                                widget.properties["choice_icons"][option]
-                                    .as_str()
-                                    .unwrap_or(""),
-                                option,
-                                false,
-                            );
-                            self.remember(ui, &format!("{id}.{option}"), &r);
-                            if r.clicked() {
-                                changed = Some(json!(option));
-                                ui.close();
-                            }
+                let label = format!("{} · {}", widget.text("text"), value.as_str().unwrap_or(""));
+                let button = ui.add(toolkit::button::PushButton::secondary(&label));
+                toolkit::menu::button_popup(ui, &button).show(|ui| {
+                    for option in widget.choices() {
+                        let r = icon_button(
+                            ui,
+                            widget.properties["choice_icons"][option]
+                                .as_str()
+                                .unwrap_or(""),
+                            option,
+                            false,
+                        );
+                        self.remember(ui, &format!("{id}.{option}"), &r);
+                        if r.clicked() {
+                            changed = Some(json!(option));
+                            ui.close();
                         }
-                    },
-                )
-                .response
+                    }
+                });
+                button
             }
             "dialog" => {
-                let r = ui.button(widget.text("text"));
+                let r = ui.add(toolkit::button::PushButton::secondary(widget.text("text")));
                 if r.clicked() {
                     changed = Some(json!(true));
                 }
