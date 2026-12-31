@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 use toolkit::theme::Theme;
 
 use crate::appearance::Look;
-use crate::templates::{children, rows, text as port_text};
+use crate::templates::{children, rows};
 
 mod flex;
 mod paint;

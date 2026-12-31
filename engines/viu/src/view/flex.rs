@@ -44,7 +44,6 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use toolkit::button::{ButtonLayout, ButtonText, SceneButton};
 use egui::{Pos2, Rect, Vec2, pos2, vec2};
 // taffy's prelude also names a Rect; ours is egui's.
 use scene::Node;
@@ -54,6 +53,8 @@ use taffy::prelude::{
     length, minmax, repeat, zero,
 };
 use taffy::{AvailableSpace, LayoutInput, LayoutOutput, Overflow};
+
+use toolkit::button::{ButtonLayout, SceneButton};
 
 use super::{Content, Nodes, field_rows, flag, number};
 use crate::templates::{children, rows, text as port_text};
@@ -110,14 +111,8 @@ impl Measurer<'_> {
             .size()
     }
 
-    pub(super) fn button(self, button: &SceneButton, styles: TextStyles, width: f32) -> ButtonLayout {
-        let sizes = toolkit::chrome::Chrome::of(self.0).style;
-        let text = ButtonText {
-            ui: styles.ui.size,
-            line: styles.ui.line(styles.ui.size),
-            scale: styles.ui.scale,
-        };
-        button.measure(&sizes, text, Some(width), |label, font, width| {
+    pub(super) fn button(self, button: &SceneButton, width: f32) -> ButtonLayout {
+        button.measure(self.0, width, |label, font, width| {
             self.1.layout(self.0, label, font, egui::Color32::PLACEHOLDER, width)
         })
     }
@@ -1177,7 +1172,7 @@ fn leaf_size(
             }
         }
         Leaf::Button(button) => {
-            let size = measure.button(button, styles, known.width.unwrap_or(f32::INFINITY)).size;
+            let size = measure.button(button, known.width.unwrap_or(f32::INFINITY)).size;
             Size {
                 width: size.x,
                 height: size.y,

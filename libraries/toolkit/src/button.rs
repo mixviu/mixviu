@@ -141,7 +141,8 @@ struct SceneStyle {
     sizes: Arc<design::ResolvedStyle>,
     table: ResolvedButtonTable,
     font_size: f32,
-    line_height: Option<f32>,
+    line_height: f32,
+    scale: f32,
 }
 
 impl SceneStyle {
@@ -153,7 +154,8 @@ impl SceneStyle {
             sizes,
             table: theme.design().tables().button.clone(),
             font_size: record.font_size as f32 * scale,
-            line_height: record.line_height.map(|height| height as f32 * scale),
+            line_height: record.line_height.map_or(record.font_size as f32 * 1.2, |h| h as f32) * scale,
+            scale,
         }
     }
 
@@ -198,12 +200,6 @@ pub struct ButtonLayout {
     pub size: Vec2,
     label: Option<Arc<egui::Galley>>,
     icon: Option<(Icon, f32)>,
-}
-
-pub struct ButtonText {
-    pub ui: f32,
-    pub line: f32,
-    pub scale: f32,
 }
 
 impl SceneButton {
@@ -251,11 +247,12 @@ impl SceneButton {
     /// the full box, so release padding before breaking a long label.
     pub fn measure(
         &self,
-        sizes: &design::ResolvedStyle,
-        text: ButtonText,
-        constraint: Option<f32>,
+        ctx: &egui::Context,
+        width: f32,
         shape: impl FnOnce(&str, FontId, f32) -> Arc<egui::Galley>,
     ) -> ButtonLayout {
+        let style = SceneStyle::of(ctx);
+        let sizes = &style.sizes;
         let geometry = tokens::ButtonGeometry::for_size(sizes, self.size);
         let icon = self.icon.map(|icon| {
             let side = self.icon_size.unwrap_or(if self.panel {
@@ -269,50 +266,38 @@ impl SceneButton {
         });
         let room = icon.map_or(0.0, |(_, side)| side + sizes.space_snug as f32);
         let font = FontId::proportional(if self.panel {
-            text.ui
+            style.font_size
         } else {
-            sizes.text_label as f32 * text.scale
+            sizes.text_label as f32 * style.scale
         });
         let label = (!self.label().is_empty()).then(|| {
-            let width = constraint.unwrap_or(f32::INFINITY);
             shape(self.label(), font, (width - room).max(0.0))
         });
         let ink = label.as_ref().map_or(Vec2::ZERO, |g| g.size());
-        let mut size = if !self.panel && let Some((_, side)) = icon.filter(|_| label.is_none()) {
-            Vec2::splat(design::geometry::even_min(geometry.height.max(side)))
+        let (padding, natural) = if self.panel {
+            (sizes.space_wide as f32, style.line_height + sizes.space_md as f32)
         } else {
-            let (padding, natural) = if self.panel {
-                (sizes.space_wide as f32, text.line + sizes.space_md as f32)
-            } else {
-                (2.0 * geometry.padding(sizes), geometry.height)
-            };
-            let mut width = ink.x + padding;
-            let mut height = natural.max(ink.y);
-            if constraint.is_none() && self.panel {
-                height = natural;
-            } else if label.is_some() {
-                width += room;
-                if constraint.is_some() {
-                    height = self.height.unwrap_or(natural).max(ink.y);
-                }
-            }
-            vec2(width.ceil(), design::geometry::even_min(height))
+            (2.0 * geometry.padding(sizes), geometry.height)
         };
-        if constraint.is_none() {
-            size.x = self.width.unwrap_or(size.x);
-        }
+        let side = icon.map_or(0.0, |(_, side)| side);
+        let height = self.height.unwrap_or(natural);
+        let height = if self.height.is_some() && (style.scale <= 1.0 || label.is_none()) {
+            height
+        } else {
+            design::geometry::even_min(height.max(ink.y).max(side))
+        };
+        let natural_width = if label.is_none() && icon.is_some() {
+            design::geometry::even_min(natural.max(side))
+        } else {
+            (ink.x + padding + room).ceil()
+        };
+        let size = vec2(self.width.unwrap_or(natural_width).min(width), height);
         ButtonLayout { size, label, icon }
     }
 
-    pub fn inline_layout(&self, ui: &Ui) -> ButtonLayout {
-        let style = SceneStyle::of(ui.ctx());
-        let font = FontId::proportional(style.font_size);
-        let text = ButtonText {
-            ui: style.font_size,
-            line: style.line_height.unwrap_or_else(|| ui.fonts_mut(|f| f.row_height(&font))),
-            scale: crate::ui_scale::of(ui.ctx()).text_scale as f32 * Chrome::of(ui.ctx()).interface_size_scale,
-        };
-        self.measure(&style.sizes, text, None, |label, font, width| {
+    pub fn inline_layout(&self, ui: &Ui, available: f32) -> ButtonLayout {
+        let width = self.width.unwrap_or(available);
+        self.measure(ui.ctx(), width, |label, font, width| {
             ui.painter().layout(label.to_owned(), font, Color32::PLACEHOLDER, width)
         })
     }
@@ -320,7 +305,7 @@ impl SceneButton {
     pub fn inline(&self, ui: &mut Ui, layout: ButtonLayout) -> Response {
         let (rect, response) =
             ui.allocate_exact_size(layout.size, crate::titlebar::sense(ui, Sense::click()));
-        self.paint(ui, rect, &response, layout, self.motion, &SceneStyle::of(ui.ctx()).table);
+        self.paint(ui, rect, &response, layout, self.motion);
         response
     }
 
@@ -332,7 +317,6 @@ impl SceneButton {
         response: &Response,
         layout: ButtonLayout,
         motion: bool,
-        table: &ResolvedButtonTable,
     ) -> Rect {
         let enabled = self.enabled && ui.is_enabled();
         response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, &self.name));
@@ -369,7 +353,7 @@ impl SceneButton {
         };
         Face::for_scene(
             &sizes,
-            table.cell(key),
+            SceneStyle::of(ui.ctx()).table.cell(key),
             self.variant,
             self.panel,
             self.icon.is_some() && self.label().is_empty(),
@@ -1026,6 +1010,29 @@ mod tests {
         // Selected rows are framed in every state already.
         let (rest, hovered) = rest_and_hover(|ui| selectable(ui, true, "Applications"));
         assert_eq!(rest, hovered);
+    }
+
+    #[test]
+    fn scene_button_accounts_for_the_icon_gap_and_wraps_at_the_allocated_width() {
+        let ctx = styled(design::DesignContext::default());
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            for kind in ["panel", "standard"] {
+                let mut ports = serde_json::json!({
+                    "label":"Open another report", "button_style":kind, "icon_with_label":true
+                });
+                let plain = SceneButton::parse(|k| ports.get(k)).inline_layout(ui, f32::INFINITY);
+                ports["icon"] = "check".into();
+                let button = SceneButton::parse(|k| ports.get(k));
+                let wide = button.inline_layout(ui, f32::INFINITY);
+                let room = wide.icon.unwrap().1 + Chrome::of(&ctx).style.space_snug as f32;
+                assert!((wide.size.x - plain.size.x - room).abs() < 1.);
+                let narrow = button.inline_layout(ui, wide.size.x / 2.);
+                assert!(narrow.label.unwrap().rows.len() > 1);
+                assert!(narrow.size.y >= wide.size.y);
+                ports["height"] = 50.into();
+                assert_eq!(SceneButton::parse(|k| ports.get(k)).inline_layout(ui, f32::INFINITY).size.y, 50.);
+            }
+        }).drop_without_applying_deltas();
     }
 
     #[test]

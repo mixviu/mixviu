@@ -153,7 +153,10 @@ fn route_of(scene: &SceneUi, placed: &Placed, node: &Node) -> Arc<Route> {
             // A control inside a row owns its explicit actions. Only the
             // row's passive content inherits the list's activation route.
             let mut route =
-                if node.ports.contains_key("on_click") || node.ports.contains_key("context_menu") {
+                if node.ports.contains_key("on_click")
+                    || node.ports.contains_key("on_context")
+                    || node.ports.contains_key("context_menu")
+                {
                     Route::new(tree, &placed.id, node)
                 } else {
                     Route::new(tree, list, list_node)
@@ -320,6 +323,7 @@ pub(crate) fn paint(
     let mut layers = std::collections::BTreeMap::new();
     let mut opacities = std::collections::BTreeMap::<String, f64>::new();
     let mut disabled = std::collections::BTreeSet::new();
+    let mut inactive = std::collections::BTreeSet::new();
     let mut hover_surfaces = std::collections::BTreeSet::new();
     for item in &placed {
         let Some(node) = node_of(scene, item) else {
@@ -424,6 +428,14 @@ pub(crate) fn paint(
                 .layer_id(layer.unwrap_or(base.layer_id())),
         );
         let ui = &mut child;
+        if node.ports.get("enabled") == Some(&Value::Bool(false))
+            || item.parent.as_ref().is_some_and(|p| inactive.contains(p))
+        {
+            inactive.insert(item.key.clone());
+            if node.family == "button" {
+                ui.disable();
+            }
+        }
         layers.insert(item.key.clone(), ui.layer_id());
         let painter = ui.painter().with_clip_rect(clip);
         let id = Id::unique(("scene-node", &item.key));
@@ -683,7 +695,7 @@ pub(crate) fn paint(
                         });
                     }
                     let layout = super::flex::Measurer(ui.ctx(), &scene.text)
-                        .button(button, styles, rect.width());
+                        .button(button, rect.width());
                     ui.set_clip_rect(clip.intersect(ui.clip_rect()));
                     draw_rect = button.paint(
                         ui,
@@ -691,7 +703,6 @@ pub(crate) fn paint(
                         &response,
                         layout,
                         motion_enabled,
-                        &scene.theme().design().tables().button,
                     );
                     if response.clicked() {
                         emit.push(SceneMessage::Click(route_of(scene, item, &node)));

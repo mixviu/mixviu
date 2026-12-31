@@ -1655,7 +1655,7 @@ impl SceneView {
                     }
                     "button" => {
                         use toolkit::tooltip::TooltipResponse;
-                        let (button, layout) = scene_button(ui, node);
+                        let (button, layout) = scene_button(ui, node, ui.available_width());
                         let response = ui.add_enabled(button.enabled, |ui: &mut egui::Ui| {
                             button.inline(ui, layout)
                         });
@@ -1670,8 +1670,23 @@ impl SceneView {
                             response
                         };
                         self.widgets.remember(ui, &key, &response);
+                        let target = route.map(|(list_id, list, item)| {
+                            if ["on_click", "on_context", "context_menu"].iter().any(|p| node.ports.contains_key(*p)) {
+                                (id, &**node, item)
+                            } else {
+                                (list_id, list, item)
+                            }
+                        });
                         if response.clicked() {
-                            route_event(&self.tree.name,id,node,route,events);
+                            route_event(&self.tree.name,id,node,target,events);
+                        }
+                        let (owner, source) = target.map_or((id, &**node), |(id, node, _)| (id, node));
+                        if response.secondary_clicked() && !source.ports.contains_key("context_menu")
+                            && let Some(command) = source.ports.get("on_context").and_then(Value::as_str)
+                        {
+                            let mut body = json!({"scene":self.tree.name,"node":owner,"kind":"context"});
+                            if let Some((_, _, item)) = target { body["item"] = item.clone(); }
+                            events.push(Event { command: command.into(), body });
                         }
                     }
                     "field" | "toggle" => {
@@ -2266,7 +2281,7 @@ impl SceneView {
         {
             response.rect.max.x = response.rect.min.x + constrained_width(node, width);
         }
-        if let Some(items) = node.ports.get("context_menu") {
+        if response.enabled() && let Some(items) = node.ports.get("context_menu") {
             let entries = crate::native_menu::context_entries(items, None);
             let at = ui
                 .input(|i| {
@@ -4005,6 +4020,7 @@ fn band_groups(
 fn scene_button(
     ui: &egui::Ui,
     node: &Node,
+    available: f32,
 ) -> (std::sync::Arc<toolkit::button::SceneButton>, toolkit::button::ButtonLayout) {
     use toolkit::button::SceneButton;
     let key = natural_size_key(node).with("scene-button");
@@ -4016,11 +4032,12 @@ fn scene_button(
     // Intrinsic measurement and allocation share a galley within this pass.
     // A later pass can have a fresh atlas even with identical font settings.
     let pass = ui.ctx().cumulative_pass_nr();
+    let key = key.with(available.to_bits());
     let layout = measure_get::<(u64, toolkit::button::ButtonLayout)>(ui, key)
         .filter(|(stamp, _)| *stamp == pass)
         .map(|(_, layout)| layout)
         .unwrap_or_else(|| {
-            let layout = button.inline_layout(ui);
+            let layout = button.inline_layout(ui, available);
             measure_put(ui, key, (pass, layout.clone()));
             layout
         });
@@ -5080,7 +5097,7 @@ fn intrinsic_text_width(
                     return constrain(v);
                 }
                 let width = if node.family == "button" {
-                    scene_button(ui, node).1.size.x
+                    scene_button(ui, node, f32::INFINITY).1.size.x
                 } else {
                     ui.fonts_mut(|f| {
                         f.layout_no_wrap(
