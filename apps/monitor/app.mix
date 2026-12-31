@@ -1,6 +1,7 @@
 -- host: viu
 $app_mode=require("../../libraries/viu/mix/app-mode.mix")
 $theme=require("../../libraries/viu/mix/theme.mix")
+$frame=require("../../libraries/viu/mix/gold-frame.mix")
 $window_show=require("../../libraries/viu/mix/window-show.mix")
 $fetch=require("fetch.mix")
 $wire=require("wire.mix")
@@ -288,11 +289,10 @@ on viu.macros.changed
   $state.macros_open=$event.args.open;publish_monitor($state)
 end
 on viu.theme.changed
-  $state.theme_effective=$event.args;publish_monitor($state)
+  $state.theme_effective=$theme.apply_theme_changed($event.args);publish_monitor($state)
 end
 on viu.keymap.changed
-  send "viu-local" "native.bindings" body={defaults:$commands.binding_defaults(),overrides:$event.args}
-  if $rc==0 then $state.bindings=$reply.bindings;publish_monitor($state) end
+  $b=$frame.keymap_changed($commands.binding_defaults(),$event.args);if $b!=nil then $state.bindings=$b;publish_monitor($state) end
 end
 on monitor.dialog.intent
   if $event.args.value.instance==$state.dialog then $state.dialog=nil;publish_monitor($state) end

@@ -4,6 +4,7 @@
 -- lint: globals app_args
 $app_mode=require("../../libraries/viu/mix/app-mode.mix")
 $theme=require("../../libraries/viu/mix/theme.mix")
+$frame=require("../../libraries/viu/mix/gold-frame.mix")
 $core=require("core.mix");$ctx=viu_context()
 $nav=require("navigation.mix")
 $pages=require("pages.mix")
@@ -61,8 +62,7 @@ on viu.macros.closed
   $state.ui.macros_open=false;publish_prefs($state)
 end
 on viu.keymap.changed
-  send "viu-local" "native.bindings" body={defaults:$actions.binding_defaults(),overrides:$event.args}
-  if $rc==0 then $state.bindings=$reply.bindings;publish_prefs($state) end
+  $b=$frame.keymap_changed($actions.binding_defaults(),$event.args);if $b!=nil then $state.bindings=$b;publish_prefs($state) end
 end
 on viu.frame.intent
   $id=$event.args.value.command
@@ -508,7 +508,7 @@ on prefs.quit
   $state.quitting=true;publish_prefs($state);reply(0,json_encode({quitting:true}))
 end
 on viu.theme.changed
-  $state.theme_effective=$event.args;publish_prefs($state)
+  $state.theme_effective=$theme.apply_theme_changed($event.args);publish_prefs($state)
 end
 on viu.decorations.changed
   $state.decoration_outcome=$event.args;publish_prefs($state)

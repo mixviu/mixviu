@@ -127,3 +127,14 @@ fn theme_rows($choice,$fields=nil)
   end
   return $rows
 end
+
+fn apply_theme_changed($effective,$pin=nil)
+  $out=merge($effective ?? {},{})
+  if type($pin)=="string" then $out.mode=$pin
+  elif type($pin)=="map" then
+    for $k in keys($pin)
+      if $pin[$k]!=nil then $out[$k]=$pin[$k] end
+    end
+  end
+  return $out
+end

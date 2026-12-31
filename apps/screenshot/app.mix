@@ -3,6 +3,7 @@
 -- version: 0.2.0
 -- lint: globals app_args
 $app_mode=require("../../libraries/viu/mix/app-mode.mix")
+$theme=require("../../libraries/viu/mix/theme.mix")
 $states=require("state.mix");$op=require("operations.mix");$events=require("events.mix");$model=require("model.mix")
 $journal=require("journal.mix")
 $macros=require("../../libraries/viu/mix/macro-policy.mix");$chooser=require("chooser.mix")
@@ -59,10 +60,10 @@ on viu.key
   $state=$events.key($state,$event.args);$state=publish_model($state)
 end
 on viu.session.changed
-  $state.effective=$event.args.appearance;if $state.look.mode!=nil then $state.effective.mode=$state.look.mode end;$state.keymap=$event.args.keymap;$state=publish_model($state)
+  $state.effective=$theme.apply_theme_changed($event.args.appearance,{mode:$state.look.mode});$state.keymap=$event.args.keymap;$state=publish_model($state)
 end
 on viu.theme.changed
-  $state.effective=$event.args;if $state.look.mode!=nil then $state.effective.mode=$state.look.mode end;$state=publish_model($state)
+  $state.effective=$theme.apply_theme_changed($event.args,{mode:$state.look.mode});$state=publish_model($state)
 end
 on files.chosen
   if $state.chooser!=nil and $event.args?.request==$state.chooser.id then $state=$chooser.chosen($state,$event.args);$state=publish_model($state) end

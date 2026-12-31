@@ -4,6 +4,8 @@ $pane=$text_pane.profile()
 -- version: 0.2.0
 -- lint: globals app_args app_launch app_startup viu_context viu_terminal viu_timer viu_json_numbers viu_platform viu_action_event viu_reply
 $app_mode=require("../../libraries/viu/mix/app-mode.mix")
+$theme=require("../../libraries/viu/mix/theme.mix")
+$frame=require("../../libraries/viu/mix/gold-frame.mix")
 $lifecycle=require("lifecycle.mix")
 $ctx=viu_context();$core=require("core.mix");$wire=require("wire.mix");$model=require("model.mix");$bus=require("bus.mix")
 $native=fn($op,$handle,$args)=viu_terminal($op,$handle,$args)
@@ -201,11 +203,10 @@ on settingsd.desktop.keys.default.terminal
   $state=font_event($state,{kind:"read-requested"})
 end
 on viu.keymap.changed
-  send "viu-local" "native.bindings" body={defaults:$actions.binding_defaults(),overrides:$event.args}
-  if $rc==0 then $state.bindings=$reply.bindings;$state=publish_term($state) end
+  $b=$frame.keymap_changed($actions.binding_defaults(),$event.args);if $b!=nil then $state.bindings=$b;$state=publish_term($state) end
 end
 on viu.theme.changed
-  $state.effective=$event.args;$state=publish_term($state)
+  $state.effective=$theme.apply_theme_changed($event.args);$state=publish_term($state)
 end
 on viu.terminal.changed
   $old=$state.layout

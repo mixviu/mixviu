@@ -81,4 +81,7 @@ check($tpl[0].children[0].shortcut_binding=="Ctrl+R","bindings adds shortcut_bin
 check($tpl[0].children[1].separator==true,"template preserves separators")
 check($tpl[0].children[2].id=="theme-menu" and len($tpl[0].children[2].children)==3,"template builds nested submenu")
 
+-- 5. keymap_changed helper is exported.
+check(type($frame.keymap_changed)=="function","gold-frame.mix exports keymap_changed")
+
 print("gold-frame.mix tests passed")

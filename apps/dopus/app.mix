@@ -4,6 +4,7 @@
 $viewer=require("viewer/core.mix")
 -- Embedded Mix entry. Commands use the host's existing native Bus connection.
 $app_mode=require("../../libraries/viu/mix/app-mode.mix")
+$theme=require("../../libraries/viu/mix/theme.mix")
 $window_show=require("../../libraries/viu/mix/window-show.mix")
 $app=require("reducer.mix")
 $projection=require("presentation.mix")
@@ -371,27 +372,25 @@ on viu.session
   $state.appearance=merge($state.appearance_session,$state.appearance_choice)
   $row_cache=dp_publish($state,$contract,$row_cache)
 end
+fn dp_apply_keymap($bindings)
+  global $state, $contract
+  if $bindings==nil then return end
+  $state.bindings=[]
+  for $i=0 to len($contract.actions)-1
+    $id=$contract.actions[$i].id
+    $contract.actions[$i].keys=$bindings[$id].keys
+    for $chord in $bindings[$id].keys $state.bindings=push($state.bindings,$projection.dp_binding($id,$chord)) end
+  end
+end
 on viu.theme.changed
-  $state.appearance=$event.args
-  for $key in keys($state.appearance_choice) $state.appearance[$key]=$state.appearance_choice[$key] end
-  $row_cache=dp_publish($state,$contract,$row_cache)
+  $state.appearance=$theme.apply_theme_changed($event.args,$state.appearance_choice);$row_cache=dp_publish($state,$contract,$row_cache)
 end
 on viu.macros.changed
   $state.macros_open=$event.args.open
   $row_cache=dp_publish($state,$contract,$row_cache)
 end
 on viu.keymap.changed
-  $defaults=map($contract.actions,fn($a)={id:$a.id,shortcut:$state.default_keys[$a.id][0],keys:$state.default_keys[$a.id]})
-  send "viu-local" "native.bindings" body={defaults:$defaults,overrides:$event.args}
-  if $rc==0 then
-    $state.bindings=[]
-    for $i=0 to len($contract.actions)-1
-      $id=$contract.actions[$i].id
-      $contract.actions[$i].keys=$reply.bindings[$id].keys
-      for $chord in $reply.bindings[$id].keys $state.bindings=push($state.bindings,$projection.dp_binding($id,$chord)) end
-    end
-  end
-  $row_cache=dp_publish($state,$contract,$row_cache)
+  dp_apply_keymap($frame.keymap_changed(map($contract.actions,fn($a)={id:$a.id,shortcut:$state.default_keys[$a.id][0],keys:$state.default_keys[$a.id]}),$event.args));$row_cache=dp_publish($state,$contract,$row_cache)
 end
 on dopus.open
   dp_request({command:"dopus.open",args:$event.args})

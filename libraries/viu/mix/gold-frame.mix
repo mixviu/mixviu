@@ -208,3 +208,8 @@ fn menus($spec,$actions,$opts=nil)
   end
   return $out
 end
+
+fn keymap_changed($defaults,$overrides)
+  send "viu-local" "native.bindings" body={defaults:$defaults,overrides:$overrides}
+  return if $rc==0 then $reply.bindings else nil end
+end

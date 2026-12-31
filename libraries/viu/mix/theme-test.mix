@@ -71,4 +71,11 @@ check(any($rows,fn($r)=$r.id=="view.theme.session" and $r.checked==false),"theme
 check(any($rows,fn($r)=$r.id=="view.decorations.csd" and $r.checked==true),"theme_rows checks csd")
 check(any($rows,fn($r)=$r.id=="view.captions.auto" and $r.checked==true),"theme_rows checks captions auto")
 
+-- apply_theme_changed preserves app theme pins and ignores nil pins.
+$eff={scheme:"ocean",mode:"dark",style:"mixviu"}
+check(deep_eq($theme.apply_theme_changed($eff),$eff),"no pin passes effective theme through")
+check($theme.apply_theme_changed($eff,{mode:"light"}).mode=="light","map mode pin overrides effective mode")
+check($theme.apply_theme_changed($eff,{mode:nil,scheme:"forest"}).mode=="dark" and $theme.apply_theme_changed($eff,{mode:nil,scheme:"forest"}).scheme=="forest","nil pin preserves effective axis while non-nil pin overrides")
+check($theme.apply_theme_changed($eff,"light").mode=="light","string pin overrides effective mode")
+
 print("theme.mix tests passed")
