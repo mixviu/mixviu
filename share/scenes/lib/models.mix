@@ -651,10 +651,7 @@ fn editor($edit)
   $static = ($e.mode ?? "dhcp") == "static"
   $busy = $e.busy == true
   $note = to_string($e.note ?? "")
-  $dhcp = chip(not $static)
-  $stat = chip($static)
   $hs = $e.handshake != false
-  $hs_chip = chip($hs)
   $title_key = $kind == "wg" ? "net_tunnel_title" : ($kind == "wifi" ? "net_wifi_title" : "net_edit_title")
 
   $networks = []
@@ -675,7 +672,6 @@ fn editor($edit)
   return {shown: $on, kind: $kind, is_link: $on and $kind == "link", is_wg: $on and $kind == "wg", is_wifi: $on and $kind == "wifi",
     title: $on ? text($title_key, {link: $e.link}) : "",
     dhcp_label: text("net_dhcp"), static_label: text("net_static"),
-    dhcp_bg: $dhcp.background, static_bg: $stat.background, dhcp_color: $dhcp.color, static_color: $stat.color,
     is_static: $static,
     addresses_label: text("net_addresses"), addresses_hint: text("net_addresses_hint"), addresses: to_string($e.addresses ?? ""),
     gateway_label: text("net_gateway"), gateway_hint: text("net_optional"), gateway: to_string($e.gateway ?? ""),
@@ -688,7 +684,7 @@ fn editor($edit)
     peer_endpoint_label: text("net_wg_endpoint"), peer_endpoint_hint: text("net_wg_endpoint_hint"), peer_endpoint: to_string($e.peer_endpoint ?? ""),
     peer_allowed_label: text("net_wg_allowed"), peer_allowed_hint: text("net_addresses_hint"), peer_allowed: to_string($e.peer_allowed ?? ""),
     peer_keepalive_label: text("net_wg_keepalive"), peer_keepalive_hint: text("net_optional"), peer_keepalive: to_string($e.peer_keepalive ?? ""),
-    handshake_label: text($hs ? "net_wg_handshake_on" : "net_wg_handshake_off"), handshake_bg: $hs_chip.background, handshake_color: $hs_chip.color,
+    handshake_label: text($hs ? "net_wg_handshake_on" : "net_wg_handshake_off"), handshake: $hs,
     scan_label: text($e.scanning == true ? "net_scanning" : "net_scan"),
     networks: $networks, has_networks: length($networks) > 0,
     no_networks: ($e.scanned == true and length($networks) == 0) ? text("net_wifi_none") : "",
@@ -807,11 +803,10 @@ end
 -- One control card: a device or a stream ($d nil: an empty, hidden card).
 fn vol_control($d, $name)
   if $d == nil then
-    return {shown: false, name: "", level_text: "", mute_label: text("vol_mute"), mute_bg: $C.task_bg, mute_color: $C.fg, bar: []}
+    return {shown: false, name: "", level_text: "", mute_label: text("vol_mute"), muted: false, bar: []}
   end
-  $chip = chip($d.muted)
   return {shown: true, name: $name, level_text: $d.muted ? text("muted") : text("level", {n: $d.level}),
-    mute_label: text($d.muted ? "vol_unmute" : "vol_mute"), mute_bg: $chip.background, mute_color: $chip.color,
+    mute_label: text($d.muted ? "vol_unmute" : "vol_mute"), muted: $d.muted,
     bar: vol_bar($d.level, $d.muted)}
 end
 

@@ -50,6 +50,14 @@ impl Text {
 }
 
 impl Text {
+    pub(super) fn atlas(&self, ctx: &Context) -> Arc<Galley> {
+        self.0
+            .borrow()
+            .atlas
+            .clone()
+            .unwrap_or_else(|| ctx.fonts_mut(|fonts| fonts.layout_job(Default::default())))
+    }
+
     pub(super) fn begin(&self, ctx: &Context, installing: bool) {
         let pass = ctx.cumulative_pass_nr();
         let scale = ctx.pixels_per_point();

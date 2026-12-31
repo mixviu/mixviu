@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Scene layout, binding/template preparation and event adaptation. Control
-//! leaves and legacy text/button/field/toggle use the shared widget dispatch.
+//! leaves and legacy text/field/toggle use the shared widget dispatch.
 mod preparation;
 use crate::templates::{PreparedLists, children, rows, text};
 use crate::widgets::{Intent, Widget, Widgets};
@@ -83,6 +83,7 @@ pub struct SceneView {
     motion_parent: Option<String>,
     painted: PaintedGalleys,
     frame_palette: u64,
+    context_claimed: bool,
     collect_widget_rects: bool,
     collect_widget_parts: bool,
     layout: Option<crate::scene_layout::Geometry>,
@@ -251,6 +252,7 @@ impl SceneView {
             motion_parent: None,
             painted: PaintedGalleys::default(),
             frame_palette: 0,
+            context_claimed: false,
             frame: None,
             regions: BTreeMap::new(),
             stretch_heights: BTreeMap::new(),
@@ -855,6 +857,7 @@ impl SceneView {
                 .data_mut(|d| d.remove::<String>(crate::widgets::focus_key()));
         }
         let mut events = Vec::new();
+        self.context_claimed = false;
         self.regions.clear();
         self.geometry.clear();
         self.widgets.begin_frame();
@@ -1670,9 +1673,53 @@ impl SceneView {
                         if node.ports.get("fill")==Some(&Value::Bool(true)){ui.add_sized(egui::vec2(width,0.),label);}else{ui.add(label);}
                     }
                     "button" => {
-                        let widget = scene_button(node, &key);
-                        for intent in self.widgets.widget_inline(ui, &widget, &Value::Null) {
-                            if intent.action=="activate" { route_event(&self.tree.name,id,node,route,events); }
+                        use toolkit::tooltip::TooltipResponse;
+                        let (button, layout) = scene_button(ui, node, ui.available_width());
+                        let response = ui.add_enabled(button.enabled, |ui: &mut egui::Ui| {
+                            button.inline(ui, layout)
+                        });
+                        let response = if button.label().is_empty() {
+                            response.with_tooltip(&button.name)
+                        } else {
+                            response
+                        };
+                        let response = if let Some(paths) = node.ports.get("drag_paths") {
+                            crate::drag_paths::button(response, &key, &json!({"drag_paths":paths}))
+                        } else {
+                            response
+                        };
+                        self.widgets.remember(ui, &key, &response);
+                        let target = route.map(|(list_id, list, item)| {
+                            if node.ports.contains_key("on_click") {
+                                (id, &**node, item)
+                            } else {
+                                (list_id, list, item)
+                            }
+                        });
+                        for activation in button.activations(&response) {
+                            let start = events.len();
+                            route_event(&self.tree.name,id,node,target,events);
+                            if activation == toolkit::button::Activation::PointerPress {
+                                for event in &mut events[start..] { event.body["activation"] = json!("pointer"); }
+                            }
+                        }
+                        let own = node.ports.contains_key("on_context") || crate::native_menu::has_context_menu(node);
+                        let (owner, source, item) = match route {
+                            Some((list_id, list, item)) if !own => (list_id, list, Some(item)),
+                            route => (id, &**node, route.map(|(_, _, item)| item)),
+                        };
+                        let at = response.secondary_clicked().then(|| response.interact_pointer_pos()).flatten();
+                        let entries = context_entries(source);
+                        let body = || context_body(&self.tree.name, owner, item);
+                        self.context_claimed |= response.secondary_clicked();
+                        if response.enabled() && !entries.is_empty() {
+                            if let Some(command) = toolkit::menu::context_over(ui, response.id.with("context-menu"), at, &entries) {
+                                events.push(Event { command: command.into_owned(), body: body() });
+                            }
+                        } else if at.is_some()
+                            && let Some(command) = source.ports.get("on_context").and_then(Value::as_str)
+                        {
+                            events.push(Event { command: command.into(), body: body() });
                         }
                     }
                     "field" | "toggle" => {
@@ -1821,6 +1868,18 @@ impl SceneView {
                             if text(node,"bar")=="options" {toolkit::bars::options(ui,&mut draw);}else{toolkit::bars::scrolling_tools(ui,&mut draw);}
                             return;
                         }
+                        let is_list_row = route.is_some_and(|(_, list, _)| text(list, "row") == id);
+                        let has_row_button = is_list_row && has_button(node, nodes, 0);
+                        let list_row_hit = has_row_button
+                            .then(|| {
+                                // Register before the children so their hits take priority.
+                                // Set the final extent on the same Ui without adding a tab stop.
+                                let origin = ui.available_rect_before_wrap().min;
+                                ui.new_child(egui::UiBuilder::new()
+                                    .id_salt("list-row-click")
+                                    .max_rect(egui::Rect::from_min_max(origin, origin))
+                                    .sense(Sense::click()))
+                            });
                         let background = scene_paint(ui.ctx(),text(node,"background")).unwrap_or(Color32::TRANSPARENT);
                         let radial_shape = ui.painter().add(egui::Shape::Noop);
                         let frame_width = num(node,"width").or(num(node,"min_width")).or_else(|| (node.ports.get("fill")==Some(&Value::Bool(true)) || num(node,"grow").unwrap_or(0.)>0. || num(node,"shrink").unwrap_or(0.)>0. || num(node,"basis").unwrap_or(0.)>0.).then(||ui.available_width())).map(|width|constrained_width(node,width));
@@ -2194,12 +2253,19 @@ impl SceneView {
                         }
                         if !node.ports.contains_key("background_radials") {let mut background_rect=response.rect;if let Some(a)=node.ports.get("background_inset").and_then(Value::as_array).filter(|a|a.len()==4){let v:Vec<f32>=a.iter().map(|v|bounded_layout(v.as_f64().unwrap_or(0.) as f32,1e6)).collect();background_rect.min+=egui::vec2(v[3],v[0]);background_rect.max-=egui::vec2(v[1],v[2]);background_rect.max=background_rect.max.max(background_rect.min);}ui.painter().set(radial_shape,egui::Shape::rect_filled(background_rect,num(node,"radius").unwrap_or(0.),background));}
                         if let Some(radials)=node.ports.get("background_radials") { ui.painter().set(radial_shape,self.backdrops.shape(ui.ctx(),&key,response.rect,background,radials)); }
-                        if route.is_some_and(|(_, list, _)| text(list, "row") == id)
+                        if is_list_row
                             || node.ports.contains_key("on_click")
                             || node.ports.contains_key("on_hover")
                             || node.ports.contains_key("on_leave")
                         {
-                            let hit = ui.interact(response.rect, response.id.with("click"), Sense::click());
+                            let hit = if let Some(mut row) = list_row_hit {
+                                row.expand_to_include_rect(response.rect);
+                                let hit = row.unique_id();
+                                drop(row);
+                                ui.ctx().read_response(hit).expect("list row hit area")
+                            } else {
+                                ui.interact(response.rect, response.id.with("click"), Sense::click())
+                            };
                             // In a list every click sends the command of the list, so
                             // the whole row is one button.
                             let button = match route {
@@ -2214,7 +2280,8 @@ impl SceneView {
                                 let radius = num(node, "radius").unwrap_or(chrome.style.control_radius as f32);
                                 toolkit::chrome::control_focus_ring(ui, response.rect, radius, &chrome);
                             }
-                            if hit.hovered() && !ui.input(|i| i.pointer.any_down())
+                            if (hit.hovered() || has_row_button && hit.contains_pointer())
+                                && !ui.input(|i| i.pointer.any_down())
                                 && let Some(hover) = scene_paint(ui.ctx(),text(node,"hover")) {
                                 ui.painter().set(radial_shape,egui::Shape::rect_filled(response.rect,num(node,"radius").unwrap_or(0.),hover));
                             }
@@ -2274,8 +2341,19 @@ impl SceneView {
         {
             response.rect.max.x = response.rect.min.x + constrained_width(node, width);
         }
-        if let Some(items) = node.ports.get("context_menu") {
-            let entries = crate::native_menu::context_entries(items, None);
+        let row_context = route.filter(|(_, list, _)| text(list, "row") == id);
+        let own_context = crate::native_menu::has_context_menu(node)
+            || node.ports.contains_key("on_context");
+        let (owner, source) = if !own_context {
+            row_context.map_or((id, &**node), |(list_id, list, _)| (list_id, list))
+        } else {
+            (id, &**node)
+        };
+        if response.enabled() && node.family != "button"
+            && (crate::native_menu::has_context_menu(source)
+                || source.ports.contains_key("on_context"))
+        {
+            let entries = context_entries(source);
             let at = ui
                 .input(|i| {
                     i.pointer
@@ -2284,19 +2362,33 @@ impl SceneView {
                         .flatten()
                 })
                 .filter(|pos| {
-                    response.rect.intersect(ui.clip_rect()).contains(*pos)
+                    !self.context_claimed
+                        && response.rect.intersect(ui.clip_rect()).contains(*pos)
                         && ui.ctx().layer_id_at(*pos) == Some(ui.layer_id())
                 });
-            if let Some(command) =
+            self.context_claimed |= at.is_some();
+            let item = route.map(|(_, _, item)| item);
+            if entries.is_empty() {
+                if at.is_some()
+                    && let Some(command) = source.ports.get("on_context").and_then(Value::as_str)
+                {
+                    events.push(Event {
+                        command: command.into(),
+                        body: context_body(&self.tree.name, owner, item),
+                    });
+                }
+            } else if let Some(command) =
                 toolkit::menu::context_over(ui, response.id.with("context-menu"), at, &entries)
             {
                 events.push(Event {
                     command: command.into_owned(),
-                    body: json!({}),
+                    body: item.map_or_else(|| json!({}), |item| {
+                        context_body(&self.tree.name, owner, Some(item))
+                    }),
                 });
             }
         }
-        if node.family != "dock" {
+        if !matches!(node.family.as_str(), "dock" | "button") {
             paint_outline(ui, node, response.rect);
         }
         if let Some(accessibility_id) = accessibility_id {
@@ -4010,31 +4102,23 @@ fn band_groups(
     }).collect()
 }
 
-fn scene_button(node: &Node, key: &str) -> Widget {
-    let label = text(node, "label");
-    let icon = text(node, "icon");
-    let style = if crate::icons::Icon::from_name(icon).is_some()
-        && node.ports.get("icon_with_label") != Some(&Value::Bool(true))
-    {
-        "icon"
-    } else if text(node, "tone") == "primary" {
-        "primary"
-    } else {
-        "secondary"
-    };
-    Widget::new(key, "button", label, json!("")).with_properties(json!({
-        "text": label,
-        "icon": icon,
-        "style": style,
-        "button_style": text(node, "button_style"),
-        "button_size": text(node, "button_size"),
-        "tone": text(node, "tone"),
-        "icon_size": num(node, "icon_size"),
-        "width": num(node, "width"),
-        "motion": node.ports.get("motion") != Some(&Value::Bool(false)),
-        "enabled": node.ports.get("enabled") != Some(&Value::Bool(false)),
-        "drag_paths": node.ports.get("drag_paths"),
-    }))
+fn scene_button(
+    ui: &egui::Ui,
+    node: &Node,
+    available: f32,
+) -> (
+    std::sync::Arc<toolkit::button::SceneButton>,
+    toolkit::button::ButtonLayout,
+) {
+    use toolkit::button::SceneButton;
+    let key = natural_size_key(node).with("scene-button");
+    let button = measure_get::<std::sync::Arc<SceneButton>>(ui, key).unwrap_or_else(|| {
+        let button = std::sync::Arc::new(SceneButton::parse(|key| node.ports.get(key)));
+        measure_put(ui, key, button.clone());
+        button
+    });
+    let layout = button.inline_layout(ui, available);
+    (button, layout)
 }
 
 #[cfg(test)]
@@ -4092,6 +4176,39 @@ mod scene_button_tests {
     }
 
     #[test]
+    fn launcher_buttons_follow_each_published_tab_model() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mix = std::env::var_os("MIX_TEST_MIX_EXE").unwrap_or_else(|| "mix".into());
+        let output = std::process::Command::new(mix)
+            .current_dir(root)
+            .args(["share/scenes/launcher/applications-test.mix", "--tab-models"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let models: Vec<Value> = String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .filter(|line| line.starts_with('{'))
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(models.len(), 4);
+        let document = scene::parse(include_str!("../../../share/scenes/launcher/scene.mix")).unwrap();
+        let mut tree = scene::resolve(&document).unwrap();
+        let bindings = scene::bindings::BindingSet::from_resolved(&tree);
+        for (model, expected) in models.into_iter().zip(["mixviu", "other", "craft", "mixviu"]) {
+            let frame = scene::bindings::reevaluate(&tree, &bindings, "model", &model).unwrap();
+            assert!(frame.diagnostics.is_empty(), "{:?}", frame.diagnostics);
+            tree = frame.tree;
+            for tab in ["mixviu", "other", "craft"] {
+                let node = &tree.nodes[&format!("tab_{tab}")];
+                assert_eq!(node.family, "button");
+                assert_eq!(node.ports["button_style"], "pill");
+                assert_eq!(node.ports["selected"], tab == expected);
+            }
+        }
+    }
+
+    #[test]
     fn scene_button_paints_the_panel_face_and_destructive_tone_with_the_authored_icon_size() {
         let theme = toolkit::Theme::embedded();
         let ctx = egui::Context::default();
@@ -4118,7 +4235,8 @@ mod scene_button_tests {
         output.textures_delta.clear();
         assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
             Shape::Rect(rect) if rect.fill == expected_fill
-                && rect.rect.width() == theme.style().space_wide as f32
+                && rect.rect.width() == rect.rect.height()
+                && rect.rect.width() >= 22.0
                 && rect.corner_radius == egui::CornerRadius::same(cell.radius.round() as u8)
         )));
         assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
@@ -4186,7 +4304,30 @@ mod scene_button_tests {
     }
 
     #[test]
-    fn disabled_scene_button_cannot_activate_through_widget_inline() {
+    fn scene_button_refuses_bad_selection_and_offset_without_replacing_the_model() {
+        let source = "---\nscene: 1\nname: choice\ncitizen: test\n---\n```mix\nroot: {widget:button,label:Save,selected:\"= $model.on\",outline_offset:\"= $model.gap\"}\n```\n";
+        let model = json!({"on":true, "gap":-2});
+        let mut view = SceneView::with_model(source, model.clone()).unwrap();
+        for (key, value, hint) in [
+            ("on", json!(1), "true or false"),
+            ("gap", json!(1025), "1024"),
+        ] {
+            let patch = serde_json::from_value(json!({
+                "base":1,"revision":2,"generation":1,
+                "operations":[{"op":"set","path":[key],"value":value}]
+            }))
+            .unwrap();
+            let error = view.apply_model_patch(&patch).unwrap_err();
+            assert!(error.contains(hint), "{error}");
+            assert_eq!(view.tree.model, model);
+        }
+        view.apply_model(json!({"on":false,"gap":"design.space_md"}))
+            .unwrap();
+        assert_eq!(view.tree.nodes["root"].ports["selected"], false);
+    }
+
+    #[test]
+    fn disabled_scene_button_cannot_activate() {
         for enabled in [false, true] {
             let ctx = egui::Context::default();
             toolkit::install(&ctx, &toolkit::Theme::embedded());
@@ -4194,12 +4335,7 @@ mod scene_button_tests {
             let mut hit = Rect::NOTHING;
             ctx.run_ui(RawInput::default(), |ui| {
                 assert!(view.show(ui).is_empty());
-                hit = *view
-                    .widgets
-                    .geometry
-                    .values()
-                    .next()
-                    .expect("button hit target");
+                hit = view.geometry["root"];
             })
             .drop_without_applying_deltas();
             let mut activation = Vec::new();
@@ -4228,6 +4364,111 @@ mod scene_button_tests {
             }
         }
     }
+
+    #[test]
+    fn app_dock_paints_the_authored_outline_offset() {
+        let src = "---\nscene: 1\nname: dock-test\ncitizen: test\n---\n```mix\nroot: {widget:dock,children:[body],placements:{body:{edge:fill}},outline:\"#ff00ff\",outline_offset:4}\nbody: {widget:spacer,size:10}\n```\n";
+        let mut view = SceneView::new(src).unwrap();
+        let ctx = egui::Context::default();
+        toolkit::install(&ctx, &toolkit::Theme::embedded());
+        let output = ctx.run_ui(Default::default(), |ui| {
+            view.show(ui);
+        });
+        let expected = view.geometry["root"].shrink(0.5).expand(4.);
+        assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+            Shape::Rect(r) if r.stroke.color == Color32::MAGENTA && r.rect == expected)));
+        output.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn scene_button_menu_keeps_the_row_item_through_command_pick() {
+        let source = "---\nscene: 1\nname: menu-test\ncitizen: test\n---\n```mix\nroot:{widget:list,rows:[{id:one,cells:[]}],row:item,scroll:false,context_menu:[{id:choose,label:Choose}]}\nitem:{widget:row,children:[action]}\naction:{widget:button,label:More}\n```\n";
+        let ctx = egui::Context::default();
+        toolkit::install(&ctx, &toolkit::Theme::embedded());
+        let mut view = SceneView::new(source).unwrap();
+        let mut draw = |events| {
+            let mut result = Vec::new();
+            ctx.run_ui(RawInput { events, ..Default::default() }, |ui| {
+                result = view.show(ui);
+            }).drop_without_applying_deltas();
+            (view.geometry["one#action"].center(), result)
+        };
+        let pos = draw(vec![]).0;
+        draw(vec![InputEvent::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            draw(vec![InputEvent::PointerButton {
+                pos, pressed, button: PointerButton::Secondary, modifiers: Default::default(),
+            }]);
+        }
+        assert!(toolkit::menu::is_open(&ctx));
+        let mut picked = Vec::new();
+        for key in [egui::Key::ArrowDown, egui::Key::Enter] {
+            picked.extend(draw(vec![InputEvent::Key {
+                key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default(),
+            }]).1);
+        }
+        assert_eq!(picked.len(), 1, "{picked:?}");
+        assert_eq!(picked[0].command, "choose");
+        assert_eq!(picked[0].body["node"], "root");
+        assert_eq!(picked[0].body["item"]["id"], "one");
+    }
+
+    #[test]
+    fn scene_button_list_row_and_child_each_get_one_tab_stop() {
+        let source = "---\nscene: 1\nname: tab-test\ncitizen: test\n---\n```mix\nroot:{widget:column,children:[list,done]}\nlist:{widget:list,rows:[{id:one,cells:[]}],row:item,scroll:false,on_click:choose}\nitem:{widget:row,children:[action]}\naction:{widget:button,label:More,on_click:more}\ndone:{widget:button,label:Done,on_click:done}\n```\n";
+        let ctx = egui::Context::default();
+        toolkit::install(&ctx, &toolkit::Theme::embedded());
+        let mut view = SceneView::new(source).unwrap();
+        let mut draw = |events| {
+            ctx.run_ui(RawInput { events, ..Default::default() }, |ui| {
+                view.show(ui);
+            }).drop_without_applying_deltas();
+        };
+        draw(vec![]);
+        let mut stops = std::collections::HashSet::new();
+        for _ in 0..3 {
+            draw([true, false].map(|pressed| InputEvent::Key {
+                key: egui::Key::Tab,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: Default::default(),
+            }).to_vec());
+            assert!(stops.insert(ctx.memory(|m| m.focused()).unwrap()));
+        }
+    }
+
+    #[test]
+    fn scene_button_checks_outline_token_range_after_resolution() {
+        let mut view = button_view("outline_offset:\"design.space_md\"");
+        let mut style = toolkit::Theme::embedded().style();
+        style.space_md = 1025.;
+        let error = crate::lengths::Lengths::new(&style).scene(&mut view.tree).unwrap_err();
+        assert_eq!(error.code, "port-max");
+        assert!(error.message.contains("1024"));
+    }
+}
+
+fn has_button(node: &Node, nodes: &BTreeMap<String, Node>, depth: usize) -> bool {
+    depth < 128
+        && (node.family == "button"
+            || children(node)
+                .filter_map(|child| nodes.get(child))
+                .any(|child| has_button(child, nodes, depth + 1)))
+}
+
+fn context_entries(node: &Node) -> Vec<toolkit::menu::Entry> {
+    node.ports.get("context_menu").map_or_else(Vec::new, |items| {
+        crate::native_menu::context_entries(items, None)
+    })
+}
+
+fn context_body(scene: &str, owner: &str, item: Option<&Value>) -> Value {
+    let mut body = json!({"scene":scene,"node":owner,"kind":"context"});
+    if let Some(item) = item {
+        body["item"] = item.clone();
+    }
+    body
 }
 
 fn route_event(
@@ -5090,7 +5331,7 @@ fn intrinsic_text_width(
                     return constrain(v);
                 }
                 let width = if node.family == "button" {
-                    scene_button(node, "").button_width(ui)
+                    scene_button(ui, node, f32::INFINITY).1.size.x
                 } else {
                     ui.fonts_mut(|f| {
                         f.layout_no_wrap(
@@ -5252,13 +5493,14 @@ fn paint_outline(ui: &egui::Ui, node: &Node, rect: egui::Rect) {
         }
     }
     if let Some(outline) = scene_paint(ui.ctx(), text(node, "outline")) {
-        ui.painter().rect_stroke(
+        toolkit::button::paint_outline(
+            ui.painter(),
             rect.shrink(0.5),
             num(node, "radius").unwrap_or_else(|| {
                 toolkit::chrome::Chrome::of(ui.ctx()).style.control_radius as f32
             }),
+            num(node, "outline_offset").unwrap_or_default(),
             egui::Stroke::new(num(node, "outline_width").unwrap_or(1.0), outline),
-            egui::StrokeKind::Inside,
         );
     }
 }
