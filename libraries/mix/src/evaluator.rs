@@ -20894,10 +20894,10 @@ mod invocation_reply_tests {
         eval.execute_script_source("$seen = join($ran, \" \")")
             .await
             .unwrap();
+        let seen = eval.get_global("seen");
         assert!(
-            matches!(eval.get_global("seen"), Some(super::Value::String(s)) if s.as_str() == "command own"),
-            "{:?}",
-            eval.get_global("seen")
+            matches!(&seen, Some(super::Value::String(s)) if s == "command own"),
+            "{seen:?}"
         );
         let calls = bus.calls.borrow();
         assert_eq!(calls.len(), 2 * NAMES.len());
