@@ -142,11 +142,12 @@ fn cancel($s)
   end
   return $s
 end
+-- The job makes at most seven calls of 15 seconds, and raises requesters for 15.
 fn raise_window($s)
   if $s.headless ?? false then return $s end
   $path=path_join(dirname(script_path()),"job.mix")
   try
-    send "viu-local" "jobs.start" body={id:"screenshot-raise",owner:$s.serial,path:$path,source:read_file($path),command:"job.run",args:{op:"show",comp:$s.comp,pid:pid(),asks:$s.chooser?.window},timeout:30}
+    send "viu-local" "jobs.start" body={id:"screenshot-raise",owner:$s.serial,path:$path,source:read_file($path),command:"job.run",args:{op:"show",comp:$s.comp,pid:pid(),asks:$s.chooser?.window},timeout:125}
   catch $message end
   return $s
 end
