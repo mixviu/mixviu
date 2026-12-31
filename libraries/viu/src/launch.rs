@@ -45,7 +45,7 @@ fn application_plan(bundle: &Bundle, args: &[String]) -> Result<serde_json::Valu
             .replace("${", "\\${")
     };
     let source = format!(
-        "$app_args=json_parse({})\n{}\nviu_launch_plan(plan($app_args))",
+        "$app_args=json_parse({}); {}\nviu_launch_plan(plan($app_args))",
         quoted(&serde_json::json!(args)),
         std::fs::read_to_string(&path).map_err(|e| e.to_string())?
     );
@@ -54,7 +54,7 @@ fn application_plan(bundle: &Bundle, args: &[String]) -> Result<serde_json::Valu
         .build()
         .map_err(|e| e.to_string())?
         .block_on(eval.execute_script_source(&source))
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| crate::runtime::in_file(e, &source, &path).to_string())?;
     let plan = result
         .borrow_mut()
         .take()
@@ -146,7 +146,7 @@ fn policy(bundle: &Bundle, args: &[String], comp: &str) -> Result<serde_json::Va
         return Err("launch policy escapes bundle".into());
     }
     let source = format!(
-        "$app_args=json_parse({})\n$app_launch=json_parse({})\n{}",
+        "$app_args=json_parse({}); $app_launch=json_parse({}); {}",
         mix_json(&args),
         mix_json(&serde_json::json!({"comp": comp})),
         std::fs::read_to_string(&path).map_err(|e| e.to_string())?
@@ -365,8 +365,10 @@ pub(crate) fn load_with_bundle_read(
     plan["title"] = serde_json::json!(bundle.manifest.title);
     let launch = serde_json::to_string(&plan).unwrap();
 
+    // On the file's own first line, as in `Bundle::load`: the lines an error
+    // names are the file's.
     bundle.program.source = format!(
-        "$app_launch = json_parse({})\n{}",
+        "$app_launch = json_parse({}); {}",
         serde_json::to_string(&launch)
             .unwrap()
             .replace("${", "\\${"),
