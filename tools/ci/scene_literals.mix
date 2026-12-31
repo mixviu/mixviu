@@ -31,16 +31,17 @@ fn numeric($t)
   return re_match($t,'^[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$')
 end
 
-fn tokenize($source,$json)
+fn tokenize($source,$json,$spans=false)
   $pattern = '"(?:\\\\.|[^"\\\\])*"|\x27(?:\\\\.|[^\x27\\\\])*\x27|--[^\n]*|#[^\n]*|\.\.|\?\?|\*\*|[=!<>]=|[a-zA-Z_][a-zA-Z0-9_]*|[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?|\n|[^\s]'
-  $out = []; $lines=[]; $line=0
+  $out = []; $lines=[]; $offsets=[]; $line=0
   for $m in re_find($source,$pattern)
     if $m.match=="\n" then $line=$line+1; continue end
     if not $json and (starts_with($m.match,"--") or starts_with($m.match,"#")) then continue end
     push($out,$m.match); push($lines,$line)
+    if $spans then push($offsets,[$m.start,$m.end]) end
     if contains($m.match,"\n") then $line=$line+len(re_find($m.match,'\n')) end
   end
-  return {tokens:$out,lines:$lines}
+  return {tokens:$out,lines:$lines,offsets:$offsets}
 end
 
 fn owners($ts,$lines)
@@ -90,17 +91,40 @@ fn occurrence($file,$owner,$path,$port,$kind,$value,$ordinal)
   return {id:json_encode([$file,$owner,$path,$port,$kind,$ordinal]),file:$file,owner:$owner,node:$path,port:$port,kind:$kind,value:$value,zero:$kind=="length" and numeric(to_string($value)) and to_number($value)==0}
 end
 
-fn record_ids($ts)
-  $stack=[]; $ids={}
+fn records($ts,$lines,$naming)
+  $stack=[]; $ids={}; $fields={}; $templates={}
   for $i=0 to len($ts)-1
     $t=$ts[$i]
     if contains(["{","[","("],$t) then push($stack,{token:$t,start:$i})
     elif contains(["}","]",")"],$t) and len($stack)>0 then $stack=take($stack,len($stack)-1)
-    elif interior($t)=="id" and ($ts[$i+1] ?? "")==":" and quoted($ts[$i+2] ?? "") and len($stack)>0 and $stack[len($stack)-1].token=="{" then
-      $ids[to_string($stack[len($stack)-1].start)]="id:" .. interior($ts[$i+2])
+    elif ($ts[$i+1] ?? "")==":" and len($stack)>0 and $stack[len($stack)-1].token=="{" then
+      $start=to_string($stack[len($stack)-1].start)
+      $key=interior($t); $value=$ts[$i+2] ?? ""
+      if $key=="id" and quoted($value) then $ids[$start]="id:" .. interior($value) end
+      if $naming and field_start($ts,$lines,$i) and contains(["widget","row","src","on_click","children"],$key) then
+        if not has_key($fields,$start) then $fields[$start]={} end
+        if $key=="children" and $value=="[" and ($ts[$i+4] ?? "")=="]" then
+          $fields[$start].single_child=true
+        elif quoted($value) then
+          $fields[$start][$key]=interior($value)
+        end
+      end
     end
   end
-  return $ids
+  for $node in values($fields)
+    if $node.widget=="list" and $node.row!=nil then $templates[$node.row]=true end
+  end
+  return {ids:$ids,fields:$fields,templates:$templates}
+end
+
+fn field_start($ts,$lines,$i)
+  return contains(["{",","],$ts[$i-1] ?? "") or ($lines[$i]>($lines[$i-1] ?? $lines[$i]) and re_match(interior($ts[$i]),'^[a-zA-Z_]\w*$'))
+end
+
+fn scalar_field($lexed,$i)
+  $ts=$lexed.tokens; $lines=$lexed.lines
+  return field_start($ts,$lines,$i-2) and (contains([",","}"],$ts[$i+1] ?? "") or
+    (($ts[$i+2] ?? "")==":" and ($lines[$i+1] ?? 0)>$lines[$i] and field_start($ts,$lines,$i+1)))
 end
 
 -- The numbers of a binding on a length port. These functions follow the grammar
@@ -223,9 +247,9 @@ end
 
 -- $in_binding: the source is a binding's text. $bound_port alone can't say so:
 -- it is "" for a binding that has no key, such as one in a list.
-fn scan($source,$file = "fixture.mix",$json = false,$prefix = [],$bound_port="",$in_binding=false)
-  $lexed=tokenize($source,$json); $ts=$lexed.tokens; $os=owners($ts,$lexed.lines)
-  $record_ids=record_ids($ts)
+fn scan($source,$file = "fixture.mix",$json = false,$prefix = [],$bound_port="",$in_binding=false,$naming=false)
+  $lexed=tokenize($source,$json,$naming); $ts=$lexed.tokens; $os=owners($ts,$lexed.lines)
+  $records=records($ts,$lexed.lines,$naming)
   $on_length=contains(length_keys(),$bound_port) and len($ts)>0
   $lengths=if $on_length then binding_numbers($ts) else [] end
   $frames = []; $path = $prefix; $out = []; $seen = {}; $anonymous = {}
@@ -240,9 +264,9 @@ fn scan($source,$file = "fixture.mix",$json = false,$prefix = [],$bound_port="",
       $container = json_encode([$os[$i],$path,$t])
       if $label == "" then
         $n = $anonymous[$container] ?? 0; $anonymous[$container] = $n+1
-        $label = $record_ids[to_string($i)] ?? ($t .. to_string($n))
+        $label = $records.ids[to_string($i)] ?? ($t .. to_string($n))
       end
-      push($frames,{path:$path,close:if $t=="{" then "}" elif $t=="[" then "]" else ")" end})
+      push($frames,{path:$path,close:if $t=="{" then "}" elif $t=="[" then "]" else ")" end,start:$i,label:$label})
       -- The document's outer map is not a node. Function calls/parentheses
       -- also do not change node identity; their anonymous maps still do.
       if $t != "(" and not ($t=="{" and len($frames)==1 and $prev!="=" and $prev!=":" and $os[$i]=="scene") then $path=concat($path,[$label]) end
@@ -285,7 +309,16 @@ fn scan($source,$file = "fixture.mix",$json = false,$prefix = [],$bound_port="",
     end
     if $kind!="" then
       $identity=json_encode([$os[$i],$path,$port,$kind]); $n=$seen[$identity] ?? 0; $seen[$identity]=$n+1
-      push($out,occurrence($file,$os[$i],$path,$port,$kind,$value,$n))
+      $row=occurrence($file,$os[$i],$path,$port,$kind,$value,$n)
+      if $naming and $kind=="length" and $prev==":" and scalar_field($lexed,$i) and len($frames)>0 then
+        $frame=$frames[len($frames)-1]
+        $node=$records.fields[to_string($frame.start)] ?? {}
+        $role=size_role($port,$node,$frame.label,has_key($records.templates,$frame.label))
+        if $frame.close=="}" and $role!=nil then
+          $row.role=$role; $row.span=$lexed.offsets[$i]; $row.line=$lexed.lines[$i]+1
+        end
+      end
+      push($out,$row)
     end
   end
   -- Embedded expression scans share their surrounding function; allocate all
@@ -296,6 +329,64 @@ fn scan($source,$file = "fixture.mix",$json = false,$prefix = [],$bound_port="",
     $r.id=json_encode([$r.file,$r.owner,$r.node,$r.port,$r.kind,$n]); push($normal,$r)
   end
   return $normal
+end
+
+fn size_role($port,$node,$label,$list_row)
+  $widget=$node.widget
+  if $widget==nil then return nil end
+  if contains(["gap","spacing","padding","padding_x","padding_y","padding_top","padding_right","padding_bottom","padding_left"],$port) then return "space" end
+  if $port=="radius" then return "radius" end
+  if $port=="size" and $widget=="text" then return "text" end
+  if $port=="icon_size" then return "icon" end
+  $icon=$widget=="icon" or ($widget=="image" and re_match(($node.src ?? "") .. " " .. $label,'(?i)icon|symbolic\.svg'))
+  if contains(["w","h","width","height"],$port) and $icon then return "icon" end
+  if $port=="row_height" and $widget=="list" then return "row" end
+  if $port=="height" and $list_row then return "row" end
+  if $port=="height" and (contains(["button","field","input","text_input"],$widget) or
+    ($widget=="row" and $node.single_child and $node.on_click!=nil)) then return "control" end
+  return nil
+end
+
+fn name_table($root)
+  $form=load_data(path_join($root,"libraries/design/src/forms/mixviu.form.conf.mix"))
+  $roles=load_data(path_join($root,"tools/ci/scene-size-names.conf.mix"))
+  $table={}
+  for $role in keys($roles)
+    $entries={}
+    for $name in $roles[$role]
+      $value=$form[$name]
+      if type($value)!="number" or has_key($entries,to_string($value)) then
+        raise("SCENE_NAME","missing or ambiguous form value for " .. $name)
+      end
+      $entries[to_string($value)]=$name
+    end
+    $table[$role]=$entries
+  end
+  return $table
+end
+
+fn name_changes($source,$file,$table)
+  $changes=[]
+  for $row in scan($source,$file,ends_with($file,".json"),[],"",false,true)
+    if $row.role==nil or $row.zero then continue end
+    $name=$table[$row.role][to_string($row.value)]
+    if $name!=nil then
+      $row.name="design." .. $name
+      push($changes,$row)
+    end
+  end
+  return $changes
+end
+
+fn replace_lengths($source,$changes)
+  $parts=[]; $at=0
+  for $row in $changes
+    push($parts,substr($source,$at,$row.span[0]-$at))
+    push($parts,json_encode($row.name))
+    $at=$row.span[1]
+  end
+  push($parts,substr($source,$at))
+  return join($parts,"")
 end
 
 fn inventory($root,$allow)
@@ -376,7 +467,23 @@ end
 
 fn main($argv,$root=".")
   $mode=$argv[0] ?? ""
-  if len($argv)!=1 or not contains(["--check","--report","--baseline"],$mode) then eprint("Usage: mix tools/ci/scene_literals.mix --check|--report|--baseline"); return 2 end
+  if $mode=="--name" and len($argv)>1 then
+    $table=name_table($root)
+    for $file in drop($argv,1)
+      $path=path_join($root,$file)
+      if not eligible($file) or not is_file($path) or realpath($path)!=path_join(realpath($root),$file) then
+        raise("SCENE_NAME","expected a regular scene or app file: " .. $file)
+      end
+      $source=read_file($path)
+      $edits=name_changes($source,$file,$table)
+      if len($edits)>0 then
+        write_file($path,replace_lengths($source,$edits))
+        print($file .. ": " .. to_string(len($edits)) .. " exact lengths named")
+      end
+    end
+    return 0
+  end
+  if len($argv)!=1 or not contains(["--check","--report","--baseline"],$mode) then eprint("Usage: mix tools/ci/scene_literals.mix --check|--report|--baseline|--name FILE..."); return 2 end
   $rows=inventory($root,load_data(path_join($root,"tools/ci/scene-literals.conf.mix")).allow)
   $p=path_join($root,"tools/ci/scene-literals-baseline.json")
   if $mode=="--report" then report($rows)
