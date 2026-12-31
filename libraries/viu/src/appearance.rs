@@ -600,8 +600,9 @@ pub fn apply(ctx: &egui::Context, description: &Value, accent: [u8; 3]) {
     ] {
         style.text_styles.insert(text, FontId::new(size, family));
     }
-    style.spacing.item_spacing = egui::vec2(6.0, 4.0);
-    style.spacing.interact_size.y = 24.0;
+    let sizes = toolkit::chrome::Chrome::of(ctx).style;
+    style.spacing.item_spacing = egui::vec2(sizes.space_snug as f32, sizes.space_sm as f32);
+    style.spacing.interact_size.y = sizes.control_small as f32;
     style.visuals.selection.bg_fill = Color32::from_rgb(accent[0], accent[1], accent[2]);
     style.visuals.selection.stroke = egui::Stroke::new(1.0, Color32::WHITE);
     let theme = if description["mode"] == "light" {

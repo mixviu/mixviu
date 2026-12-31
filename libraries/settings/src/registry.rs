@@ -829,16 +829,41 @@ impl UsableTunes {
     }
 }
 
-/// Resolve interdependent values as a group first, then isolate bad pairs.
-pub fn tuned_style(base: design::ResolvedStyle, tunes: &Values) -> design::ResolvedStyle {
-    let style = usable_tunes(tunes.iter().map(|(k, v)| (k.as_str(), v))).style();
-    base.with_values(&style).unwrap_or_else(|_| {
-        style.into_iter().fold(base, |current, pair| {
-            current
-                .with_values(&BTreeMap::from([pair]))
-                .unwrap_or(current)
-        })
-    })
+/// Build the style overlay shared by native apps and the sizes reply.
+/// Apply related tunes together, isolating individual conflicts only on failure.
+/// Density scales legacy lengths after this step, once in each renderer.
+pub fn style_overlay(
+    raw: design::ResolvedStyle,
+    geometry: design::geometry::Geometry,
+    tunes: &UsableTunes,
+    mut skipped: impl FnMut(&str, &str),
+) -> BTreeMap<String, design::StyleValueSource> {
+    let shaped = design::geometry::spacing(
+        design::geometry::round(raw, geometry.roundness),
+        geometry.density,
+    );
+    let before = raw.values();
+    let mut overlay: BTreeMap<_, _> = shaped
+        .values()
+        .into_iter()
+        .filter(|(name, value)| before.get(name) != Some(value))
+        .collect();
+    let style = tunes.style();
+    if shaped.with_values(&style).is_ok() {
+        overlay.extend(style);
+    } else {
+        let mut current = shaped;
+        for (name, value) in style {
+            match current.with_values(&BTreeMap::from([(name.clone(), value.clone())])) {
+                Ok(next) => {
+                    overlay.insert(name, value);
+                    current = next;
+                }
+                Err(_) => skipped(&format!("style.{name}"), "incompatible style sizes"),
+            }
+        }
+    }
+    overlay
 }
 
 /// The value of a key: authored, else the registry default. None for live

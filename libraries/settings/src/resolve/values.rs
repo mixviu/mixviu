@@ -170,11 +170,17 @@ pub fn sizes(
         .style
         .ok_or_else(|| vec![error("appearance.source", "Design has no style family")])?;
     let geometry = look.geometry();
-    let base = design::geometry::spacing(
-        design::geometry::round(raw, geometry.roundness),
-        geometry.density,
+    let usable = crate::registry::usable_tunes(
+        look.tune.0.iter().map(|(key, value)| (key.as_str(), value)),
     );
-    let tuned = crate::registry::tuned_style(base, &look.tune.0);
+    let overlay = crate::registry::style_overlay(raw, geometry, &usable, |_, _| {});
+    let mut tuned = raw.with_values(&overlay)
+        .map_err(|_| vec![error("appearance.source", "Invalid style geometry")])?;
+    let ui = design::active_typography(Some(compiled.candidate.typography()), design::TypographyRole::Ui);
+    let interface = appearance.font_size.map_or(1.0, |size| size as f32 / ui.font_size as f32);
+    tuned.body_size *= look.text_scale;
+    tuned.body_size *= f64::from(interface);
+    tuned.mono_size *= look.text_scale;
     let tokens = design::geometry::legacy_lengths(tuned, geometry.density).values();
     keys.iter()
         .map(|name| {

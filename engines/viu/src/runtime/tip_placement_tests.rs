@@ -89,7 +89,9 @@ fn panel_tips_use_full_output_logical_geometry_at_fractional_scales() {
             let mut state = State::new();
             let margin = 18.0;
             let mut snapshot = crate::appearance::snapshot_of(settings::Desktop::default());
-            snapshot.values.insert("tune.style.tooltip_shadow_margin".into(), json!(margin));
+            snapshot
+                .values
+                .insert("tune.style.tooltip_shadow_margin".into(), json!(margin));
             state.look = Some(Arc::new(crate::appearance::build(&snapshot).unwrap()));
             state.outputs = json!({"o": {
                 "name": "o", "width": 1536, "height": 864, "scale": scale

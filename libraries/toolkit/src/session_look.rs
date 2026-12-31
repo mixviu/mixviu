@@ -279,28 +279,6 @@ fn fonts(look: &Look) -> Overlay {
     )
 }
 
-/// The geometry's tokens over `raw` (R5 step 2a): the roundness preset's
-/// radii and the density's new `spacing_*` and `header_padding_*` tokens,
-/// as the tokens that differ from `raw`. No legacy length: `ui_scale`
-/// scales those by the density's multiplier ([`ui`]), exactly as
-/// `design::geometry::legacy_lengths` would.
-fn geometry_tokens(
-    look: &Look,
-    raw: design::ResolvedStyle,
-) -> std::collections::BTreeMap<String, design::StyleValueSource> {
-    let geometry = look.geometry();
-    let shaped = design::geometry::spacing(
-        design::geometry::round(raw, geometry.roundness),
-        geometry.density,
-    );
-    let before = raw.values();
-    shaped
-        .values()
-        .into_iter()
-        .filter(|(name, value)| before.get(name) != Some(value))
-        .collect()
-}
-
 fn warn_skipped_tune(name: &str, reason: &str) {
     static SEEN: std::sync::OnceLock<std::sync::Mutex<std::collections::BTreeSet<String>>> =
         std::sync::OnceLock::new();
@@ -318,7 +296,7 @@ fn warn_skipped_tune(name: &str, reason: &str) {
 /// The session's tunes (R5 step 4) as overlay entries, filtered to the
 /// tunes this build knows and accepts. Unknown or invalid tunes are skipped
 /// individually and logged once per name, never discarding the rest.
-fn tunes(look: &Look) -> Overlay {
+fn tunes(look: &Look, raw: design::ResolvedStyle) -> Overlay {
     let usable = settings::registry::usable_tunes(
         look.tune
             .0
@@ -328,8 +306,10 @@ fn tunes(look: &Look) -> Overlay {
     for (name, error) in &usable.skipped {
         warn_skipped_tune(name, &format!("{}: {}", error.code, error.message));
     }
-    let mut overlay = Overlay::default();
-    overlay.style = usable.style();
+    let mut overlay = Overlay {
+        style: settings::registry::style_overlay(raw, look.geometry(), &usable, warn_skipped_tune),
+        ..Default::default()
+    };
     for (name, value) in &usable.accepted {
         if let Some(role) = name.strip_prefix("chrome.") {
             let Some(colour) = value
@@ -346,55 +326,12 @@ fn tunes(look: &Look) -> Overlay {
     overlay
 }
 
-/// `theme` with `base` (the font choices, and any overrides beneath the
-/// look), then the geometry over `theme`'s style, then the tunes, which
-/// beat the geometry. Unknown or invalid tunes are skipped individually; if
-/// the combined style overlay still fails a cross-token constraint, each
-/// tune is applied on its own so only the offending one is skipped.
-fn lay(theme: Theme, base: Overlay, look: &Look) -> Theme {
-    let mut geometry = base.clone();
-    geometry
-        .style
-        .extend(geometry_tokens(look, theme.raw_style()));
-    let tunes = tunes(look);
-    let mut tuned = geometry.clone();
-    tuned.style.extend(tunes.style.clone());
-    tuned.chrome.extend(tunes.chrome.clone());
-    if let Ok(laid) = theme.clone().with_overlay(tuned) {
-        return laid;
-    }
-    let mut current = if theme.clone().with_overlay(geometry.clone()).is_ok() {
-        geometry
-    } else if theme.clone().with_overlay(base.clone()).is_ok() {
-        base
-    } else {
-        Overlay::default()
-    };
-    for (token, value) in tunes.style {
-        let mut trial = current.clone();
-        trial.style.insert(token.clone(), value.clone());
-        match theme.clone().with_overlay(trial) {
-            Ok(_) => {
-                current.style.insert(token, value);
-            }
-            Err(error) => {
-                warn_skipped_tune(&format!("style.{token}"), &error.to_string());
-            }
-        }
-    }
-    for (role, colour) in tunes.chrome {
-        let mut trial = current.clone();
-        trial.chrome.insert(role.clone(), colour);
-        match theme.clone().with_overlay(trial) {
-            Ok(_) => {
-                current.chrome.insert(role, colour);
-            }
-            Err(error) => {
-                warn_skipped_tune(&format!("chrome.{role}"), &error.to_string());
-            }
-        }
-    }
-    theme.clone().with_overlay(current).unwrap_or(theme)
+/// Keep the session's font and colour choices beneath the resolved overlay.
+fn lay(theme: Theme, mut base: Overlay, look: &Look) -> Theme {
+    let overlay = tunes(look, theme.raw_style());
+    base.style.extend(overlay.style);
+    base.chrome.extend(overlay.chrome);
+    theme.clone().with_overlay(base).unwrap_or(theme)
 }
 
 #[cfg(test)]
@@ -624,6 +561,7 @@ mod tests {
             let values = settings::registry::Values::from([
                 ("appearance.density".into(), step.name().into()),
                 ("appearance.roundness".into(), "square".into()),
+                ("accessibility.text_scale".into(), 1.25.into()),
                 ("tune.style.collection_row".into(), 34.into()),
                 ("tune.style.control".into(), 0.into()),
                 ("tune.style.space_md".into(), 9.into()),
@@ -631,6 +569,8 @@ mod tests {
             let app = look(&Look::of(&values), None).unwrap().style();
             let keys = [
                 "collection_row",
+                "body_size",
+                "mono_size",
                 "row",
                 "control",
                 "space_md",
@@ -643,6 +583,8 @@ mod tests {
             assert_eq!(app.row, design::geometry::even(34. * step.multiplier()));
             assert_eq!(answer["collection_row"], app.row);
             assert_eq!(answer["row"], app.row);
+            assert_eq!(answer["body_size"], app.body_size);
+            assert_eq!(answer["mono_size"], app.mono_size);
             assert_eq!(answer["control"], app.control);
             assert_eq!(answer["space_md"], app.space_md);
             assert_eq!(answer["control_radius"], f64::from(app.control_radius));
