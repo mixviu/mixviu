@@ -3,6 +3,11 @@ $groups=require("chat-groups.mix")
 $reasons=require("chat-reason.mix")
 $shape=require("chat-shape.mix")
 $item_key=require("item-key.mix")
+-- Limits for a chat that gets lines faster than anybody reads them. Every resident new line is counted; past
+-- the held place, only up to $COUNTED.
+$HELD=300
+$COUNTED=100
+$NAMED=64
 
 fn new($files_enabled=false)
   return {active:nil,focused:false,files_enabled:$files_enabled,picking:nil,panes:{},routes:{},provisional:{},redirects:{},serial:0,form:nil}
@@ -82,6 +87,20 @@ fn trim_tail($p)
   end
   return $p
 end
+-- Scrolled up, nothing is trimmed, so every new line would stay. Past the limit this place stays as it is, and
+-- later lines only count as new, as they do beside a match.
+fn hold_place($p)
+  if not $p.bottom and not $p.detached and not $p.gone and len($p.lines)>$HELD then
+    $p.detached=true
+    $p.upper=last($p)
+  end
+  return $p
+end
+-- Offer a last-page read when there may be more than the count shows.
+fn behind($p)
+  return $p.detached==true and ($p.more_new==true or (($p.meta ?? {}).newestSeq ?? 0)>last($p) or
+    (not_loaded($p) and any($p.missing ?? [],fn($what)=$what!="older")))
+end
 fn merge_lines($old,$fresh)
   $rows={}
   $ids={}
@@ -110,6 +129,8 @@ end
 fn meta($p,$row)
   $p.gone=$row==nil
   if $p.gone then
+    $p=merge($p,{meta:nil,detached:false,upper:nil,arrivals:{},more_new:false,scan:nil,reload:false})
+    if ($p.window ?? {}).returning then $p.window=nil end
     $p.available=false
     $p.note="This chat is no longer available."
     return $p
@@ -243,10 +264,10 @@ fn exact($p,$seq,$line)
   if $seq>$p.lower and (not $p.detached or $seq<=($p.upper ?? 0)) then
     $p.lines=merge_lines($p.lines,[$line])
   end
-  if $seq>$p.new_edge and (not $p.bottom or $p.detached) then
+  if $seq>$p.new_edge and (not $p.bottom or $p.detached) and (not $p.detached or len(keys($p.arrivals))<$COUNTED) then
     $p.arrivals[to_string($seq)]=true
   end
-  return $p
+  return hold_place($p)
 end
 fn send_args($p)
   $line=$p.pending
@@ -260,16 +281,22 @@ fn drop_arrivals($p,$to)
   end
   return $p
 end
-fn newest($p)
+-- Ends a refresh half way. My line may be in what it has read, and nothing would name it again.
+fn drop_scan($p)
+  for $line in ($p.scan ?? {}).lines ?? []
+    if $p.pending!=nil and $line.mine and $line.lineId==$p.pending.lineId and same_message($p.pending,$line) then $p=observe($p,$line) end
+  end
+  $p.scan=nil
+  return $p
+end
+fn newest($p,$keep_place=false)
   $p.hold_history=false
   if $p.detached then
+    if ($p.running ?? {}).purpose=="tail" and $p.running.document==$p.document then return $p end
     -- Lines still on their way are for the place we leave.
     if ($p.running ?? {}).op=="lines" then $p.running.document=nil end
-    $p.detached=false
-    $p.upper=nil
-    $p.loaded=false
-    $p.scan=nil
-    $p.match=nil
+    $p=drop_scan($p)
+    if not $keep_place then $p=merge($p,{detached:false,upper:nil,loaded:false,match:nil}) end
     $p.window=window($p.id,"tail")
   else
     if not $p.loaded and ($p.running ?? {}).op!="lines" then $p.reload=true end
@@ -345,7 +372,9 @@ fn plan($p,$active,$focused)
     if $p.parentId!=nil then push($ids,$p.parentId) end
     return {op:"get",purpose:"meta",args:{ids:$ids}}
   end
-  if $p.window!=nil then return $p.window end
+  -- A line of mine without its receipt may be in what a refresh still has to read, and not in the last page.
+  $refresh_first=($p.window ?? {}).returning==true and $p.pending!=nil and ($p.reload or $p.scan!=nil)
+  if $p.window!=nil and not $refresh_first then return $p.window end
   -- Without a first page there is nothing to refresh: ask for that page again.
   if $p.reload and not $p.loaded then
     return if $p.match!=nil then window($p.id,"around",$p.match) else window($p.id,"tail") end
@@ -359,7 +388,7 @@ fn plan($p,$active,$focused)
       seqs:sort(map(filter(keys($p.events),fn($k)=$k!="meta"),fn($k)=to_number($k)))}}
   end
   $tail=last($p)
-  if $active and $focused and not $p.people and $p.loaded and $p.bottom and not $p.detached and $tail>max($p.last_read,$p.read_tried) then
+  if $active and $focused and not $p.people and $p.loaded and $p.bottom and not $p.detached and not $p.gone and $tail>max($p.last_read,$p.read_tried) then
     return {op:"set",purpose:"read",args:{chatId:$p.id,patch:{readTo:$tail}}}
   end
   return nil
@@ -422,9 +451,33 @@ fn apply_page($p,$r,$q)
     $rows=if $upper==nil then $r.lines else filter($r.lines,fn($line)=$line.seq<=$upper) end
     $scan.lines=concat($scan.lines,$rows)
     if len($r.lines)>0 then $scan.after=$r.lines[len($r.lines)-1].seq end
-    if $r.more and ($upper==nil or $scan.after<$upper) then
+    $over=$upper==nil and ($scan.dropped==true or (len($scan.lines)>$HELD and $scan.after>=last($p)))
+    if $r.more and not $over and ($upper==nil or $scan.after<$upper) then
       $p.scan=$scan
       return $p
+    end
+    if $over and ($r.more or $scan.dropped==true) then
+      if $p.bottom or $scan.dropped==true then
+        -- Only the end is shown, so ask for that instead of the rest. My line may be in what was read, and
+        -- nothing would name it again.
+        for $line in $scan.lines
+          $p=observe($p,$line)
+        end
+        if $r.more and $p.pending!=nil and $p.pending.seq==nil then
+          -- Still not found: read on for it, without keeping the pages.
+          $scan.lines=[]
+          $scan.dropped=true
+          $p.scan=$scan
+          return $p
+        end
+        $p.scan=nil
+        $p.loaded=false
+        $p.window=window($p.id,"tail")
+        if ($p.pending ?? {}).seq!=nil then $p.events[to_string($p.pending.seq)]=true end
+        return $p
+      end
+      -- Nobody has asked about the lines after this one yet, but there are some.
+      $upper=$scan.after
     end
     $p.lines=filter($p.lines,fn($line)=$line.seq<=$scan.lower or ($upper!=nil and $line.seq>$upper))
     $p.lines=merge_lines($p.lines,$scan.lines)
@@ -444,10 +497,13 @@ fn apply_page($p,$r,$q)
     end
     $p.scan=nil
     $p.loaded=true
+    $p=hold_place($p)
+    if $p.detached then $p.more_new=$r.more or len($r.lines)>len($rows) end
     if $p.bottom and not $p.detached and len($p.lines)<100 and $p.more then $p.window=window($p.id,"tail") end
     return $p
   end
   if $q.purpose=="tail" or $q.purpose=="around" then
+    $old_last=last($p)
     $p.lines=$r.lines
     $p.loaded=true
     $p.more=$r.more
@@ -463,9 +519,10 @@ fn apply_page($p,$r,$q)
       $p.lines=filter($p.lines,fn($line)=$line.seq>=$pivot)
       $p=drop_arrivals($p,$p.new_edge)
     elif $q.purpose=="tail" then
-      $p.detached=false
-      $p.jump=$p.jump+1
-      $p.arrivals={}
+      -- An older page asked for meanwhile belongs above the lines we leave. Here it would leave a gap.
+      if ($p.window ?? {}).purpose=="before" then $p.window=nil end
+      $p=came(merge($p,{detached:false,match:nil,scan:nil,more_new:false,arrivals:{}}),["end"])
+      if not $q.returning or $old_last!=last($p) then $p.jump=$p.jump+1 end
       if $r.more and len($p.lines)<100 then
         $p.window=merge(window($p.id,"before",first($p),100-len($p.lines)),{purpose:"fill"})
       end
@@ -503,7 +560,7 @@ fn apply_meta($p,$body,$ids=nil)
     if $row.stuck!=nil and $row.kind!="group" and not $shape.waits($row.stuck) and $pending.lineId!=$row.stuck.lineId then
       $p.events[to_string($row.stuck.seq)]=true
     end
-    if $pending.seq!=nil and ($pending.seq<=$p.lower or ($p.upper!=nil and $pending.seq>$p.upper)) then
+    if $pending.seq!=nil and (not $p.loaded or $pending.seq<=$p.lower or ($p.upper!=nil and $pending.seq>$p.upper)) then
       $p.events[to_string($pending.seq)]=true
     end
   end
@@ -520,6 +577,8 @@ fn apply_events($p,$body,$q)
     $i=$i+1
   end
   if $q.args.metadata then $p=apply_meta($p,$body.meta) end
+  -- The read of the end failed before this, and nothing else would ask for it again.
+  if not $p.loaded and $p.window==nil then $p.reload=true end
   return $p
 end
 
@@ -631,12 +690,15 @@ fn refused($p,$q,$code)
   elif contains(["discard","find-discard"],$q.purpose) then
     $p.mutation=nil
     $p.note="Couldn’t discard the line. Try again."
+  elif $q.op=="lines" and $q.purpose!="around" and $p.detached and $code=="NOT_FOUND" then
+    return meta($p,nil)
   elif $q.purpose=="sync" then
-    $p.scan=nil
+    $p=drop_scan($p)
     $p=missed($p,"page","Couldn’t refresh the chat.")
   elif $q.purpose!="read" then
     -- Scrolling asks for an older page again. News that got lost takes a whole new page.
-    $what=if $q.purpose=="meta" then "details" elif contains(["before","fill"],$q.purpose) then "older" else "page" end
+    $what=if $q.purpose=="meta" then "details" elif $q.purpose=="tail" and $p.detached then "end"
+      elif contains(["before","fill"],$q.purpose) then "older" else "page" end
     $p=missed($p,$what,"Couldn’t load the chat.")
   end
   if $code=="LEFT" and $p.group then $p=$groups.departed($p,false) end
@@ -650,10 +712,7 @@ end
 fn answer($p,$e)
   $q=$p.running
   $p.running=nil
-  if $q.op=="lines" and $q.document!=$p.document then
-    $p.scan=nil
-    return $p
-  end
+  if $q.op=="lines" and $q.document!=$p.document then return $p end
   $r=$e.result ?? {}
   if $r.rc!=0 then
     $code=if $e.result==nil and $q.purpose=="send" then "OUTCOME_UNKNOWN" else ($r.body ?? {}).error_code end
@@ -906,17 +965,28 @@ fn interact($p,$e,$enabled,$now)
       $p.mutation="discard"
     end
   elif $e.kind=="scroll" and type($e.at_bottom)=="bool" and type($e.at_top)=="bool" then
-    if $e.at_bottom and not $p.bottom then $p.hold_history=false end
+    if $e.at_bottom and not $p.bottom then
+      $p.hold_history=false
+      $tail_pending=($p.running ?? {}).purpose=="tail" and $p.running.document==$p.document
+      if $p.detached and $p.match==nil and $p.loaded and not $tail_pending and ($p.window ?? {}).purpose!="tail" then
+        $p.window=merge(window($p.id,"tail"),{returning:true})
+      end
+    elif not $e.at_bottom then
+      -- Keep the in-flight ticket until it answers, but its page no longer fits.
+      if ($p.window ?? {}).returning then $p.window=nil end
+      if ($p.running ?? {}).returning then $p.running.document=nil end
+    end
     $p.bottom=$e.at_bottom
     $p.at_top=$e.at_top
     $p=trim_tail($p)
     -- Reaching the top asks for the page before it; the list keeps its place.
-    if $p.at_top and $p.loaded and $p.more and first($p)>1 and $p.window==nil and ($p.running ?? {}).purpose!="before" then
+    if ($p.at_top and (not $p.detached or not $p.bottom or $p.match!=nil) and $p.loaded and $p.more and first($p)>1 and
+        $p.window==nil and ($p.running ?? {}).purpose!="before") then
       $p.window=window($p.id,"before",first($p))
       $p.hold_history=$p.bottom
     end
   elif $e.kind=="newer" and $p.id!=nil then
-    $p=newest($p)
+    $p=newest($p,true)
   elif $e.kind=="timer" and $p.pending!=nil and $p.pending.lineId==$e.lineId and $p.pending.deadline==$e.deadline and $now>=$e.deadline then
     $p.pending.expired=true
   end
@@ -1028,6 +1098,13 @@ fn update_pane($s,$e,$now)
         $p.read_tried=0
       elif contains(["line","state"],$e.what) and $shape.seq_ok($e.seq) and $e.seq>0 then
         $p.events[to_string($e.seq)]=true
+        if len(keys($p.events))>$NAMED then
+          -- The same as above: one refresh costs less than a request for each.
+          $p.events={}
+          $p.reload=$p.id!=nil
+          $p.meta_due=$p.id!=nil
+          $p.read_tried=0
+        end
       end
       $s.panes[$slot]=$p
     end

@@ -170,7 +170,9 @@ inside ordinary grouping, as described below.
 The separator does **not** mix the two languages. A line is classified once and
 the whole line must be valid Mix or valid shell. Use `sh`, `run_argv`, or
 `run_rc` for an external operation inside a Mix sequence; `print(1); echo hi`
-is a Mix parse error, not “run one Mix statement then one shell command”. On an
+is a Mix parse error, not “run one Mix statement then one shell command”. A
+program beside a Mix block (`git status; if $n > 0 then … end`) is refused
+before anything runs, and the message gives its form: `sh 'git status'`. On an
 external-command line, `;` keeps its shell command-list meaning:
 
 ```text

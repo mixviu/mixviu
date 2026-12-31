@@ -143,7 +143,7 @@ fn add($state, $args, $now, $now_iso)
   end
   if len($actions) > 0 and open_actionable($state) >= $OPEN_ACTIONABLE_MAX then
     raise("TOO_MANY_OPEN", to_string($OPEN_ACTIONABLE_MAX) .. " notifications are already waiting for an answer",
-      {hint: "if no answer is needed, send it without actions: with urgency critical it stays on screen until closed. Else make room first: notify.close {id} withdraws one from notify.list"})
+      {hint: "if no answer is needed, send it without actions: with urgency critical it stays on screen until closed, for a day at most. Else make room first: notify.close {id} withdraws one from notify.list"})
   end
   $state.seq = $state.seq + 1
   $rec = {id: $state.seq, summary: $summary, body: $body, app: $app, source: $source,

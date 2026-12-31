@@ -1340,8 +1340,19 @@ print("PASS panel toast task exhaustion preserves registry and repaint")
   $host_state.panels = $s.panels
   $mark = log_mark()
   $saved = state_bytes($s)
-  $s = $l.request($s, "open", {name:"example"})
+  $s.scenes.example.pid = 1
+  $event = {args:{name:"example",autofocus:true,from:"scene-other"},headers:{from:"scene-example",broker_origin:"local"}}
+  $args = $l.popup_args($s, $event)
+  check($args.autofocus == "scene-example", "popup focus uses the broker-stamped citizen")
+  $event.args.autofocus = "scene-other"
+  check($l.popup_args($s, $event).autofocus == nil, "popup focus discards a citizen from the arguments")
+  $event.args.autofocus = true
+  $event.headers.broker_origin = "mesh"
+  check($l.popup_args($s, $event).autofocus == nil, "popup focus discards a remote hint")
+  $s = $l.request($s, "open", $args)
   check($s.open == "example" and not $s.scenes.example.pending and $s.panels.right.held, "hold reply completes open")
+  check(since($mark, "shell.panel.hold")[0].body.autofocus == "scene-example", "hold carries the stamped citizen")
+  $s.scenes.example.pid = nil
   $s = $l.request($s, "close", {name:"example"})
   check($s.open == nil and not $s.panels.right.held and not $s.panels.right.visible, "close releases hold and hides the edge")
   check(len(since($mark,"shell.panel.hold")) == 2 and len(since($mark,"shell.panel.mode")) == 0 and len(since($mark,"shell.panel.page.set")) == 0 and len(since($mark,"shell.props.get")) == 0 and len(since($mark,"shell.panel.state")) == 0, "cycle uses only two hold commands")

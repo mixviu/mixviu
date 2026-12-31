@@ -4,29 +4,69 @@
 
 ### Runtime behaviour
 
+- A Bus message named like an event of the process itself (`timer.tick`,
+  `fs.changed`, `net.changed`, `audio.changed`, `uevent.received` and the four
+  of `proc.*`) no longer runs that event's handler. Any client could start a
+  service's timed work that way. A request gets `UNKNOWN_COMMAND`, an ordinary
+  event is dropped, and `HELP` and the list of commands leave these names out.
+  A broker's drop marker still reaches `on bus.gap` or `topic.*`.
+
 - Plain scripts keep pumping native events after their Bus stream closes,
   including when no broker is installed. An uncancelled `interval` therefore
   keeps a plain script alive until cancelled or explicitly terminated. The
   closed Bus lane is retired and idle waits park on native readiness; serve
   runtime transport-close behaviour is unchanged.
 
+- `mix check` exits 1 when a file doesn't parse or can't be read, and when it
+  gets no file. It printed the error and exited 0, so a hook or a script took
+  a broken file for a good one. It also checks every file it is given; only
+  the first was read. A warning about an old block ending no longer ends the
+  program when nobody reads its error output.
+
+- `mix self check` works without a source tree and exits 1 when `~/.mixrc` or
+  the prelude is bad. It looked for the prelude in a source tree, so on an
+  installed Mix it always printed an error, and exited 0. `mix config` names
+  the prelude that a new run takes; it showed a path that did not exist.
+
 ### Fixed
+
+- `data_parse` reads one number, quoted string, boolean or nil on its own, so
+  it reads back whatever `data_encode` writes, also through `ssh_mix` with
+  `decode: "data"`. It raised "expected Colon". A data file still holds a map
+  or a list.
 
 - `mix --serve` answers reserved Bus commands itself during a top-level
   `sleep` in start-up, once the script has an `on` handler. Before, the
   script's own handler got them, or nobody answered. Accepted `QUIT` and
   `RELOAD` requests take effect when control reaches the event pump.
 
+- A bash heredoc (`cat <<EOF`) or here-string (`<<<`) in `mix -c` is refused as
+  a whole, with the Mix form. It was read as a missing input file, and then
+  each line of the text ran as a command. At the prompt only its first line is
+  refused.
+
 - A web call that waits for long looks for an interrupt ten times a second
   instead of a hundred. An idle event stream used 0.7% of a core for it.
 
+- Twenty-seven more names from other languages lead to the Mix form, at run
+  time and in lint: `last($list)` to `$list[-1]`, `to_int` to `to_number`,
+  `file_size(path)` to `stat(path).size`. Most had no hint at all, and
+  `list_dir` was sent to `is_dir` instead of `ls`.
+
 - A relative `require` or `include` in an `on` handler goes by the file that
   registered the handler. It looked in the working directory.
+- `run_parallel` refuses `cwd`, `env` and other options of a job on the batch
+  with the form that works: `{argv: [...], cwd: ...}` for each job.
 - Bare hyphenated commands in `send`, `emit` and implicit `address` sends
   read whole using the target-name rule, including keyword heads and
   leading-zero/multi-dot numeric segments. Expression-form `send` uses the
   same parser; check and lint agree with execution. Quoted and variable
   commands keep their meaning.
+
+- A line that holds a program and a Mix block, such as
+  `git status; if $n > 0 then … end`, is refused with the program and its form
+  in Mix, `sh 'git status'`. The refusal called the `if` bash and told the
+  author to write the `if … then … end` that was there.
 
 ### Added
 

@@ -731,6 +731,7 @@ impl SceneStore {
             }
             SceneCommand::Frame
             | SceneCommand::Stats
+            | SceneCommand::WindowMenu
             | SceneCommand::Layout
             | SceneCommand::List
             | SceneCommand::DialogShow

@@ -88,6 +88,8 @@ $tmp=env("TMPDIR") ?? ""
 $root=path_join(if starts_with($tmp,"/") then $tmp else "/tmp" end,"email-chat-files-"..uuid())
 mkdir($root,{parents:true})
 $opened=[]
+$mix_dir=dirname(env("MIX_TEST_MIX_EXE","/opt/mix/bin/mix"))
+$beside=true
 -- lint: ignore MIX-W2313
 fn viu_files($name,$a)
   if $name=="stat" then return stat($a.path) end
@@ -104,8 +106,8 @@ fn viu_private_directory($path)
 end
 -- lint: ignore MIX-W2313
 fn viu_context()
-  $mix_dir=dirname(env("MIX_TEST_MIX_EXE","/opt/mix/bin/mix"))
-  return {executable:path_join($mix_dir,"viu")}
+  -- Beside the mix under test, as installed: a host need not have another one.
+  return {executable:path_join(if $beside then $mix_dir else "/nowhere" end,"viu")}
 end
 -- lint: ignore MIX-W2313
 fn viu_app_dirs($name)
@@ -185,6 +187,16 @@ try
   $files.forget_progress($part)
   $files.forget_progress($part)
   equal(ls(path_join($root,"email-transfer")),[])
+
+  -- With no mix beside the program, the one on PATH does the work.
+  $path_before=env("PATH")
+  $beside=false
+  export PATH=$mix_dir..":"..$path_before
+  equal($files.execute($entry,$session,"chat.file.add",{path:$source}).rc,0)
+  export PATH="/nowhere"
+  equal($files.execute($entry,$session,"chat.file.add",{path:$source}).body.message,"The mix program is missing")
+  export PATH=$path_before
+  $beside=true
 
   -- Names chosen by the other person stay in the folder and show their type.
   $evil=repeat("a",300)
