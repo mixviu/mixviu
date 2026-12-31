@@ -239,6 +239,9 @@ take, set `"interrupted": true` on its segment and keep `to_slot` at or below
 the usable frame count. The render receipt lists those paths in
 `interrupted_sources`.
 
+Prefix a command with `av --private` to create its output and staging files
+with permissions restricted to the current user.
+
 A `frames` segment plays a folder of PNGs, such as a renderer's PNG sequence
 export, one file per frame in name order:
 `{"frames":"card-frames","at_s":0,"duration_s":6}`. It counts as one source

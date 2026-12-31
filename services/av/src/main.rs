@@ -125,7 +125,13 @@ fn encode_alternative(
 fn main() -> ExitCode {
     buildinfo::exit_on_version!();
     let mut args = std::env::args_os().skip(1);
-    let command = args.next();
+    let mut command = args.next();
+    if command.as_deref() == Some(OsStr::new("--private")) {
+        // This is the standalone CLI, before any codec or progress threads.
+        // The caller and other processes retain their own creation masks.
+        unsafe { libc::umask(0o077) };
+        command = args.next();
+    }
     let Some(command) = command.as_deref().and_then(|s| s.to_str()) else {
         return usage_error("expected a subcommand");
     };

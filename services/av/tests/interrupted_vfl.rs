@@ -6,7 +6,7 @@ use std::{
 };
 
 fn take(path: &Path, fps: u32, frames: u64, complete: bool) {
-    let mut writer = media_vfl::Writer::new(path, 32, 32, fps).unwrap();
+    let mut writer = media_vfl::Writer::new(path.to_path_buf(), 32, 32, fps).unwrap();
     writer.origin(0).unwrap();
     for slot in 0..frames {
         writer
@@ -17,7 +17,13 @@ fn take(path: &Path, fps: u32, frames: u64, complete: bool) {
             .unwrap();
     }
     writer
-        .finish(frames, 0, 0, (!complete).then(|| "window resized".into()), complete)
+        .finish(
+            frames,
+            0,
+            0,
+            (!complete).then(|| "window resized".into()),
+            complete,
+        )
         .unwrap();
 }
 
@@ -76,23 +82,37 @@ fn complete_and_interrupted_takes() {
     take(&complete, 30, 3, true);
     take(&failed, 30, 3, false);
 
-    assert_eq!(receipt(probe(&complete)), json!({
-        "width":32,"height":32,"fps":30,"frames":3,"complete":true,"error":null
-    }));
+    assert_eq!(
+        receipt(probe(&complete)),
+        json!({
+            "width":32,"height":32,"fps":30,"frames":3,"complete":true,"error":null
+        })
+    );
     let complete_render = receipt(render(dir, "complete.vfl", 3, false));
     assert_eq!(complete_render["frames_out"], 3);
     assert!(complete_render.get("interrupted_sources").is_none());
 
-    assert_eq!(receipt(probe(&failed)), json!({
-        "width":32,"height":32,"fps":30,"frames":3,"complete":false,"error":"window resized"
-    }));
+    assert_eq!(
+        receipt(probe(&failed)),
+        json!({
+            "width":32,"height":32,"fps":30,"frames":3,"complete":false,"error":"window resized"
+        })
+    );
     let result = render(dir, "failed.vfl.token.part", 3, false);
     let hint: Value = serde_json::from_slice(&result.stdout).unwrap();
-    assert!(hint["hint"]["command"].as_str().unwrap().contains("\"interrupted\": true"));
+    assert!(
+        hint["hint"]["command"]
+            .as_str()
+            .unwrap()
+            .contains("\"interrupted\": true")
+    );
     refused(result, "segment_complete_30fps_required");
     let interrupted_render = receipt(render(dir, "failed.vfl.token.part", 3, true));
     assert_eq!(interrupted_render["frames_out"], 3);
-    assert_eq!(interrupted_render["interrupted_sources"], json!(["failed.vfl.token.part"]));
+    assert_eq!(
+        interrupted_render["interrupted_sources"],
+        json!(["failed.vfl.token.part"])
+    );
 }
 
 #[test]
@@ -109,7 +129,11 @@ fn torn_take_uses_only_intact_frames() {
     fs::remove_file(torn.join("chunk-000000.json")).unwrap();
     let sidecar = torn.join("frames.jsonl");
     let rows = fs::read_to_string(&sidecar).unwrap();
-    fs::write(sidecar, rows.lines().take(2).collect::<Vec<_>>().join("\n") + "\n").unwrap();
+    fs::write(
+        sidecar,
+        rows.lines().take(2).collect::<Vec<_>>().join("\n") + "\n",
+    )
+    .unwrap();
 
     assert_eq!(receipt(probe(&torn))["frames"], 2);
     assert_eq!(receipt(render(dir, "torn.vfl", 2, true))["frames_out"], 2);
@@ -123,7 +147,13 @@ fn empty_take_and_wrong_rate_are_refused() {
     let empty = dir.join("empty.vfl");
     take(&empty, 30, 0, false);
     refused(probe(&empty), "The VFL take has no usable frames");
-    refused(render(dir, "empty.vfl", 1, true), "The VFL take has no usable frames");
+    refused(
+        render(dir, "empty.vfl", 1, true),
+        "The VFL take has no usable frames",
+    );
     take(&dir.join("25fps.vfl"), 25, 3, false);
-    refused(render(dir, "25fps.vfl", 3, true), "segment_complete_30fps_required");
+    refused(
+        render(dir, "25fps.vfl", 3, true),
+        "segment_complete_30fps_required",
+    );
 }

@@ -374,7 +374,8 @@ fn require_vfl_completion(complete: bool, interrupted: bool) -> Result<()> {
     if !complete && !interrupted {
         return crate::hint::refuse(
             "segment_complete_30fps_required",
-            "Set \"interrupted\": true on the VFL segment to use an interrupted 30 fps take.".into(),
+            "Set \"interrupted\": true on the VFL segment to use an interrupted 30 fps take."
+                .into(),
         );
     }
     Ok(())
@@ -406,7 +407,9 @@ fn report_interrupted(receipt: &mut serde_json::Value, timeline: &Timeline, inpu
         .segments
         .iter()
         .zip(inputs)
-        .filter_map(|(segment, input)| matches!(input, Input::Vfl(_, true)).then_some(&segment.path))
+        .filter_map(|(segment, input)| {
+            matches!(input, Input::Vfl(_, true)).then_some(&segment.path)
+        })
         .collect();
     if !paths.is_empty() {
         receipt["interrupted_sources"] = serde_json::json!(paths);
