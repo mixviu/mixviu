@@ -24,10 +24,13 @@ $mix = $test_bins.binary("mix")
 $noded = $test_bins.binary("noded")
 $behaviour = $root .. "/share/scenes/network/behaviour.mix"
 -- Task/watch/lifecycle events are internal; Bus commands below stay open.
-for $handler in ["net.changed async", "net.retry async", "net.scan async", "net.write async", "net.pass.release async", "bus.connected"]
+for $handler in ["net.changed async", "net.retry async", "net.scan async", "net.write async", "net.pass.release async"]
   if not contains(read_file($behaviour), "on " .. $handler .. "\n  if len(keys($event.headers)) != 0 then return end\n") then
     raise("NETWORK_BEHAVIOUR_TEST", "missing internal-event guard: " .. $handler)
   end
+end
+if not contains(read_file($behaviour), "on bus.connected\n  if $r.reconnect_refresh($event)") or not contains(read_file($root .. "/share/scenes/lib/runtime.mix"), "fn reconnect_refresh($event)\n  global $state\n  if len(keys($event.headers)) != 0 then return false end") then
+  raise("NETWORK_BEHAVIOUR_TEST", "missing shared internal-event guard: bus.connected")
 end
 -- env(name, default) uses the default when unset or empty (mix builtins env).
 $tmp_base = env("TMPDIR", "/tmp")

@@ -63,6 +63,9 @@ print(json_encode({rc: $rc, value: $result}))
   write_file($tmp .. "/host.mix", 'on shell.scene.describe
   reply(0, json_encode([{path: "flow", enum: ["horizontal"]}, {path: "hidden", type: "bool"}]))
 end
+on shell.panel.state
+  reply({visible:false})
+end
 on shell.toast.show
   $model = json_parse(read_file(env("FIXTURE_DIR") .. "/model"))
   write_file(env("FIXTURE_DIR") .. "/shown.tmp", to_string($model.id))
