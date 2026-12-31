@@ -260,13 +260,21 @@ fn drop_arrivals($p,$to)
   end
   return $p
 end
+-- Ends a refresh half way. My line may be in what it has read, and nothing would name it again.
+fn drop_scan($p)
+  for $line in ($p.scan ?? {}).lines ?? []
+    if $p.pending!=nil and $line.mine and $line.lineId==$p.pending.lineId and same_message($p.pending,$line) then $p=observe($p,$line) end
+  end
+  $p.scan=nil
+  return $p
+end
 fn newest($p,$keep_place=false)
   $p.hold_history=false
   if $p.detached then
     if ($p.running ?? {}).purpose=="tail" and $p.running.document==$p.document then return $p end
     -- Lines still on their way are for the place we leave.
     if ($p.running ?? {}).op=="lines" then $p.running.document=nil end
-    $p.scan=nil
+    $p=drop_scan($p)
     if not $keep_place then $p=merge($p,{detached:false,upper:nil,loaded:false,match:nil}) end
     $p.window=window($p.id,"tail")
   else
@@ -658,7 +666,7 @@ fn refused($p,$q,$code)
   elif $q.op=="lines" and $p.detached and $code=="NOT_FOUND" then
     return meta($p,nil)
   elif $q.purpose=="sync" then
-    $p.scan=nil
+    $p=drop_scan($p)
     $p=missed($p,"page","Couldn’t refresh the chat.")
   elif $q.purpose!="read" then
     -- Scrolling asks for an older page again. News that got lost takes a whole new page.

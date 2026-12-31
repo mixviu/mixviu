@@ -205,12 +205,18 @@ for $running in [true,false]
   last_page(rows(501,600),600)
 end
 
--- That refresh can fail. The last page is still asked for.
+-- That refresh can fail, or New lines can end it. My line was in what had come, and the last page is still asked for.
+returning(true,true)
+$waits=running()
+go({kind:"newer"})
+equal([current().pending,current().scan,current().detached],[nil,nil,true])
+answer_to($waits,ok(page("c",my_rows(101,200),600,true)))
+last_page(rows(501,600),600)
 returning(true,true)
 fail()
-equal(running().purpose,"tail")
+equal([running().purpose,current().pending],["tail",nil])
 answer_ok(page("c",rows(501,600),600,true))
-equal([current().detached,current().pending.lineId,running()],[false,"mine",nil])
+equal([current().detached,running()],[false,nil])
 
 -- An older page that did not come says nothing about newer lines.
 held(400)
