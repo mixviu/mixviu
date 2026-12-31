@@ -567,18 +567,22 @@ impl Session {
     }
 
     fn stop(&self) {
-        {
-            // After this, nothing this player still says can reach the others.
-            let _turn = TAKE_OVER.lock().unwrap();
-            if self.stopped.swap(true, Ordering::AcqRel) {
-                return;
-            }
-        }
+        // After this, nothing this player still says can reach the others, and
+        // nothing but `Close` can reach its helper.
+        let _turn = TAKE_OVER.lock().unwrap();
         let mut state = self.state.lock().unwrap();
+        if self.stopped.swap(true, Ordering::AcqRel) {
+            return;
+        }
         if let Some(tx) = state.cmd_tx.take() {
             let _ = tx.try_send(Command::Close);
             drop(tx);
         }
+    }
+
+    /// Stopped or failed: no later report may change what the script sees.
+    fn is_over(&self, state: &SessionState) -> bool {
+        state.error_emitted || self.stopped.load(Ordering::Acquire)
     }
 
     /// Become the one player that runs, just before `Play` is sent. False if
@@ -1022,6 +1026,9 @@ impl Session {
                                 break;
                             }
                             let mut s = self.state.lock().unwrap();
+                            if self.is_over(&s) {
+                                break;
+                            }
                             s.frame = Some(frame);
                             s.wake_host();
                         }
@@ -1032,7 +1039,7 @@ impl Session {
                             dropped_frames,
                         } => {
                             let mut s = self.state.lock().unwrap();
-                            if s.error_emitted {
+                            if self.is_over(&s) {
                                 break;
                             }
                             s.last_position_ms = position_ms;
@@ -1103,6 +1110,9 @@ impl Session {
                             exact,
                         } => {
                             let mut s = self.state.lock().unwrap();
+                            if self.is_over(&s) {
+                                break;
+                            }
                             s.last_position_ms = position_ms;
                             s.push_event(
                                 &self.control_id,
@@ -1119,6 +1129,9 @@ impl Session {
                             message,
                         } => {
                             let mut s = self.state.lock().unwrap();
+                            if self.is_over(&s) {
+                                break;
+                            }
                             s.last_position_ms = position_ms;
                             let changed = s.sound != Some(status) || s.sound_message != message;
                             s.sound = Some(status);
@@ -1139,7 +1152,7 @@ impl Session {
                             message,
                         } => {
                             let mut s = self.state.lock().unwrap();
-                            if s.error_emitted {
+                            if self.is_over(&s) {
                                 break;
                             }
                             s.last_position_ms = position_ms;
