@@ -1731,13 +1731,21 @@ pub(crate) fn gold_rows(
         state: &'a TableState,
     }
     impl Rows for Model<'_> {
-        fn custom(&self, ui: &mut Ui, row: usize, _: &str) -> bool {
+        fn custom(&self, ui: &mut Ui, row: usize, column: &str) -> bool {
             if let Some(capture) = self.capture {
+                // Gold has no implicit expander. Only a branch marker that
+                // paint_cell actually draws can be a disclosure.
+                let data = &self.rows[row];
+                let markers = (data["branch"] == true)
+                    .then(|| COLUMN_KEYS.iter().position(|key| *key == column))
+                    .flatten()
+                    .and_then(|i| data["markers"][i].as_array());
                 capture.cell(
                     row,
                     ui.max_rect(),
                     ui.clip_rect(),
-                    self.state.is_selected(text(&self.rows[row], "key")),
+                    self.state.is_selected(text(data, "key")),
+                    markers.map(Vec::as_slice).unwrap_or_default(),
                 );
             }
             false

@@ -7,17 +7,46 @@ use serde_json::{Value, json};
 use std::{cell::RefCell, collections::BTreeMap};
 
 const LIMIT: usize = 128;
+const PART_LIMIT: usize = 1024;
+
+#[derive(Clone, Copy, Debug)]
+enum Disclosure {
+    Toggle(Rect),
+    // DataTable paints markers in model order, from the right of each cell.
+    Marker(Rect, usize, usize),
+}
+
+struct TableRow {
+    rect: Rect,
+    selected: bool,
+    disclosure: Option<Disclosure>,
+}
 
 #[derive(Default)]
-pub(crate) struct TableRows(RefCell<BTreeMap<usize, (Rect, bool)>>);
+pub(crate) struct TableRows(RefCell<BTreeMap<usize, TableRow>>);
 
 impl TableRows {
-    pub fn cell(&self, index: usize, rect: Rect, clip: Rect, selected: bool) {
+    pub fn cell(&self, index: usize, rect: Rect, clip: Rect, selected: bool, markers: &[Value]) {
         if rect.intersect(clip).is_positive() {
             let mut rows = self.0.borrow_mut();
-            if rows.len() <= LIMIT {
-                let row = rows.entry(index).or_insert((Rect::NOTHING, selected));
-                row.0 = row.0.union(rect);
+            if rows.len() > LIMIT && !rows.contains_key(&index) {
+                return;
+            }
+            let row = rows.entry(index).or_insert(TableRow {
+                rect: Rect::NOTHING,
+                selected,
+                disclosure: None,
+            });
+            row.rect = row.rect.union(rect);
+            let icons = markers
+                .iter()
+                .filter_map(|v| crate::icons::Icon::from_name(v.as_str()?))
+                .collect::<Vec<_>>();
+            if let Some(n) = icons
+                .iter()
+                .position(|i| matches!(i.name(), "chevron-right" | "chevron-down"))
+            {
+                row.disclosure = Some(Disclosure::Marker(rect, n, icons.len()));
             }
         }
     }
@@ -31,6 +60,7 @@ struct Part {
     icon: Option<Rect>,
     selected: Option<bool>,
     row: bool,
+    disclosure: Option<Disclosure>,
 }
 
 impl Part {
@@ -42,6 +72,7 @@ impl Part {
             icon: None,
             selected: None,
             row: false,
+            disclosure: None,
         }
     }
 }
@@ -50,6 +81,7 @@ impl Part {
 pub(crate) struct Parts {
     items: Vec<Part>,
     rows: usize,
+    gap_size: Option<&'static str>,
     pub zoom: f32,
 }
 
@@ -57,30 +89,39 @@ impl Parts {
     pub fn captions(&mut self, ui: &Ui, geometry: &BTreeMap<String, Rect>) {
         // The toolkit strokes each glyph in a square centred on its hit target.
         let size = toolkit::chrome::Chrome::of(ui.ctx()).metrics.caption_glyph;
-        for (key, &rect) in geometry {
-            if let Some(name) = key.strip_prefix("window.caption.") {
+        let mut buttons = geometry.iter().collect::<Vec<_>>();
+        buttons.sort_by(|a, b| a.1.left().total_cmp(&b.1.left()));
+        for (key, &rect) in buttons {
+            if let Some(name) = key.strip_prefix("window.caption.")
+                && rect.intersect(ui.clip_rect()).is_positive()
+            {
                 let mut part = Part::new(name, rect);
-                part.icon = Some(Rect::from_center_size(
-                    rect.center(),
-                    egui::Vec2::splat(size),
-                ));
+                let icon = Rect::from_center_size(rect.center(), egui::Vec2::splat(size));
+                part.icon = icon.intersect(ui.clip_rect()).is_positive().then_some(icon);
                 self.items.push(part);
             }
         }
     }
 
-    pub fn append(&self, value: &mut Value) {
+    pub fn append(&self, value: &mut Value, remaining: &mut usize) {
         let z = self.zoom;
         let rect = |r: Rect| json!({"x":r.left()*z,"y":r.top()*z,"w":r.width()*z,"h":r.height()*z});
-        if matches!(value["kind"].as_str(), Some("tree-table" | "list")) {
-            value["truncated"] = json!(self.rows > LIMIT);
+        let count = self.items.len().min(PART_LIMIT).min(*remaining);
+        *remaining -= count;
+        let truncated = count < self.items.len() || self.rows > LIMIT;
+        if truncated || matches!(value["kind"].as_str(), Some("tree-table" | "list")) {
+            value["truncated"] = json!(truncated);
         }
-        if self.items.is_empty() {
+        if let Some(name) = self.gap_size {
+            value["gap_size"] = json!(name);
+        }
+        if count == 0 {
             return;
         }
         value["parts"] = Value::Array(
             self.items
                 .iter()
+                .take(count)
                 .map(|p| {
                     let mut v = json!({"part":p.name,"rect":rect(p.rect)});
                     if let Some((r, size)) = p.text {
@@ -123,6 +164,7 @@ impl Paint {
                     self.texts.push((r, s.format.font_id.size, clip));
                 }
             }
+            Shape::Rect(r) if !r.rect.intersect(clip).is_positive() => {}
             Shape::Rect(r) if r.brush.is_some() => self.icons.push(r.rect),
             Shape::Rect(r)
                 if r.rect.width() >= 2.0
@@ -215,6 +257,14 @@ impl Capture {
             }
             "command-bar" | "menubar" => {
                 let menu = widget.kind == "menubar";
+                if !menu && props["vertical"] != true {
+                    let title = props["style"] == "gold" && props["hostable"] != false;
+                    self.parts.gap_size = Some(if title {
+                        "title_control_spacing"
+                    } else {
+                        "item_spacing_x"
+                    });
+                }
                 let prefix = if menu { "menu" } else { "command" };
                 let mut previous: Option<Rect> = None;
                 let mut divider = false;
@@ -266,14 +316,16 @@ impl Capture {
                     .map(Vec::as_slice)
                     .unwrap_or_default();
                 if let Some(cells) = widgets.table_rows.take() {
-                    for (index, (r, selected)) in cells.0.into_inner() {
+                    for (index, cell) in cells.0.into_inner() {
                         let row = &rows[index];
-                        self.row(
+                        if self.row(
                             row["key"].as_str().unwrap_or("row"),
-                            r,
+                            cell.rect,
                             ui.clip_rect(),
-                            Some(selected),
-                        );
+                            Some(cell.selected),
+                        ) {
+                            self.parts.items.last_mut().unwrap().disclosure = cell.disclosure;
+                        }
                     }
                     return;
                 }
@@ -303,8 +355,11 @@ impl Capture {
                             } else {
                                 index.to_string()
                             };
-                            if let Some(&r) = geometry.get(&format!("{id}.expand.{suffix}")) {
-                                self.add("disclosure", r, None);
+                            if let Some(&r) = geometry.get(&format!("{id}.expand.{suffix}"))
+                                && r.intersect(clip).is_positive()
+                            {
+                                self.parts.items.last_mut().unwrap().disclosure =
+                                    Some(Disclosure::Toggle(r));
                             }
                         }
                         if self.parts.rows > LIMIT {
@@ -322,6 +377,10 @@ impl Capture {
             self.kind = family.into();
         }
         let kind = self.kind.as_str();
+        let clip = ui.clip_rect().intersect(rect);
+        if !clip.is_positive() {
+            return Parts::default();
+        }
         if self.parts.items.is_empty()
             && self.menu.is_empty()
             && !matches!(
@@ -335,7 +394,7 @@ impl Capture {
         ui.ctx().graphics(|g| {
             if let Some(list) = g.get(ui.layer_id()) {
                 for shape in list.all_entries().skip(self.start) {
-                    paint.read(&shape.shape, shape.clip_rect);
+                    paint.read(&shape.shape, shape.clip_rect.intersect(ui.clip_rect()));
                 }
             }
         });
@@ -355,11 +414,13 @@ impl Capture {
                 .filter(|p| p.row)
                 .map(|p| p.rect.top())
                 .fold(f32::INFINITY, f32::min);
+            let mut headers = Vec::new();
             for &(r, _, clip) in &paint.texts {
                 if clip.top() < top && clip.contains(r.center()) && clip.height() < rect.height() {
-                    self.parts.items.push(Part::new("header", clip));
+                    headers.push(Part::new("header", clip));
                 }
             }
+            self.parts.items.splice(..0, headers);
         }
         let items = &mut self.parts.items;
         if kind == "menubar" && items.is_empty() {
@@ -400,11 +461,38 @@ impl Capture {
         }
         let mut expanded = Vec::new();
         let action_header = kind == "section" && items.iter().any(|p| p.name == "menu");
+        if action_header {
+            self.parts.gap_size = Some("item_spacing_x");
+        }
         for mut p in std::mem::take(items) {
+            if !p.rect.intersect(clip).is_positive() {
+                continue;
+            }
             if p.row {
                 let row = p.rect;
+                let disclosure = match p.disclosure {
+                    Some(Disclosure::Toggle(r)) => Some(r),
+                    Some(Disclosure::Marker(cell, index, count)) => {
+                        let markers = paint.icons.iter().filter(|r| cell.contains(r.center()));
+                        // Never reassign a clipped or unloaded marker's role.
+                        (markers.clone().count() == count)
+                            .then(|| markers.copied().nth(index))
+                            .flatten()
+                    }
+                    None => None,
+                };
                 expanded.push(p);
+                if let Some(r) = disclosure.filter(|r| r.intersect(clip).is_positive()) {
+                    let mut toggle = Part::new("disclosure", r);
+                    if self.gold {
+                        toggle.icon = Some(r);
+                    }
+                    expanded.push(toggle);
+                }
                 for &r in paint.icons.iter().filter(|r| row.contains(r.center())) {
+                    if disclosure == Some(r) {
+                        continue;
+                    }
                     let mut icon = Part::new("icon", r);
                     icon.icon = Some(r);
                     expanded.push(icon);
@@ -445,6 +533,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn late_cells_still_extend_stored_rows() {
+        let cells = TableRows::default();
+        let first = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(60., 24.));
+        for i in 0..LIMIT + 2 {
+            cells.cell(i, first, Rect::EVERYTHING, false, &[]);
+        }
+        let last = first.translate(egui::vec2(60., 0.));
+        cells.cell(0, last, Rect::EVERYTHING, false, &[]);
+        let rows = cells.0.into_inner();
+        assert_eq!(rows.len(), LIMIT + 1);
+        assert_eq!(rows[&0].rect, first.union(last));
+    }
+
+    #[test]
+    fn widget_and_reply_limits_mark_only_omitted_parts() {
+        let parts = Parts {
+            items: vec![Part::new("tab", Rect::ZERO); PART_LIMIT + 1],
+            ..Default::default()
+        };
+        let mut remaining = PART_LIMIT + 3;
+        for count in [PART_LIMIT, 3, 0] {
+            let mut value = json!({"kind":"tabs"});
+            parts.append(&mut value, &mut remaining);
+            assert_eq!(value["parts"].as_array().map_or(0, Vec::len), count);
+            assert_eq!(value["truncated"], true);
+        }
+    }
+
+    #[test]
     fn captions_follow_the_painted_order_and_zoom() {
         let ctx = egui::Context::default();
         toolkit::install(&ctx, &toolkit::Theme::embedded());
@@ -458,15 +575,27 @@ mod tests {
                 };
                 parts.captions(ui, &geometry);
                 let mut value = json!({"kind":"band"});
-                parts.append(&mut value);
+                let mut remaining = PART_LIMIT;
+                parts.append(&mut value, &mut remaining);
                 let items = value["parts"].as_array().unwrap();
                 assert_eq!(items.len(), 3);
-                let close = items.iter().find(|p| p["part"] == "close").unwrap();
-                let x = if left { 30. } else { 150. };
-                assert_eq!(close["rect"]["x"], x);
-                let icon = &close["icon_rect"];
-                let centre = icon["x"].as_f64().unwrap() + icon["w"].as_f64().unwrap() / 2.;
-                assert!((centre - x - 30.).abs() < 0.001);
+                let order = if left {
+                    ["close", "minimize", "maximize"]
+                } else {
+                    ["minimize", "maximize", "close"]
+                };
+                let size = toolkit::chrome::Chrome::of(ui.ctx()).metrics.caption_glyph * 1.5;
+                for (i, name) in order.iter().enumerate() {
+                    let x = 30. + i as f32 * 60.;
+                    let item = &items[i];
+                    assert_eq!(item["part"], *name);
+                    assert_eq!(item["rect"], json!({"x":x,"y":7.5,"w":60.0,"h":54.0}));
+                    let icon = &item["icon_rect"];
+                    assert_eq!(icon["w"], size);
+                    assert_eq!(icon["h"], size);
+                    assert_eq!(icon["x"], x + 30. - size / 2.);
+                    assert_eq!(icon["y"], 34.5 - size / 2.);
+                }
             }
         })
         .drop_without_applying_deltas();

@@ -2263,7 +2263,7 @@ impl SceneView {
                     clip: ui.clip_rect(),
                     enabled,
                     focused: false,
-                    parts: capture.map(|c| c.finish(ui, rect, &node.family)),
+                    parts: capture.map(|c| Box::new(c.finish(ui, rect, &node.family))),
                 };
                 self.widget_rects.push(row);
             }
