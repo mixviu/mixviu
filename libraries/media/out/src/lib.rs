@@ -16,9 +16,8 @@ const PROBE_TIMEOUT: Duration = Duration::from_millis(100);
 
 /// Checks whether the configured PipeWire Unix socket accepts a connection.
 pub fn reachable() -> bool {
-    let remote = PathBuf::from(
-        std::env::var_os("PIPEWIRE_REMOTE").unwrap_or_else(|| "pipewire-0".into()),
-    );
+    let remote =
+        PathBuf::from(std::env::var_os("PIPEWIRE_REMOTE").unwrap_or_else(|| "pipewire-0".into()));
     let runtime =
         std::env::var_os("PIPEWIRE_RUNTIME_DIR").or_else(|| std::env::var_os("XDG_RUNTIME_DIR"));
     let path = if remote.is_absolute() {
@@ -515,7 +514,7 @@ mod tests {
 
     #[test]
     fn close_bounds_cleanup_after_acknowledgement() {
-        let (release, wait) = mpsc::channel();
+        let (release, wait) = mpsc::channel::<()>();
         let (mut output, thread) = fake_output(move |commands| {
             let (command, reply) = commands.recv().unwrap();
             assert!(matches!(command, Command::Close));
