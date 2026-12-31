@@ -458,3 +458,635 @@ fn dopus_provider_png_gif_and_thin_launcher() {
 #[path = "../../../tests/lib/binaries.rs"]
 #[allow(dead_code)] // This target uses the shared profile lookup.
 mod test_binaries;
+
+#[cfg(feature = "test-support")]
+mod provider_video {
+    use mix::{BusHandler, MixResult, evaluator::BusFuture, value::Value as MixValue};
+    use serde_json::{Value, json};
+    use std::{
+        path::{Path, PathBuf},
+        rc::Rc,
+        sync::{Arc, Mutex},
+        time::{Duration, Instant},
+    };
+    use viu::{app_host::ProviderWindow, bundle::Bundle};
+
+    const STUB_BIN: &str = env!("CARGO_BIN_EXE_viu-video-stub");
+
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn lock() -> std::sync::MutexGuard<'static, ()> {
+        TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn viewer_bundle_dir() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/dopus/viewer")
+    }
+
+    fn pid_alive(pid: u32) -> bool {
+        // SAFETY: kill(pid, 0) checks existence without delivering a signal.
+        unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+    }
+
+    fn wait_pid_gone(pid: u32, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            if !pid_alive(pid) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        !pid_alive(pid)
+    }
+
+    fn write_stub_clip(dir: &Path, name: &str, body: Value) -> PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, body.to_string()).unwrap();
+        path
+    }
+
+    fn write_png(dir: &Path, name: &str) -> PathBuf {
+        let path = dir.join(name);
+        image::RgbaImage::from_pixel(16, 16, image::Rgba([20, 140, 220, 255]))
+            .save(&path)
+            .unwrap();
+        path
+    }
+
+    fn draw_provider(ctx: &egui::Context, id: egui::ViewportId, win: &mut ProviderWindow) {
+        let mut raw = egui::RawInput {
+            viewport_id: id,
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1040.0, 720.0),
+            )),
+            ..Default::default()
+        };
+        raw.viewports.insert(id, Default::default());
+        win.raw_input(ctx, &mut raw);
+        ctx.run_ui(raw, |ui| win.show(ui))
+            .drop_without_applying_deltas();
+    }
+
+    fn wait_until(
+        ctx: &egui::Context,
+        id: egui::ViewportId,
+        win: &mut ProviderWindow,
+        timeout: Duration,
+        label: &str,
+        mut pred: impl FnMut(&mut ProviderWindow) -> bool,
+    ) {
+        let deadline = Instant::now() + timeout;
+        loop {
+            draw_provider(ctx, id, win);
+            if pred(win) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {label}; state={}",
+                win.state()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn call_and_wait(
+        ctx: &egui::Context,
+        id: egui::ViewportId,
+        win: &mut ProviderWindow,
+        command: &str,
+        args: Value,
+    ) -> (u8, Value) {
+        let mut rx = win.call_viewer(command, args);
+        wait_until(ctx, id, win, Duration::from_secs(3), command, |_| {
+            !rx.is_empty()
+        });
+        rx.try_recv().unwrap()
+    }
+
+    type PublishedEvents = Arc<Mutex<Vec<(String, Value)>>>;
+
+    struct RecordingBus {
+        published: PublishedEvents,
+    }
+
+    impl BusHandler for RecordingBus {
+        fn send<'a>(
+            &'a self,
+            target: &'a str,
+            command: &'a str,
+            args: &'a MixValue,
+        ) -> BusFuture<'a, MixResult<(i32, MixValue)>> {
+            let published = self.published.clone();
+            let target = target.to_owned();
+            let command = command.to_owned();
+            let args = args.clone();
+            Box::pin(async move {
+                if target == "noded"
+                    && command == "topic.publish"
+                    && let MixValue::Map(ref map) = args
+                {
+                    let topic = match map.get("name") {
+                        Some(MixValue::String(s)) => s.clone(),
+                        _ => String::new(),
+                    };
+                    let body = match map.get("body") {
+                        Some(MixValue::String(s)) => {
+                            let payload = s.split_once("\n---\n").map_or(s.as_str(), |(_, b)| b);
+                            serde_json::from_str(payload.trim()).unwrap_or(json!(payload))
+                        }
+                        _ => Value::Null,
+                    };
+                    published.lock().unwrap().push((topic, body));
+                }
+                Ok((0, MixValue::String("{}".into())))
+            })
+        }
+        fn emit<'a>(
+            &'a self,
+            _target: &'a str,
+            _command: &'a str,
+            _args: &'a MixValue,
+        ) -> BusFuture<'a, MixResult<()>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn port_exists<'a>(&'a self, _target: &'a str) -> BusFuture<'a, MixResult<bool>> {
+            Box::pin(async { Ok(true) })
+        }
+        fn next_incoming<'a>(&'a self) -> BusFuture<'a, Option<mix::evaluator::IncomingEvent>> {
+            Box::pin(async { None })
+        }
+    }
+
+    fn open_real_viewer(
+        request: Value,
+        host_meta: Option<Value>,
+        published: Option<PublishedEvents>,
+    ) -> (egui::Context, egui::ViewportId, ProviderWindow) {
+        let mut args = vec![request.to_string()];
+        if let Some(meta) = host_meta {
+            args.push(meta.to_string());
+        }
+        let bundle = Bundle::load(&viewer_bundle_dir(), &args).unwrap();
+        let ctx = egui::Context::default();
+        viu::appearance::install(&ctx);
+        let id = egui::ViewportId::from_hash_of(("viewer-native-video", request.to_string()));
+        let win = if let Some(published) = published {
+            let p1 = published.clone();
+            let factory: viu::runtime::BackendFactory =
+                Box::new(move || Rc::new(RecordingBus { published: p1 }));
+            let maker: viu::runtime::BackendMaker = Arc::new(move || {
+                let p2 = published.clone();
+                Box::new(move || Rc::new(RecordingBus { published: p2 }))
+            });
+            ProviderWindow::new_with_bus(bundle, &ctx, id, Some((factory, maker)))
+        } else {
+            ProviderWindow::new(bundle, &ctx, id)
+        };
+        win.set_video_helper(PathBuf::from(STUB_BIN), Vec::new());
+        win.set_video_ready_timeout(Duration::from_secs(2));
+        (ctx, id, win)
+    }
+
+    #[test]
+    fn viewer_direct_video_plays_media_moves_and_actions_match_kind() {
+        let _guard = lock();
+        assert_eq!(viu::input::key_name(egui::Key::Comma), "Comma");
+        assert_eq!(viu::input::key_name(egui::Key::Period), "Period");
+        assert_eq!(viu::input::key_name(egui::Key::Num0), "0");
+        assert_eq!(viu::input::key_name(egui::Key::Space), "Space");
+        assert_eq!(viu::input::key_name(egui::Key::PageUp), "PageUp");
+        assert_eq!(viu::input::key_name(egui::Key::PageDown), "PageDown");
+
+        let dir = tempfile::tempdir().unwrap();
+        let clip = write_stub_clip(
+            dir.path(),
+            "clip.webm",
+            json!({
+                "mode": "normal",
+                "width": 64,
+                "height": 48,
+                "duration_ms": 5000,
+                "sound_status": "unavailable",
+                "sound_message": "No sound: PipeWire is not running",
+                "frames": [{"pts_ns": 0, "y": 100, "u": 128, "v": 128}],
+            }),
+        );
+
+        let (ctx, id, mut win) = open_real_viewer(json!({"path": clip}), None, None);
+        wait_until(
+            &ctx,
+            id,
+            &mut win,
+            Duration::from_secs(4),
+            "direct video playing",
+            |w| {
+                let s = w.state();
+                s["ready"] == true
+                    && s["kind"] == "video"
+                    && s["media"]["phase"] == "playing"
+                    && w.model()["viewer_state"]["media"]["phase"] == "playing"
+            },
+        );
+
+        // Real window with title bar: Play/Pause takes the place of Fit and 1:1.
+        let toolbar = win.model()["values"]["gold-toolbar"].as_array().unwrap();
+        let bar_ids: Vec<_> = toolbar.iter().filter_map(|a| a["id"].as_str()).collect();
+        assert_eq!(bar_ids, vec!["prev", "next", "toggle", "fullscreen"]);
+        assert_eq!(toolbar[2]["icon"], "pause");
+
+        // Quiet no-sound note in status line while video keeps playing.
+        let status = win.model()["status_detail"].as_str().unwrap_or("");
+        assert!(
+            status.contains("No sound: PipeWire is not running"),
+            "status_detail={status}"
+        );
+
+        // viewer.actions lists only video actions.
+        let (rc, actions) = call_and_wait(&ctx, id, &mut win, "viewer.actions", json!({}));
+        assert_eq!(rc, 0);
+        let ids: Vec<_> = actions["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|a| a["id"].as_str())
+            .collect();
+        assert!(ids.contains(&"play") && ids.contains(&"seek") && ids.contains(&"mute"));
+        assert!(!ids.contains(&"fit") && !ids.contains(&"actual") && !ids.contains(&"zoom"));
+
+        // state.media.position_ms advances while playing (live shm read, no polling).
+        let pos0 = win.state()["media"]["position_ms"].as_u64().unwrap();
+        wait_until(
+            &ctx,
+            id,
+            &mut win,
+            Duration::from_secs(3),
+            "state.media.position_ms advances",
+            |w| w.state()["media"]["position_ms"].as_u64().unwrap_or(0) > pos0,
+        );
+
+        // Invalid seek options are refused with the allowed options.
+        let (rc, err) = call_and_wait(
+            &ctx,
+            id,
+            &mut win,
+            "viewer.execute",
+            json!({"id": "seek", "params": {"ms": 100, "by_ms": 100}}),
+        );
+        assert_eq!(rc, 10, "{err}");
+        assert!(err["message"].as_str().unwrap().contains("by_ms"));
+
+        let pid = win.video_helper_pid("film").expect("helper pid");
+        drop(win);
+        assert!(wait_pid_gone(pid, Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn viewer_next_opens_video_paused_and_next_to_png_ends_helper() {
+        let _guard = lock();
+        let dir = tempfile::tempdir().unwrap();
+        let first_png = write_png(dir.path(), "01-first.png");
+        let _clip = write_stub_clip(
+            dir.path(),
+            "02-clip.webm",
+            json!({
+                "mode": "normal",
+                "width": 64,
+                "height": 48,
+                "duration_ms": 4000,
+                "frames": [{"pts_ns": 0, "y": 120, "u": 128, "v": 128}],
+            }),
+        );
+        let _last_png = write_png(dir.path(), "03-last.png");
+
+        let (ctx, id, mut win) = open_real_viewer(json!({"path": first_png}), None, None);
+        wait_until(
+            &ctx,
+            id,
+            &mut win,
+            Duration::from_secs(4),
+            "initial PNG ready",
+            |w| {
+                let s = w.state();
+                s["ready"] == true && s["busy"] == false && !s["image"].is_null()
+            },
+        );
+        assert!(win.state()["media"].is_null());
+        let (rc, actions) = call_and_wait(&ctx, id, &mut win, "viewer.actions", json!({}));
+        assert_eq!(rc, 0);
+        let ids: Vec<_> = actions["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|a| a["id"].as_str())
+            .collect();
+        assert!(ids.contains(&"fit") && !ids.contains(&"play"));
+
+        // Navigate via "next" into the WebM video: must open paused (phase == ready).
+        let (rc, _) = call_and_wait(
+            &ctx,
+            id,
+            &mut win,
+            "viewer.execute",
+            json!({"id": "next", "params": {}}),
+        );
+        assert_eq!(rc, 0);
+        wait_until(
+            &ctx,
+            id,
+            &mut win,
+            Duration::from_secs(4),
+            "video reached by next is ready",
+            |w| {
+                let s = w.state();
+                s["kind"] == "video" && s["media"]["phase"] == "ready"
+            },
+        );
+        let pid = win.video_helper_pid("film").expect("video helper pid");
+        assert!(pid_alive(pid));
+        for _ in 0..5 {
+            draw_provider(&ctx, id, &mut win);
+        }
+        assert_eq!(
+            win.state()["media"]["phase"],
+            "ready",
+            "video reached by next must stay paused"
+        );
+        assert_eq!(win.model()["values"]["gold-toolbar"][2]["icon"], "play");
+
+        // Navigate via "next" to a PNG: helper process must exit cleanly.
+        let (rc, _) = call_and_wait(
+            &ctx,
+            id,
+            &mut win,
+            "viewer.execute",
+            json!({"id": "next", "params": {}}),
+        );
+        assert_eq!(rc, 0);
+        wait_until(
+            &ctx,
+            id,
+            &mut win,
+            Duration::from_secs(4),
+            "next PNG ready",
+            |w| {
+                let s = w.state();
+                s["kind"] == "image" && s["busy"] == false && !s["image"].is_null()
+            },
+        );
+        assert!(win.state()["media"].is_null());
+        assert!(
+            wait_pid_gone(pid, Duration::from_secs(2)),
+            "helper process must exit when switching from video to PNG"
+        );
+        assert!(win.video_helper_pid("film").is_none());
+    }
+
+    #[test]
+    fn viewer_ended_then_play_starts_from_zero() {
+        let _guard = lock();
+        let dir = tempfile::tempdir().unwrap();
+        let log_path = dir.path().join("cmds.jsonl");
+        let clip = write_stub_clip(
+            dir.path(),
+            "short.webm",
+            json!({
+                "mode": "normal",
+                "width": 64,
+                "height": 48,
+                "duration_ms": 1500,
+                "end_on_play": true,
+                "command_log": log_path,
+                "frames": [{"pts_ns": 0, "y": 100, "u": 128, "v": 128}],
+            }),
+        );
+
+        let published = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
+        let (ctx, id, mut win) = open_real_viewer(
+            json!({"path": clip}),
+            Some(json!({"viewport": "view-2", "topic_prefix": "files.view"})),
+            Some(published.clone()),
+        );
+        wait_until(
+            &ctx,
+            id,
+            &mut win,
+            Duration::from_secs(4),
+            "video reaches ended",
+            |w| {
+                let s = w.state();
+                s["kind"] == "video"
+                    && s["media"]["phase"] == "ended"
+                    && w.model()["viewer_state"]["media"]["phase"] == "ended"
+            },
+        );
+        assert_eq!(win.state()["media"]["position_ms"], 1500);
+        assert_eq!(win.model()["values"]["gold-toolbar"][2]["icon"], "play");
+        assert_eq!(
+            published
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(t, _)| t == "files.view.ended")
+                .count(),
+            1,
+            "ended edge published once"
+        );
+
+        let (rc, _) = call_and_wait(
+            &ctx,
+            id,
+            &mut win,
+            "viewer.execute",
+            json!({"id": "play", "params": {}}),
+        );
+        assert_eq!(rc, 0);
+        wait_until(
+            &ctx,
+            id,
+            &mut win,
+            Duration::from_secs(4),
+            "play after ended restarts from 0",
+            |w| {
+                let s = w.state();
+                s["media"]["phase"] == "playing"
+                    && s["media"]["position_ms"].as_u64().unwrap_or(9999) < 1500
+            },
+        );
+        let cmds = std::fs::read_to_string(&log_path).unwrap_or_default();
+        assert!(
+            cmds.contains("\"cmd\":\"seek\"") && cmds.contains("\"ms\":0"),
+            "expected seek to 0 before restarting play; cmds={cmds}"
+        );
+    }
+
+    #[test]
+    fn viewer_video_error_reaches_status_line_and_state() {
+        let _guard = lock();
+        let dir = tempfile::tempdir().unwrap();
+        let clip = write_stub_clip(
+            dir.path(),
+            "bad.webm",
+            json!({
+                "mode": "refuse",
+                "error_message": "WebM sound must use Opus",
+                "error_hint": "ffmpeg -i /p/bad.webm -c:v libaom-av1 -c:a libopus /p/bad.webm.av1.webm && viewer /p/bad.webm.av1.webm",
+            }),
+        );
+
+        let published = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
+        let (ctx, id, mut win) = open_real_viewer(
+            json!({"path": clip}),
+            Some(json!({"viewport": "view-3", "topic_prefix": "files.view"})),
+            Some(published.clone()),
+        );
+        wait_until(
+            &ctx,
+            id,
+            &mut win,
+            Duration::from_secs(4),
+            "video error reaches status line and state",
+            |w| {
+                let s = w.state();
+                s["kind"] == "video"
+                    && s["media"]["phase"] == "error"
+                    && w.model()["status_detail"]
+                        .as_str()
+                        .unwrap_or("")
+                        .contains("WebM sound must use Opus")
+            },
+        );
+        assert_eq!(
+            published
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(t, _)| t == "files.view.error")
+                .count(),
+            1,
+            "error edge published once"
+        );
+        let status = win.model()["status_detail"].as_str().unwrap();
+        assert!(status.contains("WebM sound must use Opus"), "{status}");
+        assert!(status.contains("ffmpeg -i /p/bad.webm"), "{status}");
+        let state = win.state();
+        assert!(
+            state["message"]
+                .as_str()
+                .unwrap()
+                .contains("WebM sound must use Opus")
+        );
+        assert!(
+            state["hint"]["command"]
+                .as_str()
+                .unwrap()
+                .contains("ffmpeg -i /p/bad.webm")
+        );
+        assert_eq!(
+            state["media"]["error"]["message"],
+            "WebM sound must use Opus"
+        );
+    }
+
+    #[test]
+    fn viewer_files_view_options_and_bus_edges_once_each() {
+        let _guard = lock();
+        let dir = tempfile::tempdir().unwrap();
+        let clip = write_stub_clip(
+            dir.path(),
+            "bus.webm",
+            json!({
+                "mode": "normal",
+                "width": 64,
+                "height": 48,
+                "duration_ms": 5000,
+                "frames": [{"pts_ns": 0, "y": 100, "u": 128, "v": 128}],
+            }),
+        );
+
+        let published = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
+        let (ctx, id, mut win) = open_real_viewer(
+            json!({"path": clip, "autoplay": false, "at_ms": 750}),
+            Some(json!({"viewport": "view-1", "topic_prefix": "files.view"})),
+            Some(published.clone()),
+        );
+        wait_until(
+            &ctx,
+            id,
+            &mut win,
+            Duration::from_secs(4),
+            "at_ms seeked while paused",
+            |w| {
+                let s = w.state();
+                s["kind"] == "video"
+                    && s["media"]["position_ms"] == 750
+                    && s["media"]["phase"] == "paused"
+            },
+        );
+
+        let (rc, _) = call_and_wait(
+            &ctx,
+            id,
+            &mut win,
+            "viewer.execute",
+            json!({"id": "play", "params": {}}),
+        );
+        assert_eq!(rc, 0);
+        wait_until(
+            &ctx,
+            id,
+            &mut win,
+            Duration::from_secs(4),
+            "playing edge published",
+            |_| {
+                published
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(t, _)| t == "files.view.playing")
+            },
+        );
+
+        let (rc, _) = call_and_wait(
+            &ctx,
+            id,
+            &mut win,
+            "viewer.execute",
+            json!({"id": "pause", "params": {}}),
+        );
+        assert_eq!(rc, 0);
+        wait_until(
+            &ctx,
+            id,
+            &mut win,
+            Duration::from_secs(4),
+            "paused edge published after playing",
+            |_| {
+                published
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|(t, _)| t == "files.view.paused")
+                    .count()
+                    >= 2
+            },
+        );
+
+        let events = published.lock().unwrap().clone();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|(t, _)| t == "files.view.playing")
+                .count(),
+            1,
+            "playing must be published once per change: {events:?}"
+        );
+        let (_, playing_body) = events
+            .iter()
+            .find(|(t, _)| t == "files.view.playing")
+            .unwrap();
+        assert_eq!(playing_body["viewport"], "view-1");
+        assert_eq!(playing_body["event"], "playing");
+    }
+}

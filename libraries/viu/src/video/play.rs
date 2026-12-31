@@ -2627,6 +2627,7 @@ pub mod test_stub {
 
         let mut stdin = io::stdin().lock();
         let mut playing = false;
+        let mut end_on_play = script.end_on_play;
         loop {
             match read_command(&mut stdin) {
                 Ok(Some(Ok(command))) => {
@@ -2662,7 +2663,8 @@ pub mod test_stub {
                                 );
                                 frame_index += 1;
                             }
-                            if script.end_on_play {
+                            if end_on_play {
+                                end_on_play = false;
                                 playing = false;
                                 let end_ms = script.duration_ms.unwrap_or(position_ms);
                                 position_ms = end_ms;

@@ -256,7 +256,11 @@ fn a_window_frame_does_not_end_the_player_in_its_content() {
     pump_until(&ctx, &mut view, Duration::from_secs(3), |ev| {
         ev.iter().any(|e| e.body["action"] == "playing")
     });
-    assert_eq!(videos.helper_pid("film"), pid, "one player for the whole time");
+    assert_eq!(
+        videos.helper_pid("film"),
+        pid,
+        "one player for the whole time"
+    );
     videos.shutdown();
 }
 

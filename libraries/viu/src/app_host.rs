@@ -2697,6 +2697,25 @@ fn create_with_theme(
     file_theme: Option<toolkit::Theme>,
     terminal_wake: Option<crate::runtime::Wake>,
 ) -> Host {
+    create_with_bus(
+        bundle,
+        wake,
+        #[cfg(feature = "test-support")]
+        test_cpu_probe,
+        file_theme,
+        terminal_wake,
+        None,
+    )
+}
+
+fn create_with_bus(
+    bundle: Bundle,
+    wake: crate::runtime::Wake,
+    #[cfg(feature = "test-support")] test_cpu_probe: bool,
+    file_theme: Option<toolkit::Theme>,
+    terminal_wake: Option<crate::runtime::Wake>,
+    shared_bus: Option<(crate::runtime::BackendFactory, crate::runtime::BackendMaker)>,
+) -> Host {
     let headless = bundle.manifest.surface == "headless" && bundle.startup.is_some();
     let service = bundle.manifest.service.clone();
     let saved = bundle.manifest.saved_version.map(|v| {
@@ -2940,7 +2959,9 @@ fn create_with_theme(
     let window_handle = services.window_handle.clone();
     let mut jobs = crate::jobs::Jobs::new(bundle.manifest.job_limit, wake.clone());
     let local_ui = crate::local_ui::LocalUi::new(wake.clone());
-    jobs.set_native_backend(bus.backend_maker());
+    let (bus_factory, bus_maker) =
+        shared_bus.unwrap_or_else(|| (bus.backend(), bus.backend_maker()));
+    jobs.set_native_backend(bus_maker);
     let mut job_services = services.clone();
     // Stream events belong to the root evaluator, not short-lived job evaluators.
     job_services.http_streams = None;
@@ -2948,7 +2969,7 @@ fn create_with_theme(
     let mut runtime = Runtime::with_services(
         32,
         wake.clone(),
-        Some(jobs.backend(Some(local_ui.backend(bus.backend())))),
+        Some(jobs.backend(Some(local_ui.backend(bus_factory)))),
         services,
     );
     runtime.load(bundle.program).expect("load behaviour");
@@ -3116,7 +3137,7 @@ fn create_with_theme(
 /// One ordinary Mix bundle embedded in an on-demand provider viewport. Uses
 /// the same admission, jobs, raster, input and capture path as a standalone app;
 /// the provider owns transport and window lifetime, with no second Bus citizen.
-pub(crate) struct ProviderWindow {
+pub struct ProviderWindow {
     host: Host,
     requests: std::collections::VecDeque<Request>,
     pub closed: bool,
@@ -3130,16 +3151,30 @@ pub(crate) struct ProviderWindow {
 /// How long a provider window holds early requests for a slow first frame.
 const PROVIDER_READY_HOLD: Duration = Duration::from_secs(10);
 impl ProviderWindow {
-    pub fn new(mut bundle: Bundle, ctx: &egui::Context, id: egui::ViewportId) -> Self {
+    pub fn new(bundle: Bundle, ctx: &egui::Context, id: egui::ViewportId) -> Self {
+        Self::new_with_bus(bundle, ctx, id, None)
+    }
+
+    pub fn new_with_bus(
+        mut bundle: Bundle,
+        ctx: &egui::Context,
+        id: egui::ViewportId,
+        shared_bus: Option<(crate::runtime::BackendFactory, crate::runtime::BackendMaker)>,
+    ) -> Self {
         bundle.manifest.bus = false;
         bundle.manifest.follow_settings = false;
         let context = ctx.clone();
-        let mut host = create(
+        let mut host = create_with_bus(
             bundle,
             Arc::new(move || {
                 context.request_repaint_of(id);
                 context.request_repaint_of(egui::ViewportId::ROOT);
             }),
+            #[cfg(feature = "test-support")]
+            false,
+            None,
+            None,
+            shared_bus,
         );
         host.session = None;
         Self {
@@ -3158,6 +3193,9 @@ impl ProviderWindow {
             for (key, value) in fields {
                 state[key] = value.clone();
             }
+        }
+        if state["kind"] == "video" {
+            state["media"] = self.host.videos.state_of("film");
         }
         state
     }
@@ -3191,6 +3229,67 @@ impl ProviderWindow {
         if snapshot["state"]["values"].is_object() {
             self.pending_session = Some(snapshot.clone());
         }
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn set_video_helper(&self, program: std::path::PathBuf, prefix_args: Vec<String>) {
+        self.host.videos.set_helper(program, prefix_args);
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn set_video_ready_timeout(&self, timeout: Duration) {
+        self.host.videos.set_ready_timeout(timeout);
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn video_helper_pid(&self, id: &str) -> Option<u32> {
+        self.host.videos.helper_pid(id)
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn is_ready(&self) -> bool {
+        self.host.ready
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn model(&self) -> &Value {
+        &self.host.model
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn inject_key(&mut self, key: egui::Key, modifiers: egui::Modifiers) {
+        self.host.input.now.push(egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        });
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn call_viewer(
+        &mut self,
+        command: &str,
+        args: Value,
+    ) -> tokio::sync::oneshot::Receiver<(u8, Value)> {
+        let (reply, rx) = tokio::sync::oneshot::channel();
+        let body = args.to_string();
+        self.request(Request {
+            dispatch: Arc::new(crate::native_bus::Dispatch::default()),
+            from: "test".into(),
+            command: command.into(),
+            args,
+            body,
+            headers: BTreeMap::new(),
+            caller: None,
+            generation: 0,
+            reply,
+            close_after_reply: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            delivery: Arc::new(std::sync::atomic::AtomicU8::new(0)),
+            deferred: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        });
+        rx
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui) {
