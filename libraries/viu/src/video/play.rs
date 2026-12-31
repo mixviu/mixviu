@@ -2018,6 +2018,11 @@ impl Videos {
                     .into(),
             );
         }
+        if s.phase == Phase::Seeking {
+            return Err(
+                "a seek is under way; step once viu_video(\"state\", id) says paused".into(),
+            );
+        }
         if !s.send_command(Command::Step { frames }) {
             return Err("video helper is no longer running".into());
         }
