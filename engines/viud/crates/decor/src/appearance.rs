@@ -375,7 +375,7 @@ mod tests {
         }
     }
 
-    fn test_snapshot(extra: &[(&str, serde_json::Value)]) -> Snapshot {
+    fn test_snapshot(edit: impl FnOnce(&mut settings::registry::Values)) -> Snapshot {
         let mut values = settings::registry::Values::from([
             ("appearance.scheme".into(), "forest".into()),
             ("appearance.mode".into(), "light".into()),
@@ -387,9 +387,7 @@ mod tests {
             settings::resolve::values::resolve(&values, settings::EMBEDDED_DEFAULT_SOURCE)
                 .unwrap();
         let desktop = settings::migrate::reverse(&values).desktop;
-        for (k, v) in extra {
-            values.insert((*k).to_owned(), v.clone());
-        }
+        edit(&mut values);
         Snapshot {
             schema: settings::SCHEMA,
             interpretation_revision: settings::interpretation_revision(),
@@ -452,7 +450,9 @@ mod tests {
 
     #[test]
     fn unknown_tune_is_skipped_alone_and_known_settings_apply() {
-        let mut snapshot = test_snapshot(&[("tune.style.no_such_size_decor", 32.into())]);
+        let mut snapshot = test_snapshot(|values| {
+            values.insert("tune.style.no_such_size_decor".into(), 32.into());
+        });
         let first = capture_warns(|| {
             let look = build(&snapshot).expect("unknown tune must not reject snapshot");
             assert_eq!(look.theme.scheme(), Scheme::Forest);
@@ -482,20 +482,25 @@ mod tests {
             "unknown tune must not re-log on subsequent changes: {second:?}"
         );
 
-        let chrome_snapshot =
-            test_snapshot(&[("tune.chrome.no_such_role_decor", "#112233".into())]);
+        let chrome_snapshot = test_snapshot(|values| {
+            values.insert("tune.chrome.no_such_role_decor".into(), "#112233".into());
+        });
         let look = build(&chrome_snapshot).expect("unknown chrome tune must not reject snapshot");
         assert_eq!(look.theme.scheme(), Scheme::Forest);
         assert_eq!(look.gaps, 12);
 
         // Unknown keys outside tune.* stay rejected as today.
-        let outside = test_snapshot(&[("appearance.no_such_key", 1.into())]);
+        let outside = test_snapshot(|values| {
+            values.insert("appearance.no_such_key".into(), 1.into());
+        });
         assert_eq!(build(&outside).unwrap_err().code, "validation_failed");
     }
 
     #[test]
     fn out_of_range_tune_is_skipped_alone_and_known_settings_apply() {
-        let mut snapshot = test_snapshot(&[("tune.style.space_md", 9999.into())]);
+        let mut snapshot = test_snapshot(|values| {
+            values.insert("tune.style.space_md".into(), 9999.into());
+        });
         let first = capture_warns(|| {
             let look = build(&snapshot).expect("out-of-range tune must not reject snapshot");
             assert_eq!(look.theme.scheme(), Scheme::Forest);
