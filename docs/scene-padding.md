@@ -20,8 +20,10 @@ Use `design.<name>` in a length port and `tune.style.<name>` in settings.
 The house form supplies the defaults in logical pixels. At comfortable density,
 `space_xs/sm/snug/md/roomy/lg/xl` give 2, 4, 6, 8, 12, 16 and 24.
 Spaces, `row`, `row_tall`, `row_double`, `control`, `control_small`,
-`pane_header`, `pane_footer`, `pane_inset` and `section_gap` follow density
-(compact ×0.85, comfortable ×1, spacious ×1.2).
+`pane_header`, `pane_control`, `pane_footer`, `pane_inset` and `section_gap` follow density
+(compact ×0.85, comfortable ×1, spacious ×1.2). The header and its square
+control round to even pixels (38/28, 44/32, 52/38). The inset rounds to
+whole pixels. The control uses `icon_small` at all three densities.
 
 Density leaves `icon_small/medium/large` and
 `text_caption/small/label/title/heading/display` unchanged. A text step

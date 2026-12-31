@@ -689,18 +689,10 @@ const SIDEBAR_LOOK: &str = "viu.sidebar-look";
 fn sidebar_card(
     ui: &mut Ui,
     id: &str,
-    area: Rect,
-    width: f32,
+    card: Rect,
     look: Look,
     focused: bool,
 ) -> (Ui, Look) {
-    let card = Rect::from_min_max(
-        pos2(area.left() + SIDEBAR_GAP, area.top()),
-        pos2(
-            area.left() + SIDEBAR_GAP + width,
-            area.bottom() - SIDEBAR_GAP,
-        ),
-    );
     let (fill, look) = look.layer(look.sidebar);
     ui.painter().rect_filled(card, Look::radius(look.r_s), fill);
     if focused {
@@ -712,17 +704,16 @@ fn sidebar_card(
             StrokeKind::Inside,
         );
     }
-    let padding = look.xxs.max(4.0);
     let mut side = ui.new_child(
         egui::UiBuilder::new()
             .id_salt((id, "sidebar"))
-            .max_rect(card.shrink(padding))
+            .max_rect(card)
             .layout(Layout::top_down(Align::Min))
             .ui_stack_info(
                 toolkit::pane_scroll::boundary(card.right()).with_tag_value(SIDEBAR_LOOK, look),
             ),
     );
-    side.spacing_mut().item_spacing.y = padding;
+    side.spacing_mut().item_spacing.y = look.xxs.max(4.0);
     (side, look)
 }
 
@@ -740,31 +731,33 @@ pub(crate) fn sidebar_section(
     ui: &mut Ui,
     id: &str,
     focused: bool,
-    titles: &[&str],
+    title: Option<&str>,
     draw: impl FnOnce(&mut Ui),
 ) {
     let theme = crate::appearance::session_theme(ui.ctx());
     let root = crate::appearance::root_surface(ui.ctx(), ui.visuals());
     let look = Look::of(&theme, &crate::appearance::sidebar_geometry(ui.ctx())).over_root(root);
     let area = ui.available_rect_before_wrap();
-    let (mut side, look) = sidebar_card(
-        ui,
-        id,
-        area,
-        (area.width() - 2.0 * SIDEBAR_GAP).max(0.0),
-        look,
-        focused,
-    );
-    let padding = side.spacing().item_spacing.y;
+    let (mut side, look) = sidebar_card(ui, id, area, look, focused);
+    let padding = f32::from(toolkit::panel::inset(ui));
     let scroll = &mut side.spacing_mut().scroll;
     scroll.bar_width = scroll.bar_width.min(padding);
     scroll.floating_width = scroll.floating_width.min(scroll.bar_width);
-    for title in titles {
+    if let Some(title) = title {
         let ink = look.ink.map_or(side.visuals().text_color(), |_| look.text);
-        side.label(egui::RichText::new(*title).strong().color(ink));
+        let mut list = sidebar_list(&mut side);
+        toolkit::panel::heading(&mut list, title, ink);
+        draw(&mut list);
+    } else {
+        draw(&mut side);
     }
-    draw(&mut side);
     ui.advance_cursor_after_rect(area);
+}
+
+fn sidebar_list(ui: &mut Ui) -> Ui {
+    let card = ui.available_rect_before_wrap();
+    let padding = f32::from(toolkit::panel::inset(ui)).min(card.width() / 2.0);
+    ui.new_child(egui::UiBuilder::new().max_rect(card.shrink2(vec2(padding, 0.0))))
 }
 
 pub(crate) fn sidebar_row_inks(
@@ -837,7 +830,12 @@ pub(crate) fn draw(
     let condensed = area.width() < 648.0;
     let mut content = area;
     if !condensed || value["sidebar_open"] == true {
-        let (mut side, look) = sidebar_card(ui, id, area, 280.0, look, false);
+        let card = Rect::from_min_max(
+            pos2(area.left() + SIDEBAR_GAP, area.top()),
+            pos2(area.left() + SIDEBAR_GAP + 280.0, area.bottom() - SIDEBAR_GAP),
+        );
+        let (mut panel, look) = sidebar_card(ui, id, card, look, false);
+        let mut side = sidebar_list(&mut panel);
         let inner = side.max_rect();
         let accepted_query = text(value, "query");
         let query_key = egui::Id::unique((
@@ -847,7 +845,9 @@ pub(crate) fn draw(
             value["query_epoch"].as_f64().unwrap_or(0.0).to_bits(),
         ));
         let mut query = typed_text(ui.ctx(), query_key, accepted_query);
-        let r = side
+        let (band, _) = toolkit::panel::header_band(&mut side);
+        let mut search_row = toolkit::panel::header_row(&mut side, band);
+        let r = search_row
             .scope(|ui| {
                 let field_fill = theme.tuned_colour("field").unwrap_or(look.window);
                 let (fill, search) = look.layer(field_fill);
@@ -4855,8 +4855,8 @@ mod search_input_tests {
                                 {"id":"one","title":"One","icon":"folder","parent":null}
                             ]}), &mut geometry, &mut events);
                         } else {
-                            ui.set_width(296.0);
-                            sidebar_section(ui, "places", false, &["Accounts"], |ui| {
+                            ui.set_width(280.0);
+                            sidebar_section(ui, "places", false, Some("Accounts"), |ui| {
                                 let widget = crate::widgets::Widget::new("folders", "tree-table", "Accounts", Value::Null)
                                     .with_properties(json!({"style":"outline","row_layout":"sides"}));
                                 let value = json!({"rows":[{"key":"one","cells":["One"],"icon":"folder","selected":true}]});
@@ -4895,7 +4895,8 @@ mod search_input_tests {
                     })
                     .expect("a selected sidebar row");
                 output.drop_without_applying_deltas();
-                (card, row.x_range(), row.height(), selected)
+                let origin = if prefs { SIDEBAR_GAP } else { 0.0 };
+                (card, row.translate(vec2(-origin, 0.0)), selected)
             };
             assert_eq!(render(false), render(true), "{mode:?}");
         }

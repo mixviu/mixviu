@@ -1317,13 +1317,13 @@ impl SceneView {
                                 .and_then(|n|Widget::decode(&n.ports["definition"]).ok())
                                 .and_then(|widget|widget.intrinsic_width(ui,&self.tree.model).ok())
                                 .unwrap_or(0.0);
-                            let reserved=if leading_width>0.0 {leading_width+ui.spacing().item_spacing.x}else{0.0};
+                            let reserved=if leading_width>0.0 {leading_width+toolkit::panel::item_gap(ui)}else{0.0};
                             let actions_header=node.ports.get("actions").and_then(Value::as_array).map(|items| {
                                 let actions=&mut actions;
                                 move |ui: &mut egui::Ui|{
                                     let labels=section_labels_fit(ui,items);
-                                    ui.horizontal(|ui|for item in items {
-                                        if item["separator"]==true {toolkit::bars::divider(ui,16.0);continue;}
+                                    for item in items {
+                                        if item["separator"]==true {ui.add_space(toolkit::panel::group_gap(ui));continue;}
                                         if let Some(icon)=item["icon"].as_str().and_then(crate::icons::Icon::from_name) {
                                             if let Some(children)=item["children"].as_array() {
                                                 let button=ui.add_enabled(item["enabled"]!=false,toolkit::button::IconButton::toolbar(ui,icon));
@@ -1333,11 +1333,11 @@ impl SceneView {
                                                 continue;
                                             }
                                             let (enabled,label)=(item["enabled"]!=false,item["label"].as_str().unwrap_or(""));
-                                            let r=if labels {ui.add_enabled(enabled,toolkit::button::Link::new(icon,label))}
+                                            let r=if labels {ui.add_enabled(enabled,toolkit::button::Link::pane(icon,label))}
                                             else{ui.add_enabled(enabled,toolkit::button::IconButton::toolbar(ui,icon).tooltip(label))};
                                             if r.clicked(){actions.push(item["id"].clone());}
                                         }
-                                    });
+                                    }
                                 }
                             });
                             let shown=toolkit::panel::group_with_header(ui,&key,&titles,reserved,actions_header,|ui,_|{
@@ -1345,8 +1345,7 @@ impl SceneView {
                             });
                             if leading_width>0.0 {
                                 let rect=egui::Rect::from_min_size(shown.header.min,egui::vec2(leading_width.min(shown.header.width()),shown.header.height()));
-                                let mut header=ui.new_child(egui::UiBuilder::new().max_rect(rect)
-                                    .layout(egui::Layout::left_to_right(egui::Align::Center)));
+                                let mut header=toolkit::panel::header_row(ui,rect);
                                 self.child_rect(&mut header,leading,rect,nodes,route,depth,events);
                             }
                             if let Some(command)=node.ports.get("on_action").and_then(Value::as_str) {
@@ -1359,15 +1358,21 @@ impl SceneView {
                         };
                         if text(node,"frame")=="sidebar" {
                             let focused=node.ports.get("focused")==Some(&Value::Bool(true));
-                            crate::settings_browser::sidebar_section(ui,&key,focused,&titles,|ui|{
-                                for child in children(node){self.node(ui,child,nodes,route,depth+1,events);}
-                            });
+                            if titles.len()==1 && text(node,"leading").is_empty() && !node.ports.get("actions").is_some_and(Value::is_array) {
+                                crate::settings_browser::sidebar_section(ui,&key,focused,Some(titles[0]),|ui|{
+                                    for child in children(node){self.node(ui,child,nodes,route,depth+1,events);}
+                                });
+                            }else{
+                                crate::settings_browser::sidebar_section(ui,&key,focused,None,draw);
+                            }
                         }else if text(node,"frame")=="dock" {
                             let focused=node.ports.get("focused")==Some(&Value::Bool(true));
                             let ring=focused_pane_ring(ui.ctx(),focused);
-                            let frame=toolkit::bars::dock_frame(ui.ctx());
-                            let frame=if node.ports.contains_key("focused"){frame.stroke(egui::Stroke::new(1.0,ring))}else{frame};
-                            frame.show(ui,|ui|draw(ui));
+                            let frame=toolkit::bars::dock_frame(ui.ctx()).inner_margin(0);
+                            let rect=frame.show(ui,|ui|draw(ui)).response.rect;
+                            if ring!=Color32::TRANSPARENT {
+                                ui.painter().rect_stroke(rect,0,egui::Stroke::new(1.0,ring),egui::StrokeKind::Inside);
+                            }
                         }else{draw(ui);}
                     },
                     "column" if !text(node,"group_title").is_empty() => {
@@ -2578,7 +2583,11 @@ impl SceneView {
                 .get(child)
                 .is_some_and(|node| text(node, "frame") == "sidebar")
             {
-                return egui::Frame::NONE;
+                // The card supplies the tint and focus ring. Keep the same
+                // outer geometry as panes containing a column of sections.
+                return toolkit::bars::dock_frame(&pane_ctx)
+                    .fill(Color32::TRANSPARENT)
+                    .stroke(egui::Stroke::new(1.0, Color32::TRANSPARENT));
             }
             let ring = focused_pane_ring(&pane_ctx, text(node, "focus") == which);
             toolkit::bars::dock_frame(&pane_ctx).stroke(egui::Stroke::new(1.0, ring))
@@ -2814,14 +2823,9 @@ impl SceneView {
         let frame = ui.stack().frame();
         let right = (area.right() + f32::from(frame.inner_margin.right) + frame.stroke.width)
             .min(ui.clip_rect().right());
-        let area = if nodes
-            .get(child)
-            .is_some_and(|node| text(node, "frame") == "sidebar")
-        {
-            area
-        } else {
-            toolkit::pane_scroll::window_side(ui, area, right)
-        };
+        // All siblings start on the same line, including the one touching
+        // the rounded window edge.
+        let area = toolkit::pane_scroll::pane_area(ui, area);
         let mut inner = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(area)
@@ -3770,12 +3774,10 @@ fn validate_controls(
                     && (!children(node).any(|child| child == leading)
                         || nodes
                             .get(leading)
-                            .is_none_or(|child| child.family != "control")
-                        || text(node, "frame") == "sidebar")
+                            .is_none_or(|child| child.family != "control"))
                 {
                     return Err(
-                        "section leading must name a control child in a plain or dock section"
-                            .into(),
+                        "section leading must name a control child".into(),
                     );
                 }
                 let titles = node
@@ -4069,25 +4071,31 @@ fn route_event(
 /// Whether a section header has room for its actions with their labels. If not,
 /// they are drawn as icons with the label as the tooltip, clear of the panel menu.
 fn section_labels_fit(ui: &egui::Ui, items: &[Value]) -> bool {
-    let widths = items.iter().map(|item| {
+    let mut total = 0.0;
+    let mut count = 0;
+    for item in items {
         if item["separator"] == true {
-            return toolkit::bars::divider_slot_of(ui.ctx());
+            total += toolkit::panel::group_gap(ui);
+            continue;
         }
         // Without a known icon an action is not drawn.
         let known = item["icon"]
             .as_str()
             .is_some_and(|name| crate::icons::Icon::from_name(name).is_some());
         if !known {
-            0.0
-        } else if item["children"].is_array() {
+            continue;
+        }
+        if count > 0 {
+            total += toolkit::panel::item_gap(ui);
+        }
+        count += 1;
+        total += if item["children"].is_array() {
             toolkit::button::IconButton::toolbar_side(ui)
         } else {
-            toolkit::button::Link::width(ui, item["label"].as_str().unwrap_or(""))
-        }
-    });
-    let widths: Vec<f32> = widths.filter(|width| *width > 0.0).collect();
-    let gaps = widths.len().saturating_sub(1) as f32 * ui.spacing().item_spacing.x;
-    widths.iter().sum::<f32>() + gaps <= ui.available_width()
+            toolkit::button::Link::pane_width(ui, item["label"].as_str().unwrap_or(""))
+        };
+    }
+    total <= ui.available_width()
 }
 
 fn num(node: &Node, port: &str) -> Option<f32> {

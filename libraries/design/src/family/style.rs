@@ -677,6 +677,7 @@ style! {
     control: f64 = LENGTH,
     control_small: f64 = LENGTH,
     pane_header: f64 = LENGTH,
+    pane_control: f64 = LENGTH,
     pane_footer: f64 = LENGTH,
     pane_inset: f64 = LENGTH,
     section_gap: f64 = LENGTH,

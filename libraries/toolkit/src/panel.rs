@@ -150,6 +150,64 @@ fn widths(
     }
 }
 
+/// Horizontal padding shared by a pane's header and its content.
+pub fn inset(ui: &Ui) -> i8 {
+    Chrome::of(ui.ctx()).style.pane_inset as i8
+}
+
+/// Allocate the entire band, including the space above and below its controls.
+pub fn header_band(ui: &mut Ui) -> (Rect, Response) {
+    let size = vec2(ui.available_width(), header_of(ui.ctx()));
+    let spacing = ui.spacing().item_spacing.y;
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    ui.spacing_mut().item_spacing.y = spacing;
+    (rect.round_to_pixels(ui.pixels_per_point()), response)
+}
+
+/// A bounded row. Wider actions must never cover the menu or the next pane.
+pub fn header_row(ui: &mut Ui, rect: Rect) -> Ui {
+    let mut row = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    row.set_clip_rect(ui.clip_rect().intersect(rect));
+    row.spacing_mut().item_spacing.x = item_gap(ui);
+    row
+}
+
+pub fn item_gap(ui: &Ui) -> f32 {
+    Chrome::of(ui.ctx()).style.item_spacing_x.round() as f32
+}
+
+/// Extra space between groups, in addition to the normal item gap.
+pub fn group_gap(ui: &Ui) -> f32 {
+    Chrome::of(ui.ctx()).style.divider_slot.round() as f32
+}
+
+fn heading_font(ui: &Ui) -> FontId {
+    let size = Chrome::of(ui.ctx()).style.panel_pill_size as f32;
+    crate::fonts::bound(ui.ctx(), crate::fonts::medium(size))
+}
+
+fn paint_title(ui: &Ui, rect: Rect, name: &str, font: FontId, ink: Color32) -> bool {
+    let (galley, cut) = tabs::label(ui, name, font, rect.width(), 0.0);
+    let at = pos2(rect.left(), rect.center().y - galley.size().y / 2.0)
+        .round_to_pixels(ui.pixels_per_point());
+    ui.painter().with_clip_rect(rect).galley(at, galley, ink);
+    cut
+}
+
+/// A static heading adds no Tab stop or collapse gesture to a side list.
+pub fn heading(ui: &mut Ui, name: &str, ink: Color32) {
+    let (rect, response) = header_band(ui);
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, ui.is_enabled(), name));
+    if paint_title(ui, rect, name, heading_font(ui), ink) {
+        response.with_tooltip(name);
+    }
+}
+
 /// A group as a plain section on the pane's own background: no card, no
 /// border, no pill fills. The header holds the tab titles as text (the
 /// selected one in `text`, the rest `text_dim`), or the caller's actions,
@@ -169,58 +227,21 @@ fn section<R>(
     body: impl FnOnce(&mut Ui, usize) -> R,
 ) -> GroupResponse<R> {
     let p = chrome.palette;
-    let margin = if state.collapsed {
-        Margin {
-            bottom: crate::chrome::Chrome::of(ui.ctx())
-                .style
-                .panel_card_margin_collapsed as i8,
-            ..Margin {
-                left: crate::chrome::Chrome::of(ui.ctx())
-                    .style
-                    .panel_card_margin_left as i8,
-                right: crate::chrome::Chrome::of(ui.ctx())
-                    .style
-                    .panel_card_margin_right as i8,
-                top: crate::chrome::Chrome::of(ui.ctx())
-                    .style
-                    .panel_card_margin_top as i8,
-                bottom: crate::chrome::Chrome::of(ui.ctx())
-                    .style
-                    .panel_card_margin_bottom as i8,
-            }
-        }
+    let tokens = &chrome.style;
+    let mut margin = Margin::symmetric(inset(ui), 0);
+    margin.bottom = if state.collapsed {
+        tokens.panel_card_margin_collapsed as i8
     } else {
-        Margin {
-            left: crate::chrome::Chrome::of(ui.ctx())
-                .style
-                .panel_card_margin_left as i8,
-            right: crate::chrome::Chrome::of(ui.ctx())
-                .style
-                .panel_card_margin_right as i8,
-            top: crate::chrome::Chrome::of(ui.ctx())
-                .style
-                .panel_card_margin_top as i8,
-            bottom: crate::chrome::Chrome::of(ui.ctx())
-                .style
-                .panel_card_margin_bottom as i8,
-        }
+        tokens.panel_card_margin_bottom as i8
     };
-    let frame = Frame::new().inner_margin(margin);
-    let shown = frame.show(ui, |ui| {
+    let shown = Frame::new().inner_margin(margin).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        let width = ui.available_width();
-        let tokens = &chrome.style;
         let tabbed = tabs.len() > 1;
-        let height = if tabbed {
-            design::family::style::PANEL_TAB_HEIGHT * crate::ui_scale::of(ui.ctx()).density as f32
-        } else {
-            tokens.panel_header as f32
-        };
-        let (header, header_response) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-        let card_top = header.top() - f32::from(margin.top);
+        let (header, header_response) = header_band(ui);
+        let width = header.width();
         let band = Rect::from_x_y_ranges(
             header.x_range(),
-            card_top..=card_top + crate::chrome::Chrome::of(ui.ctx()).style.panel_drag_band as f32,
+            header.top()..=header.top() + (tokens.panel_drag_band as f32).min(header.height()),
         );
         // For the pointer only: no key works it, so Tab must not stop here.
         let handle = ui.interact(band, id.with("handle"), Sense::CLICK | Sense::DRAG);
@@ -230,15 +251,13 @@ fn section<R>(
         let font = if tabbed {
             crate::fonts::bound(ui.ctx(), FontId::proportional(tokens.tabs_pro_size as f32))
         } else {
-            crate::fonts::bound(
-                ui.ctx(),
-                crate::fonts::medium(tokens.panel_pill_size as f32),
-            )
+            heading_font(ui)
         };
         let leading = leading.min(width);
         let start = header.left() + leading;
+        let control = tokens.pane_control as f32;
         let room = if dots {
-            width - tokens.panel_ellipsis as f32 - tokens.panel_ellipsis_gap as f32
+            width - control - item_gap(ui)
         } else {
             width
         };
@@ -295,16 +314,17 @@ fn section<R>(
                     name,
                 )
             });
-            let label_rect = rect.shrink2(vec2(inset.min(rect.width() / 2.0), 0.0));
-            let (galley, cut) = tabs::label(ui, name, font.clone(), label_rect.width(), 0.0);
+            let label_rect = if index == 0 {
+                rect
+            } else {
+                rect.shrink2(vec2(inset.min(rect.width() / 2.0), 0.0))
+            };
             let ink = if selected || response.hovered() {
                 p.text
             } else {
                 p.text_dim
             };
-            let at = pos2(label_rect.left(), rect.center().y - galley.size().y / 2.0)
-                .round_to_pixels(ui.pixels_per_point());
-            ui.painter().galley(at, galley, ink);
+            let cut = paint_title(ui, label_rect, name, font.clone(), ink);
             if tabbed && selected {
                 let thickness = tokens.tabs_progress as f32;
                 let underline = Rect::from_min_max(
@@ -330,41 +350,24 @@ fn section<R>(
                 state.selected = index;
             }
         }
-        if tabs.is_empty() {
-            let rect = Rect::from_min_size(
-                pos2(start, header.top()),
-                vec2(
-                    room,
-                    crate::chrome::Chrome::of(ui.ctx()).style.panel_header as f32,
-                ),
-            );
-            ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| actions(ui));
+        if dots && room > 0.0 {
+            let rect = Rect::from_min_size(pos2(start, header.top()), vec2(room, header.height()));
+            let mut row = header_row(ui, rect);
+            actions(&mut row);
         }
-        let ellipsis = Rect::from_min_size(
-            pos2(
-                header.right() - crate::chrome::Chrome::of(ui.ctx()).style.panel_ellipsis as f32,
-                header.center().y
-                    - crate::chrome::Chrome::of(ui.ctx()).style.panel_ellipsis as f32 / 2.0,
-            ),
-            vec2(
-                crate::chrome::Chrome::of(ui.ctx()).style.panel_ellipsis as f32,
-                crate::chrome::Chrome::of(ui.ctx()).style.panel_ellipsis as f32,
-            ),
-        );
-        let menu = if dots {
-            ui.put(
-                ellipsis,
-                IconButton::new(Icon::Ellipsis)
-                    .size(crate::chrome::Chrome::of(ui.ctx()).style.panel_ellipsis as f32)
-                    .tooltip(crate::strings::own("panel-menu")),
+        let menu = if dots && width - leading >= control {
+            let rect = Rect::from_center_size(
+                pos2(header.right() - control / 2.0, header.center().y),
+                egui::Vec2::splat(control),
+            );
+            let mut row = header_row(ui, rect);
+            row.add(
+                IconButton::toolbar(&row, Icon::Ellipsis).tooltip(crate::strings::own("panel-menu")),
             )
         } else {
             header_response
         };
-        let inner = (!state.collapsed).then(|| {
-            ui.add_space(crate::chrome::Chrome::of(ui.ctx()).style.panel_header_after as f32);
-            body(ui, state.selected)
-        });
+        let inner = (!state.collapsed).then(|| body(ui, state.selected));
         (inner, menu, handle, header)
     });
     ui.add_space(crate::chrome::Chrome::of(ui.ctx()).style.panel_card_after as f32);
@@ -491,7 +494,7 @@ pub fn strip_of(ctx: &egui::Context) -> f32 {
 
 /// The installed value of the former `HEADER` constant.
 pub fn header_of(ctx: &egui::Context) -> f32 {
-    crate::chrome::Chrome::of(ctx).style.panel_header as f32
+    crate::chrome::Chrome::of(ctx).style.pane_header as f32
 }
 
 #[cfg(test)]

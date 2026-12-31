@@ -252,9 +252,7 @@ pub fn scale_lengths(mut style: ResolvedStyle, density: f64) -> ResolvedStyle {
         &mut style.row_double,
         &mut style.control,
         &mut style.control_small,
-        &mut style.pane_header,
         &mut style.pane_footer,
-        &mut style.pane_inset,
         &mut style.section_gap,
         &mut style.space_lg,
         &mut style.space_xl,
@@ -279,6 +277,11 @@ pub fn scale_lengths(mut style: ResolvedStyle, density: f64) -> ResolvedStyle {
     ] {
         *length *= density;
     }
+    // Even heights keep both the centre and the edges on whole pixels.
+    for height in [&mut style.pane_header, &mut style.pane_control] {
+        *height = (*height * density / 2.0).round() * 2.0;
+    }
+    style.pane_inset = (style.pane_inset * density).round();
     // egui margins are whole signed bytes: round and saturate them as the
     // toolkit does, so a scaled margin cannot wrap.
     if density != 1.0 {

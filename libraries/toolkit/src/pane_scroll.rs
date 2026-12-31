@@ -9,13 +9,11 @@ pub fn boundary(right: f32) -> UiStackInfo {
     UiStackInfo::default().with_tag_value(EDGE, right)
 }
 
-/// Keep a window-edge pane's layout along the straight part of the frame.
-pub fn window_side(ui: &Ui, mut area: Rect, right: f32) -> Rect {
-    if right >= ui.ctx().content_rect().right() - 0.5 / ui.pixels_per_point() {
-        let straight = crate::window_frame::straight_side(ui.ctx());
-        area.min.y = area.min.y.max(straight.min).min(area.max.y);
-        area.max.y = area.max.y.min(straight.max).max(area.min.y);
-    }
+/// Align neighbouring panes with the straight part of the window frame.
+pub fn pane_area(ui: &Ui, mut area: Rect) -> Rect {
+    let straight = crate::window_frame::straight_side(ui.ctx());
+    area.min.y = area.min.y.max(straight.min).min(area.max.y);
+    area.max.y = area.max.y.min(straight.max).max(area.min.y);
     area
 }
 

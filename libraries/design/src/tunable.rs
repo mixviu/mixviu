@@ -271,6 +271,7 @@ pub(crate) fn style_entry(
         | "control"
         | "control_small"
         | "pane_header"
+        | "pane_control"
         | "pane_footer"
         | "pane_inset"
         | "section_gap"

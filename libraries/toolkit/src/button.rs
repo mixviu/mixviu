@@ -322,6 +322,7 @@ pub enum IconKind {
 pub struct IconButton {
     icon: Icon,
     size: Option<f32>,
+    glyph: Option<f32>,
     selected: bool,
     kind: IconKind,
     tooltip: Option<String>,
@@ -335,6 +336,7 @@ impl IconButton {
         Self {
             icon,
             size: None,
+            glyph: None,
             selected: false,
             kind: IconKind::Bar,
             tooltip: None,
@@ -350,13 +352,18 @@ impl IconButton {
         tokens::ButtonGeometry::for_size(size).height * density(ctx)
     }
 
-    /// The compact icon used in a panel toolbar.
+    /// A pane button scales its target with density and keeps the small icon.
     pub fn toolbar(ui: &Ui, icon: Icon) -> Self {
-        Self::new(icon).size(Self::toolbar_side(ui))
+        let style = &Chrome::of(ui.ctx()).style;
+        Self {
+            size: Some(style.pane_control as f32),
+            glyph: Some(style.icon_small as f32),
+            ..Self::new(icon)
+        }
     }
 
     pub fn toolbar_side(ui: &Ui) -> f32 {
-        ui.spacing().interact_size.y * 0.8
+        Chrome::of(ui.ctx()).style.pane_control as f32
     }
 
     /// The box's side; the icon is 52% of it.
@@ -407,6 +414,7 @@ impl Widget for IconButton {
         let Self {
             icon,
             size,
+            glyph,
             selected,
             kind,
             tooltip,
@@ -447,7 +455,9 @@ impl Widget for IconButton {
                 IconKind::Rail => (None, None, p.text_faint),
             };
             let tint = if titlebar { p.text_dim } else { tint };
-            let glyph = if custom_glyph {
+            let glyph = if let Some(side) = glyph {
+                side.min(size)
+            } else if custom_glyph {
                 let glyph = size / crate::ui_scale::of(ui.ctx()).density as f32
                     * chrome.style.button_icon_share as f32;
                 glyph.round()
@@ -753,6 +763,7 @@ pub fn focus_ring(ui: &Ui, rect: Rect, radius: f32, chrome: &Chrome) {
 pub struct Link {
     icon: Icon,
     label: String,
+    pane: bool,
 }
 
 impl Link {
@@ -760,7 +771,21 @@ impl Link {
         Self {
             icon,
             label: label.into(),
+            pane: false,
         }
+    }
+
+    pub fn pane(icon: Icon, label: impl Into<String>) -> Self {
+        Self {
+            pane: true,
+            ..Self::new(icon, label)
+        }
+    }
+
+    pub fn pane_width(ui: &Ui, label: &str) -> f32 {
+        let style = &Chrome::of(ui.ctx()).style;
+        Self::width(ui, label) - style.button_link_icon as f32 + style.icon_small as f32
+            + (style.link_gap.round() - style.link_gap) as f32
     }
 
     /// The width it takes in a row.
@@ -785,12 +810,18 @@ impl Widget for Link {
         let galley = ui
             .painter()
             .layout_no_wrap(self.label.clone(), font, Color32::PLACEHOLDER);
-        let size = vec2(
-            crate::chrome::Chrome::of(ui.ctx()).style.button_link_icon as f32
-                + crate::chrome::Chrome::of(ui.ctx()).style.link_gap as f32
-                + galley.size().x,
-            ui.spacing().interact_size.y,
-        );
+        let style = &Chrome::of(ui.ctx()).style;
+        let (icon, height) = if self.pane {
+            (style.icon_small as f32, style.pane_control as f32)
+        } else {
+            (style.button_link_icon as f32, ui.spacing().interact_size.y)
+        };
+        let lead = icon + if self.pane {
+            style.link_gap.round() as f32
+        } else {
+            style.link_gap as f32
+        };
+        let size = vec2(lead + galley.size().x, height);
         let (rect, response) =
             ui.allocate_exact_size(size, crate::titlebar::sense(ui, Sense::click()));
         response.widget_info(|| WidgetInfo::labeled(Role::Link, ui.is_enabled(), &self.label));
@@ -804,18 +835,12 @@ impl Widget for Link {
             paint_icon(
                 ui,
                 self.icon,
-                pos2(
-                    rect.left()
-                        + crate::chrome::Chrome::of(ui.ctx()).style.button_link_icon as f32 / 2.0,
-                    rect.center().y,
-                ),
-                crate::chrome::Chrome::of(ui.ctx()).style.button_link_icon as f32,
+                pos2(rect.left() + icon / 2.0, rect.center().y),
+                icon,
                 ink,
             );
             let at = pos2(
-                rect.left()
-                    + crate::chrome::Chrome::of(ui.ctx()).style.button_link_icon as f32
-                    + crate::chrome::Chrome::of(ui.ctx()).style.link_gap as f32,
+                rect.left() + lead,
                 rect.center().y - galley.size().y / 2.0,
             );
             ui.painter()
