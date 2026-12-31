@@ -1484,7 +1484,7 @@ pub(super) mod tests {
         let program = program(180);
         let source = source(LONG_BODY, true)
             .replace("\"h\":240", "\"h\":\"design.tool_bar\"")
-            .replace("\"w\":360", "\"w\":\"design.tools_width\"");
+            .replace("\"w\":360", "\"w\":\"design.tool_bar\"");
         let mut state = program.state.lock().unwrap();
         let mut look = (*crate::appearance::fixture("dark", 1.)).clone();
         look.length_style.tool_bar = 360.;
