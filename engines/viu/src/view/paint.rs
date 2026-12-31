@@ -681,26 +681,15 @@ pub(crate) fn paint(
                         vec2(h * 1.8, h),
                     );
                     let visuals = ui.visuals();
-                    let track = if value {
-                        visuals.selection.bg_fill
-                    } else {
-                        visuals.widgets.inactive.bg_fill
-                    };
-                    painter.rect_filled(switch, h / 2.0, track);
-                    let slide = toolkit::scene_motion::scalar(
-                        ui.ctx(),
-                        id.with("slide"),
-                        if value { 1.0 } else { 0.0 },
-                        160.0,
-                        motion_enabled,
-                    );
-                    let knob_x =
-                        egui::lerp(switch.left() + h / 2.0..=switch.right() - h / 2.0, slide);
-                    painter.circle_filled(
-                        pos2(knob_x, switch.center().y),
-                        h / 2.0 - 2.0,
-                        visuals.widgets.active.fg_stroke.color,
-                    );
+                    toolkit::toggle::RoundSwitch {
+                        on: visuals.selection.bg_fill,
+                        off: visuals.widgets.inactive.bg_fill,
+                        hover: None,
+                        thumb: visuals.widgets.active.fg_stroke.color,
+                        thumb_radius: h / 2.0 - 2.0,
+                        inset: h / 2.0,
+                    }
+                    .paint(&painter, switch, id, value, motion_enabled);
                     let label = port_text(&node, "label");
                     if !label.is_empty() {
                         scene.text.draw(
