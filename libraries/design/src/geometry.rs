@@ -356,6 +356,41 @@ mod tests {
     }
 
     #[test]
+    fn margins_at_density_two_stay_in_range() {
+        let limit = f64::from(i8::MAX);
+        for (_, mut style) in styles() {
+            let doubled = scale_lengths(style, 2.0);
+            for margin in [
+                doubled.menu_margin,
+                doubled.window_margin,
+                doubled.panel_card_margin_bottom,
+                doubled.panel_card_margin_collapsed,
+                doubled.panel_card_margin_left,
+                doubled.panel_card_margin_right,
+                doubled.panel_card_margin_top,
+                doubled.tabs_studio_margin_bottom,
+                doubled.tabs_studio_margin_left,
+                doubled.tabs_studio_margin_right,
+                doubled.tabs_studio_margin_top,
+            ] {
+                assert_eq!(margin.fract(), 0.0);
+                assert!((0.0..=limit).contains(&margin), "margin {margin}");
+            }
+            assert_eq!(doubled.text_subheading, 16.0);
+
+            style.menu_margin = 80.0;
+            style.window_margin = 100.0;
+            style.panel_card_margin_bottom = 90.0;
+            style.tabs_studio_margin_top = 70.0;
+            let clamped = scale_lengths(style, 2.0);
+            assert_eq!(clamped.menu_margin, limit);
+            assert_eq!(clamped.window_margin, limit);
+            assert_eq!(clamped.panel_card_margin_bottom, limit);
+            assert_eq!(clamped.tabs_studio_margin_top, limit);
+        }
+    }
+
+    #[test]
     fn the_radius_table_is_a4_with_square_zero() {
         assert_eq!(R::Round.radii(), [0, 4, 8, 16, 32, 160]);
         assert_eq!(R::SlightlyRound.radii(), [0, 2, 8, 8, 8, 8]);
