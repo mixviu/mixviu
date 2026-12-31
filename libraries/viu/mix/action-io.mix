@@ -25,7 +25,7 @@ fn check_fields($value,$allowed,$opts=nil)
   $code=$opts.code ?? "ARGUMENT"
   $prefix=if $opts.where!=nil then $opts.where..": " else "" end
   $hint={reason:"Pass an object with ".._expected_fields($allowed),allowed:$allowed}
-  if type($value)!="map" then raise($code,$prefix.."expected an object",{hint:$hint}) end
+  if type($value)!="map" then raise($code,$prefix..($opts.object_error ?? "expected an object"),{hint:$hint}) end
   for $key in keys($value)
     if not contains($allowed,$key) then
       raise($code,$prefix.."unknown field `"..$key.."`, expected ".._expected_fields($allowed),{hint:$hint})

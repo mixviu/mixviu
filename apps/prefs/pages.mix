@@ -22,7 +22,7 @@ fn mode_choices($s,$key)
   return map(described_choices($s,$key),fn($c)=merge($c,{colour:$mode_swatches[$c.value] ?? "#888888"}))
 end
 fn key_argument($args)
-  $io.check_fields($args,["key"],{required:["key"]})
+  $io.check_fields($args,["key"],{object_error:"parameters must be an object",required:["key"]})
   if type($args.key)!="string" then raise("ARGUMENT","key must be a string") end
   return $args.key
 end
@@ -32,7 +32,7 @@ $busy_hint={command:"prefs.actions",body:{},reason:"A settings operation is runn
 fn key_refusal($s,$message,$error)
   $hint=($error.details ?? {}).hint
   $unread=$error.code=="NOT_WRITABLE" or ($error.code=="KEY" and ($s.stale or len($s.catalog ?? [])==0))
-  if $hint!=nil then
+  if $hint!=nil and ($error.code!="ARGUMENT" or $hint.command!=nil) then
     -- the raise knew better
   elif $unread and $s.busy and not $s.uncertain then
     $hint=$busy_hint
@@ -64,7 +64,7 @@ fn action_result($s,$id,$params)
   return nil
 end
 fn item_action($s,$params)
-  $io.check_fields($params,["source","id","action"],{required:["source","id","action"]})
+  $io.check_fields($params,["source","id","action"],{object_error:"parameters must be an object",required:["source","id","action"]})
   if not all(["source","id","action"],fn($key)=type($params[$key])=="string") then raise("ARGUMENT","source, id and action must be strings") end
   for $p in $n.pages
     for $sec in $p.sections

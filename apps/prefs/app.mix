@@ -136,7 +136,7 @@ fn execute_direct($s,$id,$params)
     if has_key($actions.gallery_actions,$id) then
       if not $actions.enabled($s,$id) then raise("DISABLED",$nav.text_for("command-disabled")) end
       $action=$actions.gallery_actions[$id]
-      $io.check_fields($params,keys($actions.direct_args[$id]),{required:keys($actions.direct_args[$id])})
+      $io.check_fields($params,keys($actions.direct_args[$id]),{object_error:"parameters must be an object",required:keys($actions.direct_args[$id])})
       $value=if $action=="images" then $params.paths elif contains(["remove_image","pick_image"],$action) then $params.path else $params end
       $s=gallery_action($s,$action,$value)
       if $action!="adopt" or $s.gallery.effect!=nil then publish_prefs($s) end
@@ -145,7 +145,7 @@ fn execute_direct($s,$id,$params)
       reply(0,json_encode($answer))
     elif has_key($actions.display_actions,$id) then
       $fields=keys($actions.direct_args[$id])
-      $io.check_fields($params,$fields,{required:$fields})
+      $io.check_fields($params,$fields,{object_error:"parameters must be an object",required:$fields})
       $key=$displays.require_output($s.displays,$params.output)
       if $id=="displays.scale.set" then
         $s=set_prefs($s,$key,$params.value,"displays",true)
@@ -183,11 +183,11 @@ fn execute_origin($s,$id,$params,$origin)
   elif $id=="sidebar.toggle" then $s.nav.sidebar=not $s.nav.sidebar
   elif $id=="page.back" then $s=$pages.open_page($s,$nav.page($s.nav.page).parent,nil)
   elif $id=="page.open" then
-    $io.check_fields($params,["page","row"],{required:["page"]})
+    $io.check_fields($params,["page","row"],{object_error:"parameters must be an object",required:["page"]})
     if type($params.page)!="string" or ($params.row!=nil and type($params.row)!="string") then raise("ARGUMENT","page and row must be strings") end
     $s=$pages.open_page($s,$params.page,$params.row)
   elif $id=="set" then
-    $io.check_fields($params,["key","value"],{required:["key","value"]})
+    $io.check_fields($params,["key","value"],{object_error:"parameters must be an object",required:["key","value"]})
     if type($params.key)!="string" then raise("ARGUMENT","key must be a string") end
     $s=set_prefs($s,$params.key,$params.value,nil,true)
   elif $id=="item" then $pages.item_action($s,$params)
@@ -478,7 +478,7 @@ on prefs.actions
 end
 on prefs.execute
   try
-    $io.check_fields($event.args,["id","params"],{required:["id"]})
+    $io.check_fields($event.args,["id","params"],{object_error:"parameters must be an object",required:["id"]})
     if type($event.args.id)!="string" then raise("ARGUMENT","id must be a command id string") end
     $id=$event.args.id
     $direct=has_key($actions.direct_args,$id)

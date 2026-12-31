@@ -14,6 +14,10 @@ try $io.check_fields("nope",["a"]) catch $m,$e $caught={code:$e.code,message:$m,
 check($caught!=nil and $caught.code=="ARGUMENT" and $caught.hint!=nil,"non-map rejected with ARGUMENT and hint")
 
 $caught=nil
+try $io.check_fields(nil,["key"],{object_error:"parameters must be an object"}) catch $m,$e $caught={message:$m,hint:$e.details?.hint} end
+check($caught.message=="parameters must be an object" and deep_eq($caught.hint.allowed,["key"]),"caller wording keeps the field hint")
+
+$caught=nil
 try $io.check_fields({a:1,extra:2},["a"],{code:"INVALID_ARGS",where:"update"}) catch $m,$e $caught={code:$e.code,message:$m,hint:$e.details?.hint} end
 check($caught!=nil and $caught.code=="INVALID_ARGS" and starts_with($caught.message,"update:") and contains($caught.message,"extra") and $caught.hint!=nil,"unknown field uses custom code, where prefix, and hint")
 
