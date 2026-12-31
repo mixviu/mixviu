@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use egui::{Align2, Color32, FontId, Id, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use egui::{Align2, Color32, Id, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use scene::Node;
 use serde_json::{Value, json};
 
@@ -190,36 +190,8 @@ fn secondary(
         .then_some(SceneMessage::Context(route))
 }
 
-/// Keep the start of a line and end it with an ellipsis within its layout box.
-pub(super) fn elide_end(ui: &Ui, text: &str, font: &FontId, width: f32) -> String {
-    let fits = |s: &str| {
-        #[cfg(test)]
-        super::work::LAYOUTS.update(|n| n + 1);
-        ui.fonts_mut(|fonts| {
-            fonts
-                .layout_no_wrap(s.to_owned(), font.clone(), Color32::WHITE)
-                .size()
-                .x
-        }) <= width
-    };
-    if fits(text) {
-        return text.to_owned();
-    }
-    let chars: Vec<char> = text.chars().collect();
-    let mut keep = chars.len();
-    while keep > 0 {
-        keep -= 1;
-        let candidate: String = chars[..keep].iter().chain(std::iter::once(&'…')).collect();
-        if fits(&candidate) {
-            return candidate;
-        }
-    }
-    if fits("…") {
-        "…".into()
-    } else {
-        String::new()
-    }
-}
+#[cfg(test)]
+pub(super) use viu::view::label::elide_end;
 
 fn routed(
     scene: &SceneUi,
@@ -585,13 +557,6 @@ pub(crate) fn paint(
                     }
                 }
                 "text" => {
-                    let mono = flag(&node, "mono");
-                    let style = if mono { styles.mono } else { styles.ui };
-                    let size = item.fitted_size.unwrap_or_else(|| style.node_size(&node));
-                    if item.fitted_size == Some(0.0) {
-                        return;
-                    }
-                    let font = font(size, mono, flag(&node, "bold"));
                     let role = port_text(&node, "color");
                     let role = if role == "panel.muted" && hover_surfaces.contains(&item.key) {
                         "panel.hover.ink.muted"
@@ -599,73 +564,9 @@ pub(crate) fn paint(
                         role
                     };
                     let colour = panel_colour(&scene.panel, role).unwrap_or(ink);
-                    use super::text::LineMode;
-                    let mut text = port_text(&node, "text");
-                    let fitted_painter = item.fitted_size.map(|_| {
-                        text = text.lines().next().unwrap_or_default();
-                        painter.with_clip_rect(rect)
-                    });
-                    let painter = fitted_painter.as_ref().unwrap_or(&painter);
-                    if flag(&node, "wrap") {
-                        let limit = number(&node, "max_lines").unwrap_or(3.0) as usize;
-                        let lines = scene.text.lines(
-                            &item.key,
-                            text,
-                            &font,
-                            rect.width(),
-                            LineMode::Wrap(limit),
-                            || {
-                                super::flex::wrap_text(text, rect.width(), limit, &|s| {
-                                    #[cfg(test)]
-                                    super::work::LAYOUTS.update(|n| n + 1);
-                                    ui.fonts_mut(|fonts| {
-                                        fonts
-                                            .layout_no_wrap(s.to_owned(), font.clone(), colour)
-                                            .size()
-                                            .x
-                                    })
-                                })
-                            },
-                        );
-                        let line_height = number(&node, "line_height")
-                            .map(|v| v.clamp(0.1, 4096.))
-                            .unwrap_or_else(|| styles.line(mono, size));
-                        for (i, line) in lines.iter().enumerate() {
-                            let (align, x) = match port_text(&node, "align") {
-                                "center" => (Align2::CENTER_CENTER, rect.center().x),
-                                "right" => (Align2::RIGHT_CENTER, rect.right()),
-                                _ => (Align2::LEFT_CENTER, rect.left()),
-                            };
-                            scene.text.draw(
-                                painter,
-                                pos2(x, rect.top() + (i as f32 + 0.5) * line_height),
-                                align,
-                                line,
-                                font.clone(),
-                                colour,
-                            );
-                        }
-                        return;
-                    }
-                    let elided = flag(&node, "elide").then(|| {
-                        scene.text.lines(
-                            &item.key,
-                            text,
-                            &font,
-                            rect.width(),
-                            LineMode::Elide,
-                            || vec![elide_end(ui, text, &font, rect.width())],
-                        )
-                    });
-                    let text = elided.as_ref().map_or(text, |lines| &lines[0]);
-                    let (align, x) = match port_text(&node, "align") {
-                        "center" => (Align2::CENTER_CENTER, rect.center().x),
-                        "right" => (Align2::RIGHT_CENTER, rect.right()),
-                        _ => (Align2::LEFT_CENTER, rect.left()),
-                    };
-                    scene
-                        .text
-                        .draw(painter, pos2(x, rect.center().y), align, text, font, colour);
+                    viu::view::label::paint_at(
+                        ui, &painter, &scene.text, &node, item, rect, styles, colour,
+                    );
                 }
                 "button" => {
                     let button = item.button.as_ref().expect("button placement");

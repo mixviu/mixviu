@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Scene layout, binding/template preparation and event adaptation. Control
 //! leaves and legacy text/field/toggle use the shared widget dispatch.
+pub mod label;
 mod preparation;
+#[cfg(test)]
+use label::rendered_number;
+use label::text_baseline;
 use crate::templates::{PreparedLists, children, rows, text};
 use crate::widgets::{Intent, Widget, Widgets};
 use egui::emath::GuiRounding;
@@ -833,7 +837,7 @@ impl SceneView {
                 family.hash(&mut hash);
                 names.hash(&mut hash);
             }
-            // Scene text sizes take the text scale (spans::job), so a scale
+            // Scene text sizes take the text scale (label::Label), so a scale
             // change must miss every cached galley and measurement.
             text_scale.to_bits().hash(&mut hash);
             hash.finish()
@@ -1632,29 +1636,8 @@ impl SceneView {
                         }
                     }
                     "text" => {
-
-                        let colour=node_colour(ui.ctx(),node).unwrap_or(if node.ports.get("bold")==Some(&Value::Bool(true)){ui.visuals().strong_text_color()}else{ui.visuals().text_color()});
-                        let number = rendered_number(ui, node, &mut self.numbers);
-                        let width=num(node,"max_width").unwrap_or(ui.available_width()).min(ui.available_width()).max(0.);
-                        let wrapped=node.ports.get("wrap")==Some(&Value::Bool(true));
-                        let elided=node.ports.get("elide")==Some(&Value::Bool(true)) && !wrapped;
-                            let cache=natural_size_key(node).with(("paint",if wrapped || elided {width.to_bits()}else{0},self.frame_palette,ui.pixels_per_point().to_bits(),font_state_key(ui),colour.to_array(),number.as_deref()));
                         let paint_id=route.map_or_else(||key.clone(),|(list,_,_)|format!("{list}/{key}"));
-                        let galley=self.painted.get(&paint_id,cache).unwrap_or_else(||{
-                            record_measurement_work();
-                            let plain=json!([{"text":number.as_deref().unwrap_or_else(||text(node,"text"))}]);
-                            let spans=node.ports.get("spans").unwrap_or(&plain);
-                            let family=(node.ports.get("font").and_then(Value::as_str),num(node,"weight").unwrap_or(if node.ports.get("bold")==Some(&Value::Bool(true)){700.}else{400.}),node.ports.get("mono_font").and_then(Value::as_str));
-                            let mut job=crate::spans::job(ui,spans,num(node,"size").unwrap_or(13.),node.ports.get("mono")==Some(&Value::Bool(true)),node.ports.get("bold")==Some(&Value::Bool(true)),colour,family);
-                            job.halign=match text(node,"align"){ "center"=>egui::Align::Center,"right"=>egui::Align::Max,_=>egui::Align::Min};
-                            for section in &mut job.sections{section.format.extra_letter_spacing=num(node,"letter_spacing").unwrap_or(0.);section.format.line_height=num(node,"line_height").map(|v|v.clamp(0.1,4096.));}
-                            job.justify=false;job.wrap.max_width=if wrapped || elided {width}else{f32::INFINITY};
-                            if elided {job.wrap.max_rows=1;job.wrap.break_anywhere=true;job.wrap.overflow_character=Some('…');}
-                            let galley=ui.fonts_mut(|f|f.layout_job(job));self.painted.put(paint_id,cache,galley.clone());galley
-                        });
-                        let label=egui::Label::new(galley);
-                        let label=if node.ports.get("wrap")==Some(&Value::Bool(true)){label.wrap()}else{label.extend()};
-                        if node.ports.get("fill")==Some(&Value::Bool(true)){ui.add_sized(egui::vec2(width,0.),label);}else{ui.add(label);}
+                        label::inline(ui, node, paint_id, self.frame_palette, &mut self.numbers, &mut self.painted);
                     }
                     "button" => {
                         use toolkit::tooltip::TooltipResponse;
@@ -4605,67 +4588,6 @@ fn color(s: &str) -> Option<Color32> {
     ))
 }
 
-fn rendered_number(
-    ui: &egui::Ui,
-    node: &Node,
-    numbers: &mut crate::numbers::Numbers,
-) -> Option<String> {
-    node.ports.get("number").map(|spec| {
-        // Use the stable, list-scoped identity, independent of the animation sample.
-        let identity = node
-            .ports
-            .get("__measure_identity")
-            .and_then(Value::as_u64)
-            .unwrap_or(node as *const Node as usize as u64);
-        numbers.text(
-            ui,
-            &identity.to_string(),
-            spec,
-            node.ports.get("motion") != Some(&Value::Bool(false)),
-        )
-    })
-}
-
-fn text_baseline(ui: &egui::Ui, node: &Node, numbers: &mut crate::numbers::Numbers) -> f32 {
-    let number = rendered_number(ui, node, numbers);
-    let cache = natural_size_key(node).with((
-        "baseline",
-        number.as_deref(),
-        ui.pixels_per_point().to_bits(),
-        font_state_key(ui),
-    ));
-    if let Some(v) = measure_get::<f32>(ui, cache) {
-        return v;
-    }
-    let bounded_runs = measurement_runs(node, true, number.as_deref());
-    let bold = node.ports.get("bold") == Some(&Value::Bool(true));
-    let mut job = crate::spans::job(
-        ui,
-        &bounded_runs,
-        num(node, "size").unwrap_or(13.),
-        node.ports.get("mono") == Some(&Value::Bool(true)),
-        bold,
-        Color32::WHITE,
-        (
-            node.ports.get("font").and_then(Value::as_str),
-            num(node, "weight").unwrap_or(if bold { 700. } else { 400. }),
-            node.ports.get("mono_font").and_then(Value::as_str),
-        ),
-    );
-    for s in &mut job.sections {
-        s.format.line_height = num(node, "line_height").map(|v| v.clamp(0.1, 4096.));
-    }
-    record_measurement_work();
-    let g = ui.fonts_mut(|f| f.layout_job(job));
-    let value = g
-        .rows
-        .first()
-        .and_then(|r| r.glyphs.first().map(|glyph| r.pos.y + glyph.pos.y))
-        .unwrap_or(0.);
-    measure_put(ui, cache, value);
-    value
-}
-
 fn bounded_layout(value: f32, maximum: f32) -> f32 {
     let maximum = if maximum.is_finite() {
         maximum.clamp(0., 1e6)
@@ -5262,47 +5184,7 @@ fn intrinsic_text_width(
             font_state_key(ui),
         ));
         let sizes = measure_get::<(f32, f32)>(ui, cache).unwrap_or_else(|| {
-            let runs = measurement_runs(node, false, number.as_deref());
-            let bold = node.ports.get("bold") == Some(&Value::Bool(true));
-            let mut job = crate::spans::job(
-                ui,
-                &runs,
-                num(node, "size").unwrap_or(13.),
-                node.ports.get("mono") == Some(&Value::Bool(true)),
-                bold,
-                Color32::WHITE,
-                (
-                    node.ports.get("font").and_then(Value::as_str),
-                    num(node, "weight").unwrap_or(if bold { 700. } else { 400. }),
-                    node.ports.get("mono_font").and_then(Value::as_str),
-                ),
-            );
-            for s in &mut job.sections {
-                s.format.extra_letter_spacing = num(node, "letter_spacing").unwrap_or(0.);
-            }
-            record_measurement_work();
-            let galley = ui.fonts_mut(|f| f.layout_job(job));
-            let natural = galley.size().x;
-            let mut minimum = 0.0_f32;
-            let mut start = None;
-            let mut seen = 0;
-            'rows: for row in &galley.rows {
-                for glyph in &row.glyphs {
-                    seen += 1;
-                    if seen > 4096 {
-                        minimum = natural;
-                        break 'rows;
-                    }
-                    if glyph.chr.is_whitespace() {
-                        start = None;
-                    } else {
-                        let begin = *start.get_or_insert(glyph.pos.x);
-                        minimum = minimum.max(glyph.max_x() - begin);
-                    }
-                }
-                start = None;
-            }
-            let result = (natural, minimum);
+            let result = label::widths(ui, node, number.as_deref());
             measure_put(ui, cache, result);
             result
         });
@@ -5720,41 +5602,6 @@ fn font_state_key(ui: &egui::Ui) -> u64 {
     ui.ctx()
         .data(|d| d.get_temp::<u64>(egui::Id::unique("scene-font-state")))
         .unwrap_or(0)
-}
-fn measurement_runs(node: &Node, first_line: bool, number: Option<&str>) -> Value {
-    let mut left = 4096;
-    let mut out = Vec::new();
-    if let Some(runs) = node.ports.get("spans").and_then(Value::as_array) {
-        for run in runs.iter().take(64) {
-            let source = run["text"].as_str().unwrap_or("");
-            let text: String = source
-                .chars()
-                .take(left)
-                .take_while(|c| !first_line || *c != '\n')
-                .collect();
-            left -= text.chars().count();
-            let mut bounded = serde_json::Map::new();
-            for key in ["bold", "mono", "role", "color", "highlight", "strike"] {
-                if let Some(v) = run.get(key) {
-                    bounded.insert(key.into(), v.clone());
-                }
-            }
-            bounded.insert("text".into(), json!(text));
-            out.push(Value::Object(bounded));
-            if left == 0 || first_line && source.as_bytes().iter().take(4096).any(|c| *c == b'\n') {
-                break;
-            }
-        }
-    } else {
-        let text: String = number
-            .unwrap_or_else(|| text(node, "text"))
-            .chars()
-            .take(4096)
-            .take_while(|c| !first_line || *c != '\n')
-            .collect();
-        out.push(json!({"text":text}));
-    }
-    Value::Array(out)
 }
 fn cross_align<'a>(node: &'a Node, fallback: &'a str) -> &'a str {
     node.ports

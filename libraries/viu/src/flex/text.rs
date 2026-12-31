@@ -18,10 +18,20 @@ struct Key {
 
 type Galleys = HashMap<String, (Arc<Galley>, u64)>;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum LineMode {
     Wrap(usize),
     Elide,
+}
+
+impl LineMode {
+    pub fn of(node: &scene::Node) -> Option<Self> {
+        if super::flag(node, "wrap") {
+            Some(Self::Wrap(super::number(node, "max_lines").unwrap_or(3.) as usize))
+        } else {
+            super::flag(node, "elide").then_some(Self::Elide)
+        }
+    }
 }
 
 struct LineEntry {
@@ -122,9 +132,7 @@ impl Text {
             *used = pass;
             return galley.clone();
         }
-        #[cfg(feature = "test-support")]
-        LAYOUTS.update(|n| n + 1);
-        let galley = ctx.fonts_mut(|fonts| fonts.layout(text.into(), font, colour, width));
+        let galley = shape(ctx, plain(text, font, colour, width));
         galleys.insert(text.into(), (galley.clone(), pass));
         galley
     }
@@ -178,4 +186,14 @@ impl Text {
         let rect = anchor.anchor_size(pos, galley.size());
         painter.galley(rect.min, galley, colour);
     }
+}
+
+pub(crate) fn shape(ctx: &Context, job: egui::text::LayoutJob) -> Arc<Galley> {
+    #[cfg(feature = "test-support")]
+    LAYOUTS.update(|n| n + 1);
+    ctx.fonts_mut(|fonts| fonts.layout_job(job))
+}
+
+pub(crate) fn plain(text: &str, font: FontId, colour: Color32, width: f32) -> egui::text::LayoutJob {
+    egui::text::LayoutJob::simple(text.into(), font, colour, width)
 }
