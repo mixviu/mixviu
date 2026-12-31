@@ -506,6 +506,49 @@ mod tests {
         }
     }
     #[test]
+    fn an_error_in_a_launch_program_names_its_own_file_and_place() {
+        for (host, text, place) in [
+            (
+                serde_json::json!({"launch": "own.mix"}),
+                "$x = [1 2]\n",
+                "1:9:",
+            ),
+            (
+                serde_json::json!({"launch": "own.mix"}),
+                "-- first\r\n$x = [1 2]",
+                "2:9:",
+            ),
+            (
+                serde_json::json!({"launch": "own.mix", "launch_model": true}),
+                "$x = [1 2]\n",
+                "1:9:",
+            ),
+            (
+                serde_json::json!({"launch": "own.mix", "launch_model": true}),
+                "-- first\r\n$x = [1 2]",
+                "2:9:",
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("app.mix"), "nil\n").unwrap();
+            std::fs::write(dir.path().join("scene.mix"), "scene").unwrap();
+            std::fs::write(dir.path().join("own.mix"), text).unwrap();
+            std::fs::write(
+                dir.path().join("contract.json"),
+                serde_json::json!({"host": host}).to_string(),
+            )
+            .unwrap();
+            let error = super::load(dir.path(), &["a\"b".into()])
+                .err()
+                .expect("a mistake is an error");
+            let file = dir.path().join("own.mix").canonicalize().unwrap();
+            assert!(
+                error.contains(&format!(" error at {}:{place}", file.display())),
+                "{host} {text:?}: {error}"
+            );
+        }
+    }
+    #[test]
     fn service_override_keeps_canonical_facilities_and_literal_mix_arguments() {
         let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/monitor");
         let bundle = super::load(
