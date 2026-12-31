@@ -686,13 +686,7 @@ fn focus_first_control(row: &Response, key: egui::Id) {
 const SIDEBAR_GAP: f32 = 8.0;
 const SIDEBAR_LOOK: &str = "viu.sidebar-look";
 
-fn sidebar_card(
-    ui: &mut Ui,
-    id: &str,
-    card: Rect,
-    look: Look,
-    focused: bool,
-) -> (Ui, Look) {
+fn sidebar_card(ui: &mut Ui, id: &str, card: Rect, look: Look, focused: bool) -> (Ui, Look) {
     let (fill, look) = look.layer(look.sidebar);
     ui.painter().rect_filled(card, Look::radius(look.r_s), fill);
     if focused {
@@ -832,7 +826,10 @@ pub(crate) fn draw(
     if !condensed || value["sidebar_open"] == true {
         let card = Rect::from_min_max(
             pos2(area.left() + SIDEBAR_GAP, area.top()),
-            pos2(area.left() + SIDEBAR_GAP + 280.0, area.bottom() - SIDEBAR_GAP),
+            pos2(
+                area.left() + SIDEBAR_GAP + 280.0,
+                area.bottom() - SIDEBAR_GAP,
+            ),
         );
         let (mut panel, look) = sidebar_card(ui, id, card, look, false);
         let mut side = sidebar_list(&mut panel);
@@ -4840,21 +4837,21 @@ mod search_input_tests {
     }
 
     fn check_sidebar(mode: design::Mode, density: f64, text_scale: f64) {
-            let theme = toolkit::Theme::for_context(design::DesignContext {
-                mode,
-                ..Default::default()
-            })
-            .with_ui(settings::model::CommonUi {
-                text_scale,
-                density,
-                ..Default::default()
-            });
-            let render = |prefs: bool| {
-                let ctx = egui::Context::default();
-                crate::appearance::install_theme(&ctx, &theme).unwrap();
-                let mut geometry = BTreeMap::new();
-                let mut events = Vec::new();
-                let output = ctx.run_ui(
+        let theme = toolkit::Theme::for_context(design::DesignContext {
+            mode,
+            ..Default::default()
+        })
+        .with_ui(settings::model::CommonUi {
+            text_scale,
+            density,
+            ..Default::default()
+        });
+        let render = |prefs: bool| {
+            let ctx = egui::Context::default();
+            crate::appearance::install_theme(&ctx, &theme).unwrap();
+            let mut geometry = BTreeMap::new();
+            let mut events = Vec::new();
+            let output = ctx.run_ui(
                     egui::RawInput {
                         screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1000., 600.))),
                         ..Default::default()
@@ -4875,48 +4872,46 @@ mod search_input_tests {
                         }
                     },
                 );
-                let card = output
-                    .shapes
-                    .iter()
-                    .find_map(|clipped| match &clipped.shape {
-                        egui::Shape::Rect(r)
-                            if r.rect.width() == 280.0 && r.rect.height() > 500.0 =>
-                        {
-                            Some((r.rect, r.fill, r.corner_radius))
-                        }
-                        _ => None,
-                    })
-                    .expect("a sidebar card");
-                let row = geometry[if prefs {
-                    "prefs.page.one"
-                } else {
-                    "folders.key.one"
-                }];
-                let style = &toolkit::chrome::Chrome::of(&ctx).style;
-                assert_eq!(row.left() - card.0.left(), style.pane_inset as f32);
-                assert_eq!(row.top() - card.0.top(), style.pane_header as f32);
-                if prefs {
-                    let search = geometry["prefs.search"];
-                    assert_eq!(search.left(), row.left());
-                    let centre = card.0.top() + style.pane_header as f32 / 2.0;
-                    assert!((search.center().y - centre).abs() <= 0.5);
-                }
-                let selected = output
-                    .shapes
-                    .iter()
-                    .find_map(|clipped| match &clipped.shape {
-                        egui::Shape::Rect(r)
-                            if row.contains_rect(r.rect) && r.rect.height() == row.height() =>
-                        {
-                            Some((r.fill, r.corner_radius))
-                        }
-                        _ => None,
-                    })
-                    .expect("a selected sidebar row");
-                output.drop_without_applying_deltas();
-                (card.1, card.2, row.size(), selected)
-            };
-            assert_eq!(render(false), render(true), "{mode:?}");
+            let card = output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Rect(r) if r.rect.width() == 280.0 && r.rect.height() > 500.0 => {
+                        Some((r.rect, r.fill, r.corner_radius))
+                    }
+                    _ => None,
+                })
+                .expect("a sidebar card");
+            let row = geometry[if prefs {
+                "prefs.page.one"
+            } else {
+                "folders.key.one"
+            }];
+            let style = &toolkit::chrome::Chrome::of(&ctx).style;
+            assert_eq!(row.left() - card.0.left(), style.pane_inset as f32);
+            assert_eq!(row.top() - card.0.top(), style.pane_header as f32);
+            if prefs {
+                let search = geometry["prefs.search"];
+                assert_eq!(search.left(), row.left());
+                let centre = card.0.top() + style.pane_header as f32 / 2.0;
+                assert!((search.center().y - centre).abs() <= 0.5);
+            }
+            let selected = output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Rect(r)
+                        if row.contains_rect(r.rect) && r.rect.height() == row.height() =>
+                    {
+                        Some((r.fill, r.corner_radius))
+                    }
+                    _ => None,
+                })
+                .expect("a selected sidebar row");
+            output.drop_without_applying_deltas();
+            (card.1, card.2, row.size(), selected)
+        };
+        assert_eq!(render(false), render(true), "{mode:?}");
     }
 
     #[test]

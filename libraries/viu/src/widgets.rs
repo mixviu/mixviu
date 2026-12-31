@@ -467,7 +467,10 @@ impl Widget {
                 let items = self.value(model);
                 let items = items.as_array().ok_or("command bar list required")?;
                 let chrome = toolkit::chrome::Chrome::of(ui.ctx());
-                let count = items.iter().filter(|item| item["separator"] != true).count();
+                let count = items
+                    .iter()
+                    .filter(|item| item["separator"] != true)
+                    .count();
                 return Ok(items
                     .iter()
                     .map(|item| {

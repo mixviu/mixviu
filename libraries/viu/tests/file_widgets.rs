@@ -968,7 +968,7 @@ fn pane_headers_align_painted_titles_buttons_icons_and_rows() {
                     nodes[&body]["text"] = json!(body);
                     if controls {
                         nodes[id]["leading"] = json!(toggle);
-                        nodes[id]["children"] = json!([toggle,body]);
+                        nodes[id]["children"] = json!([toggle, body]);
                         nodes[&toggle] = json!({"widget":"control","definition":{
                             "kind":"command-bar","id":toggle,"label":"Toggle",
                             "properties":{"style":"gold","hostable":false,"button_size":"toolbar"},
@@ -989,26 +989,39 @@ fn pane_headers_align_painted_titles_buttons_icons_and_rows() {
                 let mut render = || {
                     ctx.run_ui(
                         egui::RawInput {
-                            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1800., 500.))),
+                            screen_rect: Some(Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                vec2(1800., 500.),
+                            )),
                             ..Default::default()
                         },
-                        |ui| { view.show(ui); },
+                        |ui| {
+                            view.show(ui);
+                        },
                     )
                 };
                 render().drop_without_applying_deltas();
                 let output = render();
                 let text = |name: &str| {
-                    output.shapes.iter().find_map(|s| match &s.shape {
-                        Shape::Text(t) if t.galley.text() == name => {
-                            Some(Rect::from_min_size(t.pos, t.galley.size()))
-                        }
-                        _ => None,
-                    }).unwrap_or_else(|| panic!("missing {name} at {density}/{text_scale}"))
+                    output
+                        .shapes
+                        .iter()
+                        .find_map(|s| match &s.shape {
+                            Shape::Text(t) if t.galley.text() == name => {
+                                Some(Rect::from_min_size(t.pos, t.galley.size()))
+                            }
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| panic!("missing {name} at {density}/{text_scale}"))
                 };
-                let icons: Vec<_> = output.shapes.iter().filter_map(|s| match &s.shape {
-                    Shape::Rect(r) if r.brush.is_some() => Some(r.rect),
-                    _ => None,
-                }).collect();
+                let icons: Vec<_> = output
+                    .shapes
+                    .iter()
+                    .filter_map(|s| match &s.shape {
+                        Shape::Rect(r) if r.brush.is_some() => Some(r.rect),
+                        _ => None,
+                    })
+                    .collect();
                 let top = view.geometry["a"].top();
                 let centre = top + height / 2.0;
                 for (id, frame) in panes {
@@ -1020,14 +1033,22 @@ fn pane_headers_align_painted_titles_buttons_icons_and_rows() {
                         let button = view.geometry[&format!("{id}-toggle.command.flip")];
                         assert_eq!(button.size(), Vec2::splat(side));
                         assert_eq!(button.left_center(), egui::pos2(left, centre));
-                        assert!(icons.contains(&Rect::from_center_size(button.center(), Vec2::splat(16.0))));
+                        assert!(
+                            icons.contains(&Rect::from_center_size(
+                                button.center(),
+                                Vec2::splat(16.0)
+                            ))
+                        );
                         if id == "c" {
                             let mut x = button.right() + gap;
                             for label in ["Reply", "Chat", "Reply All", "Delete"] {
                                 if label == "Delete" {
                                     x += group;
                                 }
-                                let icon = Rect::from_min_size(egui::pos2(x, centre - 8.0), Vec2::splat(16.0));
+                                let icon = Rect::from_min_size(
+                                    egui::pos2(x, centre - 8.0),
+                                    Vec2::splat(16.0),
+                                );
                                 assert!(icons.contains(&icon), "{label} {icon:?} in {icons:?}");
                                 let label = text(label);
                                 assert!((label.center().y - centre).abs() <= 0.5);
