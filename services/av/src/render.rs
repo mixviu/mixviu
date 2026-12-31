@@ -1374,6 +1374,8 @@ fn visit_pictures(
     let mut fade_index = v.crossfades.partition_point(|f| fade_end(f) <= first);
     let mut sources: Vec<_> = (0..v.segments.len()).map(|_| None).collect();
     let mut picture = None;
+    // The canvas behind `picture`. Weak: it pins the address, not the pixels.
+    let mut canvas = std::sync::Weak::new();
     for k in first..end {
         let (b, repeat) = compose(
             v,
@@ -1387,7 +1389,18 @@ fn visit_pictures(
         if k >= start {
             progress.frames(1, 0);
         }
-        let reuse = repeat && picture.is_some() && programme_gain(v, k, total).is_none();
+        let faded = programme_gain(v, k, total).is_some();
+        // The same canvas with no fade is the same picture: skip the colour
+        // conversion and comparison, the main cost of a still recording.
+        if hold && !faded && std::ptr::eq(canvas.as_ptr(), Arc::as_ptr(&b)) {
+            continue;
+        }
+        canvas = if faded {
+            std::sync::Weak::new()
+        } else {
+            Arc::downgrade(&b)
+        };
+        let reuse = repeat && picture.is_some() && !faded;
         if hold || !reuse {
             let next = programme_picture(v, &b, k, total);
             if hold && picture.as_ref() == Some(&next) {
