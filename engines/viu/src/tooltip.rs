@@ -14,23 +14,17 @@ pub(crate) struct TooltipUi {
     pub(crate) tip: Tip,
     pub(crate) viewport_width: f32,
     pub(crate) look: Option<Arc<crate::appearance::Look>>,
-    pub(crate) installed: Option<usize>,
+    pub(crate) installed: Option<Option<Arc<crate::appearance::Look>>>,
     pub(crate) previews: crate::thumbnails::Shared,
 }
 
 impl TooltipUi {
-    fn identity(&self) -> usize {
-        self.look
-            .as_ref()
-            .map_or(0, |look| Arc::as_ptr(look) as usize)
-    }
-
     /// Install the look's fonts and style (an edge page's, so the card
     /// measures exactly as the panel measured it).
     fn install(&mut self, ctx: &egui::Context) {
         let scale = self.look.as_ref().map_or(1.0, |look| look.text_scale);
         crate::appearance::install(ctx, &self.theme(), scale, false);
-        self.installed = Some(self.identity());
+        self.installed = Some(self.look.clone());
     }
 
     fn theme(&self) -> Arc<toolkit::theme::Theme> {
@@ -70,7 +64,9 @@ impl TooltipUi {
 
     pub(crate) fn show(&mut self, ui: &mut egui::Ui, _emit: &mut Vec<Message>) {
         let ctx = ui.ctx().clone();
-        if self.installed != Some(self.identity()) {
+        if !self.installed.as_ref().is_some_and(|look| {
+            crate::appearance::same_look(look.as_ref(), self.look.as_ref())
+        }) {
             // A new look: its fonts bind from the next pass. Draw nothing
             // this pass rather than measure with fonts not yet bound.
             self.install(&ctx);
@@ -112,10 +108,7 @@ impl TooltipUi {
     pub(crate) fn update(&mut self, message: Message) {
         match message {
             Message::Replace(tip) => self.tip = tip,
-            Message::Appearance(look) => {
-                self.look = Some(look);
-                self.installed = None;
-            }
+            Message::Appearance(look) => self.look = Some(look),
         }
     }
 }
@@ -123,6 +116,27 @@ impl TooltipUi {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn installed_tooltip_look_lives_until_the_next_install() {
+        let look = crate::appearance::fixture("dark", 1.0);
+        let installed = Arc::downgrade(&look);
+        let mut tooltip = TooltipUi {
+            tip: Tip::default(),
+            viewport_width: 600.0,
+            look: Some(look),
+            installed: None,
+            previews: Default::default(),
+        };
+        let ctx = egui::Context::default();
+        tooltip.setup(&ctx);
+        tooltip.update(Message::Appearance(crate::appearance::fixture("light", 1.0)));
+        tooltip.update(Message::Appearance(crate::appearance::fixture("dark", 1.5)));
+        assert!(installed.upgrade().is_some());
+        ctx.run_ui(Default::default(), |ui| tooltip.show(ui, &mut Vec::new()))
+            .drop_without_applying_deltas();
+        assert!(installed.upgrade().is_none());
+    }
 
     /// The card's first passes draw a bold (heading-family) title. egui binds
     /// fonts from the pass AFTER an install, so the card must install before

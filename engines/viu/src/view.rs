@@ -475,7 +475,7 @@ pub struct SceneUi {
     /// Each scrolling list's offset (points from its top).
     scroll: BTreeMap<String, f32>,
     /// The look installed on the context: (look identity, dialog).
-    installed: Option<(usize, bool)>,
+    installed: Option<(Option<Arc<Look>>, bool)>,
     /// The surface's keyboard focus as last seen (edges report changes).
     focused: Option<bool>,
     /// The hover tip's state between passes.
@@ -748,10 +748,6 @@ impl SceneUi {
     pub fn setup(&mut self, ctx: &egui::Context) {
         // Before the first pass: egui binds new fonts from the next pass on,
         // and the first pass already measures text in the named families.
-        let identity = self
-            .look
-            .as_ref()
-            .map_or(0, |look| Arc::as_ptr(look) as usize);
         crate::appearance::install_with_palette(
             ctx,
             &self.theme(),
@@ -760,7 +756,7 @@ impl SceneUi {
         );
         self.responsive_layouts = RefCell::default();
         self.fonts_pass = Some(ctx.cumulative_pass_nr());
-        self.installed = Some((identity, self.content.dialog));
+        self.installed = Some((self.look.clone(), self.content.dialog));
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, emit: &mut Vec<SceneMessage>) {
@@ -774,20 +770,11 @@ impl SceneUi {
         readback: Option<&mut readback::Readback>,
     ) {
         let ctx = ui.ctx().clone();
-        let identity = self
-            .look
-            .as_ref()
-            .map_or(0, |look| Arc::as_ptr(look) as usize);
-        if self.installed != Some((identity, self.content.dialog)) {
-            crate::appearance::install_with_palette(
-                &ctx,
-                &self.theme(),
-                self.text_scale(),
-                self.palette(),
-            );
-            self.responsive_layouts = RefCell::default();
-            self.fonts_pass = Some(ctx.cumulative_pass_nr());
-            self.installed = Some((identity, self.content.dialog));
+        if !self.installed.as_ref().is_some_and(|(look, dialog)| {
+            *dialog == self.content.dialog
+                && crate::appearance::same_look(look.as_ref(), self.look.as_ref())
+        }) {
+            self.setup(&ctx);
         }
         // Escape: a dialog hides (Quoin's chrome::dialog), an edge reports it.
         if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {

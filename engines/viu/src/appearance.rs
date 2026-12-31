@@ -4,6 +4,14 @@ use decor::{ChromeStyle, ChromeTheme, Palette};
 use settings::view::View;
 use settings::{Diagnostic, Snapshot};
 use std::sync::Arc;
+
+pub(crate) fn same_look(a: Option<&Arc<Look>>, b: Option<&Arc<Look>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        (None, None) => true,
+        _ => false,
+    }
+}
 use toolkit::theme::Theme;
 #[derive(Clone, Debug)]
 pub struct Look {

@@ -20,13 +20,13 @@ $io={stdout:"inherit",stderr:"inherit",timeout:1800}
 $env={LIBGL_ALWAYS_SOFTWARE:"1",GALLIUM_DRIVER:"llvmpipe",LP_NUM_THREADS:"1",EGL_PLATFORM:"surfaceless",
   SCENE_FONTS:realpath("share/fonts"),CARGO_TARGET_DIR:env("CARGO_TARGET_DIR",cwd().."/target"),
   TZ:"UTC",XDG_CONFIG_HOME:$dir,XDG_DATA_HOME:$dir}
-fn run_test($root,$path,$test)
+fn run_test($root,$path,$test,$side="")
   $argv=["cargo","test","--locked","-p","viu","--lib","view::tests::pixels::"..$test,"--","--ignored","--exact","--nocapture"]
   -- Archived trees have the same package names and versions as the checkout.
   -- Keep each side's build artefacts separate, including when both are archives.
   $vars=merge($env,{SCENE_PIXELS:$path})
   if $root!=realpath(".") then
-    $vars.CARGO_TARGET_DIR=$env.CARGO_TARGET_DIR.."/scene-pixels-"..basename($root)
+    $vars.CARGO_TARGET_DIR=$env.CARGO_TARGET_DIR.."/"..basename($dir).."/"..$side
   end
   $r=run_argv($argv,merge($io,{cwd:$root,env:$vars}))
   if not $r.ok then raise("DRAW","Failed "..$test.." in "..$root) end
@@ -57,7 +57,7 @@ fn capture($root,$side)
   mkdir($path)
   write_file($path.."/cases.json",json_encode($cases))
   $start=monotonic()
-  run_test($root,$path,"scene_pixels")
+  run_test($root,$path,"scene_pixels",$side)
   $names=[]
   for $case in $cases
     for $sample in ["first","rest",$case.state]

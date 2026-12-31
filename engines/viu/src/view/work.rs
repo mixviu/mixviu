@@ -8,9 +8,12 @@ thread_local! {
 }
 
 pub(super) fn take() -> [usize; 3] {
-    [
+    #[cfg(debug_assertions)]
+    let (comparisons, toolkit_roles) = (
         toolkit::theme::FULL_COMPARISONS.take(),
-        ROLES.take() + toolkit::style::ROLE_RESOLUTIONS.take(),
-        LAYOUTS.take(),
-    ]
+        toolkit::style::ROLE_RESOLUTIONS.take(),
+    );
+    #[cfg(not(debug_assertions))]
+    let (comparisons, toolkit_roles) = (0, 0);
+    [comparisons, ROLES.take() + toolkit_roles, LAYOUTS.take()]
 }

@@ -56,7 +56,7 @@ fn scheme_accent(theme: &toolkit::Theme) -> Color32 {
 }
 
 #[cfg(test)]
-fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32> {
+pub(super) fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32> {
     let resolved = roles(theme, design::scale::DEFAULT_STRENGTH).ok();
     lookup(theme.mode(), resolved.as_ref(), role)
 }
@@ -72,31 +72,35 @@ fn lookup(mode: design::Mode, roles: Option<&design::roles::Roles>, role: &str) 
         return hex(role);
     }
     if let Some(name) = role.strip_prefix("panel.accent-ink.") {
-        let fill = lookup(mode, roles, &format!("panel.accent.{name}"))?;
+        let fill = preview_accent(mode, name)?;
         return Some(linear(design::desktop_palette::tile_ink(
             design::roles::from_bytes(fill.to_array()),
         )));
     }
     if let Some(name) = role.strip_prefix("panel.accent.") {
-        let (name, fallback) = name.split_once('.').unwrap_or((name, ""));
-        let Some(scheme) = design::Scheme::ALL.into_iter().find(|s| s.name() == name) else {
-            return hex(fallback);
-        };
-        thread_local! {
-            static PREVIEWS: std::cell::RefCell<std::collections::BTreeMap<(design::Scheme, design::Mode), Color32>> = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
-        }
-        return Some(PREVIEWS.with(|cache| {
-            *cache.borrow_mut().entry((scheme, mode)).or_insert_with(|| {
-                let preview = toolkit::Theme::for_context(design::DesignContext {
-                    scheme,
-                    mode,
-                    ..Default::default()
-                });
-                scheme_accent(&preview)
-            })
-        }));
+        return preview_accent(mode, name);
     }
     roles?.panel(role.strip_prefix("panel.")?).map(linear)
+}
+
+fn preview_accent(mode: design::Mode, name: &str) -> Option<Color32> {
+    let (name, fallback) = name.split_once('.').unwrap_or((name, ""));
+    let Some(scheme) = design::Scheme::ALL.into_iter().find(|s| s.name() == name) else {
+        return hex(fallback);
+    };
+    thread_local! {
+        static PREVIEWS: std::cell::RefCell<std::collections::BTreeMap<(design::Scheme, design::Mode), Color32>> = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+    }
+    Some(PREVIEWS.with(|cache| {
+        *cache.borrow_mut().entry((scheme, mode)).or_insert_with(|| {
+            let preview = toolkit::Theme::for_context(design::DesignContext {
+                scheme,
+                mode,
+                ..Default::default()
+            });
+            scheme_accent(&preview)
+        })
+    }))
 }
 
 #[cfg(test)]
@@ -592,18 +596,20 @@ pub(crate) fn paint(
                         role
                     };
                     let colour = panel_colour(&scene.panel, role).unwrap_or(ink);
-                    let mut text = port_text(&node, "text").to_owned();
+                    use super::text::LineMode;
+                    let mut text = port_text(&node, "text");
                     let fitted_painter = item.fitted_size.map(|_| {
-                        text.truncate(text.lines().next().map_or(0, str::len));
+                        text = text.lines().next().unwrap_or_default();
                         painter.with_clip_rect(rect)
                     });
                     let painter = fitted_painter.as_ref().unwrap_or(&painter);
                     if flag(&node, "wrap") {
-                        let lines = scene.text.lines(&item.key, &font, rect.width(), || {
+                        let limit = number(&node, "max_lines").unwrap_or(3.0) as usize;
+                        let lines = scene.text.lines(&item.key, text, &font, rect.width(), LineMode::Wrap(limit), || {
                             super::flex::wrap_text(
-                                &text,
+                                text,
                                 rect.width(),
-                                number(&node, "max_lines").unwrap_or(3.0) as usize,
+                                limit,
                                 &|s| {
                                     #[cfg(test)]
                                     super::work::LAYOUTS.update(|n| n + 1);
@@ -636,12 +642,12 @@ pub(crate) fn paint(
                         }
                         return;
                     }
-                    if flag(&node, "elide") {
-                        text = scene.text.lines(&item.key, &font, rect.width(), || {
-                            vec![elide_end(ui, &text, &font, rect.width())]
-                        })[0]
-                            .clone();
-                    }
+                    let elided = flag(&node, "elide").then(|| {
+                        scene.text.lines(&item.key, text, &font, rect.width(), LineMode::Elide, || {
+                            vec![elide_end(ui, text, &font, rect.width())]
+                        })
+                    });
+                    let text = elided.as_ref().map_or(text, |lines| &lines[0]);
                     let (align, x) = match port_text(&node, "align") {
                         "center" => (Align2::CENTER_CENTER, rect.center().x),
                         "right" => (Align2::RIGHT_CENTER, rect.right()),
@@ -651,7 +657,7 @@ pub(crate) fn paint(
                         painter,
                         pos2(x, rect.center().y),
                         align,
-                        &text,
+                        text,
                         font,
                         colour,
                     );

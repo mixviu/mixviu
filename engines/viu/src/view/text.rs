@@ -5,47 +5,80 @@ use std::{cell::RefCell, collections::HashMap, sync::Arc};
 
 #[derive(Eq, Hash, PartialEq)]
 struct Key {
-    text: String,
     family: FontFamily,
     size: u32,
     width: u32,
     colour: Color32,
 }
 
+type Galleys = HashMap<String, (Arc<Galley>, u64)>;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum LineMode {
+    Wrap(usize),
+    Elide,
+}
+
+struct LineEntry {
+    text: String,
+    font: FontId,
+    width: f32,
+    mode: LineMode,
+    lines: Arc<[String]>,
+    used: u64,
+}
+
 #[derive(Default)]
 struct Entries {
     context: Option<Context>,
+    viewport: egui::ViewportId,
     scale: f32,
-    atlas_fill: f32,
+    atlas: Option<Arc<Galley>>,
     pass: u64,
-    galleys: HashMap<Key, (Arc<Galley>, u64)>,
-    lines: HashMap<String, (FontId, f32, Arc<[String]>)>,
+    galleys: HashMap<Key, Galleys>,
+    lines: HashMap<String, LineEntry>,
 }
 
 #[derive(Default)]
 pub(super) struct Text(RefCell<Entries>);
 
+#[cfg(test)]
+impl Text {
+    pub(super) fn line_count(&self) -> usize {
+        self.0.borrow().lines.len()
+    }
+}
+
 impl Text {
     pub(super) fn begin(&self, ctx: &Context, installing: bool) {
         let pass = ctx.cumulative_pass_nr();
         let scale = ctx.pixels_per_point();
-        let fill = ctx.fonts(|fonts| fonts.font_atlas_fill_ratio());
+        let viewport = ctx.viewport_id();
+        // epaint 0.37 clears its galley cache when it rebuilds the atlas or
+        // replaces the fonts. Refresh this empty job each pass to keep its
+        // Arc in that cache, without allocating job data or rasterising glyphs.
+        let atlas = ctx.fonts_mut(|fonts| fonts.layout_job(Default::default()));
         let mut entries = self.0.borrow_mut();
-        // A cleared atlas invalidates the glyph coordinates in every galley.
         // Fonts installed in this pass may bind only in the following one.
         if installing
             || entries.context.as_ref() != Some(ctx)
+            || entries.viewport != viewport
             || entries.scale != scale
-            || fill < entries.atlas_fill
+            || !entries.atlas.as_ref().is_some_and(|old| Arc::ptr_eq(old, &atlas))
         {
             *entries = Entries::default();
             entries.context = (!installing).then(|| ctx.clone());
+            entries.viewport = viewport;
             entries.scale = scale;
         }
-        entries.atlas_fill = fill;
+        entries.atlas = Some(atlas);
         if entries.pass != pass {
-            // Drop old widths and animation colours even on a long-lived scene.
-            entries.galleys.retain(|_, (_, used)| *used + 1 >= pass);
+            // Keep just the entries used in the previous pass.
+            entries.galleys.retain(|_, galleys| {
+                galleys.retain(|_, (_, used)| *used + 1 >= pass);
+                !galleys.is_empty()
+            });
+            entries.lines.retain(|_, entry| entry.used + 1 >= pass);
             entries.pass = pass;
         }
     }
@@ -59,7 +92,6 @@ impl Text {
         width: f32,
     ) -> Arc<Galley> {
         let key = Key {
-            text: text.into(),
             family: font.family.clone(),
             size: font.size.to_bits(),
             width: width.to_bits(),
@@ -67,36 +99,51 @@ impl Text {
         };
         let mut entries = self.0.borrow_mut();
         let pass = entries.pass;
-        let (galley, used) = entries.galleys.entry(key).or_insert_with(|| {
-            #[cfg(test)]
-            super::work::LAYOUTS.update(|n| n + 1);
-            let galley = ctx.fonts_mut(|fonts| fonts.layout(text.into(), font, colour, width));
-            (galley, pass)
-        });
-        *used = pass;
-        galley.clone()
+        let galleys = entries.galleys.entry(key).or_default();
+        if let Some((galley, used)) = galleys.get_mut(text) {
+            *used = pass;
+            return galley.clone();
+        }
+        #[cfg(test)]
+        super::work::LAYOUTS.update(|n| n + 1);
+        let galley = ctx.fonts_mut(|fonts| fonts.layout(text.into(), font, colour, width));
+        galleys.insert(text.into(), (galley.clone(), pass));
+        galley
     }
 
-    // An instance's authored text and wrap policy are fixed for the revision.
     // Keep only the resulting lines, never all the candidate prefixes.
     pub(super) fn lines(
         &self,
         key: &str,
+        text: &str,
         font: &FontId,
         width: f32,
+        mode: LineMode,
         split: impl FnOnce() -> Vec<String>,
     ) -> Arc<[String]> {
         let mut entries = self.0.borrow_mut();
-        if let Some((face, room, lines)) = entries.lines.get(key)
-            && face == font
-            && *room == width
+        let pass = entries.pass;
+        if let Some(entry) = entries.lines.get_mut(key)
+            && entry.text == text
+            && entry.font == *font
+            && entry.width == width
+            && entry.mode == mode
         {
-            return lines.clone();
+            entry.used = pass;
+            return entry.lines.clone();
         }
         let lines: Arc<[String]> = split().into();
-        entries
-            .lines
-            .insert(key.into(), (font.clone(), width, lines.clone()));
+        entries.lines.insert(
+            key.into(),
+            LineEntry {
+                text: text.into(),
+                font: font.clone(),
+                width,
+                mode,
+                lines: lines.clone(),
+                used: pass,
+            },
+        );
         lines
     }
 

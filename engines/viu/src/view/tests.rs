@@ -238,15 +238,76 @@ pub(super) fn content(source: &str, frame: Option<Frame>, dialog: bool) -> Arc<C
 }
 
 #[test]
+fn installed_scene_look_lives_until_the_next_install() {
+    let source = "---\nscene: 1\nname: identity\ncitizen: test\n---\n```mix\nroot: {widget: text, text: \"Ready\"}\n```\n";
+    let look = crate::appearance::fixture("dark", 1.0);
+    let installed = Arc::downgrade(&look);
+    let mut view = SceneUi::with_look(content(source, None, false), look);
+    let ctx = egui::Context::default();
+    view.setup(&ctx);
+    view.apply_appearance(crate::appearance::fixture("light", 1.0));
+    view.apply_appearance(crate::appearance::fixture("dark", 1.5));
+    assert!(installed.upgrade().is_some());
+    ctx.run_ui(Default::default(), |ui| view.show(ui, &mut Vec::new()))
+        .drop_without_applying_deltas();
+    assert!(installed.upgrade().is_none());
+}
+
+#[test]
+fn atlas_rebuild_expires_galleys_even_when_fill_increases() {
+    let ctx = egui::Context::default();
+    let text = text::Text::default();
+    let font = egui::FontId::proportional(16.);
+    let ink = egui::Color32::WHITE;
+    let draw = |max_texture_side, other_glyphs| {
+        let mut galley = None;
+        let mut fill = 0.;
+        let raw = egui::RawInput {
+            max_texture_side: Some(max_texture_side),
+            ..Default::default()
+        };
+        ctx.run_ui(raw, |_| {
+            if other_glyphs {
+                ctx.fonts_mut(|fonts| fonts.layout_no_wrap("WWW".into(), font.clone(), ink));
+            }
+            fill = ctx.fonts(|fonts| fonts.font_atlas_fill_ratio());
+            text.begin(&ctx, false);
+            galley = Some(text.layout(&ctx, "Atlas", font.clone(), ink, f32::INFINITY));
+        })
+        .drop_without_applying_deltas();
+        (galley.unwrap(), fill)
+    };
+    let (old, _) = draw(2048, false);
+    let (same, fill) = draw(2048, false);
+    assert!(Arc::ptr_eq(&old, &same));
+    let (new, new_fill) = draw(1024, true);
+    assert!(new_fill > fill, "{new_fill} <= {fill}");
+    assert!(!Arc::ptr_eq(&old, &new));
+    assert_eq!(new.job.text, "Atlas");
+}
+
+#[test]
 fn settled_panel_does_no_theme_comparison_role_resolution_or_text_layout() {
     let source = "---\nscene: 1\nname: settled\ncitizen: test\n---\n```mix\nroot: {widget: column, children: [label, action], background: \"panel.background\"}\nlabel: {widget: text, text: \"Ready\", color: \"panel.foreground\"}\naction: {widget: button, label: \"Open\", on_click: \"open\"}\n```\n";
     let ctx = egui::Context::default();
     work::take();
     let mut view = SceneUi::new(content(source, None, false));
     view.setup(&ctx);
+    let theme = view.theme();
+    let background = paint::scene_colour(&theme, "panel.background").unwrap();
+    let foreground = paint::scene_colour(&theme, "panel.foreground").unwrap();
     let mut draw = || {
-        ctx.run_ui(Default::default(), |ui| view.show(ui, &mut Vec::new()))
-            .drop_without_applying_deltas();
+        let out = ctx.run_ui(Default::default(), |ui| view.show(ui, &mut Vec::new()));
+        let root = view.layout.nodes["root"];
+        assert!(out.shapes.iter().any(|s| matches!(&s.shape,
+            egui::Shape::Rect(r) if r.rect == root && r.fill == background)));
+        assert!(out.shapes.iter().any(|s| matches!(&s.shape,
+            egui::Shape::Text(t) if t.galley.job.text == "Ready"
+                && t.galley.job.sections[0].format.color == foreground
+                && t.galley.size().x > 0.)));
+        assert!(out.shapes.iter().any(|s| matches!(&s.shape,
+            egui::Shape::Text(t) if t.galley.job.text == "Open")));
+        out.drop_without_applying_deltas();
     };
     for _ in 0..3 {
         draw();
@@ -278,22 +339,74 @@ fn prepared_text_follows_width_scale_and_replacement() {
             .unwrap()
             .native_pixels_per_point = Some(scale);
         work::take();
-        ctx.run_ui(raw, |ui| view.show(ui, &mut Vec::new()))
-            .drop_without_applying_deltas();
-        work::take()[2]
+        let out = ctx.run_ui(raw, |ui| view.show(ui, &mut Vec::new()));
+        let drawn = out.shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) => Some((t.galley.job.text.clone(), t.galley.size().x)),
+            _ => None,
+        }).collect::<Vec<_>>();
+        out.drop_without_applying_deltas();
+        assert!(!drawn.is_empty());
+        assert!(drawn.iter().all(|(_, w)| *w > 0. && *w <= width));
+        (work::take()[2], drawn)
     };
     for _ in 0..3 {
         draw(&mut view, 300., 1.);
     }
-    assert_eq!(draw(&mut view, 300., 1.), 0);
-    assert!(draw(&mut view, 80., 1.) > 0);
-    assert_eq!(draw(&mut view, 80., 1.), 0);
-    assert!(draw(&mut view, 80., 1.5) > 0);
-    assert_eq!(draw(&mut view, 80., 1.5), 0);
+    let (work, wide) = draw(&mut view, 300., 1.);
+    assert_eq!(work, 0);
+    assert_eq!(wide.len(), 2);
+    assert!(wide.iter().all(|(s, _)| s == "One two three four five"));
+    let (work, narrow) = draw(&mut view, 80., 1.);
+    assert!(work > 0);
+    assert!(narrow.len() > wide.len());
+    assert!(narrow[0].0.ends_with('…'));
+    assert_eq!(draw(&mut view, 80., 1.), (0, narrow));
+    let (work, scaled) = draw(&mut view, 80., 1.5);
+    assert!(work > 0);
+    assert!(scaled[0].0.starts_with("One"));
+    assert_eq!(draw(&mut view, 80., 1.5), (0, scaled));
     let next = content(&source.replace("One", "Six"), None, false);
     view.update(SceneMessage::Replace(next));
-    assert!(draw(&mut view, 80., 1.5) > 0);
-    assert_eq!(draw(&mut view, 80., 1.5), 0);
+    let (work, replaced) = draw(&mut view, 80., 1.5);
+    assert!(work > 0);
+    assert!(replaced[0].0.starts_with("Six"));
+    assert_eq!(draw(&mut view, 80., 1.5), (0, replaced));
+
+    // Mutate the same instance at the same width and scale, without Replace.
+    Arc::make_mut(&mut view.content).tree.nodes["line"].ports["text"] = json!("New");
+    let (_, updated) = draw(&mut view, 80., 1.5);
+    assert_eq!(updated[0].0, "New");
+}
+
+#[test]
+fn prepared_lines_follow_policy_and_expire_when_unused() {
+    let source = "---\nscene: 1\nname: lines\ncitizen: test\n---\n```mix\nroot: {widget: column, children: [note], fill: true}\nnote: {widget: text, text: \"First\\nSecond\\nThird\", wrap: true, max_lines: 3}\n```\n";
+    let mut view = SceneUi::new(content(source, None, false));
+    let ctx = egui::Context::default();
+    view.setup(&ctx);
+    let draw = |view: &mut SceneUi| {
+        let out = ctx.run_ui(Default::default(), |ui| view.show(ui, &mut Vec::new()));
+        let lines = out.shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) => Some(t.galley.job.text.clone()),
+            _ => None,
+        }).collect::<Vec<_>>();
+        out.drop_without_applying_deltas();
+        lines
+    };
+    draw(&mut view);
+    assert_eq!(draw(&mut view), ["First", "Second", "Third"]);
+    Arc::make_mut(&mut view.content).tree.nodes["note"].ports["max_lines"] = json!(1);
+    let limited = draw(&mut view);
+    assert_eq!(limited.len(), 1);
+    assert!(limited[0].ends_with('…'));
+    let ports = &mut Arc::make_mut(&mut view.content).tree.nodes["note"].ports;
+    ports.insert("wrap".to_owned(), json!(false));
+    ports.insert("elide".to_owned(), json!(true));
+    assert_eq!(draw(&mut view), ["First\nSecond\nThird"]);
+    Arc::make_mut(&mut view.content).tree.nodes["note"].ports["elide"] = json!(false);
+    draw(&mut view);
+    draw(&mut view);
+    assert_eq!(view.text.line_count(), 0);
 }
 
 #[test]
