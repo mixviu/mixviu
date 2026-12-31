@@ -2401,13 +2401,19 @@ fn paint_outline_row(
     let counted = kind == OutlineRow::Counted;
     use toolkit::collection;
     let metrics = collection::metrics(ui);
-    let sidebar = if counted { crate::settings_browser::sidebar_look(ui) } else { None };
+    let sidebar = if counted {
+        crate::settings_browser::sidebar_look(ui)
+    } else {
+        None
+    };
     let height = collection::height(ui, metrics);
-    let metrics = if sidebar.is_some() { collection::sidebar_metrics(ui) } else { metrics };
-    let (rect, response) = ui.allocate_exact_size(
-        vec2(ui.available_width(), height),
-        Sense::click(),
-    );
+    let metrics = if sidebar.is_some() {
+        collection::sidebar_metrics(ui)
+    } else {
+        metrics
+    };
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
     let label = row["cells"][0].as_str().unwrap_or("");
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, label)
@@ -2441,7 +2447,11 @@ fn paint_outline_row(
     } else {
         collection::row_surface(ui, rect, selected, hovered);
         let secondary = collection::row_ink(ui, selected, true);
-        (collection::row_ink(ui, selected, false), secondary, secondary)
+        (
+            collection::row_ink(ui, selected, false),
+            secondary,
+            secondary,
+        )
     };
     if let Some(toggle) = &toggle {
         collection::disclosure(ui, toggle.rect, row["expanded"] == true, secondary);
@@ -2566,37 +2576,35 @@ fn draw_counted_outline(
             .id_salt((id, "outline"))
             .auto_shrink(false);
         toolkit::pane_scroll::show(ui, scroll, |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                for row in rows {
-                    let key = text(row, "key");
-                    ui.push_id(key, |ui| {
-                        let (response, toggle) =
-                            paint_outline_row(ui, row, selected(value, row), OutlineRow::Counted);
-                        geometry.insert(format!("{id}.key.{key}"), response.rect);
-                        if let Some(toggle) = toggle {
-                            geometry.insert(format!("{id}.expand.{key}"), toggle.rect);
-                            if toggle.clicked() {
-                                if keyboard {
-                                    ui.memory_mut(|m| m.request_focus(focus_id));
-                                }
-                                emit(events, id, "expand", json!({"key":key}));
-                            }
-                        }
-                        if response.clicked() {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for row in rows {
+                let key = text(row, "key");
+                ui.push_id(key, |ui| {
+                    let (response, toggle) =
+                        paint_outline_row(ui, row, selected(value, row), OutlineRow::Counted);
+                    geometry.insert(format!("{id}.key.{key}"), response.rect);
+                    if let Some(toggle) = toggle {
+                        geometry.insert(format!("{id}.expand.{key}"), toggle.rect);
+                        if toggle.clicked() {
                             if keyboard {
                                 ui.memory_mut(|m| m.request_focus(focus_id));
                             }
-                            emit(events, id, "select", json!({"key":key}));
+                            emit(events, id, "expand", json!({"key":key}));
                         }
-                        if focused(value, row)
-                            && (!keyboard || ui.memory(|m| m.has_focus(focus_id)))
-                        {
-                            toolkit::collection::row_focus(ui, response.rect);
+                    }
+                    if response.clicked() {
+                        if keyboard {
+                            ui.memory_mut(|m| m.request_focus(focus_id));
                         }
-                    });
-                }
-                outline_empty(ui, value, rows.is_empty(), "No items");
-            });
+                        emit(events, id, "select", json!({"key":key}));
+                    }
+                    if focused(value, row) && (!keyboard || ui.memory(|m| m.has_focus(focus_id))) {
+                        toolkit::collection::row_focus(ui, response.rect);
+                    }
+                });
+            }
+            outline_empty(ui, value, rows.is_empty(), "No items");
+        });
     })
     .response
 }

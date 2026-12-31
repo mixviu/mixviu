@@ -346,7 +346,7 @@ pub(crate) fn text_height(ui: &Ui, size: f32) -> f32 {
 
 /// Paint one line of text, shortened to fit. True when it was shortened.
 pub(crate) fn elided_text(
-    ui: &mut Ui,
+    ui: &Ui,
     rect: Rect,
     align: egui::Align2,
     text: &str,
@@ -687,7 +687,7 @@ const SIDEBAR_GAP: f32 = 8.0;
 const SIDEBAR_LOOK: &str = "viu.sidebar-look";
 
 fn sidebar_card(
-    ui: &Ui,
+    ui: &mut Ui,
     id: &str,
     area: Rect,
     width: f32,
@@ -696,7 +696,10 @@ fn sidebar_card(
 ) -> (Ui, Look) {
     let card = Rect::from_min_max(
         pos2(area.left() + SIDEBAR_GAP, area.top()),
-        pos2(area.left() + SIDEBAR_GAP + width, area.bottom() - SIDEBAR_GAP),
+        pos2(
+            area.left() + SIDEBAR_GAP + width,
+            area.bottom() - SIDEBAR_GAP,
+        ),
     );
     let (fill, look) = look.layer(look.sidebar);
     ui.painter().rect_filled(card, Look::radius(look.r_s), fill);
@@ -724,9 +727,13 @@ fn sidebar_card(
 }
 
 pub(crate) fn sidebar_look(ui: &Ui) -> Option<Look> {
-    ui.stack()
-        .iter()
-        .find_map(|entry| entry.tags().get_any(SIDEBAR_LOOK)?.downcast_ref::<Look>().copied())
+    ui.stack().iter().find_map(|entry| {
+        entry
+            .tags()
+            .get_any(SIDEBAR_LOOK)?
+            .downcast_ref::<Look>()
+            .copied()
+    })
 }
 
 pub(crate) fn sidebar_section(
@@ -740,8 +747,14 @@ pub(crate) fn sidebar_section(
     let root = crate::appearance::root_surface(ui.ctx(), ui.visuals());
     let look = Look::of(&theme, &crate::appearance::sidebar_geometry(ui.ctx())).over_root(root);
     let area = ui.available_rect_before_wrap();
-    let (mut side, look) =
-        sidebar_card(ui, id, area, (area.width() - 2.0 * SIDEBAR_GAP).max(0.0), look, focused);
+    let (mut side, look) = sidebar_card(
+        ui,
+        id,
+        area,
+        (area.width() - 2.0 * SIDEBAR_GAP).max(0.0),
+        look,
+        focused,
+    );
     for title in titles {
         let ink = look.ink.map_or(side.visuals().text_color(), |_| look.text);
         side.label(egui::RichText::new(*title).strong().color(ink));
@@ -883,7 +896,8 @@ pub(crate) fn draw(
                         Sense::click(),
                     );
                     let selected = p["id"] == value["root"];
-                    let (ink, _, icon_ink) = sidebar_row_inks(ui, rect, look, selected, r.hovered());
+                    let (ink, _, icon_ink) =
+                        sidebar_row_inks(ui, rect, look, selected, r.hovered());
                     let mut content = collection::sidebar_content(rect, metrics);
                     if let Some(glyph) = crate::icons::Icon::from_name(text(p, "icon")) {
                         let slot = Rect::from_center_size(
@@ -4843,18 +4857,44 @@ mod search_input_tests {
                         }
                     },
                 );
-                let card = output.shapes.iter().find_map(|clipped| match &clipped.shape {
-                    egui::Shape::Rect(r) if r.rect.width() == 280.0 && r.rect.height() > 500.0 => Some(*r),
-                    _ => None,
-                }).expect("a sidebar card");
-                let row = geometry[if prefs { "prefs.page.one" } else { "folders.key.one" }];
-                let selected = output.shapes.iter().find_map(|clipped| match &clipped.shape {
-                    egui::Shape::Rect(r) if row.contains_rect(r.rect) && r.rect.height() == row.height() => Some(*r),
-                    _ => None,
-                }).expect("a selected sidebar row");
+                let card = output
+                    .shapes
+                    .iter()
+                    .find_map(|clipped| match &clipped.shape {
+                        egui::Shape::Rect(r)
+                            if r.rect.width() == 280.0 && r.rect.height() > 500.0 =>
+                        {
+                            Some(*r)
+                        }
+                        _ => None,
+                    })
+                    .expect("a sidebar card");
+                let row = geometry[if prefs {
+                    "prefs.page.one"
+                } else {
+                    "folders.key.one"
+                }];
+                let selected = output
+                    .shapes
+                    .iter()
+                    .find_map(|clipped| match &clipped.shape {
+                        egui::Shape::Rect(r)
+                            if row.contains_rect(r.rect) && r.rect.height() == row.height() =>
+                        {
+                            Some(*r)
+                        }
+                        _ => None,
+                    })
+                    .expect("a selected sidebar row");
                 output.drop_without_applying_deltas();
-                (card.fill, card.corner_radius, row.x_range(), row.height(),
-                    selected.fill, selected.corner_radius)
+                (
+                    card.fill,
+                    card.corner_radius,
+                    row.x_range(),
+                    row.height(),
+                    selected.fill,
+                    selected.corner_radius,
+                )
             };
             assert_eq!(render(false), render(true), "{mode:?}");
         }

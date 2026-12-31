@@ -955,20 +955,24 @@ fn scrolling_panes(rows: usize, chat: bool) -> SceneView {
         },"properties":{"style":"outline","row_layout":"sides","keyboard":true}
     }});
     if chat {
-        nodes["c"] = json!({"widget":"dock","children":["lines"],"placements":{"lines":{"edge":"fill"}}});
+        nodes["c"] =
+            json!({"widget":"dock","children":["lines"],"placements":{"lines":{"edge":"fill"}}});
         nodes["lines"] = json!({"widget":"control","definition":{
             "id":"lines","kind":"block-list","label":"Chat lines","initial":lines,
             "properties":{"scroll_room":true}
         }});
     } else {
         nodes["c"] = json!({"widget":"section","titles":["Reader"],"children":["surface"]});
-        nodes["surface"] = json!({"widget":"content","settings":{"padding":10},"children":["prose"]});
+        nodes["surface"] =
+            json!({"widget":"content","settings":{"padding":10},"children":["prose"]});
         nodes["prose"] = json!({"widget":"text","text":"Body text\n".repeat(rows)});
     }
     SceneView::new(&scene(nodes)).unwrap()
 }
 
-fn scroll_bars(h: &egui_kittest::Harness<'_, (SceneView, Vec<viu::view::Event>)>) -> Vec<egui::Rect> {
+fn scroll_bars(
+    h: &egui_kittest::Harness<'_, (SceneView, Vec<viu::view::Event>)>,
+) -> Vec<egui::Rect> {
     use egui_kittest::kittest::Queryable;
     let mut bars: Vec<_> = h
         .query_all_by_role(egui::accesskit::Role::ScrollBar)
@@ -1009,8 +1013,14 @@ fn pane_scrollbars_reach_the_edges_with_fixed_content_insets() {
             let card_right = geo["root"].left() + geo["root"].width() * 0.2 - 8.0;
             let right = geo["root"].right();
             let tolerance = 0.5 / scale;
-            assert!((bars[0].right() - card_right).abs() <= tolerance, "{bars:?} vs card {card_right}");
-            assert!((bars[1].right() - right).abs() <= tolerance, "{bars:?} vs right {right}");
+            assert!(
+                (bars[0].right() - card_right).abs() <= tolerance,
+                "{bars:?} vs card {card_right}"
+            );
+            assert!(
+                (bars[1].right() - right).abs() <= tolerance,
+                "{bars:?} vs right {right}"
+            );
             let folder = geo["folders.key.folder-0"];
             let body_key = if chat { "lines.line-0" } else { "prose" };
             let body = geo[body_key];
@@ -1050,7 +1060,10 @@ fn pane_divider_and_scrollbar_each_own_their_drag() {
             h.run_steps(2);
             h.event(button(to, false));
             h.run_steps(2);
-            (h.state().0.geometry["folders.key.folder-0"].top(), h.state().1.len())
+            (
+                h.state().0.geometry["folders.key.folder-0"].top(),
+                h.state().1.len(),
+            )
         };
         let from = egui::pos2(bar.center().x, bar.top() + 10.0);
         let (scrolled, resized) = drag(from, from + egui::vec2(0.0, 60.0));

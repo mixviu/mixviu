@@ -47,10 +47,10 @@ pub mod button;
 pub mod canvas;
 pub mod chrome;
 pub mod collection;
-pub mod pane_scroll;
 pub mod combo;
 pub mod content;
 pub mod datatable;
+pub mod pane_scroll;
 /// Shared process-local logging and live debug controls.
 pub use logging::debug;
 pub mod choose;

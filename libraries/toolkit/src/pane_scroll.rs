@@ -13,7 +13,10 @@ fn edge(ui: &Ui) -> Option<f32> {
     ui.stack()
         .iter()
         .take_while(|entry| {
-            !matches!(entry.kind(), Some(UiKind::ScrollArea | UiKind::Popup | UiKind::Menu))
+            !matches!(
+                entry.kind(),
+                Some(UiKind::ScrollArea | UiKind::Popup | UiKind::Menu)
+            )
         })
         .find_map(|entry| entry.tags().get_any(EDGE)?.downcast_ref::<f32>().copied())
 }
@@ -43,7 +46,7 @@ pub fn show<R>(
     scroll: ScrollArea,
     draw: impl FnOnce(&mut Ui) -> R,
 ) -> ScrollAreaOutput<R> {
-    show_viewport(ui, scroll, 0.0, |ui, _| draw(ui))
+    show_viewport(ui, scroll, None, |ui, _| draw(ui))
 }
 
 /// Keep any gutter already reserved by the caller, and ensure the widest
@@ -51,19 +54,19 @@ pub fn show<R>(
 pub fn show_viewport<R>(
     ui: &mut Ui,
     scroll: ScrollArea,
-    gutter: f32,
+    gutter: Option<f32>,
     draw: impl FnOnce(&mut Ui, Rect) -> R,
 ) -> ScrollAreaOutput<R> {
     let original = ui.available_rect_before_wrap();
     let Some(right) = edge(ui) else {
         return scroll.show_viewport(ui, |ui, viewport| {
-            if gutter > 0.0 {
+            if let Some(gutter) = gutter {
                 ui.set_width((ui.available_width() - gutter).max(0.0));
             }
             draw(ui, viewport)
         });
     };
-    let content_right = (original.right() - gutter)
+    let content_right = (original.right() - gutter.unwrap_or_default())
         .min(right - ui.spacing().scroll.bar_width)
         .max(original.left());
     at_edge(ui, right, |ui| {
@@ -85,7 +88,8 @@ pub(crate) fn table<R>(ui: &mut Ui, draw: impl FnOnce(&mut Ui) -> R) -> R {
         return draw(ui);
     };
     let extra = right - ui.available_rect_before_wrap().right();
-    let reserve = (ui.spacing().scroll.allocated_width() + extra).max(ui.spacing().scroll.bar_width);
+    let reserve =
+        (ui.spacing().scroll.allocated_width() + extra).max(ui.spacing().scroll.bar_width);
     at_edge(ui, right, |ui| {
         ui.spacing_mut().scroll.floating_allocated_width = reserve;
         draw(ui)

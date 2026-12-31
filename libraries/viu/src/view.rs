@@ -2537,7 +2537,10 @@ impl SceneView {
                 "right" => 2,
                 _ => 1,
             }];
-            if nodes.get(child).is_some_and(|node| text(node, "frame") == "sidebar") {
+            if nodes
+                .get(child)
+                .is_some_and(|node| text(node, "frame") == "sidebar")
+            {
                 return egui::Frame::NONE;
             }
             let ring = focused_pane_ring(&pane_ctx, text(node, "focus") == which);

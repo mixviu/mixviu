@@ -138,7 +138,10 @@ pub fn draw(ui: &mut Ui, id: &str, v: &Value, events: &mut Vec<Intent>) -> egui:
                         ui.add(IconButton::new(Icon::ChevronDown).tooltip(text(v, "actions")));
                     let any = items.iter().any(|p| p["enabled"] == true);
                     if ui
-                        .add_enabled(any, IconButton::new(Icon::Download).tooltip(text(v, "save_all")))
+                        .add_enabled(
+                            any,
+                            IconButton::new(Icon::Download).tooltip(text(v, "save_all")),
+                        )
                         .clicked()
                     {
                         emit(events, id, "save-all", Value::Null);
@@ -182,83 +185,82 @@ pub fn draw(ui: &mut Ui, id: &str, v: &Value, events: &mut Vec<Intent>) -> egui:
                 .max_height(tiles_height)
                 .auto_shrink([false, true]);
             toolkit::pane_scroll::show(ui, scroll, |ui| {
-                    ui.with_layout(
-                        egui::Layout::left_to_right(egui::Align::Min).with_main_wrap(true),
-                        |ui| {
-                            for p in items {
-                                let body = ui.text_style_height(&egui::TextStyle::Body);
-                                let frame = egui::Frame::group(ui.style())
-                                    .fill(ui.visuals().widgets.inactive.weak_bg_fill);
-                                let width = (egui::TextStyle::Body.resolve(ui.style()).size * 16.0)
-                                    .min(ui.max_rect().width());
-                                let shown = ui
-                                    .allocate_ui_with_layout(
-                                        egui::vec2(width, 0.0),
-                                        egui::Layout::top_down(egui::Align::Min),
-                                        |ui| {
-                                            frame
-                                                .show(ui, |ui| {
-                                                    ui.set_width(
-                                                        (width - frame.total_margin().sum().x)
-                                                            .max(body),
+                ui.with_layout(
+                    egui::Layout::left_to_right(egui::Align::Min).with_main_wrap(true),
+                    |ui| {
+                        for p in items {
+                            let body = ui.text_style_height(&egui::TextStyle::Body);
+                            let frame = egui::Frame::group(ui.style())
+                                .fill(ui.visuals().widgets.inactive.weak_bg_fill);
+                            let width = (egui::TextStyle::Body.resolve(ui.style()).size * 16.0)
+                                .min(ui.max_rect().width());
+                            let shown = ui
+                                .allocate_ui_with_layout(
+                                    egui::vec2(width, 0.0),
+                                    egui::Layout::top_down(egui::Align::Min),
+                                    |ui| {
+                                        frame
+                                            .show(ui, |ui| {
+                                                ui.set_width(
+                                                    (width - frame.total_margin().sum().x)
+                                                        .max(body),
+                                                );
+                                                ui.horizontal(|ui| {
+                                                    let ink = if p["enabled"] == true {
+                                                        ui.visuals().text_color()
+                                                    } else {
+                                                        ui.visuals().weak_text_color()
+                                                    };
+                                                    ui.add(toolkit::icons::image_of(
+                                                        ui.ctx(),
+                                                        Icon::from_name(text(p, "icon")).unwrap(),
+                                                        body,
+                                                        ink,
+                                                    ));
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(text(p, "name"))
+                                                                .color(ink),
+                                                        )
+                                                        .truncate(),
                                                     );
-                                                    ui.horizontal(|ui| {
-                                                        let ink = if p["enabled"] == true {
-                                                            ui.visuals().text_color()
-                                                        } else {
-                                                            ui.visuals().weak_text_color()
-                                                        };
-                                                        ui.add(toolkit::icons::image_of(
-                                                            ui.ctx(),
-                                                            Icon::from_name(text(p, "icon"))
-                                                                .unwrap(),
-                                                            body,
-                                                            ink,
-                                                        ));
-                                                        ui.add(
-                                                            egui::Label::new(
-                                                                RichText::new(text(p, "name"))
-                                                                    .color(ink),
-                                                            )
-                                                            .truncate(),
-                                                        );
-                                                    });
-                                                    ui.weak(text(p, "size"));
-                                                    if p["enabled"] != true {
-                                                        ui.label(
-                                                            RichText::new(text(v, "undecodable"))
-                                                                .weak()
-                                                                .small(),
-                                                        );
-                                                    }
-                                                    if let Some(note) = p["note"].as_str() {
-                                                        ui.add(
-                                                            egui::Label::new(
-                                                                RichText::new(note).weak().small(),
-                                                            )
-                                                            .wrap(),
-                                                        );
-                                                    }
-                                                })
-                                                .response
-                                        },
-                                    )
-                                    .inner;
-                                let response = ui
-                                    .interact(shown.rect, shown.id.with("open"), Sense::click())
-                                    .with_tooltip(text(p, "name"));
-                                response.widget_info(|| {
-                                    egui::WidgetInfo::labeled(
-                                        egui::Role::Button,
-                                        ui.is_enabled() && p["enabled"] == true,
-                                        text(p, "label"),
-                                    )
-                                });
-                                menu(ui, &response, p, v, id, events);
-                            }
-                        },
-                    );
-                });
+                                                });
+                                                ui.weak(text(p, "size"));
+                                                if p["enabled"] != true {
+                                                    ui.label(
+                                                        RichText::new(text(v, "undecodable"))
+                                                            .weak()
+                                                            .small(),
+                                                    );
+                                                }
+                                                if let Some(note) = p["note"].as_str() {
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(note).weak().small(),
+                                                        )
+                                                        .wrap(),
+                                                    );
+                                                }
+                                            })
+                                            .response
+                                    },
+                                )
+                                .inner;
+                            let response = ui
+                                .interact(shown.rect, shown.id.with("open"), Sense::click())
+                                .with_tooltip(text(p, "name"));
+                            response.widget_info(|| {
+                                egui::WidgetInfo::labeled(
+                                    egui::Role::Button,
+                                    ui.is_enabled() && p["enabled"] == true,
+                                    text(p, "label"),
+                                )
+                            });
+                            menu(ui, &response, p, v, id, events);
+                        }
+                    },
+                );
+            });
             ui.add_space(trailing);
         }
     })

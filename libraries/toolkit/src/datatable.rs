@@ -635,8 +635,9 @@ impl<'a> DataTable<'a> {
                 action_focus,
                 viewport_id,
             };
+            let available = ui.available_width();
             let (offset, view_height) = crate::pane_scroll::table(ui, |ui| {
-                self.table(ui, rows, &layout, &mut context, &mut events)
+                self.table(ui, available, rows, &layout, &mut context, &mut events)
             });
             if inline {
                 let item = |index: usize| forms.get(index) == Some(&RowForm::Item);
@@ -679,6 +680,7 @@ impl<'a> DataTable<'a> {
     fn table(
         &self,
         ui: &mut Ui,
+        available: f32,
         rows: &dyn Rows,
         pass: &Pass,
         context: &mut Option<ContextMenu<'a>>,
@@ -710,7 +712,6 @@ impl<'a> DataTable<'a> {
         let half_gap = ui.spacing().item_spacing.x / 2.0;
         ui.visuals_mut().widgets.noninteractive.bg_stroke.color = Color32::TRANSPARENT;
         let last = columns.len().saturating_sub(1);
-        let available = ui.available_width();
         let sense = if self.drag.is_some() {
             Sense::click_and_drag()
         } else {

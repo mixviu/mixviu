@@ -496,35 +496,35 @@ pub fn draw(
     } else {
         0.0
     };
-    let output = toolkit::pane_scroll::show_viewport(ui, scroll, gutter, |ui, viewport| {
-            let origin = viewport_top - viewport.min.y;
-            let mut positions = Vec::new();
-            for row in rows {
-                let rect = block(ui, id, row, geometry, events);
-                if anchor {
-                    positions.push(BlockPosition {
-                        id: text(row, "id").into(),
-                        top: rect.top() - origin,
-                        bottom: rect.bottom() - origin,
-                    });
-                }
+    let output = toolkit::pane_scroll::show_viewport(ui, scroll, Some(gutter), |ui, viewport| {
+        let origin = viewport_top - viewport.min.y;
+        let mut positions = Vec::new();
+        for row in rows {
+            let rect = block(ui, id, row, geometry, events);
+            if anchor {
+                positions.push(BlockPosition {
+                    id: text(row, "id").into(),
+                    top: rect.top() - origin,
+                    bottom: rect.bottom() - origin,
+                });
             }
-            if room {
-                ui.add_space(ui.spacing().item_spacing.y);
-            }
-            let adjustment = if jump_now {
-                ui.cursor().top() - origin + viewport.height()
-            } else {
-                previous
-                    .as_ref()
-                    .map_or(0.0, |old| old.correction(&positions))
-            };
-            let adjusted = adjustment.abs() > 0.5 / ui.pixels_per_point();
-            if adjusted {
-                ui.scroll_with_delta(egui::vec2(0.0, -adjustment));
-            }
-            (positions, viewport.min.y, adjusted)
-        });
+        }
+        if room {
+            ui.add_space(ui.spacing().item_spacing.y);
+        }
+        let adjustment = if jump_now {
+            ui.cursor().top() - origin + viewport.height()
+        } else {
+            previous
+                .as_ref()
+                .map_or(0.0, |old| old.correction(&positions))
+        };
+        let adjusted = adjustment.abs() > 0.5 / ui.pixels_per_point();
+        if adjusted {
+            ui.scroll_with_delta(egui::vec2(0.0, -adjustment));
+        }
+        (positions, viewport.min.y, adjusted)
+    });
     let (positions, painted_offset, adjusted) = output.inner;
     let offset = output.state.clamped_offset().y;
     let tolerance = 0.5 / ui.pixels_per_point();
