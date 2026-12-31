@@ -20948,7 +20948,8 @@ mod invocation_reply_tests {
             assert_eq!((call.command.as_str(), call.rc), (*name, 10));
             assert!(call.body.contains("UNKNOWN_COMMAND"), "{}", call.body);
             assert!(
-                call.body.contains(r#""available":["bus.gap","own.command"]"#),
+                call.body
+                    .contains(r#""available":["bus.gap","own.command"]"#),
                 "{}",
                 call.body
             );
@@ -20960,7 +20961,10 @@ mod invocation_reply_tests {
     #[tokio::test]
     async fn a_drop_marker_with_a_native_name_skips_that_events_handler() {
         for (script, expected) in [
-            ("$ran = 0\non timer.tick\n  global $ran\n  $ran = 1\nend", 0.0),
+            (
+                "$ran = 0\non timer.tick\n  global $ran\n  $ran = 1\nend",
+                0.0,
+            ),
             (
                 "$ran = 0\non timer.tick\n  global $ran\n  $ran = 1\nend\non \"topic.*\"\n  global $ran\n  $ran = 2\nend",
                 2.0,
