@@ -1002,7 +1002,14 @@ fn pane_scroll_harness(
             viu::appearance::install_theme(ctx, &toolkit::Theme::embedded()).unwrap();
         })
         .build_ui_state(
-            |ui, (view, events)| events.extend(view.show(ui)),
+            |ui, (view, events)| {
+                // The harness adds an outer margin. An app's pane host uses
+                // the window content rect, as this child does.
+                let rect = ui.ctx().content_rect();
+                let mut window = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                window.set_clip_rect(rect);
+                events.extend(view.show(&mut window));
+            },
             (scrolling_panes(rows, chat), Vec::new()),
         );
     h.run_steps(4);
@@ -1050,6 +1057,10 @@ fn pane_scrollbars_reach_the_edges_with_fixed_content_insets() {
                 (bars[2].right() - right).abs() <= tolerance,
                 "{bars:?} vs right {right}"
             );
+            let window = h.ctx.content_rect();
+            let radius = toolkit::chrome::Chrome::of(&h.ctx).frame.radius;
+            assert!(bars[2].top() >= window.top() + radius - tolerance);
+            assert!(bars[2].bottom() <= window.bottom() - radius + tolerance);
             let folder = geo["folders.key.folder-0"];
             let body_key = if chat { "lines.line-0" } else { "prose" };
             let body = geo[body_key];
