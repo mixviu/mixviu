@@ -654,8 +654,8 @@ fn write_mp4_wav(
     budget: &mut OutputBudget,
 ) -> Result<()> {
     let mut buffered = BufWriter::new(output);
-    let mut writer: Option<hound::WavWriter<&mut BufWriter<&mut File>>> = None;
     {
+        let mut writer: Option<hound::WavWriter<&mut BufWriter<&mut File>>> = None;
         let mut slot = Some(&mut buffered);
         source.audio(
             &mut (budget, &mut writer),
