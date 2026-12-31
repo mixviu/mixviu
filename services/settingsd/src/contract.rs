@@ -295,12 +295,16 @@ mod tests {
             instance: "fixture".into(),
             profile: "default".into(),
         };
-        let (store, accepted) = Store::create(dir.path(), binding.clone(), Default::default()).unwrap();
+        let (store, accepted) =
+            Store::create(dir.path(), binding.clone(), Default::default()).unwrap();
         let authority = Authority::new(store, accepted).unwrap();
         let read = |keys: Value| {
-            authority.read(serde_json::from_value(json!({
-                "binding":binding,"view":"sizes","keys":keys
-            })).unwrap())
+            authority.read(
+                serde_json::from_value(json!({
+                    "binding":binding,"view":"sizes","keys":keys
+                }))
+                .unwrap(),
+            )
         };
         let reply = read(json!(["push_height", "collection_row"])).unwrap();
         assert_eq!(reply["sizes"].as_object().unwrap().len(), 2);

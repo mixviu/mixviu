@@ -42,36 +42,54 @@ fn parts_are_opt_in_and_use_painted_galleys() {
             "tabs":{"widget":"control","definition":{"id":"tabs","kind":"tabs","label":"","initial":"all","properties":{"choices":["all","new"]}}}
         })
     );
-    let mut view=SceneView::new(&source).unwrap();
-    let ctx=egui::Context::default();
-    toolkit::install(&ctx,&toolkit::Theme::embedded());
+    let mut view = SceneView::new(&source).unwrap();
+    let ctx = egui::Context::default();
+    toolkit::install(&ctx, &toolkit::Theme::embedded());
     viu::icons::install(&ctx);
     for _ in 0..3 {
         view.request_widget_parts();
-        draw_capture(&mut view,&ctx,720.,500.,false);
+        draw_capture(&mut view, &ctx, 720., 500., false);
     }
-    let plain=view.widget_rectangles(&json!({})).unwrap();
-    assert_eq!(plain,view.widget_rectangles(&json!({"parts":false})).unwrap());
-    assert!(plain.as_array().unwrap().iter().all(|v|v.get("parts").is_none()));
-    let query=|id:&str| view.widget_rectangles(&json!({"parts":true,"ids":[id]})).unwrap()[0]["parts"].clone();
-    let header=query("root");
-    assert_eq!(header[0]["part"],"header");
-    assert!(header[0]["text_rect"]["h"].as_f64().unwrap()>0.);
-    let button=query("save");
-    assert!(button[0]["text_size"].as_f64().unwrap()>0.);
-    assert!(button[0]["text_rect"]["w"].as_f64().unwrap()<button[0]["rect"]["w"].as_f64().unwrap());
-    let tools=query("tools");
-    assert_eq!(tools[0]["part"],"reply");
-    assert!(tools[0]["icon_rect"].is_object(),"{tools}");
-    assert_eq!(query("tabs")[0]["selected"],true);
+    let plain = view.widget_rectangles(&json!({})).unwrap();
+    assert_eq!(
+        plain,
+        view.widget_rectangles(&json!({"parts":false})).unwrap()
+    );
+    assert!(
+        plain
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|v| v.get("parts").is_none())
+    );
+    let query = |id: &str| {
+        view.widget_rectangles(&json!({"parts":true,"ids":[id]}))
+            .unwrap()[0]["parts"]
+            .clone()
+    };
+    let header = query("root");
+    assert_eq!(header[0]["part"], "header");
+    assert!(header[0]["text_rect"]["h"].as_f64().unwrap() > 0.);
+    let button = query("save");
+    assert!(button[0]["text_size"].as_f64().unwrap() > 0.);
+    assert!(
+        button[0]["text_rect"]["w"].as_f64().unwrap() < button[0]["rect"]["w"].as_f64().unwrap()
+    );
+    let tools = query("tools");
+    assert_eq!(tools[0]["part"], "reply");
+    assert!(tools[0]["icon_rect"].is_object(), "{tools}");
+    assert_eq!(query("tabs")[0]["selected"], true);
     assert!(query("entry")[0]["text_rect"].is_object());
-    draw(&mut view,&ctx,720.,500.);
-    assert_eq!(plain,view.widget_rectangles(&json!({"parts":true})).unwrap());
+    draw(&mut view, &ctx, 720., 500.);
+    assert_eq!(
+        plain,
+        view.widget_rectangles(&json!({"parts":true})).unwrap()
+    );
 }
 
 #[test]
 fn status_and_gold_table_report_painted_parts() {
-    let source=scene(json!({
+    let source = scene(json!({
         "root":{"widget":"dock","children":["status","table"],"placements":{"status":{"edge":"bottom","size":"design.status_height"},"table":{"edge":"fill"}}},
         "status":{"widget":"control","definition":{"id":"status","kind":"status-line","label":"","initial":{"left":"Ready","right":["OK"]},"properties":{}}},
         "table":{"widget":"control","definition":{"id":"table","kind":"tree-table","label":"",
@@ -79,51 +97,77 @@ fn status_and_gold_table_report_painted_parts() {
                 {"key":"message","depth":0,"selected":false,"focused":false,"branch":false,"expanded":false,"cells":["Hello"]}
             ]},"properties":{"style":"gold","pager":false}}}
     }));
-    let mut view=SceneView::new(&source).unwrap();
-    let ctx=egui::Context::default();
-    toolkit::install(&ctx,&toolkit::Theme::embedded());
+    let mut view = SceneView::new(&source).unwrap();
+    let ctx = egui::Context::default();
+    toolkit::install(&ctx, &toolkit::Theme::embedded());
     for _ in 0..3 {
         view.request_widget_parts();
-        draw_capture(&mut view,&ctx,720.,500.,false);
+        draw_capture(&mut view, &ctx, 720., 500., false);
     }
-    let status=view.widget_rectangles(&json!({"parts":true,"ids":["status"]})).unwrap();
-    assert_eq!(status[0]["parts"].as_array().map(Vec::len),Some(2),"{status}");
-    let table=view.widget_rectangles(&json!({"parts":true,"ids":["table"]})).unwrap();
-    for part in ["header","message","label"] {
-        assert!(table[0]["parts"].as_array().unwrap().iter().any(|p|p["part"]==part),"{table}");
+    let status = view
+        .widget_rectangles(&json!({"parts":true,"ids":["status"]}))
+        .unwrap();
+    assert_eq!(
+        status[0]["parts"].as_array().map(Vec::len),
+        Some(2),
+        "{status}"
+    );
+    let table = view
+        .widget_rectangles(&json!({"parts":true,"ids":["table"]}))
+        .unwrap();
+    for part in ["header", "message", "label"] {
+        assert!(
+            table[0]["parts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["part"] == part),
+            "{table}"
+        );
     }
 }
 
 #[test]
 fn outline_reports_visible_rows_and_caps_a_tall_viewport() {
-    let rows=(0..200).map(|i|json!({
-        "key":format!("folder-{i}"),"depth":0,"selected":i==0,"focused":false,
-        "branch":true,"expanded":false,"icon":"mail","cells":["Inbox"],"count":3
-    })).collect::<Vec<_>>();
-    let source=format!("---\nscene: 1\nname: test\ncitizen: test\n---\n```mix\n{}\n```\n",json!({
-        "root":{"widget":"control","definition":{"id":"root","kind":"tree-table","label":"",
-        "initial":{"key":"folders","columns":[{"id":"name","label":""}],"rows":rows},
-        "properties":{"style":"outline","row_layout":"sides"}}}
-    }));
-    let mut view=SceneView::new(&source).unwrap();
-    let ctx=egui::Context::default();
-    toolkit::install(&ctx,&toolkit::Theme::embedded());
+    let rows = (0..200)
+        .map(|i| {
+            json!({
+                "key":format!("folder-{i}"),"depth":0,"selected":i==0,"focused":false,
+                "branch":true,"expanded":false,"icon":"mail","cells":["Inbox"],"count":3
+            })
+        })
+        .collect::<Vec<_>>();
+    let source = format!(
+        "---\nscene: 1\nname: test\ncitizen: test\n---\n```mix\n{}\n```\n",
+        json!({
+            "root":{"widget":"control","definition":{"id":"root","kind":"tree-table","label":"",
+            "initial":{"key":"folders","columns":[{"id":"name","label":""}],"rows":rows},
+            "properties":{"style":"outline","row_layout":"sides"}}}
+        })
+    );
+    let mut view = SceneView::new(&source).unwrap();
+    let ctx = egui::Context::default();
+    toolkit::install(&ctx, &toolkit::Theme::embedded());
     viu::icons::install(&ctx);
-    for height in [180.,7200.] {
+    for height in [180., 7200.] {
         for _ in 0..3 {
             view.request_widget_parts();
-            draw_capture(&mut view,&ctx,460.,height,false);
+            draw_capture(&mut view, &ctx, 460., height, false);
         }
-        let reply=view.widget_rectangles(&json!({"parts":true})).unwrap();
-        let parts=reply[0]["parts"].as_array().unwrap();
-        assert_eq!(parts[0]["part"],"folder-0");
-        assert_eq!(parts[0]["selected"],true);
-        for role in ["icon","disclosure","label","count"] {
-            assert!(parts.iter().any(|p|p["part"]==role),"missing {role}");
+        let reply = view.widget_rectangles(&json!({"parts":true})).unwrap();
+        let parts = reply[0]["parts"].as_array().unwrap();
+        assert_eq!(parts[0]["part"], "folder-0");
+        assert_eq!(parts[0]["selected"], true);
+        for role in ["icon", "disclosure", "label", "count"] {
+            assert!(parts.iter().any(|p| p["part"] == role), "missing {role}");
         }
-        let n=parts.iter().filter(|p|p["selected"].is_boolean()).count();
-        if height<200. {assert!(n>0 && n<12);} else {assert_eq!(n,128);}
-        assert_eq!(reply[0]["truncated"],height>200.);
+        let n = parts.iter().filter(|p| p["selected"].is_boolean()).count();
+        if height < 200. {
+            assert!(n > 0 && n < 12);
+        } else {
+            assert_eq!(n, 128);
+        }
+        assert_eq!(reply[0]["truncated"], height > 200.);
     }
 }
 
@@ -550,8 +594,13 @@ fn populated_bus_reply_has_a_compositor_window_fence() {
         )),
         json!({"ids":["gold-band"],"parts":true}),
     );
-    assert_eq!(rc,0,"{band}");
-    assert!(band[0]["parts"].as_array().is_some_and(|parts| !parts.is_empty()),"{band}");
+    assert_eq!(rc, 0, "{band}");
+    assert!(
+        band[0]["parts"]
+            .as_array()
+            .is_some_and(|parts| !parts.is_empty()),
+        "{band}"
+    );
 }
 
 #[cfg(feature = "test-support")]
@@ -618,10 +667,12 @@ fn repeated_template_instances_are_laid_out_but_omitted_from_reply() {
             .all(|r| r["id"] == "root" || r["id"] == "list")
     );
     view.request_widget_parts();
-    draw_capture(&mut view,&ctx,400.,200.,false);
-    let list=view.widget_rectangles(&json!({"parts":true,"ids":["list"]})).unwrap();
-    assert_eq!(list[0]["parts"][0]["part"],"a","{list}");
-    assert_eq!(list[0]["truncated"],false);
+    draw_capture(&mut view, &ctx, 400., 200., false);
+    let list = view
+        .widget_rectangles(&json!({"parts":true,"ids":["list"]}))
+        .unwrap();
+    assert_eq!(list[0]["parts"][0]["part"], "a", "{list}");
+    assert_eq!(list[0]["truncated"], false);
 }
 
 #[test]

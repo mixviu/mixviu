@@ -2,7 +2,7 @@
 
 The shared Mix application host provides `<app>.widgets` without application
 callbacks. Arguments are an object with optional `ids` and `kinds` arrays of
-strings, and `visible_only` (boolean, default false). Filters intersect; an
+strings, plus `visible_only` and `parts` (booleans, both default false). Filters intersect; an
 empty array matches nothing. Unknown ids produce no entries. Unknown argument
 keys, invalid filter types and non-object arguments refuse with rc 10 and
 `error_code: "ARGUMENT"`.
@@ -17,9 +17,9 @@ The reply is an array:
 
 Ids are the authored scene node keys. A `control` definition must use the
 same id as its scene node (scene validation enforces this). Kinds are scene families, or the control's
-declared kind. Internal compound-control children and repeated template nodes
-are omitted: they have no unique scene node identity. No generated identities
-are exposed. Hidden nodes and nodes not laid out in the latest pass are absent.
+declared kind. Internal control children and repeated template nodes have
+no unique scene identity and never appear as top-level entries. Hidden
+nodes and nodes not laid out in the latest pass are absent.
 `visible_only` requires a positive intersection with the layout clip; it does
 not account for other windows covering this surface. Bounds remain the full
 allocation, rather than the clipped fragment. Labels are optional authored
@@ -52,6 +52,60 @@ created per query. No compositor polling runs between queries.
 The standalone renderer API pairs `request_widget_rectangles()` with the next
 `show()` and then `widget_rectangles(args)`. Without a request it retains the
 previous requested capture, which the Bus host never serves as a fresh reply.
+
+## Painted parts
+
+Send `{"parts":true}` to include the parts of each matching control. For the
+standalone renderer call `request_widget_parts()` before `show()`, then pass
+the same option to `widget_rectangles`. A batch containing both kinds of query
+captures once. Only replies that ask for parts include them.
+
+```json
+{"id":"tools","kind":"command-bar","enabled":true,"focused":false,
+ "window":{"id":7,"generation":2},"rect":{"x":0,"y":48,"w":200,"h":30},
+ "parts":[{"part":"reply","rect":{"x":8,"y":48,"w":80,"h":30},
+           "icon_rect":{"x":16,"y":55,"w":16,"h":16},
+           "text_rect":{"x":38,"y":56,"w":36,"h":14},"text_size":12.5}]}
+```
+
+All boxes use the entry's surface coordinates. A part uses the item's id
+or a role. Role names can repeat. The optional text box is the painted
+galley at its draw position, including alignment offsets. The size comes
+from its first text section. The icon box comes from the painted image.
+No field values or row text are added. A missing box means no matching
+paint was observed.
+
+* Command bars and menu bars report items. Separators split command groups.
+  A compact menu reports the visible icon. A title band reports its slots,
+  including the title when drawn. Its menu and toolbar have their own entries.
+* Sections report a header, visible tabs or actions, and content when open.
+  Buttons, fields, labels, tabs and status lines report their painted parts.
+* Lists and tree tables report at most 128 rows intersecting the viewport.
+  The entry's `truncated` flag says whether more **visible** rows were omitted.
+  Row keys identify rows, followed by their disclosure, icon, label, cells
+  and count where drawn. Table headings use `header`. A visible vertical
+  scroll track or handle is reported as `scrollbar`.
+
+## Checking a page
+
+Run `mix tools/layout_check.mix APP [--json]` against a mapped application.
+It reads visible widget parts once and asks settingsd once for the named
+lengths it compares. The `settings.get` view `sizes` requires a binding and
+non-empty `keys` of exact token names, for example `["panel_header","space_md"]`.
+It returns a `sizes` map resolved from the desktop form, density and style
+overrides. Collection heights are nominal and can grow with large text.
+
+The checker groups by window id and generation. It compares neighbouring
+headings and buttons in overlapping horizontal bands, centres within rows,
+gaps within tool groups, named heights and insets, pane edges and text sizes
+by role. The tolerance is half a logical pixel. Results give both names and
+values, sorted by absolute difference. The signed difference is first minus
+second. Exit status is 0 for clean, 1 for findings and 2 for a failed read or
+invalid invocation. A truncated list also prints a warning on stderr.
+
+Keep exceptions in `tools/layout_exceptions.json`. Each entry must match
+`rule`, `a` and `b` exactly and give a non-empty `reason`. Run
+`mix tools/ci/layout_check_test.mix` for the offline fixtures.
 
 Coverage currently includes the root scenes of Mix application bundles. Child
 viewports and the separate furniture scene host are not included. Multiple

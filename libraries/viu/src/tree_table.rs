@@ -1733,7 +1733,12 @@ pub(crate) fn gold_rows(
     impl Rows for Model<'_> {
         fn custom(&self, ui: &mut Ui, row: usize, _: &str) -> bool {
             if let Some(capture) = self.capture {
-                capture.cell(row, ui.max_rect(), ui.clip_rect(), self.state.is_selected(text(&self.rows[row], "key")));
+                capture.cell(
+                    row,
+                    ui.max_rect(),
+                    ui.clip_rect(),
+                    self.state.is_selected(text(&self.rows[row], "key")),
+                );
             }
             false
         }

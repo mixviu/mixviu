@@ -66,7 +66,9 @@ pub(crate) fn query(rows: &[WidgetRect], args: &Value) -> Result<Value, String> 
                 if let Some(label) = &row.label {
                     value["label"] = json!(label);
                 }
-                if args["parts"] == true && let Some(parts) = &row.parts {
+                if args["parts"] == true
+                    && let Some(parts) = &row.parts
+                {
                     parts.append(&mut value);
                 }
                 value

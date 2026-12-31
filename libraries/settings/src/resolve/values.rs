@@ -164,20 +164,27 @@ pub fn sizes(
     else {
         return Err(vec![error("appearance.source", "Cannot compile design")]);
     };
-    let raw = compiled.candidate.dictionary().style.ok_or_else(|| {
-        vec![error("appearance.source", "Design has no style family")]
-    })?;
+    let raw = compiled
+        .candidate
+        .dictionary()
+        .style
+        .ok_or_else(|| vec![error("appearance.source", "Design has no style family")])?;
     let geometry = look.geometry();
     let base = design::geometry::spacing(
         design::geometry::round(raw, geometry.roundness),
         geometry.density,
     );
-    let tunes = look.tune.0.iter().filter_map(|(name, value)| {
-        Some((
-            name.strip_prefix("style.")?.to_owned(),
-            design::StyleValueSource::Number(value.as_f64()?),
-        ))
-    }).collect();
+    let tunes = look
+        .tune
+        .0
+        .iter()
+        .filter_map(|(name, value)| {
+            Some((
+                name.strip_prefix("style.")?.to_owned(),
+                design::StyleValueSource::Number(value.as_f64()?),
+            ))
+        })
+        .collect();
     let style = design::geometry::legacy_lengths(
         base.with_values(&tunes).unwrap_or(base),
         geometry.density,
@@ -188,17 +195,19 @@ pub fn sizes(
     } else {
         design::collection::COMPACT
     };
-    keys.iter().map(|name| {
-        let size = match name.as_str() {
-            "collection_row" => f64::from(collection.row),
-            "collection_padding" => f64::from(collection.pad),
-            _ => match tokens.get(name) {
-                Some(design::StyleValueSource::Number(n)) => *n,
-                _ => return Err(vec![error("keys", "Unknown or non-numeric size")]),
-            },
-        };
-        Ok((name.clone(), size))
-    }).collect()
+    keys.iter()
+        .map(|name| {
+            let size = match name.as_str() {
+                "collection_row" => f64::from(collection.row),
+                "collection_padding" => f64::from(collection.pad),
+                _ => match tokens.get(name) {
+                    Some(design::StyleValueSource::Number(n)) => *n,
+                    _ => return Err(vec![error("keys", "Unknown or non-numeric size")]),
+                },
+            };
+            Ok((name.clone(), size))
+        })
+        .collect()
 }
 
 /// Every context's effective look, from `values` with the profile's pinned

@@ -1258,9 +1258,8 @@ impl SceneView {
             |(_, _, item)| format!("{}#{id}", item["id"].as_str().unwrap_or("")),
         );
         let assignment = self.stretch_heights.get(id).copied();
-        let mut capture = (self.collect_widget_parts && route.is_none()).then(|| {
-            crate::widget_rects::Capture::start(ui)
-        });
+        let mut capture = (self.collect_widget_parts && route.is_none())
+            .then(|| crate::widget_rects::Capture::start(ui));
         let mut accessibility_id = None;
         let mut response = ui
             .push_id(&key, |ui| {
@@ -2248,7 +2247,7 @@ impl SceneView {
                     clip: ui.clip_rect(),
                     enabled,
                     focused: false,
-                    parts: capture.map(|c| c.finish(ui,rect,&node.family)),
+                    parts: capture.map(|c| c.finish(ui, rect, &node.family)),
                 };
                 self.widget_rects.push(row);
             }

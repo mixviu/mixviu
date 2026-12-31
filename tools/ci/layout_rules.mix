@@ -1,0 +1,214 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Geometry in surface-local logical pixels. No Bus or file access here.
+$_heights = {
+  button:["push_height","icon_button","tool_button","interact","menu_title_height"],
+  field:["field_height"], header:["panel_header","collection_row","title_bar_height"],
+  row:["collection_row","interact","menu_row_height","status_bar","options_bar","tool_bar"]
+}
+$_insets = ["panel_card_margin_left","dock_margin","bars_bar_inset","collection_padding",
+  "field_padding_x","header_padding_left","space_xs","space_sm","space_md","space_lg","space_xl","spacing_none"]
+
+fn size_keys()
+  $names = $_insets
+  for $group in values($_heights)
+    for $name in $group
+      if not contains($names,$name) then push($names,$name) end
+    end
+  end
+  return $names
+end
+
+fn mid($r) return $r.y + $r.h / 2 end
+fn right_edge($r) return $r.x + $r.w end
+fn point($name,$n) return {name:$name,value:$n} end
+
+fn compare($rule,$a,$b)
+  $delta = $a.value - $b.value
+  if abs($delta) <= 0.5 then return [] end
+  return [{rule:$rule,a:$a.name,b:$b.name,first:$a.value,second:$b.value,difference:$delta}]
+end
+
+fn named($sizes,$rule,$role,$name,$n)
+  $names = if $rule=="inset" then $_insets else $_heights[$role] end
+  $best = nil
+  for $token in $names
+    $v = $sizes[$token]
+    if type($v)=="number" and ($best==nil or abs($n-$v)<abs($n-$best.value)) then
+      $best = point("design."..$token,$v)
+    end
+  end
+  if $best==nil then raise("SIZES","Missing sizes for "..$role) end
+  return compare($rule,point($name,$n),$best)
+end
+
+-- Compare adjacent controls sharing a horizontal band. Don't compare a pane
+-- with itself, stacked sections or a table heading with a section title.
+fn neighbours($items,$rule)
+  $out = []
+  $ordered = sort_by($items,fn($x)=$x.rect.x)
+  for $i,$left in $ordered
+    for $j in range($i+1,len($ordered)-1)
+      $other = $ordered[$j]
+      $a = $left.rect
+      $b = $other.rect
+      if $left.owner==$other.owner or right_edge($a)>$b.x+0.5 then continue end
+      if min($a.y+$a.h,$b.y+$b.h)-max($a.y,$b.y) < min($a.h,$b.h)*0.5 then continue end
+      $out = concat($out,compare($rule,$left.at,$other.at))
+      break
+    end
+  end
+  return $out
+end
+
+fn gaps($items)
+  $out = []
+  $previous = nil
+  $gap = nil
+  for $p in sort_by($items,fn($x)=$x.rect.x)
+    if $p.part=="separator" then
+      $previous=nil
+      $gap=nil
+      continue
+    end
+    if $previous!=nil and abs(mid($p.rect)-mid($previous.rect))<min($p.rect.h,$previous.rect.h)/2 then
+      $out=concat($out,compare("button-line",point($previous.name,mid($previous.rect)),point($p.name,mid($p.rect))))
+      $next = point($previous.name.." → "..$p.name,$p.rect.x-right_edge($previous.rect))
+      if $gap!=nil then $out=concat($out,compare("gap",$gap,$next)) end
+      $gap=$next
+    else
+      $gap=nil
+    end
+    $previous=$p
+  end
+  return $out
+end
+
+fn role_of($kind,$p)
+  if $kind=="tree-table" or $kind=="list" then
+    if $p.selected!=nil or $p.part=="row" then return "row" end
+    return $p.part
+  end
+  if $kind=="section" then
+    if contains(["header","tab","menu","content","separator"],$p.part) then return $p.part end
+    return "button"
+  end
+  if $kind=="command-bar" then return "button" end
+  if $kind=="label" then return $p.part end
+  return $kind
+end
+
+-- A list can be inset inside its section. Measure the painted track against
+-- the smallest enclosing pane, including any unused space outside the list.
+fn pane_edge($entries,$list)
+  $edge=point($list.id,right_edge($list.rect))
+  $width=nil
+  for $pane in $entries
+    if $pane.kind!="section" then continue end
+    $r=$pane.rect
+    $l=$list.rect
+    if $r.x<=$l.x+0.5 and $r.y<=$l.y+0.5 and right_edge($r)>=right_edge($l)-0.5 and $r.y+$r.h>=$l.y+$l.h-0.5 then
+      if $width==nil or $r.w<$width then
+        $width=$r.w
+        $edge=point($pane.id,right_edge($r))
+      end
+    end
+  end
+  return $edge
+end
+
+fn one_window($entries,$sizes)
+  $out=[]
+  $fonts={}
+  $starts={}
+  $headers=[]
+  $buttons=[]
+  for $w in $entries
+    $kind=$w.kind
+    $list=contains(["tree-table","list"],$kind)
+    $tools=contains(["command-bar","section"],$kind)
+    $items=[]
+    $row=nil
+    $inset=nil
+    if contains(["button","field","row","header","status-line","band","command-bar"],$kind) then
+      $h=if $kind=="status-line" or $kind=="command-bar" then "row" elif $kind=="band" then "header" else $kind end
+      $out=concat($out,named($sizes,"height",$h,$w.id,$w.rect.h))
+    end
+    if $kind=="button" then push($buttons,{owner:$w.id,rect:$w.rect,at:point($w.id,mid($w.rect))}) end
+    for $p in ($w.parts ?? [])
+      if $p.rect.w<=0 or $p.rect.h<=0 then continue end
+      $name=$w.id.."/"..$p.part
+      $role=role_of($kind,$p)
+      if $p.part=="separator" then
+        push($items,$p)
+        continue
+      end
+      if $list and $role=="row" then
+        $row={name:$name,rect:$p.rect}
+      elif $list and $row!=nil and contains(["icon","label","count","disclosure","cell"],$role) then
+        $name=$row.name.."/"..$p.part
+      end
+      if $role=="scrollbar" then
+        $out=concat($out,compare("scrollbar",point($name,right_edge($p.rect)),pane_edge($entries,$w)))
+        continue
+      end
+      if $role=="content" or ($kind=="section" and $role=="header") or ($list and $role=="row") or ($kind=="command-bar" and $role=="button") then
+        $x=$p.rect.x-$w.rect.x
+        if $inset==nil or $role=="content" or ($kind=="command-bar" and $x<$inset.value) then $inset=point($name,$x) end
+      end
+      if $role=="button" and $tools then
+        push($items,merge($p,{name:$name}))
+        push($buttons,{owner:$w.id,rect:$p.rect,at:point($name,mid($p.rect))})
+      end
+      if ($tools or $list) and contains(["header","button","row","field"],$role) then
+        $out=concat($out,named($sizes,"height",$role,$name,$p.rect.h))
+      end
+      $baseline=point($name,mid($p.rect))
+      if $list and $row!=nil and contains(["icon","label","count","disclosure","cell"],$role) then
+        $baseline=point($row.name,mid($row.rect))
+        if $role=="disclosure" then $out=concat($out,compare("centre",$baseline,point($name,mid($p.rect)))) end
+      elif $kind=="status-line" or $kind=="band" then
+        $baseline=point($w.id,mid($w.rect))
+      end
+      for $box in ["text_rect","icon_rect"]
+        if $p[$box]==nil then continue end
+        $at=point($name.."."..$box,mid($p[$box]))
+        $out=concat($out,compare("centre",$baseline,$at))
+        if ($role=="header" and not $list) or ($tools and $role=="button") then
+          push($headers,{owner:$w.id,rect:$p.rect,at:$at})
+        end
+      end
+      if $p.text_size!=nil then
+        $font=if $list or $kind=="status-line" then $kind.."/"..$role else $role end
+        $now=point($name,$p.text_size)
+        if $fonts[$font]==nil then $fonts[$font]=$now
+        else $out=concat($out,compare("text-size",$fonts[$font],$now)) end
+      end
+    end
+    if $inset!=nil then
+      $out=concat($out,named($sizes,"inset",$kind,$inset.name,$inset.value))
+      if $starts[$kind]==nil then $starts[$kind]=$inset
+      else $out=concat($out,compare("pane-inset",$starts[$kind],$inset)) end
+    end
+    if $tools then $out=concat($out,gaps($items)) end
+  end
+  $out=concat($out,neighbours($headers,"header-line"))
+  return concat($out,neighbours($buttons,"button-line"))
+end
+
+fn findings($widgets,$settings,$exceptions=[])
+  $windows={}
+  for $w in $widgets
+    $key=json_encode([$w.window.id,$w.window.generation])
+    if $windows[$key]==nil then $windows[$key]=[] end
+    $windows[$key]=push($windows[$key],$w)
+  end
+  $out=[]
+  for $group in values($windows)
+    for $f in one_window($group,$settings.sizes)
+      if not any($exceptions,fn($e)=$e.rule==$f.rule and $e.a==$f.a and $e.b==$f.b and trim($e.reason ?? "")!="") then
+        push($out,$f)
+      end
+    end
+  end
+  return sort_by($out,fn($f)=0-abs($f.difference))
+end
