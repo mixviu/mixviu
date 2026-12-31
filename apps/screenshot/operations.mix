@@ -115,7 +115,7 @@ fn record_start($s,$r,$hold)
   end
 end
 fn record_stop($s)
-  if $s.record_phase!="recording" then raise("NO_RECORDING","There is no active recording to stop") end
+  if not $record.can_stop($s) then raise("NO_RECORDING","There is no active recording to stop") end
   $s.record_phase="stopping";$s.status="Stopping recording…"
   return work($s,{op:"record-stop",take:$s.take},false)
 end
@@ -147,12 +147,15 @@ end
 fn record_hint($s,$command,$code)
   if $s.record_phase=="recording" then return "Call screenshot.record.stop to make the video." end
   if $s.record_phase=="waiting" then return "Run screenshot.execute with record.retry or record.discard." end
+  if $s.record_phase=="checking" and $command=="screenshot.quit" then return "Run screenshot.execute with record.retry to ask the compositor again, or call screenshot.quit again to leave the recording." end
+  if $s.record_phase=="checking" then return "Run screenshot.execute with record.retry to ask the compositor again." end
   if $s.busy then return "Use screenshot.info to check the current job or screenshot.cancel to cancel a capture or video." end
   if $code=="UNSAVED" then return "Save or undo the annotations, then call screenshot.record.start." end
   if $code=="record_busy" then return "End the other recording, then call screenshot.record.start again." end
   return if $command=="screenshot.record.stop" then "Call screenshot.record.start first." else "Use screenshot.info to check the capture targets, then call screenshot.record.start again." end
 end
 fn record_event($s,$a)
+  if $s.record_phase=="checking" and not $s.busy then return recover_recording($s,false) end
   if $s.take==nil or not contains(["finishing","idle","failed"],$a.state) then return $s end
   if $s.record_phase=="starting" then
     $s.record_edge=$a
@@ -168,37 +171,70 @@ fn record_event($s,$a)
     return $s
   end
 end
-fn recover_recording($s,$boot)
+fn recording_status($s,$session)
+  $args=if $session==nil then {} else {session:$session} end
+  send $s.comp "comp.record.status" body=$args timeout=5
+  return {rc:$rc,body:$reply}
+end
+fn unsure($s)
+  $s.record_phase="checking";$s.status="Waiting for the compositor to check the recording"
+  return $s
+end
+-- Closing while nobody knows whether a recording runs: say so once, then let go.
+fn warn_close($s)
+  $s.record_close=false;$s.record_warned=$s.take?.id
+  $s.status="The compositor does not answer, so a recording may still run. Close again to leave it."
+  return $s
+end
+-- $stopped: a stop has just failed, so this must not begin the next one.
+fn recover_recording($s,$boot,$stopped=false)
   if $boot and $s.take==nil then
     $takes=$record.recover($s.raw,$s.comp)
     if len($takes)>0 then $s.take=$takes[0] end
   end
   if $s.take==nil or $s.busy or (not $boot and not contains(["recording","checking"],$s.record_phase)) then return $s end
-  $args=if $s.take.session==nil then {} else {session:$s.take.session} end
-  send $s.comp "comp.record.status" body=$args timeout=5
-  if $rc<0 then
+  $answer=recording_status($s,$s.take.session)
+  if $answer.rc<0 then
     $s.record_phase=if $boot then "checking" else $s.record_phase end
     $s.status="Waiting for the compositor to check the recording"
     return $s
   end
-  if $rc==0 and contains(["recording","finishing"],$reply.state) then
-    if $s.take.session==$reply.session then
+  $known=$answer.rc==0;$seen=$answer.body
+  if $known and contains(["recording","finishing"],$seen.state) then
+    $kept=if $s.take.session==nil then $record.kept($s.take) else {} end
+    if $kept.request!=nil and $record.own_request($kept) then
+      -- The answer to this start was lost. The same request gets the same answer again, and a refusal when
+      -- the recording is somebody else's. Only while one runs: otherwise it would start another.
+      send $s.comp "comp.record.start" body=$kept.request timeout=5
+      if $rc<0 then return unsure($s) end
+      if $rc==0 then
+        $s.take=merge($s.take,{session:$reply.session,recovery_path:$reply.recovery_path,started_at:$kept.started_at,own:$kept.own,request:$kept.request})
+        try $record.receipt($s.take)
+        catch $message eprint("Screenshot recording receipt: "..$message) end
+        if $s.take.session!=$seen.session then
+          -- The other recording may have ended in between, and this start begun a new one.
+          $answer=recording_status($s,$s.take.session)
+          if $answer.rc!=0 then return unsure($s) end
+          $known=$answer.rc==0;$seen=$answer.body
+        end
+      end
+    end
+    if $known and $s.take.session==$seen.session and contains(["recording","finishing"],$seen.state) then
       $s.record_phase="recording";$s.status="Recording…"
       return $s
     end
-    $s.record_phase="checking";$s.status="The compositor is still recording. This take could not be identified."
-    return $s
   end
-  $s.record_error=$reply?.error
-  if $boot and $rc==0 and $reply.state=="failed" and $s.take.session!=nil then
+  $s.record_error=if $s.take.session==nil then nil else $seen?.error end
+  if $known and $seen.state=="failed" and $s.take.session!=nil and not ($s.take.stopped ?? false) and ($boot or $s.record_phase=="checking") then
     -- A failed edge can precede writer finalisation. Wait for Stop's receipt
-    -- before offering Discard on a recovered take.
-    $s.record_recovery=true
+    -- before the take can be offered for Discard or cleaned up.
+    if $stopped then return unsure($s) end
+    if $boot then $s.record_recovery=true end
     $s.record_phase="recording"
     return record_stop($s)
   end
   if not $boot and $s.record_phase=="recording" then
-    return record_event($s,{session:$s.take.session,state:"idle",error:$reply?.error})
+    return record_event($s,{session:$s.take.session,state:"idle",error:$seen?.error})
   end
   if $record.take_source($s.take)==nil then
     $record.cleanup($s.raw,$s.take);$s.take=nil;$s.record_phase="idle"
@@ -240,6 +276,10 @@ fn perform($s,$pending)
   return $s
 end
 fn request($s,$pending)
+  if $pending.op=="quit" and $s.record_phase=="checking" and not $s.busy then
+    $s=recover_recording($s,false)
+    if $s.record_phase=="checking" and $s.record_warned!=$s.take.id then return warn_close($s) end
+  end
   if $pending.op=="quit" and $s.record_phase=="recording" then
     $s.record_close=true
     if $s.busy then return $s end
@@ -361,12 +401,16 @@ fn execute($s,$id,$params,$alias)
     if $rc!=0 then raise("FAILED","Could not open Files") end
   elif $id=="record.start" then $s=request($s,{op:"record-start",request:$core.request(capture_request($s,nil))})
   elif $id=="record.stop" then $s=record_stop($s)
-  elif $id=="record.retry" then $s=record_video($s)
+  elif $id=="record.retry" then $s=if $s.record_phase=="checking" then recover_recording($s,false) else record_video($s) end
   elif $id=="record.discard" then
     $s=forget_recording($s);$s.status="Recording discarded"
     if $s.record_close then $s=perform($s,{op:"quit"}) end
-  elif starts_with($id,"record.format.") then $s.ui.record_format=slice($id,14)
-  elif $id=="record.full" then $s.ui.record_full=not ($s.ui.record_full ?? false)
+  elif starts_with($id,"record.format.") then
+    $s.ui.record_format=slice($id,14)
+    if $s.take!=nil then $s.take.format=$s.ui.record_format end
+  elif $id=="record.full" then
+    $s.ui.record_full=not ($s.ui.record_full ?? false)
+    if $s.take!=nil then $s.take.full=$s.ui.record_full end
   elif $id=="file.quit" then $s=request($s,{op:"quit"})
   elif $id=="edit.delete_selected" then $r=edited($s,"delete",{id:$s.ui.selected});$s=$r.state
   elif $id=="edit.uncrop" then $r=edited($s,"crop",{crop:nil});$s=$r.state
@@ -440,6 +484,10 @@ fn dispatch($s,$command,$a)
     elif $command=="screenshot.record.stop" then $s=record_stop($s);$body={stopping:true}
     elif $command=="screenshot.quit" and ($s.record_phase=="recording" or starts_with($s.job ?? "","record-")) then
       $s=request($s,{op:"quit"});$body={closing_after_recording:true}
+    elif $command=="screenshot.quit" and $s.record_phase=="checking" then
+      $state.clean($s);$s=request($s,{op:"quit"})
+      if $s.record_phase=="checking" and not $s.quitting then raise("RECORDING",$s.status) end
+      $body=if $s.quitting then {quitting:true} else {closing_after_recording:true} end
     elif $command=="screenshot.actions" then $body={actions:$registry.describe($s)}
     elif $command=="screenshot.recent" then
       $limit=if has_key($a,"limit") then $a.limit else 10 end

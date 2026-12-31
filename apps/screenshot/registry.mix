@@ -2,6 +2,7 @@
 -- version: 0.1.0
 $theme=require("../../libraries/viu/mix/theme.mix")
 $frame=require("../../libraries/viu/mix/gold-frame.mix")
+$record=require("recording.mix")
 $definitions=json_parse(read_file(path_join(dirname(script_path()),"actions.json")))
 $menu_template=json_parse(read_file(path_join(dirname(script_path()),"menus.json")))
 $tools=["select","crop","arrow","line","rectangle","ellipse","pen","highlighter","redact","text","number"]
@@ -39,8 +40,9 @@ fn reason($s,$id)
   elif $id=="capture.window" then $enabled=$idle and $s.connected and $s.ui.window!=nil
   elif $id=="capture.cancel" then $enabled=$s.busy and contains(["capture","record-start","record-video"],$s.job)
   elif $id=="record.start" then $enabled=$idle and $s.connected and $s.take==nil and ($s.ui.mode!="window" or $s.ui.window!=nil)
-  elif $id=="record.stop" then $enabled=$s.record_phase=="recording" and $s.connected and not $s.busy
-  elif contains(["record.retry","record.discard"],$id) then $enabled=$idle and $s.record_phase=="waiting"
+  elif $id=="record.stop" then $enabled=$record.can_stop($s) and $s.connected and not $s.busy
+  elif $id=="record.retry" then $enabled=$idle and contains(["waiting","checking"],$s.record_phase)
+  elif $id=="record.discard" then $enabled=$idle and $s.record_phase=="waiting"
   elif starts_with($id,"record.") then $enabled=$idle
   elif $id=="capture.output.next" then $enabled=not $s.busy and not $modal and len($s.outputs)>1
   elif $id=="capture.pointer" then $enabled=not $s.busy and not $modal

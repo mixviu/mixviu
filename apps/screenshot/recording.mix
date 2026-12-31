@@ -7,6 +7,17 @@ end
 fn receipt($take)
   write_atomic(path_join($take.dir,"recording.json"),json_encode($take),{mode:0o600,durability:"full"})
 end
+fn kept($take)
+  try return json_parse(read_file(path_join($take.dir,"recording.json")))
+  catch $message
+    eprint("Screenshot recording receipt: "..$message)
+    return $take
+  end
+end
+-- The request goes out again after a restart, so it must be this take's own.
+fn own_request($take)
+  return $take.request==nil or ($take.request.request_id==$take.id and $take.request.path==path_join($take.dir,"take.vfl"))
+end
 fn recover($raw,$comp)
   $found=[]
   for $name in ls($raw)
@@ -16,7 +27,7 @@ fn recover($raw,$comp)
       $meta=stat($dir,{follow_symlinks:false})
       if not $meta.is_dir or $meta.uid!=uid() then continue end
       $take=json_parse(read_file(path_join($dir,"recording.json")))
-      if $take.dir==$dir and directory($raw,$take.id)==$dir and $take.comp==$comp then push($found,$take) end
+      if $take.dir==$dir and directory($raw,$take.id)==$dir and $take.comp==$comp and contains(["webm","mp4"],$take.format) and own_request($take) then push($found,$take) end
     catch $message
       eprint("Screenshot recording recovery: "..$message)
     end
@@ -62,7 +73,17 @@ fn timeline($probe,$name,$full)
   return {version:1,duration_s:$probe.frames/30,video:{width:$width,height:$height,fps:30,segments:[{path:$name,from_slot:0,to_slot:$probe.frames,at_s:0,interrupted:not $probe.complete}]},
     encode:{qp:100,keyint_s:10,chunks:1,threads:4,speed:10,tile_cols:2,tile_rows:2,hold_identical:true}}
 end
+-- What the top bar has not been told yet, or nil. The first state is always told: a Screenshot that
+-- ended without a word may have left a Stop button there.
+fn untold($s)
+  $now=state_view($s)
+  return if deep_eq($s.record_published,$now) then nil else $now end
+end
+-- With a known session a stop is worth trying until one has its receipt, also when the compositor did not say
+-- how the recording is.
+fn can_stop($s) = $s.record_phase=="recording" or ($s.record_phase=="checking" and $s.take?.session!=nil and not ($s.take.stopped ?? false))
 fn state_view($s)
-  $active=$s.record_phase=="recording"
+  -- As long as a known recording may still run, the top bar keeps its Stop.
+  $active=can_stop($s)
   return {recording:$active,started_at:if $active then $s.take.started_at else nil end}
 end
