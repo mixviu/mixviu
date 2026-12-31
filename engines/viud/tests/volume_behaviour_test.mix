@@ -23,7 +23,9 @@ $pb = require("../../../tests/lib/private_bus.mix")
 $mix = $test_bins.binary("mix")
 $noded = $test_bins.binary("noded")
 $behaviour = $root .. "/share/scenes/volume/behaviour.mix"
-for $handler in ["audio.changed async", "audio.retry async", "bus.connected"]
+-- The forged call below and the loopback reconnect exercise both paths
+-- through the shared bus.connected guard.
+for $handler in ["audio.changed async", "audio.retry async"]
   if not contains(read_file($behaviour), "on " .. $handler .. "\n  if len(keys($event.headers)) != 0 then return end\n") then
     raise("VOLUME_BEHAVIOUR_TEST", "missing internal-event guard: " .. $handler)
   end

@@ -1,0 +1,322 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Unit tests for shared scene helpers in share/scenes/lib/ and drift checks
+-- for generated scene files. Standalone, no Bus:
+--   mix share/scenes/lib/shared-helpers-test.mix
+$here = dirname(realpath(script_path()))
+$root = dirname(dirname(dirname($here)))
+$r = require($here .. "/runtime.mix")
+$nc = require($here .. "/notify-cache.mix")
+$m = require($here .. "/models.mix")
+$hd = require($here .. "/hostd.mix")
+$vol_view = require($here .. "/volume-view.mix")
+$cards = require($root .. "/tools/notification-card.mix")
+
+fn check($ok, $msg)
+  if not $ok then raise("SHARED_HELPERS_TEST", $msg) end
+end
+
+-- 1. popup_open: snapshot, delta:true, removed, unreadable.
+check($r.popup_open({scenes: [{name: "volume", open: true}]}, "volume") == true, "popup_open snapshot true")
+check($r.popup_open({scenes: [{name: "volume", open: false}]}, "volume") == false, "popup_open snapshot false")
+check($r.popup_open({scenes: [{name: "network", open: true}]}, "volume") == false, "popup_open snapshot absent is closed")
+check($r.popup_open({delta: true, scenes: [{name: "network", open: true}]}, "volume") == nil, "popup_open delta untouched is nil")
+check($r.popup_open({delta: true, scenes: [{name: "volume", open: true}]}, "volume") == true, "popup_open delta updated true")
+check($r.popup_open({delta: true, removed: ["volume"], scenes: []}, "volume") == false, "popup_open delta removed is closed")
+check($r.popup_open({removed: ["volume"]}, "volume") == false, "popup_open removed without scenes is closed")
+check($r.popup_open("bad", "volume") == nil and $r.popup_open({}, "volume") == nil, "popup_open malformed returns nil")
+
+-- 2. chip: unified keys across launcher, network editor, and volume controls.
+check(deep_eq($m.chip(true), {background: "panel.selected", bold: true, color: "panel.selected-foreground"}), "chip(true)")
+check(deep_eq($m.chip(false), {background: "panel.raised", bold: false, color: "panel.foreground"}), "chip(false)")
+
+-- 3. read_notifications: clean skip, dirty read, pending fold, refusal, non-list.
+$state = {notify: $nc.empty(false), armed: {id: "1", index: 0}, arm_token: 4, ready: true,
+  sequence: 0, clock_armed: false, open: false}
+$gap_reads = {}
+$calls = []
+fn fake_call($svc, $cmd, $args)
+  global $calls, $state
+  push($calls, {svc: $svc, cmd: $cmd, args: $args})
+  if $svc == "bad" then return {ok: false, rc: 21, value: {error_code: "upstream_refused"}} end
+  if $svc == "nonlist" then return {ok: true, rc: 0, value: {oops: true}} end
+  -- Deliver an event while notify.list is in flight.
+  $state.notify = $nc.receive($state.notify, {command: "notification.created", headers: {topic_seq: "2"},
+    args: {id: 2, app: "Mail", summary: "B", body: ""}}, 10)
+  return {ok: true, rc: 0, value: [{id: 1, app: "Chat", summary: "A", body: ""}]}
+end
+$fake_r = {call: fn($svc, $cmd, $args) = fake_call($svc, $cmd, $args), failure: $r.failure, arrived: $r.arrived}
+$out = $nc.read_notifications($fake_r, "notify")
+check($out.ok and not $state.notify.dirty and len($calls) == 1 and deep_eq($calls[0].args, {}), "dirty read fetches and clears dirty")
+check(deep_eq(map($nc.ordered($state.notify), fn($row) = $row.id), [1, 2]), "pending event folded onto snapshot")
+$out2 = $nc.read_notifications($fake_r, "notify")
+check($out2.ok and len($calls) == 1, "clean cache skips notify.list")
+$state.notify = $nc.empty(true)
+check($nc.read_notifications($fake_r, "notify").ok and deep_eq($calls[1].args, {all: true}), "history cache asks for all:true")
+$state.notify = $nc.invalidate($state.notify)
+$bad_out = $nc.read_notifications($fake_r, "bad")
+check(not $bad_out.ok and $state.notify.dirty, "refusal preserves dirty flag")
+$nonlist_out = $nc.read_notifications($fake_r, "nonlist")
+check(not $nonlist_out.ok and $nonlist_out.value.error_code == "notify_invalid_reply" and $state.notify.dirty, "non-list reply fails cleanly")
+
+-- 4. arm_notification_confirm and run_notification_confirm.
+$state.notify = $nc.empty(false)
+$c = {armed_tasks: [], invalidated: 0, waits: [], now: 100.25, changes: 0, emits: 0,
+  replies: [], clock_starts: 0, ticks: 0, wait_count: 0, sched_hits: 0, loader_calls: 0,
+  recover_loaders: 0, set_opens: [], snaps: 0}
+$nc.arm_notification_confirm(fn($name, $body) $c.armed_tasks = push($c.armed_tasks, $name) end)
+check(len($c.armed_tasks) == 0 and not $state.notify.confirming, "below DENSE does not arm")
+$state.notify.run = $nc.DENSE
+$state.notify.at = 100
+$nc.arm_notification_confirm(fn($name, $body) $c.armed_tasks = push($c.armed_tasks, $name) end)
+$nc.arm_notification_confirm(fn($name, $body) $c.armed_tasks = push($c.armed_tasks, $name) end)
+check(deep_eq($c.armed_tasks, ["notifications.confirm"]) and $state.notify.confirming, "at DENSE arms exactly once")
+$nc.run_notification_confirm({headers: {from: "stranger"}}, fn() $c.invalidated = $c.invalidated + 1 end, fn($w) end, fn() = 200)
+check($c.invalidated == 0 and $state.notify.confirming, "headered confirm event is ignored")
+$nc.run_notification_confirm({headers: {}}, fn() $c.invalidated = $c.invalidated + 1 end,
+  fn($w) $c.waits = push($c.waits, $w); $c.now = $c.now + $w end, fn() = $c.now)
+check(len($c.waits) == 1 and $c.waits[0] == 0.75 and $c.invalidated == 1 and $state.notify.dirty and not $state.notify.confirming,
+  "confirm waits quiet window, invalidates, calls callback, clears confirming")
+$state.notify.run = $nc.DENSE
+$state.notify.confirming = true
+$threw = false
+try
+  $nc.run_notification_confirm({headers: {}}, fn() raise("BOOM", "cb") end, fn($w) end, fn() = 200)
+catch $msg
+  $threw = true
+end
+check($threw and not $state.notify.confirming, "confirm clears confirming even if callback raises")
+
+-- 5. disarm.
+$state.armed = {id: "9", index: 1}
+$state.arm_token = 7
+$nc.disarm()
+check($state.armed == nil and $state.arm_token == 8, "disarm clears armed and bumps arm_token")
+
+-- 6. registry_changed.
+$state.ready = true
+$state.notify = $nc.empty(false)
+$state.notify.dirty = false
+$nc.registry_changed($fake_r, "notify", {path: "bus.activity", new: ["notify"]}, false, fn() $c.changes = $c.changes + 1 end)
+check($c.changes == 0 and not $state.notify.dirty, "ignores unrelated path")
+$nc.registry_changed($fake_r, "notify", {path: "services.registered", old: ["notify"], new: ["notify"]}, false, fn() $c.changes = $c.changes + 1 end)
+check($c.changes == 0 and not $state.notify.dirty, "ignores steady churn when ready")
+$nc.registry_changed($fake_r, "notify", {path: "services.registered", old: [], new: ["notify"]}, false, fn() $c.changes = $c.changes + 1 end)
+check($c.changes == 1 and $state.notify.dirty, "arrival invalidates and triggers change")
+$state.notify.dirty = false
+$nc.registry_changed($fake_r, "notify", {path: "services.registered", old: ["notify"], new: ["notify"], reregistered: ["notify"]}, false, fn() $c.changes = $c.changes + 1 end)
+check($c.changes == 2 and $state.notify.dirty, "reregistered invalidates and triggers change")
+$state.notify.dirty = false
+$nc.registry_changed($fake_r, "notify", {}, true, fn() $c.changes = $c.changes + 1 end)
+check($c.changes == 3 and $state.notify.dirty, "lost notice invalidates and triggers change")
+$state.notify.dirty = false
+$state.ready = false
+$nc.registry_changed($fake_r, "notify", {path: "services.registered", old: ["notify"], new: ["notify"]}, false, fn() $c.changes = $c.changes + 1 end)
+check($c.changes == 4 and not $state.notify.dirty, "unready scene triggers change without invalidating steady notify")
+
+-- 7. Real requests alone advance sequence. Exercise old deliveries both
+-- before and after the replacement owner has started.
+$ctx = {name:"notes", generation:1, citizen:"scene-notes", loader:"scenes", host:"shell"}
+$state.ready = true
+$wakes = []
+$wake = fn($ticket) push($wakes, {headers:{}, args:{ticket:$ticket}}) end
+$reply = fn($o) $c.replies = push($c.replies, $o) end
+$direct = {headers:{type:"request"}}
+$r.schedule_refresh($ctx, nil, $wake)
+$r.schedule_refresh($ctx, nil, $wake)
+check(len($wakes) == 1 and $state.sequence == 2, "one queued wake")
+check($r.reconnect_refresh({headers:{},args:{generation:2}}), "new connection")
+$state.ready = true
+$r.schedule_refresh($ctx, nil, $wake)
+check(len($wakes) == 2, "lost wake replaced on reconnect")
+$passes = []
+fn interrupted()
+  global $passes
+  push($passes, $state.sequence)
+  if len($passes) == 1 then
+    $r.handle_refresh($ctx, $wakes[0], fn() raise("OLD", "late wake ran") end)
+    $r.handle_refresh($ctx, $direct, fn() raise("EXTRA", "second owner") end, false, $reply)
+    $r.schedule_refresh($ctx, nil, $wake)
+    raise("DISC", "gone")
+  end
+  return {ok:true, rc:0, value:{}}
+end
+$r.handle_refresh($ctx, $wakes[0], fn() = interrupted())
+check(len($passes) == 0 and $state.pending == 3, "late wake leaves pending replacement intact")
+$out = $r.handle_refresh($ctx, $wakes[1], fn() = interrupted())
+check($out.ok and deep_eq($passes, [3,5]) and $state.sequence == 5 and len($wakes) == 2,
+  "replay drains overlapping demand after an exception without raising demand")
+check(len($c.replies) == 1 and $c.replies[0].value.coalesced, "only the direct overlap replies")
+$out = $r.handle_refresh($ctx, $direct, fn() raise("DISC","gone") end, false, $reply)
+check(not $out.ok and $state.owner == nil and $state.pending == nil and len($c.replies) == 2,
+  "failed direct request releases owner and replies")
+$out = $r.handle_refresh($ctx, $direct, fn() = {ok:true,rc:0,value:{}}, false, $reply)
+check($out.ok and len($wakes) == 2 and len($c.replies) == 3, "quiet direct request needs no follow-up")
+$failed = false
+try
+  $r.schedule_refresh($ctx, nil, fn($ticket) raise("FULL", "task limit") end)
+catch $msg
+  $failed = true
+end
+check($failed and $state.pending == nil, "task failure releases slot")
+
+-- Reconnect while an RPC is outstanding. Until that pass unwinds it
+-- retains exclusive access, but only the new connection can publish.
+$passes = []
+fn interrupted_connection()
+  global $passes
+  push($passes, $state.sequence)
+  if len($passes) == 1 then
+    $r.reconnect_refresh({headers:{}, args:{generation:3}})
+    $state.ready = true
+    $r.schedule_refresh($ctx, nil, $wake)
+    raise("DISC", "late RPC")
+  end
+  return {ok:true, rc:0, value:{}}
+end
+$out = $r.handle_refresh($ctx, $direct, fn() = interrupted_connection(), false, $reply)
+check($out.ok and len($passes) == 2 and $passes[1] == $passes[0] + 1 and len($wakes) == 2,
+  "late owner drains the new request exactly once after reconnect")
+
+-- 8. start_clock and run_clock.
+$state.clock_armed = false
+$r.start_clock(fn($name, $body) $c.clock_starts = $c.clock_starts + 1 end)
+$r.start_clock(fn($name, $body) $c.clock_starts = $c.clock_starts + 1 end)
+check($c.clock_starts == 1 and $state.clock_armed, "start_clock arms once")
+$state.clock_armed = false
+$clock_err = false
+try
+  $r.start_clock(fn($name, $body) raise("TASK_LIMIT", "full") end)
+catch $msg
+  $clock_err = true
+end
+check($clock_err and not $state.clock_armed, "start_clock resets clock_armed on error")
+$state.clock_armed = true
+$r.run_clock({headers: {from: "other"}}, "test", fn() $c.ticks = $c.ticks + 1 end, fn() end)
+check($c.ticks == 0 and $state.clock_armed, "run_clock ignores headered events")
+$stopped = false
+fn clock_step()
+  $c.ticks = $c.ticks + 1
+  if $c.ticks == 1 then raise("TICK_ERR", "transient") end
+end
+fn clock_wait()
+  $c.wait_count = $c.wait_count + 1
+  if $c.wait_count > 2 then raise("STOP", "done") end
+end
+try
+  $r.run_clock({headers: {}}, "test", fn() clock_step() end, fn() clock_wait() end)
+catch $msg
+  $stopped = true
+end
+check($stopped and $c.ticks == 2 and not $state.clock_armed, "run_clock survives tick error and clears clock_armed in finally")
+
+-- 9. loader_registered, popup_props_changed, popup_gap_mark, popup_gap_recover.
+$state.ready = true
+check(not $r.loader_registered($ctx, fn($x) = {ok: true}, fn($x) = true, fn() end), "loader_registered no-ops when already ready")
+$state.ready = false
+$state.open = false
+check(not $r.loader_registered($ctx, fn($x) = {ok: false}, fn($x) = true, fn() $c.sched_hits = $c.sched_hits + 1 end), "loader_registered false when ready fails")
+check(not $state.ready and not $state.open and $c.sched_hits == 0, "failed ready leaves state untouched")
+check($r.loader_registered($ctx, fn($x) = {ok: true}, fn($x) = true, fn() $c.sched_hits = $c.sched_hits + 1 end), "loader_registered succeeds")
+check($state.ready and $state.open and $c.sched_hits == 1, "loader_registered snapshots popup and schedules")
+check(not $r.popup_props_changed($ctx, "noded", {headers: {topic: "other"}, args: {path: "services.registered"}}, fn() $c.loader_calls = $c.loader_calls + 1; return true end), "wrong topic ignored")
+check(not $r.popup_props_changed($ctx, "noded", {headers: {topic: "noded.props.changed"}, args: {path: "bus.activity"}}, fn() $c.loader_calls = $c.loader_calls + 1; return true end), "wrong path ignored")
+check($r.popup_props_changed($ctx, "noded", {headers: {topic: "noded.props.changed"}, args: {path: "services.registered"}}, fn() $c.loader_calls = $c.loader_calls + 1; return true end), "matching props.changed calls loader")
+check($c.loader_calls == 1, "loader called once")
+$gap_reads = {}
+$state.ready = false
+$r.popup_gap_mark($ctx, "noded", {headers: {topic: "noded.props.changed"}})
+$r.popup_gap_mark($ctx, "noded", {headers: {topic: "scenes.changed"}})
+$r.popup_gap_recover($ctx, fn($v) $c.set_opens = push($c.set_opens, $v) end,
+  fn() $c.recover_loaders = $c.recover_loaders + 1; $state.ready = true; return true end,
+  fn($x) $c.snaps = $c.snaps + 1; return true end)
+check($c.recover_loaders == 1 and len($c.set_opens) == 0 and $c.snaps == 0,
+  "popup_gap_recover runs loader once and avoids double snapshot when loader_registered succeeded")
+$r.popup_gap_mark($ctx, "noded", {headers: {topic: "scenes.changed"}})
+$r.popup_gap_recover($ctx, fn($v) $c.set_opens = push($c.set_opens, $v) end,
+  fn() $c.recover_loaders = $c.recover_loaders + 1; return false end,
+  fn($x) $c.snaps = $c.snaps + 1; return true end)
+check($c.recover_loaders == 1 and deep_eq($c.set_opens, [true]) and $c.snaps == 1,
+  "popup-only gap skips loader and recovers popup snapshot")
+
+-- 10. registered.
+check(deep_eq($r.registered("noded", fn($t, $c, $a) = {ok: true, value: {services: {registered: ["a", "b"]}}}), ["a", "b"]), "registered returns list")
+check($r.registered("noded", fn($t, $c, $a) = {ok: false, value: {}}) == nil, "registered failure returns nil")
+check($r.registered("noded", fn($t, $c, $a) = {ok: true, value: {other: 1}}) == nil, "registered malformed returns nil")
+
+-- 11. apps_icon.
+$icon_reqs = []
+fn icon_req($svc, $cmd, $args)
+  global $icon_reqs
+  push($icon_reqs, $args)
+  if $args.name == "found" then return {ok: true, value: {path: "/usr/share/icons/found.svg"}} end
+  if $args.name == "missing" then return {ok: false, value: {context: {rc: 14, reply: "not_found"}}} end
+  return {ok: false, value: {context: {rc: 10, reply: "Service 'apps' not found"}}}
+end
+$icon_req = fn($svc, $cmd, $args) = icon_req($svc, $cmd, $args)
+check($r.apps_icon("apps", "", 24, "", $icon_req) == "" and $r.apps_icon("apps", nil, 24, "", $icon_req) == "" and len($icon_reqs) == 0, "empty/nil icon makes no call")
+check($r.apps_icon("apps", "found", 24, "", $icon_req) == "/usr/share/icons/found.svg" and not has_key($icon_reqs[0], "theme"), "empty theme omitted")
+check($r.apps_icon("apps", "found", 24, "breeze-dark", $icon_req) == "/usr/share/icons/found.svg" and $icon_reqs[1].theme == "breeze-dark", "non-empty theme sent")
+check($r.apps_icon("apps", "missing", 24, "", $icon_req) == "", "rc 14 not_found returns empty string")
+check($r.apps_icon("apps", "down", 24, "", $icon_req) == nil, "other error returns nil")
+
+-- 12. event_gap.
+check($r.event_gap({headers: {gap: "true"}, args: nil}), "header gap")
+check($r.event_gap({headers: {}, args: {gap: true}}), "body gap")
+check(not $r.event_gap({headers: {}, args: {gap: false}}), "no gap")
+
+-- 13. settings_get: normal, default-profile wrong_target retarget, non-default ignored.
+$sg_calls = 0
+fn sg_default($t, $c, $a)
+  global $sg_calls
+  $sg_calls = $sg_calls + 1
+  if $a.binding.instance == "desktop" then
+    return {ok: false, value: {context: {reply: {status: "wrong_target", binding: {instance: "desk-a", profile: "default"}}}}}
+  end
+  return {ok: true, value: {values: {"time.format.24h": true}}}
+end
+$sg_res = $r.settings_get({instance: "desktop", profile: "default"}, ["time.format.24h"], fn($t, $c, $a) = sg_default($t, $c, $a))
+check($sg_calls == 2 and $sg_res.out.ok and $sg_res.binding.instance == "desk-a", "settings_get retargets within default profile")
+$sg_calls = 0
+fn sg_nondefault($t, $c, $a)
+  global $sg_calls
+  $sg_calls = $sg_calls + 1
+  return {ok: false, value: {context: {reply: {status: "wrong_target", binding: {instance: "desk-a", profile: "other"}}}}}
+end
+$sg_other = $r.settings_get({instance: "desktop", profile: "default"}, ["time.format.24h"], fn($t, $c, $a) = sg_nondefault($t, $c, $a))
+check($sg_calls == 1 and not $sg_other.out.ok and $sg_other.binding.instance == "desktop", "settings_get refuses non-default retarget")
+
+-- 14. Shared models and hostd helpers.
+$note = {id: 5, app: "", read: false, summary: "<b>Hi</b>", body: "<i>Body</i>",
+  actions: [{id: "a1", label: "One"}, {id: "a2", label: "Two"}, {id: "a3", label: "Three"}, {id: "a4", label: "Four"}, {id: "a5", label: "Five"}]}
+$toast = $m.toast($note, 3)
+check($toast.app == "Notification · New" and $toast.summary == "Hi" and $toast.body == "Body" and $toast.more == "+3 more", "models.toast formatting")
+check(deep_eq($toast.labels, ["One", "Two", "Three", "Four"]) and deep_eq($toast.shown, [true, true, true, true]), "models.toast caps actions at 4")
+$armed_act = $m.note_actions($note, {id: "5", index: 1})
+check($armed_act.labels[1] == "Confirm: Two", "models.note_actions marks armed button")
+check($m.note_app({app: "Mail", outcome: {kind: "action", action: "a2"}, actions: [{id: "a2", label: "Reply"}]}) == "Mail · Reply", "models.note_app resolves action label")
+check(deep_eq($m.link_addresses({addresses: [
+  {ifname: "eth0", family: "inet", address: "192.0.2.10", prefix: 24},
+  {ifname: "eth0", family: "inet6", address: "fe80::1", prefix: 64},
+  {ifname: "eth1", family: "inet", address: "198.51.100.1", prefix: 24}
+]}, "eth0"), ["192.0.2.10/24"]), "models.link_addresses filters ifname and link-local")
+check($hd.checked_addresses("").error == "net_need_address", "hostd.checked_addresses empty")
+check($hd.checked_addresses("192.0.2.10").error == "net_need_prefix", "hostd.checked_addresses missing prefix")
+check(deep_eq($hd.checked_addresses("192.0.2.10/24, 198.51.100.2/24"), {addresses: ["192.0.2.10/24", "198.51.100.2/24"]}), "hostd.checked_addresses valid")
+
+-- 15. Generated scenes and fixtures stay in step with their single source.
+check(read_file($root .. "/share/scenes/volume/scene.mix") == $vol_view.scene_source(),
+  "share/scenes/volume/scene.mix differs from lib/volume-nodes.mix")
+check(read_file($root .. "/services/sound/tests/volume-model.json") ==
+  json_encode($vol_view.model(require($root .. "/services/sound/tests/fixture.mix"))) .. "\n",
+  "services/sound/tests/volume-model.json differs from lib/volume-view.mix")
+check(read_file($root .. "/share/scenes/notes/scene.mix") == $cards.notes_scene_source(),
+  "share/scenes/notes/scene.mix differs from tools/notification-card.mix")
+check(read_file($root .. "/share/scenes/toast/scene.mix") == $cards.toast_scene_source(),
+  "share/scenes/toast/scene.mix differs from tools/notification-card.mix")
+
+-- The loopback handshake case also checks the real retry and popup debt.
+$state.ready = false
+$state.open = true
+check(not $r.loader_registered($ctx, fn($x) = {ok:true}, fn($x) = nil, fn() end) and $state.ready and $state.open,
+  "a failed snapshot preserves readiness and the previous open state")
+print("shared-helpers-test: ok")

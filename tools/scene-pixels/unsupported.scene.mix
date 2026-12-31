@@ -1,0 +1,12 @@
+---
+scene: 1
+name: unsupported
+citizen: test
+---
+```mix
+root: {widget:"column",children:["before","unsupported","after"]}
+before: {widget:"text",text:"Before"}
+unsupported: {widget:"content",children:["child"]}
+child: {widget:"button",label:"= $model.title",on_click:"open"}
+after: {widget:"text",text:"After"}
+```

@@ -1,5 +1,6 @@
 -- host: viu
 -- SPDX-License-Identifier: MIT OR Apache-2.0
+$session=require("../../libraries/viu/mix/session.mix")
 -- version: 0.2.0
 -- lint: globals app_args
 $startup_code=2
@@ -267,11 +268,11 @@ try
     if type($d.tag.owner)=="map" and $d.tag.owner.kind=="settings" then
       $settings.busy=false
       $got=if $d.rc==0 then ($d.body.results ?? [])[0] else nil end
-      $wrong=$got!=nil and $got.rc!=0 and type($got.body)=="map" and $got.body.status=="wrong_target"
-      if $wrong and not $settings.retargeted and type($got.body.binding)=="map" and ($got.body.binding.profile ?? "")=="default" and type($got.body.binding.instance)=="string" then
+      $retarget=if $got!=nil and $got.rc!=0 then $session.session_retarget($got.body,$settings.retargeted,"default") else nil end
+      if $retarget!=nil then
         -- settingsd names the binding it serves (as prefs and session.mix do,
         -- retarget once): backdrop@N has no MIX_INSTANCE, so it asks "desktop".
-        $settings.binding=$got.body.binding;$settings.retargeted=true;$settings.again=true;$settings.error=nil
+        $settings.binding=$retarget;$settings.retargeted=true;$settings.again=true;$settings.error=nil
       elif $got==nil or $got.rc!=0 then $settings.error="settingsd: "..($got.message ?? json_encode($got.body ?? "settings.get failed"))
       else
         try

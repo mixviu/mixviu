@@ -1,0 +1,89 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$show=require("window-show.mix")
+
+fn check($cond,$msg)
+  if not $cond then raise("WINDOW_SHOW_TEST",$msg) end
+end
+
+-- Helper exports exist.
+check(type($show.activate)=="function","window-show.mix must export activate()")
+check(type($show.compositor)=="function","window-show.mix must export compositor()")
+
+-- Unavailable compositor short-circuits before calling compositor.
+$called=false
+fn call_unavail($c,$a)
+  global $called;$called=true;return {rc:0,body:{}}
+end
+$unavail=$show.perform("mix.example",123,fn($c,$a)=call_unavail($c,$a),false)
+check($unavail.rc==10 and $unavail.body.error_code=="ACTIVATION" and $unavail.body.reason=="compositor_unavailable" and type($unavail.body.message)=="string" and $unavail.body.hint!=nil,"unavailable returns rc 10 ACTIVATION with reason and hint")
+check(not $called,"unavailable must not call compositor")
+
+-- Missing window fails with ACTIVATION and show_failed.
+$calls=0
+fn call_missing($c,$a)
+  global $calls;$calls=$calls+1
+  if $c=="comp.window.wait" then return {rc:0,body:{mapped:true}} end
+  return {rc:0,body:{windows:[{id:1,generation:1,app_id:"mix.other",pid:123}]}}
+end
+$missing=$show.perform("mix.example",123,fn($c,$a)=call_missing($c,$a),true)
+check($missing.rc==10 and $missing.body.error_code=="ACTIVATION" and $missing.body.reason=="show_failed","missing window fails with ACTIVATION")
+check($calls==2,"stops after comp.windows.list")
+
+-- Happy path: wait -> list -> restore -> focus.
+$seq=[]
+fn call_ok($c,$a)
+  global $seq;push($seq,$c)
+  if $c=="comp.window.wait" then return {rc:0,body:{mapped:true}} end
+  if $c=="comp.windows.list" then return {rc:0,body:{windows:[{id:9,generation:4,app_id:"mix.example",pid:123}]}} end
+  if $c=="comp.window.restore" then return {rc:0,body:{id:9,generation:4,minimized:false}} end
+  if $c=="comp.window.focus" then return {rc:0,body:{id:9,generation:4,focused:true}} end
+  raise("UNEXPECTED",$c)
+end
+$ok=$show.perform("mix.example",123,fn($c,$a)=call_ok($c,$a),true)
+check($ok.rc==0 and $ok.body.shown==true and $ok.body.target.id==9 and $ok.body.target.focused==true,"happy path succeeds")
+check(deep_eq($seq,["comp.window.wait","comp.windows.list","comp.window.restore","comp.window.focus"]),"exact command order")
+
+-- Negative cases: restore still minimized, focus refused, and multiple matching windows.
+$min_calls=0
+fn call_still_min($c,$a)
+  global $min_calls;$min_calls=$min_calls+1
+  if $c=="comp.window.wait" then return {rc:0,body:{mapped:true}} end
+  if $c=="comp.windows.list" then return {rc:0,body:{windows:[{id:9,generation:4,app_id:"mix.example",pid:123}]}} end
+  if $c=="comp.window.restore" then return {rc:0,body:{id:9,generation:4,minimized:true}} end
+  raise("UNEXPECTED",$c)
+end
+$still_min=$show.perform("mix.example",123,fn($c,$a)=call_still_min($c,$a),true)
+check($still_min.rc==10 and $still_min.body.error_code=="ACTIVATION" and $still_min.body.reason=="show_failed","minimized:true restore fails with ACTIVATION")
+check($min_calls==3,"restore refusal stops before focus")
+
+$foc_calls=0
+fn call_unfocused($c,$a)
+  global $foc_calls;$foc_calls=$foc_calls+1
+  if $c=="comp.window.wait" then return {rc:0,body:{mapped:true}} end
+  if $c=="comp.windows.list" then return {rc:0,body:{windows:[{id:9,generation:4,app_id:"mix.example",pid:123}]}} end
+  if $c=="comp.window.restore" then return {rc:0,body:{id:9,generation:4,minimized:false}} end
+  if $c=="comp.window.focus" then return {rc:0,body:{id:9,generation:4,focused:false}} end
+  raise("UNEXPECTED",$c)
+end
+$unfocused=$show.perform("mix.example",123,fn($c,$a)=call_unfocused($c,$a),true)
+check($unfocused.rc==10 and $unfocused.body.error_code=="ACTIVATION" and $unfocused.body.reason=="show_failed","focused:false focus fails with ACTIVATION")
+check($foc_calls==4,"focus refusal checked after 4 calls")
+
+$multi_target=nil
+fn call_multi($c,$a)
+  global $multi_target
+  if $c=="comp.window.wait" then return {rc:0,body:{mapped:true}} end
+  if $c=="comp.windows.list" then return {rc:0,body:{windows:[{id:2,generation:1,app_id:"mix.other",pid:123},{id:9,generation:4,app_id:"mix.example",pid:123},{id:10,generation:5,app_id:"mix.example",pid:123}]}} end
+  if $c=="comp.window.restore" then $multi_target={id:$a.id,generation:$a.generation};return {rc:0,body:{id:$a.id,generation:$a.generation,minimized:false}} end
+  if $c=="comp.window.focus" then return {rc:0,body:{id:$a.id,generation:$a.generation,focused:true}} end
+  raise("UNEXPECTED",$c)
+end
+$multi=$show.perform("mix.example",123,fn($c,$a)=call_multi($c,$a),true)
+check($multi.rc==0 and $multi.body.shown==true and deep_eq($multi_target,{id:9,generation:4}) and $multi.body.target.id==9,"multiple matching windows picks first owned window with its generation")
+
+-- completion() preserves ACTIVATION and converts unexpected errors.
+check(deep_eq($show.completion($ok),$ok),"completion preserves success")
+check(deep_eq($show.completion($missing),$missing),"completion preserves ACTIVATION refusal")
+check($show.completion({rc:20,body:"boom"}).body.error_code=="ACTIVATION","completion wraps transport error as ACTIVATION")
+
+print("window-show.mix tests passed")

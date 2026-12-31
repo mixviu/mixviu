@@ -1,0 +1,91 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+include "people-fixture.mix"
+include "items-fixture.mix"
+include "push.mix"
+$one=require("one-list-wire.mix")
+$wire_sessions.one=one_list_offer($session)
+$wire_sessions.one.raw.eventSourceUrl="https://example.com/events?types={types}"
+$wire_sessions.one.token="example-token"
+$stream_url=""
+fn push_session()=$wire_sessions.one
+fn push_entry()={id:"one",url:"https://example.com",user:"one@example.com"}
+-- lint: ignore MIX-W2313
+fn viu_http_stream($request)
+  global $stream_url
+  $stream_url=$request.url
+  return "live"
+end
+-- lint: ignore MIX-W2313
+fn viu_http_stream_close($id)
+end
+fn latest_timer()
+  return filter($timers,fn($a)=$a.kind=="one-list-now")[-1]
+end
+fn deliver($type,$token)
+  $tokens={};$tokens[$type]=$token
+  push_event({id:"live",kind:"event",event:"state",data:json_encode({changed:{server:$tokens}})},100)
+end
+$push.account="one";$push.epoch=3
+push_open(100)
+for $type in ["CalendarEvent","Calendar","EmailSubmission"]
+  equal(contains($stream_url,$type),true)
+end
+$push.state="live"
+$first=one_list_fixture("server","mail",$group)
+$first.nextChange=$first.now+2000
+wire_start("email.list",{mailbox:"in"},nil,"list")
+$loading=last_job()
+finish_job($loading,$one.project($first,[]))
+$wire_data.one.one_clock={mono:10,wall:1000000}
+one_list_clock_sync(true,10,1000000)
+equal(latest_timer().delay,2000)
+one_list_clock_sync(true,10.5,1000000.5)
+equal(len(filter($timers,fn($a)=$a.kind=="one-list-now")),1)
+$key=$surface_key.make("one","event",$first.ahead.rows[1].id,$first.ahead.rows[1].occurrence)
+equal(wire_start("email.open",{key:$key}).rc,0)
+equal(item_open_key(),$key)
+$old=latest_timer()
+deliver("CalendarEvent","v1")
+deliver("Mailbox","new")
+equal(last_job(),nil)
+one_list_clock_sync(true,10.5,1000005)
+equal(latest_timer().delay,1)
+one_list_timer($old,10.6,1000005.1)
+$turned=last_job()
+equal([$turned.purpose,$turned.args._item_query.sides],["refresh-list",["ahead","past"]])
+one_list_timer($old,11,1000006)
+equal(last_job().id,$turned.id)
+$next=merge($first,{now:$first.nextChange,nextChange:nil,ahead:{rows:[$first.ahead.rows[0]],total:1,cursor:nil}})
+$next.past.rows=concat([$first.ahead.rows[1]],$next.past.rows);$next.past.total=3
+finish_job($turned,$one.project($next,[]))
+equal([item_open_key(),$mail_focus,$mail_selection],[$key,$key,[$key]])
+equal(filter($rows,fn($r)=$r.key==$key)[0].side,"past")
+one_list_clock_sync(true,11,1000006)
+equal($wire_data.one.one_wake,nil)
+
+deliver("Chat","c2")
+$change=last_job()
+equal($change.purpose,"refresh-list")
+deliver("Calendar","p2")
+equal(last_job().id,$change.id)
+$next.states.Chat="c2"
+finish_job($change,$one.project($next,[]))
+$again=last_job()
+equal($again.purpose,"refresh-list")
+$next.states.Calendar="p2"
+finish_job($again,$one.project($next,[]))
+deliver("Calendar","p2")
+equal(last_job(),nil)
+
+$next.nextChange=$next.now+60000
+wire_start("email.list",{mailbox:"in"},nil,"list")
+finish_job(last_job(),$one.project($next,[]))
+$wire_data.one.one_clock={mono:12,wall:1000007}
+one_list_clock_sync(true,12,1000007)
+$removed=latest_timer()
+surface_account("two")
+equal($wire_data.one.one_wake,nil)
+one_list_timer($removed,80,1000075)
+equal(last_job(),nil)

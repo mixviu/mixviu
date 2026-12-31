@@ -148,10 +148,7 @@ impl Card {
             self.natural_height = card.natural_height;
             self.controls_height = card.controls_height;
         } else {
-            let mut view = SceneUi::new(self.content.clone());
-            if let Some(look) = &state.look {
-                view.apply_appearance(look.clone());
-            }
+            let mut view = SceneUi::with_session(self.content.clone(), state.look.clone());
             // Presentation runs outside the paint pass. Measure with the same
             // fonts and scale in a separate context before sizing the layer.
             let measure = egui::Context::default();
@@ -533,25 +530,23 @@ impl LayerProgram for ToastProgram {
             ..
         } = card.clone();
         ui.set_opacity(handover.opacity);
-        let entry = self.views.entry(output.clone()).or_insert_with(|| {
-            let mut view = SceneUi::new(content.clone());
+        let create = || {
+            let mut view = SceneUi::with_session(content.clone(), look.clone());
             view.setup(ui.ctx());
-            (name.clone(), view, u64::MAX, scroll)
-        });
+            (name.clone(), view, look_revision, scroll)
+        };
+        let entry = self.views.entry(output.clone()).or_insert_with(create);
         if entry.0 != name {
-            let mut view = SceneUi::new(content.clone());
-            view.setup(ui.ctx());
-            *entry = (name.clone(), view, u64::MAX, scroll);
+            *entry = create();
         }
-        if entry.1.revision() != content.revision || entry.3 != scroll {
-            entry.1.update(SceneMessage::Replace(content));
-            entry.3 = scroll;
-        }
-        if entry.2 != look_revision {
-            if let Some(look) = look {
-                entry.1.update(SceneMessage::Appearance(look));
-            }
+        let replace = entry.1.revision() != content.revision || entry.3 != scroll;
+        if replace || entry.2 != look_revision {
+            entry.1.refresh(
+                replace.then_some(content),
+                (entry.2 != look_revision).then_some(look).flatten(),
+            );
             entry.2 = look_revision;
+            entry.3 = scroll;
         }
         let mut messages = Vec::new();
         readback::paint(

@@ -1,0 +1,60 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$f=require("format.mix")
+
+fn check($cond,$msg)
+  if not $cond then raise("FORMAT_TEST",$msg) end
+end
+
+-- Byte sizes: KiB/MiB/GiB/TiB, 1 decimal below 10, none from 10 up, N B below 1 KiB, em dash for unknown.
+check($f.bytes(nil)=="—","nil -> em dash")
+check($f.bytes("bad")=="—","non-number -> em dash")
+check($f.bytes(0)=="0 B","0 B")
+check($f.bytes(-5)=="0 B","negative clamped to 0 B")
+check($f.bytes(512)=="512 B","512 B")
+check($f.bytes(1023)=="1023 B","1023 B")
+check($f.bytes(1024)=="1.0 KiB","1024 -> 1.0 KiB")
+check($f.bytes(1536)=="1.5 KiB","1536 -> 1.5 KiB")
+check($f.bytes(9*1024+512)=="9.5 KiB","<10 KiB has 1 decimal")
+check($f.bytes(10*1024)=="10 KiB",">=10 KiB has no decimal")
+check($f.bytes(12*1024+700)=="13 KiB",">=10 KiB rounds to integer")
+check($f.bytes(1048576)=="1.0 MiB","1 MiB")
+check($f.bytes(10*1048576)=="10 MiB","10 MiB")
+check($f.bytes(1073741824)=="1.0 GiB","1 GiB")
+check($f.bytes(15*1073741824)=="15 GiB","15 GiB")
+check($f.bytes(1099511627776)=="1.0 TiB","1 TiB")
+check($f.bytes(12*1099511627776)=="12 TiB","12 TiB")
+check($f.bytes(1125899906842624)=="1.0 PiB","1 PiB")
+check($f.bytes(12*1125899906842624)=="12 PiB","12 PiB")
+
+-- Uptime formatting.
+check($f.uptime(nil)=="—","nil uptime -> em dash")
+check($f.uptime(0)=="0m 0s","0s")
+check($f.uptime(65)=="1m 5s","65s")
+check($f.uptime(3661)=="1h 1m","1h 1m")
+check($f.uptime(90061)=="1d 1h 1m","1d 1h 1m")
+check($f.uptime(-10)=="0m 0s","negative uptime clamped")
+
+-- File extension: dotfile with no other dot -> "", trailing dot -> "", dotfile with another dot -> ext.
+check($f.extension("photo.JPG")=="jpg","normal extension lowercased")
+check($f.extension("/dir.with.dots/plain")=="","dots in parent dir ignored")
+check($f.extension(".hidden")=="","dotfile with no other dot has no extension")
+check($f.extension("..hidden")=="","leading multiple dots with no other dot has no extension")
+check($f.extension(".config.json")=="json","dotfile with another dot keeps extension")
+check($f.extension("archive.tar.gz")=="gz","multi-dot takes last extension")
+check($f.extension("trailing.")=="","trailing dot has no extension")
+check($f.extension(".trailing.")=="","dotfile with trailing dot has no extension")
+check($f.extension(".")=="","single dot has no extension")
+check($f.extension("..")=="","double dot has no extension")
+check($f.extension("")=="","empty string has no extension")
+check($f.extension(nil)=="","nil has no extension")
+
+-- File URI to local path.
+check($f.file_uri_to_path("file:///tmp/a%20b+c.png")=="/tmp/a b+c.png","decodes %20 and preserves +")
+check($f.file_uri_to_path("file:///home/user/caf%C3%A9.txt")=="/home/user/café.txt","decodes valid UTF-8")
+check($f.file_uri_to_path("file:///tmp/%FF.txt")==nil,"rejects invalid UTF-8 byte sequence")
+check($f.file_uri_to_path("file:///tmp/%EF%BF%BD.txt")=="/tmp/\u{FFFD}.txt","allows literal replacement char")
+check($f.file_uri_to_path("sftp://example.org/a.png")==nil,"rejects non-file URI")
+check($f.file_uri_to_path("file://host/a.png")==nil,"rejects remote file URI")
+check($f.file_uri_to_path(nil)==nil,"rejects nil")
+
+print("format.mix tests passed")

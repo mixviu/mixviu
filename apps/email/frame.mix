@@ -1,8 +1,11 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Email frame policy, referenced to gold 8779f3328.
+$frame_layout=require("../../libraries/viu/mix/layout.mix")
 $frame=require("../../libraries/viu/mix/gold-frame.mix")
 $actions=require("actions.mix")
 fn apply($model,$s)
+  $model.reader_kind=$model.reader_kind ?? "mail"
+  $model.mixed_selection=$model.mixed_selection ?? false
   $model=merge({pim_titles:["Calendar"],mail_mode:true,pim_mode:false,contacts_mode:false,pim_open:false,pim_line_0:false,pim_line_1:false,pim_line_2:false,pim_line_3:false,pim_table:{id:"pim-list",kind:"tree-table",label:"",initial:{key:"events",rows:[],columns:[{id:"name",label:""},{id:"detail",label:""}]},properties:{style:"sides"}}},$model)
   $model=merge({fixture:$s.fixture,places_ratio:0.2,list_ratio:0.375,reader_fraction:0.625,pane_focus:"center",pane:"list",ready:false,navigation:{id:"account-tree",kind:"tree-table",label:"Accounts",initial:{key:"accounts",rows:[],columns:[{id:"name",label:""}]},properties:{style:"outline",row_layout:"sides"}},native_table:{id:"emails",kind:"tree-table",label:"emails",initial:{key:"emails",rows:[],columns:[{id:"subject",label:"Subject"}]},properties:{style:"gold"}},reader_content:{},message_body:{id:"message-body",kind:"label",label:"",initial:"",properties:{wrap:true}},list_titles:["Mail"],reader_actions:[],no_message:true,html_source:false,markdown:false},$model)
   $model.no_accounts=not $s.fixture and $s.accounts==0
@@ -10,9 +13,17 @@ fn apply($model,$s)
   $model.window_close=$s.window_close
   $model.macros_open=$s.macros_open
   $model.shortcuts=$actions.shortcuts($s)
+  $model.pane_buttons={}
+  for $id in ["places-toggle","pim-places-toggle","account-places-toggle"]
+    $model.pane_buttons[replace($id,"-","_")]=$actions.pane_button($id,"view.toggle-places",$s,true)
+  end
+  for $id in ["list-toggle","chat-list-toggle","new-list-toggle","person-list-toggle","pim-list-toggle"]
+    $model.pane_buttons[replace($id,"-","_")]=$actions.pane_button($id,"view.toggle-list",$s,contains(["list-toggle","pim-list-toggle"],$id))
+  end
+  $model.panes=$s.panes ?? {open:{places:true,list:true},compact:false}
   $model.native_overlays=[]
   if $s.dialog!=nil then
-    $definition={id:"email-help",kind:"dialog-form",label:"",initial:{open:true,instance:$s.dialog,title:if $s.dialog=="about" then "About Email" else "Keyboard shortcuts" end,body:"A pure JMAP client: mail, calendar and contacts over HTTPS to any RFC 8620/8621-shaped server. Mail is read, composed and sent; calendars and contacts are listed and shown.",choices:[{id:"close",label:"Done",enabled:true,default:true}]},properties:{style:"gold"}}
+    $help={instance:$s.dialog,title:"About Email",body:"A pure JMAP client: mail, calendar and contacts over HTTPS to any RFC 8620/8621-shaped server. Mail is read, composed and sent; calendars and contacts are listed and shown."}
     if $s.dialog=="shortcuts" then
       $grid=[]
       for $a in $actions.registry(merge($s,{dialog:nil}))
@@ -20,9 +31,9 @@ fn apply($model,$s)
         $a.keys=$binding.keys ?? (if $a.shortcut==nil then [] else [$a.shortcut] end)
         if len($a.keys)>0 then push($grid,$a) end
       end
-      $definition.initial.body="";$definition.initial.grid=$grid
+      $help={instance:$s.dialog,title:"Keyboard shortcuts",grid:$grid}
     end
-    $model.native_overlays=[{definition:$definition,command:"email.dialog.intent"}]
+    $model.native_overlays=[$frame_layout.dialog("email-help","email.dialog.intent",$s.dialog,$help)]
   end
   $status=if $model.no_accounts then "" else $s.status end
   $model.theme_choice=$s.theme_choice

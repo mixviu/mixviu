@@ -3,10 +3,14 @@
 $email_protocol_transport={tokens:{},ambiguous:true}
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 0.1.0
-$arg=require("arguments.mix");$protocol=require("protocol.mix");$accounts=require("accounts.mix");$pim=require("pim.mix");$attachments=require("attachments.mix");$sending=require("sending.mix");$suggest=require("suggest.mix");$printing=require("printing.mix")
+$arg=require("arguments.mix");$protocol=require("protocol.mix");$accounts=require("accounts.mix");$pim=require("pim.mix");$attachments=require("attachments.mix");$sending=require("sending.mix");$printing=require("printing.mix")
+$chat_contacts_job=require("chat-contact-job.mix")
+$contact_cache=require("contact-cache.mix")
 $chat_view=require("chat-view.mix")
 $chat_wire=require("chat-wire.mix")
 $chat_files=require("chat-files.mix")
+$one_list=require("one-list-wire.mix")
+$held=require("held-wire.mix")
 on job.run
   $a=$event.args
   try
@@ -19,6 +23,10 @@ on job.run
     if $e.password_file==nil and $accounts.password($e.id)=="" then raise("NO_PASSWORD","No password is saved for "..$e.user) end
     $s=$a.session ?? $protocol.connect($e)
     $command=$a.command;$p=$a.args
+    if contains(["held.stop","held.change-time"],$command) then
+      $out=$held.execute($e,$s,$command,$p)
+      reply(0,json_encode(merge($out,{session:$protocol.session($s)})));return
+    end
     if $command=="chat.live" then
       $r=$chat_wire.execute($e,$s,"live",$p.args)
       if $r.rc==0 and $r.body.mailbox!=nil then
@@ -68,6 +76,10 @@ on job.run
       if type($answer.ids)!="list" or len($answer.ids)>$limit or type($answer.total)!="number" or $answer.total<0 or any($answer.ids,fn($id)=type($id)!="string" or $id=="") then raise("SERVER","Invalid query identities") end
       $answer={ids:$answer.ids,total:$answer.total}
     elif $command=="email.list" or $command=="email.search" then
+      if $p._item_query!=nil then
+        $page=$one_list.fetch($e,$s,$p._item_query,nil,$p._item_refresh)
+        reply(0,json_encode(merge($page,{session:$protocol.session($s)})));return
+      end
       if $command=="email.search" then $p.query=$arg.required($p,"text")
       else $p.mailbox=$arg.required($p,"mailbox") end
       if $p.chat_show!=nil then
@@ -77,14 +89,16 @@ on job.run
       $answer=$protocol.list($e,$s,$p)
     elif contains(["email.get","email.open","email.reply","email.forward"],$command) then $answer=$protocol.get($e,$s,$p.id)
     elif $command=="email.print" then $answer=$printing.execute($protocol.get($e,$s,$p.id),$p.markdown ?? false)
-    elif $command=="email.contacts.suggest" then $answer=$suggest.contacts($e,$s,$p)
+    elif $command=="contacts.auto" then $answer=$chat_contacts_job.execute($e,$s,$p)
+    elif $command=="contacts.cache" then $answer=$contact_cache.read_cards($e,$s,$p)
+    elif $command=="contacts.check" then $answer=$contact_cache.check_cards($e,$s,$p.ids)
     elif $command=="email.attachments" then
       $email=$protocol.get($e,$s,$p.id);$answer={id:$email.id,attachments:$attachments.metadata($email)}
     elif $command=="email.attachment.save" or $command=="email.attachment.open" then
       $p._open=$command=="email.attachment.open";$answer=$attachments.save($e,$s,$p)
     elif contains(["email.mark","email.move","email.junk","email.delete"],$command) then $answer=$protocol.batch($e,$s,$command,$p)
     elif contains(["email.mailbox.create","email.mailbox.rename","email.mailbox.delete"],$command) then $answer=$protocol.mailbox_write($e,$s,$command,$p)
-    elif contains(["email.calendars","email.events","email.event.get","email.event.create","email.event.update","email.event.delete","email.books","email.contacts","email.contact.get","email.contact.create","email.contact.update","email.contact.delete"],$command) then $answer=$pim.dispatch($e,$s,$command,$p)
+    elif contains(["email.calendars","email.events","email.event.get","email.event.create","email.event.update","email.event.delete","contacts.books","email.contact.create","email.contact.update","email.contact.delete","email.group.create","email.group.update","email.group.delete"],$command) then $answer=$pim.dispatch($e,$s,$command,$p)
     else raise("UNKNOWN_COMMAND","Unknown Email command") end
     reply(0,json_encode({rc:0,body:$answer,session:$protocol.receipt($e,$s)}))
   catch $message,$error

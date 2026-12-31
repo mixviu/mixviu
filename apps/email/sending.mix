@@ -106,6 +106,9 @@ fn created($result,$id)
   if type($created.id)!="string" then raise("SERVER","Create was not confirmed") end
   return $created.id
 end
+fn envelope($d)
+  return {mailFrom:{email:$d.from},rcptTo:map(concat($d.to,$d.cc,$d.bcc),fn($r)={email:$r.email})}
+end
 fn execute($e,$s,$a)
   $attempt=$a.attempt ?? {};$prepared=nil
   try
@@ -140,10 +143,9 @@ fn execute($e,$s,$a)
         $attempt.message_id=$prepared.message_id;$attempt.fingerprint=$prepared.fingerprint
       end
       $attempt.compose_fingerprint=$fingerprint
-      $recipients=map(concat($d.to,$d.cc,$d.bcc),fn($r)={email:$r.email})
       $attempt.ambiguous=true
       try
-        $submitted=$p.call($e,$s,"EmailSubmission/set",{create:{sub1:{emailId:$attempt.email_id,identityId:$identity.id,envelope:{mailFrom:{email:$d.from},rcptTo:$recipients}}}})
+        $submitted=$p.call($e,$s,"EmailSubmission/set",{create:{sub1:{emailId:$attempt.email_id,identityId:$identity.id,envelope:envelope($d)}}})
       catch $message,$error
         $attempt.ambiguous=$p.ambiguous();raise($error.code,$message)
       end

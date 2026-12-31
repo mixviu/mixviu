@@ -238,6 +238,92 @@ pub const KINDS: &[&str] = &[
     "settings-browser",
 ];
 
+/// Declared `design.*` length keys for one control kind. Only these explicit
+/// geometry keys are resolved in `definition.properties` and
+/// `definition.initial`; application text such as labels, paths and mail
+/// subjects is never touched.
+#[derive(Clone, Copy, Debug)]
+pub struct ControlLengthKeys {
+    pub properties: &'static [&'static str],
+    pub initial: &'static [&'static str],
+}
+
+pub fn length_keys(kind: &str) -> ControlLengthKeys {
+    match kind {
+        "label" => ControlLengthKeys {
+            properties: &["size"],
+            initial: &[],
+        },
+        "button" => ControlLengthKeys {
+            properties: &["width", "icon_size"],
+            initial: &[],
+        },
+        "field" | "multiline" => ControlLengthKeys {
+            properties: &["width"],
+            initial: &[],
+        },
+        "editor" => ControlLengthKeys {
+            properties: &["width", "font_size", "padding", "padding_bottom"],
+            initial: &[],
+        },
+        "markdown" => ControlLengthKeys {
+            properties: &["font_size", "padding", "padding_bottom"],
+            initial: &[],
+        },
+        "combo" => ControlLengthKeys {
+            properties: &["width"],
+            initial: &[],
+        },
+        "mark" => ControlLengthKeys {
+            properties: &["size"],
+            initial: &[],
+        },
+        "icon" => ControlLengthKeys {
+            properties: &[],
+            initial: &["size"],
+        },
+        "widget-row" => ControlLengthKeys {
+            properties: &["scroll_below", "scroll_width"],
+            initial: &[],
+        },
+        "tree-table" => ControlLengthKeys {
+            properties: &[
+                "height",
+                "row_height",
+                "name_min",
+                "row_padding",
+                "compact_below_height",
+                "reserve_bottom_padding",
+            ],
+            initial: &[],
+        },
+        "block-list" => ControlLengthKeys {
+            properties: &["space_before", "max_height", "reserve_height"],
+            initial: &[],
+        },
+        "dashboard" => ControlLengthKeys {
+            properties: &[],
+            initial: &["sidebar_width", "compact_width"],
+        },
+        "time-series" => ControlLengthKeys {
+            properties: &[],
+            initial: &["height"],
+        },
+        "dialog-form" => ControlLengthKeys {
+            properties: &[],
+            initial: &["width"],
+        },
+        "terminal" => ControlLengthKeys {
+            properties: &["font_size", "padding", "border_width"],
+            initial: &[],
+        },
+        _ => ControlLengthKeys {
+            properties: &[],
+            initial: &[],
+        },
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Widget {
     pub id: String,
@@ -282,22 +368,23 @@ impl Widget {
     pub fn decode(value: &Value) -> Result<Self, String> {
         // Scene numbers deliberately resolve as f64. Typed native payloads
         // (RGBA bytes, IDs and pixel extents) still require integral JSON.
-        let value = native_numbers(value);
+        let mut value = native_numbers(value);
         let field = |name| {
             value[name]
                 .as_str()
                 .ok_or_else(|| format!("widget missing {name}"))
         };
-        let mut widget = Self::new(
-            field("id")?,
-            field("kind")?,
-            field("label")?,
-            value["initial"].clone(),
-        );
-        widget.properties = value
-            .get("properties")
-            .cloned()
-            .unwrap_or_else(|| json!({}));
+        let id = field("id")?.to_owned();
+        let kind = field("kind")?.to_owned();
+        let label = field("label")?.to_owned();
+        let object = value.as_object_mut().expect("widget fields are named");
+        let widget = Self {
+            id,
+            kind,
+            label,
+            initial: object.remove("initial").unwrap_or(Value::Null),
+            properties: object.remove("properties").unwrap_or_else(|| json!({})),
+        };
         if widget.id.is_empty() || !widget.properties.is_object() {
             return Err("widget requires a non-empty ID and object properties".into());
         }
@@ -432,8 +519,11 @@ impl Widget {
         if let Some(button) = self.scene_button() {
             button.width(ui)
         } else if self.text("style") == "icon" {
-            design::family::button::ButtonGeometry::for_size(self.button_size()).height
-                * toolkit::ui_scale::of(ui.ctx()).density as f32
+            if self.properties["button_size"] == "toolbar" {
+                toolkit::button::IconButton::toolbar_side(ui)
+            } else {
+                toolkit::button::IconButton::side_of(ui.ctx(), self.button_size())
+            }
         } else {
             self.push_button().width(ui)
         }
@@ -463,11 +553,26 @@ impl Widget {
                 let items = self.value(model);
                 let items = items.as_array().ok_or("command bar list required")?;
                 let chrome = toolkit::chrome::Chrome::of(ui.ctx());
+                let count = items
+                    .iter()
+                    .filter(|item| item["separator"] != true)
+                    .count();
                 return Ok(items
                     .iter()
-                    .map(|item| command_width(ui, &chrome, item))
+                    .map(|item| {
+                        if item["separator"] == true {
+                            toolkit::panel::group_gap(ui)
+                        } else if self.properties["button_size"] == "toolbar"
+                            && item["icon"].is_string()
+                            && item["primary"] != true
+                        {
+                            toolkit::button::IconButton::toolbar_side(ui)
+                        } else {
+                            command_width(ui, &chrome, item)
+                        }
+                    })
                     .sum::<f32>()
-                    + ui.spacing().item_spacing.x * items.len().saturating_sub(1) as f32);
+                    + toolkit::panel::item_gap(ui) * count.saturating_sub(1) as f32);
             }
             if toolkit::titlebar::hosting::hosted(ui.ctx()) {
                 return Ok(0.0);
@@ -774,7 +879,7 @@ impl Widget {
             "image-fill" => return crate::image_view::validate_fill(value),
             "image-canvas" => return crate::image_view::validate_canvas(value),
             "composition" => return crate::composition::validate(value),
-            "tree-table" => return crate::tree_table::validate(value),
+            "tree-table" => return crate::tree_table::validate_style(value, &self.properties),
             "terminal" => return crate::terminal::view::validate(value),
             "icon" => {
                 value["name"]
@@ -1186,7 +1291,7 @@ impl Widget {
             return crate::rich::admit(&self.kind, self.value(model), action, value);
         }
         if self.kind == "tree-table" && action != "set" {
-            return crate::tree_table::admit(self.value(model), action, value);
+            return crate::tree_table::admit(self.value(model), &self.properties, action, value);
         }
         if action == "activate" && self.kind == "icon" && self.value(model)["enabled"] != true {
             return Err("DISABLED".into());
@@ -1615,6 +1720,7 @@ impl EditorEnter {
 
 #[derive(Default)]
 pub struct Widgets {
+    pub(crate) table_rows: Option<crate::widget_rects::TableRows>,
     dialogs: crate::dialog_form::Dialogs,
     edits: BTreeMap<String, TextEdits>,
     text_contexts: BTreeMap<String, String>,
@@ -2177,6 +2283,9 @@ impl Widgets {
                 events,
             ),
 
+            "tree-table" if self.table_rows.is_some() && widget.properties["style"] == "gold" => {
+                crate::tree_table::gold_rows(ui, widget, value, events, self.table_rows.as_ref())
+            }
             "tree-table" => crate::tree_table::draw(ui, widget, value, &mut self.geometry, events),
             "menubar" if self.gold_menus => self.native_menu.draw(ui, widget, value, events),
             "menubar" | "command-bar" | "property-grid" | "dialog-form" | "settings-browser" => {
@@ -2346,14 +2455,17 @@ impl Widgets {
                         response
                     }
                 } else if widget.properties["style"] == "icon" {
+                    let icon =
+                        crate::icons::Icon::from_name(widget.text("icon")).expect("validated icon");
+                    let button = if widget.properties["button_size"] == "toolbar" {
+                        IconButton::toolbar(ui, icon)
+                    } else {
+                        IconButton::new(icon).control_size(widget.button_size())
+                    };
                     ui.add(
-                        IconButton::new(
-                            crate::icons::Icon::from_name(widget.text("icon"))
-                                .expect("validated icon"),
-                        )
-                        .control_size(widget.button_size())
-                        .selected(widget.properties["selected"] == true)
-                        .tooltip(&widget.label),
+                        button
+                            .selected(widget.properties["selected"] == true)
+                            .tooltip(&widget.label),
                     )
                 } else {
                     ui.add(widget.push_button())
@@ -2602,10 +2714,10 @@ impl Widgets {
                         if !response.has_focus()
                             && let Some(section) = output.galley.job.sections.first()
                         {
-                            let padding = egui::vec2(
-                                design::text_field::PADDING_X.into(),
-                                design::text_field::BORDER_WIDTH,
-                            );
+                            let style = toolkit::chrome::Chrome::of(ui.ctx()).style;
+                            let border = style.field_border_width as f32;
+                            let padding =
+                                egui::vec2(style.field_text_padding_x as i8 as f32, border);
                             let rect = response.rect.shrink2(padding);
                             if output.galley.size().x > rect.width() {
                                 let font = &section.format.font_id;
@@ -2614,8 +2726,8 @@ impl Widgets {
                                 // Clear the native run across the entire field interior.
                                 // Its editor clip can extend beyond the display padding.
                                 ui.painter().rect_filled(
-                                    response.rect.shrink(design::text_field::BORDER_WIDTH),
-                                    design::text_field::CONTROL_RADIUS,
+                                    response.rect.shrink(border),
+                                    style.field_text_radius,
                                     palette.chrome.blend(palette.well()),
                                 );
                                 painter.text(

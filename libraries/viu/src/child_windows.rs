@@ -454,8 +454,13 @@ impl Child {
             .cloned()
             .collect::<Vec<_>>()
         {
-            let widget = crate::widgets::Widget::decode(&overlay["definition"])
-                .expect("validated child overlay");
+            let mut definition = overlay["definition"].clone();
+            let id = definition["id"].as_str().unwrap_or("overlay").to_owned();
+            let lengths =
+                crate::lengths::Lengths::new(&toolkit::chrome::Chrome::of(ui.ctx()).style);
+            let _ = lengths.definition(&id, 1, &mut definition);
+            let widget =
+                crate::widgets::Widget::decode(&definition).expect("validated child overlay");
             for intent in self.overlays.widget(ui, &widget, &self.model) {
                 self.emit(
                     overlay["command"].as_str().unwrap().into(),

@@ -4,6 +4,7 @@
 -- App-owned projection into reusable Viu controls. Shared data is deliberately
 -- consumed by both language drivers; no native file-manager reducer is called.
 $dp=require("core.mix")
+$fmt=require("../../libraries/viu/mix/format.mix")
 $places=require("places.mix")
 fn dp_selection_info($state)
   -- Busy notices persist; completed notices clear on selection/pane/navigation.
@@ -14,9 +15,9 @@ fn dp_selection_info($state)
   if len($rows)==0 then return $dp.dp_idle_info end
   if len($rows)==1 then
     $row=$rows[0]
-    $ext=$dp.dp_extension($row.path)
+    $ext=$fmt.extension($row.path)
     $kind=if $row.symlink then "Symbolic link" elif $row.dir then "Folder" elif $ext=="" then "File" else upper($ext).." file" end
-    return $dp.dp_display($row.name).." — "..$kind.." — "..$dp.dp_size($row.size)
+    return $dp.dp_display($row.name).." — "..$kind.." — "..$fmt.bytes($row.size)
   end
   -- Listing sizes only: directories are not recursively measured or counted
   -- again through expanded children. Unknown sizes are stated explicitly.
@@ -25,7 +26,7 @@ fn dp_selection_info($state)
     if $row.symlink or $row.dir or $row.size==nil then $unknown=true
     else $bytes=$bytes+$row.size end
   end
-  return to_string(len($rows)).." selected — "..$dp.dp_size($bytes)..if $unknown then " (known sizes)" else "" end
+  return to_string(len($rows)).." selected — "..$fmt.bytes($bytes)..if $unknown then " (known sizes)" else "" end
 end
 fn dp_rows($pane)
   -- Retain the established per-cell fallback for unrepresentable timestamps.
@@ -37,13 +38,15 @@ fn dp_rows($pane)
   $expanded=$pane.expanded
   -- File-manager choices are data and expressions owned by this Mix app.
   $icons={png:"file-image",jpg:"file-image",jpeg:"file-image",gif:"file-image",webp:"file-image",svg:"file-image",avif:"file-image",mp3:"file-music",flac:"file-music",wav:"file-music",ogg:"file-music",mp4:"file-video-camera",m4v:"file-video-camera",mkv:"file-video-camera",webm:"file-video-camera",zip:"file-archive",gz:"file-archive",tar:"file-archive","7z":"file-archive",rs:"file-code",mix:"file-code",c:"file-code",h:"file-code",toml:"file-code",yaml:"file-code",yml:"file-code",json:"file-code",txt:"file-text",log:"file-text",conf:"file-text",md:"file-text",html:"file-text",htm:"file-text",css:"file-text",csv:"file-text",xml:"file-text",pdf:"file-text"}
-  return rows_project($pane.entries,fn($r)={key:$r.path,drag_paths:[$r.path],cells:[$r.name,$r.dir ? ($r.child_count==nil ? "" : to_string($r.child_count)..($r.child_count==1 ? " item" : " items")) : ($r.size==nil ? "—" : $r.size<1024 ? fmt("%d B",$r.size) : $r.size<1048576 ? fmt("%.1f KiB",$r.size/1024) : $r.size<1073741824 ? fmt("%.1f MiB",$r.size/1048576) : fmt("%.1f GiB",$r.size/1073741824)),$r.modified==nil ? "—" : date_format($r.modified,"%d/%m/%y %H:%M")],depth:$r.depth,branch:$r.dir,expanded:$expanded[$r.path] ?? false,selected:false,focused:false,icon:$r.dir ? (($expanded[$r.path] ?? false) ? "folder-open" : "folder") : (len(split($r.name,"."))>1 and split($r.name,".")[0]!="" ? ($icons[lower(split($r.name,".")[len(split($r.name,"."))-1])] ?? "file") : "file")})
+  -- rows_project requires a pure expression lambda (no user fn calls); keep
+  -- the byte-size and extension formulas aligned with libraries/viu/mix/format.mix.
+  return rows_project($pane.entries,fn($r)={key:$r.path,drag_paths:[$r.path],cells:[$r.name,$r.dir ? ($r.child_count==nil ? "" : to_string($r.child_count)..($r.child_count==1 ? " item" : " items")) : ($r.size==nil ? "—" : $r.size<1024 ? fmt("%.0f B",max(0,$r.size)) : $r.size<1048576 ? fmt($r.size<10240 ? "%.1f KiB" : "%.0f KiB",$r.size/1024) : $r.size<1073741824 ? fmt($r.size<10485760 ? "%.1f MiB" : "%.0f MiB",$r.size/1048576) : $r.size<1099511627776 ? fmt($r.size<10737418240 ? "%.1f GiB" : "%.0f GiB",$r.size/1073741824) : $r.size<1125899906842624 ? fmt($r.size<10995116277760 ? "%.1f TiB" : "%.0f TiB",$r.size/1099511627776) : fmt($r.size<11258999068426240 ? "%.1f PiB" : "%.0f PiB",$r.size/1125899906842624)),$r.modified==nil ? "—" : date_format($r.modified,"%d/%m/%y %H:%M")],depth:$r.depth,branch:$r.dir,expanded:$expanded[$r.path] ?? false,selected:false,focused:false,icon:$r.dir ? (($expanded[$r.path] ?? false) ? "folder-open" : "folder") : (ends_with($r.name,".") ? "file" : contains(re_replace($r.name,"^\\.+",""),".") ? ($icons[lower(split(re_replace($r.name,"^\\.+",""),".")[len(split(re_replace($r.name,"^\\.+",""),"."))-1])] ?? "file") : "file")})
 end
 fn dp_rows_interpreted($pane)
   $rows=[]
   for $r in $pane.entries
     $r.expanded=$pane.expanded[$r.path] ?? false
-    push($rows,{key:$r.path,drag_paths:[$r.path],cells:[$r.name,if $r.dir then $dp.dp_count($r.child_count) else $dp.dp_size($r.size) end,$dp.dp_date($r.modified)],depth:$r.depth,branch:$r.dir,expanded:$r.expanded,selected:false,focused:false,icon:dp_icon($r)})
+    push($rows,{key:$r.path,drag_paths:[$r.path],cells:[$r.name,if $r.dir then $dp.dp_count($r.child_count) else $fmt.bytes($r.size) end,$dp.dp_date($r.modified)],depth:$r.depth,branch:$r.dir,expanded:$r.expanded,selected:false,focused:false,icon:dp_icon($r)})
   end
   return $rows
 end
@@ -59,7 +62,7 @@ fn dp_prepare_rows($state,$cache)
 end
 fn dp_icon($row)
   if $row.dir then return if $row.expanded ?? false then "folder-open" else "folder" end end
-  $ext=$dp.dp_extension($row.path)
+  $ext=$fmt.extension($row.path)
   if contains(["png","jpg","jpeg","gif","webp","svg","avif"],$ext) then return "file-image"
   elif contains(["mp3","flac","wav","ogg"],$ext) then return "file-music"
   elif contains(["mp4","m4v","mkv","webm"],$ext) then return "file-video-camera"
@@ -129,7 +132,7 @@ end
 fn dp_kind($path,$st)
   if $st.is_symlink then return "Symbolic link"
   elif $st.is_dir then return "Folder" end
-  $ext=$dp.dp_extension($path)
+  $ext=$fmt.extension($path)
   $types={txt:"text/plain",log:"text/plain",conf:"text/plain",md:"text/markdown",html:"text/html",htm:"text/html",css:"text/css",csv:"text/csv",json:"application/json",xml:"application/xml",pdf:"application/pdf",zip:"application/zip",gz:"application/gzip",tar:"application/x-tar","7z":"application/x-7z-compressed",png:"image/png",jpg:"image/jpeg",jpeg:"image/jpeg",gif:"image/gif",webp:"image/webp",svg:"image/svg+xml",avif:"image/avif",mp3:"audio/mpeg",flac:"audio/flac",wav:"audio/wav",ogg:"audio/ogg",mp4:"video/mp4",m4v:"video/mp4",mkv:"video/x-matroska",webm:"video/webm",rs:"text/plain",mix:"text/plain",c:"text/plain",h:"text/plain",toml:"text/plain",yaml:"text/plain",yml:"text/plain"}
   return if $ext=="" then "File" else upper($ext).." file" end.." ("..($types[$ext] ?? "application/octet-stream")..", guessed)"
 end
@@ -139,7 +142,7 @@ fn dp_properties($pane)
   $st=$dp.dp_lstat($path)
   if $st==nil then return [{label:"Unavailable",value:"Entry no longer exists"}] end
   $row=filter($pane.entries,fn($r)=$r.path==$path)[0]
-  $fields=[{label:"Name",value:$dp.dp_leaf_text($path)},{label:"Kind",value:dp_kind($path,$st)},{label:"Size",value:if $st.is_dir then $dp.dp_count($row.child_count) else $dp.dp_size($st.size) end},{label:"Modified",value:$dp.dp_date($st.mtime)},{label:"Created",value:$dp.dp_date($st.btime)},{label:"Accessed",value:$dp.dp_date($st.atime)},{label:"Permissions",value:$dp.dp_permissions($st.perm)},{label:"Owner and group",value:$dp.dp_identity("/etc/passwd",$st.uid,2)..":"..$dp.dp_identity("/etc/group",$st.gid,2)}]
+  $fields=[{label:"Name",value:$dp.dp_leaf_text($path)},{label:"Kind",value:dp_kind($path,$st)},{label:"Size",value:if $st.is_dir then $dp.dp_count($row.child_count) else $fmt.bytes($st.size) end},{label:"Modified",value:$dp.dp_date($st.mtime)},{label:"Created",value:$dp.dp_date($st.btime)},{label:"Accessed",value:$dp.dp_date($st.atime)},{label:"Permissions",value:$dp.dp_permissions($st.perm)},{label:"Owner and group",value:$dp.dp_identity("/etc/passwd",$st.uid,2)..":"..$dp.dp_identity("/etc/group",$st.gid,2)}]
   if $st.is_symlink then push($fields,{label:"Link target",value:$dp.dp_display(viu_files("display-link",{path:$path})),elide:"middle"}) end
   push($fields,{label:"Path",value:$dp.dp_display($path),elide:"middle"})
   return $fields

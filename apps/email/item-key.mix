@@ -1,0 +1,25 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Canonical strings work both as table row keys and as map keys.
+fn make($account,$kind,$id,$occurrence=nil)
+  return json_encode(if $occurrence==nil then [$account,$kind,$id] else [$account,$kind,$id,$occurrence] end)
+end
+fn read($key)
+  if type($key)!="string" then return nil end
+  try
+    $parts=json_parse($key)
+    if (type($parts)!="list" or not contains([3,4],len($parts)) or
+        not all($parts,fn($part)=type($part)=="string" and $part!="")) then return nil end
+    $occurrence=$parts[3]
+    if make($parts[0],$parts[1],$parts[2],$occurrence)!=$key then return nil end
+    return {account:$parts[0],kind:$parts[1],id:$parts[2],occurrence:$occurrence}
+  catch $invalid
+    return nil
+  end
+end
+fn legacy_chat($account,$id)
+  return json_encode([$account,$id])
+end
+fn ids($account,$kind,$keys)
+  $items=map($keys,fn($key)=read($key))
+  return map(filter($items,fn($item)=$item!=nil and $item.account==$account and $item.kind==$kind),fn($item)=$item.id)
+end

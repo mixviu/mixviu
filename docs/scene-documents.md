@@ -271,40 +271,47 @@ intents use the Bus, so live editing belongs in app-hosted behaviours.
 Notation: `!` required; `?` optional with no default; `=v` default. Types:
 `s` string, `n` number, `b` bool, `l` list, `o` object. Numeric ports below
 are nonnegative unless noted; `row_height` is strictly positive. These are
-schema ports, including families used by ordinary app scenes. All nineteen
-families are selected at `libraries/scene/src/schema.rs:284`.
+schema ports. The schema has twenty entries including window. Both
+`input` and `text_input` are aliases for field.
 
-The shell furniture renderer currently builds row, column, list, text, button,
-field, toggle, image and spacer. Window is metadata and draws nothing; other
-families fall through without an element. Thus section/content/panes/sides/
-control/grid/dock/band/split are grammar entries, not working shell-host
-widgets today. The ordinary app renderer has a separate implementation.
-(`engines/viu/src/view.rs`, `engines/viu/src/view/flex.rs`, function `element`;
-`libraries/viu/src/view.rs`, method `SceneUi::node_surface`.)
+| Families | SceneView (apps, chooser, OSD) | SceneUi (panel, popups, toasts) |
+|---|---|---|
+| window | Reads the header. Rejects a window node in content. | Uses the header with a node fallback for surface placement and chrome. |
+| column, row | Measured layout, last-child stretch and toolbar fitting | Flex layout with optional omission and cross-axis alignment |
+| grid | Content weights, equal heights and row rules | Equal tracks, skips missing children |
+| text | Spans, number tracks, font and spacing overrides | Single-line fit, capped wrapping |
+| field, button, toggle | Widget intents, file drag on buttons, toolkit switch | Local drafts, secondary button actions, animated toggle |
+| list | Viewport, stick-to-bottom and scroll target | Row cells, max_rows, row_fit and empty suppression |
+| image, spacer | Scoped images, default icon size 24, default gap 8 | Prepared assets, default size 16, unsized spacer grows |
+| drawing, section, content, panes, sides, control, dock, band, split | Supported | Drops the whole subtree after validation, including hit targets |
+
+See `libraries/viu/src/view.rs` and `engines/viu/src/view/{flex,paint}.rs`.
+The ten shared families can produce different boxes and pixels.
 
 | Family | Ports | Evidence |
 |---|---|---|
 | window | kind:s! (edge/dialog/toast), edge:s=right, title:s?, w:n?, h:n?, chrome:b=true; header-only `panel:s?` on edge windows (see above) | `libraries/scene/src/schema.rs:94`, `libraries/scene/src/lib.rs:300` |
-| column | children:l!, gap:n=0, padding:n=0, fill:b=false, align:s=stretch, height:n?, radius:n?, background:s?, scroll:b=false | `libraries/scene/src/schema.rs:109` |
+| column | children:l!, gap:n=0, padding:n=0, fill:b=false, align:s=stretch, height:n?, radius:n?, background:s?, scroll:b=false, stretch_last:b? | `libraries/scene/src/schema.rs` |
 | row | children:l!, wrap:b=false, gap:n=0, padding:n=0, fill:b=false, align:s=start, height:n?, radius:n?, background:s?, hover:s?, on_click:s?, activate_on_press:b=false, on_hover:s?, on_leave:s?, on_context:s? | `libraries/scene/src/schema.rs:158` |
 | section | children:l!, titles:l!, frame:s=plain (plain/dock), on_change:s?, actions:l?, on_action:s?, focused:b? | `libraries/scene/src/schema.rs:122` |
 | content | children:l!, settings:o={}, scroll:b=true, surface:s=panel (panel/editor), keyboard_scroll:o? | `libraries/scene/src/schema.rs:131` |
 | panes | children:l!, left_fraction:n=0.18 (share of the width), right_fraction:n=0.42 (share of what the left pane leaves; both hold when the window changes, and only a moved divider sends `on_change` with `left` and `right`), right_visible:b=true, clip:b=true, focus:s=center (left/center/right), on_change:s?, compact_below:n?, narrow_below:n?, narrow_left_range:l?, narrow_right_range:l?, keyboard:b=false, focus_targets:o?, pane_labels:o? | `libraries/scene/src/schema.rs:138` |
 | sides | children:l!, wrap:b=false | `libraries/scene/src/schema.rs:154` |
 | text | line_height:n? (0.1..4096), letter_spacing:n? (-100..4096), spans:l?, number:o?, text:s!, size:n=13 when fit is absent, fit:o? ({min, max}), bold:b=false, mono:b=false, font:s?, mono_font:s?, weight:n?, color:s?, elide:b=false, wrap:b=false, max_lines:n=3 (integer 1..1024), width:n?, fill:b=false, hidden:b=false, align:s=left (left/center/right) | `libraries/scene/src/schema.rs` |
-| field | value:s!, placeholder:s?, width:n?, fill:b=false, password:b=false, on_change:s?, on_submit:s? | `libraries/scene/src/schema.rs:198` |
-| button | label:s!, tone:s=normal (normal/danger/primary), button_size:s=md (sm/md/lg), button_style:s=standard (standard/panel), enabled:b?, icon:s?, icon_with_label:b?, icon_size:n?, width:n?, on_click:s?, on_context:s?, drag_paths:l? (app windows only; see scene-widget-adapter.md, "Dragging files out of a window") | `libraries/scene/src/schema.rs:207` |
+| field | value:s!, placeholder:s?, width:n?, fill:b=false, password:b=false, search:b?, invalid:b?, rows:n?, field_style:s? (shared/legacy), on_change:s?, on_submit:s? | `libraries/scene/src/schema.rs:198` |
+| button | label:s!, tone:s=normal (normal/danger/primary), button_size:s=md (sm/md/lg), button_style:s=standard (standard/panel), enabled:b?, icon:s?, icon_with_label:b?, icon_size:n?, width:n?, height:n?, on_click:s?, on_context:s?, context_menu:l?, drag_paths:l? (app windows only; see scene-widget-adapter.md, "Dragging files out of a window") | `libraries/scene/src/schema.rs:207` |
 | toggle | value:b!, label:s!, on_change:s? | `libraries/scene/src/schema.rs:225` |
-| list | rows:l!, row:s!, row_height:n!, row_fit:b=false, scroll:b=true, gap:n=0, max_rows:n? (>=1), fill:b=false, hidden_if_empty:b=false, on_click:s?, on_context:s?, flow:s? (vertical/horizontal), align:s?, viewport:b?, stick_to_bottom:b?, scroll_to:o? | `libraries/scene/src/schema.rs:230` |
+| list | rows:l!, row:s!, row_height:n=24, row_fit:b=false, scroll:b=true, gap:n=0, max_rows:n? (>=1), fill:b=false, hidden_if_empty:b=false, on_click:s?, on_context:s?, context_menu:l?, flow:s? (vertical/horizontal/wrap), align:s?, viewport:b?, stick_to_bottom:b?, scroll_to:o? | `libraries/scene/src/schema.rs:230` |
 | image | src:s!, w:n?, h:n?, color:s? | `libraries/scene/src/schema.rs:251` |
 | spacer | size:n? | `libraries/scene/src/schema.rs:257` |
+| drawing | primitives:l!, w:n?, h:n?, color:s?, sample_time:n?, shadow:o?, motion_profile:s? | `libraries/scene/src/schema.rs` |
 | control | definition:o!, on_intent:s? | `libraries/scene/src/schema.rs:258` |
-| grid | children:l!, columns:n! (integer 1..16), identity:s?, column_gap:n=12, row_gap:n=3, min_column_width:n=0, content_columns:b? (size columns by content), row_rule:s? (colour of a rule after every row) | `libraries/scene/src/schema.rs:262` |
+| grid | children:l!, columns:n/s! (integer 1..16 or auto), identity:s?, column_gap:n=12, row_gap:n=3, min_column_width:n=0, content_columns:b? (size columns by content), row_rule:s? (colour of a rule after every row) | `libraries/scene/src/schema.rs:262` |
 | dock | children:l!, focused:b?, placements:o!, clip:b?, on_change:s?, outline:s?, outline_width:n?, passthrough_single:b=false, focus_target:s? | `libraries/scene/src/schema.rs:277` |
 | band | children:l!, groups:o! | `libraries/scene/src/schema.rs:287` |
 | split | children:l!, ratio:n=0.5, axis:s=horizontal (horizontal/vertical), divider:n=6 (>=1), minimum:n=0.1, maximum:n=0.9, on_change:s?; ratio/minimum/maximum <=1 | `libraries/scene/src/schema.rs:291` |
 
-For a vertical list with `scroll: false`, `row_fit: true` measures each row
+In shell furniture, for a vertical list with `scroll: false`, `row_fit: true` measures each row
 at its available width and uses `row_height` as a minimum. Wrapped text's
 `max_lines` caps its measured height and elides the last line with `…`.
 Hidden templates take no space; gaps separate the remaining rows. The list
@@ -337,13 +344,18 @@ retain their original colours.
 The schema checks the string type, as it does for `text.color`; colour tokens
 resolve at paint time (`node_colour` in `libraries/viu/src/view.rs`).
 
-Additional ports (no defaults unless shown):
+Additional schema ports (no defaults unless shown). SceneView handles slots,
+reserved height, clipping below a threshold, radial fills and outline width.
+SceneUi honours optional children and align_self, clips scrolling regions
+and paints a fixed-width border. Both support inset backgrounds and tooltips.
 
 | Applies to | Ports | Evidence |
 |---|---|---|
 | Every non-window | window_slot:s, slot_only:s, hidden:b (text already defaults false), optional:b? (one child per row or column), clip:b, enabled:b, clip_below:n, align_self:s (auto/start/center/end/stretch), grow:n, shrink:n, basis:n, min_width:n, max_width:n, min_height:n, max_height:n, reserve_height:n | `libraries/scene/src/schema.rs` |
+| row/grid | equal_height:b? | `libraries/scene/src/schema.rs` |
 | row | cross_align:s (start/center/end; cross-axis only, optional in both painters), packing:s (normal/toolbar), end:s, fit:l, flex:s | `libraries/scene/src/schema.rs:352`, `libraries/scene/src/schema.rs:367` |
-| row/column/button | tooltip:o; intended shape title, optional subtitle/lines | `libraries/scene/src/schema.rs:433` |
+| row/column/button | tooltip:o, tip:o | `libraries/scene/src/schema.rs` |
+| row/column | background_radials:l, outline:s, outline_width:n, context_menu:l | `libraries/scene/src/schema.rs` |
 | row/column | background_inset:l? (four finite lengths in top/right/bottom/left order; background only), scroll:b, justify:s (start/center/end/between/around/evenly), bar:s, padding_x:length, padding_y:length, native_spacing:b, native_frame:b, group_frame:b, group_title:s, group_key:s, scroll_key:s, scroll_ready:b, reserve_panel_after:b, row_gap:n, column_gap:n, padding_top:n, padding_right:n, padding_bottom:n, padding_left:n | `libraries/scene/src/schema.rs:436` |
 
 In shell furniture, `text.fit` takes the place of `size` for a single line.
@@ -354,7 +366,7 @@ size that fits. Width stops shrinking the font at the scaled minimum, where
 `elide` can shorten the line. Height can reduce the size below that minimum.
 The design's line height applies.
 
-A row or column with a definite main axis can mark one child `optional: true`.
+In SceneUi, a row or column with a definite main axis can mark one child `optional: true`.
 The child goes when the children cannot fit that axis with fitted text at its
 scaled minimum. A column whose `scroll` is on or bound cannot have an
 `optional` child, because children outside the viewport can scroll into view.
@@ -456,6 +468,48 @@ contract. Min width/height cannot exceed max; list max_rows
 cannot coexist with max_height. Rows are objects containing unique nonempty
 string id and string-list cells (additional fields can be read through item).
 (`libraries/scene/src/lib.rs:329`, `libraries/scene/src/schema.rs:530`.)
+
+## Comparing scene renders
+
+Run from a clean checkout on a build worker with Mix on PATH and Mesa
+llvmpipe available. The two commits must exist in the worker's Git history.
+
+```text
+mix tools/scene-pixels.mix list
+mix tools/scene-pixels.mix prove
+mix tools/scene-pixels.mix --filter volume HEAD~1 HEAD
+```
+
+`prove` captures twice with the same build. It checks a one-unit change to
+the red channel at (3, 5) on a copy. The two-revision command uses A as
+the reference. Both builds receive the invoking checkout's scene sources,
+models and test adapter. This isolates renderer changes and lets A predate
+the harness. Use the same worker for both sides.
+
+The printed temporary directory contains PNG and JSON files named by
+scene, model, width, host and sample. `revisions/report.json` lists every
+difference with paths to both pictures, changed pixel count, inclusive
+physical pixel bounds and maximum absolute channel change (0–255, including
+alpha). A geometry-only change also fails. Compare the matching JSON files
+for logical rectangles, paint clips, interactive regions, accessible names,
+roles and focusable nodes in accessibility tree order. Before egui establishes
+layer order, the first frame records anonymous clips and hit rectangles in
+sorted order, retaining duplicates. Pixel comparison always uses the original
+paint order. `hosts/report.json`
+compares SceneView with SceneUi on the shared specimen and Volume at B.
+Those differences are informational.
+
+The matrix samples three widths per scene. Narrow uses 2× and large type,
+normal uses 1.5× and long labels, wide uses 1× and reduced motion with an
+error where available. Otherwise wide repeats the populated model. Light
+and dark alternate. The first frame and settled frame are followed by one
+pointer hover, press, Tab or wheel input. A scene without a corresponding
+target can ignore that input. The filter matches part of a scene name.
+
+These samples omit the full cross product, live services, external files,
+terminal processes, compositor surfaces and timing between sampled frames.
+The editor and terminal use fixture content and handles. All captures use
+the repository fonts, a fixed egui clock and the same software GL renderer.
 
 ## Pure bindings and model patches
 
@@ -577,6 +631,15 @@ diagnostics, and watch exposes revision/digest/applied_revision/diagnostics.
 (`engines/viud/scripts/lib/scenes.mix:2231`,
 `engines/viud/scripts/lib/scenes_io.mix:50`, `engines/viu/src/store.rs:492`,
 `engines/viu/src/store.rs:547`.)
+
+## Behaviour refresh replies
+
+Launcher, Network, Volume, Notes and Toast share the `refresh` command.
+If a refresh is running, an overlapping request returns rc 0 with
+`{"coalesced":true}`. This means the scene will read again. It does not
+confirm that the read has finished or the model has been published.
+Several requests can share that next read. `launcher.refresh` follows
+the same rule.
 
 ## Reload and current limits
 

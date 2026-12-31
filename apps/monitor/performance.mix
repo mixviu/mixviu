@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $f=require("format.mix")
+$sf=require("../../libraries/viu/mix/format.mix")
 fn keys_for($snapshot)
   $keys=["cpu","memory","tcp"]
   if $snapshot!=nil then
@@ -37,7 +38,7 @@ fn item($s,$key)
     return {id:$key,title:"CPU",subtitle:$f.percent($v.cpu.busy)..$speed,values:ring($s,"cpu.busy"),peak:100,format:"percent",hue:"accent"}
   elif $key=="memory" then
     $m=$v.memory
-    return {id:$key,title:"Memory",subtitle:$f.bytes($m.used).." / "..$f.bytes($m.total)..fmt(" (%.0f%%)",if $m.total>0 then $m.used*100/$m.total else 0 end),values:ring($s,"mem.used"),peak:max(1,$m.total),format:"bytes",hue:"accent-plus"}
+    return {id:$key,title:"Memory",subtitle:$sf.bytes($m.used).." / "..$sf.bytes($m.total)..fmt(" (%.0f%%)",if $m.total>0 then $m.used*100/$m.total else 0 end),values:ring($s,"mem.used"),peak:max(1,$m.total),format:"bytes",hue:"accent-plus"}
   elif $key=="tcp" then
     $tcp=$v.tcp ?? {}
     return {id:$key,title:"TCP",subtitle:"↓ "..(if $tcp.in_segs!=nil then fmt("%.1f/s",$tcp.in_segs) else "—" end).."  ↑ "..(if $tcp.out_segs!=nil then fmt("%.1f/s",$tcp.out_segs) else "—" end),values:ring($s,"tcp.in_segs"),second_values:ring($s,"tcp.out_segs"),peak:max(peak(ring($s,"tcp.in_segs"),1),peak(ring($s,"tcp.out_segs"),1)),format:"count",hue:1}
@@ -65,14 +66,14 @@ fn cpu($s)
   end
   if $v.load!=nil then push($pairs,["Load average",fmt("%.2f  %.2f  %.2f",$v.load.one,$v.load.five,$v.load.fifteen)]) end
   if $v.tasks!=nil then push($pairs,["Tasks",to_string($v.tasks.total)]) end
-  if $v.uptime_s!=nil then push($pairs,["Up time",$f.uptime($v.uptime_s)]) end
+  if $v.uptime_s!=nil then push($pairs,["Up time",$sf.uptime($v.uptime_s)]) end
   push($blocks,figures($pairs,3));return $blocks
 end
 fn memory($s)
   $v=$s.snapshot;$m=$v.memory
-  $blocks=[header("Memory",$f.bytes($m.total)),{kind:"small",text:"In use · 60 s"},graph($s,"memory-main","",["mem.used"],["In use"],["accent-plus"],"bytes","capacity",$m.total,0.4),gap(8),{kind:"meter",share:if $m.total>0 then $m.used/$m.total else 0 end,hue:"accent-plus"},gap(8)]
-  $pairs=[["In use",$f.bytes($m.used)],["Available",$f.bytes($m.available ?? 0)],["Cached",$f.bytes($m.cached ?? 0)],["Total",$f.bytes($m.total)]]
-  if $v.swap.total>0 then push($pairs,["Swap",$f.bytes($v.swap.used).." / "..$f.bytes($v.swap.total)]) end
+  $blocks=[header("Memory",$sf.bytes($m.total)),{kind:"small",text:"In use · 60 s"},graph($s,"memory-main","",["mem.used"],["In use"],["accent-plus"],"bytes","capacity",$m.total,0.4),gap(8),{kind:"meter",share:if $m.total>0 then $m.used/$m.total else 0 end,hue:"accent-plus"},gap(8)]
+  $pairs=[["In use",$sf.bytes($m.used)],["Available",$sf.bytes($m.available ?? 0)],["Cached",$sf.bytes($m.cached ?? 0)],["Total",$sf.bytes($m.total)]]
+  if $v.swap.total>0 then push($pairs,["Swap",$sf.bytes($v.swap.used).." / "..$sf.bytes($v.swap.total)]) end
   push($blocks,figures($pairs,2));return $blocks
 end
 fn disk($s,$name)
@@ -83,7 +84,7 @@ fn disk($s,$name)
   $mounts=filter($s.snapshot.filesystems ?? [],fn($f)=contains($f.device,$name))
   if len($mounts)>0 then
     push($blocks,gap(10));push($blocks,{kind:"small",text:"Filesystems"})
-    push($blocks,{kind:"meters",items:map($mounts,fn($m)={label:$m.mount,detail:$m.kind,caption:$f.bytes($m.used).." / "..$f.bytes($m.total),share:if $m.total>0 then $m.used/$m.total else 0 end,width:160,hue:"warning"})})
+    push($blocks,{kind:"meters",items:map($mounts,fn($m)={label:$m.mount,detail:$m.kind,caption:$sf.bytes($m.used).." / "..$sf.bytes($m.total),share:if $m.total>0 then $m.used/$m.total else 0 end,width:160,hue:"warning"})})
   end
   return $blocks
 end
@@ -93,7 +94,7 @@ fn network($s,$name)
   $blocks=[header("Network "..$name,$n.state),graph($s,$p.."-rates","Receive / Send · "..$f.rate($top).." · 60 s",[$p..".rx",$p..".tx"],["Receive","Send"],["accent-minus","accent-plus"],"rate","rate",$top,0.45),gap(8)]
   $pairs=[["Receive",$f.rate($n.rx_bps)],["Send",$f.rate($n.tx_bps)],["State",$n.state ?? "—"]]
   if $n.speed_mbps!=nil then push($pairs,["Link speed",to_string($n.speed_mbps).." Mbit/s"]) end
-  push($pairs,["Total ↓",$f.bytes($n.rx_bytes)]);push($pairs,["Total ↑",$f.bytes($n.tx_bytes)])
+  push($pairs,["Total ↓",$sf.bytes($n.rx_bytes)]);push($pairs,["Total ↑",$sf.bytes($n.tx_bytes)])
   push($blocks,figures($pairs,3));return $blocks
 end
 fn tcp_chart($s,$id,$title,$keys,$names,$legends,$hues,$gauge)

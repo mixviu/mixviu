@@ -53,6 +53,10 @@ fn answer($target, $command, $args)
 end
 $r = {call: fn($target, $command, $args) = answer($target, $command, $args),
   arrived: fn($a, $name) = $runtime.arrived($a, $name), event_args: fn($event) = $runtime.event_args($event),
+  event_gap: fn($event) = $runtime.event_gap($event),
+  registered: fn($noded) = $runtime.registered($noded, fn($t, $c, $a) = answer($t, $c, $a)),
+  apps_icon: fn($s, $n, $sz, $t = "") = $runtime.apps_icon($s, $n, $sz, $t, fn($to, $c, $a) = answer($to, $c, $a)),
+  start_clock: fn() = nil,
   read_clock: fn($clock) = $clock, ready: fn($context) = {ok: true},
   PANEL_CLOCK: merge($runtime.PANEL_CLOCK, {h24: true})}
 $ctx = {loader: "scenes", name: "panel", generation: 1, citizen: "probe", host: "shell"}

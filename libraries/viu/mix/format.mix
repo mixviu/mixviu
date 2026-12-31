@@ -1,0 +1,40 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Shared formatting helpers: byte sizes, uptime, file extensions, and local file URIs.
+
+fn bytes($n)
+  if $n==nil or type($n)!="number" then return "—" end
+  $v=max(0,$n)
+  if $v<1024 then return fmt("%.0f B",$v) end
+  $units=["KiB","MiB","GiB","TiB","PiB"]
+  $v=$v/1024;$i=0
+  while $v>=1024 and $i<4
+    $v=$v/1024;$i=$i+1
+  end
+  return (if $v<10 then fmt("%.1f",$v) else fmt("%.0f",$v) end).." "..$units[$i]
+end
+
+fn uptime($seconds)
+  if $seconds==nil or type($seconds)!="number" then return "—" end
+  $s=floor(max(0,$seconds));$d=floor($s/86400);$h=floor(($s%86400)/3600);$m=floor(($s%3600)/60)
+  if $d>0 then return fmt("%dd %dh %dm",$d,$h,$m)
+  elif $h>0 then return fmt("%dh %dm",$h,$m)
+  else return fmt("%dm %ds",$m,$s%60) end
+end
+
+fn extension($path)
+  if type($path)!="string" or $path=="" then return "" end
+  $name=basename($path)
+  if ends_with($name,".") then return "" end
+  $trimmed=re_replace($name,"^\\.+","")
+  if not contains($trimmed,".") then return "" end
+  $parts=split($trimmed,".")
+  return lower($parts[len($parts)-1])
+end
+
+fn file_uri_to_path($uri)
+  -- The requester emits local file URIs. url_decode treats literal + as space.
+  if type($uri)!="string" or not starts_with($uri,"file:///") then return nil end
+  $path=url_decode(replace(slice($uri,7),"+","%2B"))
+  if len(split($path,"\u{FFFD}"))!=len(split(upper($uri),"%EF%BF%BD")) then return nil end
+  return $path
+end

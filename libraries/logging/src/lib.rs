@@ -27,7 +27,7 @@
 
 pub mod debug;
 /// Seam diagnostics for consumers that already use the logging core.
-pub use tracing::{debug, info, trace};
+pub use tracing::{self, debug, info, trace, warn};
 mod defaults;
 mod handle;
 mod init;

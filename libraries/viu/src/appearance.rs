@@ -30,6 +30,31 @@ pub fn root_surface(ctx: &egui::Context, visuals: &egui::Visuals) -> Color32 {
     colour(ctx, "dock").unwrap_or(visuals.panel_fill)
 }
 
+pub(crate) fn sidebar_geometry(ctx: &egui::Context) -> Value {
+    ctx.data(|d| d.get_temp(egui::Id::unique("viu-sidebar-geometry")))
+        .unwrap_or_default()
+}
+
+fn remember_sidebar_geometry(ctx: &egui::Context, snapshot: &Value) {
+    let state = &snapshot["state"];
+    let values = if state["lost"] == true && state["accepted_values"].is_object() {
+        &state["accepted_values"]
+    } else {
+        &state["values"]
+    };
+    if values.is_object() {
+        ctx.data_mut(|d| {
+            d.insert_temp(
+                egui::Id::unique("viu-sidebar-geometry"),
+                serde_json::json!({
+                    "appearance.density": values["appearance.density"],
+                    "appearance.roundness": values["appearance.roundness"],
+                }),
+            );
+        });
+    }
+}
+
 #[cfg(test)]
 mod clear_tests {
     use super::*;
@@ -287,6 +312,7 @@ pub fn install_session(
 ) -> Result<settings::model::CommonUi, String> {
     let (theme, ui) = session_base(snapshot, app, file, last_ui)?;
     install_theme(ctx, &theme)?;
+    remember_sidebar_geometry(ctx, snapshot);
     ctx.data_mut(|d| {
         d.insert_temp(egui::Id::unique("viu-session-theme"), theme);
         d.remove::<Value>(local_choice_key());
@@ -360,6 +386,7 @@ pub(crate) fn checked_session_choice(
         .with_choice(&crate::native_theme::choice(choice).map_err(Failure::Argument)?)
         .map_err(Failure::from)?;
     install_theme(ctx, &theme).map_err(Failure::Adapter)?;
+    remember_sidebar_geometry(ctx, snapshot);
     ctx.data_mut(|d| {
         d.remove::<Value>(local_choice_key());
     });

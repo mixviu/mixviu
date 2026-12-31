@@ -1,0 +1,143 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: globals active actions entries fixture message wire_sessions chat_view compose_ids compose_addresses compose_sending
+-- lint: globals publish_email action_context wire_refuse chat_owner_command message_from_mail message_new composer_quit composer_open
+-- lint: globals form_open contacts_home_set group_dialog_open wire_start selection_act push_rearm wire_refresh begin_mail
+-- lint: globals surface_mode reader_files_intent wire_entry surface_address
+-- lint: globals item_open_key
+-- lint: globals pane_toggle
+$execute_targets=require("item-arguments.mix")
+$execute_kinds=require("item-kinds.mix")
+fn execute_email($id,$origin,$args={})
+  $r=apply_email($id,$origin,$args)
+  if $r.rc==0 then
+    send "viu-local" "native.executed" body={id:$id,origin:$origin,params:nil,result:nil}
+    publish_email()
+    $r.body=if $r.body.notice==nil then {executed:$id} else {executed:$id,notice:$r.body.notice} end
+  end
+  return $r
+end
+fn item_bus_open($call)
+  $r=wire_start("email.open",$call.args,$call,"open")
+  if $call.args.key!=nil then publish_email() end
+  reply($r.rc,json_encode($r.body))
+end
+fn apply_email($id,$origin,$args={})
+  global $chrome,$view,$serial,$busy,$pending,$status,$reader_markdown,$reader_auto,$attachments_inline,$attachments_expanded
+  if type($args)!="map" then return wire_refuse("INVALID_ARGUMENT","Pass action arguments as an object in params.") end
+  $s=action_context()
+  $found=filter($actions.registry($s),fn($a)=$a.id==$id)
+  if len($found)==0 then return {rc:10,body:{error_code:"UNKNOWN_ACTION",message:"No such command"}} end
+  if $args.key!=nil or $args.keys!=nil then
+    $target=execute_item($id,$args,$s)
+    if $target!=nil then return $target end
+  end
+  if not $found[0].enabled and not ($id=="mail.delete" and $actions.event_delete($s)) then
+    if $found[0].pane!=nil then return {rc:10,body:{error_code:"DISABLED",message:$found[0].reason,hint:$found[0].hint}} end
+    if starts_with($id,"email.chat.") or $id=="email.list.show" then return wire_refuse("DISABLED",$found[0].reason) end
+    return {rc:10,body:{error_code:"DISABLED",message:"That command cannot run now"}}
+  end
+  if $id=="email.person.show" then return chat_owner_command($id,$args) end
+  if $id=="mail.chat" then return message_from_mail($message) end
+  if $id=="email.message.new" then return message_new(merge({way:"email"},$args)) end
+  if $id=="email.chat.new" and $args.to==nil then return message_new({way:"chat"}) end
+  if $id=="mail.compose" and not $fixture then return message_new({}) end
+  if starts_with($id,"email.chat.") or $id=="email.list.show" then return chat_owner_command($id,$args) end
+  if $id=="file.quit" or $id=="compose.close" then return composer_quit()
+  elif $id=="file.accounts" then
+    $path=path_join(dirname(script_path()),"prefs-job.mix")
+    send "viu-local" "jobs.start" id="prefs-"..$compose_ids.mint() owner={prefs:true} path=$path source=read_file($path) command="job.run" args={}
+  elif $id=="help.about" then $chrome.dialog="about"
+  elif $id=="help.shortcuts" then $chrome.dialog="shortcuts"
+  elif $id=="help.macros" then $chrome.macros_open=not $chrome.macros_open
+  elif $found[0].pane!=nil then pane_toggle($found[0].pane);return {rc:0,body:{}}
+  elif $id=="view.search" then
+    $chrome.search=true;$chrome.search_serial=($chrome.search_serial ?? 0)+1
+  elif $id=="mail.compose" or $id=="compose.new" then
+    if not $fixture then $opened=composer_open({});publish_email();return $opened else $view="Compose" end
+  elif $id=="calendar.new_event" then $out=form_open("event");publish_email();return $out
+  elif $id=="contacts.use_home" then return contacts_home_set({account:$active})
+  elif $id=="contacts.new_group" then return group_dialog_open("create")
+  elif $id=="contacts.new_contact" then $out=form_open("contact");publish_email();return $out
+  elif $id=="mail.print" then return wire_start("email.print",{},nil,"print")
+  elif $id=="mail.delete" then $out=selection_act("delete");publish_email();return $out
+  elif $id=="mail.move" then $out=selection_act("move");publish_email();return $out
+  elif contains(["mail.junk","mail.not_junk"],$id) then
+    return selection_act(if $id=="mail.junk" then "junk" else "not_junk" end)
+  elif $id=="file.refresh" then
+    if not $fixture then push_rearm(time()) end
+    if not $fixture then
+      $out=wire_refresh($active)
+      if $out.rc!=0 then publish_email();return $out end
+    elif len($entries)>0 then begin_mail("connect",{});$serial=$serial+1;$busy=true;$pending={op:"connect"};$status="Connecting" end
+  elif contains(["view.mail","view.calendar","view.contacts"],$id) then surface_mode(split($id,".")[1])
+  elif contains(["mail.flag","mail.mark_unread"],$id) then selection_act(if $id=="mail.flag" then "flag" else "read" end)
+  elif starts_with($id,"mail.reply") or $id=="mail.forward" then
+    $args={all:contains($id,"reply_all")}
+    if not $chat_view.availability($wire_sessions[$active]).read then $args.id=$message.id end
+    if ends_with($id,"_unquoted") then $args.quote=false elif ends_with($id,"_quoted") then $args.quote=true end
+    wire_start(if $id=="mail.forward" then "email.forward" else "email.reply" end,$args,nil,"compose-open")
+  elif $id=="view.reader.markdown" then $reader_markdown=not $reader_markdown;$reader_auto=false
+  elif $id=="mail.attachments" then $attachments_expanded=not $attachments_expanded
+  elif $id=="mail.save_attachments" then reader_files_intent({action:"save-all"})
+  elif $id=="mail.send_as_new" then
+    $a={account:$active,to:map($message.to ?? [],fn($a)=$compose_addresses.format($a)),cc:map($message.cc ?? [],fn($a)=$compose_addresses.format($a)),subject:$message.subject ?? "",body:$message.text ?? ""}
+    $from=($message.from ?? [])[0].email
+    if any($compose_sending.senders(wire_entry($active)),fn($s)=lower($s.address)==lower($from ?? "")) then $a.from=$from end
+    return composer_open($a)
+  elif $id=="view.attachments_inline" then $attachments_inline=not $attachments_inline
+  elif contains(["view.next_account","view.previous_account"],$id) then
+    $at=index_of(map($entries,fn($e)=$e.id),$active);$at=($at+len($entries)+(if $id=="view.next_account" then 1 else -1 end))%len($entries);surface_address($entries[$at].id)
+  elif starts_with($id,"view.theme.") or starts_with($id,"view.mode") or starts_with($id,"view.style.") or starts_with($id,"view.decorations.") or starts_with($id,"view.captions.") then
+    $axis=if starts_with($id,"view.theme.") then "scheme" elif starts_with($id,"view.style.") then "style" elif starts_with($id,"view.decorations.") then "decorations" elif starts_with($id,"view.captions.") then "caption_side" else "mode" end
+    $parts=split($id,".");$value=$parts[len($parts)-1]
+    if $id=="view.mode" then
+      send "viu-local" "native.theme" body=$chrome.theme_choice
+      if $rc!=0 then return {rc:$rc,body:$reply} end
+      $value=if $reply.mode=="dark" then "light" else "dark" end
+    end
+    $edit={};$edit[$axis]=if $value=="session" then nil else $value end
+    $out=theme_email($edit)
+    if $out.rc!=0 then return $out end
+  else return {rc:10,body:{error_code:"DISABLED",message:"That command cannot run now"}} end
+  publish_email()
+  return {rc:0,body:{executed:$id}}
+end
+fn execute_item($id,$args,$s)
+  if $s.dialog!=nil or $s.form!=nil then return wire_refuse("DISABLED","Close the dialog before running this action.") end
+  if starts_with($id,"email.chat.") then return chat_owner_command($id,$args) end
+  try
+    $bulk={"mail.delete":"delete","mail.move":"move","mail.flag":"flag","mail.mark_unread":"read","mail.junk":"junk","mail.not_junk":"not_junk"}
+    $select=$bulk[$id]
+    $values=$execute_targets.target_keys($args,$select!=nil)
+    $target=$execute_targets.resolve($args,$values)
+    if $select!=nil then
+      if $target.account!=$active then return wire_refuse("DISABLED","Select the account named by the keys first.") end
+      return selection_act($select,$values)
+    end
+    if starts_with($id,"mail.reply") or $id=="mail.forward" then
+      $args.all=contains($id,"reply_all")
+      if ends_with($id,"_unquoted") then $args.quote=false elif ends_with($id,"_quoted") then $args.quote=true end
+      return wire_start(if $id=="mail.forward" then "email.forward" else "email.reply" end,$args,nil,"compose-open")
+    end
+    if $id=="mail.print" then return wire_start("email.print",$args,nil,"print") end
+    if any($execute_kinds.catalogue("mail"),fn($action)=$action.id==$id) then
+      if $target.items[0].kind!="mail" then return wire_refuse("INVALID_ARGUMENT","Use an email key for this action.") end
+      if item_open_key()==$values[0] then return nil end
+      return wire_refuse("STALE","Open the item with email.open and the same key first.")
+    end
+    return wire_refuse("INVALID_ARGUMENT","This command takes no item key. Choose an item action from email.actions or omit the key.")
+  catch $message
+    return wire_refuse("INVALID_ARGUMENT",$message)
+  end
+end
+fn theme_email($args)
+  global $chrome
+  $edit=$actions.theme_edit($chrome.theme_choice,$args)
+  if not $edit.ok then return {rc:10,body:{error_code:"ARGUMENT",message:$edit.message}} end
+  send "viu-local" "native.theme" body=$edit.choice
+  if $rc!=0 then return {rc:$rc,body:$reply} end
+  $chrome.theme_choice=$edit.choice;$chrome.theme_effective=$reply
+  $body=$edit.choice;$body.effective=$reply
+  return {rc:0,body:$body}
+end

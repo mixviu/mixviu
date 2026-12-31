@@ -1,5 +1,55 @@
 use super::*;
 
+fn drawn_heights(tune: Option<&str>) -> [f32; 3] {
+    use settings::view::{Look, View};
+    let changes = tune
+        .into_iter()
+        .map(|name| (format!("tune.style.{name}"), json!(42)))
+        .collect();
+    let values = settings::registry::apply(&Default::default(), &changes, &[]).unwrap();
+    let theme = toolkit::session_look::look(&Look::of(&values), None).unwrap();
+    let ctx = egui::Context::default();
+    toolkit::install(&ctx, &theme);
+    let mut heights = [0.; 3];
+    ctx.run_ui(Default::default(), |ui| {
+        let mut widgets = Widgets::default();
+        let mut list = Widget::new("items", "list", "Items", json!(0));
+        list.properties = json!({"dataset":"rows","row_count":1});
+        let model = json!({"datasets":{"rows":[["One"]]}});
+        ui.set_max_width(400.);
+        widgets.draw(ui, &list, &json!(0), &model, &mut Vec::new());
+        heights = [
+            widgets.geometry["items.0"].height(),
+            ui.add(toolkit::button::PushButton::primary("Save"))
+                .rect
+                .height(),
+            toolkit::field::text(ui, &mut String::new(), "Name", 120.)
+                .rect
+                .height(),
+        ];
+    })
+    .drop_without_applying_deltas();
+    heights
+}
+
+#[test]
+fn tuned_list_row_height_is_drawn() {
+    assert_eq!(drawn_heights(None)[0], 24.);
+    assert_eq!(drawn_heights(Some("collection_row"))[0], 42.);
+}
+
+#[test]
+fn tuned_button_height_is_drawn() {
+    assert_eq!(drawn_heights(None)[1], 30.);
+    assert_eq!(drawn_heights(Some("button_height"))[1], 42.);
+}
+
+#[test]
+fn tuned_text_field_height_is_drawn() {
+    assert_eq!(drawn_heights(None)[2], 24.);
+    assert_eq!(drawn_heights(Some("field_text_height"))[2], 42.);
+}
+
 #[test]
 fn row_identity_survives_head_edits_sort_and_duplicate_occurrences() {
     let rows = vec![json!(["a"]), json!(["b"]), json!(["a"])];

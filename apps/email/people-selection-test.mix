@@ -1,0 +1,36 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+include "people-fixture.mix"
+include "forms.mix"
+$mail_everything=true
+$bulk_fetches.one={ticket:99}
+show_person($ann.email)
+finish_job(last_job(),list_body())
+equal([$mail_everything,$bulk_fetches.one],[false,nil])
+equal(table_event({event:"everything"}).rc,10)
+equal($mail_everything,false)
+equal(wire_start("email.ids",{mailbox:"in"}).rc,10)
+equal(selection_folder("delete",nil,{},nil).rc,10)
+equal($wire_waiting,[])
+table_event({event:"selection",keys:[$rows[0].key,$surface_key.make("one","mail","gone"),$rows[1].key],focus:0})
+equal(selection_targets("one"),{ids:["mine"],skipped:1})
+equal(wire_start("email.mark",{read:true}).body.error_code,"MIXED_SELECTION")
+table_event({event:"selection",keys:[$rows[0].key],focus:0})
+for $case in [["email.mark",{read:true}],["email.move",{mailbox:"archive",from:"in"}],["email.delete",{}]]
+  $cmd=$case[0]
+  equal(wire_start($cmd,merge($case[1],{ids:["other","gone"]})).rc,10)
+  equal(wire_start($cmd,$case[1]).rc,0)
+  equal([last_job().command,last_job().args.ids,last_job().args.from],[$cmd,["mine"],nil])
+end
+selection_act("flag")
+equal([last_job().command,last_job().args.ids],["email.mark",["mine"]])
+selection_act("delete")
+equal($mail_form.ids,["mine"])
+equal(form_submit(nil).rc,0)
+equal([last_job().command,last_job().args.ids,last_job().args.from],["email.delete",["mine"],nil])
+selection_act("move")
+equal($mail_form.ids,["mine"])
+equal(form_submit("archive").rc,0)
+equal([last_job().command,last_job().args.ids,last_job().args.from],["email.move",["mine"],nil])
+print("No whole folder, stale keys or hidden IDs through the table, shortcut or Bus")

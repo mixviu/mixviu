@@ -402,6 +402,11 @@ impl Reader<'_> {
 
 /// The resolved style's fields, each one token: its type and its span.
 macro_rules! style {
+    (widget_sizes { $($size:ident: $kind:ty = $bounds:expr,)+ } $($rest:tt)*) => {
+        /// Shared widget lengths used by the scene host alongside its native theme.
+        pub const WIDGET_SIZES: &[&str] = &[$(stringify!($size)),+];
+        style! { $($rest)* $($size: $kind = $bounds,)+ }
+    };
     ($($(#[doc = $doc:literal])* $field:ident: $ty:ty = $range:expr),+ $(,)?) => {
         /// One style, every token resolved.
         #[derive(Clone, Copy, Debug, PartialEq)]
@@ -443,6 +448,87 @@ macro_rules! style {
 }
 
 style! {
+    widget_sizes {
+        // Collection rows and table headers
+        collection_row: f64 = LENGTH,
+        collection_padding: f64 = LENGTH,
+        collection_icon: f64 = LENGTH,
+        collection_gap: f64 = LENGTH,
+        collection_text: f64 = LENGTH,
+        collection_caption: f64 = LENGTH,
+        collection_header: f64 = LENGTH,
+        collection_sort_icon: f64 = LENGTH,
+        collection_sort_gap: f64 = LENGTH,
+        collection_radius: f64 = LENGTH,
+        // Comfortable tables and spacious lists
+        collection_roomy_row: f64 = LENGTH,
+        collection_roomy_padding: f64 = LENGTH,
+        collection_roomy_icon: f64 = LENGTH,
+        collection_roomy_gap: f64 = LENGTH,
+        collection_roomy_text: f64 = LENGTH,
+        collection_roomy_caption: f64 = LENGTH,
+        collection_roomy_header: f64 = LENGTH,
+        collection_roomy_sort_icon: f64 = LENGTH,
+        collection_roomy_sort_gap: f64 = LENGTH,
+        // Buttons
+        button_small_height: f64 = LENGTH,
+        button_small_icon: f64 = LENGTH,
+        button_small_glyph: f64 = LENGTH,
+        button_height: f64 = LENGTH,
+        button_icon: f64 = LENGTH,
+        button_glyph: f64 = LENGTH,
+        button_label_size: f64 = LENGTH,
+        button_control_padding: f64 = LENGTH,
+        button_icon_gap: f64 = LENGTH,
+        dialog_choice_gap: f64 = LENGTH,
+        button_icon_radius: f64 = LENGTH,
+        button_border_width: f64 = LENGTH,
+        dialog_button_height: f64 = LENGTH,
+        panel_button_padding_x: f64 = LENGTH,
+        panel_button_padding_y: f64 = LENGTH,
+        panel_button_icon: f64 = LENGTH,
+        panel_button_travel: f64 = LENGTH,
+        // Text fields
+        field_text_height: f64 = LENGTH,
+        field_clear_height: f64 = LENGTH,
+        field_text_radius: u8 = RADIUS,
+        field_text_padding_x: f64 = Range(0.0, 127.0),
+        field_text_size: f64 = LENGTH,
+        field_line_height: f64 = LENGTH,
+        field_text_padding_y: f64 = Range(0.0, 127.0),
+        field_border_width: f64 = LENGTH,
+        field_caret_width: f64 = LENGTH,
+        field_icon_gap: f64 = Range(0.0, 127.0),
+        field_search_icon: f64 = Range(0.0, 127.0),
+        field_clear_icon: f64 = LENGTH,
+        field_clear_inset: f64 = LENGTH,
+        // Tooltips
+        tooltip_size: f64 = LENGTH,
+        tooltip_line_height: f64 = LENGTH,
+        tooltip_padding_x: f64 = LENGTH,
+        tooltip_min_height: f64 = LENGTH,
+        tooltip_radius: f64 = LENGTH,
+        tooltip_border_width: f64 = LENGTH,
+        tooltip_rich_gap: f64 = LENGTH,
+        tooltip_preview_width: f64 = LENGTH,
+        tooltip_preview_height: f64 = LENGTH,
+        tooltip_shadow_margin: f64 = LENGTH,
+        tooltip_menu_side_room: f64 = LENGTH,
+        // Fixed panel lengths
+        panel_card_inset: f64 = LENGTH,
+        panel_card_gap: f64 = LENGTH,
+        panel_section_gap: f64 = LENGTH,
+        panel_inline_gap: f64 = LENGTH,
+        panel_action_size: f64 = LENGTH,
+        panel_action_radius: f64 = LENGTH,
+        notification_radius: f64 = LENGTH,
+        notification_line_height: f64 = LENGTH,
+        notification_summary_height: f64 = LENGTH,
+        notes_pager_height: f64 = LENGTH,
+        notes_pager_label: f64 = LENGTH,
+        calendar_column_min: f64 = LENGTH,
+        calendar_week_height: f64 = LENGTH,
+    }
     // The renderer.
     widgets: Widgets = NONE,
     faces: Faces = NONE,
@@ -523,14 +609,17 @@ style! {
     combo_chevron_stroke: f64 = LENGTH,
     combo_list_height: f64 = LENGTH,
     combo_width: f64 = LENGTH,
+    control_row_height: f64 = LENGTH,
     dialog_above_buttons: f64 = LENGTH,
     dialog_above_rule: f64 = LENGTH,
     dialog_below_rule: f64 = LENGTH,
     dialog_button_gap: f64 = LENGTH,
     dialog_button_min: f64 = LENGTH,
     dialog_centre_drop: f64 = LENGTH,
+    dialog_field_gap: f64 = LENGTH,
     dialog_max_width: f64 = LENGTH,
     dialog_min_width: f64 = LENGTH,
+    dialog_padding_x: f64 = LENGTH,
     dialog_resize_max_share: f64 = LENGTH,
     dialog_title_size: f64 = LENGTH,
     disabled_alpha: f64 = ALPHA,
@@ -632,6 +721,68 @@ style! {
     scrub_rate: f64 = Range(0.05, 5.0),
     search_icon: f64 = LENGTH,
     search_lead: f64 = Range(0.0, 127.0),
+    settings_alert_icon: f64 = LENGTH,
+    settings_append_button_slot: f64 = LENGTH,
+    settings_button_padding: f64 = LENGTH,
+    settings_card_padding_y: f64 = LENGTH,
+    settings_card_row_gap: f64 = LENGTH,
+    settings_card_row_height: f64 = LENGTH,
+    settings_child_height: f64 = LENGTH,
+    settings_child_icon_inset: f64 = LENGTH,
+    settings_child_icon_size: f64 = LENGTH,
+    settings_child_title_inset: f64 = LENGTH,
+    settings_child_trailing_inset: f64 = LENGTH,
+    settings_colour_chip_padding: f64 = LENGTH,
+    settings_colour_chip_radius: f64 = LENGTH,
+    settings_colour_width: f64 = LENGTH,
+    settings_condensed_width: f64 = LENGTH,
+    settings_control_width: f64 = LENGTH,
+    settings_drawer_title_size: f64 = LENGTH,
+    settings_drawer_width: f64 = LENGTH,
+    settings_form_gap_y: f64 = LENGTH,
+    settings_form_label_width: f64 = LENGTH,
+    settings_hex_width: f64 = LENGTH,
+    settings_image_sample_height: f64 = LENGTH,
+    settings_image_sample_left: f64 = LENGTH,
+    settings_image_sample_top: f64 = LENGTH,
+    settings_image_sample_width: f64 = LENGTH,
+    settings_image_window_height: f64 = LENGTH,
+    settings_image_window_top: f64 = LENGTH,
+    settings_label_min_width: f64 = LENGTH,
+    settings_number_width: f64 = LENGTH,
+    settings_order_menu_width: f64 = LENGTH,
+    settings_page_action_reserve: f64 = LENGTH,
+    settings_page_heading_height: f64 = LENGTH,
+    settings_page_link_padding: f64 = LENGTH,
+    settings_page_width: f64 = LENGTH,
+    settings_picker_height: f64 = LENGTH,
+    settings_preview_caption_height: f64 = LENGTH,
+    settings_preview_height: f64 = LENGTH,
+    settings_preview_inset: f64 = LENGTH,
+    settings_preview_sample_height: f64 = LENGTH,
+    settings_preview_sample_inset: f64 = LENGTH,
+    settings_preview_sample_radius: f64 = LENGTH,
+    settings_preview_sample_width: f64 = LENGTH,
+    settings_preview_top: f64 = LENGTH,
+    settings_preview_width: f64 = LENGTH,
+    settings_preview_window_height: f64 = LENGTH,
+    settings_records_width: f64 = LENGTH,
+    settings_round_preview_radius: f64 = LENGTH,
+    settings_scheme_chip_size: f64 = LENGTH,
+    settings_scheme_label_inset: f64 = LENGTH,
+    settings_scheme_width_padding: f64 = LENGTH,
+    settings_search_group_gap: f64 = LENGTH,
+    settings_section_heading_height: f64 = LENGTH,
+    settings_segment_height: f64 = LENGTH,
+    settings_sidebar_width: f64 = LENGTH,
+    settings_slider_slot_width: f64 = LENGTH,
+    settings_slider_width: f64 = LENGTH,
+    settings_soft_preview_radius: f64 = LENGTH,
+    settings_swatch_check_inset: f64 = LENGTH,
+    settings_swatch_size: f64 = LENGTH,
+    settings_table_gap_x: f64 = LENGTH,
+    settings_text_width: f64 = LENGTH,
+    settings_toggle_width: f64 = LENGTH,
     shortcut_gap: f64 = LENGTH,
     slider_big_step: f64 = LENGTH,
     slider_double_click: f64 = LENGTH,
@@ -760,6 +911,30 @@ style! {
     header_padding_right: f64 = LENGTH,
     header_padding_bottom: f64 = LENGTH,
     header_padding_left: f64 = LENGTH,
+    /// Shared scene sizes. Older themes that omit them inherit the live
+    /// house form; text steps are scaled by the renderer like typed numbers.
+    space_snug: f64 = LENGTH,
+    space_roomy: f64 = LENGTH,
+    text_caption: f64 = LENGTH,
+    text_small: f64 = LENGTH,
+    text_label: f64 = LENGTH,
+    text_title: f64 = LENGTH,
+    text_subheading: f64 = LENGTH,
+    text_heading: f64 = LENGTH,
+    text_display: f64 = LENGTH,
+    icon_small: f64 = LENGTH,
+    icon_medium: f64 = LENGTH,
+    icon_large: f64 = LENGTH,
+    row: f64 = LENGTH,
+    row_tall: f64 = LENGTH,
+    row_double: f64 = LENGTH,
+    control: f64 = LENGTH,
+    control_small: f64 = LENGTH,
+    pane_header: f64 = LENGTH,
+    pane_control: f64 = LENGTH,
+    pane_footer: f64 = LENGTH,
+    pane_inset: f64 = LENGTH,
+    section_gap: f64 = LENGTH,
 }
 
 /// Flat dialog title strip and corner action extent in logical points.
@@ -961,8 +1136,13 @@ fn filled_tokens(
     };
     let scheme = default_scheme(family, name);
     for token in TOKENS.iter().filter(|token| !REQUIRED.contains(token)) {
+        // Older styles inherit new shared sizes from the house form. Keep
+        // frozen compatibility defaults ahead of it for historical tokens.
         if !filled.contains_key(*token)
-            && let Some((value, _)) = table.token(token, name, base, scheme)
+            && let Some(value) = table
+                .token(token, name, base, scheme)
+                .map(|(value, _)| value)
+                .or_else(|| crate::form::Form::Mixviu.tokens().get(*token))
         {
             filled.insert((*token).into(), value.clone());
         }
@@ -1031,6 +1211,8 @@ pub(crate) fn default_provenance(
                 table.token(token, name, base, default_scheme(&family, name))
             {
                 provenance.insert(format!("{PATH}.styles.{name}.{token}"), version.to_owned());
+            } else if crate::form::Form::Mixviu.tokens().contains_key(token) {
+                provenance.insert(format!("{PATH}.styles.{name}.{token}"), "house-form".into());
             }
         }
     }
@@ -1264,6 +1446,85 @@ mod tests {
             diagnostics
                 .iter()
                 .all(|d| d.severity == crate::DiagnosticSeverity::Info)
+        );
+    }
+
+    #[test]
+    fn older_themes_record_house_form_provenance_for_shared_scene_sizes() {
+        let source = crate::parse_design_source(
+            SourceIdentity::new("custom"),
+            include_str!("../../tests/fixtures/custom-named-style.theme.conf.mix"),
+        )
+        .unwrap();
+        let origins = default_provenance(&source.v1, crate::compat::table());
+        let DesignCompileResult::Success(compiled) = crate::compile_design(
+            &source,
+            DesignContext {
+                scheme: Scheme::Studio,
+                ..Default::default()
+            },
+        ) else {
+            panic!("custom style compiles");
+        };
+        let dictionary = compiled.candidate.dictionary();
+        assert_eq!(dictionary.style.unwrap().text_subheading, 16.0);
+        for token in [
+            "space_snug",
+            "space_roomy",
+            "text_caption",
+            "text_small",
+            "text_label",
+            "text_title",
+            "text_subheading",
+            "text_heading",
+            "text_display",
+            "icon_small",
+            "icon_medium",
+            "icon_large",
+            "row",
+            "row_tall",
+            "row_double",
+            "control",
+            "control_small",
+            "pane_header",
+            "pane_control",
+            "pane_footer",
+            "pane_inset",
+            "section_gap",
+        ] {
+            let path = format!("{PATH}.styles.custom.{token}");
+            assert_eq!(
+                origins.get(&path).map(String::as_str),
+                Some("house-form"),
+                "{path} in default_provenance"
+            );
+            assert_eq!(
+                dictionary.defaulted.get(&path).map(String::as_str),
+                Some("house-form"),
+                "{path} in dictionary.defaulted"
+            );
+            assert!(
+                compiled.diagnostics.iter().any(|d| {
+                    d.code == "defaulted-style-token"
+                        && d.path == path
+                        && d.message == "defaulted from house form"
+                }),
+                "{path} diagnostic missing"
+            );
+        }
+        assert_eq!(
+            dictionary
+                .defaulted
+                .get(&format!("{PATH}.styles.custom.field_radius"))
+                .map(String::as_str),
+            Some("v2")
+        );
+        assert_eq!(
+            dictionary
+                .defaulted
+                .get(&format!("{PATH}.styles.custom.menu_radius"))
+                .map(String::as_str),
+            Some("v4")
         );
     }
 

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Scene layout, binding/template preparation and event adaptation. Control
 //! leaves and legacy text/button/field/toggle use the shared widget dispatch.
-use crate::templates::{PreparedLists, children, rows, text, validate_templates};
+mod preparation;
+use crate::templates::{PreparedLists, children, rows, text};
 use crate::widgets::{Intent, Widget, Widgets};
 use egui::emath::GuiRounding;
 use egui::{Color32, Sense, Vec2};
@@ -83,6 +84,7 @@ pub struct SceneView {
     painted: PaintedGalleys,
     frame_palette: u64,
     collect_widget_rects: bool,
+    collect_widget_parts: bool,
     layout: Option<crate::scene_layout::Geometry>,
     widget_rects: Vec<crate::widget_rects::WidgetRect>,
     frame: Option<Box<SceneView>>,
@@ -91,7 +93,7 @@ pub struct SceneView {
     natural_heights: BTreeMap<String, f32>,
     measurement_hashes: BTreeMap<String, (Node, u64)>,
     measurement_nodes: Option<MeasurementNodes>,
-    length_style: Option<design::ResolvedStyle>,
+    appearance: preparation::Appearance,
     tree: ResolvedScene,
     bindings: scene::bindings::BindingSet,
     model_bytes: usize,
@@ -119,7 +121,7 @@ pub struct SceneView {
 struct PaneShares {
     width: f32,
     narrow: bool,
-    right_visible: bool,
+    visible: [bool; 3],
     ports: [f32; 2],
     shares: [f32; 2],
     told: Vec<[f32; 2]>,
@@ -134,6 +136,30 @@ impl SceneView {
             frame.request_widget_rectangles();
         }
     }
+    /// Include painted parts in the next rectangle capture.
+    pub fn request_widget_parts(&mut self) {
+        self.collect_widget_rects = true;
+        self.collect_widget_parts = true;
+        if let Some(frame) = self.frame.as_mut() {
+            frame.request_widget_parts();
+        }
+    }
+    /// Native captions are painted over the scene after its layout pass.
+    pub(crate) fn caption_parts(&mut self, ui: &egui::Ui, geometry: &BTreeMap<String, egui::Rect>) {
+        let view = match self.frame.as_deref_mut() {
+            Some(frame) => frame,
+            None => self,
+        };
+        if let Some(parts) = view
+            .widget_rects
+            .iter_mut()
+            .find(|row| row.id == "gold-band")
+            .and_then(|row| row.parts.as_mut())
+        {
+            parts.captions(ui, geometry);
+        }
+    }
+
     /// The most recent requested capture; the host requests a new pass before
     /// answering each batch of Bus queries.
     pub fn widget_rectangles(&self, args: &Value) -> Result<Value, String> {
@@ -183,6 +209,13 @@ impl SceneView {
             .and_then(|frame| frame.allocated_region(id))
             .or_else(|| self.regions.get(id).copied())
     }
+    pub(crate) fn measured_height(&self) -> Option<f32> {
+        self.natural_heights
+            .get("root")
+            .copied()
+            .or_else(|| self.geometry.get("root").map(|r| r.height()))
+            .filter(|h| h.is_finite() && *h > 0.0)
+    }
     pub fn new(source: &str) -> Result<Self, String> {
         Self::prepare(source, None)
     }
@@ -198,11 +231,11 @@ impl SceneView {
             validate_model_budget(model)?;
         }
         let tree = scene::resolve(&document).map_err(|e| scene::format_diagnostics(&e))?;
-        let lists = validate_templates(&tree).map_err(|e| e.to_string())?;
-        validate_controls(&tree, None)?;
+        let appearance = preparation::Appearance::default();
+        let (lists, drawing) = preparation::Drawing::revision(&tree, None, &appearance)?;
         let bindings = scene::bindings::BindingSet::from_resolved(&tree);
         let model_bytes = crate::model_patch::model_bytes(&tree.model);
-        Ok(Self {
+        let mut view = Self {
             motion: toolkit::scene_motion::SceneMotion::default(),
             numbers: crate::numbers::Numbers::default(),
             backdrops: crate::backdrop::Backdrops::default(),
@@ -216,7 +249,7 @@ impl SceneView {
             natural_heights: BTreeMap::new(),
             measurement_hashes: BTreeMap::new(),
             measurement_nodes: None,
-            length_style: None,
+            appearance,
             tree,
             bindings,
             model_bytes,
@@ -225,6 +258,7 @@ impl SceneView {
             geometry: BTreeMap::new(),
             widget_rects: Vec::new(),
             collect_widget_rects: false,
+            collect_widget_parts: false,
             layout: None,
             widgets: Widgets::default(),
             focus_error: None,
@@ -237,7 +271,9 @@ impl SceneView {
             evaluated_last_apply: 0,
             #[cfg(test)]
             scroll_layouts: Vec::new(),
-        })
+        };
+        view.publish_drawing(drawing);
+        Ok(view)
     }
 
     pub fn model(&self) -> &Value {
@@ -276,8 +312,11 @@ impl SceneView {
             }
             #[cfg(feature = "test-support")]
             let rebound = started.map(|_| crate::app_host::test_support::thread_cpu());
-            let lists = validate_templates(&self.tree).map_err(|e| e.to_string())?;
-            validate_controls(&self.tree, self.font_families.as_ref())?;
+            let (lists, drawing) = preparation::Drawing::revision(
+                &self.tree,
+                self.font_families.as_ref(),
+                &self.appearance,
+            )?;
             self.validate_hosted_overlays(&self.tree)?;
             #[cfg(feature = "test-support")]
             let validated = started.map(|_| crate::app_host::test_support::thread_cpu());
@@ -285,6 +324,8 @@ impl SceneView {
                 frame.apply_model_patch(patch)?;
             }
             self.lists = lists;
+            self.revision += 1;
+            self.publish_drawing(drawing);
             #[cfg(feature = "test-support")]
             if let (Some(started), Some(edited), Some(rebound), Some(validated)) =
                 (started, edited, rebound, validated)
@@ -300,7 +341,6 @@ impl SceneView {
         match result {
             Ok(()) => {
                 self.model_bytes = edit.bytes;
-                self.revision += 1;
                 Ok(())
             }
             Err(error) => {
@@ -433,7 +473,11 @@ impl SceneView {
         let node = self.tree.nodes.get(id).ok_or("unknown scene node")?;
         match node.family.as_str() {
             "control" => {
-                Widget::decode(&node.ports["definition"])?.admit(&self.tree.model, action, value)
+                let mut definition = node.ports["definition"].clone();
+                crate::lengths::defaults()
+                    .definition(id, node.line, &mut definition)
+                    .map_err(|e| e.message)?;
+                Widget::decode(&definition)?.admit(&self.tree.model, action, value)
             }
             "split" => {
                 let min = num(node, "minimum").unwrap_or(0.1);
@@ -487,7 +531,7 @@ impl SceneView {
                 crate::app_host::test_support::thread_cpu(),
             )
         });
-        let mut set = scene::bindings::BindingSet::from_resolved(&self.tree);
+        let mut set = self.bindings.clone();
         // A full model replacement need not evaluate every binding. Compare
         // the top-level value containing each recorded dependency; whole-model
         // and dynamic reads remain conservative. Validation still runs below.
@@ -539,8 +583,11 @@ impl SceneView {
                 crate::app_host::test_support::thread_cpu(),
             )
         });
-        let lists = validate_templates(&candidate).map_err(|e| e.to_string())?;
-        validate_controls(&candidate, self.font_families.as_ref())?;
+        let (lists, drawing) = preparation::Drawing::revision(
+            &candidate,
+            self.font_families.as_ref(),
+            &self.appearance,
+        )?;
         #[cfg(feature = "test-support")]
         let rebuilt = probe.map(|_| {
             (
@@ -556,6 +603,7 @@ impl SceneView {
         self.tree = candidate;
         self.lists = lists;
         self.revision += 1;
+        self.publish_drawing(drawing);
         #[cfg(feature = "test-support")]
         if let (Some(start), Some(validated), Some(diffed), Some(rebuilt)) =
             (probe, validated, diffed, rebuilt)
@@ -603,7 +651,11 @@ impl SceneView {
                 .collect::<BTreeSet<_>>()
         });
         if self.font_families.as_ref() != Some(&families) {
-            validate_controls(&self.tree, Some(&families))?;
+            validate_controls(
+                &self.tree,
+                &self.measurement_nodes.as_ref().unwrap().1,
+                Some(&families),
+            )?;
             self.font_families = Some(families);
         }
         Ok(())
@@ -667,6 +719,7 @@ impl SceneView {
                 self.geometry.clear();
                 self.widget_rects.clear();
                 self.collect_widget_rects = false;
+                self.collect_widget_parts = false;
                 self.shown_revision = None;
             }
             self.geometry.extend(
@@ -683,10 +736,8 @@ impl SceneView {
         self.show_content(ui)
     }
     fn show_content(&mut self, ui: &mut egui::Ui) -> Vec<Event> {
-        let length_style = toolkit::chrome::Chrome::of(ui.ctx()).style;
-        if self.length_style.as_ref() != Some(&length_style) {
-            self.measurement_nodes = None;
-            self.length_style = Some(length_style);
+        if let Err(error) = self.sync_appearance(ui) {
+            self.focus_error = Some(error);
         }
         if self.app_key_focus()
             && !toolkit::titlebar::window_menu_open(ui.ctx(), ui.ctx().viewport_id())
@@ -730,54 +781,6 @@ impl SceneView {
         self.regions.clear();
         self.geometry.clear();
         self.widgets.begin_frame();
-        if self
-            .measurement_nodes
-            .as_ref()
-            .is_none_or(|(revision, ..)| *revision != self.revision)
-        {
-            let mut nodes: BTreeMap<String, Node> = self.tree.nodes.clone().into_iter().collect();
-            let mut lengths = crate::lengths::Lengths::new(&length_style);
-            let collection = toolkit::collection::metrics(ui);
-            lengths.collections(collection, toolkit::collection::height(ui, collection));
-            for (id, node) in &mut nodes {
-                if let Err(error) = lengths.node(id, node) {
-                    self.focus_error = Some(error.message);
-                    return Vec::new();
-                }
-            }
-            let mut alive = BTreeSet::new();
-            prepare_measurements(
-                &mut nodes,
-                &self.tree.name,
-                &self.tree.model,
-                &mut self.measurement_hashes,
-                &mut alive,
-            );
-            let mut lists = self.lists.clone();
-            for (list_id, list) in lists.iter_mut() {
-                for (item_id, nodes) in list.instances.iter_mut() {
-                    for (id, node) in nodes.iter_mut() {
-                        if let Err(error) = lengths.node(id, node) {
-                            self.focus_error = Some(error.message);
-                            return Vec::new();
-                        }
-                    }
-                    prepare_measurements(
-                        nodes,
-                        &format!("{}/{list_id}/{item_id}", self.tree.name),
-                        &self.tree.model,
-                        &mut self.measurement_hashes,
-                        &mut alive,
-                    );
-                }
-            }
-            self.measurement_hashes.retain(|id, _| alive.contains(id));
-            self.measurement_nodes = Some((
-                self.revision,
-                std::sync::Arc::new(nodes),
-                std::sync::Arc::new(lists),
-            ));
-        }
         let nodes = self.measurement_nodes.as_ref().unwrap().1.clone();
         self.node(ui, "root", &nodes, None, 0, &mut events);
         self.painted.end();
@@ -829,8 +832,12 @@ impl SceneView {
                 }
                 row.rect = logical(row.rect);
                 row.clip = logical(row.clip);
+                if let Some(parts) = &mut row.parts {
+                    parts.zoom = zoom;
+                }
             }
             self.collect_widget_rects = false;
+            self.collect_widget_parts = false;
         }
         self.shown_revision = Some(self.revision);
         events
@@ -1243,6 +1250,8 @@ impl SceneView {
             |(_, _, item)| format!("{}#{id}", item["id"].as_str().unwrap_or("")),
         );
         let assignment = self.stretch_heights.get(id).copied();
+        let mut capture = (self.collect_widget_parts && route.is_none())
+            .then(|| crate::widget_rects::Capture::start(ui));
         let mut accessibility_id = None;
         let mut response = ui
             .push_id(&key, |ui| {
@@ -1301,7 +1310,7 @@ impl SceneView {
                                             && let Some(id)=ui.ctx().data(|d|d.get_temp::<egui::Id>(marker))
                                                 && let Some(state)=egui::scroll_area::State::load(ui.ctx(),id){scroll=scroll.vertical_scroll_offset((state.clamped_offset().y+step).max(0.0));}
                                     }
-                                let shown=scroll.show(ui,|ui|draw(ui));
+                                let shown=toolkit::pane_scroll::show(ui,scroll,draw);
                                 ui.ctx().data_mut(|d|d.insert_temp(marker,shown.id));
                             }else{draw(ui);}
                         });
@@ -1311,31 +1320,75 @@ impl SceneView {
                         let titles=node.ports["titles"].as_array().expect("validated section titles").iter().map(|v|v.as_str().expect("validated section title")).collect::<Vec<_>>();
                         let mut draw=|ui:&mut egui::Ui| {
                             let mut actions=Vec::new();
-                            let shown=if let Some(items)=node.ports.get("actions").and_then(Value::as_array) {
-                                toolkit::panel::group_with_actions(ui,&key,|ui|{
-                                    let labels=section_labels_fit(ui,items);
-                                    ui.horizontal(|ui|for item in items {
-                                        if item["separator"]==true {toolkit::bars::divider(ui,16.0);continue;}
-                                        if let Some(icon)=item["icon"].as_str().and_then(crate::icons::Icon::from_name) {
-                                            if let Some(children)=item["children"].as_array() {
-                                                let button=ui.add_enabled(item["enabled"]!=false,toolkit::button::IconButton::new(icon).size(ui.spacing().interact_size.y*0.8));
-                                                toolkit::menu::button_popup(ui, &button).show(|ui|for child in children {
-                                                    if ui.add_enabled(child["enabled"]!=false,egui::Button::new(child["label"].as_str().unwrap_or(""))).clicked(){actions.push(child["id"].clone());}
-                                                });
+                            let leading=text(node,"leading");
+                            let leading_node=nodes.get(leading).filter(|n|n.ports.get("hidden")!=Some(&json!(true)));
+                            let leading_width=leading_node
+                                .and_then(|n|Widget::decode(&n.ports["definition"]).ok())
+                                .and_then(|widget|widget.intrinsic_width(ui,&self.tree.model).ok())
+                                .unwrap_or(0.0);
+                            let reserved=if leading_width>0.0 {leading_width+toolkit::panel::item_gap(ui)}else{0.0};
+                            let shown={
+                                let actions_header=node.ports.get("actions").and_then(Value::as_array).map(|items| {
+                                    let actions=&mut actions;
+                                    let capture_ref=&mut capture;
+                                    move |ui: &mut egui::Ui|{
+                                        if let Some(c) = capture_ref.as_mut() { c.add("header",ui.max_rect(),None); }
+                                        let labels=section_labels_fit(ui,items);
+                                        for item in items {
+                                            if item["separator"]==true {
+                                                let before=capture_ref.as_ref().map(|_|ui.cursor().min);
+                                                let gap=toolkit::panel::group_gap(ui);
+                                                ui.add_space(gap);
+                                                if let (Some(c),Some(min))=(capture_ref.as_mut(),before) {
+                                                    c.add("separator",egui::Rect::from_min_size(min,egui::vec2(gap,ui.max_rect().height())),None);
+                                                }
                                                 continue;
                                             }
-                                            let (enabled,label)=(item["enabled"]!=false,item["label"].as_str().unwrap_or(""));
-                                            let r=if labels {ui.add_enabled(enabled,toolkit::button::Link::new(icon,label))}
-                                            else{ui.add_enabled(enabled,toolkit::button::IconButton::new(icon).size(ui.spacing().interact_size.y*0.8).tooltip(label))};
-                                            if r.clicked(){actions.push(item["id"].clone());}
+                                            if let Some(icon)=item["icon"].as_str().and_then(crate::icons::Icon::from_name) {
+                                                if let Some(children)=item["children"].as_array() {
+                                                    let button=ui.add_enabled(item["enabled"]!=false,toolkit::button::IconButton::toolbar(ui,icon));
+                                                    if let Some(c) = capture_ref.as_mut() { c.item(item,button.rect); }
+                                                    toolkit::menu::button_popup(ui, &button).show(|ui|for child in children {
+                                                        if ui.add_enabled(child["enabled"]!=false,egui::Button::new(child["label"].as_str().unwrap_or(""))).clicked(){actions.push(child["id"].clone());}
+                                                    });
+                                                    continue;
+                                                }
+                                                let (enabled,label)=(item["enabled"]!=false,item["label"].as_str().unwrap_or(""));
+                                                let r=if labels {ui.add_enabled(enabled,toolkit::button::Link::pane(icon,label))}
+                                                else{ui.add_enabled(enabled,toolkit::button::IconButton::toolbar(ui,icon).tooltip(label))};
+                                                if let Some(c) = capture_ref.as_mut() { c.item(item,r.rect); }
+                                                if r.clicked(){actions.push(item["id"].clone());}
+                                            }
                                         }
-                                    });
-                                },|ui,_|for child in children(node){self.node(ui,child,nodes,route,depth+1,events);})
-                            }else{
-                                toolkit::panel::group(ui,&key,&titles,|ui,_|{
-                                    for child in children(node){self.node(ui,child,nodes,route,depth+1,events);}
+                                    }
+                                });
+                                toolkit::panel::group_with_header(ui,&key,&titles,reserved,actions_header,|ui,_|{
+                                    for child in children(node).filter(|child|*child!=leading){self.node(ui,child,nodes,route,depth+1,events);}
                                 })
                             };
+                            if leading_width>0.0 {
+                                let rect=egui::Rect::from_min_size(shown.header.min,egui::vec2(leading_width.min(shown.header.width()),shown.header.height()));
+                                let mut header=toolkit::panel::header_row(ui,rect);
+                                self.child_rect(&mut header,leading,rect,nodes,route,depth,events);
+                            }
+                            if let Some(c) = &mut capture {
+                                if node.ports.get("actions").is_some_and(Value::is_array) {
+                                    c.add("menu",shown.menu.rect,None);
+                                } else {
+                                    c.add("header",shown.header,None);
+                                    if titles.len()>1 {
+                                        for i in 0..titles.len() {
+                                            if let Some(r)=ui.ctx().read_response(ui.make_persistent_id(&key).with(("pill",i))) {
+                                                c.add("tab",r.rect,Some(i==shown.state.selected));
+                                            }
+                                        }
+                                    }
+                                }
+                                if shown.inner.is_some() {
+                                    let content=children(node).filter(|child|*child!=leading).filter_map(|id| self.widgets.geometry.get(id).or_else(||self.geometry.get(id))).copied().filter(|r|r.is_positive()).reduce(egui::Rect::union);
+                                    if let Some(r)=content { c.add("content",r,None); }
+                                }
+                            }
                             if let Some(command)=node.ports.get("on_action").and_then(Value::as_str) {
                                 for action in actions {events.push(Event{command:command.into(),body:json!({"id":action,"origin":"panel"})});}
                             }
@@ -1344,12 +1397,23 @@ impl SceneView {
                                     events.push(Event{command:command.into(),body:json!({"id":key,"selected":shown.state.selected,"collapsed":shown.state.collapsed})});
                                 }
                         };
-                        if text(node,"frame")=="dock" {
+                        if text(node,"frame")=="sidebar" {
+                            let focused=node.ports.get("focused")==Some(&Value::Bool(true));
+                            if titles.len()==1 && text(node,"leading").is_empty() && !node.ports.get("actions").is_some_and(Value::is_array) {
+                                crate::settings_browser::sidebar_section(ui,&key,focused,Some(titles[0]),|ui|{
+                                    for child in children(node){self.node(ui,child,nodes,route,depth+1,events);}
+                                });
+                            }else{
+                                crate::settings_browser::sidebar_section(ui,&key,focused,None,draw);
+                            }
+                        }else if text(node,"frame")=="dock" {
                             let focused=node.ports.get("focused")==Some(&Value::Bool(true));
                             let ring=focused_pane_ring(ui.ctx(),focused);
-                            let frame=toolkit::bars::dock_frame(ui.ctx());
-                            let frame=if node.ports.contains_key("focused"){frame.stroke(egui::Stroke::new(1.0,ring))}else{frame};
-                            frame.show(ui,|ui|draw(ui));
+                            let frame=toolkit::bars::dock_frame(ui.ctx()).inner_margin(0);
+                            let rect=frame.show(ui,|ui|draw(ui)).response.rect;
+                            if ring!=Color32::TRANSPARENT {
+                                ui.painter().rect_stroke(rect,0,egui::Stroke::new(1.0,ring),egui::StrokeKind::Inside);
+                            }
                         }else{draw(ui);}
                     },
                     "column" if !text(node,"group_title").is_empty() => {
@@ -1420,6 +1484,10 @@ impl SceneView {
                             for ((child,_),rect) in active.into_iter().zip(rectangles) {
                                 let rect=egui::Rect::from_min_size(egui::pos2(area.left()+rect.x,area.top()),Vec2::new(rect.width,area.height()));
                                 self.child_rect(ui,child,rect,nodes,route,depth,events);
+                                if let Some(c)=&mut capture {
+                                    let name=if nodes[child].ports.get("definition").is_some_and(|d|d["properties"]["role"]=="title") {"title"} else {child};
+                                    c.add(name,rect,None);
+                                }
                             }
                         });
                         ui.allocate_rect(area,Sense::hover());
@@ -1471,10 +1539,16 @@ impl SceneView {
                         ui.spacing_mut().item_spacing=spacing;
                         match Widget::decode(&node.ports["definition"]) {
                             Ok(widget)=> {
+                                if capture.is_some() && widget.kind=="tree-table" && widget.properties["style"]=="gold" {
+                                    self.widgets.table_rows=Some(Default::default());
+                                }
                                 for intent in self.widgets.widget(ui,&widget,&self.tree.model) {
                                     if let Some(command)=node.ports.get("on_intent").and_then(Value::as_str) {
                                         events.push(Event::from_control_intent(command,&self.tree.name,&widget,&self.tree.model,&intent));
                                     }
+                                }
+                                if let Some(c)=&mut capture {
+                                    c.control(ui,&widget,&self.tree.model,&mut self.widgets);
                                 }
                             }
                             Err(error)=>{ ui.colored_label(Color32::RED,error); }
@@ -1535,10 +1609,10 @@ impl SceneView {
                         if text(node,"src")=="brand:cyclops" {
                             let size=image_extent(node);let w=size.x;let h=size.y;
                             ui.add(egui::Image::from_bytes("bytes://viu/cyclops.svg",include_bytes!("../../../share/brand/logos/alien-cyclops.svg").as_slice()).fit_to_exact_size(Vec2::new(w,h)));
-                        } else if let Some(icon)=text(node,"src").strip_prefix("icon:").and_then(crate::icons::Icon::from_name) {
+                        } else if let Some(icon)=self.scene_icon(node) {
                             let size=image_extent(node);let w=size.x;let h=size.y;
                             let colour=node_colour(ui.ctx(),node).unwrap_or(ui.visuals().text_color());
-                            ui.add(crate::icons::image_of(ui.ctx(),icon,w,colour).fit_to_exact_size(Vec2::new(w,h)));
+                            ui.add(icon.image(ui.ctx(),colour).fit_to_exact_size(Vec2::new(w,h)));
                         } else if text(node,"src").starts_with("raster:") {
                             let size=image_extent(node);let w=size.x;let h=size.y;
                             ui.allocate_ui(Vec2::new(w,h), |ui| {
@@ -1585,6 +1659,12 @@ impl SceneView {
                                         );
                                         if item["id"].as_str() == scroll_target.as_deref() && scroll_target.is_some() {
                                             ui.scroll_to_rect_animation(egui::Rect::from_min_max(top, egui::pos2(ui.max_rect().right(), ui.cursor().min.y)), Some(egui::Align::Center), egui::style::ScrollAnimation::none());
+                                        }
+                                    }
+                                    if let Some(c)=&mut capture {
+                                        let row_key=format!("{}#{}",item["id"].as_str().unwrap_or_default(),text(node,"row"));
+                                        if let Some(rect)=self.geometry.get(&row_key).or_else(||self.widgets.geometry.get(&row_key)) {
+                                            c.row(item["id"].as_str().unwrap_or("row"),*rect,ui.clip_rect(),Some(item["selected"]==true));
                                         }
                                     }
                                 }
@@ -1748,15 +1828,24 @@ impl SceneView {
                                     } else if text(node,"justify")=="between" && node.ports.get("equal_height")!=Some(&Value::Bool(true)) {
                                         let active:Vec<_>=children(node).filter(|child|nodes.get(*child).is_some_and(|n|n.ports.get("hidden").and_then(Value::as_bool)!=Some(true))).collect();
                                         ui.horizontal(|ui| {if let Some(first)=active.first(){self.node(ui,first,nodes,route,depth+1,events);ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{for child in active.iter().skip(1).rev(){self.node(ui,child,nodes,route,depth+1,events);}});}});
-                                    } else if children(node).any(|child|nodes.get(child).is_some_and(|n|num(n,"grow").unwrap_or(0.)>0.)) {
+                                    } else if children(node).any(|child|nodes.get(child).is_some_and(|n|num(n,"grow").unwrap_or(0.)>0. || n.ports.get("fill")==Some(&Value::Bool(true)))) {
                                         let active:Vec<_>=children(node).filter(|child|nodes.get(*child).is_some_and(|n|n.ports.get("hidden").and_then(Value::as_bool)!=Some(true))).collect();
+                                        let child_grow = |n: &Node| {
+                                            num(n, "grow")
+                                                .filter(|v| *v > 0.)
+                                                .unwrap_or(if n.ports.get("fill") == Some(&Value::Bool(true)) {
+                                                    1.
+                                                } else {
+                                                    0.
+                                                })
+                                        };
                                         // Natural fixed cells (for example arrows) keep their width.
                                         // Cache that measurement so the grow budget includes it on the
                                         // settling pass, without a duplicate control/event traversal.
                                         let row_id = ui.scope_id();
                                         let fixed: Vec<f32> = active.iter().map(|child| {
                                             let n = &nodes[*child];
-                                            if num(n,"grow").unwrap_or(0.) > 0. { return 0.; }
+                                            if child_grow(n) > 0. { return 0.; }
                                             num(n,"width").or(num(n,"min_width")).unwrap_or_else(|| {
                                                 if n.family == "control" {
                                                     Widget::decode(&n.ports["definition"]).and_then(|w|w.intrinsic_width(ui,&self.tree.model)).unwrap_or(0.)
@@ -1765,10 +1854,10 @@ impl SceneView {
                                                 }
                                             })
                                         }).collect();
-                                        let weight: f32 = active.iter().map(|child|num(&nodes[*child],"grow").unwrap_or(0.).max(0.)).sum();
+                                        let weight: f32 = active.iter().map(|child|child_grow(&nodes[*child]).max(0.)).sum();
                                         let remaining = (ui.available_width()-fixed.iter().sum::<f32>()-ui.spacing().item_spacing.x*active.len().saturating_sub(1) as f32).max(0.);
                                         let mut cells = |ui: &mut egui::Ui| for (i,child) in active.iter().enumerate() {
-                                            let grow = num(&nodes[*child],"grow").unwrap_or(0.);
+                                            let grow = child_grow(&nodes[*child]);
                                             let width = if grow > 0. { remaining*grow/weight } else { fixed[i] };
                                             let cell = row_id.with(("cross-size",child));
                                             let height = ui.ctx().data(|d|d.get_temp::<f32>(cell)).unwrap_or(0.);
@@ -1882,6 +1971,15 @@ impl SceneView {
                                             })
                                             .nth(1)
                                             .is_some()
+                                        || children(node)
+                                            .filter_map(|child| nodes.get(child))
+                                            .any(|child| {
+                                                child.family == "control"
+                                                    && child.ports.get("hidden")
+                                                        != Some(&Value::Bool(true))
+                                                    && child.ports.get("fill")
+                                                        == Some(&Value::Bool(true))
+                                            })
                                         || lone_fill
                                     {
                                         let active:Vec<_>=children(node).filter(|c|nodes.get(*c).is_some_and(|n|n.ports.get("hidden")!=Some(&Value::Bool(true)))).collect();
@@ -1956,10 +2054,13 @@ impl SceneView {
  ui.allocate_ui_with_layout(Vec2::new(ui.available_width(),height),egui::Layout::left_to_right(egui::Align::Center),|ui|draw(ui));
  } else { ui.horizontal(|ui| draw(ui)); }
                                 } else if node.ports.get("scroll")==Some(&Value::Bool(true)) {
-                                    let shown=egui::ScrollArea::vertical().id_salt(&key).min_scrolled_height(0.0).max_height(flex_height.unwrap_or_else(||ui.available_height())).show(ui,|ui| { ui.vertical(|ui| draw(ui)); });
+                                    let scroll=egui::ScrollArea::vertical().id_salt(&key).min_scrolled_height(0.0).max_height(flex_height.unwrap_or_else(||ui.available_height()));
+                                    let shown=toolkit::pane_scroll::show(ui,scroll,|ui| { ui.vertical(|ui| draw(ui)); });
                                     #[cfg(test)]
                                     self.scroll_layouts.push((key.clone(),shown.inner_rect,shown.content_size,shown.state.clamped_offset().y));
-                                    let _=shown;
+                                    if flex_height.is_none() {
+                                        self.natural_heights.insert(id.into(),shown.content_size.y+scene_padding(node,"padding_top")+scene_padding(node,"padding_bottom"));
+                                    }
 
 
                                 } else {
@@ -2186,6 +2287,7 @@ impl SceneView {
                     clip: ui.clip_rect(),
                     enabled,
                     focused: false,
+                    parts: capture.map(|c| Box::new(c.finish(ui, rect, &node.family))),
                 };
                 self.widget_rects.push(row);
             }
@@ -2209,7 +2311,7 @@ impl SceneView {
                     && self.column_child_visible(id, child)
             })
             .map(|(_, child)| {
-                matches!(child.family.as_str(), "text" | "row" | "column")
+                matches!(child.family.as_str(), "text" | "row" | "column" | "control")
                     // A titled group draws its own frame, without a fill.
                     && text(child, "group_title").is_empty()
                     && child.ports.get("fill") == Some(&Value::Bool(true))
@@ -2464,20 +2566,50 @@ impl SceneView {
         }
         let children = children(node).collect::<Vec<_>>();
         let width = ui.available_width();
+        let compact = width < num(node, "compact_below").unwrap_or(0.0);
+        if node.ports.get("report_compact") == Some(&Value::Bool(true)) {
+            let id = egui::Id::unique((ui.ctx().viewport_id(), key, "pane-compact"));
+            let changed = ui.data_mut(|data| {
+                let changed = data.get_temp::<bool>(id) != Some(compact);
+                data.insert_temp(id, compact);
+                changed
+            });
+            if changed {
+                self.layout_change(node, key, json!({"compact":compact}), events);
+            }
+        }
+        let mut visible = ["left_visible", "center_visible", "right_visible"]
+            .map(|port| node.ports.get(port) != Some(&Value::Bool(false)));
+        if visible == [false; 3] {
+            visible[1] = true;
+        }
+        let names = ["left", "center", "right"];
+        let open: Vec<_> = names
+            .into_iter()
+            .zip(visible)
+            .filter_map(|(name, visible)| visible.then_some(name))
+            .collect();
+        let model_focus = text(node, "focus");
+        let mut focus = if open.contains(&model_focus) {
+            model_focus
+        } else if visible[1] {
+            "center"
+        } else {
+            open[0]
+        };
         if node.ports.get("keyboard") == Some(&Value::Bool(true)) && !ui.ctx().text_edit_focused() {
             let targets = node.ports.get("focus_targets").cloned().unwrap_or_default();
             // A compact pane is mounted on the frame after its intent is
             // applied. Retake its focus then: the target was absent in the
             // frame that consumed Tab, so egui may have retired that request.
             let marker = egui::Id::unique((ui.ctx().viewport_id(), key, "pane-model-focus"));
-            let model_focus = text(node, "focus");
             let previous_model = ui.ctx().data_mut(|d| {
                 let previous = d.get_temp::<String>(marker);
-                d.insert_temp(marker, model_focus.to_owned());
+                d.insert_temp(marker, focus.to_owned());
                 previous
             });
-            if previous_model.is_some_and(|previous| previous != model_focus)
-                && let Some(target) = targets[model_focus].as_str()
+            if previous_model.is_some_and(|previous| previous != focus)
+                && let Some(target) = targets[focus].as_str()
             {
                 if let Some(id) = target.strip_prefix("table:") {
                     toolkit::datatable::focus(ui.ctx(), id);
@@ -2485,19 +2617,13 @@ impl SceneView {
                     ui.memory_mut(|m| m.request_focus(egui::Id::unique(target)));
                 }
             }
-            let names = ["left", "center", "right"];
-            let count = if node.ports.get("right_visible") == Some(&Value::Bool(false)) {
-                2
-            } else {
-                3
-            };
-            let mut focus = text(node, "focus");
             let previous = ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab));
             let next =
                 !previous && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
             if previous || next {
-                let at = names[..count].iter().position(|n| *n == focus).unwrap_or(0);
-                focus = names[(at + count + if next { 1 } else { count - 1 }) % count];
+                let count = open.len();
+                let at = open.iter().position(|n| *n == focus).unwrap_or(0);
+                focus = open[(at + if next { 1 } else { count - 1 }) % count];
                 if let Some(target) = targets[focus].as_str() {
                     if let Some(id) = target.strip_prefix("table:") {
                         toolkit::datatable::focus(ui.ctx(), id);
@@ -2506,7 +2632,7 @@ impl SceneView {
                     }
                 }
             } else {
-                for name in &names[..count] {
+                for name in &open {
                     if let Some(target) = targets[*name].as_str() {
                         let focused = if let Some(id) = target.strip_prefix("table:") {
                             toolkit::datatable::is_focused(ui.ctx(), id)
@@ -2520,36 +2646,41 @@ impl SceneView {
                     }
                 }
             }
-            if focus != text(node, "focus") {
+            if focus != model_focus {
                 self.layout_change(node, key, json!({"focus":focus}), events);
             }
         }
         let pane_ctx = ui.ctx().clone();
         let frame = |which: &str| {
+            let child = children[match which {
+                "left" => 0,
+                "right" => 2,
+                _ => 1,
+            }];
+            if nodes
+                .get(child)
+                .is_some_and(|node| text(node, "frame") == "sidebar")
+            {
+                // The card supplies the tint and focus ring. Keep the same
+                // outer geometry as panes containing a column of sections.
+                return toolkit::bars::dock_frame(&pane_ctx)
+                    .fill(Color32::TRANSPARENT)
+                    .stroke(egui::Stroke::new(1.0, Color32::TRANSPARENT));
+            }
             let ring = focused_pane_ring(&pane_ctx, text(node, "focus") == which);
             toolkit::bars::dock_frame(&pane_ctx).stroke(egui::Stroke::new(1.0, ring))
         };
         let left_frame = frame("left");
         let right_frame = frame("right");
         let center_frame = frame("center");
-        if width < num(node, "compact_below").unwrap_or(0.0) {
-            let focus = if text(node, "focus") == "right"
-                && node.ports.get("right_visible") == Some(&Value::Bool(false))
-            {
-                "center"
-            } else {
-                text(node, "focus")
-            };
+        if compact {
             egui::Panel::top(egui::Id::unique((key, "compact-panes"))).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    for (name, label) in
-                        [("left", "Left"), ("center", "Centre"), ("right", "Right")]
-                    {
-                        if name == "right"
-                            && node.ports.get("right_visible") == Some(&Value::Bool(false))
-                        {
+                    for (i, label) in ["Left", "Centre", "Right"].into_iter().enumerate() {
+                        if !visible[i] {
                             continue;
                         }
+                        let name = names[i];
                         let label = node
                             .ports
                             .get("pane_labels")
@@ -2588,7 +2719,10 @@ impl SceneView {
             num(node, "left_fraction").unwrap_or(0.18),
             num(node, "right_fraction").unwrap_or(0.42),
         ];
-        let right_visible = node.ports.get("right_visible") != Some(&Value::Bool(false));
+        let dividers = [
+            visible[0] && (visible[1] || visible[2]),
+            visible[1] && visible[2],
+        ];
         let viewport = ui.ctx().viewport_id();
         let panel_ids = if narrow {
             ["left-narrow", "right-narrow"]
@@ -2598,11 +2732,14 @@ impl SceneView {
         .map(|side| egui::Id::unique((viewport, key, side)));
         // Whether somebody moves each of these dividers, by pointer or
         // through accessibility. The ID is the one egui gives a panel's edge.
-        let resized = panel_ids.map(|panel| {
+        let resized = std::array::from_fn(|i| {
+            if !dividers[i] {
+                return false;
+            }
             use egui::accesskit::Action;
             let edge = ui
                 .scope_id()
-                .with_salt(egui::IdSalt::new(panel))
+                .with_salt(egui::IdSalt::new(panel_ids[i]))
                 .with("__resize");
             ui.ctx()
                 .read_response(edge)
@@ -2631,7 +2768,7 @@ impl SceneView {
         let place = last.as_ref().is_none_or(|last| {
             (last.width - width).abs() > 0.1
                 || last.narrow != narrow
-                || last.right_visible != right_visible
+                || last.visible != visible
                 || last.shares != shares
         });
         let mut left_panel = egui::Panel::left(panel_ids[0])
@@ -2653,11 +2790,14 @@ impl SceneView {
         } else if place {
             left_panel = left_panel.exact_size(width * shares[0]);
         }
-        let left = left_panel.show(ui, |ui| {
-            self.pane(ui, children[0], nodes, route, depth, events)
-        });
-        let mut measured = [left.response.rect.width() / width.max(1.0), shares[1]];
-        if right_visible {
+        let mut measured = shares;
+        if dividers[0] {
+            let left = left_panel.show(ui, |ui| {
+                self.pane(ui, children[0], nodes, route, depth, events)
+            });
+            measured[0] = left.response.rect.width() / width.max(1.0);
+        }
+        if dividers[1] {
             let remaining = ui.available_width();
             let mut right_panel = egui::Panel::right(panel_ids[1])
                 .resizable(true)
@@ -2683,10 +2823,17 @@ impl SceneView {
             });
             measured[1] = right.response.rect.width() / remaining.max(1.0);
         }
+        let (fill, fill_frame) = if visible[1] {
+            (1, center_frame)
+        } else if visible[2] {
+            (2, right_frame)
+        } else {
+            (0, left_frame)
+        };
         egui::CentralPanel::default()
-            .frame(center_frame)
+            .frame(fill_frame)
             .show(ui, |ui| {
-                self.pane(ui, children[1], nodes, route, depth, events)
+                self.pane(ui, children[fill], nodes, route, depth, events)
             });
         // Only a drag changes a share. A width that content or a small window
         // forced on a panel is nobody's choice.
@@ -2716,7 +2863,7 @@ impl SceneView {
                 PaneShares {
                     width,
                     narrow,
-                    right_visible,
+                    visible,
                     ports,
                     shares,
                     told,
@@ -2751,7 +2898,17 @@ impl SceneView {
         events: &mut Vec<Event>,
     ) {
         let area = ui.available_rect_before_wrap();
-        let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(area));
+        let frame = ui.stack().frame();
+        let right = (area.right() + f32::from(frame.inner_margin.right) + frame.stroke.width)
+            .min(ui.clip_rect().right());
+        // All siblings start on the same line, including the one touching
+        // the rounded window edge.
+        let area = toolkit::pane_scroll::pane_area(ui, area);
+        let mut inner = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(area)
+                .ui_stack_info(toolkit::pane_scroll::boundary(right)),
+        );
         self.node(&mut inner, child, nodes, route, depth + 1, events);
         let mut used = inner.min_rect();
         used.max.y = used.max.y.min(area.max.y);
@@ -3399,16 +3556,12 @@ impl Event {
 
 fn validate_controls(
     tree: &ResolvedScene,
+    nodes: &BTreeMap<String, Node>,
     families: Option<&BTreeSet<String>>,
 ) -> Result<(), String> {
-    let mut resolved = tree.clone();
-    crate::lengths::defaults()
-        .scene(&mut resolved)
-        .map_err(|e| e.message)?;
-    let tree = &resolved;
     let templates = crate::templates::template_ids(tree);
     if let Some(families) = families {
-        for node in tree.nodes.values() {
+        for node in nodes.values() {
             let weight = num(node, "weight").unwrap_or(
                 if node.ports.get("bold") == Some(&Value::Bool(true)) {
                     700.
@@ -3429,7 +3582,7 @@ fn validate_controls(
         }
     }
     let mut slots = std::collections::BTreeSet::new();
-    for node in tree.nodes.values() {
+    for node in nodes.values() {
         if let Some(slot) = node.ports.get("window_slot") {
             let name = slot
                 .as_str()
@@ -3440,7 +3593,7 @@ fn validate_controls(
             }
         }
     }
-    for (id, node) in &tree.nodes {
+    for (id, node) in nodes {
         if node
             .ports
             .get("slot_only")
@@ -3449,8 +3602,7 @@ fn validate_controls(
             return Err("slot-only node requires a declared scene slot".into());
         }
         if node.ports.contains_key("window_slot")
-            && !tree
-                .nodes
+            && !nodes
                 .values()
                 .any(|parent| parent.family == "dock" && children(parent).any(|child| child == id))
         {
@@ -3505,7 +3657,7 @@ fn validate_controls(
                 for child in children(node) {
                     let group = &node.ports["groups"][child];
                     if group["preferred"] == "content" || group["minimum"] == "content" {
-                        let child = &tree.nodes[child];
+                        let child = &nodes[child];
                         if child.family != "text"
                             && !(child.family == "control"
                                 && child.ports.get("definition").is_some_and(|definition| {
@@ -3580,7 +3732,9 @@ fn validate_controls(
                             if key == "size" && v == "content" && matches!(edge, "top" | "bottom") {
                                 continue;
                             }
-                            if key == "size" && crate::lengths::defaults().token(v).is_some() {
+                            if matches!(key, "size" | "min_size")
+                                && crate::lengths::defaults().token(v).is_some()
+                            {
                                 continue;
                             }
                             if v.as_f64().is_none_or(|n| {
@@ -3689,6 +3843,14 @@ fn validate_controls(
                 }
             }
             "section" => {
+                if let Some(leading) = node.ports.get("leading").and_then(Value::as_str)
+                    && (!children(node).any(|child| child == leading)
+                        || nodes
+                            .get(leading)
+                            .is_none_or(|child| child.family != "control"))
+                {
+                    return Err("section leading must name a control child".into());
+                }
                 let titles = node
                     .ports
                     .get("titles")
@@ -3845,7 +4007,7 @@ mod scene_button_tests {
         output.textures_delta.clear();
         assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
             Shape::Rect(rect) if rect.fill == expected_fill
-                && rect.rect.width() == design::family::button::PANEL_PADDING_X
+                && rect.rect.width() == theme.style().panel_button_padding_x as f32
                 && rect.corner_radius == egui::CornerRadius::same(cell.radius.round() as u8)
         )));
         assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
@@ -3980,25 +4142,31 @@ fn route_event(
 /// Whether a section header has room for its actions with their labels. If not,
 /// they are drawn as icons with the label as the tooltip, clear of the panel menu.
 fn section_labels_fit(ui: &egui::Ui, items: &[Value]) -> bool {
-    let widths = items.iter().map(|item| {
+    let mut total = 0.0;
+    let mut count = 0;
+    for item in items {
         if item["separator"] == true {
-            return toolkit::bars::divider_slot_of(ui.ctx());
+            total += toolkit::panel::group_gap(ui);
+            continue;
         }
         // Without a known icon an action is not drawn.
         let known = item["icon"]
             .as_str()
             .is_some_and(|name| crate::icons::Icon::from_name(name).is_some());
         if !known {
-            0.0
-        } else if item["children"].is_array() {
-            ui.spacing().interact_size.y * 0.8
-        } else {
-            toolkit::button::Link::width(ui, item["label"].as_str().unwrap_or(""))
+            continue;
         }
-    });
-    let widths: Vec<f32> = widths.filter(|width| *width > 0.0).collect();
-    let gaps = widths.len().saturating_sub(1) as f32 * ui.spacing().item_spacing.x;
-    widths.iter().sum::<f32>() + gaps <= ui.available_width()
+        if count > 0 {
+            total += toolkit::panel::item_gap(ui);
+        }
+        count += 1;
+        total += if item["children"].is_array() {
+            toolkit::button::IconButton::toolbar_side(ui)
+        } else {
+            toolkit::button::Link::pane_width(ui, item["label"].as_str().unwrap_or(""))
+        };
+    }
+    total <= ui.available_width()
 }
 
 fn num(node: &Node, port: &str) -> Option<f32> {
@@ -5027,7 +5195,14 @@ fn prepare_measurements(
             && let Some(definition) = node.ports.get("definition")
         {
             let key = definition["id"].as_str().unwrap_or(id);
-            let value = model["values"].get(key).cloned().unwrap_or(Value::Null);
+            let value = model["values"].get(key).map_or(Value::Null, |value| {
+                if definition["kind"] == "tree-table" && definition["properties"]["style"] == "gold"
+                {
+                    gold_table_measure_value(value)
+                } else {
+                    value.clone()
+                }
+            });
             node.ports.insert("__measure_value".into(), value);
         }
         let name = format!("{scene}/{id}");
@@ -5116,6 +5291,38 @@ fn prepare_measurements(
             }
         }
     }
+}
+
+fn gold_table_measure_value(value: &Value) -> Value {
+    let Some(table) = value.as_object() else {
+        return value.clone();
+    };
+    // Gold lays out the table in its allocated viewport. Row text can move
+    // its internal columns but cannot change the outer measurement.
+    let mut measure: serde_json::Map<_, _> = table
+        .iter()
+        .filter(|(key, _)| *key != "rows")
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    if let Some(rows) = table.get("rows").and_then(Value::as_array) {
+        let compact = rows
+            .iter()
+            .filter(|row| row.get("divider").is_some() || row.get("action").is_some())
+            .count();
+        measure.insert("rows".into(), json!([rows.len(), compact]));
+    }
+    Value::Object(measure)
+}
+
+#[test]
+fn gold_table_cell_edits_keep_the_outer_measurement() {
+    let mut table =
+        json!({"rows":[{"key":"a","cells":["Yesterday"]}],"state":{"density":"compact"}});
+    let measured = gold_table_measure_value(&table);
+    table["rows"][0]["cells"][0] = json!("Tomorrow 18:57");
+    assert_eq!(gold_table_measure_value(&table), measured);
+    table["rows"][0] = json!({"key":"a","divider":"Now"});
+    assert_ne!(gold_table_measure_value(&table), measured);
 }
 #[cfg(test)]
 thread_local! {static MEASUREMENT_WORK:std::cell::Cell<usize>=const{std::cell::Cell::new(0)};}

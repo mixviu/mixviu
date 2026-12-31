@@ -1474,21 +1474,21 @@ impl LayerProgram for Program {
             )
         };
         if !same_scene {
-            let mut view = SceneUi::new(content.clone());
+            let mut view = SceneUi::with_session(content.clone(), look.clone());
             view.setup(ui.ctx());
-            self.views
-                .insert(output.clone(), (name.clone(), view, 0, bus_down));
+            self.views.insert(
+                output.clone(),
+                (name.clone(), view, look_revision, bus_down),
+            );
         }
         let entry = self.views.get_mut(&output).expect("panel view");
-        if same_scene && refresh {
-            entry.1.update(SceneMessage::Replace(content.clone()));
-            entry.3 = bus_down;
-        }
-        if entry.2 != look_revision {
-            if let Some(look) = look {
-                entry.1.update(SceneMessage::Appearance(look));
-            }
+        if same_scene && (refresh || entry.2 != look_revision) {
+            entry.1.refresh(
+                refresh.then(|| content.clone()),
+                (entry.2 != look_revision).then_some(look).flatten(),
+            );
             entry.2 = look_revision;
+            entry.3 = bus_down;
         }
         let mut messages = Vec::new();
         let (content_rect, border_rect) = crate::panels::inner_edge(&self.edge, ui.max_rect());
@@ -1776,19 +1776,20 @@ impl LayerProgram for TooltipProgram {
         };
         // The shadow must fit as well: the compositor narrows a surface that
         // passes the output's far edge, and the card would lose that much text.
+        let style = toolkit::chrome::Chrome::of(&card.metrics).style;
+        let margin = style.tooltip_shadow_margin as f32;
         let bounds = egui::Rect::from_min_size(
             egui::Pos2::ZERO,
-            egui::vec2(size.0, size.1) - egui::Vec2::splat(crate::tooltip::MARGIN),
+            egui::vec2(size.0, size.1) - egui::Vec2::splat(margin),
         );
         let layout = tip.layout(&card.metrics, size.0, card.view.scale());
-        let rect = toolkit::tooltip::place(bounds, anchor, layout.size, None);
+        let rect = toolkit::tooltip::place(&card.metrics, bounds, anchor, layout.size, None);
         if card.view.viewport_width != size.0 || card.view.tip != tip {
             card.view.viewport_width = size.0;
             card.view.update(crate::tooltip::Message::Replace(tip));
             ctx.request_repaint();
         }
         let (x, y, w, h) = (rect.left(), rect.top(), rect.width(), rect.height());
-        let margin = crate::tooltip::MARGIN;
         LayerPresentation {
             visible: true,
             input_passthrough: true,

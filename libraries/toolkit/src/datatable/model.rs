@@ -258,6 +258,10 @@ pub enum TableEvent {
     /// Select every row of the whole set, every page (the footer's "Select
     /// all N" link): the app finds the keys, the page shows them selected.
     SelectEverything,
+    /// An inline action row was clicked or activated with Enter.
+    Action { id: String },
+    /// The last loaded rows are approaching the viewport.
+    NearEnd,
 }
 
 /// The page size a fresh state uses.
@@ -600,7 +604,7 @@ impl TableState {
                     self.anchor = keys.first().cloned();
                 }
             }
-            TableEvent::SelectEverything => {}
+            TableEvent::SelectEverything | TableEvent::Action { .. } | TableEvent::NearEnd => {}
             TableEvent::Selected { index, key, pick } => {
                 self.focus = Some(*index);
                 self.anchor = Some(key.clone());
