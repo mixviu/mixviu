@@ -43,7 +43,7 @@ fn render(dir: &Path, path: &str, slots: u64, interrupted: bool) -> Output {
     }
     let timeline = json!({"version":1,"duration_s":slots as f64/30.0,
         "video":{"width":32,"height":32,"fps":30,"segments":[segment]},
-        "encode":{"threads":1,"speed":10}});
+        "encode":{"threads":1,"speed":10,"qp":100,"keyint_s":1,"chunks":1,"tile_cols":1,"tile_rows":1}});
     let file = dir.join("timeline.json");
     fs::write(&file, timeline.to_string()).unwrap();
     let out = dir.join("movie.webm");
