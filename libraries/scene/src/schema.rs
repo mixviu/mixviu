@@ -996,11 +996,13 @@ fn validate_rows(value: &JsonValue, line: usize, o: &mut Vec<Diagnostic>) {
                     "row ids must be non-empty and unique within a list",
                 ));
             }
-            if r.get("id").and_then(JsonValue::as_str).is_none()
-                || r.get("cells")
-                    .and_then(JsonValue::as_array)
-                    .is_none_or(|cs| cs.iter().any(|c| !c.is_string()))
-            {
+            let bad_cells = match r.get("cells") {
+                None => false,
+                Some(value) => value
+                    .as_array()
+                    .is_none_or(|cs| cs.iter().any(|c| !c.is_string())),
+            };
+            if r.get("id").and_then(JsonValue::as_str).is_none() || bad_cells {
                 o.push(Diagnostic::error(
                     "row-type",
                     line,

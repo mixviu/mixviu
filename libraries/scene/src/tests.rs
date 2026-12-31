@@ -776,6 +776,25 @@ fn ragged_rows_reject_missing_cell() {
 }
 
 #[test]
+fn rows_without_cells_count_as_empty_and_row_fit_omits_default_row_height() {
+    let d = doc(
+        "root: {widget: \"list\", row_fit: true, rows: [{id: \"a\", label: \"Hi\"}], row: \"t\"}\nt: {widget: \"row\", children: [\"x\"]}\nx: {widget: \"text\", text: \"= $item.label\"}",
+    );
+    let tree = resolve(&d).unwrap();
+    assert!(!tree.nodes["root"].ports.contains_key("row_height"));
+    // Missing cells counts as 0 cells for {cells[0]} checks.
+    let uses_cell = doc(
+        "root: {widget: \"list\", rows: [{id: \"a\"}], row: \"t\"}\nt: {widget: \"row\", children: [\"x\"]}\nx: {widget: \"text\", text: \"{cells[0]}\"}",
+    );
+    assert!(lint(&uses_cell).iter().any(|x| x.code == "cell-substitution"));
+    // Non-array cells is still refused.
+    let bad_cells = doc(
+        "root: {widget: \"list\", rows: [{id: \"a\", cells: 7}], row: \"t\"}\nt: {widget: \"row\", children: []}",
+    );
+    assert!(lint(&bad_cells).iter().any(|x| x.code == "row-type"));
+}
+
+#[test]
 fn binding_compile_rejects_bad_syntax_and_policy() {
     let d = doc("root: {widget: \"text\", text: \"= send \\\"x\\\" y\"}");
     let diagnostics = lint(&d);

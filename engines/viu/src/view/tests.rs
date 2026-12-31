@@ -4578,3 +4578,37 @@ row_field: {widget: "field", value: ""}
         rect_of(&rt, "row_field")
     );
 }
+
+#[test]
+fn row_fit_without_row_height_and_rows_without_cells() {
+    let source = r#"---
+scene: 1
+name: fit-no-cells
+citizen: test
+---
+```mix
+root: {widget: "column", children: ["list"]}
+list: {
+  widget: "list",
+  scroll: false,
+  row_fit: true,
+  gap: 4,
+  row: "item",
+  rows: [{id: "first", label: "One"}, {id: "second", label: "Two"}]
+}
+item: {widget: "row", height: 12, children: ["txt"]}
+txt: {widget: "text", text: "= $item.label", size: 10, line_height: 12}
+```
+"#;
+    let rt = runtime(source, (240, 200));
+    let first = row_of(&rt, "list", "first");
+    let second = row_of(&rt, "list", "second");
+    assert!(
+        (first.height() - 12.0).abs() < 0.5,
+        "row_fit without row_height should fit 12 px row instead of 24 px default: {first:?}"
+    );
+    assert!(
+        (second.top() - (first.bottom() + 4.0)).abs() < 0.5,
+        "second row should follow immediately after 12 px first row + 4 px gap: first={first:?} second={second:?}"
+    );
+}

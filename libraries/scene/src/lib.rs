@@ -1043,9 +1043,20 @@ pub fn resolve(doc: &SceneDocument) -> Result<ResolvedScene, Vec<Diagnostic>> {
                 "unknown widget family",
             )]);
         };
+        let list_row_fit = r.widget == "list"
+            && !r.ports.contains_key("row_height")
+            && (r.ports.get("row_fit") == Some(&JsonValue::Bool(true))
+                || prepared
+                    .values
+                    .get(&format!("{id}.row_fit"))
+                    .and_then(Option::as_ref)
+                    == Some(&JsonValue::Bool(true)));
         let mut ports: IndexMap<String, JsonValue> = ps
             .iter()
-            .filter(|p| !(r.widget == "text" && p.name == "size" && r.ports.contains_key("fit")))
+            .filter(|p| {
+                !(r.widget == "text" && p.name == "size" && r.ports.contains_key("fit"))
+                    && !(list_row_fit && p.name == "row_height")
+            })
             .filter_map(|p| {
                 r.ports
                     .get(p.name)
@@ -1242,7 +1253,11 @@ fn minimum_cells(n: &RawNode) -> usize {
         .and_then(JsonValue::as_array)
         .map(|rs| {
             rs.iter()
-                .filter_map(|r| r.get("cells").and_then(JsonValue::as_array).map(Vec::len))
+                .map(|r| {
+                    r.get("cells")
+                        .and_then(JsonValue::as_array)
+                        .map_or(0, Vec::len)
+                })
                 .min()
                 .unwrap_or(usize::MAX)
         })
