@@ -1,12 +1,15 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- host: viu
--- lint: ignore MIX-W2401
 -- lint: ignore MIX-W2313
 fn viu_app_dirs($app)={config:"/nonexistent"}
+-- lint: ignore MIX-W2313
 fn viu_read_optional($path,$limit)={found:true,text:read_file($path)}
+-- lint: ignore MIX-W2313
 fn viu_private_directory($path)
 end
+-- lint: ignore MIX-W2313
 fn viu_atomic_replace($path,$text,$limit)=write_file($path,$text)
+-- lint: ignore MIX-W2401
 include "surface.mix"
 include "persistence.mix"
 include "action-owner.mix"
