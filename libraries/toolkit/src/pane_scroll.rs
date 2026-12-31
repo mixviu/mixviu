@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Vertical scrollbars that use their pane's edge, through intervening padding.
+
+use egui::{Rect, ScrollArea, Ui, UiBuilder, UiKind, UiStackInfo, scroll_area::ScrollAreaOutput};
+
+const EDGE: &str = "toolkit.pane-scroll.right";
+
+pub fn boundary(right: f32) -> UiStackInfo {
+    UiStackInfo::default().with_tag_value(EDGE, right)
+}
+
+fn edge(ui: &Ui) -> Option<f32> {
+    ui.stack()
+        .iter()
+        .take_while(|entry| {
+            !matches!(entry.kind(), Some(UiKind::ScrollArea | UiKind::Popup | UiKind::Menu))
+        })
+        .find_map(|entry| entry.tags().get_any(EDGE)?.downcast_ref::<f32>().copied())
+}
+
+fn at_edge<R>(ui: &mut Ui, right: f32, draw: impl FnOnce(&mut Ui) -> R) -> R {
+    let original = ui.available_rect_before_wrap();
+    let mut viewport = original;
+    viewport.max.x = right;
+    // The native scrollbar can use the pane's padding. Keep any vertical clip
+    // (for example a docked footer) and report only the original layout width.
+    let mut extended = ui.new_child(UiBuilder::new().scope_id(ui.scope_id()).max_rect(viewport));
+    let mut clip = ui.clip_rect();
+    clip.max.x = right;
+    extended.set_clip_rect(clip);
+    let style = &mut extended.spacing_mut().scroll;
+    style.floating = true;
+    style.bar_outer_margin = 0.0;
+    let result = draw(&mut extended);
+    let mut used = extended.min_rect();
+    used.max.x = used.max.x.min(original.right());
+    ui.advance_cursor_after_rect(used);
+    result
+}
+
+pub fn show<R>(
+    ui: &mut Ui,
+    scroll: ScrollArea,
+    draw: impl FnOnce(&mut Ui) -> R,
+) -> ScrollAreaOutput<R> {
+    show_viewport(ui, scroll, 0.0, |ui, _| draw(ui))
+}
+
+/// Keep any gutter already reserved by the caller, and ensure the widest
+/// scrollbar fits even when the pane itself has very little padding.
+pub fn show_viewport<R>(
+    ui: &mut Ui,
+    scroll: ScrollArea,
+    gutter: f32,
+    draw: impl FnOnce(&mut Ui, Rect) -> R,
+) -> ScrollAreaOutput<R> {
+    let original = ui.available_rect_before_wrap();
+    let Some(right) = edge(ui) else {
+        return scroll.show_viewport(ui, |ui, viewport| {
+            if gutter > 0.0 {
+                ui.set_width((ui.available_width() - gutter).max(0.0));
+            }
+            draw(ui, viewport)
+        });
+    };
+    let content_right = (original.right() - gutter)
+        .min(right - ui.spacing().scroll.bar_width)
+        .max(original.left());
+    at_edge(ui, right, |ui| {
+        ui.spacing_mut().scroll.floating_allocated_width = 0.0;
+        scroll.show_viewport(ui, |ui, viewport| {
+            ui.set_width(content_right - original.left());
+            let mut clip = ui.clip_rect();
+            clip.max.x = clip.max.x.min(content_right);
+            ui.set_clip_rect(clip);
+            draw(ui, viewport)
+        })
+    })
+}
+
+/// TableBuilder deducts its scrollbar allocation from the column budget
+/// whether there is overflow or not. Include the pane padding in that budget.
+pub(crate) fn table<R>(ui: &mut Ui, draw: impl FnOnce(&mut Ui) -> R) -> R {
+    let Some(right) = edge(ui) else {
+        return draw(ui);
+    };
+    let extra = right - ui.available_rect_before_wrap().right();
+    let reserve = (ui.spacing().scroll.allocated_width() + extra).max(ui.spacing().scroll.bar_width);
+    at_edge(ui, right, |ui| {
+        ui.spacing_mut().scroll.floating_allocated_width = reserve;
+        draw(ui)
+    })
+}

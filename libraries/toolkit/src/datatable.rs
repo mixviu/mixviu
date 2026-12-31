@@ -635,7 +635,9 @@ impl<'a> DataTable<'a> {
                 action_focus,
                 viewport_id,
             };
-            let (offset, view_height) = self.table(ui, rows, &layout, &mut context, &mut events);
+            let (offset, view_height) = crate::pane_scroll::table(ui, |ui| {
+                self.table(ui, rows, &layout, &mut context, &mut events)
+            });
             if inline {
                 let item = |index: usize| forms.get(index) == Some(&RowForm::Item);
                 for event in &mut events {

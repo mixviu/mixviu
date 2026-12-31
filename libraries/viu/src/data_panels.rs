@@ -483,22 +483,20 @@ pub fn draw(
         scroll
     };
     let viewport_top = ui.available_rect_before_wrap().top();
-    let output = scroll
+    let scroll = scroll
         .id_salt(salt)
         .auto_shrink([false, false])
         .max_height(height)
         .stick_to_bottom(stick)
-        .animated(!jump_now && !anchor)
-        .show_viewport(ui, |ui, viewport| {
-            // The bar floats over the content: keep it off the ends of the rows.
-            let room = widget.properties["scroll_room"] == true;
-            let bar = &ui.spacing().scroll;
-            let gutter = if room {
-                bar.bar_width + bar.bar_inner_margin + bar.bar_outer_margin
-            } else {
-                0.0
-            };
-            ui.set_width((ui.available_width() - gutter).max(0.0));
+        .animated(!jump_now && !anchor);
+    let room = widget.properties["scroll_room"] == true;
+    let bar = &ui.spacing().scroll;
+    let gutter = if room {
+        bar.bar_width + bar.bar_inner_margin + bar.bar_outer_margin
+    } else {
+        0.0
+    };
+    let output = toolkit::pane_scroll::show_viewport(ui, scroll, gutter, |ui, viewport| {
             let origin = viewport_top - viewport.min.y;
             let mut positions = Vec::new();
             for row in rows {

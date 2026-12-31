@@ -346,7 +346,7 @@ pub(crate) fn text_height(ui: &Ui, size: f32) -> f32 {
 
 /// Paint one line of text, shortened to fit. True when it was shortened.
 pub(crate) fn elided_text(
-    ui: &Ui,
+    ui: &mut Ui,
     rect: Rect,
     align: egui::Align2,
     text: &str,
@@ -683,6 +683,110 @@ fn focus_first_control(row: &Response, key: egui::Id) {
         row.ctx.request_repaint();
     }
 }
+const SIDEBAR_GAP: f32 = 8.0;
+const SIDEBAR_LOOK: &str = "viu.sidebar-look";
+
+fn sidebar_card(
+    ui: &Ui,
+    id: &str,
+    area: Rect,
+    width: f32,
+    look: Look,
+    focused: bool,
+) -> (Ui, Look) {
+    let card = Rect::from_min_max(
+        pos2(area.left() + SIDEBAR_GAP, area.top()),
+        pos2(area.left() + SIDEBAR_GAP + width, area.bottom() - SIDEBAR_GAP),
+    );
+    let (fill, look) = look.layer(look.sidebar);
+    ui.painter().rect_filled(card, Look::radius(look.r_s), fill);
+    if focused {
+        let chrome = toolkit::chrome::Chrome::of(ui.ctx());
+        ui.painter().rect_stroke(
+            card,
+            Look::radius(look.r_s),
+            Stroke::new(chrome.style.focus_ring as f32, chrome.palette.accent),
+            StrokeKind::Inside,
+        );
+    }
+    let padding = look.xxs.max(4.0);
+    let mut side = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt((id, "sidebar"))
+            .max_rect(card.shrink(padding))
+            .layout(Layout::top_down(Align::Min))
+            .ui_stack_info(
+                toolkit::pane_scroll::boundary(card.right()).with_tag_value(SIDEBAR_LOOK, look),
+            ),
+    );
+    side.spacing_mut().item_spacing.y = padding;
+    (side, look)
+}
+
+pub(crate) fn sidebar_look(ui: &Ui) -> Option<Look> {
+    ui.stack()
+        .iter()
+        .find_map(|entry| entry.tags().get_any(SIDEBAR_LOOK)?.downcast_ref::<Look>().copied())
+}
+
+pub(crate) fn sidebar_section(
+    ui: &mut Ui,
+    id: &str,
+    focused: bool,
+    titles: &[&str],
+    draw: impl FnOnce(&mut Ui),
+) {
+    let theme = crate::appearance::session_theme(ui.ctx());
+    let root = crate::appearance::root_surface(ui.ctx(), ui.visuals());
+    let look = Look::of(&theme, &crate::appearance::sidebar_geometry(ui.ctx())).over_root(root);
+    let area = ui.available_rect_before_wrap();
+    let (mut side, look) =
+        sidebar_card(ui, id, area, (area.width() - 2.0 * SIDEBAR_GAP).max(0.0), look, focused);
+    for title in titles {
+        let ink = look.ink.map_or(side.visuals().text_color(), |_| look.text);
+        side.label(egui::RichText::new(*title).strong().color(ink));
+    }
+    draw(&mut side);
+    ui.advance_cursor_after_rect(area);
+}
+
+pub(crate) fn sidebar_row_inks(
+    ui: &Ui,
+    rect: Rect,
+    look: Look,
+    selected: bool,
+    hovered: bool,
+) -> (Color32, Color32, Color32) {
+    use toolkit::collection;
+    let hover = ui.visuals().widgets.hovered.weak_bg_fill;
+    let (fill, row) = if !selected && hovered {
+        look.layer(hover)
+    } else {
+        (hover, look)
+    };
+    collection::row_surface(ui, rect, selected, hovered && fill == hover);
+    let row_ink = |secondary| {
+        let shared = collection::row_ink(ui, selected, secondary);
+        match row.ink {
+            Some(ink) if !selected && secondary => {
+                if ink.icon.is_some() || !ink.readable(shared, "icon") {
+                    row.icon
+                } else {
+                    shared
+                }
+            }
+            Some(_) if !selected => row.text,
+            _ => shared,
+        }
+    };
+    let icon = if look.ink.is_some_and(|ink| ink.icon.is_some()) {
+        row_ink(true)
+    } else {
+        collection::sidebar_icon(ui, look.sidebar, selected)
+    };
+    (row_ink(false), row_ink(true), icon)
+}
+
 pub(crate) fn draw(
     ui: &mut Ui,
     id: &str,
@@ -716,20 +820,8 @@ pub(crate) fn draw(
     let condensed = area.width() < 648.0;
     let mut content = area;
     if !condensed || value["sidebar_open"] == true {
-        let card = Rect::from_min_max(
-            pos2(area.left() + 8.0, area.top()),
-            pos2(area.left() + 288.0, area.bottom() - 8.0),
-        );
-        let (fill, look) = look.layer(look.sidebar);
-        ui.painter().rect_filled(card, Look::radius(look.r_s), fill);
-        let inner = card.shrink(look.xxs.max(4.0));
-        let mut side = ui.new_child(
-            egui::UiBuilder::new()
-                .id_salt((id, "sidebar"))
-                .max_rect(inner)
-                .layout(Layout::top_down(Align::Min)),
-        );
-        side.spacing_mut().item_spacing.y = look.xxs.max(4.0);
+        let (mut side, look) = sidebar_card(ui, id, area, 280.0, look, false);
+        let inner = side.max_rect();
         let accepted_query = text(value, "query");
         let query_key = egui::Id::unique((
             ui.ctx().viewport_id(),
@@ -791,40 +883,14 @@ pub(crate) fn draw(
                         Sense::click(),
                     );
                     let selected = p["id"] == value["root"];
-                    let hover = ui.visuals().widgets.hovered.weak_bg_fill;
-                    let (fill, row) = if !selected && r.hovered() {
-                        look.layer(hover)
-                    } else {
-                        (hover, look)
-                    };
-                    collection::row_surface(ui, rect, selected, r.hovered() && fill == hover);
-                    let row_ink = |secondary| {
-                        let shared = collection::row_ink(ui, selected, secondary);
-                        match row.ink {
-                            Some(ink) if !selected && secondary => {
-                                if ink.icon.is_some() || !ink.readable(shared, "icon") {
-                                    row.icon
-                                } else {
-                                    shared
-                                }
-                            }
-                            Some(_) if !selected => row.text,
-                            _ => shared,
-                        }
-                    };
+                    let (ink, _, icon_ink) = sidebar_row_inks(ui, rect, look, selected, r.hovered());
                     let mut content = collection::sidebar_content(rect, metrics);
                     if let Some(glyph) = crate::icons::Icon::from_name(text(p, "icon")) {
                         let slot = Rect::from_center_size(
                             content.left_center() + vec2(metrics.icon / 2.0, 0.0),
                             egui::Vec2::splat(metrics.icon),
                         );
-                        // A chosen icon colour wins over the accent.
-                        let ink = if look.ink.is_some_and(|ink| ink.icon.is_some()) {
-                            row_ink(true)
-                        } else {
-                            collection::sidebar_icon(ui, look.sidebar, selected)
-                        };
-                        crate::icons::image_of(ui.ctx(), glyph, metrics.icon, ink)
+                        crate::icons::image_of(ui.ctx(), glyph, metrics.icon, icon_ink)
                             .paint_at(ui, slot);
                         content.min.x = (slot.right() + metrics.gap).min(content.right());
                     }
@@ -833,7 +899,7 @@ pub(crate) fn draw(
                         content,
                         text(p, "title"),
                         collection::row_font(ui, metrics.body, selected),
-                        row_ink(false),
+                        ink,
                         false,
                     );
                     if r.has_focus() {
@@ -4741,6 +4807,56 @@ mod search_input_tests {
                     "{scheme:?} {mode:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn prefs_and_email_draw_the_same_sidebar_card_and_row() {
+        for mode in design::Mode::ALL {
+            let theme = toolkit::Theme::for_context(design::DesignContext {
+                mode,
+                ..Default::default()
+            });
+            let render = |prefs: bool| {
+                let ctx = egui::Context::default();
+                crate::appearance::install_theme(&ctx, &theme).unwrap();
+                let mut geometry = BTreeMap::new();
+                let mut events = Vec::new();
+                let output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1000., 600.))),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        if prefs {
+                            draw(ui, "prefs", &json!({"root":"one","pages":[
+                                {"id":"one","title":"One","icon":"folder","parent":null}
+                            ]}), &mut geometry, &mut events);
+                        } else {
+                            ui.set_width(296.0);
+                            sidebar_section(ui, "places", false, &["Accounts"], |ui| {
+                                let widget = crate::widgets::Widget::new("folders", "tree-table", "Accounts", Value::Null)
+                                    .with_properties(json!({"style":"outline","row_layout":"sides"}));
+                                let value = json!({"rows":[{"key":"one","cells":["One"],"icon":"folder","selected":true}]});
+                                crate::tree_table::draw(ui, &widget, &value, &mut geometry, &mut events);
+                            });
+                        }
+                    },
+                );
+                let card = output.shapes.iter().find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Rect(r) if r.rect.width() == 280.0 && r.rect.height() > 500.0 => Some(*r),
+                    _ => None,
+                }).expect("a sidebar card");
+                let row = geometry[if prefs { "prefs.page.one" } else { "folders.key.one" }];
+                let selected = output.shapes.iter().find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Rect(r) if row.contains_rect(r.rect) && r.rect.height() == row.height() => Some(*r),
+                    _ => None,
+                }).expect("a selected sidebar row");
+                output.drop_without_applying_deltas();
+                (card.fill, card.corner_radius, row.x_range(), row.height(),
+                    selected.fill, selected.corner_radius)
+            };
+            assert_eq!(render(false), render(true), "{mode:?}");
         }
     }
 

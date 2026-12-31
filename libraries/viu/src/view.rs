@@ -1301,7 +1301,7 @@ impl SceneView {
                                             && let Some(id)=ui.ctx().data(|d|d.get_temp::<egui::Id>(marker))
                                                 && let Some(state)=egui::scroll_area::State::load(ui.ctx(),id){scroll=scroll.vertical_scroll_offset((state.clamped_offset().y+step).max(0.0));}
                                     }
-                                let shown=scroll.show(ui,|ui|draw(ui));
+                                let shown=toolkit::pane_scroll::show(ui,scroll,draw);
                                 ui.ctx().data_mut(|d|d.insert_temp(marker,shown.id));
                             }else{draw(ui);}
                         });
@@ -1344,7 +1344,12 @@ impl SceneView {
                                     events.push(Event{command:command.into(),body:json!({"id":key,"selected":shown.state.selected,"collapsed":shown.state.collapsed})});
                                 }
                         };
-                        if text(node,"frame")=="dock" {
+                        if text(node,"frame")=="sidebar" {
+                            let focused=node.ports.get("focused")==Some(&Value::Bool(true));
+                            crate::settings_browser::sidebar_section(ui,&key,focused,&titles,|ui|{
+                                for child in children(node){self.node(ui,child,nodes,route,depth+1,events);}
+                            });
+                        }else if text(node,"frame")=="dock" {
                             let focused=node.ports.get("focused")==Some(&Value::Bool(true));
                             let ring=focused_pane_ring(ui.ctx(),focused);
                             let frame=toolkit::bars::dock_frame(ui.ctx());
@@ -1956,7 +1961,8 @@ impl SceneView {
  ui.allocate_ui_with_layout(Vec2::new(ui.available_width(),height),egui::Layout::left_to_right(egui::Align::Center),|ui|draw(ui));
  } else { ui.horizontal(|ui| draw(ui)); }
                                 } else if node.ports.get("scroll")==Some(&Value::Bool(true)) {
-                                    let shown=egui::ScrollArea::vertical().id_salt(&key).min_scrolled_height(0.0).max_height(flex_height.unwrap_or_else(||ui.available_height())).show(ui,|ui| { ui.vertical(|ui| draw(ui)); });
+                                    let scroll=egui::ScrollArea::vertical().id_salt(&key).min_scrolled_height(0.0).max_height(flex_height.unwrap_or_else(||ui.available_height()));
+                                    let shown=toolkit::pane_scroll::show(ui,scroll,|ui| { ui.vertical(|ui| draw(ui)); });
                                     #[cfg(test)]
                                     self.scroll_layouts.push((key.clone(),shown.inner_rect,shown.content_size,shown.state.clamped_offset().y));
                                     let _=shown;
@@ -2526,6 +2532,14 @@ impl SceneView {
         }
         let pane_ctx = ui.ctx().clone();
         let frame = |which: &str| {
+            let child = children[match which {
+                "left" => 0,
+                "right" => 2,
+                _ => 1,
+            }];
+            if nodes.get(child).is_some_and(|node| text(node, "frame") == "sidebar") {
+                return egui::Frame::NONE;
+            }
             let ring = focused_pane_ring(&pane_ctx, text(node, "focus") == which);
             toolkit::bars::dock_frame(&pane_ctx).stroke(egui::Stroke::new(1.0, ring))
         };
@@ -2751,7 +2765,14 @@ impl SceneView {
         events: &mut Vec<Event>,
     ) {
         let area = ui.available_rect_before_wrap();
-        let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(area));
+        let frame = ui.stack().frame();
+        let right = (area.right() + f32::from(frame.inner_margin.right) + frame.stroke.width)
+            .min(ui.clip_rect().right());
+        let mut inner = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(area)
+                .ui_stack_info(toolkit::pane_scroll::boundary(right)),
+        );
         self.node(&mut inner, child, nodes, route, depth + 1, events);
         let mut used = inner.min_rect();
         used.max.y = used.max.y.min(area.max.y);

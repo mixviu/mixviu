@@ -145,7 +145,7 @@ fn build(f: &str) -> Option<Vec<Port>> {
     static SECTION: [Port; 7] = [
         p("children", "list", true, None),
         p("titles", "list", true, None),
-        pe("frame", "\"plain\"", &["plain", "dock"]),
+        pe("frame", "\"plain\"", &["plain", "dock", "sidebar"]),
         p("on_change", "string", false, None),
         p("actions", "list", false, None),
         p("on_action", "string", false, None),

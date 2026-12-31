@@ -138,7 +138,7 @@ pub fn draw(ui: &mut Ui, id: &str, v: &Value, events: &mut Vec<Intent>) -> egui:
                         ui.add(IconButton::new(Icon::ChevronDown).tooltip(text(v, "actions")));
                     let any = items.iter().any(|p| p["enabled"] == true);
                     if ui
-                        .add_enabled(any, egui::Button::new(text(v, "save_all")))
+                        .add_enabled(any, IconButton::new(Icon::Download).tooltip(text(v, "save_all")))
                         .clicked()
                     {
                         emit(events, id, "save-all", Value::Null);
@@ -177,11 +177,11 @@ pub fn draw(ui: &mut Ui, id: &str, v: &Value, events: &mut Vec<Intent>) -> egui:
             // the tile list alone consumes the whole height budget.
             let trailing = ui.spacing().item_spacing.y * 2.0;
             let tiles_height = (limit - (ui.cursor().top() - start_y) - trailing).max(0.0);
-            egui::ScrollArea::vertical()
+            let scroll = egui::ScrollArea::vertical()
                 .id_salt("attachment-tiles")
                 .max_height(tiles_height)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
+                .auto_shrink([false, true]);
+            toolkit::pane_scroll::show(ui, scroll, |ui| {
                     ui.with_layout(
                         egui::Layout::left_to_right(egui::Align::Min).with_main_wrap(true),
                         |ui| {

@@ -74,7 +74,8 @@ fn contact_reader($m)
   $m.person_choose=$person!=nil and len($addresses)>1
   $home=if $wire_chat_owner then contacts_home() else nil end
   $action=if $card==nil then "Add to contacts" else "Edit" end
-  $m.person_edit=merge(contact_control("person-edit","button","",{text:$action,style:"secondary",enabled:$card!=nil or ($home!=nil and $contact_cache.supported($wire_sessions[$home]))}),{label:$action})
+  $icon=if $card!=nil then "pencil" else "contact" end
+  $m.person_edit=merge(contact_control("person-edit","button","",{icon:$icon,style:"icon",enabled:$card!=nil or ($home!=nil and $contact_cache.supported($wire_sessions[$home]))}),{label:$action})
   $m.hide_pim_reader=$mode=="contacts" and $card!=nil
   return $m
 end

@@ -47,6 +47,7 @@ pub mod button;
 pub mod canvas;
 pub mod chrome;
 pub mod collection;
+pub mod pane_scroll;
 pub mod combo;
 pub mod content;
 pub mod datatable;
