@@ -469,21 +469,44 @@ impl SessionState {
         );
     }
 
-    fn send_command(&self, command: Command) -> bool {
-        self.cmd_tx
-            .as_ref()
-            .is_some_and(|tx| tx.try_send(command).is_ok())
+    /// A helper that is there but takes no command has failed, and that is
+    /// said: a pause that got lost must not look like one that worked.
+    fn send_command(&mut self, id: &str, command: Command) -> bool {
+        let Some(tx) = &self.cmd_tx else {
+            return false;
+        };
+        if tx.try_send(command).is_ok() {
+            return true;
+        }
+        let position_ms = self.current_position_ms();
+        self.record_error_once(
+            id,
+            position_ms,
+            "Video helper no longer takes commands".into(),
+            "Play again to retry".into(),
+        );
+        false
+    }
+
+    /// Like `send_command`, for what a failed film can take without harm.
+    fn tell(&mut self, id: &str, command: Command) -> Result<(), String> {
+        if self.error_emitted || self.send_command(id, command) {
+            Ok(())
+        } else {
+            Err("video helper is no longer running; call play again to retry".into())
+        }
     }
 
     /// The one rule for running: the helper plays when that is wanted and the
     /// window shows. Its reports are late, so this runs after every change;
     /// asking twice does no harm.
-    fn settle(&self) {
+    fn settle(&mut self, id: &str) {
         if !self.ready || self.error_emitted {
             return;
         }
         // A helper that waits for its own decoder goes on by itself.
-        let stalled = self.last_pause_reason == Some(PauseReason::Stall);
+        let stalled =
+            self.phase == Phase::Paused && self.last_pause_reason == Some(PauseReason::Stall);
         match self.phase {
             Phase::Playing if !self.want_play || self.hidden => {
                 let reason = if self.want_play {
@@ -491,12 +514,12 @@ impl SessionState {
                 } else {
                     self.halted_by.unwrap_or(PauseReason::User)
                 };
-                self.send_command(Command::Pause { reason });
+                self.send_command(id, Command::Pause { reason });
             }
             Phase::Ready | Phase::Paused | Phase::Ended
                 if self.want_play && !self.hidden && !stalled =>
             {
-                self.send_command(Command::Play);
+                self.send_command(id, Command::Play);
             }
             _ => {}
         }
@@ -963,7 +986,8 @@ impl Session {
                                 let _ = cmd_tx.try_send(Command::Gain { level });
                             }
                             if self.take_over() {
-                                let _ = cmd_tx.try_send(Command::Play);
+                                let mut s = self.state.lock().unwrap();
+                                s.send_command(&self.control_id, Command::Play);
                             }
                         }
                         Event::Frame {
@@ -1075,7 +1099,7 @@ impl Session {
                             if next == Phase::Ended {
                                 s.want_play = false;
                             }
-                            s.settle();
+                            s.settle(&self.control_id);
                             if changed {
                                 match next {
                                     Phase::Playing => {
@@ -1168,6 +1192,7 @@ impl Session {
                             s.last_position_ms = position_ms;
                             let changed = s.phase != Phase::Ended;
                             s.phase = Phase::Ended;
+                            s.last_pause_reason = None;
                             s.want_play = false;
                             if changed {
                                 let mut payload = json!({"position_ms": position_ms});
@@ -1330,9 +1355,12 @@ fn pause_other_sessions(winner_id: u64) {
         state.want_play = false;
         state.halted_by = Some(PauseReason::Other);
         if matches!(state.phase, Phase::Playing | Phase::Seeking) {
-            state.send_command(Command::Pause {
-                reason: PauseReason::Other,
-            });
+            state.send_command(
+                &session.control_id,
+                Command::Pause {
+                    reason: PauseReason::Other,
+                },
+            );
         }
     }
 }
@@ -1458,7 +1486,8 @@ impl Videos {
 
         session.state.lock().unwrap().hidden = hidden;
         if hidden || session.take_over() {
-            session.state.lock().unwrap().settle();
+            let mut state = session.state.lock().unwrap();
+            state.settle(&session.control_id);
         }
     }
 
@@ -2060,7 +2089,11 @@ impl Videos {
         };
         if retry_info.is_none()
             && session.take_over()
-            && !session.state.lock().unwrap().send_command(Command::Play)
+            && !session
+                .state
+                .lock()
+                .unwrap()
+                .send_command(&session.control_id, Command::Play)
         {
             return Err("video helper is no longer running; call play again to retry".into());
         }
@@ -2077,9 +2110,8 @@ impl Videos {
         s.want_play = false;
         s.halted_by = Some(PauseReason::User);
         if s.ready {
-            let _ = s.send_command(Command::Pause {
-                reason: PauseReason::User,
-            });
+            let reason = PauseReason::User;
+            s.tell(id, Command::Pause { reason })?;
         }
         Ok(json!({"ok": true}))
     }
@@ -2097,15 +2129,16 @@ impl Videos {
             active.next_seek_id = active.next_seek_id.saturating_add(1);
             (session, seek_id)
         };
-        let s = session.state.lock().unwrap();
+        let mut s = session.state.lock().unwrap();
         if !s.ready {
             return Err("video is not ready to seek yet".into());
         }
-        if !s.send_command(Command::Seek {
+        let seek = Command::Seek {
             ms,
             mode,
             id: seek_id,
-        }) {
+        };
+        if !s.send_command(id, seek) {
             return Err("video helper is no longer running".into());
         }
         Ok(json!({"ok": true, "id": seek_id}))
@@ -2113,7 +2146,7 @@ impl Videos {
 
     fn cmd_step(&self, id: &str, frames: i32) -> Result<Value, String> {
         let session = self.session_for(id)?;
-        let s = session.state.lock().unwrap();
+        let mut s = session.state.lock().unwrap();
         if !s.ready {
             return Err("video is not ready to step yet".into());
         }
@@ -2128,7 +2161,7 @@ impl Videos {
                 "a seek is under way; step once viu_video(\"state\", id) says paused".into(),
             );
         }
-        if !s.send_command(Command::Step { frames }) {
+        if !s.send_command(id, Command::Step { frames }) {
             return Err("video helper is no longer running".into());
         }
         Ok(json!({"ok": true}))
@@ -2153,7 +2186,7 @@ impl Videos {
             let mut s = session.state.lock().unwrap();
             s.volume = level;
             if !s.muted && s.ready {
-                let _ = s.send_command(Command::Gain { level });
+                s.tell(id, Command::Gain { level })?;
             }
         }
         Ok(json!({"ok": true, "volume": level}))
@@ -2179,7 +2212,7 @@ impl Videos {
             s.muted = on;
             let level = if on { 0.0 } else { s.volume };
             if s.ready {
-                let _ = s.send_command(Command::Gain { level });
+                s.tell(id, Command::Gain { level })?;
             }
         }
         Ok(json!({"ok": true, "muted": on}))
@@ -2897,7 +2930,7 @@ mod line_tests {
     fn the_helper_is_told_only_what_it_does_not_do_already() {
         let told = |phase, want_play, hidden, last_pause_reason| {
             let (tx, rx) = mpsc::sync_channel(4);
-            let state = SessionState {
+            let mut state = SessionState {
                 phase,
                 want_play,
                 hidden,
@@ -2907,7 +2940,7 @@ mod line_tests {
                 cmd_tx: Some(tx),
                 ..Default::default()
             };
-            state.settle();
+            state.settle("film");
             match rx.try_recv() {
                 Ok(Command::Play) => "play",
                 Ok(Command::Pause { reason }) => pause_reason_str(reason),
@@ -2926,6 +2959,28 @@ mod line_tests {
         // It catches up and goes on by itself.
         let stall = Some(PauseReason::Stall);
         assert_eq!(told(Phase::Paused, true, false, stall), "");
+        // A stall from before the end does not hold up the next play.
+        assert_eq!(told(Phase::Ended, true, false, stall), "play");
+    }
+
+    #[test]
+    fn a_pause_that_can_not_be_sent_is_an_error() {
+        let (tx, _rx) = mpsc::sync_channel(1);
+        tx.try_send(Command::Play).unwrap();
+        let mut state = SessionState {
+            phase: Phase::Playing,
+            ready: true,
+            cmd_tx: Some(tx),
+            ..Default::default()
+        };
+        state.settle("film");
+        assert_eq!(state.phase, Phase::Error);
+        assert_eq!(state.events.len(), 1);
+        assert_eq!(state.events[0].action, "error");
+        // Said once; a film that has failed takes a pause without a word.
+        let reason = PauseReason::User;
+        assert!(state.tell("film", Command::Pause { reason }).is_ok());
+        assert_eq!(state.events.len(), 1);
     }
 
     #[test]
