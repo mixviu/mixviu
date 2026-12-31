@@ -458,3 +458,203 @@ fn dopus_provider_png_gif_and_thin_launcher() {
 #[path = "../../../tests/lib/binaries.rs"]
 #[allow(dead_code)] // This target uses the shared profile lookup.
 mod test_binaries;
+
+#[cfg(feature = "test-support")]
+mod provider_video {
+    use serde_json::{Value, json};
+    use std::{
+        path::{Path, PathBuf},
+        time::{Duration, Instant},
+    };
+    use viu::{app_host::ProviderWindow, bundle::Bundle};
+
+    const STUB_BIN: &str = env!("CARGO_BIN_EXE_viu-video-stub");
+
+    fn pid_alive(pid: u32) -> bool {
+        // SAFETY: kill(pid, 0) checks existence without delivering a signal.
+        unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+    }
+
+    fn wait_pid_gone(pid: u32, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            if !pid_alive(pid) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        !pid_alive(pid)
+    }
+
+    fn write_stub_clip(dir: &Path, name: &str, body: Value) -> PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, body.to_string()).unwrap();
+        path
+    }
+
+    fn draw_provider(ctx: &egui::Context, id: egui::ViewportId, win: &mut ProviderWindow) {
+        let mut raw = egui::RawInput {
+            viewport_id: id,
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1040.0, 720.0),
+            )),
+            ..Default::default()
+        };
+        raw.viewports.insert(id, Default::default());
+        win.raw_input(ctx, &mut raw);
+        ctx.run_ui(raw, |ui| win.show(ui))
+            .drop_without_applying_deltas();
+    }
+
+    fn wait_until(
+        ctx: &egui::Context,
+        id: egui::ViewportId,
+        win: &mut ProviderWindow,
+        timeout: Duration,
+        label: &str,
+        mut pred: impl FnMut(&mut ProviderWindow) -> bool,
+    ) {
+        let deadline = Instant::now() + timeout;
+        loop {
+            draw_provider(ctx, id, win);
+            if pred(win) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {label}; state={}",
+                win.state()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn provider_window_has_video_player_and_viu_video_with_title_bar() {
+        assert_eq!(viu::input::key_name(egui::Key::Comma), "Comma");
+        assert_eq!(viu::input::key_name(egui::Key::Period), "Period");
+        assert_eq!(viu::input::key_name(egui::Key::Num0), "0");
+        assert_eq!(viu::input::key_name(egui::Key::Space), "Space");
+        assert_eq!(viu::input::key_name(egui::Key::PageUp), "PageUp");
+        assert_eq!(viu::input::key_name(egui::Key::PageDown), "PageDown");
+
+        let dir = tempfile::tempdir().unwrap();
+        let clip = write_stub_clip(
+            dir.path(),
+            "probe.webm",
+            json!({
+                "mode": "normal",
+                "width": 64,
+                "height": 48,
+                "duration_ms": 2000,
+                "frames": [{"pts_ns": 0, "y": 100, "u": 128, "v": 128}],
+            }),
+        );
+        let app_dir = dir.path().join("probe_app");
+        std::fs::create_dir_all(&app_dir).unwrap();
+        let gold_frame = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("mix/gold-frame.mix")
+            .canonicalize()
+            .unwrap();
+        std::fs::write(
+            app_dir.join("contract.json"),
+            r#"{"host":{"app_id":"mix.viewer.probe","commands":["probe.state","probe.play"],"frame":"gold","service":"probe","size":[1040,720],"title":"Probe"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            app_dir.join("scene.mix"),
+            r#"---
+scene: 1
+name: probe-viewer
+citizen: probe
+---
+```mix
+{root:{widget:"column",children:["film"]},
+film:{widget:"control",definition:{id:"film",kind:"video",label:"Video",initial:{source:"",token:0,autoplay:false,fit:"fit",colour:"design.base",controls:true,enabled:true,empty_text:""}},on_intent:"probe.intent"}}
+```
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            app_dir.join("app.mix"),
+            format!(
+                r#"-- lint: globals app_args
+$frame=require("{}")
+$ctx=viu_context()
+$src=$app_args[0]
+$last=""
+fn publish_probe()
+  $film={{source:$src,token:1,autoplay:false,fit:"fit",colour:"design.base",controls:true,enabled:true,empty_text:""}}
+  $m=$frame.apply({{native_header:true,native_status:true,viewer_state:{{last:$last}},values:{{film:$film}}}},{{icon:"camera",title:"Probe",native_title:"Probe",menus:[],toolbar:[],status:{{left:"",right:[],icon:nil}}}})
+  $m.appearance={{}};$m.theme_choice={{}}
+  $m=delete($m,"window_settings")
+  send "viu-local" "scenes.model" body={{generation:$ctx.generation,value:$m}}
+end
+publish_probe()
+on probe.intent
+  $last=$event.args.action
+  publish_probe()
+end
+on probe.play
+  viu_video("play","film")
+  reply(0,json_encode(viu_video("state","film")))
+end
+on probe.state
+  reply(0,json_encode(viu_video("state","film")))
+end
+"#,
+                gold_frame.display()
+            ),
+        )
+        .unwrap();
+
+        let bundle = Bundle::load(&app_dir, &[clip.to_string_lossy().into_owned()]).unwrap();
+        let ctx = egui::Context::default();
+        viu::appearance::install(&ctx);
+        let id = egui::ViewportId::from_hash_of("provider-video-probe");
+        let mut win = ProviderWindow::new(bundle, &ctx, id);
+        win.set_video_helper(PathBuf::from(STUB_BIN), Vec::new());
+        win.set_video_ready_timeout(Duration::from_secs(2));
+
+        wait_until(
+            &ctx,
+            id,
+            &mut win,
+            Duration::from_secs(3),
+            "ready",
+            |w| w.is_ready() && w.state()["last"] == "ready",
+        );
+        let pid = win.video_helper_pid("film").expect("stub helper pid");
+        assert!(pid_alive(pid));
+
+        let mut rx = win.call_viewer("probe.play", json!({}));
+        wait_until(
+            &ctx,
+            id,
+            &mut win,
+            Duration::from_secs(3),
+            "playing via viu_video",
+            |w| w.state()["last"] == "playing",
+        );
+        let (rc, body) = rx.try_recv().expect("probe.play reply");
+        assert_eq!(rc, 0, "{body}");
+
+        let mut state_rx = win.call_viewer("probe.state", json!({}));
+        wait_until(
+            &ctx,
+            id,
+            &mut win,
+            Duration::from_secs(2),
+            "probe.state reply",
+            |_| !state_rx.is_empty(),
+        );
+        let (rc, media) = state_rx.try_recv().unwrap();
+        assert_eq!(rc, 0);
+        assert_eq!(media["phase"], "playing");
+        assert_eq!(media["width"], 64);
+
+        drop(win);
+        assert!(wait_pid_gone(pid, Duration::from_secs(2)), "helper reaped on drop");
+    }
+}

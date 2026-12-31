@@ -3085,7 +3085,7 @@ fn create_with_theme(
 /// One ordinary Mix bundle embedded in an on-demand provider viewport. Uses
 /// the same admission, jobs, raster, input and capture path as a standalone app;
 /// the provider owns transport and window lifetime, with no second Bus citizen.
-pub(crate) struct ProviderWindow {
+pub struct ProviderWindow {
     host: Host,
     requests: std::collections::VecDeque<Request>,
     pub closed: bool,
@@ -3160,6 +3160,67 @@ impl ProviderWindow {
         if snapshot["state"]["values"].is_object() {
             self.pending_session = Some(snapshot.clone());
         }
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn set_video_helper(&self, program: std::path::PathBuf, prefix_args: Vec<String>) {
+        self.host.videos.set_helper(program, prefix_args);
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn set_video_ready_timeout(&self, timeout: Duration) {
+        self.host.videos.set_ready_timeout(timeout);
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn video_helper_pid(&self, id: &str) -> Option<u32> {
+        self.host.videos.helper_pid(id)
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn is_ready(&self) -> bool {
+        self.host.ready
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn model(&self) -> &Value {
+        &self.host.model
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn inject_key(&mut self, key: egui::Key, modifiers: egui::Modifiers) {
+        self.host.input.now.push(egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        });
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn call_viewer(
+        &mut self,
+        command: &str,
+        args: Value,
+    ) -> tokio::sync::oneshot::Receiver<(u8, Value)> {
+        let (reply, rx) = tokio::sync::oneshot::channel();
+        let body = args.to_string();
+        self.request(Request {
+            dispatch: Arc::new(crate::native_bus::Dispatch::default()),
+            from: "test".into(),
+            command: command.into(),
+            args,
+            body,
+            headers: BTreeMap::new(),
+            caller: None,
+            generation: 0,
+            reply,
+            close_after_reply: Arc::new(AtomicBool::new(false)),
+            delivery: Arc::new(std::sync::atomic::AtomicU8::new(0)),
+            deferred: Arc::new(AtomicBool::new(false)),
+        });
+        rx
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui) {
