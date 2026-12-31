@@ -208,3 +208,45 @@ fn scene_pixels() {
         draw(case, &dir, &mut renderer);
     }
 }
+
+// Draw absolute differences from decoded RGBA, including transparent pixels.
+// Mix chooses the pairs and decides whether a difference fails the run.
+#[test]
+#[ignore = "offscreen difference images for tools/scene-pixels.mix"]
+fn scene_difference_images() {
+    let dir = std::path::PathBuf::from(std::env::var_os("SCENE_PIXELS").unwrap());
+    let pairs: Vec<[String; 3]> =
+        serde_json::from_slice(&fs::read(dir.join("pairs.json")).unwrap()).unwrap();
+    for [a, b, stem] in pairs {
+        let first = image::open(a).unwrap().into_rgba8();
+        let mut second = if b.is_empty() {
+            let mut probe = first.clone();
+            probe.get_pixel_mut(3, 5)[0] ^= 1;
+            probe.save(dir.join("probe.png")).unwrap();
+            probe
+        } else {
+            image::open(b).unwrap().into_rgba8()
+        };
+        assert_eq!(first.dimensions(), second.dimensions());
+        let (mut left, mut top) = first.dimensions();
+        let (mut right, mut bottom, mut max, mut count) = (0, 0, 0, 0);
+        for (x, y, pixel) in second.enumerate_pixels_mut() {
+            let before = first.get_pixel(x, y);
+            let delta = (0..4).map(|c| pixel[c].abs_diff(before[c])).max().unwrap();
+            *pixel = image::Rgba([delta, delta, delta, 255]);
+            if delta > 0 {
+                left = left.min(x);
+                top = top.min(y);
+                right = right.max(x);
+                bottom = bottom.max(y);
+                max = max.max(delta);
+                count += 1;
+            }
+        }
+        if count > 0 {
+            second.save(dir.join(format!("{stem}.png"))).unwrap();
+        }
+        let stats = json!({"bounds":[left,top,right,bottom],"max":max,"count":count});
+        fs::write(dir.join(format!("{stem}.json")), stats.to_string()).unwrap();
+    }
+}

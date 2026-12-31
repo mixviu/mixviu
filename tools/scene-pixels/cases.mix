@@ -1,0 +1,107 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$models=require("../../share/scenes/lib/models.mix")
+$label="Quarterly report for example.org — a long label for wrapping and truncation"
+$error="Could not load the report from example.org"
+
+fn shell_models($name,$source)
+  $empty=json_parse(before(after($source,"model: "),"\n"))
+  $m=$empty;$bad=$empty
+  if $name=="launcher" or $name=="notes" then
+    $rows=[]
+    for $i=1 to 25
+      $row={id:"row-"..to_string($i),cells:["Example",$label,$label],labels:["Read","","",""],shown:[true,false,false,false]}
+      if $name=="launcher" then
+        $row={id:$row.id,cells:[$label,"Example","icon:folder","","","panel.foreground","","panel.raised","",""],
+          open:true,remove:false,update:"",badge_color:"panel.foreground",tip:$label}
+      end
+      push($rows,$row)
+    end
+    $m.rows=$rows;$m.empty=false
+    if $name=="launcher" then $m.count="25 apps";$bad.status=$error else $m.count=25 end
+  elif $name=="toast" then
+    $m.app="Example";$m.summary=$label;$m.body=$label;$m.shown[0]=true;$m.labels[0]="Read"
+  elif $name=="settings" then
+    $m.scales=[{id:"display",cells:[],label:$label,up:true,down:true,text:"150%"}]
+  elif $name=="volume" then
+    $m.has_out=true;$m.out=$models.vol_control({level:75,muted:false},$label)
+    $bad.has_note=true;$bad.note=$error
+  elif $name=="network" then
+    $m=$models.network({links:[{ifname:$label,up:true}]})
+    $bad.has_note=true;$bad.note=$error
+  elif $name=="calendar" then
+    $m=$models.calendar(1704067200,0);$m.full=$label
+  elif $name=="workspace-rename" then
+    $m=$models.rename_dialog(1,$label);$bad.note=$error
+  elif $name=="editor" then
+    $m.templates=[{id:"template",cells:[$label,$label,"Top","Ready"],background:"#00000000"}]
+    $bad.banner.shown=true;$bad.banner.text=$error
+  elif $name=="panel" then
+    $m.clock.time="12:00";$m.clock.date="01 Jan"
+    $m.workspaces=[{id:"workspace",cells:[],label:$label,tip:{title:$label},background:"panel.selected",current:true,color:"panel.foreground"}]
+  elif $name=="topbar" then
+    $m.clock.time="12:00";$m.files.label=$label
+  else
+    raise("FIXTURE","Provide models for "..$name)
+  end
+  return if deep_eq($bad,$empty) then [$empty,$m] else [$empty,$m,$bad] end
+end
+
+fn app_models($name,$app,$scratch)
+  if $name=="email" then
+    return json_parse(run_argv_must(["mix","apps/email/scene-pixels-test.mix"]))
+  end
+  $dir=$scratch.."/apps/"..$name
+  run_argv_must(["cp","-as",realpath("apps/"..$app),$dir])
+  $file=$dir.."/scene-pixel-inputs.mix"
+  write_file($file,read_file("tools/scene-pixels/models.mix"))
+  $data=run_argv_must(["mix",$file,realpath("apps"),realpath("tools/scene-pixels/apps.mix"),$name,$label,$error])
+  return json_parse($data)
+end
+
+fn cases($out,$filter)
+  $scratch=$out.."/inputs"
+  run_argv_must(["mkdir","-p",$scratch.."/apps"])
+  symlink(realpath("libraries"),$scratch.."/libraries")
+  $paths={}
+  for $file in glob("share/scenes/*/scene.mix") $paths[basename(dirname($file))]=$file end
+  for $name in ["email","prefs","dopus","ced","term","calc","monitor","workshop","osd"]
+    $paths[$name]="apps/"..$name.."/scene.mix"
+  end
+  $paths.chooser="apps/dopus/chooser.scene.mix"
+  $paths.composer="apps/email/composer-scene.mix"
+  $paths.viewer="apps/dopus/viewer/scene.mix"
+  $paths.shared="tools/scene-pixels/shared.scene.mix"
+  $cases=[]
+  $index=0
+  for $name in sort(keys($paths))
+    $index=$index+1
+    if $filter!="" and not contains($name,$filter) then continue end
+    $file=$paths[$name];$source=read_file($file)
+    $app=starts_with($file,"apps/")
+    if $name=="shared" then
+      $samples=[{title:"",rows:[]},{title:$label,rows:[{id:"row",cells:[$label]}]}]
+    elif $app then
+      $samples=app_models($name,split($file,"/")[1],$scratch)
+    else
+      $samples=shell_models($name,$source)
+    end
+    $hosts=if $name=="shared" or $name=="volume" then ["app","shell"] elif $app then ["app"] else ["shell"] end
+    $bar=contains(["panel","topbar"],$name)
+    $wide=$app and $name!="osd" or $name=="editor" or $bar
+    $height=({panel:52,topbar:36,toast:240,osd:120,"workspace-rename":240})[$name] ?? 580
+    for $i=0 to 2
+      $kind=if $i==2 and len($samples)==2 then 1 else $i end
+      $state=["hover","press","focus","scroll"][($index+$i)%4]
+      if $name=="notes" and $i==1 then $state="scroll" end
+      $width=if $wide then [480,960,1440][$i] else [280,400,680][$i] end
+      for $host in $hosts
+        $key=join([$name,["empty","long","error"][$kind],to_string($width),$host],"-")
+        push($cases,{name:$key,source:$source,model:$samples[$kind],host:$host,gold:$app and $name!="osd",
+          width:$width,height:$height,scale:[2,1.5,1][$i],mode:if ($index+$i)%2==0 then "light" else "dark" end,
+          large:$i==0,reduced:$i==2,state:$state})
+      end
+    end
+  end
+  if len($cases)==0 then raise("FILTER","No matching scenes") end
+  return $cases
+end

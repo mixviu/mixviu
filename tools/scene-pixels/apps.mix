@@ -1,0 +1,91 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Pure model projections. No application startup, sessions, files or Bus requests.
+$frame=require("../../libraries/viu/mix/gold-frame.mix")
+$root=args()[0]
+
+fn framed($m,$title,$status)
+  return $frame.apply($m,{icon:"folder",title:$title,status:$status,menus:[],toolbar:[]})
+end
+
+fn file_model($name,$label,$error)
+  $chooser=require("../../apps/dopus/chooser-model.mix")
+  $rows=[]
+  if $label!="" then
+    for $i=1 to 28
+      push($rows,{name:$label,key:"/home/user/report-"..to_string($i),dir:false,size:18,modified:0,depth:0})
+    end
+  end
+  $m=$chooser.ch_project(fn($op,$a)=nil,{request:{mode:"open",choices:[],accept_label:"Open",title:"Open"},
+    rows:$rows,expanded:{},selected:[],places:[],places_open:true,error:$error,location:"/home/user",
+    folder:"/home/user",revision:1,sort:"name",ascending:true,form:{open:false,title:"",body:"",choices:[]}})
+  $m.__viu_metrics={dialog_field_gap:6,item_spacing_x:8,item_spacing_y:8,control_row_height:28}
+  if $name=="chooser" then return $m end
+  $m.split=0.5;$m.active=0;$m.viewer_hidden=true;$m.properties_hidden=false
+  $m.layout={form:{edge:"top",size:0},"places-pane":{edge:"left",fraction:0.15,panel:true},
+    "properties-pane":{edge:"right",fraction:0.2,panel:true},"center-pane":{edge:"fill",panel:true}}
+  $m.properties_control={id:"properties",kind:"property-grid",label:"Properties",initial:[],properties:{preview:{phase:"none"},values:"body"}}
+  $m.location_controls={}
+  for $side in ["left","right"]
+    $id=$side.."-location"
+    $m.location_controls[$side]={id:$id,kind:"field",label:"",initial:"",properties:{fill:true}}
+    $m.values[$id]="/home/user"
+    $m.values[$side.."-tree"]=$m.values.files
+    $m.values[$side.."-summary"]=$error
+  end
+  return $m
+end
+
+fn app_model($name,$label,$error)
+  if $name=="osd" then return {title:"Volume",kind:"caption",text:$label,height:104,title_size:16,text_size:14} end
+  if $name=="viewer" then return framed({message:$label..$error,values:{}},"Viewer",$error) end
+  if $name=="dopus" or $name=="chooser" then return file_model($name,$label,$error) end
+  if $name=="composer" then
+    $fields=[{id:"subject",label:"Subject",value:$label,visible:true,actions:[]}]
+    return framed({headers:{id:"compose-headers",kind:"header-form",label:"",initial:{enabled:true,fields:$fields,attachments:[],attachment_label:"Files",attach_label:"Attach",remove_label:"Remove",chooser:{open:false,title:"Attach",directory:"/home/user"}}},
+      body_editor:{id:"compose-body",kind:"editor",label:"Body",initial:$label,properties:{soft_wrap:true}},
+      reply_toggle:{id:"compose-position",kind:"toggle",label:"Reply below",initial:false},
+      owner_wait:false,parked:false,reader_content:{},footer_visible:$error!="",reply_visible:false,
+      stale_visible:false,error_visible:$error!="",busy:false,values:{"compose-error":$error}},"Compose",$error)
+  end
+  if $name=="ced" then
+    $items=if $label=="" then [] else [{id:"0",name:$label,meta:"",dirty:false}] end
+    return framed({tabs:{id:"tabs",kind:"document-tabs",label:"Documents",initial:{items:$items,selected:"0"}},
+      editor:{id:"editor",kind:"editor",label:"Editing buffer",initial:$label,properties:{line_numbers:true}},
+      preview:{id:"preview",kind:"markdown",label:"Preview",initial:""},has_document:$label!="",
+      preview_mode:"source",find_open:false,show_mail:false,show_notice:false,show_problems:false,
+      show_output:$error!="",values:{"output-text":$error},
+      placements:{"top-controls":{edge:"top",size:"content"},"problems-panel":{edge:"bottom",size:140},
+        "output-panel":{edge:"bottom",size:120},body:{edge:"fill"}}},"Editor",$error)
+  end
+  if $name=="workshop" then
+    $work=require("../../apps/workshop/model.mix")
+    $presentation=require("../../apps/workshop/presentation.mix")
+    $chrome=require("../../apps/workshop/frame.mix")
+    $s=$work.initial();$s.filter=$label;$s.answer=$error;$s.busy=false
+    return $chrome.project($s,$presentation.project($s,1000))
+  end
+  $core=require(path_join($root,$name.."/core.mix"))
+  if $name=="term" then
+    $layout=require("../../apps/term/model.mix")
+    $tabs=$layout.initial()
+    if $label!="" then $tabs=$layout.open_tab($tabs,{handle:"fixture",pid:1},$label) end
+    return $core.framed({closed:false,bindings:{},choice:{},effective:{},layout:$tabs,look:{appearance:{mode:"dark"},values:{}},notice:if $error!="" then $error else nil end})
+  end
+  if $name=="prefs" then
+    $s=$core.initial("desktop");$s.status=$error;$s.failed=$error!=""
+    if $error!="" then $s.store_error=$error end
+    $m=$core.framed($s)
+    if $label!="" then $m.values.browser.title=$label;$m.browser.initial=$m.values.browser end
+    return $m
+  end
+  if $name=="monitor" then
+    $s=$core.initial();$s.status=$error;$s.filter=$label
+    if $error!="" then $s.error=$error end
+    if $label!="" then $s.processes=[{name:$label,pid:1,user:"user",cpu:1,memory:2048}];$s.processes_loaded=true;$s.total=1 end
+    return $core.framed($s)
+  end
+  $calc=require("../../apps/calc/model.mix")
+  $m=$calc.render({calc:$core.fresh(),appearance:{scheme:"mono",mode:"dark"},closed:false})
+  $m.display=$label..$error
+  return $m
+end
