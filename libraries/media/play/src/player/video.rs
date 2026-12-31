@@ -90,7 +90,7 @@ impl<R: Read + Seek> Video<R> {
         if self.eof.is_some() || self.pending.is_some() {
             return Ok(());
         }
-        match self.source.player_packet() {
+        match self.source.next_packet() {
             Ok(Some(packet)) => {
                 if packet.track != facts.video_track {
                     return Ok(());
@@ -105,7 +105,9 @@ impl<R: Read + Seek> Video<R> {
                 }
                 self.last_packet = Some(pts);
                 let duration = match packet.duration {
-                    Some(ticks) => ticks.checked_mul(facts.scale_ns).ok_or("duration overflow")?,
+                    Some(ticks) => ticks
+                        .checked_mul(facts.scale_ns)
+                        .ok_or("duration overflow")?,
                     None => facts.frame_ns.unwrap_or(self.last_interval),
                 };
                 self.last_end = self.last_end.max(pts_ns.saturating_add(duration));
@@ -114,7 +116,13 @@ impl<R: Read + Seek> Video<R> {
                     packet.as_packet(),
                     &mut self.reference,
                     |pts, pixels| {
-                        push_picture(facts, &mut self.last_picture, &mut self.pending, pts, pixels)
+                        push_picture(
+                            facts,
+                            &mut self.last_picture,
+                            &mut self.pending,
+                            pts,
+                            pixels,
+                        )
                     },
                 )?;
                 let cost = start.elapsed().as_nanos().min(u128::from(SECOND)) as u64;

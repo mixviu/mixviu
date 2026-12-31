@@ -178,10 +178,19 @@ mod tests {
         assert!(!due(40 * MS, clock.position(219 * MS)));
         assert!(due(40 * MS, clock.position(220 * MS)));
         clock.observe(400 * MS, reading(400, 10_560, 1));
-        assert_eq!(clock.observe(1199 * MS, reading(400, 10_560, 1)), Change::None);
-        assert_eq!(clock.observe(1200 * MS, reading(400, 10_560, 1)), Change::Lost);
+        assert_eq!(
+            clock.observe(1199 * MS, reading(400, 10_560, 1)),
+            Change::None
+        );
+        assert_eq!(
+            clock.observe(1200 * MS, reading(400, 10_560, 1)),
+            Change::Lost
+        );
         assert_eq!(clock.position(1300 * MS), 1120 * MS);
-        assert_eq!(clock.observe(1300 * MS, reading(1300, 123, 1)), Change::Returned);
+        assert_eq!(
+            clock.observe(1300 * MS, reading(1300, 123, 1)),
+            Change::Returned
+        );
         clock.place(1300 * MS, 50 * MS, false);
         clock.wait_for_sound(1300 * MS, 50 * MS, 2);
         clock.observe(1310 * MS, reading(1310, 96_000, 1));

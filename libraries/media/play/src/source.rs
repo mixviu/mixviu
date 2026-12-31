@@ -82,8 +82,12 @@ impl<R: Read + Seek> Source<R> {
         if cue.is_none() {
             self.rewind();
         }
-        cue.map(|ticks| ticks.checked_mul(scale_ns).ok_or("cue timestamp overflow".into()))
-            .transpose()
+        cue.map(|ticks| {
+            ticks
+                .checked_mul(scale_ns)
+                .ok_or("cue timestamp overflow".into())
+        })
+        .transpose()
     }
 
     pub(crate) fn seek_audio_cluster(&mut self, target_ns: u64) -> Result<bool> {
@@ -113,11 +117,6 @@ impl<R: Read + Seek> Source<R> {
             .find(|t| t.codec == "A_OPUS")
             .ok_or("no Opus track")?;
         OpusDecoder::new(track.number, track.codec_private)
-    }
-
-    pub(crate) fn player_packet(&mut self) -> Result<Option<OwnedPacket>> {
-        // Keep the concrete WebM error for distinguishing an interrupted file.
-        Ok(self.webm.next_packet()?)
     }
 
     /// Decode the picture shown at the target, including inside a long hold.

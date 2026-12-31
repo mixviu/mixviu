@@ -138,7 +138,9 @@ impl Mapping {
             .map_err(|_| invalid("invalid picture slot capacity"))?;
         let layout = Layout::new(capacity)?;
         if layout.file_bytes() != len {
-            return Err(invalid("picture slot layout does not match memory file size"));
+            return Err(invalid(
+                "picture slot layout does not match memory file size",
+            ));
         }
         Ok((mapping, layout))
     }

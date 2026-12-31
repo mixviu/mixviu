@@ -187,7 +187,10 @@ fn now(clock: Clock, manual_ns: u64) -> u64 {
     if clock == Clock::Manual {
         return manual_ns;
     }
-    let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    let mut time = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
     // SAFETY: valid clock and writable timespec.
     unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut time) };
     time.tv_sec as u64 * 1_000_000_000 + time.tv_nsec as u64
@@ -272,7 +275,9 @@ fn run(args: &Args, receiver: &Receiver<Input>, latest: &AtomicU64) -> Result<()
                     manual_ns = manual_ns.saturating_add(ms.saturating_mul(MS));
                     Ok(())
                 }
-                Ok(Command::Advance { .. }) => player.error(time, "advance needs --clock manual".into()),
+                Ok(Command::Advance { .. }) => {
+                    player.error(time, "advance needs --clock manual".into())
+                }
                 Err(message) => player.error(time, message),
             };
             if let Err(error) = result {
@@ -298,7 +303,9 @@ fn main() {
         &logging::StatsOpts::default(),
         logging::LogDefaults::gui("av-play"),
     );
-    let result = input().map_err(Into::into).and_then(|(receiver, latest)| run(&args, &receiver, &latest));
+    let result = input()
+        .map_err(Into::into)
+        .and_then(|(receiver, latest)| run(&args, &receiver, &latest));
     if let Err(error) = result {
         let hint = if error.is::<hint::VideoInputError>()
             || error.to_string().contains("WebM sound must use Opus")

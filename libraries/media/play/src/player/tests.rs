@@ -124,10 +124,18 @@ fn tick(player: &mut TestPlayer, ms: u64) {
 fn cue_skips_earlier_audio_but_cluster_seek_supplies_it() {
     let mut bytes = clip(true);
     let cluster_time = [0xe7, 1, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 100];
-    let key_at = bytes.windows(cluster_time.len()).position(|w| w == cluster_time).unwrap()
+    let key_at = bytes
+        .windows(cluster_time.len())
+        .position(|w| w == cluster_time)
+        .unwrap()
         + cluster_time.len();
-    let audio_block = [0xa3, 1, 0, 0, 0, 0, 0, 0, 7, 0x82, 0, 0, 0x80, 0xf8, 0xff, 0xfe];
-    let audio_at = bytes.windows(audio_block.len()).position(|w| w == audio_block).unwrap();
+    let audio_block = [
+        0xa3, 1, 0, 0, 0, 0, 0, 0, 7, 0x82, 0, 0, 0x80, 0xf8, 0xff, 0xfe,
+    ];
+    let audio_at = bytes
+        .windows(audio_block.len())
+        .position(|w| w == audio_block)
+        .unwrap();
     bytes[audio_at + 10..audio_at + 12].copy_from_slice(&(-20i16).to_be_bytes());
     bytes[key_at..audio_at + audio_block.len()].rotate_right(audio_block.len());
     let mut reader = Reader::open(Cursor::new(bytes)).unwrap();
@@ -147,12 +155,18 @@ fn fake_sound_leads_picture_deadlines_and_seek_starts_a_new_epoch() {
     assert_eq!(player.sound.queued, 9600);
     assert_eq!(player.pictures.frames, [0]);
     let epoch = player.sound.reading.epoch;
-    player.sound.reading = SoundReading { epoch, frames: 0, monotonic_ns: 40 * MS, valid: true };
+    player.sound.reading = SoundReading {
+        epoch,
+        frames: 0,
+        monotonic_ns: 40 * MS,
+        valid: true,
+    };
     tick(&mut player, 40);
     tick(&mut player, 79);
     assert_eq!(player.pictures.frames, [0]);
+    assert_eq!(player.held.as_ref().unwrap().pts, 0);
     tick(&mut player, 80);
-    assert_eq!(player.pictures.frames, [0, 40]);
+    assert_eq!(player.held.as_ref().unwrap().pts, 40 * MS);
     tick(&mut player, 540);
     assert_eq!(player.sound_status, Some(SoundStatus::Lost));
     player.sound.reading.monotonic_ns = 550 * MS;
@@ -176,11 +190,17 @@ fn long_held_picture_ends_at_duration_without_sound() {
     for time in [0, 40, 100, 10_099] {
         tick(&mut player, time);
     }
-    assert_eq!(player.pictures.frames, [0, 40, 100]);
+    assert_eq!(player.held.as_ref().unwrap().pts, 100 * MS);
     assert_eq!(player.phase, Phase::Playing);
     tick(&mut player, 10_100);
     assert_eq!(player.phase, Phase::Ended);
-    assert!(matches!(player.pictures.events.last(), Some(Event::Ended { position_ms: 10_100, .. })));
+    assert!(matches!(
+        player.pictures.events.last(),
+        Some(Event::Ended {
+            position_ms: 10_100,
+            ..
+        })
+    ));
 }
 
 #[test]
@@ -190,10 +210,19 @@ fn exact_seek_replaces_an_in_progress_seek() {
     player.tick(0).unwrap();
     player.seek(0, 500 * MS, SeekMode::Exact, 2).unwrap();
     tick(&mut player, 0);
-    let landed: Vec<_> = player.pictures.events.iter().filter_map(|event| match event {
-        Event::Seeked { id, position_ms, exact } => Some((*id, *position_ms, *exact)),
-        _ => None,
-    }).collect();
+    let landed: Vec<_> = player
+        .pictures
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            Event::Seeked {
+                id,
+                position_ms,
+                exact,
+            } => Some((*id, *position_ms, *exact)),
+            _ => None,
+        })
+        .collect();
     assert_eq!(landed, [(2, 500, true)]);
 }
 
@@ -204,8 +233,13 @@ fn auto_seek_beyond_budget_lands_on_cue() {
     // Expire the budget deterministically, without sleeping four seconds.
     player.roll.as_mut().unwrap().started -= SEEK_BUDGET;
     tick(&mut player, 0);
-    assert!(player.pictures.events.iter().any(|event| matches!(event,
-        Event::Seeked { id: 3, position_ms: 0, exact: false }
+    assert!(player.pictures.events.iter().any(|event| matches!(
+        event,
+        Event::Seeked {
+            id: 3,
+            position_ms: 0,
+            exact: false
+        }
     )));
 }
 
@@ -219,8 +253,13 @@ fn no_cues_rolls_from_start() {
     let mut player = player(bytes, false);
     player.seek(0, 60 * MS, SeekMode::Auto, 4).unwrap();
     tick(&mut player, 0);
-    assert!(player.pictures.events.iter().any(|event| matches!(event,
-        Event::Seeked { id: 4, position_ms: 60, exact: true }
+    assert!(player.pictures.events.iter().any(|event| matches!(
+        event,
+        Event::Seeked {
+            id: 4,
+            position_ms: 60,
+            exact: true
+        }
     )));
-    assert_eq!(player.pictures.frames, [0, 40]);
+    assert_eq!(player.held.as_ref().unwrap().pts, 40 * MS);
 }

@@ -47,7 +47,9 @@ impl<R: Read + Seek> Audio<R> {
             track: track.number,
             delay: track.codec_delay_ns,
             scale_ns: facts.scale_ns,
-            channels: crate::OpusInfo::parse(track.codec_private)?.channels.count(),
+            channels: crate::OpusInfo::parse(track.codec_private)?
+                .channels
+                .count(),
             source,
             decoder: None,
             origin_ns: 0,
@@ -110,7 +112,7 @@ impl<R: Read + Seek> Audio<R> {
                 continue;
             }
             self.pending.clear();
-            let packet = match self.source.player_packet() {
+            let packet = match self.source.next_packet() {
                 Ok(Some(packet)) => packet,
                 Ok(None) => {
                     self.eof = true;
@@ -126,8 +128,8 @@ impl<R: Read + Seek> Audio<R> {
                 continue;
             }
             let ns = crate::decoder::timestamp_ns(packet.timestamp, self.scale_ns)?;
-            let base = (i128::from(ns) - i128::from(self.delay)) * i128::from(RATE)
-                / i128::from(SECOND);
+            let base =
+                (i128::from(ns) - i128::from(self.delay)) * i128::from(RATE) / i128::from(SECOND);
             self.decoder
                 .as_mut()
                 .ok_or("audio decoder is not primed")?
@@ -172,8 +174,8 @@ impl<R: Read + Seek> Audio<R> {
         };
         let mut output = [0.0; CHUNK * 2];
         for frame in 0..frames {
-            let mut gain = self.gain
-                + gain_step * f32::from((frame as u16 + 1).min(self.ramp_remaining));
+            let mut gain =
+                self.gain + gain_step * f32::from((frame as u16 + 1).min(self.ramp_remaining));
             if fade {
                 gain *= ((self.cursor - self.origin + frame as u64) as f32 / FADE as f32).min(1.0);
             }

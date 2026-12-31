@@ -4,15 +4,17 @@
 
 mod audio;
 mod clock;
-mod video;
 #[cfg(test)]
 mod tests;
+mod video;
 
-pub use clock::SoundReading;
 use crate::{DecodedFrame, MAX_PICTURES, Result, Source, hint};
 use audio::Audio;
+pub use clock::SoundReading;
 use clock::{Change, Clock, MS, RATE, SECOND, due};
-use media_play_wire::{Event, Layout, PauseReason, Phase, Position, SeekMode, SoundStatus, VERSION};
+use media_play_wire::{
+    Event, Layout, PauseReason, Phase, Position, SeekMode, SoundStatus, VERSION,
+};
 use std::{
     collections::VecDeque,
     io::{Read, Seek},
@@ -173,12 +175,19 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
             return Ok(());
         }
         if self.phase == Phase::Playing
-            && self.audio.as_ref().is_none_or(|audio| audio.active && !audio.lost)
+            && self
+                .audio
+                .as_ref()
+                .is_none_or(|audio| audio.active && !audio.lost)
         {
             return Ok(());
         }
         self.forward = 0;
-        if self.audio.as_ref().is_none_or(|audio| !audio.active || audio.lost) {
+        if self
+            .audio
+            .as_ref()
+            .is_none_or(|audio| !audio.active || audio.lost)
+        {
             let at = self.clock.position(now);
             self.prepare_sound(now, at, true)?;
         }
@@ -187,7 +196,7 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
     }
 
     fn start_clock(&mut self, now: u64) {
-        if self.audio.as_ref().is_some_and(|audio| audio.active) {
+        if self.held.is_none() || self.audio.as_ref().is_some_and(|audio| audio.active) {
             // A paused wall anchor becomes live only after prefill/resume and a
             // valid graph reading. This keeps the first picture on screen.
             self.clock.pause(now);
@@ -252,7 +261,10 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
         self.forward = 0;
         self.stalled = false;
         self.fault = false;
-        let target = self.facts.duration_ns.map_or(target, |duration| target.min(duration));
+        let target = self
+            .facts
+            .duration_ns
+            .map_or(target, |duration| target.min(duration));
         let started = Instant::now();
         let cue = if back > 1 {
             self.video.rewind()?;
@@ -281,14 +293,23 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
             || frames == 0
             || u64::from(frames.unsigned_abs()) > MAX_PICTURES
         {
-            return self.error(now, "step requires a paused picture and a valid count".into());
+            return self.error(
+                now,
+                "step requires a paused picture and a valid count".into(),
+            );
         }
         if frames > 0 {
             self.forward = frames as u32;
             return Ok(());
         }
         if let Some(pts) = self.held.as_ref().map(|p| p.pts).filter(|&pts| pts > 0) {
-            self.start_seek(now, pts - 1, SeekMode::Exact, 0, frames.unsigned_abs() as usize)?;
+            self.start_seek(
+                now,
+                pts - 1,
+                SeekMode::Exact,
+                0,
+                frames.unsigned_abs() as usize,
+            )?;
         }
         Ok(())
     }
@@ -304,6 +325,10 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
             self.video.pump(&self.facts)?;
             if let Some(first) = self.video.pending.take() {
                 self.show(first)?;
+                if self.phase == Phase::Playing {
+                    self.start_clock(now);
+                    self.publish_position(now);
+                }
             } else if self.video.eof.is_some() {
                 return Err("WebM contains no decodable pictures".into());
             }
@@ -327,7 +352,10 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
             self.video.pump(&self.facts)?;
             match self.video.pending.as_ref() {
                 Some(picture) if due(picture.pts, position) => {
-                    if due_picture.replace(self.video.pending.take().unwrap()).is_some() {
+                    if due_picture
+                        .replace(self.video.pending.take().unwrap())
+                        .is_some()
+                    {
                         self.dropped += 1;
                     }
                 }
@@ -350,7 +378,13 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
             self.phase = Phase::Ended;
             return self.pictures.event(Event::Ended {
                 position_ms: end / MS,
-                message: self.video.truncated.then(|| format!("Ends early at {}:{:02}", end / (60 * SECOND), (end / SECOND) % 60)),
+                message: self.video.truncated.then(|| {
+                    format!(
+                        "Ends early at {}:{:02}",
+                        end / (60 * SECOND),
+                        (end / SECOND) % 60
+                    )
+                }),
             });
         }
         let caught_up = self.video.pending.is_some() || self.video.eof.is_some();
@@ -360,8 +394,14 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
             self.state(now, Phase::Playing, None)?;
         } else if !self.stalled
             && !caught_up
-            && self.audio.as_ref().is_some_and(|audio| audio.running && !audio.lost)
-            && self.held.as_ref().is_some_and(|held| position.saturating_sub(held.pts) > 500 * MS)
+            && self
+                .audio
+                .as_ref()
+                .is_some_and(|audio| audio.running && !audio.lost)
+            && self
+                .held
+                .as_ref()
+                .is_some_and(|held| position.saturating_sub(held.pts) > 500 * MS)
         {
             self.stalled = true;
             self.freeze(now)?;
@@ -373,6 +413,8 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
 
     fn roll_tick(&mut self, now: u64, mut roll: Roll) -> Result<()> {
         self.video.pump(&self.facts)?;
+        let bounded = roll.back <= 1 && (roll.mode == SeekMode::Auto || roll.cue.is_none());
+        let timed_out = bounded && roll.started.elapsed() >= SEEK_BUDGET;
         if roll.key.is_none()
             && let Some(picture) = self.video.pending.take()
         {
@@ -387,13 +429,15 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
             roll.previous.push_back(picture.pts);
             if roll.mode == SeekMode::Keyframe || (picture.pts == roll.target && roll.back == 0) {
                 let exact = picture.pts == roll.target;
-                return self.finish_seek(now, roll, picture.clone(), picture.pts, exact);
+                let pts = picture.pts;
+                return self.finish_seek(now, roll, picture, pts, exact);
             }
         }
         if let Some(picture) = self.video.pending.as_ref() {
-            if picture.pts == roll.target && roll.back == 0 {
+            if picture.pts == roll.target && roll.back == 0 && !timed_out {
                 let picture = self.video.pending.take().unwrap();
-                return self.finish_seek(now, roll, picture.clone(), picture.pts, true);
+                let pts = picture.pts;
+                return self.finish_seek(now, roll, picture, pts, true);
             }
             if picture.pts <= roll.target {
                 let picture = self.video.pending.take().unwrap();
@@ -406,7 +450,10 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
                 roll.candidate = Some(picture);
             }
         }
-        if self.video.pending.is_some() || self.video.eof.is_some() {
+        if roll.key.is_none() && self.video.eof.is_some() {
+            return Err("no picture at seek target".into());
+        }
+        if !timed_out && (self.video.pending.is_some() || self.video.eof.is_some()) {
             if roll.back > 1 {
                 let at = *roll.previous.front().ok_or("no earlier picture")?;
                 return self.start_seek(now, at, SeekMode::Exact, roll.id, 0);
@@ -415,7 +462,9 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
             let at = if roll.back == 1 {
                 picture.pts
             } else {
-                self.video.eof.map_or(roll.target, |end| roll.target.min(end))
+                self.video
+                    .eof
+                    .map_or(roll.target, |end| roll.target.min(end))
             };
             return self.finish_seek(now, roll, picture, at, true);
         }
@@ -425,10 +474,10 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
             .filter(|picture| roll.key.as_ref().is_some_and(|key| picture.pts > key.pts))
             .zip(self.facts.frame_ns.or_else(|| self.video.frame_interval()))
             .map_or(0, |(picture, interval)| {
-                (roll.target.saturating_sub(picture.pts) / interval).saturating_mul(self.video.cost_ns)
+                (roll.target.saturating_sub(picture.pts) / interval)
+                    .saturating_mul(self.video.cost_ns)
             });
-        let bounded = roll.back <= 1 && (roll.mode == SeekMode::Auto || roll.cue.is_none());
-        let expired = roll.started.elapsed() >= SEEK_BUDGET
+        let expired = timed_out
             || (roll.mode == SeekMode::Auto && estimate > SEEK_BUDGET.as_nanos() as u64);
         if bounded && expired {
             let Some(cue) = roll.cue else {
@@ -555,7 +604,8 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
             if audio.pump(&mut self.sound, reading)? && !audio.running {
                 self.sound.resume()?;
                 audio.running = true;
-                self.clock.wait_for_sound(now, audio.origin_ns, reading.epoch);
+                self.clock
+                    .wait_for_sound(now, audio.origin_ns, reading.epoch);
             }
             Ok(())
         })();
@@ -624,8 +674,13 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
         let position = self.clock.snapshot(now);
         if self.published.is_none_or(|last| {
             last.playing != position.playing
-                || last.position_ns
-                    .saturating_add(if last.playing { now.saturating_sub(last.monotonic_ns) } else { 0 })
+                || last
+                    .position_ns
+                    .saturating_add(if last.playing {
+                        now.saturating_sub(last.monotonic_ns)
+                    } else {
+                        0
+                    })
                     .abs_diff(position.position_ns)
                     >= 20 * MS
                 || !position.playing && last.position_ns != position.position_ns

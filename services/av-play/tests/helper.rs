@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use media_play::Source;
 use media_play_wire::{
-    Command, Event, Layout, PauseReason, Phase, PictureReader, SHM_FD, SeekMode, VERSION, write_line,
+    Command, Event, Layout, PauseReason, Phase, PictureReader, SHM_FD, SeekMode, VERSION,
+    write_line,
 };
 use media_webm::{Demuxer, Video, Writer};
 use std::{
@@ -27,8 +28,11 @@ impl Helper {
         let memory = tempfile::tempfile().unwrap();
         // SAFETY: this test owns the file. The helper is its only writer.
         let screen = unsafe {
-            PictureReader::create(&memory, Layout::new(Layout::picture_bytes(64, 48).unwrap()).unwrap())
-                .unwrap()
+            PictureReader::create(
+                &memory,
+                Layout::new(Layout::picture_bytes(64, 48).unwrap()).unwrap(),
+            )
+            .unwrap()
         };
         let backing = memory.as_raw_fd();
         let mut command = Process::new(env!("CARGO_BIN_EXE_av-play"));
@@ -52,7 +56,8 @@ impl Helper {
         std::thread::spawn(move || {
             for line in reader.lines() {
                 let line = line.unwrap();
-                let event = serde_json::from_str(&line).unwrap_or_else(|_| panic!("invalid event {line}"));
+                let event =
+                    serde_json::from_str(&line).unwrap_or_else(|_| panic!("invalid event {line}"));
                 if send.send(event).is_err() {
                     break;
                 }
@@ -70,13 +75,19 @@ impl Helper {
         write_line(self.child.stdin.as_mut().unwrap(), &command).unwrap();
     }
 
+    #[track_caller]
     fn wait_for(&self, predicate: impl Fn(&Event) -> bool) -> Event {
+        let mut ignored = Vec::new();
         loop {
             let remaining = self.deadline.saturating_duration_since(Instant::now());
-            let event = self.events.recv_timeout(remaining).unwrap();
+            let event = self
+                .events
+                .recv_timeout(remaining)
+                .unwrap_or_else(|error| panic!("{error} waiting for event after {ignored:?}"));
             if predicate(&event) {
                 return event;
             }
+            ignored.push(event);
         }
     }
 
@@ -88,7 +99,10 @@ impl Helper {
                 assert!(status.success(), "{status}");
                 return;
             }
-            assert!(Instant::now() < until, "helper did not exit after stdin EOF");
+            assert!(
+                Instant::now() < until,
+                "helper did not exit after stdin EOF"
+            );
             std::thread::sleep(Duration::from_millis(5));
         }
     }
@@ -114,10 +128,16 @@ fn fixture(pictures: u64) -> tempfile::NamedTempFile {
         None,
     )
     .unwrap();
-    writer.packet(1, 0, 40, true, input.packets()[0].data).unwrap();
-    writer.packet(1, 40, 40, false, input.packets()[1].data).unwrap();
+    writer
+        .packet(1, 0, 40, true, input.packets()[0].data)
+        .unwrap();
+    writer
+        .packet(1, 40, 40, false, input.packets()[1].data)
+        .unwrap();
     for index in 2..pictures {
-        writer.packet(1, 40 * index, 40, false, input.packets()[0].data).unwrap();
+        writer
+            .packet(1, 40 * index, 40, false, input.packets()[0].data)
+            .unwrap();
     }
     writer.finish().unwrap();
     output
@@ -134,39 +154,91 @@ fn manual_clock_events_and_picture_hashes() {
     let file = fixture(2);
     let mut helper = Helper::start(file.path());
     let ready = helper.wait_for(|event| matches!(event, Event::Ready { .. }));
-    assert!(matches!(ready, Event::Ready { version: VERSION, width: 64, height: 48, duration_ms: Some(80), .. }));
-    let mut oracle = Source::from_reader(Cursor::new(FILE)).unwrap();
-    let input = Demuxer::new(FILE).unwrap();
-    let mut hashes = Vec::new();
-    for (index, pts) in [0, 40_000_000].into_iter().enumerate() {
-        let Event::Frame { slot, pts_ns, .. } = helper.wait_for(|event| matches!(event, Event::Frame { .. })) else {
-            unreachable!()
-        };
-        assert_eq!(pts_ns, pts);
-        let mut bytes = vec![0; 64 * 48 * 3 / 2];
-        helper.screen.copy(slot, &mut bytes).unwrap();
-        let original_pts = input.packets()[index].timestamp as u64 * input.scale_ns;
-        let frame = oracle.seek_picture(original_pts, 1).unwrap().unwrap();
-        let got = hash(bytes.into_iter());
-        assert_eq!(got, hash(frame.planes.into_iter().flatten()));
-        hashes.push(got);
-        helper.send(Command::Release { slot });
-        if pts == 0 {
-            writeln!(helper.child.stdin.as_mut().unwrap(), "not JSON").unwrap();
-            helper.wait_for(|event| matches!(event, Event::Error { .. }));
-            helper.send(Command::Play);
-            helper.wait_for(|event| matches!(event, Event::State { phase: Phase::Playing, .. }));
-            helper.send(Command::Advance { ms: 40 });
+    assert!(matches!(
+        ready,
+        Event::Ready {
+            version: VERSION,
+            width: 64,
+            height: 48,
+            duration_ms: Some(80),
+            ..
         }
+    ));
+    let Event::Frame { slot, pts_ns, .. } =
+        helper.wait_for(|event| matches!(event, Event::Frame { .. }))
+    else {
+        unreachable!()
+    };
+    assert_eq!(pts_ns, 0);
+    let mut bytes = vec![0; 64 * 48 * 3 / 2];
+    helper.screen.copy(slot, &mut bytes).unwrap();
+    let mut oracle = Source::from_reader(Cursor::new(FILE)).unwrap();
+    let frame = oracle.seek_picture(0, 1).unwrap().unwrap();
+    let mut offset = 0;
+    for plane in frame.planes {
+        let end = offset + plane.len();
+        assert_eq!(
+            hash(bytes[offset..end].iter().copied()),
+            hash(plane.into_iter())
+        );
+        offset = end;
     }
-    assert_ne!(hashes[0], hashes[1]);
-    helper.send(Command::Pause { reason: PauseReason::User });
-    helper.wait_for(|event| matches!(event, Event::State { phase: Phase::Paused, position_ms: 40, .. }));
+    helper.send(Command::Release { slot });
+    writeln!(helper.child.stdin.as_mut().unwrap(), "not JSON").unwrap();
+    helper.wait_for(|event| matches!(event, Event::Error { .. }));
+    helper.send(Command::Play);
+    helper.wait_for(|event| {
+        matches!(
+            event,
+            Event::State {
+                phase: Phase::Playing,
+                ..
+            }
+        )
+    });
+    helper.send(Command::Advance { ms: 40 });
+    helper.send(Command::Pause {
+        reason: PauseReason::User,
+    });
+    helper.wait_for(|event| {
+        assert!(
+            !matches!(event, Event::Frame { .. }),
+            "unchanged picture was written"
+        );
+        matches!(
+            event,
+            Event::State {
+                phase: Phase::Paused,
+                position_ms: 40,
+                ..
+            }
+        )
+    });
+    let paused = helper.screen.position().unwrap();
+    assert_eq!(paused.position_ns, 40_000_000);
+    assert!(!paused.playing);
     helper.send(Command::Advance { ms: 1000 });
     helper.send(Command::Play);
-    helper.wait_for(|event| matches!(event, Event::State { phase: Phase::Playing, position_ms: 40, .. }));
+    helper.wait_for(|event| {
+        matches!(
+            event,
+            Event::State {
+                phase: Phase::Playing,
+                position_ms: 40,
+                ..
+            }
+        )
+    });
     helper.send(Command::Advance { ms: 40 });
-    helper.wait_for(|event| matches!(event, Event::Ended { position_ms: 80, .. }));
+    helper.wait_for(|event| {
+        matches!(
+            event,
+            Event::Ended {
+                position_ms: 80,
+                ..
+            }
+        )
+    });
     helper.closes_in_one_second();
 }
 
@@ -175,8 +247,25 @@ fn eof_interrupts_exact_seek() {
     let file = fixture(3_000);
     let mut helper = Helper::start(file.path());
     helper.wait_for(|event| matches!(event, Event::Ready { .. }));
-    helper.send(Command::Seek { ms: 110_000, mode: SeekMode::Exact, id: 1 });
-    helper.wait_for(|event| matches!(event, Event::State { phase: Phase::Seeking, .. }));
+    helper.send(Command::Seek {
+        ms: 110_000,
+        mode: SeekMode::Exact,
+        id: 1,
+    });
+    helper.wait_for(|event| {
+        matches!(
+            event,
+            Event::State {
+                phase: Phase::Seeking,
+                ..
+            }
+        )
+    });
     helper.closes_in_one_second();
-    assert!(!helper.events.try_iter().any(|event| matches!(event, Event::Seeked { .. })));
+    assert!(
+        !helper
+            .events
+            .try_iter()
+            .any(|event| matches!(event, Event::Seeked { .. }))
+    );
 }

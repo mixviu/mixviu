@@ -43,16 +43,18 @@ impl VideoDecoder {
         let ns = timestamp_ns(packet.timestamp, self.scale_ns)?;
         let mut callback_error = None;
         let mut current = previous.clone();
-        let result = self.decoder.submit_changes(packet.data, ns, previous, |pts, frame| {
-            if let Some(frame) = frame {
-                current = Some(frame);
-            }
-            let frame = current.as_ref().expect("first frame must be new");
-            emit(pts, frame.clone()).map_err(|error| {
-                callback_error = Some(error);
-                media_av1::Error("video output callback stopped".into())
-            })
-        });
+        let result = self
+            .decoder
+            .submit_changes(packet.data, ns, previous, |pts, frame| {
+                if let Some(frame) = frame {
+                    current = Some(frame);
+                }
+                let frame = current.as_ref().expect("first frame must be new");
+                emit(pts, frame.clone()).map_err(|error| {
+                    callback_error = Some(error);
+                    media_av1::Error("video output callback stopped".into())
+                })
+            });
         callback_error.map_or_else(|| result.map_err(Into::into), Err)
     }
 
