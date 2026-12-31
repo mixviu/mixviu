@@ -839,8 +839,12 @@ pub fn dispatch(args: &[&str], eval: &Evaluator, version: &str) -> Option<String
         "check" => {
             if args.len() < 2 {
                 eprintln!("mix check: requires a filename");
-            } else {
-                cmd_check(args[1]);
+                mark_missed();
+            }
+            for file in &args[1..] {
+                if !cmd_check(file) {
+                    mark_missed();
+                }
             }
         }
         "diff" => {
@@ -1691,24 +1695,24 @@ fn check_mixrc(path: &str, label: &str) {
     }
 }
 
-/// `mix check FILE`: syntax-check an arbitrary file
-fn cmd_check(filename: &str) {
-    match std::fs::read_to_string(filename) {
-        Ok(source) => {
-            let mut lexer = mix::lexer::Lexer::new(&source);
-            match lexer.tokenize() {
-                Ok(tokens) => {
-                    let mut parser = mix::parser::Parser::new(tokens, &source);
-                    match parser.parse_program() {
-                        Ok(_) => println!("OK: {}", filename),
-                        Err(e) => eprintln!("{}: {}", filename, e),
-                    }
-                }
-                Err(e) => eprintln!("{}: {}", filename, e),
-            }
-        }
-        Err(e) => eprintln!("{}: {}", filename, e),
+/// `mix check FILE...`: syntax-check one file; false if it can't be read or
+/// doesn't parse.
+fn cmd_check(filename: &str) -> bool {
+    let checked = std::fs::read_to_string(filename)
+        .map_err(|e| e.to_string())
+        .and_then(|source| {
+            let tokens = mix::lexer::Lexer::new(&source)
+                .tokenize()
+                .map_err(|e| e.to_string())?;
+            mix::parser::Parser::new(tokens, &source)
+                .parse_program()
+                .map_err(|e| e.to_string())
+        });
+    match checked {
+        Ok(_) => println!("OK: {filename}"),
+        Err(ref e) => eprintln!("{filename}: {e}"),
     }
+    checked.is_ok()
 }
 
 /// `mix diff LANG`: translation cheatsheet from another language to Mix
@@ -1848,7 +1852,7 @@ fn cmd_help_overview() {
     println!("  mix all          List vars, aliases, and functions");
     println!("  mix type NAME    Identify what NAME is (builtin, keyword, alias, etc.)");
     println!("  mix config       Show runtime configuration");
-    println!("  mix check FILE   Syntax-check a .mix file without executing");
+    println!("  mix check FILE…  Syntax-check .mix files without executing; exit 1 if one is bad");
     println!("  mix trace on|off Toggle statement tracing (handled in REPL)");
     println!("  time LINE        Time a command, pipeline, or Mix code (also: mix time LINE)");
     println!("  mix build        Disabled: use mix tools/ci.mix <stage> on CBC/CI");

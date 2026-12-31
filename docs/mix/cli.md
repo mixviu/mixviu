@@ -309,7 +309,7 @@ mix clean       disabled; use the CBC build service
 mix update      disabled; use the CBC build service
 mix test        disabled; use mix tools/ci.mix test on CBC/CI
 mix self check  syntax-check ~/.mixrc and std/prelude.mix without executing them
-mix check FILE  syntax-check one .mix file (lex + parse, no execution)
+mix check FILE… syntax-check .mix files (lex + parse, no execution)
 ```
 
 Push the branch, then run `mix tools/ci.mix <stage>` on CI or through CBC:
@@ -323,7 +323,8 @@ fault injection enable the debug-only `test-hooks` feature; ordinary builds
 ignore those test variables, and release builds refuse that feature.
 
 `mix check` is a fast parse-only gate — perfect for a pre-commit hook or
-validating a script before shipping it:
+validating a script before shipping it. It checks every file it is given and
+exits 1 if one of them doesn't parse or can't be read:
 
 ```mix
 mix check /tmp/ok.mix      -- a well-formed file

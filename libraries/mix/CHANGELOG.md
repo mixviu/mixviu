@@ -20,6 +20,11 @@
 - A web call that waits for long looks for an interrupt ten times a second
   instead of a hundred. An idle event stream used 0.7% of a core for it.
 
+- `mix check` exits 1 when a file doesn't parse or can't be read, and when it
+  gets no file. It printed the error and exited 0, so a hook or a script took
+  a broken file for a good one. It also checks every file it is given; only
+  the first was read.
+
 - A relative `require` or `include` in an `on` handler goes by the file that
   registered the handler. It looked in the working directory.
 - Bare hyphenated commands in `send`, `emit` and implicit `address` sends
