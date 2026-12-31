@@ -6385,11 +6385,9 @@ pub(crate) const FOREIGN_FUNCTION_SYNONYMS: &[(&str, &str, &str)] = &[
 /// runtime/lint suggestion seam ([`function_suggestion`]) so its targets
 /// no longer have to be callables. A user-defined function of such a name is a
 /// known callable and never reaches the suggester, so this table can
-/// never shadow one. The range/sort/filter semantics these forms carry
-/// are documented in `mix man collections` (range is inclusive of both
-/// ends; sort orders numbers numerically and everything else
-/// lexicographically; filter is list-first) — the hints point there
-/// rather than duplicate the manual.
+/// never shadow one. What get/set/find leave open (range is inclusive of
+/// both ends; sort orders numbers numerically and everything else
+/// lexicographically; filter is list-first) is in `mix man collections`.
 pub(crate) const FORM_SUGGESTIONS: &[(&str, &str)] = &[
     (
         "get",
@@ -6425,11 +6423,11 @@ pub(crate) const FORM_SUGGESTIONS: &[(&str, &str)] = &[
     ),
     (
         "home_dir",
-        "Mix has no home_dir() — write \"~\", which a quoted string turns into the home directory, or env(\"HOME\")",
+        "Mix has no home_dir() — write \"~\", which double quotes turn into the home directory, or env(\"HOME\")",
     ),
     (
         "expand_path",
-        "Mix has no expand_path() — \"~/x\" in double quotes is expanded already; realpath(path) gives the full path of a file that exists",
+        "Mix has no expand_path() — \"~/x\" in double quotes is expanded already; realpath(path) gives the full path, or nil when nothing is there",
     ),
     (
         "assert",
@@ -8475,6 +8473,12 @@ mod instructional_error_tests {
     fn a_guess_gets_the_form_for_the_job_not_the_nearest_spelling() {
         // Each of these had a wrong answer from the edit distance, or none.
         for (name, answer) in [
+            // The remark counts too, where the form works in another way.
+            ("append", "in place and returns nil"),
+            ("substring", "(text, start, length)"),
+            ("strftime", "the time first"),
+            ("re_find_all", "the text first"),
+            ("format", "the format first"),
             ("list_dir", "'ls'"),
             ("pwd", "'cwd'"),
             ("println", "write print("),
