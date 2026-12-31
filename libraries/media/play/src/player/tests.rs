@@ -13,6 +13,7 @@ struct Capture {
     events: Vec<Event>,
     frames: Vec<u64>,
     position: Position,
+    refuse: usize,
 }
 
 impl PictureSink for Capture {
@@ -22,6 +23,10 @@ impl PictureSink for Capture {
     }
 
     fn present(&mut self, pts: u64, _: &DecodedFrame) -> Result<bool> {
+        if self.refuse > 0 {
+            self.refuse -= 1;
+            return Ok(false);
+        }
         self.frames.push(pts / MS);
         Ok(true)
     }
@@ -264,6 +269,32 @@ fn steps_during_a_seek_or_while_playing_are_dropped_without_an_error() {
             .iter()
             .any(|event| matches!(event, Event::Error { .. }))
     );
+}
+
+#[test]
+fn a_picture_that_found_no_free_slot_is_shown_later() {
+    let mut player = player(clip(false), false);
+    tick(&mut player, 0);
+    player.pictures.refuse = 2;
+    player.step(0, 1).unwrap();
+    player.tick(0).unwrap();
+    assert_eq!(player.pictures.frames, [0]);
+    assert_eq!(player.dropped, 1);
+    tick(&mut player, 0);
+    assert_eq!(player.pictures.frames, [0, 40]);
+    assert_eq!(player.dropped, 0);
+}
+
+#[test]
+fn pausing_shows_the_picture_that_has_just_come_due() {
+    let mut player = player(clip(false), false);
+    tick(&mut player, 0);
+    player.play(0).unwrap();
+    tick(&mut player, 10);
+    assert_eq!(player.held.as_ref().unwrap().pts, 0);
+    player.pause(45 * MS, PauseReason::User).unwrap();
+    assert_eq!(player.held.as_ref().unwrap().pts, 40 * MS);
+    assert_eq!(player.pictures.position.position_ns, 45 * MS);
 }
 
 #[test]
