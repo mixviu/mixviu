@@ -1533,6 +1533,9 @@ impl SceneView {
                             ui.set_max_height((height-after).max(0.));
                             for child in children(node){self.node(ui,child,nodes,route,depth+1,events);}
                         });
+                        if let Some(c) = &mut capture {
+                            c.scroll(ui, &shown, children(node));
+                        }
                         #[cfg(test)]
                         self.scroll_layouts.push((key.clone(),shown.inner_rect,shown.content_size,shown.state.clamped_offset().y));
                         shown.inner_rect
@@ -2205,8 +2208,16 @@ impl SceneView {
                                         .auto_shrink([node.ports.get("fill")!=Some(&Value::Bool(true)),true])
                                         .min_scrolled_height(0.0)
                                         .max_height(flex_height.unwrap_or_else(||ui.available_height()));
-                                    let gutter=ui.spacing().scroll.bar_width+ui.spacing().scroll.bar_inner_margin;
-                                    let shown=toolkit::pane_scroll::show_viewport(ui,scroll,Some(gutter),|ui,_| { ui.vertical(|ui| draw(ui)); });
+                                    let gutter=ui.spacing().scroll.allocated_width();
+                                    let show=|ui: &mut egui::Ui| {
+                                        toolkit::pane_scroll::show_viewport(ui,scroll,Some(gutter),|ui,_| { ui.vertical(|ui| draw(ui)); })
+                                    };
+                                    let shown=if background==Color32::TRANSPARENT {
+                                        show(ui)
+                                    } else {
+                                        ui.scope_builder(egui::UiBuilder::new().scope_id(ui.scope_id())
+                                            .ui_stack_info(toolkit::pane_scroll::surface(background)),show).inner
+                                    };
                                     if let Some(c) = &mut capture {
                                         c.scroll(ui, &shown, children(node));
                                     }

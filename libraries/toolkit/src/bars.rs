@@ -106,6 +106,23 @@ fn tool_margin(sizes: Sizes) -> i8 {
     sizes.tool_margin as i8
 }
 
+#[cfg(test)]
+#[test]
+fn scrolling_width_uses_the_same_integral_margin_as_the_frame() {
+    let theme = crate::Theme::embedded().with_ui(crate::ui_scale::CommonUi {
+        density: 0.85,
+        ..Default::default()
+    });
+    let mut style = theme.style();
+    style.tool_bar = 1.0;
+    style.tool_margin = 6.8;
+    let scrollbar = crate::style::scroll_style(&style).allocated_width();
+    assert_eq!(
+        scrolling_tools_width(&style),
+        style.control + 12.0 + f64::from(scrollbar)
+    );
+}
+
 /// The tool bar's total width, including a gutter for a vertical scroll area.
 pub fn scrolling_tools_width(style: &design::ResolvedStyle) -> f64 {
     f64::from(tool_panel_width(

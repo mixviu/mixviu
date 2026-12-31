@@ -530,8 +530,8 @@ fn narrow_scrolling_form_wraps_choices_and_reserves_the_scroll_track() {
             "root":{"widget":"column","fill":true,"scroll":true,"children":["form","space"]},
             "form":{"widget":"column","children":["field","tabs","radio","push"]},
             "field":{"widget":"field","value":"Input","fill":true},
-            "tabs":{"widget":"control","definition":{"id":"tabs","kind":"tabs","initial":"Alpha","properties":{"choices":["Alpha","Beta","Gamma","Extraordinarily long tab name"]}}},
-            "radio":{"widget":"control","definition":{"id":"radio","kind":"radio","initial":"Alpha","properties":{"choices":["Alpha","Beta","Gamma","Extraordinarily long radio name"]}}},
+            "tabs":{"widget":"control","definition":{"id":"tabs","kind":"tabs","label":"Pages","initial":"Alpha","properties":{"choices":["Alpha","Beta","Gamma","Extraordinarily long tab name"]}}},
+            "radio":{"widget":"control","definition":{"id":"radio","kind":"radio","label":"Choices","initial":"Alpha","properties":{"choices":["Alpha","Beta","Gamma","Extraordinarily long radio name"]}}},
             "push":{"widget":"button","label":"Save","fill":true},
             "space":{"widget":"spacer","size":500}
         })
@@ -546,7 +546,7 @@ fn narrow_scrolling_form_wraps_choices_and_reserves_the_scroll_track() {
         let mut view = SceneView::new(&source).unwrap();
         let ctx = egui::Context::default();
         toolkit::install(&ctx, &theme);
-        let parts = published_parts_at(&mut view, &ctx, 235., 480.);
+        let parts = published_parts_at(&mut view, &ctx, 235., 700.);
         let entry = |id: &str| {
             parts.as_array().unwrap().iter().find(|w| w["id"] == id).unwrap()
         };
@@ -583,7 +583,8 @@ fn widget_and_clip_geometry_share_the_scroll_viewport_zoom() {
             rect["x"].as_f64().unwrap() + rect["w"].as_f64().unwrap()
         };
         assert!(right(&button["rect"]) <= right(&button["clip_rect"]));
-        assert!((button["clip_rect"]["w"].as_f64().unwrap() - f64::from(300.0 * zoom)).abs() < 60.);
+        let gutter = right(&scroll["scroll"]["viewport"]) - right(&button["clip_rect"]);
+        assert!((0.0..=40.0 * f64::from(zoom)).contains(&gutter), "{parts}");
     }
 }
 

@@ -621,7 +621,9 @@ impl SceneUi {
                 };
             let record = design::active_typography(Some(theme.typography()), role);
             flex::TextStyle {
-                size: if record.font_size > 0.0 {
+                size: if role == design::TypographyRole::Ui {
+                    theme.style().body_size as f32 * self.text_scale()
+                } else if record.font_size > 0.0 {
                     record.font_size as f32 * scale
                 } else {
                     TEXT_SIZE * scale

@@ -292,7 +292,7 @@ fn one_window($entries,$sizes)
         $overflow=$p.text_rect.w-max(0,overlap($p.text_rect,$available))
         $out=concat($out,compare("label-width",point($name,$overflow),point($name.."/clip",0)))
       end
-      $body=$p.secondary!=true and ($role=="button" or interactive_control($w) or ($list and $role=="label") or $kind=="menubar")
+      $body=$p.secondary!=true and ($role=="button" or interactive_control($w) or ($list and contains(["label","cell"],$role)) or $kind=="menubar")
       if $p.text_size!=nil and $body then
         $out=concat($out,compare("control-text-size",point($name,$p.text_size),point("design.body_size",$sizes.body_size*($w.zoom ?? 1))))
       end

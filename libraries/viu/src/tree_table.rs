@@ -2184,15 +2184,14 @@ pub(crate) fn gold_rows(
                 // Gold has no implicit expander. Only a branch marker that
                 // paint_cell actually draws can be a disclosure.
                 let data = &self.rows[row];
-                let markers = (data["branch"] == true)
-                    .then(|| COLUMN_KEYS.iter().position(|key| *key == column))
-                    .flatten()
-                    .and_then(|i| data["markers"][i].as_array());
+                let index = COLUMN_KEYS.iter().position(|key| *key == column).unwrap();
+                let markers = (data["branch"] == true).then(|| data["markers"][index].as_array()).flatten();
                 capture.cell(
                     row,
                     ui.max_rect(),
                     ui.clip_rect(),
                     self.state.is_selected(text(data, "key")),
+                    data["weak"] == true || data["weak_cells"][index] == true,
                     markers.map(Vec::as_slice).unwrap_or_default(),
                 );
             }
@@ -2244,7 +2243,7 @@ pub(crate) fn gold_rows(
             let sampled = gold_sample_width(ui, &widget.id, column, table_rows(value), index, state.density);
             let minimum = number(column, "min_width", 40.0);
             let flexible = column["fraction"].is_number() || column["remainder"] == true;
-            let header = if flexible && !state.widths.contains_key(COLUMN_KEYS[index]) {
+            let header = if flexible && !state.widths.contains_key(text(column, "id")) {
                 let sorted = state.sort.as_ref().is_some_and(|sort| sort.column == text(column, "id"));
                 collection::header_width(ui, text(column, "label"), metrics, sorted)
             } else {

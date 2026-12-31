@@ -20,13 +20,14 @@ struct TableRow {
     rect: Rect,
     selected: bool,
     disclosure: Option<Disclosure>,
+    secondary_cells: Vec<Rect>,
 }
 
 #[derive(Default)]
 pub(crate) struct TableRows(RefCell<BTreeMap<usize, TableRow>>);
 
 impl TableRows {
-    pub fn cell(&self, index: usize, rect: Rect, clip: Rect, selected: bool, markers: &[Value]) {
+    pub fn cell(&self, index: usize, rect: Rect, clip: Rect, selected: bool, secondary: bool, markers: &[Value]) {
         if rect.intersect(clip).is_positive() {
             let mut rows = self.0.borrow_mut();
             if rows.len() > LIMIT && !rows.contains_key(&index) {
@@ -36,8 +37,12 @@ impl TableRows {
                 rect: Rect::NOTHING,
                 selected,
                 disclosure: None,
+                secondary_cells: Vec::new(),
             });
             row.rect = row.rect.union(rect);
+            if secondary {
+                row.secondary_cells.push(rect);
+            }
             let icons = markers
                 .iter()
                 .filter_map(|v| crate::icons::Icon::from_name(v.as_str()?))
@@ -61,6 +66,7 @@ struct Part {
     selected: Option<bool>,
     row: bool,
     disclosure: Option<Disclosure>,
+    secondary: bool,
 }
 
 impl Part {
@@ -73,6 +79,7 @@ impl Part {
             selected: None,
             row: false,
             disclosure: None,
+            secondary: false,
         }
     }
 }
@@ -161,6 +168,9 @@ impl Parts {
                     if let Some(selected) = p.selected {
                         v["selected"] = json!(selected);
                     }
+                    if p.secondary {
+                        v["secondary"] = json!(true);
+                    }
                     v
                 })
                 .collect(),
@@ -226,6 +236,9 @@ pub(crate) struct Capture {
     counted: bool,
     gold: bool,
     row_label: bool,
+    sidebar_metadata: bool,
+    secondary_cells: Vec<Rect>,
+    secondary_columns: Vec<egui::Rangef>,
 }
 
 impl Capture {
@@ -388,6 +401,7 @@ impl Capture {
             "tree-table" => {
                 self.gold = props["style"] == "gold";
                 self.counted = props["style"] == "outline" && props["row_layout"] == "sides";
+                self.sidebar_metadata = !self.gold && props["style"] == "outline";
                 let rows = value["rows"]
                     .as_array()
                     .map(Vec::as_slice)
@@ -395,6 +409,7 @@ impl Capture {
                 if let Some(cells) = widgets.table_rows.take() {
                     for (index, cell) in cells.0.into_inner() {
                         let row = &rows[index];
+                        self.secondary_cells.extend(cell.secondary_cells);
                         if self.row(
                             row["key"].as_str().unwrap_or("row"),
                             cell.rect,
@@ -411,6 +426,9 @@ impl Capture {
                         && let Some(&r) = geometry.get(&format!("{id}.column.{name}"))
                     {
                         self.add("header", r, None);
+                        if col["weak"] == true {
+                            self.secondary_columns.push(r.x_range());
+                        }
                     }
                 }
                 let clip = geometry
@@ -426,7 +444,15 @@ impl Capture {
                         } else {
                             crate::tree_table::selected(value, row)
                         };
-                        if self.row(key, r, clip, Some(selected)) && row["branch"] == true {
+                        if !self.row(key, r, clip, Some(selected)) {
+                            if self.parts.rows > LIMIT {
+                                break;
+                            }
+                            continue;
+                        }
+                        self.parts.items.last_mut().unwrap().secondary =
+                            self.sidebar_metadata && row["weak"] == true;
+                        if row["branch"] == true {
                             let suffix = if props["style"] == "outline" {
                                 key.into()
                             } else {
@@ -438,9 +464,6 @@ impl Capture {
                                 self.parts.items.last_mut().unwrap().disclosure =
                                     Some(Disclosure::Toggle(r));
                             }
-                        }
-                        if self.parts.rows > LIMIT {
-                            break;
                         }
                     }
                 }
@@ -559,6 +582,7 @@ impl Capture {
             }
             if p.row {
                 let row = p.rect;
+                let secondary = p.secondary;
                 let disclosure = match p.disclosure {
                     Some(Disclosure::Toggle(r)) => Some(r),
                     Some(Disclosure::Marker(cell, index, count)) => {
@@ -601,6 +625,11 @@ impl Capture {
                     };
                     let mut text = Part::new(name, r);
                     text.text = Some((r, size, clip));
+                    let centre = r.intersect(clip).center();
+                    text.secondary = secondary
+                        || (self.sidebar_metadata && i > 0)
+                        || self.secondary_cells.iter().any(|cell| cell.contains(centre))
+                        || self.secondary_columns.iter().any(|column| column.contains(centre.x));
                     expanded.push(text);
                 }
             } else {
@@ -626,10 +655,10 @@ mod tests {
         let cells = TableRows::default();
         let first = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(60., 24.));
         for i in 0..LIMIT + 2 {
-            cells.cell(i, first, Rect::EVERYTHING, false, &[]);
+            cells.cell(i, first, Rect::EVERYTHING, false, false, &[]);
         }
         let last = first.translate(egui::vec2(60., 0.));
-        cells.cell(0, last, Rect::EVERYTHING, false, &[]);
+        cells.cell(0, last, Rect::EVERYTHING, false, false, &[]);
         let rows = cells.0.into_inner();
         assert_eq!(rows.len(), LIMIT + 1);
         assert_eq!(rows[&0].rect, first.union(last));
