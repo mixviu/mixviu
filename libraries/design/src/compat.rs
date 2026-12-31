@@ -168,11 +168,12 @@ pub(crate) fn diagnostics(defaulted: &BTreeMap<String, String>) -> Vec<crate::De
             } else {
                 "defaulted-style"
             };
-            crate::DesignDiagnostic::info(
-                code,
-                path.clone(),
-                format!("defaulted from compatibility {version}"),
-            )
+            let message = if version == "house-form" {
+                "defaulted from house form".to_owned()
+            } else {
+                format!("defaulted from compatibility {version}")
+            };
+            crate::DesignDiagnostic::info(code, path.clone(), message)
         })
         .collect()
 }

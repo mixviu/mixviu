@@ -1058,38 +1058,76 @@ fn bar_frame(
 
 #[test]
 fn scene_text_steps_paint_like_authored_numbers() {
-    for scale in [1.0, 1.5] {
-        let mut desktop = settings::Desktop::default();
-        desktop.ui.text_scale = scale;
-        let look =
-            Arc::new(crate::appearance::build(&crate::appearance::snapshot_of(desktop)).unwrap());
-        let draw = |size: &str| {
-            let source = format!(
-                r#"---
+    let draw = |size: &str, look: &Arc<crate::appearance::Look>| {
+        let source = format!(
+            r#"---
 scene: 1
 name: text-size
 citizen: test
 ---
 ```mix
-root: {{widget: row, children: [sample]}}
-sample: {{widget: text, text: Sample, size: {size}, height: 52, line_height: 48}}
+root: {{widget: column, children: [sample, code, list]}}
+sample: {{widget: text, text: "Sample", size: {size}, height: 52, line_height: 48}}
+code: {{widget: text, text: "Mono", size: {size}, mono: true}}
+list: {{widget: list, rows: [{{id: one, cells: ["Row"]}}], row: item, row_height: 48}}
+item: {{widget: row, children: [row_text]}}
+row_text: {{widget: text, text: "{{cells[0]}}", size: {size}}}
 ```
 "#
-            );
-            let mut scene = SceneUi::with_look(content(&source, None, false), look.clone());
-            let painted = clock_frame(&mut scene, 96., &mut readback::Readback::default());
-            assert_eq!(painted.len(), 1);
-            (scene.layout.nodes["sample"], painted)
+        );
+        let mut scene = SceneUi::with_look(content(&source, None, false), look.clone());
+        let painted = bar_frame(
+            &mut scene,
+            egui::vec2(360., 220.),
+            &mut readback::Readback::default(),
+        );
+        assert_eq!(painted.len(), 3, "{painted:?}");
+        assert_eq!(painted[0].0, "Sample");
+        assert_eq!(painted[1].0, "Mono");
+        assert_eq!(painted[2].0, "Row");
+        (
+            [
+                scene.layout.nodes["sample"],
+                scene.layout.nodes["code"],
+                scene.layout.nodes["list"],
+            ],
+            painted,
+        )
+    };
+
+    for font_size in [None, Some(18.0)] {
+        let look_at = |scale| {
+            let mut desktop = settings::Desktop::default();
+            desktop.ui.text_scale = scale;
+            desktop.appearance.font_size = font_size;
+            Arc::new(crate::appearance::build(&crate::appearance::snapshot_of(desktop)).unwrap())
         };
+        let look_one = look_at(1.0);
+        let look_big = look_at(1.5);
         for (step, size) in [
             ("caption", "11"),
             ("small", "12"),
             ("label", "13"),
             ("title", "14"),
+            ("subheading", "16"),
             ("heading", "18"),
             ("display", "24"),
         ] {
-            assert_eq!(draw(&format!(r#""design.text_{step}""#)), draw(size));
+            let token = format!(r#""design.text_{step}""#);
+            let one_token = draw(&token, &look_one);
+            let one_literal = draw(size, &look_one);
+            assert_eq!(one_token, one_literal, "{step} scale=1.0 font={font_size:?}");
+            let big_token = draw(&token, &look_big);
+            let big_literal = draw(size, &look_big);
+            assert_eq!(big_token, big_literal, "{step} scale=1.5 font={font_size:?}");
+            for i in 0..3 {
+                assert!(
+                    big_token.1[i].1 > one_token.1[i].1,
+                    "{step} item {i} did not grow at 1.5 ({} <= {})",
+                    big_token.1[i].1,
+                    one_token.1[i].1
+                );
+            }
         }
     }
 }

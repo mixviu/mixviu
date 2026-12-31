@@ -89,9 +89,18 @@ fn house_form_dump_is_byte_equal_to_main_tokens() {
                 old_style.scroll_track_alpha_rest = new_style.scroll_track_alpha_rest;
                 old_style.scroll_track_alpha_hot = new_style.scroll_track_alpha_hot;
                 old_style.scroll_track_alpha_active = new_style.scroll_track_alpha_active;
-                // Retired styles get this token from compatibility; the house form authors it.
-                old.defaulted
-                    .retain(|path, _| !path.ends_with(".menu_radius"));
+                // Retired styles get menu_radius from compatibility and newer
+                // shared scene sizes from the live house form; the house form
+                // authors both.
+                assert_eq!(
+                    old.defaulted
+                        .get("design.v1.families.style.styles.adwaita.text_subheading")
+                        .map(String::as_str),
+                    Some("house-form")
+                );
+                old.defaulted.retain(|path, source| {
+                    !path.ends_with(".menu_radius") && source != "house-form"
+                });
                 let old_dump = format!("{old:#?}\n{old_tables}").into_bytes();
                 let new_dump = format!("{new:#?}\n{new_tables}").into_bytes();
                 assert_eq!(old_dump, new_dump, "{scheme:?}/{mode:?}/{contrast:?}");

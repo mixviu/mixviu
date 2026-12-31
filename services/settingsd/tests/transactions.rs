@@ -941,14 +941,32 @@ fn the_snapshot_view_is_schema_3_and_expands_to_the_accepted_snapshot() {
         "the default contexts share one design"
     );
     let expanded = settings::compact::decode(read["snapshot"].clone()).unwrap();
-    let wire = serde_json::to_vec(&read["snapshot"]).unwrap().len();
-    let bytes = expanded.encoded_len().unwrap();
-    println!("Default snapshot in bytes: wire={wire} expanded={bytes} limit={MAX_SNAPSHOT_BYTES}");
-    assert!(wire <= MAX_SNAPSHOT_BYTES + settings::compact::MAX_OVERHEAD_BYTES);
-    assert!(bytes <= MAX_SNAPSHOT_BYTES);
     assert_eq!(expanded.values, default_values());
     assert_eq!(expanded.effective, state.snapshot.effective);
     assert_eq!(expanded.revision, state.snapshot.revision);
+}
+#[test]
+fn the_default_snapshot_stays_within_the_wire_and_expanded_size_limits() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = authority(dir.path());
+    let read = settingsd::service::dispatch(
+        &mut state,
+        "settings.get",
+        &json!({"binding":binding(),"view":"snapshot"}).to_string(),
+    )
+    .unwrap();
+    let expanded = settings::compact::decode(read["snapshot"].clone()).unwrap();
+    let wire = serde_json::to_vec(&read["snapshot"]).unwrap().len();
+    let bytes = expanded.encoded_len().unwrap();
+    assert!(
+        wire <= MAX_SNAPSHOT_BYTES + settings::compact::MAX_OVERHEAD_BYTES,
+        "wire snapshot {wire} exceeds limit {}",
+        MAX_SNAPSHOT_BYTES + settings::compact::MAX_OVERHEAD_BYTES
+    );
+    assert!(
+        bytes <= MAX_SNAPSHOT_BYTES,
+        "expanded snapshot {bytes} exceeds limit {MAX_SNAPSHOT_BYTES}"
+    );
 }
 #[test]
 fn lost_reply_and_later_edit_return_original_receipt_before_revision_conflict() {
