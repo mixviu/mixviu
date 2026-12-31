@@ -687,9 +687,14 @@ fn refuse_programs_in_mix(source: Option<&str>, items: &[(Connector, &str)]) -> 
         {
             return None;
         }
+        // The split goes by `;`, `&&` and `||` only: after a lone `&` or a `#`
+        // the piece may hold more than the program.
+        if piece.contains(['&', '#']) {
+            return None;
+        }
         let start = (piece.as_ptr() as usize).checked_sub(source.as_ptr() as usize)?;
         rewritten.push_str(source.get(copied..start)?);
-        rewritten.push_str(&form(piece));
+        rewritten.push_str("sh ''");
         copied = start + piece.len();
         programs.push(*piece);
     }
@@ -2804,6 +2809,11 @@ mod refusal_tests {
                 "`ls a\\ b`",
                 "`sh '…'`",
             ),
+            (
+                "echo a\\\\; if 1 == 1 then print(1) end",
+                "`echo a\\\\`",
+                "`sh '…'`",
+            ),
         ] {
             assert_eq!(
                 command_refusal(source),
@@ -2845,6 +2855,8 @@ mod refusal_tests {
             "cd /; echo hi; if 1 == 1 then print(1) end",
             "cd; echo hi; if 1 == 1 then print(1) end",
             "no-such-program-here; if 1 == 1 then print(1) end",
+            // A piece that may hold more than its program.
+            "echo hi & echo b; if 1 == 1 then print(1) end",
         ] {
             assert!(
                 command_refusal(source).contains("`if` is bash, not Mix"),
