@@ -855,7 +855,7 @@ fn a_picture_the_window_cannot_show_ends_the_helper() {
     let clip = write_script(
         dir.path(),
         "big.json",
-        json!({"mode": "normal", "width": 64, "height": 48, "duration_ms": 60000,
+        json!({"mode": "normal", "width": 1100, "height": 64, "duration_ms": 60000,
             "frames": [{"pts_ns": 0, "y": 81, "u": 90, "v": 240}]}),
     );
     let (videos, _) = make_videos();
@@ -872,7 +872,7 @@ fn a_picture_the_window_cannot_show_ends_the_helper() {
     {
         assert!(Instant::now() < deadline, "no error: {events:?}");
         let input = egui::RawInput {
-            max_texture_side: Some(32),
+            max_texture_side: Some(1024),
             ..Default::default()
         };
         events.extend(pump_scene(&ctx, &mut view, input));
