@@ -671,10 +671,11 @@ fn refuse_programs_in_mix(source: Option<&str>, items: &[(Connector, &str)]) -> 
         // `ls -l` alone parses as Mix, a subtraction; the author means the
         // program. Only `sh '…'` is Mix although `sh` is on PATH.
         let head = head_word(piece);
-        if crate::shell::SHELL_BUILTINS.contains(&head)
-            || !crate::shell::is_external_command(head)
-            || (head == "sh" && is_mix(piece))
-        {
+        // A lone `cd` parses as Mix too, and `sh` can't do its work.
+        if crate::shell::SHELL_BUILTINS.contains(&head) {
+            return None;
+        }
+        if !crate::shell::is_external_command(head) || (head == "sh" && is_mix(piece)) {
             continue;
         }
         // `&&` and `||` go by a program's exit code, `sh` gives its output.
@@ -710,8 +711,8 @@ fn refuse_programs_in_mix(source: Option<&str>, items: &[(Connector, &str)]) -> 
     let variable = match programs.iter().find(|program| program.contains('$')) {
         None => String::new(),
         Some(program) => format!(
-            " `sh` gets a `$` as it stands: for the value of a Mix variable write \
-             `run_argv([\"{}\", \"${{x}}\"], {{stdout: \"inherit\"}})`.",
+            " `sh` gets a `$` as it stands: for the value of a Mix variable `$x` \
+             write `run_argv([\"{}\", …, \"${{x}}\"], {{stdout: \"inherit\"}})`.",
             head_word(program)
         ),
     };
@@ -2822,7 +2823,7 @@ mod refusal_tests {
         ] {
             let refusal = command_refusal(source);
             assert!(
-                refusal.contains(r#"write `run_argv(["echo", "${x}"], {stdout: "inherit"})`"#),
+                refusal.contains(r#"write `run_argv(["echo", …, "${x}"], {stdout: "inherit"})`"#),
                 "{refusal}"
             );
         }
@@ -2841,6 +2842,7 @@ mod refusal_tests {
             "echo hi && if 1 == 1 then print(1) end",
             // `sh` can't change this process's directory.
             "cd /; echo hi; if 1 == 1 then print(1) end",
+            "cd; echo hi; if 1 == 1 then print(1) end",
             "no-such-program-here; if 1 == 1 then print(1) end",
         ] {
             assert!(
