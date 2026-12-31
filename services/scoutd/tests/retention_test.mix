@@ -83,7 +83,7 @@ end
 
 fn many_rows($ctx)
   $t.stop_scout($ctx.scout)
-  $t.sql($ctx, ["INSERT INTO history(ts_utc, node, kind, class, ref, scout, data) WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 10000) SELECT '" .. stamp(time()) .. "', 'fixture', 'completed', 'system', 'run-' || i, 'other', '{}' FROM n"])
+  $t.sql($ctx, ["INSERT INTO history(ts_utc, node, kind, class, ref, scout, data) WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 10001) SELECT '" .. stamp(time()) .. "', 'fixture', 'completed', 'system', 'run-' || i, 'other', '{}' FROM n"])
   $top = stored($ctx, "SELECT max(seq) AS n FROM history")
   $t.sql($ctx, ["DELETE FROM history WHERE seq = " .. to_string($top - 5000)])
   $ctx.scout = $t.start_scout($ctx)
