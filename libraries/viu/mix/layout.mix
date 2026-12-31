@@ -28,7 +28,12 @@ fn nodes($parts)
   for $group in $parts
     for $id in keys($group)
       if $out[$id]!=nil then raise("LAYOUT","Duplicate node id "..$id) end
-      $out[$id]=$group[$id]
+      $node=$group[$id]
+      if type($node)!="map" or $node.widget==nil then raise("LAYOUT","Expected a node for "..$id) end
+      if $node.widget=="control" and type($node.definition)=="map" and $node.definition.id!=$id then
+        raise("LAYOUT","Control id must match node "..$id)
+      end
+      $out[$id]=$node
     end
   end
   return $out
@@ -63,6 +68,7 @@ end
 
 fn tool_row($id,$children,$opts={})
   options("tool_row",$opts,["spacing","hidden","wrap","cross_align"])
+  if $opts.cross_align!=nil then variant("tool_row","cross_align",$opts.cross_align,["center"]) end
   $style=$opts.spacing ?? "inline"
   $gaps={inline:"design.panel_inline_gap",compact:"design.collection_gap",roomy:"design.spacing_xs",joined:"design.spacing_none"}
   variant("tool_row","spacing",$style,concat(keys($gaps),["native","default"]))
