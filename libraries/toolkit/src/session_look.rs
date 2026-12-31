@@ -1025,6 +1025,9 @@ mod tests {
             ("tune.style.radius", 5.into()),
             ("tune.chrome.accent", "#336699".into()),
         ]);
+        let expected_accent = look(&l, None).unwrap().tuned_colour("accent");
+        assert!(expected_accent.is_some());
+        let expected_raw = design::family::style::StyleColour([0x33, 0x66, 0x99, 0xff]);
         l.tune
             .0
             .insert("style.no_such_size_toolkit".into(), 32.into());
@@ -1032,8 +1035,13 @@ mod tests {
             let theme = look(&l, None).expect("drawable");
             assert_eq!(theme.style().radius, 5, "known size tune must apply");
             assert_eq!(
+                theme.overlay().chrome.get("accent"),
+                Some(&expected_raw),
+                "known colour tune must reach overlay"
+            );
+            assert_eq!(
                 theme.tuned_colour("accent"),
-                Some(egui::Color32::from_rgb(0x33, 0x66, 0x99)),
+                expected_accent,
                 "known colour tune must apply"
             );
         });
@@ -1050,10 +1058,7 @@ mod tests {
         let second = capture_warns(|| {
             let theme = look(&l, None).expect("drawable");
             assert_eq!(theme.style().radius, 5);
-            assert_eq!(
-                theme.tuned_colour("accent"),
-                Some(egui::Color32::from_rgb(0x33, 0x66, 0x99))
-            );
+            assert_eq!(theme.overlay().chrome.get("accent"), Some(&expected_raw));
         });
         assert_eq!(
             second
@@ -1073,10 +1078,8 @@ mod tests {
             .insert("chrome.no_such_role_toolkit".into(), "#112233".into());
         let theme = look(&l, None).expect("drawable");
         assert_eq!(theme.style().radius, 5);
-        assert_eq!(
-            theme.tuned_colour("accent"),
-            Some(egui::Color32::from_rgb(0x33, 0x66, 0x99))
-        );
+        assert_eq!(theme.overlay().chrome.get("accent"), Some(&expected_raw));
+        assert_eq!(theme.tuned_colour("accent"), expected_accent);
     }
 
     #[test]
@@ -1086,13 +1089,21 @@ mod tests {
             ("tune.style.radius", 5.into()),
             ("tune.chrome.accent", "#336699".into()),
         ]);
+        let expected_accent = look(&l, None).unwrap().tuned_colour("accent");
+        assert!(expected_accent.is_some());
+        let expected_raw = design::family::style::StyleColour([0x33, 0x66, 0x99, 0xff]);
         l.tune.0.insert("style.space_md".into(), 9999.into());
         let first = capture_warns(|| {
             let theme = look(&l, None).expect("drawable");
             assert_eq!(theme.style().radius, 5, "known size tune must apply");
             assert_eq!(
+                theme.overlay().chrome.get("accent"),
+                Some(&expected_raw),
+                "known colour tune must reach overlay"
+            );
+            assert_eq!(
                 theme.tuned_colour("accent"),
-                Some(egui::Color32::from_rgb(0x33, 0x66, 0x99)),
+                expected_accent,
                 "known colour tune must apply"
             );
             assert_eq!(theme.style().space_md, base_space_md);
