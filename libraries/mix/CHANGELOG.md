@@ -12,6 +12,11 @@
 
 ### Fixed
 
+- `data_parse` reads one number, quoted string, boolean or nil on its own, so
+  it reads back whatever `data_encode` writes, also through `ssh_mix` with
+  `decode: "data"`. It raised "expected Colon". A data file still holds a map
+  or a list.
+
 - `mix --serve` answers reserved Bus commands itself during a top-level
   `sleep` in start-up, once the script has an `on` handler. Before, the
   script's own handler got them, or nobody answered. Accepted `QUIT` and
