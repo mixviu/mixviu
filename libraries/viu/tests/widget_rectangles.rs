@@ -49,7 +49,10 @@ fn check_galley(output: &egui::FullOutput, part: &serde_json::Value, label: &str
         part["text_rect"],
         json!({"x":r.left(),"y":r.top(),"w":r.width(),"h":r.height()})
     );
-    assert_eq!(part["text_size"], t.galley.job.sections[0].format.font_id.size);
+    assert_eq!(
+        part["text_size"],
+        t.galley.job.sections[0].format.font_id.size
+    );
 }
 
 #[test]
@@ -144,10 +147,21 @@ fn status_and_gold_table_report_painted_parts() {
         .widget_rectangles(&json!({"parts":true,"ids":["table"]}))
         .unwrap();
     let parts = table[0]["parts"].as_array().unwrap();
-    let names = parts.iter().map(|p| p["part"].as_str().unwrap()).collect::<Vec<_>>();
+    let names = parts
+        .iter()
+        .map(|p| p["part"].as_str().unwrap())
+        .collect::<Vec<_>>();
     assert_eq!(
         names,
-        ["header", "message", "disclosure", "icon", "label", "bare", "label"],
+        [
+            "header",
+            "message",
+            "disclosure",
+            "icon",
+            "label",
+            "bare",
+            "label"
+        ],
         "{table}"
     );
     assert_eq!(parts[1]["rect"]["w"], 180.0);
@@ -180,7 +194,11 @@ fn overflowing_commands_are_clipped_without_shrinking_visible_parts() {
     assert_eq!(reply[0]["gap_size"], "item_spacing_x");
     assert_eq!(parts[0]["part"], "c0");
     assert!(parts.len() < 20);
-    assert!(parts.iter().all(|p| p["rect"]["x"].as_f64().unwrap() < 160.));
+    assert!(
+        parts
+            .iter()
+            .all(|p| p["rect"]["x"].as_f64().unwrap() < 160.)
+    );
 }
 
 #[test]
