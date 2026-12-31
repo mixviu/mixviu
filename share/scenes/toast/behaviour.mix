@@ -153,8 +153,9 @@ fn refresh()
   if $absorbed != $state.panel_visible then disarm() end
   $state.panel_visible = $absorbed
   $open = $notifications.ordered($state.notify)
-  watch_age($open, time())
-  $choice = $absorbed ? nil : pick($open, $state.flash, time())
+  $now = time()
+  watch_age($open, $now)
+  $choice = $absorbed ? nil : pick($open, $state.flash, $now)
   if $choice == nil then
     disarm()
     $state.snapshot = ""
