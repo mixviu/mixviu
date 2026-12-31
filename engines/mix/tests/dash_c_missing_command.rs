@@ -302,7 +302,8 @@ fn mix_chains_and_refusals_unchanged() {
         ("print(1) && print(2)", "1\n2\n"),
         ("\"text\" && print(1)", "1\n"),
         ("upper && print(1)", "1\n"),
-        ("nil || print(1)", "1\n"),
+        // `||` looks at the last exit code, not at the value.
+        ("nil || print(1)", ""),
         ("$x = 1; $x == 1 && print(1)", "1\n"),
     ] {
         let out = run_c(dir.path(), line);
