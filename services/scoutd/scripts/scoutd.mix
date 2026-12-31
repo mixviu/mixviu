@@ -14,6 +14,10 @@ $live = {}
 $watch = {}
 $heard = {}
 $refused = {}
+-- Paused or deleted by a verb, with the stamp of that write, until settings of that stamp arrive.
+$halted = {}
+-- How often a verb tries again when other settings changed between its read and its write.
+$WRITE_TRIES = 4
 -- Only a read that failed is tried again, less and less often, until one succeeds. A publication
 -- doesn't end it: the broker may have kept that from an earlier settingsd.
 $RETRY_S = 2
@@ -108,7 +112,7 @@ fn wakes()
   $out = {}
   for $id in sort(keys($scouts))
     $d = $scouts[$id].definition
-    if $d == nil or not $d.enabled or obstacle($d) != nil then continue end
+    if $d == nil or not $d.enabled or has_key($halted, $id) or obstacle($d) != nil then continue end
     for $name in $d.subscriptions
       $out[$name] = concat($out[$name] ?? [], [$id])
     end
@@ -139,7 +143,10 @@ fn arm()
 end
 
 fn install_prefix($body)
-  global $held, $scouts, $live
+  global $held, $scouts, $live, $halted
+  for $id in keys($halted)
+    if $rules.freshness($body, $halted[$id]) != "newer" then $halted = delete($halted, $id) end
+  end
   $delta = $rules.difference($held ?? {values: {}}, $body)
   $records = $rules.records($body)
   for $id in $delta.removed
@@ -324,25 +331,171 @@ fn summary($id)
   if $d == nil then return {scout: $id, state: "invalid", errors: $entry.errors} end
   $why = if $d.enabled then obstacle($d) else nil end
   if $why != nil then return {scout: $id, title: $d.title, state: "invalid", errors: [$why]} end
-  return {scout: $id, title: $d.title, state: $d.enabled ? "watching" : "paused",
+  $on = $d.enabled and not has_key($halted, $id)
+  return {scout: $id, title: $d.title, state: if $on then "watching" else "paused" end,
     unconfirmed: $rules.has_grant($d), last_run: $live[$id].last_run, reads: 0,
-    next_check: if $d.enabled then "Waiting for an event" else nil end}
+    next_check: if $on then "Waiting for an event" else nil end}
 end
 
+fn schema_of($properties)
+  return {type: "object", properties: $properties, required: keys($properties), additionalProperties: false}
+end
+
+$ONE = schema_of({scout: {type: "string"}})
 $actions = [
   {id: "scout.list", label: "List Scouts", enabled: true, reason: nil, class: "query", schema: nil, args: {}},
   {id: "scout.get", label: "Show a Scout", enabled: true, reason: nil, class: "query", args: {scout: "Scout id"},
-   schema: {type: "object", properties: {scout: {type: "string"}}, required: ["scout"], additionalProperties: false}}
+   schema: $ONE},
+  {id: "scout.create", label: "Create a Scout", enabled: true, reason: nil, class: "intent",
+   args: {scout: "New Scout id", definition: "Its fields, as scout.get shows them"},
+   schema: schema_of({scout: {type: "string"}, definition: {type: "object"}})},
+  {id: "scout.pause", label: "Pause a Scout", enabled: true, reason: nil, class: "intent", args: {scout: "Scout id"}, schema: $ONE},
+  {id: "scout.resume", label: "Resume a Scout", enabled: true, reason: nil, class: "intent", args: {scout: "Scout id"}, schema: $ONE},
+  {id: "scout.delete", label: "Delete a Scout", enabled: true, reason: nil, class: "intent", args: {scout: "Scout id"}, schema: $ONE},
+  {id: "scout.dismiss", label: "Dismiss a request", enabled: false, reason: "Nothing is waiting for a decision",
+   class: "intent", args: {pending: "Id of the request"}, schema: schema_of({pending: {type: "string"}})}
 ]
 
-fn execute_query($a)
+-- The rows as they are now: a row that is off says why.
+fn action_rows()
+  return map($actions, fn($row) = merge($row, row_state($row)))
+end
+
+fn row_state($row)
+  if $row.id == "scout.dismiss" then return {} end
+  if $held == nil then return {enabled: false, reason: "The Scout settings can't be read now"} end
+  if contains(["scout.pause", "scout.resume", "scout.delete"], $row.id) and len($scouts) == 0 then
+    return {enabled: false, reason: "There is no Scout yet"}
+  end
+  return {}
+end
+
+-- What settings said against a write, in their own words.
+fn settings_refusal($r)
+  if $r.error_code == "BUSY" then return problem("BUSY", "Settings are busy with an earlier change", "Try again in a moment") end
+  $first = if type($r.diagnostics) == "list" then $r.diagnostics[0] else nil end
+  $path = $first?.path ?? $r.path
+  $out = problem(if $r.status == "validation_failed" then "INVALID" else "SETTINGS" end,
+    $first?.message ?? $r.message ?? "Settings refused the change: " .. to_string($r.status ?? $r.error_code),
+    $r.hint ?? if $path == nil then "Check settingsd and try again" else "Correct " .. $path .. " and try again" end)
+  if $path != nil then $out.path = $path end
+  return $out
+end
+
+-- Gives settings one write: their answer with its receipt, a problem, or nil when they have moved on.
+fn apply_once($request)
+  $unsure = false
+  for $_ in range(1, 2)
+    send settingsd settings.apply body=$request timeout=3
+    $r = if type($reply) == "map" then $reply else {} end
+    if $rc == 0 and type($r.receipt) == "map" then return $r end
+    if $r.status == "conflict" and not $unsure then return nil end
+    if $rc > 0 and ($r.status ?? $r.error_code) != nil and not contains(["conflict", "outcome_unknown"], $r.status) then
+      return settings_refusal($r)
+    end
+    -- No answer says nothing about the write. The same operation id again gets the first one's receipt.
+    $unsure = true
+  end
+  return problem("UNCERTAIN", "Settings did not say whether they took the change", "Look with scout.list, then try again")
+end
+
+-- One verb is one write. $plan gets the settings of this Scout, nil if it has none, and gives the changes
+-- and resets, or a problem. An edit of this Scout in between is never written over; one of others is no
+-- concern of the caller.
+fn write_scout($id, $plan)
+  $before = nil
+  for $try in range(1, $WRITE_TRIES)
+    send settingsd settings.get body={binding: $binding, prefix: "scouts"} timeout=3
+    if $rc != 0 or not valid_prefix($reply) then
+      return problem("UNAVAILABLE", "The Scout settings can't be read now", "Check settingsd and try again")
+    end
+    $now = $reply
+    $mine = $rules.records($now)[$id]
+    if $try > 1 and json_encode($mine) != json_encode($before) then
+      return problem("CONFLICT", "Somebody else changed this Scout at the same time", "Look with scout.get, then try again")
+    end
+    $before = $mine
+    $patch = $plan($mine)
+    if $patch.error_code != nil then return $patch end
+    $out = apply_once({binding: $binding, expected_incarnation: $now.incarnation, expected_revision: $now.revision,
+      operation_id: uuid(), changes: $patch.changes ?? {}, reset: $patch.reset ?? []})
+    if $out != nil then return $out end
+  end
+  return problem("CONFLICT", "Other settings kept changing at the same time", "Try again")
+end
+
+-- No new wake from here on. What the settings topic brings later decides again.
+fn halt($id, $receipt)
+  global $halted, $watch
+  if $held == nil or $rules.freshness($held, $receipt) != "ignore" then
+    $halted[$id] = {incarnation: $receipt.incarnation, revision: $receipt.revision}
+  end
+  $watch = wakes()
+end
+
+-- Now, not when the topic comes: the same id could be made again before it.
+fn forget($id)
+  global $live
+  clear($id, "DELETE FROM state WHERE scout = ?")
+  if has_key($live, $id) then $live[$id] = {last_trigger: nil, stored: {}, last_run: nil} end
+end
+
+fn create_scout($p)
+  if not only_fields($p, ["scout", "definition"]) or type($p.definition) != "map" or len($p.definition) == 0 then
+    return problem("ARGUMENT", "Expected a new Scout id and a definition", "Set params.scout and params.definition; scout.get shows how a definition looks")
+  end
+  -- Settings check the rest. An id with a dot would name a field of another Scout.
+  if not $rules.valid_id($p.scout) then
+    return problem("ARGUMENT", "This can't be a Scout id", "Start with a small letter, then small letters, digits and hyphens, at most 32")
+  end
+  $id = $p.scout
+  $fields = $rules.flat_fields($p.definition)
+  $changes = {}
+  for $k in keys($fields)
+    $changes["scouts." .. $id .. "." .. $k] = $fields[$k]
+  end
+  $taken = problem("CONFLICT", "There is already a Scout with this id", "Choose another id, or delete that Scout first")
+  return write_scout($id, fn($mine) = if $mine == nil then {changes: $changes} else $taken end)
+end
+
+fn change_scout($verb, $p)
+  if not only_fields($p, ["scout"]) or type($p.scout) != "string" then
+    return problem("ARGUMENT", "Expected a Scout id", "Set params.scout to an id from scout.list")
+  end
+  $id = $p.scout
+  $patch = {reset: ["scouts." .. $id .. ".*"]}
+  if $verb != "scout.delete" then
+    $enabled = {}
+    $enabled["scouts." .. $id .. ".enabled"] = $verb == "scout.resume"
+    $patch = {changes: $enabled}
+  end
+  $none = problem("NOT_FOUND", "No such Scout", "Choose an id from scout.list")
+  $out = write_scout($id, fn($mine) = if $mine == nil then $none else $patch end)
+  if $out.error_code != nil or $verb == "scout.resume" then return $out end
+  halt($id, $out.receipt)
+  if $verb == "scout.delete" then forget($id) end
+  return $out
+end
+
+fn execute_write($verb, $p)
+  if $verb == "scout.dismiss" then
+    return problem("NOT_FOUND", "There's nothing to dismiss", "Nothing waits for a decision in this version")
+  end
+  $out = if $verb == "scout.create" then create_scout($p) else change_scout($verb, $p) end
+  if $out.error_code != nil then return $out end
+  return {scout: $p.scout, accepted: true, revision: $out.receipt.revision}
+end
+
+fn execute($a)
   if not only_fields($a, ["id", "params"]) or type($a.id) != "string" then
     return problem("ARGUMENT", "Expected an action id and optional parameters", "See scout.actions")
   end
   if not any($actions, fn($row) = $row.id == $a.id) then
-    return problem("UNKNOWN_ACTION", "Unknown Scout action", "See scout.actions for available queries")
+    $later = contains(["scout.approve", "scout.confirm"], $a.id)
+    return problem("UNKNOWN_ACTION", "Unknown Scout action", if $later then $a.id .. " is not available yet. " else "" end .. "See scout.actions for what there is")
   end
   $p = if has_key($a, "params") then $a.params else {} end
+  if not contains(["scout.list", "scout.get"], $a.id) then return execute_write($a.id, $p) end
   if $held == nil then return problem("UNAVAILABLE", "Scout definitions are unavailable", "Check settingsd and try again") end
   if $a.id == "scout.list" then
     if not only_fields($p, []) then return problem("ARGUMENT", "List takes no parameters", "Use empty params") end
@@ -378,13 +531,13 @@ fn answer($e)
   if $e.headers.topic != nil or $e.headers.type == "event" then publication($e); return end
   $a = $e.args ?? {}
   if not local_delivery($e) then
-    $result_body = problem("LOCAL_ONLY", "Scout queries require a verified local caller", "Use the local node's Unix Bus socket")
+    $result_body = problem("LOCAL_ONLY", "Scouts answer only a verified local caller", "Use the local node's Unix Bus socket")
   elif type($a) != "map" then
     $result_body = problem("ARGUMENT", "Expected an object", "Send a JSON object")
   elif $e.command == "scout.actions" then
-    $result_body = {actions: $actions}
+    $result_body = {actions: action_rows()}
   elif $e.command == "scout.execute" then
-    $result_body = execute_query($a)
+    $result_body = execute($a)
   else
     $result_body = history_page($a)
   end
@@ -394,7 +547,7 @@ end
 on scout.actions kind "query" desc "List available Scout actions"
   answer($event)
 end
-on scout.execute kind "query" desc "List Scouts or get a definition"
+on scout.execute kind "intent" desc "Run one of the actions that scout.actions lists"
   answer($event)
 end
 on scout.history kind "query" desc "Read Scout history in sequence order"
