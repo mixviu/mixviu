@@ -1,0 +1,206 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Run the shipped handlers against a loopback peer. Hold a reply to force
+-- overlap, count requests through quiescence and drop a self-event on purpose.
+$peer = require("lib/gap_peer.mix")
+$mix = env("MIX_TEST_MIX_EXE", which("mix"))
+$root = dirname(dirname(realpath(script_path())))
+$cases = ["launcher", "panel", "refresh", "launcher.refresh", "lost", "volume", "network", "notes", "toast", "hide", "panel-read", "show", "notes-race", "toast-race"]
+if len(args()) == 0 then
+  $runs = run_parallel(map($cases, fn($c) = [$mix, realpath(script_path()), $c]), {max: 4, timeout: 20})
+  $failed = false
+  for $out in $runs
+    print(trim($out.stdout .. $out.stderr))
+    if not $out.ok then $failed = true end
+  end
+  if $failed then exit(1) end
+  exit(0)
+end
+$case = $1
+$name = if contains(["refresh","launcher.refresh","lost"], $case) then "launcher"
+  elif $case == "notes-race" then "notes"
+  elif contains(["hide","panel-read","show","toast-race"], $case) then "toast" else $case end
+$tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/scene-refresh.XXXXXXXX"]))
+$log = $tmp .. "/log"
+$listener = tcp_listen("127.0.0.1", 0)
+$socket = nil
+$pid = nil
+$test = {calls: [], failures: [], open: $case == "notes-race", fail: "", held: nil, replies: [], drop: false}
+
+fn check($ok, $why)
+  if not $ok then $test.failures = push($test.failures, $why) end
+end
+fn hits($cmd) = len(filter($test.calls, fn($c) = $c == $cmd))
+fn change($topic, $cmd, $args = {})
+  $peer.write_message($socket, {type:"event", topic:$topic, command:$cmd, from:"fixture", topic_seq:"1"}, $args)
+end
+fn serve_frame($msg)
+  $h = $msg.headers
+  $cmd = $h.command
+  if $h.type == "response" then
+    $test.replies = push($test.replies, $msg)
+    return
+  end
+  if $h.type == "event" then
+    $test.calls = push($test.calls, "emit " .. $cmd)
+    if $cmd == "refresh" and not $test.drop then
+      $peer.write_message($socket, {type:"event", command:"refresh", from:"subject"}, {})
+    end
+    return
+  end
+  if not contains(["noded.commands.set","noded.subscribe","noded.register"], $cmd) then
+    $test.calls = push($test.calls, $cmd)
+  end
+  if $cmd == $test.hold then
+    $test.hold = nil
+    $test.held = $msg
+    return
+  end
+  if contains(["notify.action", "notify.dismiss"], $cmd) then
+    $peer.respond_to($socket, $msg, {error_code:"ALREADY_ANSWERED", message:"notification 1 already has an outcome: dismissed"}, 15)
+    return
+  end
+  if $cmd == $test.fail then
+    $peer.respond_to($socket, $msg, {error_code:"unavailable"}, 10)
+    return
+  end
+  $reply = if $cmd == "shell.scene.describe" then [{path:"flow",enum:["horizontal"]},{path:"hidden",type:"bool"}]
+    elif $cmd == "scenes.list" then {scenes:[{name:$name,open:$test.open},{name:"toast",open:false}]}
+    elif $cmd == "noded.props.get" then {services:{registered:["notify"]}}
+    elif $cmd == "shell.panel.state" then {visible:$test.open, page:"scene-notes",target_fraction:1}
+    elif $cmd == "notify.list" then [{id:1, summary:"Question", actions:[{id:"yes",label:"Yes"}]}]
+    elif contains(["apps.list","releases.list","apps.running"], $cmd) then []
+    elif $cmd == "scenes.model" then {patch_base:1}
+    else {} end
+  $peer.respond_to($socket, $msg, $reply)
+end
+fn drain($label, $wait = 0.2)
+  for $i = 1 to 100
+    try
+      $msg = $peer.read_message($socket, $wait)
+    catch $message, $err
+      if $message != "timed out waiting for citizen" then raise($err.code, $message) end
+      print($case .. " " .. $label .. " " .. json_encode($test.calls))
+      return
+    end
+    serve_frame($msg)
+  end
+  raise("LOOP", "scene did not go idle")
+end
+fn reconnect_peer()
+  global $socket
+  tcp_close($socket)
+  $socket = $peer.accept_peer($listener)
+  $test.calls = []
+  drain("reconnect")
+end
+try
+  $src = read_file($root .. "/share/scenes/" .. $name .. "/behaviour.mix")
+  -- The fixture roster has notifyd. No native status sources are needed.
+  $src = replace($src, "port_exists($NOTIFY)", "true")
+  $src = replace($src, "\nstart_status()\n", "\n")
+  $src = replace($src, "\n  refresh_status()\n", "\n")
+  $src = replace($src, "$state.settle_until = time() + 1", "$state.settle_until = 0")
+  $src = replace($src, "\nstart_watch()\n", "\n")
+  write_file($tmp .. "/subject.mix", $src)
+  $pid = spawn([$mix,"--serve",$tmp .. "/subject.mix","--name","subject"], {
+    detach:true, clear_env:true, stdout:{file:$log}, stderr:"stdout",
+    env:{HOME:$tmp, PATH:"/usr/bin:/bin", MIX_STATS:"off", SCENE_GENERATION:"1",
+      SCENES_LIB:$root .. "/share/scenes/lib", MIX_NODED_URL:"ws://127.0.0.1:" .. tcp_local_addr($listener).port .. "/ws"}})
+  $socket = $peer.accept_peer($listener)
+  drain("start")
+  check(hits("scenes.ready") == 1, "one startup handshake")
+  if $case == "panel" then
+    check(hits("scenes.enable") == 1, "one startup enable")
+    reconnect_peer()
+    check(hits("scenes.enable") == 1, "one reconnect enable")
+  elif $name == "launcher" then
+    if $case == "launcher" then reconnect_peer() end
+    $test.calls = []
+    $test.drop = $case == "lost"
+    if contains(["refresh","launcher.refresh"], $case) then $test.hold = "apps.list" end
+    change("apps.changed", "apps.changed")
+    drain("apps.changed")
+    if $case == "launcher" then
+      check(hits("apps.list") == 1, "one apps read")
+      $test.calls = []
+      $test.open = true
+      change("scenes.changed","scenes.changed",{delta:true,scenes:[{name:"launcher",open:true}]})
+      drain("open")
+      check(hits("apps.list") == 1, "one opening read")
+      $test.calls = []
+      $peer.marker($socket,"scenes.changed","scenes.changed",2)
+      drain("gap")
+      check(hits("scenes.list") == 1, "one gap snapshot")
+    elif $case == "lost" then
+      $test.drop = false
+      reconnect_peer()
+      check(hits("apps.list") == 1, "lost wake wedged reconnect")
+    else
+      check($test.held != nil, "first read held")
+      $peer.write_message($socket, {type:"request",command:$case,from:"fixture",to:"subject",id:"direct"}, {})
+      change("apps.changed","apps.changed")
+      drain("during")
+      check(hits("apps.list") == 1, "second owner admitted")
+      check(len($test.replies) == 1 and $test.replies[0].body.coalesced == true, "overlap reply")
+      $peer.respond_to($socket, $test.held, [])
+      drain("after")
+      check(hits("apps.list") == 2, "one final pass then idle")
+    end
+  elif ends_with($case, "-race") then
+    for $cmd in [$name .. ".press0", $name == "toast" ? "toast.dismiss" : "note_close"]
+      $test.replies = []
+      $peer.write_message($socket, {type:"request",command:$cmd,from:"fixture",to:"subject",id:$cmd}, {item:{id:"1"}})
+      drain($cmd)
+      check(len($test.replies) == 1 and $test.replies[0].headers.rc == "0", $cmd .. " " .. json_encode($test.replies))
+    end
+    check(hits("notify.action") == 1 and hits("notify.dismiss") == 1, "both refusals exercised")
+  elif contains(["volume","network","notes","toast"], $case) then
+    $popup = contains(["volume","network"], $case)
+    $test.calls = []
+    $test.fail = $popup ? "scenes.list" : "notify.list"
+    $topic = $popup ? "scenes.changed" : "notify.changed"
+    $peer.marker($socket,$topic,$popup ? $topic : "notification.created",2)
+    drain("retry", 0.65)
+    check(hits($test.fail) == 2, "one delayed retry after final gap")
+  else
+    check(hits("shell.toast.show") == 1, "initial show")
+    $test.open = true
+    change("shell.panel.changed","shell.panel.changed")
+    drain("absorb")
+    $test.calls = []
+    if $case == "panel-read" then
+      $test.fail = "shell.panel.state"
+    else
+      $test.open = false
+      if $case == "show" then $test.hold = "shell.toast.show" end
+      change("shell.panel.changed","shell.panel.changed")
+      drain("show")
+      $test.open = true
+      if $case == "hide" then $test.fail = "shell.toast.hide" end
+    end
+    change("shell.panel.changed","shell.panel.changed")
+    drain("during")
+    if $case == "show" then
+      $peer.respond_to($socket, $test.held, {})
+      drain("after")
+      check(hits("shell.toast.hide") == 1, "superseded show left over Notes")
+    elif $case == "hide" then
+      $test.fail = ""
+      change("shell.panel.changed","shell.panel.changed")
+      drain("after")
+      check(hits("shell.toast.hide") == 2, "failed hide forgotten")
+    else
+      check(hits("shell.toast.show") == 0, "panel failure treated as closed")
+    end
+  end
+  if len($test.failures) > 0 then raise("REFRESH", $case .. " " .. join($test.failures, ", ")) end
+  print("PASS " .. $case)
+catch $message, $err
+  if is_file($log) then eprint(read_file($log)) end
+  raise($err.code, $message)
+finally
+  if $pid != nil and process_alive($pid) then kill($pid, 9) end
+  if $socket != nil then tcp_close($socket) end
+  tcp_close($listener)
+  remove_dir($tmp)
+end

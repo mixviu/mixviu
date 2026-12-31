@@ -310,4 +310,19 @@ check(read_file($root .. "/share/scenes/notes/scene.mix") == $cards.notes_scene_
 check(read_file($root .. "/share/scenes/toast/scene.mix") == $cards.toast_scene_source(),
   "share/scenes/toast/scene.mix differs from tools/notification-card.mix")
 
+-- A successful handshake is not a successful popup snapshot.
+$state = {ready:true, sequence:0, queued:false}
+$passes = 0
+fn interrupted()
+  global $passes
+  $passes = $passes + 1
+  if $passes == 1 then $r.schedule_refresh($ctx, $ready_fn, $emit_fn) end
+  return {ok:true, rc:0, value:{}}
+end
+$r.schedule_refresh($ctx, $ready_fn, $emit_fn)
+$r.handle_refresh($ctx, {headers:{},args:{ticket:1}}, fn() = interrupted())
+check($state.sequence == 2 and $passes == 2, "replay consumes demand without inventing another request")
+$state.ready = false
+check(not $r.loader_registered($ctx, fn($x) = {ok:true}, fn($x) = nil, fn() end) and $state.ready,
+  "a failed popup read is still owed after readiness")
 print("shared-helpers-test: ok")
