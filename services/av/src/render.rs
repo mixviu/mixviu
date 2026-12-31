@@ -1060,6 +1060,8 @@ impl Timeline {
 }
 #[derive(Default)]
 struct ScaleStats {
+    /// How many threads may share the rows of one frame; 0 counts as 1.
+    threads: usize,
     frames: usize,
     wall_s: f64,
 }
@@ -1077,7 +1079,7 @@ fn scale_frame(b: Bgra, width: usize, height: usize, stats: &mut ScaleStats) -> 
     }
     let (sw, sh) = fit_frame(w, h, width, height);
     let start = Instant::now();
-    let scaled = b.resample(sw, sh)?;
+    let scaled = b.resample_on(sw, sh, stats.threads)?;
     stats.frames += 1;
     stats.wall_s += start.elapsed().as_secs_f64();
     pad_frame(scaled, width, height)
@@ -1275,7 +1277,10 @@ fn compose(
     let current_slot = slot(s, k)?;
     // Source::new may populate the shared still cache on any worker. Count
     // that once, but discard per-reader scaling for the preceding slot.
-    let mut scratch = ScaleStats::default();
+    let mut scratch = ScaleStats {
+        threads: stats.threads,
+        ..Default::default()
+    };
     let (mut b, mut repeat) = sources[j].as_mut().ok_or("missing_segment_reader")?.get(
         current_slot,
         v.width,
@@ -1370,7 +1375,11 @@ fn visit_pictures(
     let hold = t.encode.hold_identical;
     let first = start.saturating_sub(u64::from(hold));
     let total = frame(t.duration_s);
-    let mut scaling = ScaleStats::default();
+    // A chunk scales a picture before it encodes it, so the encoder's threads are free.
+    let mut scaling = ScaleStats {
+        threads: t.encode.threads,
+        ..Default::default()
+    };
     let mut fade_index = v.crossfades.partition_point(|f| fade_end(f) <= first);
     let mut sources: Vec<_> = (0..v.segments.len()).map(|_| None).collect();
     let mut picture = None;
