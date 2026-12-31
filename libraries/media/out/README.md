@@ -37,7 +37,8 @@ converted with PipeWire's reported fraction into input-rate frames. Latency
 also includes the application ring. Timestamp is PipeWire's monotonic report
 time. Position freezes while paused, counts underrun silence while running,
 and never decreases across seeks. Map `epoch_origin` to the seek target when
-`epoch` changes. `valid` is false until the first timing report of each epoch.
+`epoch` changes. `valid` is false until the first timing report of each epoch, and after a
+control call has found the output failed.
 `underrun_frames` counts inserted silence over the output's lifetime.
 
 `reachable()` probes the configured PipeWire Unix socket with a 100 ms limit.
