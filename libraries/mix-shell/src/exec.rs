@@ -700,9 +700,16 @@ fn refuse_programs_in_mix(source: Option<&str>, items: &[(Connector, &str)]) -> 
         {
             return None;
         }
-        // Nor does it go by a lone `&`, a continued line or a heredoc: the piece
-        // may hold more than its program, or less.
-        if piece.contains('&') || piece.contains("<<") || piece.ends_with('\\') {
+        // Nor does the split go by a lone `&`, a continued line, a heredoc or a
+        // `;` inside `( … )`: the piece may hold more than its program, or less.
+        let unpaired =
+            |open: char, close: char| piece.matches(open).count() != piece.matches(close).count();
+        if piece.contains('&')
+            || piece.contains("<<")
+            || piece.ends_with('\\')
+            || unpaired('(', ')')
+            || unpaired('{', '}')
+        {
             return None;
         }
         let start = (piece.as_ptr() as usize).checked_sub(source.as_ptr() as usize)?;
@@ -2890,6 +2897,8 @@ mod refusal_tests {
             "no-such-program-here; if 1 == 1 then print(1) end",
             // A piece that may hold more than its program, or less.
             "echo hi & echo b; if 1 == 1 then print(1) end",
+            "echo hi | (cat; echo x)\nif 1 == 1 then print(1) end",
+            "if 1 == 1 then print(1) end\necho hi | { cat; echo x; }",
             "echo a\\\\; if 1 == 1 then print(1) end",
         ] {
             assert!(
