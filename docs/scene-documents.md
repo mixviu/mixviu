@@ -271,16 +271,22 @@ intents use the Bus, so live editing belongs in app-hosted behaviours.
 Notation: `!` required; `?` optional with no default; `=v` default. Types:
 `s` string, `n` number, `b` bool, `l` list, `o` object. Numeric ports below
 are nonnegative unless noted; `row_height` is strictly positive. These are
-schema ports, including families used by ordinary app scenes. All nineteen
-families are selected at `libraries/scene/src/schema.rs:284`.
+schema ports. The schema has twenty entries including window. Both
+`input` and `text_input` are aliases for field.
 
-The shell furniture renderer currently builds row, column, list, text, button,
-field, toggle, image and spacer. Window is metadata and draws nothing; other
-families fall through without an element. Thus section/content/panes/sides/
-control/grid/dock/band/split are grammar entries, not working shell-host
-widgets today. The ordinary app renderer has a separate implementation.
-(`engines/viu/src/view.rs`, `engines/viu/src/view/flex.rs`, function `element`;
-`libraries/viu/src/view.rs`, method `SceneUi::node_surface`.)
+| Families | SceneView (apps, chooser, OSD) | SceneUi (panel, popups, toasts) |
+|---|---|---|
+| window | Reads the header. Rejects a window node in content. | Uses the header with a node fallback for surface placement and chrome. |
+| column, row | Measured layout, last-child stretch and toolbar fitting | Flex layout with optional omission and cross-axis alignment |
+| grid | Content weights, equal heights and row rules | Equal tracks, skips missing children |
+| text | Spans, number tracks, font and spacing overrides | Single-line fit, capped wrapping |
+| field, button, toggle | Widget intents, file drag on buttons, toolkit switch | Local drafts, secondary button actions, animated toggle |
+| list | Viewport, stick-to-bottom and scroll target | Row cells, max_rows, row_fit and empty suppression |
+| image, spacer | Scoped images, default icon size 24, default gap 8 | Prepared assets, default size 16, unsized spacer grows |
+| drawing, section, content, panes, sides, control, dock, band, split | Supported | Drops the whole subtree after validation, including hit targets |
+
+See `libraries/viu/src/view.rs` and `engines/viu/src/view/{flex,paint}.rs`.
+The ten shared families can produce different boxes and pixels.
 
 | Family | Ports | Evidence |
 |---|---|---|
@@ -298,13 +304,14 @@ widgets today. The ordinary app renderer has a separate implementation.
 | list | rows:l!, row:s!, row_height:n!, row_fit:b=false, scroll:b=true, gap:n=0, max_rows:n? (>=1), fill:b=false, hidden_if_empty:b=false, on_click:s?, on_context:s?, flow:s? (vertical/horizontal), align:s?, viewport:b?, stick_to_bottom:b?, scroll_to:o? | `libraries/scene/src/schema.rs:230` |
 | image | src:s!, w:n?, h:n?, color:s? | `libraries/scene/src/schema.rs:251` |
 | spacer | size:n? | `libraries/scene/src/schema.rs:257` |
+| drawing | primitives:l!, w:n?, h:n?, color:s?, sample_time:n?, shadow:o?, motion_profile:s? | `libraries/scene/src/schema.rs` |
 | control | definition:o!, on_intent:s? | `libraries/scene/src/schema.rs:258` |
 | grid | children:l!, columns:n! (integer 1..16), identity:s?, column_gap:n=12, row_gap:n=3, min_column_width:n=0, content_columns:b? (size columns by content), row_rule:s? (colour of a rule after every row) | `libraries/scene/src/schema.rs:262` |
 | dock | children:l!, focused:b?, placements:o!, clip:b?, on_change:s?, outline:s?, outline_width:n?, passthrough_single:b=false, focus_target:s? | `libraries/scene/src/schema.rs:277` |
 | band | children:l!, groups:o! | `libraries/scene/src/schema.rs:287` |
 | split | children:l!, ratio:n=0.5, axis:s=horizontal (horizontal/vertical), divider:n=6 (>=1), minimum:n=0.1, maximum:n=0.9, on_change:s?; ratio/minimum/maximum <=1 | `libraries/scene/src/schema.rs:291` |
 
-For a vertical list with `scroll: false`, `row_fit: true` measures each row
+In shell furniture, for a vertical list with `scroll: false`, `row_fit: true` measures each row
 at its available width and uses `row_height` as a minimum. Wrapped text's
 `max_lines` caps its measured height and elides the last line with `…`.
 Hidden templates take no space; gaps separate the remaining rows. The list
@@ -337,13 +344,17 @@ retain their original colours.
 The schema checks the string type, as it does for `text.color`; colour tokens
 resolve at paint time (`node_colour` in `libraries/viu/src/view.rs`).
 
-Additional ports (no defaults unless shown):
+Additional schema ports (no defaults unless shown). SceneView handles slots,
+reserved height, clipping below a threshold, radial fills and outline width.
+SceneUi honours optional children and align_self, clips scrolling regions
+and paints a fixed-width border. Both support inset backgrounds and tooltips.
 
 | Applies to | Ports | Evidence |
 |---|---|---|
 | Every non-window | window_slot:s, slot_only:s, hidden:b (text already defaults false), optional:b? (one child per row or column), clip:b, enabled:b, clip_below:n, align_self:s (auto/start/center/end/stretch), grow:n, shrink:n, basis:n, min_width:n, max_width:n, min_height:n, max_height:n, reserve_height:n | `libraries/scene/src/schema.rs` |
 | row | cross_align:s (start/center/end; cross-axis only, optional in both painters), packing:s (normal/toolbar), end:s, fit:l, flex:s | `libraries/scene/src/schema.rs:352`, `libraries/scene/src/schema.rs:367` |
-| row/column/button | tooltip:o; intended shape title, optional subtitle/lines | `libraries/scene/src/schema.rs:433` |
+| row/column/button | tooltip:o, tip:s | `libraries/scene/src/schema.rs` |
+| row/column | background_radials:l, outline:s, outline_width:n, context_menu:o | `libraries/scene/src/schema.rs` |
 | row/column | background_inset:l? (four finite lengths in top/right/bottom/left order; background only), scroll:b, justify:s (start/center/end/between/around/evenly), bar:s, padding_x:length, padding_y:length, native_spacing:b, native_frame:b, group_frame:b, group_title:s, group_key:s, scroll_key:s, scroll_ready:b, reserve_panel_after:b, row_gap:n, column_gap:n, padding_top:n, padding_right:n, padding_bottom:n, padding_left:n | `libraries/scene/src/schema.rs:436` |
 
 In shell furniture, `text.fit` takes the place of `size` for a single line.
