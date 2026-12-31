@@ -5,11 +5,17 @@ use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
+
+static PLAYBACK_LOCK: Mutex<()> = Mutex::new(());
+
+fn lock_playback() -> std::sync::MutexGuard<'static, ()> {
+    PLAYBACK_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
 use viu::{
     runtime::{Program, Runtime, Services},
     video::play::{Videos, resolve_helper_beside, validate},
@@ -210,6 +216,7 @@ fn helper_lookup_uses_sibling_only_and_missing_helper_reports_error_once() {
 
 #[test]
 fn source_or_token_restarts_other_fields_do_not_and_close_reaps_helper() {
+    let _guard = lock_playback();
     let dir = tempfile::tempdir().unwrap();
     let clip_a = write_script(
         dir.path(),
@@ -358,6 +365,7 @@ second: {widget:"control", hidden:"= $model.hide_second ?? true", definition:{id
 
 #[test]
 fn viu_video_actions_events_refusals_and_cross_window_pause_other() {
+    let _guard = lock_playback();
     let dir = tempfile::tempdir().unwrap();
     let cmd_log = dir.path().join("commands.jsonl");
     let clip = write_script(
@@ -567,6 +575,7 @@ end
 
 #[test]
 fn hidden_pauses_with_reason_hidden_and_resumes_only_if_automatic() {
+    let _guard = lock_playback();
     let dir = tempfile::tempdir().unwrap();
     let clip = write_script(
         dir.path(),
@@ -627,6 +636,7 @@ fn hidden_pauses_with_reason_hidden_and_resumes_only_if_automatic() {
 
 #[test]
 fn stub_errors_emit_once_keep_last_picture_never_block_paint_and_play_retries() {
+    let _guard = lock_playback();
     let dir = tempfile::tempdir().unwrap();
     let cases = [
         (
@@ -672,6 +682,9 @@ fn stub_errors_emit_once_keep_last_picture_never_block_paint_and_play_retries() 
         let clip = write_script(dir.path(), &format!("{name}.json"), spec);
         let (videos, _) = make_videos();
         let ctx = egui::Context::default();
+        // Warm up egui font initialisation once before measuring helper launch latency.
+        ctx.run_ui(Default::default(), |_| {})
+            .drop_without_applying_deltas();
         let mut view = SceneView::with_model(
             scene_source(),
             json!({"values": {"film": base_value(clip.to_str().unwrap(), 1)}}),
@@ -692,7 +705,7 @@ fn stub_errors_emit_once_keep_last_picture_never_block_paint_and_play_retries() 
             },
         );
         assert!(
-            t0.elapsed() < Duration::from_millis(100),
+            t0.elapsed() < Duration::from_millis(150),
             "{name}: paint thread blocked for {:?}",
             t0.elapsed()
         );

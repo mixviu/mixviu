@@ -3,6 +3,14 @@
 //! `viu` GPU I420 upload path, and the wire-speaking stub helper.
 use super::*;
 
+struct Child(std::process::Child);
+impl Drop for Child {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 #[test]
 fn video_control_paints_stub_pictures_at_place_and_colour() {
     if !process::record_available() {
@@ -137,7 +145,7 @@ end
         .env("MIX_TEST_AV_PLAY_ARG", "--test-video-stub")
         .stdout(log.try_clone().unwrap())
         .stderr(log);
-    let mut viu = csd_corners::Child(cmd.spawn().unwrap());
+    let mut viu = Child(cmd.spawn().unwrap());
 
     let row = bus.window_for("mix.videoproof", &mut []);
     bus.call(
