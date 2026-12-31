@@ -755,6 +755,47 @@ async fn worker_sends_queued_fires_and_drops_stale_ones() {
     );
 }
 
+/// An app host answers only a request with an id; one without is an event to
+/// it, and the behaviour that replies to it fails.
+#[tokio::test]
+async fn a_fire_reaches_the_app_with_an_id() {
+    use bus::native_client::{NodedClient, UnixConnectOutcome};
+    let broker = test_broker::Broker::start();
+    let UnixConnectOutcome::VerifiedUnix(app) =
+        NodedClient::connect_unix("example", &broker.url, &broker.options(), None)
+            .await
+            .unwrap()
+    else {
+        panic!("native")
+    };
+    let client = SupervisedClient::connect_options("comp-fires", &broker.url)
+        .verified_unix(broker.options())
+        .connect()
+        .await
+        .unwrap();
+    let (fires, receiver) = fire_channel();
+    let worker = tokio::spawn(fire_loop(Arc::new(client), receiver));
+    assert!(fires.fire("example", "example.execute", json!({"id": "file.new"})));
+    assert!(fires.fire("example", "example.toggle", Value::Null));
+    let mut ids = Vec::new();
+    for (command, body) in [
+        ("example.execute", r#"{"id":"file.new"}"#),
+        ("example.toggle", ""),
+    ] {
+        let got = tokio::time::timeout(Duration::from_secs(3), app.recv_shared())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(got.command().command, command);
+        assert_eq!(got.command().body, body);
+        assert_eq!(got.command().header("type"), Some("request"));
+        ids.push(got.command().id.clone().expect("a request has an id"));
+    }
+    assert_ne!(ids[0], ids[1]);
+    drop(fires);
+    worker.await.unwrap();
+}
+
 fn test_ingress() -> (PortIngress, CommandSource, Arc<AtomicUsize>) {
     let queue_depth = Arc::new(AtomicUsize::new(0));
     let (sender, source) = command_channel(PORT_QUEUE_CAPACITY, crate::channel::no_waker());
@@ -1581,6 +1622,47 @@ async fn mesh_window_commands_cross_ingress_in_order() {
     let refused = replies.recv().await.expect("malformed body refused");
     assert_eq!(refused.id.as_deref(), Some("3"));
     assert_eq!(refused.rc, 10);
+    responders.abort_all();
+}
+
+/// An app takes a menu or title bar action for the person at this desk, so
+/// only a caller on this machine may ask the compositor for one.
+#[tokio::test]
+async fn an_app_action_from_another_machine_is_refused() {
+    let (ingress, source, _) = test_ingress();
+    let mut responders = JoinSet::new();
+    let permits = Arc::new(Semaphore::new(PORT_QUEUE_CAPACITY));
+    let (reply_sender, mut replies) = tokio_mpsc::channel(4);
+    let reply_timeouts = Arc::new(AtomicU64::new(0));
+    for (id, origin) in [(1, "local"), (2, "mesh")] {
+        let mut action = command("comp.window.action", id);
+        action.args = json!({"id": 7, "generation": 3, "command": "file.close"});
+        action.body = action.args.to_string();
+        action.headers.insert("broker_origin".into(), origin.into());
+        handle_incoming(
+            &ingress,
+            &mut responders,
+            &permits,
+            &reply_sender,
+            &reply_timeouts,
+            "comp-nested",
+            action,
+        );
+    }
+    let Ok(PortCommand::Window(admitted)) = source.try_recv() else {
+        panic!("the local action is admitted");
+    };
+    assert!(matches!(admitted.op, WindowOp::Action { .. }));
+    assert!(source.try_recv().is_err(), "the other one stops here");
+    let refused = tokio::time::timeout(Duration::from_secs(3), replies.recv())
+        .await
+        .expect("the refusal is sent at once")
+        .expect("a refusal");
+    assert_eq!(refused.id.as_deref(), Some("2"));
+    assert_eq!(refused.rc, 10);
+    let body: Value = serde_json::from_str(&refused.body).unwrap();
+    assert_eq!(body["error_code"], "forbidden");
+    assert!(body["hint"].is_string());
     responders.abort_all();
 }
 

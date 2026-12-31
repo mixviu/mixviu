@@ -2793,7 +2793,7 @@ fn check_shell_command_statements(stmts: &[Stmt], ctx: &FileContext, a: &mut Ana
 /// inclusivity, `sort` comparator order, `filter` list-first — live in
 /// the manual, linked not duplicated; the get/set/find did-you-mean lives
 /// with the shared suggester, whose targets may be FORMS as well as
-/// builtins — see [`COLLECTION_FORM_SUGGESTIONS`].)
+/// builtins — see [`FORM_SUGGESTIONS`].)
 const REFLEX_SURPLUS_HINTS: &[(&str, usize, &str)] = &[
     (
         "remove",
@@ -6234,11 +6234,14 @@ pub(crate) fn edit_distance(left: &str, right: &str) -> usize {
     row[right_chars.len()]
 }
 
-const INT_CAVEAT: &str = " (then trunc() or floor() for a whole number: to_number(\"3.7\") is 3.7)";
+const INT_CAVEAT: &str = " (then trunc() for a whole number: to_number(\"3.7\") is 3.7)";
 const REMOVE_DIR_CAVEAT: &str = " (recursive — removes the directory and its contents)";
 const TIME_CAVEAT: &str = " (seconds, not milliseconds; now_iso() gives text)";
 const KEY_ORDER_CAVEAT: &str = " (map first, then the key)";
 const HAS_KEY_CAVEAT: &str = " (map, key; contains(list, value) for a list)";
+const LIST_DIR_CAVEAT: &str = " (names, without the directory)";
+const DATE_FORMAT_CAVEAT: &str =
+    " (the time first, in seconds as time() gives it, then a format such as \"%Y-%m-%d\")";
 pub(crate) const ARGUMENTS_HINT: &str = "did you mean `args()` or `$1`? (see: mix man from-bash)";
 
 pub(crate) fn value_method_example(name: &str) -> Option<&'static str> {
@@ -6333,21 +6336,60 @@ pub(crate) const FOREIGN_FUNCTION_SYNONYMS: &[(&str, &str, &str)] = &[
         " (the SQLite-file API — db_open is the host-injected scoped DB)",
     ),
     ("db_close", "sqlclose", " (the SQLite-file API)"),
+    // Counted in the logs of the agents, 2026-12-31: most had no answer, and
+    // `list_dir` was sent to `is_dir`, `pwd` to `pid`, `println` to `printf`.
+    ("to_int", "to_number", INT_CAVEAT),
+    ("to_json", "json_encode", ""),
+    ("from_json", "json_parse", ""),
+    ("list_dir", "ls", LIST_DIR_CAVEAT),
+    ("listdir", "ls", LIST_DIR_CAVEAT),
+    ("mkdir_p", "mkdir", " (it makes the missing parents too)"),
+    ("path_exists", "exists", ""),
+    ("copy_file", "copy", ""),
+    ("read_bytes", "read_file_bytes", ""),
+    ("pwd", "cwd", ""),
+    ("getcwd", "cwd", ""),
+    (
+        "sha256",
+        "hash_sha256",
+        " (of a text or bytes; hash_file(path) for a file)",
+    ),
+    (
+        "re_find_all",
+        "re_find",
+        " (the text first, then the pattern; it gives every match as a map: match, start, end, and groups if the pattern has any)",
+    ),
+    ("substring", "substr", " (text, start, length)"),
+    (
+        "format",
+        "fmt",
+        " (as printf: the format first, such as \"%03d %s\", then the values)",
+    ),
+    ("strftime", "date_format", DATE_FORMAT_CAVEAT),
+    ("format_time", "date_format", DATE_FORMAT_CAVEAT),
+    (
+        "uniq",
+        "unique",
+        " (it drops every repeat, not only one beside the other)",
+    ),
+    (
+        "append",
+        "push",
+        " (it adds one value in place and returns nil; concat(a, b) joins two lists)",
+    ),
 ];
 
-/// Foreign get/set/find → the Mix FORM that does the job.
+/// Foreign names, such as get/set/find → the Mix FORM that does the job.
 ///
 /// Unlike [`FOREIGN_FUNCTION_SYNONYMS`] the target is a SYNTAX/form, not a
 /// builtin name — A5 (TODO-mix 2026-09-24) extends the shared
 /// runtime/lint suggestion seam ([`function_suggestion`]) so its targets
-/// no longer have to be callables. A user-defined `fn get/set/find` is a
+/// no longer have to be callables. A user-defined function of such a name is a
 /// known callable and never reaches the suggester, so this table can
-/// never shadow one. The range/sort/filter semantics these forms carry
-/// are documented in `mix man collections` (range is inclusive of both
-/// ends; sort orders numbers numerically and everything else
-/// lexicographically; filter is list-first) — the hints point there
-/// rather than duplicate the manual.
-pub(crate) const COLLECTION_FORM_SUGGESTIONS: &[(&str, &str)] = &[
+/// never shadow one. What get/set/find leave open (range is inclusive of
+/// both ends; sort orders numbers numerically and everything else
+/// lexicographically; filter is list-first) is in `mix man collections`.
+pub(crate) const FORM_SUGGESTIONS: &[(&str, &str)] = &[
     (
         "get",
         "Mix has no get() — read a map key directly: $m[key] (nil when absent), or get_or(map, key, default) / require_key(map, key) when the key must exist",
@@ -6360,6 +6402,38 @@ pub(crate) const COLLECTION_FORM_SUGGESTIONS: &[(&str, &str)] = &[
         "find",
         "Mix has no find() — index_of(seq, v) for a position (0-based, -1 when absent), filter(list, fn) to select the matching items, or contains(seq, v) for yes/no — see `mix man collections`",
     ),
+    (
+        "first",
+        "Mix has no first() — write $list[0] (nil when the list is empty)",
+    ),
+    (
+        "last",
+        "Mix has no last() — write $list[-1] (nil when the list is empty)",
+    ),
+    (
+        "println",
+        "Mix has no println() — write print(\"hello\"), which ends the line itself",
+    ),
+    (
+        "file_size",
+        "Mix has no file_size() — write stat(path).size (bytes)",
+    ),
+    (
+        "mtime",
+        "Mix has no mtime() — write stat(path).mtime (seconds since 1970)",
+    ),
+    (
+        "home_dir",
+        "Mix has no home_dir() — write \"~\", which double quotes turn into the home directory, or env(\"HOME\")",
+    ),
+    (
+        "expand_path",
+        "Mix has no expand_path() — \"~/x\" in double quotes is expanded already; realpath(path) gives the full path behind any links, or nil when nothing is there",
+    ),
+    (
+        "assert",
+        "Mix has no assert() — write `if not $ok then raise(\"FAILED\", \"what went wrong\") end`, or expect_type($v, \"string\") for a type",
+    ),
 ];
 
 /// The "did you mean" for an undefined function, WITHOUT framing — shared by
@@ -6370,8 +6444,8 @@ pub(crate) const COLLECTION_FORM_SUGGESTIONS: &[(&str, &str)] = &[
 ///      drives lint D3001–D3005). A straggler that survives lint — an
 ///      extensionless shebang script, a string built at runtime — hits the
 ///      SAME rename pointer here, at the point it actually fails.
-///   2. [`COLLECTION_FORM_SUGGESTIONS`] — the foreign get/set/find, where the
-///      answer is a Mix FORM (`$m[key]`, `get_or`/`require_key`, map
+///   2. [`FORM_SUGGESTIONS`] — foreign names such as get/set/find, where
+///      the answer is a Mix FORM (`$m[key]`, `get_or`/`require_key`, map
 ///      assignment, `index_of`/`filter`), not a builtin name to swap in.
 ///   3. [`FOREIGN_FUNCTION_SYNONYMS`] — the semantic answer, which beats a
 ///      closer lexical neighbour (`json_decode` → `json_parse`, not
@@ -6390,7 +6464,7 @@ pub(crate) fn function_suggestion<'a>(
     if let Some((_, _, replacement)) = DEPRECATED_REGEX_CALLS.iter().find(|(n, _, _)| *n == name) {
         return Some(format!("deleted in mix 0.73.0; use {replacement}"));
     }
-    if let Some((_, suggestion)) = COLLECTION_FORM_SUGGESTIONS.iter().find(|(n, _)| *n == name) {
+    if let Some((_, suggestion)) = FORM_SUGGESTIONS.iter().find(|(n, _)| *n == name) {
         return Some((*suggestion).to_string());
     }
     let foreign_form = match name {
@@ -8360,10 +8434,10 @@ mod instructional_error_tests {
     }
 
     #[test]
-    fn every_collection_form_name_is_not_a_live_callable() {
+    fn every_form_name_is_not_a_live_callable() {
         // The form table is consulted only for an UNDEFINED name; a row
         // whose name resolves somewhere would be dead and misleading.
-        for &(foreign, _) in COLLECTION_FORM_SUGGESTIONS {
+        for &(foreign, _) in FORM_SUGGESTIONS {
             assert!(
                 builtins::builtin_info_of(foreign).is_none()
                     && !crate::builtins_hof::HOF_NAMES.contains(&foreign)
@@ -8373,7 +8447,18 @@ mod instructional_error_tests {
             );
         }
         // The builtins the forms name must stay live.
-        for live in ["get_or", "require_key", "index_of", "merge", "contains"] {
+        for live in [
+            "get_or",
+            "require_key",
+            "index_of",
+            "merge",
+            "contains",
+            "stat",
+            "env",
+            "realpath",
+            "raise",
+            "expect_type",
+        ] {
             assert!(
                 builtins::builtin_info_of(live).is_some(),
                 "{live} is not a builtin"
@@ -8383,6 +8468,37 @@ mod instructional_error_tests {
             crate::builtins_hof::HOF_NAMES.contains(&"filter"),
             "filter is no longer a HOF"
         );
+    }
+
+    #[test]
+    fn a_guess_gets_the_form_for_the_job_not_the_nearest_spelling() {
+        // Each of these had a wrong answer from the edit distance, none, or
+        // the right name without its remark.
+        for (name, answer) in [
+            // The remark counts too, where the form works in another way.
+            ("append", "in place and returns nil"),
+            ("substring", "(text, start, length)"),
+            ("strftime", "the time first"),
+            ("re_find_all", "the text first"),
+            ("re_find_all", "groups"),
+            ("uniq", "every repeat"),
+            ("format", "the format first"),
+            ("list_dir", "'ls'"),
+            ("pwd", "'cwd'"),
+            ("println", "write print("),
+            ("to_int", "'to_number'"),
+            ("re_find_all", "'re_find'"),
+            ("first", "$list[0]"),
+            ("last", "$list[-1]"),
+            ("file_size", "stat(path).size"),
+            ("mtime", "stat(path).mtime"),
+            ("home_dir", "\"~\""),
+            ("expand_path", "\"~/x\""),
+            ("assert", "raise("),
+        ] {
+            let hint = undefined_function_hint(name, &fns(&[])).unwrap_or_default();
+            assert!(hint.contains(answer), "{name}: {hint:?} lacks {answer}");
+        }
     }
 
     #[test]

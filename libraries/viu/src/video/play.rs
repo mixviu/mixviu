@@ -472,6 +472,9 @@ impl SessionState {
     /// A helper that is there but takes no command has failed, and that is
     /// said: a pause that got lost must not look like one that worked.
     fn send_command(&mut self, id: &str, command: Command) -> bool {
+        if self.error_emitted {
+            return false;
+        }
         let Some(tx) = &self.cmd_tx else {
             return false;
         };
@@ -1099,7 +1102,6 @@ impl Session {
                             if next == Phase::Ended {
                                 s.want_play = false;
                             }
-                            s.settle(&self.control_id);
                             if changed {
                                 match next {
                                     Phase::Playing => {
@@ -1137,6 +1139,8 @@ impl Session {
                                     Phase::Ready | Phase::None | Phase::Opening | Phase::Error => {}
                                 }
                             }
+                            // Last, because an error here must be the last event.
+                            s.settle(&self.control_id);
                         }
                         Event::Seeked {
                             id: _,
@@ -2973,7 +2977,7 @@ mod line_tests {
 
     #[test]
     fn a_pause_that_can_not_be_sent_is_an_error() {
-        let (tx, _rx) = mpsc::sync_channel(1);
+        let (tx, rx) = mpsc::sync_channel(1);
         tx.try_send(Command::Play).unwrap();
         let mut state = SessionState {
             phase: Phase::Playing,
@@ -2989,6 +2993,10 @@ mod line_tests {
         let reason = PauseReason::User;
         assert!(state.tell("film", Command::Pause { reason }).is_ok());
         assert_eq!(state.events.len(), 1);
+        // Room in the queue again does not bring it back.
+        rx.try_recv().unwrap();
+        assert!(!state.send_command("film", Command::Step { frames: 1 }));
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]

@@ -99,10 +99,25 @@ fn execute($state, $argv, $environment = {}, $capture = nil, $timeout = 14400)
     print("::error::step failed (rc " .. to_string($first.exit_code ?? 124) .. "): " .. $label)
     $state.fatal = setup($argv) or (contains($argv, "hooks-markers") and $first.exit_code == 70)
   end
+  $state.took = push($state.took ?? [], {label: $label, seconds: $state.last.duration_ms / 1000})
   return $state
 end
 
+-- Where a gate spends its time. The replay runs a step's build before the step,
+-- so the two show as two lines.
+fn slowest($state, $most = 20)
+  $took = $state.took ?? []
+  if len($took) < 2 then return end
+  print("::group::Slowest of " .. to_string(len($took)) .. " steps (" .. to_string(round(sum_by($took, fn($t) = $t.seconds))) .. " s in all)")
+  for $t in take(reverse(sort_by($took, fn($t) = $t.seconds)), $most)
+    print("STEP_SECONDS " .. to_string(round($t.seconds, 1)) .. " " .. $t.label)
+  end
+  print("::endgroup::")
+end
+
+-- The failures come last: whoever opens a red log starts at its end.
 fn summary($state)
+  slowest($state)
   if len($state.failed) == 0 then return end
   print("::group::Failed steps and tests (" .. to_string(len($state.failed)) .. " steps)")
   for $failure in $state.failed

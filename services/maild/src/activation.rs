@@ -5,7 +5,10 @@ use anyhow::{Context, Result, bail};
 use std::collections::HashMap;
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 use tokio::net::TcpListener;
+
+pub(crate) const ACCEPT_ERROR_DELAY: Duration = Duration::from_millis(100);
 
 #[derive(Default)]
 pub struct Sockets(HashMap<String, Vec<TcpListener>>);

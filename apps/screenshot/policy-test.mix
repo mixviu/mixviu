@@ -65,6 +65,8 @@ try
   $large=$journal.bounded(repeat("x",4097))
   if $large.bytes!=4099 or len($large.sha256)!=64 then raise("JOURNAL","large action payload was not bounded") end
   $chooser=require("chooser.mix")
+  $jobs=read_file(path_join(dirname(script_path()),"operations.mix"))
+  if len(split($jobs,"asks:$s.chooser?.window"))!=3 then raise("CHOOSER","both ways to show the window must bring the requester along") end
   $asking=merge($s,{ui:merge($s.ui,{dialog:"save_as",path:"/tmp/shot one.png"}),dialog_serial:4})
   $request=$chooser.body($asking,"c")
   if $request.mode!="save" or $request.current_folder!="/tmp" or $request.current_name!="shot one.png" then raise("CHOOSER","Save As must start at the suggested file") end
