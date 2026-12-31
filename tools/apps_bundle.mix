@@ -58,7 +58,7 @@ if $mix_sha != $sha then
   raise("ENV_MX_COMMIT", "bundle mix commit " .. to_string($mix_sha) .. " differs from HEAD " .. $sha)
 end
 $when = trim(run_argv_must(["git", "show", "-s", "--format=%ct", "HEAD"]))
-$stage = "/tmp/apps-bundle-" .. $sha .. "-" .. to_string(pid())
+$stage = path_join(env("TMPDIR", "/tmp"), "apps-bundle-" .. $sha .. "-" .. to_string(pid()))
 remove_dir($stage)
 mkdir($stage, {parents: true})
 

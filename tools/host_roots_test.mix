@@ -201,14 +201,20 @@ try
     if len($guard.violations($directive .. "mix/test")) == 0 then raise("HOST_ROOT_TEST", "missed cache/log escape") end
   end
   mkdir($dir .. "/.hidden")
-  write_file($dir .. "/.hidden/planted.service", "\u{0000}ListenStream=/run/" .. "mix/bad")
+  $bundle_bad = [$dir .. "/.hidden/planted.service", $dir .. "/second.mix"]
+  write_file($bundle_bad[0], "\u{0000}ListenStream=/run/" .. "mix/bad")
+  write_file($bundle_bad[1], "/etc/" .. "mix/node.conf.mix")
   $refused = false
   try $guard.check_bundle($dir) catch $msg, $err
     if $err.code != "HOST_ROOT" then raise("HOST_ROOT_TEST", $msg) end
+    for $path in $bundle_bad
+      if not contains($msg, $path) then raise("HOST_ROOT_TEST", "bundle refusal omitted " .. $path) end
+    end
     $refused = true
   end
   if not $refused then raise("HOST_ROOT_TEST", "accepted bad bundle") end
   remove_dir($dir .. "/.hidden")
+  remove($bundle_bad[1])
   if uid() != 0 then
     mkdir($dir .. "/unreadable")
     chmod($dir .. "/unreadable", 0o000)
