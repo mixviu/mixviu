@@ -3,17 +3,12 @@
 
 use crate::chrome::Chrome;
 use crate::icons::{Icon, image_of};
-use design::collection::{
-    COMFORTABLE, COMPACT, DISCLOSURE_BASE, DISCLOSURE_DEPTH, Metrics, ROW_INSET, ROW_RADIUS,
-};
+use design::collection::{DISCLOSURE_BASE, DISCLOSURE_DEPTH, Metrics, ROW_INSET};
 use egui::{Color32, FontId, Rect, Response, Stroke, StrokeKind, TextStyle, Ui, pos2, vec2};
 
 pub fn metrics(ui: &Ui) -> Metrics {
-    if crate::ui_scale::of(ui.ctx()).density > 1.0 {
-        COMFORTABLE
-    } else {
-        COMPACT
-    }
+    let density = crate::ui_scale::of(ui.ctx()).density;
+    design::geometry::collection(&Chrome::of(ui.ctx()).style, density)
 }
 
 pub fn font(ui: &Ui, size: f32) -> FontId {
@@ -88,14 +83,15 @@ pub fn row_ink(ui: &Ui, selected: bool, secondary: bool) -> Color32 {
 }
 
 pub fn row_surface(ui: &Ui, rect: Rect, selected: bool, hovered: bool) {
-    let palette = Chrome::of(ui.ctx()).palette;
     if selected || hovered {
+        let chrome = Chrome::of(ui.ctx());
         let fill = if selected {
-            palette.menu_highlight
+            chrome.palette.menu_highlight
         } else {
             ui.visuals().widgets.hovered.weak_bg_fill
         };
-        ui.painter().rect_filled(row_shape(rect), ROW_RADIUS, fill);
+        let radius = chrome.style.collection_radius as f32;
+        ui.painter().rect_filled(row_shape(rect), radius, fill);
     }
 }
 
@@ -112,7 +108,8 @@ fn row_shape(rect: Rect) -> Rect {
 
 /// The focus ring round a row's fill.
 pub fn row_focus(ui: &Ui, rect: Rect) {
-    focus(ui, row_shape(rect), ROW_RADIUS);
+    let radius = Chrome::of(ui.ctx()).style.collection_radius as f32;
+    focus(ui, row_shape(rect), radius);
 }
 
 pub fn focus(ui: &Ui, rect: Rect, radius: f32) {
@@ -238,6 +235,17 @@ pub(crate) fn header_with_surface(
     if response.has_focus() {
         row_focus(ui, rect);
     }
+}
+
+/// The width a heading needs beside its text: the padding that
+/// `header_with_surface` paints with, and the sort mark.
+pub fn header_insets(metrics: Metrics, sorted: bool) -> f32 {
+    2.0 * metrics.pad
+        + if sorted {
+            metrics.sort_icon + metrics.sort_gap
+        } else {
+            0.0
+        }
 }
 
 pub fn disclosure(ui: &Ui, rect: Rect, expanded: bool, ink: Color32) {

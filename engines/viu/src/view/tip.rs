@@ -121,10 +121,10 @@ fn framed(w: f32, h: f32, extents: Option<decor::DecoExtents>) -> (f32, f32) {
 }
 
 impl Thumbnail {
-    /// The box the window fits into: its aspect, at most [`design::tooltip::PREVIEW_MAX`].
-    pub fn fitted(&self) -> (f32, f32) {
-        let s =
-            (design::tooltip::PREVIEW_MAX.0 / self.w).min(design::tooltip::PREVIEW_MAX.1 / self.h);
+    /// Fit the window inside the preview bounds at its original aspect ratio.
+    pub fn fitted(&self, style: &design::ResolvedStyle) -> (f32, f32) {
+        let s = (style.tooltip_preview_width as f32 / self.w)
+            .min(style.tooltip_preview_height as f32 / self.h);
         ((self.w * s).round().max(1.0), (self.h * s).round().max(1.0))
     }
 }
@@ -158,7 +158,7 @@ impl Tip {
             gap_before: index == 0 && (!self.title.is_empty() || !self.subtitle.is_empty()),
         }));
         let preview = self.thumbnail.as_ref().map(|preview| {
-            let (w, h) = preview.fitted();
+            let (w, h) = preview.fitted(&toolkit::chrome::Chrome::of(ctx).style);
             Vec2::new(w, h)
         });
         toolkit::tooltip::Card::layout(ctx, width, scale, lines, preview)

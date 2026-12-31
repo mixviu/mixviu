@@ -17,9 +17,22 @@ pub struct Look {
 pub fn build(snapshot: &Snapshot) -> Result<Look, Diagnostic> {
     let native = decor::appearance::build(snapshot)?;
     let theme: Theme = (*native.theme).clone().into();
-    let length_style =
-        toolkit::session_look::look_or(&settings::view::Look::of(&snapshot.values), None, &theme)
-            .style();
+    let look = settings::view::Look::of(&snapshot.values);
+    let lengths = toolkit::session_look::look_or(&look, None, &theme);
+    let length_style = lengths.style();
+    // Native scene controls and tooltips also need the resolved widget tunes.
+    // Keep the shell's palette, framing and separate text scale intact.
+    let mut overlay = theme.overlay().clone();
+    for (name, value) in &lengths.overlay().style {
+        if design::family::style::WIDGET_SIZES.contains(&name.as_str()) || name == "focus_ring" {
+            overlay.style.insert(name.clone(), value.clone());
+        }
+    }
+    let theme = if &overlay == theme.overlay() {
+        theme
+    } else {
+        theme.clone().with_overlay(overlay).unwrap_or(theme)
+    };
     Ok(Look {
         theme: Arc::new(theme),
         length_style,
@@ -92,6 +105,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn scene_measurement_and_paint_share_widget_tunes() {
+        let mut snapshot = snapshot_of(settings::Desktop::default());
+        let changes = ["button_height", "field_text_height", "tooltip_min_height"]
+            .map(|key| (format!("tune.style.{key}"), 41.into()))
+            .into();
+        snapshot.values = settings::registry::apply(&snapshot.values, &changes, &[]).unwrap();
+        snapshot.effective =
+            settings::resolve::values::resolve(&snapshot.values, settings::EMBEDDED_DEFAULT_SOURCE)
+                .unwrap();
+        let look = build(&snapshot).unwrap();
+        let ctx = egui::Context::default();
+        install(&ctx, &look.theme, look.text_scale, false);
+        for style in [look.length_style, toolkit::chrome::Chrome::of(&ctx).style] {
+            assert_eq!(style.button_height, 41.);
+            assert_eq!(style.field_text_height, 41.);
+            assert_eq!(style.tooltip_min_height, 41.);
+        }
+    }
+
+    #[test]
     fn pages_and_dialogs_use_the_resolved_surface_and_ink_in_every_context() {
         for scheme in design::Scheme::REVISION_ONE {
             for mode in design::Mode::ALL {
@@ -162,5 +195,34 @@ mod tests {
                 .to_srgba8()
             );
         }
+    }
+
+    #[test]
+    fn unknown_and_out_of_range_tunes_keep_known_tunes_and_look() {
+        let mut desktop = settings::Desktop::default();
+        desktop.appearance.scheme = "forest".into();
+        let mut base = snapshot_of(desktop);
+        base.values.insert("tune.style.radius".into(), 5.into());
+        base.values
+            .insert("tune.chrome.accent".into(), "#336699".into());
+        base.effective =
+            settings::resolve::values::resolve(&base.values, settings::EMBEDDED_DEFAULT_SOURCE)
+                .unwrap();
+
+        let mut unknown = base.clone();
+        unknown
+            .values
+            .insert("tune.style.no_such_size_viu".into(), 32.into());
+        let look = build(&unknown).expect("unknown tune must not reject viu look");
+        assert_eq!(look.theme.scheme(), design::Scheme::Forest);
+        assert_eq!(look.length_style.radius, 5);
+
+        let mut out_of_range = base;
+        out_of_range
+            .values
+            .insert("tune.style.space_md".into(), 9999.into());
+        let look = build(&out_of_range).expect("out-of-range tune must not reject viu look");
+        assert_eq!(look.theme.scheme(), design::Scheme::Forest);
+        assert_eq!(look.length_style.radius, 5);
     }
 }

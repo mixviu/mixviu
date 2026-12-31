@@ -1,0 +1,99 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: globals active wire_data wire_start wire_refuse chat_owner_open chat_owner_pane wire_chat_owner message
+-- lint: globals wire_open_targets selected chat_owner_close mail_everything selection_cancel
+-- lint: globals mode mail_focus mail_selection surface_account wire_sessions wire_entry chat_owner_command
+$owner_kinds=require("item-kinds.mix")
+$owner_key=require("item-key.mix")
+$owner_chat_view=require("chat-view.mix")
+$owner_list=require("item-list.mix")
+fn item_open($key)
+  return wire_start("email.open",{key:$key},nil,"row-open")
+end
+fn item_focus_open($key)
+  global $mode,$mail_focus,$mail_selection,$mail_everything
+  $mode="mail";$mail_focus=$key;$mail_selection=[$key];$mail_everything=false
+  selection_cancel($active)
+end
+fn item_open_route($key,$route,$args,$focus)
+  $account=$route.args.account
+  $data=$wire_data[$account] ?? {}
+  $summary=item_summary($account,$key)
+  if $route.command=="email.chat.open" then
+    if not $wire_chat_owner or not $owner_chat_view.availability($wire_sessions[$account]).read then
+      return wire_refuse("DISABLED","This account can’t open chats. Use an email key from this account or select a chat-capable account.")
+    end
+    if byte_length($route.args.id)>255 then return wire_refuse("INVALID_ARGUMENT","Use a chat key returned by email.list.") end
+    $row=($summary ?? {}).data ?? $owner_chat_view.selected_chat($data.mixed,$account,$key)
+    $match=$args.matchSeq ?? ($row ?? {}).matchSeq
+    if $match!=nil and (type($match)!="number" or $match<1 or floor($match)!=$match) then
+      return wire_refuse("INVALID_ARGUMENT","Use a positive integer for matchSeq or omit it.")
+    end
+    if $active!=$account then surface_account($account,false) end
+    $out=chat_owner_open($route.args.id,$match)
+    if $out.rc==0 then
+      if $focus then item_focus_open($key) end
+      $out.body=merge($out.body,{key:$key,kind:"chat",id:$route.args.id,account:$account})
+    end
+    return $out
+  end
+  if $summary==nil then return wire_refuse("STALE","Use a key from the current page of email.list or the Email window.") end
+  if $active!=$account then surface_account($account,false) end
+  $out=item_open_local($key,$summary)
+  if $focus then item_focus_open($key) end
+  return $out
+end
+fn item_summary($account,$key)
+  $data=$wire_data[$account] ?? {}
+  return ($owner_list.summary($account,$data.items,$key) ?? $owner_list.summary($account,$data.list_items,$key) ??
+    (if $data.open_key==$key then $data.open_item else nil end))
+end
+fn item_is_held($account,$key)
+  $data=$wire_data[$account] ?? {}
+  $known=($data.held_keys ?? {})[$key] ?? ($data.list_held_keys ?? {})[$key]
+  if $known!=nil then return $known end
+  return $data.open_key==$key and ($data.open_item ?? {}).held!=nil
+end
+fn item_reader()
+  $key=item_open_key()
+  $data=$wire_data[$active] ?? {}
+  if $key==$data.open_key and ($data.open_item ?? {}).held!=nil then return "held" end
+  return ($owner_kinds.open($key) ?? {}).reader
+end
+fn item_open_local($key,$summary)
+  global $wire_data,$wire_open_targets,$message,$selected,$mail_everything
+  $data=$wire_data[$active] ?? {}
+  if $wire_chat_owner then chat_owner_close() end
+  selection_cancel($active)
+  $mail_everything=false
+  $wire_open_targets=delete($wire_open_targets,$active)
+  $wire_data[$active]=merge($data,{message:nil,open_ticket:nil,open_key:$key,open_item:$summary})
+  $message=nil;$selected=nil
+  return {rc:0,body:{key:$key,kind:$summary.kind,id:$summary.id,account:$active,occurrence:$summary.occurrence}}
+end
+fn item_open_key()
+  $chat=if $wire_chat_owner then chat_owner_pane() else nil end
+  if ($chat ?? {}).id!=nil then return $owner_key.make($chat.account,"chat",$chat.id) end
+  $data=$wire_data[$active] ?? {}
+  if $data.open_item!=nil then return $data.open_key end
+  if $message==nil then return nil end
+  return $data.open_key ?? $owner_key.make($active,"mail",$message.id)
+end
+fn item_forget_mail($account,$id)
+  global $message,$selected,$wire_data
+  if ($wire_data[$account].message ?? {}).id!=$id then return end
+  $wire_data[$account].message=nil
+  $wire_data[$account].open_ticket=nil
+  if $wire_data[$account].open_item==nil then $wire_data[$account].open_key=nil end
+  if $account==$active and ($message ?? {}).id==$id then $message=nil;$selected=nil end
+end
+fn mail_reader_actions($enabled)
+  $by={}
+  for $a in $owner_kinds.catalogue("mail")
+    $by[$a.id]={id:$a.id,label:$a.label,icon:$a.icon,enabled:$enabled}
+  end
+  $options=map(["mail.reply_quoted","mail.reply_unquoted","mail.reply_all_quoted","mail.reply_all_unquoted"],
+    fn($id)={id:$id,label:replace($by[$id].label," Quote"," quote"),enabled:$enabled})
+  return [$by["mail.reply"],{id:"reply-options",label:"",icon:"chevron-down",enabled:$enabled,children:$options},
+    $by["mail.reply_all"],$by["mail.forward"],{separator:true},$by["mail.delete"]]
+end

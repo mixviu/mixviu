@@ -2,7 +2,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 0.1.0
 -- lint: globals app_args
-$core=require("core.mix");$state={osd:$core.fresh(),windows:{},windows_at:nil,refresh_pending:false,connected:false,setup_pending:false,setup_delay_ms:250};$ctx=viu_context();$presets={}
+$core=require("core.mix");$io=require("../../libraries/viu/mix/action-io.mix");$state={osd:$core.fresh(),windows:{},windows_at:nil,refresh_pending:false,connected:false,setup_pending:false,setup_delay_ms:250};$ctx=viu_context();$presets={}
 $comp=env("MIX_VIU_COMP_SERVICE","comp")
 $window_topics=["props.changed","window.placement.changed","surface.mapped","surface.unmapped","workspace.changed","output.changed"]
 send "viu-local" "motion.presets" body={}
@@ -96,7 +96,7 @@ on osd.update answer_operation("update",$event.args,$event.headers) end
 on osd.hide answer_operation("hide",$event.args,$event.headers) end
 on osd.list
   try
-    $core.check_fields($event.args,[],"list")
+    $io.check_fields($event.args,[],{code:"INVALID_ARGS",where:"list"})
     send "viu-local" "native.pointer.presses" body={}
     if $rc!=0 then raise("INVALID_STATE","native pointer observation unavailable") end
     reply(0,json_encode(merge($core.listing($state.osd,monotonic()),{pointer_presses:$reply})))
@@ -104,13 +104,13 @@ on osd.list
 end
 on osd.actions
   try
-    $core.check_fields($event.args,[],"actions")
+    $io.check_fields($event.args,[],{code:"INVALID_ARGS",where:"actions"})
     reply(0,json_encode({actions:action_rows()}))
   catch $message,$error reply(10,json_encode({error_code:$error.code,message:$message})) end
 end
 on osd.execute
   try
-    $core.check_fields($event.args,["id","params"],"execute")
+    $io.check_fields($event.args,["id","params"],{code:"INVALID_ARGS",where:"execute"})
     if not contains(["osd.show","osd.update","osd.hide"],$event.args.id) then raise("UNKNOWN_ACTION","unknown OSD action") end
     $body=perform(substr($event.args.id,4),$event.args.params ?? {},$event.headers)
     reply(0,json_encode($body))

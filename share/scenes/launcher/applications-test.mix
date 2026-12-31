@@ -198,7 +198,7 @@ $r.call = fn($t, $c, $a) = {ok: false, rc: 21, value: {error_code: "upstream_ref
 check(deep_eq(icon_path("calc"), {path: "", missed: false}) and len(keys($state.icons)) == 0, "an icon that is not there is no failure, and can still arrive")
 $r.call = $good
 -- The loader can be ready later than the launcher, with the panel open already.
-$r.ensure_ready = fn($c, $was) = true
+$r.ready = fn($c) = {ok:true}
 $r.popup_snapshot = fn($c) = true
 for $name, $handler in {registration: fn($event) = ui_props_changed(notice($base, concat($base, ["calc"]))), running: fn($event) = ui_props_changed({args: {path: "apps.running"}, headers: {}}), apps: $apps, releases: fn($event) = ui_releases_changed($event), refresh: fn($event) = refresh()}
   $state.open = false
@@ -212,7 +212,7 @@ $r.popup_snapshot = fn($c) = nil
 $state.open = true
 seen({args: {}, headers: {}}, $apps, false)
 check($state.open, "no answer about the panel leaves it as it was")
-$r.ensure_ready = fn($c, $was) = false
+$r.ready = fn($c) = {ok:false}
 $r.popup_snapshot = fn($c) = true
 $state.open = false
 seen({args: {}, headers: {}}, $apps, false)

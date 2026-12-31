@@ -32,6 +32,8 @@ end
 ")
   for $f in ["actions","bus","chooser","dialogs","mail","session","ui"]
     $source=read_file(path_join($app,$f..".mix"))
+    $source=replace($source,'require("../../libraries/viu/mix/file-chooser.mix")','require("file-chooser.mix")')
+    $source=replace($source,'require("../../libraries/viu/mix/','require('..json_encode(path_join($app,"../../libraries/viu/mix").."/")..'.."')
     $source=replace(replace($source,"viu_action_event(","record_action("),"viu_timer(","record_timer(")
     $source=replace($source,"monotonic()","test_time()")
     $source=$source.."\nfn test_time() = to_number(read_file("..json_encode($clock).."))\n"
@@ -51,6 +53,10 @@ end
   -- bus.mix requires action-io.mix, which reaches the shared library by a path relative to the app.
   $io_source=replace(read_file(path_join($app,"action-io.mix")),"\"../../libraries/viu/mix/action-io.mix\"",json_encode(path_join($app,"../../libraries/viu/mix/action-io.mix")))
   write_file(path_join($dir,"action-io.mix"),$io_source)
+  $fc_source=read_file(path_join($app,"../../libraries/viu/mix/file-chooser.mix"))
+  $fc_source=replace($fc_source,'require("format.mix")','require('..json_encode(path_join($app,"../../libraries/viu/mix/format.mix"))..')')
+  $fc_source=replace($fc_source,"viu_timer(","record_timer(").."\nfn record_timer($id,$delay,$value) = write_file("..json_encode(path_join($dir,"timer.json"))..",json_encode({id:$id,delay:$delay,value:$value}))\n"
+  write_file(path_join($dir,"file-chooser.mix"),$fc_source)
   -- Run the app's ced.key handler with the same fake host as the Bus handler.
   $key_handler=before(after(read_file(path_join($app,"app.mix")),"on ced.key\n"),"\nend\n")
   write_file(path_join($dir,"key.mix"),'fn key_event($state,$event)
@@ -109,6 +115,11 @@ end
   verify($ui_busy.open_dialog and $ui_busy.chooser==nil and $ui_busy.status_failure=="dialog_busy","A shortcut also leaves the existing dialog in place")
   $refusal=$chooser.completed($r.state,$job,{rc:10,body:{message:"Requester busy"}})
   verify(not $refusal.open_dialog and $refusal.status=="Failed: Requester busy","An application refusal stays visible without opening the fallback")
+  $early_timeout=$chooser.completed($r.state,$job,{rc:-2,body:nil})
+  verify($early_timeout.chooser==nil and $early_timeout.status_failure=="choose" and not $early_timeout.open_dialog,"Initial choose failure with rc -2 and no request id fails immediately instead of waiting 90s")
+  $unknown_macro=$bus.bus_command($s,{command:"ced.macros.bogus",args:{},headers:{}})
+  $unknown_macro_reply=json_parse(read_file($reply_file))
+  verify($unknown_macro_reply.rc==10 and $unknown_macro_reply.body.error_code=="UNKNOWN_COMMAND" and contains($unknown_macro_reply.body.message,"ced.macros.bogus") and contains($unknown_macro_reply.body.message,"list") and contains($unknown_macro_reply.body.message,"copy"),"Unknown ced.macros.* verb says it is unknown and names valid verbs")
   $busy=$actions.ui_action($ready,"file.open","shortcut")
   verify($busy.status=="Failed: Finish the open dialog first" and $busy.chooser.id==$event.request,"Shortcut reports a concurrent chooser in the status bar")
   $poll={kind:"choose-result",payload:{correlation:$event.correlation,request:$event.request}}

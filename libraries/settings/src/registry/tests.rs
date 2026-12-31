@@ -988,6 +988,32 @@ fn tunables_are_the_design_catalogue_with_r4_codes() {
 }
 
 #[test]
+fn usable_tunes_keeps_valid_entries_and_skips_unknown_or_invalid_alone() {
+    let entries = [
+        ("tune.style.radius", json!(5)),
+        ("chrome.accent", json!("#336699")),
+        ("tune.style.no_such_token", json!(32)),
+        ("chrome.no_such_role", json!("#112233")),
+        ("style.space_md", json!(9999)),
+    ];
+    let usable = usable_tunes(entries.iter().map(|(k, v)| (*k, v)));
+    assert_eq!(usable.accepted.get("style.radius"), Some(&json!(5)));
+    assert_eq!(
+        usable.accepted.get("chrome.accent"),
+        Some(&json!("#336699"))
+    );
+    assert_eq!(usable.accepted.len(), 2);
+    let skipped: BTreeMap<&str, &str> = usable
+        .skipped
+        .iter()
+        .map(|(name, diag)| (name.as_str(), diag.code.as_str()))
+        .collect();
+    assert_eq!(skipped.get("style.no_such_token"), Some(&"unknown_tunable"));
+    assert_eq!(skipped.get("chrome.no_such_role"), Some(&"unknown_tunable"));
+    assert_eq!(skipped.get("style.space_md"), Some(&"out_of_range"));
+}
+
+#[test]
 fn describe_lists_every_key_and_filters_by_prefix() {
     let all = describe(None);
     assert_eq!(all["keys"].as_array().unwrap().len(), keys().len());

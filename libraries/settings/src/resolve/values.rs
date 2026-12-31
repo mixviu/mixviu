@@ -141,6 +141,75 @@ fn look_context(axes: &Axes) -> Result<design::DesignContext, Diagnostic> {
     })
 }
 
+/// The desktop's named lengths, in the order the toolkit applies them.
+/// Resolve only on an explicit sizes read. The sealed projection deliberately
+/// excludes geometry and cannot supply these values.
+pub fn sizes(
+    values: &Values,
+    embedded_source: &str,
+    keys: &[String],
+) -> Result<BTreeMap<String, f64>, Vec<Diagnostic>> {
+    let look = Look::of(values);
+    let appearance = &look.appearance;
+    let doc = parsed(appearance.source.as_deref().unwrap_or(embedded_source))?;
+    let context = look_context(&Axes {
+        look: &look,
+        scheme: appearance.scheme.clone(),
+        mode: look.mode().0,
+        contrast: appearance.contrast.clone(),
+        app: None,
+    })
+    .map_err(|e| vec![e])?;
+    let design::DesignCompileResult::Success(compiled) = design::compile_design(&doc, context)
+    else {
+        return Err(vec![error("appearance.source", "Cannot compile design")]);
+    };
+    let raw = compiled
+        .candidate
+        .dictionary()
+        .style
+        .ok_or_else(|| vec![error("appearance.source", "Design has no style family")])?;
+    let geometry = look.geometry();
+    let base = design::geometry::spacing(
+        design::geometry::round(raw, geometry.roundness),
+        geometry.density,
+    );
+    let tunes = look
+        .tune
+        .0
+        .iter()
+        .filter_map(|(name, value)| {
+            Some((
+                name.strip_prefix("style.")?.to_owned(),
+                design::StyleValueSource::Number(value.as_f64()?),
+            ))
+        })
+        .collect();
+    let style = design::geometry::legacy_lengths(
+        base.with_values(&tunes).unwrap_or(base),
+        geometry.density,
+    );
+    let tokens = style.values();
+    let collection = if geometry.density.multiplier() > 1.0 {
+        design::collection::Metrics::comfortable(&style)
+    } else {
+        design::collection::Metrics::compact(&style)
+    };
+    keys.iter()
+        .map(|name| {
+            let size = match name.as_str() {
+                "collection_row" => f64::from(collection.row),
+                "collection_padding" => f64::from(collection.pad),
+                _ => match tokens.get(name) {
+                    Some(design::StyleValueSource::Number(n)) => *n,
+                    _ => return Err(vec![error("keys", "Unknown or non-numeric size")]),
+                },
+            };
+            Ok((name.clone(), size))
+        })
+        .collect()
+}
+
 /// Every context's effective look, from `values` with the profile's pinned
 /// `embedded_source`. The values are validated first: an invalid record is
 /// refused, never resolved around.

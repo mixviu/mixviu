@@ -3,6 +3,7 @@
 -- this scene owns only the active tab, search, selection and progress.
 $LIB = env("SCENES_LIB", env("XDG_DATA_HOME", env("HOME") .. "/.local/share") .. "/mix/scenes/lib")
 $r = require($LIB .. "/runtime.mix")
+$m = require($LIB .. "/models.mix")
 $p = require($LIB .. "/data.mix")
 $ctx = $r.scene_context("launcher")
 $APPS = env("APPS_SERVICE", "apps")
@@ -10,7 +11,7 @@ $REL = env("RELEASES_SERVICE", "releases")
 $prefix = env("MIX_PREFIX", "/opt/mix")
 $share = env("MIX_SHARE", $prefix .. "/share")
 $state = {query: "", tab: "mixviu", variant: "A", entries: [], icons: {}, icon_run: 0, selected: "", busy: "", phase: "", note: "", result: "",
-  open: false, sequence: 0, fresh: -1, queued: false, ready: false, errors: {},
+  open: false, sequence: 0, fresh: -1, ready: false, errors: {},
   op: "", batch: nil, catalogue: [], checking: false, check_due: 0, unchecked: [],
   retry: {series: 0, tries: 0, waiting: false}}
 $tabs = ["mixviu", "craft", "other"]
@@ -41,13 +42,20 @@ fn set_open($open)
   $state.open = $open
 end
 
+fn popup_changed($open)
+  if $open == nil then return end
+  $opened = $open and not $state.open
+  set_open($open)
+  if $opened then $r.schedule_refresh($ctx, fn() = ready_now()) end
+end
+
 -- What was lost before a gap can be a new icon theme, a program or the opening
 -- of the panel, and the mark comes with whichever event is next.
 fn heard($event)
-  if $event.headers.gap != "true" then return false end
+  if not $r.event_gap($event) then return false end
   drop_icons()
   if $state.ready then set_open($r.popup_snapshot($ctx) ?? $state.open) end
-  schedule()
+  $r.schedule_refresh($ctx, fn() = ready_now())
   return true
 end
 
@@ -134,10 +142,6 @@ fn update_all_label()
   return if $n == 0 then "" else "Update all (" .. $n .. ")" end
 end
 
-fn chip($on)
-  return {background: $on ? "panel.selected" : "panel.raised", bold: $on, color: $on ? "panel.selected-foreground" : "panel.foreground"}
-end
-
 -- Browsing lists apps with an update first; both parts keep their recency
 -- order. A search stays by recency alone, because Enter starts its first row.
 fn listed_entries()
@@ -183,7 +187,7 @@ fn model()
   else unchecked_text() end
   $empty_text = if $state.query != "" then "No matching apps" elif $state.tab == "other" then "No other apps installed" elif $state.tab == "mixviu" then "No MixViu apps installed" else "No Craft apps available" end
   return {query: $state.query, tab: $state.tab, variant: $state.variant, empty: len($rows) == 0, empty_text: $empty_text, count: to_string(len($rows)) .. " apps", rows: $rows, status: $status, update_all: update_all_label(),
-    tabs: {mixviu: chip($state.tab == "mixviu"), craft: chip($state.tab == "craft"), other: chip($state.tab == "other")}}
+    tabs: {mixviu: $m.chip($state.tab == "mixviu"), craft: $m.chip($state.tab == "craft"), other: $m.chip($state.tab == "other")}}
 end
 
 fn publish_view()
@@ -194,23 +198,9 @@ end
 -- open already: nothing announces that again.
 fn ready_now()
   if $state.ready then return true end
-  $state.ready = $r.ensure_ready($ctx, false)
-  if $state.ready then set_open($r.popup_snapshot($ctx) ?? $state.open) end
+  if not $r.refresh_ready($ctx) then return false end
+  set_open($r.popup_snapshot($ctx) ?? $state.open)
   return $state.ready
-end
-
-fn schedule()
-  ready_now()
-  $state.sequence = $state.sequence + 1
-  if $state.ready and not $state.queued then
-    $state.queued = true
-    try
-      emit $ctx.citizen refresh
-    catch $message, $error
-      $state.queued = false
-      raise($error.code, $message, $error.details)
-    end
-  end
 end
 
 -- Nothing announces that a read which failed would work now. An open panel asks
@@ -284,7 +274,7 @@ fn check_updates()
   $state.check_due = monotonic() + (len($missed) == 0 ? 21600 : 600)
   -- A list that got no answer while the check ran was no outage.
   if $code == 0 then $state.note = "" end
-  schedule()
+  $r.schedule_refresh($ctx, fn() = ready_now())
   return {ok: $code == 0, rc: $code == 0 ? 0 : 21, value: {checked: $code == 0}}
 end
 
@@ -329,7 +319,7 @@ fn releases_op($op, $app, $launch = nil, $in_batch = false)
   $state.errors[$app] = $code == 0 ? nil : $state.result
   -- An app just installed or updated has its latest release, and a removed one has nothing to check.
   if $code == 0 then $state.unchecked = filter($state.unchecked, fn($a) = $a != $app) end
-  schedule()
+  $r.schedule_refresh($ctx, fn() = ready_now())
   if $code == 0 and $launch != nil then
     $out = $r.call($APPS, "apps.reload", {})
     if $out.ok then $out = $r.call($APPS, "apps.launch", {id:$launch}) end
@@ -385,9 +375,7 @@ fn primary($e)
 end
 
 on refresh async
-  $state.queued = false
-  $out = $r.refresh_result(fn() = refresh())
-  if $event.headers.type == "request" then $r.respond($out) end
+  $r.handle_refresh($ctx, $event, fn() = refresh())
 end
 on list.retry async
   if len(keys($event.headers)) != 0 then return end
@@ -395,7 +383,7 @@ on list.retry async
   sleep($a.wait)
   if $a.series != $state.retry.series then return end
   $state.retry.waiting = false
-  schedule()
+  $r.schedule_refresh($ctx, fn() = ready_now())
 end
 on check_updates async
   $out = check_updates()
@@ -565,7 +553,7 @@ on launcher.actions
   ]}))
 end
 on launcher.refresh async
-  $r.respond($r.refresh_result(fn() = refresh()))
+  $r.handle_refresh($ctx, $event, fn() = refresh())
 end
 on launcher.select
   $a = $r.event_args($event)
@@ -582,30 +570,32 @@ on launcher.open async
   $state.tab = $tab
   if $a.query != nil then $state.query = slice($a.query, 0, 128) end
   $state.selected = ""
-  schedule()
+  $r.schedule_refresh($ctx, fn() = ready_now())
   $r.respond($r.popup($ctx, "open"))
 end
 on launcher.close async
   $r.respond($r.popup($ctx, "close"))
 end
 on launcher async
-  schedule()
+  $r.schedule_refresh($ctx, fn() = ready_now())
   $r.respond($r.popup($ctx, "toggle"))
 end
+on popup.retry async
+  $r.popup_wait($event)
+end
+on popup.retry
+  $r.retry_popup($ctx, $event, fn($open) = popup_changed($open))
+end
 on scenes.changed
-  heard($event)
-  $open = $r.popup_event($ctx, $event)
-  if $open == nil then return end
-  $opened = $open and not $state.open
-  set_open($open)
-  if $opened then schedule() end
+  if heard($event) then return end
+  popup_changed($r.popup_event($ctx, $event))
 end
 on releases.changed
   heard($event)
   -- Somebody else may have settled what the last check missed, so ask again.
   -- A check announces nothing itself, so this can't go round.
   if unchecked_text() != "" and $r.event_args($event).op != "remove" then $state.check_due = 0 end
-  schedule()
+  $r.schedule_refresh($ctx, fn() = ready_now())
 end
 on releases.progress
   heard($event)
@@ -630,12 +620,12 @@ on apps.changed
   if heard($event) then return end
   -- Hiding an entry changes no artwork, and each icon is a call of its own.
   if $r.event_args($event).reason != "hidden_entries" then drop_icons() end
-  schedule()
+  $r.schedule_refresh($ctx, fn() = ready_now())
 end
 on props.changed
   $a = $r.event_args($event)
   -- A gap can hide any registration, whatever path it came with.
-  $gap = $event.headers.gap == "true" or $a.gap == true
+  $gap = $r.event_gap($event)
   if not $gap and $a.path != nil and $a.path != "services.registered" and not starts_with($a.path, "apps.") then return end
   -- Equal lists: a service left and came back, and the names cannot say which.
   $apps = $gap or $r.arrived($a, $APPS) or ($a.path == "services.registered" and deep_eq($a.old, $a.new))
@@ -646,14 +636,13 @@ on props.changed
   if $apps then drop_icons() end
   -- It can also hide that the panel opened or closed.
   if $gap and $state.ready then set_open($r.popup_snapshot($ctx) ?? $state.open) end
-  schedule()
+  $r.schedule_refresh($ctx, fn() = ready_now())
 end
 on bus.connected
-  if len(keys($event.headers)) != 0 then return end
-  $state.ready = false
+  if not $r.reconnect_refresh($event) then return end
   -- What changed while the Bus was away was never announced here.
   drop_icons()
-  schedule()
+  $r.schedule_refresh($ctx, fn() = ready_now())
 end
 subscribe($APPS .. ".changed")
 subscribe($APPS .. ".exited")
@@ -662,4 +651,4 @@ subscribe($APPS .. ".props.changed")
 subscribe(env("MIX_NODED_SERVICE", "noded") .. ".props.changed")
 subscribe($REL .. ".changed")
 subscribe($REL .. ".progress")
-schedule()
+$r.schedule_refresh($ctx, fn() = ready_now())

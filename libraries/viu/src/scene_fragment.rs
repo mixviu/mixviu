@@ -24,9 +24,11 @@ pub(crate) fn validate(row: &Value) -> Result<(), String> {
     {
         return Err("fragment requires bounded native nodes".into());
     }
-    let height = row["height"].as_f64().ok_or("fragment needs height")?;
-    if !(1.0..=4096.0).contains(&height) {
-        return Err("fragment height budget".into());
+    if let Some(value) = row.get("height").filter(|v| !v.is_null()) {
+        let height = value.as_f64().ok_or("fragment height budget")?;
+        if !(1.0..=4096.0).contains(&height) {
+            return Err("fragment height budget".into());
+        }
     }
     Ok(())
 }
@@ -51,8 +53,12 @@ pub(crate) fn draw(ui: &mut egui::Ui, id: &str, row: &Value, events: &mut Vec<In
         }
         let (_, view) = views.get_mut(&key).unwrap();
         view.apply_model(row["model"].clone())?;
-        let height = row["height"].as_f64().unwrap_or(1.0).clamp(1.0, 4096.0) as f32;
-        ui.allocate_ui(egui::vec2(ui.available_width().min(400.0), height), |ui| {
+        let width = ui.available_width().max(0.0);
+        let explicit = row["height"].as_f64().map(|h| h.clamp(1.0, 4096.0) as f32);
+        let height_key = key.with("fragment-height");
+        let cached = ui.ctx().data(|d| d.get_temp::<f32>(height_key));
+        let height = explicit.unwrap_or_else(|| cached.unwrap_or(4096.0).clamp(1.0, 4096.0));
+        let shown = ui.allocate_ui(egui::vec2(width, height), |ui| {
             ui.add_enabled_ui(row["blocked"].is_null(), |ui| {
                 for event in view.show(ui) {
                     events.push(Intent {
@@ -63,6 +69,16 @@ pub(crate) fn draw(ui: &mut egui::Ui, id: &str, row: &Value, events: &mut Vec<In
                 }
             });
         });
+        if explicit.is_none() {
+            let measured = view
+                .measured_height()
+                .unwrap_or(shown.response.rect.height())
+                .clamp(1.0, 4096.0);
+            if cached.is_none_or(|old| (old - measured).abs() > 0.5) {
+                ui.ctx().data_mut(|d| d.insert_temp(height_key, measured));
+                ui.ctx().request_discard("scene fragment height");
+            }
+        }
         Ok(())
     });
     if let Err(error) = result {
@@ -143,5 +159,82 @@ mod tests {
         let mut invalid = row;
         invalid["height"] = json!(5000);
         assert!(validate(&invalid).is_err());
+    }
+
+    #[test]
+    fn fragment_measures_own_height_and_uses_available_width() {
+        let mut auto_row = row();
+        auto_row.as_object_mut().unwrap().remove("height");
+        validate(&auto_row).expect("fragment without height should validate");
+        let ctx = egui::Context::default();
+        let theme = toolkit::Theme::embedded();
+        crate::appearance::install_theme(&ctx, &theme).unwrap();
+        let [r, g, b, a] = toolkit::style::roles(&theme)
+            .panel("raised")
+            .unwrap()
+            .to_srgba8();
+        let card = egui::Color32::from_rgba_unmultiplied(r, g, b, a);
+        let mut events = Vec::new();
+        let mut after_top = 0.0_f32;
+        let mut wide_cards = 0_usize;
+        let mut card_bottom = 0.0_f32;
+        for second in 0..4 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(640.0, 1200.0),
+                )),
+                time: Some(f64::from(second)),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                draw(ui, "browser-auto", &auto_row, &mut events);
+                after_top = ui.label("After").rect.top();
+            });
+            output.textures_delta.clear();
+            wide_cards = 0;
+            card_bottom = 0.0;
+            for s in &output.shapes {
+                if let egui::Shape::Rect(rect) = &s.shape
+                    && rect.fill == card
+                    && rect.rect.width() > 550.0
+                {
+                    wide_cards += 1;
+                    card_bottom = card_bottom.max(rect.rect.bottom());
+                }
+            }
+        }
+        assert!(
+            wide_cards >= 3,
+            "fragment should take the given 640 px width (not clamp to 400): {wide_cards}"
+        );
+        assert!(
+            card_bottom > 200.0 && after_top >= card_bottom && after_top < card_bottom + 48.0,
+            "fragment should measure its own height (card_bottom={card_bottom}, after_top={after_top})"
+        );
+        // Explicit height still works as today while keeping the given width.
+        let mut explicit = row();
+        explicit["height"] = json!(240);
+        let mut explicit_after = 0.0_f32;
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(640.0, 1200.0),
+                )),
+                time: Some(4.0),
+                ..Default::default()
+            },
+            |ui| {
+                let start = ui.cursor().top();
+                draw(ui, "browser-explicit", &explicit, &mut events);
+                explicit_after = ui.label("After").rect.top() - start;
+            },
+        );
+        output.drop_without_applying_deltas();
+        assert!(
+            (explicit_after - 240.0).abs() < 12.0,
+            "explicit height should stay honoured: {explicit_after}"
+        );
     }
 }

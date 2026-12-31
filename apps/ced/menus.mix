@@ -1,18 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Gold registry groups and window-local Theme choices. App policy stays Mix.
-fn theme_rows($s)
-  $rows=[]
-  for $group in [
-    ["theme",[["ocean","Ocean"],["crimson","Crimson"],["stone","Stone"],["forest","Forest"],["sunset","Sunset"],["mono","Mono"]]],
-    ["theme",[["session","Session theme"]]],
-    ["decorations",[["auto","Automatic title bar"],["csd","App title bar (CSD)"],["ssd","System title bar (SSD)"]]],
-    ["captions",[["auto","Style default captions"],["left","Captions left"],["center","Captions centre"],["right","Captions right"]]]]
-    if len($rows)>0 and $group[0]!="captions" then push($rows,{separator:true}) end
-    $axis=$group[0];$value=$s.local_theme[$axis] ?? if contains(["decorations","captions"],$axis) then "auto" else "session" end
-    for $row in $group[1] push($rows,{id:"view."..$axis.."."..$row[0],label:$row[1],enabled:true,checked:$value==$row[0]}) end
-  end
-  return $rows
-end
+-- Gold registry groups. App policy stays Mix.
 fn menu_group($id)
   if $id=="help.macros" then return 17 end
   if starts_with($id,"tabs.goto.") then return 1 end

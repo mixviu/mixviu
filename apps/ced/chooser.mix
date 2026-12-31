@@ -1,6 +1,7 @@
 -- host: viu
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Files acknowledges the request immediately and publishes the user's answer.
+$fc=require("../../libraries/viu/mix/file-chooser.mix")
 fn request($s,$mode,$tab,$args,$caller,$call)
   $core=require("core.mix")
   $dialogs=require("dialogs.mix")
@@ -19,17 +20,9 @@ fn request($s,$mode,$tab,$args,$caller,$call)
     $body.title="Save As"
     $body.current_name=if $path!=nil then basename($path) else "untitled-"..$tab.document end
   end
-  $s.chooser={body:$body,path:if $mode=="open" then $dir else $path ?? $dir end,document:$tab?.document,args:$args,caller:$caller,call:$call,deadline:monotonic()+90}
-  viu_timer("file-chooser-deadline",90000,{kind:"file-chooser-deadline",correlation:$correlation})
+  $s.chooser={body:$body,correlation:$correlation,path:if $mode=="open" then $dir else $path ?? $dir end,document:$tab?.document,args:$args,caller:$caller,call:$call,deadline:monotonic()+90}
+  $fc.arm_deadline(90000,{kind:"file-chooser-deadline",correlation:$correlation})
   return $core.queue_job($s,"choose",$body)
-end
-
-fn local_path($uri)
-  -- The provider emits local file URIs. url_decode uses form semantics for +.
-  if type($uri)!="string" or not starts_with($uri,"file:///") then return nil end
-  $path=url_decode(replace(slice($uri,7),"+","%2B"))
-  if len(split($path,"�"))!=len(split(upper($uri),"%EF%BF%BD")) then return nil end
-  return $path
 end
 
 fn finish_error($s,$pending,$message,$reason,$mail_document=nil)
@@ -74,8 +67,7 @@ end
 fn clear($s)
   $dialogs=require("dialogs.mix")
   $s.chooser=nil
-  viu_timer("file-chooser",nil,{})
-  viu_timer("file-chooser-deadline",nil,{})
+  $fc.disarm(true)
   return $dialogs.clear_busy($s)
 end
 
@@ -89,8 +81,7 @@ fn expire($s)
 end
 
 fn matches_outcome($s,$outcome)
-  $pending=$s.chooser
-  return $pending!=nil and type($outcome)=="map" and type($outcome.request)=="string" and $outcome.correlation==$pending.body.correlation and ($pending.id==nil or $pending.id==$outcome.request)
+  return $fc.matches($s.chooser,$outcome)
 end
 
 fn chosen($s,$outcome)
@@ -103,10 +94,11 @@ fn chosen($s,$outcome)
   $actions=require("actions.mix")
   $session=require("session.mix")
   $s=clear($s)
-  if $outcome.response==1 then return finish_error(clear_failure($s),$pending,"File selection cancelled","cancelled") end
-  if $outcome.response!=0 then return finish_error($s,$pending,$outcome.message ?? "File selection failed","chooser_failed") end
-  $paths=if type($outcome.uris)=="list" then map($outcome.uris,fn($uri)=local_path($uri)) else [] end
-  if len($paths)==0 or any($paths,fn($path)=$path==nil) then return finish_error($s,$pending,"Choose a local file with a UTF-8 path","invalid_path") end
+  $decoded=$fc.decode_outcome($outcome,true)
+  if $decoded.status=="cancelled" then return finish_error(clear_failure($s),$pending,"File selection cancelled","cancelled") end
+  if $decoded.status=="failed" then return finish_error($s,$pending,$decoded.message ?? "File selection failed","chooser_failed") end
+  if $decoded.status!="ok" then return finish_error($s,$pending,$decoded.message ?? "Choose a local file with a UTF-8 path","invalid_path") end
+  $paths=$decoded.paths
   $s=clear_failure($s)
   if $pending.body.mode=="open" then
     $docs=[]
@@ -135,18 +127,22 @@ fn completed($s,$job,$completion)
   $pending=$s.chooser
   if $pending==nil or $pending.body.correlation!=$job.payload.correlation then return $s end
   if monotonic()>=$pending.deadline then return expire($s) end
-  $body=$completion.body
-  if $body?.unavailable!=nil then return fallback($s,$pending,$body.unavailable) end
-  if $completion.rc==0 and $body?.state=="done" then
-    if matches_outcome($s,$body.outcome) then return chosen($s,$body.outcome) end
+  $step=if $job.kind=="choose" then $fc.classify_choose($completion.rc,$completion.body) else $fc.classify_poll($completion.rc,$completion.body,$pending.missed ?? 0,5) end
+  if $step.action=="unavailable" then return fallback($s,$pending,$step.message) end
+  if $step.action=="done" then
+    if matches_outcome($s,$step.outcome) then return chosen($s,$step.outcome) end
     return finish_error(clear($s),$pending,"DOpus returned an invalid file selection","chooser_failed")
   end
-  if $completion.rc==0 and ($body?.waiting==true or $body?.state=="open" or type($body?.request)=="string") then
-    if $job.kind=="choose" and type($body?.request)=="string" then $s.chooser.id=$body.request end
+  if $step.action=="wait" then
+    if $job.kind=="choose" and $step.request!=nil then $s.chooser.id=$step.request end
+    if $job.kind!="choose" then
+      if ($step.missed ?? 0)>0 then $s.chooser.missed=$step.missed
+      elif has_key($s.chooser,"missed") then $s.chooser=delete($s.chooser,"missed") end
+    end
     -- Without an acknowledgement, only files.chosen can identify the request.
     if $s.chooser.id==nil then return $s end
-    viu_timer("file-chooser",5000,{kind:"file-chooser",correlation:$pending.body.correlation})
+    $fc.arm_poll(5000,{kind:"file-chooser",correlation:$pending.body.correlation})
     return $s
   end
-  return finish_error(clear($s),$pending,$body?.message ?? "DOpus could not open the file requester","chooser_failed")
+  return finish_error(clear($s),$pending,$step.message ?? "DOpus could not open the file requester","chooser_failed")
 end

@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Values come from libraries/design/src/forms/mixviu.form.conf.mix.
+# Use the radius scale directly. The legacy radius aliases are overwritten by roundness.
+{
+  space: ["space_xs", "space_sm", "space_snug", "space_md", "space_roomy", "space_lg", "space_xl"],
+  text: ["text_caption", "text_small", "text_label", "text_title", "text_heading", "text_display"],
+  icon: ["icon_small", "icon_medium", "icon_large"],
+  row: ["row", "row_tall", "row_double"],
+  control: ["control_small", "control"],
+  radius: ["radius_0", "radius_xs", "radius_s", "radius_m", "radius_l", "radius_xl"],
+}

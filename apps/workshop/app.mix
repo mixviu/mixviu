@@ -3,6 +3,8 @@
 -- version: 0.2.0
 -- lint: globals app_launch app_args
 $app_mode=require("../../libraries/viu/mix/app-mode.mix")
+$theme=require("../../libraries/viu/mix/theme.mix")
+$gold_frame=require("../../libraries/viu/mix/gold-frame.mix")
 $controller=require("controller.mix");$model=require("model.mix");$frame=require("frame.mix");$presentation=require("presentation.mix");$discovery=require("discovery.mix");$work=require("work.mix");$counter=require("counter.mix")
 $saved=require("saved.mix")
 $actions=require("actions.mix");$macros=require("macro.mix")
@@ -206,14 +208,13 @@ on workshop.intent
   $state=changed_workshop($state);reply(0,"{}")
 end
 on viu.theme.changed
-  $state.theme_effective=$event.args;$state=changed_workshop($state,["theme_effective"])
+  $state.theme_effective=$theme.apply_theme_changed($event.args);$state=changed_workshop($state,["theme_effective"])
 end
 on viu.macros.changed
   $state.macros_open=$event.args.open;$state=changed_workshop($state,["macros_open"])
 end
 on viu.keymap.changed
-  send "viu-local" "native.bindings" body={defaults:$actions.defaults(),overrides:$event.args}
-  if $rc==0 then $state.bindings=$reply.bindings;$state=changed_workshop($state,["bindings"]) end
+  $b=$gold_frame.keymap_changed($actions.defaults(),$event.args);if $b!=nil then $state.bindings=$b;$state=changed_workshop($state,["bindings"]) end
 end
 on bus.connected
   $state.connected=true;$state.status="Connected";$state=$discovery.begin($state,nil);$state=changed_workshop($state,["connected","status","snapshot","discovery","jobs","queue"])
@@ -307,65 +308,56 @@ on workshop.streams.close
   $out=handle($state,$event);$state=$out.state;$state=changed_workshop($state)
   if not $out.deferred then reply($out.rc,$counter.wire($out.body)) end
 end
-on workshop.macros.open
-  $out=handle($state,$event);$state=$out.state;$state=changed_workshop($state)
+fn macro_bus($ev)
+  global $state
+  $out=handle($state,$ev);$state=$out.state;$state=changed_workshop($state)
   if not $out.deferred then reply($out.rc,$counter.wire($out.body)) end
+end
+-- Mix forbids `on` inside a required module; keep one-line registrations here.
+on workshop.macros.open
+  macro_bus($event)
 end
 on workshop.macros.list
-  $out=handle($state,$event);$state=$out.state;$state=changed_workshop($state)
-  if not $out.deferred then reply($out.rc,$counter.wire($out.body)) end
+  macro_bus($event)
 end
 on workshop.macros.reload
-  $out=handle($state,$event);$state=$out.state;$state=changed_workshop($state)
-  if not $out.deferred then reply($out.rc,$counter.wire($out.body)) end
+  macro_bus($event)
 end
 on workshop.macros.run
-  $out=handle($state,$event);$state=$out.state;$state=changed_workshop($state)
-  if not $out.deferred then reply($out.rc,$counter.wire($out.body)) end
+  macro_bus($event)
 end
 on workshop.macros.status
-  $out=handle($state,$event);$state=$out.state;$state=changed_workshop($state)
-  if not $out.deferred then reply($out.rc,$counter.wire($out.body)) end
+  macro_bus($event)
 end
 on workshop.macros.output
-  $out=handle($state,$event);$state=$out.state;$state=changed_workshop($state)
-  if not $out.deferred then reply($out.rc,$counter.wire($out.body)) end
+  macro_bus($event)
 end
 on workshop.macros.stop
-  $out=handle($state,$event);$state=$out.state;$state=changed_workshop($state)
-  if not $out.deferred then reply($out.rc,$counter.wire($out.body)) end
+  macro_bus($event)
 end
 on workshop.macros.new
-  $out=handle($state,$event);$state=$out.state;$state=changed_workshop($state)
-  if not $out.deferred then reply($out.rc,$counter.wire($out.body)) end
+  macro_bus($event)
 end
 on workshop.macros.get
-  $out=handle($state,$event);$state=$out.state;$state=changed_workshop($state)
-  if not $out.deferred then reply($out.rc,$counter.wire($out.body)) end
+  macro_bus($event)
 end
 on workshop.macros.put
-  $out=handle($state,$event);$state=$out.state;$state=changed_workshop($state)
-  if not $out.deferred then reply($out.rc,$counter.wire($out.body)) end
+  macro_bus($event)
 end
 on workshop.macros.remove
-  $out=handle($state,$event);$state=$out.state;$state=changed_workshop($state)
-  if not $out.deferred then reply($out.rc,$counter.wire($out.body)) end
+  macro_bus($event)
 end
 on workshop.macros.move
-  $out=handle($state,$event);$state=$out.state;$state=changed_workshop($state)
-  if not $out.deferred then reply($out.rc,$counter.wire($out.body)) end
+  macro_bus($event)
 end
 on workshop.macros.copy
-  $out=handle($state,$event);$state=$out.state;$state=changed_workshop($state)
-  if not $out.deferred then reply($out.rc,$counter.wire($out.body)) end
+  macro_bus($event)
 end
 on workshop.macros.ced
-  $out=handle($state,$event);$state=$out.state;$state=changed_workshop($state)
-  if not $out.deferred then reply($out.rc,$counter.wire($out.body)) end
+  macro_bus($event)
 end
 on workshop.macros.dopus
-  $out=handle($state,$event);$state=$out.state;$state=changed_workshop($state)
-  if not $out.deferred then reply($out.rc,$counter.wire($out.body)) end
+  macro_bus($event)
 end
 on workshop.notice
   $state=$controller.notice($state,$event)

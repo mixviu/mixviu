@@ -6,10 +6,7 @@ $ced_session=require("session.mix")
 $ced_light=require("light.mix")
 $action_io=require("action-io.mix")
 $show=require("../../libraries/viu/mix/window-show.mix")
-fn compositor($service,$command,$body)
-  send $service $command body=$body timeout=15
-  return {rc:$rc,body:$reply ?? $result}
-end
+$fc=require("../../libraries/viu/mix/file-chooser.mix")
 $macros=require("../../libraries/viu/mix/macro-policy.mix");$app_call=require("../../libraries/viu/mix/app-call.mix")
 fn load_session()
   $dirs=viu_app_dirs("ced");$path=if $dirs!=nil then path_join($dirs.state,"session.json") else nil end
@@ -67,21 +64,8 @@ on job.run
   elif contains(["choose","choose-result"],$job.kind) then
     $command=if $job.kind=="choose" then "files.choose" else "files.choose.result" end
     $body=if $job.kind=="choose" then $a else {request:$a.request} end
-    try
-      if not port_exists("files") then
-        reply(0,json_encode({unavailable:"The DOpus requester service is unavailable."}));return
-      end
-      send "files" $command body=$body timeout=2
-      if $rc==-2 or contains(["TIMEOUT","OWNER_TIMEOUT"],$reply?.error_code) then
-        reply(0,json_encode({waiting:true}));return
-      end
-      if $reply?.error_code=="OWNER_CLOSED" or ($rc!=0 and not port_exists("files")) then
-        reply(0,json_encode({unavailable:"The DOpus requester service is unavailable."}));return
-      end
-      reply($rc,json_encode($reply));return
-    catch $message
-      reply(10,json_encode({message:$message}));return
-    end
+    $out=$fc.probe($command,$body,2)
+    reply($out.rc,json_encode($out.body));return
   elif $job.kind=="notify" then
     send "notify" "notify.send" body={summary:"Ced",body:slice($a.text,0,500),app:"ced",level:$a.level,timeout_ms:6000} timeout=3
     reply(0,json_encode({fallback:$rc<0 or $rc>=10,text:$a.text}));return
@@ -133,13 +117,14 @@ on job.run
     reply(0,json_encode({path:$a.request.path,tabs:map($a.documents,fn($d)=to_number($d)),shown:$shown,stale:$stale}));return
   elif $job.kind=="show" then
     $service=$a.comp ?? env("MIX_COMP_SERVICE","comp")
-    $out=$show.perform($a.app_id ?? "mix.ced",pid(),fn($command,$body)=compositor($service,$command,$body),port_exists($service))
+    $out=$show.activate($service,$a.app_id ?? "mix.ced",pid())
     reply($out.rc,json_encode($out.body));return
   elif $job.kind=="find" then
     $v=viu_document("find",$a.document,$a.query)
     reply(0,json_encode($v));return
   elif $job.kind=="macro" then
-    reply(0,json_encode(viu_macros($a.command,$a.args)));return
+    $answer=viu_macros($a.command,$a.args)
+    reply(0,json_encode({macro_reply:true,rc:$answer.rc,body:$answer.body}));return
   elif $job.kind=="session-load" then reply(0,json_encode(load_session()));return
   elif $job.kind=="recovered-list" then send "edit" "edit.list" body={} timeout=5;reply($rc,json_encode($reply));return
   elif $job.kind=="discard-recovery" then send "edit" "edit.close" body={buffer:$a.buffer,force:true,origin:"human:ced"} timeout=5;reply($rc,json_encode($reply));return

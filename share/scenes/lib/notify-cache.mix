@@ -1,16 +1,12 @@
 -- Follow one unfiltered notify.changed topic. Only Notes keeps settled rows,
 -- since it can page through the bounded history and feature any retained card.
+$runtime = require("runtime.mix")
 $DENSE = 32
 $QUIET = 1
 
 fn empty($history = false)
   return {history: $history, rows: {}, seq: nil, dirty: true, revision: 0,
     reading: 0, pending: [], run: 0, at: 0, confirming: false}
-end
-
--- Records were lost: the broker marks the delivery, a publisher its body.
-fn gap($event)
-  return $event.headers.gap == "true" or (type($event.args) == "map" and $event.args.gap == true)
 end
 
 -- The broker numbers the topic, so the numbering outlives a notifyd restart:
@@ -72,11 +68,11 @@ fn fold($rows, $history, $command, $args)
 end
 
 fn receive($cache, $event, $now)
-  $args = type($event.args) == "map" ? $event.args : {}
+  $args = $runtime.event_args($event)
   $seq = to_number($event.headers.topic_seq)
   $hole = $seq != nil and $cache.seq != nil and $seq != $cache.seq + 1
   if $seq != nil then $cache.seq = $seq end
-  if $hole or gap($event) then
+  if $hole or $runtime.event_gap($event) then
     $cache = invalidate($cache)
   end
   $cache.run = $now - $cache.at < $QUIET ? $cache.run + 1 : 1
@@ -105,4 +101,103 @@ end
 
 fn ordered($cache)
   return sort_by(values($cache.rows), fn($row) = $row.id)
+end
+
+fn read_notifications($r, $service = "notify")
+  global $state
+  if not $state.notify.dirty then return {ok: true} end
+  $revision = $state.notify.revision
+  $state.notify = begin_read($state.notify)
+  $rows = nil
+  try
+    $out = $r.call($service, "notify.list", list_args($state.notify))
+    if not $out.ok then return $out end
+    if type($out.value) != "list" then return $r.failure("notify_invalid_reply", "notify.list must return a list") end
+    for $note in $out.value
+      if type($note) != "map" or type($note.id) != "number" then
+        return $r.failure("notify_invalid_reply", "Expected a notification with a numeric id")
+      end
+    end
+    $rows = $out.value
+    return $out
+  finally
+    $state.notify = finish_read($state.notify, $revision, $rows)
+  end
+end
+
+fn arm_notification_confirm($start = nil)
+  global $state
+  if not should_confirm($state.notify) then return end
+  if $start == nil then task_start("notifications.confirm", "{}") else $start("notifications.confirm", "{}") end
+  $state.notify.confirming = true
+end
+
+fn run_notification_confirm($event, $on_invalidate, $wait_fn = nil, $now_fn = nil)
+  global $state
+  if len(keys($event.headers)) != 0 then return end
+  try
+    $wait = quiet_remaining($state.notify, $now_fn == nil ? monotonic() : $now_fn())
+    while $wait > 0
+      if $wait_fn == nil then sleep($wait) else $wait_fn($wait) end
+      $wait = quiet_remaining($state.notify, $now_fn == nil ? monotonic() : $now_fn())
+    end
+    if $state.notify.run >= $DENSE then
+      $state.notify = invalidate($state.notify)
+      $on_invalidate()
+    end
+  finally
+    $state.notify.confirming = false
+  end
+end
+
+-- The scene RPC wrapper keeps notifyd's refusal in context. A late press
+-- is harmless, but never report that an expired action was performed.
+fn settled_reply($out, $command)
+  if $out.ok != false or type($out.rc) != "number" or $out.rc != 21 then return false end
+  if type($out.value) != "map" or $out.value.error_code != "upstream_refused" then return false end
+  $why = $out.value.context
+  if type($why) != "map" or type($why.rc) != "number" or $why.rc != 15 or $why.command != $command then return false end
+  return type($why.reply) == "map" and contains(["ALREADY_ANSWERED", "EXPIRED"], $why.reply.error_code)
+end
+
+fn settlement($r, $ctx, $id, $out, $command)
+  global $state
+  if settled_reply($out, $command) then
+    -- A missing settlement event must not restore the old buttons.
+    $row = $state.notify.rows[to_string($id)]
+    if $row != nil and $row.outcome == nil then $state.notify = invalidate($state.notify) end
+    $expired = $out.value.context.reply.error_code == "EXPIRED"
+    $out = {ok:true, rc:0, value:{ignored:$expired ? "expired" : "already_settled"}}
+  end
+  $r.schedule_refresh($ctx)
+  return $out
+end
+
+fn panel_state($r, $ctx)
+  try
+    $out = $r.call($ctx.host, "shell.panel.state", {edge:"right"})
+  catch $message
+    return $r.failure("panel_unavailable", to_string($message))
+  end
+  if not $out.ok then return $out end
+  if type($out.value) != "map" or type($out.value.visible) != "bool" or ($out.value.visible and type($out.value.page) != "string") then
+    return $r.failure("panel_invalid_reply", "Expected panel visibility and page")
+  end
+  return $out
+end
+
+fn disarm()
+  global $state
+  $state.armed = nil
+  $state.arm_token = $state.arm_token + 1
+end
+
+fn registry_changed($r, $service, $args, $lost, $on_change)
+  global $state
+  if not $lost and $args.path != "services.registered" then return end
+  -- A restarted notifyd can hold other cards. A lost registry record may have
+  -- been the one that said it came back.
+  $back = $lost or $r.arrived($args, $service)
+  if $back then $state.notify = invalidate($state.notify) end
+  if $back or not $state.ready then $on_change() end
 end

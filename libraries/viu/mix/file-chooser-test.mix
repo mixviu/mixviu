@@ -1,0 +1,76 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$fc=require("file-chooser.mix")
+
+fn check($cond,$msg)
+  if not $cond then raise("FILE_CHOOSER_TEST",$msg) end
+end
+
+-- Outcome matching: correlation + optional request id.
+$p1={id:nil,correlation:"ced-1"}
+check($fc.matches($p1,{request:"req-1",correlation:"ced-1"}),"matches before id is set")
+check(not $fc.matches($p1,{request:"req-1",correlation:"ced-2"}),"rejects wrong correlation")
+$p2={id:"req-1",correlation:"ced-1"}
+check($fc.matches($p2,{request:"req-1",correlation:"ced-1"}),"matches exact id and correlation")
+check(not $fc.matches($p2,{request:"req-2",correlation:"ced-1"}),"rejects wrong request id")
+$p3={id:"req-9"}
+check($fc.matches($p3,{request:"req-9"}),"matches id-only pending chooser")
+check(not $fc.matches(nil,{request:"req-9"}),"nil pending never matches")
+
+-- Initial choose classification: rc -2 without request id fails immediately.
+$c_unavail=$fc.classify_choose(0,{unavailable:"absent"})
+check($c_unavail.action=="unavailable" and $c_unavail.message=="absent","choose unavailable classified")
+$c_ok=$fc.classify_choose(0,{request:"r1"})
+check($c_ok.action=="wait" and $c_ok.request=="r1","choose request id accepted")
+$c_wait=$fc.classify_choose(0,{waiting:true})
+check($c_wait.action=="wait" and $c_wait.request==nil,"choose waiting acknowledgement accepted")
+$c_timeout=$fc.classify_choose(-2,nil)
+check($c_timeout.action=="fail","choose rc -2 without request id fails immediately")
+$c_empty=$fc.classify_choose(0,{})
+check($c_empty.action=="fail","choose empty reply fails immediately")
+
+-- Poll classification across unavailable, done, waiting/open, timeout retry, and failure.
+$u=$fc.classify_poll(0,{unavailable:"absent"})
+check($u.action=="unavailable" and $u.message=="absent","unavailable classified")
+$done=$fc.classify_poll(0,{state:"done",outcome:{request:"r1",response:0,uris:["file:///a"]}})
+check($done.action=="done" and $done.outcome.request=="r1","done classified")
+$wait1=$fc.classify_poll(0,{waiting:true})
+check($wait1.action=="wait" and $wait1.missed==0,"waiting classified")
+$wait2=$fc.classify_poll(0,{state:"open"},3)
+check($wait2.action=="wait" and $wait2.missed==0,"open resets missed count")
+$req_only=$fc.classify_poll(0,{request:"r2"})
+check($req_only.action=="fail","poll request-only reply without state:open fails instead of looping")
+$retry=$fc.classify_poll(-2,nil,2,5)
+check($retry.action=="wait" and $retry.missed==3,"timeout under limit retries")
+$exhausted=$fc.classify_poll(-2,nil,4,5)
+check($exhausted.action=="fail","timeout hitting max_missed fails")
+$fail=$fc.classify_poll(10,{message:"boom"})
+check($fail.action=="fail" and $fail.message=="boom","non-zero reply fails")
+
+-- Outcome decoding: cancel, error, single/multiple local file URI decoding.
+check($fc.decode_outcome({response:1}).status=="cancelled","response 1 -> cancelled")
+check($fc.decode_outcome({response:2,message:"nope"}).status=="failed","response 2 -> failed")
+$ok_multi=$fc.decode_outcome({response:0,uris:["file:///tmp/a%201.txt","file:///tmp/b+2.txt"],replace:true},true)
+check($ok_multi.status=="ok" and deep_eq($ok_multi.paths,["/tmp/a 1.txt","/tmp/b+2.txt"]) and $ok_multi.replace==true,"decodes multiple local URIs")
+$bad_single=$fc.decode_outcome({response:0,uris:["file:///tmp/a.png","file:///tmp/b.png"]},false)
+check($bad_single.status=="invalid_path","single mode rejects multiple URIs")
+$bad_uri=$fc.decode_outcome({response:0,uris:["https://example.org/a.png"],message:"Only local files are supported"},true)
+check($bad_uri.status=="invalid_path" and $bad_uri.message=="Only local files are supported","non-file URI rejected while preserving requester message")
+
+-- Timer scheduling and disarm via injected timer callback.
+$events=[]
+fn rec($id,$delay,$val)
+  global $events;push($events,{id:$id,delay:$delay,val:$val})
+  return nil
+end
+$fc.arm_poll(2000,{kind:"file-chooser",request:"r1"},fn($i,$d,$v)=rec($i,$d,$v))
+$fc.arm_deadline(90000,{kind:"file-chooser-deadline",correlation:"c1"},fn($i,$d,$v)=rec($i,$d,$v))
+$fc.disarm(false,fn($i,$d,$v)=rec($i,$d,$v))
+check(len($events)==3 and $events[2].id=="file-chooser" and $events[2].delay==nil,"disarm(false) clears only poll timer and keeps deadline timer")
+$fc.disarm(true,fn($i,$d,$v)=rec($i,$d,$v))
+check(len($events)==5,"arm_poll + arm_deadline + disarm(false) + disarm(true)")
+check($events[0].id=="file-chooser" and $events[0].delay==2000,"poll timer armed")
+check($events[1].id=="file-chooser-deadline" and $events[1].delay==90000,"deadline timer armed")
+check($events[3].id=="file-chooser" and $events[3].delay==nil,"disarm(true) clears poll timer")
+check($events[4].id=="file-chooser-deadline" and $events[4].delay==nil,"disarm(true) clears deadline timer")
+
+print("file-chooser.mix tests passed")

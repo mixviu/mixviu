@@ -136,19 +136,6 @@ fn identity()
 end
 $IDENTITY = identity()
 
--- The icon file, "" when apps has none, nil when apps did not answer.
-fn apps_icon($name, $size)
-  $req = {name: $name, size: $size}
-  if $ICON_THEME != "" then $req.theme = $ICON_THEME end
-  $hit = $r.call($APPS, "apps.icon", $req)
-  if not $hit.ok then
-    $why = $hit.value.context ?? {}
-    -- Mix hands a refusal over as its error text alone.
-    return $why.rc == 14 and $why.reply == "not_found" ? "" : nil
-  end
-  return type($hit.value) == "map" and type($hit.value.path) == "string" ? $hit.value.path : ""
-end
-
 -- The launcher mark, as the panel resolves it (panel/behaviour.mix
 -- resolve_icons): the optional system-theme start-here-kde, else the embedded
 -- Ailien brand. The theme's dev.mix entry is not consulted, so the top
@@ -157,7 +144,7 @@ fn launcher_themed()
   if $state.icon_due then
     $state.icon_due = false
     $ask = $state.icon_asks
-    $path = apps_icon("start-here-kde", $models.LAUNCHER_ICON_SIZE)
+    $path = $r.apps_icon($APPS, "start-here-kde", $models.LAUNCHER_ICON_SIZE, $ICON_THEME)
     if $state.icon_asks != $ask then
       -- renew_icons() ran meanwhile: this answer is old, and its own ask follows.
     elif $path == nil then
@@ -471,7 +458,7 @@ end
 on scenes.changed
   $before = $OPEN
   $a = $r.event_args($event)
-  if $event.headers.gap == "true" or $a.gap == true or not apply_popup_inventory($a) then
+  if $r.event_gap($event) or not apply_popup_inventory($a) then
     renew_inventory()
     schedule_update(false)
   elif not deep_eq($before, $OPEN) then
@@ -484,7 +471,7 @@ on props.changed
   $a = $r.event_args($event)
   -- A successful loader handshake says nothing about the icon service.
   -- Ask again on its arrival, including a missed registration.
-  $gap = $event.headers.gap == "true" or $a.gap == true
+  $gap = $r.event_gap($event)
   $registered = $a.path == "services.registered"
   -- A quick restart can come as one event with the same list before and after.
   $arrived = $r.arrived($a, $APPS) or ($registered and $a.cause == "register:" .. $APPS)
@@ -544,39 +531,20 @@ on power.tick async
   end
 end
 
-fn start_clock()
-  if $state.clock_armed then return end
-  $state.clock_armed = true
-  try
-    task_start("clock.deadline", "{}")
-  catch $message, $error
-    $state.clock_armed = false
-    raise($error.code, $message, $error.details)
+fn clock_tick()
+  if not $state.setting_due then $r.clock_minute($r.read_clock) end
+  if $state.icon_owed > 0 then $state.icon_due = true end
+  if $state.inventory_owed > 0 and not $state.updating then
+    $state.inventory_owed = $state.inventory_owed - 1
+    $state.inventory_due = true
+    schedule_update(false)
   end
+  push_model()
 end
 
 -- One in-process task for the displayed time. No recovery polling.
 on clock.deadline async
-  if len(keys($event.headers)) != 0 then return end
-  try
-    while true
-      sleep($p.seconds_to_next_minute(time()))
-      try
-        if not $state.setting_due then $r.clock_minute($r.read_clock) end
-        if $state.icon_owed > 0 then $state.icon_due = true end
-        if $state.inventory_owed > 0 and not $state.updating then
-          $state.inventory_owed = $state.inventory_owed - 1
-          $state.inventory_due = true
-          schedule_update(false)
-        end
-        push_model()
-      catch $message
-        eprint("topbar clock: " .. to_string($message))
-      end
-    end
-  finally
-    $state.clock_armed = false
-  end
+  $r.run_clock($event, "topbar", fn() clock_tick() end)
 end
 
 subscribe($APPS .. ".changed")
@@ -592,4 +560,4 @@ if $state.ready then
   sync_popup_inventory()
   push_model()
 end
-start_clock()
+$r.start_clock()

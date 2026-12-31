@@ -1,0 +1,41 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+$protocol=require("protocol.mix")
+$arg=require("arguments.mix")
+
+fn execute($entry,$session,$command,$args,$transport=nil)
+  $update={};$update[$args.submission]={undoStatus:"canceled"}
+  $patch={update:$update}
+  if $command=="held.change-time" then
+    $when=$arg.instant($arg.required($args,"send_at"))
+    $got=$protocol.call($entry,$session,"EmailSubmission/get",{ids:[$args.submission]},$transport)
+    $old=($got.list ?? [])[0] ?? {}
+    if ($got.accountId!=$session.account or $old.id!=$args.submission or $old.emailId!=$args.email_id or
+        $old.undoStatus!="pending" or type($got.state)!="string" or type($old.identityId)!="string" or type($old.envelope)!="map") then
+      return {rc:10,body:{error_code:"STALE",message:"Refresh the list and choose an email that is still held."}}
+    end
+    $envelope=$old.envelope
+    $parameters=$envelope.mailFrom.parameters ?? {}
+    for $name in keys($parameters)
+      if contains(["holduntil","holdfor"],lower($name)) then $parameters=delete($parameters,$name) end
+    end
+    $parameters.HOLDUNTIL=$when
+    $envelope.mailFrom.parameters=$parameters
+    $patch.ifInState=$got.state
+    $patch.create={replacement:{emailId:$old.emailId,identityId:$old.identityId,envelope:$envelope}}
+  end
+  try
+    $answer=$protocol.call($entry,$session,"EmailSubmission/set",$patch,$transport)
+  catch $error
+    if $transport==nil and $protocol.ambiguous() then
+      return {rc:10,body:{error_code:"OUTCOME_UNKNOWN",message:"Refresh the Inbox and check the held send before trying again."}}
+    end
+    return {rc:10,body:{error_code:"REFUSED",message:"Refresh the Inbox and check that this email is still held."}}
+  end
+  $stopped=(($answer.updated ?? {})[$args.submission] ?? {}).undoStatus=="canceled"
+  $replacement=($answer.created ?? {}).replacement
+  if $answer.accountId!=$session.account or not $stopped or ($patch.create!=nil and ($replacement ?? {}).undoStatus!="pending") then
+    return {rc:10,body:{error_code:"REFUSED",message:"Refresh the Inbox and choose a held send. For Change time, use a future time within 365 days."}}
+  end
+  return {rc:0,body:{emailId:$args.email_id,submission:($replacement ?? {}).id,sendAt:($replacement ?? {}).sendAt}}
+end

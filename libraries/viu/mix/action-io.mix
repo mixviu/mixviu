@@ -13,3 +13,35 @@ fn row($row,$args,$route={})
   end
   return merge(merge($row,$route),{args:$fields})
 end
+
+fn _expected_fields($allowed)
+  if len($allowed)==0 then return "an empty object {}" end
+  $names=map($allowed,fn($name)="`"..$name.."`")
+  return if len($names)==1 then $names[0] elif len($names)==2 then $names[0].." or "..$names[1] else "one of "..join($names,", ") end
+end
+
+fn check_fields($value,$allowed,$opts=nil)
+  $opts=$opts ?? {}
+  $code=$opts.code ?? "ARGUMENT"
+  $prefix=if $opts.where!=nil then $opts.where..": " else "" end
+  $hint={reason:"Pass an object with ".._expected_fields($allowed),allowed:$allowed}
+  if type($value)!="map" then raise($code,$prefix.."expected an object",{hint:$hint}) end
+  for $key in keys($value)
+    if not contains($allowed,$key) then
+      raise($code,$prefix.."unknown field `"..$key.."`, expected ".._expected_fields($allowed),{hint:$hint})
+    end
+  end
+  for $key in ($opts.required ?? [])
+    if not contains(keys($value),$key) then
+      raise($code,$prefix.."missing field `"..$key.."`",{hint:{reason:"Supply required field `"..$key.."`",required:$opts.required,allowed:$allowed}})
+    end
+  end
+end
+
+fn omit($map,$excluded)
+  $out={}
+  for $key in keys($map)
+    if not contains($excluded,$key) then $out[$key]=$map[$key] end
+  end
+  return $out
+end

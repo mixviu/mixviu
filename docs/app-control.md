@@ -174,17 +174,16 @@ compositor also sweeps after a crash and clears the live table.
 ## Window activation
 
 `<app>.show` asks an application's Mix worker to activate its own native
-window through the compositor. Callers must check both the return code and
-the reply's `shown` field.
+window through the compositor.
 
-- `rc == 0` and `shown == true`: the window was activated.
-- `rc == 0`, `shown == false` and
-  `reason == "compositor_unavailable"`: the compositor has not registered.
-  The application is running, but activation has not happened. Wait for native
-  service registration before asking again. This result schedules no later
-  focus and must not be reported as a shown window.
-- A nonzero return code reports an activation failure. Retain its diagnostic
-  body and show the message to the user.
+- `rc == 0` with `{shown: true, target: <focus reply>}`: the window was
+  activated.
+- `rc == 10` with `error_code == "ACTIVATION"`,
+  `reason == "compositor_unavailable"` and a `hint`: the compositor has not
+  registered. Wait for native service registration before asking again.
+- `rc == 10` with `error_code == "ACTIVATION"` and `reason == "show_failed"`:
+  the window could not be restored or focused. Retain its diagnostic body and
+  show the message to the user.
 
 Ced holds its activation reply for 65 seconds. Its worker can make four
 sequential compositor requests, each bounded to 15 seconds; the hold includes

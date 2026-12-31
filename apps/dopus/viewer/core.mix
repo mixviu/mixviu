@@ -1,7 +1,7 @@
 -- host: viu
 -- version: 0.1.0
 -- SPDX-License-Identifier: MIT OR Apache-2.0
-$dopus=require("../core.mix")
+$fmt=require("../../../libraries/viu/mix/format.mix")
 fn initial()
   return {path:nil,files:[],index:0,image:nil,busy:false,serial:0,actual:false,zoom:1,pan:{x:0,y:0},message:"Open an image or drop a file or folder here."}
 end
@@ -9,15 +9,10 @@ end
 fn details($im)
   if $im==nil then return "" end
   $format=if $im.format=="WebP" then "WebP" else upper($im.format) end
-  return to_string($im.original_size[0]).." × "..to_string($im.original_size[1]).." · "..$dopus.dp_size($im.file_bytes).." · "..$format..(if $im.text_not_rendered ?? false then " · text not rendered" else "" end)
-end
--- Leading dots are part of the name, not an extension (.hidden has none).
-fn extension($path)
-  $name=re_replace(basename($path),"^\\.+","")
-  return if contains($name,".") then lower(split($name,".")[-1]) else "" end
+  return to_string($im.original_size[0]).." × "..to_string($im.original_size[1]).." · "..$fmt.bytes($im.file_bytes).." · "..$format..(if $im.text_not_rendered ?? false then " · text not rendered" else "" end)
 end
 fn supported($path)
-  return contains(["png","jpg","jpeg","webp","gif","svg","avif"],extension($path))
+  return contains(["png","jpg","jpeg","webp","gif","svg","avif"],$fmt.extension($path))
 end
 -- Where a conversion lands: the first of stem.png, stem-converted.png,
 -- stem-converted-2.png … that $exists(path) says is free (never overwrite).
@@ -36,7 +31,7 @@ end
 -- nil for a format the viewer handles, so its own decode error stands.
 fn refusal($path,$exists)
   if supported($path) then return nil end
-  $ext=extension($path)
+  $ext=$fmt.extension($path)
   $formats="the viewer opens PNG, JPEG, WebP, GIF, SVG and AVIF"
   if $ext=="" then
     $command="file "..shell_quote($path)

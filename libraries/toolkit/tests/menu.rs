@@ -1164,7 +1164,7 @@ fn menu_search_centres_and_pads_the_hint_and_query() {
                 .unwrap_or_else(|| panic!("missing {text:?}, compact={compact}"));
             assert!(
                 (line.center().y - field.center().y).abs() <= 1.0
-                    && line.left() - field.left() >= f32::from(design::text_field::PADDING_X),
+                    && line.left() - field.left() >= 6.0,
                 "{text:?} at {line:?} in {field:?}, compact={compact}"
             );
         };

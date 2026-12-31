@@ -634,4 +634,58 @@ mod publication_tests {
         facilities.notice(&completion(13, true));
         assert!(first.with_extension("reported").is_file());
     }
+
+    #[test]
+    fn dopus_macros_run_natively_without_local_macro_job() {
+        use crate::native_bus::Dispatch;
+        use std::sync::atomic::{AtomicBool, AtomicU8};
+
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/dopus");
+        assert!(!root.join("macro-job.mix").exists());
+        let bundle = crate::bundle::Bundle::load(&root, &[]).unwrap();
+        assert!(bundle.manifest.native_macros);
+        assert!(!bundle.manifest.macro_workflow);
+        let mut facilities = Facilities::new(&bundle.manifest, Arc::new(|| {}));
+        let ctx = egui::Context::default();
+
+        let make_request = |command: &str| {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let req = Request {
+                dispatch: Arc::new(Dispatch::default()),
+                from: "test".into(),
+                command: command.into(),
+                args: json!({}),
+                body: "{}".into(),
+                headers: BTreeMap::new(),
+                caller: None,
+                generation: 1,
+                reply: tx,
+                close_after_reply: Arc::new(AtomicBool::new(false)),
+                delivery: Arc::new(AtomicU8::new(0)),
+                deferred: Arc::new(AtomicBool::new(false)),
+            };
+            (req, rx)
+        };
+
+        let (status_req, status_rx) = make_request("dopus.macros.status");
+        assert!(facilities.request(status_req, &ctx).is_none());
+        let (rc, status_body) = status_rx.blocking_recv().unwrap();
+        assert_eq!(rc, 0, "{status_body}");
+
+        let (list_req, mut list_rx) = make_request("dopus.macros.list");
+        assert!(facilities.request(list_req, &ctx).is_none());
+        let (rc, list_body) = match list_rx.try_recv() {
+            Ok(answer) => answer,
+            Err(_) => {
+                let (reply, answer) = facilities
+                    .completed
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap();
+                let _ = reply.send(macro_answer(answer));
+                list_rx.blocking_recv().unwrap()
+            }
+        };
+        assert_eq!(rc, 0, "{list_body}");
+        assert!(list_body["macros"].is_array(), "{list_body}");
+    }
 }

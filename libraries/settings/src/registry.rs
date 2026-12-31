@@ -764,6 +764,40 @@ fn check_leaf(m: &Matched, path: &str, value: &Value) -> Result<Value, Diagnosti
     checked
 }
 
+/// The `tune.*` entries this build knows and accepts, normalised, alongside
+/// those it skipped with their diagnostics.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UsableTunes {
+    /// Known, valid tunables keyed by tunable name (`style.radius`,
+    /// `chrome.accent`), with normalised values.
+    pub accepted: BTreeMap<String, Value>,
+    /// Unknown, retired, or invalid tunables keyed by tunable name, with the
+    /// diagnostic explaining why each was skipped.
+    pub skipped: Vec<(String, Diagnostic)>,
+}
+
+/// Partition `tunes` into the tunables this build can use (`accepted`) and
+/// those it must skip (`skipped`). Each key may be a tunable name
+/// (`style.radius`, `chrome.accent`) or a full settings path
+/// (`tune.style.radius`, `tune.chrome.accent`).
+pub fn usable_tunes<'a>(tunes: impl IntoIterator<Item = (&'a str, &'a Value)>) -> UsableTunes {
+    let mut accepted = BTreeMap::new();
+    let mut skipped = Vec::new();
+    for (key, value) in tunes {
+        let name = key.strip_prefix("tune.").unwrap_or(key);
+        let path = format!("tune.{name}");
+        match check_value(&path, value) {
+            Ok(normal) => {
+                accepted.insert(name.to_owned(), normal);
+            }
+            Err(error) => {
+                skipped.push((name.to_owned(), error));
+            }
+        }
+    }
+    UsableTunes { accepted, skipped }
+}
+
 /// The value of a key: authored, else the registry default. None for live
 /// keys and owner-supplied defaults that were never authored.
 pub fn effective(values: &Values, path: &str) -> Option<Value> {

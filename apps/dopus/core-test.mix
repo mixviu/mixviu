@@ -16,6 +16,7 @@ $viu_files=fn($op,$a)
   raise("TEST_BINDING","unsupported fixture file operation: "..$op)
 end
 $dp=require("core.mix")
+$fmt=require("../../libraries/viu/mix/format.mix")
 $ops=require("operations.mix")
 $view=require("presentation.mix")
 $base=args()[0]
@@ -74,7 +75,7 @@ dptest_assert(starts_with($started.info,"Configuration retained:"),"a configurat
 $started=$app.dp_initialise({profile:$base.."/profile",app_dir:dirname(script_path()),paths:[$base.."/left"]})
 dptest_assert($started.panes[0].path==$base.."/left" and $started.info==$base.."/gone could not be found, so Home is shown instead","one path given at start leaves the other pane's notice")
 
-dptest_assert($dp.dp_size(1536)=="1.5 KiB","binary size formatting")
+dptest_assert($fmt.bytes(1536)=="1.5 KiB","binary size formatting")
 dptest_assert($dp.dp_permissions(0o4755)=="rwsr-xr-x (4755)","special permission bits")
 dptest_assert($dp.dp_display("a\nb")=="a�b","display sanitises controls")
 push($checks,"formatters")
@@ -217,7 +218,7 @@ end
 $p=$dp.dp_pane({path:$base.."/left",show_hidden:true})
 for $name in [".bashrc",".hidden.txt","trailing.","normal.TXT"]
   $p.selected_paths=[$base.."/left/"..$name]
-  $expected=if $name=="normal.TXT" then "TXT file" else "File" end
+  $expected=if contains([".hidden.txt","normal.TXT"],$name) then "TXT file" else "File" end
   dptest_assert($view.dp_selection_info({info:$dp.dp_idle_info,active:0,panes:[$p]})==$name.." — "..$expected.." — 1 B","hidden/trailing-dot selection kind: "..$name)
 end
 for $name in ["link","directory-link","dangling"]

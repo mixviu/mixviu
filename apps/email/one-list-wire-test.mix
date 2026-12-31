@@ -1,0 +1,61 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+include "people-fixture.mix"
+include "items-fixture.mix"
+$one=require("one-list-wire.mix")
+$body=one_list_fixture("server","same",$group)
+for $bad in [1798611799000,"2026-02-30T06:23:19Z","2026-12-30T06:23:19+00:00"]
+  $malformed=$body
+  $malformed.ahead.rows[0].held.sendAt=$bad
+  $reason=nil
+  try
+    $one.check($malformed,"server",{limit:20,sides:["ahead","past"]})
+  catch $error
+    $reason=$error
+  end
+  equal($reason,"Invalid Item/query page.")
+end
+$calls=[]
+fn packet($p)
+  global $calls
+  $call=$p.methodCalls[0]
+  push($calls,$call)
+  $answer=if $call[0]=="Item/query" then $body else {list:[{id:"same",subject:"Email",from:[{name:"Ann",email:"a@example.com"}],keywords:{"$flagged":true}}]} end
+  return {status:200,body:json_encode({methodResponses:[[$call[0],$answer,$call[2]]]})}
+end
+for $state in ["connecting","failed","old","no-contacts","no-chat","ready"]
+  $wire_sessions.one=if contains(["connecting","failed"],$state) then nil elif $state=="old" then $session else one_list_offer($session) end
+  if $state=="no-chat" then $wire_sessions.one.raw.capabilities=delete($wire_sessions.one.raw.capabilities,$cap) end
+  $out=wire_start("email.list",{mailbox:"in"},nil,"list")
+  if $wire_sessions.one==nil then equal($out.body.error_code,"NOT_CONNECTED");continue end
+  equal($out.rc,0)
+  $job=last_job()
+  $query=$job.args._item_query
+  if $state=="old" then equal($query,nil);continue end
+  equal($query,{limit:50,sides:["ahead","past"]})
+  $page=$one.fetch($job.entry,$job.session,$query,fn($p)=packet($p)).body
+  finish_job($job,$page)
+  equal([$wire_data.one.one_list.now,$page.emails[1].from[0].name,$page.emails[1].hasAttachment],[$body.now,"Ann",true])
+  equal($calls[-2][1],{accountId:"server",limit:50,sides:["ahead","past"]})
+  equal($calls[-1][1].ids,["same"])
+end
+for $args in [{mailbox:"archive"},{mailbox:"in",sort:"subject"},{mailbox:"in",sort:"from"}]
+  equal(wire_start("email.list",$args,nil,"list").rc,0)
+  equal(last_job().args._item_query,nil)
+end
+show_person($ann.email)
+equal(last_job().args._item_query.person,[$ann.email])
+equal(one_list_switch_model($wire_data.one).properties.choices,["all","mail","chats","events"])
+equal(surface_list_show("events").rc,0)
+equal(last_job().args._item_query.show,["event"])
+equal(surface_intent({id:"search-mail",action:"submit",value:"planning"}).rc,0)
+equal([last_job().args._item_query.text,last_job().args._item_query.show],["planning",["event"]])
+equal(surface_intent({id:"search-mail",action:"submit",value:repeat("x",1025)}).body.error_code,"INVALID_ARGUMENT")
+$view=require("one-list-scene.mix")
+equal($view.search_note(last_job().args._item_query),true)
+equal($view.search_note({text:"planning",show:["mail"]}),false)
+$wire_sessions.one.raw.capabilities=delete($wire_sessions.one.raw.capabilities,$cap)
+equal(one_list_switch_model($wire_data.one).properties.choices,["all","mail","events"])
+$wire_sessions.one=$session
+equal(one_list_switch_model($wire_data.one).properties.choices,["all","mail","chats"])

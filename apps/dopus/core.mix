@@ -2,6 +2,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Copyright 2026 Mark Constable
 -- version: 0.1.0
+$fmt=require("../../libraries/viu/mix/format.mix")
 -- Application-owned file-manager state. No Rust Dopus controller is called.
 $dp_idle_info="Select a file or folder"
 fn dp_selected_rows($pane)
@@ -59,19 +60,6 @@ fn dp_contains_path($path,$parent)
   end
   return $path==$parent or starts_with($path,if ends_with($parent,"/") then $parent else $parent.."/" end)
 end
-fn dp_extension($path)
-  $name=dp_leaf_text($path)
-  if starts_with($name,".") or ends_with($name,".") then return "" end
-  $parts=split($name,".")
-  return if len($parts)>1 then lower($parts[len($parts)-1]) else "" end
-end
-fn dp_size($bytes)
-  if $bytes==nil then return "—" end
-  if $bytes<1024 then return fmt("%d B",$bytes)
-  elif $bytes<1048576 then return fmt("%.1f KiB",$bytes/1024)
-  elif $bytes<1073741824 then return fmt("%.1f MiB",$bytes/1048576)
-  else return fmt("%.1f GiB",$bytes/1073741824) end
-end
 fn dp_date($timestamp)
   if $timestamp==nil then return "—" end
   try return date_format($timestamp,"%d/%m/%y %H:%M") catch $error return "—" end
@@ -105,7 +93,7 @@ fn dp_summary($entries)
   $files=len($entries)-$folders
   $bytes=0
   for $entry in $entries if not $entry.dir then $bytes=$bytes+($entry.size ?? 0) end end
-  return fmt("%d %s, %d %s (%s)",$folders,if $folders==1 then "folder" else "folders" end,$files,if $files==1 then "file" else "files" end,dp_size($bytes))
+  return fmt("%d %s, %d %s (%s)",$folders,if $folders==1 then "folder" else "folders" end,$files,if $files==1 then "file" else "files" end,$fmt.bytes($bytes))
 end
 fn dp_sort($rows,$key,$ascending)
   -- Stable passes preserve the original's ascending raw-name tie break.

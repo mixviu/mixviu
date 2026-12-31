@@ -99,6 +99,7 @@ for $case in [
   "engines/viud/tests/panel_idle_test.mix",
   "engines/viud/tests/volume_behaviour_test.mix",
   "share/scenes/lib/popup-menu-test.mix",
+  "share/scenes/lib/shared-helpers-test.mix",
   "share/scenes/notes/tests/history_test.mix",
   "share/scenes/panel/popup-test.mix",
   "share/scenes/launcher/applications-test.mix",
@@ -111,6 +112,7 @@ for $case in [
   "engines/viud/tests/scenes_boot_upgrade_test.mix",
   "engines/viud/tests/scenes_retired_test.mix",
   "engines/viud/tests/scenes_upgrade_retry_test.mix",
+  "tests/scenes_refresh_test.mix",
   "tests/scenes_services_gap_test.mix"
 ]
   $r = run_argv([$mix, $case], {timeout:120, stdout:"inherit", stderr:"inherit",

@@ -1,4 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
+$io=require("../../libraries/viu/mix/action-io.mix")
 -- Gold tab/pane policy expressed as a pure Mix reducer. Native session
 -- handles are supplied by the caller; this module never spawns or draws.
 fn initial()
@@ -193,18 +194,11 @@ fn select_pane($s,$id)
   $s.tabs[$s.active].active_pane=$id;$s.focus_serial=$s.focus_serial+1
   return refresh_titles($s)
 end
-fn map_without($m,$remove)
-  $out={}
-  for $key in keys($m)
-    if not contains($remove,$key) then $out[$key]=$m[$key] end
-  end
-  return $out
-end
 fn close_tab($s,$id)
   $index=tab_index($s,$id);$ids=leaves($s.tabs[$index].tree);$removed=[]
   $was_active=$index==$s.active;$old_pane=$s.tabs[$index].active_pane
   for $pane in $ids push($removed,$s.panes[to_string($pane)].handle) end
-  $s.panes=map_without($s.panes,map($ids,fn($id)=to_string($id)))
+  $s.panes=$io.omit($s.panes,map($ids,fn($id)=to_string($id)))
   $s.tabs=concat(slice($s.tabs,0,$index),slice($s.tabs,$index+1))
   if $index<$s.active or $s.active>=len($s.tabs) then $s.active=max(0,$s.active-1) end
   $s.revision=$s.revision+1;$s.focus_serial=$s.focus_serial+1
@@ -221,7 +215,7 @@ fn close_pane($s,$id)
   if len(leaves($tree))==1 then return close_tab($s,$tab) end
   $removed=[$s.panes[to_string($id)].handle]
   $focus_changed=$s.tabs[$index].active_pane==$id
-  $s.panes=map_without($s.panes,[to_string($id)])
+  $s.panes=$io.omit($s.panes,[to_string($id)])
   $s.tabs[$index].tree=without_leaf($tree,$id)
   if $s.tabs[$index].active_pane==$id then $s.tabs[$index].active_pane=sibling_focus($tree,$id) end
   $s.revision=$s.revision+1;$s.tabs[$index].revision=$s.revision;$s.focus_serial=$s.focus_serial+1
