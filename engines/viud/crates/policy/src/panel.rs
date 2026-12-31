@@ -119,6 +119,18 @@ pub struct Membership {
 }
 
 impl<C, S> PanelHolders<C, S> {
+    /// A reporter can share a press between its live layers in one process.
+    /// The host verifies each peer pid against the owner of that layer.
+    pub fn sibling_reporter(&self, other: &Self, pid: Option<i32>, other_pid: Option<i32>) -> bool {
+        !self.stalled
+            && !other.stalled
+            && self.reporter.is_some()
+            && self.reporter == other.reporter
+            && self.reporter_connection.is_some()
+            && self.reporter_connection == other.reporter_connection
+            && pid.is_some_and(|pid| pid > 0 && Some(pid) == other_pid)
+    }
+
     pub fn new(surface: String, id: Option<SurfaceId>) -> Self {
         Self {
             surface,
@@ -261,6 +273,24 @@ impl<C, S> PanelHolders<C, S> {
             holding
         })
     }
+}
+
+#[test]
+fn sibling_reporters_require_matching_known_peer_pids() {
+    let mut a = PanelHolders::<(), ()>::new("bottom".into(), Some(SurfaceId(1)));
+    let mut b = PanelHolders::new("left".into(), Some(SurfaceId(2)));
+    for panel in [&mut a, &mut b] {
+        panel.reporter = Some("shell".into());
+        panel.reporter_connection = Some("connection".into());
+    }
+    assert!(a.sibling_reporter(&b, Some(100), Some(100)));
+    assert!(!a.sibling_reporter(&b, Some(100), Some(101)));
+    assert!(!a.sibling_reporter(&b, None, Some(100)));
+    assert!(!a.sibling_reporter(&b, Some(100), None));
+    assert!(!a.sibling_reporter(&b, None, None));
+    assert!(!a.sibling_reporter(&b, Some(0), Some(0)));
+    b.stalled = true;
+    assert!(!a.sibling_reporter(&b, Some(100), Some(100)));
 }
 
 /// Exact namespace resolution. `candidates` are every layer whose namespace

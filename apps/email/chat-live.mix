@@ -13,6 +13,11 @@ fn event($raw,$account)
   end
   return nil
 end
+-- Changes in more chats than this cost less as one read of the list.
+$NAMED=200
+fn crowded($queue)
+  return len(keys($queue))>$NAMED
+end
 fn enqueue($queue,$event)
   $prior=$queue[$event.chatId] ?? {}
   $queue[$event.chatId]={line:contains(["line","lines"],$event.what) or $prior.line==true}

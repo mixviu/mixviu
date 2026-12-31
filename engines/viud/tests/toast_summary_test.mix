@@ -52,7 +52,9 @@ fn chosen()
   $choice = pick($notifications.ordered($state.notify), nil, time())
   return $choice == nil ? nil : $choice.note.id
 end
-' .. "\nfn pick(" .. before(after($source, "fn pick("), "\nfn model_of(") ..
+' .. "\n$CRITICAL_S = " .. before(after($source, "\n$CRITICAL_S = "), "\n") ..
+  "\nfn ends_at(" .. before(after($source, "\nfn ends_at("), "\n-- One local timer") ..
+  "\nfn pick(" .. before(after($source, "fn pick("), "\nfn model_of(") ..
   "\nfn read_notifications()" .. before(after($source, "fn read_notifications()"), "\nfn refresh()") ..
   "\nfn notification_event(" .. before(after($source, "fn notification_event("), "\non \"topic.*\"") ..
   "\nfn registry_changed(" .. before(after($source, "fn registry_changed("), "\non props.changed") .. '

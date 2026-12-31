@@ -24,6 +24,7 @@ use maild_bayesian::DefaultClassifier;
 use maild_rules::DefaultRuleEngine;
 use tokio::sync::broadcast;
 
+use crate::activation::ACCEPT_ERROR_DELAY;
 use crate::bus::verdict::VerdictEvent;
 use crate::db::Db;
 use crate::mailstore::SqliteMailStore;
@@ -347,6 +348,7 @@ pub async fn start_with_sockets(
                     }
                     Err(e) => {
                         tracing::error!(error = %e, "SMTP accept error");
+                        tokio::time::sleep(ACCEPT_ERROR_DELAY).await;
                     }
                 }
             }
@@ -382,9 +384,8 @@ pub async fn start_with_sockets(
                                 continue;
                             }
                         };
-                        let acceptor = tokio_rustls::TlsAcceptor::from(pair.1.clone());
                         tokio::spawn(async move {
-                            match acceptor.accept(stream).await {
+                            match crate::tls::accept(stream, pair.1.clone()).await {
                                 Ok(tls_stream) => {
                                     if let Err(e) =
                                         session::handle_tls(tls_stream, peer, s, pair).await
@@ -403,6 +404,7 @@ pub async fn start_with_sockets(
                     }
                     Err(e) => {
                         tracing::error!(error = %e, "SMTPS accept error");
+                        tokio::time::sleep(ACCEPT_ERROR_DELAY).await;
                     }
                 }
             }

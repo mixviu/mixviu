@@ -768,6 +768,7 @@ dependencies = [
  "media-av1",
  "media-frame",
  "media-opus",
+ "media-play",
  "media-vfl",
  "media-webm",
  "png 0.18.1",
@@ -6167,6 +6168,16 @@ version = "0.1.2"
 dependencies = [
  "anyhow",
  "pipewire",
+]
+
+[[package]]
+name = "media-play"
+version = "0.1.2"
+dependencies = [
+ "media-av1",
+ "media-opus",
+ "media-webm",
+ "tempfile",
 ]
 
 [[package]]
