@@ -623,32 +623,8 @@ fn responsive_grid_source(columns: serde_json::Value, count: usize) -> String {
     )
 }
 
-// Exercise the renderer used by scene apps as well as the engine's Taffy
-// scene renderer. Both expose the rectangles actually painted.
-fn layout_in_both_renderers(source: &str, width: u32) -> Vec<BTreeMap<String, egui::Rect>> {
-    let native = runtime(source, (width, 800));
-    let mut library = viu::view::SceneView::new(source).unwrap();
-    let ctx = egui::Context::default();
-    for _ in 0..3 {
-        ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(width as f32, 800.),
-                )),
-                ..Default::default()
-            },
-            |ui| {
-                assert!(library.show(ui).is_empty());
-            },
-        )
-        .drop_without_applying_deltas();
-    }
-    vec![
-        native.program.layout.nodes.clone(),
-        library.geometry.clone(),
-    ]
-}
+mod pixels;
+use pixels::layout_in_both_renderers;
 
 #[test]
 fn the_volume_popup_and_prefs_lay_out_the_shared_scene_alike() {
