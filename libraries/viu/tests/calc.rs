@@ -1034,6 +1034,106 @@ fn footer_margin_matches_keypad_sides_after_resize() {
 }
 
 #[test]
+fn large_text_keeps_every_digit_and_key_whole() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/calc");
+    let scene = std::fs::read_to_string(root.join("scene.mix")).unwrap();
+    let frame =
+        std::fs::read_to_string(root.join("../../libraries/viu/mix/gold-frame.scene.mix")).unwrap();
+    let (tx, ready) = mpsc::channel();
+    let mut runtime = Runtime::with_services(
+        8,
+        Arc::new(move || {
+            let _ = tx.send(());
+        }),
+        None,
+        Services::default(),
+    );
+    runtime
+        .load(Bundle::load(&root, &[]).unwrap().program)
+        .unwrap();
+    completed(&mut runtime, &ready);
+    let mut call = |command: &str, args: Value| {
+        runtime.event(command.into(), args).unwrap();
+        completed(&mut runtime, &ready)
+    };
+    for scale in [1., 1.5, 2., 3.] {
+        let look = json!({"scheme":"studio","mode":"dark"});
+        let mut session = look.clone();
+        session["text_scale"] = json!(scale);
+        call("viu.session", json!({ "appearance": session }));
+        // It follows each session, without the text size.
+        call("viu.theme.changed", look);
+        let ctx = egui::Context::default();
+        viu::appearance::install(&ctx);
+        let theme = toolkit::Theme::for_context(design::DesignContext {
+            scheme: design::Scheme::from_name("studio").unwrap(),
+            mode: design::Mode::from_name("dark").unwrap(),
+            ..Default::default()
+        })
+        .with_ui(toolkit::ui_scale::CommonUi {
+            text_scale: scale,
+            ..Default::default()
+        });
+        viu::appearance::install_theme(&ctx, &theme).unwrap();
+        for (expression, digits) in [
+            ("12345678+0", "12345678"),
+            ("0-999999999999*999999999999", "-9.99999999998e+23"),
+        ] {
+            let model = call("calc.expression", json!({"expression":expression}))
+                .model
+                .unwrap();
+            assert_eq!(model["display"], digits);
+            let mut view = SceneView::with_frame(&scene, model, &frame).unwrap();
+            let mut drawn = Vec::new();
+            for _ in 0..6 {
+                let output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(380., 553.),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        view.show(ui);
+                    },
+                );
+                drawn = output
+                    .shapes
+                    .iter()
+                    .filter_map(|s| match &s.shape {
+                        egui::Shape::Text(text) => Some((
+                            text.galley.job.text.clone(),
+                            text.galley.elided,
+                            s.clip_rect
+                                .expand(1.)
+                                .contains_rect(text.visual_bounding_rect()),
+                        )),
+                        _ => None,
+                    })
+                    .collect();
+                output.drop_without_applying_deltas();
+            }
+            for text in [digits, "0", "8", "÷", "=", "STANDARD"] {
+                let shown: Vec<_> = drawn.iter().filter(|(job, ..)| job == text).collect();
+                assert!(!shown.is_empty(), "{scale}: no {text} in {drawn:?}");
+                assert!(
+                    shown.iter().all(|(_, elided, whole)| !elided && *whole),
+                    "{scale}: {text} is cut: {shown:?}"
+                );
+            }
+            let hint = drawn
+                .iter()
+                .find(|(job, ..)| job.starts_with("Tab to focus"));
+            assert!(
+                hint.is_some_and(|(_, _, whole)| *whole),
+                "{scale}: {hint:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn operator_background_shares_canvas_in_both_modes() {
     let view = layout_view();
     let ctx = egui::Context::default();
