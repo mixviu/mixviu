@@ -960,7 +960,7 @@ fn scrolling_panes(rows: usize, chat: bool) -> SceneView {
         "id":"messages","kind":"tree-table","label":"Messages","initial":{
             "key":"messages","columns":[{"id":"subject","label":"Subject","remainder":true}],
             "rows":folders
-        },"properties":{"style":"gold","pager":false}
+        },"properties":{"style":if chat {"sides"} else {"gold"},"pager":false}
     }});
     if chat {
         nodes["c"] =

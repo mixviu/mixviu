@@ -1640,31 +1640,27 @@ pub(crate) fn draw(
                 if value["busy"] == true {
                     ui.weak(value["loading"].as_str().unwrap_or("Loading…"));
                 }
-                egui::ScrollArea::vertical()
+                let scroll = egui::ScrollArea::vertical()
                     .id_salt((id, "sides"))
-                    .auto_shrink(false)
-                    .show(ui, |ui| {
-                        let rows = table_rows(value);
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        for row in rows {
-                            let key = text(row, "key");
-                            ui.push_id(key, |ui| {
-                                let (response, _) = paint_outline_row(
-                                    ui,
-                                    row,
-                                    selected(value, row),
-                                    OutlineRow::Sides,
-                                );
-                                geometry.insert(format!("{id}.key.{key}"), response.rect);
-                                if response.clicked() {
-                                    emit(events, id, "select", json!({"key":key}));
-                                }
-                            });
-                        }
-                        if value["busy"] != true {
-                            outline_empty(ui, value, rows.is_empty(), "No items");
-                        }
-                    });
+                    .auto_shrink(false);
+                toolkit::pane_scroll::show(ui, scroll, |ui| {
+                    let rows = table_rows(value);
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for row in rows {
+                        let key = text(row, "key");
+                        ui.push_id(key, |ui| {
+                            let (response, _) =
+                                paint_outline_row(ui, row, selected(value, row), OutlineRow::Sides);
+                            geometry.insert(format!("{id}.key.{key}"), response.rect);
+                            if response.clicked() {
+                                emit(events, id, "select", json!({"key":key}));
+                            }
+                        });
+                    }
+                    if value["busy"] != true {
+                        outline_empty(ui, value, rows.is_empty(), "No items");
+                    }
+                });
             })
             .response;
     }
