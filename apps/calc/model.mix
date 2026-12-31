@@ -11,8 +11,17 @@ fn clear_label($calc)
   -- A ready zero offers AC even with an operator pending (for example 0 +).
   return if $calc.new_entry and ($calc.op==nil or $calc.display=="0") then "AC" else "C" end
 end
+-- The host draws every size times the text size, and the window stays as it is.
+-- Its keys hold 1.5 times, so nothing here grows past that.
+fn fitted($size,$scale) = $size*min($scale,1.5)/$scale
+-- A number always shows whole: 303 px of readout, 0.6 of the size for a digit.
+fn digits_size($text,$scale)
+  $size=if len($text)>14 then 28 elif len($text)>10 then 34 else 46 end
+  return min(fitted($size,$scale),303/(0.6*len($text)*$scale))
+end
 fn render($s)
-  $m={display:$s.calc.display,display_size:if len($s.calc.display)>14 then 28 elif len($s.calc.display)>10 then 34 else 46 end,
+  $scale=$s.text_scale ?? 1
+  $m={display:$s.calc.display,display_size:digits_size($s.calc.display,$scale),key_size:fitted(23,$scale),pending_size:fitted(12,$scale),hint_size:fitted(11,$scale),
     pending:if $s.calc.error or $s.calc.op==nil then "STANDARD" else $core.result_text($s.calc.lhs).." "..{"+":"+","*":"×","/":"÷","-":"−"}[$s.calc.op] end,
     clear_label:clear_label($s.calc),
     keys:{},local_mode:$s.mode,keyboard_events:true,text_events:true,native_header:true,window_close:$s.closed,values:{}}
