@@ -2837,18 +2837,25 @@ fn calendar_today_and_launcher_search_paint_their_control_faces() {
     let mut scene = SceneUi::new(content(launcher, None, false));
     let ctx = egui::Context::default();
     scene.setup(&ctx);
+    ctx.global_style_mut(|style| style.animation_time = 0.0);
     let frame = edge_pass(&mut scene, &ctx, 800.0, vec![]);
     let search = scene.layout.nodes["search"];
     let well = toolkit::chrome::Chrome::of(&ctx).palette.well();
-    assert!(
-        frame
-            .shapes
-            .iter()
-            .any(|s| matches!(&s.shape, egui::Shape::Rect(r)
-        if r.rect.contains(search.center()) && r.rect.width() >= search.width() - 1.0
-            && r.fill == well))
-    );
+    let fills: Vec<_> = frame
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Rect(r) if r.rect.contains(search.center()) => Some((r.rect, r.fill)),
+            _ => None,
+        })
+        .collect();
     frame.drop_without_applying_deltas();
+    assert!(
+        fills
+            .iter()
+            .any(|(rect, fill)| rect.width() >= search.width() - 1.0 && *fill == well),
+        "{search:?}, expected {well:?}, painted {fills:?}"
+    );
 }
 
 /// A right click on a list row emits the list's `on_context` with the row

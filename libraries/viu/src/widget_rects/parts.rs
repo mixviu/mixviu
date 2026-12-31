@@ -180,7 +180,7 @@ impl Paint {
             Shape::Rect(r) if !r.rect.intersect(clip).is_positive() => {}
             Shape::Rect(r) if r.brush.is_some() => self.icons.push(r.rect),
             Shape::Rect(r)
-                if r.rect.width() >= 2.0
+                if r.rect.width() > 0.0
                     && r.rect.height() > 2.0 * r.rect.width()
                     && r.fill != egui::Color32::TRANSPARENT =>
             {
@@ -311,9 +311,15 @@ impl Capture {
                         "leading"
                     });
                 }
-                if !menu && props["vertical"] != true {
+                if !menu {
                     let title = props["style"] == "gold" && props["hostable"] != false;
-                    self.parts.gap_size = Some(if title { "space_snug" } else { "space_md" });
+                    self.parts.gap_size = Some(if props["vertical"] == true {
+                        "space_xs"
+                    } else if title {
+                        "space_snug"
+                    } else {
+                        "space_md"
+                    });
                 }
                 let prefix = if menu { "menu" } else { "command" };
                 let mut previous: Option<Rect> = None;

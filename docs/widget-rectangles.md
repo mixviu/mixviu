@@ -117,10 +117,10 @@ headings and buttons in overlapping horizontal bands, centres within rows,
 gaps within tool groups, named heights and insets, pane edges and text sizes
 by role. Open sections have separate header and content inset comparisons.
 For each horizontal tool group the first gap is checked against the entry's
-`gap_size` token. Ordinary tool rows and section actions use `item_spacing_x`.
-Gold command bars with hosting enabled use `title_control_spacing`.
+`gap_size` token. Ordinary tool rows and section actions use `space_md`.
+Gold command bars with hosting enabled use `space_snug`.
 Separators start a new group. Vertical bars and single items have no
-horizontal gap to check.
+horizontal gap to check. The vertical tool gap is `space_xs`.
 
 For a published row, the checker compares direct controls on the same
 horizontal band. For a scrolling column with viewport data, it checks direct

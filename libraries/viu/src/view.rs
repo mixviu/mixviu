@@ -1840,7 +1840,7 @@ impl SceneView {
                             let mut draw=|ui:&mut egui::Ui| {
                                 for child in children(node) {self.node(ui,child,nodes,route,depth+1,events);}
                             };
-                            if text(node,"bar")=="options" {toolkit::bars::options(ui,&mut draw);}else{toolkit::bars::tools(ui,&mut draw);}
+                            if text(node,"bar")=="options" {toolkit::bars::options(ui,&mut draw);}else{toolkit::bars::scrolling_tools(ui,&mut draw);}
                             return;
                         }
                         let background = scene_paint(ui.ctx(),text(node,"background")).unwrap_or(Color32::TRANSPARENT);

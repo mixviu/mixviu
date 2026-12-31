@@ -94,12 +94,26 @@ pub fn status<R>(ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> InnerRespo
 
 /// The tool bar at the window's left: a column of tool buttons.
 pub fn tools<R>(ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R> {
+    tool_panel(ui, Chrome::of(ui.ctx()).metrics.bars.tool, contents)
+}
+
+/// The tool bar's total width, including a gutter for a vertical scroll area.
+pub fn scrolling_tools_width(style: &design::ResolvedStyle) -> f64 {
+    style.tool_bar + f64::from(crate::style::scroll_style(style).allocated_width())
+}
+
+pub fn scrolling_tools<R>(ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R> {
+    let width = scrolling_tools_width(&Chrome::of(ui.ctx()).style) as f32;
+    tool_panel(ui, width, contents)
+}
+
+fn tool_panel<R>(ui: &mut Ui, width: f32, contents: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R> {
     let chrome = Chrome::of(ui.ctx());
     let sizes = chrome.metrics.bars;
     let margin = Margin::symmetric(sizes.tool_margin as i8, sizes.tool_margin as i8);
     let frame = frame(ui, margin);
     Panel::left("toolkit-tool-bar")
-        .exact_size(sizes.tool)
+        .exact_size(width)
         .resizable(false)
         .show_separator_line(false)
         .frame(frame)

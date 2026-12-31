@@ -362,6 +362,8 @@ fn screenshot_rail_fits_at_normal_size_and_leaves_room_for_the_bar() {
     let mut view = mounted_app("screenshot");
     let ctx = egui::Context::default();
     viu::icons::install(&ctx);
+    draw(&mut view, &ctx, 1300., 850.);
+    ctx.global_style_mut(|style| style.animation_time = 0.0);
     for height in [850., 420.] {
         let rows = published_parts_at(&mut view, &ctx, 1300., height);
         let row = |id: &str| {
@@ -372,6 +374,7 @@ fn screenshot_rail_fits_at_normal_size_and_leaves_room_for_the_bar() {
                 .unwrap()
         };
         let tools = row("tools")["parts"].as_array().unwrap();
+        assert_eq!(row("tools")["gap_size"], "space_xs");
         let last = tools.last().unwrap();
         assert_eq!(last["part"], "edit.delete_selected");
         let rail = row("tool-scroll");
@@ -385,7 +388,9 @@ fn screenshot_rail_fits_at_normal_size_and_leaves_room_for_the_bar() {
             assert!(rail["parts"].is_null(), "{rail}");
         } else {
             assert!(bottom(&last["rect"]) > bottom(viewport), "{rail} {last}");
-            let bar_x = rail["parts"][0]["rect"]["x"].as_f64().unwrap();
+            let bar_x = rail["parts"][0]["rect"]["x"]
+                .as_f64()
+                .unwrap_or_else(|| panic!("Missing bar in {rail}"));
             assert_eq!(rail["parts"][0]["part"], "scrollbar");
             for tool in tools.iter().filter(|t| t["part"] != "separator") {
                 let right =

@@ -24,6 +24,9 @@ fn point($name,$n) return {name:$name,value:$n} end
 fn bottom_edge($r) return $r.y+$r.h end
 fn overlap($a,$b) return min(right_edge($a),right_edge($b))-max($a.x,$b.x) end
 fn overlap_y($a,$b) return min(bottom_edge($a),bottom_edge($b))-max($a.y,$b.y) end
+fn intersection($a,$b)
+  return {x:max($a.x,$b.x),y:max($a.y,$b.y),w:max(0,overlap($a,$b)),h:max(0,overlap_y($a,$b))}
+end
 
 fn compare($rule,$a,$b)
   $delta = $a.value - $b.value
@@ -159,11 +162,11 @@ end
 fn scroll_findings($container,$by_id)
   $out=[]
   $scroll=$container.scroll
-  $view=$scroll.viewport
   $bars=filter($container.parts ?? [],fn($p)=$p.part=="scrollbar")
   for $id in $scroll.children
     $child=$by_id[$id]
     if $child==nil then continue end
+    $view=intersection($scroll.viewport,$child.clip_rect ?? $scroll.viewport)
     $controls=[]
     if $child.kind=="command-bar" then
       for $p in filter($child.parts ?? [],fn($p)=$p.part!="separator")
