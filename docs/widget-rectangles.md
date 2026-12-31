@@ -68,8 +68,9 @@ captures once. Only replies that ask for parts include them.
            "text_rect":{"x":38,"y":56,"w":36,"h":14},"text_size":12.5}]}
 ```
 
-All boxes use the entry's surface coordinates. A part uses the item's id
-or a role. Role names can repeat. The optional text box is the painted
+All boxes use the entry's surface coordinates. Wholly clipped parts are
+omitted. A partly visible part keeps its full box for centre comparisons.
+A part uses the item's id or a role. Role names can repeat. The optional text box is the painted
 galley at its draw position, including alignment offsets. The size comes
 from its first text section. The icon box comes from the painted image.
 No field values or row text are added. A missing box means no matching
@@ -78,15 +79,24 @@ paint was observed.
 * Command bars and menu bars report items. Separators split command groups.
   A compact menu reports the visible icon. A title band reports its slots,
   including the title when drawn. Its menu and toolbar have their own entries.
-  The host adds `minimize`, `maximize` and `close` after painting client
-  captions. Server decorations belong to the compositor.
+  The host appends client captions from left to right. The order is
+  `minimize`, `maximize`, `close` on the right and `close`, `minimize`,
+  `maximize` on the left. The icon box is the toolkit's glyph square.
+  Server decorations belong to the compositor.
 * Sections report a header, visible tabs or actions, and content when open.
   Buttons, fields, labels, tabs and status lines report their painted parts.
 * Lists and tree tables report at most 128 rows intersecting the viewport.
-  The entry's `truncated` flag says whether more **visible** rows were omitted.
-  Row keys identify rows, followed by their disclosure, icon, label, cells
-  and count where drawn. Table headings use `header`. A visible vertical
+  Row keys identify rows, followed in order by their disclosure, icons, label,
+  cells and count where drawn. Gold tables draw explicit cell markers only.
+  On a branch, a painted `chevron-right` or `chevron-down` marker is the
+  disclosure. The branch flag alone draws nothing. Table headings use
+  `header`. A visible vertical
   scroll track or handle is reported as `scrollbar`.
+
+The reply includes up to 1,024 parts per widget and 4,096 across the
+filtered entries. An entry has `truncated: true` if a part limit or the
+visible row limit omitted anything. Lists otherwise report `false`.
+The limits leave the top-level widget array intact.
 
 ## Checking a page
 
@@ -100,10 +110,19 @@ overrides. Collection heights are nominal and can grow with large text.
 The checker groups by window id and generation. It compares neighbouring
 headings and buttons in overlapping horizontal bands, centres within rows,
 gaps within tool groups, named heights and insets, pane edges and text sizes
-by role. The tolerance is half a logical pixel. Results give both names and
+by role. Open sections have separate header and content inset comparisons.
+For each horizontal tool group the first gap is checked against the entry's
+`gap_size` token. Ordinary tool rows and section actions use `item_spacing_x`.
+Gold command bars with hosting enabled use `title_control_spacing`.
+Separators start a new group. Vertical bars and single items have no
+horizontal gap to check.
+
+The tolerance is half a logical pixel. Results give both names and
 values, sorted by absolute difference. The signed difference is first minus
-second. Exit status is 0 for clean, 1 for findings and 2 for a failed read or
-invalid invocation. A truncated list also prints a warning on stderr.
+second. Both output formats report the worst 256 findings. The checker warns
+on stderr when parts or findings were truncated. Exit status is 0 for a
+complete clean page, 1 for findings and 2 for a failed read, an invalid
+invocation or an incomplete page with no findings.
 
 Keep exceptions in `tools/layout_exceptions.json`. Each entry must match
 `rule`, `a` and `b` exactly and give a non-empty `reason`. Run

@@ -1,0 +1,13 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Stand in for layout_bus.mix in the isolated CLI fixture.
+fn binding() return {profile:"test",instance:"fixture"} end
+fn query($service,$command,$body)
+  $file=path_join(dirname(script_path()),"replies.json")
+  $replies=json_parse(read_file($file))
+  $first=$replies[0]
+  if $first.service!=$service or $first.command!=$command or not deep_eq($body,$first.args) then
+    raise("REQUEST","Unexpected query "..json_encode([$service,$command,$body]))
+  end
+  write_file($file,json_encode(slice($replies,1)))
+  return $first.answer
+end

@@ -2,7 +2,7 @@
 -- Hand-built Bus replies. No display or running app required.
 $rules=require("layout_rules.mix")
 $window={id:7,generation:2}
-$sizes={sizes:{panel_header:24,icon_button:24,field_height:24,collection_row:24,space_md:8,spacing_none:0}}
+$sizes={sizes:{panel_header:24,icon_button:24,field_height:24,collection_row:24,space_md:8,spacing_none:0,item_spacing_x:8,title_control_spacing:6}}
 $clean=[
   {id:"places",kind:"section",window:$window,rect:{x:0,y:40,w:120,h:300},parts:[
     {part:"header",rect:{x:8,y:48,w:104,h:24},text_rect:{x:8,y:53,w:50,h:14},text_size:13}]},
@@ -41,6 +41,22 @@ $uneven=$clean
 $uneven[2].parts[2].rect.x=355
 $uneven[2].parts[2].icon_rect.x=359
 catches($uneven,"gap",3)
+$uniform=$clean
+$uniform[2].parts[1].rect.x=315
+$uniform[2].parts[2].rect.x=342
+catches($uniform,"gap-size",5)
+$uniform[2].gap_size="title_control_spacing"
+catches($uniform,"gap-size",3)
+$open=$clean
+$open[0].parts=push($open[0].parts,{part:"content",rect:{x:0,y:80,w:120,h:240}})
+$open[1].parts=push($open[1].parts,{part:"content",rect:{x:120,y:80,w:160,h:240}})
+expect_layout(len($rules.findings($open,$sizes))==0,"distinct header and content")
+$open[0].parts[0].rect.x=11
+$open[1].parts[1].rect.x=124
+for $amount in [3,4]
+  catches($open,"inset",$amount)
+  catches($open,"pane-inset",$amount)
+end
 $mixed=$side
 $mixed[2]=$uneven[2]
 $mixed[1].parts[0].text_size=12
@@ -68,4 +84,62 @@ catches($section,"gap",3)
 $gap=$rules.findings($uneven,$sizes)[0]
 expect_layout(len($rules.findings($uneven,$sizes,[merge($gap,{reason:"intentional spacing"})]))==0,"exception")
 expect_layout(len($rules.findings($uneven,$sizes,[$gap]))==1,"reason required")
+
+-- Run the unmodified entry script. Only its Bus module is replaced.
+$mix=realpath("/proc/self/exe")
+$dir=dirname(script_path())
+$tool=path_join(dirname($dir),"layout_check.mix")
+for $bad in [[],[""],["--json"],["mail","--other"],["mail","--json","extra"]]
+  $r=run_argv(concat([$mix,$tool],$bad))
+  expect_layout($r.exit_code==2 and contains($r.stderr,"usage:"),$r)
+end
+$temp=trim(run_argv_must(["mktemp","-d"]))
+fn invoke_checker($cli,$page,$resolved,$code)
+  $replies=[{service:"mail",command:"mail.widgets",args:{visible_only:true,parts:true},
+    answer:{code:if $page==nil then 10 else 0 end,body:$page ?? "refused"}}]
+  if $page!=nil then
+    push($replies,{service:"settingsd",command:"settings.get",
+      args:{binding:{profile:"test",instance:"fixture"},view:"sizes",keys:$rules.size_keys()},
+      answer:{code:0,body:$resolved}})
+  end
+  $file=path_join($temp,"replies.json")
+  write_file($file,json_encode($replies))
+  $r=run_argv(concat([$mix,path_join($temp,"layout_check.mix"),"mail"],$cli))
+  expect_layout($r.exit_code==$code and trim(read_file($file))=="[]",$r)
+  return $r
+end
+try
+  mkdir(path_join($temp,"ci"))
+  write_file(path_join($temp,"layout_check.mix"),read_file($tool))
+  write_file(path_join($temp,"ci/layout_rules.mix"),read_file(path_join($dir,"layout_rules.mix")))
+  write_file(path_join($temp,"ci/layout_bus.mix"),read_file(path_join($dir,"layout_bus_fixture.mix")))
+  $file=path_join($temp,"layout_exceptions.json")
+  write_file($file,"[]")
+  $r=invoke_checker(["--json"],$clean,$sizes,0)
+  expect_layout(trim($r.stdout)=="[]" and $r.stderr=="",$r)
+  $r=invoke_checker([],$side,$sizes,1)
+  expect_layout(contains($r.stdout,"header-line") and contains($r.stdout,"-10.00 px"),$r)
+  $r=invoke_checker(["--json"],$uneven,$sizes,1)
+  expect_layout(deep_eq(json_parse($r.stdout),[$gap]),$r)
+  write_file($file,json_encode([merge($gap,{reason:"intentional spacing"})]))
+  $r=invoke_checker([],$uneven,$sizes,0)
+  expect_layout($r.stdout=="",$r)
+  $r=invoke_checker([],nil,nil,2)
+  expect_layout(contains($r.stderr,"mail.widgets") and contains($r.stderr,"refused"),$r)
+  $r=invoke_checker([],$clean,merge($sizes,{stale:true}),2)
+  expect_layout(contains($r.stderr,"No current resolved sizes"),$r)
+  $short=$clean
+  $short[4].truncated=true
+  $r=invoke_checker([],$short,$sizes,2)
+  expect_layout(contains($r.stderr,"Truncated parts") and contains($r.stderr,"folders"),$r)
+  $many=$clean
+  for $i in range(1,260)
+    $many[4].parts=push($many[4].parts,{part:"extra",rect:{x:8,y:80,w:100,h:24+$i},selected:false})
+  end
+  $r=invoke_checker(["--json"],$many,$sizes,1)
+  $result=json_parse($r.stdout)
+  expect_layout(len($result)==256 and $result[0].difference==260 and contains($r.stderr,"truncated"),$r.stderr)
+finally
+  remove_dir($temp)
+end
 print("layout_check fixtures passed")
