@@ -2928,7 +2928,7 @@ impl SearchHeader {
         let style = ctx.global_style();
         let gap = style.spacing.item_spacing.y;
         let body = egui::TextStyle::Body.resolve(&style);
-        let field = field::text_height(body.size, 1).max(style.spacing.interact_size.y);
+        let field = field::text_height(ctx, body.size, 1).max(style.spacing.interact_size.y);
         Self {
             height: field + gap + 6.0 + gap, // egui's 6 pt separator
             gap,

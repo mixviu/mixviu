@@ -105,40 +105,24 @@ pub struct ButtonGeometry {
 }
 
 impl ButtonGeometry {
-    pub const fn for_size(size: ButtonSize) -> Self {
+    pub fn for_size(style: &crate::ResolvedStyle, size: ButtonSize) -> Self {
         match size {
             ButtonSize::Sm => Self {
-                height: 24.0,
-                icon: 14.0,
-                glyph: 12.0,
+                height: style.button_small_height as f32,
+                icon: style.button_small_icon as f32,
+                glyph: style.button_small_glyph as f32,
             },
             ButtonSize::Md | ButtonSize::Lg => Self {
-                height: 30.0,
-                icon: 18.0,
-                glyph: 14.0,
+                height: style.button_height as f32,
+                icon: style.button_icon as f32,
+                glyph: style.button_glyph as f32,
             },
         }
     }
 
     // Adapted from craft-libs crates/ui-widgets/src/buttons/face.rs @60f7753d93f0093503759d4dd3900073106fa601
     // Copyright (c) 2026 ArtCraft Team and the craft-libs contributors (MIT OR Apache-2.0)
-    pub fn padding(self) -> f32 {
-        CONTROL_PADDING.max(self.height / 2.0 + ICON_GAP)
+    pub fn padding(self, style: &crate::ResolvedStyle) -> f32 {
+        (style.button_control_padding as f32).max(self.height / 2.0 + style.button_icon_gap as f32)
     }
 }
-
-pub const LABEL_SIZE: f32 = 12.5;
-pub const CONTROL_PADDING: f32 = 8.0;
-pub const ICON_GAP: f32 = 6.0;
-pub const DIALOG_GAP: f32 = 6.0;
-pub const ICON_RADIUS: f32 = 6.0;
-pub const BORDER_WIDTH: f32 = 1.0;
-pub const FOCUS_WIDTH: f32 = 2.0;
-pub const DIALOG_HEIGHT: f32 = 30.0;
-pub const DIALOG_MIN_WIDTH: f32 = 84.0;
-
-// Legacy authored panel buttons.
-pub const PANEL_PADDING_X: f32 = 20.0;
-pub const PANEL_PADDING_Y: f32 = 8.0;
-pub const PANEL_ICON_SIZE: f32 = 16.0;
-pub const PANEL_PRESS_TRAVEL: f64 = 1.0;

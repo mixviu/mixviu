@@ -49,7 +49,7 @@ pub fn metrics(ctx: &egui::Context) -> Value {
 /// point a field grows, the window needs five more.
 pub fn minimum_height(ctx: &egui::Context, minimum: f32) -> f32 {
     let body = egui::TextStyle::Body.resolve(&ctx.global_style()).size;
-    let grown = toolkit::field::text_height(body, 1) - toolkit::field::text_height(0.0, 1);
+    let grown = toolkit::field::text_height(ctx, body, 1) - toolkit::field::text_height(ctx, 0.0, 1);
     minimum + 5.0 * grown
 }
 fn is_driven_input(command: &str) -> bool {

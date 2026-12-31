@@ -41,32 +41,14 @@ impl Lengths {
             ("options_height", style.options_bar),
             ("tools_width", style.tool_bar),
             ("bar_inset", style.bars_bar_inset),
-            // Fixed scene lengths keep the reviewed panel layout at every density.
-            ("panel_card_inset", 16.0),
-            ("panel_card_gap", 6.0),
-            ("panel_section_gap", 10.0),
-            ("panel_inline_gap", 8.0),
-            ("panel_action_size", 28.0),
-            ("panel_action_radius", 6.0),
-            // Toast and notification panel card corners: one value so the
-            // toast and the card it hands over to keep the same shape.
-            ("notification_radius", 4.0),
-            ("notification_line_height", 18.0),
-            ("notification_summary_height", 20.0),
             // The toast starts at a whole logical surface coordinate. Use
             // that same rounding for the header above the Notes card so its
             // fractional height cannot shift the card's descendant rounding.
             ("notes_header_height", style.menu_row_height.round()),
-            ("notes_pager_height", 30.0),
-            ("notes_pager_label", 12.0),
-            ("calendar_column_min", 38.0),
-            ("calendar_week_height", 48.0),
         ] {
             values.insert(name.into(), value);
         }
-        let mut lengths = Self(values);
-        lengths.collections(design::collection::COMPACT, design::collection::COMPACT.row);
-        lengths
+        Self(values)
     }
 
     pub fn collections(&mut self, metrics: design::collection::Metrics, height: f32) {
@@ -74,7 +56,6 @@ impl Lengths {
             ("collection_row", height),
             ("collection_padding", metrics.pad),
             ("collection_gap", metrics.gap),
-            ("collection_radius", design::collection::ROW_RADIUS),
             ("collection_text", metrics.body),
             ("collection_caption", metrics.caption),
         ] {

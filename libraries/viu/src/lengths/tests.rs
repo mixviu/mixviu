@@ -3,7 +3,7 @@ use super::*;
 
 #[test]
 fn widget_sizes_at_each_density() {
-    use design::{ButtonSize, collection as c, family::button as b, text_field as f, tooltip as t};
+    use design::{ButtonSize, collection::Metrics, family::button::ButtonGeometry};
     for (density, row) in [(0.85, 24.), (1.0, 24.), (1.2, 30.)] {
         let theme = toolkit::Theme::embedded().with_ui(toolkit::ui_scale::CommonUi {
             density,
@@ -18,7 +18,8 @@ fn widget_sizes_at_each_density() {
             assert_eq!(row_height(ui, Density::Comfortable), 30.);
         })
         .drop_without_applying_deltas();
-        let lengths = Lengths::new(&theme.style());
+        let style = theme.style();
+        let lengths = Lengths::new(&style);
         for (name, value) in [
             ("panel_card_inset", 16.),
             ("panel_card_gap", 6.),
@@ -37,64 +38,64 @@ fn widget_sizes_at_each_density() {
             assert_eq!(lengths.0[name], value, "{name} at {density}");
         }
         for (m, expected) in [
-            (c::COMPACT, [24., 10., 16., 4., 12., 10.5, 11.5, 12., 6.]),
-            (c::COMFORTABLE, [30., 12., 18., 6., 13., 11.5, 12.5, 14., 8.]),
+            (Metrics::compact(&style), [24., 10., 16., 4., 12., 10.5, 11.5, 12., 6.]),
+            (Metrics::comfortable(&style), [30., 12., 18., 6., 13., 11.5, 12.5, 14., 8.]),
         ] {
             let actual = [
                 m.row, m.pad, m.icon, m.gap, m.body, m.caption, m.header, m.sort_icon, m.sort_gap,
             ];
             assert_eq!(actual, expected);
         }
-        assert_eq!(c::ROW_RADIUS, 6.);
+        assert_eq!(style.collection_radius, 6.);
+        assert_eq!(design::text_field::FORM_LABEL_GAP, 12.);
         for (size, expected) in [
             (ButtonSize::Sm, [24., 14., 12.]),
             (ButtonSize::Md, [30., 18., 14.]),
             (ButtonSize::Lg, [30., 18., 14.]),
         ] {
-            let g = b::ButtonGeometry::for_size(size);
+            let g = ButtonGeometry::for_size(&style, size);
             assert_eq!([g.height, g.icon, g.glyph], expected);
         }
-        for (actual, expected) in [
-            (b::LABEL_SIZE, 12.5),
-            (b::CONTROL_PADDING, 8.),
-            (b::ICON_GAP, 6.),
-            (b::DIALOG_GAP, 6.),
-            (b::ICON_RADIUS, 6.),
-            (b::BORDER_WIDTH, 1.),
-            (b::FOCUS_WIDTH, 2.),
-            (b::DIALOG_HEIGHT, 30.),
-            (b::DIALOG_MIN_WIDTH, 84.),
-            (b::PANEL_PADDING_X, 20.),
-            (b::PANEL_PADDING_Y, 8.),
-            (b::PANEL_ICON_SIZE, 16.),
-            (b::PANEL_PRESS_TRAVEL as f32, 1.),
-            (f::CONTROL_HEIGHT, 24.),
-            (f::SMALL_CONTROL_HEIGHT, 20.),
-            (f::CONTROL_RADIUS as f32, 3.),
-            (f::PADDING_X as f32, 6.),
-            (f::BODY_SIZE, 12.),
-            (f::BODY_LINE_HEIGHT, 16.),
-            (f::PADDING_Y as f32, 4.),
-            (f::BORDER_WIDTH, 1.),
-            (f::CARET_WIDTH, 2.),
-            (f::ICON_GAP as f32, 4.),
-            (f::SEARCH_ICON as f32, 16.),
-            (f::CLEAR_ICON, 10.),
-            (f::CLEAR_INSET, 2.),
-            (f::FORM_LABEL_GAP, 12.),
-            (t::FONT_SIZE, 11.5),
-            (t::LINE_HEIGHT, 16.),
-            (t::PAD_X, 6.),
-            (t::MIN_HEIGHT, 24.),
-            (t::RADIUS, 4.),
-            (t::BORDER, 1.),
-            (t::RICH_GAP, 4.),
-            (t::PREVIEW_MAX.0, 240.),
-            (t::PREVIEW_MAX.1, 150.),
-            (t::SHADOW_MARGIN, 12.),
-            (t::MENU_SIDE_ROOM, 120.),
+        for (name, expected) in [
+            ("button_label_size", 12.5),
+            ("button_control_padding", 8.),
+            ("button_icon_gap", 6.),
+            ("dialog_choice_gap", 6.),
+            ("button_icon_radius", 6.),
+            ("button_border_width", 1.),
+            ("focus_ring", 2.),
+            ("dialog_button_height", 30.),
+            ("dialog_button_min", 84.),
+            ("panel_button_padding_x", 20.),
+            ("panel_button_padding_y", 8.),
+            ("panel_button_icon", 16.),
+            ("panel_button_travel", 1.),
+            ("field_text_height", 24.),
+            ("field_clear_height", 20.),
+            ("field_text_radius", 3.),
+            ("field_text_padding_x", 6.),
+            ("field_text_size", 12.),
+            ("field_line_height", 16.),
+            ("field_text_padding_y", 4.),
+            ("field_border_width", 1.),
+            ("field_caret_width", 2.),
+            ("field_icon_gap", 4.),
+            ("field_search_icon", 16.),
+            ("field_clear_icon", 10.),
+            ("field_clear_inset", 2.),
+            ("tooltip_size", 11.5),
+            ("tooltip_line_height", 16.),
+            ("tooltip_padding_x", 6.),
+            ("tooltip_min_height", 24.),
+            ("tooltip_radius", 4.),
+            ("tooltip_border_width", 1.),
+            ("tooltip_rich_gap", 4.),
+            ("tooltip_preview_width", 240.),
+            ("tooltip_preview_height", 150.),
+            ("tooltip_shadow_margin", 12.),
+            ("tooltip_menu_side_room", 120.),
         ] {
-            assert_eq!(actual, expected, "density {density}");
+            assert_eq!(lengths.0[name], expected, "{name} at {density}");
         }
     }
 }

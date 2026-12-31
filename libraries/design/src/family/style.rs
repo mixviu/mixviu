@@ -402,6 +402,11 @@ impl Reader<'_> {
 
 /// The resolved style's fields, each one token: its type and its span.
 macro_rules! style {
+    (widget_sizes { $($size:ident: $kind:ty = $bounds:expr,)+ } $($rest:tt)*) => {
+        /// Shared widget lengths used by the scene host alongside its native theme.
+        pub const WIDGET_SIZES: &[&str] = &[$(stringify!($size)),+];
+        style! { $($rest)* $($size: $kind = $bounds,)+ }
+    };
     ($($(#[doc = $doc:literal])* $field:ident: $ty:ty = $range:expr),+ $(,)?) => {
         /// One style, every token resolved.
         #[derive(Clone, Copy, Debug, PartialEq)]
@@ -443,6 +448,87 @@ macro_rules! style {
 }
 
 style! {
+    widget_sizes {
+        // Collection rows and table headers
+        collection_row: f64 = LENGTH,
+        collection_padding: f64 = LENGTH,
+        collection_icon: f64 = LENGTH,
+        collection_gap: f64 = LENGTH,
+        collection_text: f64 = LENGTH,
+        collection_caption: f64 = LENGTH,
+        collection_header: f64 = LENGTH,
+        collection_sort_icon: f64 = LENGTH,
+        collection_sort_gap: f64 = LENGTH,
+        collection_radius: f64 = LENGTH,
+        // Comfortable tables and spacious lists
+        collection_roomy_row: f64 = LENGTH,
+        collection_roomy_padding: f64 = LENGTH,
+        collection_roomy_icon: f64 = LENGTH,
+        collection_roomy_gap: f64 = LENGTH,
+        collection_roomy_text: f64 = LENGTH,
+        collection_roomy_caption: f64 = LENGTH,
+        collection_roomy_header: f64 = LENGTH,
+        collection_roomy_sort_icon: f64 = LENGTH,
+        collection_roomy_sort_gap: f64 = LENGTH,
+        // Buttons
+        button_small_height: f64 = LENGTH,
+        button_small_icon: f64 = LENGTH,
+        button_small_glyph: f64 = LENGTH,
+        button_height: f64 = LENGTH,
+        button_icon: f64 = LENGTH,
+        button_glyph: f64 = LENGTH,
+        button_label_size: f64 = LENGTH,
+        button_control_padding: f64 = LENGTH,
+        button_icon_gap: f64 = LENGTH,
+        dialog_choice_gap: f64 = LENGTH,
+        button_icon_radius: f64 = LENGTH,
+        button_border_width: f64 = LENGTH,
+        dialog_button_height: f64 = LENGTH,
+        panel_button_padding_x: f64 = LENGTH,
+        panel_button_padding_y: f64 = LENGTH,
+        panel_button_icon: f64 = LENGTH,
+        panel_button_travel: f64 = LENGTH,
+        // Text fields
+        field_text_height: f64 = LENGTH,
+        field_clear_height: f64 = LENGTH,
+        field_text_radius: u8 = RADIUS,
+        field_text_padding_x: f64 = Range(0.0, 127.0),
+        field_text_size: f64 = LENGTH,
+        field_line_height: f64 = LENGTH,
+        field_text_padding_y: f64 = Range(0.0, 127.0),
+        field_border_width: f64 = LENGTH,
+        field_caret_width: f64 = LENGTH,
+        field_icon_gap: f64 = Range(0.0, 127.0),
+        field_search_icon: f64 = Range(0.0, 127.0),
+        field_clear_icon: f64 = LENGTH,
+        field_clear_inset: f64 = LENGTH,
+        // Tooltips
+        tooltip_size: f64 = LENGTH,
+        tooltip_line_height: f64 = LENGTH,
+        tooltip_padding_x: f64 = LENGTH,
+        tooltip_min_height: f64 = LENGTH,
+        tooltip_radius: f64 = LENGTH,
+        tooltip_border_width: f64 = LENGTH,
+        tooltip_rich_gap: f64 = LENGTH,
+        tooltip_preview_width: f64 = LENGTH,
+        tooltip_preview_height: f64 = LENGTH,
+        tooltip_shadow_margin: f64 = LENGTH,
+        tooltip_menu_side_room: f64 = LENGTH,
+        // Fixed panel lengths
+        panel_card_inset: f64 = LENGTH,
+        panel_card_gap: f64 = LENGTH,
+        panel_section_gap: f64 = LENGTH,
+        panel_inline_gap: f64 = LENGTH,
+        panel_action_size: f64 = LENGTH,
+        panel_action_radius: f64 = LENGTH,
+        notification_radius: f64 = LENGTH,
+        notification_line_height: f64 = LENGTH,
+        notification_summary_height: f64 = LENGTH,
+        notes_pager_height: f64 = LENGTH,
+        notes_pager_label: f64 = LENGTH,
+        calendar_column_min: f64 = LENGTH,
+        calendar_week_height: f64 = LENGTH,
+    }
     // The renderer.
     widgets: Widgets = NONE,
     faces: Faces = NONE,

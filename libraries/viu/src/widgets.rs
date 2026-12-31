@@ -432,8 +432,7 @@ impl Widget {
         if let Some(button) = self.scene_button() {
             button.width(ui)
         } else if self.text("style") == "icon" {
-            design::family::button::ButtonGeometry::for_size(self.button_size()).height
-                * toolkit::ui_scale::of(ui.ctx()).density as f32
+            toolkit::button::IconButton::side_of(ui.ctx(), self.button_size())
         } else {
             self.push_button().width(ui)
         }
@@ -2602,10 +2601,9 @@ impl Widgets {
                         if !response.has_focus()
                             && let Some(section) = output.galley.job.sections.first()
                         {
-                            let padding = egui::vec2(
-                                design::text_field::PADDING_X.into(),
-                                design::text_field::BORDER_WIDTH,
-                            );
+                            let style = toolkit::chrome::Chrome::of(ui.ctx()).style;
+                            let border = style.field_border_width as f32;
+                            let padding = egui::vec2(style.field_text_padding_x as i8 as f32, border);
                             let rect = response.rect.shrink2(padding);
                             if output.galley.size().x > rect.width() {
                                 let font = &section.format.font_id;
@@ -2614,8 +2612,8 @@ impl Widgets {
                                 // Clear the native run across the entire field interior.
                                 // Its editor clip can extend beyond the display padding.
                                 ui.painter().rect_filled(
-                                    response.rect.shrink(design::text_field::BORDER_WIDTH),
-                                    design::text_field::CONTROL_RADIUS,
+                                    response.rect.shrink(border),
+                                    style.field_text_radius,
                                     palette.chrome.blend(palette.well()),
                                 );
                                 painter.text(

@@ -27,3 +27,10 @@ Density leaves `icon_small/medium/large` and
 `text_caption/small/label/title/heading/display` unchanged. A text step
 behaves like typing its number. The toolkit applies the same font and text
 scale once, without scaling a separately specified box or line height.
+
+Lists use the compact collection sizes (24 px rows) at compact and
+comfortable density. Spacious uses the roomy sizes (30 px rows). A table
+can select either set independently. Text can still grow a row to fit.
+The panel, notification, Notes pager and calendar lengths keep their
+fixed defaults at every density. The Notes header still follows the
+rounded menu row height.

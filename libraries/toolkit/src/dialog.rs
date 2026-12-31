@@ -631,15 +631,17 @@ struct Footer {
 
 impl Footer {
     fn measure(ui: &Ui, choices: &[Choice]) -> Self {
-        use design::family::button as tokens;
-
+        let style = Chrome::of(ui.ctx()).style;
         let density = crate::button::density(ui.ctx());
-        let min = egui::vec2(tokens::DIALOG_MIN_WIDTH, tokens::DIALOG_HEIGHT) * density;
+        let min = egui::vec2(
+            style.dialog_button_min as f32,
+            style.dialog_button_height as f32,
+        ) * density;
         let size = choices
             .iter()
             .fold(min, |size, choice| size.max(choice.button().size(ui)));
         let available = ui.available_width().max(0.0);
-        let gap = tokens::DIALOG_GAP * density;
+        let gap = style.dialog_choice_gap as f32 * density;
         let width = size.x.min(available);
         let per_line = (((available + gap) / (width + gap)).floor() as usize).max(1);
         Self {
@@ -1275,8 +1277,6 @@ mod tests {
 
     #[test]
     fn narrow_footers_keep_equal_buttons_in_reading_order() {
-        use design::family::button as tokens;
-
         let ctx = Context::default();
         let mut rects = Vec::new();
         let mut ids = Vec::new();
@@ -1292,9 +1292,9 @@ mod tests {
         let [(_, other), (_, cancel), (_, default)] = rects.as_slice() else {
             panic!("expected three button rectangles");
         };
-        assert_eq!(other.width(), tokens::DIALOG_MIN_WIDTH);
+        assert_eq!(other.width(), 84.0);
         assert_eq!(other.size(), default.size());
         assert_eq!(cancel.right(), default.right());
-        assert_eq!(default.top() - cancel.bottom(), tokens::DIALOG_GAP);
+        assert_eq!(default.top() - cancel.bottom(), 6.0);
     }
 }

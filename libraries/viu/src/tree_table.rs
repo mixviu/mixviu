@@ -163,7 +163,10 @@ fn number(v: &Value, key: &str, default: f32) -> f32 {
 }
 /// A cell's padding on both sides, at the wider of the two densities: a table
 /// may choose its own density, which is not known here.
-const CELL_ROOM: f32 = 2.0 * design::collection::COMFORTABLE.pad;
+fn cell_room(ui: &Ui) -> f32 {
+    let style = toolkit::chrome::Chrome::of(ui.ctx()).style;
+    2.0 * style.collection_padding.max(style.collection_roomy_padding) as f32
+}
 
 fn sample_width(ui: &Ui, id: &str, column: &Value, rows: &[Value], index: usize) -> Option<f32> {
     let samples = column["samples"].as_array()?;
@@ -206,7 +209,7 @@ fn sample_width(ui: &Ui, id: &str, column: &Value, rows: &[Value], index: usize)
                     .fold(0.0, f32::max)
             },
         );
-    Some(width + CELL_ROOM)
+    Some(width + cell_room(ui))
 }
 
 #[cfg(test)]
@@ -236,7 +239,7 @@ fn measure_sample_width(
                 .fold(0.0, f32::max)
         })
         .fold(0.0, f32::max);
-    width + CELL_ROOM
+    width + cell_room(ui)
 }
 fn native_table_state(value: &Value) -> Result<toolkit::datatable::TableState, String> {
     if value.is_null() {
@@ -874,9 +877,11 @@ mod numeric_state_tests {
                             ui.visuals().text_color(),
                         );
                         // Table cells inset their padding on each side.
-                        for metrics in
-                            [design::collection::COMPACT, design::collection::COMFORTABLE]
-                        {
+                        let style = toolkit::chrome::Chrome::of(ui.ctx()).style;
+                        for metrics in [
+                            design::collection::Metrics::compact(&style),
+                            design::collection::Metrics::comfortable(&style),
+                        ] {
                             assert!(galley.size().x <= width - 2.0 * metrics.pad);
                         }
                     }
