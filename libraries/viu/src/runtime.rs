@@ -708,8 +708,9 @@ pub(crate) fn in_file(mut error: MixError, source: &str, path: &std::path::Path)
     error
 }
 
-/// How many characters of the first line of `source` are not the file's. The
-/// text was read a moment ago; none when the file's first line is another now.
+/// How many characters of the first line of `source` are the host's: its
+/// `$app_… = json_parse(…); ` statements in front of the file's first line. None
+/// for a source without them, or when the file's first line is another by now.
 fn host_columns(source: &str, path: &std::path::Path) -> usize {
     let first = |text: &str| text.lines().next().unwrap_or_default().to_owned();
     let Ok(file) = std::fs::read_to_string(path) else {
@@ -717,6 +718,7 @@ fn host_columns(source: &str, path: &std::path::Path) -> usize {
     };
     first(source)
         .strip_suffix(&first(&file))
+        .filter(|host| host.starts_with("$app_") && host.ends_with("); "))
         .map_or(0, |host| host.chars().count())
 }
 

@@ -45,7 +45,7 @@ fn application_plan(bundle: &Bundle, args: &[String]) -> Result<serde_json::Valu
             .replace("${", "\\${")
     };
     let source = format!(
-        "$app_args=json_parse({}); {}\nviu_launch_plan(plan($app_args))",
+        "$app_args=json_parse({}); {}",
         quoted(&serde_json::json!(args)),
         std::fs::read_to_string(&path).map_err(|e| e.to_string())?
     );
@@ -53,8 +53,15 @@ fn application_plan(bundle: &Bundle, args: &[String]) -> Result<serde_json::Valu
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?
-        .block_on(eval.execute_script_source(&source))
-        .map_err(|e| crate::runtime::in_file(e, &source, &path).to_string())?;
+        .block_on(async {
+            eval.execute_script_source(&source)
+                .await
+                .map_err(|e| crate::runtime::in_file(e, &source, &path))?;
+            // On its own, so that no error of the file ends up in this text.
+            eval.execute_script_source("viu_launch_plan(plan($app_args))")
+                .await
+        })
+        .map_err(|e| e.to_string())?;
     let plan = result
         .borrow_mut()
         .take()
@@ -518,6 +525,7 @@ mod tests {
                 "-- first\r\n$x = [1 2]",
                 "2:9:",
             ),
+            (serde_json::json!({"launch": "own.mix"}), "$x = (", "1:"),
             (
                 serde_json::json!({"launch": "own.mix", "launch_model": true}),
                 "$x = [1 2]\n",
