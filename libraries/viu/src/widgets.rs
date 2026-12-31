@@ -1852,7 +1852,6 @@ pub struct Widgets {
     pub(crate) table_rows: Option<crate::widget_rects::TableRows>,
     dialogs: crate::dialog_form::Dialogs,
     edits: BTreeMap<String, TextEdits>,
-    focused_edit: Option<(String, Id)>,
     text_contexts: BTreeMap<String, String>,
     focused_text: Option<(String, Id)>,
     remount_text_focus: Option<(String, Id)>,
@@ -1912,33 +1911,6 @@ impl Widgets {
     }
     pub fn set_documents(&mut self, documents: crate::documents::Documents) {
         self.documents = documents;
-    }
-    pub(crate) fn inherit_edit(
-        &mut self,
-        previous: &mut Self,
-        id: &str,
-        ctx: &egui::Context,
-        keep_focus: bool,
-    ) -> bool {
-        if let Some(edits) = previous.edits.remove(id) {
-            self.edits.insert(id.into(), edits);
-        }
-        if let Some(context) = previous.text_contexts.remove(id) {
-            self.text_contexts.insert(id.into(), context);
-        }
-        if keep_focus
-            && let Some((key, edit)) = &previous.focused_edit
-            && key == id
-            && ctx.memory(|memory| memory.has_focus(*edit))
-        {
-            self.focus = Some(id.into());
-            // Keep the direction too. The cursor is the second endpoint.
-            self.focus_selection = egui::TextEdit::load_state(ctx, *edit)
-                .and_then(|s| s.cursor.char_range())
-                .map(|range| [range.secondary.index.0, range.primary.index.0]);
-            return true;
-        }
-        false
     }
     pub fn request_focus(&mut self, id: &str, selection: Option<[usize; 2]>) -> Result<(), String> {
         if selection.is_some_and(|[start, end]| start > end || end > 1_048_576) {
@@ -2101,7 +2073,6 @@ impl Widgets {
             self.focus = None;
         }
         if response.has_focus() {
-            self.focused_edit = Some((id.to_owned(), response.id));
             ui.ctx()
                 .data_mut(|d| d.insert_temp(focus_key(), id.to_owned()));
         }
