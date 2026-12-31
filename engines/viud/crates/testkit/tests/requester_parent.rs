@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Exercise the chooser's native surface hook on two Wayland clients.
-use std::{ptr::NonNull, sync::Arc};
+use std::{
+    ptr::NonNull,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use comp_model::request::WindowOp;
 use dispatcher::wire::trait_::wire_trait::WireTrait;
@@ -46,7 +50,15 @@ type Hook = Arc<
 
 fn while_pumping<T: Send + 'static>(h: &mut Harness, f: impl FnOnce() -> T + Send + 'static) -> T {
     let thread = std::thread::spawn(f);
-    assert!(h.pump_until(|_| thread.is_finished()));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !thread.is_finished() {
+        assert!(
+            Instant::now() < deadline,
+            "foreign queue round trip timed out"
+        );
+        h.pump_server();
+        std::thread::sleep(Duration::from_millis(1));
+    }
     thread.join().unwrap()
 }
 

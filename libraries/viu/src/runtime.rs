@@ -51,6 +51,7 @@ pub struct Services {
     pub chooser: Option<crate::chooser::Service>,
     pub annotations: crate::annotation::Documents,
     pub clipboard: Option<crate::clipboard::Clipboard>,
+    /// The root toplevel's private export, shared with its job evaluators.
     pub window_handle: Arc<std::sync::Mutex<Option<String>>>,
     pub options: Json,
 }
