@@ -269,24 +269,27 @@ impl<R: Read + Seek> Reader<R> {
             } else {
                 self.segment_child()?
             };
-            self.next = h.end;
-            if h.id == CLUSTER {
-                // Set ahead of the scan: a Cluster cut before its Timestamp
-                // stays Truncated on the next call too.
-                self.cluster_end = h.end;
-                // Timestamp may legally follow a block: inspect child headers
-                // without retaining or reading block payloads, then rewind.
+            if h.start >= self.cluster_end && h.id == CLUSTER {
+                // Keep self.next at the Cluster header until Timestamp validation
+                // succeeds so repeated calls return the same error instead of
+                // skipping past a malformed or cut Cluster.
                 let mut at = h.body;
                 let mut base = None;
-                while at < h.end.min(self.end) {
+                let limit = h.end.min(self.end);
+                while at < limit {
                     self.source.seek(SeekFrom::Start(at))?;
-                    let c = header(&mut self.source, h.end.min(self.end))?;
+                    let c = match header(&mut self.source, limit) {
+                        Err(Error::Truncated) if base.is_some() && h.end > self.end => break,
+                        result => result?,
+                    };
                     if c.id == 0xe7 {
+                        if base.is_some() {
+                            return Err(Error::Invalid("duplicate Cluster Timestamp"));
+                        }
                         base = Some(
                             i64::try_from(uint(&payload(&mut self.source, &c)?)?)
                                 .map_err(|_| Error::SizeOverflow)?,
                         );
-                        break;
                     }
                     at = c.end;
                 }
@@ -295,47 +298,56 @@ impl<R: Read + Seek> Reader<R> {
                 } else {
                     Error::Invalid("Cluster missing Timestamp")
                 })?;
+                self.cluster_end = h.end;
                 self.next = h.body;
-            } else if h.start < self.cluster_end && matches!(h.id, 0xa3 | 0xa0) {
-                let b = payload(&mut self.source, &h)?;
-                let (mut block, mut key, mut duration, mut padding) = (b.as_slice(), None, None, 0);
-                if h.id == 0xa0 {
-                    let mut found = None;
-                    key = Some(true);
-                    for f in children(&b) {
-                        let f = f?;
-                        match f.id {
-                            0xa1 => found = Some(f.data),
-                            0xfb => key = Some(false),
-                            0x9b => duration = Some(uint(f.data)?),
-                            0x75a2 => padding = signed(f.data)?,
-                            _ => {}
+            } else {
+                self.next = h.end;
+                if h.start < self.cluster_end && matches!(h.id, 0xa3 | 0xa0) {
+                    let b = payload(&mut self.source, &h)?;
+                    let (mut block, mut key, mut duration, mut padding) =
+                        (b.as_slice(), None, None, 0);
+                    if h.id == 0xa0 {
+                        let mut found = None;
+                        key = Some(true);
+                        for f in children(&b) {
+                            let f = f?;
+                            match f.id {
+                                0xa1 => found = Some(f.data),
+                                0xfb => key = Some(false),
+                                0x9b => duration = Some(uint(f.data)?),
+                                0x75a2 => padding = signed(f.data)?,
+                                _ => {}
+                            }
                         }
+                        block = found.ok_or(Error::Invalid("BlockGroup missing Block"))?;
                     }
-                    block = found.ok_or(Error::Invalid("BlockGroup missing Block"))?;
+                    let mut p = 0;
+                    let (track, unknown) = vint(block, &mut p, false)?;
+                    if unknown || track == 0 {
+                        return Err(Error::Invalid("block track"));
+                    }
+                    let hdr = block.get(p..p + 3).ok_or(Error::Truncated)?;
+                    if hdr[2] & 6 != 0 {
+                        return Err(Error::UnsupportedLacing);
+                    }
+                    if !self.track_numbers.contains(&track) {
+                        return Err(Error::Invalid("missing packet track"));
+                    }
+                    return Ok(Some(OwnedPacket {
+                        track,
+                        timestamp: self
+                            .base
+                            .checked_add(i64::from(i16::from_be_bytes([hdr[0], hdr[1]])))
+                            .ok_or(Error::SizeOverflow)?,
+                        key_frame: key.unwrap_or(hdr[2] & 128 != 0),
+                        data: block[p + 3..].to_vec(),
+                        duration,
+                        discard_padding_ns: padding,
+                    }));
+                } else if h.start >= self.cluster_end && h.id == CUES && !self.cues_loaded {
+                    self.metadata_element(&h)?;
+                    self.metadata()?;
                 }
-                let mut p = 0;
-                let (track, unknown) = vint(block, &mut p, false)?;
-                if unknown || !self.track_numbers.contains(&track) {
-                    return Err(Error::Invalid("block track"));
-                }
-                let hdr = block.get(p..p + 3).ok_or(Error::Truncated)?;
-                if hdr[2] & 6 != 0 {
-                    return Err(Error::UnsupportedLacing);
-                }
-                return Ok(Some(OwnedPacket {
-                    track,
-                    timestamp: self
-                        .base
-                        .checked_add(i64::from(i16::from_be_bytes([hdr[0], hdr[1]])))
-                        .ok_or(Error::SizeOverflow)?,
-                    key_frame: key.unwrap_or(hdr[2] & 128 != 0),
-                    data: block[p + 3..].to_vec(),
-                    duration,
-                    discard_padding_ns: padding,
-                }));
-            } else if h.start >= self.cluster_end && h.id == CUES && !self.cues_loaded {
-                self.metadata_element(&h)?;
             }
         }
         if self.segment_end > self.end || self.cluster_end > self.end {

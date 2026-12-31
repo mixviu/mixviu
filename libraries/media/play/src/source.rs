@@ -154,6 +154,9 @@ impl<R: Read + Seek> Source<R> {
             if packet.track != track_number {
                 continue;
             }
+            if previous.is_none() && !packet.key_frame {
+                return Err("seek did not start on a keyframe".into());
+            }
             if previous.is_some_and(|t| packet.timestamp < t) {
                 return Err("video timestamps went backwards".into());
             }

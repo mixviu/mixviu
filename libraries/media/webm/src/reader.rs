@@ -228,6 +228,9 @@ impl<'a> Demuxer<'a> {
                     for c in children(e.data) {
                         let c = c?;
                         if c.id == 0xe7 {
+                            if base.is_some() {
+                                return Err(Error::Invalid("duplicate Cluster Timestamp"));
+                            }
                             base = Some(
                                 i64::try_from(uint(c.data)?).map_err(|_| Error::SizeOverflow)?,
                             );
