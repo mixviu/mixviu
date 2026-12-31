@@ -575,6 +575,98 @@ end
     );
 }
 
+/// 100 notices wait and a frame is drawn only when somebody asks for one: the
+/// behaviour hears every notice in order, no frame is asked for while the
+/// worker is busy, and at the end all rests.
+#[test]
+fn a_long_queue_is_taken_frame_by_frame_and_then_rests() {
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let asked = Arc::new(AtomicUsize::new(0));
+    // Holding this stops the worker where it has just finished an event.
+    let hold = Arc::new(Mutex::new(()));
+    let (count, gate, owner) = (asked.clone(), hold.clone(), std::thread::current().id());
+    let mut host = create(
+        review_bundle(
+            r#"
+$ctx=viu_context();$heard=0;$wrong=0
+send "viu-local" "scenes.model" body={generation:$ctx.generation,revision:1,value:{label:"0"}}
+on test.event
+  if $event.args.n!=$heard then $wrong=$wrong+1 end
+  $heard=$heard+1
+  send "viu-local" "scenes.model" body={generation:$ctx.generation,revision:$heard+1,value:{label:to_string($heard).." "..to_string($wrong)}}
+end
+"#,
+        ),
+        Arc::new(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+            if std::thread::current().id() != owner {
+                drop(gate.lock());
+            }
+        }),
+    );
+    // The bundle is Workshop's, which takes all notices as one command.
+    host.notice_command = None;
+    let ctx = egui::Context::default();
+    let count = asked.clone();
+    ctx.set_request_repaint_callback(move |_| {
+        count.fetch_add(1, Ordering::SeqCst);
+    });
+    settle(&mut host, &ctx);
+    for n in 0..100 {
+        host.bus.notices.push(
+            crate::native_bus::Notice {
+                command: "test.event".into(),
+                args: json!({ "n": n }),
+                headers: BTreeMap::new(),
+                generation: 1,
+            },
+            8,
+        );
+    }
+    // As in an app: egui tells of one request for each pass.
+    let frame = |host: &mut Host| {
+        asked.store(0, Ordering::SeqCst);
+        ctx.run_ui(egui::RawInput::default(), |ui| host.pump(ui.ctx()))
+            .drop_without_applying_deltas();
+    };
+    // Frames until one asks for no other.
+    let rests = |host: &mut Host| {
+        (0..50).any(|_| {
+            frame(host);
+            asked.load(Ordering::SeqCst) == 0
+        })
+    };
+    let end = Instant::now() + Duration::from_secs(10);
+    let held = hold.lock().unwrap();
+    while host.runtime.has_capacity() {
+        frame(&mut host);
+        assert!(Instant::now() < end, "the worker never fills");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(!host.bus.notices.is_empty(), "a frame takes its share");
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(rests(&mut host), "no frame for a busy worker");
+    drop(held);
+    // The worker that goes on asks for the first one.
+    while host.view.model()["label"] != "100 0" {
+        if asked.load(Ordering::SeqCst) > 0 {
+            frame(&mut host);
+        }
+        assert!(
+            Instant::now() < end,
+            "heard {}: {}",
+            host.view.model()["label"],
+            host.error
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(rests(&mut host), "nothing left, no frame");
+}
+
 /// Pump until the ticks rest, or fail.
 fn settle_resting(host: &mut Host, ctx: &egui::Context) {
     let end = Instant::now() + Duration::from_secs(5);

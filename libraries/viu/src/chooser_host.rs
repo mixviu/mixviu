@@ -947,7 +947,7 @@ impl eframe::App for Shell {
                 true
             }
         });
-        while let Ok(notice) = self.bus.notices.try_recv() {
+        while let Some(notice) = self.bus.notices.try_recv() {
             self.session.hint(&notice.command, &notice.args);
         }
         if let Some(snapshot) = self.session.poll() {
