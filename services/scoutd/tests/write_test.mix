@@ -33,7 +33,12 @@ fn lost($ctx)
   $_ = $t.call("settingsd", "stub.set", {steps: ["lost"]})
   $r = ask("pause", "old")
   $w = writes()
-  $t.check($r.rc == 0 and len($w) == 2 and $w[0].operation_id == $w[1].operation_id, "a lost answer is asked for again under the same operation id " .. json_encode($r))
+  $t.check($r.rc == 0 and len($w) == 2 and deep_eq($w[0], $w[1]), "a lost answer is asked for again with the same request and operation id " .. json_encode($r))
+
+  $_ = $t.call("settingsd", "stub.set", {steps: ["lost", "refuse"]})
+  $r = ask("resume", "old")
+  $t.check($r.rc != 0 and $r.value.error_code == "UNCERTAIN" and len(writes()) == 2, "a refusal after a lost answer is not the last word on the first try " .. json_encode($r))
+  $t.check($t.call("settingsd", "stub.seen").values["scouts.old.enabled"] == true, "which did go in")
 end
 
 -- The stub publishes no topic, so all of this is scoutd's own doing.

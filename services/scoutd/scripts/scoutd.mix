@@ -390,10 +390,11 @@ fn apply_once($request)
     $r = if type($reply) == "map" then $reply else {} end
     if $rc == 0 and type($r.receipt) == "map" then return $r end
     if $r.status == "conflict" and not $unsure then return nil end
-    if $rc > 0 and ($r.status ?? $r.error_code) != nil and not contains(["conflict", "outcome_unknown"], $r.status) then
+    if $rc > 0 and not $unsure and ($r.status ?? $r.error_code) != nil and not contains(["conflict", "outcome_unknown"], $r.status) then
       return settings_refusal($r)
     end
     -- No answer says nothing about the write. The same operation id again gets the first one's receipt.
+    -- A refusal then is about the second one only: the first may have gone in.
     $unsure = true
   end
   return problem("UNCERTAIN", "Settings did not say whether they took the change", "Look with scout.list, then try again")
@@ -454,12 +455,16 @@ fn create_scout($p)
   for $k in keys($fields)
     $changes["scouts." .. $id .. "." .. $k] = $fields[$k]
   end
+  -- Settings accept a write of nothing, and that would be a Scout that does not exist.
+  if len($changes) == 0 then
+    return problem("ARGUMENT", "The definition sets no field", "Set params.definition; scout.get shows how a definition looks")
+  end
   $taken = problem("CONFLICT", "There is already a Scout with this id", "Choose another id, or delete that Scout first")
   return write_scout($id, fn($mine) = if $mine == nil then {changes: $changes} else $taken end)
 end
 
 fn change_scout($verb, $p)
-  if not only_fields($p, ["scout"]) or type($p.scout) != "string" then
+  if not only_fields($p, ["scout"]) or not $rules.valid_id($p.scout) then
     return problem("ARGUMENT", "Expected a Scout id", "Set params.scout to an id from scout.list")
   end
   $id = $p.scout

@@ -25,13 +25,17 @@ end
 
 on settings.apply
   $a = $event.args
+  $step = $steps[0] ?? "take"
+  $steps = slice($steps, 1)
   push($seen, {operation_id: $a.operation_id, expected_revision: $a.expected_revision, changes: $a.changes, reset: $a.reset})
+  if $step == "refuse" then
+    reply(10, json_encode({status: "authority_unreachable", node: "elsewhere"}))
+    return
+  end
   if has_key($receipts, $a.operation_id) then
     reply(0, json_encode({status: "changed", receipt: $receipts[$a.operation_id], replayed: true}))
     return
   end
-  $step = $steps[0] ?? "take"
-  $steps = slice($steps, 1)
   if starts_with($step, "edit ") then
     $revision = $revision + 1
     $values["scouts." .. slice($step, 5) .. ".title"] = "Edited"
@@ -43,6 +47,7 @@ on settings.apply
   $revision = $revision + 1
   $receipts[$a.operation_id] = {operation_id: $a.operation_id, incarnation: "stub", revision: to_string($revision), outcome: "changed"}
   $values = merge($values, $a.changes)
-  if $step == "lost" then sleep(3.2) end
+  -- Longer than scoutd waits, and short enough that its second try gets an answer.
+  if $step == "lost" then sleep(4.5) end
   reply(0, json_encode({status: "changed", receipt: $receipts[$a.operation_id], replayed: false}))
 end
