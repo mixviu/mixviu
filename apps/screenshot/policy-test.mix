@@ -65,6 +65,7 @@ try
   $large=$journal.bounded(repeat("x",4097))
   if $large.bytes!=4099 or len($large.sha256)!=64 then raise("JOURNAL","large action payload was not bounded") end
   $chooser=require("chooser.mix")
+  $fmt=require("../../libraries/viu/mix/format.mix")
   $asking=merge($s,{ui:merge($s.ui,{dialog:"save_as",path:"/tmp/shot one.png"}),dialog_serial:4})
   $request=$chooser.body($asking,"c")
   if $request.mode!="save" or $request.current_folder!="/tmp" or $request.current_name!="shot one.png" then raise("CHOOSER","Save As must start at the suggested file") end
@@ -72,7 +73,7 @@ try
   $asking.chooser={id:"r1",kind:"save_as",serial:4}
   if $model.dialog_form($asking).open then raise("CHOOSER","two file dialogs at once") end
   if not deep_eq($chooser.chosen($asking,{request:"other",response:0}),$asking) then raise("CHOOSER","another request's answer was taken") end
-  if $chooser.local_path("file:///tmp/a%20b+c.png")!="/tmp/a b+c.png" or $chooser.local_path("sftp://example.org/a.png")!=nil then raise("CHOOSER","wrong path from the requester") end
+  if $fmt.file_uri_to_path("file:///tmp/a%20b+c.png")!="/tmp/a b+c.png" or $fmt.file_uri_to_path("sftp://example.org/a.png")!=nil then raise("CHOOSER","wrong path from the requester") end
   -- A name may end in a space: the one that was chosen is the one that is used.
   mkdir($tmp,{parents:true});write_file(path_join($tmp,"a.png "),"x")
   $answered=delete($asking,"chooser")

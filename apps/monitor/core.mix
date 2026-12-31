@@ -1,6 +1,7 @@
 $commands=require("actions.mix")
 $performance=require("performance.mix")
 $frame=require("../../libraries/viu/mix/gold-frame.mix")
+$fmt=require("../../libraries/viu/mix/format.mix")
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 0.1.0
 fn target($node)
@@ -27,7 +28,7 @@ fn project($s,$registry=nil)
   $rows=[]
   for $p in $s.processes
     if type($p.name)!="string" or type($p.user)!="string" or type($p.cpu)!="number" or type($p.memory)!="number" then raise("PROCESS_ROW","Invalid process row; no partial table") end
-    push($rows,{key:to_string($p.pid),depth:min(256,$p.depth ?? 0),branch:false,selected:$p.pid==$s.selected,focused:$p.pid==$s.selected,expanded:false,cells:[$p.name,to_string($p.pid),$p.user,fmt("%.1f",$p.cpu),gold_bytes($p.memory),if $p.read_bps==nil and $p.write_bps==nil then "—" else gold_bytes(($p.read_bps ?? 0)+($p.write_bps ?? 0)).."/s" end,$p.cmdline ?? ""]})
+    push($rows,{key:to_string($p.pid),depth:min(256,$p.depth ?? 0),branch:false,selected:$p.pid==$s.selected,focused:$p.pid==$s.selected,expanded:false,cells:[$p.name,to_string($p.pid),$p.user,fmt("%.1f",$p.cpu),$fmt.bytes($p.memory),if $p.read_bps==nil and $p.write_bps==nil then "—" else $fmt.bytes(($p.read_bps ?? 0)+($p.write_bps ?? 0)).."/s" end,$p.cmdline ?? ""]})
   end
   $columns=[]
   for $pair in [["name","Name"],["pid","PID"],["user","User"],["cpu","CPU"],["memory","Memory"],["io","Disk"],["cmdline","Command line"]] push($columns,{id:$pair[0],label:$pair[1],width:if $pair[0]=="name" then 240 elif $pair[0]=="pid" or $pair[0]=="cpu" then 70 elif $pair[0]=="user" then 100 else 90 end,min_width:if $pair[0]=="name" or $pair[0]=="cmdline" then 120 elif $pair[0]=="user" or $pair[0]=="memory" or $pair[0]=="io" then 60 else 50 end,remainder:$pair[0]=="cmdline",sortable:$pair[0]!="cmdline",weak:$pair[0]=="cmdline",align:if contains(["pid","cpu","memory","io"],$pair[0]) then "right" else "left" end}) end
@@ -82,25 +83,11 @@ fn framed($s)
   return $frame.apply($model,{icon:"monitor",title:"Monitor — "..(if $s.snapshot!=nil then $s.snapshot.host ?? "This node" else "This node" end),menus:$menus,toolbar:$actions,status:status_line($s,$registry)})
 end
 
-fn gold_bytes($n)
-  $units=["B","KiB","MiB","GiB","TiB","PiB"];$i=0;$v=max(0,$n)
-  while $v>=1024 and $i<5
-    $v=$v/1024;$i=$i+1
-  end
-  return (if $i==0 or $v>=100 then fmt("%.0f",$v) else fmt("%.1f",$v) end).." "..$units[$i]
-end
-
 fn status_line($s,$registry=nil)
   $right=[]
   $registry=$registry ?? $commands.registry($s)
   $reason=if $s.selected==nil then nil else filter($registry,fn($a)=$a.id=="process.end")[0].reason end
-  if $s.snapshot!=nil and $s.snapshot.uptime_s!=nil then push($right,"Up time "..gold_uptime($s.snapshot.uptime_s)) end
+  if $s.snapshot!=nil and $s.snapshot.uptime_s!=nil then push($right,"Up time "..$fmt.uptime($s.snapshot.uptime_s)) end
   if $s.processes_loaded then push($right,to_string(len($s.processes)).." of "..to_string($s.total).." processes") end
   return {left:$s.status,icon:if $s.connected and $s.error==nil then "plug" else "unplug" end,error:not $s.connected or $s.error!=nil,message:$s.error ?? $reason,right:$right}
-end
-fn gold_uptime($seconds)
-  $s=floor(max(0,$seconds));$d=floor($s/86400);$h=floor(($s%86400)/3600);$m=floor(($s%3600)/60)
-  if $d>0 then return fmt("%dd %dh %dm",$d,$h,$m)
-  elif $h>0 then return fmt("%dh %dm",$h,$m)
-  else return fmt("%dm %ds",$m,$s%60) end
 end

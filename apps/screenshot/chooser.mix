@@ -6,6 +6,7 @@
 -- The app's own path dialog is drawn when no requester answers, or when its
 -- answer can't be used.
 $op=require("operations.mix")
+$fmt=require("../../libraries/viu/mix/format.mix")
 fn body($s,$correlation)
   $save=$s.ui.dialog=="save_as"
   $request={mode:if $save then "save" else "open" end,title:if $save then "Save PNG" else "Open image" end,correlation:$correlation}
@@ -16,13 +17,6 @@ fn body($s,$correlation)
   else $request.current_folder=$s.folder end
   if not is_dir($request.current_folder) then $request=delete($request,"current_folder") end
   return $request
-end
-fn local_path($uri)
-  -- The requester encodes path bytes. url_decode treats a literal + as a space.
-  if type($uri)!="string" or not starts_with($uri,"file:///") then return nil end
-  $path=url_decode(replace(slice($uri,7),"+","%2B"))
-  if len(split($path,"�"))!=len(split(upper($uri),"%EF%BF%BD")) then return nil end
-  return $path
 end
 fn wait_for($id)
   viu_timer("file-chooser",2000,{kind:"file-chooser",request:$id})
@@ -62,7 +56,7 @@ fn apply($s,$kind,$outcome)
   if $s.ui.dialog!=$kind then return $s end
   if $outcome.response==1 then return $op.answer($s,{answer:"cancel"}) end
   $uris=if type($outcome.uris)=="list" then $outcome.uris else [] end
-  $path=if $outcome.response==0 and len($uris)==1 then local_path($uris[0]) else nil end
+  $path=if $outcome.response==0 and len($uris)==1 then $fmt.file_uri_to_path($uris[0]) else nil end
   if $path==nil then
     return failed($s,$outcome.message ?? if $outcome.response==0 then "Choose a local file whose path is UTF-8" else "The file requester failed. Enter the full path." end)
   end

@@ -1,6 +1,7 @@
 -- host: viu
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Files acknowledges the request immediately and publishes the user's answer.
+$fmt=require("../../libraries/viu/mix/format.mix")
 fn request($s,$mode,$tab,$args,$caller,$call)
   $core=require("core.mix")
   $dialogs=require("dialogs.mix")
@@ -22,14 +23,6 @@ fn request($s,$mode,$tab,$args,$caller,$call)
   $s.chooser={body:$body,path:if $mode=="open" then $dir else $path ?? $dir end,document:$tab?.document,args:$args,caller:$caller,call:$call,deadline:monotonic()+90}
   viu_timer("file-chooser-deadline",90000,{kind:"file-chooser-deadline",correlation:$correlation})
   return $core.queue_job($s,"choose",$body)
-end
-
-fn local_path($uri)
-  -- The provider emits local file URIs. url_decode uses form semantics for +.
-  if type($uri)!="string" or not starts_with($uri,"file:///") then return nil end
-  $path=url_decode(replace(slice($uri,7),"+","%2B"))
-  if len(split($path,"�"))!=len(split(upper($uri),"%EF%BF%BD")) then return nil end
-  return $path
 end
 
 fn finish_error($s,$pending,$message,$reason,$mail_document=nil)
@@ -105,7 +98,7 @@ fn chosen($s,$outcome)
   $s=clear($s)
   if $outcome.response==1 then return finish_error(clear_failure($s),$pending,"File selection cancelled","cancelled") end
   if $outcome.response!=0 then return finish_error($s,$pending,$outcome.message ?? "File selection failed","chooser_failed") end
-  $paths=if type($outcome.uris)=="list" then map($outcome.uris,fn($uri)=local_path($uri)) else [] end
+  $paths=if type($outcome.uris)=="list" then map($outcome.uris,fn($uri)=$fmt.file_uri_to_path($uri)) else [] end
   if len($paths)==0 or any($paths,fn($path)=$path==nil) then return finish_error($s,$pending,"Choose a local file with a UTF-8 path","invalid_path") end
   $s=clear_failure($s)
   if $pending.body.mode=="open" then
