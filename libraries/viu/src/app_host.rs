@@ -3582,7 +3582,11 @@ pub fn run_from(mut args: Vec<String>, started: Instant) -> eframe::Result {
             );
             host.clear_context = Some(cc.egui_ctx.clone());
             #[cfg(target_os = "linux")]
-            if let Some(export) = cc.winit_window().cloned().and_then(toolkit::window_parent::Export::new) {
+            if let Some(export) = cc
+                .winit_window()
+                .cloned()
+                .and_then(toolkit::window_parent::Export::new)
+            {
                 *host.window_handle.lock().unwrap() = Some(export.handle().to_owned());
                 host.window_export = Some(export);
             }

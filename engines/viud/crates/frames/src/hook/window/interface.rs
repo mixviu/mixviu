@@ -454,6 +454,12 @@ fn _initial_mapped(state: &mut Loop, window: Window) {
         .is_none()
         .then(|| {
             let space = &state.inner.space_state().state;
+            if let Some(surface) = window.toplevel().and_then(|top| top.parent()) {
+                let parent = space.elements().find(|w| find::is_surface(w, &surface))?;
+                let bounds = space.element_geometry(parent)?;
+                let offset = bounds.size - geometry.size;
+                return Some(bounds.loc + Point::from((offset.w / 2, offset.h / 2)));
+            }
             let (parent, offset) =
                 protocols::window::child::parent_offset(space.elements(), &window, fallback)?;
             space.element_location(&parent).map(|at| at + offset)

@@ -58,8 +58,6 @@ fn is_driven_input(command: &str) -> bool {
 
 struct Window {
     id: String,
-    #[cfg(target_os = "linux")]
-    _parent_request: Option<toolkit::window_parent::ParentRequest>,
     ready: bool,
     worker: Runtime,
     view: Option<SceneView>,
@@ -131,12 +129,6 @@ impl Window {
             .join("viu-chooser-captures")
             .join(&id);
         Ok(Self {
-            #[cfg(target_os = "linux")]
-            _parent_request: toolkit::window_parent::ParentRequest::new(
-                ctx,
-                vid,
-                &open.open.request.parent_window,
-            ),
             id,
             ready: open.ready,
             worker,
@@ -606,6 +598,8 @@ impl Shell {
             if prepared.contains_key(id) || window.lock().unwrap().engine_pending {
                 return true;
             }
+            #[cfg(target_os = "linux")]
+            toolkit::window_parent::clear_parent(ctx, viewport(id));
             ctx.send_viewport_cmd_to(viewport(id), egui::ViewportCommand::Close);
             false
         });
@@ -1034,6 +1028,12 @@ impl eframe::App for Shell {
             if !self.windows.lock().unwrap().contains_key(&id) {
                 match Window::new(&open, &self.app_dir, &self.profile, &self.home, ctx) {
                     Ok(window) => {
+                        #[cfg(target_os = "linux")]
+                        toolkit::window_parent::set_parent(
+                            ctx,
+                            viewport(&id),
+                            &open.open.request.parent_window,
+                        );
                         self.windows
                             .lock()
                             .unwrap()

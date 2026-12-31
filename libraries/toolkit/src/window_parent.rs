@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! xdg-foreign for native toplevels on winit's Wayland connection.
 use egui::{Context, Id, ViewportId};
-use raw_window_handle::{
-    HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle,
-};
+use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 use std::sync::{Arc, Mutex};
 use wayland_client::{
-    Connection, Dispatch, EventQueue, Proxy, QueueHandle, delegate_noop,
+    Connection, Dispatch, EventQueue, Proxy, QueueHandle,
     backend::ObjectId,
+    delegate_noop,
     globals::{GlobalListContents, registry_queue_init},
     protocol::{wl_registry::WlRegistry, wl_surface::WlSurface},
 };
@@ -37,7 +36,8 @@ impl Dispatch<WlRegistry, GlobalListContents> for Events {
         _: &GlobalListContents,
         _: &Connection,
         _: &QueueHandle<Self>,
-    ) {}
+    ) {
+    }
 }
 
 impl Dispatch<ZxdgExportedV2, ()> for Events {
@@ -74,7 +74,8 @@ unsafe fn surface(conn: &Connection, raw: RawWindowHandle) -> Option<WlSurface> 
     let RawWindowHandle::Wayland(raw) = raw else {
         return None;
     };
-    let id = unsafe { ObjectId::from_ptr(WlSurface::interface(), raw.surface.as_ptr().cast()) }.ok()?;
+    let id =
+        unsafe { ObjectId::from_ptr(WlSurface::interface(), raw.surface.as_ptr().cast()) }.ok()?;
     WlSurface::from_id(conn, id).ok()
 }
 
@@ -87,7 +88,9 @@ pub struct Export {
 }
 
 impl Export {
-    pub fn new(window: Arc<impl HasDisplayHandle + HasWindowHandle + Send + Sync + 'static>) -> Option<Self> {
+    pub fn new(
+        window: Arc<impl HasDisplayHandle + HasWindowHandle + Send + Sync + 'static>,
+    ) -> Option<Self> {
         let raw = window.window_handle().ok()?.as_raw();
         let owner: DisplayOwner = window;
         let conn = connection(&owner)?;
@@ -101,7 +104,12 @@ impl Export {
         let mut events = Events::default();
         let handle = queue.roundtrip(&mut events).ok().and(events.handle);
         match handle {
-            Some(handle) => Some(Self { handle, object, conn, _owner: owner }),
+            Some(handle) => Some(Self {
+                handle,
+                object,
+                conn,
+                _owner: owner,
+            }),
             None => {
                 object.destroy();
                 let _ = conn.flush();
@@ -136,7 +144,7 @@ impl Drop for Importer {
     }
 }
 
-struct Import {
+pub(crate) struct Import {
     object: ZxdgImportedV2,
     importer: Arc<Importer>,
 }
@@ -160,7 +168,15 @@ pub fn install_importer(ctx: &Context, window: Arc<impl HasDisplayHandle + Send 
         && let Ok(object) = globals.bind(&queue.handle(), 1..=1, ())
     {
         ctx.data_mut(|data| {
-            data.insert_temp(importer_key(), Arc::new(Importer { object, queue: Mutex::new(queue), conn, _owner: owner }));
+            data.insert_temp(
+                importer_key(),
+                Arc::new(Importer {
+                    object,
+                    queue: Mutex::new(queue),
+                    conn,
+                    _owner: owner,
+                }),
+            );
         });
     }
 }
@@ -170,28 +186,19 @@ fn parent_key(viewport: ViewportId) -> Id {
 }
 
 /// Associates an incoming parent handle with a single native viewport.
-pub struct ParentRequest {
-    ctx: Context,
-    viewport: ViewportId,
-}
-
-impl ParentRequest {
-    pub fn new(ctx: &Context, viewport: ViewportId, parent: &str) -> Option<Self> {
-        let handle = parent.strip_prefix("wayland:")?;
-        if handle.is_empty() || parent.len() > 256
-            || handle.chars().any(|c| c.is_control() || c.is_whitespace())
-        {
-            return None;
-        }
+pub fn set_parent(ctx: &Context, viewport: ViewportId, parent: &str) {
+    if let Some(handle) = parent.strip_prefix("wayland:")
+        && !handle.is_empty()
+        && parent.len() <= 256
+        && !handle.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
         ctx.data_mut(|data| data.insert_temp(parent_key(viewport), handle.to_owned()));
-        Some(Self { ctx: ctx.clone(), viewport })
     }
 }
 
-impl Drop for ParentRequest {
-    fn drop(&mut self) {
-        self.ctx.data_mut(|data| data.remove::<String>(parent_key(self.viewport)));
-    }
+/// Forget the capability when the requester retires.
+pub fn clear_parent(ctx: &Context, viewport: ViewportId) {
+    ctx.data_mut(|data| data.remove::<String>(parent_key(viewport)));
 }
 
 /// Called by the painter's native owner hook, before the first buffer.
@@ -203,7 +210,7 @@ pub(crate) unsafe fn bind(
     viewport: ViewportId,
     raw: RawWindowHandle,
     display: RawDisplayHandle,
-) -> Option<impl Send + Sync> {
+) -> Option<Import> {
     let (importer, handle) = ctx.data(|data| {
         Some((
             data.get_temp::<Arc<Importer>>(importer_key())?,
@@ -213,7 +220,13 @@ pub(crate) unsafe fn bind(
     let RawDisplayHandle::Wayland(display) = display else {
         return None;
     };
-    if importer.conn.backend().display_ptr().cast::<std::ffi::c_void>() != display.display.as_ptr() {
+    if importer
+        .conn
+        .backend()
+        .display_ptr()
+        .cast::<std::ffi::c_void>()
+        != display.display.as_ptr()
+    {
         return None;
     }
     let surface = unsafe { surface(&importer.conn, raw) }?;
