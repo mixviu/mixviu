@@ -25,6 +25,9 @@ fn shared_scene_lengths_follow_density_only_for_layout() {
             ("pane_footer", 30.0),
             ("pane_inset", 8.0),
             ("section_gap", 16.0),
+            ("control_row_height", 28.0),
+            ("dialog_padding_x", 12.0),
+            ("dialog_field_gap", 4.0),
         ] {
             assert_eq!(lengths.0[name], base * factor, "{name} {density:?}");
         }
@@ -156,6 +159,11 @@ fn shipped_scene_length_ports_keep_their_previous_values() {
             Some("design.space_lg") => json!(style.space_lg),
             Some("design.space_md") => json!(style.space_md),
             Some("design.space_sm") => json!(style.space_sm),
+            Some("design.item_spacing_x") => json!(style.item_spacing_x),
+            Some("design.item_spacing_y") => json!(style.item_spacing_y),
+            Some("design.control_row_height") => json!(style.control_row_height),
+            Some("design.dialog_padding_x") => json!(style.dialog_padding_x),
+            Some("design.dialog_field_gap") => json!(style.dialog_field_gap),
             Some("design.radius_s") => json!(f64::from(style.radius_s)),
             Some("design.radius_sm") => json!(f64::from(style.radius_sm)),
             Some("design.radius_pill") => json!(f64::from(style.radius_pill)),

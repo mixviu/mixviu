@@ -301,3 +301,109 @@ right: {{widget: "control", definition: {{id: "right", kind: "button", label: "R
         );
     }
 }
+
+#[test]
+fn dopus_and_chooser_use_form_tokens_without_viu_metrics() {
+    let lengths = crate::lengths::defaults();
+    for (name, expected) in [
+        ("design.control_row_height", 28.0),
+        ("design.dialog_padding_x", 12.0),
+        ("design.dialog_field_gap", 4.0),
+    ] {
+        assert_eq!(
+            lengths.token(&json!(name)),
+            Some(expected),
+            "missing or wrong form metric {name}"
+        );
+    }
+    let ctx = egui::Context::default();
+    crate::appearance::install(&ctx);
+    let chooser_source = include_str!("../../../../apps/dopus/chooser.scene.mix");
+    let chooser_model = json!({
+        "values": {"form": {"open": false, "title": "", "body": "", "field": null, "choices": []}},
+        "option_rows": 0,
+        "save_hidden": false,
+        "filter": null,
+        "footer": [
+            {"id": "cancel", "kind": "button", "label": "Cancel", "initial": "", "properties": {"text": "Cancel"}},
+            {"id": "accept", "kind": "button", "label": "Save", "initial": "", "properties": {"text": "Save", "style": "primary"}}
+        ],
+        "places_toggle": {"id": "places-toggle", "kind": "button", "label": "Places", "initial": "", "properties": {"style": "icon", "icon": "panel-left"}},
+        "up": {"id": "up", "kind": "button", "label": "Up", "initial": "", "properties": {"style": "icon", "icon": "arrow-up"}},
+        "places_hidden": true,
+        "places_background": "design.sidebar",
+        "places_control": {"id": "places", "kind": "navigation-list", "label": "Places", "initial": {"rows": []}, "properties": {}}
+    });
+    let mut chooser = SceneView::with_model(chooser_source, chooser_model)
+        .expect("chooser scene should resolve without __viu_metrics");
+    for _ in 0..3 {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(615.0, 450.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                chooser.show(ui);
+            },
+        )
+        .drop_without_applying_deltas();
+    }
+    let controls = chooser.geometry["controls-pane"];
+    let name_row = chooser.geometry["name-row"];
+    let loc_row = chooser.geometry["location-row"];
+    let places_toggle = chooser.geometry["places-toggle"];
+    assert!(
+        (name_row.left() - controls.left() - 12.0).abs() < 1.0,
+        "controls-pane horizontal padding should come from dialog_padding_x (12): controls={controls:?} name_row={name_row:?}"
+    );
+    assert!(
+        (places_toggle.top() - loc_row.top() - 4.0).abs() < 1.0,
+        "location-row top padding should come from dialog_field_gap (4): loc_row={loc_row:?} toggle={places_toggle:?}"
+    );
+    let dopus_source = include_str!("../../../../apps/dopus/scene.mix");
+    let dopus_model = json!({
+        "active": 0,
+        "split": 0.5,
+        "viewer_hidden": true,
+        "places_hidden": true,
+        "places_background": "design.sidebar",
+        "places_control": {"id": "places", "kind": "navigation-list", "label": "Places", "initial": {"rows": []}, "properties": {}},
+        "properties_hidden": true,
+        "properties_control": {"id": "properties", "kind": "property-grid", "label": "Properties", "initial": [], "properties": {}},
+        "location_controls": {
+            "left": {"id": "left-location", "kind": "field", "label": "Left", "initial": "/home/user", "properties": {}},
+            "right": {"id": "right-location", "kind": "field", "label": "Right", "initial": "/home/user", "properties": {}}
+        },
+        "layout": {
+            "form": {"edge": "top", "size": 0},
+            "places-pane": {"edge": "left", "size": 170, "panel": true},
+            "properties-pane": {"edge": "right", "size": 220, "panel": true},
+            "center-pane": {"edge": "fill"}
+        }
+    });
+    let mut dopus = SceneView::with_model(dopus_source, dopus_model)
+        .expect("dopus scene should resolve without __viu_metrics");
+    for _ in 0..3 {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1040.0, 680.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                dopus.show(ui);
+            },
+        )
+        .drop_without_applying_deltas();
+    }
+    let left_loc = dopus.geometry["left-location-row"];
+    assert!(
+        (left_loc.height() - 28.0).abs() < 1.0,
+        "left-location-row height should come from control_row_height (28): {left_loc:?}"
+    );
+}
