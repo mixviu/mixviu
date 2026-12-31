@@ -31,9 +31,10 @@ fn ask($s)
   $s.chooser_tried=$s.dialog_serial
   if $s.ui.dialog=="save_as" then try mkdir($s.folder,{parents:true}) catch $m end end
   try
-    send "files" "files.choose" body=body($s,"screenshot-"..uuid()) timeout=3
+    $request=body($s,"screenshot-"..uuid())
+    send "files" "files.choose" body=$request timeout=3
     if $rc==0 and type($reply?.request)=="string" then
-      $s.chooser={id:$reply.request,kind:$s.ui.dialog,serial:$s.dialog_serial}
+      $s.chooser={id:$reply.request,kind:$s.ui.dialog,serial:$s.dialog_serial,window:{app_id:"mix.dopus.choose",title:$request.title}}
       wait_for($reply.request)
     end
   catch $message
