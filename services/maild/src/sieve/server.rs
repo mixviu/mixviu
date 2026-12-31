@@ -3,6 +3,7 @@
 //! account scripts are never accepted on the clear-text side of the upgrade.
 use super::{EXTENSIONS, MAX_SCRIPT_BYTES, compile, store};
 use crate::{
+    activation::ACCEPT_ERROR_DELAY,
     config::Config,
     db::Db,
     tls::{ServerConfigCache, TlsSlot, current_tls_pair},
@@ -53,7 +54,15 @@ pub async fn start(
         let slots = slots.clone();
         let implicit = cfg.sieve_implicit_tls;
         tokio::spawn(async move {
-            while let Ok((stream, peer)) = listener.accept().await {
+            loop {
+                let (stream, peer) = match listener.accept().await {
+                    Ok(accepted) => accepted,
+                    Err(error) => {
+                        tracing::error!(%error, "ManageSieve accept error");
+                        tokio::time::sleep(ACCEPT_ERROR_DELAY).await;
+                        continue;
+                    }
+                };
                 let Ok(permit) = slots.clone().try_acquire_owned() else {
                     continue;
                 };
@@ -70,11 +79,7 @@ pub async fn start(
                             session(stream, &db, false).await?
                         };
                         if let Some(stream) = stream {
-                            let tls = tokio::time::timeout(
-                                Duration::from_secs(30),
-                                tokio_rustls::TlsAcceptor::from(config).accept(stream),
-                            )
-                            .await??;
+                            let tls = crate::tls::accept(stream, config).await?;
                             session(tls, &db, true).await?;
                         }
                         Ok::<(), anyhow::Error>(())
