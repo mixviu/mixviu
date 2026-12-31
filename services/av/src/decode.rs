@@ -101,15 +101,7 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
     }
     let input_path = Path::new(&input);
     if probe && (input_path.is_dir() || input_path.extension().is_some_and(|ext| ext == "vfl")) {
-        let mut take = media_vfl::reader::Reader::open(input_path)?;
-        return print_probe(serde_json::json!({
-            "width": take.width(),
-            "height": take.height(),
-            "fps": take.fps(),
-            "frames": crate::render::usable_vfl_frames(&mut take)?,
-            "complete": take.complete(),
-            "error": take.recorded_error(),
-        }));
+        return print_probe(av::render::probe_vfl(input_path)?);
     }
     let decoded_command = |path: &Path, needs_video: bool| {
         let mut argv = vec![

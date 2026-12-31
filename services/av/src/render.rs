@@ -380,7 +380,19 @@ fn require_vfl_completion(complete: bool, interrupted: bool) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn usable_vfl_frames(take: &mut Reader) -> Result<u64> {
+pub fn probe_vfl(path: &Path) -> Result<serde_json::Value> {
+    let mut take = Reader::open(path)?;
+    Ok(serde_json::json!({
+        "width": take.width(),
+        "height": take.height(),
+        "fps": take.fps(),
+        "frames": usable_vfl_frames(&mut take)?,
+        "complete": take.complete(),
+        "error": take.recorded_error(),
+    }))
+}
+
+fn usable_vfl_frames(take: &mut Reader) -> Result<u64> {
     let frames = take.frame_count()?;
     if frames == 0 {
         return Err("The VFL take has no usable frames".into());
@@ -2860,7 +2872,9 @@ mod tests {
         // A new alias still needs a confined open, but shares the retained
         // descriptor and scan after descriptor resolution.
         std::os::unix::fs::symlink(root.path(), root.path().join("alias")).unwrap();
-        let alias = catalog.get(root.path(), Path::new("alias/a.vfl")).unwrap();
+        let alias = catalog
+            .get(root.path(), Path::new("alias/a.vfl"), false)
+            .unwrap();
         assert!(Arc::ptr_eq(&alias.directory, first));
         assert_eq!(catalog.resolved.len(), 1);
         assert_eq!(catalog.scans, 1);

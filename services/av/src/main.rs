@@ -1,4 +1,7 @@
-use av::render::{self, Mp4Options};
+use av::{
+    hint,
+    render::{self, Mp4Options},
+};
 use std::{
     ffi::{OsStr, OsString},
     io::{self, Write},
@@ -7,7 +10,6 @@ use std::{
 };
 mod audio_file;
 mod decode;
-mod hint;
 #[cfg(feature = "image-png")]
 mod pictures;
 #[cfg(feature = "image-png")]
