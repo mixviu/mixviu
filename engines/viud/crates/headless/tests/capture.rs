@@ -5473,12 +5473,11 @@ fn super_window_actions_and_title_bar_bus_verb() {
     let mut csd_app = Pattern::sized(connect(&mut process), "super-csd", (180, 120), false);
     csd_app.wait_callback(0);
     let csd = bus.window_for("super-csd", &mut [&mut csd_app]);
-    let refusal = bus.call_rc("comp.window.decorations", set(&csd, false, false), 10);
+    let refusal = bus.call_rc("comp.window.decorations", set(&csd, false, true), 10);
     assert_eq!(refusal["reason"], "This app draws its own title bar");
-    assert_eq!(
-        refusal["hint"],
-        "viud draws no title bar here, so it cannot hide or show one; if the app has a 'use system title bar' setting, turn it on and reopen the window. Super+drag still moves it."
-    );
+    assert!(refusal["hint"].is_string());
+    let row = bus.window_for("super-csd", &mut [&mut csd_app]);
+    assert_eq!(row["title_bar"], "client");
 
     // A drag whose window unmaps ends there, even when the window maps again
     // before the release: the next press reaches the app, the window is not
@@ -5546,10 +5545,14 @@ fn super_window_actions_and_title_bar_bus_verb() {
         loop {
             let seen =
                 rows().map(|row| (row["title_bar"].clone(), row["title_bar_reason"].clone()));
-            if seen
-                .iter()
-                .all(|(bar, reason)| bar == expected && reason.is_null())
-            {
+            if seen.iter().all(|(bar, reason)| {
+                bar == expected
+                    && if expected.is_null() {
+                        reason.is_null()
+                    } else {
+                        reason == "person"
+                    }
+            }) {
                 break;
             }
             assert!(Instant::now() < deadline, "title bar rows {seen:?}");

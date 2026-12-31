@@ -246,6 +246,10 @@ fn push_chat_event($account,$epoch,$event)
     chat_owner_update(merge($event,{kind:"event",account:$account}))
   end
   $chat_live.queued=$owned_chat_live.enqueue($chat_live.queued,$event)
+  if $owned_chat_live.crowded($chat_live.queued) then
+    $chat_live.queued={}
+    $chat_live.refresh=true
+  end
   chat_live_ready()
 end
 fn chat_live_ready()
