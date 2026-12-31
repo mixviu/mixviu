@@ -782,7 +782,7 @@ impl Link {
         }
     }
 
-    fn layout(ui: &Ui, label: &str, pane: bool) -> (Arc<egui::Galley>, Vec2, f32) {
+    fn layout(ui: &Ui, label: &str, pane: bool) -> (Arc<egui::Galley>, Vec2, f32, f32) {
         let style = &Chrome::of(ui.ctx()).style;
         let (icon, gap, height) = if pane {
             (
@@ -801,8 +801,14 @@ impl Link {
         let galley = ui
             .painter()
             .layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);
-        let size = vec2((icon + gap) as f32 + galley.size().x, height);
-        (galley, size, icon as f32)
+        // Snap each advance before placing its neighbour. Rounding only
+        // when painting lets fractional label widths accumulate in the row.
+        let lead = (icon + gap) as f32;
+        let mut width = lead + galley.size().x;
+        if pane {
+            width = width.round_to_pixels(ui.pixels_per_point());
+        }
+        (galley, vec2(width, height), icon as f32, lead)
     }
 
     pub fn pane_width(ui: &Ui, label: &str) -> f32 {
@@ -817,8 +823,7 @@ impl Link {
 
 impl Widget for Link {
     fn ui(self, ui: &mut Ui) -> Response {
-        let (galley, size, icon) = Self::layout(ui, &self.label, self.pane);
-        let lead = size.x - galley.size().x;
+        let (galley, size, icon, lead) = Self::layout(ui, &self.label, self.pane);
         let (rect, response) =
             ui.allocate_exact_size(size, crate::titlebar::sense(ui, Sense::click()));
         response.widget_info(|| WidgetInfo::labeled(Role::Link, ui.is_enabled(), &self.label));
