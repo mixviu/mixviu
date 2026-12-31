@@ -140,6 +140,7 @@ impl Face {
 struct SceneStyle {
     sizes: Arc<design::ResolvedStyle>,
     table: ResolvedButtonTable,
+    roles: design::roles::Roles,
     font_size: f32,
     line_height: f32,
     scale: f32,
@@ -153,6 +154,7 @@ impl SceneStyle {
         Self {
             sizes,
             table: theme.design().tables().button.clone(),
+            roles: crate::style::roles(theme),
             font_size: record.font_size as f32 * scale,
             line_height: record.line_height.map_or(record.font_size as f32 * 1.2, |h| h as f32) * scale,
             scale,
@@ -193,6 +195,12 @@ pub struct SceneButton {
     variant: ButtonVariant,
     panel: bool,
     icon_only: bool,
+    selected: Option<bool>,
+    pill: bool,
+    activate_on_press: bool,
+    outline: String,
+    outline_offset: f32,
+    outline_width: f32,
 }
 
 #[derive(Clone)]
@@ -200,6 +208,22 @@ pub struct ButtonLayout {
     pub size: Vec2,
     label: Option<Arc<egui::Galley>>,
     icon: Option<(Icon, f32)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Activation {
+    PointerPress,
+    Click,
+}
+
+/// The caller supplies the original stroke box and the ancestor clip.
+/// Negative offsets can consume the whole box. Never invert it.
+pub fn paint_outline(painter: &egui::Painter, rect: Rect, radius: f32, offset: f32, stroke: Stroke) {
+    let rect = rect.expand(offset);
+    if rect.is_positive() && stroke.width > 0.0 {
+        let radius = (radius + offset).clamp(0.0, rect.width().min(rect.height()) * 0.5);
+        painter.rect_stroke(rect, radius, stroke, StrokeKind::Inside);
+    }
 }
 
 impl SceneButton {
@@ -226,8 +250,34 @@ impl SceneButton {
                 _ => ButtonVariant::Default,
             },
             panel: text("button_style") == "panel",
+            selected: flag("selected"),
+            pill: text("button_style") == "pill",
+            activate_on_press: flag("activate_on_press") == Some(true),
+            outline: text("outline").into(),
+            outline_offset: number("outline_offset").unwrap_or_default(),
+            outline_width: number("outline_width").unwrap_or(1.0),
             icon_only: icon.is_some() && flag("icon_with_label") != Some(true),
         }
+    }
+
+    /// One activation, including a down and up delivered in the same frame.
+    /// Keyboard and accessibility clicks have no pointer release to suppress.
+    pub fn activation(&self, response: &Response) -> Option<Activation> {
+        if !response.enabled() || !self.enabled {
+            return None;
+        }
+        if self.activate_on_press {
+            let (down, up) = response.ctx.input(|i| {
+                (i.pointer.primary_pressed(), i.pointer.button_released(egui::PointerButton::Primary))
+            });
+            if down && response.hovered() {
+                return Some(Activation::PointerPress);
+            }
+            if up {
+                return None;
+            }
+        }
+        response.clicked().then_some(Activation::Click)
     }
 
     pub fn label(&self) -> &str {
@@ -319,7 +369,12 @@ impl SceneButton {
         motion: bool,
     ) -> Rect {
         let enabled = self.enabled && ui.is_enabled();
-        response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, &self.name));
+        if let Some(selected) = self.selected {
+            response.widget_info(|| WidgetInfo::selected(Role::Button, enabled, selected, &self.name));
+            ui.ctx().accesskit_node_builder(response.id, |node| node.set_selected(selected));
+        } else {
+            response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, &self.name));
+        }
         if !ui.is_rect_visible(rect) {
             return rect;
         }
@@ -333,7 +388,7 @@ impl SceneButton {
             InteractionState::Resting
         };
         let mut key = self.key(interaction);
-        key.focus_visible = enabled && !self.panel && response.has_focus();
+        key.focus_visible = enabled && response.has_focus();
         let sizes = Chrome::of(ui.ctx()).style;
         let rect = if self.panel {
             let travel = crate::scene_motion::scalar(
@@ -351,15 +406,49 @@ impl SceneButton {
         } else {
             rect
         };
-        Face::for_scene(
+        let style = SceneStyle::of(ui.ctx());
+        let mut face = Face::for_scene(
             &sizes,
-            SceneStyle::of(ui.ctx()).table.cell(key),
+            style.table.cell(key),
             self.variant,
             self.panel,
             self.icon.is_some() && self.label().is_empty(),
             sizes.space_snug as f32,
-        )
-        .paint(ui, rect, layout.label, layout.icon);
+        );
+        if self.pill {
+            face.radius = rect.width().min(rect.height()) * 0.5;
+        }
+        let role = |name| crate::style::colour(style.roles.colour(name).expect("design role"));
+        if interaction == InteractionState::Pressed {
+            face.fill = Some(role("accent"));
+            face.ink = role("on.accent");
+            face.border = Stroke::NONE;
+        } else if self.selected == Some(true) && enabled {
+            let hover = interaction == InteractionState::Hovered;
+            face.fill = Some(role(if hover { "selected.hover" } else { "selected" }));
+            face.ink = role("selected.ink");
+            face.border = Stroke::new(sizes.hairline_width as f32,
+                role(if hover { "selected.hover.border" } else { "selected.border" }));
+        }
+        let radius = face.radius;
+        let focus = std::mem::replace(&mut face.focus, Stroke::NONE);
+        face.paint(ui, rect, layout.label, layout.icon);
+        if !self.outline.is_empty() {
+            let colour = if let Some(name) = self.outline.strip_prefix("panel.") {
+                style.roles.panel(name).map(crate::style::colour)
+            } else if let Some(name) = self.outline.strip_prefix("design.") {
+                style.roles.colour(name).map(crate::style::colour)
+            } else {
+                design::Colour8::from_hex(&self.outline).map(|c| {
+                    let [r,g,b,a] = c.0;
+                    Color32::from_rgba_unmultiplied(r,g,b,a)
+                })
+            };
+            if let Some(colour) = colour {
+                paint_outline(ui.painter(), rect, radius, self.outline_offset, Stroke::new(self.outline_width, colour));
+            }
+        }
+        ui.painter().rect_stroke(rect, radius, focus, StrokeKind::Middle);
         rect
     }
 }
@@ -1010,6 +1099,38 @@ mod tests {
         // Selected rows are framed in every state already.
         let (rest, hovered) = rest_and_hover(|ui| selectable(ui, true, "Applications"));
         assert_eq!(rest, hovered);
+    }
+
+    #[test]
+    fn scene_button_outline_changes_only_the_stroke_box() {
+        let ctx = styled(design::DesignContext::default());
+        let mut hit = Rect::NOTHING;
+        for offset in [0, -3, 4, -100] {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let ports = serde_json::json!({
+                    "label":"Choice", "button_style":"pill", "selected":true,
+                    "outline":"#ff00ff", "outline_width":2, "outline_offset":offset,
+                });
+                let button = SceneButton::parse(|k| ports.get(k));
+                let layout = button.inline_layout(ui, f32::INFINITY);
+                let rect = button.inline(ui, layout).rect;
+                if offset == 0 { hit = rect; }
+                assert_eq!(rect, hit);
+            });
+            output.textures_delta.clear();
+            let ring = output.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Rect(r) if r.stroke.color == Color32::from_rgb(255,0,255) => Some(r),
+                _ => None,
+            });
+            if offset == -100 {
+                assert!(ring.is_none());
+            } else {
+                let ring = ring.unwrap();
+                assert_eq!(ring.rect, hit.expand(offset as f32));
+                assert_eq!(ring.stroke.width, 2.);
+                assert_eq!(ring.corner_radius.nw, (ring.rect.height() / 2.).round() as u8);
+            }
+        }
     }
 
     #[test]

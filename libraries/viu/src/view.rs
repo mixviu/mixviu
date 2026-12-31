@@ -1677,8 +1677,12 @@ impl SceneView {
                                 (list_id, list, item)
                             }
                         });
-                        if response.clicked() {
+                        if let Some(activation) = button.activation(&response) {
+                            let start = events.len();
                             route_event(&self.tree.name,id,node,target,events);
+                            if activation == toolkit::button::Activation::PointerPress {
+                                for event in &mut events[start..] { event.body["activation"] = json!("pointer"); }
+                            }
                         }
                         let (owner, source) = target.map_or((id, &**node), |(id, node, _)| (id, node));
                         if response.secondary_clicked() && !source.ports.contains_key("context_menu")
@@ -2303,7 +2307,7 @@ impl SceneView {
                 });
             }
         }
-        if node.family != "dock" {
+        if !matches!(node.family.as_str(), "dock" | "button") {
             paint_outline(ui, node, response.rect);
         }
         if let Some(accessibility_id) = accessibility_id {
@@ -4193,7 +4197,25 @@ mod scene_button_tests {
     }
 
     #[test]
-    fn disabled_scene_button_cannot_activate_through_widget_inline() {
+    fn scene_button_refuses_bad_selection_and_offset_without_replacing_the_model() {
+        let source = "---\nscene: 1\nname: choice\ncitizen: test\n---\n```mix\nroot: {widget:button,label:Save,selected:\"= $model.on\",outline_offset:\"= $model.gap\"}\n```\n";
+        let model = json!({"on":true, "gap":-2});
+        let mut view = SceneView::with_model(source, model.clone()).unwrap();
+        for (key, value, hint) in [("on",json!(1),"true or false"), ("gap",json!(1025),"1024")] {
+            let patch = serde_json::from_value(json!({
+                "base":1,"revision":2,"generation":1,
+                "operations":[{"op":"set","path":[key],"value":value}]
+            })).unwrap();
+            let error = view.apply_model_patch(&patch).unwrap_err();
+            assert!(error.contains(hint), "{error}");
+            assert_eq!(view.tree.model, model);
+        }
+        view.apply_model(json!({"on":false,"gap":"design.space_md"})).unwrap();
+        assert_eq!(view.tree.nodes["root"].ports["selected"], false);
+    }
+
+    #[test]
+    fn disabled_scene_button_cannot_activate() {
         for enabled in [false, true] {
             let ctx = egui::Context::default();
             toolkit::install(&ctx, &toolkit::Theme::embedded());
@@ -5259,13 +5281,14 @@ fn paint_outline(ui: &egui::Ui, node: &Node, rect: egui::Rect) {
         }
     }
     if let Some(outline) = scene_paint(ui.ctx(), text(node, "outline")) {
-        ui.painter().rect_stroke(
+        toolkit::button::paint_outline(
+            ui.painter(),
             rect.shrink(0.5),
             num(node, "radius").unwrap_or_else(|| {
                 toolkit::chrome::Chrome::of(ui.ctx()).style.control_radius as f32
             }),
+            num(node, "outline_offset").unwrap_or_default(),
             egui::Stroke::new(num(node, "outline_width").unwrap_or(1.0), outline),
-            egui::StrokeKind::Inside,
         );
     }
 }

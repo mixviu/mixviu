@@ -547,8 +547,9 @@ pub(crate) fn paint(
                             tip,
                         });
                     }
-                    if let Some(fill) = if hovered { hover } else { normal } {
-                        if Some(fill) == panel_colour(&scene.panel, "panel.hover") {
+                    let fill = if hovered { hover } else { normal };
+                    if fill.is_some() || node.ports.contains_key("outline") {
+                        if fill == panel_colour(&scene.panel, "panel.hover") {
                             hover_surfaces.insert(item.key.clone());
                         } else {
                             hover_surfaces.remove(&item.key);
@@ -568,7 +569,9 @@ pub(crate) fn paint(
                             background_rect.max -= egui::vec2(v[1], v[2]);
                             background_rect.max = background_rect.max.max(background_rect.min);
                         }
-                        painter.rect_filled(background_rect, radius, fill);
+                        if let Some(fill) = fill {
+                            painter.rect_filled(background_rect, radius, fill);
+                        }
                         let border = if selected {
                             panel_colour(
                                 &scene.panel,
@@ -582,11 +585,12 @@ pub(crate) fn paint(
                             panel_colour(&scene.panel, port_text(&node, "outline"))
                         };
                         if let Some(border) = border {
-                            painter.rect_stroke(
+                            toolkit::button::paint_outline(
+                                &painter,
                                 background_rect,
                                 radius,
-                                Stroke::new(1.0, border),
-                                StrokeKind::Inside,
+                                number(&node, "outline_offset").unwrap_or_default(),
+                                Stroke::new(number(&node, "outline_width").unwrap_or(1.0), border),
                             );
                         }
                     }
@@ -704,8 +708,14 @@ pub(crate) fn paint(
                         layout,
                         motion_enabled,
                     );
-                    if response.clicked() {
-                        emit.push(SceneMessage::Click(route_of(scene, item, &node)));
+                    match button.activation(&response) {
+                        Some(toolkit::button::Activation::PointerPress) => {
+                            emit.extend(routed(scene, item, &node, "on_click", "click", true));
+                        }
+                        Some(toolkit::button::Activation::Click) => {
+                            emit.push(SceneMessage::Click(route_of(scene, item, &node)));
+                        }
+                        None => {}
                     }
                     // A right click: the button's own on_context (or, inside a
                     // list row, the list's).

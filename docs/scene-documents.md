@@ -299,7 +299,7 @@ The ten shared families can produce different boxes and pixels.
 | sides | children:l!, wrap:b=false | `libraries/scene/src/schema.rs:154` |
 | text | line_height:n? (0.1..4096), letter_spacing:n? (-100..4096), spans:l?, number:o?, text:s!, size:n=13 when fit is absent, fit:o? ({min, max}), bold:b=false, mono:b=false, font:s?, mono_font:s?, weight:n?, color:s?, elide:b=false, wrap:b=false, max_lines:n=3 (integer 1..1024), width:n?, fill:b=false, hidden:b=false, align:s=left (left/center/right) | `libraries/scene/src/schema.rs` |
 | field | value:s!, placeholder:s?, width:n?, fill:b=false, password:b=false, search:b?, invalid:b?, rows:n?, field_style:s? (shared/legacy), on_change:s?, on_submit:s? | `libraries/scene/src/schema.rs:198` |
-| button | label:s!, tone:s=normal (normal/danger/primary), button_size:s=md (sm/md/lg), button_style:s=standard (standard/panel), enabled:b?, icon:s?, icon_with_label:b?, icon_size:n?, width:n?, height:n?, on_click:s?, on_context:s?, context_menu:l?, drag_paths:l? (app windows only; see scene-widget-adapter.md, "Dragging files out of a window") | `libraries/scene/src/schema.rs:207` |
+| button | label:s!, tone:s=normal (normal/danger/primary), button_size:s=md (sm/md/lg), button_style:s=standard (standard/panel/pill), selected:b?, activate_on_press:b=false, outline:s?, outline_width:n?, outline_offset:n?, enabled:b?, icon:s?, icon_with_label:b?, icon_size:n?, width:n?, height:n?, on_click:s?, on_context:s?, context_menu:l?, drag_paths:l? (app windows only; see scene-widget-adapter.md, "Dragging files out of a window") | `libraries/scene/src/schema.rs:207` |
 | toggle | value:b!, label:s!, on_change:s? | `libraries/scene/src/schema.rs:225` |
 | list | rows:l!, row:s!, row_height:n?, row_fit:b=false, scroll:b=true, gap:n=0, max_rows:n? (>=1), fill:b=false, hidden_if_empty:b=false, on_click:s?, on_context:s?, context_menu:l?, flow:s? (vertical/horizontal/wrap), align:s?, viewport:b?, stick_to_bottom:b?, scroll_to:o? | `libraries/scene/src/schema.rs:230` |
 | image | src:s!, w:n?, h:n?, color:s? | `libraries/scene/src/schema.rs:251` |
@@ -307,9 +307,30 @@ The ten shared families can produce different boxes and pixels.
 | drawing | primitives:l!, w:n?, h:n?, color:s?, sample_time:n?, shadow:o?, motion_profile:s? | `libraries/scene/src/schema.rs` |
 | control | definition:o!, on_intent:s? | `libraries/scene/src/schema.rs:258` |
 | grid | children:l!, columns:n/s! (integer 1..16 or auto), identity:s?, column_gap:n=12, row_gap:n=3, min_column_width:n=0, content_columns:b? (size columns by content), row_rule:s? (colour of a rule after every row) | `libraries/scene/src/schema.rs:262` |
-| dock | children:l!, focused:b?, placements:o!, clip:b?, on_change:s?, outline:s?, outline_width:n?, passthrough_single:b=false, focus_target:s? | `libraries/scene/src/schema.rs:277` |
+| dock | children:l!, focused:b?, placements:o!, clip:b?, on_change:s?, outline:s?, outline_width:n?, outline_offset:n?, passthrough_single:b=false, focus_target:s? | `libraries/scene/src/schema.rs:277` |
 | band | children:l!, groups:o! | `libraries/scene/src/schema.rs:287` |
 | split | children:l!, ratio:n=0.5, axis:s=horizontal (horizontal/vertical), divider:n=6 (>=1), minimum:n=0.1, maximum:n=0.9, on_change:s?; ratio/minimum/maximum <=1 | `libraries/scene/src/schema.rs:291` |
+
+A button's required `label` names it for screen readers even when only an
+icon is visible. Set `icon_with_label: true` to draw both. A label wraps
+inside its allocated width after reserving the icon and gap. At large text
+sizes a button can grow above its authored height to fit the label.
+
+Use `selected: true` or `false` for a model-owned choice. The button
+reports selection to accessibility and never flips the value itself.
+`button_style: pill` rounds the ends to half the shorter side. Pressing
+uses the full accent and its paired ink. Keyboard focus has its own ring.
+With `activate_on_press: true` the primary press emits one click with
+`activation: "pointer"`. Release emits nothing more. Enter and Space
+activate once and a right click uses the context menu or `on_context`.
+A disabled button cannot activate.
+
+Rows, columns, buttons and app docks accept `outline_offset` alongside
+`outline` and `outline_width`. Use a signed logical length from −1024 to
+1024 or a design size in that range. Zero retains the original stroke
+box. For example, `outline_offset: 2` expands it by two per side and
+`-2` insets it. The ancestor clip still applies. Layout and hit bounds
+stay fixed.
 
 In shell furniture, for a vertical list with `scroll: false`, `row_fit: true` measures each row
 at its available width and uses an authored `row_height` as a minimum.
@@ -356,7 +377,7 @@ and paints a fixed-width border. Both support inset backgrounds and tooltips.
 | row/grid | equal_height:b? | `libraries/scene/src/schema.rs` |
 | row | cross_align:s (start/center/end; cross-axis only, optional in both painters), packing:s (normal/toolbar), end:s, fit:l, flex:s | `libraries/scene/src/schema.rs:352`, `libraries/scene/src/schema.rs:367` |
 | row/column/button | tooltip:o, tip:o | `libraries/scene/src/schema.rs` |
-| row/column | background_radials:l, outline:s, outline_width:n, context_menu:l | `libraries/scene/src/schema.rs` |
+| row/column | background_radials:l, outline:s, outline_width:n, outline_offset:n, context_menu:l | `libraries/scene/src/schema.rs` |
 | row/column | background_inset:l? (four finite lengths in top/right/bottom/left order; background only), scroll:b, justify:s (start/center/end/between/around/evenly), bar:s, padding_x:length, padding_y:length, native_spacing:b, native_frame:b, group_frame:b, group_title:s, group_key:s, scroll_key:s, scroll_ready:b, reserve_panel_after:b, row_gap:n, column_gap:n, padding_top:n, padding_right:n, padding_bottom:n, padding_left:n | `libraries/scene/src/schema.rs:436` |
 
 In shell furniture, `text.fit` takes the place of `size` for a single line.
