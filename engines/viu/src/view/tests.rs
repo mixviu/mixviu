@@ -275,6 +275,66 @@ fn length_tokens_relayout_live_density_but_not_colour() {
 }
 
 #[test]
+fn shipped_scenes_at_density_steps() {
+    let catalogue = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../share/scenes");
+    let mut paths: Vec<_> = std::fs::read_dir(catalogue)
+        .unwrap()
+        .map(|entry| entry.unwrap().path().join("scene.mix"))
+        .filter(|path| path.is_file())
+        .collect();
+    paths.sort();
+    let look = |density| {
+        let mut desktop = settings::Desktop::default();
+        desktop.ui.density = density;
+        Arc::new(crate::appearance::build(&crate::appearance::snapshot_of(desktop)).unwrap())
+    };
+    let looks = [look(0.85), look(1.0), look(1.2)];
+    for path in paths {
+        let source = std::fs::read_to_string(&path).unwrap();
+        let shell = content(&source, None, false);
+        let window = shell.tree.window.as_ref();
+        let kind = window.and_then(|w| w["kind"].as_str());
+        let length = |port, available| {
+            window
+                .and_then(|w| w.get(port))
+                .and_then(|value| {
+                    value
+                        .as_f64()
+                        .or_else(|| viu::lengths::defaults().token(value))
+                })
+                .filter(|value| *value > 0.0)
+                .map_or(available, |value| value.ceil() as u32)
+        };
+        let viewport = (length("w", 1280), length("h", 720));
+        let bound = egui::pos2(viewport.0 as f32, viewport.1 as f32);
+        let mut overflows = Vec::new();
+        for appearance in &looks {
+            let app = SceneUi::with_look(shell.clone(), appearance.clone());
+            let mut rt = UiRuntime::headless(app, viewport, 1.0);
+            rt.tick();
+            let outside = rt
+                .program
+                .layout()
+                .nodes
+                .iter()
+                .filter(|(_, rect)| rect.max.x > bound.x + 1.0 || rect.max.y > bound.y + 1.0)
+                .map(|(id, _)| id.clone())
+                .collect::<std::collections::BTreeSet<_>>();
+            overflows.push(outside);
+        }
+        for (index, density) in [(0, "compact"), (2, "spacious")] {
+            let extra: Vec<_> = overflows[index].difference(&overflows[1]).collect();
+            if !extra.is_empty() {
+                println!(
+                    "{} {kind:?} {density} exceeds {viewport:?}: {extra:?}",
+                    shell.tree.name
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn fallback_only_image_reference_prepares_and_places_the_colour_brand() {
     let source = "---\nscene: 1\nname: panel\ncitizen: test\n---\n```mix\nroot: {widget: \"row\", children: [\"launcher_text\"]}\nlauncher_text: {widget: \"text\", text: \"Apps\"}\nlauncher_icon: {widget: \"image\", src: \"brand:cyclops\", w: 28, h: 28}\n```\n";
     let rt = runtime(source, (200, 52));
@@ -1054,6 +1114,44 @@ fn bar_frame(
             ))
         })
         .collect()
+}
+
+#[test]
+fn scene_text_steps_paint_like_authored_numbers() {
+    for scale in [1.0, 1.5] {
+        let mut desktop = settings::Desktop::default();
+        desktop.ui.text_scale = scale;
+        let look =
+            Arc::new(crate::appearance::build(&crate::appearance::snapshot_of(desktop)).unwrap());
+        let draw = |size: &str| {
+            let source = format!(
+                r#"---
+scene: 1
+name: text-size
+citizen: test
+---
+```mix
+root: {{widget: row, children: [sample]}}
+sample: {{widget: text, text: Sample, size: {size}, height: 52, line_height: 48}}
+```
+"#
+            );
+            let mut scene = SceneUi::with_look(content(&source, None, false), look.clone());
+            let painted = clock_frame(&mut scene, 96., &mut readback::Readback::default());
+            assert_eq!(painted.len(), 1);
+            (scene.layout.nodes["sample"], painted)
+        };
+        for (step, size) in [
+            ("caption", "11"),
+            ("small", "12"),
+            ("label", "13"),
+            ("title", "14"),
+            ("heading", "18"),
+            ("display", "24"),
+        ] {
+            assert_eq!(draw(&format!(r#""design.text_{step}""#)), draw(size));
+        }
+    }
 }
 
 #[test]

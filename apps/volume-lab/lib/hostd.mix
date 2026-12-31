@@ -88,16 +88,23 @@ fn items($text)
   return $out
 end
 
+fn checked_addresses($text)
+  $addresses = items($text)
+  if length($addresses) == 0 then return {error: "net_need_address"} end
+  for each $a in $addresses
+    if not contains($a, "/") then return {error: "net_need_prefix"} end
+  end
+  return {addresses: $addresses}
+end
+
 -- The net.link.apply body for an editor state, or {error} for input the
 -- widget can see is wrong before asking. hostd validates everything again.
 fn link_request($link, $edit, $window_s = 20)
   $config = {mode: $edit.mode}
   if $edit.mode == "static" then
-    $config.addresses = items($edit.addresses)
-    if length($config.addresses) == 0 then return {error: "net_need_address"} end
-    for each $a in $config.addresses
-      if not contains($a, "/") then return {error: "net_need_prefix"} end
-    end
+    $checked = checked_addresses($edit.addresses)
+    if $checked.error != nil then return $checked end
+    $config.addresses = $checked.addresses
     if trim(to_string($edit.gateway ?? "")) != "" then $config.gateway = trim($edit.gateway) end
   elif $edit.mode != "dhcp" then
     return {error: "net_bad_mode"}
@@ -112,11 +119,9 @@ end
 -- is sent only when turned off (hostd's default is on): the first side of a
 -- new pair has no peer to answer yet.
 fn wg_request($name, $edit, $window_s = 25)
-  $req = {name: $name, addresses: items($edit.wg_addresses), window_s: $window_s}
-  if length($req.addresses) == 0 then return {error: "net_need_address"} end
-  for each $a in $req.addresses
-    if not contains($a, "/") then return {error: "net_need_prefix"} end
-  end
+  $checked = checked_addresses($edit.wg_addresses)
+  if $checked.error != nil then return $checked end
+  $req = {name: $name, addresses: $checked.addresses, window_s: $window_s}
   $port = trim(to_string($edit.wg_port ?? ""))
   if $port != "" then
     $n = to_number($port)

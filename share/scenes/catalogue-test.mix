@@ -129,6 +129,21 @@ try
   $broken = scan($cat)
   check(len($broken) == 1 and contains($broken[0], "lib/audio.mix") and contains($broken[0], "pipewire.mix"),
     "scan reports the missing pipewire.mix: " .. json_encode($broken))
+  -- 6. Generated scenes stay in step with their single source.
+  $vol_view = require($here .. "/lib/volume-view.mix")
+  check(read_file($here .. "/volume/scene.mix") == $vol_view.scene_source(), "volume/scene.mix differs from lib/volume-nodes.mix")
+  $vol_model = realpath($here .. "/../../services/sound/tests/volume-model.json")
+  $vol_fix = realpath($here .. "/../../services/sound/tests/fixture.mix")
+  if $vol_model != nil and $vol_fix != nil and is_file($vol_model) and is_file($vol_fix) then
+    check(read_file($vol_model) == json_encode($vol_view.model(require($vol_fix))) .. "\n",
+      "services/sound/tests/volume-model.json differs from lib/volume-view.mix")
+  end
+  $card_gen = realpath($here .. "/../../tools/notification-card.mix")
+  if $card_gen != nil and is_file($card_gen) then
+    $cards = require($card_gen)
+    check(read_file($here .. "/notes/scene.mix") == $cards.notes_scene_source(), "notes/scene.mix differs from tools/notification-card.mix")
+    check(read_file($here .. "/toast/scene.mix") == $cards.toast_scene_source(), "toast/scene.mix differs from tools/notification-card.mix")
+  end
 finally
   remove_dir($tmp)
 end

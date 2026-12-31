@@ -3,12 +3,7 @@
 $probe = require("tests/probe.mix")
 $root = dirname(dirname(dirname(dirname(realpath(script_path())))))
 $probe.run_case($root, '
--- A refresh is marked as queued, so that schedule() counts it and sends nothing.
-fn again()
-  $out = refresh()
-  $state.queued = true
-  return $out
-end
+fn again() = refresh()
 fn waits() = map($calls.tasks, fn($t) = $t.args.wait)
 fn asked($want) = json_encode(waits()) == json_encode($want)
 -- Run the newest retry; $meanwhile happens during its sleep.

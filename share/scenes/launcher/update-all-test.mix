@@ -60,7 +60,7 @@ check(not $calls.last.ok and len($calls.rows)==0,"a second Update all is refused
 $state.batch=nil
 ui_launcher_update_all({args:{tab:"nowhere"}})
 check(not $calls.last.ok,"unknown tab refused")
-$r.ensure_ready=fn($c,$ready)=true
+$r.ready=fn($c)={ok:true}
 $state.open=false
 refresh()
 check($calls.emits==0,"a closed panel never checks")

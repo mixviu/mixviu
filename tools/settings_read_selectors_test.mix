@@ -79,12 +79,28 @@ check($backdrop, file_text($backdrop), 1, {map: '\$got \. body \. values',
 $gallery = "apps/gallery/tint-job.mix"
 check($gallery, file_text($gallery), 2, {fence_reason: "The original request and its retry only supply the tint write fence"})
 
+$runtime = "share/scenes/lib/runtime.mix"
+$runtime_code = code(file_text($runtime))
+if len(re_split($runtime_code, '["\x27]settings\.get["\x27]')) != 5 or not contains($runtime_code, '$want = { binding : $binding , view : "values" , keys : $keys }') then
+  raise("SELECTOR", $runtime .. ": settings_get must send scoped view: values, keys: $keys")
+end
+
 $scene = "share/scenes/settings/behaviour.mix"
+$scene_code = code(file_text($scene))
+$scene_sites = re_split($scene_code, 'settings_get \(')
+if len($scene_sites) != 2 or not contains($scene_sites[1], ', $keys )') then
+  raise("SELECTOR", $scene .. ": unexpected settings_get call")
+end
+$scene_lists = re_find($scene_code, '\$keys = (\[ [^\]]*\])')
+if len($scene_lists) != 1 then raise("SELECTOR", $scene .. ': expected one literal $keys list') end
+$scene_keys = json_parse($scene_lists[0].groups[0])
 $state = code(file_text("share/scenes/settings/state.mix"))
 -- snapshot and changes construct these four keys from their edge loops.
-check($scene, file_text($scene), 2, {downstream: reads($state, '\$v|values'),
-  keys: ["shell.panels.top.thickness", "shell.panels.bottom.thickness",
-    "shell.panels.left.width_pct", "shell.panels.right.width_pct"]})
+for $key in concat(reads($state, '\$v|values'),
+  ["shell.panels.top.thickness", "shell.panels.bottom.thickness",
+    "shell.panels.left.width_pct", "shell.panels.right.width_pct"])
+  if not contains($scene_keys, $key) then raise("UNCOVERED_KEY", $scene .. ": settings_get omits " .. $key) end
+end
 
 $p2 = "tools/p2_rehearsal.mix"
 check($p2, file_text($p2), 1, {map: '\$settings \. values',
