@@ -240,10 +240,20 @@ fn run(args: &Args, receiver: &Receiver<Input>, latest: &AtomicU64) -> Result<()
     player.ready(now(args.clock, manual_ns))?;
     loop {
         let input = if player.busy() {
-            receiver.try_recv().ok()
+            receiver.try_recv()
         } else {
-            receiver.recv_timeout(Duration::from_millis(2)).ok()
+            receiver
+                .recv_timeout(Duration::from_millis(2))
+                .map_err(|error| match error {
+                    mpsc::RecvTimeoutError::Timeout => mpsc::TryRecvError::Empty,
+                    mpsc::RecvTimeoutError::Disconnected => mpsc::TryRecvError::Disconnected,
+                })
         };
+        if matches!(input, Err(mpsc::TryRecvError::Disconnected)) {
+            // Nobody can stop this process any more.
+            return Ok(());
+        }
+        let input = input.ok();
         if let Some(Input { command, seek }) = input {
             let time = now(args.clock, manual_ns);
             let result = match command {

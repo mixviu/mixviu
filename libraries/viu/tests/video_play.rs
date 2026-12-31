@@ -112,6 +112,13 @@ fn pump_until(
     }
 }
 
+fn pump_for(ctx: &egui::Context, view: &mut SceneView, time: Duration) {
+    let end = Instant::now() + time;
+    pump_until(ctx, view, time + Duration::from_secs(3), |_| {
+        Instant::now() >= end
+    });
+}
+
 fn make_videos() -> (Videos, Arc<AtomicUsize>) {
     let wakes = Arc::new(AtomicUsize::new(0));
     let w = wakes.clone();
@@ -710,6 +717,59 @@ fn hidden_pauses_with_reason_hidden_and_resumes_only_if_automatic() {
         "manual pause must not auto-resume: {events:?}"
     );
     assert_eq!(videos.state_of("film")["phase"], "paused");
+    videos.shutdown();
+}
+
+#[test]
+fn hiding_and_showing_settle_whatever_the_helper_is_doing() {
+    let _guard = lock_playback();
+    let dir = tempfile::tempdir().unwrap();
+    let clip = write_script(
+        dir.path(),
+        "slow.json",
+        json!({"mode": "normal", "width": 64, "height": 48, "duration_ms": 4000, "slow_ms": 150}),
+    );
+    let (videos, _) = make_videos();
+    let ctx = egui::Context::default();
+    let mut val = base_value(clip.to_str().unwrap(), 1);
+    val["autoplay"] = json!(true);
+    let mut view = SceneView::with_model(scene_source(), json!({"values": {"film": val}})).unwrap();
+    view.set_videos(videos.clone());
+    let secs = Duration::from_secs(3);
+    let said = |ev: &[viu::view::Event], action: &str| ev.iter().any(|e| e.body["action"] == action);
+    let viewport = ctx.viewport_id();
+    let set_hidden = |hidden: bool| {
+        ctx.data_mut(|d| toolkit::decorations::set_window_hidden(d, viewport, hidden));
+    };
+    pump_until(&ctx, &mut view, secs, |ev| said(ev, "playing"));
+
+    // Hidden during a seek: it must not play on when the seek lands.
+    videos.call("seek", "film", &json!({"ms": 1000})).unwrap();
+    pump_until(&ctx, &mut view, secs, |ev| said(ev, "seeking"));
+    set_hidden(true);
+    let paused = pump_until(&ctx, &mut view, secs, |ev| said(ev, "paused"));
+    assert!(paused.iter().any(|e| e.body["value"]["reason"] == "hidden"));
+    set_hidden(false);
+    pump_until(&ctx, &mut view, secs, |ev| said(ev, "playing"));
+
+    // Shown again before the helper has answered the pause.
+    set_hidden(true);
+    pump_for(&ctx, &mut view, Duration::from_millis(20));
+    set_hidden(false);
+    pump_for(&ctx, &mut view, Duration::from_millis(500));
+    assert_eq!(videos.state_of("film")["phase"], "playing");
+
+    // Play in a hidden window waits for the window.
+    videos.call("pause", "film", &Value::Null).unwrap();
+    pump_until(&ctx, &mut view, secs, |ev| said(ev, "paused"));
+    set_hidden(true);
+    pump_for(&ctx, &mut view, Duration::from_millis(20));
+    let reply = videos.call("play", "film", &Value::Null).unwrap();
+    assert_eq!(reply["starts_when_shown"], true);
+    pump_for(&ctx, &mut view, Duration::from_millis(200));
+    assert_eq!(videos.state_of("film")["phase"], "paused");
+    set_hidden(false);
+    pump_until(&ctx, &mut view, secs, |ev| said(ev, "playing"));
     videos.shutdown();
 }
 
