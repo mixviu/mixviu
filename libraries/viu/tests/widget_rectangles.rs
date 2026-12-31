@@ -361,6 +361,7 @@ fn published_parts_at(
 fn screenshot_rail_fits_at_normal_size_and_leaves_room_for_the_bar() {
     let mut view = mounted_app("screenshot");
     let ctx = egui::Context::default();
+    toolkit::install(&ctx, &toolkit::Theme::embedded());
     viu::icons::install(&ctx);
     draw(&mut view, &ctx, 1300., 850.);
     ctx.global_style_mut(|style| style.animation_time = 0.0);

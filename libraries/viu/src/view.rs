@@ -2165,7 +2165,11 @@ impl SceneView {
  ui.allocate_ui_with_layout(Vec2::new(ui.available_width(),height),egui::Layout::left_to_right(egui::Align::Center),|ui|draw(ui));
  } else { ui.horizontal(|ui| draw(ui)); }
                                 } else if node.ports.get("scroll")==Some(&Value::Bool(true)) {
-                                    let scroll=egui::ScrollArea::vertical().id_salt(&key).min_scrolled_height(0.0).max_height(flex_height.unwrap_or_else(||ui.available_height()));
+                                    let scroll=egui::ScrollArea::vertical()
+                                        .id_salt(&key)
+                                        .auto_shrink([node.ports.get("fill")!=Some(&Value::Bool(true)),true])
+                                        .min_scrolled_height(0.0)
+                                        .max_height(flex_height.unwrap_or_else(||ui.available_height()));
                                     let shown=toolkit::pane_scroll::show(ui,scroll,|ui| { ui.vertical(|ui| draw(ui)); });
                                     if let Some(c) = &mut capture {
                                         c.scroll(ui, &shown, children(node));

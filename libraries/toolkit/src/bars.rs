@@ -104,8 +104,11 @@ pub fn scrolling_tools_width(style: &design::ResolvedStyle) -> f64 {
 }
 
 pub fn scrolling_tools<R>(ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R> {
-    let width = scrolling_tools_width(&Chrome::of(ui.ctx()).style) as f32;
+    let chrome = Chrome::of(ui.ctx());
+    let width = scrolling_tools_width(&chrome.style) as f32;
+    let scrollbar = crate::style::scroll_style(&chrome.style);
     tool_panel(ui, width, |ui| {
+        ui.spacing_mut().scroll = scrollbar;
         let right = ui.available_rect_before_wrap().right();
         ui.scope_builder(
             egui::UiBuilder::new().ui_stack_info(crate::pane_scroll::boundary(right)),
