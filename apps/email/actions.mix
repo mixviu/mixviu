@@ -1,4 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
+$actions_layout=require("../../libraries/viu/mix/layout.mix")
 -- Registry data adapted from the pinned gold actions/theme catalogue.
 $base=json_parse(read_file(path_join(dirname(script_path()),"actions.json")))
 $kinds=require("item-kinds.mix")
@@ -18,16 +19,8 @@ fn pane_reason($id,$s)
 end
 fn pane_button($id,$command,$s,$in_section=false)
   $item=$pane_actions[$command]
-  -- A command bar fills the height it is given. Headers sized by their
-  -- content need a plain button, or the bar takes the whole reader.
-  if not $in_section then
-    return {id:$id,kind:"button",label:$item.label,initial:"",properties:{style:"icon",icon:"panel-left",button_size:"toolbar",
-      enabled:pane_reason($command,$s)==nil,selected:(($s.panes ?? {}).open ?? {})[$item.pane]!=false}}
-  end
-  return {id:$id,kind:"command-bar",label:$item.label,initial:[
-    {id:$command,label:$item.label,icon:"panel-left",icon_only:true,enabled:pane_reason($command,$s)==nil,
-      checked:(($s.panes ?? {}).open ?? {})[$item.pane]!=false}
-    ],properties:{style:"gold",hostable:false,button_size:"toolbar"}}
+  return $actions_layout.pane_toggle($id,$command,$item.label,{in_section:$in_section,
+    enabled:pane_reason($command,$s)==nil,selected:(($s.panes ?? {}).open ?? {})[$item.pane]!=false})
 end
 fn registry($s)
   $out=[]

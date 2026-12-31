@@ -2,6 +2,7 @@
 -- lint: globals mode active group_shown contacts_index contacts_find contacts_home group_find group_name group_plan
 -- lint: globals contact_display group_command wire_entry wire_refuse outline_row table_cell mail_form
 -- lint: globals wire_data group_member contact_cache
+$group_surface_layout=require("../../libraries/viu/mix/layout.mix")
 $group_dialog=nil
 $group_selected=nil
 $group_dialog_serial=0
@@ -92,7 +93,7 @@ fn group_scene($m)
   $d=$group_dialog
   if $d==nil then return $m end
   $titles={create:"New group",rename:"Rename group",add:"Add a contact",take_out:"Take out a contact",delete:"Delete group?"}
-  $v={open:true,instance:$d.instance,title:$titles[$d.kind],body:"",error:$d.error,
+  $v={instance:$d.instance,title:$titles[$d.kind],body:"",error:$d.error,
     choices:[{id:"save",label:"Save",enabled:true,default:true},{id:"cancel",label:"Cancel",enabled:true,cancel:true}]}
   if $d.kind=="delete" then
     $v.body="The contacts stay in Contacts."
@@ -107,6 +108,7 @@ fn group_scene($m)
   else
     $v.fields=[{id:"member",label:"Contact",hint:"Address or full name",value:"",enabled:true}]
   end
-  $m.native_overlays=push($m.native_overlays,{command:"email.group.intent",definition:{id:"email-group",kind:"dialog-form",label:"",initial:$v,properties:{style:"gold"}}})
+  $m.native_overlays=push($m.native_overlays,$group_surface_layout.dialog("email-group","email.group.intent",
+    if $v.fields!=nil or $v.items!=nil then "prompt" else "confirm" end,$v))
   return $m
 end
