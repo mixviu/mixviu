@@ -7,8 +7,6 @@
 
 use std::sync::Arc;
 
-use design::InteractionState;
-use design::family::button as button_tokens;
 use egui::{
     Align2, Color32, FontFamily, FontId, Id, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
 };
@@ -17,7 +15,7 @@ use serde_json::{Value, json};
 
 use super::flex::{Placed, Source};
 use super::{
-    Route, SceneMessage, SceneUi, button_key, colour, field_id, field_rows, flag, hex, linear,
+    Route, SceneMessage, SceneUi, colour, field_id, field_rows, flag, hex, linear,
     number,
 };
 use crate::templates::text as port_text;
@@ -665,29 +663,12 @@ pub(crate) fn paint(
                         .draw(painter, pos2(x, rect.center().y), align, text, font, colour);
                 }
                 "button" => {
-                    let enabled = node.ports.get("enabled") != Some(&Value::Bool(false));
+                    let button = item.button.as_ref().expect("button placement");
                     let response = ui.interact(
                         visible,
                         id,
-                        if enabled {
-                            Sense::click()
-                        } else {
-                            Sense::hover()
-                        },
+                        if button.enabled { Sense::click() } else { Sense::hover() },
                     );
-                    let name = port_text(&node, "label");
-                    response.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::Role::Button, enabled, name)
-                    });
-                    let interaction = if !enabled {
-                        InteractionState::Disabled
-                    } else if response.is_pointer_button_down_on() {
-                        InteractionState::Pressed
-                    } else if response.hovered() {
-                        InteractionState::Hovered
-                    } else {
-                        InteractionState::Resting
-                    };
                     if response.hovered()
                         && let Some(tip) = node
                             .ports
@@ -701,63 +682,17 @@ pub(crate) fn paint(
                             tip,
                         });
                     }
-                    let panel = port_text(&node, "button_style") == "panel";
-                    let sizes = toolkit::chrome::Chrome::of(ui.ctx()).style;
-                    let rect = if panel {
-                        let travel = toolkit::scene_motion::scalar(
-                            ui.ctx(),
-                            id.with("press"),
-                            if interaction == InteractionState::Pressed {
-                                sizes.panel_button_travel
-                            } else {
-                                0.0
-                            },
-                            90.0,
-                            motion_enabled,
-                        );
-                        draw_rect = rect.translate(vec2(0.0, travel));
-                        draw_rect
-                    } else {
-                        rect
-                    };
-                    let mut key = button_key(&node, interaction);
-                    key.focus_visible = enabled && !panel && response.has_focus();
-                    let theme = scene.theme();
-                    let cell = theme.design().tables().button.cell(key);
-                    let geometry = button_tokens::ButtonGeometry::for_size(&sizes, key.size);
-                    let icon = toolkit::Icon::from_name(port_text(&node, "icon"));
-                    let label = super::button_label(&node, icon);
-                    let icon_only = icon.is_some() && label.is_empty();
-                    let size = styles.button_size(panel, &sizes);
-                    let icon = icon.map(|icon| {
-                        let side = if panel {
-                            sizes.icon_small as f32
-                        } else if icon_only {
-                            geometry.glyph
-                        } else {
-                            geometry.icon
-                        };
-                        (icon, number(&node, "icon_size").unwrap_or(side))
-                    });
-                    let label = (!label.is_empty()).then(|| {
-                        super::flex::Measurer(ui.ctx(), &scene.text).button(
-                            label,
-                            size,
-                            icon.map(|(_, side)| side),
-                            sizes.space_snug as f32,
-                            rect.width(),
-                        )
-                    });
+                    let layout = super::flex::Measurer(ui.ctx(), &scene.text)
+                        .button(button, styles, rect.width());
                     ui.set_clip_rect(clip.intersect(ui.clip_rect()));
-                    toolkit::button::Face::for_scene(
-                        &sizes,
-                        cell,
-                        key.variant,
-                        panel,
-                        icon_only,
-                        sizes.space_snug as f32,
-                    )
-                    .paint(ui, rect, label, icon);
+                    draw_rect = button.paint(
+                        ui,
+                        rect,
+                        &response,
+                        layout,
+                        motion_enabled,
+                        &scene.theme().design().tables().button,
+                    );
                     if response.clicked() {
                         emit.push(SceneMessage::Click(route_of(scene, item, &node)));
                     }
@@ -1292,6 +1227,7 @@ mod image_size_tests {
         scene.setup(&ctx);
         let mut placed = Placed {
             fitted_size: None,
+            button: None,
             parent: None,
             key: "root".into(),
             id: "root".into(),

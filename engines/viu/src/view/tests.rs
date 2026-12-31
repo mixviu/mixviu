@@ -11,6 +11,11 @@ use ui::UiRuntime;
 use ui::input::{Input, key};
 
 use super::*;
+use design::InteractionState;
+
+fn button_key(node: &Node, state: InteractionState) -> design::ButtonCellKey {
+    toolkit::button::SceneButton::parse(|key| node.ports.get(key)).key(state)
+}
 use crate::templates::PreparedLists;
 
 #[test]

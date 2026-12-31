@@ -44,7 +44,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use design::family::button as button_tokens;
+use toolkit::button::{ButtonLayout, ButtonText, SceneButton};
 use egui::{Pos2, Rect, Vec2, pos2, vec2};
 // taffy's prelude also names a Rect; ours is egui's.
 use scene::Node;
@@ -91,15 +91,6 @@ impl TextStyle {
 }
 
 impl TextStyles {
-    pub(super) fn button_size(self, panel: bool, style: &design::ResolvedStyle) -> f32 {
-        // The UI scale already includes both text and interface size.
-        if panel {
-            self.ui.size
-        } else {
-            self.ui.size(Some(style.text_label as f32))
-        }
-    }
-
     pub fn line(&self, mono: bool, size: f32) -> f32 {
         if mono { self.mono } else { self.ui }.line(size)
     }
@@ -119,25 +110,16 @@ impl Measurer<'_> {
             .size()
     }
 
-    // Reserve the same icon and gap as Face. Only break a label when it
-    // cannot fit on one line, even with the horizontal padding released.
-    pub(super) fn button(
-        self,
-        label: &str,
-        size: f32,
-        icon: Option<f32>,
-        gap: f32,
-        width: f32,
-    ) -> std::sync::Arc<egui::Galley> {
-        let room = width - icon.map_or(0.0, |side| side + gap);
-        let font = super::paint::font(size, false, false);
-        self.1.layout(
-            self.0,
-            label,
-            font,
-            egui::Color32::PLACEHOLDER,
-            room.max(0.0),
-        )
+    pub(super) fn button(self, button: &SceneButton, styles: TextStyles, width: f32) -> ButtonLayout {
+        let sizes = toolkit::chrome::Chrome::of(self.0).style;
+        let text = ButtonText {
+            ui: styles.ui.size,
+            line: styles.ui.line(styles.ui.size),
+            scale: styles.ui.scale,
+        };
+        button.measure(&sizes, text, Some(width), |label, font, width| {
+            self.1.layout(self.0, label, font, egui::Color32::PLACEHOLDER, width)
+        })
     }
 }
 
@@ -159,6 +141,7 @@ pub(crate) struct Placed {
     pub rect: Rect,
     /// The font size chosen for fitted text, shared with the painter.
     pub fitted_size: Option<f32>,
+    pub button: Option<std::sync::Arc<SceneButton>>,
     /// Set for the cell wrapping one list row (the row's click target).
     pub cell: bool,
     /// Scroll containers enclosing this node, outermost first.
@@ -252,13 +235,7 @@ enum Leaf {
         line_height: Option<f32>,
     },
     Fit(FittedText),
-    Button {
-        label: String,
-        height: Option<f32>,
-        geometry: button_tokens::ButtonGeometry,
-        panel: bool,
-        icon: Option<f32>,
-    },
+    Button(std::sync::Arc<SceneButton>),
     Field {
         rows: Option<usize>,
     },
@@ -903,17 +880,10 @@ impl<'a> Builder<'a> {
                     .ok()?
             }
             "button" => {
-                let sizes = toolkit::chrome::Chrome::of(self.measure.0).style;
-                let geometry = button_tokens::ButtonGeometry::for_size(
-                    &sizes,
-                    super::button_key(node, design::InteractionState::Resting).size,
-                );
-                let icon = toolkit::Icon::from_name(port_text(node, "icon"));
-                let label = super::button_label(node, icon).to_owned();
-                let panel = port_text(node, "button_style") == "panel";
+                let button = SceneButton::parse(|key| node.ports.get(key));
                 let mut style = style;
                 let height = number(node, "height");
-                if !label.is_empty() && self.styles.ui.scale > 1.0 {
+                if !button.label().is_empty() && self.styles.ui.scale > 1.0 {
                     // A definite height bypasses flex's intrinsic measurement.
                     // Let the label own its height at the final row width.
                     if height.is_some() {
@@ -928,21 +898,7 @@ impl<'a> Builder<'a> {
                         }
                     }
                 }
-                let leaf = Leaf::Button {
-                    icon: icon.map(|_| {
-                        number(node, "icon_size").unwrap_or(if panel {
-                            sizes.icon_small as f32
-                        } else if label.is_empty() {
-                            geometry.glyph
-                        } else {
-                            geometry.icon
-                        })
-                    }),
-                    label,
-                    height,
-                    geometry,
-                    panel,
-                };
+                let leaf = Leaf::Button(std::sync::Arc::new(button));
                 self.tree
                     .new_leaf_with_context(style, meta(Some(leaf)))
                     .ok()?
@@ -1220,44 +1176,11 @@ fn leaf_size(
                 height: line_height.unwrap_or_else(|| line(*mono, *size)),
             }
         }
-        Leaf::Button {
-            label,
-            geometry,
-            icon,
-            panel,
-            height,
-        } => {
-            let sizes = toolkit::chrome::Chrome::of(measure.0).style;
-            if *panel && label.is_empty() {
-                let natural = line(false, styles.ui.size) + sizes.space_md as f32;
-                Size {
-                    width: sizes.space_wide as f32,
-                    height: design::geometry::even_min(natural),
-                }
-            } else if let Some(icon) = icon.filter(|_| label.is_empty()) {
-                let side = design::geometry::even_min(geometry.height.max(icon));
-                Size {
-                    width: side,
-                    height: side,
-                }
-            } else {
-                let size = styles.button_size(*panel, &sizes);
-                let width = known.width.unwrap_or(f32::INFINITY);
-                let gap = sizes.space_snug as f32;
-                let text = measure.button(label, size, *icon, gap, width).size();
-                let icon_room = icon.map_or(0.0, |side| side + gap);
-                let (padding, natural) = if *panel {
-                    (
-                        sizes.space_wide as f32,
-                        line(false, size) + sizes.space_md as f32,
-                    )
-                } else {
-                    (2.0 * geometry.padding(&sizes), geometry.height)
-                };
-                Size {
-                    width: (text.x + icon_room + padding).ceil(),
-                    height: design::geometry::even_min(height.unwrap_or(natural).max(text.y)),
-                }
+        Leaf::Button(button) => {
+            let size = measure.button(button, styles, known.width.unwrap_or(f32::INFINITY)).size;
+            Size {
+                width: size.x,
+                height: size.y,
             }
         }
         Leaf::Field { rows } => Size {
@@ -1654,6 +1577,10 @@ fn collect(
             id: meta.id.clone(),
             source: meta.source.clone(),
             rect,
+            button: match &meta.leaf {
+                Some(Leaf::Button(button)) => Some(button.clone()),
+                _ => None,
+            },
             fitted_size: match &meta.leaf {
                 Some(Leaf::Fit(fit)) => fit.resolved.map(|(size, _)| size),
                 _ => None,

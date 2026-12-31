@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Scene layout, binding/template preparation and event adaptation. Control
-//! leaves and legacy text/button/field/toggle use the shared widget dispatch.
+//! leaves and legacy text/field/toggle use the shared widget dispatch.
 mod preparation;
 use crate::templates::{PreparedLists, children, rows, text};
 use crate::widgets::{Intent, Widget, Widgets};
@@ -1654,9 +1654,24 @@ impl SceneView {
                         if node.ports.get("fill")==Some(&Value::Bool(true)){ui.add_sized(egui::vec2(width,0.),label);}else{ui.add(label);}
                     }
                     "button" => {
-                        let widget = scene_button(node, &key);
-                        for intent in self.widgets.widget_inline(ui, &widget, &Value::Null) {
-                            if intent.action=="activate" { route_event(&self.tree.name,id,node,route,events); }
+                        use toolkit::tooltip::TooltipResponse;
+                        let (button, layout) = scene_button(ui, node);
+                        let response = ui.add_enabled(button.enabled, |ui: &mut egui::Ui| {
+                            button.inline(ui, layout)
+                        });
+                        let response = if button.label().is_empty() {
+                            response.with_tooltip(&button.name)
+                        } else {
+                            response
+                        };
+                        let response = if let Some(paths) = node.ports.get("drag_paths") {
+                            crate::drag_paths::button(response, &key, &json!({"drag_paths":paths}))
+                        } else {
+                            response
+                        };
+                        self.widgets.remember(ui, &key, &response);
+                        if response.clicked() {
+                            route_event(&self.tree.name,id,node,route,events);
                         }
                     }
                     "field" | "toggle" => {
@@ -3987,31 +4002,29 @@ fn band_groups(
     }).collect()
 }
 
-fn scene_button(node: &Node, key: &str) -> Widget {
-    let label = text(node, "label");
-    let icon = text(node, "icon");
-    let style = if crate::icons::Icon::from_name(icon).is_some()
-        && node.ports.get("icon_with_label") != Some(&Value::Bool(true))
-    {
-        "icon"
-    } else if text(node, "tone") == "primary" {
-        "primary"
-    } else {
-        "secondary"
-    };
-    Widget::new(key, "button", label, json!("")).with_properties(json!({
-        "text": label,
-        "icon": icon,
-        "style": style,
-        "button_style": text(node, "button_style"),
-        "button_size": text(node, "button_size"),
-        "tone": text(node, "tone"),
-        "icon_size": num(node, "icon_size"),
-        "width": num(node, "width"),
-        "motion": node.ports.get("motion") != Some(&Value::Bool(false)),
-        "enabled": node.ports.get("enabled") != Some(&Value::Bool(false)),
-        "drag_paths": node.ports.get("drag_paths"),
-    }))
+fn scene_button(
+    ui: &egui::Ui,
+    node: &Node,
+) -> (std::sync::Arc<toolkit::button::SceneButton>, toolkit::button::ButtonLayout) {
+    use toolkit::button::SceneButton;
+    let key = natural_size_key(node).with("scene-button");
+    let button = measure_get::<std::sync::Arc<SceneButton>>(ui, key).unwrap_or_else(|| {
+        let button = std::sync::Arc::new(SceneButton::parse(|key| node.ports.get(key)));
+        measure_put(ui, key, button.clone());
+        button
+    });
+    // Intrinsic measurement and allocation share a galley within this pass.
+    // A later pass can have a fresh atlas even with identical font settings.
+    let pass = ui.ctx().cumulative_pass_nr();
+    let layout = measure_get::<(u64, toolkit::button::ButtonLayout)>(ui, key)
+        .filter(|(stamp, _)| *stamp == pass)
+        .map(|(_, layout)| layout)
+        .unwrap_or_else(|| {
+            let layout = button.inline_layout(ui);
+            measure_put(ui, key, (pass, layout.clone()));
+            layout
+        });
+    (button, layout)
 }
 
 #[cfg(test)]
@@ -5067,7 +5080,7 @@ fn intrinsic_text_width(
                     return constrain(v);
                 }
                 let width = if node.family == "button" {
-                    scene_button(node, "").button_width(ui)
+                    scene_button(ui, node).1.size.x
                 } else {
                     ui.fonts_mut(|f| {
                         f.layout_no_wrap(

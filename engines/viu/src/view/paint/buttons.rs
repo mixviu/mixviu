@@ -194,8 +194,7 @@ fn shell_button_labels_fit() {
             if node.family != "button" {
                 continue;
             }
-            let icon = toolkit::Icon::from_name(port_text(node, "icon"));
-            let label = crate::view::button_label(node, icon);
+            let label = item.button.as_ref().unwrap().label();
             if label.is_empty() {
                 continue;
             }

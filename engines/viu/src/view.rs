@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use decor::Srgba;
-use design::{ButtonCellKey, ButtonSize, ButtonVariant, InteractionState, LinearRgba};
+use design::LinearRgba;
 use egui::Color32;
 use scene::{Node, ResolvedScene};
 use serde_json::{Value, json};
@@ -333,34 +333,6 @@ impl<'a> Nodes<'a> {
             Nodes::Tree(tree) => tree.nodes.get(id),
             Nodes::Row(nodes) => nodes.get(id),
         }
-    }
-}
-
-/// Quoin's scene `tone` selects a canonical button; its design cell owns
-/// both halves of the pair. Scene `background`, `hover` and `color` ports do
-/// not override a button (they belong to rows/columns and text).
-pub(crate) fn button_key(node: &Node, interaction: InteractionState) -> ButtonCellKey {
-    let variant = match port_text(node, "tone") {
-        "primary" => ButtonVariant::Primary,
-        "danger" => ButtonVariant::Destructive,
-        _ => ButtonVariant::default(),
-    };
-    ButtonCellKey {
-        variant,
-        size: ButtonSize::ALL
-            .into_iter()
-            .find(|size| size.name() == port_text(node, "button_size"))
-            .unwrap_or_default(),
-        interaction,
-        focus_visible: false,
-    }
-}
-
-fn button_label(node: &Node, icon: Option<toolkit::Icon>) -> &str {
-    if icon.is_some() && !flag(node, "icon_with_label") {
-        ""
-    } else {
-        port_text(node, "label")
     }
 }
 

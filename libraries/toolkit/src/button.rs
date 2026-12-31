@@ -176,137 +176,207 @@ pub(crate) fn install_scene_style(ctx: &egui::Context, theme: &crate::Theme) {
     ctx.data_mut(|data| data.insert_temp(egui::Id::unique("toolkit.scene-button"), style));
 }
 
-/// A scene button drawn in a native egui layout.
-pub struct SceneButton<'a> {
-    pub name: &'a str,
-    pub label: &'a str,
-    pub icon: Option<Icon>,
-    pub icon_size: Option<f32>,
-    /// The authored width, whatever the label needs.
-    pub width: Option<f32>,
-    pub size: ButtonSize,
-    pub variant: ButtonVariant,
-    pub panel: bool,
+/// Resolved scene ports. The accessor keeps the toolkit independent of the
+/// document format and works for both tree nodes and instantiated list rows.
+#[derive(Clone, Debug)]
+pub struct SceneButton {
+    pub name: String,
+    pub enabled: bool,
     pub motion: bool,
+    icon: Option<Icon>,
+    icon_size: Option<f32>,
+    width: Option<f32>,
+    height: Option<f32>,
+    size: ButtonSize,
+    variant: ButtonVariant,
+    panel: bool,
+    icon_only: bool,
 }
 
-impl SceneButton<'_> {
-    fn icon_only(&self) -> bool {
-        self.icon.is_some() && self.label.is_empty()
+#[derive(Clone)]
+pub struct ButtonLayout {
+    pub size: Vec2,
+    label: Option<Arc<egui::Galley>>,
+    icon: Option<(Icon, f32)>,
+}
+
+pub struct ButtonText {
+    pub ui: f32,
+    pub line: f32,
+    pub scale: f32,
+}
+
+impl SceneButton {
+    pub fn parse<'a>(port: impl Fn(&str) -> Option<&'a serde_json::Value>) -> Self {
+        let text = |key| port(key).and_then(serde_json::Value::as_str).unwrap_or("");
+        let number = |key| port(key).and_then(serde_json::Value::as_f64).map(|n| n as f32);
+        let flag = |key| port(key).and_then(serde_json::Value::as_bool);
+        let icon = Icon::from_name(text("icon"));
+        Self {
+            name: text("label").into(),
+            enabled: flag("enabled") != Some(false),
+            motion: flag("motion") != Some(false),
+            icon,
+            icon_size: number("icon_size"),
+            width: number("width"),
+            height: number("height"),
+            size: ButtonSize::ALL
+                .into_iter()
+                .find(|size| size.name() == text("button_size"))
+                .unwrap_or_default(),
+            variant: match text("tone") {
+                "primary" => ButtonVariant::Primary,
+                "danger" => ButtonVariant::Destructive,
+                _ => ButtonVariant::Default,
+            },
+            panel: text("button_style") == "panel",
+            icon_only: icon.is_some() && flag("icon_with_label") != Some(true),
+        }
     }
 
-    fn icon(&self, sizes: &design::ResolvedStyle) -> Option<(Icon, f32)> {
-        self.icon.map(|icon| {
-            let geometry = tokens::ButtonGeometry::for_size(sizes, self.size);
+    pub fn label(&self) -> &str {
+        if self.icon_only { "" } else { &self.name }
+    }
+
+    pub fn key(&self, interaction: InteractionState) -> ButtonCellKey {
+        ButtonCellKey {
+            variant: self.variant,
+            size: self.size,
+            interaction,
+            focus_visible: false,
+        }
+    }
+
+    /// The host supplies its atlas-aware galley cache. A flex constraint is
+    /// the full box, so release padding before breaking a long label.
+    pub fn measure(
+        &self,
+        sizes: &design::ResolvedStyle,
+        text: ButtonText,
+        constraint: Option<f32>,
+        shape: impl FnOnce(&str, FontId, f32) -> Arc<egui::Galley>,
+    ) -> ButtonLayout {
+        let geometry = tokens::ButtonGeometry::for_size(sizes, self.size);
+        let icon = self.icon.map(|icon| {
             let side = self.icon_size.unwrap_or(if self.panel {
                 sizes.icon_small as f32
-            } else if self.icon_only() {
+            } else if self.label().is_empty() {
                 geometry.glyph
             } else {
                 geometry.icon
             });
             (icon, side)
+        });
+        let room = icon.map_or(0.0, |(_, side)| side + sizes.space_snug as f32);
+        let font = FontId::proportional(if self.panel {
+            text.ui
+        } else {
+            sizes.text_label as f32 * text.scale
+        });
+        let label = (!self.label().is_empty()).then(|| {
+            let width = constraint.unwrap_or(f32::INFINITY);
+            shape(self.label(), font, (width - room).max(0.0))
+        });
+        let ink = label.as_ref().map_or(Vec2::ZERO, |g| g.size());
+        let mut size = if !self.panel && let Some((_, side)) = icon.filter(|_| label.is_none()) {
+            Vec2::splat(design::geometry::even_min(geometry.height.max(side)))
+        } else {
+            let (padding, natural) = if self.panel {
+                (sizes.space_wide as f32, text.line + sizes.space_md as f32)
+            } else {
+                (2.0 * geometry.padding(sizes), geometry.height)
+            };
+            let mut width = ink.x + padding;
+            let mut height = natural.max(ink.y);
+            if constraint.is_none() && self.panel {
+                height = natural;
+            } else if label.is_some() {
+                width += room;
+                if constraint.is_some() {
+                    height = self.height.unwrap_or(natural).max(ink.y);
+                }
+            }
+            vec2(width.ceil(), design::geometry::even_min(height))
+        };
+        if constraint.is_none() {
+            size.x = self.width.unwrap_or(size.x);
+        }
+        ButtonLayout { size, label, icon }
+    }
+
+    pub fn inline_layout(&self, ui: &Ui) -> ButtonLayout {
+        let style = SceneStyle::of(ui.ctx());
+        let font = FontId::proportional(style.font_size);
+        let text = ButtonText {
+            ui: style.font_size,
+            line: style.line_height.unwrap_or_else(|| ui.fonts_mut(|f| f.row_height(&font))),
+            scale: crate::ui_scale::of(ui.ctx()).text_scale as f32 * Chrome::of(ui.ctx()).interface_size_scale,
+        };
+        self.measure(&style.sizes, text, None, |label, font, width| {
+            ui.painter().layout(label.to_owned(), font, Color32::PLACEHOLDER, width)
         })
     }
 
-    fn gap(&self, _ctx: &egui::Context, sizes: &design::ResolvedStyle) -> f32 {
-        sizes.space_snug as f32
-    }
-
-    fn layout(&self, ui: &Ui, style: &SceneStyle) -> (Option<Arc<egui::Galley>>, Vec2) {
-        let font = if self.panel {
-            FontId::proportional(style.font_size)
-        } else {
-            label_font(ui.ctx())
-        };
-        let label = (!self.label.is_empty()).then(|| {
-            ui.painter()
-                .layout_no_wrap(self.label.to_owned(), font.clone(), Color32::PLACEHOLDER)
-        });
-        let text = label.as_ref().map_or(Vec2::ZERO, |text| text.size());
-        let sizes = &style.sizes;
-        let icon = self.icon(sizes).map_or(0.0, |(_, side)| side);
-        let size = if self.panel {
-            let line = style
-                .line_height
-                .unwrap_or_else(|| ui.fonts_mut(|f| f.row_height(&font)));
-            vec2(
-                (text.x + sizes.space_wide as f32).ceil(),
-                design::geometry::even_min(line + sizes.space_md as f32),
-            )
-        } else {
-            let geometry = tokens::ButtonGeometry::for_size(sizes, self.size);
-            let height = geometry.height;
-            if self.icon_only() {
-                Vec2::splat(design::geometry::even_min(height.max(icon)))
-            } else {
-                let icon_room = self.icon.map_or(0.0, |_| icon + self.gap(ui.ctx(), sizes));
-                vec2(
-                    (text.x + icon_room + 2.0 * geometry.padding(sizes)).ceil(),
-                    design::geometry::even_min(height.max(text.y)),
-                )
-            }
-        };
-        let size = vec2(self.width.unwrap_or(size.x), size.y);
-        (label, size)
-    }
-
-    pub fn width(&self, ui: &Ui) -> f32 {
-        self.layout(ui, &SceneStyle::of(ui.ctx())).1.x
-    }
-}
-
-impl Widget for SceneButton<'_> {
-    fn ui(self, ui: &mut Ui) -> Response {
-        let style = SceneStyle::of(ui.ctx());
-        let (label, size) = self.layout(ui, &style);
+    pub fn inline(&self, ui: &mut Ui, layout: ButtonLayout) -> Response {
         let (rect, response) =
-            ui.allocate_exact_size(size, crate::titlebar::sense(ui, Sense::click()));
-        let enabled = ui.is_enabled();
-        response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, self.name));
-        if ui.is_rect_visible(rect) {
-            let interaction = if !enabled {
-                InteractionState::Disabled
-            } else if response.is_pointer_button_down_on() {
-                InteractionState::Pressed
-            } else if response.hovered() {
-                InteractionState::Hovered
-            } else {
-                InteractionState::Resting
-            };
-            let cell = style.table.cell(ButtonCellKey {
-                variant: self.variant,
-                size: self.size,
-                interaction,
-                focus_visible: enabled && !self.panel && response.has_focus(),
-            });
-            let rect = if self.panel {
-                let travel = crate::scene_motion::scalar(
-                    ui.ctx(),
-                    response.id.with("press"),
-                    if interaction == InteractionState::Pressed {
-                        style.sizes.panel_button_travel
-                    } else {
-                        0.0
-                    },
-                    90.0,
-                    self.motion,
-                );
-                rect.translate(vec2(0.0, travel))
-            } else {
-                rect
-            };
-            Face::for_scene(
-                &style.sizes,
-                cell,
-                self.variant,
-                self.panel,
-                self.icon_only(),
-                self.gap(ui.ctx(), &style.sizes),
-            )
-            .paint(ui, rect, label, self.icon(&style.sizes));
-        }
+            ui.allocate_exact_size(layout.size, crate::titlebar::sense(ui, Sense::click()));
+        self.paint(ui, rect, &response, layout, self.motion, &SceneStyle::of(ui.ctx()).table);
         response
+    }
+
+    /// Return the painted box for presentation readback. Travel never moves the hit.
+    pub fn paint(
+        &self,
+        ui: &Ui,
+        rect: Rect,
+        response: &Response,
+        layout: ButtonLayout,
+        motion: bool,
+        table: &ResolvedButtonTable,
+    ) -> Rect {
+        let enabled = self.enabled && ui.is_enabled();
+        response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, &self.name));
+        if !ui.is_rect_visible(rect) {
+            return rect;
+        }
+        let interaction = if !enabled {
+            InteractionState::Disabled
+        } else if response.is_pointer_button_down_on() {
+            InteractionState::Pressed
+        } else if response.hovered() {
+            InteractionState::Hovered
+        } else {
+            InteractionState::Resting
+        };
+        let mut key = self.key(interaction);
+        key.focus_visible = enabled && !self.panel && response.has_focus();
+        let sizes = Chrome::of(ui.ctx()).style;
+        let rect = if self.panel {
+            let travel = crate::scene_motion::scalar(
+                ui.ctx(),
+                response.id.with("press"),
+                if interaction == InteractionState::Pressed {
+                    sizes.panel_button_travel
+                } else {
+                    0.0
+                },
+                90.0,
+                motion,
+            );
+            rect.translate(vec2(0.0, travel))
+        } else {
+            rect
+        };
+        Face::for_scene(
+            &sizes,
+            table.cell(key),
+            self.variant,
+            self.panel,
+            self.icon.is_some() && self.label().is_empty(),
+            sizes.space_snug as f32,
+        )
+        .paint(ui, rect, layout.label, layout.icon);
+        rect
     }
 }
 

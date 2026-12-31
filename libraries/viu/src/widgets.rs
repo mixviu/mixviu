@@ -619,35 +619,8 @@ impl Widget {
             .unwrap_or_default()
     }
 
-    fn scene_button(&self) -> Option<toolkit::button::SceneButton<'_>> {
-        let style = self.properties["button_style"].as_str()?;
-        Some(toolkit::button::SceneButton {
-            name: &self.label,
-            label: if self.text("style") == "icon" {
-                ""
-            } else {
-                self.text("text")
-            },
-            icon: crate::icons::Icon::from_name(self.text("icon")),
-            icon_size: self.properties["icon_size"]
-                .as_f64()
-                .map(|size| size as f32),
-            width: self.properties["width"].as_f64().map(|width| width as f32),
-            size: self.button_size(),
-            variant: match self.text("tone") {
-                "primary" => design::ButtonVariant::Primary,
-                "danger" => design::ButtonVariant::Destructive,
-                _ => design::ButtonVariant::Default,
-            },
-            panel: style == "panel",
-            motion: self.properties["motion"] != false,
-        })
-    }
-
     pub(crate) fn button_width(&self, ui: &egui::Ui) -> f32 {
-        if let Some(button) = self.scene_button() {
-            button.width(ui)
-        } else if self.text("style") == "icon" {
+        if self.text("style") == "icon" {
             if self.properties["button_size"] == "toolbar" {
                 toolkit::button::IconButton::toolbar_side(ui)
             } else {
@@ -2052,7 +2025,7 @@ impl Widgets {
             self.focus_error.take().map_or(Ok(()), Err)
         }
     }
-    fn remember(&mut self, ui: &egui::Ui, id: &str, response: &egui::Response) {
+    pub(crate) fn remember(&mut self, ui: &egui::Ui, id: &str, response: &egui::Response) {
         self.geometry.insert(
             id.into(),
             ui.ctx()
@@ -2607,18 +2580,7 @@ impl Widgets {
             }
             "button" => {
                 use toolkit::button::IconButton;
-                let r = if let Some(button) = widget.scene_button() {
-                    let response = ui.add(button);
-                    if widget.properties["style"] == "icon"
-                        && widget.properties["tooltip"]
-                            .as_str()
-                            .is_none_or(str::is_empty)
-                    {
-                        response.with_tooltip(&widget.label)
-                    } else {
-                        response
-                    }
-                } else if widget.properties["style"] == "icon" {
+                let r = if widget.properties["style"] == "icon" {
                     let icon =
                         crate::icons::Icon::from_name(widget.text("icon")).expect("validated icon");
                     let button = if widget.properties["button_size"] == "toolbar" {
