@@ -3926,6 +3926,65 @@ mod look_tests {
     use design::{Contrast, DesignContext, Mode, Scheme};
     use toolkit::Theme;
 
+    #[test]
+    fn prefs_geometry_at_each_density() {
+        for (density, row_height, row_pad, button_height, child_height) in [
+            ("compact", 40.0, 16.0, 24.0, 56.0),
+            ("standard", 48.0, 24.0, 32.0, 72.0),
+            ("spacious", 56.0, 32.0, 48.0, 88.0),
+        ] {
+            let ctx = egui::Context::default();
+            let theme = Theme::embedded();
+            crate::appearance::install_theme(&ctx, &theme).unwrap();
+            let value = json!({
+                "title": "Appearance",
+                "settings": {"appearance.density": density},
+                "children": [{"id":"child", "title":"Child page"}],
+                "sections": [
+                    {"rows": [
+                        {"id":"info", "title":"Info", "kind":"info"},
+                        {"id":"swatches", "title":"Colour", "kind":"swatches", "choices":[
+                            {"value":"blue", "colour":"#336699"},
+                            {"value":"red", "colour":"#993333"}
+                        ]}
+                    ]},
+                    {"standalone":true, "rows":[{"id":"save", "title":"Save"}]}
+                ]
+            });
+            let look = Look::of(&theme, &value["settings"]);
+            let mut geometry = BTreeMap::new();
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1400.0, 720.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    draw(ui, "prefs", &value, &mut geometry, &mut Vec::new());
+                },
+            )
+            .drop_without_applying_deltas();
+            let child = geometry["prefs.child.child"];
+            let info = geometry["prefs.row.info"];
+            let swatches = geometry["prefs.row.swatches"];
+            let chip = geometry["prefs.row.swatches.choice.0"];
+            let second = geometry["prefs.row.swatches.choice.1"];
+            for (name, actual, expected) in [
+                ("density row height", look.row_height(), row_height),
+                ("row side padding", chip.left() - swatches.left(), row_pad),
+                ("standalone button", geometry["prefs.row.save"].height(), button_height),
+                ("page width", child.width(), 800.0),
+                ("child card height", child.height(), child_height),
+                ("info card height", info.height(), 40.0),
+                ("card row gap", swatches.top() - info.bottom(), 1.0),
+                ("swatch width", chip.width(), 48.0),
+                ("swatch height", chip.height(), 48.0),
+                ("swatch gap", second.left() - chip.right(), row_pad),
+            ] {
+                assert_eq!(actual, expected, "{density} {name}");
+            }
+        }
+    }
+
     fn with_text(colour: Color32) -> Theme {
         tuned(Mode::Dark, &[("text", colour)])
     }
