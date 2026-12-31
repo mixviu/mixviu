@@ -39,32 +39,33 @@ fn schedule()
   end
 end
 
--- How long this card may still have the toast, in seconds; nil: until it has an
+-- Until when this card may have the toast (time()); nil: until it has an
 -- outcome. The age is that of the record, so a restart of the scene or the desk
 -- does not begin a new day. A time that cannot be read counts as new.
-fn left_s($note, $now)
+fn ends_at($note, $now)
   if len($note.actions ?? []) > 0 then return nil end
   if $note.urgency != "critical" then return 0 end
   $made = $now
   try $made = date_parse($note.created_at) catch $message $made = $now end
-  return $CRITICAL_S - ($now - $made)
+  return $made + $CRITICAL_S
 end
 
 fn claims($note, $now)
-  $left = left_s($note, $now)
-  return $left == nil or $left > 0
+  $end = ends_at($note, $now)
+  return $end == nil or $end > $now
 end
 
--- One local timer, for the next card whose day ends.
+-- One local timer, for the next card whose day ends. It does not count while the
+-- machine is suspended or the clock is set; the next refresh then sees the age.
 fn watch_age($open, $now)
   $next = nil
   for each $n in $open
-    $left = left_s($n, $now)
-    if $left != nil and $left > 0 and ($next == nil or $left < $next) then $next = $left end
+    $end = ends_at($n, $now)
+    if $end != nil and $end > $now and ($next == nil or $end < $next) then $next = $end end
   end
-  if $next == nil or ($state.age_at != nil and $state.age_at <= $now + $next + 1) then return end
-  $state.age_at = $now + $next
-  task_start("toast.age_end", json_encode({at: $state.age_at, delay: $next}))
+  if $next == nil or ($state.age_at != nil and $state.age_at > $now and $state.age_at <= $next) then return end
+  $state.age_at = $next
+  task_start("toast.age_end", json_encode({at: $next, delay: $next - $now}))
 end
 
 fn age_ended($at)
