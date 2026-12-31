@@ -60,16 +60,22 @@ end
 fn open_viewer($path,$autoplay=true,$at_ms=nil)
   global $state
   if type($path)!="string" or not starts_with($path,"/") then raise("INVALID_ARGUMENT","Open requires an absolute local path") end
-  $state.serial=$state.serial+1;$state.busy=true;$state.path=$path;$state.kind="image";$state.media=nil;$state.file_bytes=nil;$state.message="Opening…";$state.hint=nil;$state.video_error=nil;$state.sound_note=nil;$state.sound_noticed=nil;$state.video_note=nil;$state.last_bus_edge=nil;$state.pending_open={autoplay:$autoplay,at_ms:$at_ms}
+  $state.serial=$state.serial+1;$state.busy=true;$state.path=$path;$state.kind="image";$state.media=nil;$state.file_bytes=nil;$state.message="Opening…";$state.hint=nil;$state.video_error=nil;$state.sound_note=nil;$state.sound_noticed=nil;$state.video_note=nil;$state.seek_target_ms=nil;$state.last_bus_edge=nil;$state.pending_open={autoplay:$autoplay,at_ms:$at_ms}
   if $state.image!=nil then viu_raster("release",$state.image.handle);$state.image=nil end
   $job=path_join(dirname(script_path()),"job.mix")
   send "viu-local" "jobs.start" body={id:"viewer-open-"..to_string($state.serial),owner:$state.serial,path:$job,source:read_file($job),command:"job.run",args:{path:$path,paths:$state.explicit_paths ?? nil}}
   if $rc!=0 then $state.busy=false;$state.message="Could not start image decode" end
 end
+-- Until a seek has arrived, the next relative one counts from its target.
+fn seek_film($ms,$mode)
+  global $state
+  viu_video("seek","film",{ms:$ms,mode:$mode})
+  $state.seek_target_ms=$ms
+end
 fn start_or_restart_play()
   $st=viu_video("state","film")
   if $st.phase=="ended" then
-    viu_video("seek","film",{ms:0,mode:"exact"})
+    seek_film(0,"exact")
   end
   viu_video("play","film")
 end
@@ -104,8 +110,8 @@ fn execute_viewer($id,$params)
       if $st.phase=="playing" then viu_video("pause","film") else start_or_restart_play() end
     elif $id=="seek" then
       $spec=$core.parse_seek($params)
-      $target=$core.resolve_seek_ms($spec,live_media())
-      viu_video("seek","film",$target)
+      $target=$core.resolve_seek_ms($spec,live_media(),$state.seek_target_ms)
+      seek_film($target.ms,$target.mode)
     elif $id=="step" then
       $frames=$core.parse_step($params)
       viu_video("step","film",{frames:$frames})
@@ -202,12 +208,13 @@ on viewer.video.intent
   $a=$event.args
   $act=$a.action ?? ""
   $v=$a.value ?? {}
+  if contains(["ready","seeked","playing","paused","ended","error"],$act) and live_media()?.phase!="seeking" then $state.seek_target_ms=nil end
   try
     if $act=="toggle" then
       $st=viu_video("state","film")
       if $st.phase=="playing" then viu_video("pause","film") else start_or_restart_play() end
     elif $act=="seek" then
-      viu_video("seek","film",{ms:$v.ms ?? 0,mode:$v.mode ?? "auto"})
+      seek_film($v.ms ?? 0,$v.mode ?? "auto")
     elif $act=="mute" then
       viu_video("mute","film",{on:$v.on == true})
     elif $act=="fullscreen" then
@@ -218,7 +225,7 @@ on viewer.video.intent
         $want=$state.video_pending_autoplay
         $state.video_pending_at_ms=nil
         $state.video_pending_autoplay=false
-        viu_video("seek","film",{ms:$target,mode:"auto"})
+        seek_film($target,"auto")
         if $want then viu_video("play","film") end
       end
       $state.media=live_media()

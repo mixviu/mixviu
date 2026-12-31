@@ -3209,7 +3209,7 @@ impl ProviderWindow {
     }
     pub fn raw_input(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         crate::input::key_focus_for_viewport(ctx, raw.viewport_id, self.host.view.app_key_focus());
-        raw.events.append(&mut self.host.input.now);
+        self.host.input_awaiting_ui |= self.host.input.inject(raw);
         raw.dropped_files.append(&mut self.host.input.dropped);
         if !raw.dropped_files.is_empty() {
             let paths: Vec<_> = raw

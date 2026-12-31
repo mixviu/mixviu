@@ -844,6 +844,64 @@ mod provider_video {
     }
 
     #[test]
+    fn viewer_bar_clicks_finish_and_quick_jumps_add_up() {
+        let _guard = lock();
+        let dir = tempfile::tempdir().unwrap();
+        let log_path = dir.path().join("cmds.jsonl");
+        let clip = write_stub_clip(
+            dir.path(),
+            "long.webm",
+            json!({
+                "mode": "normal",
+                "width": 64,
+                "height": 48,
+                "duration_ms": 60000,
+                "hold_seeks": true,
+                "command_log": log_path,
+                "frames": [{"pts_ns": 0, "y": 100, "u": 128, "v": 128}],
+            }),
+        );
+        let (ctx, id, mut win) =
+            open_real_viewer(json!({"path": clip, "autoplay": false}), None, None);
+        wait_until(
+            &ctx,
+            id,
+            &mut win,
+            Duration::from_secs(4),
+            "video is ready",
+            |w| w.state()["media"]["phase"] == "ready",
+        );
+
+        let (rc, body) =
+            call_and_wait(&ctx, id, &mut win, "viu.ui.click", json!({"id": "film.mute"}));
+        assert_eq!(rc, 0, "{body}");
+        assert_eq!(win.state()["media"]["muted"], true);
+
+        for _ in 0..3 {
+            let (rc, body) = call_and_wait(
+                &ctx,
+                id,
+                &mut win,
+                "viewer.execute",
+                json!({"id": "seek", "params": {"by_ms": 10000}}),
+            );
+            assert_eq!(rc, 0, "{body}");
+        }
+        wait_until(
+            &ctx,
+            id,
+            &mut win,
+            Duration::from_secs(3),
+            "three jumps of 10 s head for 0:30",
+            |_| {
+                std::fs::read_to_string(&log_path)
+                    .unwrap_or_default()
+                    .contains("\"ms\":30000")
+            },
+        );
+    }
+
+    #[test]
     fn viewer_ended_then_play_starts_from_zero() {
         let _guard = lock();
         let dir = tempfile::tempdir().unwrap();
