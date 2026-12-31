@@ -252,7 +252,7 @@ pub(crate) fn draw(
                         look.text,
                     );
                     let (rect, r) = ui.allocate_exact_size(
-                        vec2(ui.available_width(), 21.0_f32.max(galley.size().y)),
+                        vec2(ui.available_width(), (toolkit::chrome::Chrome::of(ui.ctx()).style.settings_section_heading_height as f32).max(galley.size().y)),
                         Sense::hover(),
                     );
                     ui.painter()
@@ -511,9 +511,10 @@ pub(crate) fn draw(
         return response;
     }
     if row["kind"] == "media-preview" {
+        let picture = vec2(308.0, 177.0);
         let (slot, response) =
-            ui.allocate_exact_size(vec2(ui.available_width(), 177.0), Sense::hover());
-        let frame = Rect::from_center_size(slot.center(), vec2(308.0, 177.0));
+            ui.allocate_exact_size(vec2(ui.available_width(), picture.y), Sense::hover());
+        let frame = Rect::from_center_size(slot.center(), picture);
         ui.painter()
             .rect_filled(frame, Look::radius(look.r_xs + 4.0), look.text);
         let screen = frame.shrink(4.0);
@@ -564,7 +565,8 @@ pub(crate) fn draw(
     }
     let response = ui
         .horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(12.0, 16.0);
+            let sizes = toolkit::chrome::Chrome::of(ui.ctx()).style;
+            ui.spacing_mut().item_spacing = vec2(sizes.space_roomy as f32, sizes.space_lg as f32);
             for (index, item) in row["choices"].as_array().into_iter().flatten().enumerate() {
                 let is_colour = item["colour"].is_string();
                 let size = if is_colour {

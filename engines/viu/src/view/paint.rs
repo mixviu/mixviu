@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 use super::flex::{Placed, Source};
 use super::{
-    Route, SceneMessage, SceneUi, TITLEBAR, button_key, colour, field_id, field_rows, flag, hex,
+    Route, SceneMessage, SceneUi, button_key, colour, field_id, field_rows, flag, hex,
     linear, number,
 };
 use crate::templates::text as port_text;
@@ -1099,14 +1099,15 @@ fn paint_frame(
     emit: &mut Vec<SceneMessage>,
 ) {
     let bar = scene.palette().secondary;
-    let rect = Rect::from_min_size(full.min, vec2(full.width(), TITLEBAR));
+    let sizes = toolkit::chrome::Chrome::of(ui.ctx()).style;
+    let rect = Rect::from_min_size(full.min, vec2(full.width(), sizes.title_bar_height as f32));
     ui.painter().rect_filled(rect, 0.0, colour(bar.surface));
     let theme = scene.theme();
     let display =
         design::active_typography(Some(theme.typography()), design::TypographyRole::UiDisplay);
     let size = display.font_size as f32 * theme.interface_size_scale() * scene.text_scale();
     ui.painter().text(
-        pos2(rect.left() + 12.0, rect.center().y),
+        pos2(rect.left() + sizes.space_roomy as f32, rect.center().y),
         Align2::LEFT_CENTER,
         title,
         font(
@@ -1130,7 +1131,7 @@ fn paint_frame(
     );
     if response.hovered() {
         ui.painter()
-            .rect_filled(close, 4.0, ui.visuals().widgets.hovered.weak_bg_fill);
+            .rect_filled(close, sizes.control_radius, ui.visuals().widgets.hovered.weak_bg_fill);
     }
     ui.painter().text(
         close.center(),

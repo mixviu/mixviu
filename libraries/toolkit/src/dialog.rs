@@ -321,7 +321,8 @@ impl Dialog {
         } = self;
         let chrome = Chrome::of(ctx);
         let tokens = &chrome.style;
-        let pad = tokens.space_md as i8;
+        let pad = tokens.space_md.round() as i8;
+        let edge = 2.0 * tokens.space_lg as f32;
         let frame = egui::Frame::popup(&ctx.global_style())
             .inner_margin(egui::Margin {
                 left: pad,
@@ -334,14 +335,14 @@ impl Dialog {
                 tokens.hairline_width as f32,
                 chrome.palette.card_border,
             ))
-            .corner_radius(tokens.radius_xs);
+            .corner_radius(tokens.control_radius);
         let mut width = width.unwrap_or(Rangef {
             min: tokens.dialog_min_width as f32,
             max: tokens.dialog_max_width as f32,
         });
         let compact = ctx.content_rect().width() < 640.0 || ctx.content_rect().height() < 480.0;
         if compact {
-            let available = (ctx.content_rect().width() - 32.0).max(0.0);
+            let available = (ctx.content_rect().width() - edge).max(0.0);
             width.max = width.max.min(available);
             width.min = width.min.min(width.max);
         }
@@ -423,7 +424,7 @@ impl Dialog {
                 };
                 let vertical = title_height + region_gap + footer + f32::from(pad);
                 let body_max =
-                    (ctx.content_rect().size() - egui::vec2(32.0, vertical + 32.0)).max(Vec2::ZERO);
+                    (ctx.content_rect().size() - egui::vec2(edge, vertical + edge)).max(Vec2::ZERO);
                 let body = |ui: &mut Ui| {
                     let mut font = egui::TextStyle::Body.resolve(ui.style());
                     font.size = tokens.text_small as f32;

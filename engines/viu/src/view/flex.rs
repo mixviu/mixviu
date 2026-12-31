@@ -55,7 +55,7 @@ use taffy::prelude::{
 };
 use taffy::{AvailableSpace, LayoutInput, LayoutOutput, Overflow};
 
-use super::{Content, Nodes, TITLEBAR, field_rows, flag, number};
+use super::{Content, Nodes, field_rows, flag, number};
 use crate::templates::{children, rows, text as port_text};
 
 /// Text metrics a layout is measured with: the scene's ui and mono styles.
@@ -607,9 +607,10 @@ impl<'a> Builder<'a> {
                 }
             }
             "image" => {
+                let icon = toolkit::chrome::Chrome::of(self.measure.0).style.icon_small as f32;
                 style.size = Size {
-                    width: len(number(node, "w").unwrap_or(16.0)),
-                    height: len(number(node, "h").unwrap_or(16.0)),
+                    width: len(number(node, "w").unwrap_or(icon)),
+                    height: len(number(node, "h").unwrap_or(icon)),
                 };
             }
             "text" if flag(node, "elide") || flag(node, "wrap") => {
@@ -824,8 +825,8 @@ impl<'a> Builder<'a> {
                         )],
                     )];
                     style.gap = Size {
-                        width: length(number(node, "column_gap").unwrap_or(12.0)),
-                        height: length(number(node, "row_gap").unwrap_or(3.0)),
+                        width: length(number(node, "column_gap").unwrap_or_default()),
+                        height: length(number(node, "row_gap").unwrap_or_default()),
                     };
                     style.align_content = AlignContent::START;
                     style.align_items = AlignItems::START;
@@ -1486,8 +1487,9 @@ pub(crate) fn layout(
     scroll_gutter: f32,
     measure: Measurer<'_>,
 ) -> SceneLayout {
+    let sizes = toolkit::chrome::Chrome::of(measure.0).style;
     let top = if content.frame.is_some() {
-        TITLEBAR
+        sizes.title_bar_height as f32
     } else {
         0.0
     };
@@ -1495,11 +1497,10 @@ pub(crate) fn layout(
         pos2(bounds.left(), (bounds.top() + top).min(bounds.bottom())),
         bounds.max,
     );
-    // The close button: 28 x 24, 11 in from the right of the title bar.
     let close = content.frame.is_some().then(|| {
         Rect::from_center_size(
-            pos2(bounds.right() - 11.0 - 14.0, bounds.top() + TITLEBAR / 2.0),
-            vec2(28.0, 24.0),
+            pos2(bounds.right() - (sizes.pane_inset + sizes.control / 2.0) as f32, bounds.top() + top / 2.0),
+            Vec2::splat(sizes.control as f32),
         )
     });
     let mut builder = Builder {

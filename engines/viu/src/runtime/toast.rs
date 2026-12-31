@@ -5,7 +5,15 @@ use super::*;
 #[cfg(test)]
 mod paired_layout;
 
+#[cfg(test)]
 const MARGIN: i32 = 16;
+
+fn toast_margin(state: &State) -> i32 {
+    state.look.as_ref().map_or_else(
+        || toolkit::Theme::embedded().style().space_lg.round() as i32,
+        |look| look.length_style.space_lg.round() as i32,
+    )
+}
 /// Narrower than this beside a panel, the card keeps its resting place.
 const MIN_BESIDE: f32 = 240.0;
 const NOTES_FADE: Duration = Duration::from_millis(200);
@@ -287,9 +295,10 @@ fn beside_page(state: &State, output: &str, width: u32, resting: i32) -> Option<
     }
     snap.visible_fraction = 1.0;
     let panel = state.panel_layout(output, edges::Edge::Right, &snap, true);
-    let beside = panel.margin.1 as f32 + snap.thickness_px + MARGIN as f32;
+    let margin = toast_margin(state) as f32;
+    let beside = panel.margin.1 as f32 + snap.thickness_px + margin;
     // One width for the whole ride, so that the text wraps once.
-    let room = state.output_geometry(output)?.width() - beside - MARGIN as f32;
+    let room = state.output_geometry(output)?.width() - beside - margin;
     if room < MIN_BESIDE {
         return None;
     }
@@ -314,7 +323,10 @@ fn content(state: &State, output: &str) -> Option<Card> {
     } else {
         None
     }
-    .unwrap_or((w as u32, (MARGIN, MARGIN, MARGIN, MARGIN)));
+    .unwrap_or_else(|| {
+        let m = toast_margin(state);
+        (w as u32, (m, m, m, m))
+    });
     let beside = beside_page(state, output, w, margin.1);
     if let Some((width, right)) = beside {
         w = width;

@@ -382,7 +382,7 @@ root: {widget:\"column\", children:[\"single\",\"multi\",\"next\"]}\n\
 single: {widget:\"field\", value:\"\", placeholder:\"Name\"}\n\
 multi: {widget:\"field\", rows:3, value:\"one\\ntwo\\nthree\"}\n\
 next: {widget:\"text\", text:\"Next row\"}\n```\n";
-    for (scale, single, multi) in [(1.0, 24.0, 56.0), (1.25, 28.0, 68.0), (1.5, 32.0, 80.0)] {
+    for (scale, single, multi) in [(1.0, 32.0, 64.0), (1.25, 32.0, 68.0), (1.5, 32.0, 80.0)] {
         let mut scene = SceneUi::new(content(source, None, false));
         scene.apply_appearance(crate::appearance::fixture("dark", scale));
         let ctx = egui::Context::default();
@@ -4351,10 +4351,10 @@ fn a_dialog_frame_reports_its_close_button_and_puts_the_page_below_the_title_bar
     };
     let layout = rt.program.layout();
     let close = layout.close.expect("a framed dialog has a close button");
-    assert_eq!((close.width(), close.height()), (28.0, 24.0));
-    assert!((close.right() - (720.0 - 11.0)).abs() < 0.1);
-    assert!(layout.placed.iter().all(|node| node.rect.top() >= TITLEBAR));
-    assert!(rect_of(&rt, "root").top() >= TITLEBAR);
+    assert_eq!((close.width(), close.height()), (32.0, 32.0));
+    assert!((close.right() - (720.0 - 8.0)).abs() < 0.1);
+    assert!(layout.placed.iter().all(|node| node.rect.top() >= 38.0));
+    assert!(rect_of(&rt, "root").top() >= 38.0);
     let _ = PreparedLists::new();
 }
 

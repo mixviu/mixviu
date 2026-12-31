@@ -35,8 +35,6 @@ pub use tip::{Tip, TipAt};
 
 /// Text size where a node names none (Quoin's 13 px).
 pub const TEXT_SIZE: f32 = 13.0;
-/// The dialog frame's title bar (the frozen layout puts `root` at y 32).
-pub const TITLEBAR: f32 = 32.0;
 /// The layout key of the frame's close button.
 pub const CLOSE_ID: &str = "chrome:close";
 

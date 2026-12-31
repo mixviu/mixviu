@@ -2928,7 +2928,7 @@ impl Widgets {
                         .accessible_name(&widget.label)
                 } else if widget.kind == "split" {
                     let (rect, r) = ui
-                        .allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::drag());
+                        .allocate_exact_size(Vec2::new(ui.available_width(), toolkit::chrome::Chrome::of(ui.ctx()).style.control_small as f32), Sense::drag());
                     if r.dragged()
                         && let Some(pos) = r.interact_pointer_pos()
                     {
@@ -2937,10 +2937,10 @@ impl Widgets {
                     }
                     let x = rect.left() + rect.width() * number as f32 / 100.0;
                     ui.painter()
-                        .rect_filled(rect, 2.0, Color32::from_rgb(35, 56, 78));
+                        .rect_filled(rect, toolkit::chrome::Chrome::of(ui.ctx()).style.control_radius, Color32::from_rgb(35, 56, 78));
                     ui.painter().rect_filled(
                         Rect::from_min_max(egui::pos2(x, rect.top()), rect.max),
-                        2.0,
+                        toolkit::chrome::Chrome::of(ui.ctx()).style.control_radius,
                         Color32::from_rgb(66, 46, 70),
                     );
                     ui.painter()
@@ -3390,11 +3390,11 @@ impl Widgets {
             }
             "canvas" => {
                 let (rect, r) = ui.allocate_exact_size(
-                    Vec2::new(ui.available_width(), 24.0),
+                    Vec2::new(ui.available_width(), toolkit::chrome::Chrome::of(ui.ctx()).style.control_small as f32),
                     Sense::click_and_drag(),
                 );
                 ui.painter()
-                    .rect_filled(rect, 3.0, Color32::from_rgb(32, 48, 64));
+                    .rect_filled(rect, toolkit::chrome::Chrome::of(ui.ctx()).style.control_radius, Color32::from_rgb(32, 48, 64));
                 for shape in widget.properties["shapes"].as_array().into_iter().flatten() {
                     let point = |v: &Value| {
                         rect.min

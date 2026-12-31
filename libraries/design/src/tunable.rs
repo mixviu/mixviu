@@ -60,8 +60,12 @@ fn size_limits(name: &str, min: f64, max: f64) -> (f64, f64) {
         "panel_button_travel" | "focus_offset" | "panel_drop_line" => (0., 8.),
         "calendar_column_min" | "panel_pill_min" => (20., 128.),
         "calendar_week_height" | "panel_drag_band" | "panel_ellipsis" => (12., 128.),
-        "button_pro_outline" | "combo_chevron_stroke" | "toggle_outline" | "toggle_tick"
-        | "tabs_drop_outline" | "slider_halo_width" => (0.5, 6.),
+        "button_pro_outline"
+        | "combo_chevron_stroke"
+        | "toggle_outline"
+        | "toggle_tick"
+        | "tabs_drop_outline"
+        | "slider_halo_width" => (0.5, 6.),
         "caption_glyph" | "icon_width" | "checkbox_box" | "mark" => (8., 40.),
         "caption_width" | "combo_width" | "value_width" => (24., 480.),
         "combo_chevron_half" | "combo_chevron_height" => (1., 10.),
@@ -82,13 +86,18 @@ fn size_limits(name: &str, min: f64, max: f64) -> (f64, f64) {
         "slider_key_step_share" => (0.001, 1.),
         "slider_width" | "slider_min_width" => (32., 640.),
         "slider_big_step" => (1., 100.),
-        "slider_double_click" | "slider_long_press" | "tooltip_delay" | "tooltip_grace"
+        "slider_double_click"
+        | "slider_long_press"
+        | "tooltip_delay"
+        | "tooltip_grace"
         | "animation_time" => (0., 5.),
         _ if name.starts_with("slider_") && max == 1000. => (1., 32.),
         "tabs_pro_min" | "tabs_pro_pad" | "tabs_studio_pad" => (12., 180.),
         "tabs_chevron_inset_x" | "tabs_chevron_inset_y" | "tabs_marker_gap" => (0., 12.),
         _ if name.starts_with("tabs_") && max == 1000. => (1., 48.),
-        "title_combo_max_width" | "title_combo_min_width" | "title_link_room"
+        "title_combo_max_width"
+        | "title_combo_min_width"
+        | "title_link_room"
         | "title_min_room" => (32., 480.),
         "switch_track_h" | "switch_track_w" | "value_unit_reserve" => (8., 80.),
         "toggle_knob" | "toggle_knob_inset" => (1., 24.),

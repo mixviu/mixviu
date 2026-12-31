@@ -1342,7 +1342,7 @@ impl SceneView {
                 if matches!(node.family.as_str(),"panes"|"content"|"section"|"sides") || node.ports.get("native_spacing")==Some(&Value::Bool(true)) {
                     ui.spacing_mut().item_spacing=ui.ctx().global_style().spacing.item_spacing;
                 } else if node.family!="control" {
-                    ui.spacing_mut().item_spacing=Vec2::new(num(node,"column_gap").or(num(node,"gap")).unwrap_or(4.0),num(node,"row_gap").or(num(node,"gap")).unwrap_or(4.0));
+                    ui.spacing_mut().item_spacing=Vec2::new(num(node,"column_gap").or(num(node,"gap")).unwrap_or_else(|| toolkit::chrome::Chrome::of(ui.ctx()).style.space_sm as f32),num(node,"row_gap").or(num(node,"gap")).unwrap_or_else(|| toolkit::chrome::Chrome::of(ui.ctx()).style.space_sm as f32));
                 }
                 match node.family.as_str() {
                     "sides"=>{
@@ -1560,7 +1560,7 @@ impl SceneView {
                     "split"=>self.split(ui,&key,node,nodes,route,depth,events),
                     "grid" => {
                         let columns=grid_columns(node,bounded_layout(ui.available_width(),1e6));
-                        let gap=num(node,"column_gap").unwrap_or(12.0);
+                        let gap=num(node,"column_gap").unwrap_or_default();
                         let width=((bounded_layout(ui.available_width(),1e6)-gap*(columns-1) as f32)/columns as f32).max(num(node,"min_column_width").unwrap_or(0.0));
                         let active:Vec<_>=children(node).collect();
                         let mut widths=vec![width;columns];
@@ -1592,9 +1592,9 @@ impl SceneView {
                             }
 
                             if let Some(colour)=color(text(node,"row_rule")){ui.painter().hline(origin.x..=origin.x+widths.iter().sum::<f32>()+gap*(columns-1) as f32,top+height-0.5,egui::Stroke::new(1.,colour));}
-                            top+=height+num(node,"row_gap").unwrap_or(3.);
+                            top+=height+num(node,"row_gap").unwrap_or_default();
                         }
-                        let height=if active.is_empty(){0.}else{top-origin.y-num(node,"row_gap").unwrap_or(3.)};
+                        let height=if active.is_empty(){0.}else{top-origin.y-num(node,"row_gap").unwrap_or_default()};
                         ui.allocate_space(egui::vec2(widths.iter().sum::<f32>()+gap*(columns-1) as f32,height));
                     }
                     "control" => {
@@ -1686,7 +1686,7 @@ impl SceneView {
                         }
                     }
                     "spacer" => {
-                        ui.add_space(num(node,"size").unwrap_or(8.0));
+                        ui.add_space(num(node,"size").unwrap_or_else(|| toolkit::chrome::Chrome::of(ui.ctx()).style.space_md as f32));
                     }
                     "list" => {
                         let horizontal = text(node, "flow") == "horizontal";
@@ -4916,7 +4916,7 @@ fn finite_available_height(ui: &egui::Ui) -> f32 {
 
 fn grid_columns(node: &Node, available_width: f32) -> usize {
     if text(node, "columns") == "auto" {
-        let gap = num(node, "column_gap").unwrap_or(12.0);
+        let gap = num(node, "column_gap").unwrap_or_default();
         // CSS floors an auto-repeat track to one logical pixel when counting
         // repetitions, so a zero minimum cannot divide by zero.
         let minimum = num(node, "min_column_width").unwrap_or(0.0).max(1.0);
@@ -4933,7 +4933,7 @@ fn horizontal_spacing(ui: &egui::Ui, node: &Node) -> f32 {
     {
         ui.ctx().global_style().spacing.item_spacing.x
     } else {
-        num(node, "column_gap").or(num(node, "gap")).unwrap_or(4.)
+        num(node, "column_gap").or(num(node, "gap")).unwrap_or_else(|| toolkit::chrome::Chrome::of(ui.ctx()).style.space_sm as f32)
     }
 }
 
@@ -5088,7 +5088,7 @@ fn intrinsic_text_width(
             maxima.fill(maximum);
         }
         maxima.iter().sum::<f32>()
-            + num(node, "column_gap").unwrap_or(12.) * columns.saturating_sub(1) as f32
+            + num(node, "column_gap").unwrap_or_default() * columns.saturating_sub(1) as f32
     } else {
         widths.into_iter().fold(0.0_f32, f32::max)
     };
@@ -5206,7 +5206,7 @@ fn paint_outline(ui: &egui::Ui, node: &Node, rect: egui::Rect) {
     if let Some(outline) = scene_paint(ui.ctx(), text(node, "outline")) {
         ui.painter().rect_stroke(
             rect.shrink(0.5),
-            num(node, "radius").unwrap_or(2.0),
+            num(node, "radius").unwrap_or_else(|| toolkit::chrome::Chrome::of(ui.ctx()).style.control_radius as f32),
             egui::Stroke::new(num(node, "outline_width").unwrap_or(1.0), outline),
             egui::StrokeKind::Inside,
         );
