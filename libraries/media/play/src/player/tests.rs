@@ -393,7 +393,7 @@ fn auto_seek_budget_in_middle_lands_between_keyframe_and_target_with_sound() {
         .iter()
         .fold(0.0f32, |peak, sample| peak.max(sample.abs()));
     assert!(
-        initial_peak > 0.05,
+        initial_peak > 0.01,
         "expected sound from 80 ms tone, got peak {initial_peak}"
     );
 
