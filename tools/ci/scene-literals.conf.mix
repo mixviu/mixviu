@@ -571,6 +571,5 @@
 {"id":"[\"share/scenes/network/scene.mix\",\"scene\",[\"n_addr_4\"],\"size\",\"length\",0]","reason":"Network panel at large text sizes: One address line, kept as it was when all addresses were one text.","value":12},
 {"id":"[\"share/scenes/network/scene.mix\",\"scene\",[\"n_addr_more\"],\"min_height\",\"length\",0]","reason":"Network panel at large text sizes: One address line, kept as it was when all addresses were one text.","value":16},
 {"id":"[\"share/scenes/network/scene.mix\",\"scene\",[\"n_addr_more\"],\"size\",\"length\",0]","reason":"Network panel at large text sizes: One address line, kept as it was when all addresses were one text.","value":12},
-{"id":"[\"share/scenes/network/scene.mix\",\"scene\",[\"f_list\"],\"row_height\",\"length\",0]","reason":"Network panel at large text sizes: Smallest row for row_fit, which measures each row; not a drawn size.","value":1},
-{"id":"[\"apps/gallery/scene.mix\",\"scene\",[\"video-stage\"],\"height\",\"length\",0]","reason":"Video page of the gallery: the picture area needs a height of its own inside a page that scrolls; no design size stands for it.","value":360}
+{"id":"[\"share/scenes/network/scene.mix\",\"scene\",[\"f_list\"],\"row_height\",\"length\",0]","reason":"Network panel at large text sizes: Smallest row for row_fit, which measures each row; not a drawn size.","value":1}
 ]}
