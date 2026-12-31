@@ -155,7 +155,7 @@ pub fn sync_tiers(lp: &mut Loop) {
                 lp.inner.world_of_window(w)?,
                 ComponentId(record.uuid()?),
                 layer,
-                owner
+                owner.or_else(|| chain.last().copied())
                     .filter(|owner| *owner != id)
                     .and_then(|owner| comp.registry.uuid_for(owner))
                     .map(ComponentId),

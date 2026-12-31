@@ -58,6 +58,8 @@ fn is_driven_input(command: &str) -> bool {
 
 struct Window {
     id: String,
+    #[cfg(target_os = "linux")]
+    _parent_request: Option<toolkit::window_parent::ParentRequest>,
     ready: bool,
     worker: Runtime,
     view: Option<SceneView>,
@@ -115,13 +117,26 @@ impl Window {
                 citizen: "files-window".into(),
             })
             .map_err(|e| format!("{e:?}"))?;
-        let sequence=worker.event("chooser.open".into(),json!({"id":id,"caller":open.open.caller,"request":open.open.request.body().map_err(|e|e.message)?,"home":home,"profile":profile})).map_err(|e|format!("{e:?}"))?;
+        let mut request = open.open.request.body().map_err(|e| e.message)?;
+        request.as_object_mut().unwrap().remove("parent_window");
+        let sequence = worker
+            .event(
+                "chooser.open".into(),
+                json!({"id":id,"caller":open.open.caller,"request":request,"home":home,"profile":profile}),
+            )
+            .map_err(|e| format!("{e:?}"))?;
         let captures = std::env::var_os("XDG_RUNTIME_DIR")
             .map(PathBuf::from)
             .unwrap_or_default()
             .join("viu-chooser-captures")
             .join(&id);
         Ok(Self {
+            #[cfg(target_os = "linux")]
+            _parent_request: toolkit::window_parent::ParentRequest::new(
+                ctx,
+                vid,
+                &open.open.request.parent_window,
+            ),
             id,
             ready: open.ready,
             worker,
@@ -1207,6 +1222,10 @@ pub fn run(
         Box::new(move |cc| {
             crate::decorations::initialise(cc);
             toolkit::decorations::initialise_window(&cc.egui_ctx, cc.winit_window().cloned());
+            #[cfg(target_os = "linux")]
+            if let Some(window) = cc.winit_window().cloned() {
+                toolkit::window_parent::install_importer(&cc.egui_ctx, window);
+            }
             crate::appearance::install(&cc.egui_ctx);
             cc.egui_ctx.set_embed_viewports(false);
             cc.egui_ctx
