@@ -23,7 +23,8 @@
 - `mix check` exits 1 when a file doesn't parse or can't be read, and when it
   gets no file. It printed the error and exited 0, so a hook or a script took
   a broken file for a good one. It also checks every file it is given; only
-  the first was read.
+  the first was read. A warning about an old block ending no longer ends the
+  program when nobody reads its error output.
 
 - `mix self check` works without a source tree and exits 1 when `~/.mixrc` or
   the prelude is bad. It looked for the prelude in a source tree, so on an

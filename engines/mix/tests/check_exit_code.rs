@@ -40,4 +40,45 @@ fn the_exit_code_says_whether_every_file_parses() {
         assert!(String::from_utf8_lossy(&out.stdout).contains("good.mix"));
         assert!(String::from_utf8_lossy(&out.stderr).contains("bad.mix: Parse error"));
     }
+
+    let (second, unclosed) = (path("second.mix"), path("unclosed.mix"));
+    std::fs::write(&second, "print(2)\n").unwrap();
+    std::fs::write(&unclosed, "print(\"a)\n").unwrap();
+    let out = check(&[&good, &second]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        format!("OK: {good}\nOK: {second}\n")
+    );
+    // This one never gets as far as the parser.
+    assert_eq!(check(&[&unclosed]).status.code(), Some(1));
+}
+
+#[test]
+fn a_warning_that_nobody_reads_does_not_end_the_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = dir.path().join("old.mix");
+    std::fs::write(&old, "loop\n  break\ndone\n").unwrap();
+    let old = old.to_str().unwrap();
+    let warned = check(&[old]);
+    assert!(
+        String::from_utf8_lossy(&warned.stderr).contains("deprecated"),
+        "the file must give a warning, or this test shows nothing"
+    );
+
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let out = Command::new(env!("CARGO_BIN_EXE_mix"))
+        .args(["check", old, old])
+        .stdout(std::process::Stdio::piped())
+        .stderr(writer)
+        .spawn()
+        .expect("run mix check")
+        .wait_with_output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        format!("OK: {old}\nOK: {old}\n")
+    );
 }

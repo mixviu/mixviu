@@ -324,7 +324,7 @@ ignore those test variables, and release builds refuse that feature.
 
 `mix check` is a fast parse-only gate — perfect for a pre-commit hook or
 validating a script before shipping it. It checks every file it is given and
-exits 1 if one of them doesn't parse or can't be read:
+exits 1 if one of them doesn't parse or can't be read, or if it gets no file:
 
 ```mix
 mix check /tmp/ok.mix      -- a well-formed file

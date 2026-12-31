@@ -370,7 +370,10 @@ impl Parser {
             if self.speculative {
                 self.deprecations.push(message);
             } else {
-                eprintln!("{}", message);
+                // Not `eprintln!`: it panics when nobody reads stderr, and a
+                // warning must not end the program.
+                use std::io::Write;
+                let _ = writeln!(std::io::stderr(), "{message}");
             }
             return Ok(());
         }
