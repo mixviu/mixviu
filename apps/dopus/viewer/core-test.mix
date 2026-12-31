@@ -59,6 +59,9 @@ check($core.details($im)=="256 × 256 · 2.3 MiB · JPEG","a larger file")
 $im.format="WebP";$im.file_bytes=512;$im.text_not_rendered=true
 check($core.details($im)=="256 × 256 · 512 B · WebP · text not rendered","a small file, and the note")
 check($core.details(nil)=="","no image")
+check($core.format_duration(0)=="0:00" and $core.format_duration(65000)=="1:05" and $core.format_duration(3661000)=="1:01:01","duration formatting")
+check($core.video_details({width:1920,height:1080,duration_ms:125000},2411724,nil,nil)=="1920 × 1080 · 2.3 MiB · WebM · 2:05","video details")
+check($core.video_details({width:64,height:48,duration_ms:5000},nil,"No sound",nil)=="64 × 48 · WebM · 0:05 · No sound","video details with sound note")
 print("viewer core: pass")
 check(deep_eq($core.paths({paths:["/b.gif","/a.png"],index:1}),["/b.gif","/a.png"]),"explicit order")
 $caught=false
