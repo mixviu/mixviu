@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- What the chat pane keeps when lines come faster than anybody reads them.
 -- lint: ignore MIX-W2401
-include "chat-fixture.mix"
+include "tests/fixtures/chat-fixture.mix"
 
 -- Somebody sends far more than anybody reads. Scrolled up, the pane keeps its place and a limited list.
 fn rows($from,$to)

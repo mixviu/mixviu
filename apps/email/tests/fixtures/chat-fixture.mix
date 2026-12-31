@@ -1,8 +1,8 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- What the chat pane's tests share: a pane, its events and the server's answers.
-$shape_test=require("chat-shape.mix")
-$chat=require("chat.mix")
-$scene=require("chat-scene.mix")
+$shape_test=require("../../chat-shape.mix")
+$chat=require("../../chat.mix")
+$scene=require("../../chat-scene.mix")
 $epoch=1798329600000
 $file={blob:"b3:"..repeat("a",64),name:"plan.pdf",type:"application/pdf",size:48213}
 
