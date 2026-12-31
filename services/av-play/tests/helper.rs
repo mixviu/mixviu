@@ -564,12 +564,16 @@ fn mp4_hevc_is_refused_by_content_with_hint() {
     .unwrap();
     std::fs::write(&path, w.finish_faststart().unwrap().into_inner()).unwrap();
 
-    let output = Process::new(env!("CARGO_BIN_EXE_av-play"))
+    let mut child = Process::new(env!("CARGO_BIN_EXE_av-play"))
         .arg(&path)
         .args(["--sound", "none", "--frames", "none", "--clock", "manual"])
-        .stdin(Stdio::null())
-        .output()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .unwrap();
+    let _keep_stdin_open = child.stdin.take();
+    let output = child.wait_with_output().unwrap();
     assert!(!output.status.success());
     let line = String::from_utf8(output.stdout).unwrap();
     let event: Event = serde_json::from_str(line.trim()).unwrap();
