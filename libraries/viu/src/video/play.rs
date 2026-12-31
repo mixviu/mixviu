@@ -65,6 +65,8 @@ pub const ACTIONS: &[&str] = &[
     "mute",
 ];
 
+/// Held while one player takes over from the others, and while one is stopped.
+static TAKE_OVER: Mutex<()> = Mutex::new(());
 static ACTIVE_PLAYERS: LazyLock<Mutex<Vec<Weak<Session>>>> = LazyLock::new(Default::default);
 static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -325,6 +327,8 @@ fn create_shm_file() -> io::Result<File> {
     Err(io::Error::last_os_error())
 }
 
+/// More than a helper that still reads can have waiting.
+const MAX_QUEUED_COMMANDS: usize = 256;
 /// More than a window can leave unread; only a broken helper gets there.
 const MAX_QUEUED_EVENTS: usize = 256;
 
@@ -374,8 +378,11 @@ struct SessionState {
     error: Option<ErrorInfo>,
     error_emitted: bool,
     ready: bool,
+    /// Whether the film should run whenever its window shows. `play` and
+    /// autoplay set it; `pause`, the end and another player clear it.
     want_play: bool,
-    auto_paused_hidden: bool,
+    /// Who cleared it, for the reason of a late pause.
+    halted_by: Option<PauseReason>,
     hidden: bool,
     volume: f32,
     muted: bool,
@@ -384,7 +391,7 @@ struct SessionState {
     events: VecDeque<crate::widgets::Intent>,
     wake: Option<crate::runtime::Wake>,
     repaint_ctx: Option<(egui::Context, egui::ViewportId)>,
-    cmd_tx: Option<mpsc::Sender<Command>>,
+    cmd_tx: Option<mpsc::SyncSender<Command>>,
     #[cfg(any(test, feature = "test-support"))]
     child_pid: Option<u32>,
 }
@@ -420,7 +427,8 @@ impl SessionState {
 
     fn push_event(&mut self, id: &str, action: &str, value: Value) {
         if self.events.len() >= MAX_QUEUED_EVENTS {
-            self.events.pop_front();
+            let oldest = self.events.iter().position(|e| e.action != "error");
+            self.events.remove(oldest.unwrap_or(0));
         }
         self.events.push_back(crate::widgets::Intent {
             id: id.into(),
@@ -464,7 +472,30 @@ impl SessionState {
     fn send_command(&self, command: Command) -> bool {
         self.cmd_tx
             .as_ref()
-            .is_some_and(|tx| tx.send(command).is_ok())
+            .is_some_and(|tx| tx.try_send(command).is_ok())
+    }
+
+    /// The one rule for running: the helper plays when that is wanted and the
+    /// window shows. Its reports are late, so this runs after every change;
+    /// asking twice does no harm.
+    fn settle(&self) {
+        if !self.ready || self.error_emitted {
+            return;
+        }
+        match self.phase {
+            Phase::Playing if !self.want_play || self.hidden => {
+                let reason = if self.want_play {
+                    PauseReason::Hidden
+                } else {
+                    self.halted_by.unwrap_or(PauseReason::User)
+                };
+                self.send_command(Command::Pause { reason });
+            }
+            Phase::Ready | Phase::Paused | Phase::Ended if self.want_play && !self.hidden => {
+                self.send_command(Command::Play);
+            }
+            _ => {}
+        }
     }
 }
 
@@ -532,14 +563,35 @@ impl Session {
     }
 
     fn stop(&self) {
-        if self.stopped.swap(true, Ordering::AcqRel) {
-            return;
+        {
+            // After this, nothing this player still says can reach the others.
+            let _turn = TAKE_OVER.lock().unwrap();
+            if self.stopped.swap(true, Ordering::AcqRel) {
+                return;
+            }
         }
         let mut state = self.state.lock().unwrap();
         if let Some(tx) = state.cmd_tx.take() {
-            let _ = tx.send(Command::Close);
+            let _ = tx.try_send(Command::Close);
             drop(tx);
         }
+    }
+
+    /// Become the one player that runs, just before `Play` is sent. False if
+    /// this one is stopped, hidden, or no longer wanted.
+    fn take_over(&self) -> bool {
+        let _turn = TAKE_OVER.lock().unwrap();
+        if self.stopped.load(Ordering::Acquire) {
+            return false;
+        }
+        {
+            let s = self.state.lock().unwrap();
+            if !s.ready || !s.want_play || s.hidden || s.error_emitted {
+                return false;
+            }
+        }
+        pause_other_sessions(self.session_id);
+        true
     }
 
     fn stop_and_join(&self) {
@@ -680,7 +732,7 @@ impl Session {
         let stdout = child.stdout.take().expect("piped stdout");
         let stderr = child.stderr.take().expect("piped stderr");
 
-        let (cmd_tx, cmd_rx) = mpsc::channel::<Command>();
+        let (cmd_tx, cmd_rx) = mpsc::sync_channel::<Command>(MAX_QUEUED_COMMANDS);
         {
             let mut s = self.state.lock().unwrap();
             s.reader = Some(reader.clone());
@@ -855,7 +907,6 @@ impl Session {
                                 break;
                             }
                             ready = true;
-                            let mut start_play = false;
                             let mut initial_gain: Option<f32> = None;
                             {
                                 let mut s = self.state.lock().unwrap();
@@ -886,16 +937,12 @@ impl Session {
                                 if (gain - 1.0).abs() > f32::EPSILON {
                                     initial_gain = Some(gain);
                                 }
-                                if s.want_play && !s.hidden {
-                                    start_play = true;
-                                }
                             }
                             if let Some(level) = initial_gain {
-                                let _ = cmd_tx.send(Command::Gain { level });
+                                let _ = cmd_tx.try_send(Command::Gain { level });
                             }
-                            if start_play {
-                                pause_other_sessions(self.session_id);
-                                let _ = cmd_tx.send(Command::Play);
+                            if self.take_over() {
+                                let _ = cmd_tx.try_send(Command::Play);
                             }
                         }
                         Event::Frame {
@@ -908,17 +955,27 @@ impl Session {
                                 s.width.zip(s.height)
                             };
                             let Some((w, h)) = dims else {
-                                let _ = cmd_tx.send(Command::Release { slot });
+                                let _ = cmd_tx.try_send(Command::Release { slot });
                                 continue;
                             };
                             let Ok(total) = Layout::picture_bytes(w, h) else {
-                                let _ = cmd_tx.send(Command::Release { slot });
+                                let _ = cmd_tx.try_send(Command::Release { slot });
                                 continue;
                             };
                             scratch.resize(total, 0);
                             let copy_result = reader.copy(slot, &mut scratch);
                             // Release the shared memory slot straight after the copy.
-                            let _ = cmd_tx.send(Command::Release { slot });
+                            if cmd_tx.try_send(Command::Release { slot }).is_err() {
+                                let mut s = self.state.lock().unwrap();
+                                let pos = s.current_position_ms();
+                                s.record_error_once(
+                                    &self.control_id,
+                                    pos,
+                                    "Video helper no longer takes commands".into(),
+                                    "Play again to retry".into(),
+                                );
+                                break;
+                            }
                             if let Err(error) = copy_result {
                                 let mut s = self.state.lock().unwrap();
                                 let pos = s.current_position_ms();
@@ -970,10 +1027,10 @@ impl Session {
                             reason,
                             dropped_frames,
                         } => {
-                            if phase == WirePhase::Playing {
-                                pause_other_sessions(self.session_id);
-                            }
                             let mut s = self.state.lock().unwrap();
+                            if s.error_emitted {
+                                break;
+                            }
                             s.last_position_ms = position_ms;
                             s.dropped_frames = dropped_frames;
                             let next = match phase {
@@ -988,28 +1045,10 @@ impl Session {
                             s.phase = next;
                             if next == Phase::Paused {
                                 s.last_pause_reason = reason;
-                                if matches!(reason, Some(PauseReason::User | PauseReason::Other)) {
-                                    s.auto_paused_hidden = false;
-                                }
-                                if s.auto_paused_hidden && !s.hidden {
-                                    // Shown again before this pause was answered.
-                                    s.auto_paused_hidden = false;
-                                    s.send_command(Command::Play);
-                                }
                             } else {
                                 s.last_pause_reason = None;
-                                if next == Phase::Playing {
-                                    // It can start after the window was hidden: at the
-                                    // end of a seek, or when play and hide cross.
-                                    s.auto_paused_hidden = s.hidden;
-                                    s.want_play = false;
-                                    if s.hidden {
-                                        s.send_command(Command::Pause {
-                                            reason: PauseReason::Hidden,
-                                        });
-                                    }
-                                }
                             }
+                            s.settle();
                             if changed {
                                 match next {
                                     Phase::Playing => {
@@ -1087,10 +1126,13 @@ impl Session {
                             message,
                         } => {
                             let mut s = self.state.lock().unwrap();
+                            if s.error_emitted {
+                                break;
+                            }
                             s.last_position_ms = position_ms;
                             let changed = s.phase != Phase::Ended;
                             s.phase = Phase::Ended;
-                            s.auto_paused_hidden = false;
+                            s.want_play = false;
                             if changed {
                                 let mut payload = json!({"position_ms": position_ms});
                                 if let Some(msg) = message {
@@ -1246,8 +1288,8 @@ fn pause_other_sessions(winner_id: u64) {
     };
     for session in others {
         let mut state = session.state.lock().unwrap();
-        state.auto_paused_hidden = false;
         state.want_play = false;
+        state.halted_by = Some(PauseReason::Other);
         if matches!(state.phase, Phase::Playing | Phase::Seeking) {
             state.send_command(Command::Pause {
                 reason: PauseReason::Other,
@@ -1375,26 +1417,9 @@ impl Videos {
         };
         drop(inner);
 
-        let mut state = session.state.lock().unwrap();
-        state.hidden = hidden;
-        if hidden {
-            if state.phase == Phase::Playing {
-                state.auto_paused_hidden = true;
-                state.send_command(Command::Pause {
-                    reason: PauseReason::Hidden,
-                });
-            }
-        } else if state.auto_paused_hidden && state.phase == Phase::Paused {
-            state.auto_paused_hidden = false;
-            drop(state);
-            pause_other_sessions(session.session_id);
-            let state = session.state.lock().unwrap();
-            state.send_command(Command::Play);
-        } else if state.want_play && state.ready && state.phase == Phase::Ready {
-            drop(state);
-            pause_other_sessions(session.session_id);
-            let state = session.state.lock().unwrap();
-            state.send_command(Command::Play);
+        session.state.lock().unwrap().hidden = hidden;
+        if hidden || session.take_over() {
+            session.state.lock().unwrap().settle();
         }
     }
 
@@ -1662,6 +1687,8 @@ impl Videos {
                     scale_hint(&session.source),
                 );
                 events.extend(s.events.drain(..));
+                drop(s);
+                session.stop();
             } else if let Ok(colour) = super::gpu::coefficients(&frame) {
                 let session_weak = Arc::downgrade(session);
                 let control_id = id.to_owned();
@@ -1684,6 +1711,8 @@ impl Videos {
                                 "Missing video surface format".into(),
                                 "Ensure the window uses GPU rendering".into(),
                             );
+                            drop(s);
+                            session.stop();
                         }
                     }),
                 );
@@ -1984,29 +2013,20 @@ impl Videos {
                 (active.session.clone().unwrap(), None)
             }
         };
-        if retry_info.is_some() {
-            return Ok(json!({"ok": true}));
-        }
-        if !session.state.lock().unwrap().hidden {
-            pause_other_sessions(session.session_id);
-        }
-        let mut s = session.state.lock().unwrap();
-        s.auto_paused_hidden = false;
-        if !s.ready {
+        let hidden = {
+            let mut s = session.state.lock().unwrap();
             s.want_play = true;
-            return Ok(json!({"ok": true}));
-        }
-        if s.hidden {
-            // A hidden window does not play; it starts when it shows.
-            if s.phase == Phase::Ready {
-                s.want_play = true;
-            } else {
-                s.auto_paused_hidden = true;
-            }
-            return Ok(json!({"ok": true, "starts_when_shown": true}));
-        }
-        if !s.send_command(Command::Play) {
+            s.hidden
+        };
+        if retry_info.is_none()
+            && session.take_over()
+            && !session.state.lock().unwrap().send_command(Command::Play)
+        {
             return Err("video helper is no longer running; call play again to retry".into());
+        }
+        if hidden {
+            // A hidden window does not play; it starts when it shows.
+            return Ok(json!({"ok": true, "starts_when_shown": true}));
         }
         Ok(json!({"ok": true}))
     }
@@ -2014,8 +2034,8 @@ impl Videos {
     fn cmd_pause(&self, id: &str) -> Result<Value, String> {
         let session = self.session_for(id)?;
         let mut s = session.state.lock().unwrap();
-        s.auto_paused_hidden = false;
         s.want_play = false;
+        s.halted_by = Some(PauseReason::User);
         if s.ready {
             let _ = s.send_command(Command::Pause {
                 reason: PauseReason::User,

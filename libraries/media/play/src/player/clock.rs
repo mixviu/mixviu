@@ -137,7 +137,8 @@ impl Clock {
                 self.place(now, heard, true);
             } else {
                 self.place(now, predicted, true);
-                self.slew = heard as i64 - predicted as i64;
+                // At most 100 ms apart, so only the halfway point could overflow.
+                self.slew = (heard as i64).wrapping_sub(predicted as i64);
             }
             self.lead = Lead::Sound;
         } else if self.lead != Lead::Lost

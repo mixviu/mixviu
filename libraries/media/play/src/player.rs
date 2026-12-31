@@ -310,7 +310,11 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
             return Ok(());
         }
         if frames > 0 {
-            self.forward = frames as u32;
+            // Before the first picture there is nothing to step from, and after
+            // the end nothing to step to: there, play still starts from 0.
+            if self.held.is_some() && self.phase != Phase::Ended {
+                self.forward = frames as u32;
+            }
             return Ok(());
         }
         if let Some(pts) = self.held.as_ref().map(|p| p.pts).filter(|&pts| pts > 0) {
@@ -443,7 +447,8 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
         {
             if picture.pts > roll.target {
                 if roll.previous.is_empty() {
-                    // The film starts later than the target.
+                    // The film starts later than the target. No earlier picture
+                    // exists, so this holds for every kind of seek.
                     let pts = picture.pts;
                     return self.finish_seek(now, roll, picture, pts, false);
                 }

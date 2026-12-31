@@ -769,8 +769,118 @@ fn hiding_and_showing_settle_whatever_the_helper_is_doing() {
     assert_eq!(reply["starts_when_shown"], true);
     pump_for(&ctx, &mut view, Duration::from_millis(200));
     assert_eq!(videos.state_of("film")["phase"], "paused");
+    // A seek that lands on "paused, by the user" does not take that back.
+    videos.call("seek", "film", &json!({"ms": 500})).unwrap();
+    pump_until(&ctx, &mut view, secs, |ev| said(ev, "seeked"));
+    pump_for(&ctx, &mut view, Duration::from_millis(100));
     set_hidden(false);
     pump_until(&ctx, &mut view, secs, |ev| said(ev, "playing"));
+
+    // Nor does a film that had ended.
+    let short = write_script(
+        dir.path(),
+        "short.json",
+        json!({"mode": "normal", "width": 64, "height": 48, "duration_ms": 900, "end_on_play": true}),
+    );
+    let mut val = base_value(short.to_str().unwrap(), 2);
+    val["autoplay"] = json!(true);
+    view.apply_model(json!({"values": {"film": val}})).unwrap();
+    pump_until(&ctx, &mut view, secs, |ev| said(ev, "ended"));
+    set_hidden(true);
+    pump_for(&ctx, &mut view, Duration::from_millis(20));
+    let reply = videos.call("play", "film", &Value::Null).unwrap();
+    assert_eq!(reply["starts_when_shown"], true);
+    set_hidden(false);
+    pump_until(&ctx, &mut view, secs, |ev| said(ev, "playing"));
+    videos.shutdown();
+}
+
+#[test]
+fn a_player_that_cannot_run_yet_leaves_the_others_alone() {
+    let _guard = lock_playback();
+    let dir = tempfile::tempdir().unwrap();
+    let film = write_script(
+        dir.path(),
+        "film.json",
+        json!({"mode": "normal", "width": 64, "height": 48, "duration_ms": 60000}),
+    );
+    let stuck = write_script(dir.path(), "stuck.json", json!({"mode": "hang_ready"}));
+    let secs = Duration::from_secs(3);
+    let said =
+        |ev: &[viu::view::Event], action: &str| ev.iter().any(|e| e.body["action"] == action);
+    let open = |clip: &std::path::Path, autoplay: bool| {
+        let (videos, _) = make_videos();
+        let mut val = base_value(clip.to_str().unwrap(), 1);
+        val["autoplay"] = json!(autoplay);
+        let mut view =
+            SceneView::with_model(scene_source(), json!({"values": {"film": val}})).unwrap();
+        view.set_videos(videos.clone());
+        (egui::Context::default(), videos, view)
+    };
+    let (ctx_a, videos_a, mut view_a) = open(&film, true);
+    pump_until(&ctx_a, &mut view_a, secs, |ev| said(ev, "playing"));
+
+    // Still opening.
+    let (ctx_b, videos_b, mut view_b) = open(&stuck, false);
+    pump_for(&ctx_b, &mut view_b, Duration::from_millis(50));
+    videos_b.call("play", "film", &Value::Null).unwrap();
+    pump_for(&ctx_a, &mut view_a, Duration::from_millis(150));
+    assert_eq!(videos_a.state_of("film")["phase"], "playing");
+    videos_b.shutdown();
+
+    // Open, but hidden; it takes over once it shows.
+    let (ctx_c, videos_c, mut view_c) = open(&film, false);
+    pump_until(&ctx_c, &mut view_c, secs, |ev| said(ev, "ready"));
+    let viewport = ctx_c.viewport_id();
+    let set_hidden = |hidden: bool| {
+        ctx_c.data_mut(|d| toolkit::decorations::set_window_hidden(d, viewport, hidden));
+    };
+    set_hidden(true);
+    pump_for(&ctx_c, &mut view_c, Duration::from_millis(20));
+    videos_c.call("play", "film", &Value::Null).unwrap();
+    pump_for(&ctx_a, &mut view_a, Duration::from_millis(150));
+    assert_eq!(videos_a.state_of("film")["phase"], "playing");
+    set_hidden(false);
+    pump_until(&ctx_c, &mut view_c, secs, |ev| said(ev, "playing"));
+    let paused = pump_until(&ctx_a, &mut view_a, secs, |ev| said(ev, "paused"));
+    assert!(paused.iter().any(|e| e.body["value"]["reason"] == "other"));
+    videos_a.shutdown();
+    videos_c.shutdown();
+}
+
+#[test]
+fn a_picture_the_window_cannot_show_ends_the_helper() {
+    let _guard = lock_playback();
+    let dir = tempfile::tempdir().unwrap();
+    let clip = write_script(
+        dir.path(),
+        "big.json",
+        json!({"mode": "normal", "width": 64, "height": 48, "duration_ms": 60000,
+            "frames": [{"pts_ns": 0, "y": 81, "u": 90, "v": 240}]}),
+    );
+    let (videos, _) = make_videos();
+    let ctx = egui::Context::default();
+    let mut val = base_value(clip.to_str().unwrap(), 1);
+    val["autoplay"] = json!(true);
+    let mut view = SceneView::with_model(scene_source(), json!({"values": {"film": val}})).unwrap();
+    view.set_videos(videos.clone());
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut events = Vec::new();
+    while !events
+        .iter()
+        .any(|e: &viu::view::Event| e.body["action"] == "error")
+    {
+        assert!(Instant::now() < deadline, "no error: {events:?}");
+        let input = egui::RawInput {
+            max_texture_side: Some(32),
+            ..Default::default()
+        };
+        events.extend(pump_scene(&ctx, &mut view, input));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(videos.call("seek", "film", &json!({"ms": 10})).is_err());
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(videos.state_of("film")["phase"], "error");
     videos.shutdown();
 }
 
