@@ -388,7 +388,7 @@ impl Runtime {
                         #[cfg(test)]
                         if let Some(observe) = &services.registry_observer { observe(eval.extension_names()); }
                         let outcome = rt.block_on(bounded(&worker_stop, deadline, async {
-                            eval.execute_script_source(&program.source).await.map_err(|e| in_file(e, &program.path))
+                            eval.execute_script_source(&program.source).await.map_err(|e| in_file(e, &program.source, &program.path))
                         }));
                         current = Some((generation, eval, local, stdout, stderr));
                         (generation, 0, outcome.map(|_| ()))
@@ -693,16 +693,38 @@ impl Drop for Runtime {
 }
 
 /// The parser reads text and does not know its file, so its errors name none.
-fn in_file(mut error: MixError, path: &std::path::Path) -> MixError {
+/// The host puts its own statements in front of the file's first line; a column
+/// on that line then counts them too, and here they are taken off again.
+pub(crate) fn in_file(mut error: MixError, source: &str, path: &std::path::Path) -> MixError {
     if let MixError::LexerError { span, .. }
     | MixError::ParseError { span, .. }
     | MixError::IncompleteInput { span, .. }
     | MixError::AssignmentChainParseError { span, .. } = &mut error
+        && span.file.is_none()
     {
-        span.file
-            .get_or_insert_with(|| path.to_string_lossy().into_owned());
+        if span.line == 1 {
+            let host = host_columns(source, path);
+            if span.column > host {
+                span.column -= host;
+            }
+        }
+        span.file = Some(path.to_string_lossy().into_owned());
     }
     error
+}
+
+/// How many characters of the first line of `source` are the host's: its
+/// `$app_… = json_parse(…); ` statements in front of the file's first line. None
+/// for a source without them, or when the file's first line is another by now.
+fn host_columns(source: &str, path: &std::path::Path) -> usize {
+    let first = |text: &str| text.lines().next().unwrap_or_default().to_owned();
+    let Ok(file) = std::fs::read_to_string(path) else {
+        return 0;
+    };
+    first(source)
+        .strip_suffix(&first(&file))
+        .filter(|host| host.starts_with("$app_") && host.ends_with("); "))
+        .map_or(0, |host| host.chars().count())
 }
 
 async fn bounded<T>(
@@ -1152,14 +1174,18 @@ mod tests {
                 "-- first line\n$args = $app_args\n$startup = $app_startup\n",
                 None,
             ),
-            ("$x = [1 2]\n", Some(1)),
-            ("-- first line\n\n$x = [1 2]\n", Some(3)),
-            ("-- first line\n$x = \"never closed\n", Some(2)),
+            ("$x = [1 2]\n", Some("1:9:")),
+            ("#!/opt/mix/bin/mix\n$x = [1 2]\n", Some("2:9:")),
+            ("-- first line\n\n$x = [1 2]\n", Some("3:9:")),
+            ("-- first line\n$x = \"never closed\n", Some("2:")),
         ] {
             let dir = tempfile::tempdir().unwrap();
             std::fs::write(dir.path().join("app.mix"), behaviour).unwrap();
             std::fs::write(dir.path().join("scene.mix"), "scene").unwrap();
-            let bundle = crate::bundle::Bundle::load(dir.path(), &["a\"b".into()]).unwrap();
+            // As an app starts, with the state that its startup program gave.
+            let mut bundle = crate::launch::load(dir.path(), &["a\"b".into()]).unwrap();
+            assert!(bundle.program.source.contains("$app_launch = "));
+            bundle.startup_context(&json!({"note": "\u{e9}\n${x} \"]"}));
             let file = bundle.program.path.display().to_string();
             let (tx, wakes) = mpsc::channel();
             let mut runtime = Runtime::with_deadline(
@@ -1178,10 +1204,10 @@ mod tests {
             let error = runtime.try_completion().expect("a completion").error;
             match fault {
                 None => assert_eq!(error, None, "{behaviour}"),
-                Some(line) => {
+                Some(place) => {
                     let error = error.expect("a mistake is an error");
                     assert!(
-                        error.contains(&format!(" error at {file}:{line}:")),
+                        error.contains(&format!(" error at {file}:{place}")),
                         "{behaviour}: {error}"
                     );
                 }
