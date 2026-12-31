@@ -32,20 +32,21 @@ struct Header {
     start: u64,
     body: u64,
     end: u64,
+    unknown: bool,
 }
-fn header(r: &mut (impl Read + Seek), end: u64) -> Result<Header> {
+fn declared_header(r: &mut (impl Read + Seek), end: u64) -> Result<Header> {
     let start = r.stream_position()?;
     let mut bytes = Vec::with_capacity(12);
     for id in [true, false] {
         let mut b = [0];
-        r.read_exact(&mut b)?;
+        read_exact(r, &mut b)?;
         let n = b[0].leading_zeros() as usize + 1;
         if n > if id { 4 } else { 8 } {
             return Err(Error::SizeOverflow);
         }
         bytes.push(b[0]);
         for _ in 1..n {
-            r.read_exact(&mut b)?;
+            read_exact(r, &mut b)?;
             bytes.push(b[0]);
         }
     }
@@ -61,14 +62,28 @@ fn header(r: &mut (impl Read + Seek), end: u64) -> Result<Header> {
     } else {
         body.checked_add(size).ok_or(Error::SizeOverflow)?
     };
-    if next > end {
-        return Err(Error::Truncated);
-    }
     Ok(Header {
         id,
         start,
         body,
         end: next,
+        unknown,
+    })
+}
+fn header(r: &mut (impl Read + Seek), end: u64) -> Result<Header> {
+    let h = declared_header(r, end)?;
+    if h.end > end {
+        return Err(Error::Truncated);
+    }
+    Ok(h)
+}
+fn read_exact(r: &mut impl Read, bytes: &mut [u8]) -> Result<()> {
+    r.read_exact(bytes).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::UnexpectedEof {
+            Error::Truncated
+        } else {
+            Error::Io(e)
+        }
     })
 }
 fn payload(r: &mut (impl Read + Seek), h: &Header) -> Result<Vec<u8>> {
@@ -77,7 +92,7 @@ fn payload(r: &mut (impl Read + Seek), h: &Header) -> Result<Vec<u8>> {
     }
     r.seek(SeekFrom::Start(h.body))?;
     let mut b = vec![0; (h.end - h.body) as usize];
-    r.read_exact(&mut b)?;
+    read_exact(r, &mut b)?;
     Ok(b)
 }
 
@@ -89,7 +104,10 @@ fn payload(r: &mut (impl Read + Seek), h: &Header) -> Result<Vec<u8>> {
 pub struct Reader<R> {
     source: R,
     segment: u64,
+    segment_end: u64,
+    unknown_segment_end: bool,
     end: u64,
+    partial: bool,
     first: u64,
     next: u64,
     cluster_end: u64,
@@ -101,7 +119,15 @@ pub struct Reader<R> {
     track_numbers: Vec<u64>,
 }
 impl<R: Read + Seek> Reader<R> {
-    pub fn open(mut source: R) -> Result<Self> {
+    pub fn open(source: R) -> Result<Self> {
+        Self::open_inner(source, false)
+    }
+    /// Open with complete metadata even if the file ends inside its Segment
+    /// or a Cluster. Yield complete packets up to the cut, then Truncated.
+    pub fn open_partial(source: R) -> Result<Self> {
+        Self::open_inner(source, true)
+    }
+    fn open_inner(mut source: R, partial: bool) -> Result<Self> {
         let end = source.seek(SeekFrom::End(0))?;
         source.seek(SeekFrom::Start(0))?;
         let h = header(&mut source, end)?;
@@ -110,19 +136,28 @@ impl<R: Read + Seek> Reader<R> {
         }
         let mut metadata = Vec::new();
         append_metadata(&mut metadata, h.id, &payload(&mut source, &h)?)?;
-        let mut s = header(&mut source, end)?;
+        let mut s = declared_header(&mut source, end)?;
         while s.id == 0xec {
+            if s.end > end {
+                return Err(Error::Truncated);
+            }
             source.seek(SeekFrom::Start(s.end))?;
-            s = header(&mut source, end)?;
+            s = declared_header(&mut source, end)?;
         }
-        if s.id != 0x18538067 || s.end != end {
+        if s.end > end && !partial {
+            return Err(Error::Truncated);
+        }
+        if s.id != 0x18538067 || s.end < end {
             return Err(Error::Invalid("expected one Segment"));
         }
         metadata.extend([0x18, 0x53, 0x80, 0x67, 0xff]);
         let mut this = Self {
             source,
             segment: s.body,
+            segment_end: s.end,
+            unknown_segment_end: s.unknown,
             end,
+            partial,
             first: end,
             next: s.body,
             cluster_end: 0,
@@ -132,9 +167,11 @@ impl<R: Read + Seek> Reader<R> {
             track_numbers: Vec::new(),
         };
         let mut targets = Vec::new();
+        // The file's one Info and one Tracks, once read.
+        let mut read = Vec::new();
         while this.next < end {
             this.source.seek(SeekFrom::Start(this.next))?;
-            let h = header(&mut this.source, end)?;
+            let h = this.segment_child()?;
             if h.id == CLUSTER {
                 this.first = h.start;
                 break;
@@ -164,22 +201,32 @@ impl<R: Read + Seek> Reader<R> {
                 }
             }
             this.metadata_element(&h)?;
+            if matches!(h.id, 0x1549a966 | 0x1654ae6b) {
+                read.push(h.id);
+            }
             this.next = h.end;
         }
+        // A SeekHead is a hint: an entry that names nothing usable is left out,
+        // and one can't put a second Info or Tracks beside those already read.
         for (id, offset) in targets {
             let pos = this
                 .segment
                 .checked_add(offset)
                 .ok_or(Error::SizeOverflow)?;
-            if pos < this.next {
+            if pos < this.next || read.contains(&id) {
                 continue;
             }
             this.source.seek(SeekFrom::Start(pos))?;
-            let h = header(&mut this.source, end)?;
-            if h.id != id {
-                return Err(Error::Invalid("SeekHead target"));
-            }
+            let h = match header(&mut this.source, end) {
+                Err(Error::Io(error)) => return Err(Error::Io(error)),
+                Err(_) => continue,
+                Ok(h) if h.id != id => continue,
+                Ok(h) => h,
+            };
             this.metadata_element(&h)?;
+            if id != CUES {
+                read.push(id);
+            }
         }
         this.track_numbers = this.metadata()?.tracks.iter().map(|t| t.number).collect();
         this.next = this.first;
@@ -189,6 +236,17 @@ impl<R: Read + Seek> Reader<R> {
     /// seek, not on open. Duration is in container ticks, scale_ns in ns/tick.
     pub fn metadata(&self) -> Result<Demuxer<'_>> {
         Demuxer::parse(&self.metadata, false)
+    }
+    fn segment_child(&mut self) -> Result<Header> {
+        let h = declared_header(&mut self.source, self.end)?;
+        if h.end > self.end
+            && !(self.partial
+                && h.id == CLUSTER
+                && (self.unknown_segment_end || h.end <= self.segment_end))
+        {
+            return Err(Error::Truncated);
+        }
+        Ok(h)
     }
     fn metadata_element(&mut self, h: &Header) -> Result<()> {
         if matches!(h.id, 0x1549a966 | 0x1654ae6b | CUES) {
@@ -206,93 +264,125 @@ impl<R: Read + Seek> Reader<R> {
     pub fn next_packet(&mut self) -> Result<Option<OwnedPacket>> {
         while self.next < self.end {
             self.source.seek(SeekFrom::Start(self.next))?;
-            let h = header(
-                &mut self.source,
-                if self.next < self.cluster_end {
-                    self.cluster_end
-                } else {
-                    self.end
-                },
-            )?;
-            self.next = h.end;
-            if h.id == CLUSTER {
-                // Timestamp may legally follow a block: inspect child headers
-                // without retaining or reading block payloads, then rewind.
+            let h = if self.next < self.cluster_end {
+                header(&mut self.source, self.cluster_end.min(self.end))?
+            } else {
+                self.segment_child()?
+            };
+            if h.start >= self.cluster_end && h.id == CLUSTER {
+                // Keep self.next at the Cluster header until Timestamp validation
+                // succeeds so repeated calls return the same error instead of
+                // skipping past a malformed or cut Cluster.
                 let mut at = h.body;
                 let mut base = None;
-                while at < h.end {
+                let limit = h.end.min(self.end);
+                while at < limit {
                     self.source.seek(SeekFrom::Start(at))?;
-                    let c = header(&mut self.source, h.end)?;
+                    let c = match header(&mut self.source, limit) {
+                        Err(Error::Truncated) if base.is_some() && h.end > self.end => break,
+                        result => result?,
+                    };
                     if c.id == 0xe7 {
+                        if base.is_some() {
+                            return Err(Error::Invalid("duplicate Cluster Timestamp"));
+                        }
                         base = Some(
                             i64::try_from(uint(&payload(&mut self.source, &c)?)?)
                                 .map_err(|_| Error::SizeOverflow)?,
                         );
-                        break;
                     }
                     at = c.end;
                 }
-                self.base = base.ok_or(Error::Invalid("Cluster missing Timestamp"))?;
+                self.base = base.ok_or(if h.end > self.end {
+                    Error::Truncated
+                } else {
+                    Error::Invalid("Cluster missing Timestamp")
+                })?;
                 self.cluster_end = h.end;
                 self.next = h.body;
-            } else if h.start < self.cluster_end && matches!(h.id, 0xa3 | 0xa0) {
-                let b = payload(&mut self.source, &h)?;
-                let (mut block, mut key, mut duration, mut padding) = (b.as_slice(), None, None, 0);
-                if h.id == 0xa0 {
-                    let mut found = None;
-                    key = Some(true);
-                    for f in children(&b) {
-                        let f = f?;
-                        match f.id {
-                            0xa1 => found = Some(f.data),
-                            0xfb => key = Some(false),
-                            0x9b => duration = Some(uint(f.data)?),
-                            0x75a2 => padding = signed(f.data)?,
-                            _ => {}
+            } else {
+                self.next = h.end;
+                if h.start < self.cluster_end && matches!(h.id, 0xa3 | 0xa0) {
+                    let b = payload(&mut self.source, &h)?;
+                    let (mut block, mut key, mut duration, mut padding) =
+                        (b.as_slice(), None, None, 0);
+                    if h.id == 0xa0 {
+                        let mut found = None;
+                        key = Some(true);
+                        for f in children(&b) {
+                            let f = f?;
+                            match f.id {
+                                0xa1 => found = Some(f.data),
+                                0xfb => key = Some(false),
+                                0x9b => duration = Some(uint(f.data)?),
+                                0x75a2 => padding = signed(f.data)?,
+                                _ => {}
+                            }
                         }
+                        block = found.ok_or(Error::Invalid("BlockGroup missing Block"))?;
                     }
-                    block = found.ok_or(Error::Invalid("BlockGroup missing Block"))?;
+                    let mut p = 0;
+                    let (track, unknown) = vint(block, &mut p, false)?;
+                    if unknown || track == 0 {
+                        return Err(Error::Invalid("block track"));
+                    }
+                    let hdr = block.get(p..p + 3).ok_or(Error::Truncated)?;
+                    if hdr[2] & 6 != 0 {
+                        return Err(Error::UnsupportedLacing);
+                    }
+                    if !self.track_numbers.contains(&track) {
+                        return Err(Error::Invalid("missing packet track"));
+                    }
+                    return Ok(Some(OwnedPacket {
+                        track,
+                        timestamp: self
+                            .base
+                            .checked_add(i64::from(i16::from_be_bytes([hdr[0], hdr[1]])))
+                            .ok_or(Error::SizeOverflow)?,
+                        key_frame: key.unwrap_or(hdr[2] & 128 != 0),
+                        data: block[p + 3..].to_vec(),
+                        duration,
+                        discard_padding_ns: padding,
+                    }));
+                } else if h.start >= self.cluster_end && h.id == CUES && !self.cues_loaded {
+                    self.metadata_element(&h)?;
+                    self.metadata()?;
                 }
-                let mut p = 0;
-                let (track, unknown) = vint(block, &mut p, false)?;
-                if unknown || !self.track_numbers.contains(&track) {
-                    return Err(Error::Invalid("block track"));
-                }
-                let hdr = block.get(p..p + 3).ok_or(Error::Truncated)?;
-                if hdr[2] & 6 != 0 {
-                    return Err(Error::UnsupportedLacing);
-                }
-                return Ok(Some(OwnedPacket {
-                    track,
-                    timestamp: self
-                        .base
-                        .checked_add(i64::from(i16::from_be_bytes([hdr[0], hdr[1]])))
-                        .ok_or(Error::SizeOverflow)?,
-                    key_frame: key.unwrap_or(hdr[2] & 128 != 0),
-                    data: block[p + 3..].to_vec(),
-                    duration,
-                    discard_padding_ns: padding,
-                }));
-            } else if h.start >= self.cluster_end && h.id == CUES && !self.cues_loaded {
-                self.metadata_element(&h)?;
             }
+        }
+        if self.segment_end > self.end || self.cluster_end > self.end {
+            return Err(Error::Truncated);
         }
         Ok(None)
     }
     /// Seek to a video cue at/before container ticks. Audio preroll is the
     /// caller's responsibility. No matching cue leaves the cursor unchanged.
     pub fn seek(&mut self, timestamp: u64) -> Result<Option<u64>> {
+        self.seek_cue(timestamp, false)
+    }
+
+    /// Verify the same cue as seek, but start at its cluster header so blocks
+    /// preceding the keyframe are available for audio preroll.
+    pub fn seek_cluster(&mut self, timestamp: u64) -> Result<Option<u64>> {
+        self.seek_cue(timestamp, true)
+    }
+
+    fn seek_cue(&mut self, timestamp: u64, preroll: bool) -> Result<Option<u64>> {
         if !self.cues_loaded {
             let mut at = self.first;
             while at < self.end {
                 self.source.seek(SeekFrom::Start(at))?;
-                let h = header(&mut self.source, self.end)?;
+                let h = match self.segment_child() {
+                    Err(Error::Truncated) if self.partial => break,
+                    result => result?,
+                };
                 self.metadata_element(&h)?;
                 at = h.end;
                 if self.cues_loaded {
                     break;
                 }
             }
+            self.cues_loaded = true;
         }
         let meta = self.metadata()?;
         let Some(video) = meta.tracks.iter().find(|t| t.kind == 1).map(|t| t.number) else {
@@ -319,10 +409,10 @@ impl<R: Read + Seek> Reader<R> {
             let mut at = self.first;
             while at < pos {
                 self.source.seek(SeekFrom::Start(at))?;
-                at = header(&mut self.source, self.end)?.end;
+                at = self.segment_child()?.end;
             }
             self.source.seek(SeekFrom::Start(at))?;
-            let target = header(&mut self.source, self.end)?;
+            let target = self.segment_child()?;
             if at != pos || target.id != CLUSTER {
                 return Err(Error::Invalid("cue cluster"));
             }
@@ -338,7 +428,8 @@ impl<R: Read + Seek> Reader<R> {
                 }
                 if p.track == video && p.key_frame && u64::try_from(p.timestamp).ok() == Some(time)
                 {
-                    (self.next, self.cluster_end, self.base) = before;
+                    (self.next, self.cluster_end, self.base) =
+                        if preroll { (pos, 0, 0) } else { before };
                     return Ok(Some(time));
                 }
                 if self.next >= self.cluster_end {

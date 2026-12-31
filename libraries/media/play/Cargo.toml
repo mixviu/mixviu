@@ -1,0 +1,26 @@
+[package]
+name = "media-play"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+mp4 = ["dep:craft-audio", "dep:craft-media", "dep:craft-video"]
+
+[dependencies]
+craft-audio = { optional = true, git = "https://github.com/storytold/craft-libs", rev = "1076f1a27c8b07c367d4f53dac715e18b1a8203a", default-features = false, features = ["aac-decode"] }
+craft-media = { optional = true, git = "https://github.com/storytold/craft-libs", rev = "1076f1a27c8b07c367d4f53dac715e18b1a8203a", default-features = false, features = ["isobmff"] }
+craft-video = { optional = true, git = "https://github.com/storytold/craft-libs", rev = "1076f1a27c8b07c367d4f53dac715e18b1a8203a", default-features = false, features = ["h264-decode", "threads"] }
+media-av1 = { path = "../av1", default-features = false, features = ["decode-asm"] }
+media-opus = { path = "../opus" }
+media-play-wire = { path = "../play-wire" }
+media-webm = { path = "../webm" }
+
+[dev-dependencies]
+craft-audio = { git = "https://github.com/storytold/craft-libs", rev = "1076f1a27c8b07c367d4f53dac715e18b1a8203a", default-features = false, features = ["aac-encode"] }
+craft-media = { git = "https://github.com/storytold/craft-libs", rev = "1076f1a27c8b07c367d4f53dac715e18b1a8203a", default-features = false, features = ["isobmff"] }
+craft-video = { git = "https://github.com/storytold/craft-libs", rev = "1076f1a27c8b07c367d4f53dac715e18b1a8203a", default-features = false, features = ["h264-encode"] }
+tempfile.workspace = true
+
+[lints]
+workspace = true

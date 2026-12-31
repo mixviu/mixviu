@@ -1,4 +1,4 @@
-use media_webm::{Demuxer, Error, Video, Writer, av1_config};
+use media_webm::{Demuxer, Error, Reader, Video, Writer, av1_config};
 use std::io::Cursor;
 
 fn writer() -> Writer<Cursor<Vec<u8>>> {
@@ -255,4 +255,249 @@ fn srgb_identity_sequence_is_refused() {
         av1_config(&obu),
         Err(Error::Invalid("sRGB identity colour is not Main 4:2:0"))
     ));
+}
+
+#[test]
+fn a_seekhead_entry_is_only_a_hint() {
+    const TRACKS: u32 = 0x1654ae6b;
+    let cluster = el(
+        0x1f43b675,
+        &[u(0xe7, 0), el(0xa3, &[0x81, 0, 0, 0x80, 42])].concat(),
+    );
+    // Every id and number below has a fixed width, so the head's size is known.
+    let head = |pos: u64| {
+        let entry = el(
+            0x4dbb,
+            &[el(0x53ab, &TRACKS.to_be_bytes()), u(0x53ac, pos)].concat(),
+        );
+        el(0x114d9b74, &entry)
+    };
+    let head_len = head(0).len() as u64;
+    let own = el(TRACKS, &track(1, 1));
+    let numbers = |bytes: Vec<u8>| {
+        let mut reader = Reader::open(Cursor::new(bytes)).unwrap();
+        assert_eq!(reader.next_packet().unwrap().unwrap().data, [42]);
+        let tracks = reader.metadata().unwrap().tracks;
+        tracks.iter().map(|t| t.number).collect::<Vec<_>>()
+    };
+
+    // Bytes inside a Void that read as Tracks, and an entry that names them.
+    let forged = el(0xec, &el(TRACKS, &track(2, 1)));
+    let inside = head_len + (own.len() + cluster.len()) as u64 + 9;
+    assert_eq!(forged[9..13], TRACKS.to_be_bytes());
+    let bytes = file(&[head(inside), own.clone(), cluster.clone(), forged].concat());
+    assert_eq!(numbers(bytes), [1]);
+
+    // Entries past the end, and at an element that is something else.
+    for pos in [1 << 40, head_len + own.len() as u64] {
+        let bytes = file(&[head(pos), own.clone(), cluster.clone()].concat());
+        assert_eq!(numbers(bytes), [1]);
+    }
+
+    // Tracks stored after the first Cluster are still found through it.
+    let after = head_len + cluster.len() as u64;
+    assert_eq!(numbers(file(&[head(after), cluster, own].concat())), [1]);
+}
+
+#[test]
+fn nested_cluster_preserves_outer_blocks() {
+    let tracks = el(0x1654ae6b, &track(1, 1));
+    let first = el(0xa3, &[0x81, 0, 0, 0x80, 1]);
+    let inner = el(
+        0x1f43b675,
+        &[u(0xe7, 99), el(0xa3, &[0x81, 0, 0, 0x80, 2])].concat(),
+    );
+    let second = el(0xa3, &[0x81, 0, 10, 0, 3]);
+    let outer = el(0x1f43b675, &[u(0xe7, 0), first, inner, second].concat());
+    let bytes = file(&[tracks, outer].concat());
+    let mut reader = Reader::open(Cursor::new(bytes)).unwrap();
+    let p1 = reader.next_packet().unwrap().unwrap();
+    let p2 = reader.next_packet().unwrap().unwrap();
+    assert_eq!((p1.timestamp, p1.data), (0, vec![1]));
+    assert_eq!((p2.timestamp, p2.data), (10, vec![3]));
+    assert!(reader.next_packet().unwrap().is_none());
+}
+
+#[test]
+fn damaged_trailing_cues_refused_without_seeking() {
+    let tracks = el(0x1654ae6b, &track(1, 1));
+    let cluster = el(
+        0x1f43b675,
+        &[u(0xe7, 0), el(0xa3, &[0x81, 0, 0, 0x80, 42])].concat(),
+    );
+    // CuePoint without CueTime.
+    let bad_cues = el(
+        0x1c53bb6b,
+        &el(0xbb, &el(0xb7, &[u(0xf7, 1), u(0xf1, 0)].concat())),
+    );
+    let bytes = file(&[tracks, cluster, bad_cues].concat());
+    let mut reader = Reader::open(Cursor::new(bytes)).unwrap();
+    assert_eq!(reader.next_packet().unwrap().unwrap().data, [42]);
+    assert!(matches!(
+        reader.next_packet(),
+        Err(Error::Invalid("cue time"))
+    ));
+}
+
+#[test]
+fn unknown_block_track_keeps_distinct_error_and_order() {
+    let tracks = el(0x1654ae6b, &track(1, 1));
+    let zero_track = el(
+        0x1f43b675,
+        &[u(0xe7, 0), el(0xa3, &[0x80, 0, 0, 0x80, 42])].concat(),
+    );
+    let mut reader =
+        Reader::open(Cursor::new(file(&[tracks.clone(), zero_track].concat()))).unwrap();
+    assert!(matches!(
+        reader.next_packet(),
+        Err(Error::Invalid("block track"))
+    ));
+
+    let missing_track = el(
+        0x1f43b675,
+        &[u(0xe7, 0), el(0xa3, &[0x82, 0, 0, 0x80, 42])].concat(),
+    );
+    let mut reader =
+        Reader::open(Cursor::new(file(&[tracks.clone(), missing_track].concat()))).unwrap();
+    assert!(matches!(
+        reader.next_packet(),
+        Err(Error::Invalid("missing packet track"))
+    ));
+
+    let short_unknown = el(0x1f43b675, &[u(0xe7, 0), el(0xa3, &[0x82, 0])].concat());
+    let mut reader = Reader::open(Cursor::new(file(&[tracks, short_unknown].concat()))).unwrap();
+    assert!(matches!(reader.next_packet(), Err(Error::Truncated)));
+}
+
+#[test]
+fn duplicate_cluster_timestamp_is_refused() {
+    let tracks = el(0x1654ae6b, &track(1, 1));
+    let cluster = el(
+        0x1f43b675,
+        &[u(0xe7, 0), el(0xa3, &[0x81, 0, 0, 0x80, 42]), u(0xe7, 50)].concat(),
+    );
+    let bytes = file(&[tracks, cluster].concat());
+    assert!(matches!(
+        Demuxer::new(&bytes),
+        Err(Error::Invalid("duplicate Cluster Timestamp"))
+    ));
+    let mut reader = Reader::open(Cursor::new(bytes)).unwrap();
+    for _ in 0..2 {
+        assert!(matches!(
+            reader.next_packet(),
+            Err(Error::Invalid("duplicate Cluster Timestamp"))
+        ));
+    }
+}
+
+#[test]
+fn missing_cluster_timestamp_error_is_sticky() {
+    let tracks = el(0x1654ae6b, &track(1, 1));
+    let bad = el(0x1f43b675, &el(0xa3, &[0x81, 0, 0, 0x80, 1]));
+    let good = el(
+        0x1f43b675,
+        &[u(0xe7, 100), el(0xa3, &[0x81, 0, 0, 0x80, 2])].concat(),
+    );
+    let bytes = file(&[tracks, bad, good].concat());
+    let mut reader = Reader::open(Cursor::new(bytes)).unwrap();
+    for _ in 0..2 {
+        assert!(matches!(
+            reader.next_packet(),
+            Err(Error::Invalid("Cluster missing Timestamp"))
+        ));
+    }
+}
+
+#[test]
+#[ignore = "two-hour WebM cluster-header seek measurement"]
+fn measure_two_hour_cluster_header_seek() {
+    use std::io::{BufReader, Seek, SeekFrom, Write};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("two-hour.webm");
+    {
+        let file = std::fs::File::create(&path).unwrap();
+        let mut w = Writer::new(
+            file,
+            Video {
+                width: 64,
+                height: 48,
+                codec_private: vec![0x81, 0, 12, 0],
+            },
+            None,
+        )
+        .unwrap();
+        // 2 hours = 7,200 s; Writer starts a new Cluster every 5 s (1,440 clusters)
+        // or on each keyframe. Write 1,440 keyframes 5 s apart plus 4 inter frames
+        // per cluster (7,200 packets total).
+        for cluster in 0..1440u64 {
+            let base = cluster * 5_000;
+            w.packet(1, base, 1_000, true, &[0x12, 0, 0x0a, 0]).unwrap();
+            for j in 1..5u64 {
+                w.packet(1, base + j * 1_000, 1_000, false, &[0x12, 0])
+                    .unwrap();
+            }
+        }
+        w.finish().unwrap();
+    }
+    let compact_len = std::fs::metadata(&path).unwrap().len();
+    let mut reader = Reader::open(BufReader::new(std::fs::File::open(&path).unwrap())).unwrap();
+    let mut compact_us = Vec::new();
+    for _ in 0..10 {
+        let start = std::time::Instant::now();
+        assert_eq!(reader.seek(7_195_000).unwrap(), Some(7_195_000));
+        compact_us.push(start.elapsed().as_micros());
+    }
+    compact_us.sort_unstable();
+
+    // Also build a sparse ~500 MiB two-hour file (1,440 clusters with 350 KiB
+    // sparse Void gaps between them) so seeks cross real file offsets.
+    let sparse_path = dir.path().join("two-hour-sparse.webm");
+    {
+        let mut f = std::fs::File::create(&sparse_path).unwrap();
+        let ebml = el(0x1a45dfa3, &el(0x4282, b"webm"));
+        f.write_all(&ebml).unwrap();
+        // Unknown-size Segment
+        f.write_all(&[0x18, 0x53, 0x80, 0x67, 1, 255, 255, 255, 255, 255, 255, 255])
+            .unwrap();
+        let seg_start = f.stream_position().unwrap();
+        let tracks = el(0x1654ae6b, &track(1, 1));
+        f.write_all(&tracks).unwrap();
+        let mut cues_body = Vec::new();
+        let gap: u64 = 350 * 1024;
+        for cluster in 0..1440u64 {
+            let t = cluster * 5_000;
+            let pos = f.stream_position().unwrap() - seg_start;
+            let body = [u(0xe7, t), el(0xa3, &[0x81, 0, 0, 0x80, 42])].concat();
+            f.write_all(&el(0x1f43b675, &body)).unwrap();
+            cues_body.extend(el(
+                0xbb,
+                &[u(0xb3, t), el(0xb7, &[u(0xf7, 1), u(0xf1, pos)].concat())].concat(),
+            ));
+            // Sparse Void element
+            f.write_all(&[0xec]).unwrap();
+            f.write_all(&((1u64 << 56) | gap).to_be_bytes()).unwrap();
+            f.seek(SeekFrom::Current(gap as i64)).unwrap();
+        }
+        f.write_all(&el(0x1c53bb6b, &cues_body)).unwrap();
+        f.flush().unwrap();
+    }
+    let sparse_len = std::fs::metadata(&sparse_path).unwrap().len();
+    let mut sparse_reader =
+        Reader::open(BufReader::new(std::fs::File::open(&sparse_path).unwrap())).unwrap();
+    // Prime cues first (measuring per-seek cluster walk, not one-time cue discovery).
+    assert_eq!(sparse_reader.seek(0).unwrap(), Some(0));
+    let mut sparse_us = Vec::new();
+    for _ in 0..10 {
+        let start = std::time::Instant::now();
+        assert_eq!(sparse_reader.seek(7_195_000).unwrap(), Some(7_195_000));
+        sparse_us.push(start.elapsed().as_micros());
+    }
+    sparse_us.sort_unstable();
+    println!(
+        "TWO_HOUR_SEEK compact_bytes={compact_len} median_us={} max_us={} sparse_bytes={sparse_len} median_us={} max_us={}",
+        compact_us[compact_us.len() / 2],
+        compact_us[compact_us.len() - 1],
+        sparse_us[sparse_us.len() / 2],
+        sparse_us[sparse_us.len() - 1],
+    );
 }

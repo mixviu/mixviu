@@ -18,6 +18,33 @@ $r=$core.refusal("/p/my pic.HEIC",$none)
 check($r.hint.command=="heif-convert '/p/my pic.HEIC' '/p/my pic.png'","heic hint names the real file")
 check(contains($r.message,"patent") and contains($r.message,"not part of MixViu"),"heic message says why and names the outside tool")
 check($core.supported("/p/x.AVIF") and $core.refusal("/p/x.avif",$none)==nil,"open AVIF")
+check($core.supported("/p/clip.webm") and $core.supported("/p/CLIP.WEBM") and $core.is_video("/p/clip.webm") and not $core.is_image("/p/clip.webm"),"open WebM video")
+check($core.refusal("/p/clip.webm",$none)==nil,"no refusal for WebM")
+check(not $core.supported("/p/.webm") and not $core.is_video("/p/.webm"),"leading dot webm is not supported")
+for $ext in ["mp4","MP4","m4v","M4V"]
+  $p="/p/clip."..$ext
+  check($core.supported($p) and $core.is_video($p) and not $core.is_image($p),"open ."..$ext.." video")
+  check($core.refusal($p,$none)==nil,"no refusal for ."..$ext)
+end
+check(not $core.supported("/p/.mp4") and not $core.is_video("/p/.mp4"),"leading dot mp4 is not supported")
+check(not $core.supported("/p/.m4v") and not $core.is_video("/p/.m4v"),"leading dot m4v is not supported")
+check($core.supported("/p/hevc.mp4") and $core.refusal("/p/hevc.mp4",$none)==nil,"hevc.mp4 is judged by content, not name")
+check($core.supported("/p/clip_h265.m4v") and $core.refusal("/p/clip_h265.m4v",$none)==nil,"h265.m4v is judged by content, not name")
+for $ext in ["mkv","mov"]
+  $p="/p/my clip."..$ext
+  check(not $core.supported($p) and $core.is_refused_video($p),"refuse ."..$ext)
+  $vr=$core.refusal($p,$none)
+  check($vr.hint.command=="ffmpeg -i '"..$p.."' -c:v libaom-av1 -c:a libopus '"..$p..".av1.webm' && viewer '"..$p..".av1.webm'","video refusal command for ."..$ext)
+  check(contains($vr.message,"not part of MixViu"),"video refusal names ffmpeg as outside tool for ."..$ext)
+end
+check(contains($core.refusal("/p/a.mkv",$none).hint.reason,"unsupported video container"),"mkv refusal uses hint.rs text")
+for $ext in ["hevc","h265","265"]
+  $hr=$core.refusal("/p/shot."..$ext,$none)
+  check(contains($hr.hint.reason,"HEVC (H.265) is patent-encumbered"),"hevc refusal uses hint.rs text for ."..$ext)
+  check($hr.hint.command=="ffmpeg -i '/p/shot."..$ext.."' -c:v libaom-av1 -c:a libopus '/p/shot."..$ext..".av1.webm' && viewer '/p/shot."..$ext..".av1.webm'","hevc refusal command for ."..$ext)
+end
+check($core.refusal("-clip.mkv",$none).hint.command=="ffmpeg -i './-clip.mkv' -c:v libaom-av1 -c:a libopus './-clip.mkv.av1.webm' && viewer '-clip.mkv.av1.webm'","leading dash quoted safely for ffmpeg")
+check($core.refusal("/p/a.mkv",fn($p)=contains(["/p/a.mkv.av1.webm","/p/a-converted.av1.webm"],$p)).hint.command=="ffmpeg -i '/p/a.mkv' -c:v libaom-av1 -c:a libopus '/p/a-converted-2.av1.webm' && viewer '/p/a-converted-2.av1.webm'","never overwrite existing webm conversion")
 check($core.refusal("/p/it's.tif",$none).hint.command=="magick '/p/it'\\''s.tif' '/p/it'\\''s.png'","quoted fallback hint")
 check($core.refusal("/p/README",$none).hint.command=="file '/p/README'","no extension: identify, don't claim a conversion")
 check($core.refusal("/p/.hidden",$none).hint.command=="file '/p/.hidden'","a leading dot is not an extension")
@@ -40,8 +67,123 @@ check($core.details($im)=="256 × 256 · 2.3 MiB · JPEG","a larger file")
 $im.format="WebP";$im.file_bytes=512;$im.text_not_rendered=true
 check($core.details($im)=="256 × 256 · 512 B · WebP · text not rendered","a small file, and the note")
 check($core.details(nil)=="","no image")
+check($core.format_duration(0)=="0:00" and $core.format_duration(65000)=="1:05" and $core.format_duration(3661000)=="1:01:01","duration formatting")
+check($core.video_details({width:1920,height:1080,duration_ms:125000},2411724,nil,nil)=="1920 × 1080 · 2.3 MiB · WebM · 2:05","video details")
+check($core.video_details({width:1920,height:1080,duration_ms:125000},2411724,nil,nil,"/p/clip.mp4")=="1920 × 1080 · 2.3 MiB · MP4 · 2:05","mp4 video details")
+check($core.video_details({width:1920,height:1080,duration_ms:125000},2411724,nil,nil,"/p/clip.m4v")=="1920 × 1080 · 2.3 MiB · MP4 · 2:05","m4v video details")
+check($core.video_details({width:64,height:48,duration_ms:5000},nil,"No sound",nil)=="64 × 48 · WebM · 0:05 · No sound","video details with sound note")
 print("viewer core: pass")
 check(deep_eq($core.paths({paths:["/b.gif","/a.png"],index:1}),["/b.gif","/a.png"]),"explicit order")
 $caught=false
 try $r=$core.paths({paths:["/a.png"],index:2}) catch $ignored $caught=true end
 check($caught,"reject out of range index")
+-- Key table data checks: no F-keys, no modified arrows, exact video & image bindings.
+for $kind in ["image","video"]
+  $tbl=$core.key_table($kind)
+  for $entry in $tbl
+    check(not re_match($entry.key,"^F[0-9]+$"),"no F-key in "..$kind.." table: "..$entry.key)
+    if starts_with($entry.key,"Arrow") then
+      check(not ($entry.allow_shift ?? false),"arrow key must not allow shift: "..$entry.key)
+    end
+  end
+end
+$plain=fn($k)={key:$k,ctrl:false,alt:false,shift:false,typing:false}
+for $k in ["ArrowLeft","ArrowRight","ArrowUp","ArrowDown"]
+  for $mod in [{ctrl:true,alt:false,shift:false},{ctrl:false,alt:true,shift:false},{ctrl:false,alt:false,shift:true}]
+    $ev=merge({key:$k,typing:false},$mod)
+    check($core.resolve_key("image",$ev,false,nil)==nil,"no modified arrow for image: "..$k)
+    check($core.resolve_key("video",$ev,false,"paused")==nil,"no modified arrow for video: "..$k)
+  end
+end
+for $fk in ["F1","F5","F11","F12"]
+  check($core.resolve_key("image",$plain($fk),false,nil)==nil,"no F-key for image: "..$fk)
+  check($core.resolve_key("video",$plain($fk),false,"paused")==nil,"no F-key for video: "..$fk)
+end
+check($core.resolve_key("video",$plain("Space"),false,"playing").id=="toggle","Space toggles video")
+check($core.resolve_key("video",$plain("K"),false,"paused").id=="toggle","K toggles video")
+check(deep_eq($core.resolve_key("video",$plain("J"),false,"playing"),{id:"seek",params:{by_ms:-10000}}),"J seeks back 10s")
+check(deep_eq($core.resolve_key("video",$plain("L"),false,"playing"),{id:"seek",params:{by_ms:10000}}),"L seeks forward 10s")
+check($core.resolve_key("video",$plain("Comma"),false,"playing")==nil,"Comma ignored while playing")
+check($core.resolve_key("video",$plain("Period"),false,"playing")==nil,"Period ignored while playing")
+check(deep_eq($core.resolve_key("video",$plain("Comma"),false,"paused"),{id:"step",params:{frames:-1}}),"Comma steps back when paused")
+check(deep_eq($core.resolve_key("video",$plain("Period"),false,"paused"),{id:"step",params:{frames:1}}),"Period steps forward when paused")
+check(deep_eq($core.resolve_key("video",$plain("PageUp"),false,"playing"),{id:"seek",params:{chapter:"prev"}}),"PageUp previous chapter")
+check(deep_eq($core.resolve_key("video",$plain("PageDown"),false,"playing"),{id:"seek",params:{chapter:"next"}}),"PageDown next chapter")
+check(deep_eq($core.resolve_key("video",$plain("0"),false,"playing"),{id:"seek",params:{ms:0}}),"0 seeks to start")
+check(deep_eq($core.resolve_key("video",$plain("M"),false,"playing"),{id:"mute",params:{toggle:true}}),"M toggles mute")
+check(deep_eq($core.resolve_key("video",$plain("ArrowUp"),false,"playing"),{id:"volume",params:{by:0.05}}),"Up raises volume 5%")
+check(deep_eq($core.resolve_key("video",$plain("ArrowDown"),false,"playing"),{id:"volume",params:{by:-0.05}}),"Down lowers volume 5%")
+for $common in [["ArrowLeft","prev"],["ArrowRight","next"],["Home","first"],["End","last"],["Enter","fullscreen"]]
+  check($core.resolve_key("image",$plain($common[0]),false,nil).id==$common[1],"image common key "..$common[0])
+  check($core.resolve_key("video",$plain($common[0]),false,"playing").id==$common[1],"video common key "..$common[0])
+end
+check($core.resolve_key("video",$plain("Escape"),true,"playing").id=="fullscreen","Escape leaves fullscreen for video")
+check($core.resolve_key("video",$plain("Escape"),false,"playing")==nil,"Escape ignored outside fullscreen")
+check($core.resolve_key("video",$plain("F"),false,"paused")==nil,"F does not act on video")
+check($core.resolve_key("video",$plain("1"),false,"paused")==nil,"1 does not act on video")
+check($core.resolve_key("image",$plain("Space"),false,nil)==nil,"Space does not act on image")
+check($core.resolve_key("image",$plain("F"),false,nil).id=="fit","F fits image")
+check($core.resolve_key("image",{key:"Plus",ctrl:false,alt:false,shift:true,typing:false},false,nil).id=="zoom","Shift+Plus zooms image")
+-- Actions and title bar by file kind.
+$img_ids=map($core.actions("image"),fn($a)=$a.id)
+$vid_ids=map($core.actions("video"),fn($a)=$a.id)
+check(contains($img_ids,"fit") and contains($img_ids,"actual") and contains($img_ids,"zoom"),"image actions include fit/actual/zoom")
+check(not contains($img_ids,"play") and not contains($img_ids,"seek") and not contains($img_ids,"mute"),"image actions omit video controls")
+check(contains($vid_ids,"play") and contains($vid_ids,"pause") and contains($vid_ids,"toggle") and contains($vid_ids,"seek") and contains($vid_ids,"step") and contains($vid_ids,"volume") and contains($vid_ids,"mute"),"video actions include playback controls")
+check(not contains($vid_ids,"fit") and not contains($vid_ids,"actual") and not contains($vid_ids,"zoom"),"video actions omit image controls")
+$img_bar=map($core.toolbar("image",false),fn($a)=$a.id)
+check(deep_eq($img_bar,["prev","next","fit","actual","fullscreen"]),"image title bar unchanged")
+$vid_paused=$core.toolbar("video",false)
+check(deep_eq(map($vid_paused,fn($a)=$a.id),["prev","next","toggle","fullscreen"]),"video title bar replaces fit and 1:1")
+check($vid_paused[2].icon=="play" and $vid_paused[2].label=="Play","paused video shows play icon")
+$vid_playing=$core.toolbar("video",true)
+check($vid_playing[2].icon=="pause" and $vid_playing[2].label=="Pause","playing video shows pause icon")
+-- files.view autoplay and at_ms validation.
+check($core.paths({path:"/a.webm",autoplay:false,at_ms:1500,fullscreen:true})==nil,"files.view accepts autoplay and at_ms")
+for $bad_req in [{path:"/a.webm",autoplay:"yes"},{path:"/a.webm",at_ms:-1},{path:"/a.webm",at_ms:1.5},{path:"/a.webm",bogus:true}]
+  $err=""
+  try $_p=$core.paths($bad_req) catch $m $err=$m end
+  check($err!="","reject invalid files.view option: "..json_encode($bad_req))
+end
+-- seek with none, one, and two of its options, plus mode and chapter resolution.
+for $bad_seek in [{},{mode:"exact"},{ms:100,by_ms:100},{ms:100,chapter:0},{by_ms:100,chapter:"next"},{ms:100,by_ms:100,chapter:0},{ms:-1},{ms:1.5},{by_ms:1.5},{chapter:-1},{chapter:"jump"},{ms:0,mode:"fast"},{ms:0,extra:1}]
+  $err=""
+  try $_s=$core.parse_seek($bad_seek) catch $m $err=$m end
+  check($err!="","reject invalid seek: "..json_encode($bad_seek))
+  check(contains($err,"ms") or contains($err,"mode") or contains($err,"chapter"),"seek refusal names valid options: "..$err)
+end
+check(deep_eq($core.parse_seek({ms:500}),{kind:"ms",ms:500,mode:"auto"}),"seek ms default mode")
+check(deep_eq($core.parse_seek({by_ms:-10000,mode:"exact"}),{kind:"by_ms",by_ms:-10000,mode:"exact"}),"seek by_ms exact")
+check(deep_eq($core.parse_seek({chapter:"next",mode:"keyframe"}),{kind:"chapter",chapter:"next",mode:"keyframe"}),"seek chapter next")
+check(deep_eq($core.parse_seek({chapter:1}),{kind:"chapter",chapter:1,mode:"auto"}),"seek chapter index")
+$media={position_ms:12000,duration_ms:30000,chapters:[{ms:0,title:"Intro"},{ms:10000,title:"Mid"},{ms:20000,title:"End"}]}
+check($core.resolve_seek_ms($core.parse_seek({by_ms:-15000}),$media).ms==0,"by_ms clamps at 0")
+check($core.resolve_seek_ms($core.parse_seek({by_ms:50000}),$media).ms==30000,"by_ms clamps at duration")
+check($core.resolve_seek_ms($core.parse_seek({chapter:"next"}),$media).ms==20000,"next chapter")
+check($core.resolve_seek_ms($core.parse_seek({chapter:"prev"}),$media).ms==10000,"prev chapter")
+check($core.resolve_seek_ms($core.parse_seek({chapter:2}),$media).ms==20000,"chapter by index")
+check($core.resolve_seek_ms($core.parse_seek({by_ms:-5000}),$media,25000).ms==20000,"by_ms counts from a seek under way")
+-- step, volume, mute option validation.
+check($core.parse_step({frames:-1})==-1 and $core.parse_step({frames:1})==1,"valid step")
+for $bad_step in [{},{frames:0},{frames:0.5},{frames:1,extra:true}]
+  $err=""
+  try $_st=$core.parse_step($bad_step) catch $m $err=$m end
+  check(contains($err,"frames"),"step refusal names frames: "..$err)
+end
+check($core.parse_volume({level:0})==0 and $core.parse_volume({level:0.5})==0.5 and $core.parse_volume({level:1})==1,"valid volume")
+for $bad_vol in [{},{level:-0.1},{level:1.1},{level:"loud"},{level:0.5,extra:1}]
+  $err=""
+  try $_v=$core.parse_volume($bad_vol) catch $m $err=$m end
+  check(contains($err,"level"),"volume refusal names level: "..$err)
+end
+check($core.parse_mute({on:true})==true and $core.parse_mute({on:false})==false,"valid mute")
+for $bad_mute in [{},{on:1},{on:"yes"},{on:true,extra:1}]
+  $err=""
+  try $_mu=$core.parse_mute($bad_mute) catch $m $err=$m end
+  check(contains($err,"on"),"mute refusal names on: "..$err)
+end
+-- Image action refused when a video is open, naming video actions.
+$vs=$core.initial();$vs.kind="video"
+$err=""
+try $_v=$core.view($vs,"fit",{}) catch $m $err=$m end
+check(contains($err,"play") and contains($err,"seek"),"refusing image action on video names video actions")

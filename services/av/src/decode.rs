@@ -1,47 +1,23 @@
 use crate::audio_file::{self, Samples};
+use craft_media::isobmff::{CodecConfig, TrackKind};
 use md5::{Digest, Md5};
 use media_audio::pending::Pending;
-use media_opus::{Decoder as _, OpusDecoder};
+pub use media_play::hint::VideoInputError;
+use media_play::{Container, MAX_PICTURES, VideoDecoder, hint, mp4};
 use media_webm::Demuxer;
 use serde_json::json;
 use std::{
     ffi::{OsStr, OsString},
     fs::File,
-    io::{self, BufWriter, Cursor, Read, Write},
+    io::{self, BufReader, BufWriter, Cursor, Read, Write},
     path::{Component, Path, PathBuf},
 };
-mod mp4;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const INPUT_LIMIT: u64 = 256 * 1024 * 1024;
 const DEFAULT_MAX_OUTPUT_BYTES: u64 = 64 * 1024 * 1024 * 1024;
 const FRAME_MARGIN: u64 = 2;
 const MAX_PROBE_RATE: i128 = 1000;
 const MAX_PROBE_CANDIDATES: i128 = 64;
-
-#[derive(Debug)]
-pub enum VideoInputError {
-    NoAvc,
-    NoAv1,
-    #[cfg(feature = "image-png")]
-    Container,
-    #[cfg(feature = "image-png")]
-    Hevc,
-}
-
-impl std::fmt::Display for VideoInputError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::NoAvc => "MP4: no H.264 track",
-            Self::NoAv1 => "no AV1 track",
-            #[cfg(feature = "image-png")]
-            Self::Container => "unsupported video container",
-            #[cfg(feature = "image-png")]
-            Self::Hevc => crate::hint::HEVC,
-        })
-    }
-}
-
-impl std::error::Error for VideoInputError {}
 
 struct OutputBudget {
     limit: u64,
@@ -151,7 +127,8 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
         use std::io::{Seek, SeekFrom};
         file.seek(SeekFrom::Start(bytes.len() as u64))?;
     }
-    let is_mp4 = bytes.get(4..8) == Some(b"ftyp");
+    let container = Container::sniff(&bytes);
+    let is_mp4 = container == Some(Container::Mp4);
     if probe && bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WAVE") {
         return print_probe(probe_wav(Path::new(&input))?);
     }
@@ -193,79 +170,43 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
             max_output_bytes.unwrap_or(DEFAULT_MAX_OUTPUT_BYTES),
         );
     }
-    if !is_mp4 && !bytes.starts_with(b"\x1a\x45\xdf\xa3") {
-        return transcode("av does not recognise a supported input container. Use ffmpeg first.");
+    if container.is_none() {
+        return transcode(hint::UNSUPPORTED_CONTAINER);
     }
-    let source = if is_mp4 {
-        let source = mp4_rewrite(mp4::Source::open(&file), input_path, |path| {
+    if probe && !is_mp4 {
+        let remaining = INPUT_LIMIT + 1 - bytes.len() as u64;
+        file.take(remaining).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > INPUT_LIMIT {
+            return Err("INPUT_LIMIT: WebM input exceeds 256 MiB".into());
+        }
+        return probe_webm(&Demuxer::new(&bytes)?);
+    }
+    let mut source = if is_mp4 {
+        let source = hint::mp4_rewrite(mp4::Source::open(&file), input_path, |path| {
             decoded_command(path, wav.is_none())
         })?;
         if source.has_hevc() {
             return transcode(crate::hint::HEVC);
         }
         if probe {
-            return print_probe(mp4::probe(&source)?);
+            return print_probe(probe_mp4(&source)?);
         }
         Source::Mp4(source)
     } else {
-        let remaining = INPUT_LIMIT + 1 - bytes.len() as u64;
-        file.take(remaining).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > INPUT_LIMIT {
-            return Err("INPUT_LIMIT: WebM input exceeds 256 MiB".into());
-        }
-        let demuxer = Demuxer::new(&bytes)?;
-        if demuxer.tracks.iter().any(|t| t.codec == "V_MPEGH/ISO/HEVC") {
-            return transcode(crate::hint::HEVC);
-        }
-        Source::Webm(demuxer)
+        Source::Webm(media_play::Source::from_reader(BufReader::new(file))?)
     };
-    let audio_webm = matches!(&source, Source::Webm(d)
-        if d.tracks.iter().all(|t| t.kind != 1) && d.tracks.iter().any(|t| t.codec == "A_OPUS"));
+    let audio_webm = if let Source::Webm(source) = &source {
+        let facts = source.track_facts()?;
+        facts.tracks.iter().all(|t| t.kind != 1) && facts.tracks.iter().any(|t| t.codec == "A_OPUS")
+    } else {
+        false
+    };
     let audio_mp4 = matches!(&source, Source::Mp4(d) if d.is_audio_only());
-    if probe && let Source::Webm(d) = &source {
-        let mut tracks = Vec::new();
-        for t in &d.tracks {
-            tracks.push(json!({
-                "number": t.number, "codec":t.codec, "width":t.width, "height":t.height,
-                "fps": if t.kind == 1 { probe_video_rate(t.default_duration_ns, d.scale_ns,
-                    d.packets().iter().filter(|p| p.track == t.number)) } else { None },
-                "sample_rate": t.sample_rate, "channels":t.channels,
-                "packets": d.packets().iter().filter(|p| p.track == t.number).count()
-            }));
-        }
-        let mut frames = 0;
-        if let Some(t) = d.tracks.iter().find(|t| t.codec == "V_AV1") {
-            let mut decoder = media_av1::Decoder::new(1, 500_000)?;
-            for p in d.packets().iter().filter(|p| p.track == t.number) {
-                decoder.submit(p.data, 0, |_| {
-                    frames += 1;
-                    Ok(())
-                })?;
-            }
-            decoder.finish(|_| {
-                frames += 1;
-                Ok(())
-            })?;
-        }
-        let duration = d.duration.map(|v| v * d.scale_ns as f64 / 1e9).or_else(|| {
-            d.packets()
-                .iter()
-                .map(|p| {
-                    (p.timestamp as f64 + p.duration.unwrap_or(0) as f64) * d.scale_ns as f64 / 1e9
-                })
-                .reduce(f64::max)
-        });
-        let receipt = json!({"duration":duration, "tracks":tracks,
-            "chapters":d.chapters.iter().map(|c| json!({"t":c.start_ns as f64 / 1e9,"title":c.title})).collect::<Vec<_>>(),
-            "frames":frames, "packets":d.packets().len(),
-            "keyframes":d.packets().iter().filter(|p| p.key_frame && d.tracks.iter().any(|t| t.number == p.track && t.kind == 1)).count(), "cues":d.cues.len()});
-        return print_probe(receipt);
-    }
     let wants_video = y4m.is_some() || framemd5.is_some();
     if (audio_webm || audio_mp4) && (wants_video || wav.is_none()) {
         if let Source::Mp4(source) = &source {
             let default_wav = input_path.with_extension("wav");
-            mp4_rewrite(source.check_audio_edits(), input_path, |path| {
+            hint::mp4_rewrite(source.check_audio_edits(), input_path, |path| {
                 wav_command(
                     path.as_os_str(),
                     wav.as_deref().unwrap_or(default_wav.as_os_str()),
@@ -283,7 +224,7 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
         );
     }
     let edit_result = |result: Result<()>| -> Result<()> {
-        mp4_rewrite(result, input_path, |path| decoded_command(path, false))
+        hint::mp4_rewrite(result, input_path, |path| decoded_command(path, false))
     };
     let input_path = lexical_path(input_path)?;
     let paths: Vec<_> = [&y4m, &framemd5, &wav]
@@ -299,7 +240,7 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
     let (inferred_rate, frame_duration, max_frames) = if wants_video {
         match source.video_info() {
             Err(error) if error.is::<VideoInputError>() => {
-                return transcode("av decodes AV1 from WebM and H.264 from MP4. Use ffmpeg first.");
+                return transcode(hint::UNSUPPORTED_VIDEO);
             }
             other => other?,
         }
@@ -408,9 +349,18 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
     drop(video);
     drop(hashes);
     if let Some(wav) = &mut wav_output {
-        match &source {
-            Source::Webm(d) => audio(d, &mut wav.file, &mut budget)?,
-            Source::Mp4(source) => edit_result(source.audio(&mut wav.file, &mut budget))?,
+        match &mut source {
+            Source::Webm(source) => {
+                let decoder = source.opus_decoder()?;
+                source.rewind();
+                write_webm_wav(&mut wav.file, &mut budget, decoder, |emit| {
+                    while let Some(packet) = source.next_packet()? {
+                        emit(packet.as_packet())?;
+                    }
+                    Ok(())
+                })?;
+            }
+            Source::Mp4(source) => edit_result(write_mp4_wav(source, &mut wav.file, &mut budget))?,
         }
     }
     let receipt = serde_json::to_string(
@@ -505,66 +455,102 @@ fn decode_audio(source: &audio_file::Source<'_>, wav: Option<&Path>, limit: u64)
 }
 
 enum Source<'a> {
-    Webm(Demuxer<'a>),
+    Webm(media_play::Source),
     Mp4(mp4::Source<'a>),
 }
 
 impl Source<'_> {
-    fn video_info(&self) -> Result<(Option<f64>, Option<u64>, u64)> {
+    fn video_info(&mut self) -> Result<(Option<f64>, Option<u64>, u64)> {
         match self {
             Self::Mp4(source) => source.video_info(),
-            Self::Webm(d) => {
-                let track = d
+            Self::Webm(source) => {
+                let facts = source.track_facts()?;
+                let track = facts
                     .tracks
                     .iter()
                     .find(|t| t.codec == "V_AV1")
                     .ok_or(VideoInputError::NoAv1)?;
-                let interval = video_duration(d, track)?;
-                let rate = probe_video_rate(
-                    track.default_duration_ns,
-                    d.scale_ns,
-                    d.packets().iter().filter(|p| p.track == track.number),
-                );
-                Ok((rate, interval, duration_frame_limit(d, track, interval)?))
+                let (number, default_ns) = (track.number, track.default_duration_ns);
+                let (scale_ns, duration) = (facts.scale_ns, facts.duration);
+                let mut timing = Vec::new();
+                if default_ns == 0 {
+                    // The Y4M header and frame ceiling depend on the complete
+                    // timing series. Retain only the selected track's timing.
+                    while let Some(packet) = source.next_packet()? {
+                        if packet.track != number {
+                            continue;
+                        }
+                        if timing.len() as u64 >= MAX_PICTURES {
+                            return Err(media_webm::Error::Invalid("packet limit").into());
+                        }
+                        timing.push((packet.timestamp, packet.duration));
+                    }
+                    source.rewind();
+                }
+                video_timing(default_ns, scale_ns, duration, timing.iter().copied())
             }
         }
     }
 
     fn video(
-        &self,
+        &mut self,
         budget: &mut OutputBudget,
         mut emit: impl FnMut(media_av1::DecodedFrame, &mut OutputBudget) -> Result<()>,
     ) -> Result<()> {
         match self {
-            Self::Mp4(source) => source.video(budget, emit),
-            Self::Webm(d) => {
-                let track = d
-                    .tracks
-                    .iter()
-                    .find(|t| t.codec == "V_AV1")
-                    .ok_or(VideoInputError::NoAv1)?;
-                let mut decoder = media_av1::Decoder::new(4, 500_000)?;
-                let mut callback_error = None;
-                let decoded = (|| -> Result<()> {
-                    let mut emit = |frame| {
-                        emit(frame, budget).map_err(|error| {
-                            callback_error = Some(error);
-                            media_av1::Error("video output callback stopped".into())
-                        })
-                    };
-                    for packet in d.packets().iter().filter(|p| p.track == track.number) {
-                        let ns = (packet.timestamp as i128 * d.scale_ns as i128)
-                            .try_into()
-                            .map_err(|_| "TIMESTAMP_OVERFLOW")?;
-                        decoder.submit(packet.data, ns, &mut emit)?;
-                    }
-                    decoder.finish(&mut emit)?;
-                    Ok(())
-                })();
-                callback_error.map_or(decoded, Err)
+            Self::Mp4(source) => {
+                source.video(budget, |budget| Some(budget.limit - budget.used), emit)
+            }
+            Self::Webm(source) => {
+                let mut decoder = source.video_decoder(4)?;
+                let mut emit = |frame| emit(frame, budget);
+                while let Some(packet) = source.next_packet()? {
+                    decoder.submit(packet.as_packet(), &mut emit)?;
+                }
+                decoder.finish(emit)
             }
         }
     }
+}
+
+fn probe_webm(d: &Demuxer<'_>) -> Result<u8> {
+    let mut tracks = Vec::new();
+    for t in &d.tracks {
+        tracks.push(json!({
+            "number": t.number, "codec":t.codec, "width":t.width, "height":t.height,
+            "fps": if t.kind == 1 { probe_video_rate(t.default_duration_ns, d.scale_ns,
+                d.packets().iter().filter(|p| p.track == t.number)) } else { None },
+            "sample_rate": t.sample_rate, "channels":t.channels,
+            "packets": d.packets().iter().filter(|p| p.track == t.number).count()
+        }));
+    }
+    let mut frames = 0;
+    if let Some(t) = d.tracks.iter().find(|t| t.codec == "V_AV1") {
+        let mut decoder = media_av1::Decoder::new(1, 500_000)?;
+        for p in d.packets().iter().filter(|p| p.track == t.number) {
+            decoder.submit(p.data, 0, |_| {
+                frames += 1;
+                Ok(())
+            })?;
+        }
+        decoder.finish(|_| {
+            frames += 1;
+            Ok(())
+        })?;
+    }
+    let duration = d.duration.map(|v| v * d.scale_ns as f64 / 1e9).or_else(|| {
+        d.packets()
+            .iter()
+            .map(|p| {
+                (p.timestamp as f64 + p.duration.unwrap_or(0) as f64) * d.scale_ns as f64 / 1e9
+            })
+            .reduce(f64::max)
+    });
+    let receipt = json!({"duration":duration, "tracks":tracks,
+        "chapters":d.chapters.iter().map(|c| json!({"t":c.start_ns as f64 / 1e9,"title":c.title})).collect::<Vec<_>>(),
+        "frames":frames, "packets":d.packets().len(),
+        "keyframes":d.packets().iter().filter(|p| p.key_frame && d.tracks.iter().any(|t| t.number == p.track && t.kind == 1)).count(), "cues":d.cues.len()});
+    print_probe(receipt)
 }
 
 fn print_probe(receipt: serde_json::Value) -> Result<u8> {
@@ -644,10 +630,7 @@ fn wav_only(
 ) -> Result<u8> {
     let default_output = Path::new(input).with_extension("wav");
     let wav = wav.unwrap_or_else(|| default_output.as_os_str());
-    crate::hint::refuse(
-        "audio input accepts only WAV output",
-        wav_command(input, wav, limit, json),
-    )
+    crate::hint::refuse(hint::WAV_ONLY, wav_command(input, wav, limit, json))
 }
 
 fn wav_command(input: &OsStr, wav: &OsStr, limit: Option<u64>, json: bool) -> String {
@@ -667,43 +650,102 @@ fn wav_command(input: &OsStr, wav: &OsStr, limit: Option<u64>, json: bool) -> St
     crate::hint::command(argv)
 }
 
-pub(super) fn mp4_rewrite<T>(
-    result: Result<T>,
-    input: &Path,
-    next: impl FnOnce(&Path) -> String,
-) -> Result<T> {
-    let error = match result {
-        Ok(value) => return Ok(value),
-        Err(error) => error,
-    };
-    let source = crate::hint::ffmpeg_path(input);
-    let entry_limit = error.downcast_ref::<mp4::EntryLimit>();
-    let (rewrite, explanation) = if entry_limit.is_some_and(|limit| limit.kind == "sgpd") {
-        (
-            format!("ffmpeg -n -i {source} -sn -dn -c:v libx264 -pix_fmt yuv420p -c:a aac"),
-            "External ffmpeg re-encodes the audio and video into new MP4 sample tables. Re-encoding can change decoded samples.",
-        )
-    } else if entry_limit.is_some() || error.is::<mp4::UnsupportedEdit>() {
-        (
-            format!("ffmpeg -ignore_editlist 1 -i {source} -c copy -use_editlist 0"),
-            "External ffmpeg rebuilds the MP4 tables without edit lists, dropping any edit timing and AAC priming trim.",
-        )
-    } else if error.is::<mp4::NegativeVideoTimestamp>() {
-        (
-            format!(
-                "ffmpeg -i {source} -vf setpts=PTS-STARTPTS -c:v libx264 -pix_fmt yuv420p -c:a copy"
-            ),
-            "External ffmpeg re-encodes AVC with presentation starting at zero.",
-        )
-    } else {
-        return Err(error);
-    };
-    let mut rewritten = input.as_os_str().to_owned();
-    rewritten.push(".rewritten.mp4");
-    let rewritten = Path::new(&rewritten);
-    let output = crate::hint::ffmpeg_path(rewritten);
-    let command = format!("{rewrite} {output} && {}", next(rewritten));
-    crate::hint::refuse(format!("{error}. {explanation}"), command)
+fn write_mp4_wav(
+    source: &mp4::Source<'_>,
+    output: &mut File,
+    budget: &mut OutputBudget,
+) -> Result<()> {
+    let mut buffered = BufWriter::new(output);
+    {
+        let mut writer: Option<hound::WavWriter<&mut BufWriter<&mut File>>> = None;
+        let mut slot = Some(&mut buffered);
+        source.audio(
+            &mut (budget, &mut writer),
+            |plan, (budget, writer)| {
+                let spec = hound::WavSpec {
+                    channels: plan.channels.try_into()?,
+                    sample_rate: plan.sample_rate,
+                    bits_per_sample: 32,
+                    sample_format: hound::SampleFormat::Float,
+                };
+                charge_wav_header(spec, budget)?;
+                let payload = (plan.audio_frames as u64)
+                    .checked_add(plan.silence_frames as u64)
+                    .and_then(|n| n.checked_mul(plan.channels as u64 * 4))
+                    .filter(|bytes| *bytes <= u64::from(u32::MAX) - 128)
+                    .ok_or("OUTPUT_LIMIT_EXCEEDED: float WAV size")?;
+                budget.charge(payload)?;
+                let mut wav_writer = hound::WavWriter::new(slot.take().expect("WAV output"), spec)?;
+                for _ in 0..plan.silence_frames {
+                    for _ in 0..plan.channels {
+                        wav_writer.write_sample(0.0f32)?;
+                    }
+                }
+                **writer = Some(wav_writer);
+                Ok(())
+            },
+            |pcm, start, n, (_, writer)| {
+                let wav_writer = writer.as_mut().expect("WAV writer initialized");
+                for frame in start..start + n {
+                    for plane in pcm {
+                        wav_writer.write_sample(plane[frame])?;
+                    }
+                }
+                Ok(())
+            },
+        )?;
+        if let Some(wav_writer) = writer.take() {
+            wav_writer.finalize()?;
+        }
+    }
+    buffered.flush()?;
+    Ok(())
+}
+
+fn probe_mp4(source: &mp4::Source<'_>) -> Result<serde_json::Value> {
+    let movie = source.movie();
+    let mut tracks = Vec::new();
+    let mut frames = 0;
+    let mut packets = 0;
+    let mut keyframes = 0;
+    for track in &movie.tracks {
+        if !matches!(track.kind, TrackKind::Video | TrackKind::Audio) {
+            continue;
+        }
+        let is_video = track.kind == TrackKind::Video;
+        let samples = track.samples.len();
+        packets += samples;
+        if is_video {
+            frames += samples;
+            keyframes += track.samples.iter().filter(|sample| sample.is_sync).count();
+        }
+        let entry = track.entries.first();
+        let codec = entry.map(|entry| match entry.codec {
+            CodecConfig::Avc(_) => "V_MPEG4/ISO/AVC".into(),
+            CodecConfig::Aac(_) => "A_AAC".into(),
+            _ => String::from_utf8_lossy(&entry.format.0).into_owned(),
+        });
+        let audio = entry.and_then(|entry| entry.audio.as_ref());
+        let sample_ticks: u64 = track.samples.iter().map(|s| u64::from(s.duration)).sum();
+        let fps = (is_video && sample_ticks != 0 && track.timescale != 0)
+            .then(|| samples as f64 * f64::from(track.timescale) / sample_ticks as f64);
+        tracks.push(json!({
+            "number": track.id, "codec": codec, "width": track.width, "height": track.height,
+            "fps": fps, "sample_rate": audio.map(|a| a.sample_rate),
+            "channels": audio.map(|a| a.channels), "packets": samples
+        }));
+    }
+    let timescale = f64::from(movie.timescale);
+    let chapters: Vec<_> = movie
+        .read_chapters(source.file())?
+        .iter()
+        .map(|chapter| json!({"t": chapter.start as f64 / timescale, "title": chapter.title}))
+        .collect();
+    Ok(json!({
+        "container": "mp4", "duration": movie.duration as f64 / timescale,
+        "tracks": tracks, "chapters": chapters, "frames": frames,
+        "packets": packets, "keyframes": keyframes, "cues": 0
+    }))
 }
 
 fn receipt_line(receipt: &str) -> io::Result<()> {
@@ -711,48 +753,63 @@ fn receipt_line(receipt: &str) -> io::Result<()> {
     writeln!(out, "{receipt}").and_then(|()| out.flush())
 }
 
+type PacketTiming = (i64, Option<u64>);
+
+fn video_timing(
+    default_ns: u64,
+    scale_ns: u64,
+    duration: Option<f64>,
+    packets: impl Iterator<Item = PacketTiming> + Clone,
+) -> Result<(Option<f64>, Option<u64>, u64)> {
+    let interval = video_duration(default_ns, scale_ns, packets.clone())?;
+    let rate = rate_from_timing(default_ns, scale_ns, packets.clone(), || {});
+    let limit = duration_frame_limit(default_ns, scale_ns, duration, interval, packets)?;
+    Ok((rate, interval, limit))
+}
+
 fn duration_frame_limit(
-    d: &Demuxer<'_>,
-    track: &media_webm::Track<'_>,
+    default_ns: u64,
+    scale_ns: u64,
+    duration: Option<f64>,
     interval: Option<u64>,
+    packets: impl Iterator<Item = PacketTiming>,
 ) -> Result<u64> {
-    if let (Some(duration), Some(interval)) = (d.duration, interval) {
-        if track.default_duration_ns == 0 {
+    if let (Some(duration), Some(interval)) = (duration, interval) {
+        if default_ns == 0 {
             // A single packet delta does not establish the frame rate of VFR.
             // Only infer a count ceiling when every declared duration/delta agrees.
             let mut previous = None;
-            for packet in d.packets().iter().filter(|p| p.track == track.number) {
-                if let Some(ticks) = packet.duration {
-                    let ns = ticks.checked_mul(d.scale_ns).ok_or("TIMESTAMP_OVERFLOW")?;
+            for (timestamp, duration) in packets {
+                if let Some(ticks) = duration {
+                    let ns = ticks.checked_mul(scale_ns).ok_or("TIMESTAMP_OVERFLOW")?;
                     if ns != interval {
-                        return Ok(500_000);
+                        return Ok(MAX_PICTURES);
                     }
                 }
                 if let Some(last) = previous {
-                    let ticks = packet
-                        .timestamp
-                        .checked_sub(last)
-                        .ok_or("TIMESTAMP_OVERFLOW")?;
+                    let ticks = timestamp.checked_sub(last).ok_or("TIMESTAMP_OVERFLOW")?;
                     let Ok(ticks) = u64::try_from(ticks) else {
-                        return Ok(500_000);
+                        return Ok(MAX_PICTURES);
                     };
-                    let ns = ticks.checked_mul(d.scale_ns).ok_or("TIMESTAMP_OVERFLOW")?;
+                    let ns = ticks.checked_mul(scale_ns).ok_or("TIMESTAMP_OVERFLOW")?;
                     if ns != interval {
-                        return Ok(500_000);
+                        return Ok(MAX_PICTURES);
                     }
                 }
-                previous = Some(packet.timestamp);
+                previous = Some(timestamp);
             }
         }
-        let frames = (duration * d.scale_ns as f64 / interval as f64).ceil();
+        let frames = (duration * scale_ns as f64 / interval as f64).ceil();
         if !frames.is_finite() {
             return Err("TIMESTAMP_OVERFLOW: container duration".into());
         }
-        return Ok((frames as u64).saturating_add(FRAME_MARGIN).min(500_000));
+        return Ok((frames as u64)
+            .saturating_add(FRAME_MARGIN)
+            .min(MAX_PICTURES));
     }
     // Without Segment Duration or a nominal frame interval there is no
     // independent duration/rate bound. The byte budget and 500k ceiling remain.
-    Ok(500_000)
+    Ok(MAX_PICTURES)
 }
 
 /// Probe timing only; Segment Duration and decoded frame count are independent.
@@ -791,6 +848,20 @@ fn probe_video_rate_with_work<'a>(
     default_ns: u64,
     scale_ns: u64,
     packets: impl Iterator<Item = &'a media_webm::Packet<'a>> + Clone,
+    tested_candidate: impl FnMut(),
+) -> Option<f64> {
+    rate_from_timing(
+        default_ns,
+        scale_ns,
+        packets.map(|p| (p.timestamp, p.duration)),
+        tested_candidate,
+    )
+}
+
+fn rate_from_timing(
+    default_ns: u64,
+    scale_ns: u64,
+    packets: impl Iterator<Item = PacketTiming> + Clone,
     mut tested_candidate: impl FnMut(),
 ) -> Option<f64> {
     if default_ns > 0 {
@@ -800,24 +871,24 @@ fn probe_video_rate_with_work<'a>(
     if count < 3 || scale_ns == 0 {
         return None;
     }
-    let first = packets.clone().next()?.timestamp;
-    let delta = i128::from(packets.clone().nth(1)?.timestamp) - i128::from(first);
+    let first = packets.clone().next()?.0;
+    let delta = i128::from(packets.clone().nth(1)?.0) - i128::from(first);
     if delta <= 0 {
         return None;
     }
     let mut uniform = true;
     let mut previous = first;
-    for (i, packet) in packets.clone().enumerate() {
-        if i > 0 && packet.timestamp <= previous {
+    for (i, (timestamp, _)) in packets.clone().enumerate() {
+        if i > 0 && timestamp <= previous {
             return None;
         }
-        previous = packet.timestamp;
-        uniform &= i128::from(packet.timestamp) - i128::from(first) == i as i128 * delta;
+        previous = timestamp;
+        uniform &= i128::from(timestamp) - i128::from(first) == i as i128 * delta;
     }
     if uniform {
         if packets
             .clone()
-            .any(|p| p.duration.is_some_and(|d| i128::from(d) != delta))
+            .any(|(_, duration)| duration.is_some_and(|d| i128::from(d) != delta))
         {
             return None;
         }
@@ -856,9 +927,8 @@ fn probe_video_rate_with_work<'a>(
             let quantum = tick.checked_mul(numerator)?;
             let (mut low, mut high) = (0, 0);
             let mut fits = true;
-            for (i, packet) in packets.clone().enumerate() {
-                let elapsed =
-                    (i128::from(packet.timestamp) - i128::from(first)).checked_mul(quantum)?;
+            for (i, (timestamp, duration)) in packets.clone().enumerate() {
+                let elapsed = (i128::from(timestamp) - i128::from(first)).checked_mul(quantum)?;
                 let residual = elapsed.checked_sub(i as i128 * period_numerator)?;
                 low = low.min(residual);
                 high = high.max(residual);
@@ -866,7 +936,7 @@ fn probe_video_rate_with_work<'a>(
                     fits = false;
                     break;
                 }
-                if let Some(duration) = packet.duration {
+                if let Some(duration) = duration {
                     let residual = i128::from(duration).checked_mul(quantum)? - period_numerator;
                     if residual.checked_abs()? >= quantum {
                         fits = false;
@@ -886,51 +956,47 @@ fn probe_video_rate_with_work<'a>(
 }
 
 // Decode keeps its independent interval and duration/count ceiling.
-fn video_duration(d: &Demuxer<'_>, t: &media_webm::Track<'_>) -> Result<Option<u64>> {
-    if t.default_duration_ns > 0 {
-        return Ok(Some(t.default_duration_ns));
+fn video_duration(
+    default_ns: u64,
+    scale_ns: u64,
+    packets: impl Iterator<Item = PacketTiming>,
+) -> Result<Option<u64>> {
+    if default_ns > 0 {
+        return Ok(Some(default_ns));
     }
     let mut previous = None;
-    for p in d.packets().iter().filter(|p| p.track == t.number) {
-        if let Some(duration) = p.duration.filter(|n| *n > 0) {
+    for (timestamp, duration) in packets {
+        if let Some(duration) = duration.filter(|n| *n > 0) {
             return Ok(Some(
-                duration
-                    .checked_mul(d.scale_ns)
-                    .ok_or("TIMESTAMP_OVERFLOW")?,
+                duration.checked_mul(scale_ns).ok_or("TIMESTAMP_OVERFLOW")?,
             ));
         }
         if let Some(last) = previous
-            && p.timestamp > last
+            && timestamp > last
         {
-            let delta = p
-                .timestamp
+            let delta = timestamp
                 .checked_sub(last)
                 .ok_or("TIMESTAMP_OVERFLOW: packet delta")?;
             let delta = delta
                 .checked_abs()
                 .ok_or("TIMESTAMP_OVERFLOW: packet delta")? as u64;
             return Ok(Some(
-                delta.checked_mul(d.scale_ns).ok_or("TIMESTAMP_OVERFLOW")?,
+                delta.checked_mul(scale_ns).ok_or("TIMESTAMP_OVERFLOW")?,
             ));
         }
-        previous = Some(p.timestamp);
+        previous = Some(timestamp);
     }
     Ok(None)
 }
 
-fn audio(d: &Demuxer<'_>, output: &mut File, budget: &mut OutputBudget) -> Result<()> {
-    let t = d
-        .tracks
-        .iter()
-        .find(|t| t.codec == "A_OPUS")
-        .ok_or("no Opus track")?;
-    let head = audio_file::OpusInfo::parse(t.codec_private)?;
-    let n = head.channels.count();
-    let mut skip = usize::from(head.pre_skip);
-    let gain = head.gain;
-    let mut decoder = OpusDecoder::new(head.channels)?;
+fn write_webm_wav(
+    output: &mut File,
+    budget: &mut OutputBudget,
+    mut decoder: media_play::OpusDecoder,
+    visit: impl FnOnce(&mut dyn FnMut(media_play::Packet<'_>) -> Result<()>) -> Result<()>,
+) -> Result<()> {
     let spec = hound::WavSpec {
-        channels: n as u16,
+        channels: decoder.channels() as u16,
         sample_rate: 48_000,
         bits_per_sample: 32,
         sample_format: hound::SampleFormat::Float,
@@ -938,32 +1004,19 @@ fn audio(d: &Demuxer<'_>, output: &mut File, budget: &mut OutputBudget) -> Resul
     charge_wav_header(spec, budget)?;
     let mut buffered = BufWriter::new(output);
     let mut writer = hound::WavWriter::new(&mut buffered, spec)?;
-    for p in d.packets().iter().filter(|p| p.track == t.number) {
-        let pcm = decoder.decode(Some(p.data))?.pcm;
-        let absolute_padding = p
-            .discard_padding_ns
-            .checked_abs()
-            .ok_or("TIMESTAMP_OVERFLOW: discard padding")?;
-        let padding = ((absolute_padding as u128 * 48_000 + 500_000_000) / 1_000_000_000) as usize;
-        let len = pcm.len() / n;
-        if padding > len {
-            return Err("Opus discard padding exceeds packet".into());
-        }
-        let start_pad = if p.discard_padding_ns < 0 { padding } else { 0 };
-        let end_pad = if p.discard_padding_ns > 0 { padding } else { 0 };
-        let available = len - start_pad - end_pad;
-        let skipped = skip.min(available);
-        skip -= skipped;
-        let samples = &pcm[(start_pad + skipped) * n..(len - end_pad) * n];
-        budget.charge(
-            (samples.len() as u64)
-                .checked_mul(4)
-                .ok_or("OUTPUT_LIMIT_EXCEEDED")?,
-        )?;
-        for sample in samples {
-            writer.write_sample(*sample * gain)?;
-        }
-    }
+    visit(&mut |packet| {
+        decoder.submit(packet, |samples| {
+            budget.charge(
+                (samples.len() as u64)
+                    .checked_mul(4)
+                    .ok_or("OUTPUT_LIMIT_EXCEEDED")?,
+            )?;
+            for sample in samples {
+                writer.write_sample(*sample)?;
+            }
+            Ok(())
+        })
+    })?;
     writer.finalize()?;
     buffered.flush()?;
     Ok(())
@@ -993,13 +1046,11 @@ pub fn visit_video(
             return Err(VideoInputError::Hevc.into());
         }
         source.video_info()?;
-        // Frame grabs write image files, not decode output, so the decoder
-        // gets the default output budget for its per-frame size check.
-        let mut budget = OutputBudget {
-            limit: DEFAULT_MAX_OUTPUT_BYTES,
-            used: 0,
-        };
-        return source.video(&mut budget, |frame, _| emit(frame));
+        return source.video(
+            &mut (),
+            |_| Some(DEFAULT_MAX_OUTPUT_BYTES),
+            |frame, _| emit(frame),
+        );
     }
     if !prefix.starts_with(b"\x1a\x45\xdf\xa3") {
         return Err(VideoInputError::Container.into());
@@ -1011,23 +1062,35 @@ pub fn visit_video(
         return Err("INPUT_LIMIT: WebM input exceeds 256 MiB".into());
     }
     let demuxer = Demuxer::new(&bytes)?;
-    if demuxer.tracks.iter().any(|t| t.codec == "V_MPEGH/ISO/HEVC") {
-        return Err(VideoInputError::Hevc.into());
-    }
-    let source = Source::Webm(demuxer);
-    let (_, _, limit) = source.video_info()?;
+    let track = demuxer
+        .tracks
+        .iter()
+        .find(|t| t.codec == "V_AV1")
+        .ok_or(VideoInputError::NoAv1)?;
+    let timing = demuxer
+        .packets()
+        .iter()
+        .filter(|p| p.track == track.number)
+        .map(|p| (p.timestamp, p.duration));
+    let (_, _, limit) = video_timing(
+        track.default_duration_ns,
+        demuxer.scale_ns,
+        demuxer.duration,
+        timing,
+    )?;
     let mut count = 0;
-    let mut budget = OutputBudget {
-        limit: DEFAULT_MAX_OUTPUT_BYTES,
-        used: 0,
-    };
-    source.video(&mut budget, |frame, _| {
+    let mut decoder = VideoDecoder::new(track.number, demuxer.scale_ns, 4)?;
+    let mut emit = |frame| {
         count += 1;
         if count > limit {
             return Err("video frame limit exceeded".into());
         }
         emit(frame)
-    })
+    };
+    for packet in demuxer.packets() {
+        decoder.submit(packet.clone(), &mut emit)?;
+    }
+    decoder.finish(emit)
 }
 
 #[cfg(test)]
@@ -1035,6 +1098,21 @@ mod tests {
     use super::*;
     use media_opus::{Channels, Encoder as _, OpusEncoder};
     use std::{io::Cursor, process::Command};
+
+    fn audio(d: &Demuxer<'_>, output: &mut File, budget: &mut OutputBudget) -> Result<()> {
+        let track = d
+            .tracks
+            .iter()
+            .find(|t| t.codec == "A_OPUS")
+            .ok_or("no Opus track")?;
+        let decoder = media_play::OpusDecoder::new(track.number, track.codec_private)?;
+        write_webm_wav(output, budget, decoder, |emit| {
+            for packet in d.packets() {
+                emit(packet.clone())?;
+            }
+            Ok(())
+        })
+    }
 
     fn timing_packets(timestamps: &[i64], duration: Option<u64>) -> Vec<media_webm::Packet<'_>> {
         timestamps

@@ -1,10 +1,9 @@
-use super::Result;
-use craft_media::isobmff::boxes::BoxHeader;
-use std::{fs::File, os::unix::fs::FileExt};
+use crate::Result;
+use craft_media::isobmff::{ByteSource, boxes::BoxHeader};
 
 // Bound total sample expansion across tracks and fragments before craft-media
 // builds its sample vectors and indexes. The input cap alone does not do this.
-const MAX_SAMPLES: u64 = 1_000_000;
+pub const MAX_SAMPLES: u64 = 1_000_000;
 const MAX_TRACKS: u32 = 256;
 const MAX_BOXES: u32 = 250_000;
 const MAX_EDITS: u32 = 16;
@@ -13,8 +12,8 @@ const MAX_GROUP_DESCRIPTIONS: u32 = 256;
 const MAX_TOTAL_GROUP_DESCRIPTIONS: u32 = MAX_TRACKS * MAX_GROUP_DESCRIPTIONS;
 
 #[derive(Debug)]
-pub(in crate::decode) struct EntryLimit {
-    pub(in crate::decode) kind: &'static str,
+pub struct EntryLimit {
+    pub kind: &'static str,
     count: u32,
     cap: u32,
     total: bool,
@@ -40,33 +39,49 @@ impl std::fmt::Display for EntryLimit {
 
 impl std::error::Error for EntryLimit {}
 
-pub(super) fn check(file: &File, len: u64) -> Result<()> {
-    Scan {
-        file,
+pub(super) struct Preflight {
+    /// Declared end offset of a truncated top-level `mdat` when `partial` is set.
+    pub(super) truncated_mdat_end: Option<u64>,
+}
+
+pub(super) fn check<S: ByteSource + ?Sized>(
+    source: &S,
+    len: u64,
+    partial: bool,
+) -> Result<Preflight> {
+    let mut scan = Scan {
+        source,
         len,
+        partial,
+        truncated_mdat_end: None,
         samples_left: sample_limit(len),
         tracks: 0,
         boxes_left: MAX_BOXES,
         group_descriptions: 0,
-    }
-    .boxes(*b"root", 0, len)
+    };
+    scan.boxes(*b"root", 0, len)?;
+    Ok(Preflight {
+        truncated_mdat_end: scan.truncated_mdat_end,
+    })
 }
 
 fn sample_limit(len: u64) -> u64 {
     // A 4-bit stz2 table packs two samples into each byte.
-    (2 * len).min(MAX_SAMPLES)
+    len.saturating_mul(2).min(MAX_SAMPLES)
 }
 
-struct Scan<'a> {
-    file: &'a File,
+struct Scan<'a, S: ?Sized> {
+    source: &'a S,
     len: u64,
+    partial: bool,
+    truncated_mdat_end: Option<u64>,
     samples_left: u64,
     tracks: u32,
     boxes_left: u32,
     group_descriptions: u32,
 }
 
-impl Scan<'_> {
+impl<S: ByteSource + ?Sized> Scan<'_, S> {
     fn boxes(&mut self, parent: [u8; 4], mut pos: u64, end: u64) -> Result<()> {
         while pos < end {
             self.boxes_left = self
@@ -75,13 +90,22 @@ impl Scan<'_> {
                 .ok_or_else(|| format!("MP4: box count exceeds MAX_BOXES ({MAX_BOXES})"))?;
             let mut buf = [0; 32];
             let n = (end - pos).min(buf.len() as u64) as usize;
-            self.file.read_exact_at(&mut buf[..n], pos)?;
+            self.source.read_at(pos, &mut buf[..n])?;
             if parent == *b"root" && n == 4 && buf[..4] == [0; 4] {
                 break; // QuickTime terminator
             }
             let header = BoxHeader::parse(&buf[..n])?;
             let size = header.size.unwrap_or(end - pos);
-            if size < header.header_len || size > end - pos {
+            if size < header.header_len {
+                return Err(format!("MP4: truncated {} box", header.kind).into());
+            }
+            if size > end - pos {
+                if self.partial && parent == *b"root" && header.kind.0 == *b"mdat" {
+                    // Playback tolerates a cut inside top-level media data when
+                    // the movie tables before it are intact.
+                    self.truncated_mdat_end = Some(pos.saturating_add(size));
+                    break;
+                }
                 return Err(format!("MP4: truncated {} box", header.kind).into());
             }
             let body = pos + header.header_len;
@@ -122,7 +146,7 @@ impl Scan<'_> {
             if len == 0 {
                 return Err("MP4: truncated sgpd box".into());
             }
-            self.file.read_exact_at(&mut version, body)?;
+            self.source.read_at(body, &mut version)?;
             // Match craft-media's sgpd layout: it reads default_length
             // from v1 and default_sample_description_index from v2 onwards.
             let version = version[0];
@@ -133,7 +157,7 @@ impl Scan<'_> {
             return Err(format!("MP4: truncated {name} box").into());
         }
         let mut count = [0; 4];
-        self.file.read_exact_at(&mut count, body + offset)?;
+        self.source.read_at(body + offset, &mut count)?;
         let count = u32::from_be_bytes(count);
         if count > cap {
             return Err(EntryLimit {
@@ -166,7 +190,7 @@ impl Scan<'_> {
         if len < header_len as u64 {
             return Err("MP4: truncated sample table".into());
         }
-        self.file.read_exact_at(&mut header[..header_len], body)?;
+        self.source.read_at(body, &mut header[..header_len])?;
         let field = u64::from(u32::from_be_bytes(header[4..8].try_into()?));
         let count = if sized {
             u64::from(u32::from_be_bytes(header[8..12].try_into()?))
@@ -197,7 +221,7 @@ impl Scan<'_> {
                 let mut buf = [0; 4096];
                 for offset in (0..count * 8).step_by(buf.len()) {
                     let n = (count * 8 - offset).min(buf.len() as u64) as usize;
-                    self.file.read_exact_at(&mut buf[..n], body + 8 + offset)?;
+                    self.source.read_at(body + 8 + offset, &mut buf[..n])?;
                     for entry in buf[..n].chunks_exact(8) {
                         total += u64::from(u32::from_be_bytes(entry[..4].try_into()?));
                     }

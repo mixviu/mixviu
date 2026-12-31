@@ -689,13 +689,21 @@ impl Shell {
                 }
                 self.next_viewer += 1;
                 let id = format!("view-{}", self.next_viewer);
+                let host_meta = json!({
+                    "viewport": id,
+                    "topic_prefix": format!("{}.view", self.bus.service()),
+                });
                 match crate::bundle::Bundle::load(
                     &self.app_dir.join("viewer"),
-                    &[request.args.to_string()],
+                    &[request.args.to_string(), host_meta.to_string()],
                 ) {
                     Ok(bundle) => {
-                        let mut window =
-                            crate::app_host::ProviderWindow::new(bundle, ctx, viewport(&id));
+                        let mut window = crate::app_host::ProviderWindow::new_with_bus(
+                            bundle,
+                            ctx,
+                            viewport(&id),
+                            Some((self.bus.backend(), self.bus.backend_maker())),
+                        );
                         window.follow_session(&self.session.snapshot);
                         self.viewers
                             .insert(id.clone(), Arc::new(Mutex::new(window)));
@@ -1208,6 +1216,13 @@ pub fn run(
             crate::decorations::initialise(cc);
             toolkit::decorations::initialise_window(&cc.egui_ctx, cc.winit_window().cloned());
             crate::appearance::install(&cc.egui_ctx);
+            if let Some(state) = cc.wgpu_render_state.as_ref() {
+                state
+                    .renderer
+                    .write()
+                    .callback_resources
+                    .insert(state.target_format);
+            }
             cc.egui_ctx.set_embed_viewports(false);
             cc.egui_ctx
                 .send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);

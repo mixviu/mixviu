@@ -177,7 +177,10 @@ fn invalid_packet_tracks_and_lacing_are_rejected_on_pull() {
         assert!(r.next_packet().unwrap().is_some());
         let error = r.next_packet().unwrap_err();
         match offset {
-            0 => assert!(matches!(error, media_webm::Error::Invalid("block track"))),
+            0 => assert!(matches!(
+                error,
+                media_webm::Error::Invalid("missing packet track")
+            )),
             _ => assert!(matches!(error, media_webm::Error::UnsupportedLacing)),
         }
     }
