@@ -2735,7 +2735,7 @@ pub mod test_stub {
                             }
                         }
                         Command::Pause { reason } => {
-                            thread::sleep(Duration::from_millis(script.slow_ms));
+                            std::thread::sleep(Duration::from_millis(script.slow_ms));
                             playing = false;
                             writer.set_position(Position {
                                 position_ns: position_ms * 1_000_000,
@@ -2764,7 +2764,7 @@ pub mod test_stub {
                             );
                             position_ms = ms;
                             let exact = mode != media_play_wire::SeekMode::Keyframe;
-                            thread::sleep(Duration::from_millis(script.slow_ms));
+                            std::thread::sleep(Duration::from_millis(script.slow_ms));
                             writer.set_position(Position {
                                 position_ns: position_ms * 1_000_000,
                                 monotonic_ns: super::monotonic_now_ns(),
