@@ -63,7 +63,7 @@ quick-xml.workspace = true
 rand.workspace = true
 reqwest = { workspace = true, features = ["stream", "http2", "charset"] }
 rpassword.workspace = true
-rusqlite.workspace = true
+rusqlite = { workspace = true, features = ["functions"] }
 rustls.workspace = true
 rustls-native-certs.workspace = true
 rustls-pki-types.workspace = true

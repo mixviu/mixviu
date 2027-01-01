@@ -1,7 +1,18 @@
 //! Shared, durable submission admission. Reservations are deliberately not
 //! refunded: failures and retries consume quota, so crashes cannot reopen it.
 use crate::{bus::accounts::LOCK_PREFIX, db::Db};
-use anyhow::Result;
+use anyhow::{Context, Result};
+
+pub(crate) const CONTACTS: &str = r#""contacts""#;
+
+#[derive(Debug)]
+pub(crate) struct MissingContacts(pub String);
+
+impl std::fmt::Display for MissingContacts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "recipientNotAllowed. Ask a person to add {} in Contacts.", self.0)
+    }
+}
 
 #[derive(Debug)]
 pub enum Refusal {
@@ -111,9 +122,7 @@ pub(crate) fn check_on(
         [account],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    if !recipients_allowed(allowed.as_deref(), recipients)? {
-        return Err(Refusal::Recipient.into());
-    }
+    check_recipients(tx, account, allowed.as_deref(), recipients)?;
     // Keep future timestamps counted too (clock rollback fails closed).
     if let Some(rate) = rate {
         let used: i64 = tx.query_row(
@@ -128,14 +137,58 @@ pub(crate) fn check_on(
     Ok(())
 }
 
-pub(crate) fn recipients_allowed(allowed: Option<&str>, recipients: &[String]) -> Result<bool> {
+pub(crate) fn check_recipients(
+    conn: &rusqlite::Connection,
+    account: i32,
+    allowed: Option<&str>,
+    recipients: &[String],
+) -> Result<()> {
     let Some(allowed) = allowed else {
-        return Ok(true);
+        return Ok(());
     };
-    let patterns: Vec<String> = serde_json::from_str(allowed)?;
-    Ok(recipients
-        .iter()
-        .all(|address| patterns.iter().any(|pattern| matches(pattern, address))))
+    if allowed == CONTACTS {
+        let missing = missing_contacts(conn, account, recipients)
+            .context("Contact lookup temporarily unavailable")?;
+        if !missing.is_empty() {
+            return Err(anyhow::Error::new(Refusal::Recipient)
+                .context(MissingContacts(missing.join(", "))));
+        }
+    } else {
+        let patterns: Vec<String> = serde_json::from_str(allowed)?;
+        if !recipients.iter().all(|address| patterns.iter().any(|pattern| matches(pattern, address))) {
+            return Err(Refusal::Recipient.into());
+        }
+    }
+    Ok(())
+}
+
+fn missing_contacts(
+    conn: &rusqlite::Connection,
+    account: i32,
+    recipients: &[String],
+) -> Result<Vec<String>> {
+    use crate::db::contact::mailbox_key;
+    let owner: String = conn.query_row("SELECT email FROM accounts WHERE id=?1", [account], |r| r.get(0))?;
+    let own = mailbox_key(&owner);
+    let mut lookup = conn.prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM contact_emails e
+         JOIN contacts c ON c.id=e.card AND c.account_id=e.account_id
+         JOIN addressbooks b ON b.id=c.addressbook_id AND b.account_id=c.account_id
+         WHERE e.account_id=?1 AND e.address=?2)",
+    )?;
+    let mut contains = |key: &str| lookup.query_row(rusqlite::params![account, key], |r| r.get::<_, bool>(0));
+    anyhow::ensure!(!contains("")?, "Unreadable contact card");
+    let mut missing = Vec::new();
+    for address in recipients {
+        if let Some(key) = mailbox_key(address)
+            && (Some(&key) == own.as_ref() || contains(&key)?
+                || crate::props::aliases::own_alias(conn, address, &owner)?)
+        {
+            continue;
+        }
+        missing.push(address.clone());
+    }
+    Ok(missing)
 }
 
 pub async fn admit(db: &Db, account: i32, recipients: &[String]) -> Result<()> {
@@ -178,7 +231,7 @@ pub(crate) async fn is_guarded(db: &Db, account: i32) -> Result<bool> {
     .await?
 }
 
-pub(crate) async fn redirects_allowed(db: &Db, account: i32, targets: Vec<(String, bool)>) -> bool {
+pub(crate) async fn redirects_allowed(db: &Db, account: i32, targets: Vec<(String, bool)>) -> Result<bool> {
     let conn = db.conn.clone();
     let result = tokio::task::spawn_blocking(move || -> Result<()> {
         let mut conn = conn
@@ -200,17 +253,14 @@ pub(crate) async fn redirects_allowed(db: &Db, account: i32, targets: Vec<(Strin
         tx.commit()?;
         Ok(())
     })
-    .await;
+    .await?;
     match result {
-        Ok(Ok(())) => true,
-        error => {
-            tracing::warn!(
-                account,
-                ?error,
-                "Account redirect batch suppressed by submission guard"
-            );
-            false
+        Ok(()) => Ok(true),
+        Err(error) if error.is::<Refusal>() => {
+            tracing::warn!(account, %error, "Account redirect batch suppressed by submission guard");
+            Ok(false)
         }
+        Err(error) => Err(error),
     }
 }
 

@@ -548,12 +548,7 @@ impl Home {
         if !self.policy(&sender.address, address)? {
             return Err(Refusal::Peer("notAllowed".into(), node.into()).into());
         }
-        if !crate::submission_guard::recipients_allowed(
-            sender.allowed.as_deref(),
-            &[address.to_owned()],
-        )? {
-            return Err(Refusal::Recipient.into());
-        }
+        sender.check(&*self.conn()?, &[address.to_owned()])?;
         let mut from = Person::from(sender);
         from.key = full_key(&sender.key, &sender.address);
         let reply = match self.call_peer(
@@ -691,6 +686,9 @@ impl Home {
         if member(&*self.conn()?, "id", account)?.as_ref() != Some(&sender) {
             return Err(Refusal::Recipient.into());
         }
+        if sender.allowed.as_deref() == Some(crate::submission_guard::CONTACTS) {
+            sender.check(&*self.conn()?, std::slice::from_ref(&address))?;
+        }
         if existing.is_none() && !self.policy(&sender.address, &address)? {
             let code = if self.rule().unreadable {
                 "later"
@@ -807,10 +805,7 @@ impl Home {
         } else if sender.as_ref().is_some_and(|s| !s.access.is_open()) {
             Some(("later", "locked"))
         } else if !self.policy(&actor.email, key)?
-            || !crate::submission_guard::recipients_allowed(
-                sender.as_ref().and_then(|s| s.allowed.as_deref()),
-                &[address],
-            )?
+            || !sender.as_ref().ok_or(Refusal::Recipient)?.allows(&*self.conn()?, &address)?
         {
             Some(("later", "notAllowed"))
         } else {

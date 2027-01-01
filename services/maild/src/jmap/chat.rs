@@ -90,6 +90,30 @@ struct Member {
     access: ChatAccess,
 }
 
+impl Member {
+    fn check(&self, db: &Connection, addresses: &[String]) -> Result<()> {
+        use crate::submission_guard::{self, MissingContacts};
+        match submission_guard::check_recipients(db, self.account, self.allowed.as_deref(), addresses) {
+            Err(error) if error.is::<submission_guard::Refusal>() => {
+                let refused = anyhow::Error::new(Refusal::Recipient);
+                if let Some(missing) = error.downcast_ref::<MissingContacts>() {
+                    return Err(refused.context(MissingContacts(missing.0.clone())));
+                }
+                Err(refused)
+            }
+            other => other,
+        }
+    }
+
+    fn allows(&self, db: &Connection, address: &str) -> Result<bool> {
+        match self.check(db, &[address.to_owned()]) {
+            Ok(()) => Ok(true),
+            Err(error) if error.is::<Refusal>() => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ChatAccess {
     Open,
@@ -170,6 +194,7 @@ pub(super) async fn may_send(runtime: &::props::Runtime, address: &str) -> Resul
 }
 
 async fn mailbox_pair_access(
+    db: &Mutex<Connection>,
     runtime: &::props::Runtime,
     sender: &Member,
     address: &str,
@@ -179,39 +204,35 @@ async fn mailbox_pair_access(
         group(runtime, domain(&sender.address)),
         group(runtime, domain(address)),
     );
-    pair_access(sender, address, peer, &own_group?, &peer_group?)
+    let conn = db.lock().map_err(|_| anyhow!("account DB lock poisoned"))?;
+    Ok(sender.allows(&conn, address)?.then_some(pair_access(sender, peer, &own_group?, &peer_group?)).flatten())
 }
 
 fn admitted_for_groups(
+    db: &Connection,
     sender: &Member,
     address: &str,
     peer: Option<&Member>,
     own_group: &str,
     peer_group: &str,
 ) -> Result<bool> {
-    Ok(pair_access(sender, address, peer, own_group, peer_group)?.is_some_and(ChatAccess::is_open))
+    Ok(sender.allows(db, address)? && pair_access(sender, peer, own_group, peer_group).is_some_and(ChatAccess::is_open))
 }
 
 fn pair_access(
     sender: &Member,
-    address: &str,
     peer: Option<&Member>,
     own_group: &str,
     peer_group: &str,
-) -> Result<Option<ChatAccess>> {
-    let allowed = crate::submission_guard::recipients_allowed(
-        sender.allowed.as_deref(),
-        &[address.to_owned()],
-    )?;
-    Ok(peer
+) -> Option<ChatAccess> {
+    peer
         .filter(|peer| {
             sender.access.is_open()
                 && !own_group.is_empty()
                 && own_group == peer_group
-                && allowed
                 && sender.account != peer.account
         })
-        .map(|peer| peer.access))
+        .map(|peer| peer.access)
 }
 
 fn require_recipient(access: Option<ChatAccess>) -> Result<()> {
@@ -310,7 +331,10 @@ fn classify(err: anyhow::Error) -> SetError {
     };
     SetError {
         error_type: kind.into(),
-        description: Some(refusal.to_string()),
+        description: Some(match err.downcast_ref::<crate::submission_guard::MissingContacts>() {
+            Some(missing) => format!("{refusal} Ask a person to add {} in Contacts.", missing.0),
+            None => refusal.to_string(),
+        }),
     }
 }
 
@@ -551,7 +575,7 @@ async fn send(
             )
         }
     };
-    let access = address_access(domains, &sender, from.as_deref(), &to, peer.as_ref()).await?;
+    let access = address_access(db, domains, &sender, from.as_deref(), &to, peer.as_ref()).await?;
     if access != Some(ChatAccess::Off) {
         require_recipient(access)?;
     }
@@ -594,7 +618,7 @@ async fn send(
         let addresses = &outgoing.addresses;
         let to = addresses.theirs.as_deref().unwrap_or(&peer.address);
         let access =
-            address_access(domains, &sender, addresses.mine.as_deref(), to, Some(&peer)).await?;
+            address_access(db, domains, &sender, addresses.mine.as_deref(), to, Some(&peer)).await?;
         stop_pending = access == Some(ChatAccess::Off);
         if !stop_pending {
             require_recipient(access)?;

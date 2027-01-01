@@ -311,6 +311,7 @@ async fn deliver_inner(
     let validation = validate(db, &delivery, &plan, external).await;
     let redirects = match validation {
         Ok(redirects) => redirects,
+        Err(error) if error.is::<RedirectUnavailable>() => return Err(error),
         Err(error) => {
             tracing::warn!(account=delivery.account.id, %error, "Sieve action refused; keeping message");
             plan = Plan {
@@ -619,6 +620,15 @@ fn own_received(data: &[u8], hostname: &str) -> usize {
         })
         .unwrap_or(0)
 }
+#[derive(Debug)]
+struct RedirectUnavailable;
+
+impl std::fmt::Display for RedirectUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Redirect admission temporarily unavailable")
+    }
+}
+
 async fn validate(
     db: &Db,
     delivery: &Delivery<'_>,
@@ -680,7 +690,7 @@ async fn validate(
         .map(|(target, local)| (target.clone(), local.is_some()))
         .collect();
     if !targets.is_empty()
-        && !crate::submission_guard::redirects_allowed(db, delivery.account.id, targets).await
+        && !crate::submission_guard::redirects_allowed(db, delivery.account.id, targets).await.map_err(|error| error.context(RedirectUnavailable))?
     {
         anyhow::bail!("account submission guard refused redirects");
     }

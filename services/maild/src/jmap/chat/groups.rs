@@ -194,15 +194,21 @@ fn check_set(
         members.push(m);
     }
     for (i, a) in members.iter().enumerate() {
+        let others = members.iter().filter(|b| b.key != a.key).map(|b| b.address.clone()).collect::<Vec<_>>();
+        if let Err(error) = a.check(db, &others) {
+            if requester != Some(a.key.as_str()) && error.is::<Refusal>() {
+                return Err(Refusal::Recipient.into());
+            }
+            return Err(error);
+        }
         for (j, b) in members.iter().enumerate() {
             if i != j {
                 let access = pair_access(
                     a,
-                    &b.address,
                     Some(b),
                     policy.get(&a.address)?,
                     policy.get(&b.address)?,
-                )?;
+                );
                 if access == Some(ChatAccess::Off) && requester != Some(a.key.as_str()) {
                     return Err(Refusal::Recipient.into());
                 }
@@ -382,6 +388,9 @@ impl Home {
                 check_set(&policy, &tx, &people, Some(&actor.key))?;
             }
             other => {
+                if sender.allowed.as_deref() == Some(crate::submission_guard::CONTACTS) {
+                    sender.check(&tx, &people.iter().filter(|p| p.key != actor.key).map(|p| p.email.clone()).collect::<Vec<_>>())?;
+                }
                 if policy.get(&sender.address)?.is_empty() {
                     return Err(Refusal::Recipient.into());
                 }

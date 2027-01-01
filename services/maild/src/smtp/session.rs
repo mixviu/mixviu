@@ -427,12 +427,19 @@ where
                         crate::submission_guard::admit(&session.state.db, account, &session.rcpt_to)
                             .await
                 {
+                    let detail;
                     let reply = match error.downcast_ref::<crate::submission_guard::Refusal>() {
                         Some(crate::submission_guard::Refusal::Locked) => {
                             "550 5.7.1 Account is locked"
                         }
                         Some(crate::submission_guard::Refusal::Recipient) => {
-                            "550 5.7.1 recipientNotAllowed"
+                            // Keep a single SMTP reply within 512 octets.
+                            detail = format!("550 5.7.1 {error}");
+                            if detail.len() > 510 || detail.contains(['\r', '\n']) {
+                                "550 5.7.1 recipientNotAllowed. Ask a person to add missing addresses in Contacts."
+                            } else {
+                                &detail
+                            }
                         }
                         Some(crate::submission_guard::Refusal::Rate) => {
                             "451 4.7.0 sendRateExceeded"

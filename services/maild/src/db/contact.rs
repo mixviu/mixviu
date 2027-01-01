@@ -12,6 +12,10 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+mod emails;
+pub(super) use emails::{index_emails, register_mailbox};
+pub(crate) use emails::mailbox_key;
+
 pub(crate) const MAX_CARD_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const CARD_SIZE_ERROR: &str = "ContactCard exceeds maxSizeContactCard";
 

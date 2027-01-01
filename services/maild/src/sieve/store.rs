@@ -358,6 +358,9 @@ pub(crate) async fn reserve_automatic_reply(
         // host's UTC wall clock; backwards jumps retain future reservations.
         let now: i64 = tx.query_row("SELECT unixepoch()", [], |r| r.get(0))?;
         if let Err(error) = crate::submission_guard::reserve_on(&tx, account, std::slice::from_ref(&recipient), now, 1) {
+            if !error.is::<crate::submission_guard::Refusal>() {
+                return Err(error);
+            }
             tracing::warn!(account, %error, "Automatic reply suppressed by submission guard");
             return Ok(None);
         }
