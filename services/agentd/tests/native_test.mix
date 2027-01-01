@@ -132,6 +132,38 @@ for each $driver in [$dcx, $dcl]
 end
 $alias = $dcx.egress($st0, {id: 10, method: "session/set_config_option", params: {configId: "effort", value: "low"}})
 check("codex: effort alias stores the turn effort and replies with ACP configOptions", $alias.state.effort == "low" and type($alias.inject[0].result.configOptions) == "list")
+-- Codex asks about an MCP tool with an elicitation. The message is one that
+-- codex-cli 0.179 sent for a tool without annotations.
+$ask = {method: "mcpServer/elicitation/request", id: 0, params: {threadId: "th", turnId: "tu", serverName: "probe", environmentId: nil, mode: "form",
+  _meta: {codex_approval_kind: "mcp_tool_call", persist: ["session", "always"], tool_name: "note_word", tool_description: "Stores one word for the user",
+    tool_params: {word: "apple"}, tool_params_display: [{name: "word", value: "apple", display_name: "word"}]},
+  message: "Allow the probe MCP server to run tool \"note_word\"?", requestedSchema: {type: "object", properties: {}}}}
+$card = $dcx.ingress($st0, json_encode($ask))
+$q = ($card.msgs[0] ?? {}).params ?? {}
+check("codex: a tool call that needs approval becomes a permission request", len($card.lines) == 0 and len($card.msgs) == 1 and $card.msgs[0].method == "session/request_permission")
+check("codex: the request names the server, the tool and its arguments", contains(to_string(($q.toolCall ?? {}).title), "probe.note_word") and contains(to_string(($q.toolCall ?? {}).title), "apple"))
+fn told($st, $card, $outcome)
+  global $dcx
+  $r = $dcx.egress($st, {jsonrpc: "2.0", id: ($card.msgs[0] ?? {}).id, result: {outcome: $outcome}})
+  return if len($r.lines) == 1 then json_parse($r.lines[0]) else {} end
+end
+fn picked($option) return {outcome: "selected", optionId: $option} end
+$yes = told($card.state, $card, picked("accept"))
+check("codex: Allow accepts this one call", $yes.id == 0 and $yes.result.action == "accept" and $yes.result._meta == nil)
+check("codex: Allow for this session says so to codex", deep_eq(told($card.state, $card, picked("acceptForSession")).result, {action: "accept", content: {}, _meta: {persist: "session"}}))
+check("codex: Deny declines the call", deep_eq(told($card.state, $card, picked("decline")).result, {action: "decline"}))
+check("codex: an unknown option declines the call", deep_eq(told($card.state, $card, picked("always")).result, {action: "decline"}))
+$stopping = $card.state
+$stopping.cancelling = true
+check("codex: a stop cancels the open question", deep_eq(told($stopping, $card, {outcome: "cancelled"}).result, {action: "cancel"}))
+$once = $ask
+$once.params._meta = delete($once.params._meta, "persist")
+check("codex: without persist, only this one call can be allowed", deep_eq(map(((($dcx.ingress($st0, json_encode($once)).msgs[0] ?? {}).params ?? {}).options ?? []), fn($o) = $o.optionId), ["accept", "decline"]))
+-- A server's own question to the person is no tool approval.
+$form = $ask
+$form.params._meta = nil
+$no = $dcx.ingress($st0, json_encode($form))
+check("codex: a tool server's own form is refused, not shown as an approval", len($no.msgs) == 0 and json_parse($no.lines[0]).error.code == -32601)
 $pending = $dcl.egress($dcl.argv({argv: ["claude"]}, nil).state, {id: 11, method: "session/set_config_option", params: {configId: "model", value: "REJECT"}})
 check("claude: config success waits for the native acknowledgement", len($pending.inject) == 0 and len($pending.lines) == 1)
 $refused = $dcl.ingress($pending.state, json_encode({type: "control_response", response: {subtype: "error", request_id: "agentd-1", error: "model refused"}}))
@@ -291,6 +323,15 @@ try
   $sx = exercise("codex", "accept")
   check("codex: streamed text is not repeated by its completed item",
     len(filter(events(), fn($l) = starts_with($l, "updated " .. $sx .. " ") and contains($l, " agent_message_chunk echo:hello"))) == 1)
+  $asked = count_lines("permission " .. $sx .. " ")
+  agent("agent.session.prompt", {session: $sx, content: "TOOLASK"})
+  for $i = 1 to 100
+    if count_lines("permission " .. $sx .. " ") > $asked then break end
+    sleep(0.1)
+  end
+  check("codex: a tool's permission request reaches the Bus", count_lines("permission " .. $sx .. " ") > $asked and answer_permission($sx, "accept"))
+  check("codex: and its answer reaches codex", saw("updated " .. $sx .. " ", "agent_message_chunk tool:accept"))
+  sleep(0.3)
   agent("agent.session.prompt", {session: $sx, content: "THREAD"})
   saw("updated " .. $sx .. " ", "agent_message_chunk thread:")
   $thread = ""

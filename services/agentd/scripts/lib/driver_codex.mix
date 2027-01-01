@@ -105,6 +105,13 @@ fn _mcp_names($p)
   return sort(keys(mcp_config($p.mcpServers)))
 end
 
+-- Codex asks about an MCP tool with an elicitation, which has its own answers.
+fn tool_answer($decision)
+  if $decision == "accept" then return {action: "accept", content: {}} end
+  if $decision == "acceptForSession" then return {action: "accept", content: {}, _meta: {persist: "session"}} end
+  return {action: $decision}
+end
+
 fn egress($st, $f)
   $m = $f.method
   $id = $f.id
@@ -160,13 +167,14 @@ fn egress($st, $f)
   elif $m == nil and $id != nil then
     -- agentd answering one of our approval requests
     $key = to_string($id)
-    $native = $st.approvals[$key]
-    if $native == nil then return {state: $st, lines: [], inject: []} end
+    $asked = $st.approvals[$key]
+    if $asked == nil then return {state: $st, lines: [], inject: []} end
     $st.approvals = delete($st.approvals, $key)
     $outcome = if type($f.result) == "map" then $f.result.outcome else nil end
     $decision = if type($outcome) == "map" and $outcome.outcome == "selected" and contains(["accept", "acceptForSession"], $outcome.optionId) then $outcome.optionId
       elif $st.cancelling then "cancel" else "decline" end
-    return {state: $st, lines: [_line({jsonrpc: "2.0", id: $native, result: {decision: $decision}})], inject: []}
+    $answer = if $asked.tool then tool_answer($decision) else {decision: $decision} end
+    return {state: $st, lines: [_line({jsonrpc: "2.0", id: $asked.id, result: $answer})], inject: []}
   end
   if $id != nil then return {state: $st, lines: [], inject: [_error($id, -32601, "the codex driver does not support " .. to_string($m))]} end
   return {state: $st, lines: [], inject: []}
@@ -209,12 +217,22 @@ fn _settle_start($st)
   return {state: $st, lines: [], msgs: []}
 end
 
-fn _approval($st, $m, $kind, $title)
+fn _approval($st, $m, $kind, $title, $tool = false, $options = $PERMISSION_OPTIONS)
   $key = "codex-" .. to_string($m.id)
-  $st.approvals[$key] = $m.id
+  $st.approvals[$key] = {id: $m.id, tool: $tool}
   $call = {toolCallId: $m.params.itemId ?? $key, title: slice($title, 0, 200), kind: $kind}
   return {state: $st, lines: [], msgs: [{jsonrpc: "2.0", id: $key, method: "session/request_permission",
-    params: {sessionId: $st.thread, toolCall: $call, options: $PERMISSION_OPTIONS}}]}
+    params: {sessionId: $st.thread, toolCall: $call, options: $options}}]}
+end
+
+-- An elicitation is also how a tool server asks the person something of its
+-- own. Only the ones that codex marks as its question about a call are approvals.
+fn _tool_approval($st, $m)
+  $t = $m.params._meta
+  $options = if contains($t.persist ?? [], "session") then $PERMISSION_OPTIONS
+    else filter($PERMISSION_OPTIONS, fn($o) = $o.optionId != "acceptForSession") end
+  $title = "Use " .. to_string($m.params.serverName) .. "." .. to_string($t.tool_name) .. ": " .. json_encode($t.tool_params ?? {})
+  return _approval($st, $m, "other", $title, true, $options)
 end
 
 fn ingress($st, $line)
@@ -267,6 +285,8 @@ fn ingress($st, $line)
       return _approval($st, $m, "execute", "Run: " .. to_string($p.command ?? $p.reason ?? "a command"))
     elif $m.method == "item/fileChange/requestApproval" then
       return _approval($st, $m, "edit", "Edit files" .. (if type($p.reason) == "string" then ": " .. $p.reason else "" end))
+    elif $m.method == "mcpServer/elicitation/request" and type($p._meta) == "map" and $p._meta.codex_approval_kind == "mcp_tool_call" then
+      return _tool_approval($st, $m)
     end
     return {state: $st, lines: [_line({jsonrpc: "2.0", id: $m.id, error: {code: -32601, message: "agentd does not handle " .. $m.method}})], msgs: []}
   end
