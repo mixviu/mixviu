@@ -30,14 +30,21 @@ impl Viewport {
         if self.keys == keys && self.tops == tops {
             return None;
         }
+        let first = self
+            .tops
+            .partition_point(|top| *top <= self.offset)
+            .saturating_sub(1);
+        // The anchor keeps its place on screen if its top is in view.
+        let visible_anchor = anchor
+            .and_then(|anchor| self.keys.iter().position(|key| key == anchor))
+            .filter(|row| *row >= first && self.tops[*row] < self.offset + self.height);
         // On reflow keep the same fraction of the first row above the
         // viewport. An absolute offset can skip it when the row shrinks.
-        if self.keys == keys && !keys.is_empty() {
-            let first = self
-                .tops
-                .partition_point(|top| *top <= self.offset)
-                .saturating_sub(1)
-                .min(keys.len() - 1);
+        if self.keys == keys
+            && !keys.is_empty()
+            && visible_anchor.is_none_or(|row| self.tops[row] < self.offset)
+        {
+            let first = first.min(keys.len() - 1);
             let fraction =
                 (self.offset - self.tops[first]) / (self.tops[first + 1] - self.tops[first]);
             return Some(tops[first] + fraction * (tops[first + 1] - tops[first]));
@@ -45,14 +52,7 @@ impl Viewport {
         if self.offset == 0.0 && anchor.is_none() {
             return Some(0.0);
         }
-        let first = self
-            .tops
-            .partition_point(|top| *top <= self.offset)
-            .saturating_sub(1);
         let positions: HashMap<_, _> = keys.iter().zip(tops).collect();
-        let visible_anchor = anchor
-            .and_then(|anchor| self.keys.iter().position(|key| key == anchor))
-            .filter(|row| *row >= first && self.tops[*row] < self.offset + self.height);
         let restore = |row: usize| {
             let top = positions.get(&self.keys[row])?;
             Some((**top + self.offset - self.tops[row]).max(0.0))
@@ -121,10 +121,32 @@ mod tests {
             end_sent: false,
         };
         let tops = [0., 30., 60., 90., 120.];
-        assert_eq!(
-            view.restore("inbox", None, Some("c"), &view.keys, &tops),
-            Some(52.5)
-        );
+        for anchor in [None, Some("a"), Some("b")] {
+            assert_eq!(
+                view.restore("inbox", None, anchor, &view.keys, &tops),
+                Some(52.5)
+            );
+        }
+    }
+
+    #[test]
+    fn a_visible_anchor_stays_in_view_when_the_rows_grow() {
+        let view = Viewport {
+            key: "inbox".into(),
+            keys: ["a", "b", "c", "d"].map(str::to_owned).to_vec(),
+            tops: vec![0., 30., 60., 90., 120.],
+            offset: 30.,
+            height: 70.,
+            end_sent: false,
+        };
+        let tops = [0., 48., 96., 144., 192.];
+        let at = |anchor| view.restore("inbox", None, anchor, &view.keys, &tops).unwrap();
+        // "d" starts 60 below the top of the viewport and keeps that place.
+        assert_eq!(at(Some("d")), 84.);
+        assert!(144. < at(Some("d")) + view.height);
+        // Without an anchor the first row stays, and "d" is pushed out.
+        assert_eq!(at(None), 48.);
+        assert!(144. >= at(None) + view.height);
     }
 
     #[test]
