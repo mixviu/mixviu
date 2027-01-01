@@ -204,7 +204,8 @@ the action ran out of time. In either case leave the retries to agentmail.
 
 After 15 minutes agentmail looks up the submission by draft ID. If absent,
 it removes the draft only if the Email state still matches the state before
-the lookup. A changed state or unreachable server leaves the decision open.
+the lookup. It checks again after removal because acceptance can precede
+the move to Sent. A changed state or unreachable server leaves the decision open.
 A confirmed failure restores the day's slot and the operator hears once
 if the result came late. A reservation without a draft ID never submitted
 anything. Another action for the same goal checks the earlier attempt first.

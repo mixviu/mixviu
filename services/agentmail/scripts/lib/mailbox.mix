@@ -820,18 +820,23 @@ fn submit_mail($box,$attempt)
   return $again
 end
 
--- Read the Email state before asking about the draft. A move to Sent
--- between the query and destroy must invalidate the destroy.
+fn has_submission($box,$email)
+  $r = method($box,"EmailSubmission/query",{filter:{emailIds:[$email]},limit:1})
+  if type($r.ids) != "list" then raise("MAILD","EmailSubmission/query: invalidResponse") end
+  return len($r.ids) > 0
+end
+
 fn settle_mail($box,$attempt,$now)
   if not $R.overdue_attempt($attempt,$now) then
     if $attempt.fault then return {pending:true,fault:true} end
     return submit_once($box,$attempt,0)
   end
+  -- A move to Sent between the query and destroy invalidates the destroy.
   $state = method($box,"Email/get",{ids:[]}).state
   if type($state) != "string" then raise("MAILD","Email/get: invalidResponse") end
-  $r = method($box,"EmailSubmission/query",{filter:{emailIds:[$attempt.email]},limit:1})
-  if type($r.ids) != "list" then raise("MAILD","EmailSubmission/query: invalidResponse") end
-  if len($r.ids) > 0 then return {key:"mail:" .. $attempt.email} end
+  if has_submission($box,$attempt.email) then return {key:"mail:" .. $attempt.email} end
   discard_draft($box,$attempt.email,$state)
+  -- Acceptance commits before filing. Check again with the draft gone.
+  if has_submission($box,$attempt.email) then return {key:"mail:" .. $attempt.email} end
   return {refused:"notSent",why:"EmailSubmission/query: notSent",removed:true}
 end
