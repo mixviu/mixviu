@@ -126,6 +126,9 @@ async fn routes(state: &AppState, pending: &Pending, owner: &str) -> Result<Rout
 fn refusal(error: anyhow::Error) -> Result<String> {
     let reason = match error.downcast_ref::<Refusal>() {
         Some(Refusal::Locked) => return Err(error),
+        Some(Refusal::Recipient) if error.is::<submission_guard::MissingContacts>() => {
+            return Ok(error.to_string());
+        }
         Some(Refusal::Recipient) => "An envelope recipient is no longer allowed",
         Some(Refusal::Rate) => "Send rate exceeded at release",
         None => match error.downcast_ref::<Rejected>() {

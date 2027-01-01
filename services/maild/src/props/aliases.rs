@@ -404,16 +404,42 @@ async fn enabled_alias(store: &dyn PropertyStore, addr: &str) -> Result<Option<P
         Err(::props::store::StoreError::NotFound) => return Ok(None),
         Err(e) => return Err(anyhow::anyhow!("aliases store read failed: {e}")),
     };
-    let Some(obj) = snap.value.value.as_object() else {
-        return Ok(None);
-    };
-    let enabled = match obj.get("enabled") {
-        Some(PropValue::Bool(b)) => *b,
+    Ok(is_enabled(&snap.value.value)
+        .unwrap_or(false)
+        .then_some(snap.value.value))
+}
+
+/// Whether `addr` is an enabled alias that leads to `owner` and to nobody else.
+/// Read the same mapping on the admission transaction. Opening a second
+/// property-store transaction here would race an alias edit.
+pub(crate) fn own_alias(conn: &rusqlite::Connection, addr: &str, owner: &str) -> Result<bool> {
+    use ::props::sqlite::SqliteTableMapping;
+
+    if addr.starts_with('@') {
+        return Ok(false);
+    }
+    let mapping = JsonValuesMapping::new(namespace_name());
+    for key in crate::smtp::envelope::mailbox_addresses(&canon(addr)) {
+        if let Some(value) = mapping.read(conn, &key)?
+            && is_enabled(&value).unwrap_or(false)
+        {
+            let targets = targets_from_value(&value)?;
+            return Ok(!targets.is_empty()
+                && targets.iter().all(|target| {
+                    crate::smtp::envelope::mailbox_addresses(&canon(target)).contains(&canon(owner))
+                }));
+        }
+    }
+    Ok(false)
+}
+
+pub(crate) fn is_enabled(value: &PropValue) -> Option<bool> {
+    match value.as_object()?.get("enabled") {
+        Some(PropValue::Bool(b)) => Some(*b),
         // Field absent ⇒ schema default (true).
-        None => true,
-        _ => return Ok(None),
-    };
-    Ok(enabled.then_some(snap.value.value))
+        None => Some(true),
+        _ => None,
+    }
 }
 
 /// Every mailbox behind an alias is gone. Unlike a store error, this lasts.

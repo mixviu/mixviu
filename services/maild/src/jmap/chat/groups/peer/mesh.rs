@@ -519,10 +519,7 @@ impl Home {
                 return Ok(false);
             }
             for q in people.iter().filter(|q| q.key != p.key) {
-                if !crate::submission_guard::recipients_allowed(
-                    m.allowed.as_deref(),
-                    std::slice::from_ref(&q.email),
-                )? {
+                if !m.allows(&*self.conn()?, &q.email)? {
                     return Ok(false);
                 }
             }

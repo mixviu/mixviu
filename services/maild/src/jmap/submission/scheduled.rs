@@ -708,6 +708,9 @@ fn set_error(error: anyhow::Error) -> Value {
         Some(Refusal::Locked) => {
             json!({"type":"forbiddenToSend","description":"Account is locked"})
         }
+        Some(Refusal::Recipient) if error.is::<submission_guard::MissingContacts>() => {
+            json!({"type":"forbiddenToSend","description":error.to_string()})
+        }
         Some(Refusal::Recipient) => {
             json!({"type":"forbiddenToSend","description":"An envelope recipient is not allowed"})
         }

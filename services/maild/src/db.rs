@@ -123,6 +123,7 @@ pub struct Db {
     pub(crate) queue_wake: Arc<tokio::sync::Notify>,
     pub(crate) scheduled_wake: Arc<tokio::sync::Notify>,
     pub(crate) scheduled_max_size: usize,
+    pub(crate) from_line: crate::from_line::Policy,
     pub blob_dir: std::path::PathBuf,
     pub sieve_external_domains: Arc<Vec<String>>,
     pub sieve_vacation_external: bool,
@@ -139,6 +140,7 @@ impl Db {
                 std::fs::create_dir_all(parent)?;
             }
             let conn = Connection::open(&path)?;
+            contact::register_mailbox(&conn)?;
             conn.execute_batch(
                 "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;",
             )?;
@@ -152,6 +154,7 @@ impl Db {
             queue_wake: Default::default(),
             scheduled_wake: Default::default(),
             scheduled_max_size: 25 * 1024 * 1024,
+            from_line: Default::default(),
             migration: Arc::new(tokio::sync::Semaphore::new(1)),
             blob_dir,
             sieve_external_domains: Arc::new(Vec::new()),
@@ -173,6 +176,10 @@ impl Db {
             calendar::migrate_item_index(&mut conn)?;
             item::migrate_held_summaries(&mut conn)?;
             conn.execute_batch(crate::sieve::store::SCHEMA)?;
+            // Admission reads exact aliases on this connection, including
+            // before the property runtime starts.
+            use ::props::sqlite::{JsonValuesMapping, SqliteTableMapping};
+            JsonValuesMapping::new(crate::props::aliases::namespace_name()).bootstrap(&conn)?;
             {
                 let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
                 let has_authenticated: bool = tx.query_row(
@@ -408,6 +415,7 @@ impl Db {
                 )?;
             }
             contact::migrate_carddav(&tx)?;
+            contact::index_emails(&tx)?;
             tx.commit()?;
             contact::recover_legacy_cards(&mut conn)?;
             // (email-2FA): per-account opt-in second-factor flag. Pre-existing
@@ -432,8 +440,7 @@ impl Db {
     /// Distinct lowercased FQDNs appearing in the `accounts.email`
     /// column. Used by the Umbrella Phase 2 startup reconciliation
     /// diagnostic (`maild.domains` rows vs. account-bearing domains).
-    /// Diagnostic-only — the daemon never auto-creates or auto-deletes
-    /// substrate rows from this set.
+    /// Also used for immediate submission From checks.
     ///
     /// The `instr` / `substr` split is SQLite-portable; lower() matches
     /// the substrate's lowercase-key invariant so set-difference works.

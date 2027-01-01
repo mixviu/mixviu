@@ -169,7 +169,7 @@ pub fn schema() -> PropertySchema {
             },
             default: None,
             secret: false,
-            help: "Outbound recipient globs; null/unset unrestricted, empty list denies all".into(),
+            help: "Recipient glob list (empty denies all), contacts, or null (unrestricted)".into(),
             since: None,
             until: None,
             validators: Vec::new(),
@@ -320,6 +320,9 @@ impl SqliteTableMapping for AccountsMapping {
         let obj = value.as_object().expect("validated object");
         let allowed = match obj.get("allowed_recipients") {
             None | Some(PropValue::Null) => None,
+            Some(PropValue::String(mode)) if mode == "contacts" => {
+                Some(crate::submission_guard::CONTACTS.into())
+            }
             Some(PropValue::List(items)) => {
                 let mut patterns = Vec::new();
                 for item in items {
@@ -335,7 +338,7 @@ impl SqliteTableMapping for AccountsMapping {
                         .map_err(|e| guard_error("allowed_recipients", &e.to_string()))?,
                 )
             }
-            _ => return Err(guard_error("allowed_recipients", "must be a list or null")),
+            _ => return Err(guard_error("allowed_recipients", RECIPIENT_FORMS)),
         };
         let rate = match obj.get("send_rate") {
             None | Some(PropValue::Null) => None,
@@ -394,6 +397,8 @@ fn guard_error(field: &str, reason: &str) -> rusqlite::Error {
     )))
 }
 
+const RECIPIENT_FORMS: &str = r#"must be "contacts", a list or null"#;
+
 fn read_guards(conn: &Connection, key: &str, value: &mut PropValue) -> rusqlite::Result<()> {
     let (allowed, rate, chat, zone): (Option<String>, Option<i64>, bool, Option<String>) = conn
         .query_row(
@@ -406,7 +411,12 @@ fn read_guards(conn: &Connection, key: &str, value: &mut PropValue) -> rusqlite:
             "zone".into(),
             zone.map_or(PropValue::Null, PropValue::String),
         );
-        if let Some(allowed) = allowed {
+        if allowed.as_deref() == Some(crate::submission_guard::CONTACTS) {
+            obj.insert(
+                "allowed_recipients".into(),
+                PropValue::String("contacts".into()),
+            );
+        } else if let Some(allowed) = allowed {
             let patterns: Vec<String> = serde_json::from_str(&allowed)
                 .map_err(|e| guard_error("allowed_recipients", &e.to_string()))?;
             obj.insert(
@@ -631,6 +641,14 @@ impl HookHandler for AccountsHooks {
             // string so a Patch that omits `email` from the body
             // still rejects malformed wire keys.
             Self::validate_email_shape(&ctx.key.key)?;
+            if let Some(PropValue::Object(m)) = &ctx.new
+                && let Some(PropValue::String(mode)) = m.get("allowed_recipients")
+                && mode != "contacts"
+            {
+                return Err(HookError::validation(format!(
+                    "allowed_recipients {RECIPIENT_FORMS}"
+                )));
+            }
             // If the body carries `email`, double-check it too —
             // catches the case where the runtime accepted a Patch
             // body the schema-level check would have rejected.

@@ -246,12 +246,10 @@ impl Home {
         {
             return Err(Refusal::Recipient.into());
         }
-        if !crate::submission_guard::recipients_allowed(
-            sender.allowed.as_deref(),
+        sender.check(
+            &*self.conn()?,
             &people.iter().map(|p| p.email.clone()).collect::<Vec<_>>(),
-        )? {
-            return Err(Refusal::Recipient.into());
-        }
+        )?;
         let chat = Chat {
             id: id.clone(),
             peer_key: String::new(),
