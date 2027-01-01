@@ -577,9 +577,10 @@ fn process_substitution_with_an_unknown_program_is_still_bash() {
     }
     for source in [
         "$x = 1; $x < (2)",
-        "a < (b)",
-        "a <(b)",
-        r#"a <(b .. "x /y")"#,
+        "zqxfoo < (b)",
+        "zqxfoo <(b)",
+        r#"zqxfoo <(b .. "x /y")"#,
+        r#"zqxfoo <(data_encode(len("ab") /2))"#,
         "$x = 1; if $x <(2) then end",
     ] {
         let (code, _, err) = run(&["-c", source]);
