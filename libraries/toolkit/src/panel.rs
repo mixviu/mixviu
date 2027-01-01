@@ -127,14 +127,7 @@ fn name_width(ui: &Ui, name: &str, font: &FontId) -> f32 {
 }
 
 /// Lay out tabs with names this wide, each with `pad`, in `room`.
-fn widths(
-    ui: &Ui,
-    names: &[f32],
-    pad: f32,
-    minimum: f32,
-    room: f32,
-    selected: usize,
-) -> tabs::Fit {
+fn widths(ui: &Ui, names: &[f32], pad: f32, minimum: f32, room: f32, selected: usize) -> tabs::Fit {
     let naturals: Vec<f32> = names.iter().map(|name| name + pad).collect();
     let fit = tabs::fit(&naturals, minimum, room, Some(selected));
     // The shared fitter reserves the default chevron on overflow. Account
@@ -321,8 +314,7 @@ fn section<R>(
             } else {
                 width
             };
-            let rect =
-                Rect::from_min_size(pos2(x, header.top()), vec2(width, header.height()));
+            let rect = Rect::from_min_size(pos2(x, header.top()), vec2(width, header.height()));
             x += width;
             let hit = rect.with_min_x(rect.left().max(start));
             let response = ui.interact(hit, id.with(("pill", index)), Sense::click());
