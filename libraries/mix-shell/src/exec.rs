@@ -806,12 +806,13 @@ pub fn refuse_bash_keywords_in(
                 // After `&&` or `||` the status can be that of an earlier piece.
                 .filter(|(connector, _)| matches!(connector, Connector::Always))
                 .and_then(|(_, previous)| plain_words(previous))
-                // `run_argv` starts programs, not `cd` or a Mix statement.
+                // `run_argv` starts programs, not `cd`, a function or a Mix statement.
                 .filter(|words| {
                     let head = words[0].as_str();
                     head == "mix"
-                        || !(crate::shell::SHELL_BUILTINS.contains(&head)
-                            || crate::shell::MIX_KEYWORDS.contains(&head))
+                        || (crate::shell::is_external_command(head)
+                            && !crate::shell::SHELL_BUILTINS.contains(&head)
+                            && !crate::shell::MIX_KEYWORDS.contains(&head))
                 })
                 .map_or_else(|| "$argv".to_string(), |words| format!("{words:?}"));
             return Err(format!(

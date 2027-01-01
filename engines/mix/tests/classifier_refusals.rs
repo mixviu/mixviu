@@ -601,6 +601,7 @@ fn bash_status_uses_the_previous_simple_command() {
         ("echo 'a b'; echo $?", r#"["echo", "a b"]"#, "0\n"),
         ("echo a | sort; echo $?", "$argv", "0\n"),
         ("cd /; echo $?", "$argv", "0\n"),
+        ("zqxfoo; echo $?", "$argv", "0\n"),
         ("false && true; echo $?", "$argv", "0\n"),
     ] {
         let (code, _, err) = run(&["-c", source]);
@@ -743,7 +744,7 @@ fn continued_input_reports_physical_lines() {
 fn sourced_mixed_file_names_the_block_and_file_line() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("mixed.mix");
-    let source = format!("source {}", path.display());
+    let source = format!("source '{}'", path.display());
     let block = "for $i in [1]\n  print($i)";
     std::fs::write(&path, format!("echo hello\n{block}\n")).unwrap();
     let (code, _, err) = run(&["-c", &source]);
