@@ -15,6 +15,21 @@ struct Fixture {
 const TODO: &str = "BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Call\r\nTRIGGER;VALUE=DATE-TIME:20010101T000000Z\r\nEND:VALARM\r\n";
 
 #[tokio::test]
+async fn a_rescheduled_alarm_cannot_be_acknowledged_early() {
+    let f = Fixture::new().await;
+    let body = TODO.replace("ACTION:", "UID:stable\r\nACTION:");
+    f.put("VTODO", "task", &body).await;
+    let page = f.page().await;
+    let key = page["list"][0]["id"].as_str().unwrap();
+    f.put("VTODO", "task", &body.replace("2001", "2150")).await;
+    let due = alarm::next(&f.db).await.unwrap().unwrap();
+    let args = json!({"update":{(key):{"acknowledged":true}}});
+    let result = set(&f.db, 1, args).await.unwrap();
+    assert_eq!(result["notUpdated"][key]["type"], "invalidProperties");
+    assert_eq!(alarm::next(&f.db).await.unwrap(), Some(due));
+}
+
+#[tokio::test]
 async fn timeout_keeps_a_retry_and_never_publishes_partial_results() {
     let f = Fixture::new().await;
     let start = Utc::now() - datetime::Duration::minutes(5);

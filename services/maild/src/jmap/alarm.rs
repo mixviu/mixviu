@@ -187,35 +187,50 @@ pub(super) async fn get(db: &Db, account: i32, args: Value) -> Result<Value> {
     .await?
 }
 
+enum Mark {
+    Updated,
+    Silent,
+}
+
 fn mark(
     event: &mut calendar::CalendarEvent,
     zone: Option<&str>,
     item: Uuid,
     ids: &[String],
-) -> Result<(BTreeSet<String>, bool)> {
+) -> Result<(BTreeMap<String, Mark>, bool)> {
     let raw = event.document()?;
     let now = Utc::now().timestamp_millis();
     let found = alarms(&raw, zone, now, Instant::now() + Duration::from_secs(2))?;
     anyhow::ensure!(!found.timed_out, "calendar expansion timed out, try again");
-    let mut updated = BTreeSet::new();
+    let mut results = BTreeMap::new();
     let mut keys = BTreeMap::new();
-    let written = ical::alarms(&raw, zone)?;
-    for request in ids {
-        if let Some(ring) = found
-            .ringing
-            .iter()
-            .find(|r| id(item, r.occurrence.as_deref(), &r.alarm) == *request)
-        {
+    let mut remaining: BTreeSet<_> = ids.iter().cloned().collect();
+    for ring in &found.ringing {
+        let request = id(item, ring.occurrence.as_deref(), &ring.alarm);
+        if remaining.remove(&request) {
             // The latest due comes first. One mark covers earlier dates too.
             keys.entry(&ring.alarm).or_insert(ring.due);
-            updated.insert(request.clone());
-        } else if let Some((_, original)) = decode(request)
-            && written.iter().any(|alarm| {
-                alarm.acknowledged.is_some()
-                    && id(item, original.as_deref(), &alarm.key) == *request
-            })
-        {
-            updated.insert(request.clone());
+            results.insert(request, Mark::Updated);
+            if remaining.is_empty() {
+                break;
+            }
+        }
+    }
+    if !remaining.is_empty() {
+        let written = ical::alarms(&raw, zone)?;
+        for request in remaining {
+            if let Some((_, original)) = decode(&request)
+                && let Some(alarm) = written
+                    .iter()
+                    .find(|a| id(item, original.as_deref(), &a.key) == request)
+            {
+                let mark = if alarm.acknowledged.is_some() {
+                    Mark::Updated
+                } else {
+                    Mark::Silent
+                };
+                results.insert(request, mark);
+            }
         }
     }
     let mut patched = raw.clone();
@@ -228,7 +243,7 @@ fn mark(
         ical::check_size(patched.len())?;
         event.data[ical::RAW_ICAL_KEY] = Value::String(patched);
     }
-    Ok((updated, changed))
+    Ok((results, changed))
 }
 
 pub(super) async fn set(db: &Db, account: i32, args: Value) -> Result<Value> {
@@ -284,9 +299,15 @@ pub(super) async fn set(db: &Db, account: i32, args: Value) -> Result<Value> {
         )
         .await;
         for key in ids {
-            match &result {
-                Ok(Some(updated)) if updated.contains(&key) => reply["updated"][&key] = Value::Null,
-                Ok(_) => {
+            match result.as_ref().map(|r| r.as_ref().and_then(|m| m.get(&key))) {
+                Ok(Some(Mark::Updated)) => reply["updated"][&key] = Value::Null,
+                Ok(Some(Mark::Silent)) => {
+                    failures.insert(
+                        key,
+                        json!({"type":"invalidProperties","description":"This alarm is not ringing"}),
+                    );
+                }
+                Ok(None) => {
                     failures.insert(key, json!({"type":"notFound"}));
                 }
                 Err(error) => {
