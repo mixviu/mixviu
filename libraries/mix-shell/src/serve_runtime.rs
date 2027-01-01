@@ -266,12 +266,19 @@ impl MixServeRuntime {
     /// whatever the evaluator read from its handlers' `kind`.
     fn help_body(&self, handler_commands: &[HelpCommand]) -> String {
         let svc = &self.service_name;
+        let describe = handler_commands.iter().find(|c| c.name == "app.describe");
         let mut cmds = vec![
             json!({
                 "name": "HELP",
                 "description": "List all commands this service accepts",
                 "args": [],
                 "read_only": true,
+            }),
+            json!({
+                "name": "app.describe",
+                "description": describe.and_then(|c| c.doc).unwrap_or("Describe the service commands"),
+                "args": [],
+                "read_only": describe.is_none_or(|c| c.read_only),
             }),
             json!({
                 "name": "INFO",
@@ -317,7 +324,7 @@ impl MixServeRuntime {
         let mut authored: Vec<HelpCommand> = handler_commands
             .iter()
             .copied()
-            .filter(|c| !self.is_reserved(c.name))
+            .filter(|c| c.name != "app.describe" && !self.is_reserved(c.name))
             .collect();
         // Sort by command, documented entries first (doc included in the key
         // so even two differently-documented duplicates order
@@ -633,13 +640,13 @@ impl ServeRuntime for MixServeRuntime {
         correlated: bool,
     ) -> Option<ReservedOutcome> {
         // L0 — bare Ch02 universals (routed by `to:`, never prefixed).
-        // The "HELP" literal must match the gate in the evaluator's
+        // Both discovery commands must match the gate in the evaluator's
         // `try_handle_reserved`, which populates `handler_commands` for exactly
         // this arm and passes an empty slice otherwise. Adding an alias or
         // case-fold here without matching that gate makes HELP replies
         // silently lose every author command.
         match command {
-            "HELP" => {
+            "HELP" | "app.describe" => {
                 return Some(ReservedOutcome {
                     rc: 0,
                     body: self.help_body(handler_commands),
@@ -823,10 +830,12 @@ mod tests {
                 .iter()
                 .filter(|entry| {
                     let name = entry.as_str().or_else(|| entry["name"].as_str()).unwrap();
-                    !runtime.is_reserved(name)
+                    name != "app.describe" && !runtime.is_reserved(name)
                 })
                 .cloned()
                 .collect::<Vec<_>>();
+            assert_eq!(manifest[0], "HELP");
+            assert_eq!(manifest[1], "app.describe");
             assert_eq!(actual.len(), declared.len());
             for entry in declared {
                 assert!(actual.contains(&entry), "{actual:?}");
@@ -883,9 +892,10 @@ mod tests {
         let names: Vec<&str> = arr.iter().map(|e| e["name"].as_str().unwrap()).collect();
         // Reserved commands first, fixed order.
         assert_eq!(
-            &names[..7],
+            &names[..8],
             &[
                 "HELP",
+                "app.describe",
                 "INFO",
                 "QUIT",
                 "RELOAD",
@@ -895,7 +905,7 @@ mod tests {
             ]
         );
         // Author commands appended, sorted+deduped.
-        assert_eq!(&names[7..], &["alpha.cmd", "statecache.get"]);
+        assert_eq!(&names[8..], &["alpha.cmd", "statecache.get"]);
         // A doc-string surfaces as the command's description; an undocumented
         // handler keeps the generic placeholder.
         let desc_of = |name: &str| {
@@ -1144,9 +1154,10 @@ mod tests {
             .collect();
         // Reserved prefix unchanged.
         assert_eq!(
-            &names[..7],
+            &names[..8],
             &[
                 "HELP",
+                "app.describe",
                 "INFO",
                 "QUIT",
                 "RELOAD",
@@ -1157,7 +1168,7 @@ mod tests {
         );
         // Authored HELP/QUIT/props.get are reserved → filtered out.
         // props.watch (L2, NOT reserved) and alpha.cmd survive.
-        assert_eq!(&names[7..], &["alpha.cmd", "statecache.props.watch"]);
+        assert_eq!(&names[8..], &["alpha.cmd", "statecache.props.watch"]);
         // HELP/QUIT/props.get appear exactly once (the reserved entry),
         // never duplicated by an authored shadow.
         assert_eq!(names.iter().filter(|n| **n == "HELP").count(), 1);
@@ -1220,9 +1231,11 @@ mod tests {
         }
     }
 
-    /// Run `source` as the citizen `svc` through the real pump, send it one
-    /// `HELP` request and return the replied HELP body.
     async fn help_for(svc: &str, source: &str) -> Json {
+        discovery_for(svc, source, "HELP").await
+    }
+
+    async fn discovery_for(svc: &str, source: &str, command: &str) -> Json {
         let mut eval = Evaluator::new();
         let (tx, rx) = mpsc::unbounded_channel::<IncomingEvent>();
         let bus = Rc::new(ChannelBus {
@@ -1235,7 +1248,7 @@ mod tests {
         tx.send(IncomingEvent {
             caller: None,
             generation: 0,
-            command: "HELP".to_string(),
+            command: command.to_string(),
             headers: BTreeMap::from([
                 ("from".to_string(), "caller".to_string()),
                 ("id".to_string(), "1".to_string()),
@@ -1247,8 +1260,30 @@ mod tests {
         drop(tx);
         eval.run_event_pump().await.unwrap();
         let replies = bus.replies.borrow();
-        assert_eq!(replies.len(), 1, "one HELP, one reply");
+        assert_eq!(replies.len(), 1, "one request, one reply");
         serde_json::from_str(&replies[0]).unwrap()
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn describe_includes_authored_commands_unless_the_author_handles_it() {
+        let source = r#"on example.get kind "query" desc "Read example"
+  reply("ok")
+end"#;
+        let help = help_for("example", source).await;
+        assert_eq!(help[8]["name"], "example.get");
+        assert_eq!(discovery_for("example", source, "app.describe").await, help);
+
+        let custom = r#"on app.describe kind "query" desc "Custom description"
+  reply(0, json_encode({custom: true}))
+end"#;
+        let help = help_for("example", custom).await;
+        assert_eq!(help.as_array().unwrap().len(), 8);
+        assert_eq!(help[1]["name"], "app.describe");
+        assert_eq!(help[1]["description"], "Custom description");
+        assert_eq!(
+            discovery_for("example", custom, "app.describe").await,
+            json!({"custom":true})
+        );
     }
 
     /// `read_only` of the HELP descriptor named `name`; `Null` when the
@@ -1271,9 +1306,10 @@ mod tests {
             .handle_reserved("HELP", None, "", &[], true)
             .expect("HELP is reserved");
         let help: Json = serde_json::from_str(&out.body).unwrap();
-        assert_eq!(help.as_array().unwrap().len(), 7);
+        assert_eq!(help.as_array().unwrap().len(), 8);
         for query in [
             "HELP",
+            "app.describe",
             "INFO",
             "statecache.props.get",
             "statecache.props.list",
@@ -1324,7 +1360,7 @@ end
                 .handle_reserved("HELP", None, "", &entries, true)
                 .expect("HELP is reserved");
             let help: Json = serde_json::from_str(&out.body).unwrap();
-            assert_eq!(help.as_array().unwrap().len(), 8);
+            assert_eq!(help.as_array().unwrap().len(), 9);
             assert_eq!(read_only_of(&help, "statecache.get"), json!(false));
         }
     }

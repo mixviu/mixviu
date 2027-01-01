@@ -24,7 +24,7 @@ fn every_served_command_is_registered_and_nothing_else() {
 fn every_command_is_a_read_only_query() {
     for command in monitord::service::manifest() {
         assert!(command.read_only, "{} must be read-only", command.name);
-        if command.name == "HELP" {
+        if matches!(command.name.as_str(), "HELP" | "app.describe") {
             continue;
         }
         let line = REGISTRY

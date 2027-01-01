@@ -72,8 +72,10 @@ shadow them.
 | Command | Arguments | Result |
 |---|---|---|
 | `HELP` | None | JSON array of accepted commands. |
+| `app.describe` | None | The `HELP` list unless the script defines `on app.describe`. |
 | `INFO` | None | JSON object containing `name`, `version`, and `description`. |
 | `QUIT` | None | Replies with status 0 and `{}`, then starts graceful shutdown. |
+| `RELOAD` | None | Reloads the script in place. |
 | `SERVICE.props.get` | Optional `path` | Returns the root property snapshot or one value. |
 | `SERVICE.props.list` | None | Returns all defined lifecycle leaf paths. |
 | `SERVICE.props.describe` | Required `path` | Returns type and property metadata for one path. |
@@ -86,7 +88,8 @@ alpha.props.list
 alpha.props.describe
 ```
 
-`HELP` lists the six runtime commands first. It then appends sorted,
+`HELP` lists the eight commands above first, with `app.describe` once in second
+place even when the script handles it. It then appends sorted,
 deduplicated author-handler command names. Author handlers that collide with a
 reserved name are omitted because they are unreachable.
 

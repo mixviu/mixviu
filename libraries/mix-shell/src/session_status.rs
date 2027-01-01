@@ -31,21 +31,24 @@ fn stamped(command: &::bus::native_client::IncomingCommand) -> bool {
 /// Discovery is static public metadata: never serialise session state here.
 fn manifest() -> Vec<::bus::CommandDescriptor> {
     use crate::session_execute::*;
-    [
-        ("HELP", "List served commands", true),
-        (COMMAND, "Read shell status", true),
-        (SUBMIT, "Submit shell evaluation", false),
-        (RESULT, "Read evaluation result", true),
-        (CANCEL, "Cancel shell evaluation", false),
-        (TASK_SUBMIT, "Submit isolated task", false),
-        (TASK_RESULT, "Read isolated task result", true),
-        (TASK_CANCEL, "Cancel isolated task", false),
-    ]
-    .into_iter()
-    .map(|(name, description, read_only)| {
-        ::bus::CommandDescriptor::new(name, &[], description, read_only)
-    })
-    .collect()
+    ::bus::CommandDescriptor::discovery()
+        .into_iter()
+        .chain(
+            [
+                (COMMAND, "Read shell status", true),
+                (SUBMIT, "Submit shell evaluation", false),
+                (RESULT, "Read evaluation result", true),
+                (CANCEL, "Cancel shell evaluation", false),
+                (TASK_SUBMIT, "Submit isolated task", false),
+                (TASK_RESULT, "Read isolated task result", true),
+                (TASK_CANCEL, "Cancel isolated task", false),
+            ]
+            .into_iter()
+            .map(|(name, description, read_only)| {
+                ::bus::CommandDescriptor::new(name, &[], description, read_only)
+            }),
+        )
+        .collect()
 }
 /// Concurrent status dispatches, bounded equally for every caller.
 pub(crate) const DISPATCH_SLOTS: usize = 4;
@@ -150,7 +153,7 @@ pub(crate) async fn dispatch(
     if command.id.is_none() {
         return;
     }
-    if command.command == "HELP" {
+    if matches!(command.command.as_str(), "HELP" | "app.describe") {
         help(connection, event).await;
         return;
     }
@@ -280,7 +283,7 @@ mod tests {
     fn help_contains_only_public_command_metadata() {
         let commands = manifest();
         assert_eq!(commands[0].name, "HELP");
-        assert_eq!(commands.len(), 8);
+        assert_eq!(commands.len(), 9);
         let value = serde_json::to_value(&commands).unwrap();
         let body = value.to_string();
         for secret in [
@@ -315,6 +318,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [
                 "HELP",
+                "app.describe",
                 COMMAND,
                 crate::session_execute::RESULT,
                 crate::session_execute::TASK_RESULT

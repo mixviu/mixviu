@@ -798,7 +798,10 @@ impl Shell {
                         .send((10, json!({"error_code":"INVALID_VIEWPORT","message":message,"hint":"Pass the viewport id from the files.view reply, e.g. {\"viewport\":\"view-1\"}; it may be omitted only while exactly one viewer is open"})));
                 }
             }
-            "HELP" | "app.describe" => {
+            "HELP" => {
+                let _ = request.reply.send((0, json!(commands())));
+            }
+            "app.describe" => {
                 let _=request.reply.send((0,json!({"commands":commands(),"contract":"files.choose / files.view","topic":self.topic,"view":"shared Viu widgets / Mix behaviour"})));
             }
             "files.quit" => {
@@ -1194,42 +1197,138 @@ impl eframe::App for Shell {
         }
     }
 }
-fn commands() -> Vec<String> {
-    [
-        "HELP",
-        "app.describe",
-        "files.quit",
-        "files.choose",
-        "files.view",
-        "files.view.state",
-        "files.view.actions",
-        "files.view.execute",
-        "files.view.close",
-        "files.view.capture",
-        "files.view.ui.key",
-        "files.view.ui.scroll",
-        "files.view.ui.drag",
-        "files.view.ui.click",
-        "files.choose.result",
-        "files.choose.cancel",
-        "files.choose.list",
-        "files.choose.accept",
-        "files.ui.tree",
-        "files.ui.focus",
-        "files.ui.click",
-        "files.ui.pointer",
-        "files.ui.scroll",
-        "files.ui.key",
-        "files.ui.type",
-        "files.ui.hover",
-        "files.ui.drag",
-        "files.ui.capture",
-        "files.window",
-        "files.window.state",
-    ]
-    .into_iter()
-    .map(str::to_owned)
-    .collect()
+fn commands() -> Vec<bus::CommandDescriptor> {
+    let mut commands = Vec::from(bus::CommandDescriptor::discovery());
+    for (name, description, read_only) in [
+        (
+            "files.quit",
+            "Close all viewers, cancel outstanding requests and exit.",
+            false,
+        ),
+        (
+            "files.choose",
+            "Open a file requester and return its request ID.",
+            false,
+        ),
+        (
+            "files.view",
+            "Open a file in a viewer and return its viewport ID.",
+            false,
+        ),
+        (
+            "files.view.state",
+            "Read the viewer state for a viewport.",
+            true,
+        ),
+        (
+            "files.view.actions",
+            "List the actions available in the viewer.",
+            true,
+        ),
+        ("files.view.execute", "Run a viewer action by ID.", false),
+        ("files.view.close", "Close the selected viewer.", false),
+        (
+            "files.view.capture",
+            "Capture the viewer as a PNG and return its path.",
+            true,
+        ),
+        (
+            "files.view.ui.key",
+            "Send a keystroke to the viewer.",
+            false,
+        ),
+        (
+            "files.view.ui.scroll",
+            "Scroll the viewer by the supplied distance.",
+            false,
+        ),
+        (
+            "files.view.ui.drag",
+            "Drag between two points in the viewer.",
+            false,
+        ),
+        (
+            "files.view.ui.click",
+            "Click a target in the viewer.",
+            false,
+        ),
+        (
+            "files.choose.result",
+            "Read the outcome of a file request by ID.",
+            true,
+        ),
+        (
+            "files.choose.cancel",
+            "Cancel a pending file request.",
+            false,
+        ),
+        ("files.choose.list", "List open file requests.", true),
+        (
+            "files.choose.accept",
+            "Confirm the selection for a pending file request.",
+            false,
+        ),
+        (
+            "files.ui.tree",
+            "Read the file requester's widget tree.",
+            true,
+        ),
+        (
+            "files.ui.focus",
+            "Focus a widget in the file requester.",
+            false,
+        ),
+        (
+            "files.ui.click",
+            "Click a target in the file requester.",
+            false,
+        ),
+        (
+            "files.ui.pointer",
+            "Send a pointer event to the file requester.",
+            false,
+        ),
+        (
+            "files.ui.scroll",
+            "Scroll the file requester by the supplied distance.",
+            false,
+        ),
+        (
+            "files.ui.key",
+            "Send a keystroke to the file requester.",
+            false,
+        ),
+        ("files.ui.type", "Type text into the focused field.", false),
+        (
+            "files.ui.hover",
+            "Move the pointer over a target in the file requester.",
+            false,
+        ),
+        (
+            "files.ui.drag",
+            "Drag between two points in the file requester.",
+            false,
+        ),
+        (
+            "files.ui.capture",
+            "Capture the file requester as a PNG and return its path.",
+            true,
+        ),
+        ("files.window", "Resize the file requester window.", false),
+        (
+            "files.window.state",
+            "Read the file requester window state.",
+            true,
+        ),
+    ] {
+        commands.push(bus::CommandDescriptor::new(
+            name,
+            &[],
+            description,
+            read_only,
+        ));
+    }
+    commands
 }
 pub fn run(
     app_dir: PathBuf,
@@ -1271,21 +1370,7 @@ pub fn run(
             let bus = Endpoint::start(
                 service_name,
                 bus_url,
-                commands()
-                    .into_iter()
-                    .map(|name| {
-                        bus::CommandDescriptor::new(
-                            &name,
-                            &[],
-                            "Native files chooser and image provider / shared Viu widgets",
-                            name.ends_with("result")
-                                || name.ends_with("list")
-                                || name.ends_with("tree")
-                                || name.ends_with("state")
-                                || name.ends_with("actions"),
-                        )
-                    })
-                    .collect(),
+                commands(),
                 "files.quit".into(),
                 wake.clone(),
             );
@@ -1460,6 +1545,43 @@ mod tests {
         assert!(body["message"].is_string(), "{command}: {body}");
         assert!(body["hint"].is_string(), "{command}: {body}");
         body
+    }
+
+    #[test]
+    fn discovery_describes_each_file_command_once() {
+        let ctx = egui::Context::default();
+        let mut shell = offline_shell(&ctx);
+        let (rc, help) = ask(&mut shell, &ctx, "HELP", json!({})).unwrap();
+        assert_eq!(rc, 0);
+        let (rc, describe) = ask(&mut shell, &ctx, "app.describe", json!({})).unwrap();
+        assert_eq!(rc, 0);
+        assert_eq!(describe["topic"], "files.chosen");
+        assert_eq!(describe["commands"], help);
+        let rows: Vec<bus::CommandDescriptor> = serde_json::from_value(help).unwrap();
+        let mut names = std::collections::BTreeSet::new();
+        for row in &rows {
+            assert!(names.insert(&row.name));
+            assert!(!row.description.trim().is_empty());
+            assert_eq!(
+                row.read_only,
+                matches!(
+                    row.name.as_str(),
+                    "HELP"
+                        | "app.describe"
+                        | "files.view.state"
+                        | "files.view.actions"
+                        | "files.view.capture"
+                        | "files.choose.result"
+                        | "files.choose.list"
+                        | "files.ui.tree"
+                        | "files.ui.capture"
+                        | "files.window.state"
+                ),
+                "{}",
+                row.name
+            );
+        }
+        assert_eq!(names.len(), 30);
     }
 
     #[test]

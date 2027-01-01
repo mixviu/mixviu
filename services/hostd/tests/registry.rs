@@ -38,7 +38,7 @@ fn other_commands_are_intents() {
 #[test]
 fn read_only_commands_are_queries() {
     for command in hostd::service::manifest() {
-        if command.name == "HELP" || !command.read_only {
+        if matches!(command.name.as_str(), "HELP" | "app.describe") || !command.read_only {
             continue;
         }
         let line = REGISTRY

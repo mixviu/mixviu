@@ -24,7 +24,7 @@ fn every_advertised_command_is_registered_and_nothing_else() {
     let manifest = maild::bus::command_manifest();
     let names: Vec<&str> = manifest
         .iter()
-        .filter(|command| command.name != "HELP")
+        .filter(|command| !matches!(command.name.as_str(), "HELP" | "app.describe"))
         .map(|command| command.name.as_str())
         .collect();
     assert!(!names.is_empty());
@@ -39,7 +39,8 @@ fn broker_command_kinds_match_the_registry() {
         let CommandManifestEntry::Kind { name, kind } = command else {
             panic!("every maild command needs a remote kind");
         };
-        if name == "HELP" {
+        if matches!(name.as_str(), "HELP" | "app.describe") {
+            assert_eq!(kind, RemoteKind::Query);
             continue;
         }
         let key = format!("name:\"{name}\"");
