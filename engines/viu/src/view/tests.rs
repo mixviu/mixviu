@@ -91,7 +91,11 @@ fn scene_button_input_and_access_in_both_hosts() {
         let look =
             Arc::new(crate::appearance::build(&crate::appearance::snapshot_of(desktop)).unwrap());
         for app in [false, true] {
-            for (enabled, early, selected) in [(true, false, true), (true, true, false), (false, true, true)] {
+            for (enabled, early, selected) in [
+                (true, false, true),
+                (true, true, false),
+                (false, true, true),
+            ] {
                 let source = format!(
                     "---\nscene: 1\nname: choice\ncitizen: test\n---\n```mix\nroot: {{widget:button,label:Apply,icon:check,selected:{selected},button_style:pill,width:80,enabled:{enabled},activate_on_press:{early},on_click:apply,on_context:more,outline:\"#ff00ff\",outline_offset:2}}\n```\n"
                 );
@@ -125,10 +129,12 @@ fn scene_button_input_and_access_in_both_hosts() {
                     });
                     let access = output.platform_output.accesskit_update.take().unwrap();
                     let (access_id, node) = access
-                            .nodes
-                            .iter()
-                            .find(|(_, n)| n.role() == egui::accesskit::Role::Button
-                                && n.label() == Some("Apply")).unwrap();
+                        .nodes
+                        .iter()
+                        .find(|(_, n)| {
+                            n.role() == egui::accesskit::Role::Button && n.label() == Some("Apply")
+                        })
+                        .unwrap();
                     assert_eq!(node.is_selected(), Some(selected));
                     assert_eq!(node.is_disabled(), !enabled);
                     let access_id = *access_id;
@@ -141,24 +147,37 @@ fn scene_button_input_and_access_in_both_hosts() {
                 frame(vec![key(Key::Tab, false)]);
                 for k in [Key::Enter, Key::Space] {
                     let outside = rect.right_bottom() + egui::vec2(100., 100.);
-                    let mut events = frame(vec![key(k, true), Event::PointerButton {
-                        pos: outside, button: PointerButton::Primary, pressed: false, modifiers: Default::default()
-                    }]).1;
+                    let mut events = frame(vec![
+                        key(k, true),
+                        Event::PointerButton {
+                            pos: outside,
+                            button: PointerButton::Primary,
+                            pressed: false,
+                            modifiers: Default::default(),
+                        },
+                    ])
+                    .1;
                     events.extend(frame(vec![key(k, false)]).1);
                     assert_eq!(events.len(), usize::from(enabled), "{app} {density} {k:?}");
                     if enabled {
                         assert_eq!(events[0].0, "apply");
                     }
                 }
-                let events = frame(vec![Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
-                    action: egui::accesskit::Action::Click,
-                    target_tree: egui::accesskit::TreeId::ROOT,
-                    target_node: access_id,
-                    data: None,
-                }), Event::PointerButton {
-                    pos: rect.right_bottom() + egui::vec2(100., 100.),
-                    button: PointerButton::Primary, pressed: false, modifiers: Default::default(),
-                }]).1;
+                let events = frame(vec![
+                    Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+                        action: egui::accesskit::Action::Click,
+                        target_tree: egui::accesskit::TreeId::ROOT,
+                        target_node: access_id,
+                        data: None,
+                    }),
+                    Event::PointerButton {
+                        pos: rect.right_bottom() + egui::vec2(100., 100.),
+                        button: PointerButton::Primary,
+                        pressed: false,
+                        modifiers: Default::default(),
+                    },
+                ])
+                .1;
                 assert_eq!(events.len(), usize::from(enabled));
                 let pos = rect.center();
                 frame(vec![Event::PointerMoved(pos)]);
@@ -210,23 +229,46 @@ fn check_scene_button_list_route(button: egui::PointerButton, command: &str, nod
         let mut frame = |events| {
             let mut out = Vec::new();
             let mut hit = egui::Rect::NOTHING;
-            ctx.run_ui(RawInput { events, ..Default::default() }, |ui| {
-                if app {
-                    out.extend(view.show(ui).into_iter().map(|e| (e.command, e.body)));
-                    hit = view.geometry["one#action"];
-                } else {
-                    let mut messages = Vec::new();
-                    panel.show(ui, &mut messages);
-                    out.extend(messages.iter().filter_map(event_of).map(|(_, c, b)| (c.to_owned(), b)));
-                    hit = panel.layout.placed.iter().find(|p| p.id == "action").unwrap().rect;
-                }
-            }).drop_without_applying_deltas();
+            ctx.run_ui(
+                RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    if app {
+                        out.extend(view.show(ui).into_iter().map(|e| (e.command, e.body)));
+                        hit = view.geometry["one#action"];
+                    } else {
+                        let mut messages = Vec::new();
+                        panel.show(ui, &mut messages);
+                        out.extend(
+                            messages
+                                .iter()
+                                .filter_map(event_of)
+                                .map(|(_, c, b)| (c.to_owned(), b)),
+                        );
+                        hit = panel
+                            .layout
+                            .placed
+                            .iter()
+                            .find(|p| p.id == "action")
+                            .unwrap()
+                            .rect;
+                    }
+                },
+            )
+            .drop_without_applying_deltas();
             (hit, out)
         };
         let hit = frame(vec![]).0;
         let pos = hit.center();
         frame(vec![Event::PointerMoved(pos)]);
-        let pointer = |pressed| Event::PointerButton { pos, button, pressed, modifiers: Default::default() };
+        let pointer = |pressed| Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: Default::default(),
+        };
         assert!(frame(vec![pointer(true)]).1.is_empty());
         let (_, out) = frame(vec![pointer(false)]);
         assert_eq!(out.len(), 1, "{app}: {out:?}");
@@ -242,7 +284,8 @@ fn scene_button_fits_authored_icon_and_wrapped_label_in_both_hosts() {
     for scale in [1., 3.] {
         let mut desktop = settings::Desktop::default();
         desktop.ui.text_scale = scale;
-        let look = Arc::new(crate::appearance::build(&crate::appearance::snapshot_of(desktop)).unwrap());
+        let look =
+            Arc::new(crate::appearance::build(&crate::appearance::snapshot_of(desktop)).unwrap());
         for app in [false, true] {
             let mut panel = SceneUi::with_look(content(source, None, false), look.clone());
             let mut view = viu::view::SceneView::new(source).unwrap();
@@ -257,8 +300,14 @@ fn scene_button_fits_authored_icon_and_wrapped_label_in_both_hosts() {
                         panel.show(ui, &mut Vec::new());
                         (panel.layout.nodes["glyph"], panel.layout.nodes["caption"])
                     };
-                    assert!(icon.width() >= 64. && icon.height() >= 64., "{app} {icon:?}");
-                    assert!(label.height() > 16. && label.top() >= icon.bottom(), "{app} {label:?}");
+                    assert!(
+                        icon.width() >= 64. && icon.height() >= 64.,
+                        "{app} {icon:?}"
+                    );
+                    assert!(
+                        label.height() > 16. && label.top() >= icon.bottom(),
+                        "{app} {label:?}"
+                    );
                 });
                 assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
                     egui::Shape::Text(text) if text.galley.job.text == "Open another report"
@@ -1166,28 +1215,38 @@ fn the_volume_popup_and_prefs_lay_out_the_shared_scene_alike() {
         let ctx = egui::Context::default();
         popup.setup(&ctx);
         let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400., 800.))),
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(400., 800.),
+            )),
             ..Default::default()
         };
         let mut boxes = BTreeMap::new();
         let mut shapes = Vec::new();
         for time in [0., 0.5, 1.] {
-            let mut output = ctx.run_ui(egui::RawInput { time: Some(time), ..input.clone() }, |ui| {
-                boxes = if app {
-                    prefs.show(ui);
-                    prefs.geometry.clone()
-                } else {
-                    popup.show(ui, &mut Vec::new());
-                    popup.layout.nodes.clone()
-                };
-            });
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    ..input.clone()
+                },
+                |ui| {
+                    boxes = if app {
+                        prefs.show(ui);
+                        prefs.geometry.clone()
+                    } else {
+                        popup.show(ui, &mut Vec::new());
+                        popup.layout.nodes.clone()
+                    };
+                },
+            );
             shapes = std::mem::take(&mut output.shapes);
             output.drop_without_applying_deltas();
         }
         hosts.push((boxes, shapes));
     }
     let theme = popup.theme();
-    let selected_fill = toolkit::style::colour(toolkit::style::roles(&theme).colour("selected").unwrap());
+    let selected_fill =
+        toolkit::style::colour(toolkit::style::roles(&theme).colour("selected").unwrap());
     for (stem, selected) in [("vo", false), ("vi", true), ("vs", false)] {
         let id = format!("{stem}_mute");
         assert_eq!(doc.nodes[&id].widget, "button");
@@ -1196,25 +1255,48 @@ fn the_volume_popup_and_prefs_lay_out_the_shared_scene_alike() {
         let mut samples = hosts.iter().map(|(boxes, shapes)| {
             let button = boxes[&id];
             let row = boxes[&format!("{stem}_btns")];
-            let face = shapes.iter().find_map(|s| match &s.shape {
-                egui::Shape::Rect(r) if r.rect == button && r.fill != Color32::TRANSPARENT => Some(r.fill),
-                _ => None,
-            }).unwrap_or_else(|| panic!("{id}: missing button face at {button:?}"));
-            let ink = shapes.iter().find_map(|s| match &s.shape {
-                egui::Shape::Text(t) if t.galley.job.text == label && button.contains(t.pos) => {
-                    Some(egui::Rect::from_min_size(t.pos, t.galley.size()))
-                }
-                _ => None,
-            }).unwrap_or_else(|| panic!("{id}: missing label at {button:?}"));
+            let face = shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Rect(r) if r.rect == button && r.fill != Color32::TRANSPARENT => {
+                        Some(r.fill)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{id}: missing button face at {button:?}"));
+            let ink = shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t)
+                        if t.galley.job.text == label && button.contains(t.pos) =>
+                    {
+                        Some(egui::Rect::from_min_size(t.pos, t.galley.size()))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{id}: missing label at {button:?}"));
             assert!(button.contains_rect(ink));
             assert!((ink.center() - button.center()).abs().max_elem() <= 1.);
-            (button.translate(-row.center().to_vec2()), ink.translate(-button.min.to_vec2()), face)
+            (
+                button.translate(-row.center().to_vec2()),
+                ink.translate(-button.min.to_vec2()),
+                face,
+            )
         });
         let (popup, popup_ink, popup_face) = samples.next().unwrap();
         let (prefs, prefs_ink, prefs_face) = samples.next().unwrap();
-        assert!((popup.size() - prefs.size()).abs().max_elem() <= 1., "{id}: {popup:?} {prefs:?}");
-        assert!((popup.center() - prefs.center()).abs().max_elem() <= 8., "{id}: {popup:?} {prefs:?}");
-        assert!((popup_ink.min - prefs_ink.min).abs().max_elem() <= 1., "{id}: {popup_ink:?} {prefs_ink:?}");
+        assert!(
+            (popup.size() - prefs.size()).abs().max_elem() <= 1.,
+            "{id}: {popup:?} {prefs:?}"
+        );
+        assert!(
+            (popup.center() - prefs.center()).abs().max_elem() <= 8.,
+            "{id}: {popup:?} {prefs:?}"
+        );
+        assert!(
+            (popup_ink.min - prefs_ink.min).abs().max_elem() <= 1.,
+            "{id}: {popup_ink:?} {prefs_ink:?}"
+        );
         assert!((popup_ink.size() - prefs_ink.size()).abs().max_elem() <= 1.);
         assert_eq!(popup_face, prefs_face, "{id}");
         if selected {

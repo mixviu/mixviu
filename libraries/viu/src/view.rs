@@ -2402,14 +2402,15 @@ impl SceneView {
             response.rect.max.x = response.rect.min.x + constrained_width(node, width);
         }
         let row_context = route.filter(|(_, list, _)| text(list, "row") == id);
-        let own_context = crate::native_menu::has_context_menu(node)
-            || node.ports.contains_key("on_context");
+        let own_context =
+            crate::native_menu::has_context_menu(node) || node.ports.contains_key("on_context");
         let (owner, source) = if !own_context {
             row_context.map_or((id, &**node), |(list_id, list, _)| (list_id, list))
         } else {
             (id, &**node)
         };
-        if response.enabled() && node.family != "button"
+        if response.enabled()
+            && node.family != "button"
             && (crate::native_menu::has_context_menu(source)
                 || source.ports.contains_key("on_context"))
         {
@@ -2442,9 +2443,10 @@ impl SceneView {
             {
                 events.push(Event {
                     command: command.into_owned(),
-                    body: item.map_or_else(|| json!({}), |item| {
-                        context_body(&self.tree.name, owner, Some(item))
-                    }),
+                    body: item.map_or_else(
+                        || json!({}),
+                        |item| context_body(&self.tree.name, owner, Some(item)),
+                    ),
                 });
             }
         }
@@ -4244,10 +4246,17 @@ mod scene_button_tests {
         let mix = std::env::var_os("MIX_TEST_MIX_EXE").unwrap_or_else(|| "mix".into());
         let output = std::process::Command::new(mix)
             .current_dir(root)
-            .args(["share/scenes/launcher/applications-test.mix", "--tab-models"])
+            .args([
+                "share/scenes/launcher/applications-test.mix",
+                "--tab-models",
+            ])
             .output()
             .unwrap();
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         let models: Vec<Value> = String::from_utf8(output.stdout)
             .unwrap()
             .lines()
@@ -4255,10 +4264,14 @@ mod scene_button_tests {
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
         assert_eq!(models.len(), 4);
-        let document = scene::parse(include_str!("../../../share/scenes/launcher/scene.mix")).unwrap();
+        let document =
+            scene::parse(include_str!("../../../share/scenes/launcher/scene.mix")).unwrap();
         let mut tree = scene::resolve(&document).unwrap();
         let bindings = scene::bindings::BindingSet::from_resolved(&tree);
-        for (model, expected) in models.into_iter().zip(["mixviu", "other", "craft", "mixviu"]) {
+        for (model, expected) in models
+            .into_iter()
+            .zip(["mixviu", "other", "craft", "mixviu"])
+        {
             let frame = scene::bindings::reevaluate(&tree, &bindings, "model", &model).unwrap();
             assert!(frame.diagnostics.is_empty(), "{:?}", frame.diagnostics);
             tree = frame.tree;
@@ -4451,24 +4464,41 @@ mod scene_button_tests {
         let mut view = SceneView::new(source).unwrap();
         let mut draw = |events| {
             let mut result = Vec::new();
-            ctx.run_ui(RawInput { events, ..Default::default() }, |ui| {
-                result = view.show(ui);
-            }).drop_without_applying_deltas();
+            ctx.run_ui(
+                RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    result = view.show(ui);
+                },
+            )
+            .drop_without_applying_deltas();
             (view.geometry["one#action"].center(), result)
         };
         let pos = draw(vec![]).0;
         draw(vec![InputEvent::PointerMoved(pos)]);
         for pressed in [true, false] {
             draw(vec![InputEvent::PointerButton {
-                pos, pressed, button: PointerButton::Secondary, modifiers: Default::default(),
+                pos,
+                pressed,
+                button: PointerButton::Secondary,
+                modifiers: Default::default(),
             }]);
         }
         assert!(toolkit::menu::is_open(&ctx));
         let mut picked = Vec::new();
         for key in [egui::Key::ArrowDown, egui::Key::Enter] {
-            picked.extend(draw(vec![InputEvent::Key {
-                key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default(),
-            }]).1);
+            picked.extend(
+                draw(vec![InputEvent::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Default::default(),
+                }])
+                .1,
+            );
         }
         assert_eq!(picked.len(), 1, "{picked:?}");
         assert_eq!(picked[0].command, "choose");
@@ -4483,20 +4513,31 @@ mod scene_button_tests {
         toolkit::install(&ctx, &toolkit::Theme::embedded());
         let mut view = SceneView::new(source).unwrap();
         let mut draw = |events| {
-            ctx.run_ui(RawInput { events, ..Default::default() }, |ui| {
-                view.show(ui);
-            }).drop_without_applying_deltas();
+            ctx.run_ui(
+                RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    view.show(ui);
+                },
+            )
+            .drop_without_applying_deltas();
         };
         draw(vec![]);
         let mut stops = std::collections::HashSet::new();
         for _ in 0..3 {
-            draw([true, false].map(|pressed| InputEvent::Key {
-                key: egui::Key::Tab,
-                physical_key: None,
-                pressed,
-                repeat: false,
-                modifiers: Default::default(),
-            }).to_vec());
+            draw(
+                [true, false]
+                    .map(|pressed| InputEvent::Key {
+                        key: egui::Key::Tab,
+                        physical_key: None,
+                        pressed,
+                        repeat: false,
+                        modifiers: Default::default(),
+                    })
+                    .to_vec(),
+            );
             assert!(stops.insert(ctx.memory(|m| m.focused()).unwrap()));
         }
     }
@@ -4506,7 +4547,9 @@ mod scene_button_tests {
         let mut view = button_view("outline_offset:\"design.space_md\"");
         let mut style = toolkit::Theme::embedded().style();
         style.space_md = 1025.;
-        let error = crate::lengths::Lengths::new(&style).scene(&mut view.tree).unwrap_err();
+        let error = crate::lengths::Lengths::new(&style)
+            .scene(&mut view.tree)
+            .unwrap_err();
         assert_eq!(error.code, "port-max");
         assert!(error.message.contains("1024"));
     }
@@ -4521,9 +4564,11 @@ fn has_button(node: &Node, nodes: &BTreeMap<String, Node>, depth: usize) -> bool
 }
 
 fn context_entries(node: &Node) -> Vec<toolkit::menu::Entry> {
-    node.ports.get("context_menu").map_or_else(Vec::new, |items| {
-        crate::native_menu::context_entries(items, None)
-    })
+    node.ports
+        .get("context_menu")
+        .map_or_else(Vec::new, |items| {
+            crate::native_menu::context_entries(items, None)
+        })
 }
 
 fn context_body(scene: &str, owner: &str, item: Option<&Value>) -> Value {
