@@ -198,8 +198,12 @@ fn model()
     tabs: {mixviu: chip($state.tab == "mixviu"), craft: chip($state.tab == "craft"), other: chip($state.tab == "other")}}
 end
 
+-- `shown`: the loader has taken a model of the newest list.
 fn publish_view()
-  return $r.publish_model($ctx, model())
+  $listed = $state.listed
+  $out = $r.publish_model($ctx, model())
+  $state.shown = $listed and $out.ok
+  return $out
 end
 
 -- Any caller can be the first to find the loader ready, and the panel can be
@@ -267,9 +271,7 @@ fn refresh()
   $state.fresh = $sequence
   if $state.busy == "" then $state.note = $got.value.note end
   if $state.open and check_wanted() then emit $ctx.citizen check_updates end
-  $out = publish_view()
-  if $out.ok then $state.shown = true end
-  return $out
+  return publish_view()
 end
 
 fn checkable()

@@ -69,6 +69,17 @@ $r.publish_model = $publish
 $calls.read_fail = "apps.list"
 again()
 check(says() == to_string(len(model().rows)) .. " apps|No MixViu apps installed" and len(model().rows) > 0, "a failed read then shows that list: " .. says())
+$shown = len($calls.models)
+again()
+check(len($calls.models) == $shown, "and only once")
+-- A newer list that the loader did not take is shown at the next opening.
+$calls.read_fail = ""
+$r.publish_model = fn($c, $m) = {ok: false, rc: 20, value: {}}
+again()
+$r.publish_model = $publish
+$calls.read_fail = "apps.list"
+reopen()
+check(len($calls.models) == $shown + 1, "the next opening shows the newest list")
 $calls.read_fail = ""
 again()
 check(says() == to_string(len(model().rows)) .. " apps|No MixViu apps installed" and len(model().rows) > 0, "a list that arrives is counted: " .. says())
