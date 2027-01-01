@@ -212,12 +212,21 @@ fn outcome($address, $op, $deadline = nil)
       $S.a[$address].skipped = $chat.skipped
       save()
     end
+    $a.recent = $R.active_prints($a.recent,time())
+    if len($a.recent) != len($S.a[$address].recent) then
+      $S.a[$address].recent = $a.recent
+      save()
+    end
+    if len($a.recent) >= 2000 then
+      $expiry = sort(map(values($a.recent),fn($entry) = $entry.until))[0]
+      later(max(1,$expiry - time()),"fingerprints",$address)
+    end
     $limits = {wakes:$a.wakes,today:day_left($a)}
     $mail = nil
     $mail_cut = false
     if $box.verification and not $walk.cut and not $topics.cut then
       $book = $S.box[$address].book
-      $wake = {chat:$fresh,persons:$CONF.persons,left:$limits,recent:$a.recent ?? []}
+      $wake = {chat:$fresh,persons:$CONF.persons,left:$limits,recent:$a.recent}
       try
         $mail = $M.fresh_mail($box,$a,$book,$box.mail_changed == true,$box.ready ?? [],$box.mail_meta ?? {},$wake)
       catch $msg, $err
@@ -248,7 +257,7 @@ fn outcome($address, $op, $deadline = nil)
         $left_pending = $left_pending - len($ready)
       end
     end
-    $w = $R.or_hold($R.next_wake($CONF.persons,$address,$fresh,$limits,$contacts,$a.recent ?? []),$mail)
+    $w = $R.or_hold($R.next_wake($CONF.persons,$address,$fresh,$limits,$contacts,$a.recent),$mail)
     $cut = $walk.cut or $topics.cut or $mail_cut or ($mail ?? {}).cut
     $continue = $again or $cut or ($mail ?? {}).catch_up or ($mail ?? {}).sweep != nil
     -- Metadata can nominate a person whose fetched body turns out to be a
@@ -429,7 +438,7 @@ fn taken($address, $await, $out)
   end
   $S.a[$address].given = $R.include_marks($S.a[$address].given, $marks)
   $S.a[$address].pending = $R.pending($S.a[$address].pending ?? [], $S.a[$address].given)
-  $S.a[$address].recent = $R.remember($S.a[$address].recent ?? [], $out.lines ?? [])
+  $S.a[$address].recent = $R.remember($S.a[$address].recent, $out.lines, time())
   $S.a[$address].skipped = $R.retire_skips($S.a[$address].skipped ?? {}, $marks)
   $S.a[$address].sent[$await] = {marks:$marks,items:$R.answer_items($out.lines ?? []),by:{},at:time()}
   if $S.a[$address].day != today() then
@@ -742,7 +751,7 @@ fn take_over($address, $session)
   end
   $read_pending = $previous.read_pending ?? {}
   $S.a[$address] = {session: $session, op: "", given:$R.protect_reads($previous,{}), read_pending:$read_pending, sent: {}, failed: {}, wakes: $CONF.wakes,
-    stranger: $R.session_limit($previous,$session), recent: $previous.recent ?? [], limit_told: $previous.limit_told,
+    stranger: $R.session_limit($previous,$session), recent: $previous.recent ?? {}, limit_told: $previous.limit_told,
     mail_retry: $previous.mail_retry, lost: $previous.lost ?? {},
     answers: $previous.answers ?? [], unconfirmed: $previous.unconfirmed ?? {},
     mail_day: today(), mailed: $R.mail_count($S.a[$address] ?? {}, today()),

@@ -552,7 +552,7 @@ fn body_plan($ids,$ready,$meta,$box,$book,$wake)
     $mail = $ready[$id] ?? ($meta[$id] ?? {}).stub
     if $mail != nil then push($candidates,$mail) end
   end
-  $plan = $R.wake_order($wake.persons ?? [],$box.address,$candidates,$wake.left ?? {wakes:1,today:1},$book.addresses,$wake.recent ?? [])
+  $plan = $R.wake_order($wake.persons ?? [],$box.address,$candidates,$wake.left ?? {wakes:1,today:1},$book.addresses,$wake.recent ?? {})
   return $plan ?? {}
 end
 

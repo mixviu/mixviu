@@ -373,7 +373,7 @@ check("an earlier confirmation cannot retire a later chat mark",$later.given.g =
 $mode = "copies"
 $ids = concat(map(range(1,20),fn($i) = "copy-" .. to_string($i)),["new"])
 $limits = {wakes:0,today:0}
-$plan = {persons:[$ann],left:$limits,recent:$R.remember([],[$R.wake_mail(decision("original"))])}
+$plan = {persons:[$ann],left:$limits,recent:$R.remember({},[merge($R.wake_mail(decision("original")),{person:true})],time())}
 $bodies = []
 $copies = $M.fresh_mail($box,$initial,$book,true,[],{},$plan)
 check("copied bodies cannot restore the allowance",

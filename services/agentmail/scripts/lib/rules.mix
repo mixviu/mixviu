@@ -74,7 +74,7 @@ end
 -- {lines, left, person}.
 fn wake_order($persons,$address,$fresh,$left,$contacts,$recent)
   $fresh = filter($fresh, fn($l) = is_person($contacts, $l.from))
-  $fresh = check_replays($fresh, $recent)
+  $fresh = check_replays($fresh, $recent, $persons)
   $waking = filter($fresh, fn($l) = wakes($persons, $address, $l, $contacts))
   if len($waking) == 0 then return nil end
   $person = any($waking, fn($l) = restores($persons, $l))
@@ -96,7 +96,7 @@ fn wake_order($persons,$address,$fresh,$left,$contacts,$recent)
   return {items:$items,person:$person}
 end
 
-fn next_wake($persons, $address, $fresh, $left, $contacts, $recent = [])
+fn next_wake($persons, $address, $fresh, $left, $contacts, $recent = {})
   $plan = wake_order($persons,$address,$fresh,$left,$contacts,$recent)
   if $plan == nil or $plan.hold != nil then return $plan end
   $lines = []
@@ -297,33 +297,37 @@ fn wake_mail($e)
 end
 fn restores($persons, $l) = is_person($persons, $l.from) and ($l.mail == nil or (contains(["local","dkim"], $l.how) and $l.replay != true))
 
-fn check_replays($items, $recent)
+fn active_prints($recent,$now)
+  for $key in keys($recent)
+    if $recent[$key].until <= $now then $recent = delete($recent,$key) end
+  end
+  return $recent
+end
+
+fn check_replays($items, $recent, $persons)
   $out = []
   $seen = {}
-  for $entry in $recent
-    if type($entry) == "map" then $seen[$entry.message] = $entry.mail end
-  end
   for $l in $items
-    if $l.message != nil then
-      $original = $seen[$l.message] ?? $l.mail
-      $l.replay = $original != $l.mail
-      $seen[$l.message] = $original
+    if $l.mail != nil and restores($persons,$l) then
+      $key = $l.message
+      $original = ($recent[$key] ?? {}).mail ?? $seen[$key]
+      $l.replay = len($recent) + len($seen) >= 2000 or ($original != nil and $original != $l.mail)
+      if $key != nil and $original == nil and not $l.replay then $seen[$key] = $l.mail end
     end
     push($out, $l)
   end
   return $out
 end
 
-fn remember($recent, $lines)
-  $recent = filter($recent, fn($entry) = type($entry) == "map")
+fn remember($recent, $lines, $now)
+  $recent = active_prints($recent,$now)
   for $l in $lines
-    if $l.message == nil then continue end
-    $match = filter($recent, fn($entry) = $entry.message == $l.message)
-    $original = $match[0] ?? {message:$l.message,mail:$l.mail}
-    $recent = filter($recent, fn($entry) = $entry.message != $l.message)
-    push($recent, $original)
+    if len($recent) >= 2000 then break end
+    if $l.message != nil and $l.person and $recent[$l.message] == nil then
+      $recent[$l.message] = {mail:$l.mail,until:$now + 9 * 86400}
+    end
   end
-  return slice($recent, max(0, len($recent) - 200))
+  return $recent
 end
 
 -- As for lines, budget the text, including subjects, topics and attachment names.
