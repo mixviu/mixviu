@@ -332,7 +332,7 @@ fn releases_op($op, $app, $launch = nil, $in_batch = false)
   schedule()
   if $code == 0 and $launch != nil then
     $out = $r.call($APPS, "apps.reload", {})
-    if $out.ok then $out = $r.call($APPS, "apps.launch", {id:$launch}) end
+    if $out.ok then $out = $r.launch($ctx, $APPS, $launch) end
     if not $out.ok then
       $state.result = "Installed " .. $app .. "; could not start: " .. to_string($out.value.message ?? $out.value)
       publish_view()
@@ -371,7 +371,7 @@ end
 fn primary($e)
   if $e == nil then return $r.failure("no_selection", "Select an app first") end
   if $e.installed then
-    $out = $r.call($APPS, "apps.launch", {id: $e.launch_id})
+    $out = $r.launch($ctx, $APPS, $e.launch_id)
     if not $out.ok then
       $state.result = "Could not start " .. $e.title .. ": " .. to_string($out.value.message ?? $out.value.error ?? "launch failed")
       publish_view()
@@ -454,7 +454,7 @@ on launcher.launch async
       return
     end
   end
-  $out = $r.call($APPS, "apps.launch", {id: $id})
+  $out = $r.launch($ctx, $APPS, $id)
   if $out.ok then $out = $r.popup($ctx, "close") end
   $r.respond($out)
 end

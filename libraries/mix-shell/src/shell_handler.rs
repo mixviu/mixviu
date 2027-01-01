@@ -106,7 +106,7 @@ impl ReplShellHandler {
     /// chaining) stays Mix; a Mix-parse failure that is structurally a
     /// `&&`/`||`/`;` command list is a shell chain (e.g. `false || cmd`,
     /// `nosuchcmd || rescue`); anything else is a real error.
-    fn mix_or_chain(work: &str, trimmed: &str) -> Result<ShellLineKind, String> {
+    fn mix_or_chain(work: &str, command: &str, trimmed: &str) -> Result<ShellLineKind, String> {
         match Self::try_parse_as_mix(work) {
             Ok(()) => Ok(ShellLineKind::Mix),
             Err(MixProbe::Incomplete(error)) => {
@@ -129,7 +129,7 @@ impl ReplShellHandler {
                         trimmed, msg
                     ));
                 }
-                if exec::parse_command_list(work, &exec::NoVars)
+                if exec::parse_command_list(command, &exec::NoVars)
                     .map(|l| l.len() > 1)
                     .unwrap_or(false)
                 {
@@ -153,9 +153,10 @@ impl ReplShellHandler {
         vars: &dyn ShellVarResolver,
     ) -> Result<(ShellExecResult, Vec<String>), String> {
         let aliased = shell::expand_alias(line, aliases);
+        let command = exec::strip_shell_comments(&aliased);
         // Split the command list only after alias expansion. Each selected
         // branch reports the same expanded command head as the `-c` path.
-        let items = exec::split_command_list(&aliased).map_err(|e| e.to_string())?;
+        let items = exec::split_command_list(&command)?;
 
         if items.len() == 1 {
             let pipeline = exec::parse_pipeline(items[0].1, vars).map_err(|e| e.to_string())?;
@@ -234,15 +235,20 @@ impl ShellHandler for ReplShellHandler {
 
         let expanded = shell::expand_alias(trimmed, aliases);
         let work = expanded.trim();
+        let command = exec::strip_shell_comments(work);
+        let shell_work = command.trim();
+        if shell_work.is_empty() {
+            return Ok(ShellLineKind::Empty);
+        }
 
         // `$VAR = ...` and friends are Mix (with shell-chain fallback).
-        if work.starts_with('$') {
-            return Self::mix_or_chain(work, trimmed);
+        if shell_work.starts_with('$') {
+            return Self::mix_or_chain(work, &command, trimmed);
         }
 
         // Match `shell::classify_input`'s env-prefix skip so
         // `FOO=bar cmd args` finds `cmd` as the first word.
-        let first_word = work
+        let first_word = shell_work
             .split_whitespace()
             .find(|w| {
                 if let Some(eq) = w.find('=') {
@@ -260,7 +266,7 @@ impl ShellHandler for ReplShellHandler {
 
         // Mix keyword → Mix (with shell-chain fallback for `false || cmd`).
         if shell::MIX_KEYWORDS.contains(&first_word) {
-            return Self::mix_or_chain(work, trimmed);
+            return Self::mix_or_chain(work, &command, trimmed);
         }
 
         // Mirrors `shell::classify_input_fns`: a typed assignment-chain error
@@ -308,7 +314,7 @@ impl ShellHandler for ReplShellHandler {
         // shell anyway: `zqxfoo; $x = false || cmd` ran `cmd` and sourced
         // clean. Consult the parser first and let a definitive
         // assignment-chain error win, which restores the `-c` asymmetry.
-        if shell::is_command_like_semicolon_list(work, first_word) {
+        if shell::is_command_like_semicolon_list(shell_work, first_word) {
             if let Err(MixProbe::Error(error)) = Self::try_parse_as_mix(work)
                 && error.is_assignment_chain_parse_error()
             {
@@ -326,7 +332,7 @@ impl ShellHandler for ReplShellHandler {
         // parse path in `exec_source`); a definitive Mix parse
         // failure becomes an error so `source` aborts instead of
         // silently skipping the line.
-        Self::mix_or_chain(work, trimmed)
+        Self::mix_or_chain(work, &command, trimmed)
     }
 
     fn execute_shell(
@@ -357,7 +363,8 @@ impl ShellHandler for ReplShellHandler {
         // `execute_shell` rejects, and (2) malformed pipelines that
         // `exec::parse_pipeline` rejects.
         let aliased = shell::expand_alias(line, aliases);
-        let items = exec::parse_command_list(&aliased, &exec::NoVars).map_err(|e| e.to_string())?;
+        let command = exec::strip_shell_comments(&aliased);
+        let items = exec::parse_command_list(&command, &exec::NoVars)?;
         if items.iter().any(|(_, pipeline)| pipeline.has_exec()) {
             return Err(SOURCE_EXEC_ERROR.to_string());
         }

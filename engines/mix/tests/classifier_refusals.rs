@@ -44,6 +44,90 @@ fn unquoted_newline_is_a_separator() {
 }
 
 #[test]
+fn a_shell_pipeline_goes_on_after_a_line_end() {
+    for (source, status, stdout) in [
+        ("echo hi |\ncat", 0, "hi\n"),
+        ("printf 'b\\na\\n' |\n  sort |\n  head -1", 0, "a\n"),
+        ("echo hi | # note\n\ncat", 0, "hi\n"),
+        ("echo hi |\ncat\necho bye", 0, "hi\nbye\n"),
+        ("echo hi |\nfalse", 1, ""),
+        ("echo '|'\necho bye", 0, "|\nbye\n"),
+        ("echo \\|\necho bye", 0, "|\nbye\n"),
+        ("echo \"it's\" |\ncat\necho bye", 0, "it's\nbye\n"),
+        ("echo \"it's\" | tr a-z A-Z", 0, "IT'S\n"),
+        ("echo a &&\necho b", 0, "a\nb\n"),
+        ("echo a ||\necho b", 0, "a\n"),
+    ] {
+        let (code, out, err) = run(&["-c", source]);
+        assert_eq!(
+            (code, out.as_str(), err.as_str()),
+            (status, stdout, ""),
+            "{source:?}"
+        );
+    }
+
+    let (code, out, err) = run(&["-c", "zqxbare |\ncat"]);
+    assert_eq!((code, out.as_str()), (127, ""), "{err}");
+    assert!(err.contains("zqxbare: No such file"), "{err}");
+
+    // Nothing follows: refused as before.
+    for source in ["echo hi |", "echo hi |\n\n", "echo hi | ;\necho bye"] {
+        let (code, out, err) = run(&["-c", source]);
+        assert_eq!((code, out.as_str()), (1, ""), "{source:?} {err}");
+        assert!(err.contains("empty command segment"), "{source:?} {err}");
+    }
+}
+
+#[test]
+fn shell_line_comments_are_ignored() {
+    for (source, status, stdout) in [
+        ("echo hi # note", 0, "hi\n"),
+        ("echo hi # a <b", 0, "hi\n"),
+        ("echo hi # a | b; false", 0, "hi\n"),
+        ("false # x", 1, ""),
+        ("echo hi # cat <<EOF", 0, "hi\n"),
+        ("echo hi # it's", 0, "hi\n"),
+        ("echo hi # note\necho bye", 0, "hi\nbye\n"),
+        ("# header\necho hi", 0, "hi\n"),
+        ("echo hi\n# only a comment\necho bye", 0, "hi\nbye\n"),
+        ("false; # note\n# another comment", 1, ""),
+        ("echo -- path # note", 0, "-- path\n"),
+        ("# header\nprint(42)", 0, "42\n"),
+        // The first unquoted `)` ends a substitution, also in its comment.
+        ("echo $(echo hi # note)", 0, "hi\n"),
+        ("echo $(echo hi # note ; echo no\n)", 0, "hi\n"),
+        ("print(<<EOF\n# keep this\nEOF\n)", 0, "# keep this\n"),
+    ] {
+        let (code, out, err) = run(&["-c", source]);
+        assert_eq!(
+            (code, out.as_str(), err.as_str()),
+            (status, stdout, ""),
+            "{source:?}"
+        );
+    }
+
+    let (code, out, err) = run(&["-c", "zqxbare # note"]);
+    assert_eq!((code, out.as_str()), (127, ""), "{err}");
+
+    let (code, _, err) = run(&["-c", "time sleep 0 & # note"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(err.contains("backgrounded (&)"), "{err}");
+
+    let (code, out, err) = run(&["-c", "echo hi # note\n# another\ncat <<EOF"]);
+    assert_eq!((code, out.as_str()), (1, ""), "{err}");
+    assert!(err.contains("line 3: `<<` after a program"), "{err}");
+}
+
+#[test]
+fn sourced_shell_line_ignores_comments() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("shell-comment.mix");
+    std::fs::write(&path, "echo hi # it's a comment | cat <<EOF\n").unwrap();
+    let (code, out, err) = run(&["-c", &format!("source {:?}", path.to_str().unwrap())]);
+    assert_eq!((code, out.as_str(), err.as_str()), (0, "hi\n", ""));
+}
+
+#[test]
 fn bash_keyword_refuses_the_whole_list() {
     let (code, out, err) = run(&["-c", "for x in 1; do echo hi; done; echo END"]);
     assert_eq!(code, 2, "a bash keyword head must refuse the whole list");

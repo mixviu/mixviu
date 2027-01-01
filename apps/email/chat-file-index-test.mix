@@ -1,0 +1,25 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: ignore MIX-W2401
+include "chat-commands.mix"
+$active="a"
+$chat_state={files_enabled:true}
+$pane={files:[{id:1},{id:2}],lines:[{seq:1,lineId:"line",mine:false,files:[{},{}]}]}
+$actions=[]
+fn chat_owner_pane()=$pane
+fn wire_refuse($code,$message)={rc:10,body:{error_code:$code,message:$message}}
+fn chat_owner_update($action)
+  global $actions
+  push($actions,$action)
+end
+for $command in ["email.chat.detach","email.chat.file.open","email.chat.file.save"]
+  for $index in [-1,0.5,2,"0"]
+    if chat_owner_command($command,{seq:1,index:$index}).body.error_code!="INVALID_ARGUMENT" then
+      raise("TEST",$command.." accepted an invalid file index")
+    end
+  end
+  if chat_owner_command($command,{seq:1,index:0}).rc!=0 then raise("TEST","First file must be accepted") end
+end
+if len($actions)!=3 or $actions[0].id!=1 or $actions[1].index!=0 or $actions[2].index!=0 then
+  raise("TEST","Only the three valid requests should act on the first file")
+end

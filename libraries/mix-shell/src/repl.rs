@@ -380,7 +380,8 @@ pub fn run_repl() -> i32 {
         let cmd = cmd.trim().to_string();
         if !cmd.is_empty() {
             eprintln!("Resuming: {}", cmd);
-            if let Ok(pipeline) = exec::parse_pipeline(&cmd, &exec::NoVars) {
+            let command = exec::strip_shell_comments(&cmd);
+            if let Ok(pipeline) = exec::parse_pipeline(&command, &exec::NoVars) {
                 let _ = exec::execute_pipeline_with_policy(&pipeline, &job_table.policy());
             }
         }

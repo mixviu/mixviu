@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+-- lint: globals wire_entry wire_refuse wire_start compose_sending compose_quoting account_policy composer_set_aside wire_generations
 -- One account's editable identity list, local to its composer window.
 fn composer_identity_open($key)
   global $composers
@@ -54,6 +56,7 @@ fn composer_choose_sender($key,$entry,$sender)
   $c=$composers[$key];$old_senders=$compose_sending.senders(wire_entry($c.account) ?? {});$old=filter($old_senders,fn($s)=$s.id==$c.identity)[0] ?? $old_senders[0]
   if $c.body==$compose_quoting.signature($old.signature ?? "") then $composers[$key].body=$compose_quoting.signature($sender.signature ?? "") end
   if $c.reply_to==nil or $c.reply_to==$old.reply_to then $composers[$key].reply_to=$sender.reply_to end
+  if ($c.group ?? {}).private and $c.to==$c.from then $composers[$key].to=$sender.address end
   $composers[$key].account=$entry.id;$composers[$key].identity=$sender.id;$composers[$key].from=$sender.address;$composers[$key].from_name=if len($entry.identities ?? [])==0 then "" else $sender.name end
   $composers[$key].connection={url:$entry.url,user:$entry.user,ca_file:$entry.ca_file,enabled:$entry.enabled,identities:$entry.identities ?? []};$composers[$key].stale=nil;$composers[$key].error=nil
 end

@@ -20,6 +20,125 @@ fn isolated_runtime() -> (tempfile::TempDir, Runtime, mpsc::Receiver<()>) {
     timed_runtime(Default::default())
 }
 
+#[test]
+#[ignore = "release timing of the Email page and redraw"]
+fn one_thousand_messages_page_and_redraw() {
+    let bundle = Bundle::load(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/email"),
+        &[],
+    )
+    .unwrap();
+    let mut program = bundle.program;
+    program.source.push_str(r#"
+on test.stream
+  $page=$event.args.page
+  if $event.args.setup then
+    $active="desk";$box="in";$connected=true;$mailbox="Inbox"
+    $boxes=[{id:"in",name:"Inbox",role:"inbox"}]
+    $entries=[{id:"desk",name:"Email",url:"https://example.test",user:"user@example.test",enabled:true}]
+    $wire_views.desk={state:"ready"};$wire_generations.desk=1
+    $wire_list_targets.desk="stream"
+    $body=$one_list_wire.project($page,[])
+    $wire_data.desk={box:$box,boxes:$boxes,one_list:$page,one_list_base:"stream",items:$body.items,emails:$body.emails}
+    $mail_emails=$body.emails
+    $rows=$one_list_items.rows($active,nil,gold_rows($mail_emails),fn($stamp)=compact_date($stamp),$body.items)
+  else
+    $job={account:"desk",entry:$entries[0],generation:1,purpose:"item-page",args:{mailbox:"in",item_base:"stream",item_side:"past",cursor:$event.args.cursor}}
+    one_list_page_completed($job,{rc:0,body:$one_list_wire.project($page,[])})
+  end
+  publish_email()
+end
+"#);
+    let (_home, mut runtime, rx) = isolated_runtime();
+    runtime.load(program).unwrap();
+    complete(&runtime, &rx);
+    let mail = |n: usize, title: &str| {
+        json!({
+            "id": format!("mail-{n}"), "kind": "mail", "at": 1_798_610_000_000u64 - n as u64 * 60_000,
+            "title": title, "who": [{"name":"Alex Example","email":"alex@example.test"}], "unread": n % 3 == 0
+        })
+    };
+    let reply = |rows: Vec<Value>, cursor: &str| {
+        json!({
+            "accountId":"server","now":1_798_610_000_000u64,"past":{"rows":rows,"cursor":cursor,"total":1200},
+            "ahead":{"rows":[],"total":0},"states":{"Email":"1"}
+        })
+    };
+    let ctx = egui::Context::default();
+    viu::appearance::install_theme(&ctx, &toolkit::Theme::embedded()).unwrap();
+    let draw = |view: &mut viu::view::SceneView| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 740.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                view.show(ui);
+            },
+        );
+        ctx.tessellate(std::mem::take(&mut output.shapes), output.pixels_per_point);
+        output.drop_without_applying_deltas();
+        assert!(view.current_revision_drawn());
+    };
+    for size in [500, 750, 1_000] {
+        let mut timings = Vec::new();
+        for run in 0..5 {
+            let warm = reply(
+                (0..size - 50)
+                    .map(|n| mail(n, "Team meeting notes"))
+                    .collect(),
+                "next",
+            );
+            runtime
+                .event("test.stream".into(), json!({"setup":true,"page":warm}))
+                .unwrap();
+            let model = complete(&runtime, &rx).model.unwrap();
+            let mut view = viu::gold_frame::mount(&bundle.scene, model).unwrap();
+            draw(&mut view);
+            let next = reply(
+                (size - 50..size)
+                    .map(|n| mail(n, "Team meeting notes"))
+                    .collect(),
+                "older",
+            );
+            let started = std::time::Instant::now();
+            runtime
+                .event("test.stream".into(), json!({"cursor":"next","page":next}))
+                .unwrap();
+            let model = complete(&runtime, &rx).model.unwrap();
+            let returned = started.elapsed();
+            assert_eq!(
+                model["values"]["emails"]["rows"].as_array().unwrap().len(),
+                size
+            );
+            view.apply_model(model).unwrap();
+            let page_applied = started.elapsed();
+            draw(&mut view);
+            let page = started.elapsed();
+            let mut changed = view.model().clone();
+            changed["values"]["emails"]["rows"][2]["cells"][2] =
+                json!(format!("Tomorrow 18:{:02}", 50 + run));
+            let started = std::time::Instant::now();
+            view.apply_model(changed).unwrap();
+            let applied = started.elapsed();
+            draw(&mut view);
+            timings.push((
+                returned.as_secs_f64() * 1000.0,
+                page.as_secs_f64() * 1000.0,
+                page_applied.as_secs_f64() * 1000.0,
+                applied.as_secs_f64() * 1000.0,
+                started.elapsed().as_secs_f64() * 1000.0,
+            ));
+        }
+        println!(
+            "EMAIL_{size}_MS (email model, page to frame, page applied, changed model apply, changed row to frame): {timings:?}"
+        );
+    }
+}
+
 fn timed_runtime(timers: viu::timers::Timers) -> (tempfile::TempDir, Runtime, mpsc::Receiver<()>) {
     let root = tempfile::tempdir().unwrap();
     let (tx, rx) = mpsc::channel();

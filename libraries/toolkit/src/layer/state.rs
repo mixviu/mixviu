@@ -403,6 +403,7 @@ pub(super) fn run<P: LayerProgram + 'static>(
 impl<P: LayerProgram + 'static> State<P> {
     fn presentations(&mut self, qh: &QueueHandle<Self>) {
         let mut hidden = Vec::new();
+        let human_focus = self.human_keyboard_focus().cloned();
         for surface in &mut self.surfaces {
             let info = SurfaceInfo {
                 output: surface.output_name.clone(),
@@ -410,6 +411,10 @@ impl<P: LayerProgram + 'static> State<P> {
                 height: surface.size.1,
                 scale: surface.scale,
             };
+            origin::set_human_keyboard(
+                &surface.ctx,
+                human_focus.as_ref() == Some(&surface.layer.wl_surface().id()),
+            );
             let desired = self.program.presentation(&surface.ctx, &info);
             if desired.keyboard_request != surface.keyboard_request {
                 if let Some(acquire) = desired.keyboard_request {
@@ -1796,6 +1801,17 @@ impl<P: LayerProgram + 'static> State<P> {
             .any(|input| input.keyboard_focus.as_ref() == Some(surface))
     }
 
+    fn human_keyboard_focus(&self) -> Option<&ObjectId> {
+        self.active_seat
+            .iter()
+            .map(|seat| (seat, &self.input))
+            .chain(self.parked_inputs.iter().map(|(seat, input)| (seat, input)))
+            .find_map(|(seat, input)| {
+                let focus = input.keyboard_focus.as_ref()?;
+                (self.seat.info(seat)?.name.as_deref() == Some(origin::HUMAN_SEAT)).then_some(focus)
+            })
+    }
+
     fn attach_pointer(&mut self, qh: &QueueHandle<Self>, seat: &wl_seat::WlSeat) {
         self.select_seat(seat);
         if self.input.pointer.is_some() {
@@ -2058,6 +2074,13 @@ impl<P: LayerProgram + 'static> PointerHandler for State<P> {
                 );
                 let id = s.id;
                 self.arm_timer(id);
+            }
+            if let Some(s) = self.by_wl(&wl) {
+                match event.kind {
+                    PointerEventKind::Press { serial, .. } => s.origin.pressed(serial),
+                    PointerEventKind::Release { .. } => s.origin.released(),
+                    _ => {}
+                }
             }
             self.push_to(&wl, input);
         }

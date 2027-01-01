@@ -3,6 +3,7 @@
 //! changed pictures cross the bounded queue. The presenter never waits on
 //! the decoder to do the next keyframe, including across a rewind.
 mod gpu;
+pub mod play;
 #[cfg(test)]
 mod tests;
 use crate::raster_fit::Fit;
@@ -344,6 +345,7 @@ fn key() -> egui::Id {
 }
 
 pub(super) fn visibility(ctx: &egui::Context, visible: bool) {
+    play::visibility(ctx, visible);
     let streams = ctx.data_mut(|data| {
         let out = data.get_temp_mut_or_default::<Output>(key());
         out.hidden = !visible;

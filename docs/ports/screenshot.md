@@ -31,6 +31,15 @@ also accepts `viu run apps/screenshot [COMPOSITOR_SERVICE [SAVE_FOLDER
 `--capture MODE [--window ID:GENERATION]`, or an image. An image whose name could be
 a compositor's is given as `./name`.
 
+## Screen recording
+
+**Record** uses the same capture targets as Take. Screenshot owns its private
+VFL take, follows `comp.record.state` and calls `av probe` for the usable
+frame count before rendering. Only Screenshot recordings light the top bar
+Stop button. A take ended by a window or display change retains its
+interrupted status while its valid frames are rendered. The app's controls,
+output and Bus commands are described in the [Screenshot guide](../../apps/screenshot/README.md).
+
 | Gold feature | Closure evidence |
 | --- | --- |
 | Screen/output, explicit and interactive region, fenced window | Native compositor; actual 300×200 human-seat selection, request id/generation, settled 800×600 target client readback and decoded capture extent checked |

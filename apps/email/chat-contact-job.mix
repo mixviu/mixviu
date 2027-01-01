@@ -1,0 +1,121 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
+$protocol=require("protocol.mix")
+$wire=require("chat-wire.mix")
+$cache=require("contact-cache.mix")
+
+-- A gap can hide a line we sent and later deleted. It cannot prove this is
+-- our first send. The worker only reads earlier lines, never marks them seen.
+fn first_outbound($entry,$session,$id,$seq,$transport)
+  $before=$seq
+  while $before>1
+    $result=$wire.execute($entry,$session,"lines",{chatId:$id,before:$before,limit:100},$transport)
+    if $result.rc!=0 then raise("SERVER","Couldn’t check the first chat line.") end
+    $lines=$result.body.lines
+    if len($lines)==0 then return false end
+    for $line in reverse($lines)
+      if $line.seq!=$before-1 or $line.mine then return false end
+      $before=$line.seq
+    end
+  end
+  return true
+end
+fn card_uid($scope)
+  -- Concurrent Email owners pick the same JSContact UID. maild checks it in
+  -- the create transaction, including when the first receipt was lost.
+  $hex=hash_blake3(json_encode(["chat-contact",$scope]))
+  return substr($hex,0,8).."-"..substr($hex,8,4).."-8"..substr($hex,13,3).."-a"..substr($hex,17,3).."-"..substr($hex,20,12)
+end
+fn existing_uid($entry,$session,$uid,$transport)
+  $q=$protocol.call($entry,$session,"ContactCard/query",{filter:{uid:$uid},limit:1},$transport)
+  return $q.accountId==$session.account and type($q.ids)=="list" and len($q.ids)==1
+end
+fn ensure_card($entry,$session,$card,$transport)
+  try
+    $r=$protocol.call($entry,$session,"ContactCard/set",{create:{chat:$card}},$transport)
+    if $r.accountId==$session.account and type(($r.created ?? {}).chat)=="map" and $r.created.chat.uid==$card.uid then return $card.uid end
+  catch $no_receipt
+    -- A create may have committed before the response was lost.
+  end
+  if existing_uid($entry,$session,$card.uid,$transport) then return $card.uid end
+  raise("SERVER","Couldn’t save the contact.")
+end
+fn home_book($entry,$session,$transport)
+  $result=$protocol.call($entry,$session,"AddressBook/get",{},$transport)
+  if $result.accountId!=$session.account or type($result.list)!="list" then raise("SERVER","Couldn’t read the contact folders.") end
+  $books=$result.list
+  $book=filter($books,fn($b)=$b.isDefault==true)[0] ?? $books[0]
+  if ($book ?? {}).id==nil then raise("SERVER","No contact folder.") end
+  return $book.id
+end
+fn make_card($uid,$name,$book)
+  $card={"@type":"Card",version:"1.0",uid:$uid,name:{full:$name},addressBookIds:{}}
+  $card.addressBookIds[$book]=true
+  return $card
+end
+fn detail($source,$receipt,$transport)
+  $result=$wire.execute($source.entry,$source.session,"get",{ids:[$receipt.id]},$transport)
+  if $result.rc!=0 then return nil end
+  return ($result.body.list ?? [])[0]
+end
+fn peer_name($detail,$email,$group)
+  $name=""
+  if $group then
+    $member=filter(($detail ?? {}).members ?? [],fn($m)=$m.me!=true and lower($m.email)==lower($email))[0]
+    $name=($member ?? {}).name ?? ""
+  else
+    $name=(($detail ?? {}).peer ?? {}).name ?? ""
+  end
+  return $cache.display_name($name,$email)
+end
+fn execute($entry,$session,$args,$transport=nil)
+  $r=$args.receipt
+  $source=$args.source
+  if not $r.group and not first_outbound($source.entry,$source.session,$r.id,$r.seq,$transport) then return {skipped:true} end
+  $known=$args.known
+  $needed=filter($r.emails,fn($email)=$known[lower($email)]==nil)
+  -- This work runs after send. Check the server when its cache cannot rule
+  -- out an existing card, including while its first read is on the way.
+  if len($needed)>0 then
+    for $account in $args.accounts
+      if not $account.cached then
+        $read=$cache.read_cards($account.entry,$account.session,{},$transport)
+        for $card in $read.cards
+          if $card.kind=="group" or ($card.uid ?? "")=="" then continue end
+          for $address in $cache.address_list($card)
+            $key=lower($address)
+            if $known[$key]==nil then $known[$key]=$card.uid end
+          end
+        end
+        if not $read.more then continue end
+      end
+      -- Also check a loaded account. A ContactCard may have arrived before
+      -- its event. Compare complete addresses before taking the UID.
+      for $address in $needed
+        $key=lower($address)
+        if $known[$key]!=nil then continue end
+        $match=$cache.by_address($account.entry,$account.session,$address,$transport)
+        if $match!=nil then $known[$key]=$match.uid end
+      end
+    end
+  end
+  $needed=filter($r.emails,fn($email)=$known[lower($email)]==nil)
+  if len($needed)==0 and not $r.group then return {skipped:true} end
+  $book=home_book($entry,$session,$transport)
+  $row=if len($needed)>0 or $r.group then detail($source,$r,$transport) else nil end
+  for $email in $needed
+    $key=lower($email)
+    $card=make_card(card_uid(["person",$key]),peer_name($row,$email,$r.group),$book)
+    $card.emails={e1:{address:$email}}
+    $known[$key]=ensure_card($entry,$session,$card,$transport)
+  end
+  if $r.group then
+    $topic=$cache.display_name($r.topic,"Chat")
+    $card=make_card(card_uid(["group",$source.entry.user,$r.id]),$topic,$book)
+    $card.kind="group"
+    $card.members={}
+    for $email in $r.emails $card.members[$known[lower($email)]]=true end
+    ensure_card($entry,$session,$card,$transport)
+  end
+  return {saved:true}
+end
