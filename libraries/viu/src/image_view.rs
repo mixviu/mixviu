@@ -122,9 +122,9 @@ impl Slot {
                         return Ok(());
                     }
                     let svg = svg.clone();
-                    resize.phase = if decoder.ask_with(&key(), ctx, move || {
-                        render_svg(&svg, target).map(Some)
-                    }) {
+                    resize.phase = if decoder
+                        .ask_with(&key(), ctx, move || render_svg(&svg, target).map(Some))
+                    {
                         ResizePhase::Rendering
                     } else {
                         ResizePhase::Failed
@@ -235,6 +235,13 @@ impl Images {
     }
     pub fn begin(&mut self) {
         self.visible.clear();
+        // Drain late replies even if the last SVG was removed or is now exact.
+        self.decoder.collect();
+    }
+    fn remove_slot(&mut self, id: &str) {
+        if let Some(old) = self.slots.remove(id) {
+            self.decoder.withdraw(&(id.to_owned(), old.path));
+        }
     }
     pub fn finish(&mut self) {
         self.fills.retain(|id, _| self.visible.contains(id));
@@ -252,6 +259,7 @@ impl Images {
     }
     pub fn draw_fill(&mut self, ui: &mut Ui, id: &str, value: &Value) -> egui::Response {
         if value["retained"] == true {
+            self.remove_slot(id);
             self.visible.insert(id.into());
             if let Some(rasters) = &self.rasters {
                 return self
@@ -530,7 +538,7 @@ impl Images {
             }
         }
         if value["phase"] != "ready" {
-            self.slots.remove(id);
+            self.remove_slot(id);
             if value["canvas"] == true {
                 // Wrap to the canvas: a refusal names full paths and a
                 // command, far wider than a window (TODO-viewer, 2026-12-16).
@@ -553,10 +561,8 @@ impl Images {
         }
         let handle = value["handle"].as_str();
         let path = handle.or_else(|| value["path"].as_str()).unwrap_or("");
-        if self.slots.get(id).is_some_and(|s| s.path != path)
-            && let Some(old) = self.slots.remove(id)
-        {
-            self.decoder.withdraw(&(id.to_owned(), old.path));
+        if self.slots.get(id).is_some_and(|s| s.path != path) {
+            self.remove_slot(id);
         }
         if !self.slots.contains_key(id) {
             if self.slots.len() >= self.capacity {
@@ -624,6 +630,7 @@ impl Images {
         }
         // SVG replies must wait until this view's current target is known.
         if handle.is_none()
+            && self.decoder.pending()
             && let Some(image) = self.decoder.take(&(id.to_owned(), path.to_owned()))
             && let Some(slot) = self.slots.get_mut(id)
         {
@@ -734,7 +741,9 @@ impl Images {
             // the texture scale up, instead of refusing the whole picture.
             // A product like 100 * 1.1 can land one float above an integer.
             // Avoid asking for an extra pixel when rounding up.
-            let size = svg.size.map(|n| (f64::from(n) * scale).next_down().ceil() as u32);
+            let size = svg
+                .size
+                .map(|n| (f64::from(n) * scale).next_down().ceil() as u32);
             let target = crate::svg_image::fit_budget(size);
             if let Err(error) = slot.resize_svg(id, target, ui.ctx(), &mut self.decoder, rasters) {
                 ui.label(error);

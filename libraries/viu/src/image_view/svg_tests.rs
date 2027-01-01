@@ -51,7 +51,7 @@ impl Viewer {
         self.images.slots[id].texture.as_ref().unwrap().size()
     }
 
-    // Hold the first render inside Svg::render until the test changes the view.
+    // Hold each render inside Svg::render until the test releases it.
     fn hold_render(&self) -> mpsc::Receiver<mpsc::Sender<()>> {
         let pixels = self.store.get(&self.handle).unwrap();
         let svg = pixels.svg.as_ref().unwrap();
@@ -84,7 +84,10 @@ fn load(store: &Rasters, height: u32) -> String {
          <rect width='100' height='{height}' fill='red'/></svg>"
     );
     std::fs::write(&path, body).unwrap();
-    store.load(&path).unwrap()["handle"].as_str().unwrap().into()
+    store.load(&path).unwrap()["handle"]
+        .as_str()
+        .unwrap()
+        .into()
 }
 
 #[test]
@@ -119,17 +122,25 @@ fn ten_resize_frames_then_one_redraw_and_no_idle_repaint() {
 
 #[test]
 fn refused_replacement_keeps_texture_and_lease_without_retry() {
-    let mut v = Viewer::new();
-    v.start();
-    v.images.decoder.wait_for_reply();
-    let full = v.store.texture(RESIDENT_BYTES - 40000).unwrap();
-    v.frame(180, &[120]);
-    drop(full);
-    v.frame(190, &[120]);
-    assert_eq!(v.frame(500, &[120]), Duration::MAX);
-    assert_eq!(v.size("a"), [100; 2]);
-    assert_eq!(v.store.texture_bytes(), 40000);
-    assert!(!v.images.decoder.pending());
+    for panic in [false, true] {
+        let mut v = Viewer::new();
+        if panic {
+            let pixels = v.store.get(&v.handle).unwrap();
+            let svg = pixels.svg.as_ref().unwrap();
+            let hook = &svg.before_render;
+            hook.get_or_init(|| Box::new(|_| panic!("render failed")));
+        }
+        v.start();
+        v.images.decoder.wait_for_reply();
+        let full = (!panic).then(|| v.store.texture(RESIDENT_BYTES - 40000).unwrap());
+        v.frame(180, &[120]);
+        drop(full);
+        v.frame(190, &[120]);
+        assert_eq!(v.frame(500, &[120]), Duration::MAX);
+        assert_eq!(v.size("a"), [100; 2]);
+        assert_eq!(v.store.texture_bytes(), 40000);
+        assert!(!v.images.decoder.pending());
+    }
 }
 
 #[test]

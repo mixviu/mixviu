@@ -245,7 +245,7 @@ impl<K: Clone + PartialEq + Send + 'static, T: DecodeReply + Send + 'static> Dec
 
     /// Move arrived decodes into `done`: only answers to a request still
     /// asked, which is then answered (no longer asked).
-    fn collect(&mut self) {
+    pub(crate) fn collect(&mut self) {
         while let Ok((id, decoded)) = self.rx.try_recv() {
             self.accept(id, decoded);
         }

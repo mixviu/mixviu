@@ -75,9 +75,8 @@ mod tests {
         use std::fmt::Write;
         use std::time::Instant;
 
-        let mut doc = String::from(
-            "<svg xmlns='http://www.w3.org/2000/svg' width='1280' height='720'>",
-        );
+        let mut doc =
+            String::from("<svg xmlns='http://www.w3.org/2000/svg' width='1280' height='720'>");
         for row in 0..45 {
             for col in 0..80 {
                 let x = col * 16 + 1;
@@ -96,10 +95,8 @@ mod tests {
             let start = Instant::now();
             let rgba = svg.render(size).unwrap();
             let render = start.elapsed();
-            let image = egui::ColorImage::from_rgba_unmultiplied(
-                size.map(|n| n as usize),
-                rgba.as_raw(),
-            );
+            let image =
+                egui::ColorImage::from_rgba_unmultiplied(size.map(|n| n as usize), rgba.as_raw());
             std::hint::black_box(&image);
             let total = start.elapsed();
             eprintln!("{size:?} 3600 paths: render {render:?}, including ColorImage {total:?}");
