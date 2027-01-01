@@ -33943,6 +33943,10 @@ mod ssh_helpers_tests {
                     done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
             });
+            assert!(
+                FAIL_PROCESS_THREAD.with(|slot| slot.borrow().is_none()),
+                "worker {refused} was never refused"
+            );
             assert_eq!(done.into_inner(), 50, "worker {refused} refused");
         }
     }

@@ -35,9 +35,10 @@
   `decode: "data"`. It raised "expected Colon". A data file still holds a map
   or a list.
 
-- `run_parallel` and `ssh_mix_many` finish every job when the system has no
-  thread to give, with the workers that did start, or one job after another
-  without any. Mix panicked and every result was lost.
+- `run_parallel` and `ssh_mix_many` go on when the system refuses them a worker
+  thread: the workers that did start take every job, or the calling thread does
+  when none did. A job that then lacks threads of its own says so in its own
+  result. Mix panicked and every result was lost.
 
 - `mix --serve` answers reserved Bus commands itself during a top-level
   `sleep` in start-up, once the script has an `on` handler. Before, the
