@@ -10,8 +10,8 @@
 -- when a turn fails. README.md has the rules and what happens when a part stops.
 --
 -- For each address, on disk: given[chat], agentd has the lines up to here;
--- given[mail:id] records individual mails, pending holds eligible IDs since
--- the last Email/changes scan that still await a turn.
+-- given[mail:id] records individual mails. Pending holds IDs still owed
+-- to a turn or waiting for their next fetch attempt.
 -- sent[await], what one wait carried, until agentd says how its turn went.
 $here = dirname(realpath(script_path()))
 $R = require("lib/rules.mix")
@@ -132,12 +132,18 @@ fn outcome($address, $op)
       save()
     end
     if $box.verification then
-      $mail = $M.fresh_mail($box, $a, $contacts)
-      if $a.email_state != $mail.state or not deep_eq($a.pending, $mail.pending) then
+      $book = $S.box[$address].book
+      $mail = $M.fresh_mail($box, $a, $book, $box.mail_changed == true, $box.ready ?? [])
+      if $a.email_state != $mail.state or $a.mail_contacts != $mail.contact_state or not deep_eq($a.pending, $mail.pending) or not deep_eq($a.mail_retry, $mail.retry) then
         $S.a[$address].email_state = $mail.state
         $S.a[$address].pending = $mail.pending
+        $S.a[$address].mail_contacts = $mail.contact_state
+        $S.a[$address].mail_retry = $mail.retry
         save()
       end
+      $S.box[$address].mail_changed = false
+      $S.box[$address].ready = $mail.items
+      if len(keys($mail.retry)) > 0 then later(10,"mail-fetch",$address) end
       for $error in $mail.errors
         $why = diagnose($address,$error.why)
         task_start("agentmail.tell", json_encode({summary: $why .. " left out " .. $error.id .. " for " .. $address}))
@@ -433,7 +439,19 @@ fn open($address)
   end
 end
 on proc.line
-  if $event.args.line == "look" then look($event.args.tag) end
+  $address = $event.args.tag
+  if $S.box[$address] == nil then return end
+  $line = $event.args.line
+  if $line == "mail" or starts_with($line,"mail ") then
+    if $line == "mail" or substr($line,5) != $S.a[$address].email_state then
+      $S.box[$address].mail_changed = true
+    end
+    -- A combined push may also carry a contacts change even when the
+    -- email cursor has already reached the reported state.
+    look($address)
+  elif $line == "look" then
+    look($address)
+  end
 end
 on proc.watch_exited
   $S.listening[$event.args.tag] = false
@@ -475,6 +493,7 @@ fn take_over($address, $session)
   $paused = if not $new and $S.a[$address].paused == "asked" then "asked" else nil end
   $S.a[$address] = {session: $session, op: "", given: {}, sent: {}, failed: {}, wakes: $CONF.wakes,
     stranger: $R.session_limit($previous,$session), recent: $previous.recent ?? [], limit_told: $previous.limit_told,
+    mail_retry: $previous.mail_retry,
     mail_day: today(), mailed: $R.mail_count($S.a[$address] ?? {}, today()),
     day: today(), today: if $new then 0 else $CONF.day - day_left($S.a[$address]) end, paused: $paused, told: {}}
   -- Nothing is open yet, so there is nothing to compare with agentd.

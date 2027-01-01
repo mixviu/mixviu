@@ -10,6 +10,7 @@
 $MAX_LINES = 20
 $MAX_BYTES = 16384
 $VERIFIED = "https://mixviu.ai/jmap/mail:verifiedFrom"
+$GIVEN_MAIL = "mixviu-agentmail-given"
 
 fn _usage($message)
   raise("USAGE", $message)
@@ -199,7 +200,8 @@ fn mail_wakes($e, $box, $identities, $contacts)
   if $from == nil or not is_person($contacts, $from) then return false end
   $folders = $e.mailboxIds ?? {}
   if $folders[$box.inbox] != true or ($box.junk != nil and $folders[$box.junk] == true) then return false end
-  if ($e.keywords ?? {})["$seen"] == true or ($e.keywords ?? {})["$junk"] == true then return false end
+  $keywords = $e.keywords ?? {}
+  if $keywords["$seen"] == true or $keywords["$junk"] == true or $keywords[$GIVEN_MAIL] == true then return false end
   if not addressed($e, $identities) then return false end
   if type($e.headers) != "list" then return false end
   for $h in $e.headers
@@ -444,7 +446,7 @@ fn validate_tool($name, $b)
   if $b.act == "chat.send" then
     _only($b, ["act","chat","to","topic","text"])
     if ($b.chat == nil) == ($b.to == nil) or ($b.chat != nil and (not _need($b.chat) or $b.topic != nil)) then _usage("give chat or to, topic only with to") end
-    if $b.topic != nil and type($b.topic) != "string" then _usage("topic takes text") end
+    if $b.topic != nil and (type($b.topic) != "string" or re_match($b.topic, '[\r\n\x00]')) then _usage("give a single-line topic") end
   elif $b.act == "mail.send" then
     _only($b, ["act","to","subject","text"])
     if $b.to == nil or type($b.subject) != "string" or re_match($b.subject, '[\r\n\x00]') then _usage("give to and a single-line subject") end
@@ -620,3 +622,12 @@ fn alert_scan($n) = $n == 3
 fn page_limit($why) = ends_with($why, ": pageLimit")
 fn alert_limit($a, $day) = $a.limit_told != $day
 fn charged_mails($count, $result) = if $result.refused != nil then $count - 1 else $count end
+
+fn mail_notice($changed)
+  for $s in values($changed)
+    $state = $s.Email ?? $s.EmailDelivery
+    if type($state) == "string" and re_match($state,"^[0-9]+$") then return "mail " .. $state end
+    if $s.ContactCard != nil then return "look" end
+  end
+  return nil
+end

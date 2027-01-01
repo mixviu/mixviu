@@ -39,6 +39,7 @@ fn answer($name,$a)
   if $name == "Email/set" then
     if $a.update != nil then
       check($a.update["1"]["keywords/$seen"] == true,"mark mail")
+      check($a.update["1"]["keywords/" .. $R.GIVEN_MAIL] == true,"keep a receipt after retiring the mark")
       return {updated:{"1":nil}}
     end
     check($a.create.a.to[0].email == $ann and $a.create.a.mailboxIds.d,"reply draft")
@@ -76,11 +77,12 @@ $box = {account:"acct",address:$me,inbox:"i",drafts:"d",verification:true,post:f
 check($M.supports_verification($box),"probe")
 $old = merge($box,{post:fn($body) = {status:200,body:json_encode({methodResponses:[["error",{type:"invalidArguments"},"a"]]})}})
 check(not $M.supports_verification($old),"old maild")
-$contacts = $M.contact_book($box).addresses
-$first = $M.fresh_mail($box,{email_state:"old",given:{}},$contacts)
+$book = $M.contact_book($box)
+$contacts = $book.addresses
+$first = $M.fresh_mail($box,{email_state:"old",mail_contacts:$book.state,given:{}},$book,true)
 check($first.state == "4" and $first.items[0].text == "hi","fallback")
-$state = {email_state:$first.state,pending:$first.pending,given:$R.include_marks({},$R.marks($first.items))}
-$again = $M.fresh_mail($box,json_parse(json_encode($state)),$contacts)
+$state = {email_state:$first.state,mail_contacts:$first.contact_state,pending:$first.pending,given:$R.include_marks({},$R.marks($first.items))}
+$again = $M.fresh_mail($box,json_parse(json_encode($state)),$book,true)
 check($again.state == "5" and len($again.items) == 0,"restart after taken")
 $M.mark_read($box,{"mail:1":true,c:3})
 $page = $M.read_item($box,{},$contacts).value

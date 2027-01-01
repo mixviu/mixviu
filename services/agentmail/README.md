@@ -144,14 +144,21 @@ So never give an agent with a mailbox a shell or other Bus tools.
 | an agent writes more than maild takes (60 lines a minute) | its chat tool waits up to 70 seconds, then says so |
 | the session ends | the mailbox is paused; `agentmail.start` or `agentmail.bind` gives it a new one |
 
-The listener follows Chat and EmailDelivery. Mail changes resume from disk,
-falling back to unread Inbox mail. A successful turn marks its items read.
+The listener follows Chat, EmailDelivery, Email and ContactCard. Mail changes
+resume from disk, falling back to unread Inbox mail. A change to Contacts
+rescans unread Inbox mail, and an email update can make mail moved out of
+Junk eligible. A successful turn marks its items read. Agentmail sets the
+`mixviu-agentmail-given` keyword with that read mark so a later rescan can
+recognise the mail after the local record has been retired.
 Failed items and unanswered items during an operator pause stay unread for
 `resume`. A chat's read mark never advances past a failed turn.
 
 Agentmail checks metadata first, then fetches eligible bodies one at a time.
-It reports a skipped mail by ID and keeps scanning. Three consecutive failed
-scans, a missing person in Contacts, a paging limit (200 pages) and the first
+A failed fetch stays pending for up to three looks. A confirmed missing or
+oversized mail is left out immediately. Agentmail tells the operator which
+ID it left out. A connection failure on the metadata batch leaves the cursor
+unchanged. Three consecutive failed scans, a missing person in Contacts,
+a paging limit (200 pages) and the first
 daily mail refusal at the cap also notify the operator. Status gives the last
 error's method and type. A definite submission refusal releases the slot and
 agentmail asks maild to remove the draft. A lost answer keeps both.

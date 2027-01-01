@@ -182,7 +182,9 @@ fn mark_read($box, $marks)
   $calls = []
   for $chat in keys($marks)
     if starts_with($chat, "mail:") then
-      $emails[$R.key_id($chat)] = {"keywords/$seen": true}
+      $update = {"keywords/$seen": true}
+      $update["keywords/" .. $R.GIVEN_MAIL] = true
+      $emails[$R.key_id($chat)] = $update
     else
       $u[$chat] = {readTo: $marks[$chat]}
     end
@@ -275,9 +277,7 @@ fn supports_verification($box)
 end
 
 fn emails($box, $ids, $props, $body = false)
-  if $box.verification then $props = concat($props, [$R.VERIFIED]) end
-  $args = {ids: $ids, properties: $props, fetchTextBodyValues: $body}
-  return method($box, "Email/get", $args).list
+  return email_rows($box,$ids,$props,$body).list
 end
 
 -- Take the fence before scanning. Arrivals during the scan are harmless
@@ -294,12 +294,13 @@ fn inbox($box)
     if len($p.ids) < $PAGE then break end
     $q.position = len($ids)
   end
-  return {state: $state, ids: $ids}
+  return {state: $state, ids: $ids, rescanned: true}
 end
 
 fn arrivals($box, $state)
   if $state == nil then return inbox($box) end
   $ids = []
+  $destroyed = []
   $pages = 0
   loop
     $pages = page_number($pages, "Email/changes")
@@ -309,9 +310,10 @@ fn arrivals($box, $state)
       if contains($m,"cannotCalculateChanges") then return inbox($box) end
       raise("MAILD",$R.cause($m))
     end
-    $ids = concat($ids, $page.created ?? [])
+    $ids = concat($ids, $page.created ?? [], $page.updated ?? [])
+    $destroyed = concat($destroyed,$page.destroyed ?? [])
     $state = $page.newState
-    if $page.hasMoreChanges != true then return {state: $state, ids: $ids} end
+    if $page.hasMoreChanges != true then return {state: $state, ids: $ids, destroyed: $destroyed} end
   end
 end
 
@@ -377,29 +379,41 @@ $BODY = ["id","from","subject","receivedAt","textBody","bodyValues","attachments
 $SOURCE = ["id","from","to","cc","mailboxIds"]
 fn identities($box) = map(method($box, "Identity/get", {}).list, fn($p) = lower($p.email))
 
-fn email_one($box, $id, $props, $body = false)
-  $rows = emails($box, [$id], $props, $body)
-  if len($rows) != 1 or $rows[0].id != $id then raise("MAILD","Email/get: notFound") end
-  return $rows[0]
+fn email_rows($box, $ids, $props, $body)
+  if $box.verification then $props = concat($props, [$R.VERIFIED]) end
+  return method($box,"Email/get",{ids:$ids,properties:$props,fetchTextBodyValues:$body})
 end
 
--- A failed batch is retried as single metadata requests. Bodies are always
--- single requests and only for eligible mail. Never retry a bad row forever.
-fn mail_page($box, $ids, $own, $contacts)
+fn email_row($response, $id)
+  for $row in $response.list ?? []
+    if $row.id == $id then return $row end
+  end
+  if contains($response.notFound ?? [],$id) then raise("MAILD","Email/get: notFound") end
+  raise("MAILD","Email/get: invalidResponse")
+end
+
+fn email_one($box, $id, $props, $body = false)
+  return email_row(email_rows($box,[$id],$props,$body),$id)
+end
+
+-- Split oversized or refused metadata batches. A broken connection for a
+-- batch leaves its changes cursor untouched. Fetch only eligible bodies.
+fn mail_page($box, $ids, $own, $contacts, $attempts)
   $props = ["id","mailboxIds","keywords","to","cc","headers","messageId"]
-  $by_id = {}
   $errors = []
   $items = []
-  $single = false
+  $retry = {}
+  $batch = nil
   try
-    for $e in emails($box, $ids, $props) $by_id[$e.id] = $e end
-  catch $msg
-    $single = true
+    $batch = email_rows($box,$ids,$props,false)
+  catch $msg, $err
+    if $err.code == "TRANSPORT" and $msg != "Email/get: HTTP_BODY_LIMIT" then raise($err.code,$msg) end
+    if len($ids) == 1 then $batch = {error: $msg} end
   end
   for $id in $ids
     try
-      $e = if $single then email_one($box,$id,$props) else $by_id[$id] end
-      if $e == nil then raise("MAILD","Email/get: notFound") end
+      if $batch != nil and $batch.error != nil then raise("MAILD",$batch.error) end
+      $e = if $batch == nil then email_one($box,$id,$props) else email_row($batch,$id) end
       if not has_key($e, $R.VERIFIED) then raise("MAILD","Email/get: missingVerifiedFrom") end
       if not $R.mail_wakes($e, $box, $own, $contacts) then continue end
       $body = email_one($box, $id, $BODY, true)
@@ -408,29 +422,53 @@ fn mail_page($box, $ids, $own, $contacts)
       $body.messageId = $e.messageId
       push($items, $R.wake_mail($body))
     catch $msg
-      push($errors, {id: $id, why: $R.cause($msg)})
+      $count = ($attempts[$id] ?? 0) + 1
+      if $count >= 3 or contains(["Email/get: notFound","Email/get: HTTP_BODY_LIMIT"],$msg) then
+        push($errors, {id: $id, why: $R.cause($msg)})
+      else
+        $retry[$id] = $count
+      end
     end
   end
-  return {items: $items, errors: $errors}
+  return {items: $items, errors: $errors, retry: $retry}
 end
 
-fn fresh_mail($box, $a, $contacts)
-  $delta = arrivals($box, $a.email_state)
+fn fresh_mail($box, $a, $book, $mail_changed, $ready = [])
+  $contact_changed = $book.state != $a.mail_contacts
+  $delta = {state:$a.email_state,ids:[]}
+  if $contact_changed then
+    $delta = inbox($box)
+  elif $mail_changed or $a.email_state == nil then
+    $delta = arrivals($box, $a.email_state)
+  end
   $ids = $R.pending(concat($a.pending ?? [], $delta.ids), $a.given)
-  $out = []
-  $errors = []
-  if len($ids) > 0 then
-    $own = identities($box)
-    $pages = 0
-    while len($ids) > 0
-      $pages = page_number($pages,"Email/get")
-      $part = mail_page($box, slice($ids,0,$PAGE), $own, $contacts)
-      $out = concat($out, $part.items)
-      $errors = concat($errors, $part.errors)
-      $ids = slice($ids, $PAGE)
+  $ids = filter($ids,fn($id) = not contains($delta.destroyed ?? [],$id))
+  -- A push rechecks touched items. An unchanged look can reuse eligible
+  -- bodies waiting for a turn, while a pending failure gets another attempt.
+  $cached = {}
+  if not $contact_changed and not $delta.rescanned then
+    for $mail in $ready
+      if not contains($delta.ids,$mail.mail) then $cached[$mail.mail] = $mail end
     end
   end
-  return {items: $out, state: $delta.state, pending: map($out, fn($l) = $l.mail), errors: $errors}
+  $fetch = filter($ids,fn($id) = $cached[$id] == nil)
+  $errors = []
+  $retry = {}
+  if len($fetch) > 0 then
+    $own = identities($box)
+    $pages = 0
+    while len($fetch) > 0
+      $pages = page_number($pages,"Email/get")
+      $part = mail_page($box, slice($fetch,0,$PAGE), $own, $book.addresses, $a.mail_retry ?? {})
+      for $mail in $part.items $cached[$mail.mail] = $mail end
+      $errors = concat($errors, $part.errors)
+      $retry = merge($retry,$part.retry)
+      $fetch = slice($fetch, $PAGE)
+    end
+  end
+  $pending = filter($ids,fn($id) = $cached[$id] != nil or $retry[$id] != nil)
+  $out = map(filter($pending, fn($id) = $cached[$id] != nil), fn($id) = $cached[$id])
+  return {items: $out, state: $delta.state, contact_state: $book.state, pending: $pending, retry: $retry, errors: $errors}
 end
 
 fn read_page($box, $b, $contacts)

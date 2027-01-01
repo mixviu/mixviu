@@ -19,6 +19,8 @@ fn decision($id)
   if $mode == "replay" then $e.to = [{email:$eve}] end
   if $mode == "stranger" then $e[$R.VERIFIED] = nil end
   if $mode == "own" then return {id:$id,mailboxIds:{s:true},from:[{email:$me}]} end
+  if $mode == "junk" then $e.mailboxIds = {j:true} end
+  if $mode == "contact-added" and $id == "b" then $e.keywords = {"mixviu-agentmail-given":true} end
   return $e
 end
 fn answer($name,$a)
@@ -26,12 +28,16 @@ fn answer($name,$a)
   if $name == "Identity/get" then return {list:[{email:$me}]} end
   if $name == "Email/changes" then
     if $mode == "forever" then return {hasMoreChanges:true,newState:"x"} end
+    if $mode == "moved" then return {updated:["a"],newState:"moved"} end
+    if $a.sinceState == "next" then return {newState:"next"} end
     return {created:$ids,newState:"next"}
   end
   if $name == "Email/get" then
+    if len($a.ids) == 0 then return {list:[],state:"fence"} end
     if $a.fetchTextBodyValues then
       push($bodies,$a.ids)
       if $mode == "bad" and $a.ids[0] == "c" then return {error:"serverFail"} end
+      if $mode == "notFound" and $a.ids[0] == "b" then return {list:[],notFound:["b"]} end
     elif $mode == "large" and len($a.ids) > 1 then
       return {error:"requestTooLarge"}
     elif contains($a.properties,"bodyValues") then
@@ -52,6 +58,7 @@ fn answer($name,$a)
     return {lines:[{from:{email:$ann},text:"hi"}]}
   end
   if $name == "Email/query" then
+    if $a.filter.notKeyword == "$seen" then return {ids:$ids} end
     $r = {ids:["g"]}
     $r[$M.CHAT] = {chats:{g:{id:"g",lastSeq:2,unread:2}}}
     if $mode == "gaps" then $r[$M.CHAT].chats.g = {id:"g",lastSeq:103,unread:103} end
@@ -81,6 +88,15 @@ fn fixture($body)
   for $m in json_parse($body).methodCalls
     push($calls,$m)
     if $m[0] == "EmailSubmission/set" and $mode == "offline" then return {status:0} end
+    if $m[0] == "Email/get" then
+      if $mode == "page-cut" or ($mode == "body-cut" and $m[1].fetchTextBodyValues and $m[1].ids[0] == "b") then
+        return {status:0,error_code:"HTTP_BODY"}
+      end
+      if $mode == "size" and $m[1].fetchTextBodyValues and $m[1].ids[0] == "b" then
+        return {status:0,error_code:"HTTP_BODY_LIMIT"}
+      end
+      if $mode == "size-batch" and len($m[1].ids) > 1 then return {status:0,error_code:"HTTP_BODY_LIMIT"} end
+    end
     $v = answer($m[0],$m[1])
     if $v.error != nil then
       push($out,["error",{type:$v.error,description:"private sentence"},$m[2]])
@@ -90,23 +106,83 @@ fn fixture($body)
   end
   return {status:200,body:json_encode({methodResponses:$out})}
 end
-$box = {account:"acct",address:$me,inbox:"i",drafts:"d",sent:"s",verification:true,post:fn($body) = fixture($body)}
-for $case in ["bad","large","missing","stranger"]
+$box = {account:"acct",address:$me,inbox:"i",junk:"j",drafts:"d",sent:"s",verification:true,post:fn($body) = fixture($body)}
+$book = {state:"v1",addresses:[$ann]}
+fn scan_state($r,$given = {})
+  return json_parse(json_encode({email_state:$r.state,mail_contacts:$r.contact_state,pending:$r.pending,mail_retry:$r.retry,given:$given}))
+end
+for $case in ["bad","large","size-batch","missing","stranger"]
   $mode = $case
   $bodies = []
-  $r = $M.fresh_mail($box,{given:{},email_state:"old"},[$ann])
+  $r = $M.fresh_mail($box,{given:{},email_state:"old",mail_contacts:"v1"},$book,true)
   check("cursor advances " .. $case,$r.state == "next")
   check("one body per call",all($bodies,fn($ids) = len($ids) == 1))
-  if $case == "large" then
+  if contains(["large","size-batch"],$case) then
     check("oversized metadata page",deep_eq($r.pending,$ids) and len($bodies) == 5)
   elif $case == "stranger" then
     check("no body for stranger",len($bodies) == 0 and len($r.items) == 0)
   else
-    check("four survive " .. $case,deep_eq($r.pending,["a","b","d","e"]))
-    $why = if $case == "bad" then "Email/get: serverFail" else "Email/get: missingVerifiedFrom" end
-    check("specific safe notice " .. $case, deep_eq($r.errors,[{id:"c",why:$why}]))
+    check("four survive " .. $case,deep_eq(map($r.items,fn($e) = $e.mail),["a","b","d","e"]))
+    check("failed mail stays pending " .. $case,deep_eq($r.pending,$ids) and deep_eq($r.retry,{c:1}) and len($r.errors) == 0)
   end
 end
+$ids = ["a","b","c"]
+$initial = {given:{},email_state:"old",mail_contacts:"v1"}
+$mode = "body-cut"
+$cut = $M.fresh_mail($box,$initial,$book,true)
+check("broken second mail keeps its place",deep_eq(map($cut.items,fn($e) = $e.mail),["a","c"]) and deep_eq($cut.pending,$ids) and $cut.retry.b == 1 and $cut.state == "next")
+$given = $R.marks($cut.items)
+$mode = "back"
+$calls = []
+$back = $M.fresh_mail($box,scan_state($cut,$given),$book,false)
+check("next look gets the recovered mail",deep_eq($back.pending,["b"]) and $back.items[0].mail == "b" and len(keys($back.retry)) == 0)
+check("retry needs no changes scan",not any($calls,fn($c) = $c[0] == "Email/changes"))
+$mode = "body-cut"
+$retry = $cut
+for $attempt in [2,3]
+  $retry = $M.fresh_mail($box,scan_state($retry,$given),$book,false)
+  if $attempt == 2 then
+    check("second failure keeps mail pending",deep_eq($retry.retry,{b:2}) and len($retry.errors) == 0)
+  else
+    check("third failure names the mail",len($retry.pending) == 0 and deep_eq($retry.errors,[{id:"b",why:"Email/get: HTTP_BODY"}]))
+  end
+end
+for $case in ["size","notFound"]
+  $mode = $case
+  $r = $M.fresh_mail($box,$initial,$book,true)
+  $why = if $case == "size" then "HTTP_BODY_LIMIT" else "notFound" end
+  check("certain omission " .. $case,deep_eq($r.pending,["a","c"]) and deep_eq($r.errors,[{id:"b",why:"Email/get: " .. $why}]))
+end
+$mode = "page-cut"
+$why = ""
+try $M.fresh_mail($box,$initial,$book,true) catch $msg $why = $msg end
+check("whole page connection failure aborts look",$why == "Email/get: HTTP_BODY" and $initial.email_state == "old")
+$mode = "back"
+$r = $M.fresh_mail($box,$initial,$book,true)
+check("catches up after whole page failure",deep_eq($r.pending,$ids) and $r.state == "next")
+
+$ids = ["a","b"]
+$mode = "before-contact"
+$unknown = $M.fresh_mail($box,$initial,{state:"v1",addresses:[]},true)
+check("stranger does not wake",len($unknown.items) == 0)
+$calls = []
+$idle = $M.fresh_mail($box,scan_state($unknown),{state:"v1",addresses:[]},false)
+check("unchanged look needs no mail call",len($calls) == 0 and len($idle.items) == 0)
+$mode = "contact-added"
+$added = $M.fresh_mail($box,scan_state($unknown),{state:"v2",addresses:[$ann]},false)
+check("contact addition rechecks unread Inbox",deep_eq($added.pending,["a"]) and $added.items[0].mail == "a" and $added.contact_state == "v2")
+check("rescan ignores previously given mail",not contains($added.pending,"b"))
+$calls = []
+$again = $M.fresh_mail($box,scan_state($added),{state:"v2",addresses:[$ann]},false,$added.items)
+check("unchanged look reuses ready mail",len($calls) == 0 and deep_eq($again.items,$added.items))
+$ids = ["a"]
+$mode = "junk"
+$junk = $M.fresh_mail($box,$initial,$book,true)
+check("Junk does not wake",len($junk.items) == 0)
+$mode = "moved"
+$moved = $M.fresh_mail($box,scan_state($junk),$book,true)
+check("updated mail in Inbox wakes",deep_eq($moved.pending,["a"]) and $moved.state == "moved")
+check("pushes request the right look",$R.mail_notice({acct:{Email:"42"}}) == "mail 42" and $R.mail_notice({acct:{ContactCard:"9"}}) == "look" and $R.mail_notice({acct:{Chat:"3"}}) == nil)
 for $case in ["topic","event","replay","own"]
   $mode = $case
   $key = if $case == "topic" then "chat:g" elif $case == "event" then "event:ev" else "mail:a" end
