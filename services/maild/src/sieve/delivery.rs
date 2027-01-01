@@ -14,6 +14,11 @@ use std::{
     sync::Arc,
 };
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static FILING_HOOK: Arc<dyn Fn() -> Result<()> + Send + Sync>;
+}
+
 pub(crate) fn strip_headers(data: &[u8], remove: impl Fn(&str) -> bool) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(data.len());
     let mut cursor = 0;
@@ -241,8 +246,15 @@ impl ScheduledAttempt {
         }
     }
 
-    /// Also names the message: after a restore of an older queue beside newer
-    /// mailboxes, its number may come back for another mail.
+    /// The same bytes can be sent again after restoring an older queue.
+    pub(crate) fn of_submission(source: i64, submission: &str) -> Self {
+        Self {
+            source,
+            key: uuid::Uuid::new_v5(&Self::new(source).key, submission.as_bytes()),
+        }
+    }
+
+    /// Rows without a submission can still distinguish different messages.
     pub(crate) fn of_message(source: i64, message: &mds::BlobHash) -> Self {
         Self {
             source,
@@ -464,7 +476,13 @@ async fn deliver_inner(
         let ms = ms.clone();
         let data = delivery.data.to_vec();
         let verified_from = verified_from.clone();
+        #[cfg(test)]
+        let hook = FILING_HOOK.try_with(Arc::clone).ok();
         let item = tokio::task::spawn_blocking(move || -> Result<ItemId> {
+            #[cfg(test)]
+            if let Some(hook) = hook {
+                hook()?;
+            }
             let message = MessageParser::default()
                 .parse(&data)
                 .ok_or_else(|| anyhow::anyhow!("parse message"))?;

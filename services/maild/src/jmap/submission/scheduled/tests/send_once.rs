@@ -4,6 +4,8 @@ use super::*;
 use crate::jmap::{mutation, submission};
 use submission::key::PROPERTY;
 
+use crate::sieve::delivery::FILING_HOOK;
+
 fn immediate(source: ItemId) -> Value {
     json!({"create":{"a":{
         "emailId":source.0.to_string(),(PROPERTY):"once",
@@ -394,4 +396,160 @@ async fn a_queue_number_that_comes_back_does_not_swallow_another_mail() {
     let second = submit(state, &immediate(other)).await;
     assert!(second["created"]["a"].is_object(), "{second}");
     assert_eq!(copies(state), [2, 2]);
+}
+
+#[tokio::test]
+async fn same_bytes_with_a_reused_queue_number_and_new_submission_are_filed_again() {
+    let (_dir, built) = fixture().await;
+    let state = &built.app_state;
+    let first = submit(state, &immediate(draft(state))).await;
+    assert!(first["created"]["a"].is_object(), "{first}");
+    execute(
+        state,
+        "DELETE FROM smtp_delivery; DELETE FROM email_submissions;
+         UPDATE sqlite_sequence SET seq=0 WHERE name='smtp_queue'",
+    );
+    let second = submit(state, &immediate(draft(state))).await;
+    assert!(second["created"]["a"].is_object(), "{second}");
+    assert_ne!(first["created"]["a"]["id"], second["created"]["a"]["id"]);
+    assert_eq!(copies(state), [2, 2]);
+}
+
+const LIMIT: Duration = Duration::from_secs(10);
+
+async fn wait_until(ready: impl Fn() -> bool) {
+    tokio::time::timeout(LIMIT, async {
+        while !ready() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+// Stop inside spawn_blocking, before the first append. Dropping the sender
+// also releases the blocking thread if a test fails.
+async fn paused_submission(
+    state: Arc<AppState>,
+    args: Value,
+) -> (tokio::task::JoinHandle<Value>, std::sync::mpsc::Sender<()>) {
+    let started = Arc::new(tokio::sync::Notify::new());
+    let signal = started.clone();
+    let (resume, receiver) = std::sync::mpsc::channel();
+    let receiver = std::sync::Mutex::new(Some(receiver));
+    let hook = Arc::new(move || {
+        if let Some(rx) = receiver.lock().unwrap().take() {
+            signal.notify_one();
+            rx.recv_timeout(LIMIT)?;
+        }
+        Ok(())
+    });
+    let request = tokio::spawn(async move {
+        FILING_HOOK.scope(hook, submit(&state, &args)).await
+    });
+    tokio::time::timeout(LIMIT, started.notified()).await.unwrap();
+    (request, resume)
+}
+
+#[tokio::test]
+async fn stalled_local_filing_does_not_block_other_accounts_worker_or_cancel() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(&dir);
+    cfg.remote_delivery = true;
+    let built = runtime(&cfg, true).await;
+    let state = &built.app_state;
+    accounts(state);
+    let db = &state.db;
+    let mut seed = immediate(draft(state));
+    seed["create"]["a"][PROPERTY] = "seed".into();
+    seed["create"]["a"]["envelope"]["rcptTo"] = json!([{"email":"bob@example.com"}]);
+    submit(state, &seed).await;
+    let source = items(state, 2, MailboxRole::Inbox)[0];
+    let (request, resume) = paused_submission(state.clone(), immediate(draft(state))).await;
+    tokio::time::timeout(LIMIT, async {
+        assert_eq!(db.inline_ids.lock().unwrap().len(), 2);
+        assert_eq!(queue::next_retry_delay(db, None).await.unwrap(), None);
+        let id = count(state, "SELECT min(id) FROM smtp_queue");
+        let error = queue::cancel(db, &state.mailstore, id, "operator").await.unwrap_err();
+        assert!(error.to_string().contains("being delivered now, try again"));
+
+        // A missing CAS blob proves the worker took a remote row without DNS or SMTP.
+        let hash = mds::BlobHash([7; 32]);
+        queue::enqueue_submission(db, "", &["remote@example.net".into()], hash, Uuid::new_v4())
+            .await
+            .unwrap();
+        wait_until(|| count(state, "SELECT count(*) FROM smtp_delivery WHERE last_reply='blob not found'") == 1).await;
+        let other = queue::enqueue_transaction(db, move |tx| {
+            let id = queue::enqueue_entry(tx, "", &["other@example.net".into()], hash, None, None)?;
+            tx.execute("UPDATE smtp_queue SET next_retry=datetime('now','+1 hour') WHERE id=?1", [id])?;
+            Ok((id, false))
+        }).await.unwrap();
+        assert!(queue::cancel(db, &state.mailstore, other, "operator").await.unwrap());
+
+        let mut bob = immediate(source);
+        bob["create"]["a"]["envelope"]["mailFrom"]["email"] = "bob@example.com".into();
+        let result = submission::set(db, &state.mailstore, &state.aliases_runtime, 2, bob)
+            .await
+            .unwrap();
+        assert!(result["created"]["a"].is_object(), "{result}");
+        assert_eq!(copies(state), [1, 1]);
+        assert_eq!(items(state, 2, MailboxRole::Sent), [source]);
+    }).await.unwrap();
+    resume.send(()).unwrap();
+    let response = tokio::time::timeout(LIMIT, request).await.unwrap().unwrap();
+    assert!(response["created"]["a"].is_object(), "{response}");
+    assert_eq!(copies(state), [2, 2]);
+    assert!(db.inline_ids.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn disconnected_client_leaves_the_task_to_finish_all_filings_and_sent() {
+    let (_dir, built) = fixture().await;
+    let state = &built.app_state;
+    let source = draft(state);
+    let (request, resume) = paused_submission(state.clone(), immediate(source)).await;
+    request.abort();
+    assert!(request.await.unwrap_err().is_cancelled());
+    assert_eq!(state.db.inline_ids.lock().unwrap().len(), 2);
+    assert!(tokio::time::timeout(Duration::from_millis(20), state.db.queue_wake.notified()).await.is_err());
+    resume.send(()).unwrap();
+    wait_until(|| items(state, 1, MailboxRole::Sent) == [source]).await;
+    assert!(state.db.inline_ids.lock().unwrap().is_empty());
+    assert_eq!(copies(state), [1, 1]);
+    assert_eq!(count(state, "SELECT count(*) FROM smtp_delivery WHERE status='delivered'"), 2);
+    assert_eq!(count(state, "SELECT count(*) FROM smtp_queue"), 0);
+}
+
+#[tokio::test]
+async fn worker_retries_failed_first_attempt_without_flush_or_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let built = runtime(&config(&dir), true).await;
+    let state = &built.app_state;
+    accounts(state);
+    let args = immediate(draft(state));
+    let hook = Arc::new(|| anyhow::bail!("injected filing failure"));
+    let result = FILING_HOOK.scope(hook, submit(state, &args)).await;
+    assert!(result["created"]["a"].is_object(), "{result}");
+    wait_until(|| count(state, "SELECT count(*) FROM smtp_queue") == 0).await;
+    assert_eq!(copies(state), [1, 1]);
+    assert_eq!(count(state, "SELECT count(*) FROM smtp_delivery WHERE status='delivered'"), 2);
+    assert!(state.db.inline_ids.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn rollback_and_panic_release_all_first_attempts() {
+    let (_dir, built) = fixture().await;
+    let state = &built.app_state;
+    let args = immediate(draft(state));
+    execute(state, "CREATE TEMP TRIGGER fail_second BEFORE INSERT ON smtp_delivery
+        WHEN NEW.target='bob@example.com' BEGIN SELECT RAISE(ABORT,'second receipt'); END");
+    let result = submit(state, &args).await;
+    assert_eq!(result["notCreated"]["a"]["type"], "serverFail");
+    assert!(state.db.inline_ids.lock().unwrap().is_empty());
+    execute(state, "DROP TRIGGER fail_second");
+    let result = submission::PANIC_IN_LOOP.scope((), submit(state, &args)).await;
+    assert!(result["created"]["a"].is_object(), "{result}");
+    assert!(state.db.inline_ids.lock().unwrap().is_empty());
+    assert_eq!(count(state, "SELECT count(*) FROM smtp_queue"), 2);
+    assert_eq!(copies(state), [0, 0]);
 }

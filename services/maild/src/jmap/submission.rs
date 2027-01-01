@@ -26,6 +26,7 @@ use std::collections::{BTreeMap, HashSet};
 #[cfg(test)]
 tokio::task_local! {
     static AFTER_FIRST: Arc<tokio::sync::Notify>;
+    static PANIC_IN_LOOP: ();
 }
 
 /// EmailSubmission/set — queue messages for outbound delivery.
@@ -366,11 +367,7 @@ async fn create_submission(
                 .push(addr.clone());
         }
     }
-    let inline = if local.is_empty() {
-        None
-    } else {
-        Some(queue::INLINE_DELIVERY.read().await)
-    };
+    let queue_db = db.clone();
     let send_at = scheduled::utc_date(datetime::Utc::now().timestamp_millis());
     let (work, from_addr, send_at, state) = queue::enqueue_transaction(db, move |tx| {
         if key.value.is_some() {
@@ -389,55 +386,80 @@ async fn create_submission(
         for (account, (target, recipients)) in local {
             let id = queue::enqueue_entry(tx, &from_addr, &recipients, blob_hash,
                 Some(submission_id), Some((account, &target)))?;
-            work.push((id, account, recipients[0].clone()));
+            let attempt = queue::FirstAttempt::begin(&queue_db, id);
+            work.push((attempt, account, recipients[0].clone()));
         }
         if !remote.is_empty() {
             let id = queue::enqueue_entry(tx, &from_addr, &remote, blob_hash, Some(submission_id), None)?;
             tracing::info!(queue_id=id,from=%from_addr,to=?remote,"EmailSubmission queued for remote delivery");
         }
-        Ok(((work, from_addr, send_at, state), true))
+        Ok(((work, from_addr, send_at, state), !remote.is_empty()))
     }).await?;
 
-    // Acceptance is durable. Leave unfinished rows for the worker on any
-    // error, including a lost receipt after the mailbox transaction committed.
-    for (id, account, recipient) in work {
-        let submitter = authenticated.then_some(crate::smtp::inbound::LocalSubmitter {
-            email: &authed_email,
-            aliases: aliases_runtime,
-        });
-        let result = queue::deliver_local(
-            db, mailstore, account, blob_hash, &from_addr, &recipient, id, submitter,
-        )
-        .await;
-        let settled = match result {
-            Ok(reply) => queue::finish_inline(db, id, Some(reply)).await,
-            Err(error) => {
-                tracing::error!(queue_id=id,%error,"Local delivery deferred for retry");
-                queue::finish_inline(db, id, None).await
+    // Acceptance is durable. Dropping the request detaches this task, so
+    // blocking mailbox work cannot outlive the guard protecting its row.
+    let db = db.clone();
+    let mailstore = mailstore.clone();
+    let aliases_runtime = aliases_runtime.clone();
+    #[cfg(test)]
+    let interrupt = AFTER_FIRST.try_with(|_| ()).is_ok();
+    #[cfg(test)]
+    let panic_in_loop = PANIC_IN_LOOP.try_with(|_| ()).is_ok();
+    let deliver = async move {
+        let submission = submission_id.to_string();
+        for (mut attempt, account, recipient) in work {
+            #[cfg(test)]
+            assert!(!panic_in_loop, "injected first attempt panic");
+            let id = attempt.id;
+            let submitter = authenticated.then_some(crate::smtp::inbound::LocalSubmitter {
+                email: &authed_email,
+                aliases: &aliases_runtime,
+            });
+            let mark = crate::sieve::delivery::ScheduledAttempt::of_submission(id, &submission);
+            let result = queue::deliver_local(
+                &db, &mailstore, account, blob_hash, &from_addr, &recipient, mark, submitter,
+            )
+            .await;
+            let reply = match result {
+                Ok(reply) => Some(reply),
+                Err(error) => {
+                    tracing::error!(queue_id=id,%error,"Local delivery deferred for retry");
+                    None
+                }
+            };
+            if let Err(error) = queue::finish_inline(&db, id, reply).await {
+                tracing::error!(queue_id=id,%error,"Local receipt pending recovery");
+            } else if reply.is_some() {
+                attempt.delivered();
             }
-        };
-        if let Err(error) = settled {
-            tracing::error!(queue_id=id,%error,"Local receipt pending recovery");
+            #[cfg(test)]
+            if interrupt {
+                return;
+            }
         }
-        #[cfg(test)]
-        if AFTER_FIRST.try_with(|signal| signal.notify_one()).is_ok() {
-            std::future::pending::<()>().await;
+        if legacy_sent_move {
+            move_to_sent(mailstore, account_id, email_uuid).await;
         }
+    };
+    #[cfg(test)]
+    let deliver = {
+        use crate::sieve::delivery::FILING_HOOK;
+        let hook = FILING_HOOK.try_with(Arc::clone).unwrap_or_else(|_| Arc::new(|| Ok(())));
+        FILING_HOOK.scope(hook, deliver)
+    };
+    if let Err(error) = tokio::spawn(deliver).await {
+        tracing::error!(%error, %submission_id, "Accepted submission left for queue recovery");
     }
-    drop(inline);
+    #[cfg(test)]
+    if AFTER_FIRST.try_with(|signal| signal.notify_one()).is_ok() {
+        std::future::pending::<()>().await;
+    }
 
-    // Move to Sent mailbox if one exists. The legacy path was
-    // `if let Ok(Some(sent_id)) = db::mailbox::get_by_role(...)` then
-    // a `let _ =` on the update — both lookup and move were
-    // best-effort; remote SMTP enqueue and local delivery have
-    // already happened above and a retry would duplicate sends. Treat
-    // every step here as best-effort: log and continue on lookup
-    // errors, missing role, and `move_email` errors (notably
-    // `"ambiguous source"` for multi-mailbox emails — legacy
-    // `update_mailboxes` would silently overwrite that case; the
-    // multi-mailbox migration moves under).
-    if legacy_sent_move {
-        let ms = mailstore.clone();
+    Ok((submission_id, send_at, state))
+}
+
+async fn move_to_sent(ms: Arc<SqliteMailStore>, account_id: i32, email_uuid: Uuid) {
+    // Best effort. A lookup or move error cannot undo acceptance.
         let move_outcome = tokio::task::spawn_blocking(move || {
             let sent_id = ms.mailbox_by_role(account_id, MailboxRole::Sent)?;
             Ok::<_, anyhow::Error>(
@@ -457,9 +479,6 @@ async fn create_submission(
             }
             Ok(Ok(None)) | Ok(Ok(Some(Ok(())))) => {}
         }
-    }
-
-    Ok((submission_id, send_at, state))
 }
 
 /// EmailSubmission/get — query submission status.

@@ -4598,6 +4598,7 @@ mod tests {
             conn: Arc::new(Mutex::new(conn)),
             migration: Arc::new(tokio::sync::Semaphore::new(1)),
             queue_wake: Default::default(),
+            inline_ids: Default::default(),
             scheduled_wake: Default::default(),
             scheduled_max_size: 25 * 1024 * 1024,
             from_line: Default::default(),

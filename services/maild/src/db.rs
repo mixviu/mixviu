@@ -121,6 +121,7 @@ pub struct Db {
     pub migration: Arc<tokio::sync::Semaphore>,
     pub conn: Arc<Mutex<Connection>>,
     pub(crate) queue_wake: Arc<tokio::sync::Notify>,
+    pub(crate) inline_ids: Arc<Mutex<BTreeSet<i64>>>,
     pub(crate) scheduled_wake: Arc<tokio::sync::Notify>,
     pub(crate) scheduled_max_size: usize,
     pub(crate) from_line: crate::from_line::Policy,
@@ -151,6 +152,7 @@ impl Db {
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             queue_wake: Default::default(),
+            inline_ids: Default::default(),
             scheduled_wake: Default::default(),
             scheduled_max_size: 25 * 1024 * 1024,
             from_line: Default::default(),

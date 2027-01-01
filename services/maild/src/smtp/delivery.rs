@@ -408,7 +408,7 @@ mod queue_wait_tests {
             "INSERT INTO smtp_queue(from_addr,next_retry)
              VALUES ('',datetime('now','+25 seconds')), ('',datetime('now','+15 seconds'));",
         )?;
-        let delay = queue::next_retry_delay(&db.conn, None).await?.unwrap();
+        let delay = queue::next_retry_delay(&db, None).await?.unwrap();
         assert!((Duration::from_secs(13)..=Duration::from_secs(15)).contains(&delay));
         let start = tokio::time::Instant::now();
         let wait = wait_for_queue(&db, delay);
@@ -445,7 +445,7 @@ mod queue_wait_tests {
                 .await?
                 .is_empty()
         );
-        let delay = queue::next_retry_delay(&db.conn, domains).await?;
+        let delay = queue::next_retry_delay(&db, domains).await?;
         assert_eq!(delay, None);
         let start = tokio::time::Instant::now();
         let wait = wait_for_queue(&db, delay.unwrap_or(MAINTENANCE_INTERVAL));
@@ -548,9 +548,13 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<(u
         }
         Some(domains)
     };
-    let entries =
-        queue::fetch_ready_for_delivery(&state.db.conn, DELIVERY_BATCH, local_domains.clone())
-            .await?;
+    let entries = queue::fetch_batch(
+        &state.db.conn,
+        DELIVERY_BATCH,
+        local_domains.clone(),
+        Some(state.db.inline_ids.clone()),
+    )
+    .await?;
     let full_batch = entries.len() as i64 == DELIVERY_BATCH;
     let nothing_ready = entries.is_empty();
     let mut delivered = 0;
@@ -572,6 +576,11 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<(u
             None
         };
         if let Some(account_id) = entry.local_account_id.filter(|_| !local_pending.is_empty()) {
+            use crate::sieve::delivery::ScheduledAttempt;
+            let attempt = entry
+                .submission_id
+                .as_deref()
+                .map(|id| ScheduledAttempt::of_submission(entry.id, id));
             let submitter =
                 entry
                     .submitter
@@ -590,7 +599,9 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<(u
                             data,
                             &entry.from_addr,
                             &local_pending[0],
-                            Some(crate::sieve::delivery::ScheduledAttempt::new(entry.id)),
+                            Some(attempt.unwrap_or_else(|| {
+                                ScheduledAttempt::of_message(entry.id, &mds::blob::hash_bytes(data))
+                            })),
                             submitter,
                         )
                         .await
@@ -611,7 +622,7 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<(u
                                 hash,
                                 &entry.from_addr,
                                 &local_pending[0],
-                                entry.id,
+                                attempt.unwrap_or_else(|| ScheduledAttempt::of_message(entry.id, &hash)),
                                 submitter,
                             )
                             .await
@@ -931,7 +942,7 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<(u
     let delay = if full_batch {
         Duration::ZERO
     } else {
-        queue::next_retry_delay(&state.db.conn, local_domains)
+        queue::next_retry_delay(&state.db, local_domains)
             .await?
             .unwrap_or(MAINTENANCE_INTERVAL)
             .min(MAINTENANCE_INTERVAL)
