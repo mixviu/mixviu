@@ -26,7 +26,11 @@ pub enum TextScale {
 impl TextScale {
     fn apply(self, node: &mut Node) {
         let Self::Panel(scale) = self else { return };
-        if scale == 1.0 || node.ports.get("__design_size") != Some(&Value::Bool(true)) {
+        // The resolved body size already contains both interface and text scale.
+        if scale == 1.0
+            || node.ports.get("__design_size") != Some(&Value::Bool(true))
+            || node.ports.get("__design_body_size") == Some(&Value::Bool(true))
+        {
             return;
         }
         for port in ["size", "line_height", "height"] {

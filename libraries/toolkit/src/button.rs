@@ -1440,6 +1440,7 @@ mod tests {
             let ctx = egui::Context::default();
             crate::install(&ctx, &theme);
             let mut bounds = Vec::new();
+            let width = if text_scale <= 1.5 { 240. } else { 440. };
             let mut output = ctx.run_ui(Default::default(), |ui| {
                 let ports = serde_json::json!({"label":"Apply changes"});
                 let scene = SceneButton::parse(|key| ports.get(key));
@@ -1451,7 +1452,7 @@ mod tests {
                         "choice",
                         &mut 0,
                         &["Automatic mode"],
-                        Some(440.),
+                        Some(width),
                     )
                     .rect,
                 );

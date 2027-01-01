@@ -159,16 +159,16 @@ fn shell_button_default_geometry() {
         }
         // All placed edges and painted text origins in draw order at comfortable density.
         let expected = match name {
-            // The toast and Notes cards share the 8 px inset.
-            "toast" => "3b668e1f6dd8f252a1da70de41773c8856ee6af117ab89f4e5bf48ec2677f0ce",
-            "notes" => "1144790f3201525f3cda6af58a4465b857ad764a2c208f9992c99b6e00bf7e7a",
-            "volume" => "42a35741775bd3085b74ff1ffe1853958b44b740a04f719ec84d52890b48a1eb",
-            "calendar" => "f13e501e6cc9cb6a31f792aaa9106a4d81252cedd8406a923353077fe8250516",
+            // The toast and Notes cards share their inset and body font.
+            "toast" => "0a8d984c8864442d72f57b30f519605bb6a8f0e93fc26b2d3a34c1d4f5ae10eb",
+            "notes" => "56fff75a11dbbb89ee4ba70450c6fce1da0f4206f742c9549ade3e077d27366f",
+            "volume" => "698c557cbe8d7b3f15bbab66883909fe887873489b172dea545ac6e035e4c35a",
+            "calendar" => "5b2d6b97802c035c4115962b6a436a211e99aef89af966c053a46acf5108b607",
             "workspace-rename" => {
                 "87444bbd829516e6d3376d4f3c488bf250333f76bc177023468bccc4a066edd5"
             }
             // Network's empty message now uses the wrapped-text layout.
-            "network" => "52169a22cf1df68b21789abc09ed76502454f91199b9f10b13bd8f572c1e8525",
+            "network" => "51712eb94455f1d059440fa1f14c212d9c16b0a7d8fe54be7b8966f1ec187729",
             "editor" => "9b990b9ef08af61d80dc30bf9674093e2886cda00c4345d7c10530aa4bfd013d",
             "installed" => "c2eda3d44484aae142a0df3e794c78e4325c4143c17fc491623b0c240aef1348",
             "fork" => "d9f6bbe05bb43f403a8c08a09a7c4428b46d741db1d0c49b5a3b30366bb0980a",
@@ -338,13 +338,11 @@ fn network_panel_text_fits() {
         assert!(!matches_text(label, &format!("{}…", &label[..1]), false));
     }
     assert!(matches_text("Network", "Net…", false));
-    let base = crate::appearance::fixture("dark", 1.);
     let mut failures = Vec::new();
     for scale in [1., 1.5, 2., 3.] {
-        let mut look = (*base).clone();
-        look.text_scale = scale;
+        let look = crate::appearance::fixture("dark", scale);
         let ctx = egui::Context::default();
-        let mut scene = SceneUi::with_look(cases[0].1.clone(), Arc::new(look));
+        let mut scene = SceneUi::with_look(cases[0].1.clone(), look);
         scene.setup(&ctx);
         for (editor, content) in &cases {
             let case = format!("{editor} at {scale}");

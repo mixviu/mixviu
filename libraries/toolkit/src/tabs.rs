@@ -756,7 +756,11 @@ pub fn page_tab(ui: &mut Ui, selected: bool, name: &str) -> egui::Response {
         name.to_owned(),
         egui::TextFormat::simple(font, egui::Color32::PLACEHOLDER),
     );
-    let width = ui.max_rect().width();
+    let width = if ui.layout().main_wrap {
+        ui.max_rect().width()
+    } else {
+        ui.available_width()
+    };
     job.wrap = egui::text::TextWrapping::truncate_at_width((width - 2.0 * pad).max(0.0));
     let galley = ui.painter().layout_job(job);
     let size = egui::vec2(
@@ -810,6 +814,36 @@ pub fn strip_of(ctx: &egui::Context) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn page_tab_fits_the_remaining_strip() {
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(240., 100.),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                ui.horizontal(|ui| {
+                    page_tab(ui, false, "First tab");
+                    let right = ui.available_rect_before_wrap().right();
+                    let tab = page_tab(ui, true, "A very long translation of the second tab");
+                    assert!(
+                        tab.rect.right() <= right + 0.5,
+                        "{:?} runs past {right}",
+                        tab.rect
+                    );
+                });
+            },
+        );
+        assert!(output.shapes.iter().any(|shape| matches!(
+            &shape.shape, egui::Shape::Text(text) if text.galley.elided
+        )));
+        output.textures_delta.clear();
+    }
 
     #[test]
     fn status_glyphs_split_off_as_turns() {

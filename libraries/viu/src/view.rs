@@ -1948,7 +1948,13 @@ impl SceneView {
                                     if let Some(c)=&mut capture {
                                         let row_key=format!("{item_id}#{template}");
                                         if let Some(rect)=self.geometry.get(&row_key).or_else(||self.widgets.geometry.get(&row_key)) {
-                                            c.row(item_id,*rect,ui.clip_rect(),Some(item["selected"]==true));
+                                            if c.row(item_id,*rect,ui.clip_rect(),Some(item["selected"]==true)) {
+                                                for (id, node) in instance.iter() {
+                                                    if node.ports.get("__design_caption")==Some(&Value::Bool(true)) && let Some(rect)=self.geometry.get(&format!("{item_id}#{id}")) {
+                                                        c.secondary_text(*rect);
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                             }
@@ -2298,7 +2304,9 @@ impl SceneView {
                                         let equal=node.ports.get("equal_height")==Some(&Value::Bool(true));
                                         let equal_keys:Vec<_>=if equal{active.iter().zip(&widths).map(|(c,w)|layout_height_key(ui,&nodes[*c],&format!("{key}/{c}"),*w,self.frame_palette)).collect()}else{Vec::new()};
                                         let cross_min = if measured_buttons || lone_fill || node.ports.contains_key("cross_align") {
-                                            num(node, "height").unwrap_or(0.)
+                                            num(node, "height")
+                                                .unwrap_or(0.)
+                                                .max(num(node, "min_height").map_or(0., |h| unpadded_height(node, h)))
                                         } else {
                                             0.
                                         };

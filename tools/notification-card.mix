@@ -59,8 +59,8 @@ fn card_nodes($spec)
   $nodes[$ids.head_fill] = {widget: "spacer"}
   $nodes[$ids.close] = $controls.dismiss_button($spec.close_label, $spec.close_click)
   $nodes[$ids.text] = {align_self: "stretch", children: [$ids.sum, $ids.body], gap: "design.space_snug", hidden: "= " .. $expr.summary .. " == '' and " .. $expr.body .. " == ''", widget: "column"}
-  $nodes[$ids.sum] = {bold: true, color: "panel.foreground", elide: true, height: "design.notification_summary_height", hidden: "= " .. $expr.summary .. " == ''", size: "design.text_label", text: "= " .. $expr.summary, widget: "text"}
-  $nodes[$ids.body] = {color: "panel.muted", elide: true, hidden: "= " .. $expr.body .. " == ''", line_height: "design.notification_line_height", max_lines: 3, size: "design.text_label", text: "= " .. $expr.body, widget: "text", wrap: true}
+  $nodes[$ids.sum] = {bold: true, color: "panel.foreground", elide: true, height: "design.notification_summary_height", hidden: "= " .. $expr.summary .. " == ''", size: "design.body_size", text: "= " .. $expr.summary, widget: "text"}
+  $nodes[$ids.body] = {color: "panel.muted", elide: true, hidden: "= " .. $expr.body .. " == ''", line_height: "design.notification_line_height", max_lines: 3, size: "design.body_size", text: "= " .. $expr.body, widget: "text", wrap: true}
   $nodes[$ids.actions] = {align: "center", align_self: "stretch", children: $buttons, gap: "design.space_md", hidden: "= not " .. $expr.shown .. "[0]", justify: "end", shrink: 0, widget: "row", wrap: true}
   for $i = 0 to 3
     $idx = to_string($i)
@@ -80,7 +80,7 @@ fn notes_scene_source()
   $shell_order = ["root", "nh", "nh_t", "nh_fill", "nh_filter", "nh_clear", "n_empty", "n_list", "n_pager", "n_newer", "n_older"]
   $shell = {
     root: {background: "panel.background", children: ["nh", "n_empty", "n_list", "n_pager"], fill: true, gap: "design.space_mid", motion: false, padding: "design.space_lg", scroll: true, scroll_key: "= $model.place", widget: "column"},
-    nh: {align: "center", children: ["nh_t", "nh_fill", "nh_filter", "nh_clear"], gap: "design.space_md", min_height: "design.notes_header_height", shrink: 0, widget: "row"},
+    nh: {align: "center", children: ["nh_t", "nh_fill", "nh_filter", "nh_clear"], gap: "design.space_md", min_height: "design.notes_header_height", max_height: "design.notes_header_height", shrink: 0, widget: "row"},
     nh_t: merge($controls.heading({color: "panel.foreground", text: "Notifications"}), {elide: true, min_width: "design.spacing_none", shrink: 1}),
     nh_fill: {widget: "spacer"},
     nh_filter: {button_style: "panel", height: "design.notes_header_height", hidden: "= $model.open == 0", label: "= $model.filter_label", on_click: "notes_toggle", selected: "= $model.only_open", widget: "button"},

@@ -638,6 +638,9 @@ impl<'a> DataTable<'a> {
             };
             let available = ui.available_width();
             let (offset, view_height) = crate::pane_scroll::table(ui, |ui| {
+                let available = available
+                    .min(ui.available_width() - ui.spacing().scroll.allocated_width())
+                    .max(0.0);
                 self.table(ui, available, rows, &layout, &mut context, &mut events)
             });
             if inline {

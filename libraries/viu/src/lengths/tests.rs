@@ -339,6 +339,7 @@ fn shipped_scene_length_ports_use_the_shared_defaults() {
             Some("design.row_double") => json!(48.0),
             Some("design.panel_button") => json!(36.0),
             Some("design.panel_height") => json!(52.0),
+            Some("design.workspace_label_width") => json!(96.0),
             Some("design.topbar_button") => json!(32.0),
             Some("design.topbar_height") => json!(36.0),
             Some("design.control_small") => json!(24.0),

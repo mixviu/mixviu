@@ -250,6 +250,10 @@ pub(crate) struct Capture {
 }
 
 impl Capture {
+    pub fn secondary_text(&mut self, rect: Rect) {
+        self.secondary_cells.push(rect);
+    }
+
     pub fn children<'a>(&mut self, children: impl Iterator<Item = &'a str>) {
         self.parts.children = children.take(PART_LIMIT).map(str::to_owned).collect();
     }

@@ -1844,6 +1844,73 @@ fn shipped_bar(bottom: bool) -> Arc<Content> {
 }
 
 #[test]
+fn workspace_label_keeps_the_clock_on_the_panel() {
+    let source = include_str!("../../../../share/scenes/panel/scene.mix");
+    let name = "A workspace with an exceptionally long name ".repeat(6);
+    let mut scene = scene::parse(source).unwrap();
+    let model = scene.model.as_mut().unwrap();
+    model["workspaces"] = json!([{
+        "id": "work", "index": 1, "label": name, "current": true,
+        "color": "panel.foreground", "tip": {"title": name}
+    }]);
+    model["clock"]["time"] = json!("9:59");
+    let tree = scene::resolve(&scene).unwrap();
+    let lists = crate::templates::validate_templates(&tree).unwrap();
+    let mut view = SceneUi::with_look(
+        Arc::new(Content {
+            tree,
+            lists,
+            revision: 1,
+            frame: None,
+            dialog: false,
+        }),
+        crate::appearance::fixture("dark", 2.0),
+    );
+    let text = bar_frame(
+        &mut view,
+        egui::vec2(640., 100.),
+        &mut readback::Readback::default(),
+    );
+    assert!(view.layout.nodes["clock"].right() <= 640.);
+    let label = text
+        .iter()
+        .find(|(label, ..)| label.starts_with("A ") && label.ends_with('…'))
+        .unwrap();
+    assert!(label.0.ends_with('…'), "{label:?}");
+}
+
+#[test]
+fn calendar_days_use_body_size_and_fit_their_cells() {
+    let source = include_str!("../../../../share/scenes/calendar/scene.mix");
+    let mut document = scene::parse(source).unwrap();
+    let model = document.model.as_mut().unwrap();
+    model["cells"]["d_0_0"]["text"] = json!("28");
+    model["weekdays"]["c0"] = json!("Mon");
+    let tree = scene::resolve(&document).unwrap();
+    let lists = crate::templates::validate_templates(&tree).unwrap();
+    let content = Arc::new(Content {
+        tree,
+        lists,
+        revision: 1,
+        frame: None,
+        dialog: false,
+    });
+    for scale in [1.0, 1.5, 2.0] {
+        let look = crate::appearance::body_size_fixture(scale);
+        let wanted = look.length_style.body_size as f32;
+        let mut view = SceneUi::with_look(content.clone(), look);
+        let text = bar_frame(
+            &mut view,
+            egui::vec2(360., 700.),
+            &mut readback::Readback::default(),
+        );
+        let (_, size, ink) = text.iter().find(|(label, ..)| label == "28").unwrap();
+        assert_eq!(*size, wanted);
+        assert!(view.layout.nodes["d_0_0"].expand(0.5).contains_rect(*ink));
+    }
+}
+
+#[test]
 fn shipped_bars_keep_large_text_inside() {
     for (density, scale, interface) in [
         (1., 1., None),
@@ -1867,16 +1934,30 @@ fn shipped_bars_keep_large_text_inside() {
                 .window(&mut window)
                 .unwrap();
             let bar = egui::vec2(1920., window["h"].as_f64().unwrap() as f32);
-            let mut scene = SceneUi::with_look(content, look.clone());
+            let mut scene = SceneUi::with_look(content.clone(), look.clone());
             let text = bar_frame(&mut scene, bar, &mut readback::Readback::default());
             let rects = &scene.layout.nodes;
             let time = text.iter().find(|(label, ..)| label == "9:59").unwrap();
+            let (minimum, normal) = if bottom { (15., 18.) } else { (13., 17.) };
+            let authored_max = if bottom { 19. } else { 17. };
+            let limit = authored_max * scale as f32 * look.theme.interface_size_scale();
+            assert!(
+                time.1 >= minimum && time.1 <= limit.ceil(),
+                "{case}: {time:?}"
+            );
             assert!(rects["clock"].expand(0.5).contains_rect(time.2), "{case}");
             assert!(rects["root"].contains_rect(rects["clock"]), "{case}");
             assert!(rects["clock"].contains_rect(rects["clock_time"]), "{case}");
             if bottom {
                 if let Some(date) = rects.get("clock_date") {
                     assert!(rects["clock"].contains_rect(*date), "{case}");
+                }
+                if scale == 1.0 {
+                    assert!(rects.contains_key("clock_date"), "{case}");
+                    assert!(
+                        text.iter().any(|(label, ..)| label == "Sun 27 Dec"),
+                        "{case}"
+                    );
                 }
             } else {
                 for (button, label) in [
@@ -1895,6 +1976,22 @@ fn shipped_bars_keep_large_text_inside() {
                         button.y_range().min <= rect.top() && rect.bottom() <= button.y_range().max,
                         "{case}: {label} {rect:?} in {button:?}"
                     );
+                }
+            }
+            if scale == 1.0 {
+                assert_eq!(time.1, normal, "{case}");
+                let mut authored = content;
+                let clock = Arc::make_mut(&mut authored)
+                    .tree
+                    .nodes
+                    .get_mut("clock_time")
+                    .unwrap();
+                clock.ports.remove("fit");
+                clock.ports.insert("size".into(), json!(normal));
+                let mut before = SceneUi::with_look(authored, look.clone());
+                bar_frame(&mut before, bar, &mut readback::Readback::default());
+                for id in ["clock", "clock_time", "clock_date"] {
+                    assert_eq!(rects.get(id), before.layout.nodes.get(id), "{case}: {id}");
                 }
             }
         }
@@ -2595,6 +2692,63 @@ fn editor_fixture() -> String {
         "\"templates\":[]",
         &format!("\"templates\":[{{\"id\":\"example\",\"background\":\"#00000000\",\"cells\":[\"{}\",\"A template description\",\"bottom\",\"Installed\"]}}]", "Example template ".repeat(12)),
     )
+}
+
+#[test]
+fn panel_lists_fit_body_and_caption_text_at_large_sizes() {
+    let mut launcher = scene::parse(&launcher_fixture()).unwrap();
+    launcher.model.as_mut().unwrap()["rows"][0]["cells"][0] = json!("Example app");
+    let mut volume =
+        scene::parse(include_str!("../../../../share/scenes/volume/scene.mix")).unwrap();
+    let model = volume.model.as_mut().unwrap();
+    model["has_streams"] = json!(true);
+    model["streams"] = json!([{"id":"one","name":"Music","sub":"Playing","level_text":"90%"}]);
+    let mut network =
+        scene::parse(include_str!("../../../../share/scenes/network/scene.mix")).unwrap();
+    let model = network.model.as_mut().unwrap();
+    model["empty"] = json!(false);
+    model["rows"] = json!([{"id":"one","display_name":"Ethernet","sub":"Connected","address_lines":[],"has_detail":false,"editable":false}]);
+    for (doc, list, row, primary, detail) in [
+        (
+            launcher,
+            "list",
+            "example.desktop",
+            "Example app",
+            "Text editor",
+        ),
+        (volume, "v_streams", "one", "Music", "Playing"),
+        (network, "n_list", "one", "Ethernet", "Connected"),
+    ] {
+        let tree = scene::resolve(&doc).unwrap();
+        let lists = crate::templates::validate_templates(&tree).unwrap();
+        let content = Arc::new(Content {
+            tree,
+            lists,
+            revision: 1,
+            frame: None,
+            dialog: false,
+        });
+        for scale in [1.0, 1.5, 2.0] {
+            let look = crate::appearance::body_size_fixture(scale);
+            let body = look.length_style.body_size as f32;
+            let caption = look.length_style.text_caption as f32 * scale as f32;
+            let mut view = SceneUi::with_look(content.clone(), look);
+            let text = bar_frame(
+                &mut view,
+                egui::vec2(440., 700.),
+                &mut readback::Readback::default(),
+            );
+            let rect = view.layout.instances[list][row];
+            for (label, size) in [(primary, body), (detail, caption)] {
+                let (_, actual, ink) = text.iter().find(|(text, ..)| text == label).unwrap();
+                assert!((*actual - size).abs() < 0.01, "{label}: {actual} != {size}");
+                assert!(
+                    rect.expand(0.5).contains_rect(*ink),
+                    "{scale}× {label}: {ink:?} outside {rect:?}"
+                );
+            }
+        }
+    }
 }
 
 #[test]

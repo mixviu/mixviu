@@ -421,6 +421,60 @@ mod focus_ring_tests {
     }
 
     #[test]
+    fn gold_mail_heads_fit_when_date_samples_are_wider_than_their_column_budget() {
+        let theme = toolkit::Theme::embedded().with_ui(settings::model::CommonUi {
+            text_scale: 2.0,
+            ..Default::default()
+        });
+        let mut widget = Widget::new("mail", "tree-table", "Mail", json!({}));
+        widget.properties["style"] = json!("gold");
+        for rows in [json!([]), json!([{"key":"1","cells":["A","B","Today"]}])] {
+            let ctx = egui::Context::default();
+            toolkit::install(&ctx, &theme);
+            let value = json!({
+                "key":"mail",
+                "columns":[
+                    {"id":"subject","label":"Subject","fraction":0.55,"min_width":60},
+                    {"id":"from","label":"From","remainder":true,"min_width":60},
+                    {"id":"date","label":"Date","samples":["Wednesday 28 May 2025 23:58"],"align":"right"}
+                ],
+                "state":{"sort":{"column":"date","order":"descending"}},
+                "rows":rows
+            });
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(360., 180.))),
+                    ..Default::default()
+                },
+                |ui| {
+                    draw(ui, &widget, &value, &mut BTreeMap::new(), &mut Vec::new());
+                },
+            );
+            output.textures_delta.clear();
+            let labels = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some((
+                        text.galley.text(),
+                        text.galley.elided,
+                        shape.clip_rect.width(),
+                        text.galley.size().x,
+                    )),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            for label in ["Subject", "From", "Date"] {
+                assert!(output.shapes.iter().any(|shape| matches!(
+                    &shape.shape, egui::Shape::Text(text)
+                    if text.galley.text() == label && !text.galley.elided
+                        && shape.clip_rect.expand(0.5).contains_rect(text.visual_bounding_rect())
+                )), "missing full {label} header with {rows}: {labels:?}");
+            }
+        }
+    }
+
+    #[test]
     fn gold_rows_validate_navigate_and_expose_inline_controls() {
         use egui_kittest::kittest::{NodeT, Queryable};
 
@@ -2243,6 +2297,8 @@ pub(crate) fn gold_rows(
     let authored = value["columns"].as_array().unwrap();
     let mut state: TableState = native_table_state(&value["state"]).expect("validated table state");
     let metrics = toolkit::datatable::metrics(ui, state.density);
+    let visible = |column: &Value| !state.hidden.iter().any(|key| key == text(column, "id"));
+    let visible_count = authored.iter().filter(|column| visible(column)).count();
     let preferred = authored
         .iter()
         .enumerate()
@@ -2256,38 +2312,81 @@ pub(crate) fn gold_rows(
                 state.density,
             );
             let minimum = number(column, "min_width", 40.0);
-            let flexible = column["fraction"].is_number() || column["remainder"] == true;
-            let header = if flexible && !state.widths.contains_key(text(column, "id")) {
+            let resizable = column["resizable"] == true;
+            let flexible =
+                column["fraction"].is_number() || column["remainder"] == true || resizable;
+            let saved = flexible
+                .then(|| state.widths.get(text(column, "id")).copied())
+                .flatten();
+            let floor = if sampled.is_some() {
+                minimum
+            } else if let Some(saved) = saved {
+                saved.max(minimum)
+            } else if resizable {
+                number(column, "width", 90.0).max(minimum)
+            } else if flexible {
+                minimum
+            } else {
+                number(column, "width", 90.0)
+            };
+            let header = if (flexible || sampled.is_some()) && saved.is_none() {
                 let sorted = state
                     .sort
                     .as_ref()
                     .is_some_and(|sort| sort.column == text(column, "id"));
-                collection::header_width(ui, text(column, "label"), metrics, sorted)
+                floor.max(collection::header_width(
+                    ui,
+                    text(column, "label"),
+                    metrics,
+                    sorted,
+                ))
             } else {
-                minimum
+                floor
             };
-            let required = sampled.unwrap_or_else(|| {
-                if flexible {
-                    header
-                } else {
-                    number(column, "width", 90.0)
-                }
-            });
-            (sampled, minimum, required.max(minimum))
+            let shown = visible(column) || visible_count == 0 && index == 0;
+            (sampled, minimum, floor, header, shown)
         })
         .collect::<Vec<_>>();
-    let required = preferred.iter().map(|(_, _, width)| width).sum::<f32>()
-        + ui.spacing().item_spacing.x * authored.len().saturating_sub(1) as f32
-        + ui.spacing().scroll.allocated_width();
-    let room_for_headers = required <= ui.available_width();
+    let budget = ui.available_width()
+        - ui.spacing().item_spacing.x * visible_count.saturating_sub(1) as f32
+        - ui.spacing().scroll.allocated_width();
+    let (minimum_total, header_total, sample_total) = preferred
+        .iter()
+        .filter(|(_, _, _, _, shown)| *shown)
+        .fold((0.0, 0.0, 0.0), |(min, head, full), entry| {
+            let (sampled, _, floor, header, _) = *entry;
+            (
+                min + floor,
+                head + header,
+                full + sampled.unwrap_or(0.0).max(header),
+            )
+        });
+    let header_space = header_total - minimum_total;
+    let header_share = if header_space > 0.0 {
+        ((budget - minimum_total) / header_space).clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    let sample_space = sample_total - header_total;
+    let sample_share = if sample_space > 0.0 {
+        ((budget - header_total) / sample_space).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     let columns = authored
         .iter()
         .enumerate()
         .map(|(index, column)| {
-            let (sampled, minimum, preferred) = preferred[index];
-            let min = if room_for_headers { preferred } else { minimum };
+            let (sampled, minimum, floor, header, _) = preferred[index];
+            let min = if header > floor {
+                floor + (header - floor) * header_share
+            } else {
+                minimum
+            };
             let width = if let Some(width) = sampled {
-                Width::Fixed(width.max(min))
+                // Keep room for headings before spending surplus width on
+                // longer cells, even when there are no rows on the page.
+                Width::Fixed(min + (width - min).max(0.0) * sample_share)
             } else if column["remainder"] == true {
                 Width::Remainder { min }
             } else if let Some(share) = column["fraction"].as_f64() {
