@@ -45,11 +45,12 @@ fn value(row: &calendar::PimRow, kind: Kind) -> Result<Row> {
     });
     if matches!(kind, Kind::Todo) {
         value["status"] = field("status").clone();
-        value["due"] = if row.original.is_some() {
-            patch.map_or(Value::Null, |patch| patch["due"].clone())
+        if let Some(written) = &row.due {
+            value["due"] = serde_json::from_str(written)?;
+            use_calendar_zone(&mut value["due"], row.zone.as_deref());
         } else {
-            item["due"].clone()
-        };
+            value["due"] = Value::Null;
+        }
     }
     if let Some(original) = &row.original {
         value["occurrence"] = json!(original);
@@ -95,7 +96,7 @@ fn message_id(uri: &str) -> Option<String> {
     (!bare.is_empty()).then(|| bare.to_owned())
 }
 
-pub(super) fn resolve(store: &SqliteMailStore, account: i32, response: &mut Value) -> Result<()> {
+pub(super) fn wanted_mail(response: &Value) -> BTreeSet<String> {
     let mut ids = BTreeSet::new();
     for side in ["ahead", "past"] {
         for row in response[side]["rows"].as_array().into_iter().flatten() {
@@ -106,7 +107,11 @@ pub(super) fn resolve(store: &SqliteMailStore, account: i32, response: &mut Valu
             }
         }
     }
-    let mail = store.linked_mail(account, &ids)?;
+    ids
+}
+
+pub(super) fn resolve(store: &SqliteMailStore, account: i32, response: &mut Value) -> Result<()> {
+    let mail = store.linked_mail(account, &wanted_mail(response))?;
     for side in ["ahead", "past"] {
         if let Some(rows) = response
             .get_mut(side)

@@ -684,7 +684,8 @@ CREATE TABLE IF NOT EXISTS calendar_item_index (
     expansion TEXT NOT NULL,
     first_end INTEGER,
     last_end INTEGER,
-    span INTEGER NOT NULL DEFAULT 0
+    span INTEGER NOT NULL DEFAULT 0,
+    retry_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_calendar_item_expansion
     ON calendar_item_index(generation, expansion, event_id);
@@ -724,6 +725,7 @@ CREATE TABLE IF NOT EXISTS calendar_item_pim (
     ahead INTEGER NOT NULL,
     at INTEGER NOT NULL,
     original TEXT,
+    written_due TEXT,
     PRIMARY KEY(event_id, ahead)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS idx_calendar_item_pim_page

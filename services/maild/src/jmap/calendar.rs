@@ -468,6 +468,14 @@ pub async fn event_set(
                         .and_then(|raw| ical::read_kind(raw).ok())
                 });
                 if !obj["calendarId"].is_null() || !matches!(kind, Some("todo" | "note")) {
+                    let reason = if obj["calendarId"].is_null() {
+                        "calendarId is required for events"
+                    } else {
+                        "calendarId must be a valid calendar ID"
+                    };
+                    not_created.insert(client_id.clone(), SetError {
+                        error_type: "invalidProperties".into(), description: Some(reason.into()),
+                    });
                     continue;
                 }
             }

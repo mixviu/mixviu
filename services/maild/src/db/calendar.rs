@@ -526,6 +526,7 @@ pub async fn conditional_upsert_event_by_uid(
     let now = datetime::Utc::now().to_rfc3339();
     let precond = precond.clone();
     tokio::task::spawn_blocking(move || {
+        let refresh_conn = conn.clone();
         let conn = conn
             .lock()
             .map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
@@ -595,7 +596,7 @@ pub async fn conditional_upsert_event_by_uid(
                 (id, true)
             }
         };
-        index::write(
+        let timed_out = index::write(
             &tx,
             account_id,
             &cal,
@@ -606,6 +607,9 @@ pub async fn conditional_upsert_event_by_uid(
         let (_, etag, _) = read_event_etag_row(&tx, account_id, &cal, &uid)?
             .context("stored calendar resource is missing")?;
         tx.commit()?;
+        if timed_out {
+            index::refresh(refresh_conn, account_id);
+        }
         Ok(EventPutOutcome::Stored { id, created, etag })
     })
     .await?
@@ -818,6 +822,7 @@ pub async fn create_event(
     };
     let mut data = data.clone();
     tokio::task::spawn_blocking(move || {
+        let refresh_conn = conn.clone();
         let mut conn = conn.lock().map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let calendar_id_str = match calendar_id {
@@ -854,9 +859,12 @@ pub async fn create_event(
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![id_str, account_id, calendar_id_str, uid, data_json, title, start_str, end_str, now.to_rfc3339()],
         )?;
-        index::write(&tx, account_id, &calendar_id_str, &id_str, &raw, zone.as_deref())?;
+        let timed_out = index::write(&tx, account_id, &calendar_id_str, &id_str, &raw, zone.as_deref())?;
         crate::db::changelog::record_tx(&tx, account_id, "CalendarEvent", id, "created")?;
         tx.commit()?;
+        if timed_out {
+            index::refresh(refresh_conn, account_id);
+        }
         Ok((id, calendar_id_str))
     }).await?
 }
@@ -877,21 +885,38 @@ fn default_item_list(tx: &Connection, account: i32, kind: &str) -> Result<String
     if let Some(id) = existing {
         return Ok(id);
     }
-    let id = Uuid::new_v4();
-    let calendar = id.to_string();
-    tx.execute(
-        "INSERT INTO calendars(id,account_id,name) VALUES (?1,?2,?3)",
-        params![calendar, account, name],
-    )?;
-    tx.execute(
-        "INSERT INTO calendar_item_kind_set(calendar_id,kinds) VALUES (?1,?2)",
-        params![calendar, kind_mask(&[kind])?],
-    )?;
+    let mask = kind_mask(&[kind])?;
+    let calendar = tx.query_row(
+        "SELECT c.id FROM calendars c LEFT JOIN calendar_item_kind_set k ON k.calendar_id=c.id
+         WHERE c.account_id=?1 AND c.name=?2 AND (COALESCE(k.kinds,1) & ?3)<>0",
+        params![account, name, mask], |row| row.get::<_, String>(0),
+    ).optional()?;
+    let calendar = if let Some(calendar) = calendar {
+        calendar
+    } else {
+        let id = Uuid::new_v4();
+        let calendar = id.to_string();
+        for number in 1.. {
+            let candidate = if number == 1 { name.to_owned() } else { format!("{name} {number}") };
+            if tx.execute(
+                "INSERT INTO calendars(id,account_id,name) VALUES (?1,?2,?3)
+                 ON CONFLICT(account_id,name) DO NOTHING",
+                params![calendar, account, candidate],
+            )? != 0 {
+                break;
+            }
+        }
+        tx.execute(
+            "INSERT INTO calendar_item_kind_set(calendar_id,kinds) VALUES (?1,?2)",
+            params![calendar, mask],
+        )?;
+        crate::db::changelog::record_tx(tx, account, "Calendar", id, "created")?;
+        calendar
+    };
     tx.execute(
         "INSERT INTO calendar_default_item_list(account_id,kind,calendar_id) VALUES (?1,?2,?3)",
         params![account, kind, calendar],
     )?;
-    crate::db::changelog::record_tx(tx, account, "Calendar", id, "created")?;
     Ok(calendar)
 }
 
@@ -905,6 +930,7 @@ pub async fn update_event(
     let id_str = id.to_string();
     let now = datetime::Utc::now().to_rfc3339();
     tokio::task::spawn_blocking(move || {
+        let refresh_conn = conn.clone();
         let conn = conn
             .lock()
             .map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
@@ -937,7 +963,7 @@ pub async fn update_event(
                 now
             ],
         )?;
-        index::write(
+        let timed_out = index::write(
             &tx,
             account_id,
             &event.calendar_id,
@@ -947,6 +973,9 @@ pub async fn update_event(
         )?;
         crate::db::changelog::record_tx(&tx, account_id, "CalendarEvent", id, "updated")?;
         tx.commit()?;
+        if timed_out {
+            index::refresh(refresh_conn, account_id);
+        }
         Ok(true)
     })
     .await?

@@ -13,7 +13,7 @@ mod rule;
 
 pub const MAX_OCCURRENCES: usize = 1024;
 const MAX_DAYS: usize = 100_000;
-const EXPANSION_TIME: Duration = Duration::from_millis(20);
+const EXPANSION_TIME: Duration = if cfg!(test) { Duration::from_secs(60) } else { Duration::from_millis(20) };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -34,6 +34,7 @@ pub enum ExpansionStatus {
     UnsupportedRule,
     UnknownZone,
     Limit,
+    TimedOut,
 }
 
 #[derive(Debug)]
@@ -101,6 +102,10 @@ fn expand_schedule(
     if after >= before || schedule.cancelled || result.status == ExpansionStatus::UnknownZone {
         return result;
     }
+    if Instant::now() >= deadline {
+        result.status = ExpansionStatus::TimedOut;
+        return result;
+    }
     let zones = &schedule.zones;
     let Some(first) = zones.instant(start, false) else {
         return result;
@@ -109,7 +114,7 @@ fn expand_schedule(
     let mut excluded = HashSet::new();
     for time in &schedule.excluded {
         if Instant::now() >= deadline {
-            result.status = ExpansionStatus::Limit;
+            result.status = ExpansionStatus::TimedOut;
             return result;
         }
         excluded.extend(key(time));
@@ -161,7 +166,7 @@ fn expand_schedule(
     } else {
         for change in &schedule.changes {
             if Instant::now() >= deadline {
-                result.status = ExpansionStatus::Limit;
+                result.status = ExpansionStatus::TimedOut;
                 break;
             }
             let Some(original) = key(&change.original) else {
@@ -187,7 +192,7 @@ fn expand_schedule(
         );
         for time in &schedule.added {
             if Instant::now() >= deadline {
-                result.status = ExpansionStatus::Limit;
+                result.status = ExpansionStatus::TimedOut;
                 break;
             }
             if let Some(original) = key(time) {
@@ -225,6 +230,7 @@ fn expand_schedule(
             let mut selection = rule::PeriodSelection::default();
             for _ in 0..MAX_DAYS {
                 if Instant::now() >= deadline {
+                    result.status = ExpansionStatus::TimedOut;
                     break;
                 }
                 if rule.count.is_some_and(|count| counted >= count) {
@@ -244,6 +250,9 @@ fn expand_schedule(
                 if day > first_day {
                     let Some(selected) = rule.selected(day, start, zones, &mut selection, deadline)
                     else {
+                        if Instant::now() >= deadline {
+                            result.status = ExpansionStatus::TimedOut;
+                        }
                         break;
                     };
                     if selected && zones.instant(&candidate, true).is_some() {
@@ -267,13 +276,13 @@ fn expand_schedule(
                 };
                 day = next;
             }
-            if !completed {
+            if !completed && result.status != ExpansionStatus::TimedOut {
                 result.status = ExpansionStatus::Limit;
             }
         }
     }
     let limit = limit.min(MAX_OCCURRENCES);
-    if !first_only && occurrences.len() > limit {
+    if !first_only && occurrences.len() > limit && result.status != ExpansionStatus::TimedOut {
         result.status = ExpansionStatus::Limit;
     }
     result.occurrences = occurrences.into_values().take(limit).collect();

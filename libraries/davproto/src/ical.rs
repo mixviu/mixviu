@@ -12,7 +12,7 @@ mod time;
 mod zones;
 
 pub use model::{
-    Change, Schedule, component_kind, create_item, dav_component, item_addresses, item_model,
+    Change, Schedule, component_kind, contact_address, create_item, dav_component, item_addresses, item_model,
     item_model_in, patch_item, patch_item_in, read_kind,
 };
 pub use time::{CivilDate, CivilDateTime, Span, Weekday, WrittenTime};

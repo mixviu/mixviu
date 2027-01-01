@@ -85,7 +85,11 @@ impl Filter {
     fn past_events(&self) -> bool {
         self.text.is_none()
             && self.shows(Kind::Event)
-            && (!self.person.is_empty() || self.show.as_deref() == Some(&[Kind::Event]))
+            && (!self.person.is_empty()
+                || self.show.as_ref().is_some_and(|show| {
+                    show.contains(&Kind::Event)
+                        && !show.iter().any(|kind| matches!(kind, Kind::Mail | Kind::Chat))
+                }))
     }
 
     fn checked(mut self) -> Result<Self> {
@@ -280,10 +284,17 @@ fn chat_scope(conn: &rusqlite::Connection, query: &Query) -> Result<super::chat:
 fn read_accounts(conn: &rusqlite::Connection, query: &Query) -> Result<AccountPage> {
     let account = query.account;
     let person = serde_json::to_string(&query.filter.person)?;
-    let ahead_events =
-        query.ahead && query.filter.text.is_none() && query.filter.shows(Kind::Event);
-    let past_events = query.past && query.filter.past_events();
-    let window = calendar::event_window(conn, account, &person, ahead_events || past_events)?;
+    let filter = &query.filter;
+    let calendar_data = filter.text.is_none();
+    let ahead_events = query.ahead && calendar_data && filter.shows(Kind::Event);
+    let past_events = query.past && filter.past_events();
+    let ahead_todos = query.ahead && calendar_data && filter.shows(Kind::Todo);
+    let past_kind = |kind| {
+        calendar_data && query.past && filter.shows(kind)
+            && (!filter.person.is_empty() || filter.names(kind))
+    };
+    let window = calendar::event_window(conn, account, &person,
+        ahead_events || past_events || ahead_todos || past_kind(Kind::Todo) || past_kind(Kind::Note))?;
     let cursor = query.last.as_ref().map(SortKey::parts);
     let take = query.limit + 1;
     let (held, held_total) = if query.ahead && query.filter.shows(Kind::Mail) {
@@ -309,7 +320,6 @@ fn read_accounts(conn: &rusqlite::Connection, query: &Query) -> Result<AccountPa
     };
     let ahead = events(ahead_events, true)?;
     let past = events(past_events, false)?;
-    let filter = &query.filter;
     let calendar_items = |ahead: bool, todos, notes| {
         calendar::pim_page(
             conn,
@@ -326,18 +336,7 @@ fn read_accounts(conn: &rusqlite::Connection, query: &Query) -> Result<AccountPa
             },
         )
     };
-    let calendar_data = filter.text.is_none();
-    let pim_ahead = calendar_items(
-        true,
-        calendar_data && query.ahead && filter.shows(Kind::Todo),
-        false,
-    )?;
-    let past_kind = |kind| {
-        calendar_data
-            && query.past
-            && filter.shows(kind)
-            && (!filter.person.is_empty() || filter.names(kind))
-    };
+    let pim_ahead = calendar_items(true, ahead_todos, false)?;
     let pim_past = calendar_items(false, past_kind(Kind::Todo), past_kind(Kind::Note))?;
     let past_chats = chat_scope(conn, query)?;
     let held_ids = if query.past && query.filter.shows(Kind::Mail) {
@@ -371,15 +370,7 @@ fn event_value(row: &calendar::EventRow) -> Result<Row> {
         || item["added"].as_array().is_some_and(|a| !a.is_empty())
         || item["changes"].as_object().is_some_and(|a| !a.is_empty());
     let mut start: Value = serde_json::from_str(&row.start)?;
-    if start.get("date").is_none()
-        && start.get("zone").is_none()
-        && let Some(zone) = row
-            .zone
-            .as_deref()
-            .or_else(|| davproto::ical::system_zone_name())
-    {
-        start["zone"] = json!(zone);
-    }
+    use_calendar_zone(&mut start, row.zone.as_deref());
     let who = people(field);
     let mut value = json!({
         "title": field("title").as_str().unwrap_or_default(), "who": who, "unread": false,
@@ -391,6 +382,14 @@ fn event_value(row: &calendar::EventRow) -> Result<Row> {
     }
     pim::links(&mut value, field);
     Ok(Row::new(Kind::Event, row.id.clone(), row.at, value))
+}
+
+fn use_calendar_zone(time: &mut Value, zone: Option<&str>) {
+    if time.get("local").is_some() && time.get("zone").is_none()
+        && let Some(zone) = zone.or_else(|| davproto::ical::system_zone_name())
+    {
+        time["zone"] = json!(zone);
+    }
 }
 
 fn people<'a>(field: impl Fn(&str) -> &'a Value) -> Vec<Value> {
@@ -416,7 +415,10 @@ fn people<'a>(field: impl Fn(&str) -> &'a Value) -> Vec<Value> {
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
-            .map(|address| json!({"email": address})),
+            .map(|text| match davproto::ical::contact_address(text) {
+                Some(address) => json!({"email": address}),
+                None => json!({"email":null,"name":text}),
+            }),
     );
     who
 }
@@ -566,7 +568,7 @@ async fn query_with_past_reader(
             })?;
         }
         pim::resolve(&mailstore, account, &mut reply)?;
-        Ok::<_, anyhow::Error>((reply, accounts.window.pending))
+        Ok::<_, anyhow::Error>((reply, accounts.window.pending || accounts.window.retry_due))
     })
     .await??;
     if pending {

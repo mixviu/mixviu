@@ -151,9 +151,10 @@ impl Schedule {
 fn finished(component: &Component) -> bool {
     component.kind == "VTODO"
         && (cancelled(component)
-            || component
-                .value("STATUS")
-                .is_some_and(|s| s.eq_ignore_ascii_case("COMPLETED")))
+            || component.value("STATUS").map_or_else(
+                || time_property(component, "COMPLETED").is_some(),
+                |status| status.eq_ignore_ascii_case("COMPLETED"),
+            ))
 }
 
 fn cancelled(component: &Component) -> bool {
@@ -348,14 +349,23 @@ pub fn item_addresses(raw: &str) -> Result<Vec<String>> {
             .iter()
             .filter(|p| matches!(p.name.as_str(), "ORGANIZER" | "ATTENDEE" | "CONTACT"))
         {
-            addresses.push(if property.name == "CONTACT" {
-                unescape_text(&property.value)
+            if property.name == "CONTACT" {
+                let text = unescape_text(&property.value);
+                addresses.extend(contact_address(&text).map(str::to_owned));
             } else {
-                property.value.clone()
-            });
+                addresses.push(property.value.clone());
+            }
         }
     }
     Ok(addresses)
+}
+
+pub fn contact_address(text: &str) -> Option<&str> {
+    let text = text.trim();
+    let (local, domain) = text.split_once('@')?;
+    (!local.is_empty() && !domain.is_empty() && !domain.contains('@')
+        && !text.contains([':', '<', '>', ',', ';'])
+        && !text.chars().any(|c| c.is_whitespace() || c.is_control())).then_some(text)
 }
 
 pub(super) fn kind(component: &Component) -> &'static str {
@@ -509,7 +519,7 @@ fn fields(document: &Document<'_>, component: &Component, zones: &Zones) -> Valu
         let values: Vec<_> = component
             .properties
             .iter()
-            .filter(|p| p.name == name)
+            .filter(|p| p.name == name && (name != "LINK" || p.uri_link()))
             .map(|p| {
                 if name == "LINK" {
                     p.value.clone()
@@ -762,16 +772,17 @@ fn edit_fields(
                         ensure!(!entry.is_empty(), "empty calendar property");
                         if key == "contacts" {
                             ensure!(
-                                entry.contains('@') && !entry.chars().any(char::is_whitespace),
+                                contact_address(entry).is_some() || component.is_some_and(|component| {
+                                    component.properties.iter().any(|p| p.name == "CONTACT" && unescape_text(&p.value) == entry)
+                                }),
                                 "expected a contact address"
                             );
                         }
-                        let value = if key == "links" {
-                            entry.to_owned()
+                        if key == "links" {
+                            lines.push(format!("LINK;VALUE=URI:{entry}"));
                         } else {
-                            esc_text(entry)
-                        };
-                        lines.push(format!("{property}:{value}"));
+                            lines.push(format!("{property}:{}", esc_text(entry)));
+                        }
                     }
                 }
                 _ => lines.push(format!(
@@ -1109,6 +1120,31 @@ fn patch_changes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn calendar_list_edits_preserve_retained_lines_and_emit_uri_links() {
+        let kept = concat!(
+            "contact;X-CLIENT=Phone:friend@example.org\r\n",
+            "RELATED-TO;RELTYPE=CHILD:child\r\n",
+            "LINK;LINKREL=RELATED;LABEL=Mail;FMTTYPE=message/rfc822:mid:old@exam\r\n ple.org\r\n",
+            "LINK;VALUE=UID:calendar-uid\r\n",
+            "LINK;VALUE=XML-REFERENCE:https://example.org/doc#ref\r\n",
+        );
+        let raw = format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VJOURNAL\r\nUID:note\r\n{kept}LINK:mid:removed@example.org\r\nEND:VJOURNAL\r\nEND:VCALENDAR\r\n");
+        let patched = patch_item(&raw, &json!({
+            "contacts":["friend@example.org","new@example.org"],
+            "relatedTo":["child","another"],
+            "links":["mid:old@example.org","mid:new@example.org"]
+        })).unwrap();
+        assert!(patched.contains(kept), "{patched}");
+        assert!(!patched.contains("removed@example.org"));
+        assert!(patched.contains("LINK;VALUE=URI:mid:new@example.org\r\n"));
+        assert_eq!(item_model(&patched).unwrap()["links"], json!(["mid:old@example.org","mid:new@example.org"]));
+        let cleared = patch_item(&patched, &json!({"links":null})).unwrap();
+        assert!(cleared.contains("LINK;VALUE=UID:calendar-uid\r\n"));
+        assert!(cleared.contains("LINK;VALUE=XML-REFERENCE:"));
+        assert!(item_model(&cleared).unwrap()["links"].is_null());
+    }
 
     fn series(exception: &str) -> String {
         format!(

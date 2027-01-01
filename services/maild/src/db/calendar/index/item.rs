@@ -12,6 +12,7 @@ pub(crate) struct EventWindow {
     pub from: i64,
     pub to: i64,
     pub pending: bool,
+    pub retry_due: bool,
     pub limited: bool,
     pub(super) generation: i64,
 }
@@ -25,7 +26,7 @@ pub(crate) fn event_window(
     let range = window(conn, account)?;
     let limited = events && conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM calendar_item_index i JOIN calendar_events e ON e.id=i.event_id
-         WHERE e.account_id=?1 AND i.generation=?2 AND i.expansion IN ('limit','unsupportedRule','unknownZone')
+         WHERE e.account_id=?1 AND i.generation=?2 AND i.expansion IN ('limit','timedOut','unsupportedRule','unknownZone')
          AND (?3='[]' OR EXISTS(SELECT 1 FROM calendar_item_person p
              WHERE p.account_id=?1 AND p.event_id=e.id
              AND (p.address=?4 OR p.address IN (SELECT value FROM json_each(?3))))))",
@@ -36,6 +37,7 @@ pub(crate) fn event_window(
         from: range.after * 1000,
         to: range.before * 1000,
         pending: !range.ready,
+        retry_due: range.retry_due,
         limited,
         generation: range.generation,
     })
@@ -224,8 +226,14 @@ pub(crate) fn fill_benchmark_events(conn: &Connection, now: i64, person: &str) -
                 ("todo", _) => format!("DUE:{clock}\r\n"),
                 _ => format!("LAST-MODIFIED:{clock}\r\n"),
             };
+            let link = if n % 3 == 0 {
+                let target = if n % 2 == 0 { n + 1 } else { 200_000 + n };
+                format!("LINK;VALUE=URI:mid:proof-{target}@example.org\r\n")
+            } else {
+                String::new()
+            };
             let raw = format!(
-                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:{component}\r\nUID:{id}\r\nDTSTAMP:{clock}\r\n{properties}SUMMARY:{id}\r\nCONTACT:{address}\r\nEND:{component}\r\nEND:VCALENDAR\r\n"
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:{component}\r\nUID:{id}\r\nDTSTAMP:{clock}\r\n{properties}SUMMARY:{id}\r\nCONTACT:{address}\r\n{link}END:{component}\r\nEND:VCALENDAR\r\n"
             );
             let data = serde_json::json!({(davproto::ical::RAW_ICAL_KEY):raw}).to_string();
             tx.prepare_cached(

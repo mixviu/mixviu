@@ -4,11 +4,11 @@
 use std::time::Instant;
 
 use anyhow::Result;
-use davproto::ical::Schedule;
+use davproto::ical::{Change, Schedule, WrittenTime};
 use rusqlite::{Connection, named_params, params};
 
 use super::item::EventWindow;
-use crate::calendar_occurrence::{ExpansionStatus, Occurrence, first_open};
+use crate::calendar_occurrence::{ExpansionStatus, first_open};
 
 // The exclusive upper bound of the four-digit iCalendar date range, in ms.
 pub(crate) const UNDATED: i64 = 253_402_300_800_000;
@@ -16,6 +16,7 @@ pub(crate) const UNDATED: i64 = 253_402_300_800_000;
 struct Entry {
     at: Option<i64>,
     original: Option<String>,
+    due: Option<WrittenTime>,
 }
 
 pub(super) struct Projection {
@@ -40,12 +41,14 @@ pub(super) fn project(
             result.past = Some(Entry {
                 at: changed,
                 original: None,
+                due: None,
             })
         }
         "todo" if schedule.finished => {
             result.past = Some(Entry {
                 at: schedule.completed_at.map(|at| at * 1000).or(changed),
                 original: None,
+                due: schedule.due.clone(),
             });
         }
         "todo" => {
@@ -55,14 +58,24 @@ pub(super) fn project(
             let expanded = first_open(schedule, deadline);
             status = expanded.status;
             if let Some(occurrence) = expanded.occurrences.into_iter().next() {
+                let change = schedule.start.as_ref().and_then(|start| {
+                    schedule.changes.iter().find(|change| {
+                        schedule.zones.original_key(&change.original, start).as_ref()
+                            == Some(&occurrence.original_local_start)
+                    })
+                });
+                let due = written_due(schedule, change, &occurrence.start, occurrence.duration.as_deref());
+                let at = due.as_ref().and_then(|time| schedule.zones.instant(time, false));
                 result.ahead = Some(Entry {
-                    at: Some(due_at(schedule, &occurrence) * 1000),
+                    at: Some(at.unwrap_or(occurrence.end) * 1000),
                     original: repeated.then_some(occurrence.original_local_start),
+                    due,
                 });
             } else if schedule.start.is_none() {
                 result.ahead = Some(Entry {
                     at: Some(UNDATED),
                     original: None,
+                    due: None,
                 });
             }
             if let Some(start) = &schedule.start {
@@ -80,6 +93,8 @@ pub(super) fn project(
                         Some(Entry {
                             at,
                             original: Some(original),
+                            due: written_due(schedule, Some(change), change.start.as_ref().unwrap_or(&change.original),
+                                change.duration.as_deref().or(schedule.duration.as_deref())),
                         })
                     })
                     .max_by(|a, b| (a.at, &a.original).cmp(&(b.at, &b.original)));
@@ -90,33 +105,17 @@ pub(super) fn project(
     (Some(result), status)
 }
 
-fn due_at(schedule: &Schedule, occurrence: &Occurrence) -> i64 {
+fn written_due(schedule: &Schedule, change: Option<&Change>, start: &WrittenTime, duration: Option<&str>) -> Option<WrittenTime> {
     let zones = &schedule.zones;
-    if let Some(due) = schedule
-        .changes
-        .iter()
-        .find(|change| {
-            schedule
-                .start
-                .as_ref()
-                .and_then(|start| zones.original_key(&change.original, start))
-                .as_ref()
-                == Some(&occurrence.original_local_start)
-        })
-        .and_then(|change| change.due.as_ref())
-    {
-        return zones.instant(due, false).unwrap_or(occurrence.instant);
+    if let Some(due) = change.and_then(|change| change.due.clone()) {
+        return Some(due);
     }
     if let Some((due, anchor)) = schedule.due.as_ref().zip(schedule.start.as_ref()) {
         // Carry the written offset so DATE and local DUE keep their wall time across DST.
         let offset = due.local().duration_since(anchor.local());
-        if let Ok(local) = occurrence.start.local().checked_add(offset)
-            && let Some(at) = zones.instant(&due.at(local), false)
-        {
-            return at;
-        }
+        return start.local().checked_add(offset).ok().map(|local| due.at(local));
     }
-    occurrence.end
+    zones.local_at(zones.end_after(start, duration?, false)?, start)
 }
 
 pub(super) fn write(
@@ -148,8 +147,8 @@ pub(super) fn write(
             }
         };
         tx.prepare_cached(
-            "INSERT INTO calendar_item_pim(event_id,account_id,generation,kind,ahead,at,original)
-             VALUES (?1,?2,?3,?4,?5,?6,?7)",
+            "INSERT INTO calendar_item_pim(event_id,account_id,generation,kind,ahead,at,original,written_due)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
         )?
         .execute(params![
             id,
@@ -158,7 +157,8 @@ pub(super) fn write(
             projection.kind,
             ahead,
             at,
-            entry.original
+            entry.original,
+            entry.due.map(|time| time.json().to_string())
         ])?;
     }
     Ok(())
@@ -172,6 +172,7 @@ pub(crate) struct PimRow {
     pub calendar: String,
     pub zone: Option<String>,
     pub data: String,
+    pub due: Option<String>,
 }
 
 #[derive(Default)]
@@ -223,10 +224,10 @@ pub(crate) fn pim_page(
     };
     let (at, kind, id) = scope.cursor.unwrap_or((bound, "", ""));
     let sql = format!("WITH page AS MATERIALIZED (
-        SELECT p.event_id,p.kind,p.at,p.original {filter}
+        SELECT p.event_id,p.kind,p.at,p.original,p.written_due {filter}
         AND (p.at,p.kind,p.event_id) {comparison} (:at,:kind,:id)
         ORDER BY p.at {order},p.kind {order},p.event_id {order} LIMIT :take
-     ) SELECT page.event_id,page.kind,page.at,page.original,e.calendar_id,COALESCE(c.timezone,a.zone),e.data
+     ) SELECT page.event_id,page.kind,page.at,page.original,e.calendar_id,COALESCE(c.timezone,a.zone),e.data,page.written_due
        FROM page JOIN calendar_events e ON e.id=page.event_id AND e.account_id=:account
        JOIN calendars c ON c.id=e.calendar_id AND c.account_id=:account
        JOIN accounts a ON a.id=:account");
@@ -244,6 +245,7 @@ pub(crate) fn pim_page(
                 calendar: row.get(4)?,
                 zone: row.get(5)?,
                 data: row.get(6)?,
+                due: row.get(7)?,
             })
         })?
         .collect::<rusqlite::Result<_>>()?;

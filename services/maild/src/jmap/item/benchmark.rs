@@ -217,10 +217,10 @@ fn fill_mail(store: &SqliteMailStore, now: i64) -> (ContainerId, BlobHash) {
                 params![inbox.0.to_string(), now],
             )?;
             db.execute(
-                "INSERT INTO mail_envelopes(item_id,from_addr,subject)
+                "INSERT INTO mail_envelopes(item_id,from_addr,subject,message_id)
                  SELECT printf('00000000-0000-4000-a000-%012x',n),
                     CASE WHEN n%3=0 THEN ?1 ELSE printf('person-%d@example.org',n%5000) END,
-                    'Inbox message' FROM proof_seed",
+                    'Inbox message', printf('proof-%d@example.org',n) FROM proof_seed",
                 [PERSON],
             )?;
             db.execute_batch(
@@ -334,6 +334,21 @@ async fn combined_list_release_proof() {
     }
     let (inbox, blob) = fill_mail(&store, now * 1000);
     println!("ITEM_FILL seconds={:.3}", filling.elapsed().as_secs_f64());
+    for (side, kind) in [("ahead", "todo"), ("past", "note")] {
+        let args = json!({"sides":[side],"show":[kind],"limit":50});
+        let reply = query(&db, &store, 1, args).await.unwrap();
+        let ids = pim::wanted_mail(&reply);
+        let mut timings = Vec::new();
+        for _ in 0..25 {
+            let clock = Instant::now();
+            let found = store.linked_mail(1, &ids).unwrap();
+            timings.push(clock.elapsed());
+            assert!(!found.is_empty() && found.len() < ids.len());
+        }
+        timings.sort_unstable();
+        println!("ITEM_LINKS kind={kind} ids={} median_ms={:.3} p95_ms={:.3}",
+            ids.len(), timings[12].as_secs_f64() * 1000.0, timings[23].as_secs_f64() * 1000.0);
+    }
     common_inbox(&db, &store).await;
     let mut scenarios = Vec::new();
     for side in ["ahead", "past"] {
