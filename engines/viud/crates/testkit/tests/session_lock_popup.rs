@@ -1239,6 +1239,73 @@ fn a_later_focus_on_either_seat_does_not_stick_while_locked() {
 }
 
 #[test]
+fn an_input_method_release_cannot_take_the_next_panel_click() {
+    use comp_model::observation::PanelRequest;
+    use policy_host::panel;
+    use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::KeyboardInteractivity;
+
+    let mut d = desk();
+    let surface = d.h.client.create_surface();
+    let role = d.h.client.layer(&surface, "launcher");
+    role.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+    d.h.client.commit(&surface);
+    d.h.roundtrip();
+    d.h.client.attach(&surface, 100, 30);
+    d.h.roundtrip();
+    let id = d.h.record(&d.h.handle_of(&surface)).unwrap().id();
+    let output = d.h.wire.inner.output.name();
+    let request = |lp: &mut Loop, verb, extra: Value| {
+        let mut args = json!({"output":output,"edge":"left","surface":"launcher"});
+        args.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let mut op = PanelRequest::parse(verb, &args).unwrap();
+        op.sender = "shell".into();
+        op.sender_connection = Some("connection".into());
+        let reply = panel::request(lp, &op).wire_json();
+        assert_eq!(reply["accepted"], true, "{reply}");
+    };
+    on_loop(&mut d, |lp| {
+        request(lp, "comp.panel.mode", json!({"mode":"docked"}));
+    });
+    d.h.focus_keyboard(&surface);
+    on_loop(&mut d, |lp| {
+        panel::service(lp, Instant::now());
+        assert!(lp.inner.comp.panels.keyboard_returns.contains_key(&id));
+    });
+    let mut method = Peer::connect(&mut d);
+    method.input_method(&mut d.h);
+    method.grab_keyboard(&mut d.h);
+    let window = d.server_window.clone();
+    on_loop(&mut d, |lp| {
+        let keyboard = lp.state.seat.seat.get_keyboard().unwrap();
+        assert!(lp.state.seat.seat.input_method().keyboard_grabbed());
+        lp.state
+            .focus_keyboard(&keyboard, Some(window.clone()), SERIAL_COUNTER.next_serial());
+        assert_eq!(keyboard.current_focus(), Some(window));
+        request(lp, "comp.panel.focus", json!({"acquire":false}));
+        assert!(lp.inner.comp.panels.keyboard_returns.contains_key(&id));
+        assert!(lp.inner.comp.panels.released_returns.contains(&id));
+    });
+    method.grabs.pop().unwrap().release();
+    method.settle(&mut d.h);
+    on_loop(&mut d, |lp| {
+        panel::service(lp, Instant::now());
+    });
+    d.h.press(&surface, BTN_LEFT);
+    d.h.focus_keyboard(&surface);
+    d.h.release(&surface, BTN_LEFT);
+    on_loop(&mut d, |lp| {
+        panel::service(lp, Instant::now());
+        let focus = lp.state.seat.seat.get_keyboard().unwrap().current_focus();
+        assert_eq!(lp.inner.comp.id_for_surface(&focus.unwrap()), Some(id));
+    });
+    d.h.key(EV_A + 8, true, false);
+    d.h.key(EV_A + 8, false, false);
+    assert_eq!(d.h.client.state.keys, [(EV_A, true), (EV_A, false)]);
+}
+
+#[test]
 fn map_focus_guard_blocks_the_window_menu_and_exempts_the_input_method() {
     use ::seat::pointer::input::hover::focus_guarded;
     use smithay::input::keyboard::{ModifiersState, keysyms::KEY_space};
