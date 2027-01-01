@@ -76,7 +76,8 @@ fn group_completions()
     $label=$group_routes.looks_like($out[$i].name)
     if $names[$label]==1 then continue end
     $group=$contacts_index.groups[$out[$i].group]
-    $account=$contact_cache.display_name(wire_entry($group.account).name,$group.account)
+    $entry=wire_entry($group.account) ?? {}
+    $account=$contact_cache.display_name($entry.name ?? $entry.label,$group.account)
     $book=filter(($wire_data[$group.account] ?? {}).books ?? [],fn($b)=$b.id==$group.book)[0]
     $ordinal[$label]=($ordinal[$label] ?? 0)+1
     $out[$i].detail=$out[$i].detail.." · "..$account..
