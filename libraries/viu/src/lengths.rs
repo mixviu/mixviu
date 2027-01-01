@@ -226,14 +226,17 @@ impl Lengths {
                 .and_then(|s| s.strip_prefix("design."))
         {
             let name = design::size_names::canonical(name);
-            if name == "text_caption" {
+            let caption = name == "text_caption";
+            let body = name == "body_size";
+            // Scene text steps scale like typed sizes.
+            let resolved = !AUTHORED_TEXT_STEPS.contains(&name);
+            if caption {
                 node.ports.insert("__design_caption".into(), json!(true));
             }
-            if name == "body_size" {
+            if body {
                 node.ports.insert("__design_body_size".into(), json!(true));
             }
-            // Scene text steps scale like typed sizes.
-            if !AUTHORED_TEXT_STEPS.contains(&name) {
+            if resolved {
                 node.ports.insert("__design_size".into(), json!(true));
             }
         }

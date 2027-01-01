@@ -159,11 +159,11 @@ fn shell_button_default_geometry() {
         }
         // All placed edges and painted text origins in draw order at comfortable density.
         let expected = match name {
-            // The toast and Notes cards share the 8 px inset.
-            "toast" => "3b668e1f6dd8f252a1da70de41773c8856ee6af117ab89f4e5bf48ec2677f0ce",
-            "notes" => "1144790f3201525f3cda6af58a4465b857ad764a2c208f9992c99b6e00bf7e7a",
+            // The toast and Notes cards share their inset and body font.
+            "toast" => "0a8d984c8864442d72f57b30f519605bb6a8f0e93fc26b2d3a34c1d4f5ae10eb",
+            "notes" => "56fff75a11dbbb89ee4ba70450c6fce1da0f4206f742c9549ade3e077d27366f",
             "volume" => "698c557cbe8d7b3f15bbab66883909fe887873489b172dea545ac6e035e4c35a",
-            "calendar" => "027bc9dbf7d9f70efa530acf45f880fca15b748bf2f65afc76b8ebb8b85dca77",
+            "calendar" => "5b2d6b97802c035c4115962b6a436a211e99aef89af966c053a46acf5108b607",
             "workspace-rename" => {
                 "87444bbd829516e6d3376d4f3c488bf250333f76bc177023468bccc4a066edd5"
             }
