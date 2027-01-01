@@ -971,7 +971,10 @@ fn scan(
             for name in unknown {
                 step.check()?;
                 let path = child_path(&source, name.as_bytes())?;
-                let kind = peer.stat(&path, step)?.kind.ok_or(ProviderError::Unsupported)?;
+                let kind = peer
+                    .stat(&path, step)?
+                    .kind
+                    .ok_or(ProviderError::Unsupported)?;
                 child(name.as_bytes(), Some(kind))?;
             }
         }
