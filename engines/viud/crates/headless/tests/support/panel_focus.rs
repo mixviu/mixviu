@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use super::*;
 use wayland_protocols_wlr::layer_shell::v1::client::{
-    zwlr_layer_shell_v1::Layer, zwlr_layer_surface_v1::KeyboardInteractivity,
+    zwlr_layer_shell_v1::Layer,
+    zwlr_layer_surface_v1::{KeyboardInteractivity, ZwlrLayerSurfaceV1},
 };
 
 struct Reporter(std::process::Child, String);
@@ -86,6 +87,7 @@ struct SiblingFocus {
     prior: Pattern,
     bottom: Pattern,
     button: wayland_client::protocol::wl_surface::WlSurface,
+    role: ZwlrLayerSurfaceV1,
 }
 
 impl SiblingFocus {
@@ -116,6 +118,7 @@ impl SiblingFocus {
             prior,
             bottom,
             button,
+            role,
         }
     }
 
@@ -185,6 +188,12 @@ impl SiblingFocus {
         args["acquire"] = json!(false);
         reporter.call(&self.bus, "comp.panel.focus", args, 0);
     }
+
+    fn release_bar(&self, reporter: &Reporter) {
+        let mut args: Value = serde_json::from_str(BOTTOM_ACQUIRE).unwrap();
+        args["acquire"] = json!(false);
+        reporter.call(&self.bus, "comp.panel.focus", args, 0);
+    }
 }
 
 #[test]
@@ -242,10 +251,10 @@ fn a_fresh_sibling_press_grants_the_same_mapped_edge_again() {
     assert_eq!(left.state.keys, [(30, true), (30, false)]);
 }
 
-#[test]
-#[ignore = "requires the native compositor and private Bus fixtures"]
-fn reopening_launcher_after_the_last_window_closes_keeps_typing() {
+fn open_launcher() -> (SiblingFocus, Reporter, TestClient) {
     let mut fixture = SiblingFocus::new();
+    // Keep the bar layer, but remove its test client's extra toplevel.
+    fixture.bottom.destroy_window();
     let reporter = Reporter::named(&fixture.bus, "panel-sibling-reporter");
     fixture.report_bottom(&reporter);
     fixture.press();
@@ -253,8 +262,12 @@ fn reopening_launcher_after_the_last_window_closes_keeps_typing() {
     fixture.report_left(&reporter);
     fixture.acquire(&reporter, 0);
     roundtrip(&mut left);
-    let first_enter = left.state.keyboard_enter_serial.unwrap();
+    assert!(left.state.keyboard_enter_serial.is_some());
+    (fixture, reporter, left)
+}
 
+fn closed_launcher() -> (SiblingFocus, Reporter, TestClient) {
+    let (mut fixture, reporter, left) = open_launcher();
     fixture.press();
     let enters = fixture.prior.state.keyboard_enters;
     fixture.release(&reporter);
@@ -263,12 +276,21 @@ fn reopening_launcher_after_the_last_window_closes_keeps_typing() {
         fixture.prior.state.keyboard_focus.as_ref(),
         Some(&fixture.prior.surface)
     );
+    (fixture, reporter, left)
+}
+
+#[test]
+fn reopening_launcher_after_the_last_window_closes_keeps_typing() {
+    if !inactive_fixture_available() {
+        return;
+    }
+    let (mut fixture, reporter, mut left) = closed_launcher();
+    let first_enter = left.state.keyboard_enter_serial.unwrap();
     // The bar can also have queued a release before it saw the keyboard leave.
-    let mut args: Value = serde_json::from_str(BOTTOM_ACQUIRE).unwrap();
-    args["acquire"] = json!(false);
-    reporter.call(&fixture.bus, "comp.panel.focus", args, 0);
-    fixture.prior.unmap();
-    fixture.prior.roundtrip();
+    fixture.release_bar(&reporter);
+    fixture.prior.destroy_window();
+    let windows = fixture.bus.call("comp.windows.list", json!({}));
+    assert_eq!(windows["windows"], json!([]));
 
     fixture.press();
     fixture.acquire(&reporter, 0);
@@ -283,6 +305,250 @@ fn reopening_launcher_after_the_last_window_closes_keeps_typing() {
         left.state.keys,
         [(46, true), (46, false), (30, true), (30, false)]
     );
+}
+
+#[test]
+fn a_popup_after_the_window_regains_focus_does_not_restore_the_closed_bar() {
+    if !inactive_fixture_available() {
+        return;
+    }
+    for grab in [false, true] {
+        let (mut fixture, reporter, mut left) = closed_launcher();
+        let (surface, popup) = fixture.bottom.layer_popup_grabbed(&fixture.role, grab);
+        fixture.bottom.roundtrip();
+        assert_eq!(
+            fixture.bottom.state.keyboard_focus.as_ref(),
+            grab.then_some(&surface)
+        );
+        fixture.release_bar(&reporter);
+        popup.destroy();
+        surface.destroy();
+        fixture.bottom.roundtrip();
+        // Smithay finishes a popup grab on the next input.
+        fixture
+            .bus
+            .call("comp.input.key", json!({"seat":"human","key":"Escape"}));
+        fixture.prior.roundtrip();
+        let before = fixture.prior.state.keys;
+        assert_eq!(
+            fixture.prior.state.keyboard_focus.as_ref(),
+            Some(&fixture.prior.surface)
+        );
+        fixture
+            .bus
+            .call("comp.input.key", json!({"seat":"human","key":"a"}));
+        fixture.prior.roundtrip();
+        assert!(fixture.prior.state.keys > before);
+        reopen_and_type(&mut fixture, &reporter, &mut left);
+    }
+}
+
+fn reopen_and_type(f: &mut SiblingFocus, reporter: &Reporter, left: &mut TestClient) {
+    let first = left.state.keyboard_enter_serial.unwrap();
+    hover_panel(&f.bus, true);
+    f.press();
+    f.acquire(reporter, 0);
+    f.bus
+        .call("comp.input.key", json!({"seat":"human","key":"a"}));
+    roundtrip(left);
+    assert_ne!(left.state.keyboard_enter_serial.unwrap(), first);
+    assert_eq!(left.state.keys, [(30, true), (30, false)]);
+}
+
+#[test]
+fn the_click_that_ends_a_grab_can_reopen_the_launcher() {
+    if !inactive_fixture_available() {
+        return;
+    }
+    for menu in [false, true] {
+        let (mut f, reporter, mut left) = closed_launcher();
+        if menu {
+            for (key, action) in [("Alt_L", "press"), ("space", "tap"), ("Alt_L", "release")] {
+                f.bus.call(
+                    "comp.input.key",
+                    json!({"seat":"human","key":key,"action":action}),
+                );
+            }
+            f.prior.roundtrip();
+            assert!(f.prior.state.keyboard_focus.is_none());
+            f.release_bar(&reporter);
+        } else {
+            let (surface, popup) = f.bottom.layer_popup_grabbed(&f.role, true);
+            assert_eq!(f.bottom.state.keyboard_focus.as_ref(), Some(&surface));
+            f.release_bar(&reporter);
+            popup.destroy();
+            surface.destroy();
+            f.bottom.roundtrip();
+        }
+        reopen_and_type(&mut f, &reporter, &mut left);
+    }
+}
+
+#[test]
+fn a_duplicate_bar_release_during_a_lock_or_prompt_does_not_spend_the_next_press() {
+    reopen_after_guard(closed_launcher, SiblingFocus::release_bar);
+}
+
+#[test]
+fn launcher_release_during_a_lock_or_prompt_leaves_the_next_click_ready_to_type() {
+    reopen_after_guard(open_launcher, SiblingFocus::release);
+}
+
+#[test]
+fn first_bar_release_during_a_lock_or_prompt_leaves_the_next_click_ready_to_type() {
+    reopen_after_guard(
+        || {
+            let (mut fixture, reporter, left) = closed_launcher();
+            fixture.press();
+            assert_eq!(
+                fixture.bottom.state.keyboard_focus.as_ref(),
+                Some(&fixture.button)
+            );
+            (fixture, reporter, left)
+        },
+        SiblingFocus::release_bar,
+    );
+}
+
+fn reopen_after_guard(
+    setup: fn() -> (SiblingFocus, Reporter, TestClient),
+    release: fn(&SiblingFocus, &Reporter),
+) {
+    if !inactive_fixture_available() {
+        return;
+    }
+    for lock in [true, false] {
+        let (mut fixture, reporter, mut left) = setup();
+        let enters = fixture.prior.state.keyboard_enters;
+        if lock {
+            let session = fixture.bottom.lock_session();
+            release(&fixture, &reporter);
+            session.unlock_and_destroy();
+        } else {
+            let before = fixture.bottom.state.keyboard_enters;
+            let (surface, role) = fixture.bottom.layer("prompt", Layer::Overlay, 0xff213243);
+            role.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+            surface.commit();
+            wait_keyboard_return(&mut [&mut fixture.bottom, &mut fixture.prior], before);
+            release(&fixture, &reporter);
+            fixture.bottom.roundtrip();
+            assert_eq!(fixture.bottom.state.keyboard_focus.as_ref(), Some(&surface));
+            role.destroy();
+            surface.destroy();
+        }
+        fixture.bottom.roundtrip();
+        wait_keyboard_return(&mut [&mut fixture.prior, &mut fixture.bottom], enters);
+        assert_eq!(
+            fixture.prior.state.keyboard_focus.as_ref(),
+            Some(&fixture.prior.surface)
+        );
+        reopen_and_type(&mut fixture, &reporter, &mut left);
+    }
+}
+
+#[test]
+fn a_sibling_release_under_lock_survives_the_panels_menu() {
+    if !inactive_fixture_available() {
+        return;
+    }
+    release_behind_menu(true);
+}
+
+#[test]
+fn a_held_menu_cannot_restore_a_released_launcher() {
+    if !inactive_fixture_available() {
+        return;
+    }
+    release_behind_menu(false);
+}
+
+fn release_behind_menu(locked: bool) {
+    let mut f = SiblingFocus::new();
+    f.bottom.destroy_window();
+    let reporter = Reporter::named(&f.bus, "panel-sibling-reporter");
+    f.report_bottom(&reporter);
+    let (left, role) = f.bottom.layer("viu-panel-left", Layer::Top, 0xff213243);
+    role.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+    left.commit();
+    f.bottom.roundtrip();
+    f.report_left(&reporter);
+    f.press();
+    f.acquire(&reporter, 0);
+    f.bottom.roundtrip();
+    assert_eq!(f.bottom.state.keyboard_focus.as_ref(), Some(&left));
+    let (menu, menu_role) = f.bottom.layer("menu", Layer::Overlay, 0xff213243);
+    menu_role.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+    menu.commit();
+    f.bottom.roundtrip();
+    reporter.call(
+        &f.bus,
+        "comp.panel.hold",
+        json!({"output":"headless-0","edge":"left","surface":"menu","holder":"popup","acquire":true}),
+        0,
+    );
+    hover_panel(&f.bus, false);
+    f.bus.call(
+        "comp.input.pointer.button",
+        json!({"seat":"human","button":"left","action":"click"}),
+    );
+    f.bottom.roundtrip();
+    assert_eq!(f.bottom.state.keyboard_focus.as_ref(), Some(&menu));
+    let lock = locked.then(|| f.bottom.lock_session());
+    f.release(&reporter);
+    if let Some(lock) = lock {
+        let enters = f.bottom.state.keyboard_enters;
+        lock.unlock_and_destroy();
+        wait_keyboard_return(&mut [&mut f.bottom, &mut f.prior], enters);
+    }
+    f.bottom.roundtrip();
+    assert_eq!(f.bottom.state.keyboard_focus.as_ref(), Some(&menu));
+    let enters = f.bottom.state.keyboard_enters;
+    menu_role.destroy();
+    menu.destroy();
+    f.bottom.roundtrip();
+    f.bus
+        .call("comp.input.key", json!({"seat":"human","key":"a"}));
+    f.bottom.roundtrip();
+    f.prior.roundtrip();
+    assert_eq!(f.bottom.state.keyboard_enters, enters);
+    assert!(!f.bottom.state.key_codes.contains(&30));
+    hover_panel(&f.bus, true);
+    f.press();
+    f.acquire(&reporter, 0);
+    f.bus
+        .call("comp.input.key", json!({"seat":"human","key":"a"}));
+    f.bottom.roundtrip();
+    assert_eq!(f.bottom.state.keyboard_focus.as_ref(), Some(&left));
+    assert!(f.bottom.state.key_codes.contains(&30));
+}
+
+#[test]
+fn a_grabbed_popup_returns_past_a_closed_window_to_the_remaining_window() {
+    if !inactive_fixture_available() {
+        return;
+    }
+    let mut f = SiblingFocus::new();
+    let reporter = Reporter::named(&f.bus, "panel-sibling-reporter");
+    f.report_bottom(&reporter);
+    f.press();
+    let (surface, popup) = f.bottom.layer_popup_grabbed(&f.role, true);
+    assert_eq!(f.bottom.state.keyboard_focus.as_ref(), Some(&surface));
+    f.prior.destroy_window();
+    f.release_bar(&reporter);
+    popup.destroy();
+    surface.destroy();
+    f.bottom.roundtrip();
+    f.bus
+        .call("comp.input.key", json!({"seat":"human","key":"Escape"}));
+    f.bottom.roundtrip();
+    assert_eq!(
+        f.bottom.state.keyboard_focus.as_ref(),
+        Some(&f.bottom.surface)
+    );
+    f.bus
+        .call("comp.input.key", json!({"seat":"human","key":"a"}));
+    f.bottom.roundtrip();
+    assert!(f.bottom.state.key_codes.contains(&30));
 }
 
 #[test]
