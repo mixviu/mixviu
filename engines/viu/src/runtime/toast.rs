@@ -242,7 +242,7 @@ fn notes_geometry(
         width,
         length("root", "padding")?,
         scroll.allocated_width(),
-        length("nh", "max_height")?,
+        length("nh", "max_height").or_else(|| length("nh", "min_height"))?,
         length("root", "gap")?,
     );
     let snap = state
