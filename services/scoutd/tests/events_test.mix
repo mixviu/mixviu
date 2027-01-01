@@ -4,13 +4,10 @@
 $t = require("fixtures/case.mix")
 $mail = "example.mail.arrived"
 
-fn sent($command)
-  return len(filter($t.traffic(), fn($name) = $name == $command))
-end
-
 fn events($ctx)
   $t.define([$t.scout("control", ["example.control"]), $t.scout("free", [$mail])], 4)
-  $t.check(sent("topic.subscribe") == 3, "one subscription for the settings and one for each topic")
+  $t.flush()
+  $t.check($t.sent("topic.subscribe") == 3, "one subscription for the settings and one for each topic")
 
   $before = $t.traffic()
   $t.check($t.next_run("mail", fn() $t.event($mail, {folder: "spam"}) end) == "No match", "a false check says so")
@@ -35,7 +32,8 @@ fn events($ctx)
   $t.check(len($t.rows("free")) == 4, "without a cooldown each event is a run")
 
   -- The sender chooses the command inside its event. Only the topic counts.
-  for $command in ["scout.execute", "bus.connected", "bus.gap", "settingsd.desktop.keys.default.scouts"]
+  -- `bus.connected` is not in the list: Mix refuses a Bus message of that name.
+  for $command in ["scout.execute", "bus.gap", "settingsd.desktop.keys.default.scouts"]
     $n = len($t.rows("free"))
     $_ = $t.next_run("free", fn() $t.event($mail, {folder: "inbox"}, {command: $command}) end)
     $t.check(len($t.rows("free")) == $n + 2, "an event that calls itself " .. $command .. " is one event")
@@ -54,10 +52,12 @@ fn events($ctx)
 
   $t.change({"scouts.free.enabled": false})
   $t.until(fn() = $t.summary("free").state == "paused", "pause lands")
-  $t.check(sent("topic.unsubscribe") == 0, "a topic that another Scout watches stays")
+  $t.flush()
+  $t.check($t.sent("topic.unsubscribe") == 0, "a topic that another Scout watches stays")
   $t.change({"scouts.mail.enabled": false, "scouts.old.enabled": false})
   $t.until(fn() = $t.summary("mail").state == "paused", "the others pause")
-  $t.check(sent("topic.unsubscribe") == 1, "the last one takes the subscription with it")
+  $t.flush()
+  $t.check($t.sent("topic.unsubscribe") == 1, "the last one takes the subscription with it")
   $t.event($mail, {folder: "inbox"}, {retain: true})
   $t.flush()
   $t.change({"scouts.free.enabled": true})
