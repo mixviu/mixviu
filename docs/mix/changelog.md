@@ -61,6 +61,10 @@ generated: by tools/changelog_mirror.mix from libraries/mix/CHANGELOG.md; do not
 
 - Shell command lines ignore an unquoted, unescaped `#` comment at the start of a word.
 
+- `print("x") |` with nothing behind it is an error, and the program may stand on
+  the next line. Mix threw the output away and exited 0, also when the program
+  followed on the next line. At the prompt, Mix now waits for that line.
+
 - An apostrophe inside double quotes no longer hides the pipe behind it:
   `echo "it's" | wc -c` printed `it's | wc -c`.
 

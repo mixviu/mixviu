@@ -1237,6 +1237,30 @@ mod prop_tests {
     }
 
     #[test]
+    fn a_pipe_into_nothing_waits_for_the_program() {
+        for line in [
+            "print(1) |",
+            "print(1) | -- note",
+            "\"text\" |\n\n",
+            "zqxbare |",
+            "zqxbare|",
+        ] {
+            assert!(
+                matches!(classify_input(line, &HashMap::new()), InputKind::Incomplete),
+                "{line:?}"
+            );
+        }
+        assert!(matches!(
+            classify_input("print(1) |\ncat", &HashMap::new()),
+            InputKind::MixCode(_)
+        ));
+        assert!(matches!(
+            classify_input("print(1) | ; print(2)", &HashMap::new()),
+            InputKind::ParseError(_)
+        ));
+    }
+
+    #[test]
     fn explicit_command_continuation_is_spliced_before_classification() {
         assert!(matches!(
             classify_input("echo one \\", &HashMap::new()),
@@ -1685,8 +1709,6 @@ mod unfound_bareword_tests {
             "print(1)",
             "'quoted'",
             "\"quoted\" | head -1",
-            "zqxbare |",
-            "zqxbare|",
             "zqxbare (x)",
             "upper --x",
             "nil --x",

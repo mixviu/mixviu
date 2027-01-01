@@ -695,12 +695,32 @@ impl Parser {
     }
 
     /// Parse a single statement optionally followed by `| external_command`.
+    /// The command may stand on the next line, as the right side of `&&` may,
+    /// but the end of a block there is no command. Without a command the
+    /// output would vanish, so that is an error.
     fn parse_pipeline(&mut self) -> MixResult<Stmt> {
         let stmt = self.parse_single_statement()?;
         let line = stmt.line;
         if matches!(self.peek(), Token::Pipe) {
+            let span = self.peek_span();
             self.advance(); // consume `|`
-            let command = self.collect_external_command();
+            let line_ends = matches!(self.peek(), Token::Newline);
+            self.skip_newlines();
+            let command = if line_ends && self.at_end_of_statement() {
+                String::new()
+            } else {
+                self.collect_external_command()
+            };
+            if command.is_empty() {
+                let msg = "nothing to pipe into after `|`: name a program, \
+                           as in `print(\"x\") | cat`"
+                    .to_string();
+                return Err(if self.is_at_end() {
+                    MixError::IncompleteInput { msg, span }
+                } else {
+                    MixError::ParseError { msg, span }
+                });
+            }
             Ok(Stmt::new(
                 StmtKind::PipeToExternal {
                     stmt: Box::new(stmt),
@@ -877,7 +897,7 @@ impl Parser {
 
     /// Collect raw source text for the external command after `|`.
     /// Consumes tokens until Newline/Semicolon/Eof (does not consume the
-    /// terminator). A semicolon is the looser Mix statement boundary, not part
+    /// terminator), and goes on after a line that ends in `|`. A semicolon is the looser Mix statement boundary, not part
     /// of the raw external pipeline tail.
     fn collect_external_command(&mut self) -> String {
         let start = self
@@ -886,8 +906,13 @@ impl Parser {
             .map(|t| t.offset)
             .unwrap_or(self.source.len());
 
-        while !matches!(self.peek(), Token::Newline | Token::Semicolon | Token::Eof) {
-            self.advance();
+        loop {
+            while !matches!(self.peek(), Token::Newline | Token::Semicolon | Token::Eof) {
+                self.advance();
+            }
+            if !self.pass_open_pipe(start) {
+                break;
+            }
         }
 
         let end = self
@@ -904,6 +929,41 @@ impl Parser {
             .collect::<String>()
             .trim()
             .to_string()
+    }
+
+    /// Pass the newlines at the cursor when the external command that began at
+    /// source offset `start` goes on after them: its last token is a `|`, and
+    /// only blank lines and `#` comments follow. The external shell gets the
+    /// raw text, and to it `--` is no comment.
+    fn pass_open_pipe(&mut self, start: usize) -> bool {
+        let Some(last) = self.pos.checked_sub(1).and_then(|at| self.tokens.get(at)) else {
+            return false;
+        };
+        if last.token != Token::Pipe
+            || last.offset < start
+            || !matches!(self.peek(), Token::Newline)
+        {
+            return false;
+        }
+        let from = last.offset + 1;
+        let line_end = self.pos;
+        self.skip_newlines();
+        let next = self
+            .tokens
+            .get(self.pos)
+            .map_or(self.source.len(), |t| t.offset);
+        let only_comments = self.source.get(from..next).is_some_and(|gap| {
+            gap.split(|c| *c == '\n').all(|line| {
+                line.iter()
+                    .find(|c| !c.is_whitespace())
+                    .is_none_or(|c| *c == '#')
+            })
+        });
+        if only_comments && !self.at_end_of_statement() {
+            return true;
+        }
+        self.pos = line_end;
+        false
     }
 
     fn parse_variable_stmt(&mut self) -> MixResult<StmtKind> {
