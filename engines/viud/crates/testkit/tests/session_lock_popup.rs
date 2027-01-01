@@ -1253,6 +1253,8 @@ enum ReturnTo {
     Window,
     Menu,
     LateMenu,
+    CloseUnderGrab,
+    ReleaseBeforeMenu,
     Same,
     Button,
     Key,
@@ -1264,6 +1266,16 @@ enum ReturnTo {
 #[test]
 fn input_method_menu_hold_after_release_forgets_the_opener() {
     release_under_input_method(ReturnTo::LateMenu);
+}
+
+#[test]
+fn input_method_menu_destroyed_before_ungrab_restores_window() {
+    release_under_input_method(ReturnTo::CloseUnderGrab);
+}
+
+#[test]
+fn input_method_release_before_menu_focus_restores_window() {
+    release_under_input_method(ReturnTo::ReleaseBeforeMenu);
 }
 
 #[test]
@@ -1387,17 +1399,21 @@ fn release_under_input_method(order: ReturnTo) {
             json!({"surface":"menu","holder":"popup","acquire":true}),
         );
     };
-    let menu = matches!(order, Menu | LateMenu).then(|| {
+    let has_menu = matches!(order, Menu | LateMenu | CloseUnderGrab | ReleaseBeforeMenu);
+    let mut menu = has_menu.then(|| {
         let (popup, role) = layer(&mut d.h, "menu");
         let menu = d.h.record(&d.h.handle_of(&popup)).unwrap().id();
-        if order == Menu {
+        if order != LateMenu {
             on_loop(&mut d, hold);
+        }
+        if order == ReleaseBeforeMenu {
+            return (popup, role, menu);
         }
         d.h.focus_keyboard(&popup);
         on_loop(&mut d, |lp| {
             panel::service(lp, Instant::now());
             let panels = &lp.inner.comp.panels;
-            if order == Menu {
+            if order != LateMenu {
                 assert_eq!(panels.popup_restores[&menu.0].prior, Some(id.0));
             }
             assert!(!panels.keyboard_returns.contains_key(&id));
@@ -1437,6 +1453,26 @@ fn release_under_input_method(order: ReturnTo) {
             }
         }
     });
+    if order == CloseUnderGrab {
+        let (popup, role, _) = menu.take().unwrap();
+        role.destroy();
+        popup.destroy();
+        d.h.roundtrip();
+        on_loop(&mut d, |lp| {
+            assert!(lp.state.seat.seat.input_method().keyboard_grabbed());
+            panel::service(lp, Instant::now());
+        });
+    } else if order == ReleaseBeforeMenu {
+        let (popup, _, menu) = menu.as_ref().unwrap();
+        d.h.focus_keyboard(popup);
+        on_loop(&mut d, |lp| {
+            assert!(lp.state.seat.seat.input_method().keyboard_grabbed());
+            panel::service(lp, Instant::now());
+            let panels = &lp.inner.comp.panels;
+            assert_eq!(panels.popup_restores[&menu.0].prior, Some(id.0));
+            assert!(panels.released_returns.contains_key(&id));
+        });
+    }
     method.grabs.pop().unwrap().release();
     method.settle(&mut d.h);
     on_loop(&mut d, |lp| {
@@ -1462,7 +1498,9 @@ fn release_under_input_method(order: ReturnTo) {
             assert!(!panels.sibling_grants.contains_key(&id));
             request(lp, "comp.panel.focus", json!({"acquire":true}));
         }
-        if let Some((_, _, menu)) = &menu {
+        if let Some((_, _, menu)) = &menu
+            && order != ReleaseBeforeMenu
+        {
             assert_eq!(lp.inner.comp.panels.popup_restores[&menu.0].prior, None);
         }
     });
@@ -1473,6 +1511,8 @@ fn release_under_input_method(order: ReturnTo) {
         role.destroy();
         popup.destroy();
         d.h.roundtrip();
+    }
+    if has_menu {
         on_loop(&mut d, |lp| {
             panel::service(lp, Instant::now());
             let focus = lp.state.seat.seat.get_keyboard().unwrap().current_focus();
@@ -1484,7 +1524,7 @@ fn release_under_input_method(order: ReturnTo) {
     }
     d.h.client.state.keys.clear();
     on_loop(&mut d, |lp| {
-        if matches!(order, Menu | LateMenu | Window) {
+        if has_menu || order == Window {
             panel_click(lp, 20.0);
         }
         panel::service(lp, Instant::now());

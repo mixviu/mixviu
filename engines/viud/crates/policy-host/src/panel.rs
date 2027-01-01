@@ -651,26 +651,28 @@ fn give_keyboard_back(lp: &mut Loop, key: &(String, String), id: SurfaceId) {
         .retain(|(output, edge, _), _| output != &key.0 || edge != &key.1);
     if live && surface.is_alive() {
         world::comp::panels::consume_input(&mut lp.inner.comp, id);
-        // A held menu can outlive the opening that it displaced. Once that
-        // opening closes the menu must leave its fallback in charge.
-        for popup in lp.inner.comp.panels.popup_restores.values_mut() {
-            if popup.prior == Some(id.0) {
-                popup.prior = None;
-            }
-        }
         if keyboard_guarded(lp) {
             lp.inner.comp.panels.defer_release(id);
         } else {
             release_keyboard(lp, id);
         }
-        // A menu's hold can arrive after the focus change and this release.
-        let panels = &mut lp.inner.comp.panels;
-        if let Some((Some(to), from)) = &mut panels.last_focus_change
-            && *from == Some(id.0)
-            && panels.sibling_grants.get(&id) != Some(&SurfaceId(*to))
-        {
-            *from = None;
+        forget_popup_prior(&mut lp.inner.comp.panels, id);
+    }
+}
+
+// A menu can take focus before or after the release, even while it is deferred.
+fn forget_popup_prior(panels: &mut Panels, id: SurfaceId) {
+    for popup in panels.popup_restores.values_mut() {
+        if popup.prior == Some(id.0) {
+            popup.prior = None;
         }
+    }
+    // A late hold reads the last focus change. Preserve a sibling closing press.
+    if let Some((to, from)) = &mut panels.last_focus_change
+        && *from == Some(id.0)
+        && to.is_none_or(|to| panels.sibling_grants.get(&id) != Some(&SurfaceId(to)))
+    {
+        *from = None;
     }
 }
 
@@ -903,7 +905,8 @@ fn drain_released_returns(lp: &mut Loop, current: Option<SurfaceId>) {
     let panel_focused = current.is_some_and(|id| held.contains(&id));
     // Surface teardown prunes its own returns. Reconciliation can also retire
     // a holder while the layer is still alive (for example on output removal).
-    panels.released_returns.retain(|id, opening| {
+    let mut releases = std::mem::take(&mut panels.released_returns);
+    releases.retain(|id, opening| {
         if panels.keyboard_openings.get(id) != Some(opening) {
             panels.protected_returns.remove(id);
             return false;
@@ -914,12 +917,16 @@ fn drain_released_returns(lp: &mut Loop, current: Option<SurfaceId>) {
         panels.keyboard_returns.remove(id);
         panels.protected_returns.remove(id);
         panels.sibling_grants.remove(id);
+        forget_popup_prior(panels, *id);
         false
     });
     if !guarded && panel_focused {
-        for id in std::mem::take(&mut panels.released_returns).into_keys() {
+        for id in releases.into_keys() {
             release_keyboard(lp, id);
+            forget_popup_prior(&mut lp.inner.comp.panels, id);
         }
+    } else {
+        panels.released_returns = releases;
     }
 }
 
@@ -1590,6 +1597,9 @@ fn service_popup_restores(lp: &mut Loop) {
         .map(|(popup, restore)| (*popup, *restore))
         .collect();
     for (popup, restore) in closed {
+        if restore.fallback.is_some() && restore.departed_to.is_none() && keyboard_guarded(lp) {
+            continue;
+        }
         lp.inner.comp.panels.popup_restores.remove(&popup);
         let (Some(fallback), None) = (restore.fallback, restore.departed_to) else {
             continue;
@@ -1601,7 +1611,7 @@ fn service_popup_restores(lp: &mut Loop) {
             .current_focus()
             .and_then(|surface| lp.inner.comp.id_for_surface(&surface))
             .map(|id| id.0);
-        if current != fallback || keyboard_guarded(lp) {
+        if current != fallback {
             continue;
         }
         let prior = restore
