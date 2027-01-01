@@ -361,7 +361,11 @@ fn alarm_seen_in_thunderbird_is_seen() {
         let moved = event(&format!(
             "RECURRENCE-ID:20270105T000000Z\r\nDTSTART:20270105T000000Z\r\n{bell}"
         ));
-        let raw = daily("20270104", &format!("X-MOZ-LASTACK:{seen}\r\n{bell}"), &moved);
+        let raw = daily(
+            "20270104",
+            &format!("X-MOZ-LASTACK:{seen}\r\n{bell}"),
+            &moved,
+        );
         assert_eq!(look(&raw, "2027-01-05T00:00:00Z").ringing.len(), rings);
     }
 }

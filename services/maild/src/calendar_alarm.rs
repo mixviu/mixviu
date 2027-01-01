@@ -82,9 +82,7 @@ impl Look<'_> {
             zones.moved(from?, clock?, days, seconds)
         };
         let due = match alarm.trigger {
-            Trigger::Start { days, seconds } => {
-                moved(place.instant, start.as_ref(), days, seconds)
-            }
+            Trigger::Start { days, seconds } => moved(place.instant, start.as_ref(), days, seconds),
             Trigger::End { days, seconds } => moved(place.end, end, days, seconds),
             Trigger::At(at) => Some(at),
         };
@@ -339,9 +337,9 @@ pub(crate) fn alarms(raw: &str, zone: Option<&str>, now: i64, deadline: Instant)
         .ringing
         .sort_by(|a, b| (b.due, b.instant, &b.alarm).cmp(&(a.due, a.instant, &a.alarm)));
     // The same alarm written twice.
-    round.ringing.dedup_by(|a, b| {
-        (a.due, &a.occurrence, &a.alarm) == (b.due, &b.occurrence, &b.alarm)
-    });
+    round
+        .ringing
+        .dedup_by(|a, b| (a.due, &a.occurrence, &a.alarm) == (b.due, &b.occurrence, &b.alarm));
     Ok(Alarms {
         ringing: round.ringing,
         next: round.next.map(|at| at * 1000),
