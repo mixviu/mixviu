@@ -176,7 +176,17 @@ pub(crate) fn fill_benchmark_events(conn: &Connection, now: i64, person: &str) -
     let tx = conn.unchecked_transaction()?;
     let window = window(&tx, 1)?;
     for n in 0..10_000 {
-        let id = format!("event-{n:05}");
+        let id = uuid::Uuid::from_u128(n as u128 + 1).to_string();
+        let alarm = if n < 2_000 {
+            // One full page ringing and another 1,800 waiting.
+            let at = if n < 200 { now - 60 } else { now + 86_400 };
+            let trigger = datetime::DateTime::<datetime::Utc>::from_timestamp(at, 0)
+                .unwrap()
+                .format("%Y%m%dT%H%M%SZ");
+            format!("BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER;VALUE=DATE-TIME:{trigger}\r\nDESCRIPTION:Reminder\r\nEND:VALARM\r\n")
+        } else {
+            String::new()
+        };
         let (relative, rule) = match n {
             0..100 => (-120 * super::DAY, "RRULE:FREQ=DAILY;COUNT=725\r\n"),
             100..3334 => (-75 * super::DAY, "RRULE:FREQ=WEEKLY;COUNT=60\r\n"),
@@ -191,7 +201,7 @@ pub(crate) fn fill_benchmark_events(conn: &Connection, now: i64, person: &str) -
             "other@example.org"
         };
         let raw = format!(
-            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:{id}\r\nDTSTART:{clock}\r\nDURATION:PT1H\r\n{rule}SUMMARY:Event {n}\r\nATTENDEE:mailto:{address}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:{id}\r\nDTSTART:{clock}\r\nDURATION:PT1H\r\n{rule}SUMMARY:Event {n}\r\nATTENDEE:mailto:{address}\r\n{alarm}END:VEVENT\r\nEND:VCALENDAR\r\n"
         );
         let data = serde_json::json!({(davproto::ical::RAW_ICAL_KEY):raw}).to_string();
         tx.prepare_cached(

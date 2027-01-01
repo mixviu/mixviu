@@ -332,6 +332,7 @@ async fn combined_list_release_proof() {
         calendar::fill_benchmark_events(&conn, now, PERSON).unwrap();
         conn.execute_batch("ANALYZE").unwrap();
     }
+    crate::jmap::alarm::release_proof(&db).await;
     let (inbox, blob) = fill_mail(&store, now * 1000);
     println!("ITEM_FILL seconds={:.3}", filling.elapsed().as_secs_f64());
     for (side, kind) in [("ahead", "todo"), ("past", "note")] {
