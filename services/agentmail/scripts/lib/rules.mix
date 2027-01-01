@@ -459,9 +459,7 @@ fn hide_topic($chat)
 end
 
 fn stranger_event($event, $contacts, $own = [])
-  $people = event_people($event)
-  if $event.organiser != nil then push($people, $event.organiser) end
-  for $p in $people
+  for $p in event_people($event)
     $address = if type($p) == "string" then $p elif type($p) == "map" then $p.address ?? $p.email ?? "" else "" end
     $email = re_replace(lower($address), "^mailto:", "")
     if not (is_person($own, $email) or is_person($contacts, $email)) then return true end
@@ -472,7 +470,10 @@ fn stranger_event($event, $contacts, $own = [])
   return false
 end
 
-fn event_people($event) = concat($event.guests ?? [],$event.who ?? [],$event.contacts ?? [])
+fn event_people($event)
+  $organiser = if $event.organiser != nil then [$event.organiser] else [] end
+  return concat($organiser,$event.guests ?? [],$event.who ?? [],$event.contacts ?? [])
+end
 
 fn plain_address($s) = type($s) == "string" and re_match($s, "^[a-zA-Z0-9._+-]+@[a-zA-Z0-9._+-]+$")
 

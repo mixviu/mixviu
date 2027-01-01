@@ -51,6 +51,9 @@ check("unknown group fail closed",not $R.known_group([],$me,$book))
 
 -- 5 and 6. A list must not return unconstrained fields from other kinds.
 check("guest in occurrence", $R.stranger_event({changes:{a:{patch:{guests:[{address:"mailto:" .. $eve}]}}}},$book))
+check("an event with only an organiser isn't private", $R.private_event({title:"x"})
+  and not $R.private_event({organiser:{address:"mailto:" .. $ann}})
+  and not $R.private_event({changes:{"2027-01-05T09:00:00":{patch:{organiser:{address:$ann}}}}}))
 check("known people", not $R.stranger_event({organiser:{address:"MAILTO:" .. $ann},guests:[{address:$bob}]},$book))
 check("own identity in occurrence", not $R.stranger_event({changes:{a:{patch:{who:[{email:$me}]}}}},$book,[$me]))
 check("unknown kind",deep_eq($R.list_row({id:"a",kind:"note",at:1,text:"hidden"},{}),{key:"note:a",kind:"note",at:1}))
