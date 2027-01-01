@@ -390,9 +390,8 @@ pub(crate) fn load_with_bundle_read(
     if !fits(&bundle.manifest.service) {
         return Err("invalid service name".into());
     }
-    let free = Some(format!("{}-2", bundle.manifest.app())).filter(|free| {
-        bundle.manifest.allow_native_overrides && !is_host_name(free) && fits(free)
-    });
+    let free = Some(format!("{}-2", bundle.manifest.app()))
+        .filter(|free| bundle.manifest.allow_native_overrides && !is_host_name(free) && fits(free));
     check_service(
         &bundle.manifest.service,
         std::env::var("MIX_VIU_SERVICE").ok().as_deref(),
