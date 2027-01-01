@@ -624,8 +624,9 @@ fn meta_of(open: &wire::OpenReply) -> BufferMeta {
         dirty: open.recovered,
         // E0's open reply carries no saved_rev: a freshly opened, unrecovered
         // buffer is taken as saved at its rev until the controller refreshes
-        // it from `edit.list` ([`Mirror::note_saved`]).
-        saved_rev: (!open.recovered).then_some(open.rev),
+        // it from `edit.list` ([`Mirror::note_saved`]). Not one without a path:
+        // that was never saved.
+        saved_rev: (open.path.is_some() && !open.recovered).then_some(open.rev),
         recovered: open.recovered,
         recovery_id: open.recovery_id.clone(),
     }
@@ -712,6 +713,7 @@ impl Mirror {
             keep_count: 0,
             cursors: Vec::new(),
         };
+        m.meta.dirty = m.is_dirty();
         let mut step = Step::default();
         m.start_pages(&mut step);
         Ok((m, step))
@@ -1299,6 +1301,7 @@ impl Mirror {
         self.phase = Phase::Bootstrapping {
             buffered: Vec::new(),
         };
+        self.meta.dirty = self.is_dirty();
         self.start_pages(&mut step);
         step
     }
@@ -1398,7 +1401,7 @@ impl Mirror {
     pub fn dismiss_conflict(&mut self, rev: u64) -> bool {
         let before = self.conflicts.len();
         self.conflicts.retain(|c| c.rev != rev);
-        self.meta.dirty = self.is_dirty();
+        self.kept_text_gone();
         self.conflicts.len() != before
     }
 
@@ -2043,7 +2046,15 @@ impl Mirror {
 
     fn drop_detached_copy(&mut self) {
         self.detached_copy = None;
-        self.meta.dirty = self.is_dirty();
+        self.kept_text_gone();
+    }
+
+    /// A scratch that was never written is clean again without its kept text.
+    /// Elsewhere the mark stays as it is: the view may hold text of its own.
+    fn kept_text_gone(&mut self) {
+        if self.meta.saved_rev.is_none() && self.rev == 0 {
+            self.meta.dirty = self.is_dirty();
+        }
     }
 
     /// The service's own rule: a scratch that nobody has typed in or saved is

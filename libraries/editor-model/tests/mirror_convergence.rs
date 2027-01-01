@@ -1055,11 +1055,10 @@ fn a_kept_draft_keeps_the_mark_of_a_scratch_that_came_back_empty() {
     net.outbox.clear();
     net.fake = FakeEditd::new("0000e2e2");
     let open = scratch(&mut net.fake, json!({}));
+    // No list row here: Ced asks for none when it opens with an empty document.
     let step = net.mirror.reattach(&open);
-    net.mirror.note_saved(None, false);
     assert!(net.mirror.meta().dirty, "the draft is still in the view");
     net.process(step);
-    net.mirror.note_saved(None, false);
     let kept = net.mirror.detached_copy().map(|copy| copy.text.as_str());
     assert_eq!(kept, Some("x"));
     assert!(net.mirror.meta().dirty, "only this copy has the draft");
@@ -1070,7 +1069,6 @@ fn a_kept_draft_keeps_the_mark_of_a_scratch_that_came_back_empty() {
 #[test]
 fn refused_text_keeps_the_mark_of_an_empty_scratch_until_it_is_dismissed() {
     let mut net = Net::new("", None, 1, None);
-    net.mirror.note_saved(None, false);
     let step = type_x(&mut net);
     net.process(step);
     let op = net.outbox.remove(0).op_id.unwrap();
@@ -1082,6 +1080,23 @@ fn refused_text_keeps_the_mark_of_an_empty_scratch_until_it_is_dismissed() {
     let rev = net.mirror.conflicts()[0].rev;
     assert!(net.mirror.dismiss_conflict(rev));
     assert!(!net.mirror.meta().dirty, "it is given up");
+}
+
+#[test]
+fn dismissing_a_conflict_does_not_hide_typing_that_never_arrived() {
+    let mut net = Net::new("hello world\n", Some(DOC), 1, None);
+    let op = typed(&mut net).op_id.unwrap();
+    let no = refused(wire::ErrorCode::ResourceLimit, "budget");
+    let step = net.mirror.on_reply(&op, Err(no));
+    net.process(step);
+    let _ = typed(&mut net);
+    // The service goes away: nothing is pending now, but the view keeps the text.
+    let _ = net.mirror.epoch_changed();
+    assert_eq!(net.mirror.pending(), 0);
+    assert!(net.mirror.meta().dirty);
+    let rev = net.mirror.conflicts()[0].rev;
+    assert!(net.mirror.dismiss_conflict(rev));
+    assert!(net.mirror.meta().dirty, "the typing is in the view only");
 }
 
 #[test]
