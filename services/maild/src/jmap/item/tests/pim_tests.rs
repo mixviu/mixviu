@@ -318,7 +318,8 @@ async fn finished_series_shows_what_was_done_last() {
         assert!(rows(&result, "ahead").is_empty());
         assert_eq!(titles(&result, "past"), ["Series"]);
         let row = &result["past"]["rows"][0];
-        assert_eq!((&row["at"], &row["occurrence"]), (&instant(at), &occurrence));
+        assert_eq!(row["at"], instant(at));
+        assert_eq!(row["occurrence"], occurrence);
     }
 }
 
