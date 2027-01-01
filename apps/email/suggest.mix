@@ -1,31 +1,53 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Gold contact-first completion policy. The server's contact query is shared
--- by the Bus and recipient fields; recently seen addresses remain in-process.
-$p=require("protocol.mix");$arg=require("arguments.mix")
-fn contacts($e,$s,$a)
-  $text=trim($arg.required($a,"text"))
-  if len($text)<2 then raise("INVALID_ARGUMENT","text needs at least 2 characters") end
-  $limit=min(50,max(1,$arg.number($a,"limit") ?? 8))
-  $rows=$p.chained($e,$s,"Contact",{filter:{text:$text},sort:[{property:"fullName",isAscending:true}],limit:20}).get.list
-  $out=[];$seen=[]
-  for $c in $rows
-    $name=$c.full_name ?? ($c.data.name ?? {}).full ?? ""
-    $emails=concat(if $c.email!=nil then [$c.email] else [] end,map(values(($c.data ?? {}).emails ?? {}),fn($a)=$a.address))
-    for $address in $emails
-      $address=trim($address ?? "");$key=lower($address)
-      if $key!="" and not contains($seen,$key) then push($out,{name:$name,email:$address,source:"contact"});push($seen,$key) end
+-- Recipient matches use the joined cache. The server is consulted only for
+-- accounts whose cache is capped.
+fn priority($name,$email,$query)
+  if any(re_split(lower($name),"[^\\p{L}\\p{N}]+"),fn($word)=starts_with($word,$query)) then return 0 end
+  if starts_with(lower($email),$query) then return 1 end
+  if contains(lower($name),$query) or contains(lower($email),$query) then return 2 end
+  return nil
+end
+fn joined($index,$extra,$recent,$query,$limit=8,$present=[],$groups=[])
+  $query=lower(trim($query))
+  if $query=="" then return [] end
+  $seen={};$rank={};$out=[]
+  for $email in $present $seen[lower($email)]=true end
+  for $i=0 to len($recent)-1
+    $email=lower($recent[$i].email ?? "")
+    if $email!="" and $rank[$email]==nil then
+      if $recent[$i].writtenAt!=nil then $rank[$email]=$i
+      elif $recent[$i].newestAt!=nil then $rank[$email]=10000+$i end
     end
   end
-  return {suggestions:slice($out,0,$limit)}
-end
-fn ranked($contacts,$recent,$query,$limit=8,$present=[])
-  $out=[];$seen=map($present,fn($v)=lower($v));$query=lower(trim($query))
-  for $item in concat($contacts,filter($recent,fn($i)=contains(lower($i.name),$query) or contains(lower($i.email),$query)))
-    $key=lower(trim($item.email))
-    if $key!="" and not contains($seen,$key) then push($out,$item);push($seen,$key) end
-    if len($out)>=$limit then break end
+  for $row in concat(values($index.rows),$extra)
+    $matches=filter($row.emails,fn($email)=contains(lower($email),$query))
+    if len($matches)==0 and $row.emails[0]!=nil and contains(lower($row.name),$query) then $matches=[$row.emails[0]] end
+    for $email in $matches
+      $key=lower($email)
+      if $seen[$key] or ($row.extra and $index.addresses[$key]!=nil) then continue end
+      $score=priority($row.name,$email,$query)
+      if $score==nil then continue end
+      $seen[$key]=true
+      push($out,{name:$row.name,email:$email,source:"contact",score:[$score,$rank[$key] ?? 1000000,lower($row.name),$key]})
+    end
   end
-  return $out
+  for $row in $recent
+    $email=$row.email ?? "";$key=lower($email)
+    if $seen[$key] or $index.addresses[$key]!=nil or $key=="" or re_match($email,"[\\s\\p{Bidi_Control}<>,;]") then continue end
+    $name=trim(re_replace($row.name ?? "","[\\p{Cc}\\p{Bidi_Control}\\p{Zl}\\p{Zp}]",""))
+    $score=priority($name,$email,$query)
+    if $score==nil then continue end
+    $seen[$key]=true
+    push($out,{name:$name,email:$email,source:"recent",score:[$score,$rank[$key] ?? 1000000,lower($name),$key]})
+  end
+  for $group in $groups
+    $score=priority($group.match_name,"",$query)
+    if $score!=nil then push($out,merge(delete($group,"match_name"),{score:[$score,1000000,lower($group.name),$group.group]})) end
+  end
+  return map(slice(sort_by($out,fn($item)=$item.score),0,$limit),fn($item)=delete($item,"score"))
+end
+fn display_items($items)
+  return map($items,fn($item)=if $item.group!=nil then merge($item,{email:$item.detail}) else $item end)
 end
 fn token($text)
   $start=0;$quoted=false;$angle=false;$escaped=false;$at=0

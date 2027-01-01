@@ -1,9 +1,10 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- host: viu
 $policy=require("chat-view.mix")
+$list=require("item-list.mix")
 $chat_wire=require("chat-wire.mix")
 $cap=$chat_wire.capability()
-$model={ready:true,native_table:{rows:[{key:"mail",cells:["Subject","From","Date"]}]}}
+$model={ready:true,native_table:{rows:[{key:'["local","mail","mail"]',cells:["Subject","From","Date"]}]}}
 $args={mailbox:"inbox",limit:100,sort:"receivedAt"}
 $ordinary={account:"a",raw:{capabilities:{},accounts:{a:{accountCapabilities:{}}}}}
 $known=$ordinary
@@ -26,16 +27,16 @@ equal($policy.list_args($args,$known,"inbox","mail").chat_show,"mail")
 print("chat view: unsupported sessions keep the mail model and query")
 $r={id:"chat-id",topic:"",peer:{email:"sam@example.com",name:"Sam"},newestAt:"today",unread:2,stuck:{seq:1}}
 $mixed={ids:["chat-email","mail"],chats:{"chat-email":$r},total:2}
-equal($policy.mail_ids($mixed),["mail"])
-$view=$policy.rows("local",$mixed,$model.native_table.rows,fn($date)=$date)
+equal($policy.email_refs($mixed),["mail"])
+$view=$list.rows("local",$mixed,$model.native_table.rows,fn($date)=$date)
 $begun=$mixed
 $begun.chats["chat-email"].startedAt="in May"
-equal($policy.rows("local",$begun,$model.native_table.rows,fn($date)=$date)[0].cells,["Chat","Sam","in May"])
-equal($view[0].key,json_encode(["local","chat-id"]))
+equal($list.rows("local",$begun,$model.native_table.rows,fn($date)=$date)[0].cells,["Chat","Sam","in May"])
+equal($view[0].key,json_encode(["local","chat","chat-id"]))
 equal($view[0].cells,["Chat","Sam","today"])
 equal($view[0].markers[0],["message-square","circle-alert"])
 equal($view[0].strong,true)
-equal($view[1],$model.native_table.rows[0])
+equal($view[1],merge($model.native_table.rows[0],{key:json_encode(["local","mail","mail"])}))
 print("chat view: the mixed page skips chat Email/get and draws keyed chat rows")
 equal($policy.switch_model("chats",3).initial,"chats")
 equal($policy.switch_model("chats",3).properties.labels.chats,"Chats (3)")
@@ -46,8 +47,8 @@ $position=$policy.list_position($args,{column:"subject",order:"ascending"},100,"
 equal($position,{mailbox:"inbox",limit:100,sort:"subject",query:"lunch",offset:100,ascending:true})
 equal($policy.restart_page({queryState:"before"},$position,$position,{queryState:"after"}),true)
 equal($policy.restart_page({queryState:"before"},merge($position,{query:"elsewhere"}),$position,{queryState:"after"}),false)
-equal($policy.focus_index(reverse($view),"mail"),0)
-equal($policy.focus_index($view,"elsewhere"),nil)
+equal($list.focus_index(reverse($view),$view[1].key),0)
+equal($list.focus_index($view,"elsewhere"),nil)
 equal($policy.selected_chat($mixed,"local",$view[0].key),$r)
 equal($policy.selected_chat($mixed,"local","chat-email"),nil)
 

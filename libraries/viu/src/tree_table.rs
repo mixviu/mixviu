@@ -66,6 +66,7 @@ struct MeasurementKey {
     generation: u64,
     scale: f32,
     density: Option<f64>,
+    variants: u8,
 }
 
 struct MeasurementInputs<'a> {
@@ -74,13 +75,20 @@ struct MeasurementInputs<'a> {
     generation: u64,
     scale: f32,
     density: Option<f64>,
+    variants: u8,
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+struct SampleStyle {
+    font: usize,
+    markers: usize,
 }
 
 #[derive(Default)]
 struct ColumnMeasurements {
     key: Option<MeasurementKey>,
     baseline: f32,
-    rows: Vec<(String, f32)>,
+    rows: Vec<(String, SampleStyle, f32)>,
 }
 
 impl ColumnMeasurements {
@@ -91,14 +99,32 @@ impl ColumnMeasurements {
         rows: impl Iterator<Item = &'a str>,
         mut measure: impl FnMut(&str, bool) -> f32,
     ) -> f32 {
+        self.update_styled(
+            input,
+            fixed.map(|text| (text, SampleStyle::default())),
+            rows.map(|text| (text, SampleStyle::default())),
+            |text, _, fixed| measure(text, fixed),
+        )
+    }
+
+    fn update_styled<'a>(
+        &mut self,
+        input: MeasurementInputs<'_>,
+        fixed: impl Iterator<Item = (&'a str, SampleStyle)>,
+        rows: impl Iterator<Item = (&'a str, SampleStyle)>,
+        mut measure: impl FnMut(&str, SampleStyle, bool) -> f32,
+    ) -> f32 {
         if !self.key.as_ref().is_some_and(|key| {
             key.generation == input.generation
                 && key.scale == input.scale
                 && key.density == input.density
+                && key.variants == input.variants
                 && key.fonts == input.fonts
                 && &key.column == input.column
         }) {
-            self.baseline = fixed.map(|text| measure(text, true)).fold(0.0, f32::max);
+            self.baseline = fixed
+                .map(|(text, style)| measure(text, style, true))
+                .fold(0.0, f32::max);
             self.rows.clear();
             #[cfg(test)]
             COLUMN_KEY_CLONES.set(COLUMN_KEY_CLONES.get() + 1);
@@ -108,20 +134,22 @@ impl ColumnMeasurements {
                 generation: input.generation,
                 scale: input.scale,
                 density: input.density,
+                variants: input.variants,
             });
         }
         let mut count = 0;
         let mut width = self.baseline;
-        for (index, text) in rows.enumerate() {
-            if let Some((previous, measured)) = self.rows.get_mut(index) {
-                if previous != text {
-                    *measured = measure(text, false);
+        for (index, (text, style)) in rows.enumerate() {
+            if let Some((previous, previous_style, measured)) = self.rows.get_mut(index) {
+                if previous != text || *previous_style != style {
+                    *measured = measure(text, style, false);
                     text.clone_into(previous);
+                    *previous_style = style;
                 }
                 width = width.max(*measured);
             } else {
-                let measured = measure(text, false);
-                self.rows.push((text.to_owned(), measured));
+                let measured = measure(text, style, false);
+                self.rows.push((text.to_owned(), style, measured));
                 width = width.max(measured);
             }
             count += 1;
@@ -182,6 +210,7 @@ fn sample_width(ui: &Ui, id: &str, column: &Value, rows: &[Value], index: usize)
         generation: font_generation(ui),
         scale: ui.ctx().pixels_per_point(),
         density: None,
+        variants: 0,
     };
     let cache_id = Id::unique((ui.ctx().viewport_id(), id, index, "sample-width"));
     let width = column_cache(ui, cache_id)
@@ -262,6 +291,261 @@ fn native_table_state(value: &Value) -> Result<toolkit::datatable::TableState, S
 #[cfg(test)]
 mod focus_ring_tests {
     use super::*;
+
+    #[test]
+    fn gold_renderer_samples_with_one_font_per_cell() {
+        let ctx = egui::Context::default();
+        crate::appearance::install(&ctx);
+        let value = json!({
+            "key":"dates",
+            "columns":[{"id":"date","label":"Date","samples":["28/05/2025"]}],
+            "rows":[{"key":"meeting","cells":["Tomorrow 18:57"],"weak_cells":[true]}]
+        });
+        let widget = Widget::new("sampled-dates", "tree-table", "", json!({}));
+        SAMPLE_LAYOUTS.set(0);
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            draw_gold(ui, &widget, &value, &mut Vec::new());
+        })
+        .drop_without_applying_deltas();
+        assert_eq!(SAMPLE_LAYOUTS.get(), 3);
+    }
+
+    #[test]
+    fn gold_samples_match_the_painted_cell_and_header_fonts() {
+        use toolkit::{collection, datatable};
+
+        for (scale, text_scale) in [(1.0, 1.0), (1.0, 1.5), (2.5, 1.0), (2.5, 1.5)] {
+            let ctx = egui::Context::default();
+            toolkit::install(
+                &ctx,
+                &toolkit::Theme::embedded().with_ui(toolkit::ui_scale::CommonUi {
+                    text_scale,
+                    ..Default::default()
+                }),
+            );
+            ctx.set_pixels_per_point(scale);
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                for density in [datatable::Density::Compact, datatable::Density::Comfortable] {
+                    let metrics = datatable::metrics(density);
+                    for weak in [false, true] {
+                        for strong in [false, true] {
+                            let column = json!({"id":"date","label":"Date","samples":["28/05/2025"]});
+                            let rows = [
+                                json!({"cells":["Tomorrow 18:57"],"weak_cells":[weak],"strong":strong,"markers":[["clock"]]}),
+                                json!({"cells":["28/05/2025"],"weak":weak,"strong":strong})
+                            ];
+                            let width = gold_sample_width(ui, "dates", &column, &rows, 0, density).unwrap();
+                            let measure = |text: &str, font: FontId| {
+                                ui.painter().layout_no_wrap(text.into(), font, ui.visuals().text_color()).size().x
+                            };
+                            let font = datatable::cell_font(ui, metrics, weak, strong);
+                            let expected = (measure("Tomorrow 18:57", font.clone()) + datatable::cell_insets(metrics, 1))
+                                .max(measure("28/05/2025", font) + datatable::cell_insets(metrics, 0))
+                                .max(measure("Date", collection::font(ui, metrics.header)) + collection::header_insets(metrics, true));
+                            assert_eq!(width, expected.ceil(), "{scale}/{density:?}/{weak}/{strong}");
+                        }
+                    }
+                }
+            })
+            .drop_without_applying_deltas();
+        }
+    }
+
+    #[test]
+    fn gold_draws_plain_column_labels_including_empty_headers() {
+        let ctx = egui::Context::default();
+        crate::appearance::install(&ctx);
+        let mut widget = Widget::new("emails-ahead", "tree-table", "Ahead", json!({}));
+        widget.properties["style"] = json!("gold");
+        let value = json!({
+            "key": "emails-ahead",
+            "columns": [
+                {"id":"subject","label":""},
+                {"id":"from","label":""},
+                {"id":"date","label":"","samples":["Today 14:00"]}
+            ],
+            "rows": (0..6).map(|i| json!({
+                "key": format!("event-{i}"),"depth":0,"branch":false,"expanded":false,
+                "selected":false,"focused":false,"cells":["Planning","Office","Today 14:00"]
+            })).collect::<Vec<_>>()
+        });
+        validate(&value).unwrap();
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            draw(ui, &widget, &value, &mut BTreeMap::new(), &mut Vec::new());
+        })
+        .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn gold_inline_fields_use_the_cell_byte_limit() {
+        let mut value = json!({
+            "key":"messages","columns":[{"id":"title","label":"Title"}],
+            "rows":[{"key":"now","divider":"Now"},{"key":"more","action":"ahead","label":"More"}]
+        });
+        let props = json!({"style":"gold"});
+        for (row, field) in [(0, "divider"), (1, "action"), (1, "label")] {
+            value["rows"][row][field] = json!("é".repeat(2048));
+            validate_style(&value, &props).unwrap();
+            value["rows"][row][field] = json!("é".repeat(2049));
+            assert!(validate_style(&value, &props).is_err(), "{field}");
+            value["rows"][row][field] = json!("short");
+        }
+    }
+
+    #[test]
+    fn gold_inline_labels_elide_in_a_narrow_table() {
+        let ctx = egui::Context::default();
+        crate::appearance::install(&ctx);
+        let mut widget = Widget::new("messages", "tree-table", "", json!({}));
+        widget.properties = json!({"style":"gold","pager":false});
+        let divider = "Upcoming events and held email".repeat(8);
+        let action = "Load more upcoming events and held email".repeat(8);
+        let value = json!({
+            "key":"messages",
+            "columns":[{"id":"title","label":"Title","width":120}],
+            "rows":[{"key":"now","divider":divider},{"key":"more","action":"ahead","label":action}]
+        });
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(160., 160.))),
+                ..Default::default()
+            },
+            |ui| {
+                draw(ui, &widget, &value, &mut BTreeMap::new(), &mut Vec::new());
+            },
+        );
+        out.textures_delta.clear();
+        for label in [&divider, &action] {
+            let painted = out.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.job.text.as_str() == label.as_str() => {
+                    Some(text)
+                }
+                _ => None,
+            });
+            assert!(
+                painted.is_some_and(|text| text.galley.elided),
+                "inline label was not drawn elided: {label}"
+            );
+        }
+    }
+
+    #[test]
+    fn gold_rows_validate_navigate_and_expose_inline_controls() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+
+        let item = |key: &str| {
+            json!({
+                "key":key,"cells":[key],"depth":0,"branch":false,"expanded":false,
+                "selected":false,"focused":false
+            })
+        };
+        let value = json!({
+            "key":"messages","columns":[{"id":"title","label":"Title","remainder":true}],
+            "rows":[{"key":"more","action":"show-ahead","label":"More ahead"},item("ahead"),
+                {"key":"now","divider":"Now"},item("past")],
+            "state":{"selection":["ahead"],"focus":1},"near_end":true
+        });
+        let props = json!({"style":"gold","pager":false});
+        validate_style(&value, &props).unwrap();
+        assert!(validate(&value).is_err());
+        let mut mixed = value.clone();
+        mixed["rows"][2]["cells"] = json!(["mixed"]);
+        assert!(
+            validate_style(&mixed, &props)
+                .unwrap_err()
+                .contains("{key, divider}")
+        );
+        mixed = value.clone();
+        mixed["state"]["selection"] = json!(["more"]);
+        assert!(validate_style(&mixed, &props).is_err());
+        assert!(
+            admit(
+                &value,
+                &props,
+                "table",
+                &json!({"event":"action","id":"show-ahead"})
+            )
+            .is_ok()
+        );
+        assert!(
+            admit(
+                &value,
+                &props,
+                "table",
+                &json!({"event":"action","id":"now"})
+            )
+            .is_err()
+        );
+
+        let mut widget = Widget::new("messages", "tree-table", "", json!({}));
+        widget.properties = props;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(vec2(500.0, 220.0))
+            .build_ui_state(
+                move |ui, state: &mut Option<(Value, Vec<Intent>)>| {
+                    if let Some((value, intents)) = state {
+                        draw(ui, &widget, value, &mut BTreeMap::new(), intents);
+                    }
+                },
+                None,
+            );
+        crate::appearance::install(&harness.ctx);
+        *harness.state_mut() = Some((value, Vec::new()));
+        harness.run_steps(3);
+        let now = harness.get_by_label("Now");
+        assert_eq!(now.accesskit_node().role(), egui::Role::Splitter);
+        assert_eq!(
+            harness.get_by_label("More ahead").accesskit_node().role(),
+            egui::Role::Button
+        );
+        let intents = &mut harness.state_mut().as_mut().unwrap().1;
+        assert_eq!(
+            intents
+                .iter()
+                .filter(|intent| intent.value["event"] == "near-end")
+                .count(),
+            1
+        );
+        intents.clear();
+        toolkit::datatable::focus(&harness.ctx, "messages");
+
+        let press = |key, modifiers| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        harness.event(press(egui::Key::ArrowDown, egui::Modifiers::SHIFT));
+        harness.run();
+        let intents = &mut harness.state_mut().as_mut().unwrap().1;
+        assert!(
+            intents
+                .iter()
+                .any(|intent| intent.value["keys"] == json!(["ahead", "past"]))
+        );
+        intents.clear();
+        harness.event(press(egui::Key::ArrowDown, egui::Modifiers::NONE));
+        harness.run();
+        let intents = &mut harness.state_mut().as_mut().unwrap().1;
+        assert!(intents.iter().any(|intent| intent.value["key"] == "past"));
+        intents.clear();
+        harness.event(press(egui::Key::Home, egui::Modifiers::NONE));
+        harness.run();
+        harness.event(press(egui::Key::Enter, egui::Modifiers::NONE));
+        harness.run();
+        let intents = &harness.state_mut().as_mut().unwrap().1;
+        assert!(
+            intents
+                .iter()
+                .any(|intent| intent.value == json!({"event":"action","id":"show-ahead"}))
+        );
+        assert!(
+            !intents
+                .iter()
+                .any(|intent| intent.value["event"] == "select")
+        );
+    }
 
     #[test]
     fn ring_marks_the_cursor_except_on_a_lone_selected_row() {
@@ -828,7 +1112,7 @@ mod numeric_state_tests {
                         }
                     }
                     if uncached {
-                        assert!(steady_layouts >= 21 * count * 6);
+                        assert!(steady_layouts >= 21 * count * 3);
                     } else {
                         assert_eq!(steady_layouts, 0);
                     }
@@ -916,6 +1200,14 @@ fn emit(events: &mut Vec<Intent>, id: &str, action: &str, value: Value) {
 }
 
 pub fn validate(value: &Value) -> Result<(), String> {
+    validate_table(value, false)
+}
+
+pub fn validate_style(value: &Value, properties: &Value) -> Result<(), String> {
+    validate_table(value, properties["style"] == "gold")
+}
+
+fn validate_table(value: &Value, gold: bool) -> Result<(), String> {
     if text(value, "key").is_empty() {
         return Err("tree-table requires a container key".into());
     }
@@ -925,7 +1217,20 @@ pub fn validate(value: &Value) -> Result<(), String> {
         .filter(|c| !c.is_empty() && c.len() <= 16)
         .ok_or("tree-table requires 1..16 columns")?;
     let mut keys = BTreeSet::new();
-    native_table_state(&value["state"])?;
+    let state = native_table_state(&value["state"])?;
+    let mut items = BTreeSet::new();
+    for field in ["start_key", "anchor_key", "after_divider"] {
+        if gold
+            && value.get(field).is_some()
+            && !value[field].is_null()
+            && !value[field].is_string()
+        {
+            return Err(format!("table {field} must be text"));
+        }
+    }
+    if gold && !value["near_end"].is_null() && !value["near_end"].is_boolean() {
+        return Err("table near_end must be bool".into());
+    }
     if !value["total"].is_null() && crate::widgets::whole(&value["total"]).is_none() {
         return Err("table total must be a whole number".into());
     }
@@ -959,6 +1264,24 @@ pub fn validate(value: &Value) -> Result<(), String> {
         if text(row, "key").is_empty() || !keys.insert(text(row, "key")) {
             return Err("tree-table requires unique non-empty row keys".into());
         }
+        if row.get("divider").is_some() || row.get("action").is_some() {
+            let divider = row["divider"]
+                .as_str()
+                .is_some_and(|label| !label.is_empty() && label.len() <= 4096)
+                && row.as_object().is_some_and(|row| row.len() == 2);
+            let action = row["action"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty() && id.len() <= 4096)
+                && row["label"]
+                    .as_str()
+                    .is_some_and(|label| !label.is_empty() && label.len() <= 4096)
+                && row.as_object().is_some_and(|row| row.len() == 3);
+            if !gold || !(divider || action) {
+                return Err("use an item with cells, or in a Gold table use {key, divider} or {key, action, label}".into());
+            }
+            continue;
+        }
+        items.insert(text(row, "key"));
         let cells = row["cells"]
             .as_array()
             .ok_or("tree-table row requires cells")?;
@@ -996,14 +1319,31 @@ pub fn validate(value: &Value) -> Result<(), String> {
         let mut seen = BTreeSet::new();
         for key in selected {
             let key = key.as_str().ok_or("selection key must be text")?;
-            if !keys.contains(key) || !seen.insert(key) {
+            if !items.contains(key) || !seen.insert(key) {
                 return Err("unknown or duplicate selection key".into());
             }
         }
     }
+    if gold
+        && (state
+            .selection
+            .iter()
+            .any(|key| keys.contains(key.as_str()) && !items.contains(key.as_str()))
+            || state
+                .focus
+                .and_then(|row| rows.get(row))
+                .is_some_and(|row| row.get("divider").is_some()))
+    {
+        return Err("select item keys and focus an item or an action row".into());
+    }
     if let Some(focused) = value.get("focused_key")
         && !focused.is_null()
-        && focused.as_str().is_none_or(|key| !keys.contains(key))
+        && focused.as_str().is_none_or(|key| {
+            !keys.contains(key)
+                || rows
+                    .iter()
+                    .any(|row| text(row, "key") == key && row.get("divider").is_some())
+        })
     {
         return Err("unknown focus key".into());
     }
@@ -1072,8 +1412,13 @@ pub fn validate_properties(properties: &Value) -> Result<(), String> {
     Ok(())
 }
 
-pub fn admit(value: &Value, action: &str, payload: &Value) -> Result<(), String> {
-    validate(value)?;
+pub fn admit(
+    value: &Value,
+    properties: &Value,
+    action: &str,
+    payload: &Value,
+) -> Result<(), String> {
+    validate_style(value, properties)?;
     if ["ctrl", "shift"]
         .iter()
         .any(|key| payload.get(*key).is_some_and(|v| !v.is_boolean()))
@@ -1083,15 +1428,24 @@ pub fn admit(value: &Value, action: &str, payload: &Value) -> Result<(), String>
     let row = || {
         value["rows"]
             .as_array()
-            .and_then(|rows| rows.iter().find(|r| r["key"] == payload["key"]))
+            .and_then(|rows| {
+                rows.iter()
+                    .find(|r| r["key"] == payload["key"] && r.get("cells").is_some())
+            })
             .ok_or("unknown row")
     };
     match action {
-        "table" => {
-            if !payload.is_object() || !payload["event"].is_string() {
-                return Err("invalid native table event".into());
-            }
-        }
+        "table" => match payload["event"].as_str() {
+            Some("action")
+                if properties["style"] == "gold"
+                    && payload["id"].is_string()
+                    && table_rows(value)
+                        .iter()
+                        .any(|row| row["action"] == payload["id"]) => {}
+            Some("near-end") if properties["style"] == "gold" && value["near_end"] == true => {}
+            Some("action" | "near-end") | None => return Err("invalid native table event".into()),
+            Some(_) => {}
+        },
         "select" | "activate" | "context" => {
             row()?;
         }
@@ -1173,6 +1527,7 @@ fn widths(ui: &Ui, id: &str, value: &Value, metadata_scale: f32) -> Vec<f32> {
             generation,
             scale: ui.ctx().pixels_per_point(),
             density: Some(density),
+            variants: 0,
         };
         let cache_id = Id::unique((ui.ctx().viewport_id(), id, i, "column-widths"));
         let label = text(column, "label");
@@ -1705,6 +2060,112 @@ const COLUMN_KEYS: [&str; 16] = [
     "c0", "c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8", "c9", "c10", "c11", "c12", "c13", "c14",
     "c15",
 ];
+fn gold_markers(row: &Value, index: usize) -> impl Iterator<Item = crate::icons::Icon> + '_ {
+    row["markers"][index]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|marker| marker.as_str().and_then(crate::icons::Icon::from_name))
+}
+
+fn gold_sample_width(
+    ui: &Ui,
+    id: &str,
+    column: &Value,
+    rows: &[Value],
+    index: usize,
+    density: toolkit::datatable::Density,
+) -> Option<f32> {
+    use toolkit::{collection, datatable};
+    let samples = column["samples"].as_array()?;
+    let metrics = datatable::metrics(density);
+    let fonts = [
+        datatable::cell_font(ui, metrics, false, false),
+        datatable::cell_font(ui, metrics, true, false),
+        datatable::cell_font(ui, metrics, false, true),
+        datatable::cell_font(ui, metrics, true, true),
+        collection::font(ui, metrics.header),
+    ];
+    let cells = rows.iter().filter_map(|row| {
+        let text = row["cells"][index].as_str()?;
+        let weak = row["weak"] == true || row["weak_cells"][index] == true;
+        let font = usize::from(weak) + 2 * usize::from(row["strong"] == true);
+        Some((
+            text,
+            SampleStyle {
+                font,
+                markers: gold_markers(row, index).count(),
+            },
+        ))
+    });
+    let variants = cells
+        .clone()
+        .fold(0u8, |mask, (_, style)| mask | (1 << style.font))
+        .max(1);
+    let header = (
+        text(column, "label"),
+        SampleStyle {
+            font: 4,
+            markers: 0,
+        },
+    );
+    let fixed =
+        std::iter::once(header).chain((0..4).filter(|font| variants & (1 << font) != 0).flat_map(
+            |font| {
+                samples
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(move |text| (text, SampleStyle { font, markers: 0 }))
+            },
+        ));
+    let key = MeasurementInputs {
+        column,
+        fonts: &fonts,
+        generation: font_generation(ui),
+        scale: ui.ctx().pixels_per_point(),
+        density: Some(f64::from(metrics.body)),
+        variants,
+    };
+    let measure = |text: &str, style: SampleStyle, _| {
+        #[cfg(test)]
+        SAMPLE_LAYOUTS.set(SAMPLE_LAYOUTS.get() + 1);
+        let width = ui
+            .painter()
+            .layout_no_wrap(
+                text.into(),
+                fonts[style.font].clone(),
+                ui.visuals().text_color(),
+            )
+            .size()
+            .x;
+        width
+            + if style.font == 4 {
+                collection::header_insets(metrics, column["sortable"] != false)
+            } else {
+                datatable::cell_insets(metrics, style.markers)
+            }
+    };
+    #[cfg(test)]
+    if UNCACHED_SAMPLES.get() {
+        return Some(
+            fixed
+                .chain(cells)
+                .map(|(text, style)| measure(text, style, false))
+                .fold(0.0, f32::max)
+                .ceil(),
+        );
+    }
+    let cache = column_cache(
+        ui,
+        Id::unique((ui.ctx().viewport_id(), id, index, "gold-sample-width")),
+    );
+    let width = cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .update_styled(key, fixed, cells, measure);
+    Some(width.ceil())
+}
+
 fn draw_gold(
     ui: &mut Ui,
     widget: &Widget,
@@ -1712,8 +2173,8 @@ fn draw_gold(
     events: &mut Vec<Intent>,
 ) -> egui::Response {
     use toolkit::datatable::{
-        Align, Cell, Column, DataTable, Everything, Order, Pick, RowStyle, Rows, SelectionMode,
-        TableEvent, TableState, Total, Width,
+        Align, Cell, Column, DataTable, Everything, Order, Pick, RowForm, RowStyle, Rows,
+        SelectionMode, TableEvent, TableState, Total, Width,
     };
     struct Model<'a> {
         rows: &'a [Value],
@@ -1725,15 +2186,26 @@ fn draw_gold(
         fn key(&self, row: usize) -> String {
             text(&self.rows[row], "key").into()
         }
+        fn form(&self, row: usize) -> RowForm<'_> {
+            let row = &self.rows[row];
+            if let Some(label) = row["divider"].as_str() {
+                RowForm::Divider(label)
+            } else if let Some(id) = row["action"].as_str() {
+                RowForm::Action {
+                    id,
+                    label: text(row, "label"),
+                }
+            } else {
+                RowForm::Item
+            }
+        }
         fn cell(&self, row: usize, column: &str) -> Cell {
             let index = COLUMN_KEYS.iter().position(|key| *key == column).unwrap();
             let data = &self.rows[row];
             let mut cell = Cell::new(data["cells"][index].as_str().unwrap_or(""))
                 .weak(data["weak_cells"][index] == true);
-            for marker in data["markers"][index].as_array().into_iter().flatten() {
-                if let Some(icon) = marker.as_str().and_then(crate::icons::Icon::from_name) {
-                    cell = cell.icon(icon);
-                }
+            for icon in gold_markers(data, index) {
+                cell = cell.icon(icon);
             }
             cell
         }
@@ -1745,18 +2217,20 @@ fn draw_gold(
         }
     }
     let authored = value["columns"].as_array().unwrap();
-    let mut catalogue = String::new();
+    let mut state: TableState = native_table_state(&value["state"]).expect("validated table state");
     let columns = authored
         .iter()
         .enumerate()
         .map(|(index, column)| {
-            // Labels are plain text, never application-supplied Fluent source.
-            let label = text(column, "label").replace(['\r', '\n', '{', '}'], " ");
-            catalogue.push_str(&format!("{} = {}\n", COLUMN_KEYS[index], label));
             let min = number(column, "min_width", 40.0);
-            let width = if let Some(width) =
-                sample_width(ui, &widget.id, column, table_rows(value), index)
-            {
+            let width = if let Some(width) = gold_sample_width(
+                ui,
+                &widget.id,
+                column,
+                table_rows(value),
+                index,
+                state.density,
+            ) {
                 Width::Fixed(width.max(min))
             } else if column["remainder"] == true {
                 Width::Remainder { min }
@@ -1786,7 +2260,6 @@ fn draw_gold(
             result
         })
         .collect::<Vec<_>>();
-    let mut state: TableState = native_table_state(&value["state"]).expect("validated table state");
     let external = |key: &str| {
         authored
             .iter()
@@ -1820,17 +2293,31 @@ fn draw_gold(
     let rows = Model {
         rows: table_rows(value),
     };
-    let strings = toolkit::Strings::new(&catalogue);
+    let label = |key: &str| {
+        COLUMN_KEYS
+            .iter()
+            .position(|column| *column == key)
+            .and_then(|index| authored.get(index))
+            .map(|column| text(column, "label"))
+            .unwrap_or_default()
+            .to_owned()
+    };
     ui.scope(|ui| {
         if value["cancel_pending"] == true
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
             emit(events, &widget.id, "table", json!({"event":"cancel"}));
         }
-        let mut table=DataTable::new(&widget.id,&columns,&state).strings(&strings).keeps_tab(true)
+        let count = rows.rows.iter().filter(|row| row.get("cells").is_some()).count();
+        let mut table=DataTable::new(&widget.id,&columns,&state).column_labels(&label).keeps_tab(true)
             .selection(if widget.properties["multi"]==false{SelectionMode::Single}else{SelectionMode::Multi})
-            .total(Total::Known(crate::widgets::whole(&value["total"]).unwrap_or(rows.len() as u64)))
+            .total(Total::Known(crate::widgets::whole(&value["total"]).unwrap_or(count as u64)))
             .pager(widget.properties["pager"]!=false).empty_text(value["empty"].as_str().unwrap_or("No items"));
+        table = table.viewport(text(value, "key"), value["start_key"].as_str(), value["near_end"] == true)
+            .scroll_anchor(value["anchor_key"].as_str());
+        if let Some(text) = value["after_divider"].as_str() {
+            table = table.empty_tail(text);
+        }
         if let Some(link)=value["select_everything"].as_str(){ table=table.select_everything(Everything{link:link.into(),done:value["everything_done"].as_str().map(Into::into)}); }
         if let Some(count) = crate::widgets::whole(&value["selected_count"]) { table = table.selected_count(Some(count)); }
         for event in table.show(ui,&rows) {
@@ -1847,6 +2334,8 @@ fn draw_gold(
                 TableEvent::DragStarted{keys}=>json!({"event":"drag","keys":keys}),
                 TableEvent::SelectionChanged{keys,focus}=>json!({"event":"selection","keys":keys,"focus":focus}),
                 TableEvent::SelectEverything=>json!({"event":"everything"}),
+                TableEvent::Action{id}=>json!({"event":"action","id":id}),
+                TableEvent::NearEnd=>json!({"event":"near-end"}),
             };
             emit(events,&widget.id,"table",payload);
         }

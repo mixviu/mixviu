@@ -591,7 +591,9 @@ impl LayerProgram for ToastProgram {
                     .autofocus_events
                     .note(ui.ctx(), to, &body, None);
                 stamp_output(&mut body, &self.state.lock().unwrap(), &output);
-                let _ = self.send.send(scene_input(ui.ctx(), to, command, body));
+                let _ = self
+                    .send
+                    .send(scene_input(ui.ctx(), to, command, body, None));
             }
             entry.1.update(message);
         }

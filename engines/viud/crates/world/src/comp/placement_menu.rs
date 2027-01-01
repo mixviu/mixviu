@@ -90,6 +90,7 @@ pub fn pick_app(
     generation: u64,
     popup_serial: u64,
     command: &str,
+    caller: Option<&str>,
 ) -> bool {
     service(lp);
     let comp = &lp.inner.comp;
@@ -120,6 +121,7 @@ pub fn pick_app(
         service,
         (!viewport.is_empty()).then_some(viewport.as_str()),
         command,
+        caller,
     );
     if queued {
         close(lp);

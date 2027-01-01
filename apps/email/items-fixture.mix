@@ -1,0 +1,51 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+fn blended_fixture($mail,$chat)
+  return [
+    {kind:"event",id:$mail,occurrence:"2027-02-08",title:"Planning day",start:"2027-02-08",all_day:true,rule:"FREQ=WEEKLY",description:"Bring notes."},
+    {kind:"event",id:$mail,occurrence:"2027-02-01",title:"Planning day",start:"2027-02-01",all_day:true,rule:"FREQ=WEEKLY"},
+    {kind:"event",id:"timed",title:"Afternoon meeting",start:"2027-01-29T14:00:00Z"},
+    {kind:"mail",id:$mail},
+    {kind:"chat",id:$chat.id,data:$chat}
+  ]
+end
+
+fn one_list_offer($session)
+  $cap="https://mixviu.ai/jmap/pim"
+  $session.raw.capabilities[$cap]={}
+  $session.raw.accounts[$session.account].accountCapabilities[$cap]={itemQuery:true,maxItemQueryLimit:200,maxItemQueryPeople:50}
+  $session.using=unique(concat($session.using ?? [],[$cap]))
+  return $session
+end
+fn one_list_fixture($account,$mail,$chat,$now=1798333200000)
+  return {accountId:$account,now:$now,nextChange:$now+7200000,searched:["mail","chat"],
+    states:{Email:"e1",Chat:"c1",Calendar:"p1",CalendarEvent:"v1",EmailSubmission:"s1"},
+    eventsFrom:$now-172800000,eventsTo:$now+259200000,indexPending:false,recurrenceLimited:false,
+    ahead:{total:2,cursor:nil,rows:[
+      {kind:"mail",id:"waiting",at:$now-60000,who:[{email:"a@example.com"}],title:"Held",unread:false,preview:"Hello",attachments:[],
+        held:{id:"submission-1",sendAt:"2026-01-01T00:00:00Z",reason:"accountLocked"}},
+      {kind:"event",id:"repeat",at:$now+3600000,occurrence:"2026-12-27T12:00:00",who:[],title:"Planning",unread:false,
+        start:{local:"2026-12-27T12:00:00",zone:"UTC"},duration:"PT1H",repeats:true,place:"Office",calendarId:"work"}]},
+    past:{total:2,cursor:"maild-past-cursor",rows:[
+      {kind:"mail",id:$mail,at:$now-120000,who:[{email:"a@example.com"}],title:"Email",unread:true,preview:"Mail",attachments:[],attachmentsPartial:true},
+      merge($chat,{kind:"chat",chatKind:$chat.kind,who:[$chat.peer],title:$chat.topic,at:$now-240000})]}}
+end
+
+-- The held submission, repeated UTC meeting and date-only event follow
+-- maild's ahead_keeps_overdue_sends and v2_answer_keeps_the_written_date tests.
+-- A London event and second held submission complete the desk trial.
+fn one_list_desk_fixture($account)
+  $chat={kind:"pair",id:"chat-0",peer:{name:"Ann"},topic:"Chat",unread:0}
+  $now=date_parse("2026-12-30T06:00:00Z")*1000
+  $first=one_list_fixture($account,"mail",$chat,$now)
+  $held=$first.ahead.rows[0]
+  $held.held=merge($held.held,{sendAt:"2026-12-30T06:23:19Z",reason:nil})
+  $held.at=date_parse($held.held.sendAt)*1000
+  $meeting={kind:"event",id:"meeting",title:"Meeting",at:$now+900000,who:[],start:{local:"2026-12-30T06:15:00",zone:"UTC"},duration:"PT1H",calendarId:"test"}
+  $repeat=merge($meeting,{id:"repeat",title:"Repeat",at:$now+3600000,occurrence:"2026-12-30T07:00:00",start:{local:"2026-12-30T07:00:00",zone:"UTC"},repeats:true})
+  $day=merge($meeting,{id:"date",title:"All day",at:$now+64800000,start:{date:"2026-12-31"},duration:"P1D"})
+  $london=merge($meeting,{id:"london",title:"London",at:$now+93600000,start:{local:"2026-12-31T08:00:00",zone:"Europe/London"}})
+  $later=merge($held,{id:"held-later",title:"Send tomorrow",at:$now+100800000,held:{id:"submission-2",sendAt:"2026-12-31T10:00:00Z"}})
+  $first.ahead={total:6,cursor:nil,rows:[$meeting,$held,$repeat,$day,$london,$later]}
+  $first.past={total:20,cursor:nil,rows:map(range(0,19),fn($i)=merge($first.past.rows[1],{id:"chat-"..to_string($i),at:$now-60000-$i*1000}))}
+  return $first
+end
