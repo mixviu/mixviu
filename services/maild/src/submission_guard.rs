@@ -319,7 +319,11 @@ mod tests {
     #[tokio::test]
     async fn contacts_only_ten_thousand_cards() -> Result<()> {
         let root = tempfile::tempdir()?;
-        let db = Db::connect(root.path().join("mail.db").to_str().unwrap(), root.path().to_str().unwrap()).await?;
+        let db = Db::connect(
+            root.path().join("mail.db").to_str().unwrap(),
+            root.path().to_str().unwrap(),
+        )
+        .await?;
         db.migrate().await?;
         let conn = db.conn.lock().unwrap();
         conn.execute_batch(
@@ -341,7 +345,10 @@ mod tests {
             times.push(start.elapsed() / 200);
         }
         let added = times[1].saturating_sub(times[0]);
-        eprintln!("10k cards: unrestricted {:?}, contacts {:?}, added {added:?}", times[0], times[1]);
+        eprintln!(
+            "10k cards: unrestricted {:?}, contacts {:?}, added {added:?}",
+            times[0], times[1]
+        );
         assert!(added <= std::time::Duration::from_millis(5));
         Ok(())
     }

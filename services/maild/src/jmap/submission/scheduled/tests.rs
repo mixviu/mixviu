@@ -589,11 +589,18 @@ async fn contacts_only_held_mail_checks_again_at_release() {
     let (_dir, built) = fixture().await;
     let state = &built.app_state;
     let email = draft(state);
-    execute(state, r#"UPDATE accounts SET allowed_recipients='"contacts"' WHERE id=1;
+    execute(
+        state,
+        r#"UPDATE accounts SET allowed_recipients='"contacts"' WHERE id=1;
         INSERT INTO addressbooks(id,account_id,name) VALUES('a',1,'Work');
         INSERT INTO contacts(id,account_id,addressbook_id,uid,data)
-        VALUES('b',1,'a','b','{"emails":{"a":{"address":"bob@example.com"}}}');"#);
-    let bad = apply(state, request(email, "300", &["bob@example.com", "outside@example.net"])).await;
+        VALUES('b',1,'a','b','{"emails":{"a":{"address":"bob@example.com"}}}');"#,
+    );
+    let bad = apply(
+        state,
+        request(email, "300", &["bob@example.com", "outside@example.net"]),
+    )
+    .await;
     assert_eq!(bad["notCreated"]["a"]["type"], "forbiddenToSend");
     let (_, first) = hold(state, request(email, "300", &["bob@example.com"])).await;
     let (id, second) = hold(state, request(email, "600", &["bob@example.com"])).await;
@@ -601,10 +608,18 @@ async fn contacts_only_held_mail_checks_again_at_release() {
     assert!(release_due(state, move || first).await.is_err());
     assert_eq!(count(state, "SELECT count(*) FROM smtp_queue"), 0);
     execute(state, "ALTER TABLE unavailable RENAME TO contact_emails");
-    assert_eq!(release_due(state, move || first).await.unwrap(), Outcome::Released);
+    assert_eq!(
+        release_due(state, move || first).await.unwrap(),
+        Outcome::Released
+    );
     execute(state, "DELETE FROM contacts");
-    assert_eq!(release_due(state, move || second).await.unwrap(), Outcome::Refused);
-    let fetched = crate::jmap::submission::get(&state.db, 1, json!({"ids":[id]})).await.unwrap();
+    assert_eq!(
+        release_due(state, move || second).await.unwrap(),
+        Outcome::Refused
+    );
+    let fetched = crate::jmap::submission::get(&state.db, 1, json!({"ids":[id]}))
+        .await
+        .unwrap();
     let reason = fetched["list"][0]["holdReason"].as_str().unwrap();
     assert!(reason.contains("bob@example.com") && reason.contains("Contacts"));
     assert_eq!(count(state, "SELECT count(*) FROM smtp_queue"), 1);

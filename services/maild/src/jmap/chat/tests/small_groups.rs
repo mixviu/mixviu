@@ -14,17 +14,26 @@ async fn contacts_only_rechecks_pairs_and_the_whole_group_on_each_line() {
     let f = Fixture::new().await;
     create_account(&f.db, C);
     let sql = |query: &str| f.db.conn.lock().unwrap().execute_batch(query).unwrap();
-    sql(r#"UPDATE accounts SET allowed_recipients='"contacts"' WHERE email='alice@example.com';
-        INSERT INTO addressbooks(id,account_id,name) SELECT 'a',id,'Work' FROM accounts WHERE email='alice@example.com';"#);
-    assert_eq!(f.refuse(f.alice, start(BOB, "no")).await["type"], "forbiddenToSend");
-    sql(r#"INSERT INTO contacts(id,account_id,addressbook_id,uid,data)
-        SELECT 'b',account_id,id,'b','{"emails":{"a":{"address":"BOB@example.com"}}}' FROM addressbooks WHERE id='a';"#);
+    sql(
+        r#"UPDATE accounts SET allowed_recipients='"contacts"' WHERE email='alice@example.com';
+        INSERT INTO addressbooks(id,account_id,name) SELECT 'a',id,'Work' FROM accounts WHERE email='alice@example.com';"#,
+    );
+    assert_eq!(
+        f.refuse(f.alice, start(BOB, "no")).await["type"],
+        "forbiddenToSend"
+    );
+    sql(
+        r#"INSERT INTO contacts(id,account_id,addressbook_id,uid,data)
+        SELECT 'b',account_id,id,'b','{"emails":{"a":{"address":"BOB@example.com"}}}' FROM addressbooks WHERE id='a';"#,
+    );
     let pair = f.send(f.alice, start(BOB, "hello")).await["chatId"].clone();
     let denied = f.refuse(f.alice, first(&[BOB, C])).await;
     assert_eq!(denied["type"], "forbiddenToSend");
     assert!(denied["description"].as_str().unwrap().contains(C));
-    sql(r#"INSERT INTO contacts(id,account_id,addressbook_id,uid,data)
-        SELECT 'c',account_id,id,'c','{"emails":{"a":{"address":"carol@example.com"}}}' FROM addressbooks WHERE id='a';"#);
+    sql(
+        r#"INSERT INTO contacts(id,account_id,addressbook_id,uid,data)
+        SELECT 'c',account_id,id,'c','{"emails":{"a":{"address":"carol@example.com"}}}' FROM addressbooks WHERE id='a';"#,
+    );
     let group = f.send(f.alice, first(&[BOB, C])).await["chatId"].clone();
     f.send(f.alice, say(&group, "again")).await;
     sql("DELETE FROM contacts WHERE id='b'");
@@ -36,7 +45,10 @@ async fn contacts_only_rechecks_pairs_and_the_whole_group_on_each_line() {
     assert_eq!(f.history(f.carol(), &group).await.len(), 2);
     sql("DROP TABLE contact_emails");
     for id in [&pair, &group] {
-        assert_eq!(f.refuse(f.alice, say(id, "broken")).await["type"], "serverFail");
+        assert_eq!(
+            f.refuse(f.alice, say(id, "broken")).await["type"],
+            "serverFail"
+        );
     }
 }
 

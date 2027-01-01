@@ -311,7 +311,9 @@ async fn deliver_inner(
     let validation = validate(db, &delivery, &plan, external).await;
     let redirects = match validation {
         Ok(redirects) => redirects,
-        Err(error) if error.is::<crate::submission_guard::ContactsUnavailable>() => return Err(error),
+        Err(error) if error.is::<crate::submission_guard::ContactsUnavailable>() => {
+            return Err(error);
+        }
         Err(error) => {
             tracing::warn!(account=delivery.account.id, %error, "Sieve action refused; keeping message");
             plan = Plan {
