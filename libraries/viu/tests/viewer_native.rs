@@ -1066,6 +1066,12 @@ mod provider_video {
                 events.iter().any(|(t, _)| t == "files.view.ended")
             },
         );
+        // A second one would follow within a few frames.
+        let until = Instant::now() + Duration::from_millis(300);
+        let secs = Duration::from_secs(4);
+        wait_until(&ctx, id, &mut win, secs, "a few more frames", |_| {
+            Instant::now() >= until
+        });
         assert_eq!(
             published
                 .lock()
