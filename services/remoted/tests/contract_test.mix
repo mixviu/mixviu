@@ -285,6 +285,15 @@ check($queue.settle_remote($deleted, $complete_file, $agreed, $first_check).next
   "an entry which appears after deletion is not the one agreed")
 $inode = merge($complete_file, {device: "2", inode: "17"})
 $local = {temporary: $inode, agreed: $agreed}
+$stamped = merge($inode, {changed: "123.456"})
+$rewritten = merge($inode, {changed: "124.456"})
+$recorded = merge($local, {temporary: $stamped})
+check($queue.settle_local($recorded, $rewritten, $absent).next == "needs_review",
+  "a rewritten part with restored mtime must not be published")
+check($queue.rename_reply("Refused", $recorded, $rewritten, $agreed).next == "check_publication",
+  "a rewritten part cannot authorise deleting the agreed target")
+check($queue.settle_local($recorded, $absent, $rewritten).next == "sync_and_finish",
+  "rename can change ctime on the published inode")
 $approved = merge($agreed, {type: "file", device: "2", inode: "18", changed: "123.456"})
 $replacement = merge($local, {agreed: $approved})
 check($queue.agreed_target($approved, $approved, false), "unchanged local identity")

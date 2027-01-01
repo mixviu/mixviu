@@ -1538,6 +1538,38 @@ async fn queue_admission_controls_and_history_during_two_transfers() {
 }
 
 #[tokio::test]
+async fn queue_rewritten_part_with_restored_mtime_is_kept_for_review() {
+    let mut fixture = Fixture::new();
+    fixture.fault = Some("before_rename");
+    let desktop = fixture.client("dopus").await;
+    let client = desktop.client();
+    fixture.start(client, false, false).await;
+    let site = add_site(client, "r1", "password").await;
+    login(client, &site).await;
+    let target = fixture.dir.path().join("target");
+    let ticket = execute(client, "queue.add", json!({"request_id":req(),"kind":"move","entries":[{
+        "source":location(&site,json!({"b64":"L3ZpZGVvL/8="})), "destination":local_operand(&target)
+    }]})).await;
+    let id = &ticket["item_ids"][0];
+    wait_for_transfer_fault(&fixture.state_home(), "before_rename").await;
+    let part = fs::read_dir(fixture.dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "part"))
+        .unwrap();
+    let file = fs::File::open(&part).unwrap();
+    let modified = file.metadata().unwrap().modified().unwrap();
+    let changed = vec![42; fs::read(&part).unwrap().len()];
+    fs::write(&part, &changed).unwrap();
+    file.set_modified(modified).unwrap();
+    fs::write(fixture.state_home().join("fault-release"), "").unwrap();
+    let row = wait_queue(client, id, "needs_review").await;
+    assert_eq!(row["source_deleted"], false);
+    assert!(!target.exists());
+    assert_eq!(fs::read(part).unwrap(), changed);
+}
+
+#[tokio::test]
 async fn queue_same_stamp_swap_before_approval_is_detected() {
     check_same_stamp_swap(false).await;
 }
@@ -1956,6 +1988,65 @@ async fn queue_replacement_offline_cancel_then_keep() {
     offline_replacement("keep").await;
 }
 
+async fn defer_replacement(fixture: &Fixture, client: &NodedClient, id: &Value) -> Value {
+    let fake = fixture.dir.path().join("fake");
+    let params = || json!({"request_id":req(),"item_id":id,"if_attempt":1});
+    let busy = call(client, "queue.cancel", params()).await;
+    assert_eq!(busy.1["error_code"], "BUSY");
+    fs::write(fake.join("offline"), "").unwrap();
+    fs::write(fixture.state_home().join("fault-release"), "").unwrap();
+    let deadline = Instant::now() + WAIT;
+    let before = loop {
+        let row = queue_row(client, id).await;
+        if row["error_code"] == "UNAVAILABLE" {
+            break row;
+        }
+        assert!(Instant::now() < deadline, "{row}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(before["state"], "publishing");
+    before
+}
+
+#[tokio::test]
+async fn queue_deferred_replacement_reconnects_on_its_own() {
+    let (fixture, desktop, _, id) = start_replacement("replacement_deleted").await;
+    let client = desktop.client();
+    defer_replacement(&fixture, client, &id).await;
+    let fake = fixture.dir.path().join("fake");
+    fs::remove_file(fake.join("offline")).unwrap();
+    let row = wait_queue(client, &id, "done").await;
+    assert_eq!(row["attempt"], 1);
+    assert_eq!(row["source_deleted"], false);
+    assert_eq!(server_file(&fake).1, b"replacement");
+}
+
+#[tokio::test]
+async fn queue_deferred_replacement_wakes_on_another_transfer() {
+    let (fixture, desktop, site, id) = start_replacement("replacement_deleted").await;
+    let client = desktop.client();
+    defer_replacement(&fixture, client, &id).await;
+    let fake = fixture.dir.path().join("fake");
+    let calls = || fs::read_to_string(fake.join("calls")).unwrap();
+    let initial = calls().matches("offline").count();
+    // Let the 1, 2 and 4 second retries run out before the other row connects.
+    tokio::time::sleep(Duration::from_secs(9)).await;
+    let exhausted = calls();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(calls(), exhausted);
+    fs::remove_file(fake.join("offline")).unwrap();
+    let source = fixture.dir.path().join("other");
+    fs::write(&source, b"other").unwrap();
+    let ticket = execute(client, "queue.add", json!({"request_id":req(),"kind":"copy","entries":[{
+        "source":local_operand(&source),"destination":location(&site,json!({"utf8":"/video/other"}))
+    }]})).await;
+    wait_queue(client, &ticket["item_ids"][0], "done").await;
+    let row = wait_queue(client, &id, "done").await;
+    assert_eq!(row["attempt"], 1);
+    assert_eq!(row["source_deleted"], false);
+    assert_eq!(exhausted.matches("offline").count(), initial + 3);
+}
+
 async fn offline_replacement(decision: &str) {
     let (fixture, desktop, site, id) = start_replacement("replacement_deleted").await;
     let client = desktop.client();
@@ -1964,20 +2055,7 @@ async fn offline_replacement(decision: &str) {
     assert!(part["utf8"].as_str().unwrap().ends_with(".part"));
     assert_eq!(bytes, b"replacement");
     let params = || json!({"request_id":req(),"item_id":id,"if_attempt":1});
-    let busy = call(client, "queue.cancel", params()).await;
-    assert_eq!(busy.1["error_code"], "BUSY");
-    fs::write(fake.join("offline"), "").unwrap();
-    fs::write(fixture.state_home().join("fault-release"), "").unwrap();
-    let deadline = Instant::now() + WAIT;
-    let before = loop {
-        let row = queue_row(client, &id).await;
-        if row["error_code"] == "UNAVAILABLE" {
-            break row;
-        }
-        assert!(Instant::now() < deadline, "{row}");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    };
-    assert_eq!(before["state"], "publishing");
+    let before = defer_replacement(&fixture, client, &id).await;
     let calls = fs::read(fake.join("calls")).unwrap();
     let cancel = execute(client, "queue.cancel", params()).await;
     let op = wait_op(client, &cancel, false).await;
@@ -2126,6 +2204,7 @@ async fn queue_publication_crash_matrix() {
         "checkpoint",
         "sync",
         "intent",
+        "local_rename",
         "rename_sent",
         "reply_lost",
         "replacement_deleted",
@@ -2134,7 +2213,11 @@ async fn queue_publication_crash_matrix() {
     ] {
         let mut fixture = Fixture::new();
         fixture.persistent = true;
-        fixture.fault = Some(point);
+        fixture.fault = Some(if point == "local_rename" {
+            "rename_sent"
+        } else {
+            point
+        });
         fixture.plain = matches!(point, "replacement_deleted");
         fixture.lose_rename = point == "reply_lost";
         crash_points(fixture.dir.path());

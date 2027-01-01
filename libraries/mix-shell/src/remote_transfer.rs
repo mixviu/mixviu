@@ -1298,9 +1298,18 @@ mod tests {
             cancelled: &|| false,
         };
         let runtime = Runtime::default();
-        for bytes in [Some(b"short".as_slice()), None] {
+        let modified = temporary.metadata().unwrap().modified().unwrap();
+        thread::sleep(Duration::from_millis(10));
+        for bytes in [Some(b"bad content".as_slice()), Some(b"short"), None] {
             if let Some(bytes) = bytes {
                 std::fs::write(&temporary, bytes).unwrap();
+                File::open(&temporary)
+                    .unwrap()
+                    .set_modified(modified)
+                    .unwrap();
+                let stamp = local_stat(&Entry::open(&path).unwrap());
+                assert_ne!(stamp["changed"], temporary_stamp["changed"]);
+                assert_eq!(stamp["mtime_utc"], temporary_stamp["mtime_utc"]);
             } else {
                 std::fs::remove_file(&temporary).unwrap();
             }
