@@ -1257,6 +1257,27 @@ mod identity_get_tests {
     }
 
     #[tokio::test]
+    async fn from_line_skips_account_domains_that_do_not_fold() {
+        let aliases = Arc::new(Runtime::new(
+            "maild",
+            crate::props::aliases::spec(Hooks::noop()),
+            Arc::new(MemoryStore::new("maild")) as Arc<dyn PropertyStore>,
+        ));
+        let mut fx = make_db_fixture().await;
+        seed_account(&fx.db, "root@[192.0.2.1]");
+        seed_account(&fx.db, "user@example.com");
+        fx.db.from_line.mode = crate::config::FromLineMode::Refuse;
+        let check = |data: &'static [u8]| {
+            crate::from_line::check(&fx.db, &aliases, "user@example.com", "jmap", data)
+        };
+        check(b"From: user@other.example\r\n\r\n").await.unwrap();
+        assert!(matches!(
+            check(b"From: boss@example.com\r\n\r\n").await,
+            Err(crate::from_line::Error::Forbidden(_))
+        ));
+    }
+
+    #[tokio::test]
     async fn alias_store_faults_never_advertise_an_unverified_sender() {
         let domains = build_runtime();
         let faulty = FaultyStore::new(Arc::new(MemoryStore::new("maild")));

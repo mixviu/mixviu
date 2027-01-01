@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use ::props::Runtime;
-use anyhow::{Context, Result};
+use anyhow::Result;
 use arc_swap::ArcSwap;
 use maild_auth::{Domain, MailAuthSigner};
 
@@ -59,14 +59,18 @@ struct Domains {
 impl Domains {
     async fn read(db: &Db, aliases: &Arc<Runtime>) -> Result<Self> {
         let mut exact = BTreeSet::new();
+        // A stored domain that does not fold can never equal a folded From
+        // domain. Skip it: one odd row must not stop every foreign From.
         for domain in db.distinct_account_domains().await? {
-            exact.insert(spf_domain(&domain).context("invalid account domain")?);
+            exact.extend(spf_domain(&domain));
         }
         let rows = aliases.store().list(&aliases::namespace_name()).await?;
         for row in rows.value {
-            if aliases::is_enabled(&row.value).context("invalid alias state")? {
-                let (_, domain) = row.key.key.rsplit_once('@').context("invalid alias")?;
-                exact.insert(spf_domain(domain).context("invalid alias domain")?);
+            // An unreadable state still counts as ours.
+            if aliases::is_enabled(&row.value).unwrap_or(true)
+                && let Some((_, domain)) = row.key.key.rsplit_once('@')
+            {
+                exact.extend(spf_domain(domain));
             }
         }
         Ok(Self {
@@ -129,7 +133,8 @@ pub(crate) async fn check(
         if domains.is_none() {
             match Domains::read(db, aliases).await {
                 Ok(snapshot) => domains = Some(snapshot),
-                Err(_) => {
+                Err(error) => {
+                    tracing::error!(%error, via, "From check cannot read the local domains");
                     if mode == FromLineMode::Refuse {
                         return Err(Error::Unavailable);
                     }
