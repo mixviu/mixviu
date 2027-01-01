@@ -20,7 +20,7 @@ use std::{
     io::{Read, Seek},
     sync::Arc,
 };
-use video::{Picture, Video, same_picture};
+use video::{Kept, Picture, Video, same_picture};
 
 const SEEK_BUDGET: u64 = 4 * SECOND;
 
@@ -61,6 +61,7 @@ struct Roll {
     resume: bool,
     back: usize,
     previous: VecDeque<u64>,
+    kept: Kept,
 }
 
 pub struct Player<R, S, P> {
@@ -75,6 +76,8 @@ pub struct Player<R, S, P> {
     sound_status: Option<SoundStatus>,
     sound_enabled: bool,
     held: Option<Picture>,
+    /// Straight before `held`; empty while the film plays.
+    kept: Kept,
     shown: Option<Arc<DecodedFrame>>,
     /// The held picture found every slot in use and still has to be shown.
     owed: bool,
@@ -139,6 +142,7 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
             sound_status: None,
             sound_enabled,
             held: None,
+            kept: Kept::default(),
             shown: None,
             owed: false,
             roll: None,
@@ -202,6 +206,7 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
     }
 
     fn start_clock(&mut self, now: u64) {
+        self.kept.clear();
         if self.held.is_none() || self.audio.as_ref().is_some_and(|audio| audio.active) {
             // A paused wall anchor becomes live only after prefill/resume and a
             // valid graph reading. This keeps the first picture on screen.
@@ -220,7 +225,9 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
         if self.phase == Phase::Playing {
             // A picture may have come due since the last tick.
             let at = self.clock.position(now);
-            if let Some(picture) = self.video.pending.take_if(|next| due(next.pts, at)) {
+            let next = self.video.pending.as_ref();
+            let is_due = next.is_some_and(|next| due(next.pts, at));
+            if is_due && let Some(picture) = self.video.take() {
                 self.show(picture)?;
             }
         }
@@ -276,6 +283,7 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
         self.forward = 0;
         self.stalled = false;
         self.fault = false;
+        self.kept.clear();
         let target = self
             .facts
             .duration_ns
@@ -295,6 +303,7 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
             resume,
             back,
             previous: VecDeque::new(),
+            kept: Kept::default(),
         });
         Ok(())
     }
@@ -317,16 +326,33 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
             }
             return Ok(());
         }
+        let back = frames.unsigned_abs() as usize;
+        if back <= self.kept.len() {
+            return self.step_back_kept(now, back);
+        }
         if let Some(pts) = self.held.as_ref().map(|p| p.pts).filter(|&pts| pts > 0) {
-            self.start_seek(
-                now,
-                pts - 1,
-                SeekMode::Exact,
-                0,
-                frames.unsigned_abs() as usize,
-            )?;
+            self.start_seek(now, pts - 1, SeekMode::Exact, 0, back)?;
         }
         Ok(())
+    }
+
+    /// Step back among the kept pictures. Those passed come next again, so
+    /// nothing has to be decoded for the way forward either.
+    fn step_back_kept(&mut self, now: u64, back: usize) -> Result<()> {
+        self.forward = 0;
+        for _ in 0..back {
+            let earlier = self.kept.pop().ok_or("no earlier picture")?;
+            if let Some(passed) = self.held.replace(earlier) {
+                self.video.put_back(passed);
+            }
+        }
+        let picture = self.held.clone().ok_or("no earlier picture")?;
+        let at = picture.pts;
+        self.show(picture)?;
+        self.clock.place(now, at, false);
+        self.publish_position(now);
+        self.prepare_sound(now, at, false)?;
+        self.state(now, Phase::Paused, None)
     }
 
     pub fn tick(&mut self, now: u64) -> Result<()> {
@@ -346,7 +372,7 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
         }
         if self.held.is_none() {
             self.video.pump(&self.facts)?;
-            if let Some(first) = self.video.pending.take() {
+            if let Some(first) = self.video.take() {
                 self.show(first)?;
                 if self.phase == Phase::Playing {
                     self.start_clock(now);
@@ -375,10 +401,7 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
             self.video.pump(&self.facts)?;
             match self.video.pending.as_ref() {
                 Some(picture) if due(picture.pts, position) => {
-                    if due_picture
-                        .replace(self.video.pending.take().unwrap())
-                        .is_some()
-                    {
+                    if due_picture.replace(self.video.take().unwrap()).is_some() {
                         self.dropped += 1;
                     }
                 }
@@ -444,7 +467,7 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
         }
         self.video.pump(&self.facts)?;
         if roll.candidate.is_none()
-            && let Some(picture) = self.video.pending.take()
+            && let Some(picture) = self.video.take()
         {
             if picture.pts > roll.target {
                 if roll.previous.is_empty() {
@@ -472,19 +495,21 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
         }
         if let Some(picture) = self.video.pending.as_ref() {
             if picture.pts == roll.target && roll.back == 0 {
-                let picture = self.video.pending.take().unwrap();
+                let picture = self.video.take().unwrap();
                 let pts = picture.pts;
                 return self.finish_seek(now, roll, picture, pts, true);
             }
             if picture.pts <= roll.target {
-                let picture = self.video.pending.take().unwrap();
+                let picture = self.video.take().unwrap();
                 if roll.back > 1 && roll.previous.back() != Some(&picture.pts) {
                     if roll.previous.len() == roll.back {
                         roll.previous.pop_front();
                     }
                     roll.previous.push_back(picture.pts);
                 }
-                roll.candidate = Some(picture);
+                if let Some(passed) = roll.candidate.replace(picture) {
+                    roll.kept.push(passed);
+                }
             }
         }
         if roll.candidate.is_none() && self.video.eof.is_some() {
@@ -517,11 +542,15 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
     fn finish_seek(
         &mut self,
         now: u64,
-        roll: Roll,
+        mut roll: Roll,
         picture: Picture,
         position: u64,
         exact: bool,
     ) -> Result<()> {
+        if let Some(passed) = roll.candidate.take() {
+            roll.kept.push(passed);
+        }
+        self.kept = roll.kept;
         self.show(picture)?;
         self.clock.place(now, position, false);
         self.prepare_sound(now, position, true)?;
@@ -541,9 +570,12 @@ impl<R: Read + Seek, S: SoundSink, P: PictureSink> Player<R, S, P> {
 
     fn forward_tick(&mut self, now: u64) -> Result<()> {
         self.video.pump(&self.facts)?;
-        if let Some(picture) = self.video.pending.take() {
+        if let Some(picture) = self.video.take() {
             self.forward -= 1;
             let pts = picture.pts;
+            if let Some(passed) = self.held.take() {
+                self.kept.push(passed);
+            }
             self.show(picture)?;
             self.clock.place(now, pts, false);
             self.publish_position(now);

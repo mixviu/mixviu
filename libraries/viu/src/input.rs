@@ -261,6 +261,48 @@ pub(crate) fn capture_scene_events(
     events
 }
 
+/// The repeats of a held key, for the keys an app names in `keyboard_repeat`.
+/// Everybody else hears only the first press: a held key must not switch
+/// something on and off again and again.
+pub(crate) fn held_events(
+    events: &[egui::Event],
+    names: &Value,
+    typing: bool,
+) -> Vec<(&'static str, Value)> {
+    let Some(names) = names.as_array().filter(|_| !typing) else {
+        return Vec::new();
+    };
+    events
+        .iter()
+        .filter_map(|event| {
+            let egui::Event::Key {
+                key,
+                pressed: true,
+                repeat: true,
+                modifiers,
+                ..
+            } = event
+            else {
+                return None;
+            };
+            let key = key_name(*key);
+            names.iter().any(|name| name == key).then(|| {
+                (
+                    "viu.key",
+                    serde_json::json!({
+                        "key": key,
+                        "ctrl": modifiers.ctrl || modifiers.command,
+                        "alt": modifiers.alt,
+                        "shift": modifiers.shift,
+                        "typing": false,
+                        "repeat": true,
+                    }),
+                )
+            })
+        })
+        .collect()
+}
+
 /// Only the reserved keys gain unconditional delivery from the declaration.
 /// Ordinary keys and text retain their existing model opt-ins.
 pub(crate) fn scene_owner_events(
@@ -687,6 +729,30 @@ mod tests {
             repeat: false,
             modifiers,
         }
+    }
+
+    #[test]
+    fn a_held_key_repeats_only_where_the_app_names_it() {
+        let press = |key, repeat| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let events = [
+            press(egui::Key::Period, false),
+            press(egui::Key::Period, true),
+            press(egui::Key::Space, true),
+        ];
+        let names = serde_json::json!(["Comma", "Period"]);
+        let held = held_events(&events, &names, false);
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].0, "viu.key");
+        assert_eq!(held[0].1["key"], "Period");
+        assert_eq!(held[0].1["repeat"], true);
+        assert!(held_events(&events, &names, true).is_empty());
+        assert!(held_events(&events, &Value::Null, false).is_empty());
     }
 
     fn button_focused_between_passes() -> (egui::Context, egui::Pos2) {
