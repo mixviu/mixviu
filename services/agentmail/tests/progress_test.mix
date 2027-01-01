@@ -11,8 +11,9 @@ $mode = "inbox"
 $body_calls = []
 $before = []
 $receipt = false
-$http = 502
-$draft = nil
+$creates = []
+$removed = false
+$ordered = []
 $submissions = 0
 $unread = 300
 fn check($name,$ok)
@@ -29,10 +30,11 @@ fn row($id)
   return $e
 end
 fn fixture($body,$timeout)
-  global $body_calls,$before,$submissions,$unread
+  global $body_calls,$before,$submissions,$unread,$creates,$receipt,$removed,$ordered
   $out = []
   for $m in json_parse($body).methodCalls
     $name = $m[0]
+    push($ordered,$name)
     $arg = $m[1]
     if $name == "Identity/get" then
       $r = {list:[{email:$me}]}
@@ -68,13 +70,27 @@ fn fixture($body,$timeout)
       if $mode == "growing" then $unread = $unread + 5 end
     elif $name == "Chat/get" then
       $r = {list:[{id:"g",kind:"pair",lastSeq:300,unread:$unread,peer:{email:$ann}}]}
+    elif $name == "Email/set" and $arg.destroy != nil then
+      check("conditional removal",$arg.ifInState == "8" and deep_eq($arg.destroy,["draft-1"]))
+      if $mode == "race" then
+        $receipt = true
+        return {status:200,body:json_encode({methodResponses:[["error",{type:"stateMismatch"},"a"]]})}
+      end
+      $removed = true
+      $r = {destroyed:$arg.destroy}
     elif $name == "Email/set" then
       $r = {created:{a:{id:"draft-" .. to_string($submissions + 1)}}}
     elif $name == "EmailSubmission/set" then
-      check("draft ID saved before dispatch",$draft == $arg.create.a.emailId)
+      push($creates,$arg.create.a)
       $submissions = $submissions + 1
-      if $http != 200 then return {status:$http} end
-      $r = {created:{a:{id:"sent"}}}
+      if $mode == "after" then $receipt = true end
+      if $mode == "offline" or $submissions == 1 then return {status:502} end
+      if $mode == "conflict" then
+        $r = {notCreated:{a:{type:"alreadyExists",existingId:"another"}}}
+      else
+        $receipt = true
+        $r = {created:{a:{id:"sent"}}}
+      end
     elif $name == "EmailSubmission/query" then
       check("query the exact draft",$arg.limit == 1 and deep_eq($arg.filter.emailIds,["draft-1"]))
       $r = {accountId:"acct",queryState:"3",ids:if $receipt then ["sent"] else [] end,position:0,total:if $receipt then 1 else 0 end}
@@ -84,11 +100,6 @@ fn fixture($body,$timeout)
     push($out,[$name,$r,$m[2]])
   end
   return {status:200,body:json_encode({methodResponses:$out})}
-end
-fn remember($id)
-  global $draft
-  $draft = $id
-  return true
 end
 $box = {account:"acct",address:$me,inbox:"i",drafts:"d",verification:true,post:fn($body,$timeout) = fixture($body,$timeout),clock:fn() = $time}
 $a = {given:{}}
@@ -174,45 +185,66 @@ $msg = {act:"mail.send",to:$ann,subject:"Hi",text:"Hello"}
 $dest = {to:[$ann]}
 $goal = $R.goal($msg)
 $id = hash_sha256($goal)
-for $settled in [true,false]
+fn restart($a) = $R.restore_answers(json_parse(json_encode($a)))
+$turn = {items:[{key:"mail:original"}],by:{},marks:{"mail:original":true}}
+$turn.by[$goal] = {sent:false,act:$msg.act,who:"first",request:"req",payload:"payload"}
+$initial = {sent:{w:$turn},answers:$R.record_answer([],$turn,$goal,$turn.by[$goal]),unconfirmed:{},mail_day:0,mailed:1}
+$key = uuid()
+$initial.unconfirmed[$id] = {goal:$goal,request:"req",key:$key,day:0}
+$a = restart($initial)
+$no = $M.settle_mail($box,$a.unconfirmed[$id],1)
+$free = restart($R.settled($a,$id,$no,true))
+check("restart before draft releases slot",$free.mailed == 0 and $submissions == 0 and not $R.mail_attempt_blocked($free,$msg))
+for $case in ["after","before","offline","conflict"]
+  $mode = $case
+  $receipt = false
   $submissions = 0
-  $http = 502
-  $receipt = $settled
-  $a = {answers:[],sent:{},unconfirmed:$R.mail_attempts({},$goal,true,100,nil,"req")}
-  $why = ""
-  try $M.submit_mail($box,$msg,$dest,fn($email) = remember($email)) catch $err $why = $err end
-  check("502 leaves first attempt outstanding",$why == "EmailSubmission/set: HTTP502" and $submissions == 1)
-  $a.unconfirmed[$id].email = $draft
-  $turn = {items:[{key:"mail:original"}],by:{},marks:{"mail:original":true}}
-  $turn.by[$goal] = {sent:false,act:$msg.act,who:"first",request:"req"}
-  $a.sent.w = $turn
-  $a.answers = $R.record_answer([],$turn,$goal,$turn.by[$goal])
-  $a = json_parse(json_encode($a))
-  if $M.has_submission($box,$a.unconfirmed[$id]) then
-    $a = $R.confirmed_attempt($a,$id)
-    check("receipt releases and confirms recorded answer",not $R.mail_attempt_blocked($a,$msg) and $a.sent.w.by[$goal].sent and $a.answers[0].by[$goal].sent)
-    check("agent hears confirmation exactly once",$R.answer_warning($a.sent.w.by[$goal],"first","again") and contains($R.already($a.sent.w.by[$goal]),"confirmed"))
-  else
-    check("no row keeps second send blocked",$R.mail_attempt_blocked($a,$msg) and $submissions == 1)
-    $notices = 0
-    $notice = {why:"submission/" .. $id,remember:true}
-    $told = {}
-    for $now in [999,1000,1100]
-      if $R.overdue_attempt($a.unconfirmed[$id],$now) and $told[$notice.why] != true then
-        $notices = $notices + 1
-        $told = $R.notice_marks($told,$notice,true)
-      end
+  $creates = []
+  $a = restart($initial)
+  $draft = $M.draft_mail($box,$msg,$dest)
+  $a.unconfirmed[$id] = merge($a.unconfirmed[$id],{email:$draft.email,at:100})
+  $a = restart($a)
+  $p = $a.unconfirmed[$id]
+  $r = $M.submit_mail($box,$p)
+  check("repeat after loss " .. $case,len($creates) == 2 and deep_eq($creates[0],$creates[1]) and $creates[0].emailId == "draft-1" and $creates[0]["https://mixviu.ai/jmap/mail:key"] == $key)
+  if $case == "before" or $case == "after" then
+    check("confirmed " .. $case,$receipt and $r.key == "mail:draft-1")
+    continue
+  end
+  check("still pending",$r.pending)
+  $a.unconfirmed[$id] = $R.deferred($p,$r,101)
+  $a.paused = "asked"
+  $a = restart($a)
+  check("pause holds even overdue",not $R.submission_due($a,$a.unconfirmed[$id],1001))
+  $a = restart($R.resumed($a,12))
+  $p = $a.unconfirmed[$id]
+  if $case == "conflict" then
+    check("collision waits for query",$p.fault and $p.next == 1000 and $M.settle_mail($box,$p,900).pending and $submissions == 2)
+    continue
+  end
+  check("pause until due",not $R.submission_due($a,$p,110) and $R.submission_due($a,$p,111))
+  $r = $M.settle_mail($box,$p,111)
+  $a.unconfirmed[$id] = $R.deferred($p,$r,111)
+  $a = restart($a)
+  $p = $a.unconfirmed[$id]
+  check("growing pauses and identical create",$p.next == 131 and deep_eq($creates[2],$creates[0]))
+  for $found in [true,false]
+    $receipt = $found
+    $ordered = []
+    $r = $M.settle_mail($box,$p,1000)
+    $done = restart($R.settled($a,$id,$r,true))
+    check("settled after fifteen minutes",not $R.mail_attempt_blocked($done,$msg) and $submissions == 3)
+    if $found then
+      check("receipt confirms without destroy",not $removed and $done.mailed == 1 and $done.sent.w.by[$goal].sent and $done.answers[0].by[$goal].sent)
+      check("late answer warns",$R.answer_warning($done.sent.w.by[$goal],"first","again"))
+    else
+      check("state before query before removal",$removed and deep_eq($ordered,["Email/get","EmailSubmission/query","Email/set"]))
+      check("refund and one notice",$done.mailed == 0 and len($done.unsent) == 1 and $R.prior_answer($done,$done.sent.w,$goal) == nil)
     end
-    check("one notice after fifteen minutes",$notices == 1 and $told[$notice.why])
-    $a = $R.resumed($a,12)
-    check("resume releases the block",not $R.mail_attempt_blocked($a,$msg))
-    check("resume permits the same item and goal",$R.prior_answer($a,$a.sent.w,$goal) == nil)
   end
-  if not $R.mail_attempt_blocked($a,$msg) then
-    $http = 200
-    $r = $M.submit_mail($box,$msg,$dest,fn($email) = remember($email))
-    check("second mail goes out",$r.key == "mail:draft-2" and $submissions == 2)
-  end
+  $mode = "race"
+  $why = ""
+  try $M.settle_mail($box,$p,1001) catch $msg_text $why = $msg_text end
+  check("late submission wins",$why == "Email/set: stateMismatch" and $M.settle_mail($box,$p,1002).key == "mail:draft-1")
 end
-check("legacy attempt needs resume",not $M.has_submission($box,true))
-print("look continuation and submission receipts passed")
+print("look continuation and submission recovery passed")

@@ -140,7 +140,10 @@ check("no contact writes",invalid("do",{act:"contacts.add",email:$eve}))
 check("no guests or email alarm",invalid("do",merge($event,{guests:[$eve]})) and invalid("do",merge($event,{alarm:"EMAIL"})))
 check("no old tool",invalid("send",{text:"hi",to:$ann}))
 check("unconfirmed mail",contains($R.already({act:"mail.send",sent:false}),"Do not send"))
-for $code in [nil,"UNCONFIRMED","TOO_FAST","TIMEOUT"]
+for $code in ["UNCONFIRMED","PENDING"]
+  check("service keeps trying",$R.mail_failure($code,"keep trying") == "keep trying")
+end
+for $code in [nil,"TOO_FAST","TIMEOUT"]
   check("no mail retry",contains($R.mail_failure($code,"fail"),"Nobody confirmed"))
 end
 check("only retry before dispatch",$R.mail_failure("CHECKING","wait") == nil)

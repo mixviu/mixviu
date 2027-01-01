@@ -141,7 +141,6 @@ fn resumed($a, $wakes)
   $a.email_state = nil
   $a.mail_sweep = nil
   $a.pending = []
-  $a = release_attempts($a)
   -- A skipped range can follow an earlier unanswered line. Resume must
   -- start at the unread boundary, retaining only open turns' given marks.
   $a.skipped = {}
@@ -426,7 +425,7 @@ end
 -- Only CHECKING explicitly guarantees the request has not been dispatched.
 fn mail_failure($code, $message)
   if $code == "CHECKING" then return nil end
-  if contains(["USAGE","CONTACTS","STRANGER","REFUSED","UNVERIFIED","NO_TURN","LIMIT","PAUSED","ALREADY_ANSWERED","NO_MAILBOX","NOT_CONNECTED"], $code) then return $message end
+  if contains(["USAGE","CONTACTS","STRANGER","REFUSED","UNVERIFIED","NO_TURN","LIMIT","PAUSED","ALREADY_ANSWERED","NO_MAILBOX","NOT_CONNECTED","UNCONFIRMED","PENDING"], $code) then return $message end
   return "Nobody confirmed this mail. Do not send it again."
 end
 
@@ -707,10 +706,10 @@ end
 
 fn prior_answer($a,$turn,$goal)
   $current = $turn.by[$goal]
-  if $current != nil and $current.released != true then return $current end
+  if $current != nil then return $current end
   $ids = map(turn_items($turn),fn($item) = item_id($item))
   for $item in reverse($a.answers ?? [])
-    if contains($ids,$item.id) and $item.by[$goal] != nil and $item.by[$goal].released != true then
+    if contains($ids,$item.id) and $item.by[$goal] != nil then
       return merge($item.by[$goal],{reoffered:true})
     end
   end
@@ -732,77 +731,64 @@ fn mail_attempt_blocked($a,$b)
   return is_mail($b.act) and ($a.unconfirmed ?? {})[hash_sha256(goal($b))] != nil
 end
 
-fn mail_attempts($unconfirmed,$goal,$pending,$at = nil,$email = nil,$request = nil)
-  $id = hash_sha256($goal)
-  if not $pending then return delete($unconfirmed,$id) end
-  $unconfirmed[$id] = {at:$at,email:$email,request:$request}
-  return $unconfirmed
+fn overdue_attempt($attempt,$now) = $attempt.email != nil and $now >= $attempt.at + 900
+
+fn submission_due($a,$attempt,$now)
+  return $a.paused != "asked" and ($attempt.email == nil or $now >= ($attempt.next ?? 0))
 end
 
-fn confirmed_attempt($a,$id)
-  $request = $a.unconfirmed[$id].request
-  if $request != nil then
-    for $wait in keys($a.sent)
-      for $goal in keys($a.sent[$wait].by)
-        if $a.sent[$wait].by[$goal].request == $request then
-          $attempt = $a.sent[$wait].by[$goal]
-          $a.sent[$wait].by[$goal] = merge($attempt,{sent:true,reconciled:true})
-          if $attempt.payload != nil then
-            $sent = $a.sent[$wait].mail_sent ?? {}
-            $sent[$attempt.payload] = true
-            $a.sent[$wait].mail_sent = $sent
-          end
-        end
-      end
+fn deferred($attempt,$result,$now)
+  $attempt.delay = min(300,($attempt.delay ?? 5) * 2)
+  $attempt.fault = $attempt.fault or $result.fault
+  $end = $attempt.at + 900
+  $attempt.next = $now + $attempt.delay
+  if $now < $end then
+    $attempt.next = if $attempt.fault then $end else min($end,$attempt.next) end
+  end
+  return $attempt
+end
+
+fn settle_answer($by,$p,$sent,$late)
+  if ($by[$p.goal] ?? {}).request != $p.request then return $by end
+  if not $sent then return delete($by,$p.goal) end
+  $by[$p.goal] = merge($by[$p.goal],{sent:true,reconciled:$late})
+  return $by
+end
+
+fn settled($a,$id,$result,$late)
+  $p = $a.unconfirmed[$id]
+  $sent = $result.key != nil
+  for $wait in keys($a.sent)
+    $turn = $a.sent[$wait]
+    if ($turn.by[$p.goal] ?? {}).request != $p.request then continue end
+    if $sent then
+      $payload = $turn.by[$p.goal].payload
+      $turn.mail_sent = $turn.mail_sent ?? {}
+      $turn.mail_sent[$payload] = true
     end
-    for $i in range(0,len($a.answers ?? []) - 1)
-      for $goal in keys($a.answers[$i].by)
-        if $a.answers[$i].by[$goal].request == $request then
-          $a.answers[$i].by[$goal] = merge($a.answers[$i].by[$goal],{sent:true,reconciled:true})
-        end
-      end
+    $turn.by = settle_answer($turn.by,$p,$sent,$late)
+    $a.sent[$wait] = $turn
+  end
+  for $i in range(0,len($a.answers) - 1)
+    $a.answers[$i].by = settle_answer($a.answers[$i].by,$p,$sent,$late)
+  end
+  if not $sent then
+    if $a.mail_day == $p.day then $a.mailed = $a.mailed - 1 end
+    if $late then
+      $a.unsent = $a.unsent ?? {}
+      $a.unsent[$p.key] = true
+    end
+    if $p.email != nil and not $result.removed then
+      $a.discard = $a.discard ?? {}
+      $a.discard[$p.email] = true
     end
   end
   $a.unconfirmed = delete($a.unconfirmed,$id)
   return $a
 end
 
-fn overdue_attempt($attempt,$now) = type($attempt) == "map" and $attempt.at != nil and $now >= $attempt.at + 900
-
-fn release_attempts($a)
-  $unconfirmed = $a.unconfirmed ?? {}
-  if len(keys($unconfirmed)) == 0 then return $a end
-  for $wait in keys($a.sent ?? {})
-    $a.sent[$wait].by = released_answers($a.sent[$wait].by ?? {},$unconfirmed)
-  end
-  for $i in range(0,len($a.answers ?? []) - 1)
-    $a.answers[$i].by = released_answers($a.answers[$i].by,$unconfirmed)
-  end
-  $a.unconfirmed = {}
-  return $a
-end
-
-fn released_answers($by,$unconfirmed)
-  for $goal in keys($by)
-    if is_mail($by[$goal].act) and $by[$goal].sent == false and $unconfirmed[hash_sha256($goal)] != nil then
-      $by[$goal].released = true
-    end
-  end
-  return $by
-end
-
 fn restore_answers($a)
   $a.given = protect_reads($a,$a.given ?? {})
-  $a.answers = $a.answers ?? []
-  $a.unconfirmed = $a.unconfirmed ?? {}
-  for $turn in values($a.sent ?? {})
-    if $turn.items != nil then continue end
-    for $goal in keys($turn.by ?? {})
-      $was = $turn.by[$goal]
-      $a.answers = record_answer($a.answers,$turn,$goal,$was)
-      if is_mail($was.act) and $was.sent == false then $a.unconfirmed = mail_attempts($a.unconfirmed,$goal,true) end
-    end
-  end
   return $a
 end
 
@@ -903,7 +889,6 @@ end
 fn alert_scan($n) = $n == 3
 fn page_limit($why) = ends_with($why, ": pageLimit")
 fn alert_limit($a, $day) = $a.limit_told != $day
-fn charged_mails($count, $result) = if $result.refused != nil then $count - 1 else $count end
 
 fn look_timeout($deadline, $now)
   if $deadline == nil then return 8 end

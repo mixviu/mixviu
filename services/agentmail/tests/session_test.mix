@@ -137,7 +137,7 @@ check("limited session can still see its excerpt", $R.answer_excerpt($limited_an
 check("unknown limit on old answers keeps words private",not has_key($R.answer_excerpt($done,{stranger:false}),"your_line"))
 check("clean answer still has an excerpt", $R.answer_excerpt(merge($done,{limited:false}),{stranger:false}).your_line == "yes")
 $persisted = {session:"first",sent:{w:$turn},answers:$answers,unconfirmed:{}}
-$persisted.unconfirmed = $R.mail_attempts($persisted.unconfirmed,$goal,true)
+$persisted.unconfirmed[hash_sha256($goal)] = {key:uuid(),goal:$goal}
 $persisted = json_parse(json_encode($persisted))
 for $who in ["old","new"]
   -- Fences do not consult the run ID, the turn or the warning.
@@ -154,14 +154,9 @@ check("failed/resumed/rebound item was already answered",$was.sent and $R.answer
 check("new item may get a new confirmed answer",$R.prior_answer($persisted,{by:{},items:[{key:"mail:new"}]},$goal) == nil)
 check("confirmed read retires only its items",len($R.retire_answers($answers,{"mail:original":true,g:6})) == 1)
 check("ambiguous goal survives mark retirement",$R.mail_attempt_blocked({unconfirmed:$legacy_fence,answers:[]},$send))
-check("resume releases unconfirmed goals",not $R.mail_attempt_blocked($persisted,$send))
-check("confirmed answer releases the goal",not $R.mail_attempt_blocked({unconfirmed:$R.mail_attempts($persisted.unconfirmed,$goal,false)},$send))
+check("resume preserves unconfirmed goals",$R.mail_attempt_blocked($persisted,$send))
 $full = $R.record_answer([],{items:map(range(1,201),fn($i) = {key:"g",seq:$i})},$goal,$done)
 check("answer history cap",len($full) == 200 and $full[0].seq == 2)
-$old_turn = {marks:{"mail:original":true},by:{}}
-$old_turn.by[$goal] = {act:"mail.send",sent:false,who:"old"}
-$legacy = $R.restore_answers({sent:{w:$old_turn}})
-check("legacy open attempt survives",$R.mail_attempt_blocked($legacy,$send) and len($legacy.answers) == 1)
 
 check("stream refused for five minutes",$R.stream_delay(1,300) == 1 and $R.stream_delay(1,301) == 0 and $R.stream_delay(nil,301) == nil)
 check("failed start names stage",starts_with($R.start_failure("new"),"agent.session.new") and starts_with($R.start_failure("prompt"),"agent.session.prompt"))

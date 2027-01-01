@@ -56,7 +56,7 @@ fn answer($name,$a)
     return {updated:{c:{}}}
   end
   if $name == "EmailSubmission/set" then
-    check($a.create.a.emailId == "sent","submit created draft")
+    check($a.create.a.emailId == "sent" and $a.create.a["https://mixviu.ai/jmap/mail:key"] == "reply-key","submit created draft")
     return {created:{a:{id:"s"}}}
   end
   if $name == "Calendar/get" then return {list:[{id:"home",allowedKinds:["event"]}]} end
@@ -101,7 +101,8 @@ $mail = $M.read_item($box,{key:"mail:1"},$contacts)
 check(not $mail.stranger and deep_eq($mail.value.thread,["mail:1","mail:2"]),"thread keys")
 check($M.read_item($box,{key:"chat:c"},$contacts).stranger,"pair sender")
 $b = {act:"mail.reply",key:"mail:1",text:"ok"}
-check($M.perform($box,$b,$M.destination($box,$b)).key == "mail:sent","submit reply")
+$draft = $M.draft_mail($box,$b,$M.destination($box,$b))
+check($M.submit_mail($box,merge($draft,{key:"reply-key"})).key == "mail:sent","submit reply")
 check($M.read_item($box,{key:"event:ev"},$contacts).value.title == "tea","read event")
 check($M.event_write($box,{act:"event.add",title:"tea",line_id:"once"}).key == "event:ev","event retry")
 for $action in [{act:"chat.send",chat:"c",text:"hello",line_id:"fresh"},{act:"event.add",title:"tea",line_id:"fresh"}]

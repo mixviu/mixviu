@@ -125,34 +125,67 @@ fn check_verification_notice($address,$supported)
   end
 end
 
-fn settle_submission($address,$box,$id)
-  $attempt = $S.a[$address].unconfirmed[$id]
-  if $attempt == nil then return nil end
-  try
-    if $M.has_submission($box,$attempt) then
-      $S.a[$address] = $R.confirmed_attempt($S.a[$address],$id)
-      forget_notice($address,"submission/" .. $id)
+fn clean_drafts($address,$box)
+  for $id in keys($S.a[$address].discard ?? {})
+    try
+      $M.discard_draft($box,$id)
+      $S.a[$address].discard = delete($S.a[$address].discard,$id)
       save()
-      note("submission confirmed",$address)
-      return true
+    catch $msg
+      diagnose($address,$msg)
+      later(60,"draft",$address)
+      break
     end
-  catch $msg, $err
-    if $err.code != "LOOK_TIMEOUT" then diagnose($address,$msg) end
   end
-  if $R.overdue_attempt($attempt,time()) then
-    tell($address,"submission/" .. $id,"A mail submission remains unconfirmed. Resume releases its block.")
-  elif type($attempt) == "map" and $attempt.at != nil then
-    later(max(1,$attempt.at + 900 - time()),"submission",$address)
-  end
-  return false
 end
 
-fn remember_draft($address,$goal,$request,$email)
-  $id = hash_sha256($goal)
-  if $S.a[$address].unconfirmed[$id].request != $request then raise("MAILD","Email/set: attemptChanged") end
-  $S.a[$address].unconfirmed[$id].email = $email
+fn finish_mail($address,$box,$id,$r,$late)
+  $p = $S.a[$address].unconfirmed[$id]
+  if $r.pending then
+    $p = $R.deferred($p,$r,time())
+    $S.a[$address].unconfirmed[$id] = $p
+    save()
+    if $r.why != nil then diagnose($address,$r.why) end
+    if $r.fault then note("submission key conflict",$address) end
+    later(max(1,$p.next - time()),"submission/" .. $id,$address)
+    return $r
+  end
+  if $r.refused == "CONTACTS" then $S.box[$address].book = nil end
+  $S.a[$address] = $R.settled($S.a[$address],$id,$r,$late)
   save()
-  return true
+  if $r.key != nil then
+    note("submission confirmed",$address)
+  else
+    note("not sent",$address)
+    if $late then tell_lost($address) end
+    clean_drafts($address,$box)
+  end
+  return $r
+end
+
+fn settle_submission($address,$box,$id,$force = false)
+  $a = $S.a[$address]
+  $p = $a.unconfirmed[$id]
+  if $p == nil or $a.paused == "asked" then return nil end
+  if not $force and not $R.submission_due($a,$p,time()) then
+    later(max(1,$p.next - time()),"submission/" .. $id,$address)
+    return nil
+  end
+  try
+    $r = $M.settle_mail($box,$p,time())
+  catch $msg
+    $r = {pending:true,why:$R.cause($msg)}
+  end
+  return finish_mail($address,$box,$id,$r,true)
+end
+
+fn dispatch_mail($address,$box,$id,$b,$dest)
+  $draft = $M.draft_mail($box,$b,$dest)
+  if $draft.refused != nil then return finish_mail($address,$box,$id,$draft,false) end
+  $p = merge($S.a[$address].unconfirmed[$id],{email:$draft.email,at:time()})
+  $S.a[$address].unconfirmed[$id] = $p
+  save()
+  return finish_mail($address,$box,$id,$M.submit_mail($box,$p),false)
 end
 
 fn outcome($address, $op, $deadline = nil)
@@ -181,9 +214,14 @@ fn outcome($address, $op, $deadline = nil)
       -- Share a small part of the look with submission queries.
       $check = $box
       $check.deadline = $settle_by
-      if $R.look_timeout($settle_by,monotonic()) > 0 then $S.box[$address].submission_after = $id end
+      if $R.look_timeout($settle_by,monotonic()) == 0 then
+        later(2,"submission/" .. $id,$address)
+        continue
+      end
+      $S.box[$address].submission_after = $id
       settle_submission($address,$check,$id)
     end
+    if $a.discard != nil then clean_drafts($address,merge($box,{deadline:$settle_by})) end
     flush_read_marks($address,$box,min($deadline,monotonic() + 4))
     $a = $S.a[$address]
     if $a.paused != nil then return {op:$op,state:"running"} end
@@ -326,6 +364,7 @@ end
 
 -- Kept in the saved state: a restart between the save and the notice tells it again.
 fn tell_lost($address)
+  for $key in keys($S.a[$address].unsent ?? {}) tell($address,"unsent/" .. $key,"A mail was not sent.",false) end
   $lost = $S.a[$address].lost ?? {}
   for $id in keys($lost) tell($address,"fetch/" .. $id,$lost[$id] .. " left out " .. $id,false) end
 end
@@ -366,6 +405,10 @@ on agentmail.tell
     return
   end
   $S.notices = delete($S.notices,$n.key)
+  if $S.a[$n.address] != nil and starts_with($n.why,"unsent/") then
+    $S.a[$n.address].unsent = delete($S.a[$n.address].unsent,slice($n.why,7))
+    save()
+  end
   if $S.a[$n.address] != nil and starts_with($n.why,"fetch/") then
     $S.a[$n.address] = $R.lost_told($S.a[$n.address],$n.why)
     save()
@@ -701,7 +744,9 @@ on timer.tick
   if $t == nil then return end
   $S.timers = delete($S.timers, $event.args.id)
   if $S.a[$t.address] == nil then return end
-  if $t.why == "stream" then
+  if starts_with($t.why,"submission/") then
+    if $S.box[$t.address] != nil then settle_submission($t.address,merge($S.box[$t.address],{deadline:monotonic() + 8}),slice($t.why,11)) end
+  elif $t.why == "stream" then
     $box = $S.box[$t.address]
     $delay = $R.stream_delay($box.stream_down,monotonic())
     if $delay == nil then return end
@@ -747,12 +792,13 @@ fn take_over($address, $session)
   $paused = if not $new and $S.a[$address].paused == "asked" then "asked" else nil end
   $told = {}
   for $why in keys($previous.told ?? {})
-    if $why == "verify" or starts_with($why,"submission/") then $told[$why] = $previous.told[$why] end
+    if $why == "verify" then $told[$why] = $previous.told[$why] end
   end
   $read_pending = $previous.read_pending ?? {}
   $S.a[$address] = {session: $session, op: "", given:$R.protect_reads($previous,{}), read_pending:$read_pending, sent: {}, failed: {}, wakes: $CONF.wakes,
     stranger: $R.session_limit($previous,$session), recent: $previous.recent ?? {}, limit_told: $previous.limit_told,
     mail_retry: $previous.mail_retry, lost: $previous.lost ?? {},
+    unsent:$previous.unsent, discard:$previous.discard,
     answers: $previous.answers ?? [], unconfirmed: $previous.unconfirmed ?? {},
     mail_day: today(), mailed: $R.mail_count($S.a[$address] ?? {}, today()),
     day: today(), today: if $new then 0 else $CONF.day - day_left($S.a[$address]) end, paused: $paused,
@@ -898,11 +944,6 @@ on agentmail.resume desc "{address}: offer what is unread again"
   end
   $S.a[$address] = $R.resumed($S.a[$address], $CONF.wakes)
   if $S.box[$address] != nil then $S.box[$address].chat_walk = {} end
-  for $key in keys($S.notices)
-    if $S.notices[$key].address == $address and starts_with($S.notices[$key].why,"submission/") then
-      $S.notices = delete($S.notices,$key)
-    end
-  end
   save()
   note("resumed", $address)
   reply(0, json_encode({ok: true}))
@@ -998,8 +1039,15 @@ on agentmail.do desc "for an agent's session: chat.send, mail.send, mail.reply, 
     return
   end
   if not $R.same_mail_sent($a.sent[$turn],$b) and $R.mail_attempt_blocked($a,$b) then
-    if not settle_submission($address,$box,hash_sha256($goal)) then
-      refuse("ALREADY_ANSWERED","Nobody confirmed the earlier mail. An operator can release it with agentmail.resume.")
+    $earlier = settle_submission($address,$box,hash_sha256($goal),true)
+    if $earlier.pending then
+      refuse("ALREADY_ANSWERED","Agentmail is still checking the earlier mail. Do not send it again.")
+      return
+    elif $earlier.key != nil then
+      refuse("ALREADY_ANSWERED","maild confirmed the earlier submission.")
+      return
+    elif $earlier.refused == "CONTACTS" then
+      refuse("CONTACTS",$R.CONTACTS)
       return
     end
     $a = $S.a[$address]
@@ -1047,7 +1095,8 @@ on agentmail.do desc "for an agent's session: chat.send, mail.send, mail.reply, 
   if $mail then
     $S.a[$address].mailed = $R.mail_count($a,today()) + 1
     $S.a[$address].mail_day = today()
-    $S.a[$address].unconfirmed = $R.mail_attempts($a.unconfirmed,$goal,true,time(),nil,$b.line_id)
+    $id = hash_sha256($goal)
+    $S.a[$address].unconfirmed[$id] = {key:uuid(),goal:$goal,day:today(),request:$b.line_id}
   end
   $payload = $R.action_payload($b)
   $dispatch = $R.dispatch_id($a.sent[$turn],$was,$b)
@@ -1062,18 +1111,25 @@ on agentmail.do desc "for an agent's session: chat.send, mail.send, mail.reply, 
   $S.a[$address].sent[$turn].by[$goal] = $attempt
   $S.a[$address].answers = $R.record_answer($a.answers ?? [],$a.sent[$turn],$goal,$attempt)
   save()
-  try
-    if $mail then
-      $r = $M.submit_mail($box,$b,$dest,fn($id) = remember_draft($address,$goal,$b.line_id,$id))
+  if $mail then
+    $r = dispatch_mail($address,$box,$id,$b,$dest)
+    if $r.pending then
+      $code = if $r.timeout or $R.look_timeout($deadline,monotonic()) < 8 then "UNCONFIRMED" else "PENDING" end
+      refuse($code,"Agentmail will keep trying to confirm this mail. Do not send it again.")
+    elif $r.refused == "CONTACTS" then
+      refuse("CONTACTS",$R.CONTACTS)
+    elif $r.refused != nil then
+      refuse("REFUSED",diagnose($address,$r.why))
     else
-      $r = $M.perform($box, $b, $dest)
+      reply(0,json_encode($r))
     end
+    return
+  end
+  try
+    $r = $M.perform($box, $b, $dest)
   catch $err
     $why = diagnose($address,$err)
-    if $mail then
-      later(900,"submission",$address)
-      refuse("UNCONFIRMED","Nobody confirmed this mail. Do not send it again.", {cause: $why})
-    elif $R.page_limit($why) then
+    if $R.page_limit($why) then
       refuse("REFUSED",$why)
     else
       reply(10, json_encode({message: "the server did not answer"}))
@@ -1089,12 +1145,7 @@ on agentmail.do desc "for an agent's session: chat.send, mail.send, mail.reply, 
       $S.a[$address].sent[$turn].by[$goal] = $previous_attempt
     end
     $S.a[$address].answers = $a.answers
-    if $mail then
-      $S.a[$address].unconfirmed = $R.mail_attempts($S.a[$address].unconfirmed,$goal,false)
-      $S.a[$address].mailed = $R.charged_mails($S.a[$address].mailed,$r)
-    end
     $why = diagnose($address,$r.why)
-    if $r.cleanup != nil then tell($address,"draft",diagnose($address,$r.cleanup) .. " could not remove a refused draft") end
     save()
     note("refused", $address)
     if $r.refused == "CONTACTS" then
@@ -1102,19 +1153,13 @@ on agentmail.do desc "for an agent's session: chat.send, mail.send, mail.reply, 
       refuse("CONTACTS",$R.CONTACTS)
       return
     end
-    refuse(if not $mail and $r.refused == "tooManyRequests" then "TOO_FAST" else "REFUSED" end, $why)
+    refuse(if $r.refused == "tooManyRequests" then "TOO_FAST" else "REFUSED" end, $why)
     return
   end
   $S.a[$address].sent[$turn].by[$goal].sent = true
   $attempt.sent = true
   $S.a[$address].answers = $R.record_answer($a.answers ?? [],$a.sent[$turn],$goal,$attempt)
   if $idempotent then $S.a[$address].sent[$turn].action_pending = delete($pending,$payload) end
-  if $mail then
-    $S.a[$address].unconfirmed = $R.mail_attempts($S.a[$address].unconfirmed,$goal,false)
-    $sent = $a.sent[$turn].mail_sent ?? {}
-    $sent[$payload] = true
-    $S.a[$address].sent[$turn].mail_sent = $sent
-  end
   save()
   note("sent", $address, {act: $b.act})
   if $b.act == "chat.send" then $r = {chat: $r.chatId ?? $b.chat, seq: $r.seq, state: $r.state} end

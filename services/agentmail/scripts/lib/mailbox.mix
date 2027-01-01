@@ -462,7 +462,6 @@ fn event_write($box, $b)
 end
 
 fn perform($box, $b, $dest)
-  if $R.is_mail($b.act) then return submit_mail($box, $b, $dest) end
   if $b.act != "chat.send" then return event_write($box, $b) end
   $line = {lineId: $b.line_id, text: $b.text}
   if $b.chat != nil then
@@ -768,47 +767,68 @@ fn rejected($name, $error)
   return {refused: $why, why: $name .. ": " .. $why}
 end
 
-fn discard_draft($box, $id, $no)
+fn discard_draft($box,$id,$state = nil)
+  $args = {destroy:[$id]}
+  if $state != nil then $args.ifInState = $state end
+  $r = method($box,"Email/set",$args)
+  if contains($r.destroyed ?? [],$id) then return nil end
+  $no = rejected("Email/set",($r.notDestroyed ?? {})[$id])
+  if $no.refused != "notFound" then raise("MAILD",$no.why) end
+end
+
+fn draft_mail($box,$b,$dest)
+  if $box.drafts == nil then return rejected("Mailbox/get",{type:"noDrafts"}) end
+  $e = $R.compose($box.address, $box.drafts, $dest.to, $b, $dest.original)
   try
-    $r = method($box,"Email/set",{destroy: [$id]})
-    if not contains($r.destroyed ?? [], $id) then
-      $no.cleanup = rejected("Email/set",($r.notDestroyed ?? {})[$id]).why
-    end
+    $draft = method($box,"Email/set",{create:{a:$e}})
   catch $msg
-    $no.cleanup = $R.cause($msg)
+    return {refused:"draftFailed",why:$R.cause($msg)}
+  end
+  $id = (($draft.created ?? {}).a ?? {}).id
+  if type($id) != "string" or $id == "" then return rejected("Email/set",($draft.notCreated ?? {}).a) end
+  return {email:$id}
+end
+
+fn submit_once($box,$attempt,$minimum)
+  $create = {emailId:$attempt.email}
+  $create["https://mixviu.ai/jmap/mail:key"] = $attempt.key
+  try
+    $s = method($box,"EmailSubmission/set",{create:{a:$create}},$minimum)
+    if type((($s.created ?? {}).a ?? {}).id) == "string" then return {key:"mail:" .. $attempt.email} end
+    $no = rejected("EmailSubmission/set",($s.notCreated ?? {}).a)
+  catch $msg,$err
+    if $err.code == "NOT_DISPATCHED" then return {timeout:true} end
+    if $err.code != "MAILD_NO" then return {pending:true,why:$R.cause($msg)} end
+    $no = {refused:split($msg,": ")[1],why:$R.cause($msg)}
+  end
+  if contains(["serverFail","invalidResponse","alreadyExists"],$no.refused) then
+    return {pending:true,why:$no.why,fault:$no.refused == "alreadyExists"}
   end
   return $no
 end
 
-fn submit_mail($box, $b, $dest, $remember = nil)
-  if $box.drafts == nil then return rejected("Mailbox/get",{type:"noDrafts"}) end
-  $e = $R.compose($box.address, $box.drafts, $dest.to, $b, $dest.original)
-  try
-    $draft = method($box,"Email/set",{create: {a: $e}})
-  catch $msg
-    -- No submission attempted.
-    return {refused: "draftFailed", why: $R.cause($msg)}
-  end
-  $id = (($draft.created ?? {}).a ?? {}).id
-  if $id == nil then return rejected("Email/set",($draft.notCreated ?? {}).a) end
-  if $remember != nil then $remember($id) end
-  try
-    $s = method($box,"EmailSubmission/set",{create: {a: {emailId: $id}}},8)
-  catch $msg, $err
-    if $err.code == "NOT_DISPATCHED" then
-      return discard_draft($box,$id,rejected("EmailSubmission/set",{type:"actionTimeout"}))
-    end
-    if $err.code != "MAILD_NO" or $msg == "EmailSubmission/set: serverFail" then raise("TRANSPORT",$R.cause($msg)) end
-    return discard_draft($box,$id,{refused: "refused", why: $R.cause($msg)})
-  end
-  if ($s.created ?? {}).a != nil then return {key: "mail:" .. $id} end
-  $no = rejected("EmailSubmission/set",($s.notCreated ?? {}).a)
-  if contains(["serverFail","invalidResponse"],$no.refused) then raise("TRANSPORT",$no.why) end
-  return discard_draft($box,$id,$no)
+fn submit_mail($box,$attempt)
+  $r = submit_once($box,$attempt,8)
+  if $r.timeout then return rejected("EmailSubmission/set",{type:"actionTimeout"}) end
+  if not $r.pending or $r.fault then return $r end
+  $again = submit_once($box,$attempt,8)
+  if $again.timeout then return merge($r,{timeout:true}) end
+  return $again
 end
 
-fn has_submission($box,$attempt)
-  if type($attempt) != "map" or $attempt.email == nil then return false end
+-- Read the Email state before asking about the draft. A move to Sent
+-- between the query and destroy must invalidate the destroy.
+fn settle_mail($box,$attempt,$now)
+  if $attempt.email == nil then return rejected("Email/set",{type:"noDraft"}) end
+  if not $R.overdue_attempt($attempt,$now) then
+    if $attempt.fault then return {pending:true,fault:true} end
+    return submit_once($box,$attempt,0)
+  end
+  $state = method($box,"Email/get",{ids:[]}).state
+  if type($state) != "string" then raise("MAILD","Email/get: invalidResponse") end
   $r = method($box,"EmailSubmission/query",{filter:{emailIds:[$attempt.email]},limit:1})
-  return len($r.ids ?? []) > 0
+  if type($r.ids) != "list" then raise("MAILD","EmailSubmission/query: invalidResponse") end
+  if len($r.ids) > 0 then return {key:"mail:" .. $attempt.email} end
+  discard_draft($box,$attempt.email,$state)
+  return {refused:"notSent",why:"EmailSubmission/query: notSent",removed:true}
 end

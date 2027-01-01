@@ -108,7 +108,7 @@ fn answer($name,$a)
   end
   if $name == "Chat/set" then return {updated:{g:{}}} end
   if $name == "Email/set" then
-    if $mode == "contacts" and $a.create.l != nil then
+    if $mode == "contacts" and ($a.create ?? {}).l != nil then
       return {notCreated:{l:{type:"forbiddenToSend",description:"recipientNotAllowed. Ask a person to add " .. $eve .. " in Contacts."}}}
     end
     if $a.update != nil and $mode == "mark-gone" then return {updated:{},notUpdated:{b:{type:"notFound"}},newState:"n"} end
@@ -306,33 +306,39 @@ for $case in ["tooManyRequests","overQuota","forbidden","invalidProperties","for
   $calls = []
   $why = ""
   try
-    $result = $M.submit_mail($box,{subject:"hi",text:"hi"},{to:[$ann]})
+    $result = deliver($box)
   catch $msg
     $why = $msg
   end
   if contains(["offline","proxy","redirect","serverFail","method-serverFail"],$case) then
     $reason = if $case == "proxy" then "HTTP502" elif $case == "redirect" then "HTTP307" elif $case == "offline" then "noResponse" else "serverFail" end
-    check("uncertain result retains draft and reservation " .. $case,$why == "EmailSubmission/set: " .. $reason and len($calls) == 2)
+    check("uncertain result retains draft and reservation " .. $case,$result.pending and $result.why == "EmailSubmission/set: " .. $reason and len($calls) == 3)
   else
     check("draft removed " .. $case, $why == "" and len($calls) == 3 and deep_eq($calls[2][1].destroy,["draft"]))
-    check("slot returned " .. $case,$R.charged_mails(20,$result) == 19)
     $kind = if $case == "method" then "invalidArguments" elif $case == "http-refusal" then "HTTP403" else $case end
     check("refusal cause " .. $case,$result.why == "EmailSubmission/set: " .. $kind)
   end
 end
+fn deliver($connection)
+  $key = uuid()
+  $draft = $M.draft_mail($connection,{subject:"hi",text:"hi"},{to:[$ann]})
+  $r = $M.submit_mail($connection,merge($draft,{key:$key}))
+  if $r.refused != nil then $M.discard_draft($connection,$draft.email) end
+  return $r
+end
 $mode = "contacts"
-for $r in [$M.say($box,{id:"g",text:"hi"}),$M.submit_mail($box,{subject:"hi",text:"hi"},{to:[$ann]})]
+for $r in [$M.say($box,{id:"g",text:"hi"}),deliver($box)]
   check("server contacts check",$r.refused == "CONTACTS" and not contains(json_encode($r),$eve))
 end
 $mode = "late-draft"
 $calls = []
 $tick = 22
-$late = $M.submit_mail(merge($box,{deadline:30,clock:fn() = $tick}),{subject:"hi",text:"hi"},{to:[$ann]})
+$late = deliver(merge($box,{deadline:30,clock:fn() = $tick}))
 check("never begin a submission with less than eight seconds left",
   $late.refused == "actionTimeout" and not any($calls,fn($m) = $m[0] == "EmailSubmission/set") and deep_eq($calls[1][1].destroy,["draft"]))
 $mode = "confirmed"
 $tick = 22
-$ok = $M.submit_mail(merge($box,{deadline:30,clock:fn() = $tick}),{subject:"hi",text:"hi"},{to:[$ann]})
+$ok = deliver(merge($box,{deadline:30,clock:fn() = $tick}))
 check("eight seconds is enough to begin submission",$ok.key == "mail:draft")
 $mode = "moved-during-fetch"
 $r = $M.fresh_mail($box,$initial,$book,true)
