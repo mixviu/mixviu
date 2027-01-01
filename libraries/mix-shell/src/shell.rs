@@ -802,10 +802,7 @@ fn mix_input_kind(parsed: Result<Vec<Stmt>, MixError>) -> InputKind {
 /// parse AND is structurally a multi-command shell list (top-level `&&`/`||`/
 /// `;`) is a shell chain (e.g. `false || cmd`, `true && cmd`) — route it to
 /// the external path. A non-chain Mix parse failure is a real Mix error.
-fn try_mix_then_external(
-    parsed: Result<Vec<Stmt>, MixError>,
-    command: Cow<'_, str>,
-) -> InputKind {
+fn try_mix_then_external(parsed: Result<Vec<Stmt>, MixError>, command: Cow<'_, str>) -> InputKind {
     match parsed {
         Ok(stmts) => InputKind::MixCode(stmts),
         Err(error) => {
