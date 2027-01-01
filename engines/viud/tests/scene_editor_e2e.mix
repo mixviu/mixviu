@@ -25,6 +25,9 @@ for each $bin in [$mix, $noded]
   if not exists($bin) then raise("TEST_CONFIG", "missing binary " .. $bin) end
 end
 $tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/mix-se-e2e.XXXXXXXX"]))
+-- The broker requires traversable socket ancestors. Keep HOME private.
+$socket_dir = trim(run_argv_must(["mktemp", "-d", "/tmp/mix-se-bus.XXXXXXXX"]))
+chmod($socket_dir, 0o711)
 $tag = slice(replace(uuid(), "-", ""), 0, 8)
 $node = $tmp .. "/node.conf.mix"
 $shell_log = $tmp .. "/shell-requests.jsonl"
@@ -226,7 +229,7 @@ try
   for each $attempt in range(1, 5)
     $port = random(49000, 49999)
     write_file($node, json_encode({node:"se-e2e-" .. $tag, wg_ip:"", mesh:"se-e2e.invalid",
-      noded:{port:$port, admission:"off", unix_socket:$tmp .. "/bus.sock"}}))
+      noded:{port:$port, admission:"off", unix_socket:$socket_dir .. "/bus.sock"}}))
     $pids.noded = spawn([$noded, "serve", "--listen", "127.0.0.1:" .. to_string($port), "--node", "se-e2e-" .. $tag, "--no-monitor", "--no-log"],
       {detach:true, clear_env:true, env:$env, stdout:{file:$tmp .. "/noded.log"}, stderr:"stdout"})
     sleep(0.5)
@@ -236,7 +239,7 @@ try
   check($alive, "broker exhausted port retries")
 
   $shell_script = $here .. "/fixtures/scene-editor/fake_shell.mix"
-  $pids.shell = start_citizen("fakeshell", $shell_script, {FAKE_SHELL_LOG:$shell_log, FAKE_SHELL_OWNER:"scenes"}, "shell.log")
+  $pids.shell = start_citizen("fakeshell", $shell_script, {FAKE_SHELL_LOG:$shell_log, FAKE_SHELL_OWNER:"scenes", FAKE_SHELL_MANAGED:"1"}, "shell.log")
   mkdir($tmp .. "/scenes")
   $loader_env = {SCENES_DIR:$tmp .. "/scenes", SCENES_TEMPLATES:$repo .. "/share/scenes", SCENE_HOST:"fakeshell",
     SCENES_LEGACY_SERVICE:"se-e2e-none", SCENES_EDITOR_APP:"0"}
@@ -319,8 +322,8 @@ try
   end
   check(len(estate().model.templates) >= 5, "the gallery lists the shipped templates: " .. json_encode(estate().model.templates))
 
-  -- Recommended set: the five, installed and enabled in gallery order.
-  $recommended = ["panel", "launcher", "calendar", "notes", "quoin-settings"]
+  -- Recommended set, installed and enabled in gallery order.
+  $recommended = ["topbar", "panel", "launcher", "calendar", "notes", "network", "volume", "quoin-settings"]
   $loads_before = len(shell_calls("shell.scene.load"))
   $st = act("editor.recommended", "btn_recommended", nil)
   check($st.last.kind == "recommended", "recommended ran: " .. json_encode($st.last))
@@ -463,6 +466,7 @@ finally
   for each $k in ["scenes", "ced", "apps", "shell", "noded"]
     stop($pids[$k])
   end
+  remove_dir($socket_dir)
   if env("SE_E2E_KEEP", "") == "1" then
     print("kept " .. $tmp)
   else

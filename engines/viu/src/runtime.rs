@@ -262,6 +262,7 @@ struct State {
     autofocus: BTreeMap<Key, PanelAutofocus>,
     keyboard_requested: BTreeSet<Key>,
     keyboard_releases: BTreeSet<Key>,
+    page_keyboard_returns: BTreeSet<Key>,
     closing_notes: BTreeSet<String>,
     notes_reveals: BTreeMap<String, toast::NotesReveal>,
     visible_toast_cards: BTreeSet<String>,
@@ -536,6 +537,7 @@ impl State {
             autofocus: BTreeMap::new(),
             keyboard_requested: BTreeSet::new(),
             keyboard_releases: BTreeSet::new(),
+            page_keyboard_returns: BTreeSet::new(),
             closing_notes: BTreeSet::new(),
             notes_reveals: BTreeMap::new(),
             visible_toast_cards: BTreeSet::new(),
@@ -1049,7 +1051,7 @@ enum Outgoing {
     #[cfg(test)]
     Checkpoint(tokio::sync::oneshot::Sender<()>),
     Fire(String, String, Value),
-    SceneInput(String, String, Value, &'static str),
+    SceneInput(String, String, Value, &'static str, Option<PressedEdge>),
     Register(String, String),
     PanelKeyboard(Key, Option<u64>),
     #[cfg(test)]
@@ -1058,15 +1060,33 @@ enum Outgoing {
     Frame(String, u32),
 }
 
+/// Output and edge of a scene input, and the serial of the press behind it.
+type PressedEdge = (String, String, Option<u32>);
+
 // Classify at the event's egui pass, before the Bus task drains the channel.
-fn scene_input(ctx: &egui::Context, to: &str, command: &str, body: Value) -> Outgoing {
+fn scene_input(
+    ctx: &egui::Context,
+    to: &str,
+    command: &str,
+    body: Value,
+    panel: Option<(&str, &str)>,
+) -> Outgoing {
     let input =
         if toolkit::drive::input_request(ctx).is_some() || toolkit::layer::other_seat_input(ctx) {
             "bus"
         } else {
             "physical"
         };
-    Outgoing::SceneInput(to.into(), command.into(), body, input)
+    Outgoing::SceneInput(
+        to.into(),
+        command.into(),
+        body,
+        input,
+        panel.map(|(output, edge)| {
+            let serial = toolkit::layer::press_serial(ctx);
+            (output.into(), edge.into(), serial)
+        }),
+    )
 }
 
 #[test]
@@ -1077,8 +1097,9 @@ fn scene_input_follows_the_pass_that_clicked_the_button() {
     for frame in 0..12 {
         ctx.run_ui(egui::RawInput::default(), |ui| {
             if ui.button("Choose").clicked() {
-                let event = scene_input(ui.ctx(), "scene", "choose", json!({}));
-                assert!(matches!(event, Outgoing::SceneInput(_, _, _, "bus")));
+                let event =
+                    scene_input(ui.ctx(), "scene", "choose", json!({}), Some(("out", "top")));
+                assert!(matches!(event, Outgoing::SceneInput(_, _, _, "bus", _)));
                 clicked = true;
             }
         })
@@ -1090,8 +1111,11 @@ fn scene_input_follows_the_pass_that_clicked_the_button() {
         }
     }
     assert!(clicked);
-    let event = scene_input(&ctx, "scene", "choose", json!({}));
-    assert!(matches!(event, Outgoing::SceneInput(_, _, _, "physical")));
+    let event = scene_input(&ctx, "scene", "choose", json!({}), Some(("out", "top")));
+    assert!(matches!(
+        event,
+        Outgoing::SceneInput(_, _, _, "physical", _)
+    ));
 }
 
 /// Each surface projects a little local state into the authored content
@@ -1622,7 +1646,9 @@ impl LayerProgram for Program {
                 acquire = Some(request.ticket);
             }
         }
-        if state.keyboard_releases.remove(&key) {
+        let return_page_keyboard =
+            state.page_keyboard_returns.remove(&key) && toolkit::layer::has_human_keyboard(ctx);
+        if state.keyboard_releases.remove(&key) || return_page_keyboard {
             let _ = self.send.send(Outgoing::PanelKeyboard(key.clone(), None));
         }
         if let Some(ticket) = acquire {
@@ -1814,7 +1840,13 @@ impl LayerProgram for Program {
                     .autofocus_events
                     .note(ui.ctx(), to, &body, Some(&key));
                 stamp_output(&mut body, &self.state.lock().unwrap(), &output);
-                let _ = self.send.send(scene_input(ui.ctx(), to, command, body));
+                let _ = self.send.send(scene_input(
+                    ui.ctx(),
+                    to,
+                    command,
+                    body,
+                    Some((&output, &self.edge)),
+                ));
             }
             if matches!(message, SceneMessage::EscapeEdge) {
                 let close = self
@@ -1903,6 +1935,7 @@ impl LayerProgram for Program {
         state.autofocus.remove(&key);
         state.keyboard_requested.remove(&key);
         state.keyboard_releases.remove(&key);
+        state.page_keyboard_returns.remove(&key);
         state.layouts.visibility(&key, None);
         state.clear_panel_tip(output, &self.edge);
         if self.edge == "right" {
@@ -2188,7 +2221,9 @@ async fn report(
     mode: &str,
     seat: &str,
 ) -> bool {
-    let args = json!({"seat":seat,"output":output,"edge":edge,"surface":format!("viu-panel-{edge}"),"mode":mode,"generation":client.connection_generation()});
+    let mut args = panel_identity(output, edge, client.connection_generation());
+    args["seat"] = json!(seat);
+    args["mode"] = json!(mode);
     #[cfg(feature = "test-support")]
     if let Some(root) = std::env::var_os(paths::env::test::TEST_RECORD_FIXTURE) {
         use std::io::Write;
@@ -2209,6 +2244,161 @@ async fn report(
         Ok(Ok(_))
     )
 }
+
+fn panel_identity(output: &str, edge: &str, generation: u64) -> Value {
+    json!({"output":output,"edge":edge,"surface":format!("viu-panel-{edge}"),"generation":generation})
+}
+
+const LAUNCH_EVENT_AGE: Duration = Duration::from_secs(3);
+
+#[derive(Default)]
+struct LaunchEvents(BTreeMap<String, (Instant, PressedEdge)>);
+
+fn launch_refused(error: &str, hint: &str) -> (u8, Value) {
+    (10, json!({"error_code":error,"hint":hint}))
+}
+
+impl LaunchEvents {
+    fn note(&mut self, citizen: &str, input: &str, panel: Option<PressedEdge>, now: Instant) {
+        if let Some(panel) = panel.filter(|_| input == "physical") {
+            self.0
+                .retain(|_, (at, _)| now.duration_since(*at) <= LAUNCH_EVENT_AGE);
+            self.0.insert(citizen.into(), (now, panel));
+        } else {
+            self.0.remove(citizen);
+        }
+    }
+
+    fn take(
+        &mut self,
+        command: &bus::IncomingCommand,
+        args: &Value,
+        now: Instant,
+    ) -> Result<Value, (u8, Value)> {
+        if command.header("broker_origin") != Some("local") {
+            return Err(launch_refused(
+                "FORBIDDEN",
+                "Ask from the local scene behaviour.",
+            ));
+        }
+        if !args.as_object().is_some_and(|object| object.is_empty()) {
+            return Err(launch_refused(
+                "ARGUMENT",
+                "Send an empty object. The host supplies the panel identity.",
+            ));
+        }
+        let (_, (output, edge, serial)) = self
+            .0
+            .remove(&command.from)
+            .filter(|(at, _)| now.duration_since(*at) <= LAUNCH_EVENT_AGE)
+            .ok_or_else(|| {
+                launch_refused(
+                    "NO_LAUNCH_EVENT",
+                    "Ask once within three seconds of a physical edge event for this scene.",
+                )
+            })?;
+        let mut request = panel_identity(&output, &edge, command.generation);
+        if let Some(serial) = serial {
+            request["release_serial"] = json!(serial);
+        }
+        Ok(request)
+    }
+}
+
+#[test]
+fn launch_token_requires_an_unused_local_physical_edge_event_for_the_citizen() {
+    let mut events = LaunchEvents::default();
+    let now = Instant::now();
+    let mut request = bus::IncomingCommand {
+        generation: 7,
+        from: "scene-topbar".into(),
+        command: "shell.launch.token".into(),
+        id: Some("launch".into()),
+        args: json!({}),
+        body: "{}".into(),
+        headers: BTreeMap::from([("broker_origin".into(), "local".into())]),
+    };
+    let panel = || Some(("DP-1".into(), "top".into(), Some(5)));
+    assert!(events.take(&request, &request.args, now).is_err());
+    events.note("scene-topbar", "physical", panel(), now);
+    request.from = "scene-launcher".into();
+    assert!(events.take(&request, &request.args, now).is_err());
+    request.from = "scene-topbar".into();
+    request
+        .headers
+        .insert("broker_origin".into(), "mesh".into());
+    assert!(events.take(&request, &request.args, now).is_err());
+    request
+        .headers
+        .insert("broker_origin".into(), "local".into());
+    assert!(events.take(&request, &json!({"edge":"left"}), now).is_err());
+    assert_eq!(
+        events
+            .take(&request, &request.args, now + LAUNCH_EVENT_AGE)
+            .unwrap(),
+        json!({"output":"DP-1","edge":"top","surface":"viu-panel-top","generation":7,"release_serial":5})
+    );
+    assert!(
+        events
+            .take(&request, &request.args, now + LAUNCH_EVENT_AGE)
+            .is_err()
+    );
+
+    events.note("scene-topbar", "physical", panel(), now);
+    assert!(
+        events
+            .take(
+                &request,
+                &request.args,
+                now + LAUNCH_EVENT_AGE + Duration::from_nanos(1)
+            )
+            .is_err()
+    );
+    events.note("scene-topbar", "physical", panel(), now);
+    events.note("scene-topbar", "bus", panel(), now);
+    assert!(events.take(&request, &request.args, now).is_err());
+    events.note("scene-topbar", "physical", panel(), now);
+    events.note("scene-topbar", "physical", None, now); // Toast and other non-edge surfaces.
+    assert!(events.take(&request, &request.args, now).is_err());
+}
+
+async fn request_launch_token(
+    client: &bus::SupervisedClient,
+    comp: &str,
+    identity: Value,
+) -> (u8, Value) {
+    match tokio::time::timeout(
+        Duration::from_secs(1),
+        client.call_with_headers_raw(
+            comp,
+            "comp.launch.token",
+            &BTreeMap::new(),
+            &identity.to_string(),
+        ),
+    )
+    .await
+    {
+        Ok(Ok((rc, body, _))) => (
+            rc,
+            serde_json::from_str(&body).unwrap_or_else(|_| json!({"message":body})),
+        ),
+        _ => launch_refused(
+            "COMPOSITOR_UNAVAILABLE",
+            "Launch without a token while the compositor is unavailable.",
+        ),
+    }
+}
+
+fn page_open(state: &Shared, identity: &Value) -> bool {
+    let name = |field: &str| identity[field].as_str().unwrap_or_default().to_owned();
+    state
+        .lock()
+        .unwrap()
+        .holds
+        .get(&(name("output"), name("edge")))
+        .is_some_and(|hold| hold.page.is_some())
+}
+
 // Keep this projection aligned with decor::appearance::{build, theme_of} and
 // theme::Overlay::from_appearance: authored framing/source, resolved context,
 // legacy font overlay and text scale. Snapshot fences are not look inputs.
@@ -2791,6 +2981,7 @@ async fn worker_connected(
     // for the sync above it and is not dropped as an old one. Nothing behind
     // it is taken in the meantime.
     let mut early: Option<bus::IncomingCommand> = None;
+    let mut launch_events = LaunchEvents::default();
     loop {
         panel_publish
             .attempt(&state, &service, |notice| {
@@ -2824,6 +3015,7 @@ async fn worker_connected(
                 generation = Some(live);
                 work = consumer.connected(live);
                 reported.clear();
+                launch_events.0.clear();
                 comp_dirty = true;
                 comp_retry = None;
                 comp_delay = Duration::from_secs(1);
@@ -3089,10 +3281,17 @@ async fn worker_connected(
                             }
                         });
                     }
-                    Outgoing::Fire(to,command,body)=>{let _=client.send(&to,&command,body).await;}
-                    Outgoing::SceneInput(to,command,body,input)=>{
+                    Outgoing::Fire(to,command,body)=>{
+                        // Scene-menu choices go directly to the citizen through this path.
+                        launch_events.0.remove(&to);
+                        let _=client.send(&to,&command,body).await;
+                    }
+                    Outgoing::SceneInput(to,command,body,input,panel)=>{
                         let headers = BTreeMap::from([("viu_input".into(), input.into())]);
-                        let _ = client.send_with_headers(&to, &command, &headers, &body.to_string()).await;
+                        launch_events.note(&to,input,panel,Instant::now());
+                        if client.send_with_headers(&to, &command, &headers, &body.to_string()).await.is_err() {
+                            launch_events.0.remove(&to);
+                        }
                     }
                     Outgoing::Register(output,edge)=>{state.lock().unwrap().panel(&output,&edge);reported.remove(&(output,edge));}
                     Outgoing::PanelKeyboard(key,ticket)=>{ let _ = keyboard_send.send((key,ticket)); }
@@ -3178,6 +3377,38 @@ async fn worker_connected(
                     continue;
                 }
                 let args=serde_json::from_str::<Value>(&command.body).unwrap_or_else(|_|command.args.clone());
+                if SceneCommand::parse(&service, &command.command) == Some(SceneCommand::LaunchToken) {
+                    if command.id.is_some() {
+                        let identity = if generation == Some(command.generation) {
+                            launch_events.take(&command, &args, Instant::now())
+                        } else {
+                            Err(launch_refused("STALE_CONNECTION", "Ask from the current Bus connection."))
+                        };
+                        let client = client.clone();
+                        let (comp, state) = (comp.clone(), state.clone());
+                        tokio::spawn(async move {
+                            let (rc, body) = match identity {
+                                Ok(mut request) => {
+                                    // The click gave the edge the keyboard. An open page gives it
+                                    // back when it closes; a bar never closes, and the launch
+                                    // would wait behind it.
+                                    if page_open(&state, &request)
+                                        && let Some(request) = request.as_object_mut()
+                                    {
+                                        request.remove("release_serial");
+                                    }
+                                    request_launch_token(&client, &comp, request).await
+                                }
+                                Err(refusal) => refusal,
+                            };
+                            if rc != 0 {
+                                tracing::debug!(from = %command.from, %body, "no launch token");
+                            }
+                            let _ = client.respond_parts(command.generation, &command.from, &command.command, command.id.as_deref(), rc, &body.to_string()).await;
+                        });
+                    }
+                    continue;
+                }
                 if SceneCommand::parse(&service, &command.command) == Some(SceneCommand::Layout)
                     && command.header("broker_origin") != Some("mesh")
                 {
@@ -3193,11 +3424,14 @@ async fn worker_connected(
                 }
                 let previous_seq = state.lock().unwrap().mode_seq;
                 let (mut rc,mut body)=if SceneCommand::parse(&service, &command.command) == Some(SceneCommand::WindowMenu)
-                    && command.header("broker_origin") != Some("mesh") {
-                    match window_menu::drive(&state,&comp,&args) {
+                    && command.header("broker_origin") == Some("local") {
+                    match window_menu::drive(&state,&comp,&args,&format!("local:{}",command.from)) {
                         Ok((body, action)) => {
                             match action {
                                 Some(Outgoing::Fire(to,command,args)) => {
+                                    // A driven pick is not a person's click on the edge.
+                                    launch_events.0.remove(&to);
+                                    state.lock().unwrap().autofocus_events.0.remove(&to);
                                     let _=client.send(&to,&command,args).await;
                                     (0,body)
                                 }
@@ -3617,6 +3851,11 @@ fn dispatch_inner(
                     return (10, json!({"error_code":"BAD_ARGUMENT"}));
                 }
                 let page = page.and_then(Value::as_str);
+                if page.is_some() {
+                    shared
+                        .page_keyboard_returns
+                        .retain(|(target_output, _)| target_output != &output);
+                }
                 let new_page = !shared
                     .holds
                     .get(&key)
@@ -3688,6 +3927,20 @@ fn dispatch_inner(
                 shared.autofocus.remove(&key);
                 let hold = shared.holds.remove(&key);
                 if let Some(page) = hold.and_then(|hold| hold.page) {
+                    // Only the scene loader's own close may move the keyboard.
+                    if command.from == mode::loader_service()
+                        && command.header("broker_origin") == Some("local")
+                        && args["successor"] != true
+                        && !shared.holds.iter().any(|((target_output, _), hold)| {
+                            target_output == &output && hold.page.is_some()
+                        })
+                    {
+                        shared.page_keyboard_returns.extend([
+                            key,
+                            (output.clone(), "top".into()),
+                            (output.clone(), "bottom".into()),
+                        ]);
+                    }
                     let now = shared.started.elapsed();
                     // A popup only borrows visibility. Dismiss the panel live,
                     // even under the pointer. Keep docks and pinned bars.
@@ -3935,6 +4188,7 @@ fn dispatch_inner(
                 "Query the local shell service for layout after the scene is visible.",
             );
         }
+        SceneCommand::LaunchToken => unreachable!("launch token handled by the Bus worker"),
         SceneCommand::ToastShow | SceneCommand::ToastHide => {
             let name = args["scene"].as_str().unwrap_or_default();
             let visible = kind == SceneCommand::ToastShow;
@@ -4509,6 +4763,292 @@ mod idle_tests {
         server.abort();
         caller_forward.abort();
         caller.close().await;
+    }
+
+    /// One launch from the top edge. Returns the request to the compositor.
+    async fn launch_from_top(page: Option<&str>, refused: bool) -> Value {
+        let broker = test_broker::Broker::start();
+        let _settings = idle_bus::Service::start(&broker, "settingsd").await;
+        let comp = idle_bus::Service::start(&broker, "comp").await;
+        comp.responses
+            .lock()
+            .unwrap()
+            .insert("comp.launch.token".into(), json!({"token":"fixture"}));
+        if refused {
+            comp.fail_commands
+                .lock()
+                .unwrap()
+                .insert("comp.launch.token".into(), 1);
+        }
+        let state = Arc::new(Mutex::new(State::new()));
+        state
+            .lock()
+            .unwrap()
+            .input("example", "top", PanelInput::SetMode(PanelMode::Docked));
+        let (scene, mut events, scene_forward) = idle_bus::native(&broker, "scene-topbar").await;
+        let (client, mut incoming, forward) = idle_bus::native(&broker, "shell").await;
+        // This Bus has no loader, so the registry would end the hold: open the
+        // page after the first reading, and leave the notices out.
+        let (pass, filtered) = tokio::sync::mpsc::unbounded_channel();
+        let filter = tokio::spawn(async move {
+            while let Some(event) = incoming.recv().await {
+                if event.topic() != Some("noded.props.changed") && pass.send(event).is_err() {
+                    break;
+                }
+            }
+        });
+        let (send, recv) = tokio::sync::mpsc::unbounded_channel();
+        let task = tokio::spawn(worker_connected(
+            client,
+            "shell".into(),
+            "comp".into(),
+            state.clone(),
+            recv,
+            filtered,
+        ));
+        comp.wait("comp.panel.mode", 1).await;
+        if let Some(page) = page {
+            state.lock().unwrap().holds.insert(
+                ("example".into(), "top".into()),
+                PanelHold {
+                    owner: "scenes".into(),
+                    page: Some(page.into()),
+                    anchor: None,
+                    opened_at: 1,
+                },
+            );
+        }
+        send.send(Outgoing::SceneInput(
+            "scene-topbar".into(),
+            "settings".into(),
+            json!({}),
+            "physical",
+            Some(("example".into(), "top".into(), Some(5))),
+        ))
+        .unwrap();
+        while idle_bus::ready("the click", events.recv())
+            .await
+            .unwrap()
+            .command
+            != "settings"
+        {}
+        let (rc, body, _) = idle_bus::ready(
+            "launch token",
+            scene.call_with_headers_raw("shell", "shell.launch.token", &BTreeMap::new(), "{}"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(rc, if refused { 10 } else { 0 }, "{body}");
+        assert_eq!(body.contains("fixture"), !refused, "{body}");
+        assert_eq!(comp.count("comp.launch.token"), 1);
+        let request = comp.bodies.lock().unwrap()["comp.launch.token"].clone();
+        task.abort();
+        filter.abort();
+        forward.abort();
+        scene_forward.abort();
+        serde_json::from_str(&request).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_launch_from_a_bar_gives_the_keyboard_back() {
+        let mut wanted = panel_identity("example", "top", 1);
+        // An open page keeps the keyboard until it closes.
+        assert_eq!(launch_from_top(Some("calendar"), false).await, wanted);
+        wanted["release_serial"] = json!(5);
+        assert_eq!(launch_from_top(None, false).await, wanted);
+        assert_eq!(launch_from_top(None, true).await, wanted);
+    }
+
+    fn page_hold(state: &mut State, args: Value) {
+        page_hold_from(state, mode::loader_service(), args);
+    }
+
+    fn page_hold_from(state: &mut State, from: String, args: Value) {
+        let command = bus::IncomingCommand {
+            generation: 0,
+            from,
+            command: "shell.panel.hold".into(),
+            id: None,
+            args: json!({}),
+            body: "{}".into(),
+            headers: BTreeMap::from([("broker_origin".into(), "local".into())]),
+        };
+        let mut body = json!({"output":"o_example","edge":"right","owner":command.from});
+        body.as_object_mut()
+            .unwrap()
+            .extend(args.as_object().unwrap().clone());
+        let (rc, reply) = dispatch_inner(state, "shell", &command, &body);
+        assert_eq!(rc, 0, "{reply}");
+    }
+
+    fn bar_with_calendar() -> (Program, tokio::sync::mpsc::UnboundedReceiver<Outgoing>) {
+        let mut state = State::new();
+        state.outputs = json!({"o_example":{"name":"example","width":1280,"height":864}});
+        for source in [
+            include_str!("../../../share/scenes/topbar/scene.mix"),
+            include_str!("../../../share/scenes/calendar/scene.mix"),
+        ] {
+            state
+                .store
+                .request_mounted(
+                    SceneCommand::Load,
+                    source,
+                    &Value::Null,
+                    Some(&SceneMount {
+                        output: "o_example",
+                        owner: "scenes",
+                        accepted_at: 1,
+                    }),
+                )
+                .unwrap();
+        }
+        page_hold(&mut state, json!({"held":true,"page":"scene-calendar"}));
+        let (send, receive) = tokio::sync::mpsc::unbounded_channel();
+        (
+            Program {
+                edge: "top".into(),
+                state: Arc::new(Mutex::new(state)),
+                send,
+                views: BTreeMap::new(),
+                last: BTreeMap::new(),
+                surface_origins: BTreeMap::new(),
+                cold: false,
+                cold_frame: false,
+            },
+            receive,
+        )
+    }
+
+    fn paint_bar(bar: &mut Program, human: bool, agent: bool) {
+        let ctx = egui::Context::default();
+        bar.setup(&ctx);
+        ctx.run_ui(
+            egui::RawInput {
+                focused: human || agent,
+                ..Default::default()
+            },
+            |_| {},
+        )
+        .drop_without_applying_deltas();
+        toolkit::layer::set_human_keyboard(&ctx, human);
+        bar.presentation(
+            &ctx,
+            &SurfaceInfo {
+                output: Some("example".into()),
+                width: 1280,
+                height: 36,
+                scale: 1.0,
+            },
+        );
+    }
+
+    #[test]
+    fn the_last_page_returns_the_persons_keyboard_from_the_bar_at_paint() {
+        let (mut bar, mut receive) = bar_with_calendar();
+        let top = ("example".into(), "top".into());
+        {
+            let mut state = bar.state.lock().unwrap();
+            page_hold(&mut state, json!({"held":false}));
+            assert_eq!(
+                state.page_keyboard_returns,
+                BTreeSet::from([
+                    top.clone(),
+                    ("example".into(), "bottom".into()),
+                    ("example".into(), "right".into()),
+                ])
+            );
+        }
+        assert!(receive.try_recv().is_err());
+        paint_bar(&mut bar, true, false);
+        assert!(matches!(
+            receive.try_recv().unwrap(),
+            Outgoing::Register(..)
+        ));
+        assert!(matches!(
+            receive.try_recv().unwrap(),
+            Outgoing::PanelKeyboard(key, None) if key == top
+        ));
+        paint_bar(&mut bar, true, false);
+        assert!(receive.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_page_with_a_successor_queues_no_keyboard_return() {
+        let (bar, _) = bar_with_calendar();
+        let mut state = bar.state.lock().unwrap();
+        page_hold(&mut state, json!({"held":false,"successor":true}));
+        assert!(state.page_keyboard_returns.is_empty());
+    }
+
+    #[test]
+    fn a_page_closed_by_another_service_queues_no_keyboard_return() {
+        let mut state = State::new();
+        state.outputs = json!({"o_example":{"name":"example","width":1280,"height":864}});
+        state.holds.insert(
+            ("example".into(), "right".into()),
+            PanelHold {
+                owner: "example".into(),
+                page: Some("scene-calendar".into()),
+                anchor: None,
+                opened_at: 1,
+            },
+        );
+        page_hold_from(&mut state, "example".into(), json!({"held":false}));
+        assert!(state.holds.is_empty());
+        assert!(state.page_keyboard_returns.is_empty());
+    }
+
+    #[test]
+    fn another_page_held_on_the_output_prevents_the_keyboard_return() {
+        let (bar, _) = bar_with_calendar();
+        let mut state = bar.state.lock().unwrap();
+        let other = ("example".into(), "left".into());
+        state.holds.insert(
+            other.clone(),
+            PanelHold {
+                owner: "scenes".into(),
+                page: Some("scene-launcher".into()),
+                anchor: None,
+                opened_at: 2,
+            },
+        );
+        page_hold(&mut state, json!({"held":false}));
+        assert!(state.holds.contains_key(&other));
+        assert!(state.page_keyboard_returns.is_empty());
+    }
+
+    #[test]
+    fn a_bar_with_only_agent_focus_or_no_focus_drops_the_keyboard_return() {
+        for agent in [false, true] {
+            let (mut bar, mut receive) = bar_with_calendar();
+            page_hold(&mut bar.state.lock().unwrap(), json!({"held":false}));
+            paint_bar(&mut bar, false, agent);
+            assert!(matches!(
+                receive.try_recv().unwrap(),
+                Outgoing::Register(..)
+            ));
+            assert!(receive.try_recv().is_err());
+            paint_bar(&mut bar, true, agent);
+            assert!(receive.try_recv().is_err());
+        }
+    }
+
+    #[test]
+    fn a_page_opened_before_paint_cancels_the_keyboard_return() {
+        let (mut bar, mut receive) = bar_with_calendar();
+        {
+            let mut state = bar.state.lock().unwrap();
+            page_hold(&mut state, json!({"held":false}));
+            assert!(!state.page_keyboard_returns.is_empty());
+            page_hold(&mut state, json!({"held":true,"page":"scene-calendar"}));
+            assert!(state.page_keyboard_returns.is_empty());
+        }
+        paint_bar(&mut bar, true, false);
+        assert!(matches!(
+            receive.try_recv().unwrap(),
+            Outgoing::Register(..)
+        ));
+        assert!(receive.try_recv().is_err());
     }
 
     async fn comp_failure_backoff(command: &str) {

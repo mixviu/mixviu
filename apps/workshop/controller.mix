@@ -60,7 +60,7 @@ fn execute($s,$id,$origin)
   if len($matches)==0 then return refused($s,"UNKNOWN_ACTION","Unknown Workshop command") end
   if not $matches[0].enabled then return refused($s,"DISABLED","That command is not available right now") end
   if $id=="file.refresh" then $s=$discovery.begin($s,nil)
-  elif $id=="file.quit" then $s.quitting=true;$s.window_close=not $m.busy($s) and $origin!="bus"
+  elif $id=="file.quit" then $s.quitting=true;$s.window_close=not $m.unfinished($s) and $origin!="bus"
   elif $id=="edit.format" then $o=$text.format_body($s.body);$s.body=$o.body;if not $o.ok then $s.status=$o.status end
   elif $id=="edit.clear" then $s.body=""
   elif $id=="edit.copy" then send "viu-local" "native.copy" body={text:$s.answer}

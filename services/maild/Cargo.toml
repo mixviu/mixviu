@@ -83,6 +83,7 @@ x509-parser.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+maild-auth = { path = "crates/maild-auth", features = ["test-support"] }
 tower = { version = "0.5", features = ["util"] }
 serde_path_to_error = "0.1"
 mailcraft-dav = { git = "https://github.com/UCSLabs/mailcraft", rev = "0760c222e23b53719bd7f42e4425f16519ae74f3" }
