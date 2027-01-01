@@ -439,18 +439,25 @@ pub(crate) fn paint(
                         panel_colour(&scene.panel, role)
                     });
                     let radius = number(&node, "radius").unwrap_or(0.0);
+                    // Hover observers leave the hit to the enclosing action
+                    // or list cell, including inside an instantiated row.
+                    let observes_hover =
+                        node.ports.contains_key("on_hover") || node.ports.contains_key("on_leave");
                     let clickable = node.ports.contains_key("on_click")
-                        || node.ports.contains_key("on_hover")
-                        || node.ports.contains_key("on_leave")
                         || node.ports.contains_key("on_context")
                         || node.ports.contains_key("context_menu")
-                        || item.source != Source::Tree;
+                        || item.source != Source::Tree && !observes_hover;
                     let tip = node
                         .ports
                         .get("tooltip")
                         .or_else(|| node.ports.get("tip"))
                         .and_then(super::tip::Tip::from_port);
-                    let hovered = if clickable || selected || hover != normal || tip.is_some() {
+                    let hovered = if clickable
+                        || observes_hover
+                        || selected
+                        || hover != normal
+                        || tip.is_some()
+                    {
                         let response = if clickable {
                             cell.interact(ui, id, None, viu::list_cells::Cell::sense(&node))
                         } else {
@@ -464,7 +471,8 @@ pub(crate) fn paint(
                         let suppress = ui.ctx().data_mut(|d| {
                             released && d.remove_temp::<bool>(press_key).unwrap_or(false)
                         });
-                        if on_press
+                        if clickable
+                            && on_press
                             && response.hovered()
                             && ui.input(|i| i.pointer.primary_pressed())
                             && let Some(event) =

@@ -599,11 +599,18 @@ fn row_pass_with_overlay(
             } else {
                 let mut emit = Vec::new();
                 scene.show(ui, &mut emit);
-                commands.extend(
-                    emit.iter()
-                        .filter_map(event_of)
-                        .map(|(_, c, body)| (c.to_owned(), body)),
-                );
+                for message in &emit {
+                    if let SceneMessage::Menu(route, _, entries) = message {
+                        // The panel passes this route to the window menu.
+                        let command = entries[0].row().unwrap().id.as_deref().unwrap();
+                        commands.push((
+                            command.to_owned(),
+                            json!({"node":route.node,"item":route.item}),
+                        ));
+                    } else if let Some((_, command, body)) = event_of(message) {
+                        commands.push((command.to_owned(), body));
+                    }
+                }
             }
             overlay(ui.ctx());
         });

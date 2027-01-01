@@ -89,6 +89,8 @@ pub struct SceneView {
     frame_palette: u64,
     context_claimed: bool,
     pending_context: Option<egui::Pos2>,
+    context_press_row: Option<egui::Id>,
+    context_over: bool,
     // Instance keys are unique within a list. The empty scope is the scene.
     reservations: BTreeMap<String, BTreeSet<String>>,
     collect_widget_rects: bool,
@@ -259,6 +261,8 @@ impl SceneView {
             frame_palette: 0,
             context_claimed: false,
             pending_context: None,
+            context_press_row: None,
+            context_over: false,
             reservations: BTreeMap::new(),
             frame: None,
             regions: BTreeMap::new(),
@@ -877,6 +881,10 @@ impl SceneView {
         let mut events = Vec::new();
         self.context_claimed = false;
         self.pending_context = None;
+        self.context_over = false;
+        if ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Secondary)) {
+            self.context_press_row = None;
+        }
         self.regions.clear();
         self.geometry.clear();
         self.widgets.begin_frame();
@@ -1338,6 +1346,7 @@ impl SceneView {
         let row_context = route.filter(|(_, list, _)| text(list, "row") == id);
         // Only ancestors may handle a child's unclaimed secondary click.
         let sibling_context = self.pending_context.take();
+        let sibling_over = std::mem::take(&mut self.context_over);
         // Only a passive row root borrows the list's primary action.
         // Descendants still carry the item when they send their own command.
         let inherited = row_context.filter(|_| !node.ports.contains_key("on_click"));
@@ -2398,8 +2407,12 @@ impl SceneView {
         {
             self.pending_context = hit.interact_pointer_pos();
         }
+        // A label on its own motion layer can contain the pointer while
+        // its enclosing row does not. Keep that hit within this subtree.
+        self.context_over |= response.contains_pointer();
+        // Every template root carries its list item, even when a specialised
+        // layout draws the children without registering a row hit.
         let (owner, source) = if let Some((list_id, list, _)) = row_context
-            && row_hit.is_some()
             && !crate::native_menu::owns_context(node)
         {
             (list_id, list)
@@ -2412,6 +2425,25 @@ impl SceneView {
             let entries = context_entries(source);
             let at = if row_hit.is_some() || self.pending_context.is_some() {
                 self.pending_context.take()
+            } else if let Some(target) = row_target {
+                // Match secondary presses by item without adding a primary
+                // hit above the children. The scope tracks the row's layer.
+                if !self.context_claimed && self.context_over {
+                    ui.input(|i| {
+                        if i.pointer.button_pressed(egui::PointerButton::Secondary) {
+                            self.context_press_row.get_or_insert(target);
+                        }
+                        if i.pointer.secondary_clicked() {
+                            self.context_claimed = true;
+                            if self.context_press_row == Some(target) {
+                                return i.pointer.interact_pos();
+                            }
+                        }
+                        None
+                    })
+                } else {
+                    None
+                }
             } else {
                 ui.input(|i| {
                     i.pointer
@@ -2467,6 +2499,7 @@ impl SceneView {
             }
         }
         self.pending_context = self.pending_context.or(sibling_context);
+        self.context_over |= sibling_over;
         if !matches!(node.family.as_str(), "dock" | "button") {
             paint_outline(ui, node, response.rect);
         }

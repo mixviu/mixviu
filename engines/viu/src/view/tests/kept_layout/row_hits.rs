@@ -14,11 +14,15 @@ fn shared_children_and_children_on_a_label_fail_before_either_host() {
 }
 
 fn secondary_on_more(source: &str, app: bool) -> RowEvents {
+    secondary_at(source, app, None)
+}
+
+fn secondary_at(source: &str, app: bool, point: Option<egui::Pos2>) -> RowEvents {
     let ctx = egui::Context::default();
     let mut frame = row_pass(source, app, &ctx);
     frame(vec![]).0.drop_without_applying_deltas();
     let (out, _) = frame(vec![]);
-    let pos = label_centre(&out, "More");
+    let pos = point.unwrap_or_else(|| label_centre(&out, "More"));
     out.drop_without_applying_deltas();
     let mut result = Vec::new();
     for pressed in [None, Some(true), Some(false)] {
@@ -34,6 +38,19 @@ fn secondary_on_more(source: &str, app: bool) -> RowEvents {
         let (out, events) = frame(vec![event]);
         out.drop_without_applying_deltas();
         result.extend(events);
+    }
+    if app && toolkit::menu::is_open(&ctx) {
+        for key in [egui::Key::ArrowDown, egui::Key::Enter] {
+            let (out, events) = frame(vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            }]);
+            out.drop_without_applying_deltas();
+            result.extend(events);
+        }
     }
     result
 }
@@ -121,13 +138,166 @@ fn shell_button_reaches_outer_item_menu() {
     check_outer_menu(false);
 }
 
-fn hover_child(app: bool) {
+fn menu_scene(template: &str, action: &str) -> String {
+    format!(
+        r#"---
+scene: 1
+name: root-menu
+citizen: test
+---
+```mix
+root: {{widget:list, rows:[{{id:one,name:First}}], row:tile, row_height:96, scroll:false, {action}}}
+tile: {template}
+```
+"#
+    )
+}
+
+#[test]
+fn grid_template_is_refused_before_either_host() {
+    let source = menu_scene(
+        "{widget:grid, columns:1, children:[child]}\nchild: {widget:text, text:More}",
+        "on_context:menu",
+    );
+    let errors = scene::resolve(&scene::parse(&source).unwrap())
+        .err()
+        .unwrap();
+    assert!(
+        errors.iter().any(|e| e.code == "invalid-template"),
+        "{errors:?}"
+    );
+    assert!(viu::view::SceneView::new(&source).is_err());
+}
+
+fn check_template_menus(app: bool, child: &str) {
+    let mut failures = Vec::new();
+    for root in [
+        "{widget:row, packing:toolbar, children:[child]}",
+        "{widget:row, bar:tools, children:[child]}",
+        "{widget:row, bar:options, children:[child]}",
+        "{widget:column, group_title:Group, children:[child]}",
+        "{widget:column, scroll:true, scroll_key:body, children:[child]}",
+        "{widget:list, row:inner, rows:[{id:two}], row_height:48, scroll:false}\ninner: {widget:row, children:[child]}",
+    ] {
+        for (port, command) in [
+            ("on_context:menu", "menu"),
+            ("context_menu:[{id:choose,label:Choose}]", "choose"),
+        ] {
+            let source = menu_scene(&format!("{root}\nchild: {{{child}}}"), port);
+            let events = secondary_on_more(&source, app);
+            if events.len() != 1
+                || events[0].0 != command
+                || events[0].1["node"] != "root"
+                || events[0].1["item"] != json!({"id":"one","name":"First"})
+            {
+                failures.push(format!("{root} {port}: {events:?}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn app_special_roots_keep_item_over_button() {
+    check_template_menus(true, "widget:button, label:More, on_click:more");
+}
+
+#[test]
+fn shell_special_roots_keep_item_over_button() {
+    check_template_menus(false, "widget:button, label:More, on_click:more");
+}
+
+#[test]
+fn app_special_roots_keep_item_over_label() {
+    check_template_menus(true, "widget:text, text:More");
+}
+
+#[test]
+fn shell_special_roots_keep_item_over_label() {
+    check_template_menus(false, "widget:text, text:More");
+}
+
+#[test]
+fn leaf_template_context_keeps_item_in_both_hosts() {
+    for template in [
+        "{widget:text, text:More}",
+        "{widget:image, src:\"icon:palette\", w:32, h:32}",
+        "{widget:spacer, size:32}",
+    ] {
+        let source = menu_scene(template, "on_context:menu");
+        for app in [false, true] {
+            let events = secondary_at(&source, app, Some(egui::pos2(6., 6.)));
+            assert_eq!(events.len(), 1, "{template} app={app}");
+            assert_eq!(events[0].0, "menu");
+            assert_eq!(events[0].1["item"]["id"], "one", "{template} app={app}");
+        }
+    }
+}
+
+#[test]
+fn control_template_context_keeps_item_where_rendered() {
+    let source = menu_scene(
+        "{widget:control, definition:{id:tile, kind:button, label:More, initial:\"\", properties:{text:More}}}",
+        "on_context:menu",
+    );
+    let (scene, _) = settle(&source);
+    assert!(!scene.layout.placed.iter().any(|p| p.cell));
+    let events = secondary_on_more(&source, true);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].0, "menu");
+    assert_eq!(events[0].1["item"]["id"], "one");
+}
+
+#[test]
+fn toolbar_secondary_release_never_targets_a_replacement_in_either_host() {
+    let source = menu_scene(
+        "{widget:row, packing:toolbar, children:[child]}\nchild: {widget:text, text:More}",
+        "on_context:menu",
+    );
+    let next = source.replace("id:one", "id:two");
+    for app in [false, true] {
+        let ctx = egui::Context::default();
+        let mut frame = row_pass(&source, app, &ctx);
+        frame(vec![]).0.drop_without_applying_deltas();
+        let (out, _) = frame(vec![]);
+        let pos = label_centre(&out, "More");
+        out.drop_without_applying_deltas();
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Secondary,
+            modifiers: Default::default(),
+        };
+        frame(vec![egui::Event::PointerMoved(pos), button(true)])
+            .0
+            .drop_without_applying_deltas();
+        drop(frame);
+        let mut replaced = row_pass(&next, app, &ctx);
+        replaced(vec![]).0.drop_without_applying_deltas();
+        let (out, events) = replaced(vec![button(false)]);
+        out.drop_without_applying_deltas();
+        assert!(
+            events.iter().all(|(_, body)| body.get("item").is_none()),
+            "{events:?}"
+        );
+    }
+}
+
+fn hover_child(app: bool, list: bool) {
     let source = CARD
         .replace(
             "on_click:card",
             "on_click:card, on_hover:outer_in, on_leave:outer_out",
         )
         .replace("on_click:close", "on_hover:inner_in, on_leave:inner_out");
+    let source = if list {
+        source.replace(
+            "widget:column, children:[outer]",
+            "widget:list, row:outer, rows:[{id:one}], on_click:pick, scroll:false, row_height:44",
+        )
+    } else {
+        source
+    };
     let ctx = egui::Context::default();
     let mut frame = row_pass(&source, app, &ctx);
     frame(vec![]).0.drop_without_applying_deltas();
@@ -148,22 +318,26 @@ fn hover_child(app: bool) {
         out.drop_without_applying_deltas();
         commands.extend(events.into_iter().map(|(command, _)| command));
     }
-    let mut expected = vec!["outer_in", "inner_in", "inner_out", "outer_out"];
-    if app {
-        // The app gives the parent the click. The shell consumes it on the child.
-        expected.insert(2, "card");
-    }
-    assert_eq!(commands, expected);
+    assert_eq!(
+        commands,
+        ["outer_in", "inner_in", "card", "inner_out", "outer_out"]
+    );
 }
 
 #[test]
 fn app_hover_child_keeps_parent_click() {
-    hover_child(true);
+    hover_child(true, false);
 }
 
 #[test]
-fn shell_hover_child_hears_enter_and_leave() {
-    hover_child(false);
+fn shell_hover_child_keeps_parent_click() {
+    hover_child(false, false);
+}
+
+#[test]
+fn list_hover_child_keeps_parent_click_in_both_hosts() {
+    hover_child(true, true);
+    hover_child(false, true);
 }
 
 #[test]
