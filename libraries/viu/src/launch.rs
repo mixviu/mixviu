@@ -223,7 +223,7 @@ pub struct Options {
     pub args: Vec<String>,
     pub separator: Option<usize>,
 }
-fn service_name(value: &str) -> bool {
+pub(crate) fn service_name(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 64
         && value
@@ -295,9 +295,17 @@ fn is_host_name(service: &str) -> bool {
     service == "viu" || service.starts_with("viu.")
 }
 
+/// What `MIX_VIU_SERVICE` says now: a launch policy or a startup program can
+/// set it.
+pub(crate) fn env_service() -> Option<String> {
+    let env = std::env::var_os("MIX_VIU_SERVICE")?;
+    Some(env.to_string_lossy().into_owned())
+}
+
 /// Refuses an app the service name of the host. `asked` is the name from the
-/// manifest or `--service`, `env` is `MIX_VIU_SERVICE`, which wins over it, and
-/// `free` is a name that `--service` would take.
+/// manifest or `--service`, which the app is told as its own. `env` is
+/// `MIX_VIU_SERVICE`, which wins over it where the endpoint starts, so both
+/// count. `free` is a name that `--service` would take.
 pub(crate) fn check_service(
     asked: &str,
     env: Option<&str>,
@@ -307,14 +315,14 @@ pub(crate) fn check_service(
     if env.is_some_and(|env| !service_name(env)) {
         return Err("MIX_VIU_SERVICE is an invalid service name; change or unset it".into());
     }
-    let service = env.unwrap_or(asked);
-    if !is_host_name(service) {
+    let (service, way) = if let Some(env) = env.filter(|env| is_host_name(env)) {
+        (env, "change or unset MIX_VIU_SERVICE".to_owned())
+    } else if !is_host_name(asked) {
         return Ok(());
-    }
-    let way = match (env, free) {
-        (Some(_), _) => "change or unset MIX_VIU_SERVICE".to_owned(),
-        (None, Some(free)) => format!("choose another, such as --service {free}"),
-        (None, None) => "give the app another `service` in its manifest".to_owned(),
+    } else if let Some(free) = free {
+        (asked, format!("choose another, such as --service {free}"))
+    } else {
+        (asked, "set another `service` in its manifest".to_owned())
     };
     Err(format!(
         "the service name {service} is kept for viu itself; {way}"
@@ -330,16 +338,14 @@ pub(crate) fn load_with_bundle_read(
     args: &[String],
     bundle_read: impl FnOnce(),
 ) -> Result<Bundle, String> {
-    let env = std::env::var_os("MIX_VIU_SERVICE");
-    let env = env.as_deref().map(std::ffi::OsStr::to_string_lossy);
-    load_as(root, args, env.as_deref(), bundle_read)
+    load_as(root, args, env_service, bundle_read)
 }
 
-/// `env` is `MIX_VIU_SERVICE`, as a test gives it.
+/// `env` gives `MIX_VIU_SERVICE`, read after the launch policy has run.
 fn load_as(
     root: &Path,
     args: &[String],
-    env: Option<&str>,
+    env: impl FnOnce() -> Option<String>,
     bundle_read: impl FnOnce(),
 ) -> Result<Bundle, String> {
     let options = parse(args)?;
@@ -409,7 +415,7 @@ fn load_as(
     let may = |free: &str| service_name(free) && !is_host_name(free) && fits(free);
     let free = Some(format!("{}-2", bundle.manifest.app()))
         .filter(|free| bundle.manifest.allow_native_overrides && may(free));
-    check_service(&bundle.manifest.service, env, free.as_deref())?;
+    check_service(&bundle.manifest.service, env().as_deref(), free.as_deref())?;
     bundle.manifest.bus_url = options.url;
     if let Some(title) = options.title {
         bundle.manifest.title = title;
@@ -464,11 +470,15 @@ mod tests {
         assert_eq!(bundle.manifest.service, "term");
         for name in ["viu", "viu.second"] {
             let args = ["--service", name].map(String::from);
-            let refused = super::load_as(&root, &args, None, || {});
+            let refused = super::load_as(&root, &args, || None, || {});
+            let refused = refused.err().expect("a name of the host");
+            assert!(refused.contains("--service term-2"), "{refused}");
+            // The app itself is still told the name that was asked for.
+            let refused = super::load_as(&root, &args, || Some("term-2".into()), || {});
             let refused = refused.err().expect("a name of the host");
             assert!(refused.contains("--service term-2"), "{refused}");
             let args = ["--service", "term-2"].map(String::from);
-            let refused = super::load_as(&root, &args, Some(name), || {});
+            let refused = super::load_as(&root, &args, || Some(name.into()), || {});
             let refused = refused.err().expect("a name of the host");
             assert!(refused.contains("unset MIX_VIU_SERVICE"), "{refused}");
         }
@@ -490,7 +500,7 @@ mod tests {
             let refused = check_service("files", Some(name), Some("files-2")).unwrap_err();
             assert!(refused.contains(name), "{refused}");
             assert!(refused.ends_with("unset MIX_VIU_SERVICE"), "{refused}");
-            assert!(check_service(name, Some("files"), None).is_ok());
+            assert!(check_service(name, Some("files"), None).is_err());
         }
         for name in [" viu", "viu ", "viu\n", ""] {
             let refused = check_service("files", Some(name), None).unwrap_err();

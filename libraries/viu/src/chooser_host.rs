@@ -1238,7 +1238,12 @@ pub fn run(
     bus_url: String,
 ) -> eframe::Result {
     // The chooser starts its endpoint itself, without `launch::load`.
-    crate::launch::check_service(&service_name, None, Some("files-2"))
+    let checked = if crate::launch::service_name(&service_name) {
+        crate::launch::check_service(&service_name, None, Some("files-2"))
+    } else {
+        Err("invalid service name".into())
+    };
+    checked
         .map_err(|error| eframe::Error::AppCreation(Box::new(std::io::Error::other(error))))?;
     let topic = format!("{service_name}.chosen");
     eframe::run_native(
