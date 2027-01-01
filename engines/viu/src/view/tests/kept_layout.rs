@@ -558,36 +558,112 @@ label: {widget:text, text:Pick}
     }
 }
 
+type RowEvents = Vec<(String, serde_json::Value)>;
+
+fn row_pass(
+    source: &str,
+    app: bool,
+    ctx: &egui::Context,
+) -> impl FnMut(Vec<egui::Event>) -> (egui::FullOutput, RowEvents) {
+    let mut scene = SceneUi::new(content(source, None, false));
+    scene.setup(ctx);
+    let mut view = viu::view::SceneView::new(source).unwrap();
+    move |events| {
+        let mut commands = Vec::new();
+        let raw = egui::RawInput {
+            events,
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400., 240.))),
+            ..Default::default()
+        };
+        let out = ctx.run_ui(raw, |ui| {
+            if app {
+                commands.extend(view.show(ui).into_iter().map(|event| (event.command, event.body)));
+            } else {
+                let mut emit = Vec::new();
+                scene.show(ui, &mut emit);
+                commands.extend(emit.iter().filter_map(event_of).map(|(_, c, body)| (c.to_owned(), body)));
+            }
+        });
+        (out, commands)
+    }
+}
+
+#[test]
+fn inner_row_click_and_space_agree_in_both_hosts() {
+    let source = r#"---
+scene: 1
+name: row-actions
+citizen: test
+---
+```mix
+root: {widget:list, row:tile, rows:[{id:one}], scroll:false, row_height:48, on_click:pick, on_context:menu}
+tile: {widget:row, children:[label,inner], height:48, gap:20, motion:false}
+label: {widget:text, text:Item}
+inner: {widget:row, children:[caption], on_click:details, motion:false EXTRA}
+caption: {widget:text, text:Details}
+```
+"#;
+    for app in [false, true] {
+        for (extra, menu, owner) in [("", "menu", "root"), (", on_context:options", "options", "inner")] {
+            let source = source.replace(" EXTRA", extra);
+            let ctx = egui::Context::default();
+            let mut frame = row_pass(&source, app, &ctx);
+            frame(vec![]).0.drop_without_applying_deltas();
+            let (out, _) = frame(vec![]);
+            let centre = |label| {
+                let (pos, text) = painted(&out, label);
+                pos + text.size() / 2.
+            };
+            let outer = centre("Item");
+            let inner = centre("Details");
+            out.drop_without_applying_deltas();
+            let mut pass = |event| {
+                let (out, events) = frame(event);
+                out.drop_without_applying_deltas();
+                events
+            };
+            let check = |events: RowEvents, command: &str, node: &str| {
+                assert_eq!(events.len(), 1, "app={app} expected={command} got={events:?}");
+                assert_eq!(events[0].0, command, "app={app}");
+                assert_eq!(events[0].1["node"], node);
+                assert_eq!(events[0].1["item"]["id"], "one");
+            };
+            let key = |key| egui::Event::Key {
+                key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default()
+            };
+            // Locate the inner stop by its bounds, independent of Tab order.
+            for _ in 0..2 {
+                pass(vec![key(egui::Key::Tab)]);
+                pass(vec![]);
+                let hit = ctx.read_response(ctx.memory(|m| m.focused()).unwrap()).unwrap();
+                if hit.rect.contains(inner) && !hit.rect.contains(outer) {
+                    break;
+                }
+            }
+            check(pass(vec![key(egui::Key::Space)]), "details", "inner");
+            let mut click = |pos, button| {
+                let press = |pressed| egui::Event::PointerButton {
+                    pos, button, pressed, modifiers: Default::default()
+                };
+                pass(vec![egui::Event::PointerMoved(pos)]);
+                let mut events = pass(vec![press(true)]);
+                events.extend(pass(vec![press(false)]));
+                events
+            };
+            check(click(outer, egui::PointerButton::Primary), "pick", "root");
+            check(click(inner, egui::PointerButton::Primary), "details", "inner");
+            check(click(inner, egui::PointerButton::Secondary), menu, owner);
+        }
+    }
+}
+
 fn check_row_keys(source: &str, command: &str, owner: &str, menu: bool) {
     for app in [false, true] {
-        let (mut scene, ctx) = settle(source);
-        let mut view = viu::view::SceneView::new(source).unwrap();
+        let ctx = egui::Context::default();
+        let mut frame = row_pass(source, app, &ctx);
         let mut pass = |events| {
-            let mut commands = Vec::new();
-            ctx.run_ui(
-                egui::RawInput {
-                    events,
-                    ..Default::default()
-                },
-                |ui| {
-                    if app {
-                        commands.extend(
-                            view.show(ui)
-                                .into_iter()
-                                .map(|event| (event.command, event.body)),
-                        );
-                    } else {
-                        let mut emit = Vec::new();
-                        scene.show(ui, &mut emit);
-                        commands.extend(
-                            emit.iter()
-                                .filter_map(event_of)
-                                .map(|(_, c, body)| (c.to_owned(), body)),
-                        );
-                    }
-                },
-            )
-            .drop_without_applying_deltas();
+            let (out, commands) = frame(events);
+            out.drop_without_applying_deltas();
             commands
         };
         let key = |key, shift| egui::Event::Key {
