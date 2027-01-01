@@ -514,12 +514,22 @@ mod provider_video {
     }
 
     fn draw_provider(ctx: &egui::Context, id: egui::ViewportId, win: &mut ProviderWindow) {
+        draw_with(ctx, id, win, Vec::new());
+    }
+
+    fn draw_with(
+        ctx: &egui::Context,
+        id: egui::ViewportId,
+        win: &mut ProviderWindow,
+        events: Vec<egui::Event>,
+    ) {
         let mut raw = egui::RawInput {
             viewport_id: id,
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
                 egui::vec2(1040.0, 720.0),
             )),
+            events,
             ..Default::default()
         };
         raw.viewports.insert(id, Default::default());
@@ -924,6 +934,64 @@ mod provider_video {
         assert_ne!(rc, 0, "{body}");
         assert!(body.to_string().contains("a seek is under way"), "{body}");
         assert_eq!(win.state()["media"]["phase"], "seeking");
+    }
+
+    #[test]
+    fn a_held_step_key_runs_slowly_through_the_film() {
+        let _guard = lock();
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("commands");
+        let clip = write_stub_clip(
+            dir.path(),
+            "1.webm",
+            json!({"mode": "normal", "width": 64, "height": 48, "duration_ms": 60000,
+                   "frames": [{"pts_ns": 0, "y": 100, "u": 128, "v": 128}],
+                   "command_log": log.to_str().unwrap()}),
+        );
+        let (ctx, id, mut win) =
+            open_real_viewer(json!({"path": clip, "autoplay": false}), None, None);
+        wait_until(
+            &ctx,
+            id,
+            &mut win,
+            Duration::from_secs(4),
+            "the film stands",
+            |win| {
+                matches!(
+                    win.state()["media"]["phase"].as_str(),
+                    Some("ready" | "paused")
+                )
+            },
+        );
+        // A keyboard repeats about every 30 ms; egui marks the later presses.
+        let key = |pressed| egui::Event::Key {
+            key: egui::Key::Period,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_millis(1_200) {
+            draw_with(&ctx, id, &mut win, vec![key(true)]);
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        draw_with(&ctx, id, &mut win, vec![key(false)]);
+        let steps = || {
+            std::fs::read_to_string(&log)
+                .unwrap_or_default()
+                .matches("\"frames\":1")
+                .count()
+        };
+        wait_until(
+            &ctx,
+            id,
+            &mut win,
+            Duration::from_secs(3),
+            "more than one step",
+            |_| steps() >= 4,
+        );
+        assert!(steps() <= 13, "{} steps in 1.2 s", steps());
     }
 
     #[test]

@@ -250,6 +250,7 @@ fn steps_during_a_seek_or_while_playing_are_dropped_without_an_error() {
     tick(&mut player, 0);
     assert_eq!(seeked_events(&player), [(1, 500, true)]);
     let landed = player.held.as_ref().unwrap().pts;
+    player.kept.clear();
 
     // A held key: the first step back is a seek, the others arrive during it.
     for _ in 0..4 {
@@ -342,12 +343,110 @@ fn play_pressed_while_several_steps_back_are_under_way_is_kept() {
     let mut player = player(clip(false), false);
     player.seek(0, 500 * MS, SeekMode::Exact, 1).unwrap();
     tick(&mut player, 0);
+    player.kept.clear();
     player.step(0, -2).unwrap();
     player.tick(0).unwrap();
     assert_eq!(player.phase, Phase::Seeking);
     player.play(0).unwrap();
     tick(&mut player, 0);
     assert_eq!(player.phase, Phase::Playing);
+}
+
+#[test]
+fn steps_back_come_from_the_pictures_of_the_last_pass() {
+    let mut player = player(sequenced_clip(&[0, 400], 10, true), true);
+    player.seek(0, 720 * MS, SeekMode::Exact, 1).unwrap();
+    tick(&mut player, 0);
+    let held = |player: &TestPlayer| player.held.as_ref().unwrap().pts / MS;
+    assert_eq!(held(&player), 720);
+    // Back to the key picture without another seek, one picture at a time.
+    for index in 1..=8 {
+        let want = 720 - index * 40;
+        player.step(0, -1).unwrap();
+        assert_eq!(player.phase, Phase::Paused);
+        assert_eq!(held(&player), want);
+        assert_eq!(player.pictures.position.position_ns, want * MS);
+    }
+    assert_eq!(seeked_events(&player).len(), 1);
+    // Before the key picture it takes a pass, which leaves more to step on.
+    player.step(0, -1).unwrap();
+    assert_eq!(player.phase, Phase::Seeking);
+    tick(&mut player, 0);
+    assert_eq!(held(&player), 360);
+    player.step(0, -3).unwrap();
+    assert_eq!(held(&player), 240);
+    // The way on gives the same pictures, none left out and none twice.
+    for want in (280..=760).step_by(40) {
+        player.step(0, 1).unwrap();
+        tick(&mut player, 0);
+        assert_eq!(held(&player), want);
+    }
+    assert_eq!(seeked_events(&player).len(), 2);
+}
+
+#[test]
+fn the_kept_pictures_stay_within_their_limits() {
+    use video::{KEPT_BYTES, KEPT_PICTURES};
+    let picture = |pts, bytes| Picture {
+        pts,
+        pixels: Arc::new(DecodedFrame {
+            width: 1,
+            height: 1,
+            timestamp_ns: 0,
+            planes: [vec![0; bytes], Vec::new(), Vec::new()],
+            primaries: 1,
+            transfer: 1,
+            matrix: 1,
+            full_range: false,
+        }),
+    };
+    // Different pictures: the oldest go once the bytes are used up.
+    let mut kept = Kept::default();
+    for pts in 0..6 {
+        kept.push(picture(pts, KEPT_BYTES / 4));
+    }
+    assert_eq!(kept.len(), 4);
+    let left: Vec<_> = std::iter::from_fn(|| kept.pop()).map(|p| p.pts).collect();
+    assert_eq!(left, [5, 4, 3, 2]);
+
+    // Two of one time are one step.
+    for (pts, want) in [(7, 1), (8, 2), (8, 2)] {
+        kept.push(picture(pts, 1));
+        assert_eq!(kept.len(), want);
+    }
+    kept.keep_before(8);
+    assert_eq!(kept.pop().unwrap().pts, 7);
+    assert_eq!(kept.len(), 0);
+
+    // A still shares its pixels and counts once, up to the count of pictures.
+    let still = picture(0, KEPT_BYTES / 2);
+    for pts in 0..KEPT_PICTURES as u64 + 5 {
+        kept.push(Picture {
+            pts,
+            ..still.clone()
+        });
+    }
+    assert_eq!(kept.len(), KEPT_PICTURES);
+    assert_eq!(kept.pop().unwrap().pts, KEPT_PICTURES as u64 + 4);
+}
+
+#[test]
+fn a_film_plays_on_from_a_step_back() {
+    let mut player = player(sequenced_clip(&[0], 10, false), false);
+    player.seek(0, 360 * MS, SeekMode::Exact, 1).unwrap();
+    tick(&mut player, 0);
+    player.step(0, -5).unwrap();
+    assert_eq!(player.held.as_ref().unwrap().pts, 160 * MS);
+    player.play(0).unwrap();
+    let mut seen = Vec::new();
+    for ms in (0..400).step_by(40) {
+        tick(&mut player, ms);
+        seen.push(player.held.as_ref().unwrap().pts / MS);
+    }
+    seen.dedup();
+    assert_eq!(seen, [160, 200, 240, 280, 320, 360]);
+    assert_eq!(player.phase, Phase::Ended);
+    assert_eq!(player.kept.len(), 0);
 }
 
 #[test]
