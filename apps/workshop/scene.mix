@@ -114,7 +114,7 @@ citizen: workshop
 "mesh-top-lists":{"children":["mesh-services","mesh-commands"],"column_gap":12,"columns":2,"hidden":"= !$model.mesh_has_stats","min_column_width":0,"row_gap":0,"widget":"grid"},
 "mesh-totals":{"definition":"= $model.mesh_totals","widget":"control"},
 "mesh-unplaced":{"definition":"= $model.mesh_unplaced","widget":"control"},
-"picture":{"definition":"= $model.picture","height":"= $model.picture_room","hidden":"= $model.picture_off","widget":"control"},
+"picture":{"definition":"= $model.picture","hidden":"= $model.picture_off","max_height":"= $model.picture_room","min_height":"= $model.picture_room","widget":"control"},
 "picture-note":{"definition":{"id":"picture-note","initial":"The twelve busiest programs and nodes. Taller means more messages, orange means some failed, and a moving cube is a pair talking now.","kind":"label","label":"","properties":{"small":true}},"hidden":"= $model.picture_off","widget":"control"},
 "picture-switch":{"definition":"= $model.picture_switch","on_intent":"workshop.intent","widget":"control"},
 "reply":{"definition":{"id":"reply","initial":"","kind":"editor","label":"Reply","properties":{"fill_height":true,"max_bytes":1000100,"read_only":true,"rows":4}},"widget":"control"},
