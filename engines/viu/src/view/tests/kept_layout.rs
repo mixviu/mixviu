@@ -599,6 +599,167 @@ fn row_pass(
     }
 }
 
+const CARD: &str = r#"---
+scene: 1
+name: card
+citizen: test
+---
+```mix
+root: {widget:column, children:[outer]}
+outer: {widget:row, children:[title,inner], on_click:card, gap:20, height:44, motion:false}
+title: {widget:text, text:Card}
+inner: {widget:row, children:[label], on_click:close, motion:false}
+label: {widget:text, text:Close}
+```
+"#;
+
+fn label_centre(out: &egui::FullOutput, label: &str) -> egui::Pos2 {
+    let (pos, text) = painted(out, label);
+    pos + text.size() / 2.
+}
+
+fn primary(pos: egui::Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    }
+}
+
+#[test]
+fn card_click_reaches_each_action_in_both_hosts() {
+    for app in [false, true] {
+        let ctx = egui::Context::default();
+        let mut frame = row_pass(CARD, app, &ctx);
+        frame(vec![]).0.drop_without_applying_deltas();
+        for (label, command, node) in [("Close", "close", "inner"), ("Card", "card", "outer")] {
+            let (out, _) = frame(vec![]);
+            let pos = label_centre(&out, label);
+            out.drop_without_applying_deltas();
+            frame(vec![egui::Event::PointerMoved(pos)])
+                .0
+                .drop_without_applying_deltas();
+            let mut events = Vec::new();
+            for pressed in [true, false] {
+                let (out, emitted) = frame(vec![primary(pos, pressed)]);
+                out.drop_without_applying_deltas();
+                events.extend(emitted);
+            }
+            assert_eq!(events.len(), 1, "app={app} label={label} {events:?}");
+            assert_eq!(events[0].0, command, "app={app} label={label}");
+            assert_eq!(events[0].1["node"], node);
+        }
+    }
+}
+
+#[test]
+fn card_hover_crosses_child_without_leaving_in_both_hosts() {
+    let source = CARD
+        .replace(
+            "widget:column, children:[outer]",
+            "widget:list, row:outer, rows:[{id:one}], row_height:44, scroll:false, on_click:pick",
+        )
+        .replace("on_click:card", "on_hover:arrive, on_leave:depart");
+    let mut visits = Vec::new();
+    for app in [false, true] {
+        let ctx = egui::Context::default();
+        let mut frame = row_pass(&source, app, &ctx);
+        frame(vec![]).0.drop_without_applying_deltas();
+        let (out, _) = frame(vec![]);
+        let title = label_centre(&out, "Card");
+        let inner = label_centre(&out, "Close");
+        out.drop_without_applying_deltas();
+        let mut commands = Vec::new();
+        for pos in [title, inner, title, egui::pos2(250., 190.)] {
+            let (out, events) = frame(vec![egui::Event::PointerMoved(pos)]);
+            out.drop_without_applying_deltas();
+            commands.push(
+                events
+                    .into_iter()
+                    .map(|(cmd, _)| cmd)
+                    .collect::<Vec<_>>()
+                    .join(","),
+            );
+        }
+        visits.push(commands);
+    }
+    assert_eq!(visits, [["arrive", "", "", "depart"]; 2]);
+}
+
+fn copy_row_text(app: bool, condition: &str) -> Option<String> {
+    let source = r#"---
+scene: 1
+name: selection
+citizen: test
+---
+```mix
+root: {widget:column, children:[rows,host]}
+host: {widget:dock, children:[header], placements:{header:{edge:fill}}}
+header: {widget:column, window_slot:extra, children:[]}
+rows: {widget:list, row:tile, rows:[{id:one}], row_height:44, scroll:false}
+tile: {widget:row, children:[title,part], height:44, motion:false}
+title: {widget:text, text:Selectable}
+part: {widget:row, children:[action]CONDITION}
+action: {widget:row, children:[], on_click:open}
+```
+"#
+    .replace("CONDITION", condition);
+    let source = if condition.is_empty() {
+        source.replace(", on_click:open", "")
+    } else {
+        source
+    };
+    let ctx = egui::Context::default();
+    let mut frame = row_pass(&source, app, &ctx);
+    frame(vec![]).0.drop_without_applying_deltas();
+    let (out, _) = frame(vec![]);
+    let (pos, text) = painted(&out, "Selectable");
+    let rect = egui::Rect::from_min_size(pos, text.size());
+    out.drop_without_applying_deltas();
+    let start = rect.left_center() + egui::vec2(1., 0.);
+    let end = rect.right_center() - egui::vec2(1., 0.);
+    for event in [
+        egui::Event::PointerMoved(start),
+        primary(start, true),
+        egui::Event::PointerMoved(end),
+        primary(end, false),
+    ] {
+        frame(vec![event]).0.drop_without_applying_deltas();
+    }
+    let (out, _) = frame(vec![egui::Event::Copy]);
+    let copied = out
+        .platform_output
+        .commands
+        .iter()
+        .find_map(|command| match command {
+            egui::OutputCommand::CopyText(text) => Some(text.clone()),
+            _ => None,
+        });
+    out.drop_without_applying_deltas();
+    copied
+}
+
+fn check_row_selection(condition: &str) {
+    for app in [false, true] {
+        let plain = copy_row_text(app, "");
+        if app {
+            assert_eq!(plain.as_deref(), Some("Selectable"));
+        }
+        assert_eq!(copy_row_text(app, condition), plain, "app={app}");
+    }
+}
+
+#[test]
+fn card_hidden_action_preserves_plain_selection() {
+    check_row_selection(", hidden:true");
+}
+
+#[test]
+fn card_unmounted_action_preserves_plain_selection() {
+    check_row_selection(", slot_only:extra");
+}
+
 #[test]
 fn inner_row_click_and_space_agree_in_both_hosts() {
     let source = r#"---
@@ -624,12 +785,8 @@ caption: {widget:text, text:Details}
             let mut frame = row_pass(&source, app, &ctx);
             frame(vec![]).0.drop_without_applying_deltas();
             let (out, _) = frame(vec![]);
-            let centre = |label| {
-                let (pos, text) = painted(&out, label);
-                pos + text.size() / 2.
-            };
-            let outer = centre("Item");
-            let inner = centre("Details");
+            let outer = label_centre(&out, "Item");
+            let inner = label_centre(&out, "Details");
             out.drop_without_applying_deltas();
             let mut pass = |event| {
                 let (out, events) = frame(event);
