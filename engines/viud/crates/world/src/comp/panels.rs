@@ -363,7 +363,10 @@ fn another_button_before_drain_cannot_end_the_same_opening_twice() {
     panels.defer_release(id);
     panels.note_click(id, false);
     panels.note_click(id, true);
-    assert_eq!(panels.keyboard_openings[&id], panels.released_returns[&id] + 1);
+    assert_eq!(
+        panels.keyboard_openings[&id],
+        panels.released_returns[&id] + 1
+    );
 }
 
 pub fn consume_input(comp: &mut super::CompState, id: SurfaceId) {
@@ -661,9 +664,8 @@ impl Panels {
             self.sibling_grants.remove(&id);
         }
         // Let drain hand off the sibling's window without spending this press.
-        self.sibling_grants.retain(|opened, source| {
-            *source != id || !self.released_returns.contains_key(opened)
-        });
+        self.sibling_grants
+            .retain(|opened, source| *source != id || !self.released_returns.contains_key(opened));
     }
 
     pub fn defer_release(&mut self, id: SurfaceId) {

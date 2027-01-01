@@ -1604,9 +1604,10 @@ fn service_popup_restores(lp: &mut Loop) {
         if current != fallback || keyboard_guarded(lp) {
             continue;
         }
-        let prior = restore.prior.map(SurfaceId).filter(|id| {
-            lp.inner.comp.registry.get(*id).is_some_and(|r| r.mapped())
-        });
+        let prior = restore
+            .prior
+            .map(SurfaceId)
+            .filter(|id| lp.inner.comp.registry.get(*id).is_some_and(|r| r.mapped()));
         let Some(surface) = prior.and_then(|id| surface_of(lp, id)) else {
             if current.is_none() {
                 restore_target(lp, None);
