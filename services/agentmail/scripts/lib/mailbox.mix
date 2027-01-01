@@ -440,7 +440,7 @@ fn event_write($box, $b)
     if $b.act == "event.change" then
       if $R.repeated_event($current.item) then return rejected("CalendarEvent/get",{type:"repeatedEvent"}) end
       $update = {}
-      $update[$id] = $R.event_fields($b)
+      $update[$id] = $R.event_patch($b)
       $r = method($box,"CalendarEvent/set",{update:$update})
       if has_key($r.updated ?? {},$id) then return {key:$b.key} end
       return rejected("CalendarEvent/set",($r.notUpdated ?? {})[$id])

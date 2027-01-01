@@ -136,7 +136,8 @@ for $action in [merge($edit,$title),merge($edit,$times),{act:"event.remove",key:
   $turn.by[$goal] = {sent:true,who:"first",act:$action.act}
   $state.answers = $R.record_answer($state.answers,$turn,$goal,$turn.by[$goal])
 end
-check(deep_eq($patches,[{ev:$title},{ev:$times}]),"only the requested fields, leaving text, place and alarms alone")
+$later = {start:{local:"2027-01-03T00:00:00",zone:"UTC"},duration:"PT1800S"}
+check(deep_eq($patches,[{ev:{item:$title}},{ev:{item:$later}}]),"only the requested fields, leaving text, place and alarms alone")
 $rename = merge($edit,$title)
 $prior = $R.prior_answer($state,{items:$turn.items,by:{}},$R.goal($rename))
 check($R.warn_action($prior,"second",$rename),"first change still warns in a later turn")

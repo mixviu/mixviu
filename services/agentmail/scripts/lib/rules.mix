@@ -494,6 +494,18 @@ fn repeated_event($item)
   return $item.rule != nil or len($item.added ?? []) > 0 or len($item.excluded ?? []) > 0 or len($item.changes ?? {}) > 0
 end
 
+-- The item form: a whole-day event that is given times becomes an ordinary one.
+-- With start and end beside the item maild keeps the date and loses the length.
+fn event_patch($b)
+  $item = {}
+  if $b.title != nil then $item.title = $b.title end
+  if $b.start != nil then
+    $item.start = {local:slice($b.start,0,19),zone:"UTC"}
+    $item.duration = "PT" .. to_string(date_parse($b.end) - date_parse($b.start)) .. "S"
+  end
+  return {item:$item}
+end
+
 fn event_fields($b)
   $patch = {}
   if $b.title != nil then $patch.title = $b.title end
