@@ -1931,6 +1931,11 @@ impl SceneView {
                         // owns an action. Keep ordinary rows in their old order.
                         let reserve = interactive && (route.is_some() || own_click)
                             && needs_reservation(node, nodes, route.is_some(), 0);
+                        if reserve && route.is_some() {
+                            // Selectable labels take clicks too. Text beside a
+                            // child action must still hit the enclosing row.
+                            ui.style_mut().interaction.selectable_labels = false;
+                        }
                         let target = row_target.or_else(|| reserve.then(|| ui.make_persistent_id("list-parent")));
                         let list_row_hit = target.filter(|_| reserve).map(|target| Cell::reserve(ui, target, sense));
                         let background = scene_paint(ui.ctx(), text(node, "background")).unwrap_or(Color32::TRANSPARENT);
