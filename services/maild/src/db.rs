@@ -123,6 +123,7 @@ pub struct Db {
     pub(crate) queue_wake: Arc<tokio::sync::Notify>,
     pub(crate) scheduled_wake: Arc<tokio::sync::Notify>,
     pub(crate) scheduled_max_size: usize,
+    pub(crate) from_line: crate::from_line::Policy,
     pub blob_dir: std::path::PathBuf,
     pub sieve_external_domains: Arc<Vec<String>>,
     pub sieve_vacation_external: bool,
@@ -153,6 +154,7 @@ impl Db {
             queue_wake: Default::default(),
             scheduled_wake: Default::default(),
             scheduled_max_size: 25 * 1024 * 1024,
+            from_line: Default::default(),
             migration: Arc::new(tokio::sync::Semaphore::new(1)),
             blob_dir,
             sieve_external_domains: Arc::new(Vec::new()),
@@ -438,8 +440,7 @@ impl Db {
     /// Distinct lowercased FQDNs appearing in the `accounts.email`
     /// column. Used by the Umbrella Phase 2 startup reconciliation
     /// diagnostic (`maild.domains` rows vs. account-bearing domains).
-    /// Diagnostic-only — the daemon never auto-creates or auto-deletes
-    /// substrate rows from this set.
+    /// Also used for immediate submission From checks.
     ///
     /// The `instr` / `substr` split is SQLite-portable; lower() matches
     /// the substrate's lowercase-key invariant so set-difference works.

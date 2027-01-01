@@ -422,6 +422,26 @@ where
                     },
                     _ => super::inbound::IngressAuth::ExternalUnverified,
                 };
+                // Check before even the token-only fast path can send its 250.
+                if let super::inbound::IngressAuth::LocalAuth { email, .. } = &ingress
+                    && let Err(error) = crate::from_line::check(
+                        &session.state.db,
+                        &session.state.aliases_runtime,
+                        email,
+                        "smtp",
+                        &data_buf,
+                    )
+                    .await
+                {
+                    let code = match error {
+                        crate::from_line::Error::Forbidden(_) => "550 5.7.1",
+                        crate::from_line::Error::Unavailable => "451 4.3.0",
+                    };
+                    write_line(writer, &format!("{code} {error}")).await?;
+                    session.reset_transaction();
+                    data_buf.clear();
+                    continue;
+                }
                 if let Some(account) = session.authenticated_account
                     && let Err(error) =
                         crate::submission_guard::admit(&session.state.db, account, &session.rcpt_to)

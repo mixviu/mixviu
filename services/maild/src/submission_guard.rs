@@ -353,6 +353,31 @@ mod tests {
         Ok(())
     }
 
+    /// The property store deletes accounts on its own connection, which has
+    /// no `card_emails`.
+    #[tokio::test]
+    async fn contacts_only_account_deletion_on_another_connection() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("mail.db");
+        let db = Db::connect(path.to_str().unwrap(), root.path().to_str().unwrap()).await?;
+        db.migrate().await?;
+        let addresses = |conn: &rusqlite::Connection| {
+            conn.query_row("SELECT count(*) FROM contact_emails", [], |r| r.get::<_, i64>(0))
+        };
+        db.conn.lock().unwrap().execute_batch(
+            r#"INSERT INTO accounts(id,email,password) VALUES(1,'me@example.com','x');
+               INSERT INTO addressbooks(id,account_id,name) VALUES('a',1,'Work');
+               INSERT INTO contacts(id,account_id,addressbook_id,uid,data)
+               VALUES('b',1,'a','b','{"emails":{"a":{"address":"you@example.org"}}}');"#,
+        )?;
+        let other = rusqlite::Connection::open(&path)?;
+        other.execute_batch("PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;")?;
+        assert_eq!(addresses(&other)?, 1);
+        other.execute("DELETE FROM accounts WHERE id=1", [])?;
+        assert_eq!(addresses(&other)?, 0);
+        Ok(())
+    }
+
     #[test]
     fn whole_envelope_and_durable_window() {
         let tmp = tempfile::NamedTempFile::new().unwrap();
