@@ -223,7 +223,7 @@ pub struct Options {
     pub args: Vec<String>,
     pub separator: Option<usize>,
 }
-fn service_name(value: &str) -> bool {
+pub(crate) fn service_name(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 64
         && value
@@ -288,6 +288,46 @@ pub fn app_id(bundle: &Bundle) -> String {
             )
         })
 }
+/// `viu` and the names under it. The topics of an app begin with its service
+/// name, and the notices of its host begin with `viu.`
+/// (`native_bus::is_own_notice`).
+fn is_host_name(service: &str) -> bool {
+    service == "viu" || service.starts_with("viu.")
+}
+
+/// What `MIX_VIU_SERVICE` says now: a launch policy can set it.
+pub(crate) fn env_service() -> Option<String> {
+    let env = std::env::var_os("MIX_VIU_SERVICE")?;
+    Some(env.to_string_lossy().into_owned())
+}
+
+/// Refuses an app the service name of the host. `asked` is the name from the
+/// manifest or `--service`, which the app is told as its own. `env` is
+/// `MIX_VIU_SERVICE`, which wins over it where the endpoint starts, so both
+/// count. `free` is a name that `--service` would take.
+pub(crate) fn check_service(
+    asked: &str,
+    env: Option<&str>,
+    free: Option<&str>,
+) -> Result<(), String> {
+    // The Bus trims a name, so one with a space at its end must not pass.
+    if env.is_some_and(|env| !service_name(env)) {
+        return Err("MIX_VIU_SERVICE is an invalid service name; change or unset it".into());
+    }
+    let (service, way) = if let Some(env) = env.filter(|env| is_host_name(env)) {
+        (env, "change or unset MIX_VIU_SERVICE".to_owned())
+    } else if !is_host_name(asked) {
+        return Ok(());
+    } else if let Some(free) = free {
+        (asked, format!("choose another, such as --service {free}"))
+    } else {
+        (asked, "set another `service` in its manifest".to_owned())
+    };
+    Err(format!(
+        "the service name {service} is kept for viu itself; {way}"
+    ))
+}
+
 pub fn load(root: &Path, args: &[String]) -> Result<Bundle, String> {
     load_with_bundle_read(root, args, || {})
 }
@@ -295,6 +335,16 @@ pub fn load(root: &Path, args: &[String]) -> Result<Bundle, String> {
 pub(crate) fn load_with_bundle_read(
     root: &Path,
     args: &[String],
+    bundle_read: impl FnOnce(),
+) -> Result<Bundle, String> {
+    load_as(root, args, env_service, bundle_read)
+}
+
+/// `env` gives `MIX_VIU_SERVICE`, read after the launch policy has run.
+fn load_as(
+    root: &Path,
+    args: &[String],
+    env: impl FnOnce() -> Option<String>,
     bundle_read: impl FnOnce(),
 ) -> Result<Bundle, String> {
     let options = parse(args)?;
@@ -350,13 +400,21 @@ pub(crate) fn load_with_bundle_read(
     if let Some(service) = options.service {
         bundle.manifest.service = service;
     }
-    if let Some(pattern) = &bundle.manifest.service_pattern
-        && !regex::Regex::new(pattern)
-            .map_err(|e| e.to_string())?
-            .is_match(&bundle.manifest.service)
-    {
+    let pattern = bundle
+        .manifest
+        .service_pattern
+        .as_deref()
+        .map(regex::Regex::new)
+        .transpose()
+        .map_err(|e| e.to_string())?;
+    let fits = |name: &str| pattern.as_ref().is_none_or(|p| p.is_match(name));
+    if !fits(&bundle.manifest.service) {
         return Err("invalid service name".into());
     }
+    let may = |free: &str| service_name(free) && !is_host_name(free) && fits(free);
+    let free = Some(format!("{}-2", bundle.manifest.app()))
+        .filter(|free| bundle.manifest.allow_native_overrides && may(free));
+    check_service(&bundle.manifest.service, env().as_deref(), free.as_deref())?;
     bundle.manifest.bus_url = options.url;
     if let Some(title) = options.title {
         bundle.manifest.title = title;
@@ -409,11 +467,47 @@ mod tests {
         )
         .unwrap();
         assert_eq!(bundle.manifest.service, "term");
+        for name in ["viu", "viu.second"] {
+            let args = ["--service", name].map(String::from);
+            let refused = super::load_as(&root, &args, || None, || {});
+            let refused = refused.err().expect("a name of the host");
+            assert!(refused.contains("--service term-2"), "{refused}");
+            // The app itself is still told the name that was asked for.
+            let refused = super::load_as(&root, &args, || Some("term-2".into()), || {});
+            let refused = refused.err().expect("a name of the host");
+            assert!(refused.contains("--service term-2"), "{refused}");
+            let args = ["--service", "term-2"].map(String::from);
+            let refused = super::load_as(&root, &args, || Some(name.into()), || {});
+            let refused = refused.err().expect("a name of the host");
+            assert!(refused.contains("unset MIX_VIU_SERVICE"), "{refused}");
+        }
         assert_eq!(bundle.manifest.app(), "term");
         assert_eq!(super::app_id(&bundle), "mix.term");
         assert_eq!(bundle.manifest.title, "Terminal");
         assert!(bundle.program.source.contains("mix.term"));
         assert!(!bundle.startup.unwrap().source.contains("--service"));
+    }
+    #[test]
+    fn no_setting_gives_an_app_the_service_name_of_the_host() {
+        use super::check_service;
+        for name in ["viu", "viu.second"] {
+            let refused = check_service(name, None, Some("files-2")).unwrap_err();
+            assert!(refused.ends_with("such as --service files-2"), "{refused}");
+            let refused = check_service(name, None, None).unwrap_err();
+            assert!(refused.ends_with("in its manifest"), "{refused}");
+            // MIX_VIU_SERVICE wins over the other two, so it is what to change.
+            let refused = check_service("files", Some(name), Some("files-2")).unwrap_err();
+            assert!(refused.contains(name), "{refused}");
+            assert!(refused.ends_with("unset MIX_VIU_SERVICE"), "{refused}");
+            assert!(check_service(name, Some("files"), None).is_err());
+        }
+        for name in [" viu", "viu ", "viu\n", ""] {
+            let refused = check_service("files", Some(name), None).unwrap_err();
+            assert!(refused.contains("invalid service name"), "{refused}");
+        }
+        for name in ["files", "viu-2", "viul.a", "my.viu"] {
+            assert!(check_service(name, None, None).is_ok(), "{name}");
+        }
     }
     #[test]
     fn open_plan_makes_paths_absolute_and_orders_open_before_activation() {
