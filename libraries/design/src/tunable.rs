@@ -91,6 +91,7 @@ fn size_limits(name: &str, min: f64, max: f64) -> (f64, f64) {
         | "tooltip_delay"
         | "tooltip_grace"
         | "animation_time" => (0., 5.),
+        "slider_halo_radius" | "slider_track_radius" => (0., 32.),
         _ if name.starts_with("slider_") && max == 1000. => (1., 32.),
         "tabs_pro_min" | "tabs_pro_pad" | "tabs_studio_pad" => (12., 180.),
         "tabs_chevron_inset_x" | "tabs_chevron_inset_y" | "tabs_marker_gap" => (0., 12.),
@@ -106,6 +107,7 @@ fn size_limits(name: &str, min: f64, max: f64) -> (f64, f64) {
         _ if name.starts_with("space_") => (0., 48.),
         _ if name.starts_with("settings_") && name.ends_with("_width") => (16., 800.),
         _ if name.starts_with("settings_") && name.ends_with("_height") => (6., 640.),
+        _ if name.starts_with("settings_") && name.ends_with("_radius") => (0., 128.),
         _ if name.starts_with("settings_") => (1., 128.),
         _ if name.starts_with("header_padding_") => (0., 32.),
         _ if name.starts_with("spacing_") => (0., 192.),

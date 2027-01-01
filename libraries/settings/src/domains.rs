@@ -463,6 +463,23 @@ mod tests {
             let entry = registry::tunable(&format!("style.{name}")).unwrap();
             assert_eq!(entry.domains, ["layout", "paint"], "{name}");
         }
+        // Square corners are a choice everywhere.
+        for name in [
+            "control_radius",
+            "toggle_box_radius",
+            "menu_highlight_radius",
+            "slider_track_radius",
+            "slider_halo_radius",
+            "settings_colour_chip_radius",
+            "settings_soft_preview_radius",
+        ] {
+            registry::apply(
+                &Values::new(),
+                &[(format!("tune.style.{name}"), 0.into())].into(),
+                &[],
+            )
+            .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+        }
     }
 
     /// A tunable's non-graphical domains survive into the plan (no shipped

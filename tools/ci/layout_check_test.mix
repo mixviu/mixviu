@@ -196,6 +196,8 @@ for $bad in [[],[""],["--json"],["mail","--other"],["mail","--json","extra"]]
   $r=run_argv(concat([$mix,$tool],$bad))
   expect_layout($r.exit_code==2 and contains($r.stderr,"usage:"),$r)
 end
+-- Lists of two lines have rows of their own height.
+expect_layout(contains($rules.size_keys(),"row_tall") and contains($rules.size_keys(),"row_double"),$rules.size_keys())
 $temp=trim(run_argv_must(["mktemp","-d"]))
 fn invoke_checker($cli,$page,$resolved,$code)
   $replies=[{service:"mail",command:"mail.widgets",args:{visible_only:true,parts:true},
