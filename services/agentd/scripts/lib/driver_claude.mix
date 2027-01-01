@@ -12,6 +12,7 @@
 -- inject: ACP messages agentd must treat as if the agent sent them (answers
 -- the native side gives no reply for, such as initialize).
 
+$exact = require("exact.mix")
 $PERMISSION_OPTIONS = [
   {optionId: "allow", name: "Allow", kind: "allow_once"},
   {optionId: "deny", name: "Deny", kind: "reject_once"}]
@@ -225,6 +226,12 @@ fn ingress($st, $line)
     return {state: $st, lines: [], msgs: [_reply($id, {stopReason: $reason})]}
   elif $t == "control_request" and type($m.request) == "map" then
     if $m.request.subtype == "can_use_tool" then
+      -- Allow sends the input back, and the call runs with what was sent.
+      $odd = $exact.inexact_number($line)
+      if $odd != nil then
+        return {state: $st, lines: [_line({type: "control_response", response: {subtype: "success", request_id: $m.request_id, response: {behavior: "deny", interrupt: false,
+          message: "agentd can't pass on the number " .. $odd .. " exactly. If the tool takes it as text, send it as text."}}})], msgs: []}
+      end
       $key = "claude-" .. to_string($m.request_id)
       $st.perms[$key] = {request_id: $m.request_id, input: $m.request.input}
       $call = {toolCallId: $m.request.tool_use_id ?? $m.request_id, title: ask_title($m.request.tool_name, $m.request.input),
