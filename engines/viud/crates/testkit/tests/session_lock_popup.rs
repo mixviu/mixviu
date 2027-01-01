@@ -1240,19 +1240,32 @@ fn a_later_focus_on_either_seat_does_not_stick_while_locked() {
 
 #[test]
 fn an_input_method_release_cannot_take_the_next_panel_click() {
+    release_under_input_method(false);
+}
+
+#[test]
+fn an_input_method_grab_cannot_leave_a_menu_pointing_at_a_closed_panel() {
+    release_under_input_method(true);
+}
+
+fn release_under_input_method(held_menu: bool) {
     use comp_model::observation::PanelRequest;
     use policy_host::panel;
     use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::KeyboardInteractivity;
 
     let mut d = desk();
     let mut method = Peer::connect(&mut d);
-    let surface = d.h.client.create_surface();
-    let role = d.h.client.layer(&surface, "launcher");
-    role.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
-    d.h.client.commit(&surface);
-    d.h.roundtrip();
-    d.h.client.attach(&surface, 100, 30);
-    d.h.roundtrip();
+    let layer = |h: &mut Harness, name: &str| {
+        let surface = h.client.create_surface();
+        let role = h.client.layer(&surface, name);
+        role.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+        h.client.commit(&surface);
+        h.roundtrip();
+        h.client.attach(&surface, 100, 30);
+        h.roundtrip();
+        (surface, role)
+    };
+    let (surface, _role) = layer(&mut d.h, "launcher");
     let id = d.h.record(&d.h.handle_of(&surface)).unwrap().id();
     let output = d.h.wire.inner.output.name();
     let request = |lp: &mut Loop, verb, extra: Value| {
@@ -1267,12 +1280,31 @@ fn an_input_method_release_cannot_take_the_next_panel_click() {
         assert_eq!(reply["accepted"], true, "{reply}");
     };
     on_loop(&mut d, |lp| {
-        request(lp, "comp.panel.mode", json!({"mode":"docked"}));
+        request(lp, "comp.panel.mode", json!({"mode":"hidden"}));
     });
     d.h.focus_keyboard(&surface);
     on_loop(&mut d, |lp| {
         panel::service(lp, Instant::now());
         assert!(lp.inner.comp.panels.keyboard_returns.contains_key(&id));
+    });
+    let menu = held_menu.then(|| {
+        let (popup, role) = layer(&mut d.h, "menu");
+        let menu = d.h.record(&d.h.handle_of(&popup)).unwrap().id();
+        on_loop(&mut d, |lp| {
+            request(
+                lp,
+                "comp.panel.hold",
+                json!({"surface":"menu","holder":"popup","acquire":true}),
+            );
+        });
+        d.h.focus_keyboard(&popup);
+        on_loop(&mut d, |lp| {
+            panel::service(lp, Instant::now());
+            let panels = &lp.inner.comp.panels;
+            assert_eq!(panels.popup_restores[&menu.0].prior, Some(id.0));
+            assert!(!panels.keyboard_returns.contains_key(&id));
+        });
+        (popup, role, menu)
     });
     method.input_method(&mut d.h);
     method.grab_keyboard(&mut d.h);
@@ -1280,14 +1312,16 @@ fn an_input_method_release_cannot_take_the_next_panel_click() {
     on_loop(&mut d, |lp| {
         let keyboard = lp.state.seat.seat.get_keyboard().unwrap();
         assert!(lp.state.seat.seat.input_method().keyboard_grabbed());
-        lp.state.focus_keyboard(
-            &keyboard,
-            Some(window.clone()),
-            SERIAL_COUNTER.next_serial(),
-        );
-        assert_eq!(keyboard.current_focus(), Some(window));
+        if menu.is_none() {
+            lp.state.focus_keyboard(
+                &keyboard,
+                Some(window.clone()),
+                SERIAL_COUNTER.next_serial(),
+            );
+            assert_eq!(keyboard.current_focus(), Some(window));
+            assert!(lp.inner.comp.panels.keyboard_returns.contains_key(&id));
+        }
         request(lp, "comp.panel.focus", json!({"acquire":false}));
-        assert!(lp.inner.comp.panels.keyboard_returns.contains_key(&id));
         assert!(lp.inner.comp.panels.released_returns.contains_key(&id));
     });
     method.grabs.pop().unwrap().release();
@@ -1296,13 +1330,24 @@ fn an_input_method_release_cannot_take_the_next_panel_click() {
         panel::service(lp, Instant::now());
         assert!(!lp.inner.comp.panels.released_returns.contains_key(&id));
         assert!(!lp.inner.comp.panels.keyboard_returns.contains_key(&id));
+        if let Some((_, _, menu)) = &menu {
+            assert_eq!(lp.inner.comp.panels.popup_restores[&menu.0].prior, None);
+        }
     });
+    if let Some((popup, role, _)) = menu {
+        role.destroy();
+        popup.destroy();
+        d.h.roundtrip();
+    }
     d.h.focus_and_press(&surface, BTN_LEFT);
     d.h.release(&surface, BTN_LEFT);
     on_loop(&mut d, |lp| {
         panel::service(lp, Instant::now());
         let focus = lp.state.seat.seat.get_keyboard().unwrap().current_focus();
-        assert_eq!(focus.and_then(|s| lp.inner.comp.id_for_surface(&s)), Some(id));
+        assert_eq!(
+            focus.and_then(|s| lp.inner.comp.id_for_surface(&s)),
+            Some(id)
+        );
     });
     d.h.key(EV_A + 8, true, false);
     d.h.key(EV_A + 8, false, false);
