@@ -85,13 +85,12 @@ fn switch_keeps_dates_whole_and_lays_out_only_visible_rows() {
                 );
                 if stacked {
                     let (next, _) = find("Riley").unwrap();
-                    let middle = |t: &egui::epaint::TextShape| t.visual_bounding_rect().center().y;
+                    let middle = |t: &egui::epaint::TextShape| t.pos.y + t.galley.size().y / 2.;
                     let within = subject.pos.y - name.pos.y;
                     let between = next.pos.y - subject.pos.y;
                     assert!(between >= within + 6., "{within} {between} at {scale}");
-                    let size = |t: &egui::epaint::TextShape| {
-                        t.galley.job.sections[0].format.font_id.size
-                    };
+                    let size =
+                        |t: &egui::epaint::TextShape| t.galley.job.sections[0].format.font_id.size;
                     let (weak_date, _) = find("Today 14:00").unwrap();
                     let (weak_name, _) = find("Library").unwrap();
                     assert_eq!(size(date), size(weak_date), "one size for times");

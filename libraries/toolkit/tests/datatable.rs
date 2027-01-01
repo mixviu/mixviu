@@ -692,7 +692,9 @@ fn the_ring_marks_the_cursor_only_where_the_fill_does_not() {
             })
             .count()
     };
-    let mut h = light(Sample::new(6));
+    let mut sample = Sample::new(6);
+    sample.mode = SelectionMode::Multi;
+    let mut h = light(sample);
     let none = rings(&h);
     h.get_by_label_contains("Lunch on Friday").click();
     h.run();
