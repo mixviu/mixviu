@@ -561,20 +561,19 @@ pub(crate) fn paint(
                         if let Some(fill) = fill {
                             painter.rect_filled(background_rect, radius, fill);
                         }
-                        let border = if selected
-                            && scene.panel.theme.contrast() == design::Contrast::High
-                        {
-                            panel_colour(
-                                &scene.panel,
-                                if hovered {
-                                    "panel.selected-hover-border"
-                                } else {
-                                    "panel.selected-border"
-                                },
-                            )
-                        } else {
-                            panel_colour(&scene.panel, port_text(&node, "outline"))
-                        };
+                        let border =
+                            if selected && scene.panel.theme.contrast() == design::Contrast::High {
+                                panel_colour(
+                                    &scene.panel,
+                                    if hovered {
+                                        "panel.selected-hover-border"
+                                    } else {
+                                        "panel.selected-border"
+                                    },
+                                )
+                            } else {
+                                panel_colour(&scene.panel, port_text(&node, "outline"))
+                            };
                         if let Some(border) = border {
                             toolkit::button::paint_outline(
                                 &painter,
@@ -1188,7 +1187,11 @@ fn paint_image(
             let dark_brand = svg.is_brand()
                 && port_text(node, "color") == "panel.selected-foreground"
                 && ink == Color32::BLACK;
-            let variant = if dark_brand { 0 } else { logical_size.to_bits() };
+            let variant = if dark_brand {
+                0
+            } else {
+                logical_size.to_bits()
+            };
             let cache = (svg.id, pw, ph, variant);
             let texture = match scene.textures.get(&cache) {
                 Some(texture) => texture.id(),
